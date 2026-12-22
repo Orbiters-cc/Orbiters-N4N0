@@ -168,6 +168,28 @@ pub struct Texture {
     /// Options describing the sampler used in the bind group. This may be None if the `TextureId`
     /// is just a handle to a user-provided bind-group.
     pub options: Option<epaint::textures::TextureOptions>,
+
+    /// Orbiters - N4N0: what a user-provided bind group samples, so that a second renderer can draw it too
+    /// (the blur under a page's head).
+    pub native: Option<(wgpu::TextureView, epaint::textures::TextureOptions)>,
+}
+
+/// Orbiters - N4N0: egui's words for a sampler's filters, for [`Texture::native`].
+fn native_options(s: &wgpu::SamplerDescriptor<'_>) -> epaint::textures::TextureOptions {
+    let filter = |f| match f {
+        wgpu::FilterMode::Nearest => epaint::textures::TextureFilter::Nearest,
+        wgpu::FilterMode::Linear => epaint::textures::TextureFilter::Linear,
+    };
+    epaint::textures::TextureOptions {
+        magnification: filter(s.mag_filter),
+        minification: filter(s.min_filter),
+        wrap_mode: match s.address_mode_u {
+            wgpu::AddressMode::Repeat => epaint::textures::TextureWrapMode::Repeat,
+            wgpu::AddressMode::MirrorRepeat => epaint::textures::TextureWrapMode::MirroredRepeat,
+            _ => epaint::textures::TextureWrapMode::ClampToEdge,
+        },
+        ..Default::default()
+    }
 }
 
 /// Ways to configure [`Renderer`] during creation.
@@ -704,6 +726,7 @@ impl Renderer {
                 texture,
                 bind_group,
                 options,
+                ..
             } = self
                 .textures
                 .remove(&id)
@@ -794,6 +817,7 @@ impl Renderer {
                 texture: Some(texture),
                 bind_group,
                 options: Some(image_delta.options),
+                native: None,
             },
         );
     }
@@ -875,6 +899,7 @@ impl Renderer {
     ) -> epaint::TextureId {
         profiling::function_scope!();
 
+        let native = Some((texture.clone(), native_options(&sampler_descriptor))); // Orbiters - N4N0
         let nearest = sampler_descriptor.mag_filter == wgpu::FilterMode::Nearest;
         let wrap_mode = address_mode_wrap_flag(sampler_descriptor.address_mode_u);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -909,6 +934,7 @@ impl Renderer {
                 texture: None,
                 bind_group,
                 options: None,
+                native,
             },
         );
         self.next_user_texture_id += 1;
@@ -932,12 +958,14 @@ impl Renderer {
 
         let Texture {
             bind_group: user_texture_binding,
+            native: user_native,
             ..
         } = self
             .textures
             .get_mut(&id)
             .expect("Tried to update a texture that has not been allocated yet.");
 
+        let native = Some((texture.clone(), native_options(&sampler_descriptor))); // Orbiters - N4N0
         let nearest = sampler_descriptor.mag_filter == wgpu::FilterMode::Nearest;
         let wrap_mode = address_mode_wrap_flag(sampler_descriptor.address_mode_u);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -966,6 +994,7 @@ impl Renderer {
         });
 
         *user_texture_binding = bind_group;
+        *user_native = native;
     }
 
     /// Uploads the uniform, vertex and index data used by the renderer.

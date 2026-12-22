@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// Steam's number of VRCVideoCacher.
-pub const CACHER: u32 = 4_296_960;
+const CACHER: u32 = work::CACHER;
 
 enum Step {
     Ask,

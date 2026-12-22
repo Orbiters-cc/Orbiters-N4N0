@@ -789,6 +789,8 @@ impl egui::FontProvider for SystemFallback {
         let weight = match families().iter().position(|f| f == request.family) {
             Some(i) => WEIGHTS[i],
             None if *request.family == icons() || *request.family == icons_fill() => return None,
+            // VRChat's card is written in bold.
+            None if *request.family == inter() => 700,
             None => 400,
         };
         let (name, data) = self.face(c, weight)?;

@@ -381,6 +381,28 @@ impl Controller {
         written
     }
 
+    /// How many people are where the friends on show are, of what VRChat already said (nothing is asked). Counted from the
+    /// list it is put on, with the state held: never another account's.
+    pub(super) fn publish_people(&self) {
+        use orbiters_core::launcher::Whereabouts;
+        self.update_if(|s| {
+            let people: std::collections::BTreeMap<String, u32> = s
+                .launcher
+                .friends
+                .iter()
+                .filter_map(|f| match &f.whereabouts {
+                    Whereabouts::World(p) => Some((format!("{}:{}", p.world_id, p.instance_id), orbiters_core::vrchat_api::people_in(&p.world_id, &p.instance_id)?)),
+                    _ => None,
+                })
+                .collect();
+            let changed = s.launcher.people != people;
+            if changed {
+                s.launcher.people = people;
+            }
+            changed
+        });
+    }
+
     /// Home's list as it was last on show for this very member and account, while the session saved here is being restored
     /// as that account (REQUEST28): only onto nobody's list, and only while the sign-in says that account was verified for
     /// that member and is on its way back. VRChat's own read takes its place.

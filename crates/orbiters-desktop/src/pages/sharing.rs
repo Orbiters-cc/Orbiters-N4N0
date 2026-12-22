@@ -3,6 +3,7 @@
 //! to its shape, the details and compact actions under it (beside tall pictures): share publicly, share to friends
 //! (a picker of chips), who it is shared with (chips with an ×), the explicit warning, and what a share is doing,
 //! did or could not do. Panels slide in under the actions; the window follows their height on the same spring.
+use super::gallery::live::Over;
 use super::reconstruct_again::{self as again, Offer};
 use super::{Cx, Job};
 use crate::controller::shares::{self as controller, Entry, Operation as Action, Outcome, Request, Stage};
@@ -15,7 +16,7 @@ use orbiters_core::{
 };
 use orbiters_ui::{
     anim::{self, Spring},
-    feedback, icons, morph,
+    feedback, icons, morph, paint,
     theme::{self, weight, Txt},
     viewer::{self, Arrangement, Morph},
     widgets::{self, Button, Chip, Size, Tone, Variant},
@@ -104,11 +105,12 @@ const GUTTER: f32 = 24.0;
 const PAD: f32 = 24.0;
 
 /// The card a window grew out of, drawn by its page's own code under the window while the window leaves it and lands
-/// back on it ([`morph::ride`]): where the card sits, its picture in it, and the card's drawing (laid out at `home`,
-/// taking no input).
+/// back on it ([`morph::ride`]): where the card sits, its picture in it, its live view of a 3D capture, and the card's
+/// drawing (laid out at `home`, taking no input).
 pub struct Source {
     pub home: Rect,
     pub picture: Rect,
+    pub(in crate::pages) live: Option<Over>,
     pub paint: Box<dyn Fn(&mut Ui, &Cx)>,
 }
 
@@ -323,6 +325,11 @@ impl Dialog {
     /// page leaves it out until the window landed back on it.
     pub fn hides_source(&self) -> bool {
         self.morph.as_ref().is_some_and(|m| m.id() != Id::NULL) && !self.finished
+    }
+
+    /// On its way back into its card.
+    pub fn closing(&self) -> bool {
+        self.morph.as_ref().is_some_and(Morph::is_closing)
     }
 
     /// Starts closing back into its card ([`Dialog::show`] says when it is gone).
@@ -1104,6 +1111,12 @@ impl Dialog {
             if let Some(l) = &large_tex {
                 feedback::cover(&np, at, radii, l, 1.0 + 0.015 * hover, shown_large * k);
             }
+            // The card's live view goes on over it from where it was, and comes to where the picture was taken; closing, it is there again.
+            let over = source.as_ref().and_then(|s| s.live).filter(|_| scene);
+            if let Some((o, shown)) = over.map(|o| (o, o.in_window(f.t) * k)).filter(|(_, shown)| *shown > 0.001) {
+                let uv = super::gallery::live::cover(at, o.shape, 1.0 + 0.015 * hover);
+                paint::squircle_texture(&np, at, radii.map(theme::squircle), o.id, uv, egui::Color32::WHITE.gamma_multiply(shown));
+            }
             self.last_picture = large_tex.clone().filter(|_| shown_large > 0.99).or_else(|| thumb_tex.clone());
             // A multi-layer picture's layers, stacked over a checkerboard, when they are shown instead of it.
             self.layers.paint(&np, at, radii, k, &mut self.pictures, &self.entry);
@@ -1115,7 +1128,9 @@ impl Dialog {
                     settled: picture_target,
                     radii,
                     shape: aspect,
-                    open: if closing { viewer::smoothstep(0.35, 0.9, f.t) } else { 1.0 },
+                    open: viewer::smoothstep(0.08, 0.35, f.t),
+                    way: f.t,
+                    card: over.map(|o| (o.pose, o.depth)),
                     live: !closing,
                 };
                 v.show_in(ui, &pic_resp, &within, super::splats::on_integrated(cx));

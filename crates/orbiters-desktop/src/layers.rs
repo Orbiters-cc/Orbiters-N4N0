@@ -25,6 +25,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "release_notes",
         // Tracking math and raw window frames have no overlay dependency.
         "space", "window_frames", "window_place",
+        // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
+        "vr_space",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
@@ -34,6 +36,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "camera_links",
         // Batch 1216's favourite headset and programs started with VRChat: what the service does with them.
         "vr_start",
+        // Batch 1233: a tool that starts with VRChat taken off this computer, asked by the controller and the pages.
+        "vr_tool_uninstall",
         // Batch 1222's bottom-right desktop notification cards (pushed by controller, hosted by tray service).
         "desktop_notify"]),
     // What the window and the overlay share.

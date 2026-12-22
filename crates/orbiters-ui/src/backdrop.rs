@@ -13,7 +13,7 @@
 //! strength (a morph over a still page costs one full-window pass a frame). GPU content of its own (a 3D view's paint
 //! callback) cannot be drawn again: it is left out of the copy, and the page under it shows through there.
 
-use crate::blur::{atlas_changing, sampler, Fingerprint, Textures, OFFSCREEN};
+use crate::blur::{self, atlas_changing, sampler, Fingerprint, Source, Textures, OFFSCREEN};
 use egui::emath::TSTransform;
 use egui::epaint::textures::TextureOptions;
 use egui::epaint::{ClippedPrimitive, Primitive, TextureId};
@@ -102,7 +102,7 @@ pub fn behind(painter: &Painter, id: Id, textures: &Textures, source: LayerId, f
         }
     });
     let primitives = ctx.tessellate(copies, low);
-    let mut used: Vec<(TextureId, wgpu::Texture, TextureOptions)> = Vec::new();
+    let mut used: Vec<(TextureId, Source, TextureOptions)> = Vec::new();
     {
         let renderer = textures.read();
         for p in &primitives {
@@ -110,8 +110,8 @@ pub fn behind(painter: &Painter, id: Id, textures: &Textures, source: LayerId, f
                 if used.iter().any(|(id, _, _)| *id == m.texture_id) {
                     continue;
                 }
-                if let Some(egui_wgpu::Texture { texture: Some(t), options: Some(o), .. }) = renderer.texture(&m.texture_id) {
-                    used.push((m.texture_id, t.clone(), *o));
+                if let Some((t, o)) = blur::source(&renderer, &m.texture_id) {
+                    used.push((m.texture_id, t, o));
                 }
             }
         }
@@ -192,7 +192,7 @@ impl Composite {
 struct Content {
     /// Tessellated in area coordinates at the copy's density.
     primitives: Vec<ClippedPrimitive>,
-    textures: Vec<(TextureId, wgpu::Texture, TextureOptions)>,
+    textures: Vec<(TextureId, Source, TextureOptions)>,
     ppp: f32,
     fingerprint: u64,
     base: egui::Color32,
@@ -352,7 +352,7 @@ pub struct BackdropResources {
 struct Backdrop {
     renderer: egui_wgpu::Renderer,
     /// The window renderer's textures as this renderer knows them.
-    mirrored: HashMap<TextureId, (wgpu::Texture, TextureId)>,
+    mirrored: HashMap<TextureId, (Source, TextureId)>,
     size: [u32; 2],
     targets: Option<Targets>,
     composite_uniforms: wgpu::Buffer,
@@ -482,7 +482,7 @@ impl Backdrop {
     }
 
     /// Knows exactly this frame's textures; true when that changed anything.
-    fn mirror(&mut self, device: &wgpu::Device, textures: &[(TextureId, wgpu::Texture, TextureOptions)]) -> bool {
+    fn mirror(&mut self, device: &wgpu::Device, textures: &[(TextureId, Source, TextureOptions)]) -> bool {
         let stale: Vec<TextureId> =
             self.mirrored.iter().filter(|(id, (t, _))| !textures.iter().any(|(i, u, _)| i == *id && u == t)).map(|(id, _)| *id).collect();
         let mut changed = !stale.is_empty();
@@ -495,7 +495,7 @@ impl Backdrop {
             if self.mirrored.contains_key(id) {
                 continue;
             }
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let view = texture.view();
             let mine = self.renderer.register_native_texture_with_sampler_options(device, &view, sampler(*options));
             self.mirrored.insert(*id, (texture.clone(), mine));
             changed = true;
@@ -646,7 +646,8 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
         let size = self.size.map(|v| ((v as f32 * k).floor() as u32).max(1));
         let textures_changed = backdrop.mirror(device, &content.textures);
         backdrop.resize(device, queue, res, size);
-        if !textures_changed && backdrop.shows == Some(content.fingerprint) && backdrop.targets.is_some() {
+        let redrawn = content.textures.iter().any(|(_, t, _)| matches!(t, Source::Native(_)));
+        if !textures_changed && !redrawn && backdrop.shows == Some(content.fingerprint) && backdrop.targets.is_some() {
             res.backdrops.insert(self.id, backdrop);
             return Vec::new();
         }

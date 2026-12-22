@@ -1391,6 +1391,9 @@ impl Settings {
         if dropped.iter().any(|d| d == "diagnostics" || d == "diagnostics.enabled" || d == "(not JSON)") {
             settings.diagnostics.enabled = false;
         }
+        if dropped.iter().any(|d| d == "devices" || d == "devices.automatic_sync" || d == "(not JSON)") {
+            settings.devices.sync = false;
+        }
         (settings, dropped, migrated)
     }
 

@@ -552,9 +552,41 @@ pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
     part
 }
 
+/// Read adjacent sightings together before counting against the limit, including
+/// recorder rows synced from computers where that recorder is installed.
+pub(crate) fn stored_visits(conn: &Connection, src: Option<Source>, person: &str, most: usize) -> Vec<social::Visit> {
+    let Some(user) = hs::find_user(conn, person) else { return Vec::new() };
+    let mut out: Vec<social::Visit> = Vec::new();
+    let Ok(mut q) = conn.prepare_cached("SELECT at,location,world_name,together,source FROM places WHERE user_idx=?1 AND (?2 IS NULL OR source=?2) ORDER BY at DESC") else { return out }; // i18n: not shown (SQL)
+    let Ok(rows) = q.query_map(params![user, src.map(|s| s as i64)], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?, r.get::<_, i64>(4)?))
+    }) else { return out };
+    for (at, location, world, together, source) in rows.flatten() {
+        let Some(place) = crate::launcher_feed::place(&location, &world) else { continue };
+        let Some(src) = Source::ALL.into_iter().find(|s| *s as i64 == source) else { continue };
+        let seen = match (src, together) {
+            (Source::N4n0, true) => social::Seen::Met,
+            (Source::N4n0, false) => social::Seen::List,
+            _ => seen_of(src),
+        };
+        let v = social::Visit { at, place, together, seen };
+        if let Some(last) = out.last_mut().filter(|last| social::same_instance(&last.place, &v.place)) {
+            social::combine_visit(last, v);
+        } else if out.len() == most {
+            break;
+        } else {
+            out.push(v);
+        }
+    }
+    out
+}
+
 /// Where `person` was seen and the instances shared with them, as `src` recorded it ([`social::local_history`] after an
 /// import): the newest `most` of each, as the recorder was read.
 pub fn places(conn: &Connection, src: Source, person: &str, most: usize) -> Vec<social::Visit> {
+    if src == Source::N4n0 || conn.table_exists(None, "device_changes").unwrap_or(false) {
+        return stored_visits(conn, Some(src), person, most);
+    }
     let Some(user) = hs::find_user(conn, person) else { return Vec::new() };
     let mut out = Vec::new();
     for together in [false, true] {

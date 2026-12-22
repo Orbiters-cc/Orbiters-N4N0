@@ -138,6 +138,11 @@ pub(crate) fn read(db: &Connection, after: i64) -> Result<Delta> {
             _ => {}
         }
     }
+    out.activity.sort_by_key(|(_, a)| match a {
+        Activity::Place(v) => v.at,
+        Activity::Event(e) => e.at,
+        _ => i64::MIN,
+    });
     Ok(out)
 }
 

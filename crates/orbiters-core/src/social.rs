@@ -24,8 +24,6 @@ pub const PLACES_KEPT: usize = 60;
 pub const PEOPLE_KEPT: usize = 3000;
 /// VRChat's saved messages (what an invite or an invite request carries) hold this many characters at most.
 pub const MESSAGE_MAX: usize = 64;
-/// A visit read from VRCX or VRCNext within this of one the app saw, at the same instance, is the same visit.
-const SAME_VISIT: i64 = 10 * 60;
 /// What a history reads from each app at most.
 pub const HISTORY_MOST: usize = 80;
 
@@ -158,7 +156,10 @@ impl Log {
             return false;
         }
         let list = self.entries.entry(person.into()).or_default();
-        if list.iter().any(|e| e.id == entry.id) {
+        if list.iter().any(|e| match (&e.kind, &entry.kind) {
+            (Kind::Alert { text: a }, Kind::Alert { text: b }) => a == b && e.at.abs_diff(entry.at) <= 180,
+            _ => e.id == entry.id,
+        }) {
             return false;
         }
         match (&entry.way, &entry.kind) {
@@ -179,42 +180,23 @@ impl Log {
         true
     }
 
-    /// Notes that `person` was at `visit`'s place: false when their newest place was that same instance already (one visit
-    /// lasts as long as they stay), or the same instance seen together now that it was seen apart (it becomes together).
+    /// One visit lasts until the next different instance, including sightings from peers.
     pub fn saw(&mut self, person: &str, visit: Visit) -> bool {
-        if !crate::vrchat_accounts::is_user_id(person) {
-            return false;
-        }
-        let list = self.places.entry(person.into()).or_default();
-        if let Some(last) = list.last_mut() {
-            if same_instance(&last.place, &visit.place) {
-                if visit.together && !last.together {
-                    last.together = true;
-                    return true;
-                }
-                return false;
-            }
-        }
-        list.push(visit);
-        if list.len() > PLACES_KEPT {
-            list.drain(..list.len() - PLACES_KEPT);
-        }
-        self.trim();
-        true
+        self.merge_visit(person, visit)
     }
 
-    /// A historical visit can arrive out of order. It must not replace the current place.
     pub fn merge_visit(&mut self, person: &str, visit: Visit) -> bool {
         if !crate::vrchat_accounts::is_user_id(person) {
             return false;
         }
         let list = self.places.entry(person.to_string()).or_default();
-        if let Some(prior) = list.iter_mut().find(|v| same_instance(&v.place, &visit.place) && v.at.abs_diff(visit.at) < SAME_VISIT as u64) {
-            let upgraded = visit.together && !prior.together;
-            prior.together |= visit.together;
-            return upgraded;
-        }
         let i = list.partition_point(|v| v.at <= visit.at);
+        let end = (i + 1).min(list.len());
+        for prior in &mut list[i.saturating_sub(1)..end] {
+            if same_instance(&prior.place, &visit.place) {
+                return combine_visit(prior, visit);
+            }
+        }
         if i == 0 && list.len() >= PLACES_KEPT {
             return false;
         }
@@ -347,22 +329,30 @@ pub fn met(players: &BTreeMap<String, String>, world_id: &str, world_name: &str,
         .collect()
 }
 
-/// Someone's places, newest first: what this app kept and what VRCX's and VRCNext's logs say, the same visit once (an
-/// app's row within [`SAME_VISIT`] of one kept here, at the same instance, adds nothing but "together").
-pub fn history(own: &[Visit], others: Vec<Visit>, most: usize) -> Vec<Visit> {
-    let mut all: Vec<Visit> = own.to_vec();
-    for v in others {
-        if let Some(kept) = all.iter_mut().find(|k| same_instance(&k.place, &v.place) && (k.at - v.at).abs() <= SAME_VISIT) {
-            kept.together |= v.together;
-            kept.at = kept.at.min(v.at);
-            if kept.place.world_name.is_empty() {
-                kept.place.world_name = v.place.world_name.clone();
-            }
-            continue;
-        }
-        all.push(v);
+pub(crate) fn combine_visit(kept: &mut Visit, v: Visit) -> bool {
+    let changed = v.at < kept.at || (v.together && !kept.together)
+        || (kept.place.world_name.is_empty() && !v.place.world_name.is_empty());
+    kept.at = kept.at.min(v.at);
+    kept.together |= v.together;
+    if kept.place.world_name.is_empty() {
+        kept.place.world_name = v.place.world_name;
     }
-    all.sort_by(|a, b| b.at.cmp(&a.at));
+    changed
+}
+
+/// Sort before combining so that a stop elsewhere separates two visits to the same instance.
+pub fn history(own: &[Visit], mut others: Vec<Visit>, most: usize) -> Vec<Visit> {
+    others.extend_from_slice(own);
+    others.sort_by_key(|v| v.at);
+    let mut all: Vec<Visit> = Vec::new();
+    for v in others {
+        if let Some(last) = all.last_mut().filter(|last| same_instance(&last.place, &v.place)) {
+            combine_visit(last, v);
+        } else {
+            all.push(v);
+        }
+    }
+    all.reverse();
     all.truncate(most);
     all
 }
@@ -511,15 +501,23 @@ pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
     let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
     // What N4N0 saw by itself, kept in full there (the Social file keeps the last ones; batch 1214 step 3).
     if let Some(conn) = store.as_ref() {
-        out.extend(crate::history_import::places(conn, Stored::N4n0, person, HISTORY_MOST));
+        out.extend(crate::history_import::stored_visits(conn, None, person, HISTORY_MOST));
+        for v in &out {
+            match v.seen {
+                Seen::Vrcx => read.vrcx = true,
+                Seen::Vrcx0 => read.vrcx0 = true,
+                Seen::VrcNext => read.vrcnext = true,
+                _ => {}
+            }
+        }
     }
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
         let (seen, stored) = match variant {
             crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Seen::Vrcx0, Stored::Vrcx0),
             crate::vrchat_accounts::VrcxVariant::Vrcx => (Seen::Vrcx, Stored::Vrcx),
         };
-        let visits = if let Some(conn) = imported(stored) {
-            crate::history_import::places(conn, stored, person, HISTORY_MOST)
+        let visits = if imported(stored).is_some() {
+            Vec::new()
         } else if let Some(db) = crate::vrchat_accounts::open(&path) {
             vrcx_history_for(&db, Some(account), &prefix, person, HISTORY_MOST, seen)
         } else {
@@ -534,8 +532,7 @@ pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
     if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
         let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
         if theirs.as_deref().is_none_or(|a| a == account) {
-            if let Some(conn) = imported(Stored::Vrcnext) {
-                out.extend(crate::history_import::places(conn, Stored::Vrcnext, person, HISTORY_MOST));
+            if imported(Stored::Vrcnext).is_some() {
                 read.vrcnext = true;
             } else if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
                 out.extend(vrcnext_history(&db, person, HISTORY_MOST));

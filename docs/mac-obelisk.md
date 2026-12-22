@@ -37,8 +37,8 @@ Moved verbatim from AGENTS.md on 2026-12-12. AGENTS.md keeps the one rule every 
   read-only channel (`desktop_mac/channel.rs`), and the ring round the wheel, which holds the mouse, is picked by pushing past its rim
   (`gesture.rs`: its thresholds keep ordinary use of the wheel from ever picking ours; never let a click confirm). The game keeps its
   keyboard but while a text field of ours is up. Left Option is for an engine from before only. Screen Recording is the one
-  permission (Input Monitoring only if macOS hides the keys without it). Hidden there: translation, the corner's cards and
-  mismatch buttons (and the camera tools, but not the notice, when the engine does not give VRChat's camera). `tools/mac-overlay/check.py` runs it over the engine's real window server
+  permission (Input Monitoring only if macOS hides the keys without it). Translation runs there too (`docs/translate.md`, "On a
+  Mac's desktop"). Hidden there: the corner's cards and mismatch buttons (and the camera tools, but not the notice, when the engine does not give VRChat's camera). `tools/mac-overlay/check.py` runs it over the engine's real window server
   with no game, only while nobody uses the Mac.
 - **Home's Play on a Mac** (`obelisk_cli::Play`, which every start of a game shares): one at a time, none within 80 s
   of an early end (one the player quit, by its own log, picture and exit code, is no failure and its wait is said as closing:

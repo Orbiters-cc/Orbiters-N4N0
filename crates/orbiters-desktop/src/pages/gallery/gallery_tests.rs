@@ -1018,82 +1018,134 @@ fn video_play_badge_is_exact_center_of_visible_picture_rect_at_every_size_and_as
     }
 }
 
-#[test]
-fn clicking_video_tile_opens_in_app_viewer_and_closing_keeps_scroll_position() {
-    use egui::{Event, Modifiers, PointerButton, RawInput};
-    let ctx = egui::Context::default();
-    orbiters_ui::install(&ctx);
-    let ctl: crate::backend::Ctl =
-        std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
-    let snap = ctl.view();
-    let mut state = State::default();
-    state.stage(&ctx, "gallery-video-tiles");
-    state.layout = GalleryLayout::Rows;
-    // Enough entries so the gallery can scroll before opening a video.
-    let mut entries = Vec::new();
-    for i in 0..16 {
-        let key = format!("fixture-video-{i}.mp4");
-        entries.push(Entry {
-            key,
-            world_id: format!("wrld_00000000-0000-4000-8000-{i:012}"),
-            world_name: format!("World {i}"),
-            taken: 1_765_300_000 - i as u64 * 1000,
-            instance: Some(format!("{i}000~hidden(usr_test)~region(eu)")),
-            source_key: None,
-            people: vec![],
-            local: Some(controller::Local::Video {
-                path: std::path::PathBuf::from(format!("nonexistent-test-{i}.mp4")),
-                duration_s: 12.0,
-                notes: String::new(),
-                favorite: false,
-            }),
-            remote: None,
-            content: Default::default(),
-            ready: true,
-            no_keyframes: false,
-            picture_mode: None,
-            no_depth: false,
-            trimmed: false,
-            result: None,
-            picture: None,
-            size: Some([1920, 1080]),
-            layers: Vec::new(),
-            edits: None,
-            uploaded_edits: None,
-        });
-    }
-    state.stage_extra(entries);
-    state.stage_made_up_only();
+/// A gallery of made-up videos, enough for it to scroll, and the pages it is drawn with.
+struct Tall {
+    ctx: egui::Context,
+    ctl: crate::backend::Ctl,
+    capture: super::super::capture::State,
+    projects: super::super::projects::State,
+    time: f64,
+}
 
-    let mut capture = super::super::capture::State::default();
-    let mut projects = super::super::projects::State::default();
-    let mut time = 0.0f64;
-    let run_frame = |state: &mut State, capture: &mut super::super::capture::State, projects: &mut super::super::projects::State, events: Vec<Event>, time: &mut f64| {
-        *time += 0.05;
-        let input = RawInput {
+impl Tall {
+    fn new() -> (Self, State) {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl =
+            std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut state = State::default();
+        state.stage(&ctx, "gallery-video-tiles");
+        state.layout = GalleryLayout::Rows;
+        // Enough entries so the gallery can scroll before opening a video.
+        let mut entries = Vec::new();
+        for i in 0..16 {
+            let key = format!("fixture-video-{i}.mp4");
+            entries.push(Entry {
+                key,
+                world_id: format!("wrld_00000000-0000-4000-8000-{i:012}"),
+                world_name: format!("World {i}"),
+                taken: 1_765_300_000 - i as u64 * 1000,
+                instance: Some(format!("{i}000~hidden(usr_test)~region(eu)")),
+                source_key: None,
+                people: vec![],
+                local: Some(controller::Local::Video {
+                    path: std::path::PathBuf::from(format!("nonexistent-test-{i}.mp4")),
+                    duration_s: 12.0,
+                    notes: String::new(),
+                    favorite: false,
+                }),
+                remote: None,
+                content: Default::default(),
+                ready: true,
+                no_keyframes: false,
+                picture_mode: None,
+                no_depth: false,
+                trimmed: false,
+                result: None,
+                picture: None,
+                size: Some([1920, 1080]),
+                layers: Vec::new(),
+                edits: None,
+                uploaded_edits: None,
+            });
+        }
+        state.stage_extra(entries);
+        state.stage_made_up_only();
+        (Self { ctx, ctl, capture: Default::default(), projects: Default::default(), time: 0.0 }, state)
+    }
+
+    fn frame(&mut self, state: &mut State, events: Vec<egui::Event>) {
+        self.time += 0.05;
+        let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 720.0))),
-            time: Some(*time),
+            time: Some(self.time),
             events,
             ..Default::default()
         };
+        let snap = self.ctl.view();
         let mut toasts = orbiters_ui::toast::Toasts::default();
-        let mut out = ctx.run_ui(input, |ui| {
+        let mut out = self.ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().frame(egui::Frame::NONE).show_inside(ui, |ui| {
-                let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: -5.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
-                show(ui, &mut cx, state, capture, projects);
+                let mut cx = Cx { ctl: &self.ctl, snap: &snap, toasts: &mut toasts, entered: -5.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
+                show(ui, &mut cx, state, &mut self.capture, &mut self.projects);
             });
         });
         out.textures_delta.clear();
-    };
+    }
+
+    fn frames(&mut self, state: &mut State, n: usize) {
+        for _ in 0..n {
+            self.frame(state, Vec::new());
+        }
+    }
+
+    fn wheel(&mut self, state: &mut State, by: f32) {
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, by), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel };
+        self.frame(state, vec![egui::Event::PointerMoved(pos2(400.0, 400.0)), wheel]);
+        self.frames(state, 12);
+    }
+}
+
+/// The note under the list goes by itself (the feed is asked again) while the page is scrolled to its end: every card stays where it is on the
+/// screen, so that a press meant for one lands on it, and the room the note had goes once scrolled up.
+#[test]
+fn a_note_under_the_cards_going_moves_none_of_them() {
+    let (mut g, mut state) = Tall::new();
+    state.error = Some("Sign in first".into());
+    g.frames(&mut state, 8);
+    g.wheel(&mut state, -100_000.0);
+    let (end, cards) = (state.scroll_offset, state.cards.clone());
+    let (key, at) = cards.iter().find(|(_, r)| r.top() >= 180.0 && r.bottom() <= 680.0).map(|(k, r)| (k.clone(), r.center())).expect("a card in view");
+    for error in [None, Some("Sign in first".to_string()), None] {
+        state.error = error;
+        g.frames(&mut state, 6);
+        assert!((state.scroll_offset - end).abs() < 0.5, "at {} of {end}", state.scroll_offset);
+        assert!((state.cards[&key].center() - at).length() < 0.5, "{:?} was at {at:?}", state.cards[&key]);
+    }
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    g.frame(&mut state, vec![egui::Event::PointerMoved(at), button(true)]);
+    g.frame(&mut state, vec![button(false)]);
+    assert_eq!(state.video_viewer.as_ref().map(|v| v.entry.key.clone()), Some(key), "the card under the pointer opens");
+    state.video_viewer = None;
+    g.frames(&mut state, 2);
+    // Scrolled up and to the end again: the page ends under its last card, nothing left of the note.
+    g.wheel(&mut state, 400.0);
+    g.wheel(&mut state, -100_000.0);
+    assert!(state.scroll_offset < end - 40.0, "ends at {}, with the note at {end}", state.scroll_offset);
+    // At the top nothing is held.
+    assert_eq!((held_under(0.0, 300.0, 80.0), held_under(50.0, -10.0, 80.0), held_under(50.0, 30.0, 80.0), held_under(50.0, 300.0, 80.0)), (0.0, 0.0, 30.0, 80.0));
+}
+
+#[test]
+fn clicking_video_tile_opens_in_app_viewer_and_closing_keeps_scroll_position() {
+    use egui::{Event, Modifiers, PointerButton};
+    let (mut g, mut state) = Tall::new();
 
     // Initial settle + scroll down.
     for _ in 0..8 {
-        run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+        g.frame(&mut state, vec![]);
     }
-    run_frame(
-        &mut state,
-        &mut capture,
-        &mut projects,
+    g.frame(&mut state,
         vec![
             Event::PointerMoved(pos2(400.0, 400.0)),
             Event::MouseWheel {
@@ -1103,11 +1155,9 @@ fn clicking_video_tile_opens_in_app_viewer_and_closing_keeps_scroll_position() {
                 modifiers: Modifiers::NONE,
                 source: egui::MouseWheelSource::Wheel,
             },
-        ],
-        &mut time,
-    );
+        ]);
     for _ in 0..4 {
-        run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+        g.frame(&mut state, vec![]);
     }
     let scrolled = state.scroll_offset;
     assert!(scrolled > 50.0, "gallery should have scrolled down (got {scrolled})");
@@ -1120,39 +1170,24 @@ fn clicking_video_tile_opens_in_app_viewer_and_closing_keeps_scroll_position() {
         .map(|(k, r)| (k.clone(), *r))
         .expect("a visible video card");
     let click_at = visible_card.1.center();
-    run_frame(
-        &mut state,
-        &mut capture,
-        &mut projects,
+    g.frame(&mut state,
         vec![
             Event::PointerMoved(click_at),
             Event::PointerButton { pos: click_at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-        ],
-        &mut time,
-    );
-    run_frame(
-        &mut state,
-        &mut capture,
-        &mut projects,
+        ]);
+    g.frame(&mut state,
         vec![
             Event::PointerMoved(click_at),
             Event::PointerButton { pos: click_at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
-        ],
-        &mut time,
-    );
+        ]);
     assert!(state.video_viewer.is_some(), "clicking a video tile must open the in-app VideoViewer");
     assert!(state.dialog.is_none(), "clicking a video tile must not open the still-photo Dialog");
     assert_eq!(state.video_viewer.as_ref().unwrap().entry.key, visible_card.0);
 
     // Close with Escape and verify scroll position is preserved.
-    run_frame(
-        &mut state,
-        &mut capture,
-        &mut projects,
-        vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
-        &mut time,
-    );
-    run_frame(&mut state, &mut capture, &mut projects, vec![], &mut time);
+    g.frame(&mut state,
+        vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    g.frame(&mut state, vec![]);
     assert!(state.video_viewer.is_none(), "Escape must close the video viewer");
     assert!(
         (state.scroll_offset - scrolled).abs() < 2.0,

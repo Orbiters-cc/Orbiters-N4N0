@@ -16,6 +16,12 @@ pub(super) fn picture_radius(layout: GalleryLayout) -> f32 {
     }
 }
 
+/// What stays empty under the last card where what stood there went, `gone` high: enough for the page not to end above the view's bottom, `short`
+/// of it now. It would move up otherwise, and the cards with it, under the pointer. Scrolled up, it goes.
+pub(super) fn held_under(scrolled: f32, short: f32, gone: f32) -> f32 {
+    if scrolled > 0.5 { short.min(gone).max(0.0) } else { 0.0 }
+}
+
 /// Keep the anchor, which `moved` this far in the list, at its screen coordinate, while leaving normal scrolling and the
 /// top of the feed alone.
 pub(super) fn anchored_scroll_offset(offset: f32, moved: Option<f32>) -> Option<f32> {

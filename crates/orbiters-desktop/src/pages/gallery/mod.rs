@@ -265,6 +265,8 @@ pub struct State {
     /// The topmost picture in view, its place in the list and the [`arrangement::Places`] it has it in.
     scroll_anchor: Option<(String, f32, u64)>,
     scroll_offset: f32,
+    /// How high what stands under the last card was (a note that something could not be loaded, the next page's row), with what is held of it.
+    under_cards: f32,
     layout_width: f32,
     local_dirty: bool,
     /// How many of the feed's are someone else's.

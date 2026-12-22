@@ -615,7 +615,8 @@ impl OrbitVr {
             return;
         }
         self.idle_evicted = true;
-        self.panels.evict_idle_caches(cx.world_status.small || cx.world_status.shown);
+        // The worlds' pictures stay (12 MB at most): a menu opened again shows them in its first frame (batch 1233).
+        self.panels.evict_idle_caches(true);
         self.give_back_hidden(cx.overlay, cx.presenter);
         #[cfg(windows)]
         if let Some((_, gpu)) = self.gpu_sheet.as_mut() {

@@ -565,12 +565,7 @@ impl Panels {
             if self.facts.sheet == Some(Sheet::Pictures) {
                 let mut came = false;
                 for loaded in self.recents.loaded.iter().filter(|r| r.session && !r.has_view && r.asked && r.image.is_none() && !r.world_id.is_empty()) {
-                    if !self.gallery_world_pictures.contains_key(&loaded.world_id) {
-                        if let Some(picture) = worlds.world_thumbnail(&loaded.world_id) {
-                            self.gallery_world_pictures.insert(loaded.world_id.clone(), picture);
-                            came = true;
-                        }
-                    }
+                    came |= picture_now(&mut self.gallery_world_pictures, &loaded.world_id, worlds.world_thumbnail(&loaded.world_id));
                 }
                 if came {
                     if let Some(panel) = self.takeover.as_mut() {
@@ -581,11 +576,7 @@ impl Panels {
             if matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::All)) {
                 let shown = panels::visits_shown(self.facts.gallery_scroll);
                 for visit in self.facts.worlds_visited.iter().skip(shown.start).take(shown.len()) {
-                    if !self.visit_pictures.contains_key(&visit.world_id) {
-                        if let Some(picture) = worlds.world_thumbnail(&visit.world_id) {
-                            self.visit_pictures.insert(visit.world_id.clone(), picture);
-                        }
-                    }
+                    picture_now(&mut self.visit_pictures, &visit.world_id, worlds.world_thumbnail(&visit.world_id));
                 }
             }
             // Shown or not: another tab, the sheet or the menu closed, and what turned on its side panel stops at once, not started again (verify-r15 B2).

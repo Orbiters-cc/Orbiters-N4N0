@@ -37,13 +37,20 @@ pub type Deliver = Arc<dyn Fn(Option<ColorImage>, bool) + Send + Sync>;
 /// answer later from another thread (VRChat's servers through the service).
 pub type Loader = Arc<dyn Fn(&Job, Deliver) + Send + Sync>;
 
-/// The next job for a loader thread: the first with an address, else (not for the thread that `only_addressed`) the first without one.
-fn next_of(queue: &mut VecDeque<Job>, only_addressed: bool) -> Option<Job> {
-    match queue.iter().position(|j| !j.url.is_empty()) {
-        Some(i) => queue.remove(i),
-        None if only_addressed => None,
-        None => queue.pop_front(),
+/// Rows asked for this close to the last one asked are of the same paint: they are the ones on screen.
+const SAME_PAINT: Duration = Duration::from_millis(200);
+
+/// The next job for a loader thread: one with an address before one without (none of those for the thread that `only_addressed`), and
+/// among them the first of the rows on screen (asked for in the last paint) before those scrolled away.
+fn next_of(queue: &mut VecDeque<(Job, Instant)>, only_addressed: bool) -> Option<Job> {
+    let addressed = queue.iter().any(|(j, _)| !j.url.is_empty());
+    if !addressed && only_addressed {
+        return None;
     }
+    let of_these = |j: &Job| j.url.is_empty() != addressed;
+    let last = queue.iter().filter(|(j, _)| of_these(j)).map(|(_, at)| *at).max()?;
+    let i = queue.iter().position(|(j, at)| of_these(j) && last.duration_since(*at) <= SAME_PAINT)?;
+    queue.remove(i).map(|(job, _)| job)
 }
 
 /// Where VRChat says the picture of `user` is, asked through the service with the session of `scope`.
@@ -78,7 +85,8 @@ type Done = Vec<(String, String, Option<ColorImage>, bool)>;
 /// The overlay's faces: asked for by whose and where, read on two threads of their own.
 pub struct Faces {
     known: HashMap<String, Known>,
-    queue: Arc<(Mutex<VecDeque<Job>>, Condvar)>,
+    /// Each with when a paint last asked for it.
+    queue: Arc<(Mutex<VecDeque<(Job, Instant)>>, Condvar)>,
     done: Arc<Mutex<Done>>,
     loader: Option<Loader>,
     stopped: Arc<AtomicBool>,
@@ -211,7 +219,13 @@ impl Faces {
                 k.used = now;
                 match &k.state {
                     State::Ready(image) => return Some((k.version, image.clone())),
-                    State::Loading { interim } => return interim.clone().map(|i| (k.version, i)),
+                    State::Loading { interim } => {
+                        // Still on screen: read before those scrolled away.
+                        if let Some((_, at)) = self.queue.0.locked().iter_mut().find(|(j, _)| j.user == user) {
+                            *at = now;
+                        }
+                        return interim.clone().map(|i| (k.version, i));
+                    }
                     State::Missing { since } if now.duration_since(*since) < AGAIN_AFTER => return None,
                     State::Missing { .. } => {
                         k.state = State::Loading { interim: None };
@@ -239,7 +253,7 @@ impl Faces {
         if ask {
             self.start();
             let (lock, ready) = &*self.queue;
-            lock.locked().push_back(Job { user: user.to_string(), url: url.to_string(), scope: scope.cloned() });
+            lock.locked().push_back((Job { user: user.to_string(), url: url.to_string(), scope: scope.cloned() }, now));
             // Both: the first thread leaves the jobs without an address to the other.
             ready.notify_all();
             self.trim();
@@ -373,8 +387,9 @@ mod tests {
     /// Batch 1233: people without an address (not friends) wait for VRChat one a second; friends' faces do not wait behind them.
     #[test]
     fn friends_faces_do_not_wait_behind_people_without_an_address() {
-        let job = |user: &str, url: &str| Job { user: user.into(), url: url.into(), scope: None };
-        let mut queue: VecDeque<Job> = [job("usr_stranger", ""), job("usr_friend", "u"), job("usr_other", "")].into();
+        let at = Instant::now();
+        let job = |user: &str, url: &str| (Job { user: user.into(), url: url.into(), scope: None }, at);
+        let mut queue: VecDeque<(Job, Instant)> = [job("usr_stranger", ""), job("usr_friend", "u"), job("usr_other", "")].into();
         assert_eq!(next_of(&mut queue, false).unwrap().user, "usr_friend", "an address first");
         assert!(next_of(&mut queue, true).is_none(), "the first thread takes none without an address");
         assert_eq!(next_of(&mut queue, false).unwrap().user, "usr_stranger", "in the order they were asked");
@@ -396,6 +411,16 @@ mod tests {
         assert!(faces.want(None, "usr_1", "").is_none());
         drop(hold);
         wait_for(&mut faces, |f| ["usr_1", "usr_2", "usr_3"].iter().all(|u| f.want(None, u, "").is_some()));
+    }
+
+    /// Batch 1233: a long list scrolled by asks for many; the rows on screen are asked of VRChat first, from the top.
+    #[test]
+    fn the_rows_on_screen_come_before_those_scrolled_away() {
+        let began = Instant::now();
+        let job = |user: &str, after_ms: u64| (Job { user: user.into(), url: String::new(), scope: None }, began + Duration::from_millis(after_ms));
+        let mut queue: VecDeque<(Job, Instant)> = [job("usr_gone1", 0), job("usr_gone2", 1), job("usr_top", 5000), job("usr_under", 5001)].into();
+        let order: Vec<String> = std::iter::from_fn(|| next_of(&mut queue, false)).map(|j| j.user).collect();
+        assert_eq!(order, ["usr_top", "usr_under", "usr_gone1", "usr_gone2"]);
     }
 
     /// A loader that panics ends that face, not the loader: the next face still comes.

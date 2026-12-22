@@ -246,6 +246,24 @@ fn where_the_person_was_is_a_row_for_each_world_the_last_time_first() {
     assert_eq!(visited_worlds(&many, now, &HashMap::new(), None, &|_| panels::VisitStar::None).len(), 120);
 }
 
+/// Batch 1233: a row's picture was asked for once and its number kept, while the set of pictures let go of the ones not asked for lately: after
+/// a look at more worlds than are kept, every previous instance drew a texture that was gone.
+#[test]
+fn a_row_s_picture_is_the_one_there_is_now() {
+    let ctx = egui::Context::default();
+    let load = |n: u8| ctx.load_texture(format!("w{n}"), ColorImage::filled([4, 4], egui::Color32::from_gray(n)), egui::TextureOptions::LINEAR); // i18n: not shown (a test)
+    let mut kept = HashMap::new();
+    let first = load(1);
+    assert!(picture_now(&mut kept, "wrld_a", Some(first.id())));
+    assert!(!picture_now(&mut kept, "wrld_a", Some(first.id())), "the same: nothing to paint");
+    drop(first);
+    assert!(picture_now(&mut kept, "wrld_a", None), "gone: read again, and no dead number meanwhile");
+    assert!(kept.is_empty());
+    let again = load(2);
+    assert!(picture_now(&mut kept, "wrld_a", Some(again.id())));
+    assert_eq!(kept.get("wrld_a"), Some(&again.id()));
+}
+
 #[test]
 fn the_end_of_a_flight_is_said_either_way() {
     assert_eq!(flight_words(None, None).0, "3D picture saved");

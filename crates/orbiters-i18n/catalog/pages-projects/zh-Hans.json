@@ -468,7 +468,7 @@
   "{count} uncommitted change": "{count} 处未提交更改",
   "{count} uncommitted changes": "{count} 处未提交更改",
   "{current} accepts {package} {range} only; {v} works with {wanted}": "{current} 只接受 {package} {range}；{v} 可与 {wanted} 配合",
-  "{day} {month} {year}, {time}": "{year}年{month}{day}日 {time}",
+  "{day} {month} {year}, {time}": "{year}年{month}{day}日, {time}",
   "{disk} has {free} free. Unity opens as usual, but a large import can run out of room: Orbiters looks for at least {gigabytes} GB free.": "{disk} 剩余 {free}。Unity 照常打开，但大型导入可能空间不足：Orbiters 要求至少有 {gigabytes} GB 剩余。",
   "{done} of {total} checked · {files_done} of {files_total}": "已检查 {done} / {total} · {files_done} / {files_total}",
   "{done} of {total} deleted": "已删除 {done} / {total}",

@@ -234,8 +234,9 @@ impl Track {
         if self.passing() {
             unread >= SHORT_URGENT_S && self.inconclusive_opening.is_none_or(|(at, _, _)| now >= at + URGENT_RETRY_S)
         } else {
-            // Spaced as the ordinary checks are: a line whose words cannot be made out does not blink on and on.
-            unread >= URGENT_S && now >= self.retry_after
+            // Spaced as the ordinary checks are: a line whose words cannot be made out does not blink on and on. One read for
+            // a moment only is looked at as soon as a notice: a message in the world that went takes its label along.
+            unread >= if self.short_lived() { SHORT_URGENT_S } else { URGENT_S } && now >= self.retry_after
         }
     }
 

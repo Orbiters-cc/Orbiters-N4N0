@@ -318,3 +318,189 @@ adj	Seasonal	saisonnier/saisonnière	de temporada/de temporada	sazonal/sazonal	�
 adj	Ultimate	<ultime/ultime	definitivo/definitiva	definitivo/definitiva	究極の
 adj	Personal	personnel/personnelle	personal/personal	pessoal/pessoal	個人用
 adj	Audio	audio/audio	de audio/de audio	de áudio/de áudio	オーディオ
+adj	Missing	manquant/manquante	que falta/que falta	ausente/ausente	見つからない
+adj	Synced	synchronisé/synchronisée	sincronizado/sincronizada	sincronizado/sincronizada	同期済みの
+adj	Shared	partagé/partagée	compartido/compartida	compartilhado/compartilhada	共有
+adj	Raw	brut/brute	sin procesar/sin procesar	bruto/bruta	未加工の
+adj	Deleted	supprimé/supprimée	eliminado/eliminada	excluído/excluída	削除済みの
+adj	Removed	retiré/retirée	quitado/quitada	removido/removida	削除済みの
+adj	Created	créé/créée	creado/creada	criado/criada	作成済みの
+adj	Installed	installé/installée	instalado/instalada	instalado/instalada	インストール済みの
+adj	Connected	connecté/connectée	conectado/conectada	conectado/conectada	接続済みの
+adj	Disconnected	déconnecté/déconnectée	desconectado/desconectada	desconectado/desconectada	切断された
+adj	Enabled	activé/activée	activado/activada	ativado/ativada	有効な
+adj	Disabled	désactivé/désactivée	desactivado/desactivada	desativado/desativada	無効な
+adj	Recommended	recommandé/recommandée	recomendado/recomendada	recomendado/recomendada	おすすめの
+adj	Suggested	suggéré/suggérée	sugerido/sugerida	sugerido/sugerida	おすすめの
+adj	Required	requis/requise	obligatorio/obligatoria	obrigatório/obrigatória	必要な
+adj	Completed	terminé/terminée	completado/completada	concluído/concluída	完了した
+adj	Upcoming	à venir/à venir	próximo/próxima	próximo/próxima	今後の
+adj	Additional	supplémentaire/supplémentaire	adicional/adicional	adicional/adicional	追加の
+adj	Primary	principal/principale	principal/principal	principal/principal	メイン
+adj	Secondary	secondaire/secondaire	secundario/secundaria	secundário/secundária	サブ
+adj	Detailed	détaillé/détaillée	detallado/detallada	detalhado/detalhada	詳しい
+adj	Official	officiel/officielle	oficial/oficial	oficial/oficial	公式
+adj	Exclusive	exclusif/exclusive	exclusivo/exclusiva	exclusivo/exclusiva	限定
+adj	International	international/internationale	internacional/internacional	internacional/internacional	国際
+adj	National	national/nationale	nacional/nacional	nacional/nacional	国立
+adj	Regional	régional/régionale	regional/regional	regional/regional	地域の
+adj	Rare	rare/rare	raro/rara	raro/rara	珍しい
+adj	Common	commun/commune	común/común	comum/comum	一般的な
+adj	Legendary	légendaire/légendaire	legendario/legendaria	lendário/lendária	伝説の
+adj	Epic	épique/épique	épico/épica	épico/épica	壮大な
+adj	Complex	complexe/complexe	complejo/compleja	complexo/complexa	複雑な
+adj	Extreme	extrême/extrême	extremo/extrema	extremo/extrema	極限の
+adj	Wireless	sans fil/sans fil	inalámbrico/inalámbrica	sem fio/sem fio	ワイヤレス
+adj	Compatible	compatible/compatible	compatible/compatible	compatível/compatível	対応する
+adj	Valid	valide/valide	válido/válida	válido/válida	有効な
+adj	Invalid	non valide/non valide	no válido/no válida	inválido/inválida	無効な
+adj	Pending	en attente/en attente	pendiente/pendiente	pendente/pendente	保留中の
+adj	Unread	non lu/non lue	sin leer/sin leer	não lido/não lida	未読の
+adj	Verified	vérifié/vérifiée	verificado/verificada	verificado/verificada	認証済みの
+adj	Published	publié/publiée	publicado/publicada	publicado/publicada	公開済みの
+adj	Archived	archivé/archivée	archivado/archivada	arquivado/arquivada	アーカイブ済みの
+adj	Expired	expiré/expirée	caducado/caducada	expirado/expirada	期限切れの
+adj	Cancelled	annulé/annulée	cancelado/cancelada	cancelado/cancelada	キャンセルされた
+adj	Approved	approuvé/approuvée	aprobado/aprobada	aprovado/aprovada	承認済みの
+adj	Rejected	rejeté/rejetée	rechazado/rechazada	rejeitado/rejeitada	却下された
+adj	Whole	entier/entière	entero/entera	inteiro/inteira	全体の
+adj	Angry	en colère/en colère	enfadado/enfadada	bravo/brava	怒った
+adj	Lonely	solitaire/solitaire	solitario/solitaria	solitário/solitária	孤独な
+adj	Friendly	amical/amicale	amistoso/amistosa	amigável/amigável	親切な
+adj	Lazy	paresseux/paresseuse	perezoso/perezosa	preguiçoso/preguiçosa	怠け者の
+adj	Smart	intelligent/intelligente	inteligente/inteligente	inteligente/inteligente	賢い
+adj	Toxic	toxique/toxique	tóxico/tóxica	tóxico/tóxica	有毒な
+adj	Radioactive	radioactif/radioactive	radiactivo/radiactiva	radioativo/radioativa	放射性の
+adj	Suspicious	suspect/suspecte	sospechoso/sospechosa	suspeito/suspeita	怪しい
+adj	Similar	similaire/similaire	similar/similar	semelhante/semelhante	似た
+adj	Related	associé/associée	relacionado/relacionada	relacionado/relacionada	関連する
+adj	Nearby	à proximité/à proximité	cercano/cercana	próximo/próxima	近くの
+adj	Included	inclus/incluse	incluido/incluida	incluído/incluída	付属の
+adj	Blocked	bloqué/bloquée	bloqueado/bloqueada	bloqueado/bloqueada	ブロックした
+adj	Muted	muet/muette	silenciado/silenciada	silenciado/silenciada	ミュートした
+adj	Banned	banni/bannie	expulsado/expulsada	banido/banida	BANされた
+adj	Invited	invité/invitée	invitado/invitada	convidado/convidada	招待された
+adj	Reserved	réservé/réservée	reservado/reservada	reservado/reservada	予約済みの
+adj	Trusted	de confiance/de confiance	de confianza/de confianza	confiável/confiável	信頼できる
+adj	Estimated	estimé/estimée	estimado/estimada	estimado/estimada	推定
+adj	Average	moyen/moyenne	medio/media	médio/média	平均
+adj	Combined	combiné/combinée	combinado/combinada	combinado/combinada	合計の
+adj	Extended	étendu/étendue	ampliado/ampliada	estendido/estendida	拡張
+adj	Reduced	réduit/réduite	reducido/reducida	reduzido/reduzida	減らした
+adj	Improved	amélioré/améliorée	mejorado/mejorada	melhorado/melhorada	改善された
+adj	Updated	mis à jour/mise à jour	actualizado/actualizada	atualizado/atualizada	更新済みの
+adj	Uploaded	mis en ligne/mise en ligne	subido/subida	enviado/enviada	アップロード済みの
+adj	Downloaded	téléchargé/téléchargée	descargado/descargada	baixado/baixada	ダウンロード済みの
+adj	Imported	importé/importée	importado/importada	importado/importada	読み込んだ
+adj	Exported	exporté/exportée	exportado/exportada	exportado/exportada	書き出した
+adj	Recorded	enregistré/enregistrée	grabado/grabada	gravado/gravada	録画した
+adj	Captured	capturé/capturée	capturado/capturada	capturado/capturada	撮影した
+adj	Detected	détecté/détectée	detectado/detectada	detectado/detectada	検出された
+adj	Attached	joint/jointe	adjunto/adjunta	anexado/anexada	添付の
+adj	Assigned	attribué/attribuée	asignado/asignada	atribuído/atribuída	割り当て済みの
+adj	Pinned	épinglé/épinglée	fijado/fijada	fixado/fixada	ピン留めした
+adj	Physical	physique/physique	físico/física	físico/física	物理
+adj	Mechanical	mécanique/mécanique	mecánico/mecánica	mecânico/mecânica	機械式
+adj	Musical	musical/musicale	musical/musical	musical/musical	音楽
+adj	Historical	historique/historique	histórico/histórica	histórico/histórica	歴史的な
+adj	Traditional	traditionnel/traditionnelle	tradicional/tradicional	tradicional/tradicional	伝統的な
+adj	Cultural	culturel/culturelle	cultural/cultural	cultural/cultural	文化
+adj	Scientific	scientifique/scientifique	científico/científica	científico/científica	科学
+adj	Medical	médical/médicale	médico/médica	médico/médica	医療
+adj	Military	militaire/militaire	militar/militar	militar/militar	軍事
+adj	Industrial	industriel/industrielle	industrial/industrial	industrial/industrial	工業
+adj	Tropical	tropical/tropicale	tropical/tropical	tropical/tropical	熱帯の
+adj	Urban	urbain/urbaine	urbano/urbana	urbano/urbana	都市
+adj	Solar	solaire/solaire	solar/solar	solar/solar	太陽
+adj	Lunar	lunaire/lunaire	lunar/lunar	lunar/lunar	月の
+adj	Cosmic	cosmique/cosmique	cósmico/cósmica	cósmico/cósmica	宇宙の
+adj	Magical	magique/magique	mágico/mágica	mágico/mágica	魔法の
+adj	Mysterious	mystérieux/mystérieuse	misterioso/misteriosa	misterioso/misteriosa	謎の
+adj	Sacred	sacré/sacrée	sagrado/sagrada	sagrado/sagrada	神聖な
+adj	Cursed	maudit/maudite	maldito/maldita	amaldiçoado/amaldiçoada	呪われた
+adj	Forbidden	interdit/interdite	prohibido/prohibida	proibido/proibida	禁じられた
+adj	Restricted	restreint/restreinte	restringido/restringida	restrito/restrita	制限付きの
+adj	Infinite	infini/infinie	infinito/infinita	infinito/infinita	無限の
+adj	Endless	sans fin/sans fin	sin fin/sin fin	sem fim/sem fim	終わりのない
+adj	Quick	rapide/rapide	rápido/rápida	rápido/rápida	クイック
+adj	Smooth	fluide/fluide	suave/suave	suave/suave	なめらかな
+adj	Sharp	net/nette	nítido/nítida	nítido/nítida	鋭い
+adj	Flat	plat/plate	plano/plana	plano/plana	平らな
+adj	Round	rond/ronde	redondo/redonda	redondo/redonda	丸い
+adj	Curved	incurvé/incurvée	curvo/curva	curvo/curva	湾曲した
+adj	Straight	droit/droite	recto/recta	reto/reta	まっすぐな
+adj	Dead	mort/morte	muerto/muerta	morto/morta	死んだ
+adj	Silent	silencieux/silencieuse	silencioso/silenciosa	silencioso/silenciosa	静かな
+adj	Comfortable	confortable/confortable	cómodo/cómoda	confortável/confortável	快適な
+adj	Cheap	pas cher/pas chère	barato/barata	barato/barata	安い
+adj	Expensive	cher/chère	caro/cara	caro/cara	高価な
+adj	Tall	<grand/grande	alto/alta	alto/alta	高い
+adj	Nice	<joli/jolie	bonito/bonita	bonito/bonita	素敵な
+adj	Dramatic	spectaculaire/spectaculaire	dramático/dramática	dramático/dramática	劇的な
+adj	Permanent	permanent/permanente	permanente/permanente	permanente/permanente	永久
+adj	Temporary	temporaire/temporaire	temporal/temporal	temporário/temporária	一時的な
+adj	Alternative	<autre/autre	alternativo/alternativa	alternativo/alternativa	別の
+adj	Internal	interne/interne	interno/interna	interno/interna	内部
+adj	External	externe/externe	externo/externa	externo/externa	外部
+adj	Front	avant/avant	delantero/delantera	dianteiro/dianteira	前の
+adj	Rear	arrière/arrière	trasero/trasera	traseiro/traseira	後ろの
+adj	Remote	à distance/à distance	remoto/remota	remoto/remota	リモート
+adj	Legacy	ancien/ancienne	antiguo/antigua	legado/legada	旧
+adj	Broadcast	diffusé/diffusée	emitido/emitida	transmitido/transmitida	配信
+verb	Keep	Garder	Conservar	Manter	を保持
+verb	Crop	Rogner	Recortar	Cortar	を切り抜き
+verb	Resize	Redimensionner	Redimensionar	Redimensionar	のサイズを変更
+act	Flip	Retourner	Voltear	Virar	を反転
+verb	Invert	Inverser	Invertir	Inverter	を反転
+act	Pin	Épingler	Fijar	Fixar	をピン留め
+verb	Unpin	Désépingler	Desfijar	Desafixar	のピン留めを外す
+verb	Manage	Gérer	Administrar	Gerenciar	を管理
+verb	Configure	Configurer	Configurar	Configurar	を設定
+verb	Verify	Vérifier	Verificar	Verificar	を確認
+verb	Repair	Réparer	Reparar	Reparar	を修復
+verb	Fix	Réparer	Arreglar	Corrigir	を直す
+verb	Discard	Abandonner	Descartar	Descartar	を破棄
+verb	Dismiss	Ignorer	Descartar	Dispensar	を閉じる
+verb	Publish	Publier	Publicar	Publicar	を公開
+verb	Approve	Approuver	Aprobar	Aprovar	を承認
+verb	Reject	Rejeter	Rechazar	Rejeitar	を拒否
+verb	Assign	Attribuer	Asignar	Atribuir	を割り当て
+verb	Reconnect	Reconnecter	Reconectar	Reconectar	を再接続
+verb	Recenter	Recentrer	Recentrar	Recentralizar	を中央に戻す
+verb	Reposition	Repositionner	Reposicionar	Reposicionar	の位置を直す
+verb	Calibrate	Calibrer	Calibrar	Calibrar	を調整
+verb	Translate	Traduire	Traducir	Traduzir	を翻訳
+act	Measure	Mesurer	Medir	Medir	を測定
+verb	Compare	Comparer	Comparar	Comparar	を比較
+verb	Duplicate	Dupliquer	Duplicar	Duplicar	を複製
+verb	Merge	Fusionner	Combinar	Mesclar	を結合
+act	Split	Diviser	Dividir	Dividir	を分割
+verb	Attach	Joindre	Adjuntar	Anexar	を添付
+verb	Detach	Détacher	Separar	Desanexar	を取り外す
+verb	Insert	Insérer	Insertar	Inserir	を挿入
+verb	Expand	Développer	Expandir	Expandir	を展開
+verb	Collapse	Réduire	Contraer	Recolher	を折りたたむ
+verb	Minimize	Réduire	Minimizar	Minimizar	を最小化
+verb	Maximize	Agrandir	Maximizar	Maximizar	を最大化
+act	Purchase	Acheter	Comprar	Comprar	を購入
+act	Preview	Prévisualiser	Previsualizar	Pré-visualizar	をプレビュー
+act	Filter	Filtrer	Filtrar	Filtrar	を絞り込む
+verb	Reorder	Réorganiser	Reordenar	Reordenar	を並べ替え
+verb	Mark	Marquer	Marcar	Marcar	をマーク
+verb	Discover	Découvrir	Descubrir	Descobrir	を発見
+verb	Browse	Parcourir	Explorar	Explorar	を見て回る
+verb	Eat	Manger	Comer	Comer	を食べる
+act	Drink	Boire	Beber	Beber	を飲む
+act	Ride	Monter sur	Montar en	Andar em	に乗る
+verb	Catch	Attraper	Atrapar	Pegar	を捕まえる
+verb	Defeat	Vaincre	Derrotar	Derrotar	を倒す
+verb	Shoot	Tirer sur	Disparar a	Atirar em	を撃つ
+verb	Reveal	Révéler	Revelar	Revelar	を見せる
+verb	Simulate	Simuler	Simular	Simular	をシミュレート
+verb	Generate	Générer	Generar	Gerar	を生成
+verb	Unblock	Débloquer	Desbloquear	Desbloquear	のブロックを解除
+verb	Unlink	Dissocier	Desvincular	Desvincular	のリンクを解除
+verb	Prefer	Préférer	Preferir	Preferir	を優先
+act	Focus	Mettre au point	Enfocar	Focar	にピントを合わせる
+verb	Revert	Annuler	Revertir	Reverter	を元に戻す
+act	Limit	Limiter	Limitar	Limitar	を制限

@@ -75,7 +75,8 @@ fn lowered(word: &str) -> String {
 
 fn is_plural_english(word: &str) -> bool {
     matches!(word, "men" | "women" | "feet" | "people" | "teeth" | "mice" | "children" | "leaves")
-        || word.len() > 3 && word.ends_with('s') && !word.ends_with("ss") && !word.ends_with("us") && !word.ends_with("is")
+        || !matches!(word, "christmas" | "xmas" | "lens" | "news" | "physics" | "graphics" | "gas" | "maths" | "darts" | "billiards" | "always")
+            && word.len() > 3 && word.ends_with('s') && !word.ends_with("ss") && !word.ends_with("us") && !word.ends_with("is")
 }
 
 /// The English singulars a plural may come from, the likeliest first.
@@ -145,7 +146,20 @@ created deleted removed invited joined reserved required trending upcoming four 
 automatic ready waiting \
 busy unavailable occupied vacant visible all none any both more less others everyone everybody nobody done finished complete allowed connected \
 disconnected fixed failed loading seated standing inactive angry calm better recommended one two three \
-basic male female optimized experimental english french spanish portuguese japanese chinese korean german russian italian okay you me us and or \
+basic male female scroll drag tap swipe pinch invert inverted reverse flip mirrored ask built-in missing raw expand collapse expanded minimize \
+maximize deselect discard revert restore rename duplicate merge split replace insert attach detach pin unpin pinned archived publish published unpublish \
+pending approved approve reject rejected refuse accepted declined cancelled canceled completed expired expires unread verified verify check outdated supported \
+unsupported compatible incompatible unknown unnamed untitled invalid valid critical running idle standby charging charged discharging listening speaking \
+talking watching wearing typing checking preparing scanning exporting importing sending receiving reconnecting reconnect disconnect pairing paired \
+muted unmuted deafen silent away bind unbound assign wireless wired encrypted secure suspicious subscribe subscribed unsubscribe purchased owned \
+withdraw earn earned spend newest oldest latest recent recently where when who what why how which whose another each every few many several enough almost only \
+exactly quickly slowly often rarely usually already before after during until between around behind nearby wherever anywhere nowhere anytime anything \
+yourself myself cooperative competitive casual chill slippery flammable toxic radioactive hazardous forbidden prohibited nice awesome amazing excellent \
+impossible possible important simple complex extreme insane legendary epic rare common uncommon seasonal exclusive premium official unofficial \
+international national regional discover recycle reply crop trim resize automatically manually fill mix pour shake knock clap breathe stretch bend \
+lean prone crouching sitting ascending descending alphabetical whole main primary secondary additional alternative detailed particular horizontal vertical \
+diagonal parallel hover glide hydrate hungry thirsty tired asleep awake bored excited nervous lonely proud surprised confused friendly brave lazy \
+smart shy rude noisy crowded non-alcoholic uninstalled remaining celebrate wrap troubleshoot repair manage configure customize optimized experimental english french spanish portuguese japanese chinese korean german russian italian okay you me us and or \
 live read write go about general sold attention warning beware like sleeping left right top bottom front tall innocent "; // i18n: not shown (words looked up)
 /// Listed as a quality, and a thing as well.
 const THINGS_TOO: &[&str] = &["orange", "secret"];
@@ -317,8 +331,8 @@ fn determined(small: &str, name: &str, many: bool, l: usize) -> Option<Vec<Strin
         ("my", ES, false) => &["mi "],
         ("my", PT, true) => &["meus ", "minhas "],
         ("my", PT, false) => &["meu ", "minha "],
-        ("your", FR, true) => &["tes "],
-        ("your", FR, false) => &["ton ", "ta "],
+        ("your", FR, true) => &["vos "],
+        ("your", FR, false) => &["votre "],
         ("your", ES, true) => &["tus "],
         ("your", ES, false) => &["tu "],
         ("your", PT, true) => &["seus ", "suas "],
@@ -341,6 +355,20 @@ fn determined(small: &str, name: &str, many: bool, l: usize) -> Option<Vec<Strin
         ("any", FR, false) => &["tout ", "toute "],
         ("any", ES, _) => &["cualquier "],
         ("any", PT, _) => &["qualquer "],
+        ("another", FR, false) => &["un autre ", "une autre "],
+        ("another", ES, false) => &["otro ", "otra "],
+        ("another", PT, false) => &["outro ", "outra "],
+        ("this", FR, false) => if starts_soft(name) { &["cet ", "cette "] } else { &["ce ", "cette "] },
+        ("this", ES, false) => &["este ", "esta "],
+        ("this", PT, false) => &["este ", "esta "],
+        ("these", FR, true) => &["ces "],
+        ("these", ES, true) => &["estos ", "estas "],
+        ("these", PT, true) => &["estes ", "estas "],
+        ("which" | "what", FR, true) => &["quels ", "quelles "],
+        ("which" | "what", FR, false) => &["quel ", "quelle "],
+        ("which" | "what", ES, _) => &["qué "],
+        ("which" | "what", PT, true) => &["quais "],
+        ("which" | "what", PT, false) => &["qual "],
         ("only", ES, _) => &["solo "],
         ("only", PT, _) => &["somente "],
         _ => &[],
@@ -356,6 +384,9 @@ fn determined(small: &str, name: &str, many: bool, l: usize) -> Option<Vec<Strin
             "the" => name.to_owned(),
             "any" => format!("どの{name}でも"),
             "every" | "each" => format!("各{name}"),
+            "another" => format!("別の{name}"),
+            "this" | "these" => format!("この{name}"),
+            "which" | "what" => format!("どの{name}"),
             _ => return None,
         }]);
     }
@@ -440,9 +471,11 @@ fn put_together(text: &str, target: &str, asked: &HashMap<String, Word>) -> Resu
             _ => determined("only", &name, many, l).unwrap_or_default(),
         });
     }
+    // "This World", "Which Door", with a thing of the lists only: "What Happened" is a sentence.
+    let pointing = matches!(a.as_str(), "this" | "these" | "which" | "what") && thing(&b, l).is_some();
     // Little words with no thing in them ("Sit here", "To go", "Look at") are left to the translator.
     const LITTLE: &[&str] = &["here", "there", "up", "down", "in", "out", "me", "us", "you", "it", "to", "at", "by", "of", "with", "for", "and", "or", "is", "are", "now", "again", "all", "this", "that", "yourself", "together", "away", "back", "over", "yet", "anyway", "them", "him", "her", "one", "two", "why", "how", "what", "when", "where", "who", "get", "let", "keep"];
-    if b.len() > 4 && b.ends_with("ly") || LITTLE.contains(&b.as_str()) || LITTLE.contains(&a.as_str()) && a != "all" {
+    if b.len() > 4 && b.ends_with("ly") || LITTLE.contains(&b.as_str()) || LITTLE.contains(&a.as_str()) && a != "all" && !pointing {
         return Ok(Vec::new());
     }
     if a == "not" {
@@ -455,9 +488,13 @@ fn put_together(text: &str, target: &str, asked: &HashMap<String, Word>) -> Resu
             _ => Vec::new(),
         });
     }
-    if matches!(a.as_str(), "no" | "my" | "your" | "our" | "all" | "more" | "the" | "every" | "each" | "any") {
+    if matches!(a.as_str(), "no" | "my" | "your" | "our" | "all" | "more" | "the" | "every" | "each" | "any" | "another") || pointing {
         let name = as_thing(word(second, l, asked)?);
         return Ok(determined(&a, &name, many, l).unwrap_or_default());
+    }
+    // "Door Locked", "Folder Missing": what the thing is.
+    if let (true, Some(state), Some(name)) = (b.ends_with("ed") || b == "missing", ADJECTIVES.get(&b), thing(&a, l)) {
+        return Ok(qualified(state.in_language[l], &name, is_plural_english(&a), l));
     }
     // "Servers Working", "Name Copied": what happens to a thing, not a thing of that name.
     if b.len() > 4 && (b.ends_with("ing") || b.ends_with("ed")) && thing(&b, l).is_none() {
@@ -475,6 +512,16 @@ fn put_together(text: &str, target: &str, asked: &HashMap<String, Word>) -> Resu
             // "New Nova" is a new one; "Blue Nova" is a name.
             Word::Name(name) if matches!(a.as_str(), "new" | "old" | "next" | "previous" | "other") => qualified(quality.in_language[l], &name, many, l),
             Word::Name(_) => Vec::new(),
+        });
+    }
+    if let Some(owner) = a.strip_suffix("'s").filter(|o| !o.is_empty()) {
+        // "Mia's Avatars": whose it is, a name unless the lists have it.
+        let owner_as_written: String = first.trim_start_matches(|c: char| !c.is_alphanumeric()).chars().take(owner.chars().count()).collect();
+        let name = lowered(&as_thing(word(second, l, asked)?));
+        return Ok(match thing(owner, l) {
+            Some(who) => compound(&Word::Translated(who), &Word::Translated(name), is_plural_english(owner), l),
+            None if l == JA => vec![format!("{owner_as_written}の{name}")],
+            None => vec![format!("{name} {}", joined("de", &owner_as_written, l))],
         });
     }
     let (which, name) = (word(first, l, asked)?, word(second, l, asked)?);
@@ -535,6 +582,14 @@ mod tests {
         assert!(ways("Sauna Volume", "fr").contains(&"volume du sauna".to_owned()));
         assert!(ways("Fog Off", "es").contains(&"niebla desactivada".to_owned()));
         assert_eq!(ways("Room 12", "fr"), ["pièce 12"]);
+        assert_eq!(ways("14 Online", "es"), ["14 en línea"]);
+        assert_eq!(ways("Zorbla's Cabin", "fr"), ["cabane de Zorbla"]);
+        assert_eq!(ways("By: Zorbla", "ja"), ["作：Zorbla"]);
+        assert_eq!(ways("Loading Animations", "fr")[1], "Chargement des animations");
+        assert_eq!(ways("Doors Locked", "fr"), ["portes verrouillés", "portes verrouillées"]);
+        assert_eq!(ways("Folder Missing", "es"), ["carpeta que falta"]);
+        assert_eq!(ways("This World", "fr"), ["ce monde", "cette monde"]);
+        assert_eq!(ways("What Happened", "fr"), Vec::<String>::new());
         assert!(ways("Start Button", "fr").iter().all(|w| w.starts_with("bouton")), "a thing, not an order");
         assert_eq!(ways("Sit Here", "fr"), Vec::<String>::new());
     }

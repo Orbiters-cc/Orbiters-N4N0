@@ -703,7 +703,7 @@ Draw	Égalité	Empate	Empate	引き分け
 Round	Manche	Ronda	Rodada	ラウンド
 Rounds	Manches	Rondas	Rodadas	ラウンド
 Turn	Tour	Turno	Turno	ターン
-Your Turn	À toi	Tu turno	Sua vez	あなたの番
+Your Turn	À vous	Tu turno	Sua vez	あなたの番
 Team	Équipe	Equipo	Equipe	チーム
 Teams	Équipes	Equipos	Equipes	チーム
 Red Team	Équipe rouge	Equipo rojo	Equipe vermelha	赤チーム
@@ -2443,7 +2443,7 @@ Live Now	En direct	En directo	Ao vivo agora	配信中
 Watch Party	Visionnage en groupe	Ver en grupo	Sessão em grupo	同時視聴
 View On	Voir sur	Ver en	Ver em	表示先
 Add To	Ajouter à	Añadir a	Adicionar a	追加先
-You	Toi	Tú	Você	あなた
+You	Vous	Tú	Você	あなた
 Me	Moi	Yo	Eu	自分
 Us	Nous	Nosotros	Nós	私たち
 And	Et	Y	E	と
@@ -2459,3 +2459,1196 @@ Ultimate	Ultime	Definitivo	Definitivo	究極
 Murder	Meurtre	Asesinato	Assassinato	殺人
 Chamber	Chambre	Cámara	Câmara	部屋
 Launch Pad	Aire de lancement	Plataforma de lanzamiento	Plataforma de lançamento	発射台
+Santa	Père Noël	Papá Noel	Papai Noel	サンタ
+Zoom In	Zoom avant	Acercar	Aumentar zoom	ズームイン
+Zoom Out	Zoom arrière	Alejar	Diminuir zoom	ズームアウト
+Start Over	Recommencer	Empezar de nuevo	Recomeçar	最初からやり直す
+Go On	Continuer	Continuar	Continuar	続ける
+Hold Still	Ne bougez pas	No te muevas	Não se mexa	動かないで
+Stay Still	Ne bougez pas	No te muevas	Não se mexa	動かないで
+Take Back	Reprendre	Recuperar	Pegar de volta	取り戻す
+Built In	Intégré	Integrado	Integrado	内蔵
+Built-in	Intégré	Integrado	Integrado	内蔵
+Time Spent	Temps passé	Tiempo dedicado	Tempo gasto	経過時間
+Time Left	Temps restant	Tiempo restante	Tempo restante	残り時間
+Time Remaining	Temps restant	Tiempo restante	Tempo restante	残り時間
+Remaining	Restant	Restante	Restante	残り
+Live Only	En direct uniquement	Solo en directo	Somente ao vivo	ライブのみ
+Sound Off	Son désactivé	Sonido desactivado	Som desligado	サウンド オフ
+Sound On	Son activé	Sonido activado	Som ligado	サウンド オン
+Set Up	Configurer	Configurar	Configurar	セットアップ
+Shut Down	Éteindre	Apagar	Desligar	シャットダウン
+Power Off	Éteindre	Apagar	Desligar	電源オフ
+Power On	Allumer	Encender	Ligar	電源オン
+Switch On	Allumer	Encender	Ligar	オンにする
+Switch Off	Éteindre	Apagar	Desligar	オフにする
+Log In	Se connecter	Iniciar sesión	Entrar	ログイン
+Log Out	Se déconnecter	Cerrar sesión	Sair	ログアウト
+Sign Out	Se déconnecter	Cerrar sesión	Sair	サインアウト
+Opt In	Participer	Participar	Participar	参加する
+Opt Out	Ne pas participer	No participar	Não participar	参加しない
+Scroll	Défiler	Desplazar	Rolar	スクロール
+Scroll Down	Défiler vers le bas	Desplazar hacia abajo	Rolar para baixo	下にスクロール
+Scroll Up	Défiler vers le haut	Desplazar hacia arriba	Rolar para cima	上にスクロール
+Scrolling	Défilement	Desplazamiento	Rolagem	スクロール
+Drag	Faire glisser	Arrastrar	Arrastar	ドラッグ
+Tap	Toucher	Tocar	Tocar	タップ
+Tap Here	Touchez ici	Toca aquí	Toque aqui	ここをタップ
+Swipe	Balayer	Deslizar	Deslizar	スワイプ
+Pinch	Pincer	Pellizcar	Pinçar	つまむ
+Double Tap	Double appui	Doble toque	Toque duplo	ダブルタップ
+Double Click	Double clic	Doble clic	Clique duplo	ダブルクリック
+Long Press	Appui long	Pulsación larga	Pressionar e segurar	長押し
+Kill	Tuer	Matar	Matar	キル
+Kills	Éliminations	Bajas	Abates	キル数
+Deaths	Morts	Muertes	Mortes	デス数
+Assists	Assistances	Asistencias	Assistências	アシスト
+Invert	Inverser	Invertir	Inverter	反転
+Inverted	Inversé	Invertido	Invertido	反転
+Reverse	Inverser	Invertir	Inverter	逆
+Flip	Retourner	Voltear	Virar	反転
+Mirrored	En miroir	Reflejado	Espelhado	鏡像
+Ask	Demander	Preguntar	Perguntar	尋ねる
+Ask Me	Demandez-moi	Pregúntame	Pergunte-me	聞いてね
+Bleed	Débordement	Desbordamiento	Vazamento	にじみ
+Bleeding	Saignement	Sangrado	Sangramento	出血
+Cache	Cache	Caché	Cache	キャッシュ
+Caches	Caches	Cachés	Caches	キャッシュ
+Clear Cache	Vider le cache	Borrar la caché	Limpar cache	キャッシュを消去
+Uninstalled	Désinstallé	Desinstalado	Desinstalado	アンインストール済み
+Framing	Cadrage	Encuadre	Enquadramento	構図
+Framerate	Fréquence d'images	Frecuencia de imagen	Taxa de quadros	フレームレート
+Foreground	Premier plan	Primer plano	Primeiro plano	前景
+Keyframe	Image clé	Fotograma clave	Quadro-chave	キーフレーム
+Keyframes	Images clés	Fotogramas clave	Quadros-chave	キーフレーム
+Rest	Repos	Descanso	Descanso	休憩
+Missing	Manquant	Falta	Faltando	不足
+Raw	Brut	Sin procesar	Bruto	未加工
+Suggestion	Suggestion	Sugerencia	Sugestão	提案
+Suggestions	Suggestions	Sugerencias	Sugestões	提案
+Interface	Interface	Interfaz	Interface	インターフェース
+User Interface	Interface utilisateur	Interfaz de usuario	Interface do usuário	ユーザーインターフェース
+Accent	Accent	Acento	Destaque	アクセント
+Appearance	Apparence	Apariencia	Aparência	外観
+Portrait	Portrait	Retrato	Retrato	縦向き
+Landscape	Paysage	Paisaje	Paisagem	横向き
+Always On	Toujours activé	Siempre activado	Sempre ligado	常にオン
+Always Off	Toujours désactivé	Siempre desactivado	Sempre desligado	常にオフ
+Always Visible	Toujours visible	Siempre visible	Sempre visível	常に表示
+Always Show	Toujours afficher	Mostrar siempre	Mostrar sempre	常に表示
+Never Show	Ne jamais afficher	No mostrar nunca	Nunca mostrar	表示しない
+Always Allow	Toujours autoriser	Permitir siempre	Permitir sempre	常に許可
+Always Ask	Toujours demander	Preguntar siempre	Perguntar sempre	常に確認
+Dismiss All	Tout ignorer	Descartar todo	Dispensar tudo	すべて閉じる
+Mark All	Tout marquer	Marcar todo	Marcar tudo	すべてマーク
+Mark as Read	Marquer comme lu	Marcar como leído	Marcar como lida	既読にする
+Save As	Enregistrer sous	Guardar como	Salvar como	名前を付けて保存
+Save All	Tout enregistrer	Guardar todo	Salvar tudo	すべて保存
+Load All	Tout charger	Cargar todo	Carregar tudo	すべて読み込む
+Copy All	Tout copier	Copiar todo	Copiar tudo	すべてコピー
+Expand	Développer	Expandir	Expandir	展開
+Expand All	Tout développer	Expandir todo	Expandir tudo	すべて展開
+Collapse	Réduire	Contraer	Recolher	折りたたむ
+Collapse All	Tout réduire	Contraer todo	Recolher tudo	すべて折りたたむ
+Expanded	Développé	Expandido	Expandido	展開
+Minimize	Réduire	Minimizar	Minimizar	最小化
+Maximize	Agrandir	Maximizar	Maximizar	最大化
+Deselect	Désélectionner	Deseleccionar	Desmarcar	選択解除
+Deselect All	Tout désélectionner	Deseleccionar todo	Desmarcar tudo	すべて選択解除
+Select None	Ne rien sélectionner	No seleccionar nada	Não selecionar nada	選択なし
+Discard	Abandonner	Descartar	Descartar	破棄
+Discard Changes	Abandonner les modifications	Descartar cambios	Descartar alterações	変更を破棄
+Unsaved Changes	Modifications non enregistrées	Cambios sin guardar	Alterações não salvas	未保存の変更
+Revert	Rétablir	Revertir	Reverter	元に戻す
+Restore	Restaurer	Restaurar	Restaurar	復元
+Restore Defaults	Rétablir les valeurs par défaut	Restaurar valores predeterminados	Restaurar padrões	初期設定に戻す
+Reset to Default	Réinitialiser par défaut	Restablecer valores predeterminados	Restaurar padrão	初期設定に戻す
+Defaults	Valeurs par défaut	Valores predeterminados	Padrões	初期設定
+Factory Reset	Réinitialisation d'usine	Restablecimiento de fábrica	Redefinição de fábrica	工場出荷時に戻す
+Backup	Sauvegarde	Copia de seguridad	Backup	バックアップ
+Backups	Sauvegardes	Copias de seguridad	Backups	バックアップ
+Back Up	Sauvegarder	Hacer copia de seguridad	Fazer backup	バックアップ
+Rename	Renommer	Cambiar nombre	Renomear	名前を変更
+Duplicate	Dupliquer	Duplicar	Duplicar	複製
+Merge	Fusionner	Combinar	Mesclar	結合
+Split	Diviser	Dividir	Dividir	分割
+Replace	Remplacer	Reemplazar	Substituir	置き換え
+Replace All	Tout remplacer	Reemplazar todo	Substituir tudo	すべて置き換え
+Insert	Insérer	Insertar	Inserir	挿入
+Attach	Joindre	Adjuntar	Anexar	添付
+Attachment	Pièce jointe	Archivo adjunto	Anexo	添付ファイル
+Attachments	Pièces jointes	Archivos adjuntos	Anexos	添付ファイル
+Detach	Détacher	Separar	Desanexar	取り外す
+Pin	Épingler	Fijar	Fixar	ピン留め
+Unpin	Désépingler	Dejar de fijar	Desafixar	ピン留めを外す
+Pinned	Épinglé	Fijado	Fixado	ピン留め済み
+Archive	Archiver	Archivar	Arquivar	アーカイブ
+Archived	Archivé	Archivado	Arquivado	アーカイブ済み
+Publish	Publier	Publicar	Publicar	公開
+Published	Publié	Publicado	Publicado	公開済み
+Unpublish	Dépublier	Retirar publicación	Cancelar publicação	公開を取り消す
+Draft	Brouillon	Borrador	Rascunho	下書き
+Drafts	Brouillons	Borradores	Rascunhos	下書き
+Pending	En attente	Pendiente	Pendente	保留中
+Approved	Approuvé	Aprobado	Aprovado	承認済み
+Approve	Approuver	Aprobar	Aprovar	承認
+Reject	Rejeter	Rechazar	Rejeitar	拒否
+Rejected	Rejeté	Rechazado	Rejeitado	却下
+Refuse	Refuser	Rechazar	Recusar	拒否
+Accepted	Accepté	Aceptado	Aceito	承認済み
+Declined	Refusé	Rechazado	Recusado	拒否済み
+Cancelled	Annulé	Cancelado	Cancelado	キャンセル済み
+Canceled	Annulé	Cancelado	Cancelado	キャンセル済み
+Completed	Terminé	Completado	Concluído	完了
+Expired	Expiré	Caducado	Expirado	期限切れ
+Expires	Expire	Caduca	Expira	有効期限
+Unread	Non lu	Sin leer	Não lida	未読
+Verified	Vérifié	Verificado	Verificado	認証済み
+Verify	Vérifier	Verificar	Verificar	確認
+Verification	Vérification	Verificación	Verificação	認証
+Check	Vérifier	Comprobar	Verificar	確認
+Check Now	Vérifier maintenant	Comprobar ahora	Verificar agora	今すぐ確認
+Check for Updates	Rechercher des mises à jour	Buscar actualizaciones	Verificar atualizações	アップデートを確認
+Update Now	Mettre à jour maintenant	Actualizar ahora	Atualizar agora	今すぐ更新
+Update Available	Mise à jour disponible	Actualización disponible	Atualização disponível	更新があります
+Up to Date	À jour	Actualizado	Atualizado	最新
+Out of Date	Obsolète	Desactualizado	Desatualizado	古いバージョン
+Outdated	Obsolète	Desactualizado	Desatualizado	古いバージョン
+Not Now	Pas maintenant	Ahora no	Agora não	後で
+Maybe Later	Plus tard	Quizás más tarde	Talvez depois	また後で
+Remind Me Later	Me le rappeler plus tard	Recordármelo más tarde	Lembrar mais tarde	後で通知
+Got It	Compris	Entendido	Entendi	了解
+I Agree	J'accepte	Acepto	Concordo	同意します
+I Understand	J'ai compris	Entiendo	Entendi	わかりました
+Are You Sure	Êtes-vous sûr	¿Estás seguro	Tem certeza	よろしいですか
+None Now	Aucun pour l'instant	Ninguno por ahora	Nenhum agora	今はなし
+Not Available	Non disponible	No disponible	Indisponível	利用できません
+Not Found	Introuvable	No encontrado	Não encontrado	見つかりません
+Not Connected	Non connecté	No conectado	Não conectado	未接続
+Not Installed	Non installé	No instalado	Não instalado	未インストール
+Not Supported	Non pris en charge	No compatible	Não compatível	非対応
+Not Set	Non défini	Sin definir	Não definido	未設定
+Not Running	Arrêté	Detenido	Parado	停止中
+Not Allowed	Non autorisé	No permitido	Não permitido	禁止
+Not Enough	Pas assez	No es suficiente	Insuficiente	不足
+No Results	Aucun résultat	Sin resultados	Nenhum resultado	結果なし
+No Data	Aucune donnée	Sin datos	Sem dados	データなし
+No Signal	Pas de signal	Sin señal	Sem sinal	信号なし
+No Limit	Sans limite	Sin límite	Sem limite	制限なし
+No Access	Accès interdit	Sin acceso	Sem acesso	立入禁止
+No Exit	Sans issue	Sin salida	Sem saída	出口なし
+No Entrance	Entrée interdite	Prohibida la entrada	Entrada proibida	進入禁止
+No Avatars	Aucun avatar	Sin avatares	Sem avatares	アバターなし
+Supported	Pris en charge	Compatible	Compatível	対応
+Unsupported	Non pris en charge	No compatible	Incompatível	非対応
+Compatible	Compatible	Compatible	Compatível	対応
+Incompatible	Incompatible	Incompatible	Incompatível	非対応
+Compatibility	Compatibilité	Compatibilidad	Compatibilidade	互換性
+Unknown	Inconnu	Desconocido	Desconhecido	不明
+Unnamed	Sans nom	Sin nombre	Sem nome	名前なし
+Untitled	Sans titre	Sin título	Sem título	無題
+Invalid	Non valide	No válido	Inválido	無効
+Valid	Valide	Válido	Válido	有効
+Failure	Échec	Fallo	Falha	失敗
+Critical	Critique	Crítico	Crítico	重大
+Conflict	Conflit	Conflicto	Conflito	競合
+Conflicts	Conflits	Conflictos	Conflitos	競合
+In Progress	En cours	En curso	Em andamento	進行中
+Progress	Progression	Progreso	Progresso	進捗
+Idle	Inactif	Inactivo	Ocioso	待機中
+Standby	Veille	En espera	Em espera	スタンバイ
+Charging	En charge	Cargando	Carregando	充電中
+Charged	Chargé	Cargado	Carregado	充電完了
+Battery Low	Batterie faible	Batería baja	Bateria fraca	バッテリー残量低下
+Low Battery	Batterie faible	Batería baja	Bateria fraca	バッテリー残量低下
+Discharging	En décharge	Descargando batería	Descarregando	放電中
+Listening	À l'écoute	Escuchando	Ouvindo	聞いています
+Speaking	Parle	Hablando	Falando	発言中
+Talking	Parle	Hablando	Falando	会話中
+Watching	Regarde	Viendo	Assistindo	視聴中
+Wearing	Porté	Puesto	Vestindo	着用中
+Typing	Écrit	Escribiendo	Digitando	入力中
+Editing	Modification	Edición	Edição	編集
+Opening It	Ouverture	Abriendo	Abrindo	開いています
+Checking	Vérification	Comprobando	Verificando	確認中
+Preparing	Préparation	Preparando	Preparando	準備中
+Scanning	Analyse	Escaneando	Escaneando	スキャン中
+Exporting	Exportation	Exportando	Exportando	書き出し中
+Importing	Importation	Importando	Importando	読み込み中
+Sending	Envoi	Enviando	Enviando	送信中
+Receiving	Réception	Recibiendo	Recebendo	受信中
+Reconnecting	Reconnexion	Reconectando	Reconectando	再接続中
+Reconnect	Se reconnecter	Reconectar	Reconectar	再接続
+Disconnect	Déconnecter	Desconectar	Desconectar	切断
+Pairing	Association	Emparejamiento	Pareamento	ペアリング
+Paired	Associé	Emparejado	Pareado	ペアリング済み
+Pair Device	Associer un appareil	Emparejar dispositivo	Parear dispositivo	デバイスをペアリング
+Devices	Appareils	Dispositivos	Dispositivos	デバイス
+Hardware	Matériel	Hardware	Hardware	ハードウェア
+Software	Logiciel	Software	Software	ソフトウェア
+Driver Version	Version du pilote	Versión del controlador	Versão do driver	ドライバーのバージョン
+Firmware	Micrologiciel	Firmware	Firmware	ファームウェア
+Processor	Processeur	Procesador	Processador	プロセッサ
+Graphics Card	Carte graphique	Tarjeta gráfica	Placa de vídeo	グラフィックカード
+Hard Drive	Disque dur	Disco duro	Disco rígido	ハードディスク
+Disk	Disque	Disco	Disco	ディスク
+Disk Space	Espace disque	Espacio en disco	Espaço em disco	ディスク容量
+Usage	Utilisation	Uso	Uso	使用量
+Statistics	Statistiques	Estadísticas	Estatísticas	統計
+Stats	Statistiques	Estadísticas	Estatísticas	統計
+Parameter	Paramètre	Parámetro	Parâmetro	パラメーター
+Parameters	Paramètres	Parámetros	Parâmetros	パラメーター
+Property	Propriété	Propiedad	Propriedade	プロパティ
+Properties	Propriétés	Propiedades	Propriedades	プロパティ
+Attribute	Attribut	Atributo	Atributo	属性
+Variable	Variable	Variable	Variável	変数
+Label	Étiquette	Etiqueta	Rótulo	ラベル
+Source	Source	Fuente	Fonte	ソース
+Sources	Sources	Fuentes	Fontes	ソース
+Destination	Destination	Destino	Destino	目的地
+Format	Format	Formato	Formato	形式
+Bitrate	Débit	Tasa de bits	Taxa de bits	ビットレート
+Codec	Codec	Códec	Codec	コーデック
+Encoder	Encodeur	Codificador	Codificador	エンコーダー
+Frequency	Fréquence	Frecuencia	Frequência	周波数
+Refresh Rate	Fréquence d'actualisation	Frecuencia de actualización	Taxa de atualização	リフレッシュレート
+Rate	Taux	Tasa	Taxa	レート
+Render Resolution	Résolution de rendu	Resolución de renderizado	Resolução de renderização	レンダリング解像度
+Rendering	Rendu	Renderizado	Renderização	レンダリング
+Render	Rendu	Renderizar	Renderizar	レンダリング
+Render Scale	Échelle de rendu	Escala de renderizado	Escala de renderização	レンダースケール
+Aspect Ratio	Format d'image	Relación de aspecto	Proporção da tela	アスペクト比
+Orientation	Orientation	Orientación	Orientação	向き
+Alignment	Alignement	Alineación	Alinhamento	配置
+Align	Aligner	Alinear	Alinhar	揃える
+Offset	Décalage	Desplazamiento	Deslocamento	オフセット
+Margin	Marge	Margen	Margem	余白
+Spacing	Espacement	Espaciado	Espaçamento	間隔
+Curvature	Courbure	Curvatura	Curvatura	曲率
+Curve	Courbe	Curva	Curva	曲線
+Threshold	Seuil	Umbral	Limiar	しきい値
+Gain	Gain	Ganancia	Ganho	ゲイン
+Balance	Équilibre	Balance	Equilíbrio	バランス
+Mono	Mono	Mono	Mono	モノラル
+Stereo	Stéréo	Estéreo	Estéreo	ステレオ
+Surround	Ambiophonique	Envolvente	Surround	サラウンド
+Equalizer	Égaliseur	Ecualizador	Equalizador	イコライザー
+Noise Suppression	Suppression du bruit	Supresión de ruido	Supressão de ruído	ノイズ抑制
+Noise Reduction	Réduction du bruit	Reducción de ruido	Redução de ruído	ノイズ低減
+Echo Cancellation	Annulation de l'écho	Cancelación de eco	Cancelamento de eco	エコーキャンセル
+Push to Talk	Appuyer pour parler	Pulsar para hablar	Apertar para falar	プッシュトゥトーク
+Voice Chat	Chat vocal	Chat de voz	Chat de voz	ボイスチャット
+Voice Volume	Volume des voix	Volumen de voz	Volume da voz	音声の音量
+Master Volume	Volume principal	Volumen principal	Volume principal	全体の音量
+Game Volume	Volume du jeu	Volumen del juego	Volume do jogo	ゲームの音量
+Input Device	Périphérique d'entrée	Dispositivo de entrada	Dispositivo de entrada	入力デバイス
+Output Device	Périphérique de sortie	Dispositivo de salida	Dispositivo de saída	出力デバイス
+Muted	Muet	Silenciado	Silenciado	ミュート中
+Unmuted	Son activé	Con sonido	Com som	ミュート解除
+Deafen	Couper le son	Ensordecer	Ensurdecer	スピーカーミュート
+Silent	Silencieux	Silencioso	Silencioso	サイレント
+Do Not Disturb	Ne pas déranger	No molestar	Não perturbe	おやすみモード
+Away	Absent	Ausente	Ausente	離席中
+Notification	Notification	Notificación	Notificação	通知
+Sound Notifications	Notifications sonores	Notificaciones sonoras	Notificações sonoras	サウンド通知
+Reminder	Rappel	Recordatorio	Lembrete	リマインダー
+Reminders	Rappels	Recordatorios	Lembretes	リマインダー
+Alert	Alerte	Alerta	Alerta	警告
+Alerts	Alertes	Alertas	Alertas	警告
+Shortcut	Raccourci	Atajo	Atalho	ショートカット
+Shortcuts	Raccourcis	Atajos	Atalhos	ショートカット
+Hotkey	Raccourci clavier	Tecla rápida	Tecla de atalho	ホットキー
+Hotkeys	Raccourcis clavier	Teclas rápidas	Teclas de atalho	ホットキー
+Keyboard Shortcuts	Raccourcis clavier	Atajos de teclado	Atalhos do teclado	キーボードショートカット
+Binding	Affectation	Asignación	Atribuição	割り当て
+Bindings	Affectations	Asignaciones	Atribuições	割り当て
+Key Bindings	Affectation des touches	Asignación de teclas	Atribuição de teclas	キー割り当て
+Bind	Affecter	Asignar	Atribuir	割り当てる
+Unbound	Non affecté	Sin asignar	Sem atribuição	未割り当て
+Assign	Attribuer	Asignar	Atribuir	割り当てる
+Trackpad	Pavé tactile	Panel táctil	Trackpad	トラックパッド
+Touchpad	Pavé tactile	Panel táctil	Touchpad	タッチパッド
+Thumbstick	Stick	Joystick	Analógico	スティック
+Left Stick	Stick gauche	Joystick izquierdo	Analógico esquerdo	左スティック
+Right Stick	Stick droit	Joystick derecho	Analógico direito	右スティック
+Left Trigger	Gâchette gauche	Gatillo izquierdo	Gatilho esquerdo	左トリガー
+Right Trigger	Gâchette droite	Gatillo derecho	Gatilho direito	右トリガー
+Left Click	Clic gauche	Clic izquierdo	Clique esquerdo	左クリック
+Right Click	Clic droit	Clic derecho	Clique direito	右クリック
+Gamepad	Manette	Mando	Controle	ゲームパッド
+Dead Zone	Zone morte	Zona muerta	Zona morta	デッドゾーン
+Deadzone	Zone morte	Zona muerta	Zona morta	デッドゾーン
+Haptic Feedback	Retour haptique	Respuesta háptica	Resposta tátil	触覚フィードバック
+Play Area	Zone de jeu	Zona de juego	Área de jogo	プレイエリア
+Play Space	Espace de jeu	Espacio de juego	Espaço de jogo	プレイスペース
+Play Time	Temps de jeu	Tiempo de juego	Tempo de jogo	プレイ時間
+Room Setup	Configuration de la pièce	Configuración de la habitación	Configuração do ambiente	ルームセットアップ
+Room Scale	À l'échelle de la pièce	A escala de habitación	Escala de sala	ルームスケール
+Floor Height	Hauteur du sol	Altura del suelo	Altura do chão	床の高さ
+Boundary	Limite	Límite	Limite	境界
+Boundaries	Limites	Límites	Limites	境界
+Bounds	Limites	Límites	Limites	範囲
+Guardian	Gardien	Guardián	Guardião	ガーディアン
+Recenter	Recentrer	Recentrar	Recentralizar	中央に戻す
+Reposition	Repositionner	Reposicionar	Reposicionar	位置を直す
+Passthrough	Vue extérieure	Visión exterior	Visão externa	パススルー
+Virtual Reality	Réalité virtuelle	Realidad virtual	Realidade virtual	バーチャルリアリティ
+Overlay	Superposition	Superposición	Sobreposição	オーバーレイ
+Overlays	Superpositions	Superposiciones	Sobreposições	オーバーレイ
+Dashboard	Tableau de bord	Panel de control	Painel	ダッシュボード
+Desktop	Bureau	Escritorio	Área de trabalho	デスクトップ
+Taskbar	Barre des tâches	Barra de tareas	Barra de tarefas	タスクバー
+Toolbar	Barre d'outils	Barra de herramientas	Barra de ferramentas	ツールバー
+Sidebar	Barre latérale	Barra lateral	Barra lateral	サイドバー
+Status Bar	Barre d'état	Barra de estado	Barra de status	ステータスバー
+Progress Bar	Barre de progression	Barra de progreso	Barra de progresso	進行状況バー
+Search Bar	Barre de recherche	Barra de búsqueda	Barra de pesquisa	検索バー
+Tab	Onglet	Pestaña	Aba	タブ
+Tabs	Onglets	Pestañas	Abas	タブ
+New Tab	Nouvel onglet	Nueva pestaña	Nova aba	新しいタブ
+Checkbox	Case à cocher	Casilla	Caixa de seleção	チェックボックス
+Slider	Curseur	Control deslizante	Controle deslizante	スライダー
+Tooltip	Info-bulle	Descripción emergente	Dica	ツールチップ
+Tooltips	Info-bulles	Descripciones emergentes	Dicas	ツールチップ
+Popup	Fenêtre contextuelle	Ventana emergente	Pop-up	ポップアップ
+Dialog	Boîte de dialogue	Cuadro de diálogo	Caixa de diálogo	ダイアログ
+Wallpaper	Fond d'écran	Fondo de pantalla	Papel de parede	壁紙
+Screensaver	Économiseur d'écran	Salvapantallas	Protetor de tela	スクリーンセーバー
+Clipboard	Presse-papiers	Portapapeles	Área de transferência	クリップボード
+Application	Application	Aplicación	Aplicativo	アプリケーション
+Applications	Applications	Aplicaciones	Aplicativos	アプリケーション
+App	Application	Aplicación	Aplicativo	アプリ
+Apps	Applications	Aplicaciones	Aplicativos	アプリ
+Add-on	Module complémentaire	Complemento	Complemento	アドオン
+Add-ons	Modules complémentaires	Complementos	Complementos	アドオン
+Extension	Extension	Extensión	Extensão	拡張機能
+Extensions	Extensions	Extensiones	Extensões	拡張機能
+Plugin	Module	Complemento	Plugin	プラグイン
+Plugins	Modules	Complementos	Plugins	プラグイン
+Package	Paquet	Paquete	Pacote	パッケージ
+Packages	Paquets	Paquetes	Pacotes	パッケージ
+Asset	Ressource	Recurso	Recurso	アセット
+Assets	Ressources	Recursos	Recursos	アセット
+Library Folder	Dossier de bibliothèque	Carpeta de biblioteca	Pasta da biblioteca	ライブラリフォルダー
+Database	Base de données	Base de datos	Banco de dados	データベース
+Data	Données	Datos	Dados	データ
+Log	Journal	Registro	Registro	ログ
+Logs	Journaux	Registros	Registros	ログ
+Diagnostics	Diagnostic	Diagnóstico	Diagnóstico	診断
+Troubleshooting	Dépannage	Solución de problemas	Solução de problemas	トラブルシューティング
+Troubleshoot	Dépanner	Solucionar problemas	Solucionar problemas	トラブルシューティング
+Repair	Réparer	Reparar	Reparar	修復
+Maintenance	Maintenance	Mantenimiento	Manutenção	メンテナンス
+Administrator	Administrateur	Administrador	Administrador	管理者
+Management	Gestion	Gestión	Gerenciamento	管理
+Manage	Gérer	Administrar	Gerenciar	管理
+Configure	Configurer	Configurar	Configurar	設定する
+Customize	Personnaliser	Personalizar	Personalizar	カスタマイズ
+Customization	Personnalisation	Personalización	Personalização	カスタマイズ
+Accessibility	Accessibilité	Accesibilidad	Acessibilidade	アクセシビリティ
+Comfort	Confort	Comodidad	Conforto	快適さ
+Comfort Mode	Mode confort	Modo de comodidad	Modo de conforto	快適モード
+Developer Mode	Mode développeur	Modo de desarrollador	Modo de desenvolvedor	開発者モード
+Safe Mode	Mode sans échec	Modo seguro	Modo de segurança	セーフモード
+Debug	Débogage	Depuración	Depuração	デバッグ
+Wireless	Sans fil	Inalámbrico	Sem fio	ワイヤレス
+Wired	Filaire	Con cable	Com fio	有線
+Network Speed	Vitesse du réseau	Velocidad de la red	Velocidade da rede	ネットワーク速度
+Bandwidth	Bande passante	Ancho de banda	Largura de banda	帯域幅
+Encrypted	Chiffré	Cifrado	Criptografado	暗号化済み
+Secure	Sécurisé	Seguro	Seguro	安全
+Suspicious	Suspect	Sospechoso	Suspeito	不審
+Harassment	Harcèlement	Acoso	Assédio	嫌がらせ
+Spam	Spam	Spam	Spam	スパム
+Appeal	Contestation	Apelación	Apelação	異議申し立て
+Consent	Consentement	Consentimiento	Consentimento	同意
+Agreement	Accord	Acuerdo	Acordo	同意書
+Terms of Service	Conditions d'utilisation	Términos del servicio	Termos de serviço	利用規約
+Privacy Policy	Politique de confidentialité	Política de privacidad	Política de privacidade	プライバシーポリシー
+Subscribe	S'abonner	Suscribirse	Inscrever-se	登録
+Subscribed	Abonné	Suscrito	Inscrito	登録済み
+Unsubscribe	Se désabonner	Cancelar suscripción	Cancelar inscrição	登録解除
+Subscription	Abonnement	Suscripción	Assinatura	サブスクリプション
+Subscriptions	Abonnements	Suscripciones	Assinaturas	サブスクリプション
+Subscriber	Abonné	Suscriptor	Inscrito	登録者
+Subscribers	Abonnés	Suscriptores	Inscritos	登録者
+Membership	Adhésion	Membresía	Assinatura	メンバーシップ
+Purchase	Achat	Compra	Compra	購入
+Purchases	Achats	Compras	Compras	購入履歴
+Purchased	Acheté	Comprado	Comprado	購入済み
+Owned	Possédé	En propiedad	Adquirido	所有済み
+Refund	Remboursement	Reembolso	Reembolso	返金
+Receipt	Reçu	Recibo	Recibo	領収書
+Invoice	Facture	Factura	Fatura	請求書
+Credit	Crédit	Crédito	Crédito	クレジット
+Credit Card	Carte bancaire	Tarjeta de crédito	Cartão de crédito	クレジットカード
+Wallet	Portefeuille	Cartera	Carteira	ウォレット
+Budget	Budget	Presupuesto	Orçamento	予算
+Cost	Coût	Coste	Custo	費用
+Costs	Coûts	Costes	Custos	費用
+Fee	Frais	Tarifa	Taxa	手数料
+Tax	Taxe	Impuesto	Imposto	税
+Deposit	Dépôt	Depósito	Depósito	入金
+Withdraw	Retirer	Retirar	Sacar	引き出す
+Earn	Gagner	Ganar	Ganhar	獲得
+Earned	Gagné	Ganado	Ganho	獲得
+Spend	Dépenser	Gastar	Gastar	使う
+Donation	Don	Donación	Doação	寄付
+Charity	Association caritative	Beneficencia	Caridade	チャリティー
+Wishlist	Liste de souhaits	Lista de deseos	Lista de desejos	ほしい物リスト
+Best Seller	Meilleure vente	Más vendido	Mais vendido	ベストセラー
+Newest	Les plus récents	Más recientes	Mais recentes	新しい順
+Oldest	Les plus anciens	Más antiguos	Mais antigos	古い順
+Latest	Dernier	Más reciente	Mais recente	最新
+Most Popular	Les plus populaires	Más populares	Mais populares	人気順
+Top Rated	Les mieux notés	Mejor valorados	Mais bem avaliados	高評価
+Rating	Note	Valoración	Avaliação	評価
+Ratings	Notes	Valoraciones	Avaliações	評価
+Review	Avis	Reseña	Avaliação	レビュー
+Reviews	Avis	Reseñas	Avaliações	レビュー
+Recent	Récent	Reciente	Recente	最近
+Recently Played	Joués récemment	Jugados recientemente	Jogados recentemente	最近プレイ
+Recently Added	Ajoutés récemment	Añadidos recientemente	Adicionados recentemente	最近追加
+Recently	Récemment	Recientemente	Recentemente	最近
+Last Seen	Vu pour la dernière fois	Visto por última vez	Visto por último	最終確認
+Last Played	Dernière partie	Última partida	Jogado pela última vez	最後のプレイ
+Last Week	La semaine dernière	La semana pasada	Semana passada	先週
+Last Month	Le mois dernier	El mes pasado	Mês passado	先月
+Last Year	L'année dernière	El año pasado	Ano passado	昨年
+This Week	Cette semaine	Esta semana	Esta semana	今週
+This Month	Ce mois-ci	Este mes	Este mês	今月
+This Year	Cette année	Este año	Este ano	今年
+Next Week	La semaine prochaine	La próxima semana	Próxima semana	来週
+Just Now	À l'instant	Ahora mismo	Agora mesmo	たった今
+All Time	Depuis toujours	Desde siempre	Desde sempre	全期間
+Start Time	Heure de début	Hora de inicio	Hora de início	開始時刻
+End Time	Heure de fin	Hora de finalización	Hora de término	終了時刻
+Start Date	Date de début	Fecha de inicio	Data de início	開始日
+End Date	Date de fin	Fecha de finalización	Data de término	終了日
+Time Zone	Fuseau horaire	Zona horaria	Fuso horário	タイムゾーン
+Second Half	Deuxième mi-temps	Segunda mitad	Segunda metade	後半
+Where	Où	Dónde	Onde	どこ
+When	Quand	Cuándo	Quando	いつ
+Who	Qui	Quién	Quem	誰
+What	Quoi	Qué	O quê	何
+Why	Pourquoi	Por qué	Por quê	なぜ
+How	Comment	Cómo	Como	どうやって
+Which	Lequel	Cuál	Qual	どれ
+Whose	À qui	De quién	De quem	誰の
+Who Can Join	Qui peut rejoindre	Quién puede unirse	Quem pode entrar	参加できる人
+How It Works	Comment ça marche	Cómo funciona	Como funciona	使い方
+Another	Un autre	Otro	Outro	別のもの
+Each	Chaque	Cada	Cada	それぞれ
+Every	Chaque	Cada	Cada	毎
+Few	Peu	Pocos	Poucos	少し
+Many	Beaucoup	Muchos	Muitos	たくさん
+Several	Plusieurs	Varios	Vários	いくつか
+Enough	Assez	Suficiente	Suficiente	十分
+Almost	Presque	Casi	Quase	ほとんど
+Only	Seulement	Solo	Somente	のみ
+Exactly	Exactement	Exactamente	Exatamente	正確に
+Quickly	Rapidement	Rápidamente	Rapidamente	素早く
+Slowly	Lentement	Lentamente	Lentamente	ゆっくり
+Often	Souvent	A menudo	Frequentemente	よく
+Rarely	Rarement	Rara vez	Raramente	まれに
+Usually	D'habitude	Normalmente	Normalmente	通常
+Already	Déjà	Ya	Já	すでに
+Before	Avant	Antes	Antes	前
+After	Après	Después	Depois	後
+During	Pendant	Durante	Durante	中
+Until	Jusqu'à	Hasta	Até	まで
+Between	Entre	Entre	Entre	間
+Around	Autour	Alrededor	Ao redor	周り
+Around You	Autour de vous	A tu alrededor	Ao seu redor	あなたの周り
+Behind	Derrière	Detrás	Atrás	後ろ
+In Front	Devant	Delante	Na frente	前
+Next to	À côté de	Junto a	Ao lado de	隣
+Nearby	À proximité	Cerca	Por perto	近く
+Wherever	N'importe où	Dondequiera	Onde quer que seja	どこでも
+Anywhere	N'importe où	En cualquier lugar	Em qualquer lugar	どこでも
+Nowhere	Nulle part	En ninguna parte	Em lugar nenhum	どこにもない
+Anytime	À tout moment	En cualquier momento	A qualquer momento	いつでも
+Anything	N'importe quoi	Cualquier cosa	Qualquer coisa	何でも
+Yourself	Vous-même	Tú mismo	Você mesmo	自分
+Myself	Moi-même	Yo mismo	Eu mesmo	自分
+Everyone Else	Tous les autres	Todos los demás	Todos os outros	他の全員
+Nobody Here	Personne ici	No hay nadie aquí	Ninguém aqui	誰もいません
+New Here	Nouveau ici	Nuevo aquí	Novo aqui	初めての方
+Stranger	Inconnu	Extraño	Estranho	見知らぬ人
+Strangers	Inconnus	Extraños	Estranhos	見知らぬ人
+Neighbor	Voisin	Vecino	Vizinho	隣人
+Crew	Équipage	Tripulación	Tripulação	クルー
+Captain	Capitaine	Capitán	Capitão	キャプテン
+Leader	Chef	Líder	Líder	リーダー
+Pilot	Pilote	Piloto	Piloto	パイロット
+Assistant	Assistant	Asistente	Assistente	アシスタント
+Agent	Agent	Agente	Agente	エージェント
+Spy	Espion	Espía	Espião	スパイ
+Sheriff	Shérif	Sheriff	Xerife	保安官
+Judge	Juge	Juez	Juiz	審判
+Referee	Arbitre	Árbitro	Árbitro	審判
+Coach	Entraîneur	Entrenador	Treinador	コーチ
+Volunteer	Bénévole	Voluntario	Voluntário	ボランティア
+Volunteers	Bénévoles	Voluntarios	Voluntários	ボランティア
+Organizer	Organisateur	Organizador	Organizador	主催者
+Organizers	Organisateurs	Organizadores	Organizadores	主催者
+Customer	Client	Cliente	Cliente	お客様
+Customers	Clients	Clientes	Clientes	お客様
+Employee	Employé	Empleado	Funcionário	従業員
+Employees	Employés	Empleados	Funcionários	従業員
+Employees Only	Réservé au personnel	Solo empleados	Somente funcionários	従業員専用
+Members Only	Réservé aux membres	Solo miembros	Somente membros	メンバー限定
+Invite Only	Sur invitation	Solo con invitación	Somente convidados	招待限定
+Owner Only	Propriétaire uniquement	Solo el propietario	Somente o proprietário	オーナー限定
+Only Me	Moi uniquement	Solo yo	Somente eu	自分のみ
+Close Friends	Amis proches	Mejores amigos	Amigos próximos	親しい友達
+Relationship	Relation	Relación	Relacionamento	関係
+Single Player	Un joueur	Un jugador	Um jogador	シングルプレイヤー
+Multiplayer	Multijoueur	Multijugador	Multijogador	マルチプレイヤー
+Cooperative	Coopératif	Cooperativo	Cooperativo	協力
+Competitive	Compétitif	Competitivo	Competitivo	対戦
+Casual	Décontracté	Informal	Casual	カジュアル
+Spawns	Points d'apparition	Puntos de aparición	Pontos de spawn	スポーン
+Lap	Tour	Vuelta	Volta	周回
+Laps	Tours	Vueltas	Voltas	周回
+Finish Line	Ligne d'arrivée	Línea de meta	Linha de chegada	ゴールライン
+Starting Line	Ligne de départ	Línea de salida	Linha de partida	スタートライン
+Obstacle	Obstacle	Obstáculo	Obstáculo	障害物
+Obstacles	Obstacles	Obstáculos	Obstáculos	障害物
+Obstacle Course	Parcours d'obstacles	Carrera de obstáculos	Pista de obstáculos	障害物コース
+Climbing	Escalade	Escalada	Escalada	クライミング
+Climbing Wall	Mur d'escalade	Muro de escalada	Parede de escalada	クライミングウォール
+Archery	Tir à l'arc	Tiro con arco	Arco e flecha	アーチェリー
+Skate Park	Skatepark	Skatepark	Pista de skate	スケートパーク
+Amusement Park	Parc d'attractions	Parque de atracciones	Parque de diversões	遊園地
+Water Park	Parc aquatique	Parque acuático	Parque aquático	ウォーターパーク
+Aquarium	Aquarium	Acuario	Aquário	水族館
+Zoo	Zoo	Zoo	Zoológico	動物園
+Circus	Cirque	Circo	Circo	サーカス
+Carousel	Manège	Carrusel	Carrossel	メリーゴーランド
+Haunted House	Maison hantée	Casa encantada	Casa mal-assombrada	お化け屋敷
+Tree House	Cabane dans les arbres	Casa del árbol	Casa na árvore	ツリーハウス
+Treehouse	Cabane dans les arbres	Casa del árbol	Casa na árvore	ツリーハウス
+Beach House	Maison de plage	Casa de playa	Casa de praia	ビーチハウス
+Penthouse	Penthouse	Ático	Cobertura	ペントハウス
+Loft	Loft	Loft	Loft	ロフト
+Patio	Patio	Patio	Pátio	パティオ
+Deck Area	Terrasse	Terraza	Deque	デッキエリア
+Gazebo	Kiosque	Cenador	Gazebo	東屋
+Cellar	Cave	Sótano	Porão	地下室
+Pantry	Garde-manger	Despensa	Despensa	パントリー
+Laundry	Buanderie	Lavandería	Lavanderia	洗濯室
+Laundry Room	Buanderie	Lavandería	Lavanderia	洗濯室
+Locker	Casier	Taquilla	Armário	ロッカー
+Lockers	Casiers	Taquillas	Armários	ロッカー
+Locker Room	Vestiaire	Vestuario	Vestiário	更衣室
+Dressing Room	Loge	Camerino	Camarim	楽屋
+Wardrobe	Garde-robe	Armario	Guarda-roupa	ワードローブ
+Game Room	Salle de jeux	Sala de juegos	Sala de jogos	ゲームルーム
+Music Room	Salle de musique	Sala de música	Sala de música	音楽室
+Mirror Room	Salle des miroirs	Sala de espejos	Sala de espelhos	ミラールーム
+Movie Room	Salle de cinéma	Sala de cine	Sala de cinema	映画室
+Party Room	Salle de fête	Sala de fiestas	Sala de festas	パーティールーム
+Chill Room	Salle de détente	Sala de relajación	Sala de relaxamento	くつろぎ部屋
+Chill Area	Coin détente	Zona de relajación	Área de relaxamento	くつろぎエリア
+Chill	Détente	Relax	Relaxar	まったり
+Living Area	Espace de vie	Zona de estar	Área de estar	リビングエリア
+Sitting Area	Coin salon	Zona de asientos	Área de estar	休憩スペース
+Seating Area	Coin salon	Zona de asientos	Área de estar	座席エリア
+Waiting Area	Zone d'attente	Zona de espera	Área de espera	待合エリア
+Main Area	Zone principale	Zona principal	Área principal	メインエリア
+Main Hall	Hall principal	Salón principal	Salão principal	メインホール
+Main Entrance	Entrée principale	Entrada principal	Entrada principal	正面入口
+Main Stage	Scène principale	Escenario principal	Palco principal	メインステージ
+Front Door	Porte d'entrée	Puerta principal	Porta da frente	玄関
+Back Door	Porte de derrière	Puerta trasera	Porta dos fundos	裏口
+Sliding Door	Porte coulissante	Puerta corredera	Porta de correr	引き戸
+Doorbell	Sonnette	Timbre	Campainha	呼び鈴
+Dormitory	Dortoir	Dormitorio	Dormitório	寮
+Dorm	Dortoir	Dormitorio	Dormitório	寮
+Cafeteria	Cafétéria	Cafetería	Cafeteria	食堂
+Canteen	Cantine	Cantina	Cantina	食堂
+Dining	Repas	Comedor	Refeições	食事
+Pub	Pub	Pub	Pub	パブ
+Tavern	Taverne	Taberna	Taverna	酒場
+Inn	Auberge	Posada	Pousada	宿屋
+Supermarket	Supermarché	Supermercado	Supermercado	スーパー
+Convenience Store	Supérette	Tienda de conveniencia	Loja de conveniência	コンビニ
+Grocery Store	Épicerie	Tienda de comestibles	Mercearia	食料品店
+Bookstore	Librairie	Librería	Livraria	本屋
+Barber	Coiffeur	Barbero	Barbeiro	理髪店
+Bus Stop	Arrêt de bus	Parada de autobús	Ponto de ônibus	バス停
+Train Station	Gare	Estación de tren	Estação de trem	駅
+Gas Station	Station-service	Gasolinera	Posto de gasolina	ガソリンスタンド
+Subway	Métro	Metro	Metrô	地下鉄
+Taxi	Taxi	Taxi	Táxi	タクシー
+Highway	Autoroute	Autopista	Rodovia	高速道路
+Alley	Ruelle	Callejón	Beco	路地
+Avenue	Avenue	Avenida	Avenida	大通り
+Sidewalk	Trottoir	Acera	Calçada	歩道
+Crosswalk	Passage piéton	Paso de peatones	Faixa de pedestres	横断歩道
+Traffic Light	Feu tricolore	Semáforo	Semáforo	信号機
+Downtown	Centre-ville	Centro	Centro	ダウンタウン
+Neighborhood	Quartier	Vecindario	Bairro	近所
+Suburb	Banlieue	Suburbio	Subúrbio	郊外
+Countryside	Campagne	Campo	Interior	田舎
+Observatory	Observatoire	Observatorio	Observatório	天文台
+Planetarium	Planétarium	Planetario	Planetário	プラネタリウム
+Cathedral	Cathédrale	Catedral	Catedral	大聖堂
+Chapel	Chapelle	Capilla	Capela	礼拝堂
+Altar	Autel	Altar	Altar	祭壇
+Throne	Trône	Trono	Trono	玉座
+Throne Room	Salle du trône	Sala del trono	Sala do trono	玉座の間
+Fortress	Forteresse	Fortaleza	Fortaleza	要塞
+Armory	Armurerie	Armería	Arsenal	武器庫
+Vault	Coffre-fort	Bóveda	Cofre	金庫室
+Library Card	Carte de bibliothèque	Carné de biblioteca	Cartão da biblioteca	図書館カード
+Embassy	Ambassade	Embajada	Embaixada	大使館
+Headquarters	Quartier général	Cuartel general	Quartel-general	本部
+Engine Room	Salle des machines	Sala de máquinas	Sala de máquinas	機関室
+Cockpit	Cockpit	Cabina	Cabine	コックピット
+Hangar	Hangar	Hangar	Hangar	格納庫
+Airlock	Sas	Esclusa	Eclusa	エアロック
+Ocean View	Vue sur l'océan	Vista al océano	Vista para o oceano	オーシャンビュー
+Horizon	Horizon	Horizonte	Horizonte	地平線
+Landmark	Point de repère	Punto de referencia	Ponto de referência	ランドマーク
+Sightseeing	Tourisme	Turismo	Turismo	観光
+Souvenir	Souvenir	Recuerdo	Lembrança	お土産
+Souvenirs	Souvenirs	Recuerdos	Lembranças	お土産
+Ground	Sol	Suelo	Chão	地面
+Dirt	Terre	Tierra	Terra	土
+Mud	Boue	Barro	Lama	泥
+Dust	Poussière	Polvo	Poeira	ほこり
+Shore	Rivage	Orilla	Costa	岸
+Reef	Récif	Arrecife	Recife	サンゴ礁
+Coral	Corail	Coral	Coral	サンゴ
+Seashell	Coquillage	Concha	Concha	貝殻
+Cactus	Cactus	Cactus	Cacto	サボテン
+Rose	Rose	Rosa	Rosa	バラ
+Sunflower	Tournesol	Girasol	Girassol	ひまわり
+Cherry Blossom	Fleur de cerisier	Flor de cerezo	Flor de cerejeira	桜
+Cherry Blossoms	Cerisiers en fleurs	Cerezos en flor	Flores de cerejeira	桜
+Palm Tree	Palmier	Palmera	Palmeira	ヤシの木
+Christmas Tree	Sapin de Noël	Árbol de Navidad	Árvore de Natal	クリスマスツリー
+Snowman	Bonhomme de neige	Muñeco de nieve	Boneco de neve	雪だるま
+Snowball	Boule de neige	Bola de nieve	Bola de neve	雪玉
+Snowball Fight	Bataille de boules de neige	Guerra de bolas de nieve	Guerra de bolas de neve	雪合戦
+Seed	Graine	Semilla	Semente	種
+Seeds	Graines	Semillas	Sementes	種
+Harvest	Récolte	Cosecha	Colheita	収穫
+Egg Hunt	Chasse aux œufs	Búsqueda de huevos	Caça aos ovos	エッグハント
+Ornament	Décoration	Adorno	Enfeite	オーナメント
+Ribbon	Ruban	Cinta	Fita	リボン
+Wrap	Emballer	Envolver	Embrulhar	包む
+Party Hat	Chapeau de fête	Gorro de fiesta	Chapéu de festa	パーティーハット
+Anniversary	Anniversaire	Aniversario	Aniversário	記念日
+Celebration	Célébration	Celebración	Celebração	お祝い
+Celebrate	Célébrer	Celebrar	Celebrar	祝う
+Workshop Tools	Outils d'atelier	Herramientas de taller	Ferramentas de oficina	作業道具
+Performance Night	Soirée spectacle	Noche de actuaciones	Noite de apresentações	パフォーマンスナイト
+Open Mic	Scène ouverte	Micrófono abierto	Microfone aberto	オープンマイク
+Dance Party	Soirée dansante	Fiesta de baile	Festa dançante	ダンスパーティー
+Line Up	Programme	Cartel	Programação	出演者一覧
+Lineup	Programme	Cartel	Programação	出演者一覧
+Doors Open	Ouverture des portes	Apertura de puertas	Abertura das portas	開場
+Exit Only	Sortie uniquement	Solo salida	Somente saída	出口専用
+Way Out	Sortie	Salida	Saída	出口
+Way In	Entrée	Entrada	Entrada	入口
+One Way	Sens unique	Sentido único	Sentido único	一方通行
+Dead End	Impasse	Callejón sin salida	Rua sem saída	行き止まり
+Detour	Déviation	Desvío	Desvio	迂回路
+Slippery	Glissant	Resbaladizo	Escorregadio	滑りやすい
+Slippery When Wet	Glissant par temps humide	Resbaladizo cuando está mojado	Escorregadio quando molhado	濡れると滑ります
+Flammable	Inflammable	Inflamable	Inflamável	可燃物
+Toxic	Toxique	Tóxico	Tóxico	有毒
+Radioactive	Radioactif	Radiactivo	Radioativo	放射能
+Radiation	Radiation	Radiación	Radiação	放射線
+Hazard	Danger	Peligro	Perigo	危険
+Hazardous	Dangereux	Peligroso	Perigoso	危険
+Biohazard	Risque biologique	Riesgo biológico	Risco biológico	バイオハザード
+Forbidden	Interdit	Prohibido	Proibido	禁止
+Prohibited	Interdit	Prohibido	Proibido	禁止
+Authorized Personnel Only	Personnel autorisé uniquement	Solo personal autorizado	Somente pessoal autorizado	関係者以外立入禁止
+Do Not Press	Ne pas appuyer	No pulsar	Não aperte	押さないで
+Do Not Open	Ne pas ouvrir	No abrir	Não abra	開けないで
+Do Not Feed	Ne pas nourrir	No dar de comer	Não alimente	餌を与えないで
+Keep Quiet	Silence	Guarda silencio	Faça silêncio	お静かに
+Keep Left	Serrez à gauche	Mantente a la izquierda	Mantenha-se à esquerda	左側通行
+Keep Right	Serrez à droite	Mantente a la derecha	Mantenha-se à direita	右側通行
+Stay Back	Restez en arrière	Mantente atrás	Afaste-se	下がって
+Stay Here	Restez ici	Quédate aquí	Fique aqui	ここにいて
+Stay Safe	Prenez soin de vous	Cuídate	Cuide-se	気をつけて
+Watch Your Head	Attention à la tête	Cuidado con la cabeza	Cuidado com a cabeça	頭上注意
+Wait Here	Attendez ici	Espera aquí	Espere aqui	ここでお待ちください
+Line Starts Here	La file commence ici	La fila empieza aquí	A fila começa aqui	列の先頭
+You Are Here	Vous êtes ici	Estás aquí	Você está aqui	現在地
+Welcome Back	Bon retour	Bienvenido de nuevo	Bem-vindo de volta	おかえりなさい
+Good Job	Bon travail	Buen trabajo	Bom trabalho	よくできました
+Nice	Sympa	Genial	Legal	いいね
+Awesome	Génial	Genial	Incrível	すごい
+Amazing	Incroyable	Increíble	Incrível	すごい
+Excellent	Excellent	Excelente	Excelente	素晴らしい
+Impossible	Impossible	Imposible	Impossível	不可能
+Possible	Possible	Posible	Possível	可能
+Important	Important	Importante	Importante	重要
+Simple	Simple	Sencillo	Simples	シンプル
+Complex	Complexe	Complejo	Complexo	複雑
+Extreme	Extrême	Extremo	Extremo	極限
+Insane	Dément	Demencial	Insano	超難関
+Legendary	Légendaire	Legendario	Lendário	伝説
+Epic	Épique	Épico	Épico	エピック
+Rare	Rare	Raro	Raro	レア
+Common	Commun	Común	Comum	コモン
+Uncommon	Peu commun	Poco común	Incomum	アンコモン
+Seasonal	Saisonnier	De temporada	Sazonal	季節限定
+Limited Time	Durée limitée	Por tiempo limitado	Por tempo limitado	期間限定
+Exclusive	Exclusif	Exclusivo	Exclusivo	限定
+Premium	Premium	Premium	Premium	プレミアム
+Official	Officiel	Oficial	Oficial	公式
+Unofficial	Non officiel	No oficial	Não oficial	非公式
+International	International	Internacional	Internacional	国際
+National	National	Nacional	Nacional	国立
+Regional	Régional	Regional	Regional	地域
+Accuracy	Précision	Precisión	Precisão	精度
+Precision	Précision	Precisión	Precisão	精度
+Combo	Combo	Combo	Combo	コンボ
+Streak	Série	Racha	Sequência	連続
+Rounds Won	Manches gagnées	Rondas ganadas	Rodadas vencidas	勝利ラウンド
+Your Score	Votre score	Tu puntuación	Sua pontuação	あなたのスコア
+Final Score	Score final	Puntuación final	Pontuação final	最終スコア
+New Record	Nouveau record	Nuevo récord	Novo recorde	新記録
+Personal Best	Record personnel	Récord personal	Recorde pessoal	自己ベスト
+Reload Weapon	Recharger	Recargar	Recarregar	リロード
+Ammunition	Munitions	Munición	Munição	弾薬
+Grenade	Grenade	Granada	Granada	手榴弾
+Sniper	Sniper	Francotirador	Atirador	スナイパー
+Dagger	Dague	Daga	Adaga	短剣
+Spear	Lance	Lanza	Lança	槍
+Staff Room	Salle du personnel	Sala de personal	Sala dos funcionários	スタッフルーム
+Wand	Baguette	Varita	Varinha	杖
+Helmet	Casque	Casco	Capacete	ヘルメット
+Backpack	Sac à dos	Mochila	Mochila	リュック
+Poison	Poison	Veneno	Veneno	毒
+Antidote	Antidote	Antídoto	Antídoto	解毒剤
+Stamina	Endurance	Resistencia	Vigor	スタミナ
+Mana	Mana	Maná	Mana	マナ
+Agility	Agilité	Agilidad	Agilidade	敏捷性
+Wisdom	Sagesse	Sabiduría	Sabedoria	知恵
+Intelligence	Intelligence	Inteligencia	Inteligência	知力
+Charisma	Charisme	Carisma	Carisma	魅力
+Courage	Courage	Valor	Coragem	勇気
+Honor	Honneur	Honor	Honra	名誉
+Justice	Justice	Justicia	Justiça	正義
+Truth Serum	Sérum de vérité	Suero de la verdad	Soro da verdade	自白剤
+Fate	Destin	Destino	Destino	運命
+Destiny	Destin	Destino	Destino	運命
+Karma	Karma	Karma	Karma	カルマ
+Harmony	Harmonie	Armonía	Harmonia	調和
+Chaos	Chaos	Caos	Caos	混沌
+Paradise	Paradis	Paraíso	Paraíso	楽園
+Eternity	Éternité	Eternidad	Eternidade	永遠
+Imagination	Imagination	Imaginación	Imaginação	想像
+Inspiration	Inspiration	Inspiración	Inspiração	インスピレーション
+Creativity	Créativité	Creatividad	Criatividade	創造性
+Knowledge	Connaissances	Conocimiento	Conhecimento	知識
+Discovery	Découverte	Descubrimiento	Descoberta	発見
+Discover	Découvrir	Descubrir	Descobrir	発見する
+Technology	Technologie	Tecnología	Tecnologia	テクノロジー
+Nature	Nature	Naturaleza	Natureza	自然
+Environment	Environnement	Entorno	Ambiente	環境
+Climate	Climat	Clima	Clima	気候
+Recycling	Recyclage	Reciclaje	Reciclagem	リサイクル
+Recycle	Recycler	Reciclar	Reciclar	リサイクル
+Electric Guitar	Guitare électrique	Guitarra eléctrica	Guitarra elétrica	エレキギター
+Turntable	Platine	Tocadiscos	Toca-discos	ターンテーブル
+Mixer	Table de mixage	Mezclador	Mixer	ミキサー
+Synthesizer	Synthétiseur	Sintetizador	Sintetizador	シンセサイザー
+Flute	Flûte	Flauta	Flauta	フルート
+Trumpet	Trompette	Trompeta	Trompete	トランペット
+Choir	Chœur	Coro	Coral	合唱団
+Chorus	Refrain	Estribillo	Refrão	サビ
+Soundtrack	Bande originale	Banda sonora	Trilha sonora	サウンドトラック
+Genre	Genre	Género	Gênero	ジャンル
+Comedy	Comédie	Comedia	Comédia	コメディ
+Drama	Drame	Drama	Drama	ドラマ
+Romance	Romance	Romance	Romance	ロマンス
+Fantasy	Fantastique	Fantasía	Fantasia	ファンタジー
+Science Fiction	Science-fiction	Ciencia ficción	Ficção científica	SF
+Documentary	Documentaire	Documental	Documentário	ドキュメンタリー
+Cartoon	Dessin animé	Dibujos animados	Desenho animado	アニメ
+Podcast	Podcast	Pódcast	Podcast	ポッドキャスト
+Interview	Interview	Entrevista	Entrevista	インタビュー
+Presentation	Présentation	Presentación	Apresentação	プレゼンテーション
+Lecture	Conférence	Conferencia	Palestra	講義
+Conference	Conférence	Conferencia	Conferência	会議
+Conversation	Conversation	Conversación	Conversa	会話
+Conversations	Conversations	Conversaciones	Conversas	会話
+Discussion	Discussion	Debate	Discussão	話し合い
+Reply	Répondre	Responder	Responder	返信
+Replies	Réponses	Respuestas	Respostas	返信
+Mention	Mention	Mención	Menção	メンション
+Mentions	Mentions	Menciones	Menções	メンション
+Reaction	Réaction	Reacción	Reação	リアクション
+Reactions	Réactions	Reacciones	Reações	リアクション
+Voting	Vote	Votación	Votação	投票
+Poll	Sondage	Encuesta	Enquete	アンケート
+Survey	Enquête	Encuesta	Pesquisa	アンケート
+Opinion	Avis	Opinión	Opinião	意見
+Activity	Activité	Actividad	Atividade	アクティビティ
+Activities	Activités	Actividades	Atividades	アクティビティ
+Recently Active	Actif récemment	Activo recientemente	Ativo recentemente	最近オンライン
+Bio	Bio	Biografía	Bio	自己紹介
+Biography	Biographie	Biografía	Biografia	経歴
+Pronouns	Pronoms	Pronombres	Pronomes	代名詞
+Gender	Genre	Género	Gênero	性別
+Age	Âge	Edad	Idade	年齢
+Nickname	Surnom	Apodo	Apelido	ニックネーム
+Display Name	Nom affiché	Nombre para mostrar	Nome de exibição	表示名
+First Name	Prénom	Nombre	Nome	名
+Last Name	Nom de famille	Apellido	Sobrenome	姓
+Birthday Party	Fête d'anniversaire	Fiesta de cumpleaños	Festa de aniversário	誕生日パーティー
+Identity	Identité	Identidad	Identidade	身元
+Badge	Badge	Insignia	Distintivo	バッジ
+Badges	Badges	Insignias	Distintivos	バッジ
+Rights	Droits	Derechos	Direitos	権利
+All Rights Reserved	Tous droits réservés	Todos los derechos reservados	Todos os direitos reservados	無断転載禁止
+Credits Roll	Générique	Créditos	Créditos	エンドロール
+Sequence	Séquence	Secuencia	Sequência	シーケンス
+Timeline	Chronologie	Línea de tiempo	Linha do tempo	タイムライン
+Event Log	Journal des événements	Registro de eventos	Registro de eventos	イベントログ
+Gallery View	Vue galerie	Vista de galería	Visualização em galeria	ギャラリー表示
+List View	Vue liste	Vista de lista	Visualização em lista	リスト表示
+Full Screen	Plein écran	Pantalla completa	Tela cheia	全画面
+Fit to Screen	Adapter à l'écran	Ajustar a la pantalla	Ajustar à tela	画面に合わせる
+Picture in Picture	Image dans l'image	Imagen en imagen	Picture-in-picture	ピクチャーインピクチャー
+Crop	Rogner	Recortar	Cortar	切り抜き
+Trim	Couper	Recortar	Aparar	トリミング
+Rotate Left	Pivoter à gauche	Girar a la izquierda	Girar para a esquerda	左に回転
+Rotate Right	Pivoter à droite	Girar a la derecha	Girar para a direita	右に回転
+Resize	Redimensionner	Cambiar tamaño	Redimensionar	サイズ変更
+Capture	Capture	Captura	Captura	キャプチャ
+Captures	Captures	Capturas	Capturas	キャプチャ
+Snapshot	Instantané	Instantánea	Instantâneo	スナップショット
+Aperture	Ouverture	Apertura	Abertura	絞り
+Focal Length	Distance focale	Distancia focal	Distância focal	焦点距離
+Focal Distance	Distance de mise au point	Distancia de enfoque	Distância de foco	ピント距離
+Autofocus	Mise au point automatique	Enfoque automático	Foco automático	オートフォーカス
+Lens Flare	Halo	Destello de lente	Reflexo de lente	レンズフレア
+Chromatic Aberration	Aberration chromatique	Aberración cromática	Aberração cromática	色収差
+Aberration	Aberration	Aberración	Aberração	収差
+Color Grading	Étalonnage	Corrección de color	Correção de cor	カラーグレーディング
+Vibrance	Vibrance	Intensidad	Vibração	自然な彩度
+Highlights	Hautes lumières	Luces altas	Realces	ハイライト
+Midtones	Tons moyens	Medios tonos	Tons médios	中間調
+Temperature Color	Température de couleur	Temperatura de color	Temperatura de cor	色温度
+Tint	Teinte	Tono	Matiz	色合い
+Outline	Contour	Contorno	Contorno	輪郭
+Edge	Bord	Borde	Borda	縁
+Edges	Bords	Bordes	Bordas	縁
+Surface	Surface	Superficie	Superfície	表面
+Volume Mixer	Mélangeur de volume	Mezclador de volumen	Mixer de volume	音量ミキサー
+Mesh	Maillage	Malla	Malha	メッシュ
+Vertex	Sommet	Vértice	Vértice	頂点
+Light Source	Source de lumière	Fuente de luz	Fonte de luz	光源
+Lightmap	Carte de lumière	Mapa de luces	Mapa de luz	ライトマップ
+Skybox	Skybox	Skybox	Skybox	スカイボックス
+Simulation	Simulation	Simulación	Simulação	シミュレーション
+Simulator	Simulateur	Simulador	Simulador	シミュレーター
+Automatically	Automatiquement	Automáticamente	Automaticamente	自動的に
+Manually	Manuellement	Manualmente	Manualmente	手動で
+Turned On	Activé	Activado	Ligado	オン
+Turned Off	Désactivé	Desactivado	Desligado	オフ
+Turn Around	Retournez-vous	Date la vuelta	Vire-se	振り向いて
+Look Down	Regardez en bas	Mira abajo	Olhe para baixo	下を見て
+Look Around	Regardez autour de vous	Mira a tu alrededor	Olhe ao redor	周りを見て
+Look Behind You	Regardez derrière vous	Mira detrás de ti	Olhe para trás	後ろを見て
+Look at Me	Regardez-moi	Mírame	Olhe para mim	私を見て
+Come Here	Venez ici	Ven aquí	Venha aqui	こっちに来て
+Come Back	Revenez	Vuelve	Volte	戻ってきて
+Come Back Soon	Revenez bientôt	Vuelve pronto	Volte logo	またのお越しを
+Go Away	Partez	Vete	Vá embora	あっちへ行って
+Go Up	Monter	Subir	Subir	上へ
+Go Down	Descendre	Bajar	Descer	下へ
+Go Inside	Entrer	Entrar	Entrar	中へ
+Go Outside	Sortir	Salir	Sair	外へ
+Get Up	Se lever	Levantarse	Levantar	起きる
+Get Out	Sortez	Sal de aquí	Saia	出て行って
+Get In	Montez	Entra	Entre	乗って
+Get Started	Commencer	Empezar	Começar	始める
+Put Down	Poser	Soltar	Soltar	下に置く
+Put On	Mettre	Ponerse	Colocar	着る
+Take Off	Enlever	Quitarse	Tirar	脱ぐ
+Let Go	Lâcher	Soltar	Soltar	放す
+Give Up	Abandonner	Rendirse	Desistir	あきらめる
+Move Up	Monter	Subir	Mover para cima	上に移動
+Move Down	Descendre	Bajar	Mover para baixo	下に移動
+Move Forward	Avancer	Avanzar	Avançar	前に進む
+Move Back	Reculer	Retroceder	Recuar	後ろに下がる
+Fill	Remplir	Rellenar	Preencher	塗りつぶし
+Mix	Mélanger	Mezclar	Misturar	混ぜる
+Pour	Verser	Verter	Servir	注ぐ
+Shake	Secouer	Agitar	Sacudir	振る
+Knock	Frappez	Llama a la puerta	Bata na porta	ノック
+Ring Bell	Sonnez	Toca el timbre	Toque a campainha	ベルを鳴らす
+Clap	Applaudir	Aplaudir	Bater palmas	拍手
+Point Here	Pointez ici	Apunta aquí	Aponte aqui	ここを指す
+Breathe	Respirez	Respira	Respire	息をして
+Breathe In	Inspirez	Inhala	Inspire	息を吸って
+Breathe Out	Expirez	Exhala	Expire	息を吐いて
+Stretch	Étirer	Estirar	Esticar	伸ばす
+Bend	Plier	Doblar	Dobrar	曲げる
+Lean	Se pencher	Inclinarse	Inclinar-se	傾く
+Prone	Allongé	Tumbado	Deitado	うつ伏せ
+Crouching	Accroupi	Agachado	Agachado	しゃがみ
+Sitting	Assis	Sentado	Sentado	座位
+Standing Only	Debout uniquement	Solo de pie	Somente em pé	立位のみ
+Left Handed	Gaucher	Zurdo	Canhoto	左利き
+Right Handed	Droitier	Diestro	Destro	右利き
+Left Foot	Pied gauche	Pie izquierdo	Pé esquerdo	左足
+Right Foot	Pied droit	Pie derecho	Pé direito	右足
+Left Eye	Œil gauche	Ojo izquierdo	Olho esquerdo	左目
+Right Eye	Œil droit	Ojo derecho	Olho direito	右目
+Eye Tracking	Suivi oculaire	Seguimiento ocular	Rastreamento ocular	視線追跡
+Face Tracking	Suivi du visage	Seguimiento facial	Rastreamento facial	フェイストラッキング
+Hand Tracking	Suivi des mains	Seguimiento de manos	Rastreamento de mãos	ハンドトラッキング
+Full Body Tracking	Suivi du corps entier	Seguimiento de cuerpo completo	Rastreamento de corpo inteiro	フルボディトラッキング
+Base Station	Station de base	Estación base	Estação base	ベースステーション
+Base Stations	Stations de base	Estaciones base	Estações base	ベースステーション
+Chair Height	Hauteur de chaise	Altura de la silla	Altura da cadeira	椅子の高さ
+Eye Height	Hauteur des yeux	Altura de los ojos	Altura dos olhos	目の高さ
+Personal Space	Espace personnel	Espacio personal	Espaço pessoal	パーソナルスペース
+Nameplate	Plaque de nom	Placa de nombre	Placa de nome	ネームプレート
+Nameplates	Plaques de nom	Placas de nombre	Placas de nome	ネームプレート
+Allocation	Attribution	Asignación	Alocação	割り当て
+Priority	Priorité	Prioridad	Prioridade	優先度
+Order By	Trier par	Ordenar por	Ordenar por	並べ替え
+Sort By	Trier par	Ordenar por	Ordenar por	並べ替え
+Group By	Grouper par	Agrupar por	Agrupar por	グループ化
+Ascending	Croissant	Ascendente	Crescente	昇順
+Descending	Décroissant	Descendente	Decrescente	降順
+Alphabetical	Alphabétique	Alfabético	Alfabética	アルファベット順
+Condition	Condition	Condición	Condição	条件
+Conditions	Conditions	Condiciones	Condições	条件
+Requirement	Exigence	Requisito	Requisito	必要条件
+Requirements	Configuration requise	Requisitos	Requisitos	必要条件
+Dependencies	Dépendances	Dependencias	Dependências	依存関係
+Task	Tâche	Tarea	Tarefa	タスク
+Tasks	Tâches	Tareas	Tarefas	タスク
+Topic	Sujet	Tema	Assunto	トピック
+Topics	Sujets	Temas	Assuntos	トピック
+Subject	Sujet	Asunto	Assunto	件名
+Content	Contenu	Contenido	Conteúdo	コンテンツ
+Resource	Ressource	Recurso	Recurso	リソース
+Resources	Ressources	Recursos	Recursos	リソース
+Article	Article	Artículo	Artigo	記事
+Articles	Articles	Artículos	Artigos	記事
+Paragraph	Paragraphe	Párrafo	Parágrafo	段落
+Sentence	Phrase	Frase	Frase	文
+Quote	Citation	Cita	Citação	引用
+Dictionary	Dictionnaire	Diccionario	Dicionário	辞書
+Encyclopedia	Encyclopédie	Enciclopedia	Enciclopédia	百科事典
+Alphabet	Alphabet	Alfabeto	Alfabeto	アルファベット
+Grammar	Grammaire	Gramática	Gramática	文法
+Vocabulary	Vocabulaire	Vocabulario	Vocabulário	語彙
+Spelling	Orthographe	Ortografía	Ortografia	つづり
+Signature	Signature	Firma	Assinatura	署名
+Certificate	Certificat	Certificado	Certificado	証明書
+Diploma	Diplôme	Diploma	Diploma	卒業証書
+Passport	Passeport	Pasaporte	Passaporte	パスポート
+Newsletter	Lettre d'information	Boletín	Boletim informativo	ニュースレター
+Headline	Titre	Titular	Manchete	見出し
+Archive Room	Salle des archives	Sala de archivos	Sala de arquivos	資料室
+Exposure Time	Temps de pose	Tiempo de exposición	Tempo de exposição	露光時間
+Usage Time	Temps d'utilisation	Tiempo de uso	Tempo de uso	使用時間
+Whole	Entier	Entero	Inteiro	全体
+Main	Principal	Principal	Principal	メイン
+Primary	Principal	Principal	Primário	メイン
+Secondary	Secondaire	Secundario	Secundário	サブ
+Additional	Supplémentaire	Adicional	Adicional	追加
+Alternative	Alternative	Alternativa	Alternativa	代替
+Detailed	Détaillé	Detallado	Detalhado	詳細
+Particular	Particulier	Particular	Particular	特定
+Horizontal	Horizontal	Horizontal	Horizontal	水平
+Vertical	Vertical	Vertical	Vertical	垂直
+Diagonal	Diagonale	Diagonal	Diagonal	斜め
+Parallel	Parallèle	Paralelo	Paralelo	平行
+Perspective	Perspective	Perspectiva	Perspectiva	視点
+Point of View	Point de vue	Punto de vista	Ponto de vista	視点
+Viewpoint	Point de vue	Punto de vista	Ponto de vista	視点
+Walk Boost	Accélération de marche	Impulso al caminar	Impulso ao andar	歩行ブースト
+Boost	Boost	Impulso	Impulso	ブースト
+Sprint	Sprint	Esprintar	Correr	ダッシュ
+Dash	Ruée	Embestida	Investida	ダッシュ
+Glide	Planer	Planear	Planar	滑空
+Hover	Survoler	Flotar	Pairar	ホバー
+Teleportation	Téléportation	Teletransporte	Teletransporte	テレポート
+Locomotion	Locomotion	Locomoción	Locomoção	移動方法
+Turn Speed	Vitesse de rotation	Velocidad de giro	Velocidade de giro	回転速度
+Motion Sickness	Mal des transports	Mareo por movimiento	Enjoo de movimento	VR酔い
+Headache	Mal de tête	Dolor de cabeza	Dor de cabeça	頭痛
+Hydrate	Hydratez-vous	Hidrátate	Hidrate-se	水分補給
+Drink Water	Buvez de l'eau	Bebe agua	Beba água	水を飲もう
+Hungry	Affamé	Hambriento	Com fome	空腹
+Thirsty	Assoiffé	Sediento	Com sede	喉が渇いた
+Tired	Fatigué	Cansado	Cansado	疲れた
+Asleep	Endormi	Dormido	Dormindo	睡眠中
+Awake	Éveillé	Despierto	Acordado	起きている
+Bored	Ennuyé	Aburrido	Entediado	退屈
+Excited	Excité	Emocionado	Animado	わくわく
+Nervous	Nerveux	Nervioso	Nervoso	緊張
+Lonely	Seul	Solitario	Solitário	寂しい
+Proud	Fier	Orgulloso	Orgulhoso	誇らしい
+Surprised	Surpris	Sorprendido	Surpreso	驚き
+Surprise	Surprise	Sorpresa	Surpresa	サプライズ
+Confused	Confus	Confundido	Confuso	混乱
+Friendly	Amical	Amistoso	Amigável	フレンドリー
+Brave	Courageux	Valiente	Corajoso	勇敢
+Lazy	Paresseux	Perezoso	Preguiçoso	怠け者
+Smart	Intelligent	Inteligente	Inteligente	賢い
+Shy	Timide	Tímido	Tímido	恥ずかしがり
+Rude	Impoli	Grosero	Rude	失礼
+Noisy	Bruyant	Ruidoso	Barulhento	うるさい
+Crowded	Bondé	Abarrotado	Lotado	混雑
+Alcohol	Alcool	Alcohol	Álcool	アルコール
+Non-Alcoholic	Sans alcool	Sin alcohol	Sem álcool	ノンアルコール
+Appetizer	Entrée	Entrante	Entrada	前菜
+Main Course	Plat principal	Plato principal	Prato principal	メイン料理
+Side Dish	Accompagnement	Guarnición	Acompanhamento	付け合わせ
+Meal	Repas	Comida	Refeição	食事
+Meals	Repas	Comidas	Refeições	食事
+Recipe	Recette	Receta	Receita	レシピ
+Recipes	Recettes	Recetas	Receitas	レシピ
+Ingredients	Ingrédients	Ingredientes	Ingredientes	材料
+Butter	Beurre	Mantequilla	Manteiga	バター
+Oil	Huile	Aceite	Óleo	油
+Vinegar	Vinaigre	Vinagre	Vinagre	酢
+Sauce	Sauce	Salsa	Molho	ソース
+Flour	Farine	Harina	Farinha	小麦粉
+Cream	Crème	Crema	Creme	クリーム
+Yogurt	Yaourt	Yogur	Iogurte	ヨーグルト
+Vanilla	Vanille	Vainilla	Baunilha	バニラ
+Mint	Menthe	Menta	Hortelã	ミント
+Lettuce	Laitue	Lechuga	Alface	レタス
+Cucumber	Concombre	Pepino	Pepino	きゅうり
+Beef	Bœuf	Ternera	Carne bovina	牛肉
+Pork	Porc	Cerdo	Carne de porco	豚肉
+Ham	Jambon	Jamón	Presunto	ハム
+Ramen	Ramen	Ramen	Lámen	ラーメン
+Sushi	Sushi	Sushi	Sushi	寿司
+Bento	Bento	Bento	Bentô	弁当
+Vending Machine	Distributeur automatique	Máquina expendedora	Máquina de vendas	自動販売機
+Coffee Machine	Machine à café	Máquina de café	Máquina de café	コーヒーメーカー
+Washing Machine	Machine à laver	Lavadora	Máquina de lavar	洗濯機
+Dishwasher	Lave-vaisselle	Lavavajillas	Lava-louças	食洗機
+Vacuum	Aspirateur	Aspiradora	Aspirador	掃除機
+Chandelier	Lustre	Candelabro	Lustre	シャンデリア
+Light Bulb	Ampoule	Bombilla	Lâmpada	電球
+Neon	Néon	Neón	Neon	ネオン
+Vase	Vase	Jarrón	Vaso	花瓶
+Cushion	Coussin	Cojín	Almofada	クッション
+Armchair	Fauteuil	Sillón	Poltrona	アームチェア
+Hammock	Hamac	Hamaca	Rede	ハンモック
+Cabinet	Placard	Armario	Armário	戸棚
+Bookshelf	Bibliothèque	Estantería	Estante	本棚
+Nightstand	Table de chevet	Mesita de noche	Criado-mudo	ナイトテーブル
+Fire Alarm	Alarme incendie	Alarma de incendios	Alarme de incêndio	火災報知器
+Smoke Detector	Détecteur de fumée	Detector de humo	Detector de fumaça	煙感知器
+Ventilation	Ventilation	Ventilación	Ventilação	換気
+Heating	Chauffage	Calefacción	Aquecimento	暖房
+Plug	Prise	Enchufe	Tomada	プラグ
+Outlet	Prise	Enchufe	Tomada	コンセント
+Screw	Vis	Tornillo	Parafuso	ネジ
+Nail	Clou	Clavo	Prego	釘
+Saw	Scie	Sierra	Serra	のこぎり
+Wrench	Clé	Llave inglesa	Chave inglesa	レンチ
+Screwdriver	Tournevis	Destornillador	Chave de fenda	ドライバー
+Glue	Colle	Pegamento	Cola	接着剤
+Ruler	Règle	Regla	Régua	定規
+Ink	Encre	Tinta	Tinta	インク
+Canvas	Toile	Lienzo	Tela	キャンバス
+Sketch	Croquis	Boceto	Esboço	スケッチ
+Stencil	Pochoir	Plantilla	Estêncil	ステンシル
+Pottery	Poterie	Cerámica	Cerâmica	陶芸
+Sewing	Couture	Costura	Costura	裁縫
+Craft	Artisanat	Artesanía	Artesanato	クラフト
+Crafting	Fabrication	Fabricación	Criação	クラフト
+Architecture	Architecture	Arquitectura	Arquitetura	建築
+Engineering	Ingénierie	Ingeniería	Engenharia	工学
+Physics Lab	Laboratoire de physique	Laboratorio de física	Laboratório de física	物理実験室
+Telescope	Télescope	Telescopio	Telescópio	望遠鏡
+Microscope	Microscope	Microscopio	Microscópio	顕微鏡
+Compass	Boussole	Brújula	Bússola	コンパス
+Magnet	Aimant	Imán	Ímã	磁石
+Oxygen	Oxygène	Oxígeno	Oxigênio	酸素
+Pressure	Pression	Presión	Pressão	圧力
+Altitude	Altitude	Altitud	Altitude	高度
+Acceleration	Accélération	Aceleración	Aceleração	加速
+Voltage	Tension	Voltaje	Tensão	電圧
+Explosion	Explosion	Explosión	Explosão	爆発
+Earthquake	Tremblement de terre	Terremoto	Terremoto	地震
+Tornado	Tornade	Tornado	Tornado	竜巻
+Hurricane	Ouragan	Huracán	Furacão	ハリケーン
+Flood	Inondation	Inundación	Inundação	洪水
+Eclipse	Éclipse	Eclipse	Eclipse	日食
+Nebula	Nébuleuse	Nebulosa	Nebulosa	星雲
+Constellation	Constellation	Constelación	Constelação	星座
+Astronaut	Astronaute	Astronauta	Astronauta	宇宙飛行士
+Cat Café	Café à chats	Café de gatos	Café de gatos	猫カフェ
+Kitten	Chaton	Gatito	Gatinho	子猫
+Puppy	Chiot	Cachorro	Filhote	子犬
+Paw	Patte	Pata	Pata	肉球
+Paws	Pattes	Patas	Patas	肉球
+Fur	Fourrure	Pelaje	Pelo	毛皮
+Feather	Plume	Pluma	Pena	羽根
+Beak	Bec	Pico	Bico	くちばし
+Claw	Griffe	Garra	Garra	爪
+Claws	Griffes	Garras	Garras	爪
+Teeth	Dents	Dientes	Dentes	歯
+Tooth	Dent	Diente	Dente	歯
+Tongue	Langue	Lengua	Língua	舌
+Lips	Lèvres	Labios	Lábios	唇
+Cheek	Joue	Mejilla	Bochecha	頬
+Forehead	Front	Frente	Testa	額
+Eyebrows	Sourcils	Cejas	Sobrancelhas	眉
+Eyelashes	Cils	Pestañas	Cílios	まつげ
+Chest Tracker	Capteur de poitrine	Rastreador de pecho	Rastreador de peito	胸トラッカー
+Back Pain	Mal de dos	Dolor de espalda	Dor nas costas	腰痛
+Belt	Ceinture	Cinturón	Cinto	ベルト
+Scarf	Écharpe	Bufanda	Cachecol	マフラー
+Hoodie	Sweat à capuche	Sudadera	Moletom	パーカー
+Sweater	Pull	Suéter	Suéter	セーター
+Jeans	Jean	Vaqueros	Jeans	ジーンズ
+Shorts	Short	Pantalones cortos	Shorts	ショートパンツ
+Suit	Costume	Traje	Terno	スーツ
+Sunglasses	Lunettes de soleil	Gafas de sol	Óculos de sol	サングラス
+Earrings	Boucles d'oreilles	Pendientes	Brincos	イヤリング
+Bracelet	Bracelet	Pulsera	Pulseira	ブレスレット
+Collar	Collier	Collar	Coleira	首輪
+Cape	Cape	Capa	Capa	マント
+Cloak	Cape	Capa	Capa	マント
+Discord	Discord	Discord	Discord	Discord
+VRChat	VRChat	VRChat	VRChat	VRChat
+Orbiters	Orbiters	Orbiters	Orbiters	Orbiters
+YouTube	YouTube	YouTube	YouTube	YouTube
+Twitch	Twitch	Twitch	Twitch	Twitch
+Steam	Steam	Steam	Steam	Steam
+SteamVR	SteamVR	SteamVR	SteamVR	SteamVR
+Unity	Unity	Unity	Unity	Unity
+Patreon	Patreon	Patreon	Patreon	Patreon
+Booth	Booth	Booth	Booth	BOOTH
+Spotify	Spotify	Spotify	Spotify	Spotify
+Twitter	Twitter	Twitter	Twitter	Twitter
+Udon	Udon	Udon	Udon	Udon
+Looks	Apparences	Aspectos	Visuais	見た目
+Sorted By	Trié par	Ordenado por	Ordenado por	並べ替え
+Date Added	Date d'ajout	Fecha de adición	Data de adição	追加日
+Updated Recently	Mis à jour récemment	Actualizado recientemente	Atualizado recentemente	最近更新
+Cuddle	Câlin	Acurrucarse	Aconchego	寄り添う
+Seclusion	Isolement	Aislamiento	Isolamento	隔離
+Pouch	Pochette	Bolsita	Bolsinha	ポーチ
+Hideout	Repaire	Escondite	Esconderijo	隠れ家
+Copied	Copié	Copiado	Copiado	コピーしました
+Uploaded	Mis en ligne	Subido	Enviado	アップロード済み
+Accessory	Accessoire	Accesorio	Acessório	アクセサリー
+Meters	Mètres	Metros	Metros	メートル
+Localization	Localisation	Localización	Localização	ローカライズ

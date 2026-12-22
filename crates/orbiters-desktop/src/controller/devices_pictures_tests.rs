@@ -626,7 +626,8 @@ fn check_video_open(playing: bool) {
     let (mut a, mut b) = two(&srv);
     let dir = Scratch::new();
     png(dir.path(), "p.png", 5);
-    let video = big(dir.path(), "long.mp4", 2);
+    let video = dir.path().join("long.mp4");
+    if !playing { big(dir.path(), "long.mp4", 2); }
     let scan = scan_of(dir.path().to_path_buf());
     crate::device_link::TEST_SCANS.locked().insert(
         b.actor.engine.id().to_string(),
@@ -642,16 +643,22 @@ fn check_video_open(playing: bool) {
     );
     crate::device_link::TEST_SCANS.locked().insert(a.actor.engine.id().to_string(), Arc::new(Vec::new));
     crate::device_link::TEST_FREE.locked().insert(a.actor.engine.id().to_string(), Arc::new(|_| Some(orbiters_link::DISK_MARGIN + (3 << 20))));
-    b.ctl.update(|s| s.vrchat.running = playing);
     on(&a);
     on(&b);
     if playing {
-        until(&mut a, &mut b, "photo while VRChat runs", 30, |a, _| !tiles(a).is_empty());
+        until(&mut a, &mut b, "first photo cached", 30, |a, _| !tiles(a).is_empty());
+        b.ctl.update(|s| s.vrchat.running = true);
+        png(dir.path(), "new.png", 9);
+        big(dir.path(), "long.mp4", 2);
+        b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
+        until(&mut a, &mut b, "rescan during play", 30, |_, b| b.actor.direct.as_ref().unwrap().pictures().unwrap().waiting_for_game());
+        let new_id = orbiters_pictures::fsx::hash_file(&dir.path().join("new.png")).unwrap();
+        assert!(b.actor.direct.as_ref().unwrap().pictures().unwrap().indexed_path(&new_id).is_none());
         assert_eq!(tiles(&a).len(), 1);
         assert_eq!(tiles(&a)[0].entry.kind, Kind::Picture);
         b.ctl.update(|s| s.vrchat.running = false);
     }
-    until(&mut a, &mut b, "video follows", 30, |a, _| tiles(a).len() == 2);
+    until(&mut a, &mut b, "video follows", 30, |a, _| tiles(a).len() == if playing { 3 } else { 2 });
     let id = tiles(&a).into_iter().find(|t| t.entry.kind == Kind::Video).unwrap().entry.id;
     act(&mut a, PictureAction::Open(hex(&id)));
     until(&mut a, &mut b, "video result", 30, |a, _| {
@@ -688,4 +695,24 @@ fn shutting_down_does_not_wait_for_enumeration_or_hashing() {
     b.pump();
     release.store(true, Ordering::SeqCst);
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn cancel_discards_the_partial_of_a_running_download() {
+    let srv = MemServer::default();
+    let (mut a,mut b) = two(&srv);
+    let dir = Scratch::new();
+    big(dir.path(), "big.png", 160);
+    scans(&a,&b,None,dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a,&mut b,"listed",30,|a,_|tiles(a).len()==1);
+    let id=tiles(&a)[0].entry.id;
+    let blobs=orbiters_core::paths::local_data_root().join("link").join(a.actor.engine.id().to_string()).join("blobs");
+    let part=orbiters_pictures::client::partial_of(&blobs,&id);
+    act(&mut a,PictureAction::Open(hex(&id)));
+    until(&mut a,&mut b,"partial on disk",30,|_,_|part.metadata().is_ok_and(|m|m.len()>0));
+    act(&mut a,PictureAction::Cancel(hex(&id)));
+    until(&mut a,&mut b,"cancel removed partial",30,|a,_|!part.exists() && view(a).is_some_and(|v|v.fetching.is_empty()));
+    assert!(tiles(&a)[0].here.is_none());
 }

@@ -82,8 +82,8 @@ impl Hashes {
         self.discover(found, false, &|| false).0
     }
 
-    /// The initial publication needs no reads of uncached video contents. Keep
-    /// valid cached videos listed throughout a rescan, even while the game runs.
+    /// The first publication never reads file contents. Reuse verified ids
+    /// while the game runs and queue new photos and captures before videos.
     pub fn first(&mut self, found: &[Found], stop: &dyn Fn() -> bool) -> (Scanned, Vec<Found>) {
         self.discover(found, true, stop)
     }
@@ -97,11 +97,11 @@ impl Hashes {
             if stop() {
                 return (Scanned::default(), Vec::new());
             }
-            if !self.include(&mut out, f, defer, stop) && defer && f.kind == Kind::Video {
+            if !self.include(&mut out, f, defer, stop) && defer {
                 pending.push(f.clone());
             }
         }
-        pending.sort_by_key(|v| std::cmp::Reverse(v.taken));
+        pending.sort_by_key(|v| (v.kind == Kind::Video, std::cmp::Reverse(v.taken)));
 
         // Rows of files this scan did not see go.
         let conn = self.db.lock();
@@ -118,15 +118,13 @@ impl Hashes {
     }
 
     /// Hash only the next batch without evicting any other file from the cache.
-    pub fn videos(&mut self, batch: &[Found], stop: &dyn Fn() -> bool) -> Scanned {
+    pub fn batch(&mut self, batch: &[Found], stop: &dyn Fn() -> bool) -> Scanned {
         let mut out = Scanned::default();
         for f in batch {
             if stop() {
                 break;
             }
-            if f.kind == Kind::Video {
-                self.include(&mut out, f, false, stop);
-            }
+            self.include(&mut out, f, false, stop);
         }
         out
     }
@@ -141,15 +139,31 @@ impl Hashes {
                 if !meta.is_file() {
                     return false;
                 }
-                let Ok(Some(hash)) = self.hash(&f.path, &meta, defer && f.kind == Kind::Video, stop) else { return false };
+                let Ok(Some(hash)) = self.hash(&f.path, &meta, defer, stop) else { return false };
                 (hash, meta.len())
             }
             Kind::Capture => {
-                let Ok(manifest) =
-                    capture::build(&f.path, &mut |p, m| self.hash(p, m, false, stop)?.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::Interrupted)))
-                else {
+                // Visit every component even on a cache miss so that the
+                // sweep keeps the other, already verified component hashes.
+                let mut missing = false;
+                let Ok(manifest) = capture::build(&f.path, &mut |p, m| {
+                    if stop() {
+                        return Err(std::io::ErrorKind::Interrupted.into());
+                    }
+                    match self.hash(p, m, defer, stop)? {
+                        Some(id) => Ok(id),
+                        None if defer => {
+                            missing = true;
+                            Ok([0; 32])
+                        }
+                        None => Err(std::io::ErrorKind::Interrupted.into()),
+                    }
+                }) else {
                     return false;
                 };
+                if missing {
+                    return false;
+                }
                 let Some(bytes) = manifest.bytes() else { return false };
                 let id = manifest.id();
                 out.captures.push((id, manifest, f.path.clone()));
@@ -220,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn only_uncached_videos_wait_and_cancellation_does_not_publish_a_partial_id() {
+    fn uncached_media_waits_and_cancellation_does_not_publish_a_partial_id() {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Db::in_memory(&[1; 32]));
         let mut h = Hashes::new(db.clone());
@@ -234,15 +248,59 @@ mod tests {
             items.push(item);
         }
         let (initial, pending) = h.first(&items, &|| false);
-        assert_eq!(h.hashed, 1);
-        assert_eq!(initial.entries[0].0.kind, Kind::Picture);
-        assert_eq!(pending.iter().map(|v| v.taken).collect::<Vec<_>>(), [3, 1]);
+        assert_eq!(h.hashed, 0);
+        assert!(initial.entries.is_empty());
+        assert_eq!(pending.iter().map(|v| v.taken).collect::<Vec<_>>(), [2, 3, 1]);
         index.update(initial.entries).unwrap();
-        assert!(h.videos(&pending, &|| true).entries.is_empty());
-        index.add_videos(h.videos(&pending[..1], &|| false).entries).unwrap();
+        assert!(h.batch(&pending, &|| true).entries.is_empty());
+        index.append(h.batch(&pending[..1], &|| false).entries).unwrap();
+        assert_eq!(index.len(), 1);
+        index.append(h.batch(&pending[1..2], &|| false).entries).unwrap();
         assert_eq!(index.len(), 2);
         let (again, still_waiting) = h.first(&items, &|| false);
         assert_eq!((again.entries.len(), still_waiting.len(), h.hashed), (2, 1, 0));
         assert_eq!(still_waiting[0].taken, 1);
+    }
+
+    #[test]
+    fn new_capture_batches_keep_their_manifests_and_prior_photos() {
+        struct NoThumb;
+        impl crate::holder::Thumbnailer for NoThumb {
+            fn thumbnail(&self, _: &Path, _: Kind) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Db::in_memory(&[1; 32]));
+        let (holder, thread) = crate::holder::Holder::start(db.clone(), dir.path(), Arc::new(NoThumb));
+        let mut h = Hashes::new(db);
+        let mut items = Vec::new();
+        for n in 1..=3 {
+            let path = dir.path().join(n.to_string());
+            let kind = if n == 2 {
+                std::fs::create_dir(&path).unwrap();
+                std::fs::write(path.join("manifest.json"), b"{}").unwrap();
+                Kind::Capture
+            } else {
+                std::fs::write(&path, [n as u8]).unwrap();
+                Kind::Picture
+            };
+            items.push(Found { taken: n, ..found(path, kind) });
+        }
+        let (first, pending) = h.first(&items, &|| false);
+        assert_eq!(h.hashed, 0);
+        assert_eq!(pending.iter().map(|v| v.taken).collect::<Vec<_>>(), [3, 2, 1]);
+        holder.update(first).unwrap();
+        holder.append(h.batch(&pending[..1], &|| false)).unwrap();
+        assert_eq!(holder.index().len(), 1);
+        let capture = h.batch(&pending[1..2], &|| false);
+        let id = capture.entries[0].0.id;
+        holder.append(capture).unwrap();
+        holder.append(h.batch(&pending[2..], &|| false)).unwrap();
+        assert_eq!(holder.index().len(), 3);
+        assert_eq!(holder.manifest(&id).unwrap().id(), id);
+        assert!(h.first(&items, &|| false).1.is_empty());
+        holder.stop();
+        thread.join().unwrap();
     }
 }

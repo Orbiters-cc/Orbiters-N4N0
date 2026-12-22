@@ -299,7 +299,17 @@ impl State {
     }
 
     fn fetch_first(&mut self, cx: &Cx, e: &Entry, share: bool) -> bool {
-        if !owns(&e.key) || e.local.is_some() || self.fixture.is_some() {
+        if !owns(&e.key) || self.fixture.is_some() {
+            return false;
+        }
+        if let Some(local) = &e.local {
+            // Already cached: protect the file for the rest of this session
+            // while letting the normal local player open it immediately.
+            if matches!(local, Local::Video { .. }) {
+                if let Some(id) = id_of(&e.key) {
+                    Self::send(cx, PictureAction::Open(id.to_owned()));
+                }
+            }
             return false;
         }
         if self.reach(cx, &e.key) == Some(Reach::Direct) && !self.fetching(cx, &e.key) {

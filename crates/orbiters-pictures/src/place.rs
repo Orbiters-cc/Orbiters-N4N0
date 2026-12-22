@@ -544,6 +544,11 @@ impl Copies {
     }
 
     pub fn trim_cache_stop(&self, cap: u64, except: &Id, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
+        self.trim_except(cap, &|id, _| id == except, stop)
+    }
+
+    /// Check again between reads in case a video opens during verification.
+    pub fn trim_except(&self, cap: u64, protected: &dyn Fn(&Id, Kind) -> bool, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
         let rows: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM copies WHERE place=0 ORDER BY seen").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
         let on_disk = |c: &Copy| std::fs::symlink_metadata(&c.path).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
         // Each row read (unsealed) and its file looked at once (batch 1215: twice before, for the total then for the order).
@@ -562,13 +567,13 @@ impl Copies {
             if total <= cap || stop() {
                 break;
             }
-            if id == *except {
+            if protected(&id, c.entry.kind) {
                 continue;
             }
             if c.place != Place::Cache || c.entry.kind == Kind::Capture {
                 continue;
             }
-            match fsx::delete_if_hash_stop(&c.path, &id, stop) {
+            match fsx::delete_if_hash_stop(&c.path, &id, &|| stop() || protected(&id, c.entry.kind)) {
                 Ok(true) => {
                     let _ = self.db.lock().execute("DELETE FROM copies WHERE id=?1", [id.as_slice()]);
                     total = total.saturating_sub(size);
@@ -848,6 +853,24 @@ mod tests {
             drop(dest);
             std::fs::rename(base.join("From my devices"), base.join("moved")).unwrap();
         }
+    }
+
+    #[test]
+    fn all_opened_videos_survive_later_downloads_until_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = Copies::new(Arc::new(Db::in_memory(&[1; 32])));
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            let path=dir.path().join(format!("{n}.mp4"));
+            std::fs::write(&path,[n]).unwrap();
+            let id=fsx::hash_file(&path).unwrap();
+            copies.add(&Entry { id,kind:Kind::Video,bytes:1,..entry(1) },path,Place::Cache).unwrap();
+            ids.push(id);
+        }
+        let removed=copies.trim_except(0,&|id,kind| kind==Kind::Video && ids[..2].contains(id),&||false);
+        assert_eq!(removed,[dir.path().join("2.mp4")]);
+        assert!(ids[..2].iter().all(|id| copies.here(id).is_some()));
+        assert_eq!(copies.trim_cache(0,&[0;32]).len(),2);
     }
 
     #[test]

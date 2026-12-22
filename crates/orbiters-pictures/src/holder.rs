@@ -86,9 +86,34 @@ impl Holder {
         self.index.read().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Later batches only add checked videos. No capture or thumbnail was removed.
-    pub fn add_videos(&self, scanned: Scanned) -> std::io::Result<bool> {
-        self.index.write().unwrap_or_else(|p| p.into_inner()).add_videos(scanned.entries)
+    /// Publish later batches without retiring the previous ones. Install the
+    /// capture file lists before advertising their ids.
+    pub fn append(&self, scanned: Scanned) -> std::io::Result<bool> {
+        if !scanned.captures.is_empty() {
+            let conn = self.db.lock();
+            let tx = conn.unchecked_transaction().map_err(err)?;
+            self.store_captures(&tx,&scanned.captures)?;
+            tx.commit().map_err(err)?;
+        }
+        self.index.write().unwrap_or_else(|p| p.into_inner()).append(scanned.entries)
+    }
+
+    fn store_captures(&self, tx: &rusqlite::Connection, captures: &[(Id, Manifest, PathBuf)]) -> std::io::Result<()> {
+        for (id, manifest, dir) in captures {
+            let there = tx.query_row("SELECT 1 FROM manifests WHERE cap=?1", [id.as_slice()], |_| Ok(())).optional().map_err(err)?.is_some();
+            if there {
+                continue;
+            }
+            let data = self.db.seal("manifests", id, &manifest.to_bytes());
+            tx.execute("INSERT INTO manifests(cap, data) VALUES(?1, ?2)", params![id.as_slice(), data]).map_err(err)?;
+            for f in &manifest.files {
+                let path = dir.join(Path::new(&f.rel));
+                let key = [f.hash.as_slice(), id.as_slice()].concat();
+                let data = self.db.seal("capfiles", &key, path.to_string_lossy().as_bytes());
+                tx.execute("INSERT OR REPLACE INTO capfiles(hash, cap, data) VALUES(?1, ?2, ?3)", params![f.hash.as_slice(), id.as_slice(), data]).map_err(err)?;
+            }
+        }
+        Ok(())
     }
 
     /// Makes the index what a scan found, and reconciles what is served with it: the file lists of captures no longer here
@@ -107,20 +132,7 @@ impl Holder {
                     tx.execute("DELETE FROM capfiles WHERE cap=?1", [cap.as_slice()]).map_err(err)?;
                 }
             }
-            for (id, manifest, dir) in &scanned.captures {
-                let there = tx.query_row("SELECT 1 FROM manifests WHERE cap=?1", [id.as_slice()], |_| Ok(())).optional().map_err(err)?.is_some();
-                if there {
-                    continue;
-                }
-                let data = self.db.seal("manifests", id, &manifest.to_bytes());
-                tx.execute("INSERT INTO manifests(cap, data) VALUES(?1, ?2)", params![id.as_slice(), data]).map_err(err)?;
-                for f in &manifest.files {
-                    let path = dir.join(Path::new(&f.rel));
-                    let key = [f.hash.as_slice(), id.as_slice()].concat();
-                    let data = self.db.seal("capfiles", &key, path.to_string_lossy().as_bytes());
-                    tx.execute("INSERT OR REPLACE INTO capfiles(hash, cap, data) VALUES(?1, ?2, ?3)", params![f.hash.as_slice(), id.as_slice(), data]).map_err(err)?;
-                }
-            }
+            self.store_captures(&tx, &scanned.captures)?;
             // Thumbnails of pictures no longer in the index.
             let made: Vec<Vec<u8>> = tx.prepare("SELECT id FROM made").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).map_err(err)?;
             for id in made {
@@ -307,7 +319,7 @@ impl Holder {
             return Some(self.dir.join("thumbs").join(hex(&id)));
         }
         // A file of a current capture's list.
-        let row: Option<(Vec<u8>, Vec<u8>)> = self.db.lock().query_row("SELECT cap, data FROM capfiles WHERE hash=?1 LIMIT 1", [hash.as_slice()], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
+        let row: Option<(Vec<u8>, Vec<u8>)> = self.db.lock().query_row("SELECT cap, data FROM capfiles WHERE hash=?1 AND cap IN (SELECT id FROM local) LIMIT 1", [hash.as_slice()], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten();
         let (cap, data) = row?;
         let path = self.db.unseal("capfiles", &[hash.as_slice(), cap.as_slice()].concat(), &data)?;
         Some(PathBuf::from(String::from_utf8(path).ok()?))

@@ -196,7 +196,7 @@ impl LocalIndex {
     }
 
     /// Append a small batch without reading or retiring the rest of the library.
-    pub(crate) fn add_videos(&mut self, found: Vec<(Entry, PathBuf)>) -> std::io::Result<bool> {
+    pub(crate) fn append(&mut self, found: Vec<(Entry, PathBuf)>) -> std::io::Result<bool> {
         self.apply(found, true)
     }
 
@@ -207,7 +207,7 @@ impl LocalIndex {
             if seen.len() >= capacity {
                 break;
             }
-            if append && (entry.kind != Kind::Video || self.contains(&entry.id)) {
+            if append && self.contains(&entry.id) {
                 continue;
             }
             let Some(path) = path.to_str().map(str::to_string) else { continue };

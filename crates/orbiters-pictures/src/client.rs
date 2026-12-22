@@ -246,6 +246,23 @@ pub async fn original(
     free: &(dyn Fn(&Path) -> Option<u64> + Sync),
     progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<Arrived, ClientError> {
+    original_tracking(link, holders, entry, why, blob_dir, dest, free, progress, &|_| {}).await
+}
+
+/// Report which actual blob is being fetched, including capture manifests and
+/// members, so an explicit cancel can discard that partial after the wait ends.
+#[allow(clippy::too_many_arguments)]
+pub async fn original_tracking(
+    link: &Link,
+    holders: &[DeviceKey],
+    entry: &Entry,
+    why: FetchReason,
+    blob_dir: &Path,
+    dest: &Path,
+    free: &(dyn Fn(&Path) -> Option<u64> + Sync),
+    progress: &(dyn Fn(u64, u64) + Sync),
+    started: &(dyn Fn(Id) + Sync),
+) -> Result<Arrived, ClientError> {
     let order = by_reach(link, holders);
     if order.is_empty() {
         return Err(ClientError::Gone);
@@ -255,6 +272,7 @@ pub async fn original(
         if free(dest).is_none_or(|f| f < total.saturating_add(orbiters_link::DISK_MARGIN)) {
             return Err(ClientError::NoSpace { needed: total });
         }
+        started(entry.id);
         let (path, from) = blob(link, &order, entry.id, Size::Exactly(total), why, blob_dir, &|d| progress(d, total)).await?;
         progress(total, total);
         return Ok(Arrived::Picture(path, vec![*from.as_bytes()]));
@@ -267,6 +285,7 @@ pub async fn original(
             match prepare(link, *holder, vec![], vec![entry.id]).await {
                 Ok(r) => match r.captures.first().map(|c| c.1) {
                     Some(Ready::Blob(h, _)) => {
+                        started(h);
                         match blob(link, &[*holder], h, Size::AtMost(MAX_MANIFEST_BYTES), why, blob_dir, &|_| {}).await {
                             Ok((p, _)) => {
                                 let small = std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX_MANIFEST_BYTES);
@@ -318,6 +337,7 @@ pub async fn original(
     let mut from: Vec<DeviceKey> = vec![*holder.as_bytes()];
     for f in &manifest.files {
         let base = done;
+        started(f.hash);
         let (_, by) = blob(link, &first, f.hash, Size::Exactly(f.size), why, blob_dir, &|d| progress(base.saturating_add(d), total)).await?;
         if !from.contains(by.as_bytes()) {
             from.push(*by.as_bytes());

@@ -16,7 +16,7 @@ To roll back, set `N4N0_DEVICES=off`, clear `N4N0_DEVICES_MEMBERS` and restart *
 
 A positive offer and an Orbiters sign-in enable sync by default. The old settings file wrote a disabled flag even where the person never had the option. The new `devices.automatic_sync` preference ignores that legacy flag. Turning off **Use my devices together** persists across starts. A settings read failure leaves sync off. The optional full local media copy and dismissal at VRChat remain separate choices.
 
-The first device signs its initial log entry and seals the first key to itself. Two concurrent starts serialize under the member row lock. The losing client reads the winning log and asks to join. Existing members process requests automatically using the commitments, opening, transcript, confirmation and signed log entry. A member sees a join notification with the location of Remove. Removal changes the group key, stops the link and blocks that device key from automatic enrollment. Reinstallation with a fresh key counts as a new device.
+The first device signs its initial log entry and seals the first key to itself. Two concurrent starts serialize under the member row lock. The losing client reads the winning log and asks to join. The event stream wakes a waiting device, with a fallback every 45 seconds. An unanswered offer expires without counting as a failed verification. Existing members process requests automatically using the commitments, opening, transcript, confirmation and signed log entry. A member sees a join notification with the location of Remove. Removal changes the group key, stops the link and blocks that device key from automatic enrollment. Reinstallation with a fresh key counts as a new device. The removal confirmation reminds the person to sign a lost computer out of Orbiters. The member API cannot revoke an individual Orbiters login by its sync key. Signing out the current browser or using administrator access to revoke every session would affect the wrong devices.
 
 A server timestamp witnesses initial enrollment, appends and authenticated member log reads. If no member has checked in for 24 hours, a new key may start a fresh log. The server rechecks the deadline under lock. A legacy log gets a grace period from its first read. Old envelopes, pairings and mailbox contents go away. Local data survives. A returning member uses the same key to rejoin and retains queued writes. A revoked key stays excluded. Recovery cannot restore data lost with the last computer.
 
@@ -27,6 +27,10 @@ For VRChat the app asks a directly connected member for the same account after a
 The existing encrypted mailbox carries device and addressing information, media index counters and the existing small cross-device items. The iroh endpoint runs with relays off. Direct reachability requires an available LAN or other reachable address. Firewalls and NAT can prevent a connection. Media, history and session handovers wait for a direct path.
 
 Photos & captures uses the gallery scan for photos, whole 3D capture bundles and MP4 recordings. It exchanges incremental indexes, gets JPEG thumbnails for visible tiles and fetches the original on click. The tile shows progress and its menu can stop the fetch. Offline devices retain their last known index and cached thumbnails. Previously fetched files remain subject to the existing cache and Keep rules. No personal media bytes, thumbnail or media index crosses the Orbiters backend. The optional full copy still checks free space first.
+
+A background scanner publishes photos, captures and previously verified recordings first. It then reads new MP4s one at a time, newest first, at low priority. It checks for shutdown or a running VRChat between 1 MiB reads. A new recording becomes visible once its full BLAKE3 hash is known. A provisional ID would break the check that the thumbnail, resumable transfer and final bytes all belong to the same file. The index, thumbnails, downloads and shutdown can proceed during a long scan.
+
+The direct link accepts a recording up to 1 TiB, subject to the advertised size and available disk space. Open moves the verified download to the app's temporary cache without staging another full copy. A resumed transfer reserves the missing bytes plus the usual safety margin. Even a recording larger than the normal 4 GiB cache remains temporary. The newest download is protected until the next fetch or restart. Old files are checked before removal and cleanup pauses during VRChat. The gallery distinguishes temporary playback from **Keep on this device**, which saves a copy under `Documents/Orbiters/From my devices/<computer>`. Keeping on another volume can require room on both disks.
 
 ### History records
 
@@ -47,6 +51,20 @@ The two computer-wide JSON histories are included only on a single-profile machi
 
 Excluded from this stream are private conversations and invite bodies or attachments, pending requests, unread and mute state, bookmark lists, favorite lists, automation rules and actions, avatar blobs, discovery look counts, local paths and import checkpoints. These either have separate delivery mechanisms, change actions or preferences, or are local cache and process state. Existing notification and dismissal sync is unchanged.
 
+### Protecting and restoring history
+
+Before adding its first triggers to a live account database, the app checks free space for the database and WAL plus 64 MiB. It uses SQLite's `VACUUM INTO`, checks the copy with `PRAGMA quick_check` and publishes it once beside the original. Unknown or insufficient free space stops setup. An earlier development build that already installed triggers can only back up the state that remains. The backup is local and contains private history.
+
+1. Turn off device sync, close N4N0 and its background processes on the affected computer and keep the other computers disconnected while checking the result.
+2. In the app configuration folder, find the matching `social/history-<hash>.sqlite3`. Move the live file and any matching `.sqlite3-wal` and `.sqlite3-shm` files together to a private recovery folder. Leave `history-<hash>.device-watermark` in place.
+3. **Copy** `history-<hash>.before-device-sync` to `history-<hash>.sqlite3`. Keep the backup intact. Open N4N0 offline and check the account and history before turning sync back on. Reconnecting merges the other computers' records again, including later deletions. This restores one computer's SQLite file only.
+
+The watermark stores the last published sequence, generation and a random checkpoint outside the database. A mismatched checkpoint or a requester ahead of the highest local sequence restarts the stream with a fresh generation. Startup compares the definitions of all 39 triggers and reconciles the affected tables if any are missing or altered. This catches inserts, updates and deletions missed during the gap. A device row under Settings → Accounts shows the latest successful history pull in UTC or the current problem. Diagnostics use error categories and omit record contents.
+
+The local VRCX and VRCNext mirrors can correct their own rows. They cannot delete or shorten peer intervals in `sessions`, `members`, `unknown` or `observed`. For databases first synced by an older build without source tracking, existing intervals are protected conservatively. A deliberate SQL deletion still propagates. The other imports upsert history. Local JSON limits do not emit deletions.
+
+Friend locations are sorted before combining adjacent observations of the same instance and applying the display limit. The earlier start and any shared time are kept. Going somewhere else and coming back counts twice. Alerts for one friend with identical text within three minutes appear once, including duplicate entries already on disk.
+
 ## Security
 
 - A stolen Orbiters sign-in for an allowed account can enroll a fresh device without a second check.
@@ -63,7 +81,19 @@ From the server worktree's backend directory run `node --test test/n4n0Devices{R
 
 For the database run, use `crates/orbiters-devices-peer/check-postgres.sh ../server-b1222-auto target/debug/n4n0-devices-peer` from the app worktree. Docker runs PostgreSQL 17 on a random loopback port with temporary storage. The test router uses the server's Sequelize models and transaction code with one stand-in user. The script stops only its own container.
 
-### Results on 2026-12-22
+### Review after merging nightly.40
+
+The [before and after log](devices-sync/review.md) includes the observed failures on the pre-fix code. Two stand-in processes on this Mac passed the extended scenario with both the in-memory service and PostgreSQL 17. After the other machine received 500 recorder sessions, the test stopped the sender, restored an older database, dropped its insert trigger and added five visits. On restart all five arrived, the restored machine recovered all 500 sessions, both original backups passed SQLite's check, and the offline deletion arrived. Removal prevented automatic rejoining. This review changed only the app repository.
+
+Separate tests cover VRCX and VRCNext mirroring in both directions, a missing or altered trigger, a restore whose sequence has already overtaken the old cursor, delayed video hashing, cancellation and opening with room for one copy. The recording limits use size-boundary tests. The transferred MP4 was a small fixture. These are development results on synthetic data.
+
+The native macOS workspace check, Windows GNU desktop test compilation, all 22 i18n checks and 30 server tests passed. The Windows Git Bash script `scripts/linux/check.sh mac` cannot run natively on macOS because it uses `pwd -W`. The two macOS folder-watch cases failed in the full run and passed on focused reruns. The core log check still reports seven unbound fields in `orbiters-video/src/edit.rs`, `controller/video_cacher.rs` and `pages/capture_background.rs`. The xtask test `every_program_gives_the_release_version_at_start` expects the version call first. Nightly.40 already calls `start_trace::stage("main")` first. The three logged source files, desktop entry point and xtask test source have no diff against `dd1f9e81f`.
+
+The six-thread desktop suite ran for 927 seconds before the final gallery badge adjustment. It reported 3,903 passed, 75 ignored and six failures. The stand-in launcher passed separately without the setup sandbox variable, and the picture cache case passed on rerun. The four remaining checks point to unchanged nightly.40 files. The layer inventory and engine log readers both name `vr_tool_uninstall.rs`. VRChat state ownership names `controller/launcher/sync.rs:619`. Destructive buttons names `pages/launcher/vr_start.rs:1046`. Both `unseen` checks passed. The desktop dashboard scene walk passed.
+
+The first row-layout screenshot revealed that the destination appeared only on grid cards. The final screenshots show it on the video badges. Hovering shows the full text on narrow cards. The last focused desktop run passed 26 tests. Its simulated computers used separate account history folders. A startup error reproduced in three consecutive runs before the SQLite catalog fix and disappeared in all three reruns. All 12 record tests and 53 picture tests passed. The PostgreSQL and in-memory runs were repeated after the catalog fix. The full desktop suite was not repeated after those final changes.
+
+### Initial results on 2026-12-22 at `d2382c0ba`
 
 Two local peer processes on macOS passed both the in-memory and PostgreSQL runs in allow mode. Each time they established the direct link, listed all three items, verified three thumbnails and compared the downloaded files byte for byte. They merged a video play and a friend's session in opposite directions and kept one copy of a visit recorded by both. After one process stopped, the other could still read the index and the play. A deletion during that interval reached the restarted process. After removal it reported Removed and stayed out. This used synthetic data on one Mac. Playback, cancellation, a signed app's keystore, a real VRChat session and a physical Windows-to-Mac connection were outside this process test.
 
@@ -90,5 +120,5 @@ The native macOS workspace check and Windows GNU desktop test compilation passed
 
 The macOS window rendered synthetic accounts, device names, transfers and media. These are development screenshots.
 
-- Settings → Accounts shows [no device controls](devices-sync/devices-not-offered.jpg) for an unlisted account. For a listed account see [sync off](devices-sync/devices-off.jpg), [waiting to join](devices-sync/devices-join.jpg), [a member and Remove](devices-sync/devices-member.jpg), [Stop sharing sign-in](devices-sync/devices-vrchat-ask.jpg) and [full media copy](devices-sync/devices-keep-copies.jpg).
-- Photos & captures shows the [rows](devices-sync/gallery-devices.jpg) and [grid](devices-sync/gallery-devices-grid.jpg) with the video transfer and offline 3D capture.
+- Settings → Accounts shows [no device controls](devices-sync/devices-not-offered.jpg) for an unlisted account. For a listed account see [sync off](devices-sync/devices-off.jpg), [waiting to join](devices-sync/devices-join.jpg), [a member](devices-sync/devices-member.jpg), [history status and the VRCX note](devices-sync/devices-links.jpg), [the removal confirmation](devices-sync/devices-remove.jpg), [Stop sharing sign-in](devices-sync/devices-vrchat-ask.jpg) and [full media copy](devices-sync/devices-keep-copies.jpg).
+- Photos & captures shows the [rows](devices-sync/gallery-devices.jpg) and [grid](devices-sync/gallery-devices-grid.jpg) with the video transfer and offline 3D capture. [Temporary and kept videos](devices-sync/gallery-devices-videos.jpg) show the two destinations.

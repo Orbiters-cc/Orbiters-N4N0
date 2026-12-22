@@ -330,7 +330,10 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
 /// `ui`'s painter, also over what `band` reaches of the left of it.
 fn beyond(ui: &Ui, band: Rect) -> egui::Painter {
     let clip = ui.clip_rect();
-    ui.painter().with_clip_rect(clip.with_min_x(clip.left().min(band.left())))
+    let mut painter = ui.painter().clone();
+    // (`with_clip_rect` only ever makes it smaller.)
+    painter.set_clip_rect(clip.with_min_x(clip.left().min(band.left())));
+    painter
 }
 
 fn push_tex_id(tex_ids: &mut Vec<TextureId>, tid: TextureId) {

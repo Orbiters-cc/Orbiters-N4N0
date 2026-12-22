@@ -236,3 +236,17 @@ fn the_apps_own_pictures_are_under_the_band_too() {
         }
     }
 }
+
+/// The darkening goes on left of the page it is drawn in, whose clip starts at its edge: cut there, it stood as a line beside the navigation.
+#[test]
+fn the_darkening_goes_on_beside_the_page() {
+    let ctx = egui::Context::default();
+    let page = Rect::from_min_max(pos2(200.0, 0.0), pos2(600.0, 400.0));
+    let out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), page.max)), ..Default::default() }, |ui| {
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(page));
+        ui.set_clip_rect(page);
+        tint(&ui, 0.0, &[Tinted { x: 120.0, bottom: 150.0, strength: 0.0 }, Tinted { x: 600.0, bottom: 150.0, strength: 1.0 }]);
+    });
+    let mesh = out.shapes.iter().find(|s| matches!(s.shape, egui::Shape::Mesh(_))).expect("the darkening");
+    assert_eq!((mesh.clip_rect.left(), mesh.clip_rect.right()), (120.0, 600.0));
+}

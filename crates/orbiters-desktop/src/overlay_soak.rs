@@ -83,11 +83,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 let luid = client.dxgi_adapter_index().and_then(crate::overlay::worlds::interop::luid_of_index).ok_or_else(|| anyhow::anyhow!("no headset GPU"))?; // i18n: not shown (a developer's harness)
                 let (_adapter, device, _queue) = crate::overlay::worlds::render::device(Some(luid))?;
                 for n in 1..=cycles {
-                    let (render, handles) = crate::overlay::worlds::interop::RenderSide::new(&device, 2, 256)?;
+                    let render = crate::overlay::worlds::interop::RenderSide::new(&device)?;
                     let mut side = crate::overlay::worlds::interop::OverlaySide::new(luid)?;
-                    side.open(&handles)?;
                     let handle = overlay.create(&format!("cc.orbiters.soak.{n}"), "soak").map_err(|e| anyhow::anyhow!("overlay {e}"))?; // i18n: not shown (a developer's harness)
-                    let _ = side.show(&overlay, handle, 0);
+                    let _ = side.show(&overlay, handle, render.fresh(&device, 256)?.1);
                     let _ = overlay.show(handle);
                     std::thread::sleep(Duration::from_millis(500));
                     let _ = overlay.destroy(handle);
@@ -96,25 +95,46 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                     say("overlay-tex", n);
                 }
             }
-            // A 3D picture as the overlay shows it, small before the person, opened and closed (batch 1233: SteamVR kept 150 MB of copies).
+            // A 3D picture as the overlay shows it, around the person and small, opened, looked at for a while and closed (batch 1233: SteamVR
+            // kept 150 MB of copies). `--open <seconds>`, and `speed <degrees a second>` said for whatever turns the head.
             "view" => {
-                use crate::overlay::worlds::view::View;
+                use crate::overlay::worlds::view::{Quality, View};
                 let Some(client) = steamvr.as_ref() else { println!("view: SteamVR is not running"); continue }; // i18n: not shown (a developer's harness)
                 let overlay = client.overlay().ok_or_else(|| anyhow::anyhow!("no overlay interface"))?; // i18n: not shown (a developer's harness)
+                let compositor = client.compositor().map_err(|e| anyhow::anyhow!("{e}"))?;
+                let open = args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(4.0f32);
                 let capture = std::sync::Arc::new(crate::overlay::worlds::sequence::made_up(7, 1_000_000));
                 for n in 1..=cycles {
                     let mut view = View::new("cc.orbiters.soak");
+                    // Every third one changes its quality while it is open.
+                    let around = n % 2 == 1;
+                    view.set_small(!around, &overlay, client);
                     let began = Instant::now();
                     let mut shown = None;
+                    let (mut last, mut late, mut frames, mut changed) = (None::<u32>, 0, 0, false);
                     view.show(&overlay, client, capture.clone());
-                    while began.elapsed() < Duration::from_secs(4) {
+                    while began.elapsed() < Duration::from_secs_f32(open) {
                         view.update(&overlay, client);
                         if shown.is_none() && view.report(&overlay).contains("phase shown") {
                             shown = Some(began.elapsed().as_millis());
+                            println!("speed 90"); // i18n: not shown (a developer's harness)
+                            let _ = std::io::Write::flush(&mut std::io::stdout());
+                        }
+                        if n % 3 == 0 && !changed && began.elapsed() > Duration::from_secs_f32(open * 0.7) {
+                            changed = true;
+                            view.set_quality(Quality::High);
+                        }
+                        let mut t = [orbiters_openvr::compositor::FrameTiming::default(); 8];
+                        let got = compositor.frame_timings(&mut t);
+                        for f in t[..got].iter().filter(|_| shown.is_some()) {
+                            if last.is_none_or(|l| f.frame_index > l) {
+                                (frames, late, last) = (frames + 1, late + f.num_dropped_frames + f.num_mis_presented, Some(f.frame_index));
+                            }
                         }
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    println!("shown after {shown:?} ms"); // i18n: not shown (a developer's harness)
+                    println!("speed 0"); // i18n: not shown (a developer's harness)
+                    println!("view {n}, around {around}: shown after {shown:?} ms, {} pictures, {late} of {frames} frames late; {}", view.batches, view.report(&overlay)); // i18n: not shown (a developer's harness)
                     say("shown", n + 10_000);
                     view.hide();
                     let hidden = Instant::now();

@@ -1212,7 +1212,7 @@ impl Overlay<'_> {
 
     /// Shows the D3D11 texture behind `shared` (the older kind of handle, `IDXGIResource::GetSharedHandle`) on the overlay. SteamVR reads
     /// that texture itself, where of one given by [`Overlay::set_texture_d3d11`] it makes copies in this process and keeps them for as long
-    /// as the process lives: nothing may be drawn into it while it shows, nor in the frames right after.
+    /// as the process lives. It never says when it is done reading: a texture given here is not written again, ever.
     pub fn set_texture_shared(&self, handle: OverlayHandle, shared: *mut c_void) -> Result<(), i32> {
         // TextureType_DXGISharedHandle.
         self.set_texture(handle, shared, 5)

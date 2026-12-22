@@ -149,11 +149,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let targets: Vec<eframe::wgpu::Texture> = (0..12).map(|_| render::face_texture(&device, cube.width())).collect();
     let target_refs: Vec<&eframe::wgpu::Texture> = targets.iter().collect();
     // The cube first, drawn whole from where the person stood (as the overlay does for a new cube).
-    let whole = Job { id: 1, cube, cube_index: 0, placement, eyes, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None, wait: 0 };
+    let whole = Job { id: 1, cube, cube_index: 0, placement, eyes, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None };
     view::draw(&mut renderer, &whole, &target_refs)?;
     let cameras = wide_cameras(&moved_views, tangents, Quality::Balanced, independent);
     let covered: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 1)).collect();
-    let batch = Job { id: 2, cube, cube_index: 0, placement, eyes: new_eyes, work: Work::Wide { cameras, faces: covered.clone() }, count, clip: None, opening: None, wait: 0 };
+    let batch = Job { id: 2, cube, cube_index: 0, placement, eyes: new_eyes, work: Work::Wide { cameras, faces: covered.clone() }, count, clip: None, opening: None };
     view::draw(&mut renderer, &batch, &target_refs)?;
     let after: Vec<wgpu_face::Face> = (0..6)
         .map(|f| -> anyhow::Result<wgpu_face::Face> {
@@ -191,7 +191,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     ] {
         // From the old cube's pictures, as the overlay's faces hold them when a switch comes.
         view::draw(&mut renderer, &whole, &target_refs)?;
-        let job = Job { id: 3, cube: next, cube_index: 1, placement, eyes: stepped_eyes, work, count, clip: None, opening: None, wait: 0 };
+        let job = Job { id: 3, cube: next, cube_index: 1, placement, eyes: stepped_eyes, work, count, clip: None, opening: None };
         let (drawn, ms) = render::timed(|| view::draw(&mut renderer, &job, &switch_refs));
         drawn?;
         let faces: Vec<wgpu_face::Face> =
@@ -267,7 +267,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             let cameras = wide_cameras(&turned, tangents, quality, independent);
             pixels = cameras[0].width * cameras[0].height;
             let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, round % 2)).collect();
-            let job = Job { id: round as u64, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None, wait: 0 };
+            let job = Job { id: round as u64, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None };
             let (drawn, t) = render::timed(|| view::draw(&mut renderer, &job, &target_refs));
             drawn?;
             if round >= 1 {
@@ -371,26 +371,18 @@ fn shared_check(
     count: usize,
 ) -> anyhow::Result<serde_json::Value> {
     let luid = render::adapter_luid(adapter).context("no adapter LUID")?; // i18n: not shown (the --world-view review command, run by a developer)
-    let mut overlay = super::interop::OverlaySide::new(luid)?;
-    let (side, handles) = super::interop::RenderSide::new(device, 2, cube.width())?;
-    overlay.open(&handles)?;
+    let overlay = super::interop::OverlaySide::new(luid)?;
+    let (texture, face) = super::interop::RenderSide::new(device)?.fresh(device, cube.width())?;
     let plain = render::face_texture(device, cube.width());
     for eye in 0..2 {
         renderer.render(cube, placement, eyes[eye], eye, 0, count, &plain)?;
     }
-    // A first picture, handed over, then a second into the same texture after the fence.
     for eye in 0..2 {
-        renderer.render(cube, placement, eyes[eye], eye, 1, count, &side.textures[0])?;
-    }
-    let _ = renderer.finish()?;
-    let wait = overlay.handed_over();
-    side.wait(queue, wait)?;
-    for eye in 0..2 {
-        renderer.render(cube, placement, eyes[eye], eye, 0, count, &side.textures[0])?;
+        renderer.render(cube, placement, eyes[eye], eye, 0, count, &texture)?;
     }
     let _ = renderer.finish()?;
     let expected = render::read_texture(device, queue, &plain)?;
-    let got = overlay.read(0)?;
+    let got = overlay.read(&face)?;
     let differing = expected.iter().zip(&got).filter(|(a, b)| a != b).count();
     Ok(json!({ "bytes": got.len(), "differing_bytes": differing, "same": differing == 0 && expected.len() == got.len() }))
 }
@@ -425,7 +417,7 @@ fn load_run(
     let count = capture.gaussians.len();
     view::draw(
         &mut renderer,
-        &Job { id: 0, cube, cube_index: 0, placement, eyes: eyes0, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None, wait: 0 },
+        &Job { id: 0, cube, cube_index: 0, placement, eyes: eyes0, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None },
         &target_refs,
     )?;
     let start = std::time::Instant::now();
@@ -470,7 +462,7 @@ fn load_run(
         last = Some((eyes, looking));
         let cameras = wide_cameras(&views, tangents, quality, independent);
         let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, (batches % 2) as usize)).collect();
-        let job = Job { id: batches, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None, wait: 0 };
+        let job = Job { id: batches, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None };
         let asked = std::time::Instant::now();
         pacer.admitted(asked, batches);
         let (drawn, ms) = render::timed(|| view::draw(&mut renderer, &job, &target_refs));

@@ -154,8 +154,6 @@ pub struct Job {
     pub opening: Option<Opening>,
     /// Splats drawn (the first ones: the reveal).
     pub count: usize,
-    /// The shared fence value the GPU waits for first.
-    pub wait: u64,
 }
 
 /// How a capture opens until the person picks the other way on its page: small before them (Enzo, batch 2026-11-30: "Small
@@ -209,10 +207,15 @@ pub(crate) fn vrchat_turns_in_steps() -> Option<bool> {
     None
 }
 
-/// Draws a batch on `renderer`: into the faces' pictures, then copied to `targets` ([`place`] says where each is).
+/// Draws a batch on `renderer`: into the faces' pictures, then copied to `targets` (face × 2 + slot), for the benches and films.
 pub fn draw(renderer: &mut FaceRenderer, job: &Job, targets: &[&eframe::wgpu::Texture]) -> anyhow::Result<bool> {
+    let publish: Vec<(usize, &eframe::wgpu::Texture)> = job.work.faces().iter().map(|&(f, slot)| (f, targets[f * 2 + slot])).collect();
+    draw_into(renderer, job, &publish)
+}
+
+/// Draws a batch on `renderer`, then copied to `publish`: each of its faces with its texture.
+pub fn draw_into(renderer: &mut FaceRenderer, job: &Job, publish: &[(usize, &eframe::wgpu::Texture)]) -> anyhow::Result<bool> {
     renderer.clip(job.clip.as_ref());
-    let publish: Vec<(usize, &eframe::wgpu::Texture)> = job.work.faces().iter().map(|&(f, slot)| (f, targets[place(f, slot)])).collect();
     match &job.work {
         Work::Faces(faces) => {
             for &(face, _) in faces {
@@ -220,7 +223,7 @@ pub fn draw(renderer: &mut FaceRenderer, job: &Job, targets: &[&eframe::wgpu::Te
                     renderer.render_master(&job.cube, &job.placement, job.eyes[eye], eye, face, job.count, job.opening.as_ref())?;
                 }
             }
-            renderer.resample(&job.cube, &[], &publish, job.opening.as_ref());
+            renderer.resample(&job.cube, &[], publish, job.opening.as_ref());
         }
         Work::Switch { cameras, faces } => {
             for &(face, _) in faces {
@@ -231,7 +234,7 @@ pub fn draw(renderer: &mut FaceRenderer, job: &Job, targets: &[&eframe::wgpu::Te
             }
             let jobs: Vec<(usize, usize, PlayCamera)> =
                 faces.iter().flat_map(|&(f, _)| (0..2).filter(move |&e| job.cube.face_in(f, &cameras[e])).map(move |e| (f, e, cameras[e]))).collect();
-            renderer.resample(&job.cube, &jobs, &publish, job.opening.as_ref());
+            renderer.resample(&job.cube, &jobs, publish, job.opening.as_ref());
         }
         Work::Wide { cameras, faces } => {
             for (eye, camera) in cameras.iter().enumerate() {
@@ -239,129 +242,10 @@ pub fn draw(renderer: &mut FaceRenderer, job: &Job, targets: &[&eframe::wgpu::Te
             }
             let jobs: Vec<(usize, usize, PlayCamera)> =
                 faces.iter().flat_map(|&(f, _)| (0..2).filter(move |&e| job.cube.face_in(f, &cameras[e])).map(move |e| (f, e, cameras[e]))).collect();
-            renderer.resample(&job.cube, &jobs, &publish, job.opening.as_ref());
+            renderer.resample(&job.cube, &jobs, publish, job.opening.as_ref());
         }
     }
     renderer.finish()
-}
-
-/// How many textures a face has, and where each is among them ([`super::interop`]).
-#[cfg(windows)]
-pub(crate) use super::interop::{place, FACE_TEXTURES};
-#[cfg(not(windows))]
-pub(crate) const FACE_TEXTURES: usize = 3;
-#[cfg(not(windows))]
-pub(crate) const fn place(face: usize, slot: usize) -> usize {
-    if slot < 2 { face * 2 + slot } else { 12 + face }
-}
-
-/// The compositor's frames after which a texture it left is read no more: the one under way, the one it may have begun since the count was
-/// read (every 5 ms), and one more.
-const LEFT_FRAMES: u32 = 3;
-/// The same where the compositor counts no frames, and at most (its count stands still with the headset off).
-const LEFT_UNCOUNTED: Duration = Duration::from_millis(100);
-const LEFT_AT_MOST: Duration = Duration::from_secs(1);
-
-/// Which texture each face shows, and which SteamVR may still be reading: it reads the very textures the render thread draws into, so a
-/// picture drawn into one too early would show half made.
-#[derive(Clone, Copy, Debug, Default)]
-struct FaceSlots {
-    shown: [usize; 6],
-    /// When SteamVR was given another in its place, and the compositor's frame then.
-    left: [[Option<(Instant, Option<u32>)>; FACE_TEXTURES]; 6],
-}
-
-impl FaceSlots {
-    /// A texture of `face` nothing reads, to draw into.
-    fn free(&self, face: usize, now: Instant, frame: Option<u32>) -> Option<usize> {
-        (0..FACE_TEXTURES).filter(|&s| s != self.shown[face]).find(|&s| {
-            self.left[face][s].is_none_or(|(at, then)| {
-                let since = now.saturating_duration_since(at);
-                match (then, frame) {
-                    // A count that went back is SteamVR started again: what is far ahead is no frame count of this one.
-                    (Some(then), Some(frame)) => (LEFT_FRAMES..1 << 31).contains(&frame.wrapping_sub(then)) || since >= LEFT_AT_MOST,
-                    _ => since >= LEFT_UNCOUNTED,
-                }
-            })
-        })
-    }
-
-    /// `faces` with a free texture each, or none at all: the batch then waits for the next turn.
-    fn pick(&self, faces: impl IntoIterator<Item = usize>, now: Instant, frame: Option<u32>) -> Option<Vec<(usize, usize)>> {
-        faces.into_iter().map(|f| self.free(f, now, frame).map(|s| (f, s))).collect()
-    }
-
-    /// `face` shows `slot` from now on.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    fn show(&mut self, face: usize, slot: usize, now: Instant, frame: Option<u32>) {
-        let was = std::mem::replace(&mut self.shown[face], slot);
-        if was != slot {
-            self.left[face][was] = Some((now, frame));
-        }
-        self.left[face][slot] = None;
-    }
-
-    /// `slot` was given to SteamVR for `face` and shows no more, or never did.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    fn leave(&mut self, face: usize, slot: usize, now: Instant, frame: Option<u32>) {
-        self.left[face][slot] = Some((now, frame));
-    }
-}
-
-#[cfg(test)]
-mod slot_tests {
-    use super::{place, FaceSlots, FACE_TEXTURES, LEFT_AT_MOST, LEFT_UNCOUNTED};
-    use std::time::{Duration, Instant};
-
-    /// Batch 1233: SteamVR reads the textures the render thread draws into, so none is drawn into while it shows nor in the frames after.
-    #[test]
-    fn a_face_is_never_drawn_into_a_texture_steamvr_may_still_read() {
-        let (mut slots, start) = (FaceSlots::default(), Instant::now());
-        let ms = |n: u64| start + Duration::from_millis(n);
-        // 72 frames a second, a batch every 33 ms, each shown 12 ms after it is asked for, as Balanced draws while the head moves.
-        let frame = |n: u64| Some((n * 72 / 1000) as u32);
-        let mut left = [None::<u64>; FACE_TEXTURES];
-        let (mut shown, mut waited) = (0, 0);
-        for batch in 1..60u64 {
-            let mut at = batch * 33;
-            let slot = loop {
-                match slots.free(0, ms(at), frame(at)) {
-                    Some(s) => break s,
-                    None => (at, waited) = (at + 1, waited + 1),
-                }
-            };
-            assert_ne!(slot, shown, "never the one that shows");
-            assert!(left[slot].is_none_or(|t| at - t >= 28), "nor one left less than two whole frames ago");
-            slots.show(0, slot, ms(at + 12), frame(at + 12));
-            left[shown] = Some(at + 12);
-            shown = slot;
-        }
-        assert_eq!(waited, 0, "and no batch waits for one");
-    }
-
-    #[test]
-    fn with_no_frame_count_or_one_that_stands_still_a_texture_comes_free_all_the_same() {
-        let (mut slots, start) = (FaceSlots::default(), Instant::now());
-        slots.show(2, 1, start, None);
-        slots.leave(2, 2, start, None);
-        assert_eq!(slots.free(2, start + LEFT_UNCOUNTED / 2, None), None);
-        assert_eq!(slots.free(2, start + LEFT_UNCOUNTED, None), Some(0));
-        slots.leave(2, 0, start, Some(900));
-        slots.leave(2, 2, start, Some(900));
-        // SteamVR started again: its count begins anew.
-        assert_eq!(slots.free(2, start + LEFT_UNCOUNTED, Some(4)), None);
-        assert_eq!(slots.free(2, start + LEFT_AT_MOST, Some(4)), Some(0));
-        // A batch has a texture for each of its faces or is not drawn.
-        assert_eq!(slots.pick(0..6, start, Some(900)), None);
-        assert_eq!(slots.pick([0, 1], start, Some(900)), Some(vec![(0, 1), (1, 1)]));
-    }
-
-    #[test]
-    fn every_face_texture_has_a_place_of_its_own() {
-        let mut all: Vec<usize> = (0..6).flat_map(|f| (0..FACE_TEXTURES).map(move |s| place(f, s))).collect();
-        all.sort_unstable();
-        assert_eq!(all, (0..6 * FACE_TEXTURES).collect::<Vec<_>>());
-    }
 }
 
 enum Ask {
@@ -465,13 +349,17 @@ impl orbiters_core::app_log::Plain for StopReason {
 }
 
 enum Answer {
+    /// The faces are drawn this wide from now on.
     #[cfg(windows)]
-    Textures(super::interop::Handles),
+    Width(u32),
     Loaded,
     Rendered {
         id: u64,
         cube_index: usize,
         work: Work,
+        /// Its faces' pictures, in their order.
+        #[cfg(windows)]
+        faces: Vec<super::interop::Face>,
         eyes: [V3; 2],
         count: usize,
         ms: f64,
@@ -523,7 +411,7 @@ impl Thread {
             return Err(StopReason::out_of_memory("renderer"));
         }
         #[cfg(windows)]
-        let mut side: Option<super::interop::RenderSide> = None;
+        let mut side: Option<(super::interop::RenderSide, u32)> = None;
         while let Ok(ask) = asks.recv() {
             if oom.load(Ordering::SeqCst) {
                 return Err(StopReason::out_of_memory("gpu"));
@@ -546,16 +434,9 @@ impl Thread {
                 Ask::Width(width) => {
                     #[cfg(windows)]
                     {
-                        // The old textures go before the new ones are made.
-                        drop(side.take());
-                        let (made, handles) = super::interop::RenderSide::new(&device, 6 * FACE_TEXTURES, width)
-                            .map_err(|e| StopReason::from_error("textures", &e))?;
-                        if oom.load(Ordering::SeqCst) {
-                            drop(made);
-                            return Err(StopReason::out_of_memory("textures"));
-                        }
-                        side = Some(made);
-                        let _ = answers.send(Answer::Textures(handles));
+                        let made = super::interop::RenderSide::new(&device).map_err(|e| StopReason::from_error("textures", &e))?;
+                        side = Some((made, width));
+                        let _ = answers.send(Answer::Width(width));
                     }
                     #[cfg(not(windows))]
                     let _ = width;
@@ -563,16 +444,21 @@ impl Thread {
                 Ask::Render(job) => {
                     #[cfg(windows)]
                     {
-                        let fits = side.as_ref().is_some_and(|s| s.textures.first().is_some_and(|t| t.width() == job.cube.width() * 2));
-                        let Some(side) = side.as_ref().filter(|_| fits) else {
-                            // Asked before the textures of a new quality: the next batch draws it.
+                        let Some((side, width)) = side.as_ref().filter(|(_, width)| *width == job.cube.width()) else {
+                            // Asked before the width of a new quality: the next batch draws it.
                             let _ = answers.send(Answer::Skipped { id: job.id, cube_index: job.cube_index });
                             continue;
                         };
-                        let targets: Vec<&eframe::wgpu::Texture> = side.textures.iter().collect();
+                        let mut faces = Vec::new();
                         let (drawn, ms) = super::render::timed(|| -> anyhow::Result<bool> {
-                            side.wait(&queue, job.wait)?;
-                            draw(&mut renderer, &job, &targets)
+                            let mut textures = Vec::new();
+                            for &(f, _) in job.work.faces() {
+                                let (texture, face) = side.fresh(&device, *width)?;
+                                textures.push((f, texture));
+                                faces.push(face);
+                            }
+                            let publish: Vec<_> = textures.iter().map(|(f, t)| (*f, t)).collect();
+                            draw_into(&mut renderer, &job, &publish)
                         });
                         let redraw = drawn.map_err(|e| StopReason::from_error("render", &e))?;
                         if oom.load(Ordering::SeqCst) {
@@ -584,6 +470,7 @@ impl Thread {
                             id: job.id,
                             cube_index: job.cube_index,
                             work: job.work,
+                            faces,
                             eyes: job.eyes,
                             count: job.count,
                             ms,
@@ -658,7 +545,7 @@ pub struct View {
     small_read: Option<Instant>,
     wide_placement: Option<Placement>,
     quality: Quality,
-    /// The width the shared textures have (0: none yet).
+    /// The width the faces are drawn at (0: none yet).
     width: u32,
     phase: Phase,
     loaded: bool,
@@ -671,11 +558,6 @@ pub struct View {
     /// Cube switches in a row that SteamVR refused a face of (a picture or a show): the cube showing stays ([`commit_switch`]).
     #[cfg_attr(not(windows), allow(dead_code))]
     switch_refusals: u32,
-    /// The texture each face shows on the active cube, and those free to draw into.
-    slots: FaceSlots,
-    /// Faces of another size took over then: the textures of the size before go a moment later.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    size_changed: Option<Instant>,
     drawn: [Drawn; 6],
     /// The last wide batch: its eyes, the way the head looked, its splat count (None: a batch is due).
     last_wide: Option<([V3; 2], V3, usize)>,
@@ -693,7 +575,6 @@ pub struct View {
     moving: bool,
     still: bool,
     settling: bool,
-    wait: u64,
     alpha: f32,
     /// A capture has shown on this device, and since when nothing has.
     gpu_ready: bool,
@@ -792,8 +673,6 @@ impl View {
             switching: None,
             soft_switch: None,
             switch_refusals: 0,
-            slots: FaceSlots::default(),
-            size_changed: None,
             drawn: [Drawn::default(); 6],
             last_wide: None,
             in_flight: None,
@@ -809,7 +688,6 @@ impl View {
             moving: false,
             still: true,
             settling: false,
-            wait: 0,
             alpha: 0.0,
             gpu_ready: false,
             idle_since: None,
@@ -1320,7 +1198,19 @@ impl View {
             for h in handles.iter().flatten() {
                 let _ = overlay.destroy(*h);
             }
+            self.textures_go(handles.as_flattened());
         }
+    }
+
+    /// What showed on `handles`, no overlay's any more, goes from graphics memory at once.
+    fn textures_go(&mut self, handles: &[vr::OverlayHandle]) {
+        #[cfg(windows)]
+        if let Some(side) = self.d3d11.as_mut() {
+            side.forget(handles);
+            side.flush();
+        }
+        #[cfg(not(windows))]
+        let _ = handles;
     }
 
     fn hide_all(&self, overlay: &vr::Overlay) {
@@ -1337,6 +1227,7 @@ impl View {
             for h in handles.iter().flatten() {
                 let _ = overlay.destroy(*h);
             }
+            self.textures_go(handles.as_flattened());
         }
         self.thread = None;
     }
@@ -1354,13 +1245,6 @@ impl View {
                 .or_log("the GPU scheduling class was not changed");
         }
         self.answers(overlay);
-        #[cfg(windows)]
-        if self.size_changed.is_some_and(|t| t.elapsed() >= LEFT_AT_MOST) {
-            self.size_changed = None;
-            if let Some(side) = self.d3d11.as_mut() {
-                side.let_go_of_before();
-            }
-        }
         if matches!(self.phase, Phase::Shown { .. }) {
             let head = tracked_head(steamvr, 0.0);
             if head.pose_is_valid {
@@ -1630,7 +1514,6 @@ impl View {
         if !active_holds {
             // A new cube around the head, its six faces drawn before it shows: whole for the first, else as a switch (Work::Switch) when one of
             // the same size shows.
-            let faces = self.slots.pick(0..6, now, self.pacer.frame())?;
             let soft = self.cubes[self.active].is_some_and(|c| c.pixels == pixels);
             let next = if self.cubes[self.active].is_none() { self.active } else { 1 - self.active };
             let cube = Cube { center: stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5), half: HALF_M, pixels, margin: MARGIN };
@@ -1646,6 +1529,7 @@ impl View {
             self.next_id += 1;
             self.opening_drawn |= opening.is_some();
             self.wide_opening = opening;
+            let faces = (0..6).map(|f| (f, 0)).collect();
             let work = if soft {
                 // What lies out of view stays soft until drawn whole: every face is due for it ([`Drawn::count`]).
                 self.soft_switch = Some(next);
@@ -1658,18 +1542,17 @@ impl View {
             } else {
                 Work::Faces(faces)
             };
-            return Some(Job { id, cube, cube_index: next, placement, eyes, work, count, clip: clip.clone(), opening, wait: self.wait });
+            return Some(Job { id, cube, cube_index: next, placement, eyes, work, count, clip: clip.clone(), opening });
         }
         let cube = self.cubes[self.active]?;
-        if opening.is_none() && self.opening_drawn {
-            let faces = self.slots.pick(0..6, now, self.pacer.frame())?;
-            self.opening_drawn = false;
+        if opening.is_none() && std::mem::take(&mut self.opening_drawn) {
             // Out of its hole (taken in a hand, or the menu closed): every face drawn again whole, so no texel out of view keeps a piece of
             // the backdrop, which would float where the hole was.
             self.wide_opening = None;
             self.last_wide = None;
             self.next_id += 1;
-            return Some(Job { id, cube, cube_index: self.active, placement, eyes, work: Work::Faces(faces), count, clip: clip.clone(), opening: None, wait: self.wait });
+            let faces = (0..6).map(|f| (f, 0)).collect();
+            return Some(Job { id, cube, cube_index: self.active, placement, eyes, work: Work::Faces(faces), count, clip: clip.clone(), opening: None });
         }
         let looking = stereo::scale(stereo::axis(head, 2), -1.0);
         let due = match self.last_wide {
@@ -1686,7 +1569,7 @@ impl View {
         if due {
             let per_tan = self.density(views, true, now);
             let cameras = PlayCamera::wide_pair(views, self.tangents, WIDE_MARGIN, per_tan, WIDE_MAX);
-            let faces = self.slots.pick((0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))), now, self.pacer.frame())?;
+            let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 0)).collect();
             if faces.is_empty() {
                 return None;
             }
@@ -1696,7 +1579,7 @@ impl View {
             self.opening_drawn |= opening.is_some();
             self.settling = false;
             self.next_id += 1;
-            return Some(Job { id, cube, cube_index: self.active, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: clip.clone(), opening, wait: self.wait });
+            return Some(Job { id, cube, cube_index: self.active, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: clip.clone(), opening });
         }
         // Now and then a face out of view, drawn whole from where the eyes are now.
         if !self.still || self.pacer.level != 0 || self.last_unseen.is_some_and(|t| now.duration_since(t) < UNSEEN_EVERY) {
@@ -1714,7 +1597,6 @@ impl View {
             // Drawn from too far, or while the capture was appearing.
             let stale = self.drawn[f].from.is_none_or(|from| stereo::length(stereo::sub(mid, from)) > STALE_M) || self.drawn[f].count < count;
             if !seen[f] && stale {
-                let faces = self.slots.pick([f], now, self.pacer.frame())?;
                 self.unseen_turn = f + 1;
                 self.last_unseen = Some(now);
                 self.next_id += 1;
@@ -1727,9 +1609,8 @@ impl View {
                     cube_index: self.active,
                     placement,
                     eyes,
-                    work: Work::Faces(faces),
+                    work: Work::Faces(vec![(f, 0)]),
                     count,
-                    wait: self.wait,
                 });
             }
         }
@@ -1847,26 +1728,9 @@ impl View {
         for answer in self.heard() {
             match answer {
                 #[cfg(windows)]
-                Answer::Textures(handles) => {
-                    if let Some(side) = self.d3d11.as_mut() {
-                        match side.open(&handles) {
-                            Ok(()) => {
-                                self.width = handles.width;
-                                self.wait = 0;
-                                self.slots = FaceSlots::default();
-                                // Those of the size before stay until the faces of this one have shown a moment.
-                                self.size_changed = None;
-                                self.forget_drawn();
-                            }
-                            // Nothing can be drawn into textures that do not open: the next capture starts over, with a device and
-                            // textures of its own.
-                            Err(e) => {
-                                let reason = StopReason::from_error("open textures", &e); // i18n: not shown (the log)
-                                self.let_go_of_gpu(reason.out_of_memory);
-                                self.stopped(reason);
-                            }
-                        }
-                    }
+                Answer::Width(width) => {
+                    self.width = width;
+                    self.forget_drawn();
                 }
                 Answer::Loaded => {
                     self.loaded = true;
@@ -1876,7 +1740,7 @@ impl View {
                         self.forget_drawn();
                     }
                 }
-                Answer::Rendered { id, cube_index, work, eyes, count, ms, ready, redraw, gpu } => {
+                Answer::Rendered { id, cube_index, work, #[cfg(windows)] faces, eyes, count, ms, ready, redraw, gpu } => {
                     match &gpu {
                         Some(times) => self.budget.batch(times.busy_ms, matches!(work, Work::Wide { .. }) && self.small.is_none()),
                         // No GPU timestamps on this device: the chosen density, always.
@@ -1900,7 +1764,10 @@ impl View {
                         self.planned_turn = None;
                         (self.drawn_turn, self.quads_turned) = (turn, None);
                     }
-                    self.handed(overlay, cube_index, work.faces(), eyes, count);
+                    #[cfg(windows)]
+                    self.handed(overlay, cube_index, work.faces().iter().map(|(f, _)| *f).zip(faces).collect(), eyes, count);
+                    #[cfg(not(windows))]
+                    let _ = (cube_index, eyes, count);
                     self.keep_turned(overlay);
                     self.trace.rendered(work.kind(), ms, submit.saturating_duration_since(ready), submit.elapsed());
                     if redraw {
@@ -1930,95 +1797,75 @@ impl View {
     }
 
     /// A batch is drawn: its textures go to the faces of `cube_index`; a cube taking over shows, the other hides.
-    fn handed(&mut self, overlay: &vr::Overlay, cube_index: usize, faces: &[(usize, usize)], eyes: [V3; 2], count: usize) {
-        #[cfg(windows)]
-        {
-            let (Some(handles), Some(side)) = (self.handles, self.d3d11.as_mut()) else { return };
-            if self.cubes[cube_index].is_none_or(|c| c.width() != side.width) {
-                // Drawn for a size since replaced.
-                self.abandon(cube_index);
-                return;
-            }
-            let mid = stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5);
-            let (now, frame) = (Instant::now(), self.pacer.frame());
-            let before = (self.slots, self.drawn);
-            // A cube that does not take over after all: what SteamVR was given of it is left, what shows stays as it was.
-            let kept = |slots: &mut FaceSlots| {
-                *slots = before.0;
-                for &(f, slot) in faces {
-                    slots.leave(f, slot, now, frame);
-                }
-            };
-            let mut refused = false;
-            for &(f, slot) in faces {
-                match side.show(overlay, handles[cube_index][f], place(f, slot)) {
-                    Ok(()) => self.slots.show(f, slot, now, frame),
-                    // SteamVR shows the picture before on: its texture is not one to draw into.
-                    Err(code) => {
-                        self.error = Some(tr!("SteamVR refused a 3D world picture (overlay error {code})", code = code));
-                        refused = true;
-                    }
-                }
-                self.drawn[f] = Drawn { from: Some(mid), count };
-            }
-            self.wait = side.handed_over();
-            if self.switching == Some(cube_index) {
-                // A cube taking over with a face SteamVR did not take would show a stale or blank sector where the cube
-                // showing now is whole: it stays, and the new one is planned again, three times in a row at most. One decision
-                // per attempt (verify-vr: a refused show reset the count first, so a refusing SteamVR redrew the cube for ever).
-                // With nothing showing yet there is nothing to keep: the first cube shows as it can.
-                let nothing_shown = self.phase == Phase::Loading;
-                if refused {
-                    if !switch_goes(true, nothing_shown, &mut self.switch_refusals) {
-                        kept(&mut self.slots);
-                        self.drawn = before.1;
-                        self.abandon(cube_index);
-                        return;
-                    }
-                    for f in 0..6 {
-                        self.published += 1;
-                        let _ = overlay.set_alpha(handles[cube_index][f], self.alpha);
-                        let _ = overlay.show(handles[cube_index][f]);
-                    }
-                } else {
-                    let mut shown = 0;
-                    for f in 0..6 {
-                        self.published += 1;
-                        let _ = overlay.set_alpha(handles[cube_index][f], self.alpha);
-                        shown += usize::from(overlay.show(handles[cube_index][f]).is_ok());
-                    }
-                    if !switch_goes(shown < 6, nothing_shown, &mut self.switch_refusals) {
-                        // Shown in part: that part goes again, the cube showing stays.
-                        for f in 0..6 {
-                            let _ = overlay.hide(handles[cube_index][f]);
-                        }
-                        kept(&mut self.slots);
-                        self.drawn = before.1;
-                        self.abandon(cube_index);
-                        return;
-                    }
-                }
-                if cube_index != self.active {
-                    for f in 0..6 {
-                        let _ = overlay.hide(handles[self.active][f]);
-                    }
-                }
-                self.active = cube_index;
-                self.switching = None;
-                self.size_changed.get_or_insert(now);
-                if self.soft_switch.take() == Some(cube_index) {
-                    for f in 0..6 {
-                        self.drawn[f].count = 0;
-                    }
-                }
-                if self.phase == Phase::Loading {
-                    self.phase = Phase::Shown { since: Instant::now() };
-                }
-            }
+    #[cfg(windows)]
+    fn handed(&mut self, overlay: &vr::Overlay, cube_index: usize, faces: Vec<(usize, super::interop::Face)>, eyes: [V3; 2], count: usize) {
+        let (Some(handles), Some(side)) = (self.handles, self.d3d11.as_mut()) else { return };
+        if self.cubes[cube_index].is_none_or(|c| faces.iter().any(|(_, face)| c.width() != face.width)) {
+            // Drawn for a size since replaced.
+            self.abandon(cube_index);
+            return;
         }
-        #[cfg(not(windows))]
-        {
-            let _ = (overlay, cube_index, faces, eyes, count);
+        let mid = stereo::scale(stereo::add(eyes[0], eyes[1]), 0.5);
+        let before = self.drawn;
+        let mut refused = false;
+        for (f, face) in faces {
+            if let Err(code) = side.show(overlay, handles[cube_index][f], face) {
+                self.error = Some(tr!("SteamVR refused a 3D world picture (overlay error {code})", code = code));
+                refused = true;
+            }
+            self.drawn[f] = Drawn { from: Some(mid), count };
+        }
+        side.flush();
+        if self.switching == Some(cube_index) {
+            // A cube taking over with a face SteamVR did not take would show a stale or blank sector where the cube
+            // showing now is whole: it stays, and the new one is planned again, three times in a row at most. One decision
+            // per attempt (verify-vr: a refused show reset the count first, so a refusing SteamVR redrew the cube for ever).
+            // With nothing showing yet there is nothing to keep: the first cube shows as it can.
+            let nothing_shown = self.phase == Phase::Loading;
+            if refused {
+                if !switch_goes(true, nothing_shown, &mut self.switch_refusals) {
+                    self.drawn = before;
+                    self.abandon(cube_index);
+                    return;
+                }
+                for f in 0..6 {
+                    self.published += 1;
+                    let _ = overlay.set_alpha(handles[cube_index][f], self.alpha);
+                    let _ = overlay.show(handles[cube_index][f]);
+                }
+            } else {
+                let mut shown = 0;
+                for f in 0..6 {
+                    self.published += 1;
+                    let _ = overlay.set_alpha(handles[cube_index][f], self.alpha);
+                    shown += usize::from(overlay.show(handles[cube_index][f]).is_ok());
+                }
+                if !switch_goes(shown < 6, nothing_shown, &mut self.switch_refusals) {
+                    // Shown in part: that part goes again, the cube showing stays.
+                    for f in 0..6 {
+                        let _ = overlay.hide(handles[cube_index][f]);
+                    }
+                    self.drawn = before;
+                    self.abandon(cube_index);
+                    return;
+                }
+            }
+            if cube_index != self.active {
+                for f in 0..6 {
+                    let _ = overlay.hide(handles[self.active][f]);
+                }
+                side.forget(&handles[self.active]);
+            }
+            self.active = cube_index;
+            self.switching = None;
+            if self.soft_switch.take() == Some(cube_index) {
+                for f in 0..6 {
+                    self.drawn[f].count = 0;
+                }
+            }
+            if self.phase == Phase::Loading {
+                self.phase = Phase::Shown { since: Instant::now() };
+            }
         }
     }
 }

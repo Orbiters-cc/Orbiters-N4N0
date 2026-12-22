@@ -210,7 +210,7 @@ fn one_film(
         renderer.wide_room(room, width);
         let targets: Vec<wgpu::Texture> = (0..12).map(|_| render::face_texture(device, width)).collect();
         let refs: Vec<&wgpu::Texture> = targets.iter().collect();
-        view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes: eyes0, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None, wait: 0 }, &refs)?;
+        view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes: eyes0, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None }, &refs)?;
         let faces = (0..6).map(|f| read_face(device, queue, &targets[f * 2])).collect::<anyhow::Result<Vec<_>>>()?;
         let _ = renderer.take_times();
         let mut budget = if k == 0 { Budget::with(false, false) } else { control.controller() };
@@ -293,7 +293,7 @@ fn one_film(
             sim.settling = false;
             sim.last = Some((eyes, look));
             sim.pacer.admitted(now, sim.id);
-            let job = Job { id: sim.id, cube, cube_index: 0, placement, eyes: eyes_then, work: Work::Wide { cameras, faces: faces.clone() }, count, clip: None, opening: None, wait: 0 };
+            let job = Job { id: sim.id, cube, cube_index: 0, placement, eyes: eyes_then, work: Work::Wide { cameras, faces: faces.clone() }, count, clip: None, opening: None };
             sim.id += 1;
             let refs: Vec<&wgpu::Texture> = sim.targets.iter().collect();
             view::draw(&mut sim.renderer, &job, &refs)?;
@@ -369,7 +369,7 @@ fn calibrate(renderer: &mut FaceRenderer, cube: &Cube, placement: &Placement, co
     let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 0)).collect();
     let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
     for _ in 0..20 {
-        view::draw(renderer, &Job { id: 0, cube: *cube, cube_index: 0, placement: *placement, eyes, work: Work::Wide { cameras, faces: faces.clone() }, count, clip: None, opening: None, wait: 0 }, &refs)?;
+        view::draw(renderer, &Job { id: 0, cube: *cube, cube_index: 0, placement: *placement, eyes, work: Work::Wide { cameras, faces: faces.clone() }, count, clip: None, opening: None }, &refs)?;
     }
     let _ = renderer.take_times();
     (0..8)
@@ -382,7 +382,7 @@ fn calibrate(renderer: &mut FaceRenderer, cube: &Cube, placement: &Placement, co
                 let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 0)).collect();
                 let mut times = Vec::new();
                 for round in 0..6 {
-                    view::draw(renderer, &Job { id: 0, cube: *cube, cube_index: 0, placement: *placement, eyes, work: Work::Wide { cameras, faces: faces.clone() }, count, clip: None, opening: None, wait: 0 }, &refs)?;
+                    view::draw(renderer, &Job { id: 0, cube: *cube, cube_index: 0, placement: *placement, eyes, work: Work::Wide { cameras, faces: faces.clone() }, count, clip: None, opening: None }, &refs)?;
                     let ms = renderer.take_times().map_or(0.0, |t| t.busy_ms);
                     if round >= 2 {
                         times.push(ms);
@@ -440,7 +440,7 @@ pub(super) fn versus(device: &wgpu::Device, queue: &wgpu::Queue, pictures: &[(St
         for (policy, mut budget) in [("before", Budget::with(false, false)), ("lowered", Budget::with(true, true)), ("shipped", Budget::shipped())] {
             budget.preset(per_tan);
             renderer.sharpen = 0.0;
-            view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None, wait: 0 }, &refs)?;
+            view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None }, &refs)?;
             let base = Instant::now();
             let mut scale = 1.0;
             // Four seconds of a still head at 30 batches a second: where the controller settles.
@@ -451,7 +451,7 @@ pub(super) fn versus(device: &wgpu::Device, queue: &wgpu::Queue, pictures: &[(St
                 renderer.sharpen = Budget::sharpen(scale);
                 let cameras = PlayCamera::wide_pair(&views, tangents, WIDE_MARGIN, per_tan * scale, 3072);
                 let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 0)).collect();
-                view::draw(&mut renderer, &Job { id: 1, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None, wait: 0 }, &refs)?;
+                view::draw(&mut renderer, &Job { id: 1, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None }, &refs)?;
                 budget.batch(renderer.take_times().map_or(0.0, |t| t.busy_ms), true);
             }
             let faces = (0..6).map(|f| read_face(device, queue, &targets[f * 2])).collect::<anyhow::Result<Vec<_>>>()?;
@@ -511,10 +511,10 @@ fn still_set(device: &wgpu::Device, queue: &wgpu::Queue, capture: &Arc<Capture>,
             // The lift is against the chosen quality's density, as the overlay applies it; at native and above it, none.
             let scale = (per_tan / quality.wide_per_tan()).min(1.0);
             renderer.sharpen = if lift { Budget::sharpen(scale) } else { 0.0 };
-            view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None, wait: 0 }, &refs)?;
+            view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None }, &refs)?;
             let cameras = PlayCamera::wide_pair(&views, tangents, WIDE_MARGIN, per_tan, 3072);
             let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, 0)).collect();
-            view::draw(&mut renderer, &Job { id: 1, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None, wait: 0 }, &refs)?;
+            view::draw(&mut renderer, &Job { id: 1, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None }, &refs)?;
             let faces = (0..6).map(|f| read_face(device, queue, &targets[f * 2])).collect::<anyhow::Result<Vec<_>>>()?;
             let picture = cut(&eye_picture(&cube, &faces, &views[0], tangents[0]));
             let sharp = sharpness(&picture, w / 2, h / 2);

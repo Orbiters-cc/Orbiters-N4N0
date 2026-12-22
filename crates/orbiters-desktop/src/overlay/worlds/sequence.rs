@@ -198,7 +198,7 @@ impl Bench {
         let targets: Vec<eframe::wgpu::Texture> = (0..12).map(|_| render::face_texture(&self.device, cube.width())).collect();
         let target_refs: Vec<&eframe::wgpu::Texture> = targets.iter().collect();
         let count = capture.gaussians.len();
-        let whole = Job { id: 0, cube, cube_index: 0, placement, eyes: eyes0, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None, wait: 0 };
+        let whole = Job { id: 0, cube, cube_index: 0, placement, eyes: eyes0, work: Work::Faces((0..6).map(|f| (f, 0)).collect()), count, clip: None, opening: None };
         let (drawn, cube_ms) = render::timed(|| view::draw(&mut self.renderer, &whole, &target_refs));
         drawn?;
         let tangents = [LEFT_TANGENTS, right_tangents()];
@@ -212,7 +212,7 @@ impl Bench {
             let eyes = [stereo::position(&views[0]), stereo::position(&views[1])];
             let cameras = wide_cameras(&views, tangents, self.quality, false);
             let faces: Vec<(usize, usize)> = (0..6).filter(|&f| cameras.iter().any(|c| cube.face_in(f, c))).map(|f| (f, b % 2)).collect();
-            let job = Job { id: b as u64 + 1, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None, wait: 0 };
+            let job = Job { id: b as u64 + 1, cube, cube_index: 0, placement, eyes, work: Work::Wide { cameras, faces }, count, clip: None, opening: None };
             let (drawn, ms) = render::timed(|| view::draw(&mut self.renderer, &job, &target_refs));
             drawn?;
             // The first two settle the sort's room for this capture (the first frames at a size wait for their count).
@@ -263,12 +263,11 @@ impl Bench {
 }
 
 /// Everything the overlay holds on the graphics card while a 3D picture stands around the person at Balanced: the render device with the
-/// splats, a Quest Pro's wide views and the faces' pictures, and the twelve shared textures as the overlay's side opened them. For the soak's
+/// splats, a Quest Pro's wide views and the faces' pictures, and the texture each face shows. For the soak's
 /// `picture` part (overlay_soak.rs); the fields are let go of in the order the overlay does.
 #[cfg(windows)]
 pub struct OpenPicture {
-    _overlay_side: super::interop::OverlaySide,
-    _render_side: super::interop::RenderSide,
+    _faces: Vec<super::interop::Face>,
     _renderer: FaceRenderer,
     _device: (eframe::wgpu::Queue, eframe::wgpu::Device, eframe::wgpu::Adapter),
 }
@@ -287,15 +286,16 @@ pub fn open_picture(capture: &Capture) -> anyhow::Result<OpenPicture> {
     let left = super::bench::QUEST_LEFT;
     let cameras = stereo::PlayCamera::wide_pair(&views, [left, [-left[1], -left[0], left[2], left[3]]], view::WIDE_MARGIN, quality.wide_per_tan(), 3072);
     renderer.wide_room((cameras[0].width.max(cameras[1].width), cameras[0].height.max(cameras[1].height)), cube.width());
-    let (render_side, handles) = super::interop::RenderSide::new(&device, 6 * view::FACE_TEXTURES, cube.width())?;
-    let mut overlay_side = super::interop::OverlaySide::new(luid)?;
-    overlay_side.open(&handles)?;
-    let targets: Vec<&eframe::wgpu::Texture> = render_side.textures.iter().collect();
+    let side = super::interop::RenderSide::new(&device)?;
+    let mut faces = Vec::new();
     let placement = Placement::at(&capture.view, &start);
-    for work in [Work::Faces((0..6).map(|f| (f, 0)).collect()), Work::Wide { cameras, faces: (0..6).map(|f| (f, 1)).collect() }] {
-        view::draw(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work, count: capture.gaussians.len(), clip: None, opening: None, wait: 0 }, &targets)?;
+    for work in [Work::Faces((0..6).map(|f| (f, 0)).collect()), Work::Wide { cameras, faces: (0..6).map(|f| (f, 0)).collect() }] {
+        let (textures, drawn): (Vec<_>, Vec<_>) = (0..6).map(|_| side.fresh(&device, cube.width())).collect::<anyhow::Result<Vec<_>>>()?.into_iter().unzip();
+        let publish: Vec<_> = textures.iter().enumerate().collect();
+        view::draw_into(&mut renderer, &Job { id: 0, cube, cube_index: 0, placement, eyes, work, count: capture.gaussians.len(), clip: None, opening: None }, &publish)?;
+        faces = drawn;
     }
-    Ok(OpenPicture { _overlay_side: overlay_side, _render_side: render_side, _renderer: renderer, _device: (queue, device, adapter) })
+    Ok(OpenPicture { _faces: faces, _renderer: renderer, _device: (queue, device, adapter) })
 }
 
 /// A made-up capture of `splats` splats, the same for the same `seed`: a room's floor, walls and ceiling around its start view, and things

@@ -1,17 +1,24 @@
 //! Overlay pictures as D3D11 textures. `SetOverlayRaw` uploads a new texture on every call and the overlay
-//! flickers when it is called every frame; a texture the overlay keeps (two per overlay, used in turn so SteamVR
-//! never reads the one being written) does not. One small device on the headset's GPU, no swap chain. Only the part
-//! of a picture that changed is uploaded.
+//! flickers when it is called every frame; textures made here do not. One small device on the headset's GPU, no swap
+//! chain. Only the part of a picture that changed is uploaded.
+//!
+//! SteamVR is given each texture's shared handle and reads the texture itself: of a D3D11 texture its client makes copies in
+//! this process, one set for each size, and keeps them until the process ends (batch 1233). It never says when it is done
+//! reading, so a texture it was given is not written again: each picture of a panel is a texture of its own, copied on the GPU
+//! from the panel's one texture that changes are uploaded into, and given once it is there ([`OverlayTextures::settle`]). One
+//! that shows no more is let go of here, and SteamVR has it open for as long as it reads it.
 
 use crate::{Overlay, OverlayHandle};
+use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_WRITE,
     D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_WRITE_DISCARD, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED, ID3D11Query,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice3, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice3, IDXGIFactory1, IDXGIResource};
 
 /// The name of DXGI adapter `adapter` (the first one when unknown), as Windows reports it ("NVIDIA GeForce RTX 4080").
 pub fn adapter_name(adapter: Option<u32>) -> Option<String> {
@@ -23,11 +30,36 @@ pub fn adapter_name(adapter: Option<u32>) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// How long a panel that shows nothing yet waits for its picture: shown before it is there, it would show an older one.
+const FIRST: Duration = Duration::from_millis(50);
+/// At most as many pictures of a panel wait for the GPU: with one more, the newest of them is left out.
+const WAITING: usize = 4;
+/// A picture SteamVR did not take is given again this long after, and this many times.
+const AGAIN: Duration = Duration::from_millis(250);
+const TRIES: u32 = 8;
+
+/// One picture of a panel, on its way to SteamVR.
+struct Picture {
+    texture: ID3D11Texture2D,
+    /// Its shared handle's value (the older kind: good for as long as the texture is, and closed by nobody).
+    shared: usize,
+    /// Answers once the GPU has written it.
+    written: Option<ID3D11Query>,
+}
+
+/// An overlay's panel.
 struct Slot {
-    textures: [ID3D11Texture2D; 2],
+    /// Its newest picture, which changes are uploaded into: SteamVR is given copies of it.
+    own: ID3D11Texture2D,
     size: (u32, u32),
-    next: usize,
-    behind: Behind,
+    /// `own` is not the newest picture (it is new, or a picture was drawn straight into a texture to show): the next upload is whole.
+    stale: bool,
+    /// What SteamVR shows, of whatever size.
+    shown: Option<ID3D11Texture2D>,
+    /// Pictures the GPU may still be writing, oldest first.
+    coming: Vec<Picture>,
+    refused: u32,
+    again: Option<Instant>,
 }
 
 /// Why a picture could not be shown through a texture.
@@ -47,35 +79,12 @@ impl std::fmt::Display for PresentError {
     }
 }
 
-/// What each of an overlay's two textures lacks of the newest picture (x0, y0, x1, y1): the changes made since it
-/// was last written, as the other one was shown meanwhile.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Behind([Option<[u32; 4]>; 2]);
-
-impl Behind {
-    /// Two new textures: both lack the whole picture.
-    fn whole(width: u32, height: u32) -> Self {
-        Self([Some([0, 0, width, height]); 2])
-    }
-
-    /// The picture changed in `changed`; texture `i` is written now: what to send it.
-    fn take(&mut self, i: usize, changed: [u32; 4]) -> Option<[u32; 4]> {
-        if changed[0] < changed[2] && changed[1] < changed[3] {
-            for part in &mut self.0 {
-                *part = Some(match *part {
-                    None => changed,
-                    Some(p) => [p[0].min(changed[0]), p[1].min(changed[1]), p[2].max(changed[2]), p[3].max(changed[3])],
-                });
-            }
-        }
-        self.0[i].take()
-    }
-}
-
 pub struct OverlayTextures {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     slots: HashMap<OverlayHandle, Slot>,
+    /// SteamVR took a texture and not its handle: it is given the textures, and copies them.
+    copied: bool,
     /// Reusable dynamic upload texture (`MAP_WRITE_DISCARD` + `CopySubresourceRegion`) to avoid
     /// synchronous driver staging copies inside `UpdateSubresource` on large sheet uploads.
     upload: Option<(ID3D11Texture2D, u32, u32)>,
@@ -89,10 +98,10 @@ impl OverlayTextures {
         // about 70 times a second for as long as it lives, and the readers' device lives for good once SteamVR handed it a
         // mirror. One device for both keeps the Quick Menu, and every moment after an eye was read, to one such thread.
         let (device, context) = crate::mirror::shared_device(adapter)?;
-        Ok(Self { device, context, slots: HashMap::new(), upload: None })
+        Ok(Self { device, context, slots: HashMap::new(), copied: false, upload: None })
     }
 
-    fn texture(&self, width: u32, height: u32) -> Result<ID3D11Texture2D, String> {
+    fn texture(&self, width: u32, height: u32, shared: bool) -> Result<ID3D11Texture2D, String> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -103,12 +112,106 @@ impl OverlayTextures {
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
             CPUAccessFlags: 0,
-            MiscFlags: 0,
+            MiscFlags: if shared { D3D11_RESOURCE_MISC_SHARED.0 as u32 } else { 0 },
         };
         let mut t = None;
         // SAFETY: valid description and out parameter.
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut t)) }.map_err(|e| format!("CreateTexture2D: {e}"))?;
         t.ok_or_else(|| "no texture".into()) // i18n: not shown (a graphics call named in a log or an error detail)
+    }
+
+    /// The panel of `handle` at this size: what shows of it stays until a picture of this size is there.
+    fn slot(&mut self, handle: OverlayHandle, width: u32, height: u32) -> Result<(), PresentError> {
+        if self.slots.get(&handle).is_none_or(|s| s.size != (width, height)) {
+            let own = self.texture(width, height, false).map_err(PresentError::Refused)?;
+            let shown = self.slots.remove(&handle).and_then(|s| s.shown);
+            self.slots.insert(handle, Slot { own, size: (width, height), stale: true, shown, coming: Vec::new(), refused: 0, again: None });
+        }
+        Ok(())
+    }
+
+    /// A texture for one picture, written by `write`, and flushed to the GPU.
+    fn picture(&self, width: u32, height: u32, write: impl FnOnce(&ID3D11Texture2D) -> Result<(), String>) -> Result<Picture, PresentError> {
+        let texture = self.texture(width, height, true).map_err(PresentError::Refused)?;
+        // SAFETY: plain queries of a live texture.
+        let shared = unsafe { texture.cast::<IDXGIResource>().and_then(|r| r.GetSharedHandle()) }
+            .map_err(|e| PresentError::Refused(format!("GetSharedHandle: {e}")))? // i18n: not shown (a graphics call named in a log or an error detail)
+            .0 as usize;
+        write(&texture).map_err(PresentError::Refused)?;
+        let mut written = None;
+        let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
+        // SAFETY: a valid description and out parameter, a query of this device; flushed, so that the GPU gets to it.
+        unsafe {
+            let _ = self.device.CreateQuery(&desc, Some(&mut written));
+            if let Some(query) = &written {
+                self.context.End(query);
+            }
+            self.context.Flush();
+        }
+        crate::calls::count(crate::calls::Call::Flush);
+        Ok(Picture { texture, shared, written })
+    }
+
+    /// The GPU has written `picture`. A device that does not answer is one that is lost: not waited for.
+    fn there(&self, picture: &Picture) -> bool {
+        let Some(query) = &picture.written else { return true };
+        let mut done = 0u32;
+        // SAFETY: an event query's answer is a BOOL; one still under way leaves it as it is.
+        unsafe { self.context.GetData(query, Some(std::ptr::from_mut(&mut done).cast()), 4, 0) }.is_err() || done != 0
+    }
+
+    /// `picture` goes to SteamVR: now if it is there or if `handle` does not show yet (it is waited for, [`FIRST`] at most), else at
+    /// the next [`OverlayTextures::settle`].
+    fn hand_over(&mut self, overlay: &Overlay, handle: OverlayHandle, picture: Picture) -> Result<(), PresentError> {
+        let slot = self.slots.get(&handle).expect("made before its picture");
+        if !(slot.shown.is_some() && overlay.is_visible(handle)) {
+            let until = Instant::now() + FIRST;
+            while !self.there(&picture) && Instant::now() < until {
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        }
+        let slot = self.slots.get_mut(&handle).expect("made before its picture");
+        slot.coming.truncate(WAITING - 1);
+        slot.coming.push(picture);
+        self.give(overlay, handle)
+    }
+
+    /// Gives SteamVR the newest picture of `handle` that is there; the ones before it are never shown.
+    fn give(&mut self, overlay: &Overlay, handle: OverlayHandle) -> Result<(), PresentError> {
+        let Some(i) = self.slots.get(&handle).and_then(|s| s.coming.iter().rposition(|p| self.there(p))) else { return Ok(()) };
+        let slot = self.slots.get_mut(&handle).expect("found above");
+        let picture = &slot.coming[i];
+        let mut given = if self.copied { Err(0) } else { overlay.set_texture_shared(handle, picture.shared as *mut _) };
+        if given.is_err() {
+            given = overlay.set_texture_d3d11(handle, picture.texture.as_raw());
+            self.copied |= given.is_ok();
+        }
+        if let Err(code) = given {
+            slot.refused += 1;
+            slot.again = Some(Instant::now() + AGAIN);
+            if slot.refused >= TRIES {
+                slot.coming.clear();
+                (slot.refused, slot.again) = (0, None);
+            }
+            return Err(PresentError::Refused(format!("SetOverlayTexture: SteamVR overlay error {code}"))); // i18n: not shown (a graphics call named in a log or an error detail)
+        }
+        slot.shown = slot.coming.drain(..=i).next_back().map(|p| p.texture);
+        (slot.refused, slot.again) = (0, None);
+        // SAFETY: a live context: what is let go of is destroyed at its next flush.
+        unsafe { self.context.Flush() };
+        crate::calls::count(crate::calls::Call::Flush);
+        Ok(())
+    }
+
+    /// Gives SteamVR the pictures the GPU was still writing when they were presented: once a turn. Whether one is still to come.
+    pub fn settle(&mut self, overlay: &Overlay) -> bool {
+        let now = Instant::now();
+        let due: Vec<_> = self.slots.iter().filter(|(_, s)| !s.coming.is_empty() && s.again.is_none_or(|t| t <= now)).map(|(h, _)| *h).collect();
+        for handle in due {
+            // One refused is given again in a moment ([`AGAIN`]).
+            let _ = self.give(overlay, handle);
+        }
+        self.slots.values().any(|s| !s.coming.is_empty())
     }
 
     fn upload_texture(&mut self, min_w: u32, min_h: u32) -> Option<ID3D11Texture2D> {
@@ -146,7 +249,7 @@ impl OverlayTextures {
     }
 
     /// Shows RGBA pixels on overlay `handle` where only `changed` (x0, y0, x1, y1) differs from the last picture
-    /// shown there: only that part is uploaded, with what the texture written now missed of the one before.
+    /// shown there: only that part is uploaded.
     pub fn present_part(
         &mut self,
         overlay: &Overlay,
@@ -161,27 +264,26 @@ impl OverlayTextures {
         if let Err(e) = unsafe { self.device.GetDeviceRemovedReason() } {
             return Err(PresentError::DeviceLost(format!("the overlay's graphics device was lost: {e}"))); // i18n: not shown (the overlay writes it to its log and falls back on raw pixels)
         }
-        let texture = self.write_part(handle, rgba, width, height, changed)?;
-        overlay.set_texture_d3d11(handle, texture.as_raw()).map_err(|code| PresentError::Refused(format!("SetOverlayTexture: SteamVR overlay error {code}"))) // i18n: not shown (a graphics call named in a log or an error detail)
+        let picture = self.write(handle, rgba, width, height, changed)?;
+        self.hand_over(overlay, handle, picture)
     }
 
-    /// Writes what `changed` of the picture into the texture of `handle` that is not shown now, with what that
-    /// texture missed of the picture before, and gives that texture: all of [`OverlayTextures::present_part`] but
-    /// telling SteamVR, so that what handing a picture over costs this process can be timed with no SteamVR.
+    /// Writes what `changed` of the picture into a texture to show on `handle`, and gives that texture: all of
+    /// [`OverlayTextures::present_part`] but telling SteamVR, so that what handing a picture over costs this process can be timed
+    /// with no SteamVR.
     pub fn write_part(&mut self, handle: OverlayHandle, rgba: &[u8], width: u32, height: u32, changed: [u32; 4]) -> Result<ID3D11Texture2D, PresentError> {
+        Ok(self.write(handle, rgba, width, height, changed)?.texture)
+    }
+
+    fn write(&mut self, handle: OverlayHandle, rgba: &[u8], width: u32, height: u32, changed: [u32; 4]) -> Result<Picture, PresentError> {
         let _upload = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Upload);
         assert_eq!(rgba.len(), (width * height * 4) as usize);
-        if self.slots.get(&handle).is_none_or(|s| s.size != (width, height)) {
-            let textures = [self.texture(width, height).map_err(PresentError::Refused)?, self.texture(width, height).map_err(PresentError::Refused)?];
-            self.slots.insert(handle, Slot { textures, size: (width, height), next: 0, behind: Behind::whole(width, height) });
-        }
+        self.slot(handle, width, height)?;
         let changed = [changed[0].min(width), changed[1].min(height), changed[2].min(width), changed[3].min(height)];
-        let slot = self.slots.get_mut(&handle).expect("inserted above");
-        let i = slot.next;
-        let texture = slot.textures[i].clone();
-        let upload_area = slot.behind.take(i, changed);
-        slot.next ^= 1;
-        if let Some([x0, y0, x1, y1]) = upload_area {
+        let slot = self.slots.get_mut(&handle).expect("made above");
+        let own = slot.own.clone();
+        let [x0, y0, x1, y1] = if std::mem::take(&mut slot.stale) { [0, 0, width, height] } else { changed };
+        if x0 < x1 && y0 < y1 {
             let bw = x1 - x0;
             let bh = y1 - y0;
             let mut uploaded = false;
@@ -211,8 +313,7 @@ impl OverlayTextures {
                         unsafe {
                             self.context.Unmap(&staging, 0);
                             let src_box = D3D11_BOX { left: 0, top: 0, front: 0, right: bw, bottom: bh, back: 1 };
-                            self.context.CopySubresourceRegion(&texture, 0, x0, y0, 0, &staging, 0, Some(&src_box));
-                            self.context.Flush();
+                            self.context.CopySubresourceRegion(&own, 0, x0, y0, 0, &staging, 0, Some(&src_box));
                         }
                         uploaded = true;
                     }
@@ -226,24 +327,26 @@ impl OverlayTextures {
                 // pitch of `width` pixels.
                 unsafe {
                     self.context.UpdateSubresource(
-                        &texture,
+                        &own,
                         0,
                         (!full).then_some(std::ptr::from_ref(&part)),
                         rgba[first..].as_ptr().cast(),
                         width * 4,
                         0,
                     );
-                    self.context.Flush();
                 }
             }
             crate::calls::count(crate::calls::Call::Upload);
-            crate::calls::count(crate::calls::Call::Flush);
         }
-        Ok(texture)
+        self.picture(width, height, |texture| {
+            // SAFETY: two textures of this device, of one size and format.
+            unsafe { self.context.CopyResource(texture, &own) };
+            Ok(())
+        })
     }
 
-    /// Renders directly into the inactive double-buffered D3D11 texture of `handle`, flushes the context,
-    /// flips the double-buffer slot, and returns the texture without any CPU pixel upload.
+    /// Renders directly into a texture to show on `handle` and gives that texture, without any CPU pixel upload: all of
+    /// [`OverlayTextures::present_rendered`] but telling SteamVR.
     pub fn render_target(
         &mut self,
         handle: OverlayHandle,
@@ -251,25 +354,25 @@ impl OverlayTextures {
         height: u32,
         render: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D) -> Result<(), String>,
     ) -> Result<ID3D11Texture2D, PresentError> {
-        if self.slots.get(&handle).is_none_or(|s| s.size != (width, height)) {
-            let textures = [self.texture(width, height).map_err(PresentError::Refused)?, self.texture(width, height).map_err(PresentError::Refused)?];
-            self.slots.insert(handle, Slot { textures, size: (width, height), next: 0, behind: Behind::whole(width, height) });
-        }
-        let slot = self.slots.get_mut(&handle).expect("inserted above");
-        let i = slot.next;
-        let texture = slot.textures[i].clone();
-        render(&self.device, &self.context, &texture).map_err(PresentError::Refused)?;
-        // SAFETY: flush rendered commands before SteamVR's compositor samples the texture.
-        unsafe { self.context.Flush() };
-        crate::calls::count(crate::calls::Call::Render);
-        crate::calls::count(crate::calls::Call::Flush);
-        // If CPU `write_part` is ever used later on this slot, force a full upload rather than trusting old diffs.
-        slot.behind = Behind::whole(width, height);
-        slot.next ^= 1;
-        Ok(texture)
+        Ok(self.rendered(handle, width, height, render)?.texture)
     }
 
-    /// Renders directly into `handle`'s inactive D3D11 texture and hands it straight to SteamVR.
+    fn rendered(
+        &mut self,
+        handle: OverlayHandle,
+        width: u32,
+        height: u32,
+        render: impl FnOnce(&ID3D11Device, &ID3D11DeviceContext, &ID3D11Texture2D) -> Result<(), String>,
+    ) -> Result<Picture, PresentError> {
+        self.slot(handle, width, height)?;
+        // CPU pixels written later on this overlay know nothing of this picture: whole ones then.
+        self.slots.get_mut(&handle).expect("made above").stale = true;
+        let picture = self.picture(width, height, |texture| render(&self.device, &self.context, texture))?;
+        crate::calls::count(crate::calls::Call::Render);
+        Ok(picture)
+    }
+
+    /// Renders directly into a texture to show on `handle` and hands it to SteamVR.
     pub fn present_rendered(
         &mut self,
         overlay: &Overlay,
@@ -282,8 +385,8 @@ impl OverlayTextures {
         if let Err(e) = unsafe { self.device.GetDeviceRemovedReason() } {
             return Err(PresentError::DeviceLost(format!("the overlay's graphics device was lost: {e}"))); // i18n: not shown (the overlay writes it to its log and falls back on raw pixels)
         }
-        let texture = self.render_target(handle, width, height, render)?;
-        overlay.set_texture_d3d11(handle, texture.as_raw()).map_err(|code| PresentError::Refused(format!("SetOverlayTexture: SteamVR overlay error {code}"))) // i18n: not shown (a graphics call named in a log or an error detail)
+        let picture = self.rendered(handle, width, height, render)?;
+        self.hand_over(overlay, handle, picture)
     }
 
     /// Forgets the textures of an overlay that was destroyed, flushing the D3D11 context so the driver reclaims VRAM.
@@ -320,20 +423,103 @@ impl OverlayTextures {
 
 #[cfg(test)]
 mod tests {
-    use super::Behind;
+    use super::{OverlayTextures, WAITING};
+    use crate::{Client, OverlayHandle};
+    use std::time::{Duration, Instant};
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
 
+    /// The red of each pixel of `texture`.
+    fn reds(t: &OverlayTextures, texture: &ID3D11Texture2D) -> Vec<u8> {
+        // SAFETY: a staging copy of a texture of this device, mapped for reading.
+        unsafe {
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            (desc.Usage, desc.BindFlags, desc.CPUAccessFlags, desc.MiscFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32, 0);
+            let mut staging = None;
+            t.device.CreateTexture2D(&desc, None, Some(&mut staging)).unwrap();
+            let staging = staging.unwrap();
+            t.context.CopyResource(&staging, texture);
+            let mut mapped = Default::default();
+            t.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).unwrap();
+            let out = (0..desc.Height as usize)
+                .flat_map(|y| {
+                    let row = std::slice::from_raw_parts((mapped.pData as *const u8).add(y * mapped.RowPitch as usize), desc.Width as usize * 4);
+                    row.chunks(4).map(|p| p[0]).collect::<Vec<_>>()
+                })
+                .collect();
+            t.context.Unmap(&staging, 0);
+            out
+        }
+    }
+
+    fn settled(t: &mut OverlayTextures, overlay: &crate::Overlay) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while t.settle(overlay) {
+            assert!(Instant::now() < until, "the last picture was given");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Batch 1233: SteamVR reads a panel's textures itself and says nothing of when it is done, so each picture is another texture, whole
+    /// whatever part of it changed, and what was given is never written again. On this computer's GPU (skipped without one).
     #[test]
-    fn each_texture_gets_what_it_missed() {
-        let mut b = Behind::whole(100, 50);
-        // New textures are sent whole, the first one now and the second at its turn.
-        assert_eq!(b.take(0, [10, 10, 20, 20]), Some([0, 0, 100, 50]));
-        assert_eq!(b.take(1, [30, 5, 40, 8]), Some([0, 0, 100, 50]));
-        // Texture 0 missed both changes since: their union.
-        assert_eq!(b.take(0, [12, 12, 14, 14]), Some([12, 5, 40, 14]));
-        // Texture 1 missed the last two.
-        assert_eq!(b.take(1, [0, 40, 2, 42]), Some([0, 12, 14, 42]));
-        // No change now: texture 0 still lacks the one before, texture 1 lacks nothing.
-        assert_eq!(b.take(0, [50, 0, 50, 10]), Some([0, 40, 2, 42]));
-        assert_eq!(b.take(1, [0, 0, 0, 0]), None);
+    fn every_picture_of_a_panel_is_a_texture_of_its_own() {
+        let Ok(mut t) = OverlayTextures::new(None) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let (w, h, panel): (u32, u32, OverlayHandle) = (100, 80, 1);
+        let mut pixels = vec![1u8; (w * h * 4) as usize];
+        let mut given = Vec::new();
+        // The first one whole, whatever is said to have changed; then a small part, a large one, nothing, and a drawn one between.
+        for (n, part) in [(1u8, [0, 0, 0, 0]), (2, [10, 10, 20, 20]), (3, [0, 5, 100, 75]), (4, [0, 0, 0, 0]), (5, [0, 0, 0, 0]), (6, [1, 1, 3, 3])] {
+            if n == 5 {
+                let drawn = t.render_target(panel, w, h, |_, _, _| Ok(())).unwrap();
+                assert!(given.iter().all(|(g, _): &(ID3D11Texture2D, _)| g.as_raw() != drawn.as_raw()));
+                continue;
+            }
+            for y in part[1]..part[3] {
+                for x in part[0]..part[2] {
+                    pixels[((y * w + x) * 4) as usize] = n;
+                }
+            }
+            let texture = t.write_part(panel, &pixels, w, h, part).unwrap();
+            given.push((texture, pixels.chunks(4).map(|p| p[0]).collect::<Vec<_>>()));
+            for (i, (texture, reds_then)) in given.iter().enumerate() {
+                assert!(reds(&t, texture) == *reds_then, "picture {i} after picture {n}");
+            }
+        }
+        for (i, a) in given.iter().enumerate() {
+            assert!(given[..i].iter().all(|b| a.0.as_raw() != b.0.as_raw()));
+        }
+    }
+
+    /// Through the stand-in runtime, on this computer's GPU (skipped without one).
+    #[test]
+    fn a_picture_is_given_once_it_is_there_and_the_ones_before_go() {
+        let Ok(mut t) = OverlayTextures::new(None) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let client = Client::connect_stand_in().unwrap();
+        let overlay = client.overlay().unwrap();
+        let panel = overlay.create("cc.orbiters.test.gpu", "test").unwrap();
+        t.present(&overlay, panel, &[7; 64 * 64 * 4], 64, 64).unwrap();
+        assert!(t.slots[&panel].shown.is_some() && t.slots[&panel].coming.is_empty(), "one that does not show yet has its picture at once");
+        let _ = overlay.show(panel);
+        for n in 0..20u8 {
+            t.present(&overlay, panel, &[n; 64 * 64 * 4], 64, 64).unwrap();
+            assert!(t.slots[&panel].shown.is_some() && t.slots[&panel].coming.len() <= WAITING);
+        }
+        settled(&mut t, &overlay);
+        assert_eq!(reds(&t, t.slots[&panel].shown.as_ref().unwrap())[0], 19, "the newest");
+        // Another size: what shows stays until one of this size is there.
+        t.present(&overlay, panel, &[9; 32 * 32 * 4], 32, 32).unwrap();
+        assert!(t.slots[&panel].shown.is_some());
+        settled(&mut t, &overlay);
+        assert_eq!(reds(&t, t.slots[&panel].shown.as_ref().unwrap()), [9; 32 * 32]);
+        t.forget(panel);
+        assert!(t.slots.is_empty());
     }
 }

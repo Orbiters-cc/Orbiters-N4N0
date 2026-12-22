@@ -298,7 +298,7 @@ impl StorageSweep {
     }
 }
 
-/// Decides whether VRChat's log `local_avatar_id` (`Loading Avatar Data:avtr_...`) should trigger N4N0's avatar
+/// Decides whether VRChat's log `local_avatar_id` (`Loading Avatar Data:avtr_...` or `local:...`) should trigger N4N0's avatar
 /// fallback: fires when N4N0 has no avatar yet or when the log transitions to a new avatar ID after startup, and
 /// never clobbers a live OSC or local SDK Build & Test avatar (`local:*`) with an older log entry.
 pub(super) fn log_avatar_fallback<'a>(
@@ -582,7 +582,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                 ) {
                     public_avatars::remember_worn(avatar_id);
                     ctl.on_avatar_changed();
-                    ctl.n4n0.on_avatar(avatar_id.to_string());
+                    ctl.n4n0.on_avatar_in_log(avatar_id.to_string());
                 }
                 let (state, split_session) = {
                     let s = ctl.snapshot.locked();

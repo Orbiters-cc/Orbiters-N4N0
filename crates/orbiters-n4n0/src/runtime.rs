@@ -78,6 +78,11 @@ const TREE_RETRY: Duration = Duration::from_millis(if cfg!(test) { 150 } else { 
 pub(crate) const TREE_RETRIES: u32 = 4;
 /// After those, while the tree is still unknown, once in this long.
 const TREE_RECHECK: Duration = Duration::from_secs(30);
+/// An avatar taken from VRChat's log, not said by VRChat itself, gives way to the one VRChat's tree names once it stood this long
+/// (its first retry, [`TREE_RETRY`]: by then a switch under way has settled).
+const LOG_AVATAR_STANDS: Duration = Duration::from_millis(if cfg!(test) { 1600 } else { 3000 });
+/// Any other avatar the tree contradicts gives way after this: a change of avatar N4N0 did not hear.
+const AVATAR_STANDS: Duration = Duration::from_millis(if cfg!(test) { 2500 } else { 30_000 });
 /// How long the OSC receiving thread trusts its copy of the pinned names (a new pin counts after this at most).
 const PINNED_FOR: Duration = Duration::from_millis(250);
 
@@ -421,6 +426,8 @@ pub(crate) struct N4n0Runtime {
     pub(crate) voice: VoiceStatus,
     resources: Slice<Vec<ProcessUsage>>,
     last_avatar_check: Option<Instant>,
+    /// When the avatar worn was last said to load ([`N4n0::on_avatar`]), and whether only VRChat's log says so.
+    avatar_said: Option<(Instant, bool)>,
     /// VRChat's tree said nothing of the avatar's parameters when it was last read (not found yet, or late).
     pub(crate) tree_unknown: bool,
     /// VRChat ran at the last tick.
@@ -650,6 +657,7 @@ impl N4n0Runtime {
     /// to be sent to it.
     fn forget_avatar(&mut self) {
         self.avatar_id = None;
+        self.avatar_said = None;
         self.avatar_read = false;
         self.avatar_name = None;
         self.avatar_epoch += 1;
@@ -2311,6 +2319,27 @@ impl N4n0 {
         self.publish();
     }
 
+    /// VRChat's log names the avatar worn, which VRChat has not said itself (it ran before N4N0, or its message was missed): taken
+    /// as [`N4n0::on_avatar`] does, but only until VRChat's own tree names another ([`LOG_AVATAR_STANDS`]).
+    pub fn on_avatar_in_log(self: &Shared, id: String) {
+        self.on_avatar(id.clone());
+        let mut rt = self.n4n0.locked();
+        if rt.avatar_id.as_deref() == Some(id.as_str()) {
+            if let Some((_, from_log)) = rt.avatar_said.as_mut() {
+                *from_log = true;
+            }
+        }
+    }
+
+    /// The avatar VRChat's tree names, when it is not `id` and `id` stood long enough for the tree to have followed: `id` was a
+    /// guess, or a change was missed. The tree is VRChat's own word on what is worn, and must not be thrown away for it.
+    pub(crate) fn worn_instead(&self, id: &str, tree_id: Option<&str>) -> Option<String> {
+        let worn = tree_id.filter(|t| *t != id)?;
+        let rt = self.n4n0.locked();
+        let (since, from_log) = rt.avatar_said.filter(|_| rt.avatar_id.as_deref() == Some(id))?;
+        (since.elapsed() >= if from_log { LOG_AVATAR_STANDS } else { AVATAR_STANDS }).then(|| worn.to_string())
+    }
+
     /// VRChat loaded an avatar (on the OSC receiving thread, before the app forgets the last avatar's values): what the
     /// carried parameters held on the avatar being left is kept for the new one, which is looked at once it settled.
     pub fn on_avatar(self: &Shared, id: String) {
@@ -2356,6 +2385,7 @@ impl N4n0 {
                 rt.drop_avatar_pending();
             }
             rt.avatar_id = Some(id.clone());
+            rt.avatar_said = Some((Instant::now(), false));
             if let Some(sender) = rt.sender.as_mut() {
                 // The page up (the AFK message among them) is shown again once the reloaded panel is cleared.
                 sender.reset();
@@ -2442,6 +2472,11 @@ impl N4n0 {
             OscValue::Text(t) if !t.is_empty() => Some(t.clone()),
             _ => None,
         });
+        if let Some(worn) = id.as_deref().and_then(|id| self.worn_instead(id, tree_id.as_deref())) {
+            orbiters_core::log_info!("avatar: VRChat wears another than the one N4N0 took: looked at anew"); // i18n: not shown (log)
+            self.on_avatar(worn);
+            return;
+        }
         let id = id.or_else(|| tree_id.clone());
         let confirmed = id.is_some() && tree_id == id;
         // A query made during a switch may still describe the previous avatar.

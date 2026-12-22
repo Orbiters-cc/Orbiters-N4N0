@@ -57,6 +57,9 @@ impl Player {
         let address = CString::new(url).map_err(|_| StreamError::Unsupported)?;
         let volume = options.volume.clamp(0., 1.);
         let native = unsafe { Retained::from_raw(orbit_stream_open(address.as_ptr(), volume)) }.ok_or(StreamError::Unsupported)?;
+        if options.muted {
+            unsafe { orbit_stream_sound(&native, volume, true) };
+        }
         let (native_width, native_height) = options.announced_size.unwrap_or_default();
         let state = StreamState { volume, paused: !options.autoplay, rate: 1., native_width, native_height, ..Default::default() };
         Ok(Self {
@@ -65,7 +68,7 @@ impl Player {
             start: Instant::now(),
             last_copy: None,
             seek: (options.start_at_s > 0.).then_some((options.start_at_s, true)),
-            muted: false,
+            muted: options.muted,
             shown: true,
             rate_changed: true,
             options,

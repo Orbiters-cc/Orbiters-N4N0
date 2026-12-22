@@ -272,6 +272,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         }
     }
     let _text_report = text_report;
+    // `ORBITERS_SHOT_BACKGROUND=<picture>`: any scene, over that picture of one's own.
+    if let Some(picture) = std::env::var_os("ORBITERS_SHOT_BACKGROUND") {
+        settings.appearance.background = orbiters_core::appearance::Background::Picture;
+        settings.appearance.picture = crate::wallpaper_picture::keep(Path::new(&picture)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
     // A scene's picture never depends on when a thread finished: a sheet's ground is made before it is painted on.
     crate::overlay::orbit::ground::make_at_once(true);
     crate::overlay::orbit::ground::follow_settings(&settings);

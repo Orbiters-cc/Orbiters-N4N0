@@ -140,7 +140,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // cards (a sheet) it comes after the header.
     let panel = split.docked && state.selected.is_some();
     if panel {
-        let end = pages::under_top_in(ui, cx, "unity-projects", from, page.x_range(), 0.0, placed.band_bottom, offset, 0.0, 0.0);
+        let end = pages::under_top_in(ui, cx, "unity-projects", from, page.x_range(), pages::HEAD_SPILL, placed.band_bottom, offset, 0.0, 0.0);
         panel::show(ui, cx, state, page, &placed, split, dock, panel_w, Some(end));
     } else {
         pages::under_top(ui, cx, "unity-projects", from, placed.band_bottom, offset);

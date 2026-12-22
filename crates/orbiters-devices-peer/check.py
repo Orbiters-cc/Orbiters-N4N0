@@ -1,6 +1,6 @@
 """Loopback smoke test. Pass the server worktree and a built n4n0-devices-peer."""
 from pathlib import Path
-import json, os, sqlite3, subprocess, sys, tempfile, time
+import contextlib, json, os, sqlite3, subprocess, sys, tempfile, time
 
 backend = Path(sys.argv[1]).resolve() / 'backend'
 binary = Path(sys.argv[2]).resolve()
@@ -46,7 +46,7 @@ def stop(name):
             child.wait(timeout=10)
 
 def query(name,sql):
-    with sqlite3.connect(root/name/'history.sqlite3') as db:
+    with contextlib.closing(sqlite3.connect(root/name/'history.sqlite3')) as db, db:
         return db.execute(sql).fetchall()
 
 try:
@@ -94,12 +94,33 @@ try:
     query('Laptop',"INSERT INTO sessions VALUES((SELECT id FROM users WHERE vrc_id='usr_one'),0,100,200)")
     wait_for('records merged both ways',lambda:query('Laptop','SELECT title FROM watched')==[('Test',)] and query('Desk','SELECT name FROM users JOIN sessions ON users.id=sessions.user_idx')==[('Player',)])
     assert all(query(n,'SELECT count(*) FROM stays')==[(1,)] for n in ('Desk','Laptop'))
+    # Save Desk's current database. Advance the other computer's cursor more
+    # than five rows, then roll Desk back with both its side files left in place.
+    with contextlib.closing(sqlite3.connect(root/'Desk'/'history.sqlite3')) as db, contextlib.closing(sqlite3.connect(root/'older')) as older:
+        db.backup(older)
+    generation=query('Desk','SELECT generation FROM device_stream')
+    query('Desk',"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500) INSERT INTO sessions SELECT (SELECT id FROM users WHERE vrc_id='usr_one'),1,i,i+4 FROM n")
+    wait_for('500 recorder sessions received',lambda:query('Laptop','SELECT count(*) FROM sessions WHERE source=1')==[(500,)])
     stop('Desk')
     wait_for('machine offline',lambda:all('direct' not in (d['path'] or '') for d in ctl('Laptop','devices')['devices']))
     assert ctl('Laptop','pictures')['others']==3
     assert query('Laptop','SELECT title FROM watched')==[('Test',)]
     query('Laptop','DELETE FROM watched')
+    with contextlib.closing(sqlite3.connect(root/'Desk'/'history.sqlite3')) as db, contextlib.closing(sqlite3.connect(root/'older')) as older:
+        older.backup(db)
+    query('Desk',"DROP TRIGGER device_stays_INSERT")
+    query('Desk',"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5) INSERT INTO stays SELECT i+30,'new',0,1,'New','99' FROM n")
     start('Desk')
+    wait_for('restored database sent five new visits',lambda:query('Laptop',"SELECT count(*) FROM stays WHERE world='new'")==[(5,)],30)
+    assert generation != query('Desk','SELECT generation FROM device_stream')
+    wait_for('restored device recovered 500 recorder sessions',lambda:query('Desk','SELECT count(*) FROM sessions WHERE source=1')==[(500,)])
+    for name in ['Desk', 'Laptop']:
+        backup=root/name/'history.before-device-sync'
+        assert backup.exists() and (root/name/'history.device-watermark').exists()
+        with contextlib.closing(sqlite3.connect(backup)) as saved:
+            assert saved.execute('PRAGMA quick_check').fetchone()==('ok',)
+            assert not saved.execute("SELECT name FROM sqlite_master WHERE name='device_changes'").fetchall()
+    print('both pre-trigger backups verified',flush=True)
     wait_for('reconnected and applied offline deletion',lambda:not query('Desk','SELECT title FROM watched'))
     other=next(d['id'] for d in ctl('Laptop','devices')['devices'] if not d['me'])
     ctl('Laptop','remove',other)

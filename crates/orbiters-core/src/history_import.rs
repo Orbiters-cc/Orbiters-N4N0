@@ -563,7 +563,7 @@ pub(crate) fn stored_visits(conn: &Connection, src: Option<Source>, person: &str
     }) else { return out };
     for (at, location, world, together, source) in rows.flatten() {
         let Some(place) = crate::launcher_feed::place(&location, &world) else { continue };
-        let Some(src) = Source::ALL.into_iter().find(|s| *s as i64 == source) else { continue };
+        let Some(src) = Source::from_i64(source) else { continue };
         let seen = match (src, together) {
             (Source::N4n0, true) => social::Seen::Met,
             (Source::N4n0, false) => social::Seen::List,

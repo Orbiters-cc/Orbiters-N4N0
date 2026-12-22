@@ -221,7 +221,7 @@ impl Exchange {
                         ensure!(scope.valid() && service.active().is_some_and(|s| s.account == scope.account));
                         ensure!(
                             matches!(bg.status().borrow().peers.get(&id), Some(PeerPath::Direct { .. })),
-                            Problem(HistoryState::Link, "history disconnected")
+                            Problem(HistoryState::Link, "history disconnected") // i18n: not shown (SQL or diagnostic)
                         ); // i18n: not shown (diagnostic)
                         let page: store::Page = serde_json::from_slice(&data)?;
                         let more = page.more;

@@ -87,6 +87,7 @@ impl Delta {
     }
     pub fn merge_activity(&self, log: &mut social::Log) -> bool {
         let mut changed = false;
+        let mut places = HashMap::<&str, Vec<social::Visit>>::new();
         for (id, a) in &self.activity {
             if !orbiters_core::vrchat_accounts::is_user_id(id) {
                 continue;
@@ -99,12 +100,16 @@ impl Delta {
                 Activity::Place(v) => {
                     let mut v = v.clone();
                     v.place.world_picture.clear();
-                    log.merge_visit(id, v)
+                    places.entry(id).or_default().push(v);
+                    continue;
                 }
                 Activity::Video(v) if video::openable(&v.url) => log.watched(id, v.clone()),
                 Activity::Event(e) if matches!(e.kind, social::Kind::Boop { .. } | social::Kind::Alert { .. }) => log.add(id, e.clone()),
                 _ => false,
             };
+        }
+        for (id, visits) in places {
+            changed |= log.merge_visits(id, visits);
         }
         changed
     }

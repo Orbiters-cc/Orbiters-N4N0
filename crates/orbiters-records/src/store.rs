@@ -147,8 +147,7 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
             // Previous builds kept no provenance. Protect the existing intervals
             // conservatively, as any one of them may have come from another peer.
             if let Some(key) = interval_key(table) {
-                tx.execute_batch(&format!("INSERT OR IGNORE INTO device_peer_intervals SELECT '{table}',{key},source,start_at FROM {table}"))?;
-                // i18n: not shown (SQL)
+                tx.execute_batch(&format!("INSERT OR IGNORE INTO device_peer_intervals SELECT '{table}',{key},source,start_at FROM {table}"))?; // i18n: not shown (SQL)
             }
         }
         let mut repair = false;
@@ -159,7 +158,14 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
                 repair = true;
             }
         }
-        if repair {
+        if new {
+            // The first pass has no old snapshots to compare. Stream the rows
+            // directly, without a second in-memory copy of a large history.
+            let (key, value) = (array(t.keys, "src"), array(t.fields, "src"));
+            tx.execute_batch(&format!(
+                "INSERT INTO device_changes(kind,k,v,rev) SELECT '{table}',{key},{value},1 FROM {table} AS src WHERE json_type({key},'$[0]')!='null';" // i18n: not shown (SQL)
+            ))?;
+        } else if repair {
             reconcile(&tx, t)?;
         }
     }
@@ -283,8 +289,7 @@ fn materialize(db: &Connection, c: &Change) -> Result<()> {
         values.extend(decode(t.fields, v)?);
         let updates = t.fields.split(',').map(|f| format!("{f}=excluded.{f}")).collect::<Vec<_>>().join(",");
         let args = vec!["?"; values.len()].join(",");
-        format!("INSERT INTO {table}({},{}) VALUES({args}) ON CONFLICT({}) DO UPDATE SET {updates}", t.keys, t.fields, t.keys)
-    // i18n: not shown (SQL or diagnostic)
+        format!("INSERT INTO {table}({},{}) VALUES({args}) ON CONFLICT({}) DO UPDATE SET {updates}", t.keys, t.fields, t.keys) // i18n: not shown (SQL)
     } else {
         let cond = t.keys.split(',').map(|f| format!("{f}=?")).collect::<Vec<_>>().join(" AND ");
         format!("DELETE FROM {table} WHERE {cond}") // i18n: not shown (SQL or diagnostic)
@@ -312,8 +317,7 @@ fn mark_interval(db: &Connection, c: &Change) -> Result<()> {
     let sql = if c.v.is_some() {
         "INSERT OR IGNORE INTO device_peer_intervals VALUES(?,?,?,?)" // i18n: not shown (SQL)
     } else {
-        "DELETE FROM device_peer_intervals WHERE kind=? AND subject=? AND source=? AND start_at=?"
-        // i18n: not shown (SQL)
+        "DELETE FROM device_peer_intervals WHERE kind=? AND subject=? AND source=? AND start_at=?" // i18n: not shown (SQL)
     };
     db.execute(sql, params![c.kind, subject, source, start])?;
     Ok(())
@@ -342,8 +346,7 @@ pub(crate) fn apply(db: &mut Connection, peer: &str, q: &Ask, page: Page) -> Res
         }
         materialize(&tx, &c)?;
         mark_interval(&tx, &c)?;
-        tx.execute("INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES(?1,?2,?3,?4)", params![c.kind, c.k, c.v, c.rev])?;
-        // i18n: not shown (SQL or diagnostic)
+        tx.execute("INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES(?1,?2,?3,?4)", params![c.kind, c.k, c.v, c.rev])?; // i18n: not shown (SQL)
     }
     tx.execute("UPDATE device_stream SET applying=0", [])?; // i18n: not shown (SQL or diagnostic)
     tx.execute("INSERT OR REPLACE INTO device_cursor VALUES(?1,?2,?3)", params![peer, page.generation, after])?; // i18n: not shown (SQL or diagnostic)

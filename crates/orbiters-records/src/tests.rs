@@ -163,12 +163,14 @@ fn recorder_mirror_never_erases_other_computers_intervals() -> anyhow::Result<()
         b.execute("INSERT INTO sessions VALUES(1,?,800,900)", [src as i64])?;
         let local = ExternalAll { uptime: vec![Interval::new(0, 1000)], ..Default::default() };
         history_store::apply_external(&mut b, "usr_me", src, &local, 1001)?;
+        let shorter = ExternalAll { uptime: vec![Interval::new(3, 5)], ..Default::default() };
+        history_store::apply_external(&mut b, "usr_me", src, &shorter, 1002)?;
         pull_all(&b, &mut a, "b")?;
         for db in [&a, &b] {
             for table in ["sessions", "members", "unknown"] {
                 assert_eq!(db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0))?, 500, "{table}");
             }
-            assert_eq!(db.query_row("SELECT count(*) FROM observed WHERE start_at=3", [], |r| r.get::<_, i64>(0))?, 1);
+            assert_eq!(db.query_row("SELECT count(*) FROM observed WHERE start_at=3 AND end_at=7", [], |r| r.get::<_, i64>(0))?, 1);
         }
         b.execute("DELETE FROM sessions WHERE start_at=1", [])?;
         pull_all(&b, &mut a, "b")?;
@@ -287,4 +289,26 @@ fn refused_pages_are_never_success_and_status_resets_with_the_account() {
     service.stop();
     service.report("me", "peer".into(), HistoryState::Synced(20));
     assert_eq!(service.state("peer"), HistoryState::Account);
+}
+
+#[test]
+fn an_older_activity_batch_preserves_a_return_already_seen_here() -> anyhow::Result<()> {
+    use orbiters_core::social::*;
+    let id = "usr_00000000-0000-0000-0000-000000000123";
+    let at = |time, room| Visit {
+        at: time, together: false, seen: Seen::List,
+        place: orbiters_core::launcher_feed::place(&format!("wrld_00000000-0000-0000-0000-000000000123:{room}"), "Space").unwrap()
+    };
+    let mut local = Log::new("usr_me");
+    local.saw(id, at(20,1));
+    let mut remote = Log::new("usr_me");
+    remote.saw(id, at(1,1));
+    remote.saw(id, at(10,2));
+    let mut db=review_db()?;
+    crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&remote))?;
+    let delta = crate::library::read(&db, 0)?;
+    assert!(delta.merge_activity(&mut local));
+    assert_eq!(local.places[id].iter().map(|v| v.at).collect::<Vec<_>>(),[1,10,20]);
+    assert!(!delta.merge_activity(&mut local));
+    Ok(())
 }

@@ -12,6 +12,7 @@ mod live_stage;
 mod orbit_sphere;
 mod route;
 mod style_pane;
+mod vrc_card;
 
 use self::canvas::{show_stage_and_framing, CanvasState};
 use self::style_pane::StyleUiState;
@@ -197,6 +198,10 @@ pub(super) struct PhotoshootSession {
     editor_looked: Option<Instant>,
     /// The signed-in VRChat account uploaded this avatar (its version on VRChat may be used).
     own_avatar: bool,
+    /// What VRChat says of the avatar, for its card (None: not known, or never uploaded).
+    pub(super) facts: Option<orbiters_core::avatar_search::CardFacts>,
+    facts_job: Job<Option<orbiters_core::avatar_search::CardFacts>>,
+    facts_asked: bool,
 }
 
 /// How long a capture may take before the studio gives the person back their arrangement (ST10): a full-size ref sheet
@@ -378,6 +383,9 @@ impl PhotoshootSession {
             editor_look: Job::default(),
             editor_looked: None,
             own_avatar: false,
+            facts: None,
+            facts_job: Job::default(),
+            facts_asked: false,
         }
     }
 
@@ -437,6 +445,9 @@ impl PhotoshootSession {
             editor_look: Job::default(),
             editor_looked: None,
             own_avatar: false,
+            facts: None,
+            facts_job: Job::default(),
+            facts_asked: false,
         };
         // Settle the morph immediately in fixtures so screenshots capture the full open studio cleanly.
         let _ = &mut s.morph;
@@ -905,8 +916,34 @@ fn poll_session(
     upload_request: &mut Option<vrchat_picture::UploadSend>,
 ) {
     poll_route(ctx, s);
+    poll_facts(ctx, cx, s);
     drain_worker(ctx, s, upload_request);
     after_drain(ctx, cx, s, upload_request);
+}
+
+/// Asks once what VRChat says of the avatar (the look-up that told whose it is, kept a day): what its card shows.
+fn poll_facts(ctx: &egui::Context, cx: &Cx, s: &mut PhotoshootSession) {
+    use crate::controller::vrchat_data::{Request, Response, Scope};
+    if let Some(facts) = s.facts_job.take() {
+        s.facts = facts;
+    }
+    if s.facts_asked || s.fixture || !vrchat_picture::signed_in(cx) || !orbiters_core::contracts::avatar_gun::is_avatar_id(&s.avatar.id) {
+        return;
+    }
+    s.facts_asked = true;
+    let (ctl, scope, id) = (cx.ctl.clone(), Scope::of(cx.snap), s.avatar.id.clone());
+    s.facts_job = Job::spawn(ctx, move || match ctl.vrchat_data(scope, Request::AvatarCard { id }) {
+        Ok(Response::AvatarCard(facts)) => facts,
+        _ => None,
+    });
+}
+
+/// Whose card the picture is shown on: as VRChat has it, else the project's name for it and the account signed in.
+fn about(cx: &Cx, s: &PhotoshootSession) -> vrc_card::About {
+    let facts = s.facts.clone().unwrap_or_default();
+    let or = |said: String, else_: &str| if said.is_empty() { else_.trim().to_string() } else { said };
+    let me = cx.snap.vrchat_login.user.as_ref().map(|u| u.display_name.as_str()).unwrap_or_default();
+    vrc_card::About { name: or(facts.name, &s.avatar.name), author: or(facts.author, me), android: facts.android, rank: facts.rank }
 }
 
 /// What Unity and the card-picture loader sent since the last frame: phase, catalog, frames, card pictures. Returns how
@@ -1433,12 +1470,14 @@ fn draw_modal_contents(
         });
         let text_tab_active = s.style.tab == style_pane::StyleTab::Text;
         s.canvas.effects_tab = s.style.tab == style_pane::StyleTab::Effects;
+        let about = about(cx, s);
         let cact = show_stage_and_framing(
             &mut lu,
             &mut s.state,
             &mut s.canvas,
             s.preview.as_ref(),
             s.custom_image_tex.as_ref(),
+            &about,
             s.placement_per_frame,
             s.ref_sheet_lift_per_view,
             s.text_bounds,

@@ -127,6 +127,11 @@ pub enum Request {
     OwnAvatarBuild {
         id: String,
     },
+    /// What VRChat's own card of avatar `id` says (its name, maker, badges), as VRChat said it at most a day ago:
+    /// [`Response::AvatarCard`]. The same look-up as [`Request::Owned`]'s, so the thumbnail studio asks nothing new of VRChat.
+    AvatarCard {
+        id: String,
+    },
     /// Which of these avatars and worlds (at most [`OWNED_BATCH`]) the signed-in VRChat account uploaded, answered as
     /// [`Response::Owned`]: none without a personal session.
     Owned {
@@ -323,6 +328,8 @@ pub enum Response {
     /// Where an own avatar's build was written, and with which Unity it was built.
     AvatarBuild { file: std::path::PathBuf, unity_version: String },
     Owned(Vec<String>),
+    /// None: no personal session here, or VRChat does not know the avatar.
+    AvatarCard(Option<orbiters_core::avatar_search::CardFacts>),
     Authors(std::collections::HashMap<String, String>),
     Worlds(orbiters_core::maps::FoundWorlds),
     Invited,
@@ -627,6 +634,11 @@ impl Controller {
                 Request::OwnAvatarBuild { id } => {
                     let (file, unity_version) = own_avatar_build(&source, &id, &orbiters_projects::photoshoot::builds::downloads_dir())?;
                     Response::AvatarBuild { file, unity_version }
+                }
+                Request::AvatarCard { id } => {
+                    anyhow::ensure!(orbiters_core::contracts::avatar_gun::is_avatar_id(&id), "{}", tr("That is not an avatar."));
+                    // Orbiters' own fallback knows a name and a picture, not the maker nor the builds.
+                    Response::AvatarCard(source.avatar(&id)?.filter(|a| !a.author_id.is_empty()).map(|a| orbiters_core::avatar_search::CardFacts::of(&a)))
                 }
                 Request::Owned { ids } => {
                     anyhow::ensure!(ids.len() <= OWNED_BATCH, "{}", tr("Too many avatars and worlds asked about."));

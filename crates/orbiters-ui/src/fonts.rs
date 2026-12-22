@@ -66,6 +66,13 @@ pub fn nunito_coords(weight: f32) -> VariationCoords {
     VariationCoords::new([(b"wght", weight.clamp(200.0, 1000.0))])
 }
 
+/// Inter, whatever font the app's text is set in: only where a preview mirrors VRChat's avatar card as My Avatar draws it in
+/// Unity (whose letters are Inter's). Its weight comes with each run (`wght`, 100 to 900).
+pub fn inter() -> FontFamily {
+    static INTER: OnceLock<FontFamily> = OnceLock::new();
+    INTER.get_or_init(|| FontFamily::Name("inter-card".into())).clone()
+}
+
 /// Variation coordinates for a text run: the exact weight and an optical size matching the text size.
 pub fn coords(size: f32, weight: f32) -> VariationCoords {
     if VARIABLE.load(Ordering::Relaxed) {
@@ -182,6 +189,14 @@ pub fn install(ctx: &egui::Context) {
         let mut list = vec!["nunito".to_string(), "phosphor".to_string()];
         list.extend(fallback_text.iter().cloned());
         defs.families.insert(nunito(), list);
+    }
+
+    if let Some(face) = crate::faces::BUNDLED.iter().find(|b| b.id == "inter") {
+        defs.font_data.insert("inter-card".into(), FontData::from_static(face.bytes()).into());
+        // What Inter lacks (a name in Japanese) comes from the interface's fonts.
+        let mut list = vec!["inter-card".to_string()];
+        list.extend(defs.families.get(&families()[3]).cloned().unwrap_or_default());
+        defs.families.insert(inter(), list);
     }
 
     if let Some(bytes) = &found.mono {

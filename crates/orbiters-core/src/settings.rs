@@ -105,6 +105,8 @@ pub struct Settings {
     pub every_nightly: bool,
     /// SteamVR's tracking smoothed by Orbiters - N4N0's driver (its Tracking page).
     pub tracking: TrackingSettings,
+    /// VR settings (batch 1233): the space drag, and the trackers kept lined up with the headset.
+    pub vr_space: VrSpaceSettings,
     /// While recording, N4N0's camera rig (contracts' `Docs/rig-frames.md`) turns on for a moment this often, wherever
     /// the camera stands that it has not looked all around from yet: six more views around it (left, front, right,
     /// back, up, down) for the reconstruction.
@@ -803,6 +805,16 @@ impl Default for TrackingSettings {
     }
 }
 
+/// VR settings' own switches (batch 1233): both off until asked for.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrSpaceSettings {
+    /// The play space dragged and turned with the hands (the buttons are SteamVR's bindings).
+    pub drag: bool,
+    /// The trackers kept lined up by one fixed to the headset.
+    pub follow: bool,
+}
+
 /// [`TrackingSettings`] as a file may hold them: in milliseconds, or as the index of Off, Low, Medium and High that
 /// versions up to 0.3.5-dev.15 saved (`levels`).
 #[derive(Default, Deserialize)]
@@ -1304,6 +1316,7 @@ impl Default for Settings {
             update_channel: None,
             every_nightly: false,
             tracking: TrackingSettings::default(),
+            vr_space: VrSpaceSettings::default(),
             rig_views: RigViews::default(),
             coverage_overlay: CoverageOverlay::default(),
             floating: FloatingSettings::default(),

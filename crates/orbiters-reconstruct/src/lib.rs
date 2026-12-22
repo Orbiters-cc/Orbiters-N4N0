@@ -27,6 +27,7 @@ pub mod prepare;
 pub mod priority;
 pub mod select;
 pub mod sky;
+pub mod small;
 pub mod timing;
 pub mod train;
 pub mod tree;

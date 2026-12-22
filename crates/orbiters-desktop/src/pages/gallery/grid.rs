@@ -163,6 +163,8 @@ pub(super) fn group_header(ui: &mut Ui, first: &Entry, last: &Entry, count: usiz
 /// How a card looks this frame.
 pub(super) struct CardLook<'a> {
     pub(super) tex: Option<&'a TextureHandle>,
+    /// Its splats drawn live, over the picture.
+    pub(super) live: Option<live::Over>,
     /// The picture of the person who shared it with you.
     pub(super) from: Option<&'a TextureHandle>,
     /// 0 while its window is open over it.
@@ -227,7 +229,11 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
     if look.tex.is_some() && matches!(e.picture, Some(crate::worlds::Picture::Layer { .. })) {
         crate::pages::gallery_layers::checkerboard(&p, thumb, corners, 1.0);
     }
-    crate::pages::sessions::thumb_shape(&p, thumb, radius, look.tex, 1.0 + 0.06 * ease::out_cubic(hover));
+    let zoom = 1.0 + 0.06 * ease::out_cubic(hover);
+    crate::pages::sessions::thumb_shape(&p, thumb, radius, look.tex, zoom);
+    if let Some(l) = look.live {
+        paint::squircle_texture(&p, thumb, corners.map(theme::squircle), l.id, live::cover(thumb, l.shape, zoom), Color32::WHITE.gamma_multiply(l.alpha));
+    }
     let from = e.remote.as_ref().filter(|i| !i.mine).and_then(|i| i.from.as_ref());
     // A tile darkens its bottom for who it is from, and more on hover for its kind and time.
     let bottom = if tile { 0.15 + 0.6 * ease::out_cubic(hover.clamp(0.0, 1.0)) + if from.is_some() { 0.25 } else { 0.0 } } else { 0.75 };

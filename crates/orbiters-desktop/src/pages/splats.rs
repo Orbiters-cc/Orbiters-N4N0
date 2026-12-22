@@ -16,6 +16,7 @@
 
 mod edit3d;
 pub(crate) mod inside;
+pub(super) use inside::framing;
 mod select;
 
 use orbiters_core::locks::*;

@@ -1,0 +1,329 @@
+//! VR settings in the headset (batch 1233): the space calibration large at the left, tracking smoothing and the space drag beside
+//! it, each with one thing to press first. Smoothing's sliders are a page of their own ([`super::tracking_sheet`]). Words and
+//! pictures are `crate::vr_space`'s, the window's too.
+
+use super::*;
+use crate::state::Snapshot;
+use crate::vr_space::{self, Art, Ask, Inks, SpaceStatus};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SpacePick {
+    Ask(Ask),
+    /// Smoothing's sliders, or back from them.
+    Strengths(bool),
+    Drag(bool),
+    Follow(bool),
+}
+
+/// What the sheet draws beside the smoothing's own facts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpaceFacts {
+    pub status: SpaceStatus,
+    pub drag: bool,
+    pub follow: bool,
+    pub strengths: bool,
+}
+
+impl SpaceFacts {
+    pub fn of(snap: &Snapshot, strengths: bool) -> Self {
+        Self { status: snap.steamvr.space.clone(), drag: snap.settings.vr_space.drag, follow: snap.settings.vr_space.follow, strengths }
+    }
+}
+
+const BINDINGS: Ask = Ask::Bindings { desktop: false };
+
+const TOP: f32 = 12.0;
+const FOOT: f32 = 564.0;
+const PAD: f32 = 20.0;
+const HIGH: f32 = 58.0;
+const LEFT: Rect = Rect { min: Pos2 { x: 24.0, y: TOP }, max: Pos2 { x: 506.0, y: FOOT } };
+const RIGHT_X: f32 = 518.0;
+const RIGHT: f32 = 1000.0;
+
+struct Places {
+    calibration: Option<Rect>,
+    smoothing: Rect,
+    drag: Rect,
+}
+
+fn places(facts: &Facts) -> Places {
+    if facts.space.status.calibration == vr_space::Calibration::Absent {
+        return Places { calibration: None, smoothing: LEFT, drag: Rect::from_min_max(pos2(RIGHT_X, TOP), pos2(RIGHT, FOOT)) };
+    }
+    Places {
+        calibration: Some(LEFT),
+        smoothing: Rect::from_min_max(pos2(RIGHT_X, TOP), pos2(RIGHT, 206.0)),
+        drag: Rect::from_min_max(pos2(RIGHT_X, 218.0), pos2(RIGHT, FOOT)),
+    }
+}
+
+/// A row of buttons at a card's foot, `up` rows from it, sharing its width as `shares`.
+fn row(card: Rect, up: usize, shares: &[f32]) -> Vec<Rect> {
+    let gap = 10.0;
+    let wide = card.width() - 2.0 * PAD - gap * (shares.len() - 1) as f32;
+    let sum: f32 = shares.iter().sum();
+    let y = card.bottom() - PAD + 4.0 - HIGH - up as f32 * (HIGH + gap);
+    let mut x = card.left() + PAD;
+    shares
+        .iter()
+        .map(|share| {
+            let w = wide * share / sum;
+            let at = r(x, y, w, HIGH);
+            x += w + gap;
+            at
+        })
+        .collect()
+}
+
+fn pick(p: SpacePick) -> Action {
+    Action::Set(Pick::Space(p))
+}
+
+pub(super) fn items(facts: &Facts) -> Vec<Item> {
+    let mut out = Vec::new();
+    let places = places(facts);
+    let space = &facts.space;
+    if let (Some(card), Some(view)) = (places.calibration, space.status.view()) {
+        let buttons: Vec<_> = view.main.into_iter().map(|b| (b, view.calls())).chain(view.other.map(|b| (b, false))).collect();
+        if !buttons.is_empty() {
+            let shares: Vec<f32> = if buttons.len() == 2 { vec![1.5, 1.0] } else { vec![1.0] };
+            for (rect, ((ask, icon, label), main)) in row(card, 0, &shares).into_iter().zip(buttons) {
+                out.push(Item { action: pick(SpacePick::Ask(ask)), rect, look: Look::SpaceButton { icon, label, main } });
+            }
+        }
+        if view.follow {
+            out.push(Item { action: pick(SpacePick::Follow(!space.follow)), rect: follow_rect(card), look: Look::SpaceSwitch(space.follow) });
+        }
+    }
+    if let Some((on, ..)) = &facts.tracking {
+        out.push(Item { action: Action::Set(Pick::Smoothing(!on)), rect: switch_rect(places.smoothing), look: Look::SpaceSwitch(*on) });
+    }
+    // Without the driver the tiles' own smoothing is still there.
+    let strengths = row(places.smoothing, 0, &[1.0])[0];
+    out.push(Item { action: pick(SpacePick::Strengths(true)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
+    out.push(Item { action: pick(SpacePick::Drag(!space.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.drag) });
+    let moved = space.status.moved.is_some();
+    let foot = row(places.drag, 0, if moved { &[1.0, 1.0] } else { &[1.0] });
+    out.push(Item { action: pick(SpacePick::Ask(BINDINGS)), rect: foot[0], look: Look::SpaceButton { icon: icons::GAME_CONTROLLER, label: tr("Change the buttons"), main: false } });
+    if moved {
+        out.push(Item { action: pick(SpacePick::Ask(Ask::PutBack)), rect: foot[1], look: Look::SpaceButton { icon: icons::ARROW_COUNTER_CLOCKWISE, label: tr("Put my space back"), main: false } });
+    }
+    out
+}
+
+/// A card's switch, at its top right: the whole corner takes the press.
+fn switch_rect(card: Rect) -> Rect {
+    r(card.right() - 104.0, card.top() + 8.0, 96.0, 58.0)
+}
+
+fn follow_rect(card: Rect) -> Rect {
+    r(card.right() - 104.0, card.bottom() - PAD - HIGH - 78.0, 96.0, 58.0)
+}
+
+fn inks() -> Inks {
+    Inks { ink: look::label(), quiet: look::muted(), accent: look::accent(), warn: theme::WARN, ground: look::tile() }
+}
+
+/// Text wrapped in a width, at most so many rows; where it ended.
+#[allow(clippy::too_many_arguments)]
+fn lines(p: &Painter, at: Pos2, text: &str, size: f32, strength: f32, color: Color32, width: f32, rows: usize) -> f32 {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(size, strength), color, width);
+    job.wrap.max_rows = rows;
+    let galley = p.layout_job(job);
+    let height = galley.size().y;
+    p.galley(at, galley, color);
+    at.y + height
+}
+
+/// A card's title beside its switch, smaller where a language's words are longer.
+fn title(p: &Painter, card: Rect, words: &str) -> f32 {
+    let (words, font) = fitted(p, words, 22.0, weight::BOLD, card.width() - PAD - 112.0, 16.0);
+    p.text(pos2(card.left() + PAD, card.top() + 37.0), Align2::LEFT_CENTER, words, font, look::label());
+    card.top() + 62.0
+}
+
+pub(super) fn draw_page(p: &Painter, facts: &Facts) {
+    let places = places(facts);
+    for card in places.calibration.into_iter().chain([places.smoothing, places.drag]) {
+        p.tile_filled(card, look::radius(18.0), look::tile());
+    }
+    if let (Some(card), Some(view)) = (places.calibration, facts.space.status.view()) {
+        let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
+        let art = Rect::from_center_size(pos2(card.center().x, card.top() + 120.0), vec2(204.0, 204.0));
+        // Pictures here are made as things change: the pair goes along with what has been measured.
+        let t = match view.art {
+            Art::Moving { done, .. } => done as f64 * 14.0 + 0.6,
+            _ => 0.0,
+        };
+        vr_space::paint_art(p, art, view.art, t, inks());
+        let y = lines(p, pos2(x, art.bottom() + 14.0), view.title, 25.0, weight::BOLD, look::label(), width, 2);
+        lines(p, pos2(x, y + 6.0), &view.line, 17.0, weight::MEDIUM, look::muted(), width, 4);
+        if view.follow {
+            let at = follow_rect(card);
+            let (name, what) = vr_space::follow_words();
+            let room = at.left() - 8.0 - x;
+            let (name, font) = fitted(p, name, 19.0, weight::SEMIBOLD, room, 14.0);
+            p.text(pos2(x, at.top() + 16.0), Align2::LEFT_CENTER, name, font, look::label());
+            lines(p, pos2(x, at.top() + 29.0), what, 14.0, weight::MEDIUM, look::muted(), room, 2);
+        }
+    }
+    smoothing(p, places.smoothing, facts, places.calibration.is_none());
+    drag(p, places.drag, facts);
+}
+
+fn smoothing(p: &Painter, card: Rect, facts: &Facts, tall: bool) {
+    let y = title(p, card, tr("Smooth tracking"));
+    let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
+    let line = match &facts.tracking {
+        Some((_, _, note)) if note.is_empty() => tr("Less jitter, a little more lag"),
+        Some((_, _, note)) => tr(note),
+        None => tr(&facts.tracking_note),
+    };
+    let mut y = lines(p, pos2(x, y), line, 17.0, weight::MEDIUM, look::muted(), width, 2) + 34.0;
+    // Room for what each kind is eased by: a glance says it, the button changes it.
+    let Some((on, ms, _)) = facts.tracking.as_ref().filter(|_| tall) else { return };
+    for (kind, ms) in ms.iter().enumerate() {
+        let name = orbiters_n4n0_core::menu::strings::Strings::builtin(orbiters_i18n::language()).get(orbiters_n4n0_core::menu::strings::TRACKING_KINDS[kind]);
+        p.text(pos2(x, y), Align2::LEFT_CENTER, name, look::font(19.0, weight::SEMIBOLD), look::label());
+        let words = if *ms == 0 { tr("Off").to_string() } else { orbiters_i18n::tr!("{ms} ms", ms = ms) };
+        p.text(pos2(x + width, y), Align2::RIGHT_CENTER, words, look::font(19.0, weight::SEMIBOLD), look::label());
+        let bar = r(x, y + 20.0, width, 10.0);
+        p.rect_filled(bar, look::radius(5.0), look::tile_down());
+        let share = *ms as f32 / orbiters_core::settings::TrackingSettings::MAX_MS as f32;
+        if share > 0.0 {
+            p.rect_filled(r(x, y + 20.0, (width * share).max(10.0), 10.0), look::radius(5.0), if *on { look::accent() } else { look::muted() });
+        }
+        y += 82.0;
+    }
+}
+
+fn drag(p: &Painter, card: Rect, facts: &Facts) {
+    let y = title(p, card, vr_space::drag_words().0);
+    let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
+    let moved = facts.space.status.moved_words();
+    let status = &facts.space.status;
+    let y = match (status.buttons, status.stuck.filter(|_| facts.space.drag)) {
+        (Some(buttons), _) => lines(p, pos2(x, y), buttons.words(), 17.0, weight::SEMIBOLD, look::label(), width, 2),
+        (None, Some(stuck)) => {
+            let (what, how) = stuck.words();
+            let y = lines(p, pos2(x, y), what, 17.0, weight::SEMIBOLD, theme::WARN, width, 2);
+            lines(p, pos2(x, y), how, 17.0, weight::MEDIUM, look::muted(), width, 2)
+        }
+        (None, None) => lines(p, pos2(x, y), moved.as_deref().unwrap_or(if facts.space.drag { vr_space::grip_words() } else { vr_space::drag_words().1 }), 17.0, weight::MEDIUM, if moved.is_some() { look::label() } else { look::muted() }, width, 2),
+    };
+    let foot = row(card, 0, &[1.0])[0].top();
+    let half = (width - 12.0) / 2.0;
+    let mut inks = inks();
+    if !facts.space.drag {
+        inks.accent = look::muted();
+    }
+    // The gestures in the middle of what is left.
+    let high = 74.0 + 76.0;
+    let top = y + ((foot - y - high) * 0.5).max(4.0);
+    for (i, (name, how)) in [vr_space::one_hand(), vr_space::both_hands()].into_iter().enumerate() {
+        let left = x + i as f32 * (half + 12.0);
+        vr_space::paint_gesture(p, r(left, top, half, 64.0), i == 1, inks);
+        let (name, font) = fitted(p, name, 18.0, weight::SEMIBOLD, half, 13.0);
+        p.text(pos2(left + half * 0.5, top + 84.0), Align2::CENTER_CENTER, name, font, look::label());
+        let mut job = egui::text::LayoutJob::simple(how.to_string(), look::font(14.5, weight::MEDIUM), look::muted(), half);
+        job.wrap.max_rows = 3;
+        job.halign = egui::Align::Center;
+        p.galley(pos2(left + half * 0.5, top + 97.0), p.layout_job(job), look::muted());
+    }
+}
+
+/// A button of these cards: a shade over its card, the main one in the accent.
+pub(super) fn draw_button(p: &Painter, rect: Rect, icon: &str, label: &str, main: bool, hovered: bool, pressed: bool) {
+    let radius = look::radius(14.0);
+    let fill = if main { look::accent() } else if pressed { look::tile_down() } else { look::tile_hover() };
+    p.tile_filled(rect, radius, fill);
+    let ink = if main { look::on_accent() } else { look::label() };
+    if hovered {
+        p.tile_stroke(rect, radius, Stroke::new(2.0, theme::alpha(ink, 0.6)), egui::StrokeKind::Inside);
+    }
+    let (label, font) = fitted(p, label, 19.0, weight::SEMIBOLD, rect.width() - 34.0 - 24.0, 13.0);
+    let wide = p.layout_no_wrap(label.clone(), font.clone(), ink).size().x;
+    let left = rect.center().x - (wide + 34.0) / 2.0;
+    widgets::icon(p, pos2(left + 12.0, rect.center().y), icon, 24.0, ink);
+    p.text(pos2(left + 34.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
+}
+
+/// A switch, told by where its knob is as well as by its colour.
+pub(super) fn draw_switch(p: &Painter, rect: Rect, on: bool, hovered: bool, pressed: bool) {
+    let track = Rect::from_center_size(rect.center(), vec2(72.0, 40.0));
+    let fill = if on { look::accent() } else if pressed { look::tile_down() } else { look::tile_hover() };
+    p.rect_filled(track, 20.0, fill);
+    if hovered || !on {
+        p.rect_stroke(track, 20.0, Stroke::new(2.0, if hovered { look::label() } else { look::muted() }), egui::StrokeKind::Inside);
+    }
+    let at = pos2(if on { track.right() - 20.0 } else { track.left() + 20.0 }, track.center().y);
+    p.circle_filled(at, 14.0, if on { look::on_accent() } else { look::label() });
+}
+
+pub(super) fn caption(action: Action) -> Option<(String, String)> {
+    let Action::Set(Pick::Space(pick)) = action else { return None };
+    let (a, b) = match pick {
+        SpacePick::Drag(_) => vr_space::drag_words(),
+        SpacePick::Follow(_) => vr_space::follow_words(),
+        SpacePick::Strengths(true) => (tr("Strengths"), tr("How much each device and these tiles are eased, in milliseconds")),
+        SpacePick::Strengths(false) => (tr(vr_space::TITLE), tr("Trackers, headset and space")),
+        SpacePick::Ask(BINDINGS) => (tr("Change the buttons"), tr("Opens N4N0's buttons in SteamVR")),
+        SpacePick::Ask(Ask::PutBack) => (tr("Put my space back"), tr("Everything returns to where it was before you moved it")),
+        SpacePick::Ask(Ask::Undo) => (tr("Undo"), tr("Takes the last line-up off at once")),
+        SpacePick::Ask(_) => return None,
+    };
+    Some((a.to_string(), b.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vr_space::{Advice, Calibration, Follow};
+
+    fn all() -> Vec<Facts> {
+        let states = [
+            Calibration::Absent,
+            Calibration::SteamVrOff,
+            Calibration::Ready,
+            Calibration::Looking,
+            Calibration::Measuring { done: 0.5, within_mm: Some(4), advice: Advice::TurnMore },
+            Calibration::Failed,
+            Calibration::Lined { within_mm: 3 },
+            Calibration::Following(Follow::Slipped),
+            Calibration::Following(Follow::NoneFixed),
+            Calibration::Restart,
+        ];
+        states
+            .into_iter()
+            .flat_map(|calibration| [None, Some((1.4, 30.0))].map(|moved| (calibration.clone(), moved)))
+            .map(|(calibration, moved)| Facts {
+                tracking: Some((true, [0, 35, 78], String::new())),
+                space: SpaceFacts { status: SpaceStatus { calibration, undo: true, moved, ..Default::default() }, ..Default::default() },
+                ..Facts::default()
+            })
+            .collect()
+    }
+
+    /// Aimed at with a laser from arm's length: as large as Settings' choices, none over another, all on the page.
+    #[test]
+    fn everything_is_large_enough_and_apart_in_every_state() {
+        for facts in all() {
+            let items = items(&facts);
+            for (i, a) in items.iter().enumerate() {
+                assert!(a.rect.height() >= 58.0 && a.rect.width() >= 96.0, "{a:?}");
+                assert!(a.rect.top() >= 0.0 && a.rect.bottom() <= 576.0 && a.rect.right() <= 1024.0, "{a:?}");
+                assert!(items[i + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_measure_can_always_be_stopped_and_a_moved_space_put_back() {
+        for facts in all() {
+            let has = |ask| items(&facts).iter().any(|i| i.action == pick(SpacePick::Ask(ask)));
+            assert_eq!(has(Ask::Cancel), matches!(facts.space.status.calibration, Calibration::Looking | Calibration::Measuring { .. }));
+            assert_eq!(has(Ask::PutBack), facts.space.status.moved.is_some());
+            assert!(has(BINDINGS));
+        }
+    }
+}

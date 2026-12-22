@@ -78,6 +78,10 @@ impl Actions {
         if always(get("/actions/grip")).is_some() {
             out.grip = (|| Some([get("/actions/grip/in/value_left")?, get("/actions/grip/in/value_right")?]))();
         }
+        if always(get("/actions/space")).is_some() {
+            let mut hand = |hand: &str| Some([get(&format!("/actions/space/in/drag_twice_{hand}"))?, get(&format!("/actions/space/in/drag_{hand}"))?, get(&format!("/actions/space/in/turn_{hand}"))?]);
+            out.space = (|| Some([hand("left")?, hand("right")?]))();
+        }
         out.small_view = (|| Some((get("/actions/small_view")?, [get("/actions/small_view/in/stick_left")?, get("/actions/small_view/in/stick_right")?])))();
         out.hold = (|| Some((get("/actions/orbit_hold")?, [get("/actions/orbit_hold/in/grip_left")?, get("/actions/orbit_hold/in/grip_right")?])))();
         out
@@ -179,7 +183,7 @@ mod tests {
         let mut paths = Vec::new();
         let healthy = Actions::resolve(Ok(()), |p| { paths.push(p.to_owned()); Ok(paths.len() as u64) });
         assert!(healthy.failed.is_none());
-        assert_eq!(paths.len(), 38 + 9 + 2);
+        assert_eq!(paths.len(), 38 + 9 + 2 + 7);
         for path in paths {
             let partial = Actions::resolve(Ok(()), |p| if p == path { Err(7) } else { Ok(1) });
             let detail = partial.failed.as_ref().unwrap().plain();
@@ -200,7 +204,7 @@ mod tests {
         assert!(a.sets.is_empty());
         a.replace(None, Actions::resolve(Ok(()), |_| Ok(1)));
         assert!(a.manifest_set && a.failed.is_none() && a.retry_at.is_none());
-        assert!(a.walk.is_some() && a.menu.is_some() && a.sets.len() == 6);
+        assert!(a.walk.is_some() && a.menu.is_some() && a.sets.len() == 7);
         a.press_down = [true; 2];
         a.taps.step(true, Instant::now(), None);
         assert!(!a.lost(failure));
@@ -223,7 +227,7 @@ mod tests {
         }
         // Recovery on the next attempt clears failure and grace counter and loads all action sets.
         a.replace(None, Actions::resolve(Ok(()), |_| Ok(1)));
-        assert!(a.manifest_set && a.failed.is_none() && a.ipc_grace_attempts == 0 && a.sets.len() == 6);
+        assert!(a.manifest_set && a.failed.is_none() && a.ipc_grace_attempts == 0 && a.sets.len() == 7);
 
         // Persistent IPCError past the grace window transitions to WARN once grace is exhausted.
         let mut b = Actions::default();

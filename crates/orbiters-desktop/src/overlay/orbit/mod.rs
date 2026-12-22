@@ -273,6 +273,9 @@ pub struct Panels {
     list: Vec<Panel>,
     /// What stopped a 3D picture, said for a moment.
     note: PictureNote,
+    /// When a video was last asked for here, and the last refusal seen (`Snapshot::video_refused`).
+    video_asked: Option<Instant>,
+    video_refused_seen: Option<u32>,
     /// A 3D picture is being taken: its end is said.
     was_flying: bool,
     /// How far the person went during a 3D picture's flight (in a headset, `vr.rs` tells it the tracked poses): said at its end.
@@ -313,6 +316,8 @@ pub struct Panels {
     smoothing_held: Option<(panels::Smoothed, u16)>,
     /// The FPS booster's sheet: its Details page, its one question, and the stop a press is held on.
     booster_details: bool,
+    /// VR settings' sheet shows its smoothing sliders.
+    space_strengths: bool,
     booster_asking: bool,
     booster_held: Option<orbiters_booster::Level>,
     /// The wheel's keys show.
@@ -700,6 +705,8 @@ impl Panels {
             fonts_anew: false,
             takeover: None,
             note: PictureNote::default(),
+            video_asked: None,
+            video_refused_seen: None,
             was_flying: false,
             stillness: pose_timer::Stillness::default(),
             gallery_to: 0.0,
@@ -752,6 +759,7 @@ impl Panels {
             keep_pose_held: None,
             smoothing_held: None,
             booster_details: false,
+            space_strengths: false,
             booster_asking: false,
             booster_held: None,
             key_caps: false,
@@ -2110,7 +2118,7 @@ fn page_title(target: Target) -> &'static str {
         Target::Call => mark("Call"),
         Target::States => mark("Avatar state"),
         Target::Light => mark("Light"),
-        Target::Tracking => mark("Smooth tracking"),
+        Target::Tracking => crate::vr_space::TITLE,
         Target::Microphones => mark("Your microphones"),
         Target::WorldFeedback => mark("World feedback"),
         Target::Qr => mark("QR code"),
@@ -2206,6 +2214,9 @@ fn list_surface(sheet: Sheet) -> Option<Surface> {
 
 /// How long what stopped a 3D picture stays said.
 const NOTE_FOR: Duration = Duration::from_secs(8);
+
+/// A video asked for is refused within this: a start waits up to 10 s to be shown, then for its first frame.
+const VIDEO_ASKED_FOR: Duration = Duration::from_secs(30);
 
 /// Says what stopped a 3D picture when the service says so, which comes numbered: the press itself shows nothing happening, and this is why.
 #[derive(Debug, Default)]

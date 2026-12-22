@@ -30,6 +30,7 @@ use std::time::Duration;
 
 mod tiles;
 mod views;
+mod vr_settings;
 mod youtube;
 #[cfg(test)]
 mod tests;
@@ -71,6 +72,9 @@ fn music_shown(reading: &orbiters_n4n0::media::Reading, positions: bool) -> Musi
 fn menu_text(text: Text) -> &'static str {
     if text == Text::HomeStates {
         return tr("Avatar state");
+    }
+    if text == Text::HomeTracking {
+        return tr(crate::vr_space::TITLE);
     }
     Strings::builtin(orbiters_i18n::language()).get(text)
 }
@@ -528,7 +532,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 Page::Photo => photo(ui, cx, menu, take_blocked, &mut acts),
                 Page::Music => music(ui, cx, menu, &picture, copied_id, &mut acts),
                 Page::Light => light(ui, cx, menu, &mut acts),
-                Page::Tracking => tracking(ui, cx, menu, &mut acts),
+                Page::Tracking => vr_settings::page(ui, cx, menu, &mut acts),
                 Page::Suggest | Page::Type => suggest(ui, cx, menu, &mut acts),
                 Page::Qr => qr(ui, cx, menu, &mut acts),
                 // The window shares captures in Photos & captures: its 3D picture page has no History.

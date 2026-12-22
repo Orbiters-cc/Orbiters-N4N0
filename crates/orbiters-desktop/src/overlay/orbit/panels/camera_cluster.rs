@@ -24,6 +24,8 @@ pub const QUALITY: &str = mark("Quality");
 pub const DURATION: &str = mark("duration");
 pub const MORE: &str = mark("More");
 pub const RECORDING: &str = mark("Recording");
+/// "Record 1st person video", under its round button.
+pub const FIRST_PERSON: &str = mark("1st person");
 pub const LEFT_HAND: &str = mark("Left hand");
 pub const RIGHT_HAND: &str = mark("Right hand");
 pub const REPOSITION: &str = mark("Reposition");
@@ -56,6 +58,8 @@ pub enum Orb {
     Close,
     Translate,
     Video,
+    /// "Record 1st person video" (batch 1233).
+    FirstPerson,
     Framing,
     Hand(usize),
     Reposition,
@@ -333,6 +337,7 @@ pub fn label_font(p: &Painter) -> egui::FontId {
         (tr("QR code"), Zone::CameraQr),
         (tr_ctx("translate what the camera shows", "Translate"), Zone::CameraTranslate),
         (tr("Video"), Zone::CameraVideo),
+        (tr(FIRST_PERSON), Zone::CameraFirstPerson),
         (tr(super::framing_picker::FRAMING), Zone::CameraFraming),
         (tr(LEFT_HAND), Zone::CameraLeftHand),
         (tr(RIGHT_HAND), Zone::CameraRightHand),
@@ -382,7 +387,8 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
         Zone::CameraClose => one(Action::CameraDismiss, Orb::Close),
         // Today's switch (the camera's own Translate), a clean hook for what the Translation tile does (b1206/translate-vr-held).
         Zone::CameraTranslate => one(Action::Set(super::Pick::Translate(super::TranslatePick::Camera(!facts.translate.camera))), Orb::Translate),
-        Zone::CameraVideo => one(if facts.camera.video_state == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo }, Orb::Video),
+        Zone::CameraVideo => one(if facts.camera.video_of(false) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraVideo }, Orb::Video),
+        Zone::CameraFirstPerson => one(if facts.camera.video_of(true) == crate::state::VideoRecState::Stopping { Action::Idle } else { Action::CameraFirstPerson }, Orb::FirstPerson),
         Zone::CameraFraming => one(Action::CameraFraming, Orb::Framing),
         Zone::CameraLeftHand => one(Action::CameraToolsOn(CameraToolsOn::LeftHand), Orb::Hand(0)),
         Zone::CameraRightHand => one(Action::CameraToolsOn(CameraToolsOn::RightHand), Orb::Hand(1)),
@@ -437,7 +443,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> Option<bool> {
         Zone::CameraReposition => camera.tools_on != CameraToolsOn::Camera || camera.reposition.is_some(),
         Zone::CameraLeftHand => camera.tools_on != CameraToolsOn::LeftHand,
         Zone::CameraRightHand => camera.tools_on != CameraToolsOn::RightHand,
-        Zone::CameraVideo => camera.can_record(),
+        Zone::CameraVideo | Zone::CameraFirstPerson => camera.can_record(),
         Zone::CameraFraming => camera.video_state == crate::state::VideoRecState::Idle,
         // Only while the avatar worn is known to have no capture kit (batch 1209).
         Zone::CameraKitDemo | Zone::CameraKitAdd => facts.no_kit,
@@ -484,7 +490,12 @@ pub fn orb_circle(rect: Rect) -> (Pos2, f32) {
 
 /// A round button's circle by what it is: the Links button has no name under it, its circle is its whole part.
 fn circle_of(rect: Rect, orb: Orb) -> (Pos2, f32) {
-    if matches!(orb, Orb::Links | Orb::Close) { (rect.center(), rect.width().min(rect.height()) / 2.0) } else { orb_circle(rect) }
+    if matches!(orb, Orb::Links | Orb::Close) {
+        return (rect.center(), rect.width().min(rect.height()) / 2.0);
+    }
+    let (c, r) = orb_circle(rect);
+    // As wide as its part: a little smaller, so that its ring is whole.
+    if orb == Orb::FirstPerson { (c, r - 1.5) } else { (c, r) }
 }
 
 /// Where a pressable item of the cluster is drawn: its middle and radius (a round button's circle, a chip's disc). The flight recorder's
@@ -629,12 +640,15 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             }
             (TRANSLATE_TINT, icon, tile.word)
         }
-        Orb::Video => {
+        Orb::Video | Orb::FirstPerson => {
             use crate::state::VideoRecState;
-            match facts.camera.video_state {
+            let first_person = orb == Orb::FirstPerson;
+            // Dimmed while the other video records; pointed or pressed, it says so.
+            dim = facts.camera.other_video(first_person).is_some();
+            match facts.camera.video_of(first_person) {
                 VideoRecState::Recording => {
                     ring = Some(theme::REC);
-                    (theme::REC, icons::SQUARE, if facts.camera.video_mic {
+                    (theme::REC, icons::SQUARE, if facts.camera.video_mic && !first_person {
                         format!("{} · {}", tr("Mic on"), super::clock(facts.camera.video_seconds as u32))
                     } else { super::clock(facts.camera.video_seconds as u32) })
                 }
@@ -647,6 +661,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
                     off = true;
                     (theme::REC, icons::CIRCLE_NOTCH, tr("Stopping…").into())
                 }
+                VideoRecState::Idle if first_person => (VIDEO_TINT, icons::VIDEO_CAMERA, tr(FIRST_PERSON).into()),
                 VideoRecState::Idle => (VIDEO_TINT, icons::FILM_STRIP, tr("Video").into()),
             }
         }
@@ -721,7 +736,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
         // The Left hand's palm mirrored: each hand's button shows that hand, as seen from its back (the thumb toward the other hand).
         // N4N0's mark is not a Phosphor glyph: drawn as everywhere else.
         None if icon == icons::N4N0_MARK && !busy => widgets::icon(p, c, icon, radius * 2.0 * ORB_INK, ink),
-        None => glyph(p, c, if busy { icons::CIRCLE_NOTCH } else { icon }, radius * 2.0 * if small { SMALL_INK } else { ORB_INK } * if orb == Orb::Qr { 0.86 } else { 1.0 }, ink, orb == Orb::Hand(0) && !busy, orb == Orb::Video && icon == icons::SQUARE && !busy),
+        None => glyph(p, c, if busy { icons::CIRCLE_NOTCH } else { icon }, radius * 2.0 * if small { SMALL_INK } else { ORB_INK } * if orb == Orb::Qr { 0.86 } else { 1.0 }, ink, orb == Orb::Hand(0) && !busy, matches!(orb, Orb::Video | Orb::FirstPerson) && icon == icons::SQUARE && !busy),
     }
     if let Orb::Picture(_) = orb {
         three_d_badge(p, c, radius, if off { look::muted() } else { fade(Color32::WHITE) });

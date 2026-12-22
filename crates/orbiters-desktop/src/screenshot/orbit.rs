@@ -484,7 +484,7 @@ pub(super) fn vr_shots(out: &Path, refs: &Path) -> anyhow::Result<()> {
         qm_scene_on(SideTiles::Wing(1), &youtube, None, Some(Sheet::Results), &format!("vr-sheet-{world}-youtube-wing-left"))?;
         qm_scene_on(SideTiles::Strip, &youtube, None, Some(Sheet::Results), &format!("vr-sheet-{world}-youtube-strip"))?;
         qm_scene(&youtube, None, Some(Sheet::Results), &format!("vr-sheet-{world}-youtube"))?;
-        let tracking = Facts { sheet: Some(Sheet::Tracking), sheet_title: "Smooth tracking".into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), ..facts.clone() };
+        let tracking = Facts { sheet: Some(Sheet::Tracking), sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), ..facts.clone() };
         qm_scene(&tracking, None, Some(Sheet::Tracking), &format!("vr-sheet-{world}-tracking"))?;
         qm_scene(&Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), ..facts.clone() }, None, Some(Sheet::Social), &format!("vr-sheet-{world}-talk"))?;
         qm_scene(&Facts { sheet: Some(Sheet::Worlds), sheet_title: "Worlds".into(), ..facts.clone() }, None, Some(Sheet::Worlds), &format!("vr-sheet-{world}-worlds"))?;
@@ -881,7 +881,7 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     booster_scenes(out, hd, &idle)?;
     translate_scenes(out, hd, &idle)?;
     held_screen_shots(out)?;
-    qm_scene("orbit-sheet-tracking", out, hd, &Facts { sheet: Some(Sheet::Tracking), sheet_title: orbiters_i18n::tr("Smooth tracking").into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Tracking))?;
+    qm_scene("orbit-sheet-tracking", out, hd, &Facts { sheet: Some(Sheet::Tracking), sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Tracking))?;
     qm_scene("orbit-sheet-talk", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
     qm_scene("orbit-sheet-talk-listening", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), talk: crate::overlay::orbit::panels::TalkNow::Listening(0.6), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
     // VR feedback F23/F24: Ask signed out (said before a word), hands-free waiting, hearing with the words so far, making them out, by the button, and the
@@ -2722,7 +2722,7 @@ fn booster_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> anyh
 /// Behaviour regression pictures; event/ack ordering is verified separately in IPC and flow tests.
 pub fn behaviour_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Sheet, Smoothed};
-    let base = Facts { sheet: Some(Sheet::Tracking), sheet_title: orbiters_i18n::tr("Smooth tracking").into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
+    let base = Facts { sheet: Some(Sheet::Tracking), space: panels::SpaceFacts { strengths: true, ..Default::default() }, sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
     for (name, values, held) in [
         ("held", [0, 35, 78], Some((Smoothed::Device(1), 90))),
         ("released", [0, 90, 78], None),
@@ -4997,6 +4997,63 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     // 4. All tools without the Video tile (and with the Free space button in the head).
     let all_f = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base };
     qm_scene("04-all-tools-no-video", out, hd, &all_f, None, Some(Sheet::All))?;
+    Ok(())
+}
+
+/// `--only b1233-fpv-camera`: "Record 1st person video" beside VRChat's camera, on a screen and in a headset: at rest, recording, while the
+/// camera's own video records, and refused.
+pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::{camera_reposition::Shown, detect};
+    use crate::state::VideoRecState;
+    use orbiters_i18n::tr;
+    use panels::{Action, CameraNow};
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
+    let (w, h) = frame.dimensions();
+    let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found"))?;
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Es, "es"), (orbiters_i18n::Language::Ja, "ja"), (orbiters_i18n::Language::PtBr, "pt")] {
+        orbiters_i18n::set_language(lang);
+        for desktop in [false, true] {
+            let rest = Facts {
+                recent: recent(),
+                timer: 3,
+                n4n0: true,
+                desktop,
+                vr_close: !desktop,
+                camera: CameraNow { kit: Some(true), reposition: (!desktop).then_some(Shown::Idle), aspect: 16.0 / 9.0, ..Default::default() },
+                ..Default::default()
+            };
+            let video = |first_person: bool| CameraNow { video_state: VideoRecState::Recording, video_first_person: first_person, video_seconds: 78, ..rest.camera.clone() };
+            let refused = (tr("Video not recorded").to_string(), tr("Video recording needs a single running VRChat game.").to_string());
+            for (state, facts) in [
+                ("rest", rest.clone()),
+                ("pointed", Facts { pointed: Some(Action::CameraFirstPerson), ..rest.clone() }),
+                ("recording", Facts { camera: video(true), ..rest.clone() }),
+                ("recording-mic", Facts { pointed: Some(Action::CameraFirstPerson), camera: CameraNow { video_mic: true, ..video(true) }, ..rest.clone() }),
+                ("other", Facts { pointed: Some(Action::CameraFirstPerson), camera: video(false), ..rest.clone() }),
+                ("refused", Facts { note: Some(refused), ..rest.clone() }),
+            ] {
+                let name = format!("b1233-fpv-{}-{state}-{tag}", if desktop { "desktop" } else { "vr" });
+                if !desktop {
+                    camera_state(&name, out, &facts, false)?;
+                    continue;
+                }
+                let mut image = frame.as_raw().clone();
+                for placed in zones::camera_on_screen(panel, vec2(w as f32, h as f32)) {
+                    if (placed.zone.only_while_needed() && !panels::needed(placed.zone, &facts)) || (placed.zone == Zone::CameraCaption && panels::camera_words(&facts).is_none()) {
+                        continue;
+                    }
+                    let hovered = facts.pointed.and_then(|a| panels::items(placed.zone, placed.logical(), &facts).iter().position(|i| i.action == a));
+                    let (pixels, px) = picture(&placed, &facts, hovered, None);
+                    blit(&mut image, w, &pixels, px, placed.rect.min);
+                }
+                let path = out.join(format!("{name}.png"));
+                save_png(&path, &over_ground(&image, w, h))?;
+                println!("{}", path.display());
+            }
+        }
+    }
     Ok(())
 }
 

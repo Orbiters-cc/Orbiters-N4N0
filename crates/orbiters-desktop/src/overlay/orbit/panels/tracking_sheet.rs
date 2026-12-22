@@ -105,8 +105,12 @@ pub(super) fn tracking_items(facts: &Facts) -> Vec<Item> {
     if !reset_done(facts) {
         out.push(Item { action: Action::Set(Pick::SmoothingReset), rect: RESET, look: Look::Choice { icon: icons::ARROW_COUNTER_CLOCKWISE, label: tr("Reset"), on: false } });
     }
+    out.push(Item { action: Action::Set(Pick::Space(SpacePick::Strengths(false))), rect: BACK, look: Look::SpaceButton { icon: icons::ARROW_LEFT, label: tr(crate::vr_space::TITLE), main: false } });
     out
 }
+
+/// Under the sliders, at the right: back to VR settings.
+const BACK: Rect = Rect { min: Pos2 { x: 740.0, y: 484.0 }, max: Pos2 { x: 1000.0, y: 536.0 } };
 
 /// Under the sliders, at the left: the tiles' smoothing back to the measured values.
 const RESET: Rect = Rect { min: Pos2 { x: 26.0, y: 484.0 }, max: Pos2 { x: 236.0, y: 536.0 } };
@@ -141,7 +145,7 @@ pub(super) fn draw_tracking(p: &Painter, facts: &Facts) {
     let left = if reset_done(facts) { 26.0 } else { RESET.right() + 18.0 };
     if !note.is_empty() {
         let font = look::font(16.0, weight::MEDIUM);
-        p.text(pos2(left, row(ROWS.len() + 1) + 12.0), Align2::LEFT_CENTER, fit(p, tr(note), &font, 1000.0 - left), font, look::muted());
+        p.text(pos2(left, row(ROWS.len() + 1) + 12.0), Align2::LEFT_CENTER, fit(p, tr(note), &font, BACK.left() - 16.0 - left), font, look::muted());
     }
 }
 
@@ -245,7 +249,8 @@ mod tests {
 
     #[test]
     fn without_the_driver_only_the_tiles_are_left() {
-        let items = tracking_items(&Facts::default());
+        let (back, items): (Vec<_>, Vec<_>) = tracking_items(&Facts::default()).into_iter().partition(|i| i.action == Action::Set(Pick::Space(SpacePick::Strengths(false))));
+        assert_eq!(back.len(), 1, "and the way back to VR settings");
         assert!(items.iter().all(|i| matches!(i.look, Look::SmoothingBar(Smoothed::QuickMenu | Smoothed::Wheel))), "{}", items.len());
         assert_eq!(items.len(), 2);
     }

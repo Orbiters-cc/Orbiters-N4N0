@@ -331,35 +331,6 @@ pub(super) fn light(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {
     });
 }
 
-/// Tracking smoothing: the switch, each kind of device's time constant in milliseconds, and what the driver does now.
-pub(super) fn tracking(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {
-    let Some(tracking) = menu.tracking.clone() else {
-        top(ui, cx, tr("Tracking"), tr("Smoother trackers, controllers and headset"), acts);
-        return note_card(ui, cx, 1, icons::VIRTUAL_REALITY, tr("Not on this computer"), &layout::text(menu, Content::TrackingNote));
-    };
-    top(ui, cx, tr("Tracking"), &tracking.note, acts);
-    let sub = tr("Less jitter, a little more lag: a device in steady motion trails by the milliseconds you set");
-    section(ui, cx, 1, icons::VIRTUAL_REALITY, tr("Smooth tracking"), Some(sub), |ui| {
-        widgets::field(ui, tr("Smoothing"), Some(tr("Orbiters - N4N0's SteamVR driver: on, off and strengths at once")), 48.0, |ui| {
-            let mut on = tracking.on;
-            if widgets::toggle(ui, "orbiters-home-tracking", &mut on) {
-                acts.push(Act::Press(Target::TrackingSwitch));
-            }
-        });
-        let hints = [mark("Keep it low: a smoothed headset lags behind your head"), mark("For your hands"), mark("Full-body trackers jitter most")];
-        for (k, kind) in strings::TRACKING_KINDS.iter().enumerate() {
-            widgets::separator(ui);
-            let mut ms = tracking.ms[k] as f32;
-            widgets::field(ui, menu_text(*kind), Some(tr(hints[k])), 320.0, |ui| {
-                let max = orbiters_core::settings::TrackingSettings::MAX_MS as f32;
-                if widgets::slider(ui, format!("orbiters-home-smoothing-{k}"), &mut ms, 0.0..=max, 1.0, smoothing_words) {
-                    acts.push(Act::Smoothing(k, ms.round() as u16));
-                }
-            });
-        }
-    });
-}
-
 /// A smoothing slider's value.
 pub(super) fn smoothing_words(ms: f32) -> String {
     if ms < 0.5 {

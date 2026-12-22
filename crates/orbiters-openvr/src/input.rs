@@ -149,6 +149,13 @@ impl Input<'_> {
         Ok(handle)
     }
 
+    /// SteamVR's page of `app`'s bindings, in the headset's dashboard or in a window on the desktop.
+    pub fn open_binding_ui(&self, app: &std::ffi::CStr, on_desktop: bool) -> Result<(), i32> {
+        type F = unsafe extern "system" fn(*const std::ffi::c_char, u64, u64, bool) -> i32;
+        // SAFETY: entry 32 is OpenBindingUI (IVRInput_011); no action set and no device: the whole of the controllers in use.
+        result(unsafe { entry::<F>(self.table, 32)(app.as_ptr(), 0, 0, on_desktop) })
+    }
+
     /// A device path's handle (`/user/hand/left`), for a set restricted to it.
     pub fn input_source(&self, path: &str) -> Result<InputSourceHandle, i32> {
         type F = unsafe extern "system" fn(*const std::ffi::c_char, *mut u64) -> i32;

@@ -51,6 +51,11 @@ fn camera(ctl: &Shared, mode: i32) {
 
 /// The poses and Flying values VRChat received within `wait`, in order.
 fn received(socket: &UdpSocket, wait: Duration) -> Vec<(String, Vec<rosc::OscType>)> {
+    received_at(socket, wait).into_iter().map(|(_, message)| message).collect()
+}
+
+/// [`received`], with when each came.
+fn received_at(socket: &UdpSocket, wait: Duration) -> Vec<(Instant, (String, Vec<rosc::OscType>))> {
     fn take(packet: rosc::OscPacket, out: &mut Vec<(String, Vec<rosc::OscType>)>) {
         match packet {
             rosc::OscPacket::Message(m) if m.addr == POSE || m.addr == FLYING => out.push((m.addr, m.args)),
@@ -62,7 +67,9 @@ fn received(socket: &UdpSocket, wait: Duration) -> Vec<(String, Vec<rosc::OscTyp
     while Instant::now() < until {
         if let Ok(n) = socket.recv(&mut buf) {
             if let Ok((_, packet)) = rosc::decoder::decode_udp(&buf[..n]) {
-                take(packet, &mut out);
+                let mut came = Vec::new();
+                take(packet, &mut came);
+                out.extend(came.into_iter().map(|message| (Instant::now(), message)));
             }
         }
     }
@@ -135,7 +142,10 @@ fn the_app_closed_during_a_flight_puts_flying_back() {
         let flown = ctl.flight_begins(3);
         ctl.update(|s| s.capture.state = CaptureState::Recording);
         received(&socket, SHORT);
+        // A flight that does not come back is not waited for longer than this.
+        let asked = Instant::now();
         ctl.shutdown();
+        assert!(asked.elapsed() < Duration::from_secs(5));
         assert_eq!(received(&socket, SHORT), expected);
         drop(flown);
     }
@@ -183,10 +193,16 @@ fn a_3d_picture_leaves_the_camera_as_it_found_it() {
             }
             ctl.update(|s| s.capture.state = CaptureState::Stopping);
         }
+        let mut landing = Vec::new();
         while !flight.is_finished() {
-            sent.extend(received(&socket, SHORT));
+            landing.extend(received_at(&socket, SHORT));
         }
-        sent.extend(received(&socket, SHORT));
+        landing.extend(received_at(&socket, SHORT));
+        if !before {
+            let [.., (pose, _), (flying, _)] = &landing[..] else { panic!("no landing") };
+            assert!(flying.duration_since(*pose) >= Duration::from_millis(150), "in one frame with a pose VRChat drops it");
+        }
+        sent.extend(landing.into_iter().map(|(_, message)| message));
         flight.join().unwrap();
         if !before {
             assert_eq!(sent.pop(), off().pop(), "stopped {stopped}: Flying last");

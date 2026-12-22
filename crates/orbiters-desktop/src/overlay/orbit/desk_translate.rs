@@ -2214,6 +2214,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let started = Instant::now();
     core.clock = started;
     core.keep_cache(vr_translate::kept_translations());
+    core.know_labels();
     let mut translator_checked = Instant::now();
     // The built-in translator's download, while reading goes on: bytes so far, in all, and how it ended.
     let fetching: Arc<Mutex<Option<(u64, u64, Option<Result<(), String>>)>>> = Arc::default();
@@ -2994,6 +2995,10 @@ mod tests {
             colours: Colours { background: [0; 3], text: [255; 3] },
             context: Vec::new(),
             first: 0.0,
+            first_view: ([0.0; 3], [0.0; 3]),
+            on_world: false,
+            away_at: f64::MIN,
+            empty_openings: 0,
             first_shown_at: None,
             last_seen: 0.0,
             in_view: 0.0,

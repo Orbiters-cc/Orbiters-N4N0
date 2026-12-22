@@ -113,6 +113,14 @@ fn main() -> anyhow::Result<()> {
         t.lines(&items, "en", &mut |_, _| {})?;
     }
     say("after batches of 8");
+    // What a short label's ways of being written cost (batch 1233): eight weighed in one step.
+    let written: Vec<(&str, &str, &str)> = [("open the cabin", "ouvrir la cabane"), ("red lantern", "lanterne rouge"), ("sauna volume", "volume du sauna"), ("leave castle", "quitter le château"), ("hide lanterns", "masquer les lanternes"), ("next song", "chanson suivante"), ("start button", "bouton de démarrage"), ("fog off", "brouillard désactivé")].map(|(l, w)| (l, "en", w)).to_vec();
+    let weighing = std::time::Instant::now();
+    for _ in 0..5 {
+        t.weigh(&written, "fr")?;
+    }
+    println!("eight weighed in {} ms", weighing.elapsed().as_millis() / 5);
+    say("after weighing");
     let began = std::time::Instant::now();
     t.rest();
     println!("rested in {} ms", began.elapsed().as_millis());

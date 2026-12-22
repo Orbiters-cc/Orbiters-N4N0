@@ -13,6 +13,8 @@ pub(super) struct Target {
     pub bounds: [u32; 4],
     pub right_bounds: [u32; 4],
     pub delay_step: u8,
+    /// Looked at without waiting for a still head ([`super::quiet::QuietChecks::select_urgent`]).
+    pub urgent: bool,
     pub paint: Arc<Painted>,
     pub footprints: [[f32;2];2],
     pub did_hide: Arc<std::sync::atomic::AtomicBool>,
@@ -110,7 +112,7 @@ impl Peek {
                 let deadline = self.expires?;
                 let two_indices = two_indices?;
                 let (offset,budget) = hide_window(target.delay_step,self.longest_delay_step,two_indices);
-                if !quiet.stable(target.id,now) || (!self.group_started && !quiet.available(now))
+                if (!target.urgent && (!quiet.stable(target.id,now) || (!self.group_started && !quiet.available(now))))
                     || now < began + offset || now >= deadline || slot.outside || !slot.visible || slot.alpha != 1. || slot.to != 1.
                     || !slot.picture.as_ref().is_some_and(|paint| Arc::ptr_eq(paint,&target.paint))
                     || !orbiters_translate::pipeline::source_checkable(&target.source,face,views,self.crop.as_ref()?.areas) {

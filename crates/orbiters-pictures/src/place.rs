@@ -540,6 +540,10 @@ impl Copies {
     /// and deleted through one open handle (review B03); one that cannot be removed keeps its place in the ledger, and the
     /// bytes are counted from the disk, not from the ledger. What was removed.
     pub fn trim_cache(&self, cap: u64, except: &Id) -> Vec<PathBuf> {
+        self.trim_cache_stop(cap, except, &|| false)
+    }
+
+    pub fn trim_cache_stop(&self, cap: u64, except: &Id, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
         let rows: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM copies WHERE place=0 ORDER BY seen").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
         let on_disk = |c: &Copy| std::fs::symlink_metadata(&c.path).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
         // Each row read (unsealed) and its file looked at once (batch 1215: twice before, for the total then for the order).
@@ -555,7 +559,7 @@ impl Copies {
         let mut total: u64 = copies.iter().map(|c| c.2).sum();
         let mut removed = Vec::new();
         for (id, c, size) in copies {
-            if total <= cap {
+            if total <= cap || stop() {
                 break;
             }
             if id == *except {
@@ -564,7 +568,7 @@ impl Copies {
             if c.place != Place::Cache || c.entry.kind == Kind::Capture {
                 continue;
             }
-            match fsx::delete_if_hash(&c.path, &id) {
+            match fsx::delete_if_hash_stop(&c.path, &id, stop) {
                 Ok(true) => {
                     let _ = self.db.lock().execute("DELETE FROM copies WHERE id=?1", [id.as_slice()]);
                     total = total.saturating_sub(size);
@@ -844,6 +848,23 @@ mod tests {
             drop(dest);
             std::fs::rename(base.join("From my devices"), base.join("moved")).unwrap();
         }
+    }
+
+    #[test]
+    fn paused_cache_cleanup_keeps_the_file_and_its_ledger_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = Copies::new(Arc::new(Db::in_memory(&[1; 32])));
+        let path = dir.path().join("clip.mp4");
+        std::fs::write(&path, vec![7; 2 << 20]).unwrap();
+        let id = fsx::hash_file(&path).unwrap();
+        copies.add(&Entry { id, kind: Kind::Video, bytes: 2 << 20, ..entry(1) }, path.clone(), Place::Cache).unwrap();
+        let checks = std::cell::Cell::new(0);
+        assert!(copies.trim_cache_stop(0, &[0; 32], &|| {
+            checks.set(checks.get() + 1);
+            checks.get() > 2
+        }).is_empty());
+        assert!(checks.get() > 2 && copies.here(&id).is_some());
+        assert_eq!(copies.trim_cache(0, &[0; 32]), [path]);
     }
 
     /// B03: an opened copy the person replaced (same length, same time) is never deleted: only bytes that are still the

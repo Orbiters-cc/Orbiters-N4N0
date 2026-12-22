@@ -139,6 +139,7 @@ struct Shared {
     db: Arc<Db>,
     store: Mutex<RemoteStore>,
     copies: Copies,
+    trim: mpsc::Sender<Id>,
     thumbs: Thumbs,
     holder: Arc<Holder>,
     names: Mutex<HashMap<DeviceKey, String>>,
@@ -273,7 +274,9 @@ impl Pictures {
         let (holder, _holder_thread) = Holder::start(db.clone(), &base.join("holder"), setup.thumbnailer);
         setup.slot.set(Some(holder.clone()));
         let tiles_key = orbiters_pictures::tiles::new_key();
+        let (trim, cleanup) = mpsc::channel();
         let shared = Arc::new(Shared {
+            trim,
             stop: AtomicBool::new(false),
             cancels: Mutex::default(),
             view: Mutex::new(PicturesView {
@@ -324,6 +327,39 @@ impl Pictures {
         let weak = Arc::downgrade(&shared);
         let db = shared.db.clone();
         let scan = setup.scan;
+        let cache = Arc::downgrade(&shared);
+        let game = setup.playing.clone();
+        let wake = tx.clone();
+        std::thread::Builder::new().name("pictures-cache".into()).spawn(move || {
+            background_priority();
+            // The last file opened may exceed the cap until the next fetch or restart.
+            let mut except = [0; 32];
+            loop {
+                while let Ok(id) = cleanup.try_recv() {
+                    except = id;
+                }
+                let Some(s) = cache.upgrade() else { return };
+                if s.stopped() { return; }
+                let interrupted = std::cell::Cell::new(false);
+                let pause = || {
+                    let pause = s.stopped() || game();
+                    interrupted.set(pause);
+                    pause
+                };
+                if !pause() && !s.copies.trim_cache_stop(COPIES_CAP, &except, &pause).is_empty() {
+                    s.copies_rev.fetch_add(1, Ordering::SeqCst);
+                    let _ = wake.send(Cmd::Link);
+                }
+                drop(s);
+                if interrupted.get() {
+                    std::thread::sleep(Duration::from_secs(2));
+                } else if let Ok(id) = cleanup.recv() {
+                    except = id;
+                } else {
+                    return;
+                }
+            }
+        })?;
         let playing = setup.playing;
         let pointer = setup.pointer;
         std::thread::Builder::new().name("pictures-scan".into()).spawn(move || {
@@ -375,11 +411,15 @@ impl Drop for Pictures {
     }
 }
 
-fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Current, requested: mpsc::Receiver<()>, tx: mpsc::Sender<Cmd>) {
+fn background_priority() {
     crate::controller::social::lower_priority();
     #[cfg(target_os = "macos")]
     // SAFETY: this changes only the calling thread, using the system background class.
     let _ = unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0) };
+}
+
+fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Current, requested: mpsc::Receiver<()>, tx: mpsc::Sender<Cmd>) {
+    background_priority();
     let stopped = || s.upgrade().is_none_or(|s| s.stop.load(Ordering::SeqCst));
     let publish = |batch, append| {
         let (published, done) = mpsc::channel();
@@ -387,40 +427,84 @@ fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Curr
     };
     let mut hashes = Hashes::new(db);
     let mut restart = false;
-    let mut trim_on_start = true;
     'scan: while (restart || requested.recv().is_ok()) && !stopped() {
         restart = false;
-        let (first, videos) = hashes.first(&scan(), &stopped);
+        let (mut first, videos) = hashes.first(&scan(), &stopped);
+        // Cached videos already have checked metadata. Reuse it without
+        // fingerprinting every recording just to publish a new photo.
+        if let Some(shared) = s.upgrade() {
+            let index = shared.holder.index();
+            for (entry, _) in &mut first.entries {
+                if entry.kind == Kind::Video {
+                    if let Some(old) = index.get(&entry.id).filter(|old| old.kind == Kind::Video) {
+                        entry.world_id = old.world_id;
+                        entry.world_name = old.world_name;
+                        entry.instance = old.instance;
+                        entry.taken = old.taken;
+                        entry.dims = old.dims;
+                        entry.people = old.people;
+                    }
+                }
+            }
+        }
         if !publish(first, false) {
             break;
-        }
-        // A video larger than the normal cache was exempt while being opened.
-        // On the next start it competes for space like any other temporary file.
-        if std::mem::take(&mut trim_on_start) {
-            let Some(shared) = s.upgrade() else { return };
-            if !shared.stopped() && !shared.copies.trim_cache(COPIES_CAP, &[0; 32]).is_empty() {
-                shared.copies_rev.fetch_add(1, Ordering::SeqCst);
-                let _ = tx.send(Cmd::Link);
-            }
         }
         // Each published id is the hash of the whole file. Check for an explicit
         // rescan between videos and during game pauses, without restarting a
         // long running hash every ten minutes.
+        #[cfg(not(test))]
+        let mut history = None;
         for video in videos {
+            #[cfg(not(test))]
+            let mut video = video;
             let again = std::cell::Cell::new(false);
             let stop = || {
                 while !stopped() && playing() {
                     match requested.recv_timeout(Duration::from_millis(100)) {
-                        Ok(()) => { again.set(true); return true; }
+                        Ok(()) => {
+                            again.set(true);
+                            return true;
+                        }
                         Err(mpsc::RecvTimeoutError::Disconnected) => return true,
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 }
                 stopped()
             };
+            if stop() {
+                if again.get() {
+                    restart = true;
+                    continue 'scan;
+                }
+                return;
+            }
+            #[cfg(not(test))]
+            if !orbiters_pictures::fsx::is_link(&video.path) {
+                if let Some(meta) = crate::controller::video_rec::meta_for(&video.path) {
+                    if !meta.world_name.is_empty() {
+                        video.world_name = meta.world_name;
+                    }
+                    video.taken = meta.taken;
+                    video.world_id = meta.world_id;
+                    video.instance = meta.instance.or_else(|| {
+                        if video.world_id.is_empty() {
+                            return None;
+                        }
+                        let visits = history.get_or_insert_with(|| orbiters_core::visited::History::load(&orbiters_core::visited::history_file()));
+                        crate::controller::shares::instance_at(visits, &video.world_id, video.taken)
+                    });
+                    video.people = meta.people;
+                    video.dims = (meta.width > 0 && meta.height > 0).then_some([meta.width, meta.height]);
+                }
+            }
             let batch = hashes.videos(std::slice::from_ref(&video), &stop);
-            if stopped() { return; }
-            if !batch.entries.is_empty() && !publish(batch, true) { return; }
+            if stopped() {
+                return;
+            }
+            if !batch.entries.is_empty() && !publish(batch, true) {
+                return;
+            }
             if again.get() || requested.try_recv().is_ok() {
                 // A new scan also picks up every completed hash from the cache.
                 restart = true;
@@ -979,6 +1063,10 @@ fn fetch_one(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     r
 }
 
+fn keep_on_open(kind: Kind, bytes: u64) -> bool {
+    kind == Kind::Capture || (kind == Kind::Picture && bytes > COPIES_CAP)
+}
+
 fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     let io = |e: std::io::Error| ClientError::Io(e.to_string());
     let intent = || s.in_flight.locked().get(&id).copied().unwrap_or(Intent::Open);
@@ -989,13 +1077,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
             None => return Err(ClientError::Gone),
         },
     };
-    // Opening a picture larger than the whole cache would evict it at once: it is kept instead (B03).
-    if entry.kind == Kind::Picture && entry.bytes > COPIES_CAP {
-        if let Some(i) = s.in_flight.locked().get_mut(&id) {
-            *i = Intent::Keep;
-        }
-    }
-    let keeps = || intent().keeps() || entry.kind == Kind::Capture;
+    let keeps = || intent().keeps() || keep_on_open(entry.kind, entry.bytes);
     // A mirror transfer also stops for Pause and the switch going off (B09).
     let stop = || s.cancelled(&id) || (intent() == Intent::Mirror && (!s.mirror_on.load(Ordering::SeqCst) || s.paused.load(Ordering::SeqCst)));
     let device = holders.first().map(|h| s.name_of(h)).unwrap_or_else(|| "Device".into()); // i18n: not shown (a folder name's fallback)
@@ -1107,7 +1189,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
         }
         return Err(io(e));
     }
-    s.copies.trim_cache(COPIES_CAP, &id);
+    let _ = s.trim.send(id);
     s.copies_rev.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
@@ -1307,7 +1389,21 @@ pub fn app_scan() -> Scan {
         // A recording the app or the computer stopped mid-way is still published here as the gallery's listing does
         // (REC-06), before the list of complete videos is read.
         crate::controller::video_rec::recover_interrupted(&settings.video.dir);
-        found_of(crate::controller::shares::local_entries_with_folders_and_videos(&settings.sessions_dir, server, &settings.picture_folders, &settings.video.dir))
+        let mut files = found_of(crate::controller::shares::picture_entries(&settings.sessions_dir, server, &settings.picture_folders));
+        // Listing the gallery normally samples the head, middle and tail of each
+        // video and can decode posters. Only stat files on the first pass.
+        if let Ok(dir) = std::fs::read_dir(&settings.video.dir) {
+            for file in dir.flatten() {
+                let path = file.path();
+                if !orbiters_video::is_finished_video(&path) { continue; }
+                let Ok(meta) = file.metadata() else { continue };
+                if !meta.is_file() { continue; }
+                let taken = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+                let world_name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                files.push(Found { path, kind: Kind::Video, taken, world_name, world_id: String::new(), instance: None, people: Vec::new(), dims: None });
+            }
+        }
+        files
     })
 }
 
@@ -1330,6 +1426,21 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_video_larger_than_the_cache_is_still_temporary() {
+        use super::{keep_on_open, Kind, COPIES_CAP};
+        assert!(!keep_on_open(Kind::Video, COPIES_CAP + 1));
+        assert!(keep_on_open(Kind::Picture, COPIES_CAP + 1));
+        assert!(keep_on_open(Kind::Capture, 1));
+    }
+
+    #[test]
+    fn videos_wait_for_vrchat_even_for_fingerprints_and_gallery_posters() {
+        let code = include_str!("device_pictures.rs").split("pub fn app_scan()").nth(1).unwrap().split("pub fn found_of").next().unwrap();
+        assert!(!code.contains("local_entries_with_folders_and_videos"));
+        assert!(!code.contains("scan_videos("));
+    }
+
     /// Batch 1214: one failed read of a device's index (a slow answer on a busy computer) waited a minute before the next;
     /// now 5 s, doubling to the minute for a device that keeps failing.
     #[test]

@@ -226,7 +226,7 @@ mod tests {
         let mut h = Hashes::new(db.clone());
         let mut index = crate::index::LocalIndex::open(db);
         let mut items = Vec::new();
-        for (taken, kind) in [(1, Kind::Video), (2, Kind::Picture), (3, Kind::Video)] {
+        for (taken, kind) in [(1u8, Kind::Video), (2, Kind::Picture), (3, Kind::Video)] {
             let path = dir.path().join(taken.to_string());
             std::fs::write(&path, [taken]).unwrap();
             let mut item = found(path, kind);

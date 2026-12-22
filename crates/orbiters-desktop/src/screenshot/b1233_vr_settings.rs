@@ -63,7 +63,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
 }
 
 pub(super) fn sheets(out: &Path) -> anyhow::Result<()> {
-    for (language, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Es, "es"), (orbiters_i18n::Language::Ja, "ja"), (orbiters_i18n::Language::PtBr, "pt")] {
+    for (language, tag) in orbiters_i18n::Language::ALL.map(|l| (l, l.tag())) {
         orbiters_i18n::set_language(language);
         let page = |strengths, space| Facts {
             sheet: Some(Sheet::Tracking),

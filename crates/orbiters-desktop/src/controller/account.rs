@@ -1475,6 +1475,12 @@ impl Controller {
         self.update(|s| { s.account.state = AccountState::SignedIn { username: "tester".into() }; s.account.development = Server::current() == Server::Development; });
     }
 
+    /// Another account saved on this computer, taken in the way a sign-in by any tool is (no file, no server).
+    pub(crate) fn test_another_account(self: &Shared, token: &str) {
+        let account = Account { token: token.into(), user: None, username: Some(token.into()), avatar_url: None, features: None };
+        self.read_account_with(Server::current(), None, false, || Ok(Some(account)), |_| Err(anyhow::anyhow!("no server in a test")));
+    }
+
     /// [`Self::test_account`] with the account's numeric id.
     pub(super) fn test_account_with_user(&self, user: &str) {
         self.test_account();

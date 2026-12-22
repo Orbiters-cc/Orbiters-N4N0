@@ -1,0 +1,8 @@
+{
+  "{name} (its program was not found)": "{name} (o programa não foi encontrado)",
+  "{name} (SteamVR does not list it any more)": "{name} (o SteamVR não o lista mais)",
+  "{name} (SteamVR did not answer)": "{name} (o SteamVR não respondeu)",
+  "{name} (it did not open)": "{name} (não abriu)",
+  "Not found on this computer, so it does not start. It stays selected for when it is back.": "Não encontrado neste computador, por isso não inicia. Continua selecionado para quando voltar.",
+  "Not found on this computer.": "Não encontrado neste computador."
+}

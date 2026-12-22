@@ -33,6 +33,7 @@ pub(super) fn fixture(name: &str) -> Option<Read> {
         face: None,
         forced: None,
         steam: None,
+        ..Default::default()
     };
     if name == "b1217-headset-running" {
         read.known.push(Known { driver: "pico".into(), maker: Maker::Pico, model: "Pico 4".into(), models: vec![], last_used: 0, virtual_desktop: false });

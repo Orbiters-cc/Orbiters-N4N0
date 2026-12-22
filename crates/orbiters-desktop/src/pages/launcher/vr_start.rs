@@ -41,6 +41,11 @@ pub struct Read {
     /// `steamvr.forcedDriver`, when set.
     pub forced: Option<String>,
     pub steam: Option<PathBuf>,
+    /// SteamVR's list of applications was read: one ticked here and not in `apps` is gone from it.
+    pub listed: bool,
+    /// The programs of N4N0's own tools looked for, and those of them (and of `apps`) not on this computer.
+    pub looked: Vec<PathBuf>,
+    pub missing: Vec<PathBuf>,
 }
 
 /// The last read, when, and for which of N4N0's own records; a read under way.
@@ -69,8 +74,10 @@ pub fn set_fixture(read: Option<Read>) {
     *FIXTURE.locked() = read.map(Arc::new);
 }
 
-fn gather(seen: &[HeadsetSeen]) -> Read {
-    let Some(files) = crate::vr_start::files() else { return Read::default() };
+fn gather(seen: &[HeadsetSeen], own: Vec<PathBuf>) -> Read {
+    let gone = |p: &PathBuf| !p.is_file();
+    let mut missing: Vec<PathBuf> = own.iter().filter(|p| gone(p)).cloned().collect();
+    let Some(files) = crate::vr_start::files() else { return Read { looked: own, missing, ..Read::default() } };
     let known = core::known_headsets(&files.sources(seen));
     let appconfig = std::fs::read_to_string(files.config.join("appconfig.json")).unwrap_or_default();
     let switches = files.vrappconfig();
@@ -82,7 +89,8 @@ fn gather(seen: &[HeadsetSeen]) -> Read {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok())
         .and_then(|v| v["steamvr"]["forcedDriver"].as_str().map(str::to_owned))
         .filter(|f| !f.is_empty());
-    Read { known, apps, face, forced, steam: files.steam().map(Path::to_path_buf) }
+    missing.extend(apps.iter().filter_map(|a| a.binary.clone()).filter(gone));
+    Read { known, listed: !apps.is_empty(), apps, face, forced, steam: files.steam().map(Path::to_path_buf), looked: own, missing }
 }
 
 /// SteamVR's files as last read; read again on a thread when old or when N4N0's own record changed.
@@ -93,15 +101,16 @@ pub fn read(ctx: &egui::Context, cx: &Cx) -> Arc<Read> {
         return fixture;
     }
     let cache = READ.locked().clone();
-    let stale = cache.as_ref().is_none_or(|(at, _, s)| at.elapsed() > READ_EVERY || s.as_slice() != seen);
+    let stale = cache.as_ref().is_none_or(|(at, r, s)| at.elapsed() > READ_EVERY || s.as_slice() != seen || vr.tools.iter().any(|t| !r.looked.contains(&t.path)));
     if stale && !READING.swap(true, std::sync::atomic::Ordering::AcqRel) {
         let seen = seen.to_vec();
+        let own = vr.tools.iter().map(|t| t.path.clone()).collect();
         let pending = vr.steamvr_pending.clone();
         let running = cx.snap.steamvr.running;
         let before = CHOICES.locked().clone();
         let ctx = ctx.clone();
         let started = std::thread::Builder::new().name("vr-start-read".into()).spawn(move || {
-            let mut read = gather(&seen);
+            let mut read = gather(&seen, own);
             let mut choices = CHOICES.locked();
             let mut protect = pending;
             protect.extend(choices.iter().filter(|s| !before.contains(s)).cloned());
@@ -138,21 +147,25 @@ pub struct Tool {
     pub close: bool,
     /// One of N4N0's own (in the settings: it can be removed).
     pub own: bool,
+    /// Not on this computer now: its tick stays, and it starts again once it is back.
+    pub missing: bool,
 }
 
 /// The Tools row's programs: SteamVR's startup applications (a switch waiting shown as chosen) and N4N0's own, with
 /// VRCFaceTracking when found and not listed yet. A toggle must never move a neighbour under the pointer.
 pub fn tools(read: &Read, vr: &VrStartSettings) -> Vec<Tool> {
-    let mut out: Vec<Tool> = read
-        .apps
-        .iter()
-        .map(|app| {
-            let on = vr.steamvr_pending.iter().rev().find(|s| s.key.eq_ignore_ascii_case(&app.key)).map_or(app.autolaunch, |s| s.on);
-            let icon = app.binary.clone().or_else(|| read.steam.as_deref().zip(app.steam_app).and_then(|(steam, n)| core::steam_icon(steam, n)));
-            let desktop = vr.desktop_too.iter().any(|k| k.eq_ignore_ascii_case(&app.key));
-            Tool { key: app.key.clone(), name: app.name.clone(), icon, on: on || desktop, steamvr: true, binary: app.binary.is_some(), vr: on, desktop, close: false, own: false }
-        })
-        .collect();
+    let steamvr = |app: &SteamVrApp, missing: bool| {
+        // The person's own choice; SteamVR's switch only for a tool never chosen here.
+        let on = core::chosen_on(vr, &app.key).unwrap_or(app.autolaunch);
+        let icon = app.binary.clone().or_else(|| read.steam.as_deref().zip(app.steam_app).and_then(|(steam, n)| core::steam_icon(steam, n)));
+        let desktop = vr.desktop_too.iter().any(|k| k.eq_ignore_ascii_case(&app.key));
+        Tool { key: app.key.clone(), name: app.name.clone(), icon, on: on || desktop, steamvr: true, binary: app.binary.is_some(), vr: on, desktop, close: false, own: false, missing }
+    };
+    let gone = |p: &PathBuf| read.missing.contains(p);
+    let mut out: Vec<Tool> = read.apps.iter().map(|app| steamvr(app, app.binary.as_ref().is_some_and(gone))).collect();
+    // Ticked, and SteamVR lists it no more: still here, last of SteamVR's, so that its tick is seen and can be taken off.
+    out.extend(vr.chosen.iter().filter(|c| !read.apps.iter().any(|a| a.key.eq_ignore_ascii_case(&c.key))).map(|c| steamvr(&c.as_app(), read.listed)).filter(|t| t.on));
+    let steamvrs = out.len();
     // Keep picked programs accessible for right-click options even on a crowded row.
     // Reverse presentation only, never the configured launch order. Keep the detected
     // face tracker in the same slot when first enabled.
@@ -162,9 +175,9 @@ pub fn tools(read: &Read, vr: &VrStartSettings) -> Vec<Tool> {
     let tracker = vr.tools.iter().filter(|t| detected(t)).chain(face);
     for t in own.chain(tracker) {
         let own = vr.tools.iter().any(|o| o.id == t.id);
-        out.push(Tool { key: t.id.clone(), name: t.name.clone(), icon: Some(t.path.clone()), on: !t.off && (t.vr || t.desktop), steamvr: false, binary: true, vr: t.starts_with(false), desktop: t.starts_with(true), close: t.close_with_vrchat, own });
+        out.push(Tool { key: t.id.clone(), name: t.name.clone(), icon: Some(t.path.clone()), on: !t.off && (t.vr || t.desktop), steamvr: false, binary: true, vr: t.starts_with(false), desktop: t.starts_with(true), close: t.close_with_vrchat, own, missing: gone(&t.path) });
     }
-    out.rotate_left(read.apps.len());
+    out.rotate_left(steamvrs);
     out
 }
 
@@ -184,11 +197,18 @@ fn switch(vr: &VrStartSettings, key: &str, on: bool) -> Vec<core::Switch> {
     core::with_switch(&vr.steamvr_pending, key, on)
 }
 
+/// N4N0's own record with the SteamVR application `key` ticked for VR or not.
+fn chosen(read: &Read, vr: &VrStartSettings, key: &str, on: bool) -> Vec<core::Chosen> {
+    let app = read.apps.iter().find(|a| a.key.eq_ignore_ascii_case(key)).cloned();
+    let app = app.or_else(|| vr.chosen.iter().find(|c| c.key.eq_ignore_ascii_case(key)).map(core::Chosen::as_app));
+    app.map_or_else(|| vr.chosen.clone(), |app| core::choose(&vr.chosen, &app, on))
+}
+
 /// The program turned on or off: SteamVR's own switch for its applications; N4N0's own on and off.
 pub fn toggle(cx: &Cx, read: &Read, tool: &Tool) {
     let vr = &cx.snap.settings.vr_start;
     if tool.steamvr {
-        let mut send = serde_json::json!({ "steamvr_pending": switch(vr, &tool.key, !tool.on) });
+        let mut send = serde_json::json!({ "steamvr_pending": switch(vr, &tool.key, !tool.on), "chosen": chosen(read, vr, &tool.key, !tool.on) });
         // Off: off with Desktop play too.
         if tool.on && tool.desktop {
             send["desktop_too"] = serde_json::json!(vr.desktop_too.iter().filter(|k| !k.eq_ignore_ascii_case(&tool.key)).collect::<Vec<_>>());
@@ -263,13 +283,13 @@ fn apply_option(cx: &Cx, read: &Read, tool: &Tool, o: Option_) {
     let vr = &cx.snap.settings.vr_start;
     if tool.steamvr {
         match o {
-            Option_::Vr => patch(cx, serde_json::json!({ "steamvr_pending": switch(vr, &tool.key, !tool.vr) })),
+            Option_::Vr => patch(cx, serde_json::json!({ "steamvr_pending": switch(vr, &tool.key, !tool.vr), "chosen": chosen(read, vr, &tool.key, !tool.vr) })),
             Option_::Desktop => {
                 let mut list: Vec<String> = vr.desktop_too.iter().filter(|k| !k.eq_ignore_ascii_case(&tool.key)).cloned().collect();
                 if !tool.desktop {
                     list.push(tool.key.clone());
                 }
-                patch(cx, serde_json::json!({ "desktop_too": list }));
+                patch(cx, serde_json::json!({ "desktop_too": list, "chosen": chosen(read, vr, &tool.key, tool.vr) }));
             }
             _ => {}
         }
@@ -900,6 +920,10 @@ fn tool_button(ui: &mut Ui, cx: &Cx, read: &Read, tool: &Tool, c: Pos2) {
         },
         (false, _) => tr("Does not start with VRChat: press to turn it on.").to_string(),
     });
+    if tool.missing {
+        hint.push('\n');
+        hint.push_str(missing_note(tool));
+    }
     hint.push('\n');
     hint.push_str(tr("Right-click for its options."));
     if pressed {
@@ -910,6 +934,15 @@ fn tool_button(ui: &mut Ui, cx: &Cx, read: &Read, tool: &Tool, c: Pos2) {
         apply_option(cx, read, tool, o);
     }
     resp.on_hover_text(hint);
+}
+
+/// What a ticked tool that is not here says.
+fn missing_note(tool: &Tool) -> &'static str {
+    if tool.on {
+        tr("Not found on this computer, so it does not start. It stays selected for when it is back.")
+    } else {
+        tr("Not found on this computer.")
+    }
 }
 
 // --------------------------------------------------------------------------------------------------------- in Settings
@@ -941,7 +974,13 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
     let tools = tools(&read, &vr);
     for tool in &tools {
         let mut on = tool.on;
-        let note = if tool.steamvr { tr("SteamVR starts it with itself (its own startup setting).") } else { tr("Orbiters - N4N0 starts it with VRChat.") };
+        let note = if tool.missing {
+            missing_note(tool)
+        } else if tool.steamvr {
+            tr("SteamVR starts it with itself (its own startup setting).")
+        } else {
+            tr("Orbiters - N4N0 starts it with VRChat.")
+        };
         widgets::field(ui, &tool.name, Some(note), 40.0, |ui| {
             if widgets::toggle(ui, ("vr-start-tool", &tool.key), &mut on) {
                 toggle(cx, &read, tool);
@@ -979,6 +1018,73 @@ mod tests {
         let names: Vec<(&str, bool)> = list.iter().map(|t| (t.name.as_str(), t.on)).collect();
         assert_eq!(names, [("Face", false), ("a", true), ("b", true)]);
         assert!(list[0].own && !list[0].steamvr);
+    }
+
+    /// A window's press of `key`, through the patch it sends.
+    fn press(controller: &crate::controller::Shared, read: &Read, key: &str) {
+        let ctl: crate::backend::Ctl = Arc::new(crate::backend::Local::new(controller.clone()));
+        let snap = crate::state::Snapshot::new(controller.with_settings(|s| s.clone()));
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        let tool = tools(read, &snap.settings.vr_start).into_iter().find(|t| t.key == key).unwrap();
+        toggle(&cx, read, &tool);
+        CHOICES.locked().clear();
+        // SteamVR took the switch: nothing waits any more.
+        controller.update_settings(|s| s.vr_start.steamvr_pending.clear());
+    }
+
+    /// SteamVR's list with every switch off, as it was found on 2026-12-20 (a copy put back over SteamVR's files).
+    fn lost() -> Read {
+        Read { apps: vec![app("kept", false, true), app("other", false, true)], ..Default::default() }
+    }
+
+    fn ticked(read: &Read, settings: &orbiters_core::settings::Settings) -> Vec<String> {
+        tools(read, &settings.vr_start).into_iter().filter(|t| t.on).map(|t| t.key).collect()
+    }
+
+    #[test]
+    fn a_tick_survives_an_app_update_when_steamvr_lost_its_switch() {
+        let controller = crate::controller::Controller::new(Default::default());
+        press(&controller, &lost(), "kept");
+        let folder = std::env::temp_dir().join(format!("vr-start-update-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("settings.json");
+        controller.with_settings(|s| s.save_to(&file)).unwrap();
+        // The new program reads what the old one wrote.
+        let updated = orbiters_core::settings::Settings::load_from(&file);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(ticked(&lost(), &updated), ["kept"]);
+        let controller = crate::controller::Controller::new(updated);
+        press(&controller, &lost(), "kept");
+        assert!(ticked(&lost(), &controller.with_settings(|s| s.clone())).is_empty(), "the person's own press takes it off");
+    }
+
+    #[test]
+    fn a_tick_survives_an_account_change_when_steamvr_lost_its_switch() {
+        let controller = crate::controller::Controller::new(Default::default());
+        controller.test_another_account("one");
+        press(&controller, &lost(), "kept");
+        controller.test_another_account("two");
+        assert_eq!(ticked(&lost(), &controller.with_settings(|s| s.clone())), ["kept"]);
+    }
+
+    #[test]
+    fn a_tick_survives_steamvr_not_listing_the_tool() {
+        let controller = crate::controller::Controller::new(Default::default());
+        press(&controller, &lost(), "kept");
+        let read = Read { apps: vec![app("other", false, true)], ..Default::default() };
+        assert_eq!(ticked(&read, &controller.with_settings(|s| s.clone())), ["kept"]);
+    }
+
+    #[test]
+    fn a_tool_that_is_gone_keeps_its_tick_and_says_so() {
+        let face = OwnTool::at(Path::new("C:/Gone/Face.exe"), vec![]);
+        let vr = VrStartSettings { tools: vec![face.clone()], chosen: core::choose(&[], &app("a", true, false), true), ..Default::default() };
+        let read = Read { apps: vec![app("b", false, true)], listed: true, missing: vec![face.path], ..Default::default() };
+        let list = tools(&read, &vr);
+        assert_eq!(list.iter().map(|t| (t.name.as_str(), t.on, t.missing)).collect::<Vec<_>>(), [("Face", true, true), ("b", false, false), ("a", true, true)]);
+        assert_ne!(missing_note(&list[0]), missing_note(&list[1]));
+        assert!(!tools(&Read::default(), &vr).iter().any(|t| t.missing), "nothing is said to be gone before SteamVR's list was read");
     }
 
     #[test]

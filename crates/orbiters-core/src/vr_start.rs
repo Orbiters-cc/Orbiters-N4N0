@@ -22,6 +22,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "vr_start_choices.rs"]
+mod choices;
+pub use choices::*;
+
 /// The `loadPriority` a favourite headset's driver gets: above every driver SteamVR ships (vrlink's 110 is the highest)
 /// and the ordinary 0, below Virtual Desktop's own driver (1000), which must load first to bring the Quest in.
 pub const FAVOURITE_PRIORITY: i64 = 900;
@@ -38,6 +42,8 @@ pub struct VrStartSettings {
     pub applied: Option<Applied>,
     /// Startup choices still owed to SteamVR. A reply retires only matching key/value pairs.
     pub steamvr_pending: Vec<Switch>,
+    /// What the person ticked or unticked among SteamVR's startup applications: N4N0's own record ([`Chosen`]).
+    pub chosen: Vec<Chosen>,
     /// SteamVR applications N4N0 also starts itself with Desktop play (their own program; by key).
     pub desktop_too: Vec<String>,
     /// Programs N4N0 starts itself when VRChat starts.

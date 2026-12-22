@@ -144,7 +144,7 @@ pub fn entry_name(interface: &str, index: usize) -> &'static str {
         "IVRInput" => &[(0, "SetActionManifestPath"), (1, "GetActionSetHandle"), (2, "GetActionHandle"), (3, "GetInputSourceHandle"), (4, "UpdateActionState"), (5, "GetDigitalActionData"), (6, "GetAnalogActionData"), (7, "GetPoseActionDataRelativeToNow")],
         "IVRCompositor" => &[(10, "GetFrameTiming"), (11, "GetFrameTimings"), (24, "GetCurrentSceneFocusProcess"), (35, "GetMirrorTextureD3D11"), (36, "ReleaseMirrorTextureD3D11"), (47, "IsCurrentSceneFocusAppLoading")],
         "IVRSettings" => &[(1, "SetBool"), (3, "SetFloat"), (4, "SetString"), (5, "GetBool"), (7, "GetFloat"), (8, "GetString"), (10, "RemoveKeyInSection")],
-        "IVRApplications" => &[(2, "IsApplicationInstalled"), (5, "GetApplicationKeyByProcessId"), (11, "IdentifyApplication"), (17, "SetApplicationAutoLaunch"), (18, "GetApplicationAutoLaunch")],
+        "IVRApplications" => &[(2, "IsApplicationInstalled"), (5, "GetApplicationKeyByProcessId"), (9, "LaunchDashboardOverlay"), (11, "IdentifyApplication"), (12, "GetApplicationProcessId"), (17, "SetApplicationAutoLaunch"), (18, "GetApplicationAutoLaunch")],
         _ => &[],
     };
     names.iter().find(|(i, _)| *i == index).map_or("", |(_, n)| n)

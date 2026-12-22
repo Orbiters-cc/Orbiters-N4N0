@@ -1,0 +1,8 @@
+{
+  "{name} (its program was not found)": "{name}（プログラムが見つかりません）",
+  "{name} (SteamVR does not list it any more)": "{name}（SteamVRの一覧にありません）",
+  "{name} (SteamVR did not answer)": "{name}（SteamVRが応答しませんでした）",
+  "{name} (it did not open)": "{name}（開きませんでした）",
+  "Not found on this computer, so it does not start. It stays selected for when it is back.": "このパソコンに見つからないため起動しません。戻ったときのために選択は残ります。",
+  "Not found on this computer.": "このパソコンに見つかりません。"
+}

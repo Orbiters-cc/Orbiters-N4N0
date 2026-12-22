@@ -92,6 +92,8 @@ pub enum Filter {
     Mine,
     #[default]
     All,
+    /// Only 3D captures: this computer's, those on Orbiters and those shared with the member, no picture and no video.
+    Captures,
     Shared,
     /// The galleries of the member's communities ([`super::community`]).
     Communities,
@@ -102,9 +104,19 @@ impl Filter {
     fn value(self) -> &'static str {
         match self {
             Self::Mine => "mine",
-            Self::All | Self::Communities | Self::Assets => "all",
+            Self::All | Self::Captures | Self::Communities | Self::Assets => "all",
             Self::Shared => "shared",
         }
+    }
+
+    /// What Orbiters is asked for: its captures alone, or everything.
+    fn kind(self) -> Option<orbiters_core::shares::Kind> {
+        (self == Self::Captures).then_some(orbiters_core::shares::Kind::Capture)
+    }
+
+    /// Whether `e` shows under it, as far as what it is goes.
+    fn shows(self, e: &Entry) -> bool {
+        self != Self::Captures || !e.is_picture() && !e.is_video()
     }
 
     /// Whether the communities' pictures show.
@@ -610,6 +622,13 @@ impl State {
         if name == "gallery-mine" {
             self.filter = Filter::Mine;
         }
+        if name.starts_with("gallery-3d") {
+            self.filter = Filter::Captures;
+            if name == "gallery-3d-empty" {
+                self.feed.items.retain(|i| i.kind == orbiters_core::shares::Kind::Picture);
+                self.locals.clear();
+            }
+        }
         if name == "gallery-shared" || name == "gallery-delivery-unlinked" {
             self.filter = Filter::Shared;
         }
@@ -954,6 +973,7 @@ impl State {
             q: self.sent_query(),
             cursor: if more { self.feed.next.clone() } else { None },
             limit: 24,
+            kind: self.filter.kind(),
             ..Default::default()
         };
         self.error = None;
@@ -1149,7 +1169,7 @@ fn row_stacks(head_w: f32, filters_w: f32, requests_w: f32) -> bool {
 
 /// The filters over the gallery.
 /// `unseen`: what was shared with the member and not opened yet, counted on Shared with me.
-fn filter_options(unseen: Option<&str>) -> [SegOption<'_, Filter>; 5] {
+fn filter_options(unseen: Option<&str>) -> [SegOption<'_, Filter>; 6] {
     let shared = SegOption::new(Filter::Shared, tr("Shared with me"));
     let shared = match unseen {
         Some(count) => shared.badge(count).hint(tr("Shared with you and not opened yet")),
@@ -1158,6 +1178,7 @@ fn filter_options(unseen: Option<&str>) -> [SegOption<'_, Filter>; 5] {
     [
         SegOption::new(Filter::All, tr("All")),
         SegOption::new(Filter::Mine, tr("Mine")),
+        SegOption::new(Filter::Captures, tr_ctx("gallery filter", "3D")).hint(tr("Only 3D captures, without the pictures")),
         shared,
         SegOption::new(Filter::Communities, tr("Communities")).hint(tr("Pictures of your communities' galleries and their events")),
         SegOption::new(Filter::Assets, tr("My assets")).hint(tr("Pictures of the avatars and other assets you made or own on Orbiters")),

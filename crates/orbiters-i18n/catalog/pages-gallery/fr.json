@@ -374,5 +374,9 @@
   "{system} could not start the drag": "{system} n’a pas pu lancer le glissement",
   "{time} · your time ({zone})": "{time} · à ton heure ({zone})",
   "{weekday} {day} {month}": "{weekday} {day} {month}",
-  "{when} · edited": "{when} · modifié"
+  "{when} · edited": "{when} · modifié",
+  "gallery filter\u00043D": "3D",
+  "Only 3D captures, without the pictures": "Seulement les captures 3D, sans les photos",
+  "No 3D captures yet": "Pas encore de capture 3D",
+  "The 3D captures you make in VRChat, and those friends share with you, show up here.": "Les captures 3D que vous faites dans VRChat et celles que vos amis partagent avec vous apparaissent ici."
 }

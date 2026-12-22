@@ -145,6 +145,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         if state.filter.assets() {
             entries.extend(state.assets.entries(&find, development));
         }
+        entries.retain(|e| state.filter.shows(e));
         entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
         state.community.gather(&mut entries);
         entries

@@ -10,6 +10,9 @@
 //! drawn without an `Area` is none it knows, so the page behind took the wheel while the modal's own list did not. As the
 //! modal layer, everything under the top holding layer gets neither the wheel nor a press, wherever the pointer is, and the
 //! holding layer gets them wherever it has a widget; what floats over it (a list it opened, a tooltip) still does.
+//!
+//! Of two layers of the same order, the one opened last is in front (owner, 2026-12-22: the boop emojis of a profile opened
+//! behind it), whether it is drawn with an `Area` or without.
 
 use egui::{Area, Context, Id, LayerId, Order};
 
@@ -29,11 +32,19 @@ fn note(ctx: &Context, layer: LayerId, holds: bool) {
     // The pass is read first: the context cannot be read while its memory is locked for writing.
     let pass = ctx.cumulative_pass_nr();
     // In place: a copy of the list for every layer of every frame was made and put back (VRR-40).
-    ctx.data_mut(|d| {
+    let opened = ctx.data_mut(|d| {
         let all = d.get_temp_mut_or_default::<Vec<Shown>>(key());
-        all.retain(|s| s.pass + 1 >= pass && !(s.layer == layer && s.pass == pass));
+        all.retain(|s| s.pass + 1 >= pass);
+        let opened = !all.iter().any(|s| s.layer == layer);
+        all.retain(|s| !(s.layer == layer && s.pass == pass));
         all.push(Shown { layer, holds, pass });
+        opened
     });
+    // What opens is in front of what was open. egui orders only the layers it was told of: one drawn without an `Area` it
+    // painted over every area of its order, whichever opened last, and an area opened again kept its old place.
+    if opened && layer.order != Order::Background {
+        ctx.move_to_top(layer);
+    }
     // A sheet of the page's own layer ([`hold`]) is the page: never a modal layer over itself.
     if holds && layer.order != Order::Background {
         ctx.memory_mut(|m| m.set_modal_layer(layer));
@@ -71,7 +82,8 @@ pub fn hold(ctx: &Context, id: Id) {
 pub fn holder(ctx: &Context) -> Option<LayerId> {
     let pass = ctx.cumulative_pass_nr();
     let held: Vec<LayerId> = ctx.data(|d| d.get_temp::<Vec<Shown>>(key())).unwrap_or_default().iter().filter(|s| s.holds && s.pass + 1 >= pass && s.layer.order != Order::Background).map(|s| s.layer).collect();
-    held.into_iter().max_by_key(|l| l.order)
+    let back_to_front: Vec<LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    held.into_iter().max_by_key(|l| (l.order, back_to_front.iter().position(|at| at == l)))
 }
 
 /// Whether anything holds the foreground now (said in this pass or the last one).
@@ -132,6 +144,64 @@ mod tests {
         // A sheet of the page's own layer.
         frame(&ctx, |ui| hold(ui.ctx(), Id::unique("panel")));
         assert!(held(&ctx));
+    }
+
+    /// Owner, 2026-12-22: the boop emojis of a friend's profile opened behind the profile. The profile is drawn into a layer of
+    /// its own without an `Area`, which egui knew nothing of and painted over every area of the same order. The one opened last
+    /// is painted last and has the pointer, whichever of the two ways each is drawn, and again when both are opened a second time.
+    #[test]
+    fn a_window_opened_from_a_window_is_in_front_of_it() {
+        use egui::{Color32, UiBuilder};
+        let (under, over) = (Color32::from_rgb(1, 2, 3), Color32::from_rgb(4, 5, 6));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0));
+        for (bare_under, bare_over) in [(true, false), (true, true), (false, true), (false, false)] {
+            let ctx = Context::default();
+            let window = |ui: &mut egui::Ui, name: &str, bare: bool, color: Color32| {
+                let id = Id::unique(name);
+                if bare {
+                    let l = layer(ui.ctx(), LayerId::new(Order::Foreground, id), true);
+                    ui.new_child(UiBuilder::new().layer_id(l).max_rect(screen)).painter().rect_filled(screen, 0.0, color);
+                } else {
+                    area(ui.ctx(), id, Order::Foreground, true).fixed_pos(screen.min).fade_in(false).show(ui.ctx(), |ui| {
+                        ui.painter().rect_filled(screen, 0.0, color);
+                        ui.allocate_rect(screen, Sense::click());
+                    });
+                }
+            };
+            for turn in 0..2 {
+                let show = |both: bool| {
+                    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        // (The window opened from the other is drawn first in one turn: the order they opened in counts, not this.)
+                        if both && turn == 1 {
+                            window(ui, "over", bare_over, over);
+                        }
+                        window(ui, "under", bare_under, under);
+                        if both && turn == 0 {
+                            window(ui, "over", bare_over, over);
+                        }
+                    });
+                    out.textures_delta.clear();
+                    let at = |c: Color32| out.shapes.iter().position(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == c));
+                    (at(under), at(over))
+                };
+                show(false);
+                show(false);
+                for frame in 0..3 {
+                    let (u, o) = show(true);
+                    // (egui draws nothing of a new area in its first frame: it only measures it.)
+                    if frame == 0 && o.is_none() {
+                        continue;
+                    }
+                    assert!(o.is_some() && o > u, "under without an area: {bare_under}, over: {bare_over}, turn {turn}, frame {frame}: {u:?} {o:?}");
+                }
+                assert_eq!(holder(&ctx).map(|l| l.id), Some(Id::unique("over")));
+                // Both closed for a while.
+                for _ in 0..3 {
+                    frame(&ctx, |_| {});
+                }
+            }
+        }
     }
 
     /// Owner, 2026-12-03: the wheel over a modal scrolled the page behind it. egui gives the wheel (and the pointer) to the

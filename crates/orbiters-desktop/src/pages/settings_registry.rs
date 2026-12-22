@@ -379,7 +379,7 @@ pub static ENTRIES: &[Entry] = &[
         .gate(Gate::Devices)
         .controls(&["devices-sync", "devices-name", "devices-code"]),
     // Appearance.
-    e("appearance.reset", Appearance, appearance::PREVIEW, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]),
+    e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
     e("appearance.accent", Appearance, appearance::COLOURS, mark("Accent"), mark("The main action, what is selected, and switches that are on."), mark("green highlight color button theme")).controls(&["appearance-accent"]),
     e("appearance.own-accent", Appearance, appearance::COLOURS, mark("Your own accent"), mark("Any color, kept readable on every surface."), mark("hue hex code picker custom color contrast")).controls(&["appearance-accent-code", "appearance-hue"]),

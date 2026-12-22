@@ -10,6 +10,13 @@ use crate::widgets::{self, icon, note_control, text, text_truncated};
 use crate::{icons, morph};
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Order, Rect, Sense, Ui};
 
+/// What stands for a row by its own picture, left of its label: a program's icon, or its first letter when it has none.
+#[derive(Clone, Copy, Debug)]
+pub enum Picture {
+    Icon(egui::TextureId),
+    Letter(char),
+}
+
 /// One row of a list.
 #[derive(Clone, Copy, Debug)]
 pub struct Item<'a> {
@@ -19,6 +26,8 @@ pub struct Item<'a> {
     pub glyph: Option<&'a str>,
     /// A dot filled in this colour where the icon goes: what the row stands for is a colour (a status), as it shows elsewhere.
     pub dot: Option<Color32>,
+    /// The row's own picture where the icon goes; its [`Item::dot`] then stands before its [`Item::detail`].
+    pub picture: Option<Picture>,
     /// Red, for destructive actions.
     pub danger: bool,
     /// Shown dim and takes no press: what cannot be done now, its [`Item::detail`] saying why.
@@ -27,7 +36,7 @@ pub struct Item<'a> {
 
 impl<'a> Item<'a> {
     pub fn new(label: &'a str) -> Self {
-        Self { label, detail: None, glyph: None, dot: None, danger: false, disabled: false }
+        Self { label, detail: None, glyph: None, dot: None, picture: None, danger: false, disabled: false }
     }
 
     pub fn detail(mut self, d: &'a str) -> Self {
@@ -44,6 +53,18 @@ impl<'a> Item<'a> {
     pub fn dot(mut self, color: Color32) -> Self {
         self.dot = Some(color);
         self
+    }
+
+    /// The row's own picture in the icon's place.
+    pub fn picture(mut self, picture: Picture) -> Self {
+        self.picture = Some(picture);
+        self
+    }
+
+    /// The room its detail takes on the right, with its dot before it.
+    fn detail_width(&self, ui: &Ui) -> f32 {
+        let dot = if self.picture.is_some() && self.dot.is_some() { DOT_RADIUS * 2.0 + 7.0 } else { 0.0 };
+        self.detail.map_or(0.0, |d| widgets::text_size(ui, &Txt::new(d, 11.5)).x + 10.0) + dot
     }
 
     pub fn danger(mut self) -> Self {
@@ -193,12 +214,12 @@ pub fn list_from(ctx: &egui::Context, id: Id, anchor: Rect, pressed: bool, items
 /// How wide a list of `items` must be for every row to show whole: its icon or dot, its label (as bold as a chosen one), its detail and the tick of a chosen
 /// row, with the row's and the list's margins ([`list`]).
 pub fn list_width(ui: &Ui, items: &[Item<'_>]) -> f32 {
-    let lead = if items.iter().any(|i| i.glyph.is_some() || i.dot.is_some()) { 26.0 } else { 0.0 };
+    let lead = if items.iter().any(|i| i.glyph.is_some() || i.dot.is_some() || i.picture.is_some()) { 26.0 } else { 0.0 };
     items
         .iter()
         .map(|i| {
             let label = widgets::text_size(ui, &Txt::new(i.label, 13.0).weight(weight::SEMIBOLD)).x;
-            let detail = i.detail.map_or(0.0, |d| widgets::text_size(ui, &Txt::new(d, 11.5)).x + 10.0);
+            let detail = i.detail_width(ui);
             // The row's left margin and lead, a gap between label and detail, the tick's column and the right margin.
             2.0 * PAD + 10.0 + lead + label + 12.0 + detail + 22.0 + 10.0
         })
@@ -208,7 +229,7 @@ pub fn list_width(ui: &Ui, items: &[Item<'_>]) -> f32 {
 
 fn menu_width(ui: &Ui, items: &[Item<'_>]) -> f32 {
     let label = items.iter().map(|i| widgets::text_size(ui, &Txt::new(i.label, 13.0)).x).fold(0.0, f32::max);
-    let detail = items.iter().filter_map(|i| i.detail).map(|d| widgets::text_size(ui, &Txt::new(d, 11.5)).x + 10.0).fold(0.0, f32::max);
+    let detail = items.iter().map(|i| i.detail_width(ui)).fold(0.0, f32::max);
     (label + detail + 2.0 * PAD + 24.0 + 30.0).max(180.0)
 }
 
@@ -340,7 +361,20 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
                     theme::mix(theme::fg_2(), theme::fg(), hover)
                 };
                 let mut x = r.left() + 10.0;
-                if let Some(color) = item.dot {
+                if let Some(picture) = item.picture {
+                    let at = Rect::from_center_size(pos2(x + 9.0, r.center().y), vec2(18.0, 18.0));
+                    let tint = if item.disabled { 0.45 } else { 1.0 };
+                    match picture {
+                        Picture::Icon(id) => {
+                            p.image(id, at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(tint));
+                        }
+                        Picture::Letter(c) => {
+                            p.circle_filled(at.center(), 9.0, theme::alpha(theme::fg_3(), 0.22 * tint));
+                            text(p, at.center(), Align2::CENTER_CENTER, &Txt::new(c, 10.5).weight(weight::BOLD).color(fg));
+                        }
+                    }
+                    x += 28.0;
+                } else if let Some(color) = item.dot {
                     // Its own colour whatever the row's state; dimmed with it when it takes no press.
                     p.circle_filled(pos2(x + 8.0, r.center().y), DOT_RADIUS, if item.disabled { theme::alpha(color, 0.45) } else { color });
                     x += 26.0;
@@ -349,9 +383,12 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
                     x += 26.0;
                 }
                 let right = r.right() - 10.0 - if selected.is_some() { 22.0 } else { 0.0 };
-                let detail_w = item.detail.map(|d| widgets::text_size(ui, &Txt::new(d, 11.5)).x + 10.0).unwrap_or(0.0);
+                let detail_w = item.detail_width(ui);
                 let weight = if chosen { weight::SEMIBOLD } else { weight::REGULAR };
                 text_truncated(p, pos2(x, r.center().y), Align2::LEFT_CENTER, &Txt::new(item.label, 13.0).weight(weight).color(fg), right - x - detail_w);
+                if let (Some(color), Some(_)) = (item.dot, item.picture) {
+                    p.circle_filled(pos2(right - detail_w + 10.0 + DOT_RADIUS, r.center().y), DOT_RADIUS, color);
+                }
                 if let Some(d) = item.detail {
                     text(p, pos2(right, r.center().y), Align2::RIGHT_CENTER, &Txt::new(d, 11.5).color(theme::fg_3()));
                 }

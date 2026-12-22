@@ -846,7 +846,16 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
         });
         let anchor = resp.rect;
         resp.on_hover_text(tr("Every program that can start with VRChat: press one to turn it on or off."));
-        let items: Vec<Item<'_>> = tools.iter().map(|t| Item::new(&t.name).detail(on_off(t.on)).dot(if t.on { theme::accent() } else { theme::fg_3() })).collect();
+        // (Their icons are read as the list opens.)
+        let open = pressed || popup::is_open(ui.ctx(), id.with("list"));
+        let items: Vec<Item<'_>> = tools
+            .iter()
+            .map(|t| {
+                let icon = t.icon.as_deref().filter(|_| open).and_then(|p| texture(ui.ctx(), p));
+                let picture = icon.map_or_else(|| popup::Picture::Letter(initial(&t.name)), |i| popup::Picture::Icon(i.id()));
+                Item::new(&t.name).picture(picture).detail(on_off(t.on)).dot(if t.on { theme::accent() } else { theme::fg_3() })
+            })
+            .collect();
         let width = popup::list_width(ui, &items).max(220.0);
         if let Some(i) = popup::list_from(ui.ctx(), id.with("list"), anchor, pressed, &items, None, width) {
             toggle(cx, &read, &tools[i]);
@@ -862,6 +871,11 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
     if pressed {
         pick(ui.ctx());
     }
+}
+
+/// What stands for a program without an icon.
+fn initial(name: &str) -> char {
+    name.chars().next().and_then(|c| c.to_uppercase().next()).unwrap_or('?')
 }
 
 fn tool_button(ui: &mut Ui, cx: &Cx, read: &Read, tool: &Tool, c: Pos2) {
@@ -882,8 +896,7 @@ fn tool_button(ui: &mut Ui, cx: &Cx, read: &Read, tool: &Tool, c: Pos2) {
                 p.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
             }
             None => {
-                let letter: String = tool.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                widgets::text(p, c, Align2::CENTER_CENTER, &Txt::new(letter, 12.0).weight(weight::BOLD).color(if tool.on { theme::fg() } else { theme::fg_3() }));
+                widgets::text(p, c, Align2::CENTER_CENTER, &Txt::new(initial(&tool.name), 12.0).weight(weight::BOLD).color(if tool.on { theme::fg() } else { theme::fg_3() }));
             }
         }
     });

@@ -19,7 +19,7 @@ pub struct DevicesUi {
 }
 
 pub const TITLE: &str = mark("My devices");
-pub const WHAT_SERVER_READS: &str = mark("Devices signed in to your Orbiters account join automatically. History and media travel directly between devices. Turn this off to stop syncing here.");
+pub const WHAT_SERVER_READS: &str = mark("Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.");
 /// The switch for hiding at VRChat what was dismissed on another device (round 6: off by default).
 pub const HIDE_AT_VRCHAT: &str = mark("Off: what you dismiss on another of your devices is hidden in Orbiters here, and nothing is sent to VRChat from this computer. On: this computer also hides it at VRChat, once, for the VRChat account it was shown under.");
 /// A second copy of this computer's devices key writes too (round 7, A33).
@@ -86,17 +86,15 @@ fn when(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60) // i18n: not shown (a date's digits)
 }
 
-/// Whether the card shows (besides `HERE.devices`, which the page's gate asks): Orbiters offers it to the account, or the switch
-/// is on — so a switch turned on can always be turned off, whatever Orbiters says later (F14).
-pub fn offered_or_on(status: &Status, sync: bool) -> bool {
-    status.offered == Some(true) || sync
+/// A default-on preference never exposes a private rollout before the server offers it.
+pub fn offered(status: &Status) -> bool {
+    status.offered == Some(true)
 }
 
 pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
     let status: &Status = &cx.snap.devices;
     let on = cx.snap.settings.devices.sync;
-    // Not offered and switched off: nothing of it shows. Switched on, it always shows, so it can be turned off (F14).
-    if status.state == State::Absent && !on {
+    if !offered(status) {
         return;
     }
     let sub = match &status.state {
@@ -228,11 +226,6 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
             });
         }
     }
-    // Sync 1130 S: devices asking to use this one's VRChat sign-in, each answered here (and told in the tray).
-    for ask in &status.vrchat_asks {
-        widgets::separator(ui);
-        vrchat_ask_row(ui, status, ask, send);
-    }
     // The store of what other devices may use cannot be read: said plainly, with the way out (round 3 S06).
     if let Some(trouble) = &status.vrchat_trouble {
         widgets::separator(ui);
@@ -298,55 +291,17 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
     note(ui, tr("Removing a device makes new keys for the others: the removed one keeps what it already had and cannot read what they send next."), theme::fg_3());
 }
 
-/// "Let <device> use your VRChat sign-in?" (sync 1130 S): No, This time or Always.
-fn vrchat_ask_row(ui: &mut Ui, status: &Status, ask: &crate::devices::VrchatAsk, send: &dyn Fn(Action)) {
-    use crate::devices::Consent;
-    // Which device, beyond its name (its own text): its platform and its key's code, which that device shows as its own (S03).
-    let label = fill(&tr("Let {device} use your VRChat sign-in?"), &[("device", &ask.name)]);
-    let mut desc = fill(&tr("{platform} · code {code} · VRChat account {account}"), &[("platform", &platform_name(&ask.platform)), ("code", &ask.code), ("account", &ask.account)]);
-    if ask.look_alike {
-        desc.push('\n');
-        desc.push_str(tr("Another of your devices has a similar name: check this code on the device that asks."));
-    }
-    desc.push('\n');
-    if ask.conflict {
-        // Two of the member's devices show this code: neither can be told apart, so neither is approved (round 3 S03).
-        desc.push_str(tr("Two of your devices show this same code, so this one cannot be told apart and cannot be given your sign-in. Remove the device you do not recognise."));
-    } else if ask.borrowed {
-        desc.push_str(tr("It has no VRChat session and asks for this device's, which is VRCX's sign-in. It goes to that device alone, directly and encrypted for it. A sign-in given cannot be taken back from here: only signing out in VRCX ends it. Always: for this device and this VRChat account, it no longer asks."));
-    } else {
-        desc.push_str(tr("It has no VRChat session and asks for this device's, so you need not sign in there. It goes to that device alone, directly and encrypted for it. A sign-in given cannot be taken back, except by Sign out everywhere. Always: for this device and this VRChat account, it no longer asks."));
-    }
-    // A press names this very question and what it showed (round 3 S02).
-    let press = |consent: Consent| Action::VrchatAnswer { question: ask.question.clone(), code: ask.code.clone(), account: ask.account.clone(), consent };
-    widgets::field(ui, &label, Some(&desc), 300.0, |ui| {
-        if !ask.conflict {
-            if Button::new(tr("Always")).icon(icons::CHECK).variant(Variant::Primary).size(Size::Sm).id_salt(("vrchat-always", &ask.question)).enabled(!status.busy).confirm(ui) {
-                send(press(Consent::Always));
-            }
-            ui.add_space(8.0);
-            if Button::new(tr("This time")).variant(Variant::Secondary).size(Size::Sm).id_salt(("vrchat-once", &ask.question)).enabled(!status.busy).confirm(ui) {
-                send(press(Consent::ThisTime));
-            }
-            ui.add_space(8.0);
-        }
-        if Button::new(tr("No")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-no", &ask.question)).enabled(!status.busy).confirm(ui) {
-            send(press(Consent::No));
-        }
-    });
-}
-
 fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut DevicesUi, send: &dyn Fn(Action)) {
     let label = format!("{}  {}", glyph(&device.platform), device.name);
     let desc = if device.platform.is_empty() { tr("One of your devices").to_string() } else { platform_name(&device.platform) };
-    // How the direct link (experimental) reaches it: one quiet line, only while the link runs.
+    // How the direct link reaches it: one quiet line, only while the link runs.
     let desc = match device.link {
         Some(line) => format!("{desc}
 {}", line.text()),
         None => desc,
     };
     // Its key's code beside its name (S03); a look-alike name said; and whether it may use this device's VRChat sign-in without
-    // asking (taken back with Ask each time).
+    // asking (revocable here).
     let desc = if device.code.is_empty() { desc } else { format!("{desc} · {}", fill(&tr("code {code}"), &[("code", &device.code)])) };
     let desc = if device.conflict { format!("{desc}
 {}", tr("Another of your devices shows this same code: remove the one you do not recognise.")) } else { desc };
@@ -370,7 +325,7 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
             }
             if device.vrchat_always {
                 ui.add_space(8.0);
-                if Button::new(tr("Ask each time")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
+                if Button::new(tr("Stop sharing sign-in")).variant(Variant::Ghost).size(Size::Sm).id_salt(("vrchat-stop", &device.id)).enabled(!status.busy).confirm(ui) {
                     send(Action::VrchatStop(device.id.clone()));
                 }
             }
@@ -381,13 +336,12 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_card_shows_when_offered_or_switched_on_never_otherwise() {
+    fn the_card_is_invisible_to_unlisted_members_even_with_default_sync() {
         use crate::devices::{State, Status};
         let not_offered = Status { state: State::Absent, offered: Some(false), ..Default::default() };
-        assert!(!super::offered_or_on(&not_offered, false), "gate off, switch off: nothing shows");
-        assert!(super::offered_or_on(&not_offered, true), "switched on before: it stays, to be turned off");
-        assert!(!super::offered_or_on(&Status::default(), false), "not known yet: nothing offered");
-        assert!(super::offered_or_on(&Status { offered: Some(true), ..Default::default() }, false));
+        assert!(!super::offered(&not_offered), "an unlisted account must see no device controls");
+        assert!(!super::offered(&Status::default()), "no flash before the answer");
+        assert!(super::offered(&Status { offered: Some(true), ..Default::default() }));
     }
 
     #[test]

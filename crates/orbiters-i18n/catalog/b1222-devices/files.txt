@@ -1,2 +1,0 @@
-crates/orbiters-desktop/src/pages/settings_devices.rs
-crates/orbiters-desktop/src/controller/devices.rs

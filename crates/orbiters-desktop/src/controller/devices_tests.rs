@@ -1142,3 +1142,18 @@ fn start_again_never_leaves_old_notes_for_the_new_key() {
     assert_ne!(a.actor.engine.id(), before, "reset once they could be removed");
     assert!(a.ctl.devices_notes_of(&account).unwrap().is_empty());
 }
+
+#[test]
+fn an_unlisted_member_never_opens_storage_or_retries_the_404_in_a_loop() {
+    let ctl = controller();
+    let t = test_server(&MemServer::default(), 0);
+    t.offered.store(false, Ordering::SeqCst);
+    ctl.devices.locked().test_server = Some(t.clone());
+    for _ in 0..10 {
+        assert_eq!(ctl.devices_supervise(), Some(Duration::from_millis(CAPABILITY_EVERY_MS)));
+    }
+    assert_eq!(t.calls.locked().as_slice(), &[(MEMBER, "capability")]);
+    assert_eq!(t.reads.load(Ordering::SeqCst), 0);
+    assert!(ctl.devices.locked().actor.is_none());
+    assert_eq!(ctl.view().devices.state, State::Absent);
+}

@@ -290,7 +290,7 @@ impl Holder {
     fn serve(&self, hash: &[u8; 32]) -> Option<PathBuf> {
         // A picture of the index (its id is its file's hash); a capture's id names a folder, never served as a file.
         let index = self.index();
-        if index.kind_of(hash) == Some(Kind::Picture) {
+        if matches!(index.kind_of(hash), Some(Kind::Picture | Kind::Video)) {
             return index.path_of(hash);
         }
         drop(index);

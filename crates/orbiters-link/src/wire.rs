@@ -75,9 +75,12 @@ pub const PICTURE_INDEX: Kind = Kind { id: 0x0200, name: "pictures.index", max_r
 /// (or "not yet"); the bytes then travel as blobs. Direct paths only.
 pub const PICTURE_PREPARE: Kind = Kind { id: 0x0201, name: "pictures.prepare", max_request: 4096, max_reply: 8192, owner: "P", idempotent: true, direct_only: true };
 
+/// Paged history changes. Neither request nor reply may use a relay.
+pub const HISTORY: Kind = Kind { id: 0x0300, name: "history.changes", max_request: 1024, max_reply: 512 * 1024, owner: "history", idempotent: true, direct_only: true };
+
 /// Every kind there is. A kind received that is not here is answered [`Status::Unknown`] (a request) or dropped (an
 /// event): never an error, so that a newer device can talk to an older one.
-pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, PICTURE_INDEX, PICTURE_PREPARE];
+pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, PICTURE_INDEX, PICTURE_PREPARE, HISTORY];
 
 pub fn kind(id: u16) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)

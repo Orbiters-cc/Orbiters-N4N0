@@ -203,13 +203,36 @@ impl Log {
         true
     }
 
+    /// A historical visit can arrive out of order. It must not replace the current place.
+    pub fn merge_visit(&mut self, person: &str, visit: Visit) -> bool {
+        if !crate::vrchat_accounts::is_user_id(person) {
+            return false;
+        }
+        let list = self.places.entry(person.to_string()).or_default();
+        if let Some(prior) = list.iter_mut().find(|v| same_instance(&v.place, &visit.place) && v.at.abs_diff(visit.at) < SAME_VISIT as u64) {
+            let upgraded = visit.together && !prior.together;
+            prior.together |= visit.together;
+            return upgraded;
+        }
+        let i = list.partition_point(|v| v.at <= visit.at);
+        if i == 0 && list.len() >= PLACES_KEPT {
+            return false;
+        }
+        list.insert(i, visit);
+        if list.len() > PLACES_KEPT {
+            list.remove(0);
+        }
+        self.trim();
+        true
+    }
+
     /// Notes that `person` was in the room while `video` played: false when it is the same showing already kept.
     pub fn watched(&mut self, person: &str, video: SeenVideo) -> bool {
         if !crate::vrchat_accounts::is_user_id(person) || video.url.is_empty() {
             return false;
         }
         let list = self.videos.entry(person.into()).or_default();
-        if list.iter().any(|v| v.url == video.url && (v.at - video.at).abs() < SAME_SHOWING) {
+        if list.iter().any(|v| v.url == video.url && v.at.abs_diff(video.at) < SAME_SHOWING as u64) {
             return false;
         }
         list.push(video);

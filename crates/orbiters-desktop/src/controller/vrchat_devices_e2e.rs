@@ -778,6 +778,8 @@ fn an_arrival_is_told_once_per_device() {
     let told = || crate::system_notice::take_shown().into_iter().filter(|(t, _)| t.starts_with("Moss S17")).count();
     let _ = crate::system_notice::take_shown();
     // Off: nothing.
+    d.ctl.update(|s| s.settings.devices.sync = false);
+    d.ctl.update(|s| s.devices.offered = Some(true));
     d.ctl.update(|s| s.launcher.invites = vec![invite("not_off", InviteKind::Invite)]);
     switches_on(&d);
     d.ctl.update(|s| s.launcher.invites = vec![invite("not_off", InviteKind::Invite), invite("not_seed", InviteKind::Request)]);
@@ -1637,6 +1639,8 @@ fn a_give_under_one_member_stops_when_another_signs_in() {
     std::thread::sleep(Duration::from_millis(1800));
     crate::controller::vrchat_devices::BEFORE_STEP.lock().unwrap().remove(&me);
     assert!(!handed_off(me, started), "handed off under a scope that changed (sharing off and on)");
+    // Re-enabling the single switch starts a new link on the next actor turn.
+    a.pump();
     // Another member, then the first again.
     let paused = pause_next_give(&a, Duration::from_millis(1500));
     until(&mut a, &mut b, "another give paused", |_, _| paused.lock().unwrap().is_some());
@@ -1844,4 +1848,25 @@ fn automatic_devices_restore_the_same_account_without_a_question() {
     until(&mut a,&mut b,"automatic handover",|a,b|!asks(a).is_empty() || user_of(b).is_some());
     assert!(asks(&a).is_empty());
     assert_eq!(user_of(&b).as_deref(),Some(VRCHAT));
+}
+
+#[test]
+fn signing_out_with_sync_off_still_blocks_automatic_restore() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = (Dev::new(&srv), Dev::new(&srv));
+    a.ctl.devices.locked().manual = false;
+    b.ctl.devices.locked().manual = false;
+    let who = Arc::new(Mutex::new(Some(VRCHAT)));
+    let dir = crate::pages::test_root().join("devices-off-signout");
+    std::fs::create_dir_all(&dir).unwrap();
+    b.ctl.vrchat_login.lock().unwrap().cache_path = Some(dir.join("account.json"));
+    signed_in(&a, &who);
+    signed_out(&b, VRCHAT, &who);
+    until(&mut a, &mut b, "automatic sign-in", |_, b| user_of(b).is_some());
+    b.ctl.update(|s| s.settings.devices.sync = false);
+    b.pump();
+    b.ctl.vrchat_command(here_only(&b));
+    until(&mut a, &mut b, "signed out", |_, b| user_of(b).is_none() && !b.ctl.view().vrchat_login.busy);
+    b.ctl.update(|s| s.settings.devices.sync = true);
+    never(&mut a, &mut b, Duration::from_secs(8), "signed back in after sign-out", |_, b| user_of(b).is_some());
 }

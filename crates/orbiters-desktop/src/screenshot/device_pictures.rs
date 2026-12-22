@@ -73,7 +73,7 @@ fn tile(n: u8, holder: u8, name: &str, taken: u64, here: Option<&Path>, kept: bo
     TileOut {
         entry: Entry {
             id: [n; 32],
-            kind: Kind::Picture,
+            kind: if name.ends_with(".mp4") { Kind::Video } else if name == "Rooftop capture" { Kind::Capture } else { Kind::Picture },
             name: name.into(),
             taken,
             world_id: "wrld_7d3e2f10-5a4b-4c3d-9e8f-1a2b3c4d5e6f".into(),
@@ -123,8 +123,8 @@ pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::St
     });
     let tiles = vec![
         tile(11, 1, "VRChat_2026-10-29_19-40-02.114_1920x1080.png", base, None, false, [960, 540]),
-        tile(12, 1, "VRChat_2026-10-29_19-38-51.902_1920x1080.png", base - 70, None, false, [720, 720]),
-        tile(13, 2, "VRChat_2026-10-29_19-36-20.441_1080x1920.png", base - 220, None, false, [540, 960]),
+        tile(12, 1, "Rooftop.mp4", base - 70, None, false, [720, 720]),
+        tile(13, 2, "Rooftop capture", base - 220, None, false, [960, 540]),
         tile(14, 3, "VRChat_2026-10-29_19-35-07.006_1920x1080.png", base - 290, None, false, [800, 600]),
         tile(15, 1, "VRChat_2026-10-29_19-33-44.730_1920x1080.png", base - 380, kept_copy.as_deref(), true, [900, 600]),
     ];

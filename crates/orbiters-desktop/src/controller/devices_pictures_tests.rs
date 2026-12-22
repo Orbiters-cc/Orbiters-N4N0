@@ -35,6 +35,7 @@ impl Drop for Scratch {
 }
 
 fn on(d: &Dev) {
+    d.ctl.devices.locked().pictures_only = true;
     d.ctl.devices.locked().start_network = true;
     d.ctl.update(|s| s.settings.devices.sync = true);
 }
@@ -160,7 +161,7 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
     std::fs::copy(&files[3], a_dir.path().join("same.png")).unwrap();
     scans(&a, &b, Some(a_dir.path().to_path_buf()), b_dir.path().to_path_buf());
     a.pump();
-    assert!(view(&a).is_none(), "off by default: nothing runs");
+    assert!(view(&a).is_none(), "the isolated fixture has not started the link");
     on(&a);
     on(&b);
     until(&mut a, &mut b, "b's pictures listed on a (the one both have left out)", 30, |a, _| tiles(a).len() == 3);

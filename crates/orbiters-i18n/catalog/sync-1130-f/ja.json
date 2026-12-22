@@ -130,5 +130,9 @@
   "{platform} · asks to join · code {code}: add it only if {device} shows the same": "{platform}・参加をリクエスト中・コード{code}：{device}に同じコードが表示される場合にだけ追加してください",
   "{platform} · asks to join · waiting for it to answer the comparison…": "{platform}・参加をリクエスト中・比較への応答を待っています…",
   "{platform} · asks to join: compare codes first": "{platform}・参加をリクエスト中：先にコードを比べてください",
-  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · コード{code} · ここで追加済み：同じコードを確認すると参加します"
+  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · コード{code} · ここで追加済み：同じコードを確認すると参加します",
+  "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "同じOrbitersアカウントでログインした端末は自動的に参加し、履歴、写真や動画、VRChatのログイン情報を端末間で直接共有できます。",
+  "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "別のデバイスの接続を待っています。24 時間接続がない場合、このデバイスで新しいグループを作成します。",
+  "{name} joined your devices. You can remove it in Settings under My devices.": "{name} がデバイスに追加されました。設定の「マイデバイス」から削除できます。",
+  "Stop sharing sign-in": "ログインの共有を停止"
 }

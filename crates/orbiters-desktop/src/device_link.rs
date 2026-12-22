@@ -1,5 +1,5 @@
 //! The direct link between the member's own devices (`orbiters-link`, its `LINK.md`), run by the account's devices actor
-//! (`controller/devices.rs`, protocol v2) behind `experimental.device_link` (off, not in Settings).
+//! (`controller/devices.rs`, protocol v2) while device sync is on.
 //!
 //! It runs only while this device is a member of its account's verified device log, and with that account's device key as
 //! its identity: the actor's end (another account, another environment, signed out, removed) ends it, and a new key (Start
@@ -110,7 +110,8 @@ pub struct AccountLink {
     /// `dial` items acted on (source → the server's change counter of the version acted on: a new request is a new version).
     dials_done: HashMap<String, u64>,
     reached_at: Option<Instant>,
-    /// The other devices' pictures (stream P), while `experimental.device_pictures` is on too.
+    pub history: orbiters_records::Exchange,
+    /// The other devices' picture and video indexes.
     pictures: Option<crate::device_pictures::Pictures>,
     wake: Wake,
     data: std::path::PathBuf,
@@ -123,6 +124,7 @@ pub struct AccountLink {
 impl Drop for AccountLink {
     /// The pictures first (their threads use the link): stopped and joined before the endpoint closes.
     fn drop(&mut self) {
+        self.history.stop();
         self.pictures = None;
     }
 }
@@ -157,7 +159,8 @@ impl AccountLink {
         let mailbox = Arc::new(Mailbox { wake: wake.clone(), records: records.clone() });
         let served = Arc::new(Served::default());
         // Stream P's kinds are answered from the pictures' holder once they run ("not ready" until then), beside the others'.
-        let handlers = served.1.handlers(handlers);
+        let history = orbiters_records::Exchange::default();
+        let handlers = history.handlers(served.1.handlers(handlers));
         let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
             Ok(running) => running,
             Err(orbiters_link::LinkError::Start(_)) => {
@@ -179,9 +182,14 @@ impl AccountLink {
             }
         });
         orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
-        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data, mirror_sent: None, relays_off };
+        let mut link = AccountLink { running, history, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
+    }
+
+    pub fn history_turn(&self, user: String, at: Instant, current: crate::device_pictures::Current) {
+        let path = orbiters_core::history_store::file(&user);
+        self.history.turn(&self.running, user, path, at + SERVE_GRACE, current);
     }
 
     /// What this device serves to the others (the picture index, stream P).

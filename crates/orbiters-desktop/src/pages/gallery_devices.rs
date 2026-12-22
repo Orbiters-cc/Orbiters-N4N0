@@ -1,4 +1,4 @@
-//! Photos & captures: the pictures of the member's other devices (stream P, experimental, off), in the one timeline with
+//! Photos & captures: media from the member's other devices, in the one timeline with
 //! this computer's. Each tile says quietly where it lives when it is not here ("On Laptop", "On Laptop — offline", "Direct
 //! connection not possible right now"); opening one fetches it into Documents › Orbiters › From my devices › <device>
 //! (progress on the tile, Stop in its menu) and opens it once here; "Keep on this device" keeps the copy. A copy here is
@@ -9,7 +9,7 @@
 //! while painting, a tile is found by its key in a map (review S03), and a new list never moves what the person looks at
 //! (the gallery's anchor keeps the place). The list belongs to the account's actor that made it (its generation and file):
 //! another one, or none, clears it at once, and a read asked for an earlier one is dropped when it lands (review B07).
-//! Entries are keyed `device:<picture id>` (`:3d` after a 3D capture's).
+//! Entries are keyed `device:<picture id>` with `:3d` for captures and `:video` for videos.
 
 use super::super::{Cx, Job};
 use crate::controller::shares::{Entry, Local};
@@ -88,12 +88,13 @@ fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
     let local = t.here.as_ref().map(|p| match t.entry.kind {
         Kind::Picture => Local::Picture(p.clone()),
         Kind::Capture => Local::Session(p.clone()),
+        Kind::Video => Local::Video { path: p.clone(), duration_s: 0.0, notes: String::new(), favorite: false },
     });
     let picture = match (&t.here, t.entry.kind) {
         (Some(p), Kind::Picture) => Some(crate::worlds::Picture::Shot { path: p.clone(), size: t.entry.bytes, width: crate::worlds::THUMB_WIDTH }),
         (Some(p), Kind::Capture) => Some(crate::worlds::Picture::Session(p.clone())),
-        (None, _) if thumbs.contains(&id) => Some(crate::worlds::Picture::Shot { path: crate::device_pictures::thumb_path(thumbs_dir, &t.entry.id), size: 0, width: crate::worlds::THUMB_WIDTH }),
-        (None, _) => None,
+        (_, _) if thumbs.contains(&id) => Some(crate::worlds::Picture::Shot { path: crate::device_pictures::thumb_path(thumbs_dir, &t.entry.id), size: 0, width: crate::worlds::THUMB_WIDTH }),
+        _ => None,
     };
     let ready = match (&t.here, t.entry.kind) {
         (Some(p), Kind::Capture) => orbiters_core::reconstruction::read_report(p).is_some(),
@@ -128,6 +129,8 @@ fn key_of(t: &TileOut) -> String {
     let id = hex(&t.entry.id);
     if t.entry.kind == Kind::Capture {
         format!("{KEY}{id}:3d")
+    } else if t.entry.kind == Kind::Video {
+        format!("{KEY}{id}:video")
     } else {
         format!("{KEY}{id}")
     }

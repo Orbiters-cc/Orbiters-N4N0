@@ -196,7 +196,7 @@ impl RemoteStore {
                 total += 1;
             }
             bytes = after;
-            let kind = (e.kind == crate::Kind::Capture) as i64;
+            let kind = e.kind as i64;
             tx.execute(
                 "INSERT OR REPLACE INTO remote(dev, staged, id, taken, bytes, kind, data) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![peer.as_slice(), staged, id.as_slice(), e.taken.min(i64::MAX as u64) as i64, e.bytes.min(i64::MAX as u64) as i64, kind, data],

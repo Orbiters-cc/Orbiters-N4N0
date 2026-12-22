@@ -1,5 +1,5 @@
 //! Settings › My devices: "Keep a copy of everything from my other devices here" (stream P, shown only while the other
-//! devices' pictures run: `experimental.device_pictures`, off). Off by default, a setting of this device; what it does now,
+//! devices are connected). The optional full copy is off by default. Its status appears
 //! in one quiet line: copying (how far), everything here, it does not fit (nothing started), waiting for a network that is
 //! not metered, paused; Pause and Resume.
 

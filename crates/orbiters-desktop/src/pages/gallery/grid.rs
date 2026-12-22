@@ -253,8 +253,8 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
     };
     let queued = matches!(&e.local, Some(controller::Local::Session(d)) if cx.snap.reconstruct_queue.contains(d));
     let video_badge;
-    let (kind_label, kind_color) = if let Some(dur) = e.video_duration_s() {
-        let secs = dur.round() as u64;
+    let (kind_label, kind_color) = if e.is_video() {
+        let secs = e.video_duration_s().unwrap_or_default().round() as u64;
         video_badge = if secs > 0 {
             format!("{} · {}:{:02}", tr("Video"), secs / 60, secs % 60)
         } else {

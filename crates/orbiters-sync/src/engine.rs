@@ -1171,7 +1171,19 @@ impl Engine {
             // A former member returning after recovery starts from the new root.
             // Retain this identity so a revoked device cannot escape its removal.
             let old = std::mem::take(&mut self.st);
-            self.st = State { next_seq: old.next_seq, mark: old.mark, ..State::default() };
+            self.st = State {
+                outbox: old.outbox,
+                parked: old.parked,
+                restored_at: old.restored_at,
+                consumed: old.consumed,
+                sent: old.sent,
+                next_seq: old.next_seq,
+                mark: old.mark,
+                cloned: old.cloned,
+                server_now: old.server_now,
+                heard_local: old.heard_local,
+                ..State::default()
+            };
             self.set_ring(Ring::default());
             self.persist()?;
             self.sync(srv, now)?;

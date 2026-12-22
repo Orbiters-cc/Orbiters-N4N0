@@ -130,5 +130,9 @@
   "{platform} · asks to join · code {code}: add it only if {device} shows the same": "{platform} · demande à rejoindre · code {code} : ajoute-le seulement si {device} affiche le même",
   "{platform} · asks to join · waiting for it to answer the comparison…": "{platform} · demande à rejoindre · en attente de sa réponse à la comparaison…",
   "{platform} · asks to join: compare codes first": "{platform} · demande à rejoindre : compare d’abord les codes",
-  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · code {code} · ajouté ici : il rejoint dès qu’il confirme le même code"
+  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · code {code} · ajouté ici : il rejoint dès qu’il confirme le même code",
+  "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "Les appareils connectés à ton compte Orbiters se rejoignent automatiquement. Ils peuvent partager directement ton historique, tes médias et ta session VRChat.",
+  "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "En attente d’un autre appareil. Si aucun ne se connecte pendant 24 heures, cet appareil crée un nouveau groupe.",
+  "{name} joined your devices. You can remove it in Settings under My devices.": "{name} a rejoint tes appareils. Tu peux le retirer dans les paramètres, sous Mes appareils.",
+  "Stop sharing sign-in": "Arrêter le partage de connexion"
 }

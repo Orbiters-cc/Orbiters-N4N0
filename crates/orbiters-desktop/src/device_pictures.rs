@@ -1,5 +1,5 @@
-//! Pictures and 3D pictures across the member's own devices (stream P, crate `orbiters-pictures`), run by the account's
-//! direct link (`device_link.rs`) behind `experimental.device_pictures` (off, not in Settings) and the link's own switch.
+//! Photos, captures and videos across the member's own devices (stream P, crate `orbiters-pictures`), run by the account's
+//! direct link while device sync is on.
 //!
 //! The owner's rule: no personal picture, thumbnail included, ever goes through Orbiters' servers. The index pages and the
 //! bytes travel on the direct link only (kinds and blobs the link sends on a direct path only); what rides the mailbox is a
@@ -926,7 +926,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
         },
     };
     // Opening a picture larger than the whole cache would evict it at once: it is kept instead (B03).
-    if entry.kind == Kind::Picture && entry.bytes > COPIES_CAP {
+    if entry.kind != Kind::Capture && entry.bytes > COPIES_CAP {
         if let Some(i) = s.in_flight.locked().get_mut(&id) {
             *i = Intent::Keep;
         }
@@ -1142,33 +1142,7 @@ fn run_mirror(s: Arc<Shared>) {
     }
 }
 
-/// The thumbnails this computer makes for its other devices: a JPEG of at most 560 × 1120 of the picture, or of a 3D
-/// capture's own picture; decoded with limits (a picture over 16 384 a side or 512 MB of pixels is not decoded).
-pub struct AppThumbs;
-
-impl Thumbnailer for AppThumbs {
-    fn thumbnail(&self, path: &Path, kind: Kind) -> Option<Vec<u8>> {
-        let image = match kind {
-            Kind::Picture => {
-                let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(16_384);
-                limits.max_image_height = Some(16_384);
-                limits.max_alloc = Some(512 << 20);
-                reader.limits(limits);
-                reader.decode().ok()?.thumbnail(560, 1120).to_rgb8()
-            }
-            Kind::Capture => {
-                let (w, h, rgba) = orbiters_core::bundle::read_thumbnail(path)?;
-                let full = image::RgbaImage::from_raw(w, h, rgba)?;
-                image::DynamicImage::ImageRgba8(full).thumbnail(560, 1120).to_rgb8()
-            }
-        };
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82).encode_image(&image).ok()?;
-        Some(out.into_inner())
-    }
-}
+pub use orbiters_pictures::thumbnails::AppThumbs;
 
 /// Fills in "who was there" for the scan's `entries` that have an instance and no one yet: from `known` (this worker's
 /// answers, by instance and the photo's own time), else from what the index said of the same picture at the same place and
@@ -1242,9 +1216,9 @@ pub fn app_scan() -> Scan {
         let settings = orbiters_core::settings::Settings::load();
         let server = if settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
         // A recording the app or the computer stopped mid-way is still published here as the gallery's listing does
-        // (REC-06), without listing the videos: the synchronization sends none (batch 1215).
+        // (REC-06), before the list of complete videos is read.
         crate::controller::video_rec::recover_interrupted(&settings.video.dir);
-        found_of(crate::controller::shares::picture_entries(&settings.sessions_dir, server, &settings.picture_folders))
+        found_of(crate::controller::shares::local_entries_with_folders_and_videos(&settings.sessions_dir, server, &settings.picture_folders, &settings.video.dir))
     })
 }
 
@@ -1258,7 +1232,7 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
             let (path, kind) = match e.local.as_ref()? {
                 Local::Picture(p) => (p.clone(), Kind::Picture),
                 Local::Session(p) => (p.clone(), Kind::Capture),
-                Local::Video { .. } => return None,
+                Local::Video { path, .. } => (path.clone(), Kind::Video),
             };
             Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name: e.world_name, instance: e.instance, people: e.people, dims: e.size })
         })
@@ -1280,9 +1254,9 @@ mod tests {
     use super::*;
 
     /// Batch 1215: the synchronization's scan lists this computer's pictures and captures as the gallery does, in the same
-    /// order, without listing (and fingerprinting) the videos it would only drop.
+    /// order, and includes the video in the full scan.
     #[test]
-    fn the_synchronization_s_scan_lists_the_gallery_s_pictures_without_the_videos() {
+    fn the_synchronization_s_scan_lists_the_gallery_s_pictures_and_videos() {
         use crate::controller::shares;
         // Its scans' news are this test's own: from a thread that never listened they were everyone's, and woke the page of a
         // gallery test beside it that checks "no frame" (batch 1214, `gallery_folders`' revision test, twice in a day).
@@ -1316,9 +1290,10 @@ mod tests {
         };
         assert_eq!(got.len(), 3, "{got:?}");
         let all = shares::local_entries_with_folders_and_videos(&sessions, server, folders, &videos);
+        assert!(found_of(all.clone()).iter().any(|e| e.path.starts_with(&videos)), "the device index includes the video");
         assert!(all.iter().any(|e| matches!(e.local, Some(shares::Local::Video { .. }))), "the gallery lists the video");
         let pictures = shares::picture_entries(&sessions, server, folders);
-        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))), "the synchronization does not");
+        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))), "the pictures-only helper still excludes videos");
         assert_eq!(listed(found_of(pictures)), listed(found_of(all)));
         let _ = std::fs::remove_dir_all(&dir);
     }

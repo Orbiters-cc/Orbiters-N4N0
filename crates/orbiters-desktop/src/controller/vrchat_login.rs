@@ -908,7 +908,7 @@ impl Controller {
             // This device stops taking the others' sessions, kept BEFORE anything is forgotten (S07); if that cannot be kept,
             // nothing is signed out and the person is told.
             let refused = match &scope_known {
-                Ok(scope) => self.vrchat_refuse_asks(scope.as_ref()),
+                Ok(scope) => self.vrchat_refuse_asks(scope.as_ref()).and_then(|_| self.keep_local_sign_out(&owner)),
                 Err(e) => Err(e.clone()),
             };
             if let Err(e) = refused {
@@ -1046,6 +1046,7 @@ impl Controller {
             // What this device does about the others' sessions (sync 1130 S): after a sign-out here, nothing until the person signs
             // in here again.
             if own_sign_in && matches!(result, Ok(Some(Login::SignedIn(_)))) {
+                ctl.clear_local_sign_out(&owner);
                 ctl.vrchat_allow_asks(scope.as_ref());
             }
             let result = match result {
@@ -1309,6 +1310,7 @@ impl Controller {
                         }
                     }
                     if matches!(result, Ok(Some(Login::SignedIn(_)))) {
+                        self.clear_local_sign_out(&owner);
                         self.vrchat_allow_asks(scope.as_ref());
                     }
                     let recovery = match &result {
@@ -1523,6 +1525,45 @@ pub(super) fn follow_orbiters_and_record(s: &mut crate::state::Snapshot, rt: &mu
                 .any(|v| now.is_none_or(|n| v.epoch != n.epoch || v.member != n.owner.member)),
             text: format!("user {:?} known {:?} list {:?}", login.user.as_ref().map(|u| &u.id), login.known.as_ref().map(|u| &u.id), list.source),
         });
+    }
+}
+
+impl Controller {
+    // The consent ledger is tied to a device log. A deliberate sign-out also
+    // survives a new log, or signing out before sync ever had a device key.
+    fn local_sign_out_file(&self, owner: &str) -> Option<std::path::PathBuf> {
+        #[cfg(not(test))]
+        let folder = orbiters_core::paths::config_dir();
+        #[cfg(test)]
+        let folder = self.vrchat_login.locked().cache_path.as_ref()?.parent()?.to_path_buf();
+        Some(folder.join(format!("vrchat-signed-out-{owner}"))) // i18n: not shown (filename)
+    }
+
+    fn keep_local_sign_out(&self, owner: &str) -> Result<(), String> {
+        if self.view().devices.offered == Some(false) { return Ok(()) }
+        let Some(file) = self.local_sign_out_file(owner) else { return Ok(()) };
+        let write = || -> std::io::Result<()> {
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            orbiters_core::write_atomic_private(&file, b"1")
+        };
+        write().map_err(|e| e.to_string())
+    }
+
+    fn clear_local_sign_out(&self, owner: &str) {
+        if let Some(file) = self.local_sign_out_file(owner) {
+            if let Err(e) = std::fs::remove_file(file) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    orbiters_core::log_warn!("VRChat: could not clear the local sign-out mark"); // i18n: not shown (the log)
+                }
+            }
+        }
+    }
+
+    pub(super) fn deliberately_signed_out(&self) -> bool {
+        let Some(stamp) = self.vrchat_now() else { return true };
+        self.local_sign_out_file(&stamp.owner.member).is_some_and(|p| p.try_exists().unwrap_or(true))
     }
 }
 

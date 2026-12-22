@@ -250,7 +250,7 @@ pub async fn original(
     if order.is_empty() {
         return Err(ClientError::Gone);
     }
-    if entry.kind == Kind::Picture {
+    if entry.kind != Kind::Capture {
         let total = entry.bytes;
         if free(dest).is_none_or(|f| f < total.saturating_add(orbiters_link::DISK_MARGIN)) {
             return Err(ClientError::NoSpace { needed: total });

@@ -80,7 +80,7 @@ impl Hashes {
                 continue;
             }
             let (id, bytes) = match f.kind {
-                Kind::Picture => {
+                Kind::Picture | Kind::Video => {
                     let Ok(meta) = std::fs::symlink_metadata(&f.path) else { continue };
                     if !meta.is_file() {
                         continue;

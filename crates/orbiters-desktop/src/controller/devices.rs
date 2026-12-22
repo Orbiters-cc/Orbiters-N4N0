@@ -1,6 +1,6 @@
 //! My devices (stream F of 2026-11-30, protocol v2, contracts `Docs/n4n0-devices.md`): this app among the member's other
 //! Orbiters apps. Shown only where this computer can keep the key safely (`orbiters_core::keystore::devices_here`) and Orbiters offers it to the
-//! member (its capability, asked whatever the switch says) — or where the switch is on, so it can always be turned off (F14).
+//! member (its capability, asked whatever the switch says).
 //! While Orbiters does not offer it, nothing is kept on this computer.
 //!
 //! One ACTOR per Orbiters account and environment (DESIGN-V2 §7): a single thread owns that account's [`Engine`] (its verified
@@ -246,9 +246,12 @@ pub(super) struct Inventory {
 pub(super) struct Runtime {
     /// Legacy protocol tests drive each pairing step and start the network themselves.
     #[cfg(test)]
-    manual: bool,
+    pub(super) manual: bool,
     #[cfg(test)]
     start_network: bool,
+    /// The gallery protocol tests assert the precise mailbox inventory with no VRChat client.
+    #[cfg(test)]
+    pictures_only: bool,
     actor: Option<Handle>,
     /// The thread of the actor started last: retiring it waits for it to end (F04, B1).
     retiring: Option<std::thread::JoinHandle<()>>,
@@ -713,7 +716,7 @@ impl Actor {
             }
             let tx = self.ctl.devices.locked().actor.as_ref().filter(|h| h.generation == self.generation).map(|h| h.tx.clone());
             let Some(tx) = tx else { return };
-            // VRChat across the member's devices (sync 1130 S): its handlers answer only while its own switch is on.
+            // VRChat across the member's devices (sync 1130 S): its handlers answer only while sync is on.
             let share = {
                 let tx = Mutex::new(tx.clone());
                 let wake = Box::new(move || {
@@ -759,6 +762,16 @@ impl Actor {
                 let rt = ctl.devices.locked();
                 !rt.stop && rt.actor.as_ref().is_some_and(|h| h.generation == generation)
             });
+            if let Some(user) = super::social::account_of(&view).map(str::to_owned) {
+                if let Some(at) = verified {
+                    let ctl = self.ctl.clone();
+                    let active = current.clone();
+                    let account = user.clone();
+                    direct.history_turn(user, at, Arc::new(move || active() && super::social::account_of(&ctl.view()) == Some(account.as_str())));
+                }
+            } else {
+                direct.history.stop();
+            }
             direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current);
             // Serving the pictures needs the roster verified by this turn's sync (B10).
             if let Some(at) = verified {
@@ -770,6 +783,10 @@ impl Actor {
     /// VRChat across the member's devices (sync 1130 S), after the link's turn: the share's turn while the link runs; when it
     /// stops, the share's last turn (a host says goodbye) and its end.
     fn vrchat_turn(&mut self, now: u64) {
+        #[cfg(test)]
+        if self.ctl.devices.locked().pictures_only {
+            return;
+        }
         let Some(share) = self.share.clone() else {
             // No link: no share of this actor's is left registered (one of an actor before a restart included).
             if self.direct.is_none() {
@@ -2028,7 +2045,7 @@ impl Controller {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     };
-                    let headers = [("X-Orbiters-Device-Session", s.as_str())]; // i18n: not shown (a header)
+                    let headers = [("X-Orbiters-Device-Session", s.as_str()), ("X-Orbiters-Devices", "2.5")]; // i18n: not shown (a header)
                     let opened = tx.send(Msg::Resync).is_ok();
                     let at = std::time::Instant::now();
                     let _ = super::event_stream::follow_with(&url, &token, &headers, STREAM_IDLE, EVENT_MOST, current, |_, _| tx.send(Msg::Sync).is_ok());

@@ -40,6 +40,7 @@ pub fn file_name(name: &str, id: &Id, kind: Kind) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned = device_folder(last);
     match (cleaned.as_str(), kind) {
+        (_, Kind::Video) if !cleaned.to_ascii_lowercase().ends_with(".mp4") => format!("{}.mp4", &hex(id)[..16]),
         ("Device", Kind::Picture) => format!("{}.png", &hex(id)[..16]),
         ("Device", Kind::Capture) => hex(id)[..16].to_string(),
         _ => cleaned,
@@ -540,7 +541,7 @@ impl Copies {
             if id == *except {
                 continue;
             }
-            if c.place != Place::Cache || c.entry.kind != Kind::Picture {
+            if c.place != Place::Cache || c.entry.kind == Kind::Capture {
                 continue;
             }
             match fsx::delete_if_hash(&c.path, &id) {

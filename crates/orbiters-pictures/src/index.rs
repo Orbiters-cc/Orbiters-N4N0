@@ -35,6 +35,8 @@ pub enum Kind {
     Picture,
     /// A 3D capture or recording of N4N0: a folder, moved as one unit ([`crate::capture`]).
     Capture,
+    /// A complete MP4, transferred as a single file.
+    Video,
 }
 
 /// What the gallery needs of a picture without its bytes: counters, filters, search and "who was there" work on it.
@@ -183,7 +185,7 @@ impl LocalIndex {
     /// The kind of an entry, without unsealing it.
     pub fn kind_of(&self, id: &Id) -> Option<Kind> {
         let k: i64 = self.db.lock().query_row("SELECT kind FROM local WHERE id=?1", [id.as_slice()], |r| r.get(0)).ok()?;
-        Some(if k == 1 { Kind::Capture } else { Kind::Picture })
+        match k { 0 => Some(Kind::Picture), 1 => Some(Kind::Capture), 2 => Some(Kind::Video), _ => None }
     }
 
     /// Makes the index what the scan `found` (each with where it is): new and changed entries take new numbers, the ones not
@@ -234,7 +236,7 @@ impl LocalIndex {
         for (entry, path) in new {
             self.seq += 1;
             let id = entry.id;
-            let kind = (entry.kind == Kind::Capture) as i64;
+            let kind = entry.kind as i64;
             let data = db.seal("local", &id, &postcard::to_stdvec(&Row { entry, path }).map_err(std::io::Error::other)?);
             tx.execute("DELETE FROM tomb WHERE id=?1", [id.as_slice()]).map_err(err)?;
             tx.execute("INSERT OR REPLACE INTO local(id, seq, kind, data) VALUES(?1, ?2, ?3, ?4)", params![id.as_slice(), self.seq as i64, kind, data]).map_err(err)?;

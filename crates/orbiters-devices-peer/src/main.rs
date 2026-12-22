@@ -72,7 +72,7 @@ fn parse(args: &[String]) -> (String, Opts, Vec<String>) {
     let mut i = 1;
     while i < args.len() {
         if let Some(name) = args[i].strip_prefix("--") {
-            let flag = matches!(name, "link" | "keep");
+            let flag = matches!(name, "link" | "keep" | "manual" | "app-thumbs");
             if flag || i + 1 >= args.len() {
                 opts.insert(name.to_string(), "true".into());
                 i += 1;
@@ -318,7 +318,7 @@ struct StandInThumbs;
 
 impl Thumbnailer for StandInThumbs {
     fn thumbnail(&self, path: &Path, _kind: Kind) -> Option<Vec<u8>> {
-        let bytes = std::fs::read(path).ok()?;
+        let bytes = if path.is_dir() { std::fs::read(path.join("manifest.json")).ok()? } else { std::fs::read(path).ok()? };
         let mut out = vec![0xFF, 0xD8, 0xFF, 0xE0];
         out.extend_from_slice(b"test-peer thumbnail of ");
         out.extend_from_slice(blake3::hash(&bytes).as_bytes());
@@ -332,6 +332,7 @@ fn link_id(d: &DeviceId) -> Option<orbiters_link::DeviceId> {
 }
 
 struct LinkSide {
+    history: orbiters_records::Exchange,
     bg: Arc<Background>,
     roster: Arc<Roster>,
     records: Records,
@@ -638,7 +639,11 @@ impl Peer {
         let reading = Instant::now();
         let result = (|| -> Result<(), Fail> {
             self.engine.sync(&mut self.remote, now)?;
-            self.engine.pair_advance(&mut self.remote, now)?;
+            if self.opts.contains_key("manual") {
+                self.engine.pair_advance(&mut self.remote, now)?;
+            } else {
+                self.engine.automatic(&mut self.remote, &self.name, std::env::consts::OS, now)?;
+            }
             self.engine.flush(&mut self.remote, now)
         })();
         match &result {
@@ -756,6 +761,9 @@ impl Peer {
         }
         if let Some(v) = self.verified {
             link.slot.authorize_from(v, SERVE_GRACE);
+            if let Some(account) = self.opts.get("history") {
+                link.history.turn(&link.bg, account.clone(), self.dir.join("history.sqlite3"), v + SERVE_GRACE, Arc::new(|| true));
+            }
         }
         let status = link.bg.status().borrow().clone();
         let names = {
@@ -808,15 +816,21 @@ impl Peer {
             self.pictures = Some(pics);
         }
         let source: Arc<dyn BlobSource> = Arc::new(slot.clone());
-        let handlers = slot.handlers(Handlers::new());
+        let history = orbiters_records::Exchange::default();
+        let handlers = history.handlers(slot.handlers(Handlers::new()));
         let bg = Background::start(config, roster.clone(), mail, source, Arc::new(Unmetered), handlers).map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(LinkSide { bg: Arc::new(bg), roster, records, asks, slot, epoch: None, dials_done: HashMap::new(), reached_at: None, shown: String::new() })
+        Ok(LinkSide { history, bg: Arc::new(bg), roster, records, asks, slot, epoch: None, dials_done: HashMap::new(), reached_at: None, shown: String::new() })
     }
 
     fn start_pictures(&self, folder: &Path, key: &[u8; 32]) -> anyhow::Result<PicturesSide> {
         let at_rest = orbiters_pictures::at_rest_key(key);
         let db = Arc::new(Db::open(&self.dir.join("pictures.db"), &at_rest)?);
-        let (holder, _thread) = Holder::start(db.clone(), &self.dir.join("holder"), Arc::new(StandInThumbs));
+        let maker: Arc<dyn Thumbnailer> = if self.opts.contains_key("app-thumbs") {
+            Arc::new(orbiters_pictures::thumbnails::AppThumbs)
+        } else {
+            Arc::new(StandInThumbs)
+        };
+        let (holder, _thread) = Holder::start(db.clone(), &self.dir.join("holder"), maker);
         let remote_db = Arc::new(Db::open(&self.dir.join("remote.db"), &blake3::derive_key("orbiters-devices-peer remote store", key))?);
         let roster: Vec<[u8; 32]> = self.engine.roster().iter().filter(|d| **d != self.me()).map(|d| *d.as_bytes()).collect();
         Ok(PicturesSide {
@@ -840,10 +854,11 @@ impl Peer {
                 .flatten()
                 .flatten()
                 .map(|e| e.path())
-                .filter(|path| path.extension().is_some_and(|x| matches!(x.to_string_lossy().to_lowercase().as_str(), "png" | "jpg" | "jpeg")))
+                .filter(|path| path.join("manifest.json").is_file() || path.extension().is_some_and(|x| matches!(x.to_string_lossy().to_lowercase().as_str(), "png" | "jpg" | "jpeg" | "mp4")))
                 .map(|path| {
                     let taken = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-                    Found { path, kind: Kind::Picture, taken, world_id: "wrld_00000000-0000-0000-0000-000000000000".into(), world_name: "Test world".into(), instance: None, people: vec!["Test Person".into()], dims: None }
+                    let kind = if path.is_dir() { Kind::Capture } else if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) { Kind::Video } else { Kind::Picture };
+                    Found { path, kind, taken, world_id: "wrld_00000000-0000-0000-0000-000000000000".into(), world_name: "Test world".into(), instance: None, people: vec!["Test Person".into()], dims: None }
                 })
                 .collect();
             if found.len() != p.seen_files || p.holder.index().is_empty() {
@@ -945,7 +960,13 @@ impl Peer {
             Ok(a) => a,
             Err(e) => return Ok(json!({ "kept": null, "error": format!("{e:?}"), "ms": started.elapsed().as_millis() as u64 })),
         };
-        let orbiters_pictures::client::Arrived::Picture(blob, _) = arrived else { anyhow::bail!("a 3D capture: not kept by the test peer") };
+        let blob = match arrived {
+            orbiters_pictures::client::Arrived::Picture(blob, _) => blob,
+            orbiters_pictures::client::Arrived::Capture(manifest, _) => {
+                let placed = orbiters_pictures::client::place_capture(&p.staging, &manifest, &blobs, &root, &device, &entry.name, &|d| d.join("manifest.json").is_file(), &|| false, &|| true)?;
+                return Ok(json!({ "kept": placed.display().to_string(), "bytes": manifest.bytes(), "verified": manifest.id() == entry.id }));
+            }
+        };
         let placed = orbiters_pictures::client::place_picture(&p.staging, &blob, &entry.id, &root, &device, &entry.name, &|| false, &|| true)?;
         let bytes = std::fs::read(&placed)?;
         Ok(json!({ "kept": placed.display().to_string(), "bytes": bytes.len(), "verified": *blake3::hash(&bytes).as_bytes() == entry.id, "ms": started.elapsed().as_millis() as u64 }))

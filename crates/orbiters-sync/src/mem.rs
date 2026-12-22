@@ -183,6 +183,8 @@ fn install(m: &mut Member, ctx: &Ctx, entry: Entry, envelope: Envelope) {
     if let Some(old) = &m.chain {
         revoked.extend(old.spans.keys().filter(|id| !old.is_member(id)).copied());
     }
+    // A legacy, explicitly authorized reset can designate its own signer.
+    revoked.remove(&entry.subject);
     *m = Member { revoked, codes: std::mem::take(&mut m.codes), counter: m.counter, receipts: std::mem::take(&mut m.receipts), applied, marks, clones: m.clones, ..Member::default() };
     m.entries = vec![entry];
     m.chain = Some(chain);
@@ -207,7 +209,7 @@ impl Server for Conn {
             m.witnessed = now;
         }
         Ok(LogView {
-            revoked: m.revoked.contains(&self.device),
+            revoked: m.revoked.contains(&self.device) && m.chain.as_ref().is_none_or(|c| !c.spans.contains_key(&self.device)),
             recoverable: m.chain.as_ref().is_some_and(|c| !c.spans.contains_key(&self.device)) && now.saturating_sub(m.witnessed) >= RESET_DELAY_MS,
             now,
             floor,
@@ -222,6 +224,7 @@ impl Server for Conn {
         let mut s = self.srv.0.lock().unwrap();
         s.settle(&self.ctx);
         let ctx = self.ctx.clone();
+        let now = s.now;
         let me = self.device;
         let m = s.member(&ctx);
         let Some(chain) = m.chain.as_ref() else { return Err(refused("no_log")) };
@@ -270,13 +273,14 @@ impl Server for Conn {
         }
         if next.roster().is_empty() {
             // The last device left: nothing can read what is kept any more, so all of it goes (no log again).
-            let mut revoked = std::mem::take(&mut m.revoked);
-    if let Some(old) = &m.chain {
-        revoked.extend(old.spans.keys().filter(|id| !old.is_member(id)).copied());
-    }
-    *m = Member { revoked, codes: std::mem::take(&mut m.codes), counter: m.counter, ..Member::default() };
+            let revoked = std::mem::take(&mut m.revoked);
+            *m = Member { revoked, codes: std::mem::take(&mut m.codes), counter: m.counter, ..Member::default() };
             return Ok(());
         }
+        if last.op == Op::Remove {
+            m.revoked.insert(last.subject);
+        }
+        m.witnessed = now;
         m.entries.extend(entries.iter().cloned());
         m.envelopes.retain(|e| !want.contains(&e.to) || e.epoch > next.epoch());
         m.envelopes.extend(envelopes.iter().cloned());

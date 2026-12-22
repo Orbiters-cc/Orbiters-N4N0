@@ -72,6 +72,7 @@ try:
     (capture/'thumbnail-picture-v2.qoi').write_bytes(image)
     start('Desk')
     start('Laptop')
+    wait_for('both control folders ready',lambda:all((root/n/'ctl').is_dir() for n in ('Desk','Laptop')))
     wait_for('automatic membership and direct link',lambda: any('direct' in (d['path'] or '') for d in ctl('Laptop','devices')['devices']))
     wait_for('all three media kinds indexed',lambda:ctl('Laptop','pictures')['others']==3)
     tiles=ctl('Laptop','pictures')['tiles']

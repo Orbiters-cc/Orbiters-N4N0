@@ -219,7 +219,17 @@ pub fn locate_of(template: &Gray, region: &Gray, of: usize) -> Option<([f32; 2],
     let (t2, r2) = (t1.half(), r1.half());
     // Coarse: everywhere, when the template is still large enough at a quarter.
     let (mut x, mut y) = if t2.w >= 4 && t2.h >= 3 {
-        let places = if of > 1 { best_of(&t2, &r2, of) } else { best(&t2, &r2, 0, i32::MAX, 0, i32::MAX).into_iter().collect() };
+        let places = if of > 1 && t2.w >= 16 && t2.h >= 8 {
+            // Large enough for an eighth, a sixteenth of the work: the best few of those go on.
+            let mut few: Vec<_> = best_of(&t2.half(), &r2.half(), of).into_iter().filter_map(|(x, y, _)| best(&t2, &r2, 2 * x - 2, 2 * x + 2, 2 * y - 2, 2 * y + 2)).collect();
+            few.sort_by(|a, b| b.2.total_cmp(&a.2));
+            few.truncate(of / 4);
+            few
+        } else if of > 1 {
+            best_of(&t2, &r2, of)
+        } else {
+            best(&t2, &r2, 0, i32::MAX, 0, i32::MAX).into_iter().collect()
+        };
         let closer = places.into_iter().filter_map(|(x, y, _)| best(&t1, &r1, 2 * x - 2, 2 * x + 2, 2 * y - 2, 2 * y + 2));
         let (x, y, _) = closer.reduce(|a, b| if b.2 > a.2 { b } else { a })?;
         (2 * x, 2 * y)

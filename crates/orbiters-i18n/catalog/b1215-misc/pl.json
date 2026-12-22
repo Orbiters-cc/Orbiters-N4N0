@@ -25,7 +25,7 @@
   "database backup folder path directory location": "baza danych kopia folder ścieżka katalog lokalizacja",
   "By hand, with N4N0 closed: copy a backup's files into its history folder.": "Ręcznie, przy zamkniętym N4N0: skopiuj pliki kopii do jego folderu historii.",
   "database restore backup history recover": "baza danych przywróć kopia historia odzyskaj",
-  "dev mode": "tryb deweloperski",
+  "dev mode": "tryb dev",
   "Development environment: the Orbiters server on this computer, not orbiters.cc. Settings › App & updates › About turns it off.": "Środowisko deweloperskie: serwer Orbiters na tym komputerze, nie orbiters.cc. Ustawienia › Aplikacja i aktualizacje › O programie wyłącza to.",
   "Orbiters on Discord": "Orbiters na Discordzie",
   "Card size: {percent} %": "Rozmiar kart: {percent} %",

@@ -10,6 +10,7 @@
 //! A mark costs a clock read and a push under a lock; after [`done`] marks are ignored. Elsewhere than on Windows and
 //! macOS the clock starts at the first mark (`main`), which leaves the loader's own time out.
 
+use crate::locks::*;
 use crate::log_info;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -60,7 +61,7 @@ pub fn stage(stage: &'static str) {
         return;
     }
     let now = SystemTime::now();
-    let mut trace = TRACE.lock().unwrap_or_else(|p| p.into_inner());
+    let mut trace = TRACE.locked();
     let trace = trace.get_or_insert_with(|| Trace { born: process_born().unwrap_or(now), stages: Vec::with_capacity(24), over: false });
     if !trace.over {
         trace.stages.push((stage, now.duration_since(trace.born).unwrap_or_default()));
@@ -69,7 +70,7 @@ pub fn stage(stage: &'static str) {
 
 /// Milliseconds from the process's birth to `stage`, if it was marked.
 pub fn at(stage: &str) -> Option<f64> {
-    let trace = TRACE.lock().unwrap_or_else(|p| p.into_inner());
+    let trace = TRACE.locked();
     trace.as_ref()?.stages.iter().find(|(s, _)| *s == stage).map(|(_, d)| d.as_secs_f64() * 1000.0)
 }
 
@@ -78,7 +79,7 @@ pub fn at(stage: &str) -> Option<f64> {
 pub fn done(role: &'static str, last: &'static str) {
     stage(last);
     let (line, born) = {
-        let mut trace = TRACE.lock().unwrap_or_else(|p| p.into_inner());
+        let mut trace = TRACE.locked();
         let Some(trace) = trace.as_mut() else { return };
         if trace.over {
             return;

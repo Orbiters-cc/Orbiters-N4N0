@@ -3,6 +3,7 @@
 //! the frame it holds from the window's first frame (`1-first-0ms.png`, `2-after-103ms.png`, `3-settled-4012ms.png`). A
 //! developer's switch: nothing happens without it.
 
+use orbiters_core::locks::*;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ const WHEN: [(&str, Duration); 3] = [("first", Duration::ZERO), ("after", Durati
 /// Once a frame of the window, before it is drawn.
 pub fn follow(ctx: &egui::Context) {
     let Some(folder) = std::env::var_os("ORBITERS_START_SHOTS").map(PathBuf::from) else { return };
-    let mut shots = SHOTS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut shots = SHOTS.locked();
     let shots = shots.get_or_insert_with(|| Shots { folder, first: Instant::now(), asked: 0 });
     let Some((label, at)) = WHEN.get(shots.asked).copied() else { return };
     let since = shots.first.elapsed();

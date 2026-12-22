@@ -1,5 +1,6 @@
 //! Windows Graphics Capture (`Capture`, `Looker`) and the process-wide shared Direct3D 11 device (`Gpu`).
 
+use orbiters_core::locks::*;
 use super::{is_vrchat_window, Around};
 use super::super::detect::{self, Part};
 use egui::Vec2;
@@ -71,7 +72,7 @@ static SHARED_GPU: Mutex<Option<SharedGpu>> = Mutex::new(None);
 impl Gpu {
     /// Returns the process-wide shared D3D11 device (recreating it transparently if the device was removed/reset).
     pub(in crate::overlay::orbit) fn new() -> Result<Self, String> {
-        let mut slot = SHARED_GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = SHARED_GPU.locked();
         if let Some(existing) = slot.as_ref() {
             // SAFETY: plain D3D11 health check on a live device.
             if unsafe { existing.0.device.GetDeviceRemovedReason() }.is_ok() {
@@ -122,7 +123,7 @@ impl Gpu {
 
     /// Clears the cached shared device after a device-lost/capture failure so the next caller recreates it cleanly.
     pub(super) fn reset_shared() {
-        let mut slot = SHARED_GPU.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut slot = SHARED_GPU.locked();
         *slot = None;
     }
 
@@ -359,7 +360,7 @@ impl Looker {
                 loop {
                     let ask = {
                         let (lock, cvar) = &*shared;
-                        let mut guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let mut guard = lock.locked();
                         loop {
                             if guard.stop {
                                 return;
@@ -373,7 +374,7 @@ impl Looker {
                                     g.trim();
                                 }
                             }
-                            guard = cvar.wait(guard).unwrap_or_else(std::sync::PoisonError::into_inner);
+                            guard = cvar.wait_locked(guard);
                         }
                     };
                     if capture.as_ref().is_none_or(|(w, _)| *w != ask.window) {
@@ -393,7 +394,7 @@ impl Looker {
                             gpu = None;
                             Gpu::reset_shared();
                             let (lock, cvar) = &*shared;
-                            let guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let guard = lock.locked();
                             if !guard.stop {
                                 let _ = cvar.wait_timeout(guard, Duration::from_millis(100));
                             }
@@ -416,7 +417,7 @@ impl Looker {
                     if !menus && !camera {
                         let wait = menus_wait.min(camera_wait).min(Duration::from_millis(200));
                         let (lock, cvar) = &*shared;
-                        let guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let guard = lock.locked();
                         if !guard.stop && guard.ask == Some(ask) {
                             let _ = cvar.wait_timeout(guard, wait);
                         }
@@ -429,7 +430,7 @@ impl Looker {
                     let Some(looked) = looked else {
                         // No new frame yet: wait briefly on the condvar so a stop/ask-change wakes immediately.
                         let (lock, cvar) = &*shared;
-                        let guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let guard = lock.locked();
                         if !guard.stop && guard.ask == Some(ask) {
                             let _ = cvar.wait_timeout(guard, Duration::from_millis(4));
                         }
@@ -453,7 +454,7 @@ impl Looker {
     /// What to look for from now on; `None`: nothing, and the capture goes immediately.
     pub(super) fn ask(&self, ask: Option<Ask>) {
         let (lock, cvar) = &*self.state;
-        let mut guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = lock.locked();
         if guard.ask != ask {
             guard.ask = ask;
             cvar.notify_one();
@@ -470,7 +471,7 @@ impl Drop for Looker {
     fn drop(&mut self) {
         let (lock, cvar) = &*self.state;
         {
-            let mut guard = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = lock.locked();
             guard.stop = true;
             guard.ask = None;
             cvar.notify_one();

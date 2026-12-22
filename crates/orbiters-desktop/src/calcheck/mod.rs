@@ -23,6 +23,7 @@ pub mod motions;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod score;
 
+use orbiters_core::locks::*;
 use orbiters_openvr::Matrix34;
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -771,7 +772,7 @@ pub fn begin(chain: Chain) -> Result<PathBuf, String> {
 
 /// [`begin`] into `dir`, for `length`, at most `most_bytes` (tests).
 pub fn begin_in(dir: &Path, length: Duration, most_bytes: u64, chain: Chain) -> Result<PathBuf, String> {
-    let mut session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let mut session = SESSION.locked();
     if let Some(s) = session.as_ref() {
         return Ok(s.path.clone());
     }
@@ -813,7 +814,7 @@ pub fn end_and_wait(why: Ended) {
 fn close(why: Ended) -> Option<std::thread::JoinHandle<()>> {
     RECORDING.store(false, Ordering::Relaxed);
     OPEN.store(false, Ordering::Relaxed);
-    let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+    let mut s = SESSION.locked().take()?;
     // The queue may be full: the end waits for room rather than be lost (the writer drains it within its next wake).
     let _ = s.tx.send(Msg::End(why));
     drop(s.tx);
@@ -827,14 +828,14 @@ pub fn tick() -> Option<f32> {
     }
     if !on() {
         // The writer may have ended it (its size): the session is closed here.
-        let ended = SESSION.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let ended = SESSION.locked().is_some();
         if ended {
             end(Ended::Size);
         }
         return None;
     }
     let due = {
-        let session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+        let session = SESSION.locked();
         session.as_ref().map(|s| (s.length.saturating_sub(s.began.elapsed())).as_secs_f32())
     };
     match due {
@@ -849,7 +850,7 @@ pub fn tick() -> Option<f32> {
 /// The file of the recording under way.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn recording_path() -> Option<PathBuf> {
-    SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.path.clone())
+    SESSION.locked().as_ref().map(|s| s.path.clone())
 }
 
 /// Seconds since the recording began, if one runs.
@@ -871,7 +872,7 @@ pub fn settings_when_finished(done: &Finished) -> serde_json::Value {
 }
 
 pub fn elapsed() -> Option<f32> {
-    SESSION.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.began.elapsed().as_secs_f32())
+    SESSION.locked().as_ref().map(|s| s.began.elapsed().as_secs_f32())
 }
 
 /// The recording that ended since the last call, once.
@@ -879,7 +880,7 @@ pub fn take_finished() -> Option<Finished> {
     if !FINISHED_READY.swap(false, Ordering::Relaxed) {
         return None;
     }
-    FINISHED.lock().unwrap_or_else(|e| e.into_inner()).take()
+    FINISHED.locked().take()
 }
 
 /// Hands a record to the writer: never waits; a full queue drops it (counted).
@@ -887,7 +888,7 @@ pub fn push(rec: Rec) {
     if !on() {
         return;
     }
-    let session = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let session = SESSION.locked();
     if let Some(s) = session.as_ref() {
         if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = s.tx.try_send(Msg::Rec(rec)) {
             DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -981,7 +982,7 @@ fn write_loop(file: std::fs::File, path: PathBuf, head: String, most_bytes: u64,
     }
     let _ = out.write_all(end.as_bytes());
     let _ = out.flush();
-    *FINISHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Finished { path, why, records, bytes: bytes + end.len() as u64, dropped, writer_cpu_ms, wakes });
+    *FINISHED.locked() = Some(Finished { path, why, records, bytes: bytes + end.len() as u64, dropped, writer_cpu_ms, wakes });
     FINISHED_READY.store(true, Ordering::Relaxed);
 }
 

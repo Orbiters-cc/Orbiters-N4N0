@@ -144,6 +144,7 @@ pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::St
             thumbs.insert(hex(&t.entry.id));
         }
     }
+    gallery.stage_made_up_only();
     gallery.stage_extra(local);
     gallery.stage_devices(tiles, view(MirrorView::default()), thumbs);
     gallery.stage_layout(if name == "gallery-devices-grid" { GalleryLayout::Grid } else { GalleryLayout::Rows });

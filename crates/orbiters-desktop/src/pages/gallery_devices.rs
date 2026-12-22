@@ -38,7 +38,7 @@ fn id_of(key: &str) -> Option<&str> {
 /// What a tile of another device says on it, and its progress while it is fetched.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Caption {
-    /// On the picture's corner: where it lives, or why it cannot come (none for a copy here).
+    /// On the picture's corner: where it lives, or why it cannot come, or a downloaded video’s destination.
     pub badge: Option<String>,
     /// The grid card's line under the picture.
     pub line: String,
@@ -253,7 +253,9 @@ impl State {
                 (_, true) => tr!("From {device}", device = name),
                 (_, false) => tr!("From {device} · not kept yet", device = name),
             };
-            return Some(Caption { badge: None, line, glyph: icons::HARD_DRIVE, color: theme::fg_3(), progress: None });
+            // Rows have no text below the picture. Keep the destination visible there too.
+            let badge = (t.entry.kind == Kind::Video).then(|| line.clone());
+            return Some(Caption { badge, line, glyph: icons::HARD_DRIVE, color: theme::fg_2(), progress: None });
         }
         if let Some(f) = fetch {
             if let Some(why) = f.failed {
@@ -469,5 +471,11 @@ mod tests {
         let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("video.mp4".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
         let (opened, share) = state.take_open(&here.entries).unwrap();
         assert!(!share && matches!(opened.local, Some(Local::Video { .. })));
+        state.tiles = here.tiles;
+        for kept in [false, true] {
+            state.tiles.get_mut(&e.key).unwrap().kept = kept;
+            let caption = state.caption(&cx, &e.key).unwrap();
+            assert_eq!(caption.badge.as_deref(), Some(caption.line.as_str()), "the destination must be visible in rows");
+        }
     }
 }

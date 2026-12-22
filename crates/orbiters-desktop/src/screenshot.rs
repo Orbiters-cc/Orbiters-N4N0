@@ -96,6 +96,7 @@ mod b1227_guide;
 mod b1218_link;
 mod b1219_tools;
 mod b1233_tools;
+mod b1233_rows;
 mod b1219_social_player;
 mod b1220_desktop_polish;
 mod b1222_desktop_ux_trim;
@@ -2873,6 +2874,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         "gallery-unlisted-world",
         "gallery-mine",
         "gallery-shared",
+        "gallery-3d",
+        "gallery-3d-empty",
         "gallery-search",
         "gallery-owner",
         "gallery-public",
@@ -3419,6 +3422,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1222_desktop_ux_trim::append(&mut scenarios);
     // Batch 1227 (truth): the calibration check's switch in Settings › In the headset, off with its last file, on, and before any.
     b1227_truth::append(&mut scenarios);
+    // Batch 1233: the tools' list with its icons, the boop emojis over a friend's profile.
+    b1233_rows::append(&mut scenarios);
     // Batch 1229 (measure): the 3D picture timings' switch beside it, off and on.
     b1229_measure::append(&mut scenarios);
     // Second Mac pass of 2026-12-21: Home's Close of the session Home started, in its states.
@@ -3633,7 +3638,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1216_headset::fixture(sc.name)
             .or_else(|| b1219_tools::fixture(sc.name))
             .or_else(|| b1233_tools::fixture(sc.name))
-            .or_else(|| b1220_desktop_polish::fixture(sc.name)),
+            .or_else(|| b1220_desktop_polish::fixture(sc.name))
+            .or_else(|| b1233_rows::fixture(sc.name)),
     );
     b1216_shell::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
@@ -3789,6 +3795,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         vrchat_kept::stage(&mut app, sc.name, f);
         launcher_real::stage(&ctx, &mut app, sc.name, f);
         b1219_tools::stage(&ctx, sc.name, f);
+        b1233_rows::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);

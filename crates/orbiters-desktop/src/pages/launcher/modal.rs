@@ -108,7 +108,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, cloc
         if scrim.clicked() && pointer.is_some_and(|p| !rect.contains(p)) {
             close = true;
         }
-        if !state.mine.writing_bio() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        // (Escape is first of what was opened from it: the boop emojis.)
+        if !state.mine.writing_bio() && !crate::pages::boop_picker::is_open(&ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             close = true;
         }
     }

@@ -56,6 +56,48 @@ pub fn chosen_on(vr: &VrStartSettings, key: &str) -> Option<bool> {
     waiting.or_else(|| vr.chosen.iter().find(|c| c.is(key)).map(|c| c.on))
 }
 
+/// `keys` without `key`.
+pub fn without(keys: &[String], key: &str) -> Vec<String> {
+    keys.iter().filter(|k| !k.eq_ignore_ascii_case(key)).cloned().collect()
+}
+
+/// The ticked applications that ran at some time in one run of SteamVR: one of them that does not run any more was closed,
+/// and Play in VR does not bring it back in that run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ran {
+    /// SteamVR's server: its PID and its start (Unix seconds).
+    pub pid: u32,
+    pub since: u64,
+    /// When N4N0 first looked in this run.
+    pub from: u64,
+    pub keys: Vec<String>,
+}
+
+/// SteamVR starts its applications within about five seconds; N4N0 looking later than this after SteamVR's start may have
+/// missed one that was opened and closed.
+const WATCHED_FROM_THE_START: u64 = 30;
+
+/// `ran` with the applications `up` now, in the run of SteamVR `(pid, since)`.
+pub fn ran_with(ran: Option<&Ran>, (pid, since): (u32, u64), now: u64, up: &[String]) -> Ran {
+    let mut out = ran.filter(|r| (r.pid, r.since) == (pid, since)).cloned().unwrap_or(Ran { pid, since, from: now, keys: Vec::new() });
+    for key in up {
+        if !out.keys.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+            out.keys.push(key.clone());
+        }
+    }
+    out
+}
+
+/// Whether Play in VR may start `key` in the run of SteamVR `(pid, since)`: not when it ran in it (it runs, or the person
+/// closed it), nor when SteamVR started it by itself (`steamvr_started`: its switch was on before SteamVR started) at a
+/// time N4N0 did not look, so that it may have been closed since.
+pub fn may_start(ran: Option<&Ran>, run: (u32, u64), key: &str, steamvr_started: bool) -> bool {
+    let ran = ran.filter(|r| (r.pid, r.since) == run);
+    let watched = ran.is_some_and(|r| r.from <= r.since + WATCHED_FROM_THE_START);
+    !ran.is_some_and(|r| r.keys.iter().any(|k| k.eq_ignore_ascii_case(key))) && (watched || !steamvr_started)
+}
+
 /// SteamVR's switches as read, by application.
 pub type Seen = Vec<(String, bool)>;
 
@@ -71,14 +113,15 @@ pub struct Observed {
 }
 
 /// SteamVR's switches (`apps`, as read now) against the person's choices. `before`: the same switches as read earlier in the
-/// same run of SteamVR.
+/// same run of SteamVR. `itself`: applications that opened a moment ago: one that sets its own switch as it opens
+/// (VRCVideoCacher does, from a setting of its own) is not the person choosing, and the record stands.
 /// - a switch on that N4N0 has no record of is taken as the person's choice;
 /// - a switch that agreed with the record earlier in this run of SteamVR and does not now was changed in SteamVR's own
 ///   settings by the person: the record follows it;
 /// - a tick whose switch is found off otherwise was lost: the tick stays and the switch is put back;
 /// - a switch found on over an "off" is a choice made in SteamVR while N4N0 did not look: taken;
 /// - an application not listed keeps its record untouched.
-pub fn observe(vr: &VrStartSettings, apps: &[SteamVrApp], before: Option<&Seen>) -> Observed {
+pub fn observe(vr: &VrStartSettings, apps: &[SteamVrApp], before: Option<&Seen>, itself: &[String]) -> Observed {
     let mut out = Observed { chosen: vr.chosen.clone(), put_back: Vec::new() };
     for app in apps {
         if vr.steamvr_pending.iter().any(|s| s.key.eq_ignore_ascii_case(&app.key)) {
@@ -91,8 +134,9 @@ pub fn observe(vr: &VrStartSettings, apps: &[SteamVrApp], before: Option<&Seen>)
             continue;
         };
         let was = out.chosen[at].on;
-        let changed_in_steamvr = before.is_some_and(|b| b.iter().any(|(k, on)| k.eq_ignore_ascii_case(&app.key) && *on == was));
-        let on = was && (app.autolaunch || !changed_in_steamvr) || !was && app.autolaunch;
+        let itself = itself.iter().any(|k| k.eq_ignore_ascii_case(&app.key));
+        let changed_in_steamvr = !itself && before.is_some_and(|b| b.iter().any(|(k, on)| k.eq_ignore_ascii_case(&app.key) && *on == was));
+        let on = was && (app.autolaunch || !changed_in_steamvr) || !was && app.autolaunch && !itself;
         if on != app.autolaunch {
             out.put_back.push(Switch { key: app.key.clone(), on });
         }
@@ -108,7 +152,13 @@ impl Observed {
             return;
         }
         now.chosen = self.chosen;
+        // Turned off in SteamVR while N4N0 looked: nothing is left to say about it.
+        now.restored = now.restored.iter().filter(|k| now.chosen.iter().any(|c| c.is(k) && c.on)).cloned().collect();
         for s in self.put_back {
+            if s.on {
+                now.restored = without(&now.restored, &s.key);
+                now.restored.push(s.key.clone());
+            }
             now.steamvr_pending = with_switch(&now.steamvr_pending, &s.key, s.on);
         }
     }
@@ -131,7 +181,7 @@ mod tests {
 
     fn after(vr: &VrStartSettings, apps: &[SteamVrApp], before: Option<&Seen>) -> VrStartSettings {
         let mut now = vr.clone();
-        observe(vr, apps, before).keep(vr, &mut now);
+        observe(vr, apps, before, &[]).keep(vr, &mut now);
         now
     }
 
@@ -142,6 +192,11 @@ mod tests {
         let lost = after(&vr, &[app("a", false), app("b", false)], None);
         assert_eq!(chosen_on(&lost, "a"), Some(true));
         assert_eq!(lost.steamvr_pending, [Switch { key: "a".into(), on: true }]);
+        assert_eq!(lost.restored, ["a"], "said to the person: it may have been turned off in SteamVR");
+        let told = VrStartSettings { steamvr_pending: vec![], ..lost };
+        assert_eq!(after(&told, &[app("a", true)], None).restored, ["a"], "until they answer");
+        let off = after(&told, &[app("a", false)], Some(&seen(&[app("a", true)])));
+        assert_eq!((chosen_on(&off, "a"), off.restored.len(), off.steamvr_pending.len()), (Some(false), 0, 0), "turned off in SteamVR while N4N0 looks: followed");
     }
 
     #[test]
@@ -155,6 +210,17 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_that_sets_its_own_switch_as_it_opens_changes_no_choice() {
+        let mut vr = VrStartSettings { chosen: choose(&[], &app("a", false), false), ..Default::default() };
+        observe(&vr.clone(), &[app("a", true)], Some(&seen(&[app("a", false)])), &["A".into()]).keep(&vr.clone(), &mut vr);
+        assert_eq!((chosen_on(&vr, "a"), vr.restored.len()), (Some(false), 0), "unticked stays unticked");
+        assert_eq!(vr.steamvr_pending, [Switch { key: "a".into(), on: false }]);
+        let mut vr = VrStartSettings { chosen: choose(&[], &app("a", true), true), ..Default::default() };
+        observe(&vr.clone(), &[app("a", false)], Some(&seen(&[app("a", true)])), &["a".into()]).keep(&vr.clone(), &mut vr);
+        assert_eq!(chosen_on(&vr, "a"), Some(true));
+    }
+
+    #[test]
     fn a_tool_not_listed_any_more_keeps_its_tick_and_is_still_due() {
         let vr = after(&VrStartSettings::default(), &[app("a", true), app("b", true)], None);
         let now = after(&vr, &[app("b", true)], None);
@@ -165,9 +231,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_closed_by_hand_is_not_brought_back_in_the_same_run_of_steamvr() {
+        let run = (7, 1000);
+        // Watched from SteamVR's start: "a" came up and was closed since, "late" never came up.
+        let ran = ran_with(None, run, 1010, &[]);
+        assert!(may_start(Some(&ran), run, "late", true), "SteamVR did not start it although its switch was on");
+        let ran = ran_with(Some(&ran), run, 1025, &["a".into()]);
+        let ran = ran_with(Some(&ran), run, 1040, &[]);
+        assert!(!may_start(Some(&ran), run, "A", true) && !may_start(Some(&ran), run, "a", false));
+        assert!(may_start(Some(&ran), run, "late", false));
+        // The next run of SteamVR forgets it.
+        let next = (8, 5000);
+        assert!(may_start(Some(&ran), next, "a", false));
+        assert_eq!(ran_with(Some(&ran), next, 5001, &[]).keys.len(), 0);
+        // N4N0 opened an hour into SteamVR's run: what SteamVR started may have been closed since; what was ticked later was not started.
+        let ran = ran_with(None, run, 4600, &[]);
+        assert!(!may_start(Some(&ran), run, "a", true) && may_start(Some(&ran), run, "a", false));
+        assert!(!may_start(None, run, "a", true));
+    }
+
+    #[test]
     fn a_press_made_while_the_files_were_read_wins() {
         let was = after(&VrStartSettings::default(), &[app("a", true)], None);
-        let found = observe(&was, &[app("a", false)], None);
+        let found = observe(&was, &[app("a", false)], None, &[]);
         let mut now = was.clone();
         now.chosen = choose(&now.chosen, &app("a", true), false);
         now.steamvr_pending = with_switch(&[], "a", false);

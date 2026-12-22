@@ -4,5 +4,6 @@
   "{name} (SteamVR did not answer)": "{name}（SteamVRが応答しませんでした）",
   "{name} (it did not open)": "{name}（開きませんでした）",
   "Not found on this computer, so it does not start. It stays selected for when it is back.": "このパソコンに見つからないため起動しません。戻ったときのために選択は残ります。",
-  "Not found on this computer.": "このパソコンに見つかりません。"
+  "Not found on this computer.": "このパソコンに見つかりません。",
+  "It was off in SteamVR. Orbiters - N4N0 turned it back on, as you selected it here.": "SteamVR でオフになっていました。ここでの選択に合わせて、Orbiters - N4N0 がオンに戻しました。"
 }

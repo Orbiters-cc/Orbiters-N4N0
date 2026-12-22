@@ -4,5 +4,6 @@
   "{name} (SteamVR did not answer)": "{name} (o SteamVR não respondeu)",
   "{name} (it did not open)": "{name} (não abriu)",
   "Not found on this computer, so it does not start. It stays selected for when it is back.": "Não encontrado neste computador, por isso não inicia. Continua selecionado para quando voltar.",
-  "Not found on this computer.": "Não encontrado neste computador."
+  "Not found on this computer.": "Não encontrado neste computador.",
+  "It was off in SteamVR. Orbiters - N4N0 turned it back on, as you selected it here.": "Estava desativado no SteamVR. O Orbiters - N4N0 o ativou de novo, como você selecionou aqui."
 }

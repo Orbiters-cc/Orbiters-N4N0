@@ -93,7 +93,7 @@ pub(super) fn close(started: &Started) {
         .name("vr-start-quit".into()) // i18n: not shown
         .spawn(move || {
             let asked = quit(&started);
-            log_info!("tools: {} asked to quit with VRChat: {asked}", started.bundle.display()); // i18n: not shown (a log's line)
+            log_info!("tools: {} asked to quit with VRChat: {asked}", started.bundle.display(), asked = asked); // i18n: not shown (a log's line)
         })
         .or_log("a thread could not be started");
 }

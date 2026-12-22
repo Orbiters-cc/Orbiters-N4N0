@@ -395,7 +395,7 @@ fn make(o: &mut Offline, plan: Plan, stops: &[Stop], recorded: &[[f32; 3]], (w, 
         done.store(1, Ordering::Relaxed);
         let kept = crate::wallpaper_picture::keep(&part).map_err(|e| anyhow::anyhow!("{e}"));
         let _ = std::fs::remove_file(&part);
-        log_info!("capture background: a still {w}x{h} in {:.2} s", started.elapsed().as_secs_f32());
+        log_info!("capture background: a still {w}x{h} in {:.2} s", started.elapsed().as_secs_f32(), w = w, h = h);
         return kept;
     }
     loop_video(o, plan, &way(stops, recorded), (w, h), &dir, done, total, cancel, started)
@@ -448,7 +448,7 @@ fn loop_video(
     let _ = std::fs::remove_file(&part);
     let took = started.elapsed().as_secs_f32();
     LAST_EACH.store((took * 1e6 / frames.max(1) as f32) as u32, Ordering::Relaxed);
-    log_info!("capture background: {frames} pictures {w}x{h} in {took:.1} s, {:.1} ms a picture drawn", drawing.as_secs_f32() * 1000.0 / frames.max(1) as f32);
+    log_info!("capture background: {frames} pictures {w}x{h} in {took:.1} s, {:.1} ms a picture drawn", drawing.as_secs_f32() * 1000.0 / frames.max(1) as f32, frames = frames, w = w, h = h, took = took);
     kept
 }
 

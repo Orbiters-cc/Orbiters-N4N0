@@ -1666,7 +1666,7 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
     loop {
         let wait = if actor.failures > 0 { TICK.saturating_mul(1 << actor.failures.min(3)).min(RETRY_MOST) } else { TICK };
         let waiting = actor.engine.st.pairings.iter().any(|p| !p.done && !p.broken);
-        let wait = if waiting && actor.failures == 0 { Duration::from_secs(3) } else { wait };
+        let wait = if waiting && actor.failures == 0 { Duration::from_secs(45) } else { wait };
         // A change of the link's status asks for the view only, not a turn (no request to Orbiters).
         let mut view_only = true;
         match rx.recv_timeout(wait) {

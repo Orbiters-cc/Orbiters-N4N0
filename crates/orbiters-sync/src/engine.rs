@@ -1291,14 +1291,26 @@ impl Engine {
             }
             let Some(s) = sessions.iter().find(|s| s.id == p.sid) else {
                 // Not listed any more (older than the server's window): past its time it is over here too (S11).
-                if p.began > 0 && t.saturating_sub(p.began) > PAIRING_MS * 3 {
-                    self.break_pairing(srv, i, now);
+                if t.saturating_sub(p.began) >= PAIRING_MS {
+                    if p.role == Role::New && p.approver.is_none() {
+                        self.st.pairings[i].broken = true;
+                        self.persist()?;
+                    } else {
+                        self.break_pairing(srv, i, now);
+                    }
                 }
                 continue;
             };
             if s.state == PairState::Done {
                 // Finished (perhaps while this device was away or its answer lost): the log says the rest.
                 self.st.pairings[i].done = p.role == Role::Approver || self.st.pairings[i].done;
+                continue;
+            }
+            // No member was online to answer. Retire this offer without charging
+            // the failure budget or sending a cancellation for an expired request.
+            if s.state == PairState::Expired && p.role == Role::New && p.approver.is_none() && s.approver.is_none() {
+                self.st.pairings[i].broken = true;
+                self.persist()?;
                 continue;
             }
             if matches!(s.state, PairState::Cancelled | PairState::Expired) {

@@ -1540,7 +1540,7 @@ impl Controller {
     }
 
     fn keep_local_sign_out(&self, owner: &str) -> Result<(), String> {
-        if self.view().devices.offered == Some(false) { return Ok(()) }
+        if self.view().devices.offered != Some(true) { return Ok(()) }
         let Some(file) = self.local_sign_out_file(owner) else { return Ok(()) };
         let write = || -> std::io::Result<()> {
             if let Some(parent) = file.parent() {

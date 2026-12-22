@@ -46,6 +46,7 @@ ABSENT = {"SDK: Plain": ("N4N0/Capture/Marks", "N4N0/World", "N4N0/Capture")}
 # The December player avatar (Build & Test, profile 1): N4N0's marks and the hand player; M3 and M2 have no N4N0/Player/Open (their
 # .vrca read 2026-12-20). Not yet worn by this harness: unproven live.
 UNIQUE["SDK: PlayerB1217"] = "N4N0/Player/Open"
+UNIQUE["SDK: B1216 player N4N0"] = "N4N0/Player/Open"
 # Places on the main menu panel in units of its WIDTH from its top-left corner (its height grows by the tooltip bar under it),
 # measured on translate-vr-anchor's 13:55 pictures (auto1..auto3, panel 928 px wide): used only when OCR does not read the
 # target, and never for a tile or Apply.
@@ -565,11 +566,15 @@ def tile_pattern(name):
     return short, "|".join(f"(?:{x})" for x in alts)
 
 
-def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4, until=None, create_time=None):
+def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4, until=None, create_time=None,
+         blind=0, sdk_lower=0.0, tile=None):
     """Puts the avatar `name` ("SDK: <x>") on through the main menu. Raises WearError with what was seen. The caller closes menus
-    (a neutral pass) and verifies with worn()."""
+    (a neutral pass) and verifies with worn(). Known from an earlier turn, each saves a reading (10-20 s): `blind` scrolls down
+    before the list is first read, `sdk_lower` how far under SDK Test Avatars' read name its row takes the click, `tile` what the
+    tile's name reads, where two avatars' names are alike."""
     eye = Eye(call, owner, folder, say, head, quat_head, until)
     short, tile_rx = tile_pattern(name)
+    tile_rx = tile or tile_rx
     sdk_where = lambda u, v: u < 0.3 and 0.25 < v < 0.62   # noqa: E731 (the left column of the Avatars page)
     has_sdk = lambda ls: find(ls, r"SDK\s*Te", where=sdk_where) is not None   # noqa: E731
 
@@ -584,7 +589,7 @@ def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4
         box = rebox(small, box)
         lines = eye.read(small, native, box, "wear-2", has_sdk)
         sdk = find(lines, r"SDK\s*Te", where=sdk_where)
-    rel = (sdk[1], sdk[2]) if sdk else REL["sdk"]
+    rel = (sdk[1], sdk[2] + sdk_lower) if sdk else REL["sdk"]
     say(f"  SDK Test Avatars: {'read ' + repr(sdk[0]) if sdk else 'not read: its place on the panel'} ({rel[0]:.2f}, {rel[1]:.2f})")
     small, native = eye.click(box, rel, "wear-3-sdk", 3.0, tol=18)
     box = rebox(small, box)
@@ -615,6 +620,11 @@ def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4
     has_tile = lambda ls: find(ls, tile_rx, where=in_list) is not None   # noqa: E731
     order = ["down"] * scrolls + ["up"] * (2 * scrolls)
     hit = None
+    if blind:
+        eye.aim(*to_px(box, REL["list"]), box)
+        for _ in range(blind):
+            eye.call(owner, {"action": "input", "device": "right", "input": "stick_y", "value": -1, "duration_s": 0.45})
+            time.sleep(1.3)
     for step in range(len(order) + 1):
         # 2026-12-22 (a launch nearly lost): the laser left on the list by the scroll lay over the middle tile's name, OCR missed it,
         # and the wear scrolled past the avatar it looked for, four times. The right hand goes down and aside before each reading.

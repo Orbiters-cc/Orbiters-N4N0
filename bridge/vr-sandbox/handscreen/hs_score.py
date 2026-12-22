@@ -44,20 +44,30 @@ def screen_box(t, im):
     return tuple(int(v) for v in st[k][:4])
 
 
-def arrivals(t, im, box, cell=8, tol=7.0):
-    """Seconds after the event at which each changed cell of the screen took its final picture for good."""
+SHARES = (0.5, 0.1, 0.02, 0.004)
+
+
+def arrivals(t, im, box, cell=8, tol=12.0):
+    """Seconds after the event from which no more than each of SHARES of the page still differed from its final picture, and how many
+    cells changed. Counted a picture at a time: the world moves behind the clear screen, so each cell flickers now and then (each
+    cell's own last flicker, what this took before, came seconds after the page was there)."""
     x, y, w, h = box
     s = np.stack([cv2.resize(i[y:y + h, x:x + w].astype('float32'), (w // cell, h // cell), interpolation=cv2.INTER_AREA) for i in im])
     t = np.array(t)
-    f = np.median(s[t >= t[-1] - 2.0], axis=0)
-    d = np.abs(s - f).max(axis=3)
-    level = np.maximum(tol, d[t >= t[-1] - 2.0].max(axis=0) * 1.3)
+    end = t >= t[-1] - 2.0
+    d = np.abs(s - np.median(s[end], axis=0)).max(axis=3)
+    level = np.maximum(tol, d[end].max(axis=0) * 1.3)
     changed = d[t < 0].mean(axis=0) > level + 4
-    out, after = [], np.nonzero(t >= 0)[0]
-    for cy, cx in zip(*np.nonzero(changed)):
-        wrong = [k for k in after if d[k, cy, cx] > level[cy, cx]]
-        out.append(0.0 if not wrong else float(t[min(wrong[-1] + 1, len(t) - 1)]))
-    return sorted(out)
+    if changed.sum() <= 20:
+        return None, int(changed.sum())
+    after = np.nonzero(t >= 0)[0]
+    share = (d[after][:, changed] > level[changed]).mean(axis=1)
+    share = np.array([np.median(share[max(0, k - 1):k + 2]) for k in range(len(share))])      # one picture alone is no news
+    out = []
+    for most in SHARES:
+        wrong = np.nonzero(share > most)[0]
+        out.append(0.0 if not len(wrong) else round(float(t[after[min(wrong[-1] + 1, len(after) - 1)]]), 2))
+    return out, int(changed.sum())
 
 
 def still(folder):
@@ -78,6 +88,59 @@ def unlike(a, b, box, cell=16, level=25):
     return int((c > level).sum()), int(c.size), round(float(d.mean()), 2), (round(float(dx), 1), round(float(dy), 1))
 
 
+PAGES = ('home', 'results', 'home-back', 'results-b', 'home-again')
+
+
+def trace_of(out, where):
+    """The app's trace between two sizes of its file (hs_live's notes): rows (seconds, kind, value)."""
+    n, a, b = where
+    f = sorted(out.glob(f'trace-{n}-*.txt'))
+    if not f:
+        return []
+    rows = []
+    for l in f[0].read_bytes()[a:b].decode('utf-8', 'replace').splitlines()[1:-1]:      # its two ends may be cut lines
+        p = l.split()
+        if len(p) == 3:
+            rows.append((int(p[0]) / 1e6, p[1], int(p[2])))
+    return rows
+
+
+def signal(rows, apart=0.004):
+    """SteamVR's frames of VRChat beside what VRChat itself sent once a frame, its contacts' values: (frames told, groups of contact
+    values, how many frames were told between two groups, as counts of 0, 1, 2, 3+)."""
+    f = [t for t, k, _ in rows if k == 'f']
+    c = [t for t, k, _ in rows if k == 'c']
+    groups = [t for i, t in enumerate(c) if i == 0 or t - c[i - 1] > apart]
+    between = [sum(a <= t < b for t in f) for a, b in zip(groups, groups[1:])]
+    return len(f), len(groups), [sum(min(n, 3) == k for n in between) for k in range(4)]
+
+
+def steps(rows):
+    """Between two steps' pointers: the fewest and the median frames told, and the shortest and the median milliseconds."""
+    s = [t for t, k, _ in rows if k == 's']
+    f = [t for t, k, _ in rows if k == 'f']
+    n = sorted(sum(a < t <= b for t in f) for a, b in zip(s, s[1:]))
+    ms = sorted(round(1000 * (b - a)) for a, b in zip(s, s[1:]))
+    return (n[0], n[len(n) // 2], ms[0], ms[len(ms) // 2]) if n else None
+
+
+def traces(out):
+    events = out / 'events-turn.json'
+    lines = []
+    if not events.exists():
+        return lines
+    ev = json.loads(events.read_text(encoding='utf-8'))
+    sig = [e for e in ev if e.get('step') == 'signal']
+    if sig:
+        lines += ['', "| signal: hand swaying | VRChat fps | frames told | groups of contact values | frames between two groups: 0, 1, 2, 3+ |", '|---|---|---|---|---|']
+        lines += [f"| {e['label']} {e['rate']} | {e['vrchat_fps']} | {n} | {g} | {b} |" for e in sig for n, g, b in [signal(trace_of(out, e['trace']))]]
+    got = [(e, steps(trace_of(out, e['trace']))) for e in ev if e.get('step') == 'fill' and e.get('trace')]
+    if any(g for _, g in got):
+        lines += ['', '| steps of | fewest frames apart | median | shortest ms | median ms |', '|---|---|---|---|---|']
+        lines += [f"| {e['label']} {e['rate']} {e['page']} | {g[0]} | {g[1]} | {g[2]} | {g[3]} |" for e, g in got if g]
+    return lines
+
+
 def score(a):
     out = Path(a.out)
     films = {}
@@ -93,21 +156,24 @@ def score(a):
     box = tuple(int(np.median([b[k] for b in boxes])) for k in range(4))
     print('screen box', box, 'of', boxes)
     rows, lines = [], [f'The screen in the film: {box} (film pixels, 1/4 of the eye). Seconds from the event.', '',
-                       '| page | VRChat | app | rep | fps | half | 90 % | 99 % | all | cells | app log |', '|---|---|---|---|---|---|---|---|---|---|---|']
+                       '| page | VRChat | app | rep | fps | half there | 90 % | 98 % | 99.6 % | cells | app log |', '|---|---|---|---|---|---|---|---|---|---|---|']
     for k in sorted(films, key=lambda k: (k[2], k[1], k[0], k[3])):
         m, t, im, f = films[k]
-        v = arrivals(t, im, box)
-        q = [round(v[min(len(v) - 1, int(len(v) * p))], 2) for p in (0.5, 0.9, 0.99, 1.0)] if len(v) > 20 else [None] * 4
-        rows.append({'label': k[0], 'rate': k[1], 'page': k[2], 'rep': k[3], 'fps': m['vrchat_fps'], 't': q, 'cells': len(v)})
+        fps = m['vrchat_fps'] if m.get('rate_ok', True) else f"{m['vrchat_fps']} NOT AT ITS RATE"
+        q, cells = arrivals(t, im, box)
+        q = q or [None] * 4
+        rows.append({'label': k[0], 'rate': k[1], 'page': k[2], 'rep': k[3], 'fps': m['vrchat_fps'], 't': q, 'cells': cells})
         log = '; '.join(re.sub(r'^\S+ ', '', x) for x in m.get('log', []))
-        lines.append(f"| {k[2]} | {k[1]} | {k[0]} | {k[3]} | {m['vrchat_fps']} | {q[0]} | {q[1]} | {q[2]} | {q[3]} | {len(v)} | {log[:400]} |")
-    lines += ['', '| page | compared with the first main picture | cells unlike | mean difference | shift px |', '|---|---|---|---|---|']
+        lines.append(f"| {k[2]} | {k[1]} | {k[0]} | {k[3]} | {fps} | {q[0]} | {q[1]} | {q[2]} | {q[3]} | {cells} | {log[:400]} |")
+    lines += ['', '| page | compared with the first picture of Home, or of the same results | cells unlike | mean difference | shift px |', '|---|---|---|---|---|']
     pics = {k: still(v[3]) for k, v in films.items()}
-    for page in ('home', 'results'):
-        keys = [k for k in sorted(pics, key=lambda k: (k[0] != 'main', k[1], k[3])) if k[2] == page and pics[k] is not None]
+    # Home is one page whatever came before it, so all of its films are compared with the first; the results by query.
+    for group in (('home', 'home-back', 'home-again'), ('results',), ('results-b',)):
+        keys = [k for k in sorted(pics, key=lambda k: (group.index(k[2]) if k[2] in group else 9, k[0] != 'main', k[1] == '20', k[3])) if k[2] in group and pics[k] is not None]
         for o in keys[1:]:
             n, c, mean, sh = unlike(pics[keys[0]], pics[o], box)
-            lines.append(f'| {page} | {o[0]} {o[1]} rep {o[3]} | {n} of {c} | {mean} | {sh} |')
+            lines.append(f'| {o[2]} | {o[0]} {o[1]} rep {o[3]} | {n} of {c} | {mean} | {sh} |')
+    lines += traces(out)
     (out / 'fill.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
     (out / 'fill.json').write_text(json.dumps(rows, indent=1), encoding='utf-8')
     print('\n'.join(lines))
@@ -115,7 +181,8 @@ def score(a):
     x, y, w, h = box
     pad = 10
     wide = 380
-    for page, moments in (('home', (0.1, 0.3, 0.6, 1.0, 1.5, 2.5, 4.0, 'end')), ('results', (0.3, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0, 'end'))):
+    home, listed = (0.1, 0.3, 0.6, 1.0, 1.5, 2.5, 4.0, 'end'), (1.0, 2.0, 4.0, 6.0, 8.0, 11.0, 14.0, 'end')
+    for page, moments in ((p, listed if p.startswith('results') else home) for p in PAGES):
         for rate in sorted({k[1] for k in films}):
             sheet = []
             for label in ('main', 'branch'):
@@ -135,12 +202,23 @@ def score(a):
             if sheet:
                 cv2.imwrite(str(out / f'sheet-{page}-{rate}.jpg'), np.vstack(sheet), [cv2.IMWRITE_JPEG_QUALITY, 88])
                 print('sheet', out / f'sheet-{page}-{rate}.jpg')
-    for page in ('home', 'results'):       # the final pictures, native, main left and branch right
+    for page in PAGES:       # the final pictures, native, main left and branch right
         for rate in sorted({k[1] for k in films}):
             two = [pics.get((l, rate, page, 1)) for l in ('main', 'branch')]
             if all(p is not None for p in two):
                 X, Y, Wd, Hd = [4 * v for v in (max(0, x - pad), max(0, y - pad), w + 2 * pad, h + 2 * pad)]
                 cv2.imwrite(str(out / f'final-{page}-{rate}.jpg'), np.hstack([p[Y:Y + Hd, X:X + Wd] for p in two]), [cv2.IMWRITE_JPEG_QUALITY, 88])
+    every = [(k, pics[k]) for k in sorted(pics, key=lambda k: (k[0] != 'main', k[1] == '20', PAGES.index(k[2]))) if pics[k] is not None]
+    if every:       # all the final pictures, a cycle a row
+        X, Y, Wd, Hd = [4 * v for v in (max(0, x - pad), max(0, y - pad), w + 2 * pad, h + 2 * pad)]
+        rows_of = {}
+        for k, p in every:
+            c = cv2.convertScaleAbs(cv2.resize(p[Y:Y + Hd, X:X + Wd], (620, int(620 * Hd / Wd)), interpolation=cv2.INTER_AREA), alpha=1.6)
+            cv2.putText(c, f'{k[0]} {k[1]} {k[2]}', (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2, cv2.LINE_AA)
+            rows_of.setdefault((k[0], k[1]), {})[k[2]] = c
+        blank = np.zeros_like(c)
+        cv2.imwrite(str(out / 'final-all.jpg'), np.vstack([np.hstack([v.get(p, blank) for p in PAGES]) for v in rows_of.values()]), [cv2.IMWRITE_JPEG_QUALITY, 88])
+        print('all final pictures', out / 'final-all.jpg')
     for f in sorted((out / 'place').glob('*/meta.json')):
         m, t, im = load_film(f.parent)
         tiles = []
@@ -203,6 +281,19 @@ def self_test(_):
         n = int(re.search(r'branch 20 rep 1 \| (\d+) of', (Path(td) / 'fill.md').read_text()).group(1))
         print('cells unlike with a lost block:', n)
         ok &= 10 <= n <= 60
+    # The trace: VRChat at 20 fps, a frame told 12 ms after its contacts' values, steps two frames apart; then a frame missed.
+    told = [(k / 20 + 0.012, 'f', k) for k in range(100)]
+    sent = [(k / 20 + d / 1e4, 'c', 0) for k in range(100) for d in range(6)]
+    moved = [(k / 10 + 0.013, 's', k % 2) for k in range(50)]
+    ok &= signal(sorted(told + sent)) == (100, 100, [0, 99, 0, 0]) and steps(sorted(told + moved)) == (2, 2, 100, 100)
+    ok &= signal(sorted(told[:50] + told[51:] + sent))[2] == [1, 98, 0, 0]
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / 'trace-1-branch.txt').write_text(''.join(f'{int(t * 1e6)} {k} {v}\n' for t, k, v in sorted(told + sent + moved)))
+        size = (Path(td) / 'trace-1-branch.txt').stat().st_size
+        (Path(td) / 'events-turn.json').write_text(json.dumps([{'step': s, 'label': 'branch', 'rate': '20', 'page': 'home', 'vrchat_fps': 20, 'trace': [1, 0, size]} for s in ('signal', 'fill')]))
+        t = traces(Path(td))
+        print('\n'.join(t))
+        ok &= len(t) == 8 and '| branch 20 home | 2 | 2 | 100 | 100 |' in t
     print('hs_score self-test', 'PASSED' if ok else 'FAILED')
     return 0 if ok else 1
 

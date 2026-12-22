@@ -21,7 +21,8 @@ busy() { tasklist | grep -i -E "^(vrchat|vrserver|vrmonitor|vrcompositor)"; }
 installed() { powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='orbiters-desktop.exe'\" | ? { \$_.ExecutablePath -notmatch 'orbiters-build' } | % { \$_.CommandLine }"; }
 [ -e C:/Users/Enzo/.orbiters-build/STOP ] && { echo "STOP file"; exit 75; }
 [ -e $HS/HOLD ] && { echo "HOLD: $(cat $HS/HOLD)"; exit 1; }
-for e in $MAIN $BRANCH; do [ -f $e ] || { echo "missing $e"; exit 1; }; done
+GPU=$(dirname $HARNESS_DATA)/gpu-load/bin/gpu-lab.exe      # the load that holds VRChat near 20 fps (2026-12-22: missing, a turn measured nothing at 20)
+for e in $MAIN $BRANCH $GPU; do [ -f $e ] || { echo "missing $e"; exit 1; }; done
 if busy; then echo "BUSY: a VR process runs: not started"; exit 9; fi
 if [ $MODE = turn ]; then
   python $PF/turncheck.py --launches 1 --exe "$MAIN" --avatar "$AV" > $T/turncheck.log 2>&1
@@ -63,7 +64,7 @@ B=$((1620 - (SECONDS - T0))); [ $B -gt 1200 ] && B=1200   # 30 minutes in all, p
 say "pre READY, budget $B s"; grep -a "preflight_s\|avatar:" $T/pre.log
 timeout 1330 python $HS/hs_live.py turn --owner $OWNER --out $T --main "$MAIN" --branch "$BRANCH" --budget-s $B 2>&1 | grep -v -i "warn\|\.dll" | tee $T/turn.log
 say "post"
-( cd $PF && python preflight.py post --owner $OWNER --note "handscreen: fill main/branch x full/20, places" > $T/post.log 2>&1 ); tail -3 $T/post.log
+( cd $PF && python preflight.py post --owner $OWNER --note "handscreen: a cycle of pages main/branch x full/20, the frame signal, places" > $T/post.log 2>&1 ); tail -3 $T/post.log
 finish "$(grep -E "^turn (MEASURED|STOPPED)" $T/turn.log | tail -1)"
 grep -q "^turn MEASURED" $T/turn.log || { say "nothing to score"; exit 3; }
 say "scoring"

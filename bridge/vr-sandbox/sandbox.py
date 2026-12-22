@@ -1720,6 +1720,8 @@ class Session:
             env['ORBITERS_VR_SANDBOX_OWNER']=holder['owner'];env['ORBITERS_VR_SANDBOX_LEASE']=holder['token']
             # The test app's logs stay in the sandbox: the person's own Orbiters logs folder is never written by a test build.
             env['ORBITERS_SANDBOX_LOGS']=str(logs);logs.mkdir(parents=True,exist_ok=True)
+            # Its screen's steps beside VRChat's frames, to the microsecond (builds that know it; written anew at each start).
+            env['ORBITERS_SCREEN_TRACE']=str(logs/'n4n0-screen-trace.txt')
             # Its account: a stand-in per turn owner, never the owner's own folders (app_account).
             account,stand_ins=app_account(holder['owner']);env.update(stand_ins)
             with (ROOT/'app-out.log').open('a') as out,(ROOT/'app-err.log').open('a') as err:

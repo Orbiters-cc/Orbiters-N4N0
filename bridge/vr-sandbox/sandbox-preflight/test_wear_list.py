@@ -24,7 +24,7 @@ class Menu:
         return {}
 
 
-def main():
+def main(**known):
     menu = Menu()
     box = (600, 600, 1500, 1200)
     wear.time.sleep = lambda s: None
@@ -47,12 +47,13 @@ def main():
     wear.Eye.read, wear.Eye.click = read, click
     with tempfile.TemporaryDirectory() as d:
         try:
-            wear.wear(menu.call, "t", Path(d), "SDK: PlayerB1217", lambda *a: None, [1, 0, 0, 0], [0, 1, 0], [0, 1, 0], [0, 1.6, 0])
+            wear.wear(menu.call, "t", Path(d), "SDK: PlayerB1217", lambda *a: None, [1, 0, 0, 0], [0, 1, 0], [0, 1, 0], [0, 1.6, 0], **known)
         except wear.WearError as error:
             assert str(error) == "clicked", error
     assert menu.page == 1, menu.page
     assert menu.clicked == (0.4, wear.TILE_TOP), menu.clicked
-    print("wear list PASSED")
+    print("wear list PASSED", known)
 
 
 main()
+main(blind=1, sdk_lower=0.052, tile="PlayerB1217")

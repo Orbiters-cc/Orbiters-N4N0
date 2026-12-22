@@ -457,6 +457,10 @@ impl Service {
         }
         let mut cmd = Command::new(&self.exe);
         cmd.arg("--orbit-desktop").args(self.endpoint.args()).stdin(Stdio::null());
+        // macOS's allocator keeps the large pieces a program frees for its next ones, for as long as it runs: 340 MB of a translation model let go
+        // (measured, `orbiters-translate`'s example `translate_memory`), 19 with this. It is read once, as a program starts.
+        #[cfg(target_os = "macos")]
+        cmd.env("MallocLargeCache", "0");
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

@@ -94,6 +94,7 @@ mod b1229_measure;
 mod mac_b1221_ui2;
 mod b1227_guide;
 mod b1218_link;
+mod capture_3d_window;
 mod b1219_tools;
 mod b1219_social_player;
 mod b1220_desktop_polish;
@@ -319,6 +320,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("editor-3d-live") {
         return editor::three_d_live(&mut Offscreen::new()?, &out, &settings, scale);
+    }
+    if only.as_deref() == Some("capture-3d-window") {
+        return capture_3d_window::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("capture-background") {
         return capture_background::walk(&mut Offscreen::new()?, &out, &settings, scale);

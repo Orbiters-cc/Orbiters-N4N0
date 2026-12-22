@@ -389,6 +389,16 @@ impl State {
             || self.requests.is_out()
     }
 
+    /// The window open on an item.
+    pub fn window(&mut self) -> Option<&mut Dialog> {
+        self.dialog.as_mut()
+    }
+
+    /// The window open on an item holds a 3D view.
+    pub fn window_view(&self) -> bool {
+        self.dialog.as_ref().is_some_and(Dialog::has_view)
+    }
+
     /// Whether the gallery holds decoded picture caches or worker threads safe to shed while unseen.
     pub fn has_unseen_cache(&self) -> bool {
         !self.fixture

@@ -529,9 +529,9 @@ impl State {
         self.viewer = Some(super::splats::Viewer::open(ctx, gpu, session, "test".into(), false));
     }
 
-    /// The 3D view is open (on this page or left behind on it).
+    /// The 3D view is open (on this page or left behind on it), or a capture's window holds its own.
     pub fn has_view(&self) -> bool {
-        self.viewer.is_some()
+        self.viewer.is_some() || self.gallery.window_view()
     }
 
     /// The 3D view, left unseen on this page while the window shows another, closes when nothing of it would be lost
@@ -543,7 +543,8 @@ impl State {
             self.viewer = None;
             return true;
         }
-        false
+        // The one in a capture's window: the window opens it again when it shows.
+        self.gallery.window().is_some_and(|d| d.let_go_of_view())
     }
 
     /// Whether the 3D view shows its splats (screenshots).

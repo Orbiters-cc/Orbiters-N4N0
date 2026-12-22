@@ -45,6 +45,20 @@ impl State {
     pub(super) fn enter_once_loaded(&mut self) {
         self.enter = true;
     }
+
+    /// It is open, or opens once the splats are there.
+    pub(super) fn opens(&self) -> bool {
+        self.enter || self.editing.is_some() || self.pending.is_some()
+    }
+
+    /// Closed at once, its layers kept for the next time.
+    pub(super) fn close(&mut self) {
+        self.enter = false;
+        self.pending = None;
+        if let Some(e) = self.editing.take() {
+            self.kept = Some(e.editor.edit().clone());
+        }
+    }
 }
 
 struct Editing {
@@ -259,7 +273,7 @@ pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
     let before = *orbit;
     let typing = ctx.memory(|m| m.focused().is_some());
     if let (Some(resp), Some(s), false) = (&free, &slot, typing) {
-        steer(ui, resp, orbit, s.frame, ((s.frame.height() * ppp) as u32).max(16), false);
+        steer(ui, resp, orbit, s.frame, ((s.frame.height() * ppp) as u32).max(16), false, true);
         if resp.double_clicked() {
             if let Some(view) = l.views.get(v.view) {
                 *orbit = Orbit::from_view(view, l.depth);

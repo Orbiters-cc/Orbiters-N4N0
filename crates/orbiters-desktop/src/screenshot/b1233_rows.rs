@@ -1,5 +1,8 @@
 //! Batch 1233 screenshot scenes (appended to the end of `scenarios`):
 //! - `b1233-tools-list`: Home's Tools row with more programs than fit, the list of them open, each with its icon (or its letter);
+//! - `b1233-profile-faces`: Home's VRChat profiles with their accounts' pictures (yours, a linked one's, a running one's, one not
+//!   known), and how many people are where friends are, in the list;
+//! - `b1233-people-profile`: the same number in a friend's profile;
 //! - `b1233-profile-boop`: the boop emojis opened from a friend's profile, in front of it.
 
 use super::{Page, Scenario};
@@ -54,6 +57,38 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut home = base.clone();
     *home.launcher = super::launcher::data("launcher-where");
     scenarios.push(scene("b1233-tools-list", home));
+    for name in ["b1233-profile-faces", "b1233-people-profile"] {
+        let mut snap = base.clone();
+        let mut data = super::launcher::data("launcher-profiles");
+        if let Some(p) = data.profiles.get_mut(1) {
+            p.running = Some(orbiters_core::launcher::LaunchMode::Desktop);
+        }
+        let icon = data.friends.iter().map(|f| f.look.icon.clone()).filter(|i| !i.is_empty()).last().unwrap_or_default();
+        snap.vrchat_link.accounts = vec![orbiters_core::vrchat_links::Linked {
+            vrchat_id: "usr_00000000-0000-4000-8000-000000000777".into(),
+            display_name: "Sample Alt".into(),
+            image_url: icon,
+            ..Default::default()
+        }];
+        let places: Vec<String> = data
+            .friends
+            .iter()
+            .filter_map(|f| match &f.whereabouts {
+                orbiters_core::launcher::Whereabouts::World(p) => Some(format!("{}:{}", p.world_id, p.instance_id)),
+                _ => None,
+            })
+            .collect();
+        // (One of them stays unknown: nothing is said there.)
+        data.people = places.into_iter().skip(1).step_by(2).zip([12, 34, 5, 61, 2, 18]).collect();
+        if name == "b1233-people-profile" {
+            data.people = data.friends.iter().filter(|f| f.id == NOVA).filter_map(|f| match &f.whereabouts {
+                orbiters_core::launcher::Whereabouts::World(p) => Some((format!("{}:{}", p.world_id, p.instance_id), 12)),
+                _ => None,
+            }).collect();
+        }
+        *snap.launcher = data;
+        scenarios.push(scene(name, snap));
+    }
     let mut profile = base;
     *profile.launcher = super::launcher::data("launcher-modal");
     scenarios.push(scene("b1233-profile-boop", profile));
@@ -65,7 +100,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, snapshot: &c
     }
     match (name, frame) {
         ("b1233-tools-list", 40) => popup::open(ctx, Id::unique("vr-start-more").with("list")),
-        ("b1233-profile-boop", 30) => {
+        ("b1233-profile-boop" | "b1233-people-profile", 30) => {
             app.home_mut().launcher_mut().open_profile(ctx, NOVA, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
         }
         ("b1233-profile-boop", 70) => {

@@ -397,6 +397,9 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
             if !place.region.is_empty() {
                 sub = format!("{sub} · {}", region_tag(&place.region));
             }
+            if let Some(n) = state.people_at(cx.snap, place) {
+                sub = format!("{sub} · {}", orbiters_i18n::tr_n("{count} person", "{count} people", n as u64));
+            }
             let name = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
             (name, sub, state.picture(&place.world_picture), access_icon(place.access))
         }

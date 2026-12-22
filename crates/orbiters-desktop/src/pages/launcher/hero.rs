@@ -289,6 +289,17 @@ fn chip_icon(p: &GameProfile) -> (&'static str, egui::Color32) {
     }
 }
 
+/// A profile's chip: its account's picture when it is known, with how it runs on it; else the icon alone.
+fn chip<'a>(p: &GameProfile, label: &'a str, face: Option<&'a egui::TextureHandle>, next: u32) -> widgets::Chip<'a> {
+    let (glyph, tone) = chip_icon(p);
+    let chip = widgets::Chip::new(label).selected(p.profile == next);
+    match face {
+        Some(_) if p.running.is_none() && p.starting.is_none() => chip.person(face),
+        Some(_) => chip.person(face).icon(glyph).tone(tone),
+        None => chip.icon(glyph).tone(tone),
+    }
+}
+
 /// What a chip says on hover. `busy`: where one VRChat runs at a time, why this profile does not start now.
 fn chip_hint(p: &GameProfile, busy: Option<&'static str>) -> String {
     let whose = if p.assistant { tr("The assistant's VRChat runs on this profile.").to_string() } else { String::new() };
@@ -356,7 +367,8 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
     let caption_w = widgets::text_size(ui, &caption).x + 14.0;
     let new = states::new_profile(&offered);
     let new_label = tr("Another profile");
-    let mut widths: Vec<f32> = offered.iter().map(|p| widgets::Chip::new(&chip_label(p)).icon(chip_icon(p).0).selected(p.profile == next).width(ui)).collect();
+    let faces: Vec<Option<egui::TextureHandle>> = offered.iter().map(|p| state.profile_face(cx.snap, p)).collect();
+    let mut widths: Vec<f32> = offered.iter().zip(&faces).map(|(p, face)| chip(p, &chip_label(p), face.as_ref(), next).width(ui)).collect();
     if new.is_some() {
         widths.push(widgets::Chip::new(new_label).icon(icons::PLUS).width(ui));
     }
@@ -419,8 +431,7 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
             match offered.get(i) {
                 Some(p) => {
                     let label = chip_label(p);
-                    let (glyph, tone) = chip_icon(p);
-                    let chip = widgets::Chip::new(&label).icon(glyph).tone(tone).selected(p.profile == next).removable(chip_goes(p, next)).id_salt(("launcher-profile", p.profile));
+                    let chip = chip(p, &label, faces[i].as_ref(), next).removable(chip_goes(p, next)).id_salt(("launcher-profile", p.profile));
                     let got = chip.show_at(ui, r);
                     if got.pressed {
                         state.chosen_profile = Some(p.profile);

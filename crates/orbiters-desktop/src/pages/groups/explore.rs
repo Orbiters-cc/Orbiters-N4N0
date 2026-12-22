@@ -8,9 +8,15 @@
 //! - A press on a node opens its details on the right: what it is, which friends are in it, the time spent, and Join or
 //!   Request to join as VRChat allows.
 //!
+//! - **2D or 3D** (batch 1233, row 26): the same graph in the plane or in space ([`space`]), as chosen beside the views and
+//!   remembered (`Settings::groups_graph_3d`).
+//!
 //! The graph is what the service kept (`controller::groups::explore`): the friends read so far, said so ("237 of 1,104
 //! friends read"). It is built and settled on a thread of its own, eased into place once, and then still: nothing is drawn
 //! again until something changes or the person moves it.
+mod space;
+mod space_gpu;
+
 use super::{failure_text, Kind, State};
 use crate::controller::groups::{Failure, Reply, Request};
 use crate::pages::Cx;
@@ -61,7 +67,11 @@ fn community_color(c: u32) -> Color32 {
 struct Shown {
     input: Arc<Input>,
     graph: Graph,
+    /// Places in the plane and in space: empty until that one was shown.
     pos: Vec<[f32; 2]>,
+    pos3: Vec<gx::space::P3>,
+    /// In space: what of it is what.
+    solid: space::Body,
     /// Each node's neighbours (node indexes).
     near: Vec<Vec<u32>>,
     max: f32,
@@ -69,6 +79,7 @@ struct Shown {
     label_floor: f32,
     /// Where each node was before the last rebuild, and when the ease began.
     from: Option<(Vec<[f32; 2]>, f64)>,
+    from3: Option<(Vec<gx::space::P3>, f64)>,
 }
 
 struct Built {
@@ -77,6 +88,7 @@ struct Built {
     input: Arc<Input>,
     graph: Graph,
     pos: Vec<[f32; 2]>,
+    pos3: Vec<gx::space::P3>,
 }
 
 /// What the details pane knows of a group.
@@ -107,6 +119,11 @@ pub(crate) struct Explore {
     said: Option<String>,
     /// The screenshot review: made up, built at once, nothing asked. Said so on the page.
     staged: bool,
+    /// In 3D; `None` until the settings were read.
+    solid: Option<bool>,
+    space: space::Space,
+    /// The account's folder, where the 3D graph's places are kept between openings.
+    folder: Option<std::path::PathBuf>,
     /// The input changed since the graph was built, and when it was built last (the crawl adds friends every few seconds).
     stale: bool,
     rebuilt: f64,
@@ -114,7 +131,7 @@ pub(crate) struct Explore {
 
 impl Default for Explore {
     fn default() -> Self {
-        Self { view: View::Friends, input: None, asked: None, failed: None, shown: None, building: None, serial: 0, center: Vec2::ZERO, zoom: 1.0, fitted: false, selected: None, hover: None, focus: None, details: HashMap::new(), joining: None, said: None, staged: false, stale: false, rebuilt: f64::NEG_INFINITY }
+        Self { view: View::Friends, input: None, asked: None, failed: None, shown: None, building: None, serial: 0, center: Vec2::ZERO, zoom: 1.0, fitted: false, selected: None, hover: None, focus: None, details: HashMap::new(), joining: None, said: None, staged: false, solid: None, space: Default::default(), folder: None, stale: false, rebuilt: f64::NEG_INFINITY }
     }
 }
 
@@ -185,10 +202,28 @@ impl Explore {
             }
             _ => HashMap::new(),
         };
+        let solid = self.solid();
+        // In space the same, and from the last opening when it was not shown yet.
+        let mut start3: HashMap<String, gx::space::P3> = match &self.shown {
+            Some(s) if solid && s.graph.view == view => s.graph.nodes.iter().zip(&s.pos3).map(|(n, p)| (s.input.groups[n.group as usize].id.clone(), *p)).collect(),
+            _ => HashMap::new(),
+        };
+        let folder = self.folder.clone();
         let work = move || {
             let graph = gx::build(&input, view);
-            let pos = gx::layout(&graph, &start);
-            Built { serial, view, input, graph, pos }
+            if !solid {
+                let pos = gx::layout(&graph, &start);
+                return Built { serial, view, input, graph, pos, pos3: Vec::new() };
+            }
+            if let Some(folder) = folder.as_deref().filter(|_| start3.is_empty()) {
+                start3 = space::kept(folder, view);
+            }
+            let by_index: HashMap<u32, gx::space::P3> = graph.nodes.iter().filter_map(|n| Some((n.group, *start3.get(&input.groups[n.group as usize].id)?))).collect();
+            let pos3 = gx::space::layout(&graph, &by_index);
+            if let Some(folder) = folder.as_deref().filter(|_| by_index.len() < graph.nodes.len()) {
+                space::keep(folder, view, graph.nodes.iter().zip(&pos3).map(|(n, p)| (input.groups[n.group as usize].id.clone(), *p)).collect());
+            }
+            Built { serial, view, input, graph, pos: Vec::new(), pos3 }
         };
         if self.staged {
             let built = work();
@@ -206,9 +241,22 @@ impl Explore {
         self.building = Some((serial, rx));
     }
 
-    fn take_built(&mut self, ctx: &egui::Context, b: Built) {
+    fn solid(&self) -> bool {
+        self.solid == Some(true)
+    }
+
+    /// Whether the graph on show has places in the space asked for.
+    fn has_places(&self) -> bool {
+        self.shown.as_ref().is_some_and(|s| if self.solid() { s.pos3.len() } else { s.pos.len() } == s.graph.nodes.len())
+    }
+
+    fn take_built(&mut self, ctx: &egui::Context, mut b: Built) {
         if b.serial != self.serial || b.view != self.view {
             return;
+        }
+        // The other space's places of the very same graph are kept: going back and forth lays nothing out again.
+        if let Some(s) = self.shown.as_mut().filter(|s| s.graph.view == b.view && Arc::ptr_eq(&s.input, &b.input)) {
+            if b.pos.is_empty() { b.pos = std::mem::take(&mut s.pos) } else { b.pos3 = std::mem::take(&mut s.pos3) }
         }
         let n = b.graph.nodes.len();
         let mut near = vec![Vec::new(); n];
@@ -221,13 +269,18 @@ impl Explore {
         radii.sort_by(|a, b| b.total_cmp(a));
         let label_floor = radii.get(14.min(radii.len().saturating_sub(1))).copied().unwrap_or(0.0);
         // From where the same groups were, when the graph was on show already.
-        let from = self.shown.as_ref().filter(|s| s.graph.view == b.view && !self.staged).map(|s| {
+        let from = self.shown.as_ref().filter(|s| s.graph.view == b.view && !self.staged && !b.pos.is_empty()).map(|s| {
             let was: HashMap<&str, [f32; 2]> = s.graph.nodes.iter().zip(&s.pos).map(|(node, p)| (s.input.groups[node.group as usize].id.as_str(), *p)).collect();
             let start: Vec<[f32; 2]> = b.graph.nodes.iter().zip(&b.pos).map(|(node, p)| was.get(b.input.groups[node.group as usize].id.as_str()).copied().unwrap_or(*p)).collect();
             (start, anim::time(ctx))
         });
+        let from3 = self.shown.as_ref().filter(|s| s.graph.view == b.view && !self.staged && !s.pos3.is_empty() && !b.pos3.is_empty()).map(|s| {
+            let was: HashMap<&str, gx::space::P3> = s.graph.nodes.iter().zip(&s.pos3).map(|(node, p)| (s.input.groups[node.group as usize].id.as_str(), *p)).collect();
+            (b.graph.nodes.iter().zip(&b.pos3).map(|(node, p)| was.get(b.input.groups[node.group as usize].id.as_str()).copied().unwrap_or(*p)).collect(), anim::time(ctx))
+        });
+        let solid = space::Body::of(&b.graph, &b.pos3);
         let refit = self.shown.as_ref().is_none_or(|s| s.graph.view != b.view);
-        self.shown = Some(Shown { input: b.input, graph: b.graph, pos: b.pos, near, max, label_floor, from });
+        self.shown = Some(Shown { input: b.input, graph: b.graph, pos: b.pos, pos3: b.pos3, solid, near, max, label_floor, from, from3 });
         self.hover = None;
         if refit {
             self.fitted = false;
@@ -258,8 +311,8 @@ pub(super) fn open(state: &mut State) {
 }
 
 /// The screenshot review's graph: made up (said so on the page), built at once.
-pub(super) fn stage(ctx: &egui::Context, state: &mut State, input: Input, view: View, selected: Option<&str>, found: Option<Found>) {
-    let mut e = Explore { staged: true, view, asked: Some(f64::MAX), ..Default::default() };
+pub(super) fn stage(ctx: &egui::Context, state: &mut State, input: Input, view: View, selected: Option<&str>, found: Option<Found>, solid: bool) {
+    let mut e = Explore { staged: true, solid: Some(solid), view, asked: Some(f64::MAX), ..Default::default() };
     e.answer(ctx, Kind::Explore, Reply::Explore(Box::new(input)));
     e.selected = selected.map(str::to_string);
     if let (Some(id), Some(f)) = (selected, found) {
@@ -296,6 +349,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         return;
     };
     let now = anim::time(&ctx);
+    if e.solid.is_none() {
+        e.solid = Some(cx.snap.settings.groups_graph_3d);
+        e.folder = folder(&scope);
+    }
     // Asked when opened and again now and then while it shows (what the crawl added since).
     let again = if e.input.as_ref().is_some_and(|i| i.crawl.busy()) { ASK_WHILE_READING } else { ASK_AGAIN };
     if !e.staged && !state.held && e.asked.is_none_or(|at| now - at >= again) && !state.jobs.running(&Kind::Explore) {
@@ -332,6 +389,21 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         e.view = view;
         e.selected = None;
         e.rebuild(&ctx);
+    }
+    // In the plane or in space, remembered.
+    let options = [widgets::SegOption::new(false, tr("2D")), widgets::SegOption::new(true, tr("3D"))];
+    let seg_w = widgets::segmented_width(ui, &options, false);
+    let seg = Rect::from_min_size(pos2(seg.left() - 12.0 - seg_w, title_y - 20.0), vec2(seg_w, 40.0));
+    let mut solid = e.solid();
+    if ui.scope_builder(egui::UiBuilder::new().max_rect(seg), |ui| widgets::segmented(ui, "explore-space", &mut solid, &options, false)).inner && solid != e.solid() {
+        e.solid = Some(solid);
+        e.fitted = false;
+        if !e.staged {
+            cx.ctl.patch_settings(serde_json::json!({ "groups_graph_3d": solid }));
+        }
+        if !e.has_places() {
+            e.rebuild(&ctx);
+        }
     }
     // What the graph is of, and how far the crawl is.
     let line = status_line(&e);
@@ -453,7 +525,8 @@ fn legend(ui: &mut Ui, e: &mut Explore, row: Rect) -> f32 {
 fn graph(ui: &mut Ui, cx: &mut Cx, e: &mut Explore, stage: Rect, now: f64) {
     let p = ui.painter_at(stage);
     widgets::frame(&p, stage, theme::CARD_RADIUS, theme::surface());
-    let Some(_) = &e.shown else {
+    let empty = e.shown.as_ref().is_some_and(|s| s.graph.nodes.is_empty());
+    let Some(_) = e.shown.as_ref().filter(|_| empty || e.has_places()) else {
         let text = match (&e.failed, &e.input) {
             (Some(f), _) => failure_text(*f),
             (None, None) => tr("Reading what this computer keeps…").to_string(),
@@ -463,7 +536,6 @@ fn graph(ui: &mut Ui, cx: &mut Cx, e: &mut Explore, stage: Rect, now: f64) {
         widgets::text(&p, stage.center(), Align2::CENTER_CENTER, &Txt::new(text, 14.0).color(theme::fg_3()));
         return;
     };
-    let empty = e.shown.as_ref().is_some_and(|s| s.graph.nodes.is_empty());
     // Nothing read yet while the crawl works: what it does, how far it is and its last steps, in the card's middle
     // (b1216/shell [9]: "0 of 223 friends read" over an empty card looked dead).
     if empty && e.view == View::Friends {
@@ -483,6 +555,10 @@ fn graph(ui: &mut Ui, cx: &mut Cx, e: &mut Explore, stage: Rect, now: f64) {
         };
         let galley = ui.painter().layout(text.to_string(), theme::font(14.0, weight::REGULAR), theme::fg_3(), (stage.width() - 80.0).min(520.0));
         p.galley(stage.center() - galley.size() / 2.0, galley, theme::fg_3());
+        return;
+    }
+    if e.solid() {
+        space::show(ui, e, stage, now);
         return;
     }
     if !e.fitted {
@@ -603,43 +679,11 @@ fn graph(ui: &mut Ui, cx: &mut Cx, e: &mut Explore, stage: Rect, now: f64) {
     // The hovered node's tip: its name and weight.
     if let (Some(i), Some(at)) = (hit, pointer) {
         if Some(i) != selected {
-            let node = &s.graph.nodes[i];
-            let g = &s.input.groups[node.group as usize];
-            let sub = match s.graph.view {
-                View::Friends => orbiters_i18n::tr!("{n} of your friends", n = node.friends.len()),
-                View::Time => duration(node.seconds),
-            };
-            let name = if g.name.is_empty() { tr("Unnamed group").to_string() } else { g.name.clone() };
-            let a = Txt::new(&name, 12.5).weight(weight::SEMIBOLD);
-            let b = Txt::new(&sub, 12.0).color(theme::fg_3());
-            let w = widgets::text_size(ui, &a).x.max(widgets::text_size(ui, &b).x).min(240.0) + 20.0;
-            let mut tip = Rect::from_min_size(at + vec2(12.0, 12.0), vec2(w, 44.0));
-            if tip.right() > stage.right() - 8.0 {
-                tip = tip.translate(vec2(-w - 24.0, 0.0));
-            }
-            if tip.bottom() > stage.bottom() - 8.0 {
-                tip = tip.translate(vec2(0.0, -68.0));
-            }
-            p.rect_filled(tip, 12.0, theme::alpha(theme::ink_800(), 0.96));
-            widgets::text_truncated(&p, pos2(tip.left() + 10.0, tip.top() + 14.0), Align2::LEFT_CENTER, &a, w - 20.0);
-            widgets::text_truncated(&p, pos2(tip.left() + 10.0, tip.top() + 31.0), Align2::LEFT_CENTER, &b, w - 20.0);
+            tip(ui, &p, stage, at, s, i);
         }
     }
     let press = resp.clicked().then_some(hit);
-    // Zoom in, out, fit.
-    let mut zoom_by = None;
-    let mut fit = false;
-    let row = Rect::from_min_size(pos2(stage.right() - 12.0 - 3.0 * 36.0 - 12.0, stage.bottom() - 48.0), vec2(3.0 * 36.0 + 12.0, 36.0));
-    for (k, (glyph, label)) in [(icons::PLUS, mark("Zoom in")), (icons::MINUS, mark("Zoom out")), (icons::CORNERS_OUT, mark("Show all"))].into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(row.left() + k as f32 * 42.0, row.top()), vec2(36.0, 36.0));
-        if widgets::IconButton::new(glyph, label).backdrop(theme::ink_800()).id_salt(("explore-zoom", k)).show_at(ui, r).clicked() {
-            match k {
-                0 => zoom_by = Some(1.4),
-                1 => zoom_by = Some(1.0 / 1.4),
-                _ => fit = true,
-            }
-        }
-    }
+    let (zoom_by, fit) = zoom_row(ui, stage);
     let _ = cx;
     if let Some(f) = zoom_by {
         e.zoom = (e.zoom * f).clamp(MIN_ZOOM, MAX_ZOOM);
@@ -654,6 +698,58 @@ fn graph(ui: &mut Ui, cx: &mut Cx, e: &mut Explore, stage: Rect, now: f64) {
         e.selected = hit.map(|i| s.input.groups[s.graph.nodes[i].group as usize].id.clone());
         e.said = None;
     }
+}
+
+fn name_of(s: &Shown, i: usize) -> String {
+    let g = &s.input.groups[s.graph.nodes[i].group as usize];
+    if g.name.is_empty() { tr("Unnamed group").to_string() } else { g.name.clone() }
+}
+
+/// The pointed at group's tip: its name and weight.
+fn tip(ui: &Ui, p: &egui::Painter, stage: Rect, at: Pos2, s: &Shown, i: usize) {
+    let node = &s.graph.nodes[i];
+    let sub = match s.graph.view {
+        View::Friends => orbiters_i18n::tr!("{n} of your friends", n = node.friends.len()),
+        View::Time => duration(node.seconds),
+    };
+    let name = name_of(s, i);
+    let a = Txt::new(&name, 12.5).weight(weight::SEMIBOLD);
+    let b = Txt::new(&sub, 12.0).color(theme::fg_3());
+    let w = widgets::text_size(ui, &a).x.max(widgets::text_size(ui, &b).x).min(240.0) + 20.0;
+    let mut tip = Rect::from_min_size(at + vec2(12.0, 12.0), vec2(w, 44.0));
+    if tip.right() > stage.right() - 8.0 {
+        tip = tip.translate(vec2(-w - 24.0, 0.0));
+    }
+    if tip.bottom() > stage.bottom() - 8.0 {
+        tip = tip.translate(vec2(0.0, -68.0));
+    }
+    p.rect_filled(tip, 12.0, theme::alpha(theme::ink_800(), 0.96));
+    widgets::text_truncated(&p, pos2(tip.left() + 10.0, tip.top() + 14.0), Align2::LEFT_CENTER, &a, w - 20.0);
+    widgets::text_truncated(&p, pos2(tip.left() + 10.0, tip.top() + 31.0), Align2::LEFT_CENTER, &b, w - 20.0);
+}
+
+/// Zoom in, out and Show all, in the stage's corner: how much nearer, and whether all is to show.
+fn zoom_row(ui: &mut Ui, stage: Rect) -> (Option<f32>, bool) {
+    let mut zoom_by = None;
+    let mut fit = false;
+    let row = Rect::from_min_size(pos2(stage.right() - 12.0 - 3.0 * 36.0 - 12.0, stage.bottom() - 48.0), vec2(3.0 * 36.0 + 12.0, 36.0));
+    for (k, (glyph, label)) in [(icons::PLUS, mark("Zoom in")), (icons::MINUS, mark("Zoom out")), (icons::CORNERS_OUT, mark("Show all"))].into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(row.left() + k as f32 * 42.0, row.top()), vec2(36.0, 36.0));
+        if widgets::IconButton::new(glyph, label).backdrop(theme::ink_800()).id_salt(("explore-zoom", k)).show_at(ui, r).clicked() {
+            match k {
+                0 => zoom_by = Some(1.4),
+                1 => zoom_by = Some(1.0 / 1.4),
+                _ => fit = true,
+            }
+        }
+    }
+    (zoom_by, fit)
+}
+
+/// The account's own folder here, when it has one.
+fn folder(scope: &crate::controller::vrchat_data::Scope) -> Option<std::path::PathBuf> {
+    let (root, account) = (super::kept_root(), scope.account()?);
+    orbiters_core::vrchat_store::there(&root, &account).then(|| account.dir(&root))
 }
 
 /// The selected group's details, Join, and the groups closest to it.

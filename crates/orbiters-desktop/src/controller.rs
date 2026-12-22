@@ -130,6 +130,8 @@ pub struct Controller {
     /// Whose camera the recording under way (or the last one) was started on: what it changed of it goes back there, or
     /// nowhere.
     recording_camera: Mutex<Option<camera_loan::CameraOwner>>,
+    /// The flight that has the camera, with whether it was Flying before it (controller/flying.rs).
+    flight: Mutex<Option<flying::Flight>>,
     /// Bumped (under `capture_start_gate`) by every start of a new recording, a world split's next part excepted: what
     /// belongs to one recording (a scan's flight) checks it is still the current one under the gate (C-2).
     capture_serial: AtomicU64,
@@ -367,6 +369,7 @@ pub(crate) mod streak;
 mod worker_retry;
 mod cleanup;
 mod dolly;
+mod flying;
 pub mod friend_watch;
 pub mod automations;
 pub mod social_notice;
@@ -504,6 +507,7 @@ impl Controller {
             capture_segment: AtomicU64::new(0),
             addon_recording: AtomicU64::new(0),
             recording_camera: Mutex::new(None),
+            flight: Mutex::new(None),
             capture_serial: AtomicU64::new(0),
             worker_incarnation: AtomicU64::new(0),
             worker_retry: Mutex::new(worker_retry::WorkerRetry::default()),

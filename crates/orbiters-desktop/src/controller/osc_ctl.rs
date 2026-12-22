@@ -715,6 +715,9 @@ impl Controller {
             self.flush_osc(&mut osc);
         }
         drop(osc);
+        if camera == Some(true) && !self.osc_action(|c| c.flying_camera_opened()) {
+            self.flying_camera_opened();
+        }
         if let Some(session) = interrupted {
             self.video_indicator(session, 0);
         }

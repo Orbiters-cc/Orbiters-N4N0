@@ -1206,6 +1206,19 @@ impl Overlay<'_> {
 
     /// Shows a D3D11 texture (`ID3D11Texture2D*`, gamma-encoded) on the overlay. Keep it alive while it is shown.
     pub fn set_texture_d3d11(&self, handle: OverlayHandle, texture: *mut c_void) -> Result<(), i32> {
+        // TextureType_DirectX.
+        self.set_texture(handle, texture, 0)
+    }
+
+    /// Shows the D3D11 texture behind `shared` (the older kind of handle, `IDXGIResource::GetSharedHandle`) on the overlay. SteamVR reads
+    /// that texture itself, where of one given by [`Overlay::set_texture_d3d11`] it makes copies in this process and keeps them for as long
+    /// as the process lives: nothing may be drawn into it while it shows, nor in the frames right after.
+    pub fn set_texture_shared(&self, handle: OverlayHandle, shared: *mut c_void) -> Result<(), i32> {
+        // TextureType_DXGISharedHandle.
+        self.set_texture(handle, shared, 5)
+    }
+
+    fn set_texture(&self, handle: OverlayHandle, texture: *mut c_void, kind: i32) -> Result<(), i32> {
         calls::count(calls::Call::Texture);
         #[repr(C)]
         struct Texture {
@@ -1214,8 +1227,8 @@ impl Overlay<'_> {
             color_space: i32,
         }
         type F = unsafe extern "system" fn(u64, *const Texture) -> i32;
-        // TextureType_DirectX = 0, ColorSpace_Gamma = 1.
-        let t = Texture { handle: texture, kind: 0, color_space: 1 };
+        // ColorSpace_Gamma = 1.
+        let t = Texture { handle: texture, kind, color_space: 1 };
         // SAFETY: entry 60 is SetOverlayTexture.
         orbiters_core::frame_progress::submit(|| overlay_result(unsafe { entry::<F>(self.table, 60)(handle, &t) }))
     }

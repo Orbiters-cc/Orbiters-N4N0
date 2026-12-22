@@ -287,7 +287,7 @@ pub fn open_picture(capture: &Capture) -> anyhow::Result<OpenPicture> {
     let left = super::bench::QUEST_LEFT;
     let cameras = stereo::PlayCamera::wide_pair(&views, [left, [-left[1], -left[0], left[2], left[3]]], view::WIDE_MARGIN, quality.wide_per_tan(), 3072);
     renderer.wide_room((cameras[0].width.max(cameras[1].width), cameras[0].height.max(cameras[1].height)), cube.width());
-    let (render_side, handles) = super::interop::RenderSide::new(&device, 12, cube.width())?;
+    let (render_side, handles) = super::interop::RenderSide::new(&device, 6 * view::FACE_TEXTURES, cube.width())?;
     let mut overlay_side = super::interop::OverlaySide::new(luid)?;
     overlay_side.open(&handles)?;
     let targets: Vec<&eframe::wgpu::Texture> = render_side.textures.iter().collect();

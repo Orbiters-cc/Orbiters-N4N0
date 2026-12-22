@@ -81,6 +81,11 @@ impl Default for Pacer {
 }
 
 impl Pacer {
+    /// The compositor's newest frame, as last read.
+    pub fn frame(&self) -> Option<u32> {
+        self.last_frame
+    }
+
     /// Frames oldest first, polled even during a job/hold. Only new late frames overlapping one of our jobs (or
     /// its following two scene frames) escalate, at most once per job. A compositor drop alone has no known cause.
     pub fn observe(&mut self, now: Instant, frames: &[FrameTiming], protect: bool) {

@@ -1053,11 +1053,12 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
                 return; // SteamVR's own list still has it: nothing here could take it off.
             }
             let bin = widgets::IconButton::new(icons::TRASH, label).size(32.0, 16.0).danger().show(ui);
-            if bin.clicked() {
+            let at = bin.rect;
+            if crate::pages::sharing::pressed(bin) {
                 if only_here {
                     tool_uninstall::forget(cx, &read, tool);
                 } else {
-                    tool_uninstall::ask(tool, &read, bin.rect);
+                    tool_uninstall::ask(tool, &read, at);
                 }
             }
         });

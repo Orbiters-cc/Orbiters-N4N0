@@ -34,6 +34,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "camera_links",
         // Batch 1216's favourite headset and programs started with VRChat: what the service does with them.
         "vr_start",
+        // Batch 1233: uninstalling one of them, and VRCVideoCacher's install through Steam.
+        "vr_tool_uninstall",
         // Batch 1222's bottom-right desktop notification cards (pushed by controller, hosted by tray service).
         "desktop_notify"]),
     // What the window and the overlay share.

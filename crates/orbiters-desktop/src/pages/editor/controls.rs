@@ -440,7 +440,7 @@ fn layer(ed: &mut Editor, ui: &mut Ui) {
 }
 
 /// A distance in metres, as the depth blur shows it.
-pub(super) fn distance_text(m: f32) -> String {
+pub(crate) fn distance_text(m: f32) -> String {
     if m >= 0.9 * orbiters_reconstruct::dof::FAR_FOCUS {
         tr("far away").to_string()
     } else if m < 1.0 {

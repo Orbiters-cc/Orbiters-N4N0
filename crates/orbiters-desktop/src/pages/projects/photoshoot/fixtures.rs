@@ -112,6 +112,29 @@ pub(super) fn stage_session(ctx: &egui::Context, project: &Project, avatar: &Ava
             session.preview = Some(make_preview_texture(ctx, "ps-fix-sketch", [241, 237, 228], [29, 53, 87], false, false));
             session.shot_colors = vec![[0.11, 0.21, 0.34], [0.95, 0.93, 0.89]];
         }
+        "projects-thumbshoot-lens" | "projects-thumbshoot-lens-distance" => {
+            // Depth of field on, its focus and lens open under it: the focus dot on the picture, or a distance.
+            let dot = name == "projects-thumbshoot-lens";
+            session.phase = WorkerPhase::Ready { mode: WorkerMode::Attached };
+            state.effects.depth_of_field.on = true;
+            state.effects.depth_of_field.amount = 1.4;
+            state.effects.lens = Some(orbiters_projects::photoshoot::LensDto {
+                focus: if dot { orbiters_projects::photoshoot::FOCUS_POINT } else { orbiters_projects::photoshoot::FOCUS_DISTANCE },
+                point: [0.52, 0.36],
+                distance: 2.4,
+                shape: if dot { 2 } else { 0 },
+                ..Default::default()
+            });
+            session.swatches = make_swatches(ctx, &catalog);
+            session.catalog = Some(catalog);
+            session.state = state.clone();
+            session.saved_state = state;
+            session.style.tab = StyleTab::Effects;
+            session.style.focus = Some(2.4);
+            session.canvas.focus = Some(2.4);
+            session.preview = Some(make_preview_texture(ctx, "ps-fix-lens", [30, 38, 56], [126, 178, 238], false, false));
+            session.shot_colors = vec![[0.49, 0.70, 0.93], [0.12, 0.15, 0.22]];
+        }
         "projects-thumbshoot-text" => {
             session.phase = WorkerPhase::Ready { mode: WorkerMode::Batch };
             state.text.value = "N4N0 V2".into();

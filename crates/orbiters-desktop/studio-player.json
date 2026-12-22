@@ -1,7 +1,7 @@
 {
-  "version": "0.1.1",
-  "file": "orbiters-studio-0.1.1-windows-x64.zip",
-  "bytes": 23800932,
-  "sha256": "ed62c680670cc2c0b8fd7a76ad0af2db7a8a6818f064e2ca2b17c3e6bb0c63f9",
+  "version": "0.1.2",
+  "file": "orbiters-studio-0.1.2-windows-x64.zip",
+  "bytes": 23820931,
+  "sha256": "a29c34f382cf5df901582dfb0e8b4cdbb19ab7d42b46909c8b5d7fa4e97e0f65",
   "unity": "2022.3.22f1"
 }

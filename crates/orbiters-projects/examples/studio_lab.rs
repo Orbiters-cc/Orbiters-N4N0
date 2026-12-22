@@ -160,15 +160,15 @@ fn main() -> anyhow::Result<()> {
         if let Some(preset) = preset.clone() {
             // A framing preset is asked of the route, which frames the avatar itself.
             let at = state.clone();
-            worker.send(WorkerCommand::Render(RenderPayload { seq, width: 1200, height: 900, interactive: false, refit: false, force_blendshapes: true, state: at }));
+            worker.send(WorkerCommand::Render(RenderPayload { seq, width: 1200, height: 900, interactive: false, refit: false, force_blendshapes: true, pixels: String::new(), state: at }));
             let _ = wait(&worker, Duration::from_secs(60), Box::new(|u| matches!(u, WorkerUpdate::Frame { ref meta, .. } if meta.seq == seq && !meta.unsettled)));
             seq += 1;
-            worker.send(WorkerCommand::ApplyPreset(ApplyPresetPayload { seq, preset, width: 1200, height: 900 }));
+            worker.send(WorkerCommand::ApplyPreset(ApplyPresetPayload { seq, preset, width: 1200, height: 900, pixels: String::new() }));
         } else if let Some(kind) = capture.clone() {
             worker.send(WorkerCommand::Capture(CapturePayload { seq, kind, save_to_project: false, keep_arrangement: false, state }));
         } else {
             let (width, height) = if state.ref_sheet_open { (1800, 900) } else { (1200, 900) };
-            worker.send(WorkerCommand::Render(RenderPayload { seq, width, height, interactive: false, refit: false, force_blendshapes: true, state }));
+            worker.send(WorkerCommand::Render(RenderPayload { seq, width, height, interactive: false, refit: false, force_blendshapes: true, pixels: String::new(), state }));
         }
         let path = out.join(format!("{name}.png"));
         let got = wait(&worker, Duration::from_secs(120), Box::new(|u| match u {

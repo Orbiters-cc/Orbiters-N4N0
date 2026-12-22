@@ -59,6 +59,9 @@ pub(crate) fn translate(
     };
     let (labels, others): (Vec<usize>, Vec<usize>) = (0..batch.lines.len()).partition(|&i| english(&batch.lines[i]));
     labelled(model, batch, &labels, each)?;
+    // "Y", "X": a letter alone (a controller's button) says nothing in any language.
+    let (letters, others): (Vec<usize>, Vec<usize>) = others.into_iter().partition(|&i| is_a_letter(&batch.lines[i].text));
+    for i in letters { each(i, batch.lines[i].text.clone()); }
     if others.is_empty() {
         return Ok(());
     }
@@ -143,6 +146,11 @@ fn labelled(model: &mut dyn Translator, batch: &Batch, labels: &[usize], each: &
         each(*i, capital_as(&batch.lines[*i].text, &ways[best]));
     }
     Ok(())
+}
+
+fn is_a_letter(text: &str) -> bool {
+    let text = text.trim();
+    text.chars().count() == 1 && !crate::phrases::is_wide(text)
 }
 
 fn item(text: &str, source: &str) -> Item {

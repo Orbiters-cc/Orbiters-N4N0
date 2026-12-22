@@ -504,3 +504,14 @@ verb	Prefer	Préférer	Preferir	Preferir	を優先
 act	Focus	Mettre au point	Enfocar	Focar	にピントを合わせる
 verb	Revert	Annuler	Revertir	Reverter	を元に戻す
 act	Limit	Limiter	Limitar	Limitar	を制限
+adj	Haptic	haptique/haptique	háptico/háptica	háptico/háptica	触覚
+adj	Colored	coloré/colorée	de color/de color	colorido/colorida	色付きの
+adj	Dominant	dominant/dominante	dominante/dominante	dominante/dominante	利き
+adj	Radial	radial/radiale	radial/radial	radial/radial	放射状
+adj	Medium	moyen/moyenne	mediano/mediana	médio/média	中くらいの
+adj	Subtle	subtil/subtile	sutil/sutil	sutil/sutil	控えめな
+adj	Inner	intérieur/intérieure	interior/interior	interno/interna	内側の
+adj	Outer	extérieur/extérieure	exterior/exterior	externo/externa	外側の
+verb	Identify	Identifier	Identificar	Identificar	を識別
+verb	Pair	Associer	Emparejar	Parear	をペアリング
+verb	Protect	Protéger	Proteger	Proteger	を保護

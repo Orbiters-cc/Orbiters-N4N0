@@ -1587,12 +1587,13 @@ fn a_panel_s_labels_are_all_translated_and_stay_while_the_person_moves() {
 }
 
 /// Where the head is `t` seconds into three minutes in front of a sign, as in the owner's session of batch 1233: it steps aside
-/// and turns all the while (up to 16 degrees a second, so no quiet moment comes), and looks away twice.
+/// and turns all the while (up to 28 degrees a second, never two seconds without a turn past 20 or 10 degrees aside, so that the
+/// ordinary checks never come), and looks away twice.
 fn restless_head(t: f64) -> M34 {
     let t = t as f32;
     // Away: a turn of 70 degrees in 0.7 s, held, and back.
     let away = |from: f32, to: f32| ((t - from) / 0.7).clamp(0.0, 1.0) - ((t - to) / 0.7).clamp(0.0, 1.0);
-    let yaw = 7.0 * (0.8 * t).sin() + 4.0 * (2.1 * t).sin() + 70.0 * (away(60.0, 66.0) + away(120.0, 145.0));
+    let yaw = 8.0 * (1.5 * t).sin() + 5.0 * (3.3 * t).sin() + 70.0 * (away(60.0, 66.0) + away(120.0, 145.0));
     head_at(0.35 * (0.5 * t).sin(), yaw)
 }
 

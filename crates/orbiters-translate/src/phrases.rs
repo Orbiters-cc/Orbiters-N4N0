@@ -464,6 +464,17 @@ fn put_together(text: &str, target: &str, asked: &HashMap<String, Word>) -> Resu
             _ => vec![format!("{doing} {name}")],
         });
     }
+    // "Unblock All". Spanish and French orders with a preposition ("Unirse a") have no such form.
+    if let (true, Some(verb)) = (b == "all", VERBS.get(&a)) {
+        let order = verb.in_language[l];
+        return Ok(match l {
+            _ if l != JA && order.contains(' ') => Vec::new(),
+            FR => vec![format!("tout {}", order.to_lowercase())],
+            ES => vec![format!("{order} todo")],
+            PT => vec![format!("{order} tudo")],
+            _ => vec![format!("すべて{order}")],
+        });
+    }
     if matches!(b.as_str(), "on" | "off") {
         return Ok(switched(&as_thing(word(first, l, asked)?), b == "on", is_plural_english(&a), l));
     }
@@ -590,6 +601,7 @@ mod tests {
         assert_eq!(ways("Zorbla's Cabin", "fr"), ["cabane de Zorbla"]);
         assert_eq!(ways("By: Zorbla", "ja"), ["作：Zorbla"]);
         assert_eq!(ways("Loading Animations", "fr")[1], "Chargement des animations");
+        assert_eq!(ways("Unblock All", "fr"), ["tout débloquer"]);
         assert_eq!(ways("Restart SteamVR", "pt-BR"), ["Reiniciar SteamVR"]);
         assert_eq!(ways("Doors Locked", "fr"), ["portes verrouillés", "portes verrouillées"]);
         assert_eq!(ways("Folder Missing", "es"), ["carpeta que falta"]);

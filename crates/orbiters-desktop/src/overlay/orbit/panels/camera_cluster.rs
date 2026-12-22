@@ -490,7 +490,12 @@ pub fn orb_circle(rect: Rect) -> (Pos2, f32) {
 
 /// A round button's circle by what it is: the Links button has no name under it, its circle is its whole part.
 fn circle_of(rect: Rect, orb: Orb) -> (Pos2, f32) {
-    if matches!(orb, Orb::Links | Orb::Close) { (rect.center(), rect.width().min(rect.height()) / 2.0) } else { orb_circle(rect) }
+    if matches!(orb, Orb::Links | Orb::Close) {
+        return (rect.center(), rect.width().min(rect.height()) / 2.0);
+    }
+    let (c, r) = orb_circle(rect);
+    // As wide as its part: a little smaller, so that its ring is whole.
+    if orb == Orb::FirstPerson { (c, r - 1.5) } else { (c, r) }
 }
 
 /// Where a pressable item of the cluster is drawn: its middle and radius (a round button's circle, a chip's disc). The flight recorder's
@@ -643,7 +648,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             match facts.camera.video_of(first_person) {
                 VideoRecState::Recording => {
                     ring = Some(theme::REC);
-                    (theme::REC, icons::SQUARE, if facts.camera.video_mic {
+                    (theme::REC, icons::SQUARE, if facts.camera.video_mic && !first_person {
                         format!("{} · {}", tr("Mic on"), super::clock(facts.camera.video_seconds as u32))
                     } else { super::clock(facts.camera.video_seconds as u32) })
                 }

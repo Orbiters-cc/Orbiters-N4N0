@@ -117,7 +117,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraVideo if facts.camera.other_video(false).is_some() => (tr("Record video").into(), facts.camera.other_video(false).unwrap_or_default().into()),
         Action::CameraFirstPerson => match (facts.camera.other_video(true), facts.camera.video_of(true)) {
             (Some(why), _) => (tr("Record 1st person video").into(), why.into()),
-            (_, crate::state::VideoRecState::Recording) => (tr("Stop video").into(), tr("Saves your video to your Videos folder.").into()),
+            // The microphone is said here: under this small button only the time has room.
+            (_, crate::state::VideoRecState::Recording) => (if facts.camera.video_mic { format!("{} · {}", tr("Stop video"), tr("Mic on")) } else { tr("Stop video").into() }, tr("Saves your video to your Videos folder.").into()),
             (_, crate::state::VideoRecState::Starting) => (tr("Starting…").into(), tr("Preparing video recording.").into()),
             (_, crate::state::VideoRecState::Stopping) => (tr("Stopping…").into(), tr("Saving your video.").into()),
             (_, crate::state::VideoRecState::Idle) => return caption(Action::RecordView, &Facts { corner: Default::default(), ..facts.clone() }),

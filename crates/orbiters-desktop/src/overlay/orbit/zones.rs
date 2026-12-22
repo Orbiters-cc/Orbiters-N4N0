@@ -196,7 +196,7 @@ pub enum Zone {
     CameraRecord,
     /// Quick `.mp4` video recording button (Windows only, hidden where unsupported).
     CameraVideo,
-    /// "Record 1st person video" (batch 1233): what the player sees, beside Video. Not on a Mac's screen, whose slot is Close's.
+    /// "Record 1st person video" (batch 1233): what the player sees, over Video. Not on a Mac's screen, whose slot is Close's.
     CameraFirstPerson,
     CameraQr,
     /// The camera's Links button (batch 1215): in a headset a small round button up beside the QR code's, an icon alone; on the desktop a
@@ -561,8 +561,9 @@ impl Zone {
             Zone::CameraClose => cluster(302.0, -298.0, 336.0, -264.0),
             Zone::CameraLinkList => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[1] - super::panels::links_picker::VR_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[1]),
             Zone::CameraVideo => cluster(-336.0, -102.0, -226.0, 0.0),
-            // Outward of Video, on its row: the two videos side by side.
-            Zone::CameraFirstPerson => cluster(-450.0, -102.0, -340.0, 0.0),
+            // Over Video, left of the World picture: the cluster stays as wide as it was, or this one alone would step away with the camera
+            // held beside the Quick Menu.
+            Zone::CameraFirstPerson => cluster(-336.0, -190.0, -276.0, -106.0),
             Zone::CameraTranslate => cluster(112.0, -102.0, 222.0, 0.0),
             Zone::CameraFraming => cluster(226.0, -102.0, 336.0, 0.0),
             Zone::CameraFramingPicker => r(-CAMERA_HALF[0], CAMERA_WEB_BAR[1] - super::panels::framing_picker::VR_PICKER_TALL, CAMERA_HALF[0], CAMERA_WEB_BAR[1]),

@@ -5030,6 +5030,7 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
                 ("rest", rest.clone()),
                 ("pointed", Facts { pointed: Some(Action::CameraFirstPerson), ..rest.clone() }),
                 ("recording", Facts { camera: video(true), ..rest.clone() }),
+                ("recording-mic", Facts { pointed: Some(Action::CameraFirstPerson), camera: CameraNow { video_mic: true, ..video(true) }, ..rest.clone() }),
                 ("other", Facts { pointed: Some(Action::CameraFirstPerson), camera: video(false), ..rest.clone() }),
                 ("refused", Facts { note: Some(refused), ..rest.clone() }),
             ] {

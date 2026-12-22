@@ -298,9 +298,8 @@ pub fn playable_format(container: &str, video: &str, audio: &str) -> bool {
         && matches!(audio, "mp4a.40.2" | "mp4a.40.5" | "mp4a.40.29" | "aac")
 }
 
-/// Mac playback is restricted to tests and the local lab until the game
-/// surface and sharing have been checked with an actual avatar.
-pub const SUPPORTED: bool = cfg!(windows);
+/// Window playback only. Game surfaces have their own requirements.
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 
 /// How often the engine's thread looks for a new picture when nothing else wakes it and the video's rate is unknown.
 const TICK: Duration = Duration::from_millis(4);
@@ -840,6 +839,12 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_window_offers_the_avplayer_stream() {
+        assert!(SUPPORTED);
+    }
 
     #[test]
     fn a_stream_that_counts_again_is_shown_from_its_first_picture() {

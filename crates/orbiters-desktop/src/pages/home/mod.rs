@@ -285,10 +285,10 @@ impl State {
             session.poll();
             session.report_viewing(ctl, true);
             #[cfg(target_os = "macos")]
-            session.to_panel(snap.launcher.desktop_game.filter(|_| crate::hand_player::SUPPORTED && snap.n4n0.player && snap.settings.osc.remote.typed.is_none()));
+            session.to_panel(snap.launcher.desktop_game.filter(|_| crate::hand_player::MAC_TRACKED_PICTURE && snap.n4n0.player && snap.settings.osc.remote.typed.is_none()));
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-        if !snap.n4n0.player {
+        if !snap.n4n0.player || (cfg!(target_os = "macos") && !crate::hand_player::MAC_TRACKED_PICTURE) {
             return;
         }
         let orders = match self.player.as_deref() {

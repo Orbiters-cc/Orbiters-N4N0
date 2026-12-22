@@ -34,6 +34,10 @@ use std::time::Instant;
 /// Whether this computer plays the hand player's videos.
 pub const SUPPORTED: bool = orbiters_video::stream::SUPPORTED;
 
+/// Keep the Mac game surface, avatar broadcast and room lighting together
+/// until their alignment and visibility have been checked in the game.
+pub const MAC_TRACKED_PICTURE: bool = false;
+
 /// The tallest picture asked of YouTube: the hand player's screen is a fraction of the view (a 0.6 m screen at 2 m is
 /// about 220 px wide in a headset), and every picture is read back once.
 pub const MAX_HEIGHT: u32 = 720;

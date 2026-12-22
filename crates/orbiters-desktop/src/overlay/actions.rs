@@ -79,10 +79,10 @@ const ACTIONS: &str = r#"{
     { "name": "/actions/small_view/in/stick_right", "type": "vector2" },
     { "name": "/actions/space/in/drag_twice_left", "type": "boolean" },
     { "name": "/actions/space/in/drag_twice_right", "type": "boolean" },
-    { "name": "/actions/space/in/drag_left", "type": "boolean" },
-    { "name": "/actions/space/in/drag_right", "type": "boolean" },
-    { "name": "/actions/space/in/turn_left", "type": "boolean" },
-    { "name": "/actions/space/in/turn_right", "type": "boolean" }
+    { "name": "/actions/space/in/drag_left", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/space/in/drag_right", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/space/in/turn_left", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/space/in/turn_right", "type": "boolean", "requirement": "optional" }
   ],
   "action_sets": [ { "name": "/actions/walk", "usage": "leftright" }, { "name": "/actions/menu", "usage": "leftright" }, { "name": "/actions/avatar", "usage": "leftright" },
     { "name": "/actions/panel", "usage": "leftright" }, { "name": "/actions/orbit", "usage": "leftright" }, { "name": "/actions/orbit_block", "usage": "leftright" },
@@ -1473,7 +1473,7 @@ mod tests {
         let declared = manifest["actions"].as_array().unwrap();
         let actions: std::collections::BTreeMap<_, _> = declared.iter().map(|a| (a["name"].as_str().unwrap(), a["type"].as_str().unwrap())).collect();
         assert_eq!(actions.len(), declared.len(), "action names must be unique");
-        assert_eq!(actions.len(), 38);
+        assert_eq!(actions.len(), 44);
         for hand in ["left", "right"] {
             for (set, click) in [("menu", "press"), ("orbit_block", "trigger")] {
                 assert_eq!(actions[format!("/actions/{set}/in/{click}_{hand}").as_str()], "boolean");
@@ -1486,6 +1486,16 @@ mod tests {
             let sources = value["bindings"]["/actions/grip"]["sources"].as_array().unwrap();
             assert_eq!(sources[1]["path"], "/user/hand/right/input/grip");
             assert_eq!(sources[1]["inputs"]["pull"]["output"], "/actions/grip/in/value_right");
+        }
+        // Every controller drags the space with each grip pressed twice; holds and turns are offered, bound to nothing.
+        for (controller, _, _) in CONTROLLERS {
+            let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();
+            let sources = value["bindings"]["/actions/space"]["sources"].as_array().unwrap();
+            assert_eq!(sources.len(), 2, "{controller}");
+            for (source, hand) in sources.iter().zip(["left", "right"]) {
+                assert_eq!(source["path"], format!("/user/hand/{hand}/input/grip"));
+                assert!(source["inputs"].to_string().contains(&format!("/actions/space/in/drag_twice_{hand}")), "{source}");
+            }
         }
         // Every controller has the floating panel's lasers (each hand's tip) and grips.
         for (controller, _, _) in CONTROLLERS {
@@ -1527,7 +1537,14 @@ mod tests {
             }
         }
         for action in actions.keys() {
-            assert!(bound.contains(*action), "{action} has no default binding on any controller");
+            // Offered in SteamVR's settings and bound to nothing, on purpose: said to be optional there, or SteamVR warns of them.
+            let optional = declared.iter().any(|a| a["name"] == *action && a["requirement"] == "optional");
+            assert_eq!(bound.contains(*action), !optional, "{action}: a default binding on some controller, or said to be optional");
+        }
+        let optional = declared.iter().filter(|a| a["requirement"] == "optional").count();
+        assert_eq!(optional, 4, "only the space's holds and turns");
+        for hand in ["left", "right"] {
+            assert!(!bound.contains(&format!("/actions/space/in/drag_{hand}")) && !bound.contains(&format!("/actions/space/in/turn_{hand}")));
         }
         std::fs::remove_dir_all(dir).ok();
     }

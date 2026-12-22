@@ -29,6 +29,11 @@ fn status(calibration: &Calibration, undo: bool, moved: bool) -> SpaceStatus {
     SpaceStatus { calibration: calibration.clone(), undo, moved: moved.then_some((1.4, 30.0)) }
 }
 
+/// On, not used yet, in one state: what is said of the grip then.
+fn drags(calibration: &Calibration, moved: bool) -> bool {
+    moved || *calibration == Calibration::Ready
+}
+
 fn follows(calibration: &Calibration) -> bool {
     matches!(calibration, Calibration::Following(_))
 }
@@ -43,7 +48,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         snap.steamvr.running = *calibration != Calibration::SteamVrOff;
         snap.steamvr.overlay = snap.steamvr.running;
         snap.steamvr.space = status(calibration, *undo, *moved);
-        snap.settings.vr_space.drag = *moved;
+        snap.settings.vr_space.drag = drags(calibration, *moved);
         snap.settings.vr_space.follow = follows(calibration);
         scene(name, snap, Some(HomeShot { page: MenuPage::Tracking, samples: true }));
     }
@@ -63,7 +68,7 @@ pub(super) fn sheets(out: &Path) -> anyhow::Result<()> {
         };
         let hd = egui::vec2(1920.0, 1080.0);
         for (name, calibration, undo, moved) in &STATES {
-            let space = SpaceFacts { status: status(calibration, *undo, *moved), drag: *moved, follow: follows(calibration), strengths: false };
+            let space = SpaceFacts { status: status(calibration, *undo, *moved), drag: drags(calibration, *moved), follow: follows(calibration), strengths: false };
             orbit::qm_scene(&format!("{name}-sheet-{tag}"), out, hd, &page(false, space), None, Some(Sheet::Tracking))?;
         }
         orbit::qm_scene(&format!("b1233-vr-strengths-sheet-{tag}"), out, hd, &page(true, SpaceFacts::default()), None, Some(Sheet::Tracking))?;

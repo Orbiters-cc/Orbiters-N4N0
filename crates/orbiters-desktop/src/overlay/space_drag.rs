@@ -523,10 +523,12 @@ mod tests {
         let (was, wall) = ([p.seen(0), p.seen(1)], p.room.wall());
         let start = p.m.hands.map(Option::unwrap);
         for i in 1..=60 {
-            let step = level(i as f32 * 0.02, [0.0, 0.0, -0.4], [0.1, 0.1, -0.4]);
+            // As hands move, a little each frame: what it takes to begin is not followed.
+            let gone = 0.1 * i as f32 / 60.0;
+            let step = level(i as f32 * 0.02, [0.0, 0.0, -0.4], [gone, gone, -0.4]);
             p.m.hands = start.map(|h| Some(compose(&step, &h)));
             // The right hand a little higher than a level turn has it.
-            p.m.hands[1].as_mut().unwrap().m[1][3] += 0.03;
+            p.m.hands[1].as_mut().unwrap().m[1][3] += 0.03 * i as f32 / 60.0;
             p.turn();
         }
         for (h, was) in was.into_iter().enumerate() {

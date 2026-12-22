@@ -153,13 +153,13 @@ impl SpaceStatus {
             },
             Calibration::Lined { within_mm } => View { main: again, other: undo, follow: true, ..plain(tr("Lined up"), &within(*within_mm), Art::Lined) },
             Calibration::Following(follow) => {
-                let (title, line, busy) = match follow {
-                    Follow::Looking => (tr("Look around slowly"), tr("Finding the tracker fixed to your headset…").to_string(), true),
-                    Follow::NoneFixed => (tr("Fix a tracker to your headset"), tr("None is on it now. Strap one on firmly, then look around slowly.").to_string(), false),
-                    Follow::Steady { within_mm } => (tr("Kept lined up"), within(*within_mm), false),
-                    Follow::Slipped => (tr("The tracker on your headset moved"), tr("Look around slowly: N4N0 is measuring it again.").to_string(), true),
+                let (title, line, art) = match follow {
+                    Follow::Looking => (tr("Look around slowly"), tr("Finding the tracker fixed to your headset…").to_string(), Art::Headset { busy: true }),
+                    Follow::NoneFixed => (tr("Fix a tracker to your headset"), tr("None is on it now. Strap one on firmly, then look around slowly.").to_string(), Art::BareHeadset),
+                    Follow::Steady { within_mm } => (tr("Kept lined up"), within(*within_mm), Art::Headset { busy: false }),
+                    Follow::Slipped => (tr("The tracker on your headset moved"), tr("Look around slowly: N4N0 is measuring it again.").to_string(), Art::Headset { busy: true }),
                 };
-                View { main: again, other: undo, follow: true, ..plain(title, &line, Art::Headset { busy }) }
+                View { main: again, other: undo, follow: true, ..plain(title, &line, art) }
             }
         })
     }
@@ -184,7 +184,7 @@ impl SpaceStatus {
 impl View {
     /// Its main button is what is to be done now, not only what can be.
     pub fn calls(&self) -> bool {
-        !matches!(self.art, Art::Lined | Art::Headset { .. })
+        !matches!(self.art, Art::Lined | Art::Headset { .. } | Art::BareHeadset)
     }
 }
 
@@ -222,6 +222,8 @@ pub enum Art {
     Lined,
     /// A tracker on a headset.
     Headset { busy: bool },
+    /// A headset, and where a tracker would go on it.
+    BareHeadset,
 }
 
 #[derive(Clone, Copy)]
@@ -314,8 +316,9 @@ pub fn paint_art(p: &Painter, rect: Rect, art: Art, t: f64, inks: Inks) {
             puck(p, c + vec2(r * 0.3, -0.04 * r), s, 0.0, inks.accent, inks.ground, false);
             tick(p, c + vec2(r * 0.66, r * 0.62), r * 0.2, inks);
         }
-        Art::Headset { busy } => {
-            for k in 0..3 {
+        Art::Headset { .. } | Art::BareHeadset => {
+            let (busy, bare) = (art == Art::Headset { busy: true }, art == Art::BareHeadset);
+            for k in (0..3).filter(|_| !bare) {
                 let phase = if busy { ((t * 0.5) as f32 + k as f32 / 3.0).fract() } else { (k as f32 + 0.6) / 3.0 };
                 p.circle_stroke(c + vec2(0.0, -r * 0.34), r * (0.25 + 0.6 * phase), Stroke::new((r * 0.022).max(1.2), inks.accent.gamma_multiply(0.5 * (1.0 - phase))));
             }
@@ -325,8 +328,8 @@ pub fn paint_art(p: &Painter, rect: Rect, art: Art, t: f64, inks: Inks) {
             for side in [-1.0, 1.0] {
                 p.circle_filled(visor.center() + vec2(side * r * 0.28, 0.0), r * 0.13, inks.ground);
             }
-            puck(p, c + vec2(0.0, -r * 0.34), s * 0.8, 0.0, inks.accent, inks.ground, false);
-            if !busy {
+            puck(p, c + vec2(0.0, -r * 0.34), s * 0.8, 0.0, if bare { inks.quiet } else { inks.accent }, inks.ground, bare);
+            if !busy && !bare {
                 tick(p, c + vec2(r * 0.6, r * 0.56), r * 0.2, inks);
             }
         }
@@ -395,6 +398,8 @@ mod tests {
         for held in [Calibration::Ready, Calibration::Failed, Calibration::Lined { within_mm: 3 }, Calibration::Following(Follow::Slipped), Calibration::Following(Follow::NoneFixed), Calibration::Following(Follow::Steady { within_mm: 3 })] {
             let view = at(held).view().unwrap();
             assert_eq!(view.other.map(|o| o.0), Some(Ask::Undo));
+            // The tick is for what is done.
+            assert_eq!(view.art == Art::BareHeadset, view.title == tr("Fix a tracker to your headset"));
             // And can be measured again as it is, without taking it off first.
             assert_eq!(view.main.map(|m| m.0), Some(Ask::Calibrate));
         }

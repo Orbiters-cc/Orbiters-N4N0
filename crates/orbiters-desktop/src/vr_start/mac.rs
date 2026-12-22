@@ -94,10 +94,15 @@ pub(super) fn close(started: &Started) {
         .or_log("a thread could not be started");
 }
 
+/// `process`, when it is among those that run: the same one, not one that took its number since.
+fn still(process: Option<Process>, running: &[Process]) -> Option<Process> {
+    process.filter(|p| running.contains(p))
+}
+
 /// Its own Quit (it may ask to save), not waited for; whether it was asked. An app that ended, or one the person opened again
 /// since, is left alone.
 fn quit(started: &Started) -> bool {
-    let Some(process) = started.process.filter(|p| processes(&started.bundle).contains(p)) else { return false };
+    let Some(process) = still(started.process, &processes(&started.bundle)) else { return false };
     NSRunningApplication::runningApplicationWithProcessIdentifier(process.pid as i32).is_some_and(|app| app.terminate())
 }
 
@@ -175,12 +180,13 @@ mod tests {
         assert!(orbiters_core::vr_start::to_start(&[Path::new("/Applications/OBS.app")], &running).is_empty(), "one that runs is not opened again");
     }
 
-    /// Only what this start opened is quit: this test's own process stands for one that is not it.
+    /// Only what this start opened is quit.
     #[test]
     fn a_process_that_took_the_number_of_one_that_ended_is_not_quit() {
-        let me = std::process::id();
-        let started = Started { bundle: "/Applications/No Such.app".into(), process: Some(Process { pid: me, since: 1 }) };
-        assert!(processes(&started.bundle).is_empty() && !quit(&started));
+        let ours = Process { pid: 412, since: 1_000 };
+        assert_eq!(still(Some(ours), &[Process { pid: 7, since: 10 }, ours]), Some(ours));
+        assert_eq!(still(Some(ours), &[Process { pid: 412, since: 2_000 }]), None, "opened again since, by the person");
+        assert_eq!(still(None, &[ours]), None);
     }
 
     #[test]

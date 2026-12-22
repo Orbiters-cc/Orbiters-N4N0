@@ -1947,8 +1947,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         }
         if orbiters_core::here::HERE.steam_vr {
             let panel_3d = t.menu.worlds.view.active();
-            let wants = t.booster.update(&steamvr, &backend, &snap, frames.fresh(), vrchat_scene, dashboard, panel_3d);
-            t.menu.worlds.view.set_light_for_booster(wants.panels_light);
+            t.booster.update(&steamvr, &backend, &snap, frames.fresh(), vrchat_scene, dashboard, panel_3d);
         }
         let world = &snap.vrchat.world;
         let place = if snap.settings.walk_boost.enabled || t.walk.has_active_state() {

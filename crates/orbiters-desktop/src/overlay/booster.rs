@@ -317,7 +317,6 @@ impl Host {
                 streamer: self.streamer,
                 sharpness: self.shown,
                 answered: self.answered,
-                panel_3d,
             };
             backend.booster_report(report);
         }

@@ -764,7 +764,6 @@ pub static ACTIONS: &[(&str, &str)] = &[
     (mark("FPS booster"), mark("I've put them back")),
     (mark("FPS booster"), mark("Test sharpness anyway")),
     (mark("FPS booster"), mark("Test efficiency mode for programs")),
-    (mark("FPS booster"), mark("Test lighter 3D panels")),
     (mark("FPS booster"), mark("Test 3D pictures waiting")),
     (mark("FPS booster"), mark("Put everything back")),
     (mark("FPS booster"), mark("Open the log folder")),

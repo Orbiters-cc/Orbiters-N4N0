@@ -8,7 +8,7 @@ number is promised.
 |---|---|---|---|
 | Off | Nothing | The frame logger runs; nothing else changes | |
 | Background | Other programs' speed | Limited by the processor, with allowlisted programs using a core or more: compares putting them in **efficiency mode** (Windows' EcoQoS, Task Manager's "Efficiency mode"), A/B/A/B, and keeps that only if real frames rise. Stops preparing shares. Paces Orbiters' panels at 30 a second when the graphics card is short or the limit unknown | Close, suspend or kill anything; change priority classes; touch anything off the list; slow a program that is playing or recording sound; undo a choice someone made by hand |
-| Picture | Sharpness, waiting for 3D pictures | 3D pictures wait until VRChat leaves or the headset is off a minute. Limited by the graphics card: compares `supersampleScale` × 0.85, keeps it only if real frames rise and the card's time really fell; 3D panels go to Light | Lower sharpness when the processor is the limit: it says so instead |
+| Picture | Sharpness, waiting for 3D pictures | 3D pictures wait until VRChat leaves or the headset is off a minute. Limited by the graphics card: compares `supersampleScale` × 0.85, keeps it only if real frames rise and the card's time really fell | Lower sharpness when the processor is the limit: it says so instead |
 | Avatars | How other people look | A list, one item at a time, of VRChat's own settings for the person to change in VRChat. Done compares 30 s before with 30 s after, labelled as what it is | Change any of them itself. Nothing of VRChat's is written |
 
 ## Why efficiency mode and not Below Normal

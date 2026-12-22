@@ -22,8 +22,6 @@ pub struct OverlayReport {
     pub sharpness: Option<(Option<f32>, f32)>,
     /// The last request done, by its number.
     pub answered: u64,
-    /// A 3D panel shows: only then is there anything to test of it.
-    pub panel_3d: bool,
 }
 
 /// All both surfaces show.
@@ -149,7 +147,6 @@ pub fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Programs => tr("Other programs in efficiency mode"),
         Kind::Sharpness => tr("Lower sharpness"),
-        Kind::PanelQuality => tr("Lighter 3D panels"),
         Kind::ReconstructionHold => tr("3D pictures waiting"),
     }
 }
@@ -282,9 +279,6 @@ pub fn changed_now(snap: &Snapshot) -> Vec<String> {
     }
     if wants.stop_preparing {
         out.push(tr("Preparing shares: stopped while VRChat has the scene").to_string());
-    }
-    if wants.panels_light {
-        out.push(tr("3D panels: Light, unless you choose on the panel").to_string());
     }
     if snap.settings.booster.level >= Level::Picture && booster.watching && !wants.release_hold {
         out.push(tr("3D pictures: waiting until you leave VRChat").to_string());

@@ -248,6 +248,26 @@ pub fn link_or_copy_new(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
+/// A complete video can move directly from the app's blob store. Never replace
+/// a file, or fall back to a second copy of a recording on the same disk.
+pub fn move_video(src: &Path, dir: &Dest, name: &str, id: &Id, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+    if fsx::is_link(src) || fsx::hash_file_stop(src, stop)? != Some(*id) {
+        return Err(io::Error::other("invalid video blob")); // i18n: not shown (diagnostic)
+    }
+    for n in 1..10_000 {
+        let leaf = candidate(name, n);
+        if stop() || !commit() {
+            return Err(io::Error::other("no longer current")); // i18n: not shown (diagnostic)
+        }
+        match dir.rename_new(src, &leaf) {
+            Ok(()) => return Ok(dir.join(leaf)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("no free name")) // i18n: not shown (diagnostic)
+}
+
 /// Publishes `src` (a verified blob of the app's, or a copy in its cache) into `dir` (checked by [`safe_dir`]) under a free
 /// name made from `name`, never a partial file under a final name (review B02): the complete file is first made in a
 /// staging folder of its own on `dir`'s volume (a hard link, or a copy looking at `stop` every chunk), its bytes checked
@@ -949,5 +969,22 @@ mod tests {
         let copies = Copies::new(db.clone());
         copies.touch(&[2; 32]);
         assert_eq!(db.lock().query_row("SELECT COUNT(*) FROM copies", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_video_moves_only_after_the_fence_and_never_replaces_a_local_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = safe_dir(root.path(), &["opened"]).unwrap();
+        let src = root.path().join("blob");
+        std::fs::write(&src, b"recording").unwrap();
+        let id = fsx::hash_file(&src).unwrap();
+        let existing = dest.join("song.mp4");
+        std::fs::write(&existing, b"mine").unwrap();
+        assert!(move_video(&src, &dest, "song.mp4", &id, &|| false, &|| false).is_err());
+        assert!(src.exists());
+        let to = move_video(&src, &dest, "song.mp4", &id, &|| false, &|| true).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(existing).unwrap(), b"mine");
+        assert_eq!(std::fs::read(to).unwrap(), b"recording");
     }
 }

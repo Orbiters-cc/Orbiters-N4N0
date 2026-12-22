@@ -199,7 +199,7 @@ impl AccountLink {
 
     /// The other devices' pictures (stream P), after each turn: running while `on` (the setting), fed with the members, their
     /// names and the pointers each published about itself (a pointer about another device is not believed).
-    pub fn pictures_turn(&mut self, engine: &Engine, on: bool, keep_copies: bool, current: crate::device_pictures::Current) {
+    pub fn pictures_turn(&mut self, engine: &Engine, on: bool, keep_copies: bool, current: crate::device_pictures::Current, playing: crate::device_pictures::Current) {
         if !on {
             self.pictures = None;
             self.mirror_sent = None;
@@ -250,6 +250,7 @@ impl AccountLink {
                 data: self.data.clone(),
                 documents: orbiters_core::paths::documents_root(),
                 scan,
+                playing,
                 thumbnailer: Arc::new(crate::device_pictures::AppThumbs),
                 key: orbiters_pictures::at_rest_key(&engine.key().to_bytes()),
                 pointer,

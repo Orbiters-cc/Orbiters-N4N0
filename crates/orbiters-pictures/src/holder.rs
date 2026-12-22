@@ -86,6 +86,11 @@ impl Holder {
         self.index.read().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Later batches only add checked videos. No capture or thumbnail was removed.
+    pub fn add_videos(&self, scanned: Scanned) -> std::io::Result<bool> {
+        self.index.write().unwrap_or_else(|p| p.into_inner()).add_videos(scanned.entries)
+    }
+
     /// Makes the index what a scan found, and reconciles what is served with it: the file lists of captures no longer here
     /// (or changed) go, with their files' hashes and list files; thumbnails of pictures gone go. Whether the index changed.
     pub fn update(&self, scanned: Scanned) -> std::io::Result<bool> {

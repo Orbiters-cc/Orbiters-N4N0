@@ -647,7 +647,7 @@ impl Controller {
 }
 
 /// This thread below normal priority (a pass reads hundreds of megabytes of another app's database).
-pub(super) fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(windows)]
     // SAFETY: the calling thread's own pseudo handle.
     unsafe {

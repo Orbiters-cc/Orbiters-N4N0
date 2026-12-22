@@ -192,10 +192,23 @@ impl LocalIndex {
     /// found any more become removals. Two files with the same bytes are one entry (the first path kept). Whether anything
     /// changed. One transaction: a crash leaves the index before or after.
     pub fn update(&mut self, found: Vec<(Entry, PathBuf)>) -> std::io::Result<bool> {
+        self.apply(found, false)
+    }
+
+    /// Append a small batch without reading or retiring the rest of the library.
+    pub(crate) fn add_videos(&mut self, found: Vec<(Entry, PathBuf)>) -> std::io::Result<bool> {
+        self.apply(found, true)
+    }
+
+    fn apply(&mut self, found: Vec<(Entry, PathBuf)>, append: bool) -> std::io::Result<bool> {
+        let capacity = if append { MAX_ENTRIES.saturating_sub(self.len()) } else { MAX_ENTRIES };
         let mut seen: HashMap<Id, (Entry, String)> = HashMap::with_capacity(found.len());
         for (entry, path) in found {
-            if seen.len() >= MAX_ENTRIES {
+            if seen.len() >= capacity {
                 break;
+            }
+            if append && (entry.kind != Kind::Video || self.contains(&entry.id)) {
+                continue;
             }
             let Some(path) = path.to_str().map(str::to_string) else { continue };
             let entry = entry.bounded();
@@ -206,7 +219,7 @@ impl LocalIndex {
         let tx = conn.unchecked_transaction().map_err(err)?;
         // What is there: kept as it is, changed, or gone (ids only in memory).
         let mut gone: Vec<Id> = Vec::new();
-        {
+        if !append {
             let mut stmt = tx.prepare("SELECT id, data FROM local").map_err(err)?;
             let mut rows = stmt.query([]).map_err(err)?;
             while let Some(r) = rows.next().map_err(err)? {

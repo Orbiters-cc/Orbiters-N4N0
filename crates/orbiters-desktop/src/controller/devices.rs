@@ -772,7 +772,8 @@ impl Actor {
             } else {
                 direct.history.stop();
             }
-            direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current);
+            let ctl = self.ctl.clone();
+            direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current, Arc::new(move || ctl.view().vrchat.running));
             // Serving the pictures needs the roster verified by this turn's sync (B10).
             if let Some(at) = verified {
                 direct.roster_verified(at);

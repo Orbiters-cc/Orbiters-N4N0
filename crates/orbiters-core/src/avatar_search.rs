@@ -184,28 +184,55 @@ pub struct PublicAvatar {
     pub impostor: bool,
 }
 
+/// The platforms an avatar has a build for and its rank on each, by its packages and VRChat's newer `performance`.
+pub fn builds_of(a: &crate::vrchat_api::Avatar) -> (Platforms, Performance) {
+    let mut platforms = Platforms::default();
+    let mut performance = Performance::default();
+    for p in &a.unity_packages {
+        if let Some(platform) = Platform::parse(&p.platform) {
+            platforms.add(platform);
+            if let Some(rank) = p.performance_rating.as_deref().and_then(Rank::parse) {
+                performance.set(platform, Some(rank));
+            }
+        }
+    }
+    for (name, rank) in &a.performance {
+        if let (Some(platform), Some(rank)) = (Platform::parse(name), rank.as_str().and_then(Rank::parse)) {
+            platforms.add(platform);
+            performance.set(platform, Some(rank));
+        }
+    }
+    (platforms, performance)
+}
+
+/// What VRChat's own card of an avatar says: its name, its maker, and what its badges tell.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardFacts {
+    pub name: String,
+    pub author: String,
+    /// It has a build for Android (an impostor VRChat made for it is not one).
+    pub android: bool,
+    /// Its rank on Windows.
+    pub rank: Option<Rank>,
+}
+
+impl CardFacts {
+    pub fn of(a: &crate::vrchat_api::Avatar) -> Self {
+        let android = a.unity_packages.iter().any(|p| {
+            Platform::parse(&p.platform) == Some(Platform::Android) && p.variant.as_deref().is_none_or(|v| v == "standard") && p.impostorizer_version.as_deref().is_none_or(str::is_empty)
+        });
+        Self { name: a.name.trim().to_string(), author: a.author_name.trim().to_string(), android, rank: builds_of(a).1.pc }
+    }
+}
+
 impl PublicAvatar {
     /// A VRChat answer's avatar (`/avatars`, a favourite group), when public: its builds and ranks from its packages.
     pub fn from_vrchat(a: &crate::vrchat_api::Avatar) -> Option<Self> {
         if !is_avatar_id(&a.id) || !a.public() {
             return None;
         }
-        let mut platforms = Platforms::default();
-        let mut performance = Performance::default();
-        for p in &a.unity_packages {
-            if let Some(platform) = Platform::parse(&p.platform) {
-                platforms.add(platform);
-                if let Some(rank) = p.performance_rating.as_deref().and_then(Rank::parse) {
-                    performance.set(platform, Some(rank));
-                }
-            }
-        }
-        for (name, rank) in &a.performance {
-            if let (Some(platform), Some(rank)) = (Platform::parse(name), rank.as_str().and_then(Rank::parse)) {
-                platforms.add(platform);
-                performance.set(platform, Some(rank));
-            }
-        }
+        let (platforms, performance) = builds_of(a);
         let thumbnail = [&a.thumbnail_image_url, &a.image_url].into_iter().find(|u| vrchat_picture(u)).cloned().unwrap_or_default();
         let impostor = a.unity_packages.iter().any(|p| p.variant.as_deref() == Some("impostor") || p.impostorizer_version.as_deref().is_some_and(|v| !v.is_empty()));
         let styles = [&a.styles.primary, &a.styles.secondary].into_iter().filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string()).collect();
@@ -1500,5 +1527,21 @@ mod tests {
         assert_eq!(t3.asked.lock().unwrap().len(), 2, "cache hit avoided extra stem fallback requests");
         assert_eq!(found_cached.avatars.len(), 1);
         assert_eq!(found_cached.avatars[0].author, "Laxy");
+    }
+
+    /// What VRChat's card says of an avatar, its maker's own private one too; an impostor is no Android build of theirs.
+    #[test]
+    fn an_avatars_card_says_its_name_its_maker_and_its_badges() {
+        let facts = |android: serde_json::Value| {
+            let a: crate::vrchat_api::Avatar = serde_json::from_value(serde_json::json!({
+                "id": "avtr_x", "name": " Sample Fox ", "authorName": "Sample Maker", "releaseStatus": "private",
+                "unityPackages": [{"platform": "standalonewindows", "performanceRating": "VeryPoor", "variant": "standard"}, android],
+            }))
+            .unwrap();
+            CardFacts::of(&a)
+        };
+        let card = CardFacts { name: "Sample Fox".into(), author: "Sample Maker".into(), android: true, rank: Some(Rank::VeryPoor) };
+        assert_eq!(facts(serde_json::json!({"platform": "android", "performanceRating": "Poor"})), card);
+        assert_eq!(facts(serde_json::json!({"platform": "android", "variant": "impostor", "impostorizerVersion": "0.17.0"})), CardFacts { android: false, ..card });
     }
 }

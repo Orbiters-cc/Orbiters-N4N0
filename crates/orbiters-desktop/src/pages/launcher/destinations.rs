@@ -638,6 +638,11 @@ pub struct Places {
     pub(super) showing: bool,
     /// A place was just chosen from outside the row (a friend's Select, REQUEST23): Home shows the row (its top).
     pub(super) reveal: bool,
+    /// The place just chosen from outside the row lights up for a moment in Where ([`Places::bring`]): waiting to be in view,
+    /// then since when.
+    light: Option<Option<f64>>,
+    /// Select was pressed on another page's friends list: the window goes to Home (batch 1234).
+    to_home: bool,
     /// A world (`true`: a new instance of it) or an instance chosen on a card of N4N0's chat (batch 1129 I), taken as Where's
     /// destination at Home's next frame, by the same path as a previous instance.
     pub(super) from_n4n0: Option<(super::previous::Visit, bool)>,
@@ -679,6 +684,14 @@ fn same_publication<T: ?Sized>(left: &Option<Arc<T>>, right: &Option<Arc<T>>) ->
         (None, None) => true,
         _ => false,
     }
+}
+
+/// How long a place just chosen stays lit in Where, in seconds ([`light_at`]).
+const LIGHT_FOR: f64 = 2.6;
+
+fn light_at(t: f32) -> f32 {
+    let ease = |x: f32| anim::ease::in_out(x.clamp(0.0, 1.0));
+    ease(t / 0.45).min(1.0 - ease((t - 1.5) / 1.1))
 }
 
 struct Staged {
@@ -774,6 +787,63 @@ impl Places {
     /// Whether Home should bring Where into view (a place was just chosen from the friends list): once.
     pub fn take_reveal(&mut self) -> bool {
         std::mem::take(&mut self.reveal)
+    }
+
+    /// The place chosen comes into view: Home at its top, Where on its card's page, the card lit for a moment (every Select
+    /// that ends in Where: a friend's, History's, an event's, N4N0's chat; batch 1234).
+    pub(super) fn bring(&mut self) {
+        self.reveal = true;
+        self.light = Some(None);
+    }
+
+    /// The window shows Home for what [`Places::bring`] brought, whatever page Select was pressed on. Taken once.
+    pub fn take_to_home(&mut self) -> bool {
+        std::mem::take(&mut self.to_home)
+    }
+
+    pub(super) fn go_to_home(&mut self) {
+        self.to_home = true;
+    }
+
+    /// Screenshots: Select was just pressed for what is chosen.
+    pub fn stand_in_brought(&mut self) {
+        self.bring();
+        self.go_to_home();
+    }
+
+    /// Tests: whether the chosen card is lit or waits to be.
+    #[cfg(test)]
+    pub fn lighting(&self) -> bool {
+        self.light.is_some()
+    }
+
+    /// The row's page with the chosen card, once it is among `keys` and nothing is over the row: its light starts then.
+    fn bring_card(&mut self, keys: &[Suggestion], fit: usize, over: bool, clock: f64) {
+        if self.light != Some(None) {
+            return;
+        }
+        let Some(key) = self.desk.selection().destination().key() else {
+            self.light = None;
+            return;
+        };
+        if let Some(i) = keys.iter().position(|c| c.key == key) {
+            self.page = i / fit.max(1);
+            if !over {
+                // Once the page has slid in.
+                self.light = Some(Some(clock + 0.25));
+            }
+        }
+    }
+
+    /// How lit the chosen card is, 0 to 1: up softly, held, away slowly.
+    fn lit(&mut self, ctx: &egui::Context) -> f32 {
+        let Some(Some(since)) = self.light else { return 0.0 };
+        let t = anim::since(ctx, since, LIGHT_FOR) as f32;
+        if f64::from(t) >= LIGHT_FOR {
+            self.light = None;
+            return 0.0;
+        }
+        light_at(t)
     }
 
     /// Play waits (a new instance being made, an instance being asked about): the Play button of that mode turns.
@@ -1058,6 +1128,8 @@ pub fn row(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
     let extra = if loading { 2.min(fit.saturating_sub(1)) } else { usize::from(cards.len() == 1 && fit > 1) };
     let total = shown_cards.len() + extra;
     let pages = total.div_ceil(fit).max(1);
+    let over = state.modal.is_some() || state.places.previous.is_up();
+    state.places.bring_card(shown_cards, fit, over, clock);
     state.places.page = state.places.page.min(pages - 1);
     // r21: a saved session being restored says so; only a certain "signed out" offers the sign-in.
     let signed_out = cx.snap.vrchat_login.presence() == crate::controller::vrchat_login::Presence::SignedOut;
@@ -1310,6 +1382,12 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
     let p = ui.painter().clone();
     // The card, lifted a little on hover; the accent ring when chosen.
     let fill = theme::mix(theme::surface_soft(), theme::surface_strong(), 0.35 + 0.4 * hover);
+    // Just chosen from outside the row: a glow around it and a wash of the accent, for a moment.
+    let lit = if chosen { state.places.lit(&ctx) } else { 0.0 };
+    let fill = theme::mix(fill, theme::accent(), 0.22 * lit);
+    if lit > 0.01 {
+        paint::shadow(&p, rect, RADIUS, egui::Vec2::ZERO, 26.0, 4.0, theme::alpha(theme::accent(), 0.6 * lit));
+    }
     widgets::frame(&p, rect, RADIUS, fill);
     let pic = Rect::from_min_size(rect.min, vec2(rect.width(), pic_h));
     // The card's own corners at the top (its frame's squircle, b1216/shell [8]: the picture's were tighter), square at its foot.
@@ -1405,6 +1483,10 @@ fn card_ui(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, pic_h: f32, card
     }
     let line_color = if matches!(card.reason, Reason::Invite { .. }) { theme::accent() } else { theme::fg_3() };
     widgets::text_truncated(&p, pos2(x + 16.0, y), Align2::LEFT_CENTER, &Txt::new(line, 12.5).weight(weight::MEDIUM).color(line_color), room - 16.0);
+    if lit > 0.01 {
+        let out = 3.0 + 5.0 * lit;
+        paint::stroke_squircle(&p, rect.expand(out), theme::squircle(RADIUS + out), egui::Stroke::new(2.0, theme::alpha(theme::accent(), 0.55 * lit)));
+    }
     if ring > 0.01 {
         paint::stroke_squircle(&p, rect.expand(3.0), theme::squircle(RADIUS + 3.0), egui::Stroke::new(2.0, theme::alpha(theme::accent(), ring)));
     } else if hover > 0.01 {

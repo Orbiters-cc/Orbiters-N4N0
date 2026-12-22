@@ -99,12 +99,22 @@ struct RowOut {
 }
 
 const CONTROLS_W: f32 = 148.0;
+/// The picture at the start of an entry, and the room it takes.
+const PICTURE: f32 = 42.0;
+const PICTURE_W: f32 = PICTURE + 14.0;
 
-/// An entry: what it does, its conditions, then who set it, until when, and when it last acted; on the right, its switch
+/// Who an entry is about: their picture, or the glyph of what it is when it is nobody's in particular.
+struct Who<'a> {
+    launcher: &'a mut super::launcher::State,
+    people: &'a [(&'a str, &'a str)],
+    glyph: &'a str,
+}
+
+/// An entry: who it is about, what it does, its conditions, then who set it, until when, and when it last acted; on the right, its switch
 /// (on / paused), Edit and Delete.
-fn entry(ui: &mut Ui, salt: (&str, u64), title: &str, lines: &[String], meta: &str, on: bool) -> RowOut {
+fn entry(ui: &mut Ui, who: Who<'_>, salt: (&str, u64), title: &str, lines: &[String], meta: &str, on: bool) -> RowOut {
     let width = ui.available_width();
-    let text_w = (width - CONTROLS_W - 12.0).max(120.0);
+    let text_w = (width - CONTROLS_W - 12.0 - PICTURE_W).max(120.0);
     let ink = if on { theme::fg() } else { theme::fg_3() };
     let p = ui.painter().clone();
     let title_g = p.layout_job(Txt::new(title, 14.5).weight(weight::SEMIBOLD).color(ink).job(text_w));
@@ -113,15 +123,19 @@ fn entry(ui: &mut Ui, salt: (&str, u64), title: &str, lines: &[String], meta: &s
     let h = 14.0 + title_g.size().y + 4.0 + line_gs.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 4.0 + meta_g.size().y + 14.0;
     let (row, _) = ui.allocate_exact_size(vec2(width, h.max(64.0)), Sense::hover());
     let mut y = row.top() + 14.0;
+    let left = row.left() + PICTURE_W;
+    if ui.is_rect_visible(row) {
+        super::launcher::people_picture(&p, Rect::from_min_size(pos2(row.left(), y), vec2(PICTURE, PICTURE)), who.launcher, who.people, who.glyph, on);
+    }
     let title_h = title_g.size().y;
-    p.galley(pos2(row.left(), y), title_g, ink);
+    p.galley(pos2(left, y), title_g, ink);
     y += title_h + 4.0;
     for g in line_gs {
         let gh = g.size().y;
-        p.galley(pos2(row.left(), y), g, theme::fg_2());
+        p.galley(pos2(left, y), g, theme::fg_2());
         y += gh + 2.0;
     }
-    p.galley(pos2(row.left(), y + 4.0), meta_g, theme::fg_3());
+    p.galley(pos2(left, y + 4.0), meta_g, theme::fg_3());
     let mut out = RowOut::default();
     let cy = row.top() + 32.0;
     let delete = Rect::from_center_size(pos2(row.right() - 18.0, cy), vec2(32.0, 32.0));
@@ -182,8 +196,10 @@ pub fn any(snap: &crate::state::Snapshot) -> bool {
         || snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(now))
 }
 
-pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
+/// `launcher`: the friends list's own state, whose pictures these are (nothing else is read for them).
+pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::launcher::State) {
     let ctx = ui.ctx().clone();
+    launcher.wire(&ctx, cx);
     let page = ui.max_rect();
     let snap = cx.snap;
     let now = crate::controller::unix_ms() as i64 / 1000;
@@ -249,7 +265,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 for rule in &rules {
                     let mut lines: Vec<String> = vec![rule.act_says().to_string()];
                     lines.extend(rule.conditions.iter().map(|c| c.says()));
-                    let out = entry(ui, ("rule", rule.id), &rule.title(), &lines, &rule_meta(&ctx, rule, now), !rule.paused && !rule.ended(now));
+                    let people: Vec<(&str, &str)> = rule.people().iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+                    let who = Who { launcher: &mut *launcher, people: &people, glyph: icons::USER_PLUS };
+                    let out = entry(ui, who, ("rule", rule.id), &rule.title(), &lines, &rule_meta(&ctx, rule, now), !rule.paused && !rule.ended(now));
                     if let Some(on) = out.switched {
                         todo.push(Do::Pause(rule.id, !on));
                     }
@@ -274,7 +292,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 for w in &alerts {
                     let name = snap.launcher.friends.iter().find(|f| f.id == w.friend).map_or(w.name.as_str(), |f| f.name.as_str());
                     let title = tr!("Notify me about {name}", name = name);
-                    let out = entry(ui, ("alert", w.id), &title, &[w.waits()], &alert_meta(w), w.on);
+                    let who = Who { launcher: &mut *launcher, people: &[(w.friend.as_str(), name)], glyph: icons::BELL };
+                    let out = entry(ui, who, ("alert", w.id), &title, &[w.waits()], &alert_meta(w), w.on);
                     if let Some(on) = out.switched {
                         todo.push(Do::AlertOn(w.id, on));
                     }
@@ -300,9 +319,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                         automations::Outcome::NotInvited { .. } => (icons::X, theme::fg_3()),
                     };
                     widgets::icon(ui.painter(), pos2(r.left() + 10.0, r.center().y), glyph, 14.0, tone);
+                    if ui.is_rect_visible(r) {
+                        let pic = Rect::from_center_size(pos2(r.left() + 44.0, r.center().y), vec2(28.0, 28.0));
+                        super::launcher::people_picture(ui.painter(), pic, launcher, &[(acted.from.id.as_str(), acted.from.name.as_str())], icons::USER_PLUS, true);
+                    }
                     let when = super::ago(&ctx, acted.at.max(0) as u64, now.max(0) as u64);
                     let ww = widgets::text(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(&when, 12.0).color(theme::fg_3())).width();
-                    widgets::text_truncated(ui.painter(), pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(acted.says(), 13.0), width - 30.0 - ww - 16.0);
+                    widgets::text_truncated(ui.painter(), pos2(r.left() + 68.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(acted.says(), 13.0), width - 68.0 - ww - 16.0);
                 }
             });
         });
@@ -330,7 +353,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
     // The friend alert editor (its Edit), which the friends column draws elsewhere.
-    super::friend_alerts::show(ui, cx);
+    super::friend_alerts::show(ui, cx, launcher);
     notify_dialog(ui, cx, state);
 }
 

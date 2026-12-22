@@ -36,8 +36,6 @@
   "It is your background now. Its filter and blur are in Settings, Appearance.": "背景になりました。フィルターとぼかしは「設定」の「外観」にあります。",
   "Moves slowly": "ゆっくり動く",
   "What it looks at stays sharp; nearer and farther soften.": "見ている所はくっきりしたまま、手前と奥がやわらかくぼけます。",
-  "It moves slowly around the views it was captured from, where it looks best.": "キャプチャした視点のまわりをゆっくり動きます。いちばんきれいに見える所です。",
-  "Its picture from the view its 3D view opens on.": "3Dビューを開いたときの視点からの画像です。",
   "Making its loop… {percent} %": "ループを作成中… {percent} %",
   "Making its picture…": "画像を作成中…",
   "A moving background is made on Windows only.": "動く背景は Windows でのみ作成できます。"

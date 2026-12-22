@@ -1214,12 +1214,17 @@ fn shoot(
 /// A 3D capture drawn away from its view (batch 1232: as the window's background, [`super::capture_background`]): its
 /// splats as the view shows them (what its edits hide or delete left out) and its sky map, on a renderer of its own on
 /// the window's device, with the place its 3D view opens from (the keyframe its preview shows, at eye level), how far
-/// ahead what that looks at is, and every keyframe's place: the views it was captured from, where it looks best.
+/// ahead what that looks at is, and the views it was captured from, where it looks best.
 pub(crate) struct Offline {
     gpu: Gpu,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
     pub opening: View,
     pub depth: f32,
-    pub keyframes: Vec<[f32; 3]>,
+    pub views: Vec<View>,
+    /// Which of them it opens on.
+    pub start: usize,
+    readback: Option<super::splat_worker::Readback>,
 }
 
 impl Offline {
@@ -1231,26 +1236,12 @@ impl Offline {
         let (views, start) = views::recorded(dir)?;
         let opening = views::eye_level(dir, &g, &views[start]).0;
         let depth = views::depth_ahead(&g, &opening);
-        let mut gpu = Gpu::renderer(window.0, window.1);
+        let mut gpu = Gpu::renderer(window.0.clone(), window.1.clone());
         gpu.upload(&g);
         if let Some(map) = &sky {
             gpu.set_sky(Some((map.width, &map.rgb)))?;
         }
-        Ok(Self { gpu, opening, depth, keyframes: views.iter().map(|v| v.position).collect() })
-    }
-
-    /// The camera orbiting what the opening view looks at, `yaw` and `pitch` radians off it, `away` times as far.
-    pub(crate) fn camera(&self, yaw: f32, pitch: f32, away: f32, width: u32, height: u32) -> Camera {
-        let mut o = Orbit::from_view(&self.opening, self.depth);
-        o.yaw += yaw;
-        o.pitch = (o.pitch + pitch).clamp(-1.4, 1.4);
-        o.distance *= away;
-        o.camera(width, height)
-    }
-
-    /// The pivot the camera orbits.
-    pub(crate) fn pivot(&self) -> [f32; 3] {
-        Orbit::from_view(&self.opening, self.depth).pivot
+        Ok(Self { gpu, device: window.0, queue: window.1, opening, depth, views, start, readback: None })
     }
 
     /// The GPU's milliseconds for `camera`'s view with `dof` (timestamps; none on a device without them): a bench's.
@@ -1265,12 +1256,56 @@ impl Offline {
 
     /// `camera`'s view with `dof`: RGBA8, encoded sRGB, opaque.
     pub(crate) fn draw(&mut self, camera: &Camera, dof: DepthOfField) -> anyhow::Result<orbiters_ui::photo::Rgba8> {
-        self.gpu.dof = dof;
-        let image = orbiters_reconstruct::train::render(&mut self.gpu, camera, BACKGROUND)?;
-        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        let rgba: Vec<u8> = image.iter().flat_map(|p| [byte(p[0]), byte(p[1]), byte(p[2]), 255]).collect();
-        Ok(orbiters_ui::photo::Rgba8::new(camera.width, camera.height, rgba))
+        Ok(self.draw_probed(camera, dof, None)?.0)
     }
+
+    /// As [`Offline::draw`], and how far ahead (metres along the look) what is at the pixel `at` is ([`orbiters_reconstruct::dof`]'s auto
+    /// focus): the frame is made of bytes on the GPU and read back as they are, so a loop's pictures come as fast as they are drawn.
+    pub(crate) fn draw_probed(&mut self, camera: &Camera, dof: DepthOfField, at: Option<[f32; 2]>) -> anyhow::Result<(orbiters_ui::photo::Rgba8, Option<f32>)> {
+        self.gpu.dof = dof;
+        self.gpu.probe = at;
+        let size = (camera.width, camera.height);
+        let r = match self.readback.take() {
+            Some(r) if r.size == size => r,
+            _ => super::splat_worker::Readback::new(&self.device, size.0, size.1),
+        };
+        let mut found = None;
+        let mut tries = 0;
+        let frame = loop {
+            self.gpu.step(camera, BACKGROUND, Target::None, None)?;
+            self.gpu.present(&r.view);
+            // The read waits for the GPU: the probe came back with it, and whether the frame had room for all of its splats.
+            let frame = r.read(&self.device, &self.queue)?;
+            if at.is_some() {
+                found = self.gpu.probed().or(found);
+            }
+            tries += 1;
+            if !self.gpu.needs_redraw() || tries == 3 {
+                break frame;
+            }
+        };
+        self.readback = Some(r);
+        Ok((orbiters_ui::photo::Rgba8::new(size.0, size.1, frame.pixels), found))
+    }
+}
+
+/// Moves a camera as the 3D view is moved (`resp` over `rect`, `height_px` its height in pixels): its place, its look, and how far ahead what it
+/// turns about is. Whether it moved.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fly(ui: &Ui, resp: &egui::Response, rect: Rect, height_px: u32, eye: &mut [f32; 3], yaw: &mut f32, pitch: &mut f32, fov_y: f32, ahead: &mut f32) -> bool {
+    let mut orbit = Orbit { pivot: [0.0; 3], yaw: *yaw, pitch: *pitch, distance: *ahead, fov_y };
+    let f = orbit.forward();
+    orbit.pivot = std::array::from_fn(|i| eye[i] + f[i] * *ahead);
+    let before = orbit;
+    let typing = ui.ctx().memory(|m| m.focused().is_some());
+    steer(ui, resp, &mut orbit, rect, height_px, false, !typing);
+    if orbit == before {
+        return false;
+    }
+    let f = orbit.forward();
+    *eye = std::array::from_fn(|i| orbit.pivot[i] - f[i] * orbit.distance);
+    (*yaw, *pitch, *ahead) = (orbit.yaw, orbit.pitch, orbit.distance);
+    true
 }
 
 /// A renderer of `g` and its sky map on the integrated GPU (with `integrated`) or the window's device, drawing with

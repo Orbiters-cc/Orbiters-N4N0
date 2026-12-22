@@ -33,7 +33,7 @@ fn button(at: Pos2, pressed: bool) -> Event {
     Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
 }
 
-fn click_at(run: &mut Run<'_>, at: Pos2) -> anyhow::Result<()> {
+pub(super) fn click_at(run: &mut Run<'_>, at: Pos2) -> anyhow::Result<()> {
     run.frame(vec![Event::PointerMoved(at)], false)?;
     run.frame(vec![button(at, true)], false)?;
     run.frame(vec![button(at, false)], false)?;

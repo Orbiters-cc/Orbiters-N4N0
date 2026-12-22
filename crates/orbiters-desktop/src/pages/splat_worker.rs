@@ -30,9 +30,9 @@ pub struct Request {
 }
 
 /// A drawn frame: RGBA8, encoded sRGB, rows packed.
-struct Frame {
+pub(super) struct Frame {
     size: (u32, u32),
-    pixels: Vec<u8>,
+    pub(super) pixels: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -234,17 +234,17 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
 }
 
 /// The texture the renderer presents into on the integrated GPU, and the buffer it is copied to for reading.
-struct Readback {
-    size: (u32, u32),
+pub(super) struct Readback {
+    pub(super) size: (u32, u32),
     texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    pub(super) view: wgpu::TextureView,
     buffer: wgpu::Buffer,
     /// Bytes a row in the buffer (copies align rows to 256 bytes).
     row: u32,
 }
 
 impl Readback {
-    fn new(device: &wgpu::Device, w: u32, h: u32) -> Self {
+    pub(super) fn new(device: &wgpu::Device, w: u32, h: u32) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("splats on the integrated GPU"), // i18n: not shown
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -267,7 +267,7 @@ impl Readback {
     }
 
     /// The presented frame, once the GPU has drawn it.
-    fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> anyhow::Result<Frame> {
+    pub(super) fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> anyhow::Result<Frame> {
         let (w, h) = self.size;
         let mut enc = device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(

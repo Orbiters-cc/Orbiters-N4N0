@@ -84,15 +84,22 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
   Orbiters' folder, so moving or deleting the capture changes nothing; the settings become Your picture with it, the
   filter and blur as they were. A message says it is the background now, with **Show**, which opens Settings,
   Appearance, Background on it. Nothing is uploaded. Test: `a_capture_set_as_background_is_kept_and_is_the_custom_background`.
-- A 3D capture opens a step first: **Camera** Moves slowly or Still; **Depth blur** on or off, Gaussian or Lens with its
-  shape, and its strength (the focus is what the view looks at, the aperture `strength · 0.2 m`); a preview of the
-  picture as it will be. **Set as background** then makes it once and keeps it as above: Still, a picture of the view
-  its 3D view opens on; Moves slowly, a loop of 16 s at 24 pictures a second, H.264 (`MfEncoder`, Windows only), at
-  the window's shape within 1920 px. The camera turns about what the opening view looks at (`depth_ahead`, at eye level)
-  by at most 0.8 of the nearest captured view's bearing on either side, between 1.5° and 7°, rises and falls a fifth as
-  much at twice the rate, and moves at most 1.5 % away, never nearer: it stays among the views the capture was taken
-  from, so its holes and its back are never seen; a sine, so the loop meets itself. Test:
-  `the_camera_moves_within_the_views_it_was_captured_from_and_loops`.
+- A 3D capture opens a step first (stops: batch 1233). Its picture is the capture itself: **a slider goes through every view it
+  was captured from**, a drag, the wheel and WASD move it as the 3D view, a click focuses there. **Camera** Moves slowly or
+  Still; **Depth blur** on or off, Gaussian or Lens with its shape, and its strength (aperture `strength · 0.2 m`; the focus is
+  the point clicked, else what is in the middle, found on the GPU as the auto focus of Edit in 3D finds it).
+  - **Stops** (`capture_background/path.rs`): each view kept (Keep this view) and each point clicked is a stop of one list, put in
+    order by dragging, removed by its cross. The camera rests 3 s at each and goes on with an eased move of its place, its look and
+    its focus (0.5 m/s and 9° a second on average, 3.5 to 12 s), from the last back to the first. It goes by the places the
+    capture was recorded from (the shortest way from one to the next, smoothed), not straight through what stands between; from
+    one view to a point off its middle it turns at most 9° towards it. A turn of under a degree goes on throughout. Play shows
+    the loop in the step; the line below says how long it is and about how long it takes to make.
+  - Without a stop: a loop of 16 s around the view shown, turning about what it looks at by at most 0.8 of the nearest captured
+    view's bearing on either side, between 1.5° and 7°, a fifth as much up and down at twice the rate, at most 1.5 % away, never nearer.
+  - Still: a picture of the view shown.
+  - **Set as background** makes it once and keeps it as above: the still, or the loop at 24 pictures a second, H.264
+    (`MfEncoder`, Windows only, on a thread of its own while the next picture is drawn), at the window's shape within 1920 px.
+  Tests: `pages::capture_background` (`the_loop_has_no_cut_and_goes_slowly`, `it_goes_where_the_capture_was_taken_from`, ...).
 - **Never a live 3D view behind the pages.** A picture of a capture at the background's size costs the GPU (timestamps,
   `--screenshot <out> --only capture-background --sessions <dir>`, the test capture, hexagon lens 60 %):
 

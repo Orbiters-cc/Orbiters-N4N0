@@ -112,8 +112,8 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
   Two runs; the 4080 is shared with other work, so its readings move between runs, the UHD 770's do not.
 
   At the 24 pictures a second of a moving background that is up to a third of the 4080 while VRChat plays, and more
-  than the UHD 770 has. The loop is made once instead (384 pictures in 45 to 64 s in a debug build, the moments the step
-  says it is making it), then plays as the custom video background: decoded only while the window is in use, nothing at
+  than the UHD 770 has. The loop is made once instead (release build, 1280×820, four stops: 1060 pictures of a
+  44 s loop in 21 s on the RTX 4080, 1078 of a 45 s loop in 105 s on the UHD 770), then plays as the custom video background: decoded only while the window is in use, nothing at
   rest (`--idle-frames --seconds 30 --warmup 35 [--focused] --video`: 0 frames in 30 s on Home and Settings, behind
   another window and focused), still while VRChat plays with "Not while playing".
 - Screenshots: `--only capture-background --sessions <dir>` (`capture-background-menu`, `-window`, `-step`,

@@ -301,7 +301,7 @@ pub static PARTS: &[&dyn Cleanable<Controller>] = &[
         id: "gallery-thumbnails",
         title: mark("Gallery thumbnails"),
         cost: mark("Made again from your pictures when the galleries show them; your pictures stay."),
-        names: &["thumbs-v2"],
+        names: &["thumbs-v2", "small-3d"],
         root: cache_root,
     },
     &Folders {

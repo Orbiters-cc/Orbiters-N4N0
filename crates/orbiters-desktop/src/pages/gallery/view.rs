@@ -212,6 +212,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     // (Out of the state while the cards change it; made for the width drawn where it is another than the last frame's.)
     let places = state.places.take();
     let mut drawn = None;
+    // The cards of 3D captures, live: never beside VR, nor in the light rendering, nor on an integrated GPU (a Mac's aside).
+    let may_live = cx.gpu.filter(|g| !state.fixture && !cx.snap.steamvr.running && !orbiters_ui::is_optimized() && live::allowed(g));
+    if may_live.is_none() {
+        state.live = None;
+    }
+    if let Some(l) = state.live.as_mut() {
+        l.begin(page);
+    }
     let output = scroll
         .auto_shrink([false, false])
         .scroll_bar_rect(Rect::from_min_max(pos2(page.left(), top), page.max))
@@ -375,8 +383,21 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                         state.devices.drawn(&e.key);
                         let running = cx.snap.capture_shares.iter().filter(|j| j.key == e.key && j.outcome.is_none());
                         let (sharing, updating) = running.fold((false, false), |(s, u), j| (s || !j.update, u || j.update));
+                        let live = match (may_live, &e.local, &e.edits) {
+                            (Some(gpu), Some(controller::Local::Session(dir)), Some(Ok(edits))) if e.ready && e.result.is_some() && tex.is_some() => {
+                                let picture = if tiles { r } else { Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0)) };
+                                let l = state.live.get_or_insert_with(|| {
+                                    let mut l = live::Live::start(&ctx, gpu);
+                                    l.begin(page);
+                                    l
+                                });
+                                l.card(&ctx, gpu, &e.key, dir, format!("{} {edits}", e.result.as_deref().unwrap_or_default()), picture)
+                            }
+                            _ => None,
+                        };
                         let look = CardLook {
                             tex: tex.as_ref(),
+                            live,
                             from: from_tex.as_ref(),
                             shown,
                             interactive: !modal,
@@ -418,6 +439,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                                 paint: Box::new(move |ui, cx| {
                                     let look = CardLook {
                                         tex: tex.as_ref(),
+                                        live: None,
                                         from: from_tex.as_ref(),
                                         shown: 1.0,
                                         interactive: false,
@@ -517,6 +539,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
             Some(_) => state.review = Some(key),
             None => state.review_elsewhere = Some(dir),
         }
+    }
+    if let Some(l) = state.live.as_mut() {
+        l.end();
     }
     // The topmost item in view; of a row's items, all at the same height, always the same one (by its key): the map
     // gives them in an order of its own at each frame, and the anchor went from one to another without a scroll.

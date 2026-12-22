@@ -75,7 +75,7 @@ pub(crate) struct Within<'a> {
 
 /// The vertical field of view to draw a texture of shape `texture` with, for a frame of shape `frame` covered by it to show what a picture of
 /// shape `picture` and field of view `fov_y` shows covering that frame: the same middle at the same scale, whatever shape each has.
-fn framing(fov_y: f32, picture: f32, frame: f32, texture: f32) -> f32 {
+pub(in crate::pages) fn framing(fov_y: f32, picture: f32, frame: f32, texture: f32) -> f32 {
     let half = (0.5 * views::usable_fov(fov_y)).tan();
     // A frame wider than the picture cuts it at the top and the bottom.
     let shown = half * (picture / frame.max(1e-3)).min(1.0);

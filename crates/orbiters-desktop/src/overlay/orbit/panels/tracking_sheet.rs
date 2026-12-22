@@ -249,7 +249,8 @@ mod tests {
 
     #[test]
     fn without_the_driver_only_the_tiles_are_left() {
-        let items = tracking_items(&Facts::default());
+        let (back, items): (Vec<_>, Vec<_>) = tracking_items(&Facts::default()).into_iter().partition(|i| i.action == Action::Set(Pick::Space(SpacePick::Strengths(false))));
+        assert_eq!(back.len(), 1, "and the way back to VR settings");
         assert!(items.iter().all(|i| matches!(i.look, Look::SmoothingBar(Smoothed::QuickMenu | Smoothed::Wheel))), "{}", items.len());
         assert_eq!(items.len(), 2);
     }

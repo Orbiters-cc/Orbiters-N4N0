@@ -188,6 +188,17 @@ impl Presenter {
         self.gpu.as_mut()
     }
 
+    /// Gives SteamVR the pictures the GPU was still writing when they were shown. Whether one is still to come.
+    fn settle(&mut self, overlay: &vr::Overlay) -> bool {
+        #[cfg(windows)]
+        return self.gpu.as_mut().is_some_and(|gpu| gpu.settle(overlay));
+        #[cfg(not(windows))]
+        {
+            let _ = overlay;
+            false
+        }
+    }
+
     /// `handle` was let go: its textures go too.
     fn forget(&mut self, handle: vr::OverlayHandle) {
         #[cfg(windows)]
@@ -2471,6 +2482,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 (Some(since), Some(hz)) => Instant::now() + orbit::pacing::until_after_vsync(hz, since, orbit::pacing::AFTER_VSYNC),
                 _ => turn + target_turn,
             };
+            // What was painted this turn shows as soon as the GPU has it, most often before the turn ends.
+            let mut to_come = presenter.settle(&overlay);
             quiet::turned(quiet);
             if quiet {
                 quiet::BELL.wait_until(end);
@@ -2483,6 +2496,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 vr_timer.sleep(slice, pace.high_res);
                 #[cfg(not(windows))]
                 std::thread::sleep(slice);
+                to_come = to_come && presenter.settle(&overlay);
                 if t.menu.worlds.view.active() {
                     let began = Instant::now();
                     t.menu.worlds.view.update(&overlay, &steamvr);

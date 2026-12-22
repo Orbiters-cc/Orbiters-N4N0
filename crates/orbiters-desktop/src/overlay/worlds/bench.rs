@@ -521,7 +521,7 @@ fn scene(
         };
         Ok(Drawn { kind: job.work.kind(), wall_ms, times, wide_pixels, resampled_texels: resampled, copied_bytes: job.work.faces().len() as u64 * 2 * w * w * 4, redraw, scale: 1.0, rate: 0.0 })
     };
-    let job_of = |id: u64, cube: Cube, eyes: [V3; 2], work: Work| Job { id, cube, cube_index: 0, placement, eyes, work, count, clip: clip.clone(), opening: None, wait: 0 };
+    let job_of = |id: u64, cube: Cube, eyes: [V3; 2], work: Work| Job { id, cube, cube_index: 0, placement, eyes, work, count, clip: clip.clone(), opening: None };
     draw(renderer, &job_of(id, cube, eyes0, Work::Faces((0..6).map(|f| (f, 0)).collect())))?;
     id += 1;
     let wide_job = |id: u64, cube: &Cube, views: &[Matrix34; 2], eyes: [V3; 2], slot: &mut [usize; 6], scale: f32| -> Option<Job> {
@@ -879,7 +879,7 @@ mod tests {
         let targets: Vec<wgpu::Texture> = (0..12).map(|_| render::face_texture(device, cube.width())).collect();
         let refs: Vec<&wgpu::Texture> = targets.iter().collect();
         let count = capture.gaussians.len();
-        let job = |id, eyes, work| Job { id, cube, cube_index: 0, placement, eyes, work, count, clip: None, opening: None, wait: 0 };
+        let job = |id, eyes, work| Job { id, cube, cube_index: 0, placement, eyes, work, count, clip: None, opening: None };
         view::draw(renderer, &job(1, eyes, Work::Faces((0..6).map(|f| (f, 0)).collect())), &refs).unwrap();
         let _ = renderer.take_times();
         let turned = [0, 1].map(|e| shots::turn(&views[e], 0.3, -0.1));

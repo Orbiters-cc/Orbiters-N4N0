@@ -1,4 +1,4 @@
-//! `orbiters-desktop --overlay-soak [--cycles n] [--parts camera,eye,eye-same,overlay-tex,worlds,picture,tab]` (batch 1130 O round 2): what the SteamVR
+//! `orbiters-desktop --overlay-soak [--cycles n] [--parts camera,eye,eye-same,overlay-tex,view,worlds,picture,tab]` (batch 1130 O round 2): what the SteamVR
 //! overlay's parts that make something of their own at each use cost after many uses, without VRChat: the camera panel's
 //! reader (a thread, a D3D11 device and SteamVR's mirror textures at each opening of VRChat's camera), a reader of the eyes'
 //! pictures, and the 3D captures' render device (a device, its shaders and a capture's splats). Each part is made, used for a
@@ -9,7 +9,7 @@
 //!
 //! `--growth-budget-mb <m>`: the run fails when a part's commit or its graphics memory grew by more than `m` MB from its second use to its last
 //! (the first use makes what is kept on purpose: a device, an atlas). The regression guard: with SteamVR (the sandbox),
-//! `--parts eye,camera,overlay-tex --cycles 8 --growth-budget-mb 5`; without, `--parts worlds,tab --cycles 10 --growth-budget-mb 25`.
+//! `--parts eye,camera,overlay-tex,view --cycles 8 --growth-budget-mb 5`; without, `--parts worlds,tab --cycles 10 --growth-budget-mb 25`.
 
 use crate::overlay::orbit::camera_frames::{CameraWatch, From};
 use crate::backend::{Ctl, Local};
@@ -37,7 +37,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let _ = std::io::Write::flush(&mut std::io::stdout());
     };
     say("start", 0);
-    let steamvr = if parts.iter().any(|p| p.starts_with("camera") || p.starts_with("eye") || p.starts_with("overlay")) { crate::overlay::connect_steamvr()? } else { None };
+    let steamvr = if parts.iter().any(|p| p.starts_with("camera") || p.starts_with("eye") || p.starts_with("overlay") || p == "view") { crate::overlay::connect_steamvr()? } else { None };
     for part in &parts {
         match part.as_str() {
             "camera" => {
@@ -83,19 +83,68 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 let luid = client.dxgi_adapter_index().and_then(crate::overlay::worlds::interop::luid_of_index).ok_or_else(|| anyhow::anyhow!("no headset GPU"))?; // i18n: not shown (a developer's harness)
                 let (_adapter, device, _queue) = crate::overlay::worlds::render::device(Some(luid))?;
                 for n in 1..=cycles {
-                    let (render, handles) = crate::overlay::worlds::interop::RenderSide::new(&device, 2, 256)?;
+                    let render = crate::overlay::worlds::interop::RenderSide::new(&device)?;
                     let mut side = crate::overlay::worlds::interop::OverlaySide::new(luid)?;
-                    side.open(&handles)?;
                     let handle = overlay.create(&format!("cc.orbiters.soak.{n}"), "soak").map_err(|e| anyhow::anyhow!("overlay {e}"))?; // i18n: not shown (a developer's harness)
-                    if let Some(raw) = side.raw(0) {
-                        let _ = overlay.set_texture_d3d11(handle, raw);
-                    }
+                    let _ = side.show(&overlay, handle, render.fresh(&device, 256)?.1);
                     let _ = overlay.show(handle);
                     std::thread::sleep(Duration::from_millis(500));
                     let _ = overlay.destroy(handle);
                     drop(side);
                     drop(render);
                     say("overlay-tex", n);
+                }
+            }
+            // A 3D picture as the overlay shows it, around the person and small, opened, looked at for a while and closed (batch 1233: SteamVR
+            // kept 150 MB of copies). `--open <seconds>`, and `speed <degrees a second>` said for whatever turns the head.
+            "view" => {
+                use crate::overlay::worlds::view::{Quality, View};
+                let Some(client) = steamvr.as_ref() else { println!("view: SteamVR is not running"); continue }; // i18n: not shown (a developer's harness)
+                let overlay = client.overlay().ok_or_else(|| anyhow::anyhow!("no overlay interface"))?; // i18n: not shown (a developer's harness)
+                let compositor = client.compositor().map_err(|e| anyhow::anyhow!("{e}"))?;
+                let open = args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(4.0f32);
+                let capture = std::sync::Arc::new(crate::overlay::worlds::sequence::made_up(7, 1_000_000));
+                for n in 1..=cycles {
+                    let mut view = View::new("cc.orbiters.soak");
+                    // Every third one changes its quality while it is open.
+                    let around = n % 2 == 1;
+                    view.set_small(!around, &overlay, client);
+                    let began = Instant::now();
+                    let mut shown = None;
+                    let (mut last, mut late, mut frames, mut changed) = (None::<u32>, 0, 0, false);
+                    view.show(&overlay, client, capture.clone());
+                    while began.elapsed() < Duration::from_secs_f32(open) {
+                        view.update(&overlay, client);
+                        if shown.is_none() && view.report(&overlay).contains("phase shown") {
+                            shown = Some(began.elapsed().as_millis());
+                            println!("speed 90"); // i18n: not shown (a developer's harness)
+                            let _ = std::io::Write::flush(&mut std::io::stdout());
+                        }
+                        if n % 3 == 0 && !changed && began.elapsed() > Duration::from_secs_f32(open * 0.7) {
+                            changed = true;
+                            view.set_quality(Quality::High);
+                        }
+                        let mut t = [orbiters_openvr::compositor::FrameTiming::default(); 8];
+                        let got = compositor.frame_timings(&mut t);
+                        for f in t[..got].iter().filter(|_| shown.is_some()) {
+                            if last.is_none_or(|l| f.frame_index > l) {
+                                (frames, late, last) = (frames + 1, late + f.num_dropped_frames + f.num_mis_presented, Some(f.frame_index));
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    println!("speed 0"); // i18n: not shown (a developer's harness)
+                    println!("view {n}, around {around}: shown after {shown:?} ms, {} pictures, {late} of {frames} frames late; {}", view.batches, view.report(&overlay)); // i18n: not shown (a developer's harness)
+                    say("shown", n + 10_000);
+                    view.hide();
+                    let hidden = Instant::now();
+                    while hidden.elapsed() < Duration::from_secs(1) {
+                        view.update(&overlay, client);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    drop(view);
+                    std::thread::sleep(Duration::from_secs(1));
+                    say("view", n);
                 }
             }
             "worlds" => {

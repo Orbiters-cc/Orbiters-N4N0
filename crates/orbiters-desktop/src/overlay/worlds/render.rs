@@ -913,7 +913,7 @@ mod small_tests {
         let refs: Vec<&wgpu::Texture> = targets.iter().collect();
         let all: Vec<(usize, usize)> = (0..6).map(|f| (f, 0)).collect();
         let count = capture.gaussians.len();
-        let job = |work| Job { id: 1, cube, cube_index: 1, placement, eyes, work, count, clip: None, opening: None, wait: 0 };
+        let job = |work| Job { id: 1, cube, cube_index: 1, placement, eyes, work, count, clip: None, opening: None };
         let read = |renderer: &FaceRenderer| (0..6).map(|f| read_texture(&renderer.device, &renderer.queue, &targets[f * 2]).unwrap()).collect::<Vec<_>>();
         view::draw(&mut renderer, &job(Work::Faces(all.clone())), &refs).unwrap();
         let whole = read(&renderer);

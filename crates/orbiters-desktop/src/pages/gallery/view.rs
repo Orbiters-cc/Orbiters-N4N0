@@ -211,8 +211,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     // (Out of the state while the cards change it; made for the width drawn where it is another than the last frame's.)
     let places = state.places.take();
     let mut drawn = None;
-    // The cards of 3D captures, live: never beside VR, nor in the light rendering.
-    let may_live = cx.gpu.filter(|_| !state.fixture && !cx.snap.steamvr.running && !orbiters_ui::is_optimized() && live::allowed());
+    // The cards of 3D captures, live: never beside VR, nor in the light rendering, nor on an integrated GPU (a Mac's aside).
+    let may_live = cx.gpu.filter(|g| !state.fixture && !cx.snap.steamvr.running && !orbiters_ui::is_optimized() && live::allowed(g));
     if may_live.is_none() {
         state.live = None;
     }

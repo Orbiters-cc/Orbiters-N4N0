@@ -429,9 +429,9 @@ impl State {
         shed
     }
 
-    /// How the live cards go: drawn, of how many, seconds each, drawings so far (screenshots, the bench).
-    pub fn live_cards(&self) -> (usize, usize, f32, u64) {
-        self.live.as_ref().map_or((0, 0, 0.0, 0), live::Live::state)
+    /// How the live cards go (screenshots).
+    pub fn live_cards(&self) -> live::Going {
+        self.live.as_ref().map(live::Live::state).unwrap_or_default()
     }
 
     fn busy_now(&self) -> bool {

@@ -74,6 +74,23 @@ pub fn of_view(g: &Gaussians, cam: &Camera, margin: f32) -> Gaussians {
     shown(&all, cam, margin)
 }
 
+/// What a splat covers seen from the camera (square metres, at the splat): a disc seen edge on hides next to nothing.
+fn facing(g: &Gaussians, i: usize, cam: &Camera) -> f32 {
+    let [w, x, y, z] = g.rotations[i];
+    let n = (w * w + x * x + y * y + z * z).max(1e-12);
+    let axes = [
+        [1.0 - 2.0 * (y * y + z * z) / n, 2.0 * (x * y + w * z) / n, 2.0 * (x * z - w * y) / n],
+        [2.0 * (x * y - w * z) / n, 1.0 - 2.0 * (x * x + z * z) / n, 2.0 * (y * z + w * x) / n],
+        [2.0 * (x * z + w * y) / n, 2.0 * (y * z - w * x) / n, 1.0 - 2.0 * (x * x + y * y) / n],
+    ];
+    let (mut a, mut b, mut c) = (0.0, 0.0, 0.0);
+    for (axis, s) in axes.iter().zip(g.log_scales[i]) {
+        let [u, v]: [f32; 2] = std::array::from_fn(|r| s.exp() * (0..3).map(|k| cam.r[r][k] * axis[k]).sum::<f32>());
+        (a, b, c) = (a + u * u, b + u * v, c + v * v);
+    }
+    std::f32::consts::TAU * (a * c - b * b).max(0.0).sqrt()
+}
+
 /// What of `g` shows in the picture and its margin: from the nearest on, a splat is left out once no light comes through anywhere near it.
 fn shown(g: &Gaussians, cam: &Camera, margin: f32) -> Gaussians {
     let mut order: Vec<Placed> = (0..g.len()).into_par_iter().filter_map(|i| placed(g, i, cam)).collect();
@@ -96,9 +113,7 @@ fn shown(g: &Gaussians, cam: &Camera, margin: f32) -> Gaussians {
         let i = p.i as usize;
         kept.push(g.means[i], g.log_scales[i], g.rotations[i], g.opacity_logits[i], g.colors[i]);
         let alpha = sigmoid(g.opacity_logits[i]);
-        // What it hides: a disc seen edge on hides less than its largest side says, so its area is of its two smaller radii too.
-        let s = g.log_scales[i].map(|v| v.exp() * cam.fy / p.z);
-        let area = std::f32::consts::TAU * (s[0] * s[1] * s[2] / s[0].max(s[1]).max(s[2]).max(1e-9)).max(0.0).sqrt().min(p.large) * p.large;
+        let area = facing(g, i, cam) * (cam.fy / p.z).powi(2);
         if p.large < BLOCK {
             if cx >= 0 && cy >= 0 && cx < cols && cy < rows {
                 through[(cy * cols + cx) as usize] *= 1.0 - (alpha * area / (BLOCK * BLOCK)).min(0.95);
@@ -122,10 +137,11 @@ mod tests {
     use super::*;
     use crate::gaussians::logit;
 
+    /// Splats as wide as they are apart: nothing shows through.
     fn wall(g: &mut Gaussians, z: f32, half: i32, spacing: f32, color: [f32; 3]) {
         for y in -half..=half {
             for x in -half..=half {
-                g.push([x as f32 * spacing, y as f32 * spacing, z], [(0.7 * spacing).ln(), (0.7 * spacing).ln(), 0.001f32.ln()], [1.0, 0.0, 0.0, 0.0], logit(0.97), color);
+                g.push([x as f32 * spacing, y as f32 * spacing, z], [spacing.ln(), spacing.ln(), 0.001f32.ln()], [1.0, 0.0, 0.0, 0.0], logit(0.97), color);
             }
         }
     }
@@ -134,20 +150,29 @@ mod tests {
         Camera::look([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 1.0, 320, 180)
     }
 
-    /// A fine wall comes back a fraction of its splats, its colour kept; what stands behind it does not come back at all, and what is out of
-    /// the picture neither.
+    /// A fine wall comes back a fraction of its splats, its colour kept, and what is behind the camera does not come back.
     #[test]
     fn a_small_view_keeps_what_it_shows() {
         let mut g = Gaussians::default();
-        wall(&mut g, 3.0, 320, 0.01, [0.8, 0.2, 0.1]);
+        wall(&mut g, 3.0, 400, 0.008, [0.8, 0.2, 0.1]);
         let front = g.len();
-        wall(&mut g, 9.0, 60, 0.05, [0.0, 0.0, 1.0]);
         wall(&mut g, -5.0, 60, 0.05, [0.0, 1.0, 0.0]);
         let small = of_view(&g, &cam(), 8.0);
         assert!(!small.is_empty() && small.len() < front / 3, "{} of {}", small.len(), g.len());
         assert!(small.means.iter().all(|m| m[2] > 2.0), "nothing behind the camera");
-        assert!(small.means.iter().filter(|m| m[2] > 6.0).count() < small.len() / 50, "nor behind the wall");
-        assert!(small.colors.iter().zip(&small.means).filter(|(_, m)| m[2] < 6.0).all(|(c, _)| (c[0] - 0.8).abs() < 0.01 && (c[2] - 0.1).abs() < 0.01));
+        assert!(small.colors.iter().all(|c| (c[0] - 0.8).abs() < 0.01 && (c[2] - 0.1).abs() < 0.01));
+    }
+
+    /// What stands behind an opaque wall is left out. (One of splats wide enough to stay as they are: fine ones merged into one a pixel let a
+    /// few hundredths of the light through, and what shows by it stays.)
+    #[test]
+    fn what_a_wall_hides_is_left_out() {
+        let mut g = Gaussians::default();
+        wall(&mut g, 3.0, 200, 0.02, [0.8, 0.2, 0.1]);
+        wall(&mut g, 9.0, 60, 0.05, [0.0, 0.0, 1.0]);
+        let small = of_view(&g, &cam(), 8.0);
+        let behind = small.means.iter().filter(|m| m[2] > 6.0).count();
+        assert!(small.len() > 10_000 && behind < small.len() / 50, "{behind} of {}", small.len());
     }
 
     /// A gap in what stands in front keeps what shows through it.

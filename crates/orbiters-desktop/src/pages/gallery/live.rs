@@ -4,9 +4,9 @@
 //! What it may cost is fixed. A card has a small set of its own (`orbiters_reconstruct::small`: what its view shows, a few megabytes, made once
 //! and kept on the disk), only cards on the screen have one drawn, at most [`MOST`] of them, and one is drawn only when its place or its size
 //! changed: nothing at all while the list stands still. The drawing is on a thread of its own, one card at a time, resting [`REST`] times as
-//! long as each took, and how many cards are live follows what one takes ([`lively`]). A card shows its flat picture until its own is drawn,
-//! and whenever the time is short; the two fade into each other, the lean coming with the splats. Nothing of it runs while SteamVR does: the
-//! page lets go of it all.
+//! long as each took, and how many cards are live follows what one takes ([`lively`]): none where one would hold the window's frame back. A card shows its flat picture until its own is drawn,
+//! and whenever the time is short; the two fade into each other, the lean coming with the splats. Nothing of it runs while SteamVR does, nor on
+//! an integrated GPU, a Mac's aside: the page lets go of it all.
 
 use crate::gpu::Handles;
 use crate::views;
@@ -29,9 +29,15 @@ use std::time::{Duration, Instant};
 /// Cards live at once, at most.
 const MOST: usize = 12;
 /// The drawing thread rests this many times what a card took.
-const REST: f32 = 2.0;
+const REST: f32 = 0.4;
 /// Every live card is drawn again within this while the list scrolls (seconds): what one takes decides how many are live.
-const AGAIN: f32 = 0.05;
+const AGAIN: f32 = 0.2;
+/// The longest the GPU may be held by one card (seconds): the window's own frame may wait behind it, and has 16.7 ms in all at 60 a second. (A
+/// graphics card with nothing else to do stays at its lowest clock: there a card takes 6 to 13 ms, 2 to 4 once it is awake.)
+const HELD: f32 = 0.014;
+/// Drawings before how long one takes is known, and how long the cards stay flat once it was too long.
+const KNOWN: usize = 8;
+const PAUSE: Duration = Duration::from_secs(5);
 /// How far a card leans at the top and the bottom of the page (radians).
 const LEAN: f32 = 0.044;
 /// The smallest change of a lean worth a drawing: a quarter of a pixel.
@@ -50,11 +56,14 @@ const FOLDER: &str = "small-3d";
 const DISK: u64 = 160 << 20;
 const FORM: u32 = 1;
 
-/// The bench compares with the page as it is without them.
+/// The walk (`--only live-cards`) compares with the page as it is without them.
 pub(crate) static FLAT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub(super) fn allowed() -> bool {
-    !FLAT.load(std::sync::atomic::Ordering::Relaxed)
+/// Whether cards are drawn live on the window's GPU. Not on an integrated one: a card holds a UHD 770 for 12 ms, whatever its size, and the
+/// page's frames took four times as long at the 95th of a hundred while it scrolled. A Mac's own GPU says it is integrated too and is taken
+/// to be above that one: there the budget alone decides (not measured on one yet).
+pub(super) fn allowed(gpu: &Handles) -> bool {
+    (!gpu.adapter.integrated || cfg!(target_os = "macos")) && !FLAT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A capture's small set, and the picture it is of.
@@ -230,8 +239,12 @@ struct Ask {
     lean: f32,
 }
 
-/// How many cards may be live when one takes `each` seconds: all of them are drawn again within [`AGAIN`], the rests included.
-fn lively(each: f32) -> usize {
+/// How many cards may be live when one takes `each` seconds, `held` of them on the GPU: all of them are drawn again within [`AGAIN`], the
+/// rests included.
+fn lively(each: f32, held: f32) -> usize {
+    if held > HELD {
+        return 0;
+    }
     ((AGAIN / (each.max(1e-5) * (1.0 + REST))) as usize).min(MOST)
 }
 
@@ -257,6 +270,8 @@ struct State {
     live: usize,
     /// What one took last (the middle of the last ones, seconds), and how many were drawn.
     each: f32,
+    /// How long of that the GPU was held.
+    gpu: f32,
     count: u64,
     quit: bool,
 }
@@ -316,9 +331,8 @@ fn load(shared: &Shared, folder: &Path) {
 /// Draws the cards asked for, one at a time and with rests, those drawn longest ago first.
 fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgpu::Queue) {
     crate::overlay::translate::lower_priority();
-    let mut first: Option<Gpu> = None;
     let mut cards: HashMap<String, Card> = HashMap::new();
-    let mut took: VecDeque<f32> = VecDeque::new();
+    let mut took: VecDeque<(f32, f32)> = VecDeque::new();
     let mut short_since: Option<Instant> = None;
     loop {
         // What is asked, and the sets that came for it.
@@ -346,6 +360,11 @@ fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgp
             let asks: Vec<Ask> = s.asks.iter().take(live).cloned().collect();
             let mut came = Vec::new();
             for a in &asks {
+                // One at a time: each is megabytes sent to the GPU, between two frames of the window.
+                if !came.is_empty() {
+                    s.changed = true;
+                    break;
+                }
                 let of = (a.key.clone(), a.stamp.clone());
                 if s.made.get(&of).is_some_and(Option::is_some) {
                     if let Some(small) = s.made.remove(&of).flatten() {
@@ -358,7 +377,7 @@ fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgp
         };
         let now = Instant::now();
         for (a, small) in came {
-            let mut gpu = first.get_or_insert_with(|| Gpu::renderer(device.clone(), queue.clone())).sibling();
+            let mut gpu = renderer(device, queue);
             gpu.upload(&small.g);
             if let Some(map) = &small.sky {
                 // (Without its sky the background shows there, as in a view of a capture that has none.)
@@ -387,7 +406,7 @@ fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgp
             shared.wake.notify_all();
         }
         // Too slow a while ago: tried again now and then.
-        if short_since.is_some_and(|t| now - t > Duration::from_secs(20)) {
+        if short_since.is_some_and(|t| now - t > PAUSE) {
             short_since = None;
             took.clear();
             shared.state.locked().live = 1;
@@ -422,13 +441,16 @@ fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgp
                 0
             }
         };
+        let submitted = Instant::now();
         let whole = finished(device, queue);
-        c.last = Some(a.clone());
+        let held = submitted.elapsed().as_secs_f32();
+        // (Not done within a second: drawn again.)
+        c.last = whole.then(|| a.clone());
         c.at = Some(Instant::now());
         let spent = started.elapsed().as_secs_f32();
         // A card's first frame makes its buffers and waits for its count: it says nothing of the next ones.
         if !fresh {
-            took.push_back(spent);
+            took.push_back((spent, held));
             if took.len() > 15 {
                 took.pop_front();
             }
@@ -438,11 +460,14 @@ fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgp
         if whole && s.drawn.get(&a.key).is_none_or(|d| d.serial != t.serial) {
             s.drawn.insert(a.key.clone(), t);
         }
-        if took.len() >= 5 {
-            let mut sorted: Vec<f32> = took.iter().copied().collect();
-            sorted.sort_by(f32::total_cmp);
-            s.each = sorted[sorted.len() / 2];
-            let most = lively(s.each);
+        if took.len() >= KNOWN {
+            let middle = |of: fn(&(f32, f32)) -> f32| {
+                let mut sorted: Vec<f32> = took.iter().map(of).collect();
+                sorted.sort_by(f32::total_cmp);
+                sorted[sorted.len() / 2]
+            };
+            (s.each, s.gpu) = (middle(|t| t.0), middle(|t| t.1));
+            let most = lively(s.each, s.gpu);
             // One more than there are is within what the measure wavers by.
             if most < s.live || most > s.live + 1 || most == MOST {
                 s.live = most;
@@ -457,6 +482,16 @@ fn draw(shared: &Shared, ctx: &egui::Context, device: &wgpu::Device, queue: &wgp
         anim::wake(ctx);
         std::thread::sleep(Duration::from_secs_f32((spent * REST).clamp(0.001, 0.25)));
     }
+}
+
+/// A renderer for a card. The kernels are made once for the window's device and shared by every card after: they take seconds to compile.
+fn renderer(device: &wgpu::Device, queue: &wgpu::Queue) -> Gpu {
+    static FIRST: Mutex<Option<(wgpu::Device, Gpu)>> = Mutex::new(None);
+    let mut first = FIRST.locked();
+    if first.as_ref().is_none_or(|(d, _)| d != device) {
+        *first = Some((device.clone(), Gpu::renderer(device.clone(), queue.clone())));
+    }
+    first.as_ref().expect("just made").1.sibling()
 }
 
 /// Waits until the GPU is done with what was submitted, asking now and then: a wait inside the device would hold the window's own submissions
@@ -519,6 +554,16 @@ pub(super) struct Over {
     pub(super) id: TextureId,
     pub(super) shape: f32,
     pub(super) alpha: f32,
+}
+
+/// How the live cards go: drawn, of those asked for that can be, what one takes and how long of that the GPU is held (seconds), drawings so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Going {
+    pub drawn: usize,
+    pub of: usize,
+    pub each: f32,
+    pub gpu: f32,
+    pub count: u64,
 }
 
 /// The page's live cards.
@@ -624,8 +669,8 @@ impl Live {
         self.sizes.retain(|k, s| shown.contains_key(k) || now - s.since < KEPT);
     }
 
-    /// How it goes: cards drawn of those asked for and possible, what one takes (seconds), drawings so far (screenshots, the bench).
-    pub(super) fn state(&self) -> (usize, usize, f32, u64) {
+    /// How it goes (screenshots, the bench).
+    pub(super) fn state(&self) -> Going {
         let s = self.shared.state.locked();
         let possible = self.asked.iter().take(s.live).filter(|a| !s.made.get(&(a.key.clone(), a.stamp.clone())).is_some_and(Option::is_none));
         let (mut drawn, mut of) = (0, 0);
@@ -633,7 +678,7 @@ impl Live {
             of += 1;
             drawn += usize::from(s.drawn.contains_key(&a.key));
         }
-        (drawn, of, s.each, s.count)
+        Going { drawn, of, each: s.each, gpu: s.gpu, count: s.count }
     }
 }
 
@@ -721,9 +766,10 @@ mod tests {
     /// The slower a card, the fewer are live, down to none.
     #[test]
     fn as_many_cards_are_live_as_there_is_time_for() {
-        assert_eq!(lively(0.0005), MOST);
-        assert_eq!(lively(0.005), 3);
-        assert_eq!(lively(0.02), 0);
+        assert_eq!(lively(0.002, 0.001), MOST);
+        assert_eq!(lively(0.02, 0.002), 7);
+        assert_eq!(lively(0.2, 0.002), 0);
+        assert_eq!(lively(0.016, 0.015), 0, "the window's frame would wait for it");
     }
 
     #[test]

@@ -55,6 +55,9 @@ pub enum LogEvent {
     /// between "Waiting for players to initialize" and "Player initialization complete"), 80 next to neither; a seat may leave VRChat's
     /// Quick Menu up. What follows the menus takes it as a Respawn only with a click on that menu just before.
     Placed { at: Option<u64> },
+    /// `[VRC Camera] Took screenshot to: <file>`: VRChat's camera took a picture, once for each, after its timer when it has one. The file's
+    /// name is not kept. The only word VRChat gives that its shutter is over (batch 1233).
+    PictureTaken,
 }
 
 /// VRChat's Main Menu (the large one, opened from its Quick Menu, by a double press of the menu button or by a binding of its
@@ -334,6 +337,9 @@ pub struct WorldState {
     /// anew (its seated play mode line: a Respawn, a spawn or a seat; its Quick Menu closed at a Respawn).
     #[serde(default)]
     pub moves: PlayerMoves,
+    /// How many pictures VRChat's camera took in this log ([`LogEvent::PictureTaken`]): what follows it sees one by this changing.
+    #[serde(default)]
+    pub pictures_taken: u64,
 }
 
 impl WorldState {
@@ -371,6 +377,7 @@ impl WorldState {
             }
             LogEvent::SpawningPlayers => self.spawn_started = true,
             LogEvent::Placed { at } => self.moves.happened(false, *at),
+            LogEvent::PictureTaken => self.pictures_taken += 1,
             LogEvent::LocalPlayer { name } => {
                 self.local_player = Some(name.clone());
                 // Said for each instance joined: the local player is in this one now.
@@ -513,7 +520,8 @@ const WORLD_LINE: &[u8] = orbiters_contracts::world_feedback::MARKER.as_bytes();
 const MENU_PAGE: &[u8] = b"VP ";
 const TRACKING_SCALE: &[u8] = b"[VRCTrackingManager] [IK Debug Log] Changed player height";
 const PLACED: &[u8] = b"[VRCTrackingManager] [IK Debug Log] Setting seated play mode: ";
-
+/// [`LogEvent::PictureTaken`]; a file follows.
+const PICTURE_TAKEN: &[u8] = b"[VRC Camera] Took screenshot to: "; // i18n: not shown (the words of VRChat's log line)
 /// [`LogEvent::TrackingScale`] from its line's message.
 fn tracking_scale(message: &[u8]) -> Option<LogEvent> {
     let text = std::str::from_utf8(message).ok()?;
@@ -559,6 +567,9 @@ pub(crate) fn parse_bytes(line: &[u8]) -> Option<LogEvent> {
     }
     if message.starts_with(TRACKING_SCALE) {
         return tracking_scale(message);
+    }
+    if message.starts_with(PICTURE_TAKEN) {
+        return Some(LogEvent::PictureTaken);
     }
     if let Some(mode) = message.strip_prefix(PLACED) {
         let said = matches!(mode.trim_ascii_end(), b"True" | b"False");
@@ -1204,6 +1215,20 @@ mod tests {
         assert_eq!(parse_line("VP MainMenuWorlds OnPageShown()"), None);
         assert_eq!(parse_line(&line("VP MainMenuWorlds Start()")), None);
         assert_eq!(parse_line(&line("VP Main Menu OnPageShown()")), None);
+    }
+
+    /// Each picture VRChat's camera takes is one more (batch 1233: its shutter is over); the file's name is not kept, and what a world writes
+    /// with the same words in the middle of its own is none.
+    #[test]
+    fn a_picture_vrchat_s_camera_took_is_counted() {
+        let mut world = WorldState::default();
+        for n in 1..=2 {
+            let taken = parse_line(&line("[VRC Camera] Took screenshot to: D:\\Pictures\\VRChat\\2026-12\\VRChat_2026-12-21_23-30-32.123_3840x2160.png")).unwrap();
+            assert_eq!(taken, LogEvent::PictureTaken);
+            world.apply(&taken);
+            assert_eq!(world.pictures_taken, n);
+        }
+        assert_eq!(parse_line(&line("[World] [VRC Camera] Took screenshot to: x")), None);
     }
 
     /// Enzo, 2026-12-08: "When I click the button respawn in the quick menu it closes it but not the overlay menu." VRChat names no

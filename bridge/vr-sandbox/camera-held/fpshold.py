@@ -10,6 +10,7 @@ absent: the load idles at 1 iteration). One json line a second in --log: time, t
 """
 import argparse
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -18,6 +19,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LAB = HERE.parent / 'gpu-load' / 'bin' / 'gpu-lab.exe'
+if not LAB.exists() and os.environ.get('HARNESS_DATA'):       # a checkout holds only its source; the build lies beside the harness's data
+    LAB = Path(os.environ['HARNESS_DATA']).parent / 'gpu-load' / 'bin' / 'gpu-lab.exe'
 PACED_HZ = 90
 START_WORK = {20: 1200, 35: 700}   # 5.5 us an iteration on this GPU (2026-12-21), started low: the rate falls steeply near a full GPU
 MAX_WORK, MIN_WORK = 2000, 1     # 2000 at 90 Hz = 11 ms of each 11.1 ms: the whole GPU

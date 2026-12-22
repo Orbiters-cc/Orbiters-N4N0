@@ -9,7 +9,7 @@ The turn starts by proving that N4N0's menu opens on the avatar's screen in both
 2026-12-22 a whole turn filmed an empty view.
 
 What the earlier plan (hs_turn.py) had wrong, found offline before any launch: the avatar's screen is off by default in VR
-(`N4N0/Screen/Replace` false on the test avatars), the app's page counts are in logs/n4n0-app, a head held still is read as a
+(`N4N0/Screen/Replace` false on the test avatars), the app's page counts are in logs/n4n0-screen.log, a head held still is read as a
 headset taken off after 10 s, the player's handles are at its two short edges (not its middle), `preflight.step_avatar` stops
 the app, and M3 edge marks has no player (its loss closes the video). The finger's presses go straight to the test app's own
 OSC port, as VRChat's parameters do, because VRChat's contact receivers own those values inside VRChat.
@@ -239,11 +239,11 @@ class Live:
 
     # ---- the menu on the avatar's screen ----
     def open_menu(self):
-        at = self.size('n4n0-app/n4n0-pointer.log')
+        at = self.size('n4n0-pointer.log')
         param('N4N0/Menu', True)
         end = time.time() + 6
         while time.time() < end:
-            for l in self.lines('n4n0-app/n4n0-pointer.log', at):
+            for l in self.lines('n4n0-pointer.log', at):
                 m = re.search(r"menu open on (.+?): .*reach ([\d.]+), sender ([\d.]+), aim ([\d.]+)", l)
                 if m:
                     self.geometry = tuple(float(x) for x in m.groups()[1:])
@@ -256,7 +256,7 @@ class Live:
 
     def press(self, name):
         """One press of the right index at the target; returns what the app says it pressed."""
-        at = self.size('n4n0-app/n4n0-pointer.log')
+        at = self.size('n4n0-pointer.log')
         due = time.perf_counter()
         for tip, aim in finger(*TARGETS[name], *self.geometry):
             SOCK.sendto(bundle([message(f'{P}N4N0/Screen/Touch/R{i}', v) for i, v in enumerate(tip)] +
@@ -265,7 +265,7 @@ class Live:
             time.sleep(max(0, due - time.perf_counter()))
         SOCK.sendto(bundle([message(f'{P}N4N0/Screen/{k}/R{i}', 0.0) for k in ('Touch', 'Aim') for i in range(4)]), ('127.0.0.1', self.port))
         time.sleep(0.4)
-        said = [l[21:] for l in self.lines('n4n0-app/n4n0-pointer.log', at) if ' press at ' in l]
+        said = [l[21:] for l in self.lines('n4n0-pointer.log', at) if ' press at ' in l]
         return said[-1] if said else None
 
     # ---- films ----
@@ -300,7 +300,7 @@ class Live:
         time.sleep(2.2)
         self.keeper.still()
         time.sleep(0.8)
-        at = self.size('n4n0-app/n4n0-screen.log')
+        at = self.size('n4n0-screen.log')
         box = {}
 
         def act():
@@ -308,7 +308,7 @@ class Live:
             box['page'] = self.open_menu()
             return t
         m = self.film(folder, 8.0, 15, act, [5.6])
-        m.update(label=label, rate=rate, page='home', rep=rep, opened=box['page'], log=self.lines('n4n0-app/n4n0-screen.log', at))
+        m.update(label=label, rate=rate, page='home', rep=rep, opened=box['page'], log=self.lines('n4n0-screen.log', at))
         (folder / 'meta.json').write_text(json.dumps(m, indent=1), encoding='utf-8')
         self.note(step='fill', **{k: m[k] for k in ('label', 'rate', 'page', 'rep', 'opened', 'vrchat_fps', 'frames', 'log')})
         return box['page']
@@ -328,7 +328,7 @@ class Live:
         for n in ('YouTube', 'r', 'e', 't', 'r', 'o'):
             pressed.append(self.press(n) or self.press(n))     # a press the app did not take is made once more
         say('pressed', pressed)
-        at = self.size('n4n0-app/n4n0-screen.log')
+        at = self.size('n4n0-screen.log')
 
         def act():
             t = time.perf_counter()
@@ -338,7 +338,7 @@ class Live:
                 pressed.append(self.press('Search'))
             return t + 11 / 30     # when the finger reached the face
         m = self.film(folder, 17.0, 12, act, [5.6, 11.2])
-        m.update(label=label, rate=rate, page='results', rep=rep, pressed=pressed, log=self.lines('n4n0-app/n4n0-screen.log', at))
+        m.update(label=label, rate=rate, page='results', rep=rep, pressed=pressed, log=self.lines('n4n0-screen.log', at))
         (folder / 'meta.json').write_text(json.dumps(m, indent=1), encoding='utf-8')
         self.note(step='fill', **{k: m[k] for k in ('label', 'rate', 'page', 'rep', 'pressed', 'vrchat_fps', 'frames', 'log')})
 
@@ -551,6 +551,10 @@ class Live:
         load = subprocess.Popen([sys.executable, str(H / 'camera-held' / 'fpshold.py'), 'run', '--target-file', str(self.target), '--log', str(self.fpslog),
                                  '--stop-file', str(stop), '--seconds', str(a.budget_s + 60)], stdout=open(self.out / 'fpshold.out', 'w'), stderr=subprocess.STDOUT,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
+        time.sleep(1.5)
+        if load.poll() is not None:       # 2026-12-22: its program was missing, and every "20" film ran at full rate
+            print('turn STOPPED: the GPU load did not start, see fpshold.out', flush=True)
+            return 3
         exes, now = {'main': a.main, 'branch': a.branch}, None
         proven = False
         try:
@@ -588,7 +592,7 @@ class Live:
             for label, exe in exes.items():
                 d = self.out / f'logs-{label}'
                 d.mkdir(exist_ok=True)
-                for f in ('vr-test.log', 'n4n0-app/n4n0-screen.log', 'n4n0-app/n4n0-pointer.log', 'n4n0-app/n4n0.log'):
+                for f in ('vr-test.log', 'n4n0-screen.log', 'n4n0-pointer.log', 'n4n0-app/n4n0.log'):
                     s = Path(exe).parent / 'logs' / f
                     if s.exists():
                         (d / s.name).write_bytes(s.read_bytes())

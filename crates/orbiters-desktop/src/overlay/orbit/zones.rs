@@ -196,7 +196,7 @@ pub enum Zone {
     CameraRecord,
     /// Quick `.mp4` video recording button (Windows only, hidden where unsupported).
     CameraVideo,
-    /// "Record 1st person video" (batch 1233): what the player sees, over Video. Not on a Mac's screen, whose slot is Close's.
+    /// "Record 1st person video" (batch 1233): what the player sees, over Video; on a screen, beside Links.
     CameraFirstPerson,
     CameraQr,
     /// The camera's Links button (batch 1215): in a headset a small round button up beside the QR code's, an icon alone; on the desktop a
@@ -846,11 +846,9 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
         (Zone::CameraTranslate, tile(3).translate(outward)),
         // The Links tile under the QR code's (batch 1215, Enzo's drawing): the cell under it was empty, nothing under Translate.
         (Zone::CameraLinks, tile(4)),
-        // Mac desktop: the free slot beside Links, on either side of the panel.
-        #[cfg(not(target_os = "macos"))]
         (Zone::CameraFirstPerson, tile(4).translate(outward)),
         #[cfg(target_os = "macos")]
-        (Zone::CameraClose, Rect::from_center_size(tile(4).translate(outward).center(), Zone::CameraClose.units().size() * unit)),
+        (Zone::CameraClose, close_by_the_timer(timer, framing, panel, unit)),
         // Without the capture kit (batch 1209): the slots outward of the two 3D pictures, the column's left, empty otherwise.
         (Zone::CameraKitDemo, tile(0).translate(outward)),
         (Zone::CameraKitAdd, tile(1).translate(outward)),
@@ -868,6 +866,18 @@ pub fn camera_on_screen(panel: Rect, client: Vec2) -> Vec<Placed> {
     .map(|(zone, rect)| Placed { zone, rect: Rect::from_min_max(rect.min.round(), rect.max.round()), center, unit })
     .filter(|p| window.contains_rect(p.rect))
     .collect()
+}
+
+/// A Mac's Close, in the timer's row: at its end by the panel, over the panel's top edge. Where the row is lower than that edge (the camera
+/// turned upright, whose column begins under VRChat's bar), at its other end, past the framing.
+#[cfg(target_os = "macos")]
+fn close_by_the_timer(timer: Rect, framing: Rect, panel: Rect, unit: f32) -> Rect {
+    let size = Zone::CameraClose.units().size() * unit;
+    let gap = 6.0 * unit;
+    let (left, right) = (timer.left().min(framing.left()) - gap - size.x, timer.right().max(framing.right()) + gap);
+    let (inner, outer) = if framing.left() < timer.left() { (right, left) } else { (left, right) };
+    let at = |x: f32| Rect::from_min_size(pos2(x, timer.top()), size);
+    if at(inner).intersect(panel).is_positive() { at(outer) } else { at(inner) }
 }
 
 /// The panel's height at 720 tall ([`super::detect::CAMERA_PANEL`]).
@@ -1541,6 +1551,7 @@ mod tests {
             Zone::CameraQr,
             Zone::CameraTranslate,
             Zone::CameraLinks,
+            Zone::CameraFirstPerson,
             Zone::CameraClose,
             Zone::CameraKitDemo,
             Zone::CameraKitAdd,
@@ -1562,6 +1573,12 @@ mod tests {
                 if let Some(rect) = at(zone) {
                     assert!(words.iter().all(|w| !w.intersect(rect).is_positive()), "{client:?} {panel:?}: {zone:?} {rect:?} on the words {words:?}");
                 }
+            }
+            // Its Close is never lost, nor on the camera or on another tool.
+            let close = at(Zone::CameraClose).unwrap_or_else(|| panic!("{client:?} {panel:?}: no Close"));
+            assert!(!close.intersect(panel).is_positive(), "{client:?} {panel:?}: Close {close:?} on the camera");
+            for zone in column.into_iter().chain([Zone::CameraTimer, Zone::CameraFraming]).filter(|z| *z != Zone::CameraClose) {
+                assert!(at(zone).is_none_or(|r| !r.intersect(close).is_positive()), "{client:?} {panel:?}: Close {close:?} on {zone:?}");
             }
             let (Some(people), Some(links), Some(caption)) = (at(Zone::CameraPeople), at(Zone::CameraLinks), at(Zone::CameraCaption)) else { continue };
             let left_of_it = links.right() <= panel.left();
@@ -1588,8 +1605,8 @@ mod tests {
             let buttons = Rect::from_min_max(pos2(panel.right(), panel.top()), pos2(panel.right() + DESK_CAMERA_BUTTONS[0] * k, panel.bottom()));
             let at = |zone: Zone| placed.iter().find(|p| p.zone == zone).map(|p| p.rect).unwrap_or_else(|| panic!("{client:?}: no {zone:?}"));
             let column = [
-                Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraVideo, Zone::CameraQr, Zone::CameraLinks, Zone::CameraClose, Zone::CameraTimer,
-                Zone::CameraFraming, Zone::CameraCaption, Zone::CameraAct,
+                Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraVideo, Zone::CameraQr, Zone::CameraLinks, Zone::CameraFirstPerson, Zone::CameraClose,
+                Zone::CameraTimer, Zone::CameraFraming, Zone::CameraCaption, Zone::CameraAct,
             ];
             for (i, zone) in column.into_iter().enumerate() {
                 let rect = at(zone);

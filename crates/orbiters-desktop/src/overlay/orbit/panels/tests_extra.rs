@@ -267,12 +267,16 @@ mod squircle_tests {
             let mut shown = Vec::new();
             let mut picture = image::RgbaImage::new(client.x as u32, client.y as u32);
             for zone in [Zone::CameraVideo, Zone::CameraFraming, Zone::CameraTimer, Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord,
-                Zone::CameraQr, Zone::CameraLinks, Zone::CameraClose, Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraKitDemo, Zone::CameraKitAdd, Zone::CameraTranslate] {
+                Zone::CameraQr, Zone::CameraLinks, Zone::CameraFirstPerson, Zone::CameraClose, Zone::CameraFramingPicker, Zone::CameraShareDesk, Zone::CameraKitDemo, Zone::CameraKitAdd, Zone::CameraTranslate] {
                 let part = placed.iter().find(|part| part.zone == zone).unwrap_or_else(|| panic!("{zone:?} missing at {camera:?} in {client:?}"));
                 let rect = part.rect;
                 assert!(Rect::from_min_size(Pos2::ZERO, client).contains_rect(rect) && !rect.intersects(camera));
                 if matches!(zone, Zone::CameraVideo | Zone::CameraFraming) {
                     assert!(needed(zone, &facts));
+                }
+                if zone == Zone::CameraFirstPerson {
+                    assert!(needed(zone, &facts));
+                    assert_eq!(items(zone, part.logical(), &facts)[0].action, Action::CameraFirstPerson);
                 }
                 if zone == Zone::CameraClose {
                     assert!(needed(zone, &facts));

@@ -6058,7 +6058,26 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
                 ("mac-see-in-3d", Facts { pointed: Some(Action::ShareSee(7)), ..beside(OfferStage::Ready) }),
             ],
         )],
-    )
+    )?;
+    // "Record 1st person video" beside Links (0.3.17-nightly.43), Close in the timer's row: beside the camera lying and turned upright.
+    let recording = CameraNow { video_state: crate::state::VideoRecState::Recording, video_first_person: true, video_seconds: 78, ..camera.camera.clone() };
+    let first_person = |tag: &str| {
+        vec![
+            (format!("mac-fpv-{tag}-pointed"), Facts { pointed: Some(Action::CameraFirstPerson), ..camera.clone() }),
+            (format!("mac-fpv-{tag}-recording"), Facts { pointed: Some(Action::CameraFirstPerson), camera: recording.clone(), ..camera.clone() }),
+            (format!("mac-fpv-{tag}-other"), Facts { pointed: Some(Action::CameraVideo), camera: recording.clone(), ..camera.clone() }),
+        ]
+    };
+    let (lying, upright) = (first_person("lying"), first_person("upright"));
+    fn named(states: &[(String, Facts)]) -> Vec<(&str, Facts)> {
+        states.iter().map(|(name, facts)| (name.as_str(), facts.clone())).collect()
+    }
+    desk_camera_states(out, vec![("panel-bright-station.jpg", None, named(&lying))])?;
+    #[cfg(target_os = "macos")]
+    desk_camera_states(out, vec![("../desktop_portrait/portrait-home.jpg", None, named(&upright))])?;
+    #[cfg(not(target_os = "macos"))]
+    drop(upright);
+    Ok(())
 }
 
 /// Batch 1231: a capture's 3D on the desktop menu's Pictures sheet, from the capture's real frames: in its frame (`<name>.png`) and on the whole

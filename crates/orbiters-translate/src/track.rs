@@ -50,9 +50,17 @@ pub const SHORT_RECHECK_S: f64 = 4.0;
 /// a check needs a still head with the row in the middle of the view: batch 1213, a notice's line ("Starting: OVR Advanced
 /// Settings") stayed 3.5 minutes over the place where the notice had been, its first check tried after 3 minutes and unproved.
 pub const SHORT_UNCONFIRMED_S: f64 = 12.0;
+/// Before that, from this long unread, the check no longer waits for a still head, nor for the row to be in the middle of the
+/// view: the words are looked at while the person walks or turns, so that a sign's line never goes with its words still there.
+pub const SHORT_URGENT_S: f64 = 6.0;
+/// Between two such checks of one row that could not see its words.
+const URGENT_RETRY_S: f64 = 1.5;
 /// The net: no line is kept, whatever kept it (covered, masked, at the edge, checks unproved), once its words have gone this
 /// long unread. A row restored by a read of its words keeps its identity ([`Tracker`]'s dormant rows).
 pub const UNCONFIRMED_MOST_S: f64 = 90.0;
+/// Unread for half of that, a line's words are looked at whatever the head does, as [`SHORT_URGENT_S`] does for a possible
+/// notice: a person who never stops moving gives no quiet moment for the ordinary checks.
+pub const URGENT_S: f64 = 45.0;
 /// Visible, unchanged source checks grow from [`SOURCE_RECHECK_S`] to at most this, so that a still sign whose checks succeed
 /// is read again well within [`UNCONFIRMED_MOST_S`] (with room for two inconclusive tries, 10 and 20 s apart).
 const RECHECK_MOST_S: f64 = 40.0;
@@ -207,6 +215,8 @@ pub struct Track {
     pub first_view: (V3, V3),
     /// Something shows it to be written on the world, not a notice before the eyes ([`stands_in_the_room`], [`one_sign`]).
     pub on_world: bool,
+    /// When it was last out of sight ([`Seen::Away`]).
+    pub away_at: f64,
 }
 
 impl Track {
@@ -217,7 +227,20 @@ impl Track {
             && now >= self.last_seen + SOURCE_RECHECK_S && now >= self.retry_after
     }
 
+    /// Its words must be looked at now ([`SHORT_URGENT_S`]).
+    pub fn urgent(&self, now: f64) -> bool {
+        let unread = now - self.last_seen;
+        if !self.world_source || !self.settled() { return false; }
+        if self.passing() {
+            unread >= SHORT_URGENT_S && self.inconclusive_opening.is_none_or(|(at, _, _)| now >= at + URGENT_RETRY_S)
+        } else {
+            // Spaced as the ordinary checks are: a line whose words cannot be made out does not blink on and on.
+            unread >= URGENT_S && now >= self.retry_after
+        }
+    }
+
     pub fn wants_peek(&self, now: f64) -> bool {
+        if self.urgent(now) { return true; }
         let interval = if self.short_lived() { SHORT_RECHECK_S.min(self.check_interval) } else { self.check_interval };
         now >= self.retry_after && (self.returned || (self.world_source && now >= self.last_seen + interval))
     }
@@ -238,7 +261,9 @@ impl Track {
     /// Its words have gone unread longer than any line is kept: [`SHORT_UNCONFIRMED_S`] for a world row that may be a
     /// notice, [`UNCONFIRMED_MOST_S`] for any other.
     pub fn unconfirmed_too_long(&self, now: f64) -> bool {
-        now - self.last_seen > if self.passing() { SHORT_UNCONFIRMED_S } else { UNCONFIRMED_MOST_S }
+        let unread = now - self.last_seen;
+        // Nothing could look at it while it was out of sight: back in view, its words get the time to be looked at.
+        unread > if self.passing() { SHORT_UNCONFIRMED_S } else { UNCONFIRMED_MOST_S } && now - self.away_at > SHORT_URGENT_S
     }
 
     pub(crate) fn new_check_view(&self, eye: V3) -> bool {
@@ -692,6 +717,7 @@ impl Tracker {
                 None => fresh.push(Track {
                     first_view: (s.placed.centre(), s.in_eye),
                     on_world: false,
+                    away_at: f64::MIN,
                     source_strokes: None,
                     mirror_delay_step: 0,
                     inconclusive_opening: None,
@@ -790,6 +816,7 @@ impl Tracker {
                     (t.world_source && t.settled()) || now - t.last_seen < UNCONFIRMED_S
                 }
                 Seen::Away => {
+                    t.away_at = now;
                     if t.world_source && !t.returned { t.misses = 0; }
                     t.pending_source = None;
                     // Off screen long enough for its words to have changed: looked at again on its return.

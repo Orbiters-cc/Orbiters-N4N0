@@ -56,6 +56,15 @@ pub trait Translator: Send {
         }
         Ok(())
     }
+    /// How well each of `written` (a line, and a way to write it in `target`) translates its line: the logarithm of its
+    /// likelihood, higher being better. `None` from a translator that cannot say (all but the built-in one).
+    fn weigh(&mut self, _written: &[(Item, String)], _target: &str) -> Option<Result<Vec<f32>, Failure>> {
+        None
+    }
+    /// Whether [`Translator::weigh`] answers.
+    fn weighs(&self) -> bool {
+        false
+    }
     /// Gets ready for a first batch (a server loads its model on its first request): called once, as the translator's
     /// thread starts, so that the first sign seen does not wait for it.
     fn warm_up(&mut self) {}

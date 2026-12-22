@@ -2142,9 +2142,12 @@ fn reading(
         }
         // Between looks too (none while a menu is over the view, or the head turns fast): a line whose words went unread too
         // long goes now, not at the next look (batch 1213: a notice's line outlived its notice by minutes).
+        let urgent;
         let expired = {
             let mut c = lock();
-            let scene = c.expire(started.elapsed().as_secs_f64());
+            let at = started.elapsed().as_secs_f64();
+            let scene = c.expire(at);
+            urgent = c.tracker.tracks.iter().any(|t| t.urgent(at));
             if scene.is_some() {
                 take_logs(&mut c);
             }
@@ -2164,7 +2167,7 @@ fn reading(
                 turned < 4.0 && walked < 0.1
             }
             _ => false,
-        };
+        } && !urgent;
         let pace_now = pace_for_adaptive(cost, game_busy, idle, world_looks.still_looks);
         if paused || turning {
             held_back = true;
@@ -2216,15 +2219,19 @@ fn reading(
                 let id = s.track?;
                 if !ids.contains(&id) { return None; }
                 let t = c.tracker.get(id)?;
-                Some((*s,id,t.placed,t.mirror_delay_step,c.source_paint(id)?))
+                Some((*s,id,t.placed,t.mirror_delay_step,t.urgent(now),c.source_paint(id)?))
             }).collect();
             drop(c);
-            let targets = candidates.into_iter().filter_map(|(face,id,source,delay_step,paint)| {
+            let targets = candidates.into_iter().filter_map(|(face,id,source,delay_step,urgent,paint)| {
                 let footprints = peek::footprints(&face,&paint,&views)?;
-                peek::can_prove(&paint,footprints).then(|| peek::Target { id, source, delay_step, paint, footprints,
+                peek::can_prove(&paint,footprints).then(|| peek::Target { id, source, delay_step, urgent, paint, footprints,
                     did_hide: Arc::default(), bounds: peek::bounds(&face,&views[0]), right_bounds: peek::bounds(&face,&views[1]) })
             }).collect::<Vec<_>>();
-            let selected = shared.locked().quiet_checks.select(Instant::now(),targets.iter().map(|t|t.id));
+            let selected = {
+                let quiet = &mut shared.locked().quiet_checks;
+                let urgent = quiet.select_urgent(Instant::now(),targets.iter().filter(|t|t.urgent).map(|t|t.id));
+                if urgent.is_empty() { quiet.select(Instant::now(),targets.iter().filter(|t|!t.urgent).map(|t|t.id)) } else { urgent }
+            };
             let targets = selected.into_iter().filter_map(|id|targets.iter().find(|t|t.id==id).cloned()).collect::<Vec<_>>();
             (targets, focus)
         }).unwrap_or_default();

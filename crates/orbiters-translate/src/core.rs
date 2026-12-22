@@ -606,7 +606,10 @@ impl Core {
             }
         }
         timings.retry_area = self.crop_retries.next(&look.pair.views[0], &crop_requests, &self.tracker.tracks, now);
-        if let Some(next) = timings.retry_area {
+        if timings.retry_area.is_none() && self.tracker.world_reads {
+            // (By the next look, some seconds from now at worst.)
+            timings.retry_area = pipeline::urgent_area(&self.tracker.tracks, |id| self.shown.contains(&id), &look.pair.views, now + 2.0);
+        } else if let Some(next) = timings.retry_area {
             self.log.push(format!("crop edge: requesting {:?} for the next look ({} cut detections)", next, crop_requests.len())); // i18n: not shown (a log line)
         }
         if self.log_text {
@@ -674,7 +677,7 @@ impl Core {
             if let std::collections::hash_map::Entry::Vacant(e) = self.born.entry(t.id) {
                 e.insert((now, read_at));
                 if self.no_cache {
-                    self.cache.remove(&crate::roundtrip::cache_target(&self.reader.target,&t.key,t.world_source), &t.key);
+                    self.cache.remove(&crate::roundtrip::cache_target(&self.reader.target,&t.key,self.labels || t.world_source), &t.key);
                 }
             }
         }
@@ -935,7 +938,8 @@ impl Core {
             self.in_flight.insert((target.clone(), k.clone()));
         }
         self.asked_at = Some(std::time::Instant::now());
-        let world=self.tracker.world_reads;
+        // The same check on every line once the labels are known: the desktop's window reads short labels too.
+        let world=self.labels || self.tracker.world_reads;
         let forward=keys.iter().map(|k| if world && crate::roundtrip::short(k) {
             self.cache.get(&target,k).cloned()
         } else {None}).collect();
@@ -947,7 +951,7 @@ impl Core {
     /// A translation already known.
     pub fn cached(&self, text: &str) -> Option<&String> {
         let key = crate::track::key(text);
-        self.cache.get(&crate::roundtrip::cache_target(&self.reader.target,&key,self.tracker.world_reads), &key)
+        self.cache.get(&crate::roundtrip::cache_target(&self.reader.target,&key,self.labels || self.tracker.world_reads), &key)
     }
 }
 
@@ -962,7 +966,7 @@ pub fn gaze_priority(t: &Track, gaze: (V3, V3)) -> f32 {
 
 /// What `key` is in `target`, when that is known already: a panel's label from the list, else what the translator gave.
 fn known<'a>(labels: bool, cache: &'a Cache, target: &str, key: &str, world: bool) -> Option<&'a str> {
-    labels.then(|| crate::labels::label(key, target)).flatten().or_else(|| cache.get(&crate::roundtrip::cache_target(target, key, world), key).map(String::as_str))
+    labels.then(|| crate::labels::label(key, target)).flatten().or_else(|| cache.get(&crate::roundtrip::cache_target(target, key, labels || world), key).map(String::as_str))
 }
 
 /// A translation equal to its source (ignoring case, spaces and punctuation) is not drawn.
@@ -1374,6 +1378,8 @@ mod tests {
         core.tracker.world_reads=true;
         known_world(&mut core,"Platform","Quai".into());
         for at in [0.,1.] { core.tracker.update(at,vec![row.clone()],&|_| Seen::Open); }
+        // Known to be on the world: a possible notice goes after 12 s, its checks being closer together until then.
+        core.tracker.tracks[0].on_world=true;
         let quad=core.after_look(1.,gaze(0.),Default::default()).quads.remove(0);
         let face=pipeline::Shown{track:Some(quad.track),pose:quad.pose,width:quad.width,height:quad.height};
         let area=[[0,0,1200,1200];2];

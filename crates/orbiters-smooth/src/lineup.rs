@@ -89,6 +89,12 @@ const FOLLOW_RAD_S: f64 = 0.035;
 /// The headset's own pose leaping by this between two readings while the tracker on it does not: it was recentred.
 const LEAP: f64 = 0.1;
 const SLIPPED_M: f64 = 0.025;
+/// After a step in what the tracker says, this long at most until it is known whether the space shifted or the tracker slipped.
+const TOLD_APART: f64 = 1.5;
+/// The head turned this much tells the two apart.
+const TOLD_BY_TURN: f64 = 0.35;
+/// A slip found this long after a step was that step.
+const STEP_WAS_SLIP: f64 = 30.0;
 /// A tracker further than this from the headset is not fixed to it.
 const ON_HEAD_M: f64 = 0.35;
 /// Without a line-up yet, a headset turned this much in three seconds shows whether a tracker goes with it.
@@ -125,6 +131,8 @@ pub struct LineUp {
     said: VecDeque<Said>,
     recentred: bool,
     slipping: f64,
+    /// The last step in what the tracker says, and the space before it.
+    stepped: Option<(f64, Rigid)>,
     /// The mount is measured from readings after this.
     from: f64,
 }
@@ -154,6 +162,7 @@ impl LineUp {
             said: VecDeque::new(),
             recentred: false,
             slipping: 0.0,
+            stepped: None,
             from: f64::MIN,
         }
     }
@@ -219,6 +228,7 @@ impl LineUp {
         self.said.clear();
         self.recentred = false;
         self.slipping = 0.0;
+        self.stepped = None;
     }
 
     pub fn feed(&mut self, device: u32, seen: Seen) {
@@ -452,6 +462,7 @@ impl LineUp {
         self.on_head = Some(found);
         self.said.clear();
         self.slipping = 0.0;
+        self.stepped = None;
         self.follow = Follow::Steady { within: line.within };
     }
 
@@ -476,24 +487,37 @@ impl LineUp {
             let to = moved(turned, step);
             if loose < 0.03 && !leans(&to) {
                 self.recentred = false;
+                self.stepped = None;
                 self.set_space(to);
             }
             return;
         }
 
+        // A step: what was said before it says nothing of where the space is now, nor of a tracker that moves on the headset.
+        if let Some(at) = step_in(&self.said, &space, there) {
+            self.said.retain(|s| s.at >= at);
+            self.slipping = 0.0;
+            self.stepped = Some((at, self.stepped.filter(|(t, _)| at - t < 1.0).map_or(space, |(_, before)| before)));
+        }
+        let recent = |seconds: f64| -> Vec<Said> { self.said.iter().filter(|s| last.at - s.at <= seconds).copied().collect() };
+
         let long = recent(8.0);
         let (_, _, spread) = left(&long, &space, there);
         // A tracker that moved on the headset says another space for each way the head looks.
         let turned = long.iter().map(|s| angle(s.pair.a.q, last.pair.a.q)).fold(0.0, f64::max);
-        self.slipping = if spread > SLIPPED_M && turned > 0.35 { self.slipping + elapsed } else { 0.0 };
+        self.slipping = if spread > SLIPPED_M && turned > TOLD_BY_TURN { self.slipping + elapsed } else { 0.0 };
         if self.slipping > 2.0 {
             self.follow = Follow::Slipped;
             self.from = now - 1.5;
             self.said.clear();
             self.slipping = 0.0;
+            // The step was the tracker's own: the space never moved.
+            if let Some((_, before)) = self.stepped.take().filter(|(at, _)| now - at < STEP_WAS_SLIP) {
+                self.set_space(before);
+            }
             return;
         }
-        if self.slipping > 0.0 {
+        if self.slipping > 0.0 || self.stepped.is_some_and(|(at, _)| last.at - at < TOLD_APART && turned < TOLD_BY_TURN) {
             return; // Holds while it may be going.
         }
         let (step, turned, _) = left(&recent(3.0), &space, there);
@@ -514,6 +538,21 @@ impl LineUp {
             self.step = Step::Lined { within: kept.within, fresh: true };
         }
     }
+}
+
+/// When what the tracker says of the space stepped, within the last half second: two fifths of a second that part by more than
+/// the head's own turn meanwhile makes a tracker that sits elsewhere say.
+fn step_in(said: &VecDeque<Said>, space: &Rigid, there: [f64; 3]) -> Option<f64> {
+    const HALF: f64 = 0.2;
+    let end = said.back()?.at;
+    let part = |from: f64, to: f64| -> Vec<Said> { said.iter().filter(|s| s.at > end - from && s.at <= end - to).copied().collect() };
+    let (before, after) = (part(2.0 * HALF, HALF), part(HALF, -1.0));
+    if before.len() < 3 || after.len() < 3 {
+        return None;
+    }
+    let ((was, ..), (is, ..)) = (left(&before, space, there), left(&after, space, there));
+    let turned = angle(before[0].pair.a.q, after[after.len() - 1].pair.a.q);
+    (length(std::array::from_fn(|k| is[k] - was[k])) > SLIPPED_M.max(0.12 * turned)).then_some(after[0].at)
 }
 
 /// What is left between `space` and what was `said`, at `there`: metres, a turn, and within how much nine in ten agree.
@@ -714,6 +753,48 @@ mod tests {
         assert!(off(&l, &end) < 0.03, "{}", off(&l, &end));
     }
 
+    /// The other system jumps by six centimetres (a base station settled): told from a tracker that slipped, whether the head turns or rests.
+    #[test]
+    fn a_sudden_shift_is_followed_and_is_no_slip() {
+        for (still, seed) in [(false, 51), (false, 52), (true, 53), (true, 54)] {
+            let (mut l, start) = followed();
+            let start = play(&mut l, start + 0.02, 0, &worn(12.0, 0.0, false, &mut Dice(seed)), |_, _| {});
+            assert!(matches!(l.follow(), Some(Follow::Steady { .. })), "{:?}", l.follow());
+            let (space, _) = truth();
+            let jump = Rigid { q: Rigid::IDENTITY.q, t: [0.06, 0.0, 0.0] };
+            let (a, mut b) = worn(20.0, 0.0, still, &mut Dice(seed + 10));
+            b.iter_mut().filter(|s| s.at > 5.0).for_each(|s| s.pose = jump.then(&s.pose));
+            let end = space.then(&jump.inverse());
+            let mut right = None;
+            play(&mut l, start + 0.02, 0, &(a, b), |l, now| {
+                let t = now - start - 0.02;
+                assert_ne!(l.follow(), Some(Follow::Slipped), "still {still}, {t}");
+                right = if off(l, &end) < 0.015 { right.or(Some(t - 5.0)) } else { None };
+            });
+            assert!(right.is_some_and(|t| t < 5.0), "still {still}: {right:?}, off {}", off(&l, &end));
+        }
+    }
+
+    /// The tracker is knocked while the head rests: once the head turns it is known, and the space is where it was.
+    #[test]
+    fn a_tracker_knocked_at_rest_gives_the_space_back() {
+        let (mut l, start) = followed();
+        let start = play(&mut l, start + 0.02, 0, &worn(12.0, 0.0, false, &mut Dice(61)), |_, _| {});
+        let before = l.kept().unwrap().space;
+        let knock = |(a, mut b): (Vec<Seen>, Vec<Seen>), from: f64| {
+            b.iter_mut().filter(|s| s.at > from).for_each(|s| s.pose = s.pose.then(&Rigid { q: exp([0.0, 0.0, 0.3]), t: [0.07, 0.03, 0.0] }));
+            (a, b)
+        };
+        let start = play(&mut l, start + 0.02, 0, &knock(worn(6.0, 0.0, true, &mut Dice(62)), 3.0), |_, _| {});
+        let mut given = None;
+        play(&mut l, start + 0.02, 0, &knock(worn(15.0, 0.0, false, &mut Dice(63)), 0.0), |l, _| {
+            if given.is_none() && l.follow() == Some(Follow::Slipped) {
+                given = Some(off(l, &before));
+            }
+        });
+        assert!(given.is_some_and(|off| off < 0.01), "{given:?}");
+    }
+
     #[test]
     fn a_tracker_that_slips_is_noticed_and_measured_again() {
         let (mut l, start) = followed();
@@ -782,6 +863,18 @@ mod tests {
         play(&mut l, now + 0.1, 0, &drawn(16.0, 0.0, TURN, NOISE, &mut Dice(44)), |_, _| {});
         assert!(matches!(l.step(), Step::Lined { .. }), "{:?}", l.step());
         assert!(l.follow().is_some() && off(&l, &truth().0) < 0.012);
+    }
+
+    /// The headset of [`followed`] with its tracker, looking around, or nearly at rest.
+    fn worn(seconds: f64, late: f64, still: bool, dice: &mut Dice) -> (Vec<Seen>, Vec<Seen>) {
+        let (space, sits) = truth();
+        let much = if still { 0.02 } else { 1.0 };
+        let head = |t: f64| Rigid {
+            q: quat_mul(exp([0.0, 0.7 * much * (0.9 * t).sin(), 0.0]), exp([0.45 * much * (1.4 * t).sin(), 0.0, 0.0])),
+            t: [0.05 * much * t.sin(), 1.65, 0.03 * much * (1.7 * t).sin()],
+        };
+        let mut rough = |r: Rigid| Rigid { q: quat_mul(r.q, exp(std::array::from_fn(|_| (dice.next() - 0.5) * 0.004))), t: r.t.map(|x| x + (dice.next() - 0.5) * 0.002) };
+        (0..(seconds * 72.0) as usize).map(|i| i as f64 / 72.0).map(|at| (Seen { at, pose: head(at) }, Seen { at, pose: rough(space.inverse().then(&head(at - late).then(&sits.inverse()))) })).unzip()
     }
 
     /// A person looks around: left and right and a little up and down, never tilting, slower than a hand draws.

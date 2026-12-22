@@ -311,7 +311,7 @@ pub struct WorldState {
     /// The name of the avatar the local player wears, as the log last named it.
     #[serde(default)]
     pub avatar_name: Option<String>,
-    /// The id (`avtr_…`) of the avatar the local player wears, from `Loading Avatar Data:`.
+    /// The id (`avtr_…`, `local:…` for a Build & Test avatar) of the avatar the local player wears, from `Loading Avatar Data:`.
     #[serde(default)]
     pub local_avatar_id: Option<String>,
     /// The avatar each person in the instance wears, as the log last named it, by display name (the local player too).
@@ -567,8 +567,11 @@ pub(crate) fn parse_bytes(line: &[u8]) -> Option<LogEvent> {
     }
     if let Some(id) = message.strip_prefix(b"Loading Avatar Data:") {
         let id = std::str::from_utf8(id.trim_ascii_end()).ok()?.trim();
-        let valid = id.starts_with("avtr_") && id.len() > 5 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        return valid.then(|| LogEvent::LocalAvatar { avatar_id: id.to_string() });
+        let uploaded = id.starts_with("avtr_") && id.len() > 5 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        // A Build & Test avatar is worn like any other (`local:sdk_<its name>`, spaces and all): passed over, the avatar worn
+        // before it would stand for the one worn now (batch 1233).
+        let local = id.strip_prefix("local:").is_some_and(|name| !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control));
+        return (uploaded || local).then(|| LogEvent::LocalAvatar { avatar_id: id.to_string() });
     }
     if !message.starts_with(BEHAVIOUR) && !message.starts_with(VIDEO) && !message.starts_with(WORLD_LINE) {
         return None;
@@ -1632,5 +1635,13 @@ mod tests {
         // Rejects malformed / non-avatar lines.
         assert!(parse_line("2026.12.16 13:15:50 Debug      -  Loading Avatar Data:not_an_avatar").is_none());
         assert!(parse_line("2026.12.16 13:15:50 Debug      -  Loading Avatar Data:avtr_bad space").is_none());
+        assert!(parse_line("2026.12.16 13:15:50 Debug      -  Loading Avatar Data:local:").is_none());
+        // A Build & Test avatar put on after it is the one worn, whatever its name holds (batch 1233).
+        for id in ["local:sdk_PlayerB1217", "local:sdk_M3 edge marks", "local:sdk_\u{30ad}\u{30c4}\u{30cd}"] {
+            world.apply(&parse_line(&format!("2026.12.22 02:23:23 Debug      -  Loading Avatar Data:{id}")).expect("a local avatar"));
+            assert_eq!(world.local_avatar_id.as_deref(), Some(id));
+        }
+        // Saving the last avatar's data is no change of avatar.
+        assert!(parse_line("2026.12.22 02:23:21 Debug      -  Saving Avatar Data:avtr_4f3b5bc4-87f0-4872-bc7e-22c5c071fdcf").is_none());
     }
 }

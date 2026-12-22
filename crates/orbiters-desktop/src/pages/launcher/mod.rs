@@ -787,6 +787,30 @@ impl State {
         self.undo.as_ref().map(|(ids, _)| ids.clone()).unwrap_or_default()
     }
 
+    /// How many people are at `place`: in your own instance as VRChat's log has them, else as VRChat said it lately; none when
+    /// neither does. At least one: the friend there.
+    pub(super) fn people_at(&self, snap: &crate::state::Snapshot, place: &orbiters_core::launcher::Place) -> Option<u32> {
+        let at = format!("{}:{}", place.world_id, place.instance_id);
+        let own = crate::controller::social::own_instance(snap).is_some_and(|own| own == at).then(|| snap.vrchat.world.players.len() as u32);
+        own.filter(|n| *n > 1).or_else(|| self.data.people.get(&at).copied()).filter(|n| *n > 0)
+    }
+
+    /// The picture of the account last seen on a VRChat profile: the one signed in here, a linked one or a friend, known by the
+    /// id VRChat's log gives while it runs, else by its name (one account has a name at a time).
+    pub(super) fn profile_face(&mut self, snap: &crate::state::Snapshot, p: &orbiters_core::launcher::GameProfile) -> Option<egui::TextureHandle> {
+        let id = snap.vrchat.runs.iter().find(|r| r.profile_known && r.profile == p.profile).and_then(|r| r.account_id.clone());
+        let name = p.account.as_deref().unwrap_or_default();
+        if name.is_empty() && id.is_none() {
+            return None;
+        }
+        let is = |i: &str, n: &str| id.as_deref().map_or(n == name, |id| id == i);
+        let data = self.data.clone();
+        let known = data.me.iter().chain(&data.friends).find(|f| is(&f.id, &f.name)).map(|f| (f.look.icon.clone(), f.id.clone()));
+        let linked = || snap.vrchat_link.accounts.iter().find(|a| is(&a.vrchat_id, &a.display_name)).map(|a| (a.image_url.clone(), a.vrchat_id.clone()));
+        let (url, user) = known.or_else(linked).or_else(|| Some((String::new(), id.clone()?)))?;
+        self.face(&url, &user)
+    }
+
     pub(in crate::pages) fn picture(&mut self, url: &str) -> Option<egui::TextureHandle> {
         // Nothing of a list whose account is gone is asked for (a picture would be read with the session of now).
         if url.is_empty() || self.stale() {

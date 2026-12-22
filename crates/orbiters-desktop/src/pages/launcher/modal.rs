@@ -397,6 +397,9 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
             if !place.region.is_empty() {
                 sub = format!("{sub} · {}", region_tag(&place.region));
             }
+            if let Some(n) = state.people_at(cx.snap, place) {
+                sub = format!("{sub} · {}", orbiters_i18n::tr_n("{count} person", "{count} people", n as u64));
+            }
             let name = if place.world_name.is_empty() { tr("A world").to_string() } else { place.world_name.clone() };
             (name, sub, state.picture(&place.world_picture), access_icon(place.access))
         }
@@ -470,7 +473,8 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
     }
     // An invite asked of them within the hour (b1217 [D3]): a quiet line under Request invite, on the line of the place's
     // kind; Request invite stays as it is.
-    let mut sub_room = room;
+    // (Under the buttons, not beside them: it has the card's whole width.)
+    let mut sub_room = r.right() - 14.0 - x;
     if let Some(at) = state.requested_at(cx, &friend.id) {
         let line = super::together::asked(ui.ctx(), at, now);
         let txt = Txt::new(line, 12.0).color(theme::fg_3());

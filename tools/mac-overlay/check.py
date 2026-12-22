@@ -1249,6 +1249,9 @@ class Check:
             return None
         os.makedirs(self.a.pictures, exist_ok=True)
         to = f"{self.a.pictures}/{name}" + (".mov" if seconds else ".png")
+        # (a film is not written over another)
+        if os.path.exists(to):
+            os.remove(to)
         if not seconds:
             subprocess.run(["screencapture", "-x", to])
             return None
@@ -1273,14 +1276,15 @@ class Check:
             return False
         (x0, y0), (x1, y1) = rect
         self.mouse.move(x0, y0); time.sleep(0.1)
-        self.mouse.button_at(1, x0, y0)
+        # (the lab's keyboard is a stand-in: what the button does is said to it too)
+        self.tell("button down"); self.mouse.button_at(1, x0, y0)
         began = time.time()
         while (t := time.time() - began) < seconds:
             k = 0.5 - 0.5 * math.cos(t * 2.2)
             self.mouse.button_at(6, x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)
             time.sleep(0.008)
         time.sleep(0.15)
-        self.mouse.button_at(2, *self.mouse.where())
+        self.tell("button up"); self.mouse.button_at(2, *self.mouse.where())
         return True
 
     def capture(self, base):
@@ -1295,6 +1299,10 @@ class Check:
         if not self.ok("the wheel's tiles open", open_ is not None, str(took)):
             return
         self.answer("sheet Pictures", "sheet")
+        time.sleep(1.5)
+        # (the page's own fonts, pictures and windows are there by now: what comes on top is the view's)
+        before = self.view()["footprint_mb"]
+        self.note("with the gallery open, MB", before)
         opened = None
         for _ in range(60):
             opened = self.answer("capture any", "capture")
@@ -1351,12 +1359,12 @@ class Check:
             self.screen(f"capture-{what}")
         if film:
             film.wait(20)
-        # At rest it draws nothing.
-        time.sleep(2.0)
+        # Left alone it looks slowly around by itself.
+        time.sleep(4.5)
         was = self.view()["view"]["frames"]
         time.sleep(2.0)
         rests = self.view()["view"]["frames"] - was
-        self.note("pictures of it in two seconds at rest", rests)
+        self.note("left alone, pictures of it a second", round(rests / 2, 1))
         self.tell("full"); time.sleep(1.0)
         self.screen("capture-full")
         self.tell("full"); time.sleep(0.5)

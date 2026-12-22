@@ -571,6 +571,9 @@ fn run_in_pictures(shared: &Shared, mut drawing: Drawing, mut follow: Follow, st
 /// game its time. At rest it is drawn once, whole.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const FINENESS: [f32; 6] = [1.0, 0.84, 0.7, 0.58, 0.48, 0.4];
+/// The last of [`FINENESS`] that still looks sharp enough on its own.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SOFT_FROM: usize = 3;
 /// What share of the time it may draw while a hand has it, and while it only turns by itself ([`DUTY`], what the 3D view has in VR).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const HELD_DUTY: f32 = 0.55;
@@ -607,14 +610,17 @@ impl Pace {
     fn took(&mut self, ms: f32, frame: Duration) {
         self.smooth_ms = if self.since == 0 { ms } else { self.smooth_ms * 0.75 + ms * 0.25 };
         self.since += 1;
-        let room = Self::room(frame);
+        // Half of what a capture costs is its splats, however few the pixels (7 ms and 7 more at 0.7, on an M3): below this it is soft for little, so only where
+        // it is far over its room.
+        let roomier = |at: usize| if at > SOFT_FROM { 1.6 } else { 1.0 };
+        let room = Self::room(frame) * roomier(self.at + 1);
         // One long picture is a hiccup; three are what it costs.
         if self.smooth_ms > room && self.since >= 3 && self.at + 1 < FINENESS.len() {
             self.to(self.at + 1);
         } else if self.at > 0 && self.since >= 12 {
             // What a finer one would take grows with its pixels, at most.
             let finer = (FINENESS[self.at - 1] / FINENESS[self.at]).powi(2);
-            if self.smooth_ms * finer < room * 0.8 {
+            if self.smooth_ms * finer < Self::room(frame) * roomier(self.at) * 0.8 {
                 self.to(self.at - 1);
             }
         }
@@ -853,13 +859,16 @@ mod tests {
     #[test]
     fn a_view_on_the_screen_is_as_fine_as_there_is_room_for() {
         let frame = Duration::from_micros(8_333);
-        let settle = |full_ms: f32| {
+        let settle_with = |splats_ms: f32, full_ms: f32| {
             let mut pace = Pace::new();
             for _ in 0..400 {
-                pace.took(full_ms * pace.fineness().powi(2), frame);
+                pace.took(splats_ms + full_ms * pace.fineness().powi(2), frame);
             }
             pace
         };
+        let settle = |full_ms: f32| settle_with(0.0, full_ms);
+        // The owner's capture on an M3: a coarser picture would hardly come sooner.
+        assert_eq!(settle_with(7.0, 13.0).fineness(), FINENESS[SOFT_FROM]);
         assert_eq!(settle(4.0).fineness(), 1.0, "a small capture: every pixel");
         let heavy = settle(20.0);
         assert!(heavy.fineness() < 1.0 && 20.0 * heavy.fineness().powi(2) <= Pace::room(frame), "{heavy:?}");

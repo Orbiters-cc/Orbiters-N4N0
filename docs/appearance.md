@@ -98,7 +98,7 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
     view's bearing on either side, between 1.5° and 7°, a fifth as much up and down at twice the rate, at most 1.5 % away, never nearer.
   - Still: a picture of the view shown.
   - **Set as background** makes it once and keeps it as above: the still, or the loop at 24 pictures a second, H.264
-    (`MfEncoder`, Windows only, on a thread of its own while the next picture is drawn), at the window's shape within 1920 px.
+    (`MfEncoder` on Windows, `AvEncoder` on a Mac, on a thread of its own while the next picture is drawn), at the window's shape within 1920 px.
   Tests: `pages::capture_background` (`the_loop_has_no_cut_and_goes_slowly`, `it_goes_where_the_capture_was_taken_from`, ...).
 - **Never a live 3D view behind the pages.** A picture of a capture at the background's size costs the GPU (timestamps,
   `--screenshot <out> --only capture-background --sessions <dir>`, the test capture, hexagon lens 60 %):

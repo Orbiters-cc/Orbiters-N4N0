@@ -11,6 +11,18 @@ use orbiters_core::vr_start::{self as core, HeadsetSeen, SteamFiles, Switch, VrS
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod mac;
+
+/// A program started here, by what tells it from any other: its own handle, on a Mac the process its app came up as.
+#[cfg(not(target_os = "macos"))]
+type Started = std::process::Child;
+#[cfg(target_os = "macos")]
+type Started = mac::Started;
+
+/// Programs can start with VRChat here: with a headset's Play or a desktop's.
+pub const HERE: bool = orbiters_core::vrchat_launch::VR_HERE || cfg!(target_os = "macos");
+
 /// A sandboxed app (a live check's) may be shown a real SteamVR's files, read only: the `openvrpaths.vrpath` named here.
 pub const VRPATH_VARIABLE: &str = "ORBITERS_VR_START_VRPATH";
 
@@ -367,11 +379,11 @@ fn now() -> i64 {
 #[derive(Default)]
 struct Session {
     generation: u64,
-    children: Vec<std::process::Child>,
+    children: Vec<Started>,
 }
 
 impl Session {
-    fn remember(&mut self, generation: u64, mut child: std::process::Child) {
+    fn remember(&mut self, generation: u64, mut child: Started) {
         if self.generation == generation {
             self.children.push(child);
         } else {
@@ -380,7 +392,7 @@ impl Session {
         }
     }
 
-    fn finish(&mut self) -> Vec<std::process::Child> {
+    fn finish(&mut self) -> Vec<Started> {
         self.generation = self.generation.wrapping_add(1);
         std::mem::take(&mut self.children)
     }
@@ -388,11 +400,24 @@ impl Session {
 
 static STARTED: Mutex<Session> = Mutex::new(Session { generation: 0, children: Vec::new() });
 
-/// The programs that run here, by their path.
+/// The programs that run here, by their path (on a Mac, their apps').
 fn running_programs() -> Vec<PathBuf> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet));
-    system.processes().values().filter_map(|p| p.exe().map(Path::to_path_buf)).collect()
+    let programs = system.processes().values().filter_map(|p| p.exe());
+    #[cfg(target_os = "macos")]
+    return programs.filter_map(mac::app_of).collect();
+    #[cfg(not(target_os = "macos"))]
+    programs.map(Path::to_path_buf).collect()
+}
+
+/// Whether a program is on this computer (an app is a folder on a Mac).
+pub fn is_there(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    if mac::is_app(path) {
+        return true;
+    }
+    path.is_file()
 }
 
 /// What starts with a play in that mode: N4N0's own tools, and for Desktop play the SteamVR applications it also starts
@@ -461,7 +486,7 @@ impl Why {
 
 /// How a program refused to start, for the person.
 fn why_not(path: &Path) -> Why {
-    if path.is_file() { Why::NotRunning } else { Why::Gone }
+    if is_there(path) { Why::NotRunning } else { Why::Gone }
 }
 
 /// Right after VRChat's start was handed off (`desktop`: Play in Desktop): the programs due started, on a thread of their
@@ -634,6 +659,12 @@ fn start_missing(
 }
 
 /// Starts a program as the person would: in its own folder, no window of ours, not tied to this app.
+#[cfg(target_os = "macos")]
+fn start(path: &Path, args: &[String]) -> std::io::Result<Started> {
+    mac::start(path, args)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn start(path: &Path, args: &[String]) -> std::io::Result<std::process::Child> {
     let mut command = std::process::Command::new(path);
     command.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -655,6 +686,12 @@ fn start(path: &Path, args: &[String]) -> std::io::Result<std::process::Child> {
     command.spawn()
 }
 
+#[cfg(target_os = "macos")]
+fn close_child(started: &mut Started) {
+    mac::close(started);
+}
+
+#[cfg(not(target_os = "macos"))]
 fn close_child(child: &mut std::process::Child) {
     match child.try_wait() {
         Ok(Some(_)) => {}
@@ -681,7 +718,14 @@ pub fn vrchat_ended() {
     }
 }
 
+/// A program chosen with "+": an app.
+#[cfg(target_os = "macos")]
+pub fn tool_from(path: &Path) -> Option<core::OwnTool> {
+    mac::tool_from(path)
+}
+
 /// A program chosen with "+": a shortcut is read for the program it opens and its arguments.
+#[cfg(not(target_os = "macos"))]
 pub fn tool_from(path: &Path) -> Option<core::OwnTool> {
     let is_link = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
     let (target, args) = if is_link { shortcut_target(path)? } else { (path.to_path_buf(), Vec::new()) };
@@ -718,7 +762,7 @@ fn shortcut_target(link: &Path) -> Option<(PathBuf, Vec<String>)> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn shortcut_target(_link: &Path) -> Option<(PathBuf, Vec<String>)> {
     None
 }

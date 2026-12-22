@@ -130,6 +130,8 @@ pub enum Gate {
     Mismatch,
     /// N4N0 in the headset, and what SteamVR gives.
     SteamVr,
+    /// The programs that start with VRChat.
+    Tools,
     /// What the headset or VRChat's window shows can be read: translation.
     Reading,
     /// VRChat's stream camera can be recorded.
@@ -199,6 +201,7 @@ impl Open {
             Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
             Gate::Mismatch => HERE.mismatch_buttons,
             Gate::SteamVr => HERE.steam_vr,
+            Gate::Tools => crate::vr_start::HERE,
             Gate::Reading => HERE.reads(),
             Gate::Camera => orbiters_core::here::camera_frames(),
             Gate::CapturePerformance => HERE.camera_frames,
@@ -657,7 +660,7 @@ pub static ENTRIES: &[Entry] = &[
     e("app.start-steamvr", App, mark("Start"), mark("Start with SteamVR"), mark("Opens when SteamVR starts, in its dashboard (SteamVR lists it with its startup overlay apps)."), mark("startup autostart SteamVR overlay")).gate(Gate::SteamVr).controls(&["start-steamvr"]),
     // Batch 1216: the favourite headset and the programs that start with VRChat (Home's row under the Play buttons).
     e("app.vr-headset", App, mark("Start"), mark("Favourite headset"), mark("Play in VR starts SteamVR on this headset when it is connected, else on the one that is."), mark("headset Index Quest Pico Virtual Desktop SteamVR driver favourite")).rows(&[mark("No headset seen yet")]).gate(Gate::SteamVr),
-    e("app.vr-tools", App, mark("Start"), mark("Programs that start with VRChat"), mark("VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both."), mark("VRCFaceTracking face tracking tools programs startup overlay apps")).gate(Gate::SteamVr).controls(&[mark("Add a program")]),
+    e("app.vr-tools", App, mark("Start"), mark("Programs that start with VRChat"), if cfg!(target_os = "macos") { mark("Apps you add start with VRChat, and can close with it.") } else { mark("VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both.") }, mark("VRCFaceTracking face tracking tools programs startup overlay apps")).gate(Gate::Tools).controls(&[mark("Add a program")]),
     e("app.about", App, mark("About"), mark("About"), mark("Copyright © 2026 Enzo DUTRA / blackorbit. Free to use; see the licence for what is allowed."), mark("version licence worker log quit")).whole(),
     e("app.updates", App, mark("About"), mark("Updates"), mark("Orbiters - N4N0 looks for a newer version shortly after it starts, then every few hours."), mark("update version upgrade new release restart")).controls(&[mark("Restart now"), mark("Not after all"), mark("Restart when done"), mark("Restart to update"), mark("Look now")]),
     e("app.uninstall", App, mark("About"), super::uninstall_offer::TITLE, super::uninstall_offer::ABOUT, mark("uninstall remove delete data clean")).controls(&[super::uninstall_offer::BUTTON]),

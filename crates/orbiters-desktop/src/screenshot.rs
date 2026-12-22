@@ -92,6 +92,7 @@ mod b1217_player_light;
 mod b1227_truth;
 mod b1229_measure;
 mod mac_b1221_ui2;
+mod mac_b1222;
 mod b1227_guide;
 mod b1218_link;
 mod capture_3d_window;
@@ -3473,6 +3474,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             });
         }
     }
+    // Batch 1222: the apps that start with VRChat, on a Mac.
+    mac_b1222::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3643,7 +3646,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             .or_else(|| b1219_tools::fixture(sc.name))
             .or_else(|| b1233_tools::fixture(sc.name))
             .or_else(|| b1220_desktop_polish::fixture(sc.name))
-            .or_else(|| b1233_rows::fixture(sc.name)),
+            .or_else(|| b1233_rows::fixture(sc.name))
+            .or_else(|| mac_b1222::fixture(sc.name)),
     );
     b1216_shell::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
@@ -3765,7 +3769,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("usage-live") {
                 usage_live::stage(&ctx, &mut app, sc.name);

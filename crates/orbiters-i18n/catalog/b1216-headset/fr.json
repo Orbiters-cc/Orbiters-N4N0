@@ -46,5 +46,10 @@
   "Play in VR starts SteamVR on this headset when it is connected, else on the one that is.": "Jouer en VR démarre SteamVR sur ce casque quand il est connecté, sinon sur celui qui l’est.",
   "headset Index Quest Pico Virtual Desktop SteamVR driver favourite": "casque Index Quest Pico Virtual Desktop SteamVR pilote favori",
   "VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both.": "VRCFaceTracking, les applications de démarrage de SteamVR et les programmes que tu ajoutes démarrent avec VRChat : en VR, sur ordinateur, ou les deux.",
-  "VRCFaceTracking face tracking tools programs startup overlay apps": "VRCFaceTracking suivi du visage outils programmes démarrage superposition applications"
+  "VRCFaceTracking face tracking tools programs startup overlay apps": "VRCFaceTracking suivi du visage outils programmes démarrage superposition applications",
+  "Apps": "Applications",
+  "That is not an app: choose one from your Applications folder.": "Ce n’est pas une application : choisis-en une dans ton dossier Applications.",
+  "Add an app to start with VRChat.": "Ajoute une application à démarrer avec VRChat.",
+  "Starts with VRChat.": "Démarre avec VRChat.",
+  "Apps you add start with VRChat, and can close with it.": "Les applications que tu ajoutes démarrent avec VRChat et peuvent se fermer avec lui."
 }

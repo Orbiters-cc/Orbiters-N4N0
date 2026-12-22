@@ -1331,3 +1331,36 @@ fn focus_video_clears_hiding_filters_and_scrolls_to_target_card() {
     assert_eq!(state.focus_video_scrolled(), 1, "gallery scrolled directly to the focused video card");
     assert!(state.focus_video.as_ref().is_some_and(|f| f.lit_since.is_some()), "highlight glow started on the video card");
 }
+
+/// Owner, 2026-12-22: only the 3D captures. This computer's, those on Orbiters and those shared: no picture, no video, no
+/// community's or asset's picture, and Orbiters is asked for captures alone.
+#[test]
+fn the_3d_filter_shows_captures_and_nothing_else() {
+    use orbiters_core::shares::{Item, Kind};
+    let of = |key: &str, local: Option<controller::Local>, kind: Option<Kind>| {
+        let mut e = controller::remote_entry(Item::default());
+        e.key = key.into();
+        e.local = local;
+        e.remote = kind.map(|kind| Item { kind, ..Default::default() });
+        e
+    };
+    let at = |name: &str| std::path::PathBuf::from("C:\\made-up").join(name);
+    let entries = [
+        (of("session", Some(controller::Local::Session(at("s"))), None), true),
+        (of("shared capture", None, Some(Kind::Capture)), true),
+        (of("device:a:3d", None, None), true),
+        (of("picture", Some(controller::Local::Picture(at("p.png"))), None), false),
+        (of("shared picture", None, Some(Kind::Picture)), false),
+        (of("video", Some(controller::Local::Video { path: at("v.mp4"), duration_s: 3.0, notes: String::new(), favorite: false }), None), false),
+        (of("device:a", None, None), false),
+        (of("community:1", None, None), false),
+        (of("asset:1", None, None), false),
+    ];
+    for (e, captured) in &entries {
+        assert_eq!(Filter::Captures.shows(e), *captured, "{}", e.key);
+        assert!(Filter::All.shows(e), "{}", e.key);
+    }
+    assert_eq!(Filter::Captures.kind(), Some(Kind::Capture));
+    assert_eq!(Filter::All.kind(), None);
+    assert!(Filter::Captures.own() && !Filter::Captures.communities() && !Filter::Captures.assets());
+}

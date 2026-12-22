@@ -1,0 +1,3 @@
+# Batch 1233, captures in 3D: the 3D view inside its capture's window. The texts it shares with the 3D view are in pages-capture; the
+# window's own notices are in sharing.rs, which pages-gallery covers.
+crates/orbiters-desktop/src/pages/splats/inside.rs

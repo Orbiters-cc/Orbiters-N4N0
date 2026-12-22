@@ -1290,6 +1290,22 @@ fn pictures_on_screen(state: &crate::pages::launcher::State, f: u32) {
     }
 }
 
+/// `data` stood in on Home with everyone's made-up picture (another file's scenes, on their first frame).
+pub(super) fn stand_in(ctx: &egui::Context, app: &mut App, data: LauncherState) {
+    let state = app.home_mut().launcher_mut();
+    let looks = data.friends.iter().chain(data.me.iter()).flat_map(|f| {
+        let place = if let Whereabouts::World(p) = &f.whereabouts { p.world_picture.clone() } else { String::new() };
+        [f.look.icon.clone(), f.look.banner.clone(), f.look.nameplate.clone(), f.look.icon_frame.clone(), place]
+    });
+    let urls: std::collections::BTreeSet<String> = looks.filter(|u| u.starts_with("sample://")).collect();
+    for url in urls {
+        let texture = ctx.load_texture(url.clone(), picture(&url), TextureOptions::LINEAR);
+        state.provide_picture(&url, texture);
+    }
+    state.set_data(std::sync::Arc::new(data));
+    state.stand_in(NOW, "");
+}
+
 /// What happens on frame `f` (of `frames`) of a launcher scenario.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, frames: u32, t: f64) {
     if !name.starts_with("launcher-") {

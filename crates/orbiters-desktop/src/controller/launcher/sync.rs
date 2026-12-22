@@ -573,6 +573,7 @@ impl Controller {
                 self.launcher_join_failed(errand, JoinFailure::Elsewhere);
             }
         }
+        self.launcher_people();
         // Published only when something changed (this runs every few seconds).
         self.publish_machine(|m| {
             let unresolved = runs.iter().filter(|r| r.2.is_none()).count() as u32;
@@ -596,6 +597,28 @@ impl Controller {
             }
             m.game = game;
             m.play = here;
+        });
+    }
+
+    /// How many people are where friends are, of what VRChat already said (nothing is asked).
+    fn launcher_people(&self) {
+        use orbiters_core::launcher::Whereabouts;
+        let people: BTreeMap<String, u32> = self
+            .view()
+            .launcher
+            .friends
+            .iter()
+            .filter_map(|f| match &f.whereabouts {
+                Whereabouts::World(p) => Some((format!("{}:{}", p.world_id, p.instance_id), orbiters_core::vrchat_api::people_in(&p.world_id, &p.instance_id)?)),
+                _ => None,
+            })
+            .collect();
+        self.update_if(|s| {
+            let changed = s.launcher.people != people;
+            if changed {
+                s.launcher.people = people;
+            }
+            changed
         });
     }
 

@@ -15,6 +15,7 @@
 //! Export… ([`super::splat_export`]) saves what the view shows as an SPZ, GLB or PLY file for other tools.
 
 mod edit3d;
+pub(crate) mod inside;
 mod select;
 
 use orbiters_core::locks::*;
@@ -65,6 +66,8 @@ struct Loaded {
     /// A first, softer picture of a run still sharpening it (orbiters_core::reconstruction::read_first): looked at only,
     /// and changed for the final one in place once that is there ([`Viewer::follow_first`]).
     first: bool,
+    /// What the session's own picture frames ([`views::pictured`]): where the view opens in its window, in the picture's place ([`inside`]).
+    pictured: Option<views::Pictured>,
 }
 
 impl Loaded {
@@ -138,9 +141,17 @@ const MOVING_PIXELS: u32 = 400_000;
 const SHARP_AFTER: f64 = 0.25;
 
 struct Presented {
+    /// Told apart from every other target (the window's texture follows the newest: [`inside`]).
+    serial: u64,
     size: (u32, u32),
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+}
+
+/// A name for a new target of splats, unlike every other's.
+pub(super) fn next_target() -> u64 {
+    static PRESENTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    PRESENTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Orbiting camera: around `pivot`, up is the world's Y.
@@ -218,6 +229,8 @@ pub struct Viewer {
     unfinished: bool,
     /// Frames after a change to the final picture, timed for the log (the change must cost no visible frame).
     swapped: Option<(std::time::Instant, f32, Vec<f32>)>,
+    /// Drawn in its capture's window, in the place of the picture ([`inside`]).
+    inside: inside::State,
 }
 
 /// The run sharpening a first picture, as its page sees it: how far as a whole, and whether it is paused.
@@ -277,10 +290,15 @@ pub(crate) fn title_room(bar: Rect, views: usize, actions: usize) -> f32 {
 /// first `shown` of Save this view, Edit in 3D, Select splats, Export… at their `natural` widths, each becoming its
 /// 40-point icon from the right while the row would reach the controls. Their rectangles, and which are icons.
 pub(crate) fn action_row(title_r: Rect, controls: f32, natural: [f32; 4], shown: usize) -> ([Rect; 4], [bool; 4]) {
+    row_of(title_r, controls, natural, std::array::from_fn(|i| i < shown))
+}
+
+/// [`action_row`] of `which` of its buttons (the others nowhere).
+pub(crate) fn row_of(title_r: Rect, controls: f32, natural: [f32; 4], which: [bool; 4]) -> ([Rect; 4], [bool; 4]) {
     let mut widths = natural;
     let mut icon = [false; 4];
-    let end = |widths: &[f32; 4]| title_r.right() + widths[..shown].iter().map(|w| 10.0 + w).sum::<f32>();
-    for i in (0..shown).rev() {
+    let end = |widths: &[f32; 4]| title_r.right() + (0..4).filter(|i| which[*i]).map(|i| 10.0 + widths[i]).sum::<f32>();
+    for i in (0..4).rev().filter(|i| which[*i]) {
         if end(&widths) + 10.0 <= controls {
             break;
         }
@@ -289,7 +307,7 @@ pub(crate) fn action_row(title_r: Rect, controls: f32, natural: [f32; 4], shown:
     }
     let mut x = title_r.right() + 10.0;
     let rects = std::array::from_fn(|i| {
-        if i >= shown {
+        if !which[i] {
             return Rect::NOTHING;
         }
         let r = Rect::from_min_size(pos2(x, title_r.top() + 2.0), vec2(widths[i], 40.0));
@@ -357,6 +375,7 @@ impl Viewer {
             run: None,
             unfinished: false,
             swapped: None,
+            inside: inside::State::default(),
         }
     }
 
@@ -517,35 +536,7 @@ impl Viewer {
             }
             self.editor = None;
         }
-        if let Some(r) = self.still.as_mut().and_then(|j| j.take()) {
-            self.still = None;
-            match r {
-                Ok(path) => {
-                    self.saved = Some(path);
-                    self.still_error = None;
-                }
-                Err(e) => self.still_error = Some(e),
-            }
-        }
-        if let Some(job) = self.loading.as_mut() {
-            if let Some(result) = job.take() {
-                match result {
-                    Ok(l) => {
-                        self.view = l.start;
-                        self.orbit = Some(Orbit::from_view(&l.opening, l.depth));
-                        self.loaded = Some(l);
-                    }
-                    Err(e) => self.error = Some(e),
-                }
-                self.loading = None;
-            }
-        }
-        if self.loaded.as_ref().is_some_and(|l| l.first) || self.sharp.is_some() || self.incoming.is_some() {
-            self.follow_first(&ctx);
-        }
-        self.time_swap(&ctx);
-        self.place(&ctx, integrated);
-        self.tend_edits(&ctx);
+        self.tend(&ctx, integrated);
         if let Some(open) = edit3d::show(self, ui, rect) {
             return open;
         }
@@ -557,9 +548,9 @@ impl Viewer {
         let (w, h) = (((rect.width() * ppp).round() as u32).max(16), ((rect.height() * ppp).round() as u32).max(16));
         // Select splats: its tools take the left button's drags (the right one orbits then) and its clicks.
         let (selecting, tool_drags) = (self.select.on(), self.select.takes_drags());
-        if let (Some(l), Some(orbit)) = (self.loaded.as_mut(), self.orbit.as_mut()) {
+        if let (Some(l), Some(orbit)) = (self.loaded.as_ref(), self.orbit.as_mut()) {
             let before = *orbit;
-            steer(ui, &resp, orbit, rect, h, tool_drags);
+            steer(ui, &resp, orbit, rect, h, tool_drags, true);
             if resp.double_clicked() && !selecting {
                 if let Some(v) = l.views.get(self.view) {
                     *orbit = Orbit::from_view(v, l.depth);
@@ -577,53 +568,7 @@ impl Viewer {
                 (w, h)
             };
             let camera = orbit.camera(w, h);
-            let mode = match self.unsure {
-                Unsure::Shown => None,
-                Unsure::Faded => Some(ConfidenceMode::Fade),
-                Unsure::Blurred => Some(ConfidenceMode::Blur),
-                Unsure::Hazed => Some(ConfidenceMode::Haze),
-            };
-            let confidence = mode.map(|mode| Confidence { amount: self.amount, mode }).unwrap_or_default();
-            let far = FarField { mode: self.far, distance: self.far_distance, horizon: l.horizon };
-            let marks = l.marks();
-            // The final picture on its way in: drawn from this camera where nothing shows it, until its frames are whole.
-            if let Some((sharp, _)) = self.incoming.as_mut() {
-                let sharp_marks = sharp.marks();
-                match &mut sharp.source {
-                    Source::Window(renderer) => {
-                        renderer.locked().last = None;
-                        let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: sharp_marks };
-                        p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(callback)));
-                    }
-                    Source::Integrated(worker) => {
-                        worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks() });
-                        p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(worker.callback())));
-                    }
-                }
-            }
-            let error = match &mut l.source {
-                Source::Window(renderer) => {
-                    let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks };
-                    p.add(egui_wgpu::Callback::new_paint_callback(rect, callback));
-                    let (error, checking) = {
-                        let r = renderer.locked();
-                        (r.error.clone(), r.checks > 0)
-                    };
-                    if checking {
-                        ctx.request_repaint();
-                    }
-                    error
-                }
-                Source::Integrated(worker) => {
-                    // Its thread asks for a repaint with each frame.
-                    if let Some((version, m)) = marks {
-                        worker.set_marks(version, m);
-                    }
-                    worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks() });
-                    p.add(egui_wgpu::Callback::new_paint_callback(rect, worker.callback()));
-                    worker.error()
-                }
-            };
+            let error = self.draw_splats(&ctx, &p, rect, camera, false);
             if let Some(e) = error {
                 widgets::text(&p, rect.center(), Align2::CENTER_CENTER, &Txt::new(tr!("This view could not be drawn: {e}", e = e), 13.0).color(theme::DANGER));
             }
@@ -635,10 +580,18 @@ impl Viewer {
             widgets::text(&p, rect.center(), Align2::CENTER_CENTER, &Txt::new(text, 13.0).color(color));
         }
         self.select_pointer(ui, &resp, rect, &p);
+        self.chrome(ui, rect, false) == Asked::Stay
+    }
 
+    /// What lies over the splats when the view has the whole window: its bar (title, counts, what it does, its recorded views, Close), the
+    /// hint and how the far and the poorly seen show. `inside`: it is its capture's window's, so that it goes back to its details too.
+    pub(crate) fn chrome(&mut self, ui: &mut Ui, rect: Rect, inside: bool) -> Asked {
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(rect);
         // Top bar: title, counts, views, reset, close.
-        let bar = Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(rect.width() - 32.0, 44.0));
-        let mut open = true;
+        let whole = Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(rect.width() - 32.0, 44.0));
+        let bar = Rect::from_min_max(whole.min, pos2(whole.right() - if inside { 54.0 } else { 0.0 }, whole.bottom()));
+        let mut asked = Asked::Stay;
         let chip = |p: &egui::Painter, r: Rect| p.rect_filled(r, theme::radius(r.height() * 0.5), theme::black(0.55));
         // Under the title, its splats (those its edits keep of them).
         let first = self.loaded.as_ref().is_some_and(|l| l.first);
@@ -668,12 +621,21 @@ impl Viewer {
             self.select_bar(ui, &p, title_r, controls);
         } else if !first {
             // A first picture is only looked at: nothing of it is saved, edited, shared or exported (batch 1231).
-            self.save_view(ui, &p, rect, title_r);
+            self.save_view(ui, &p, rect, title_r, view_controls_left(bar.right(), views), [true, true, actions == 4, actions == 4]);
         }
         self.problem_chip(ui, &p, rect, title_r);
         let close_r = Rect::from_min_size(pos2(bar.right() - 44.0, bar.top()), vec2(44.0, 44.0));
-        if IconButton::new(icons::X, mark("Close the 3D view")).size(44.0, 18.0).backdrop(theme::black(0.55)).show_at(ui, close_r).clicked() {
-            open = false;
+        if inside {
+            // In its capture's window: back to its details here, the window's own Close at the end.
+            let end = close_r.translate(vec2(54.0, 0.0));
+            if IconButton::new(icons::CORNERS_IN, mark("Back to its details")).size(44.0, 18.0).backdrop(theme::black(0.55)).show_at(ui, close_r).clicked() {
+                asked = Asked::Back;
+            }
+            if IconButton::new(icons::X, mark("Close")).size(44.0, 18.0).backdrop(theme::black(0.55)).show_at(ui, end).clicked() {
+                asked = Asked::Close;
+            }
+        } else if IconButton::new(icons::X, mark("Close the 3D view")).size(44.0, 18.0).backdrop(theme::black(0.55)).show_at(ui, close_r).clicked() {
+            asked = Asked::Close;
         }
         if let Some(l) = self.loaded.as_ref() {
             let reset_w = RESET_W;
@@ -712,12 +674,7 @@ impl Viewer {
             if self.select.on() {
                 self.select_controls(ui, &p, rect);
             } else {
-                let hint = if cfg!(target_os = "macos") {
-                    tr("Drag or two fingers to orbit · Shift and two fingers to pan · pinch to zoom · WASD and QE to fly · double-click for the recorded view")
-                } else {
-                    tr("Drag to orbit · right-drag to pan · scroll to zoom · WASD and QE to fly · double-click for the recorded view")
-                };
-                let hint_t = Txt::new(hint, 11.5).color(theme::fg_2());
+                let hint_t = Txt::new(move_hint(), 11.5).color(theme::fg_2());
                 let hs = widgets::text_size(ui, &hint_t);
                 let hint_r = Rect::from_min_size(pos2(rect.left() + 16.0, rect.bottom() - 16.0 - 30.0), vec2(hs.x + 28.0, 30.0));
                 chip(&p, hint_r);
@@ -729,16 +686,127 @@ impl Viewer {
             }
         }
         // Export's dialog over the view (in the tooltip layer, where the gallery draws the view itself).
+        let exporting = self.export.is_some();
         if let Some(e) = self.export.as_mut() {
             if !e.show(&ctx) {
                 self.export = None;
             }
         }
-        // Select splats takes Esc itself (the selection cleared, then the mode left), as Export's dialog does.
-        if !self.select.on() && self.export.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            open = false;
+        // Select splats takes Esc itself (the selection cleared, then the mode left), as Export's dialog does. In its capture's window,
+        // that window answers Esc.
+        if !inside && !self.select.on() && !exporting && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            asked = Asked::Close;
         }
-        open
+        asked
+    }
+
+    /// Its work each frame, wherever it is drawn: what its jobs came back with, the final picture in the first one's place, the GPU it draws
+    /// on, its edits.
+    fn tend(&mut self, ctx: &egui::Context, integrated: bool) {
+        if let Some(r) = self.still.as_mut().and_then(|j| j.take()) {
+            self.still = None;
+            match r {
+                Ok(path) => {
+                    self.saved = Some(path);
+                    self.still_error = None;
+                }
+                Err(e) => self.still_error = Some(e),
+            }
+        }
+        if let Some(job) = self.loading.as_mut() {
+            if let Some(result) = job.take() {
+                match result {
+                    Ok(l) => {
+                        self.view = l.start;
+                        self.orbit = Some(Orbit::from_view(&l.opening, l.depth));
+                        self.loaded = Some(l);
+                    }
+                    Err(e) => self.error = Some(e),
+                }
+                self.loading = None;
+            }
+        }
+        if self.loaded.as_ref().is_some_and(|l| l.first) || self.sharp.is_some() || self.incoming.is_some() {
+            self.follow_first(ctx);
+        }
+        self.time_swap(ctx);
+        self.place(ctx, integrated);
+        self.tend_edits(ctx);
+    }
+
+    /// How the view shows poorly seen and far splats now.
+    fn shown_as(&self) -> (Confidence, FarField) {
+        let mode = match self.unsure {
+            Unsure::Shown => None,
+            Unsure::Faded => Some(ConfidenceMode::Fade),
+            Unsure::Blurred => Some(ConfidenceMode::Blur),
+            Unsure::Hazed => Some(ConfidenceMode::Haze),
+        };
+        let horizon = self.loaded.as_ref().map_or(BACKGROUND, |l| l.horizon);
+        (mode.map(|mode| Confidence { amount: self.amount, mode }).unwrap_or_default(), FarField { mode: self.far, distance: self.far_distance, horizon })
+    }
+
+    /// The splats seen by `camera`, drawn into their texture and, unless `unseen`, over `rect`; why they could not be.
+    fn draw_splats(&mut self, ctx: &egui::Context, p: &egui::Painter, rect: Rect, camera: Camera, unseen: bool) -> Option<String> {
+        let (confidence, far) = self.shown_as();
+        let l = self.loaded.as_mut()?;
+        let marks = l.marks();
+        // The final picture on its way in: drawn from this camera where nothing shows it, until its frames are whole.
+        if let Some((sharp, _)) = self.incoming.as_mut() {
+            let sharp_marks = sharp.marks();
+            match &mut sharp.source {
+                Source::Window(renderer) => {
+                    renderer.locked().last = None;
+                    let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: sharp_marks };
+                    p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(callback)));
+                }
+                Source::Integrated(worker) => {
+                    worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks() });
+                    p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(worker.callback())));
+                }
+            }
+        }
+        match &mut l.source {
+            Source::Window(renderer) => {
+                let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks };
+                p.add(if unseen { egui_wgpu::Callback::new_paint_callback(rect, Unseen(callback)) } else { egui_wgpu::Callback::new_paint_callback(rect, callback) });
+                let (error, checking) = {
+                    let r = renderer.locked();
+                    (r.error.clone(), r.checks > 0)
+                };
+                if checking {
+                    ctx.request_repaint();
+                }
+                error
+            }
+            Source::Integrated(worker) => {
+                // Its thread asks for a repaint with each frame.
+                if let Some((version, m)) = marks {
+                    worker.set_marks(version, m);
+                }
+                worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks() });
+                p.add(if unseen { egui_wgpu::Callback::new_paint_callback(rect, Unseen(worker.callback())) } else { egui_wgpu::Callback::new_paint_callback(rect, worker.callback()) });
+                worker.error()
+            }
+        }
+    }
+}
+
+/// What the view's own controls ask of whatever shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Stay,
+    /// Back to its capture's details, in that capture's window.
+    Back,
+    Close,
+}
+
+/// How the view is moved.
+fn move_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tr("Drag or two fingers to orbit · Shift and two fingers to pan · pinch to zoom · WASD and QE to fly · double-click for the recorded view")
+    } else {
+        tr("Drag to orbit · right-drag to pan · scroll to zoom · WASD and QE to fly · double-click for the recorded view")
     }
 }
 
@@ -861,8 +929,9 @@ fn gestures(events: &[egui::Event], height: f32) -> Gestures {
 }
 
 /// Mouse and keyboard to the orbit. While a tool takes the left button's drags (`tool`: Select splats' brush, box and
-/// sphere), the right button orbits and the middle one pans. On a Mac, its trackpad too ([`gestures`]).
-fn steer(ui: &Ui, resp: &egui::Response, orbit: &mut Orbit, rect: Rect, height_px: u32, tool: bool) {
+/// sphere), the right button orbits and the middle one pans. On a Mac, its trackpad too ([`gestures`]). `flies`: the keys fly (not while
+/// something is typed).
+fn steer(ui: &Ui, resp: &egui::Response, orbit: &mut Orbit, rect: Rect, height_px: u32, tool: bool, flies: bool) {
     let ctx = ui.ctx();
     // Its middle drag pans: the wheel button's scrolling (`orbiters_ui::autoscroll`) does not start here.
     orbiters_ui::autoscroll::keep_middle(ctx, resp.rect);
@@ -909,7 +978,7 @@ fn steer(ui: &Ui, resp: &egui::Response, orbit: &mut Orbit, rect: Rect, height_p
             let fast = if i.modifiers.shift { 3.0 } else { 1.0 };
             (i.stable_dt.min(0.05) * fast, [k(egui::Key::D) - k(egui::Key::A), k(egui::Key::E) - k(egui::Key::Q), k(egui::Key::W) - k(egui::Key::S)])
         });
-        if keys != [0.0; 3] {
+        if flies && keys != [0.0; 3] {
             let speed = orbit.distance.max(0.5) * dt;
             for k in 0..3 {
                 moved[k] += (right[k] * keys[0] + up[k] * keys[1] + forward[k] * keys[2]) * speed;
@@ -924,13 +993,15 @@ fn steer(ui: &Ui, resp: &egui::Response, orbit: &mut Orbit, rect: Rect, height_p
 
 impl Viewer {
     /// Save this view beside the title, then what became of it under the bar (Edit, Show in its folder).
-    fn save_view(&mut self, ui: &mut Ui, p: &egui::Painter, rect: Rect, title_r: Rect) {
+    /// `controls`: where what is at the right of the row starts; `which` of the row's buttons it has (Save this view, Edit in 3D, Select splats,
+    /// Export…).
+    fn save_view(&mut self, ui: &mut Ui, p: &egui::Painter, rect: Rect, title_r: Rect, controls: f32, which: [bool; 4]) {
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         // The shutter.
         let flash = ((now - self.flashed) / 0.35) as f32;
         if (0.0..1.0).contains(&flash) {
-            p.rect_filled(rect, 0.0, theme::white(0.3 * (1.0 - flash)));
+            orbiters_ui::feedback::fill_corners(p, rect, self.inside.corners(), theme::white(0.3 * (1.0 - flash)));
             ctx.request_repaint();
         }
         let Some(l) = self.loaded.as_ref() else { return };
@@ -938,7 +1009,6 @@ impl Viewer {
         let selectable = l.edits.as_ref().map(|e| e.problem.is_none());
         // Whether its last save of edits failed (Export waits for Retry, below).
         let unsaved = l.edits.as_ref().is_some_and(|e| e.unsaved());
-        let views = l.views.len();
         let saving = self.still.is_some();
         let save_b = Button::new(if saving { tr("Saving the view…") } else { tr("Save this view") })
             .icon(icons::CAMERA)
@@ -978,10 +1048,8 @@ impl Viewer {
         // Recorded view on a narrow window or with a long world name): where the whole row would reach the view's
         // controls on the right (Recorded view, the views' steps when there are several, Close), its buttons become
         // their icons (the label their tooltip), from the right.
-        let controls = view_controls_left(rect.right() - 16.0, views);
-        let shown = if selectable.is_some() { 4 } else { 2 };
         let natural = [save_b.desired_width(ui), edit_b.desired_width(ui), select_b.desired_width(ui), export_b.desired_width(ui)];
-        let (rects, icon) = action_row(title_r, controls, natural, shown);
+        let (rects, icon) = row_of(title_r, controls, natural, which);
         // Its icon alone, dimmed and deaf while it waits as the whole button is.
         let icon_button = |ui: &mut Ui, r: Rect, glyph: &str, label: &'static str, enabled: bool, salt: &str| {
             let mut iu = ui.new_child(UiBuilder::new().max_rect(r).id_salt(salt));
@@ -991,7 +1059,7 @@ impl Viewer {
             IconButton::new(glyph, label).size(40.0, 17.0).backdrop(theme::black(0.55)).id_salt(salt).show_at(&mut iu, r).clicked()
         };
         let save_r = rects[0];
-        let save_clicked = if icon[0] { icon_button(ui, save_r, icons::CAMERA, mark("Save this view"), !saving, "splat-save-view-icon") } else { save_b.show_at(ui, save_r).clicked() };
+        let save_clicked = if !which[0] { false } else if icon[0] { icon_button(ui, save_r, icons::CAMERA, mark("Save this view"), !saving, "splat-save-view-icon") } else { save_b.show_at(ui, save_r).clicked() };
         if save_clicked && !saving {
             if let Some(orbit) = self.orbit {
                 let ppp = ctx.pixels_per_point();
@@ -1015,17 +1083,19 @@ impl Viewer {
         }
         // Edit in 3D beside it.
         let edit_r = rects[1];
-        let edit_clicked = if icon[1] { icon_button(ui, edit_r, icons::SLIDERS_HORIZONTAL, mark("Edit in 3D"), true, "splat-edit-3d-icon") } else { edit_b.show_at(ui, edit_r).clicked() };
+        let edit_clicked = if !which[1] { false } else if icon[1] { icon_button(ui, edit_r, icons::SLIDERS_HORIZONTAL, mark("Edit in 3D"), true, "splat-edit-3d-icon") } else { edit_b.show_at(ui, edit_r).clicked() };
         if edit_clicked {
             self.enter_edit(&ctx, rect);
         }
         // Select splats beside it, for a capture of this computer (a downloaded `.splat` has no edits), and Export….
-        if selectable.is_some() {
+        if which[2] {
             let select_r = rects[2];
             let select_clicked = if icon[2] { icon_button(ui, select_r, icons::CROSSHAIR, mark("Select splats"), can, "splat-select-icon") } else { select_b.show_at(ui, select_r).clicked() };
             if select_clicked && can {
                 self.enter_select(&ctx);
             }
+        }
+        if which[3] {
             let export_r = rects[3];
             let clicked = if icon[3] { icon_button(ui, export_r, icons::UPLOAD_SIMPLE, mark("Export…"), ok, "splat-export-icon") } else { export_b.show_at(ui, export_r).clicked() };
             if clicked && ok {
@@ -1261,7 +1331,8 @@ fn load(dir: &Path, ctx: &egui::Context, window: (wgpu::Device, wgpu::Queue), in
     let far = g.seen.iter().any(|s| s.beyond > 0.0);
     let horizon = sky.as_ref().map(SkyMap::horizon).or_else(|| orbiters_reconstruct::sky::horizon(&g)).unwrap_or(BACKGROUND);
     let first = !shared && edits.is_none() && dir.extension().is_none_or(|e| e != "splat");
-    Ok(Loaded { source, splats: g.len(), views, start, opening, depth, seen, far, horizon, edits, first })
+    let pictured = (!shared).then(|| views::pictured(dir)).flatten().filter(|p| p.index < views.len());
+    Ok(Loaded { source, splats: g.len(), views, start, opening, depth, seen, far, horizon, edits, first, pictured })
 }
 
 const BLIT: &str = r#"
@@ -1435,7 +1506,7 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
             });
             let view = texture.create_view(&Default::default());
             let bind_group = blit.bind_group(device, &view);
-            r.target = Some(Presented { size, view, bind_group });
+            r.target = Some(Presented { serial: next_target(), size, view, bind_group });
             r.last = None;
         }
         let mut changed = r.gpu.confidence != self.confidence || r.gpu.far != self.far || r.gpu.dof != self.dof || r.gpu.probe != self.probe;

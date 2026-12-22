@@ -3,6 +3,7 @@
 //! from a sandboxed app or a test; while SteamVR runs, its startup switches are told through its own API by whoever holds
 //! the SteamVR connection (the overlay, or the service when the overlay is off).
 
+use crate::controller::video_cacher::is_cacher;
 use crate::controller::Shared;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -14,7 +15,7 @@ use std::sync::Mutex;
 pub const VRPATH_VARIABLE: &str = "ORBITERS_VR_START_VRPATH";
 
 /// An app that is not the person's own: a sandboxed one (its own account folders), a harness's or a test's.
-fn sandboxed() -> bool {
+pub(crate) fn sandboxed() -> bool {
     std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some() || crate::children::sandboxed_service().is_some() || orbiters_core::paths::roots().is_some()
 }
 
@@ -68,6 +69,7 @@ static TRIED: Mutex<Option<(Attempt, std::time::Instant)>> = Mutex::new(None);
 /// restored copy gets the key back: H7). Never blocks long: one small file read and written.
 pub fn settle(ctl: &Shared, always: bool) {
     tell_if_not_the_favourite(ctl, &ctl.view().settings.vr_start);
+    keep_choices(ctl, always);
     if !may_write() {
         return;
     }
@@ -138,6 +140,118 @@ pub fn settle(ctl: &Shared, always: bool) {
     }
 }
 
+/// How often SteamVR's switches are read against the person's ticks while SteamVR runs.
+const CHOICES_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// The switches as last read, in which run of SteamVR (its PID; `None`: closed), and when.
+static SWITCHES: Mutex<Option<(Option<u32>, core::Seen, std::time::Instant)>> = Mutex::new(None);
+
+/// The person's ticks kept against SteamVR's switches ([`core::observe`]): read at the app's start, before every Play in VR
+/// and every [`CHOICES_EVERY`] while SteamVR runs. Only read here; a switch to put back waits for [`settle`] or the overlay
+/// like a pressed one. Never while the developer VR sandbox holds SteamVR's files: it turns every switch off for itself.
+fn keep_choices(ctl: &Shared, always: bool) {
+    if cfg!(test) || sandboxed() || crate::steamvr_start::sandbox_runs() {
+        return;
+    }
+    let snap = ctl.view();
+    let run = snap.steamvr.pid.filter(|_| snap.steamvr.running);
+    let before = SWITCHES.locked().clone();
+    let due = match &before {
+        None => true,
+        Some((_, _, at)) => always || run.is_some() && at.elapsed() >= CHOICES_EVERY,
+    };
+    if !due {
+        return;
+    }
+    let Some(apps) = files().map(|f| steamvr_apps(&f)) else { return };
+    let names = if run.is_some() { running_names() } else { Vec::new() };
+    let opened = just_opened(&apps, &names, before.as_ref().is_some_and(|(r, _, _)| r.is_some() && *r == run));
+    keep_choices_from(ctl, &apps, run, before.as_ref(), &opened);
+    if run.is_some() {
+        note_running(ctl, &apps, &names);
+    }
+    *SWITCHES.locked() = Some((run, core::seen(&apps), std::time::Instant::now()));
+}
+
+fn keep_choices_from(ctl: &Shared, apps: &[core::SteamVrApp], run: Option<u32>, before: Option<&(Option<u32>, core::Seen, std::time::Instant)>, opened: &[String]) {
+    let was = ctl.view().settings.vr_start.clone();
+    let same_run = before.filter(|(r, _, _)| r.is_some() && *r == run).map(|(_, seen, _)| seen);
+    let found = core::observe(&was, apps, same_run, opened);
+    if found.chosen == was.chosen && found.put_back.is_empty() {
+        return;
+    }
+    for s in &found.put_back {
+        log_warn!("VR play's tools: SteamVR's start of {key} was off though it is ticked here; put back", key = s.key); // i18n: not shown (a log's line)
+    }
+    ctl.update_settings(move |s| found.keep(&was, &mut s.vr_start));
+}
+
+/// The applications that came up less than a minute ago ([`core::observe`]'s `itself`). `watched`: the last look was in this
+/// run of SteamVR too; at a first look nothing is known to have just opened.
+fn just_opened(apps: &[core::SteamVrApp], names: &[String], watched: bool) -> Vec<String> {
+    static UP: Mutex<Vec<(String, Option<std::time::Instant>)>> = Mutex::new(Vec::new());
+    let mut up = UP.locked();
+    let was = std::mem::take(&mut *up);
+    let since = |key: &str| was.iter().find(|(k, _)| k == key).map_or(watched.then(std::time::Instant::now), |(_, at)| *at);
+    *up = apps.iter().filter(|a| is_up(a, names)).map(|a| (a.key.clone(), since(&a.key))).collect();
+    up.iter().filter(|(_, at)| at.is_some_and(|at| at.elapsed().as_secs() < 60)).map(|(k, _)| k.clone()).collect()
+}
+
+/// The ticked applications that run now, kept for this run of SteamVR: one closed later is not started again by Play.
+fn note_running(ctl: &Shared, apps: &[core::SteamVrApp], names: &[String]) {
+    let vr = ctl.view().settings.vr_start.clone();
+    let ticked = core::steamvr_due(&vr, apps);
+    if ticked.is_empty() {
+        return;
+    }
+    let Some(run) = crate::steamvr_start::current_session() else { return };
+    let up: Vec<String> = ticked.into_iter().filter(|(app, _)| is_up(app, names)).map(|(app, _)| app.key).collect();
+    remember_ran(ctl, run, &up);
+}
+
+fn remember_ran(ctl: &Shared, run: crate::steamvr_start::Session, up: &[String]) {
+    let with = |vr: &VrStartSettings| core::ran_with(vr.ran.as_ref(), run, now() as u64, up);
+    let vr = &ctl.view().settings.vr_start;
+    if vr.ran.as_ref() != Some(&with(vr)) {
+        ctl.update_settings(|s| s.vr_start.ran = Some(with(&s.vr_start)));
+    }
+}
+
+/// The file names of the programs that run (cheap: no process is opened, so it also names those of another user or raised).
+fn running_names() -> Vec<String> {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().without_tasks());
+    system.processes().values().map(|p| p.name().to_string_lossy().into_owned()).collect()
+}
+
+/// Whether an application runs: a program of its file name (from any folder: a second copy of the same tool is one too
+/// many), or Steam says so for one only Steam can start.
+fn is_up(app: &core::SteamVrApp, names: &[String]) -> bool {
+    let file = app.binary.as_deref().and_then(Path::file_name);
+    file.is_some_and(|f| names.iter().any(|n| Path::new(n).as_os_str().eq_ignore_ascii_case(f))) || app.steam_app.is_some_and(orbiters_core::vrchat_start::steam_app_runs)
+}
+
+/// The ticked applications Play in VR may start in this run of SteamVR ([`core::may_start`]). `steamvr_started`:
+/// whether SteamVR started an application itself in this run ([`core::started_by_steamvr`]).
+fn startable(due: Vec<(core::SteamVrApp, bool)>, vr: &VrStartSettings, run: crate::steamvr_start::Session, steamvr_started: impl Fn(&str) -> bool) -> Vec<(core::SteamVrApp, bool)> {
+    due.into_iter()
+        .filter(|(app, _)| {
+            let may = core::may_start(vr.ran.as_ref(), run, &app.key, steamvr_started(&app.key));
+            if !may {
+                log_info!("VR play's tools: {name} ran already since SteamVR started: not started again", name = app.name); // i18n: not shown (a log's line)
+            }
+            may
+        })
+        .collect()
+}
+
+/// SteamVR's startup applications with their switches, as its files say now.
+fn steamvr_apps(files: &SteamFiles) -> Vec<core::SteamVrApp> {
+    let appconfig = std::fs::read_to_string(files.config.join("appconfig.json")).unwrap_or_default();
+    let switches = files.vrappconfig();
+    core::steamvr_apps(&appconfig, |p| std::fs::read_to_string(p).ok(), |key| core::autolaunch_in(&switches, key))
+}
+
 /// The lock across processes on SteamVR's files: an exclusive lock on a file of N4N0's own (beside its settings), held
 /// while the guard lives. `None`: another process holds it for longer than a moment.
 fn lock_across() -> Option<std::fs::File> {
@@ -195,6 +309,8 @@ pub fn on_steamvr_switches(client: &orbiters_openvr::Client, vr: &VrStartSetting
     let mut told = vr.steamvr_pending.clone();
     told.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
         Ok(()) => true,
+        // VRApplicationError_UnknownApplication: uninstalled, nothing is left to turn off.
+        Err(104) if !switch.on => true,
         Err(code) => {
             log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code})", key = switch.key, code = code); // i18n: not shown (a log's line)
             false
@@ -282,15 +398,7 @@ fn running_programs() -> Vec<PathBuf> {
 /// What starts with a play in that mode: N4N0's own tools, and for Desktop play the SteamVR applications it also starts
 /// there (their own program; with VR, SteamVR starts those itself).
 fn due_now(vr: &VrStartSettings, desktop: bool) -> Vec<(String, PathBuf, Vec<String>, bool)> {
-    let apps = if desktop && vr.desktop_too.is_empty() {
-        Vec::new()
-    } else if let Some(files) = files() {
-        let appconfig = std::fs::read_to_string(files.config.join("appconfig.json")).unwrap_or_default();
-        let switches = files.vrappconfig();
-        core::steamvr_apps(&appconfig, |p| std::fs::read_to_string(p).ok(), |key| !desktop && core::autolaunch_in(&switches, key))
-    } else {
-        Vec::new()
-    };
+    let apps = if desktop && vr.desktop_too.is_empty() { Vec::new() } else { files().map(|f| steamvr_apps(&f)).unwrap_or_default() };
     due_with_apps(vr, desktop, &apps)
 }
 
@@ -299,19 +407,61 @@ fn due_with_apps(vr: &VrStartSettings, desktop: bool, apps: &[core::SteamVrApp])
     // executables to it even when a shortcut to one was added with the picker.
     let mut out = Vec::new();
     for tool in core::due(&vr.tools, desktop) {
-        if !desktop && apps.iter().any(|a| a.autolaunch && a.binary.as_deref().is_some_and(|p| core::tool_id(p) == core::tool_id(&tool.path))) {
+        if !desktop && apps.iter().any(|a| core::chosen_on(vr, &a.key).unwrap_or(a.autolaunch) && a.binary.as_deref().is_some_and(|p| core::tool_id(p) == core::tool_id(&tool.path))) {
             continue;
         }
         out.push((tool.name.clone(), tool.path.clone(), tool.args.clone(), tool.close_with_vrchat));
     }
     if desktop {
-        for app in apps.iter().filter(|a| vr.desktop_too.iter().any(|k| k.eq_ignore_ascii_case(&a.key))) {
-            if let Some(binary) = &app.binary {
-                out.push((app.name.clone(), binary.clone(), core::split_args(&app.arguments), false));
+        for key in &vr.desktop_too {
+            // Not listed by SteamVR any more: started all the same from N4N0's record, or said to be gone.
+            let app = apps.iter().find(|a| a.key.eq_ignore_ascii_case(key)).cloned().or_else(|| vr.chosen.iter().find(|c| c.key.eq_ignore_ascii_case(key)).map(core::Chosen::as_app));
+            if let Some((name, binary, arguments)) = app.and_then(|a| Some((a.name, a.binary?, a.arguments))) {
+                out.push((name, binary, core::split_args(&arguments), false));
             }
         }
     }
-    out
+    one_cacher(out, !desktop && apps.iter().any(|a| core::chosen_on(vr, &a.key).unwrap_or(a.autolaunch) && a.binary.as_deref().is_some_and(is_cacher)))
+}
+
+/// A person can have two copies of VRCVideoCacher, N4N0's and Steam's: one is started, Steam's (it is kept up to date),
+/// and none when SteamVR starts one (`steamvrs`).
+fn one_cacher(mut due: Vec<(String, PathBuf, Vec<String>, bool)>, steamvrs: bool) -> Vec<(String, PathBuf, Vec<String>, bool)> {
+    let copies: Vec<PathBuf> = due.iter().map(|d| d.1.clone()).filter(|p| is_cacher(p)).collect();
+    let steams = |p: &PathBuf| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("steamapps"));
+    let keep = copies.iter().filter(|p| p.is_file()).find(|p| steams(p)).or_else(|| copies.iter().find(|p| p.is_file())).or(copies.first()).filter(|_| !steamvrs).cloned();
+    due.retain(|d| !is_cacher(&d.1) || Some(&d.1) == keep.as_ref());
+    due
+}
+
+/// Why a ticked program did not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// Its program is not on this computer any more.
+    Gone,
+    /// SteamVR does not list it any more, and it has no program of its own to start.
+    NotListed,
+    /// SteamVR did not come up.
+    NoSteamVr,
+    /// It was asked to start and is not running.
+    NotRunning,
+}
+
+impl Why {
+    fn says(self, name: &str) -> String {
+        use orbiters_i18n::tr;
+        match self {
+            Why::Gone => tr!("{name} (its program was not found)", name = name),
+            Why::NotListed => tr!("{name} (SteamVR does not list it any more)", name = name),
+            Why::NoSteamVr => tr!("{name} (SteamVR did not answer)", name = name),
+            Why::NotRunning => tr!("{name} (it did not open)", name = name),
+        }
+    }
+}
+
+/// How a program refused to start, for the person.
+fn why_not(path: &Path) -> Why {
+    if path.is_file() { Why::NotRunning } else { Why::Gone }
 }
 
 /// Right after VRChat's start was handed off (`desktop`: Play in Desktop): the programs due started, on a thread of their
@@ -321,7 +471,8 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
         return;
     }
     let vr = ctl.view().settings.vr_start.clone();
-    if core::due(&vr.tools, desktop).is_empty() && (!desktop || vr.desktop_too.is_empty()) {
+    let steamvr_ticks = !desktop && vr.chosen.iter().any(|c| core::chosen_on(&vr, &c.key) == Some(true));
+    if core::due(&vr.tools, desktop).is_empty() && (!desktop || vr.desktop_too.is_empty()) && !steamvr_ticks {
         return;
     }
     let generation = STARTED.locked().generation;
@@ -339,7 +490,11 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
             let due = due_now(&vr, desktop);
             let running = running_programs();
             let paths: Vec<&Path> = due.iter().map(|d| d.1.as_path()).collect();
-            let chosen = core::to_start(&paths, &running);
+            let mut chosen = core::to_start(&paths, &running);
+            // From another folder too: two of them never run.
+            if running.iter().any(|p| is_cacher(p)) {
+                chosen.retain(|i| !is_cacher(paths[*i]));
+            }
             let mut failed = Vec::new();
             for (i, (name, path, args, close)) in due.into_iter().enumerate() {
                 if !chosen.contains(&i) {
@@ -358,15 +513,124 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
                     }
                     Err(e) => {
                         log_warn!("VR play's tools: {name} did not start: {e}", name = name, e = e); // i18n: not shown (a log's line)
-                        failed.push(name);
+                        failed.push(why_not(&path).says(&name));
                     }
                 }
+            }
+            if steamvr_ticks {
+                failed.extend(start_what_steamvr_did_not(&ctl, generation));
             }
             if !failed.is_empty() {
                 ctl.notify(crate::controller::NoticeKind::Error, orbiters_i18n::tr!("Did not start with VRChat: {names}", names = failed.join(", ")));
             }
         })
         .or_log("a thread could not be started");
+}
+
+/// SteamVR starts its applications within about five seconds of its own start: what it has not started by then was ticked
+/// too late for this run of it, or its switch was lost.
+const STEAMVR_STARTS_ITS_OWN: u64 = 20;
+/// How long SteamVR may take to come up after Play in VR.
+const STEAMVR_COMES_UP: std::time::Duration = std::time::Duration::from_secs(180);
+/// How long a tool asked to start may take to be there.
+const TOOL_OPENS: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Play in VR on a SteamVR that runs already (or that lost a switch): the ticked applications it did not start, started
+/// through it. Says which did not, and why.
+fn start_what_steamvr_did_not(ctl: &Shared, generation: u64) -> Vec<String> {
+    let Some(files) = files() else { return Vec::new() };
+    let live = || STARTED.locked().generation == generation;
+    let deadline = std::time::Instant::now() + STEAMVR_COMES_UP;
+    let client = loop {
+        if !live() || crate::steamvr_start::sandbox_runs() {
+            return Vec::new();
+        }
+        let up = crate::steamvr_start::current_session().filter(|(_, since)| now().saturating_sub(*since as i64) >= STEAMVR_STARTS_ITS_OWN as i64);
+        if let Some(run) = up {
+            if let Ok(client) = orbiters_openvr::Client::connect(orbiters_openvr::AppType::Background) {
+                break Some((client, run));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    };
+    // The choices as they are now: SteamVR may have taken minutes to come up.
+    let vr = ctl.view().settings.vr_start.clone();
+    let due = core::steamvr_due(&vr, &steamvr_apps(&files));
+    let Some((client, run)) = client else { return due.iter().map(|(app, _)| Why::NoSteamVr.says(&app.name)).collect() };
+    let switches = files.vrappconfig();
+    let due = startable(due, &vr, run, |key| core::started_by_steamvr(&switches, key, run.1));
+    start_missing(
+        &due,
+        |app| {
+            let up = client.application_runs(&app.key) || is_up(app, &running_names());
+            if up {
+                remember_ran(ctl, run, std::slice::from_ref(&app.key));
+            }
+            up
+        },
+        |app| client.launch_overlay_application(&app.key),
+        |path, args| start(path, args).map(|_| ()),
+        |waited| {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            live() && waited < TOOL_OPENS.as_secs()
+        },
+    )
+}
+
+/// The applications of `due` that do not run (`runs`), each asked of SteamVR (`ask`), its own program started (`own`) when
+/// SteamVR refuses or does not list it, then looked for until `wait` (given the seconds waited) says to stop. What is still
+/// not there, with why.
+fn start_missing(
+    due: &[(core::SteamVrApp, bool)],
+    runs: impl Fn(&core::SteamVrApp) -> bool,
+    ask: impl Fn(&core::SteamVrApp) -> Result<(), i32>,
+    own: impl Fn(&Path, &[String]) -> std::io::Result<()>,
+    mut wait: impl FnMut(u64) -> bool,
+) -> Vec<String> {
+    let mut failed = Vec::new();
+    let mut asked: Vec<&core::SteamVrApp> = Vec::new();
+    for (app, listed) in due {
+        if runs(app) {
+            continue;
+        }
+        let gone = app.binary.as_deref().is_some_and(|b| !b.is_file());
+        let started = if gone {
+            Err(Why::Gone)
+        } else {
+            let refused = if *listed { ask(app).err() } else { Some(0) };
+            match (refused, &app.binary) {
+                (None, _) => Ok(()),
+                (Some(code), Some(binary)) => {
+                    log_info!("VR play's tools: SteamVR did not start {name} (listed: {listed}, error {code}); its own program is", name = app.name, listed = listed, code = code); // i18n: not shown (a log's line)
+                    own(binary, &core::split_args(&app.arguments)).map_err(|_| Why::NotRunning)
+                }
+                (Some(_), None) => Err(if *listed { Why::NotRunning } else { Why::NotListed }),
+            }
+        };
+        match started {
+            Ok(()) => {
+                log_info!("VR play's tools: {name} asked to start: SteamVR had not started it", name = app.name); // i18n: not shown (a log's line)
+                asked.push(app);
+            }
+            Err(why) => {
+                log_warn!("VR play's tools: {name} did not start: {why:?}", name = app.name, why = why); // i18n: not shown (a log's line)
+                failed.push(why.says(&app.name));
+            }
+        }
+    }
+    let mut waited = 0;
+    while !asked.is_empty() {
+        asked.retain(|app| !runs(app));
+        waited += 1;
+        if asked.is_empty() || !wait(waited) {
+            break;
+        }
+    }
+    failed.extend(asked.iter().map(|app| Why::NotRunning.says(&app.name)));
+    failed
 }
 
 /// Starts a program as the person would: in its own folder, no window of ours, not tied to this app.
@@ -473,6 +737,18 @@ pub fn face_tracking(files: &SteamFiles, steamvr_lists_it: bool, tools: &[core::
     (!tools.iter().any(|t| t.id == core::tool_id(&path))).then(|| core::OwnTool { off: true, ..core::OwnTool::at(&path, Vec::new()) })
 }
 
+/// The settings as the next start of the program reads them from the file (for tests: a window page never reads that file).
+#[cfg(test)]
+pub(crate) fn written_and_read_again(settings: &orbiters_core::settings::Settings) -> orbiters_core::settings::Settings {
+    let folder = std::env::temp_dir().join(format!("vr-start-update-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("settings.json");
+    settings.save_to(&file).unwrap();
+    let read = orbiters_core::settings::Settings::load_from(&file);
+    std::fs::remove_dir_all(&folder).unwrap();
+    read
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +814,119 @@ mod tests {
         assert!(session.children.is_empty(), "a late child cannot belong to another session");
         drop(other.stdin.take());
         let _ = other.wait();
+    }
+
+    fn steamvr_app(key: &str, binary: Option<&Path>, on: bool) -> core::SteamVrApp {
+        core::SteamVrApp { key: key.into(), name: key.into(), binary: binary.map(Path::to_path_buf), arguments: "--quiet \"two words\"".into(), steam_app: None, autolaunch: on }
+    }
+
+    /// The night of 2026-12-20: SteamVR ran already when the tools were ticked, and starts its own only as it starts.
+    #[test]
+    fn a_tool_ticked_while_steamvr_runs_is_started_at_play_and_one_that_runs_is_left() {
+        use std::cell::RefCell;
+        let here = std::env::current_exe().unwrap();
+        let apps = ["late", "running", "refused", "steam-only"].map(|k| steamvr_app(k, (k != "steam-only").then_some(here.as_path()), true));
+        let mut vr = VrStartSettings::default();
+        for app in &apps {
+            vr.chosen = core::choose(&vr.chosen, app, true);
+        }
+        vr.chosen = core::choose(&vr.chosen, &steamvr_app("off", Some(&here), false), false);
+        vr.chosen = core::choose(&vr.chosen, &steamvr_app("gone", Some(Path::new("Z:/nowhere/gone.exe")), false), true);
+        let due = core::steamvr_due(&vr, &apps);
+        let (asked, own, open) = (RefCell::new(vec![]), RefCell::new(vec![]), RefCell::new(vec!["running".to_string()]));
+        let failed = start_missing(
+            &due,
+            |a| open.borrow().contains(&a.key),
+            |a| {
+                asked.borrow_mut().push(a.key.clone());
+                if a.key == "refused" {
+                    return Err(103);
+                }
+                if a.key == "late" {
+                    open.borrow_mut().push(a.key.clone());
+                }
+                Ok(())
+            },
+            |path, args| {
+                own.borrow_mut().push((path.to_path_buf(), args.to_vec()));
+                open.borrow_mut().push("refused".into());
+                Ok(())
+            },
+            |waited| waited < 3,
+        );
+        assert_eq!(*asked.borrow(), ["late", "refused", "steam-only"]);
+        assert_eq!(*own.borrow(), [(here, vec!["--quiet".to_string(), "two words".to_string()])]);
+        assert_eq!(failed, [Why::Gone.says("gone"), Why::NotRunning.says("steam-only")]);
+    }
+
+    /// Play in VR leaves what the person closed since SteamVR started, and what they do not have ticked.
+    #[test]
+    fn play_leaves_a_tool_closed_by_hand_in_this_run_of_steamvr() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let apps = ["closed", "never-came-up", "ticked-late", "unticked"].map(|k| steamvr_app(k, None, k != "unticked"));
+        keep_choices_from(&ctl, &apps, Some(7), None, &[]);
+        let run = (7, now() as u64 - 20);
+        remember_ran(&ctl, run, &[]);
+        remember_ran(&ctl, run, &["closed".to_string()]);
+        let names = |run| {
+            let vr = ctl.view().settings.vr_start.clone();
+            let due = startable(core::steamvr_due(&vr, &apps), &vr, run, |key| key != "ticked-late");
+            due.into_iter().map(|(a, _)| a.key).collect::<Vec<_>>()
+        };
+        assert_eq!(names(run), ["never-came-up", "ticked-late"]);
+        assert_eq!(names((9, run.1)), ["ticked-late"], "another run N4N0 did not watch: SteamVR started the others");
+    }
+
+    #[test]
+    fn a_tool_counts_as_just_opened_only_when_it_was_seen_to_come_up() {
+        let apps = [steamvr_app("a", Some(Path::new("C:/One/ATool.exe")), true), steamvr_app("b", Some(Path::new("C:/One/BTool.exe")), true)];
+        assert!(just_opened(&apps, &["ATool.exe".into()], false).is_empty(), "there at the first look");
+        assert_eq!(just_opened(&apps, &["ATool.exe".into(), "BTool.exe".into()], true), ["b"]);
+        assert!(just_opened(&apps, &[], true).is_empty());
+    }
+
+    #[test]
+    fn of_two_copies_of_vrcvideocacher_one_starts_and_it_is_steams() {
+        let root = std::env::temp_dir().join(format!("two-cachers-{}", uuid::Uuid::new_v4()));
+        let (ours, steams) = (root.join("ours/VRCVideoCacher.exe"), root.join("steamapps/common/VRCVideoCacher/VRCVideoCacher.exe"));
+        for p in [&ours, &steams] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "x").unwrap();
+        }
+        let other = Path::new("C:/Other.exe");
+        let vr = VrStartSettings { tools: [ours.as_path(), other, &steams].map(|p| core::OwnTool::at(p, vec![])).to_vec(), ..Default::default() };
+        let paths = |due: Vec<(String, PathBuf, Vec<String>, bool)>| due.into_iter().map(|d| d.1).collect::<Vec<_>>();
+        assert_eq!(paths(due_with_apps(&vr, true, &[])), [other, &steams]);
+        assert_eq!(paths(due_with_apps(&vr, false, &[steamvr_app("cacher", Some(&ours), true)])), [other], "SteamVR starts one");
+        std::fs::remove_file(&steams).unwrap();
+        assert_eq!(paths(due_with_apps(&vr, true, &[])), [ours.as_path(), other], "ours goes on when Steam's is gone");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_copy_from_another_folder_counts_as_running() {
+        let app = steamvr_app("a", Some(Path::new("C:/One/Tool.exe")), true);
+        assert!(is_up(&app, &["tool.EXE".to_string()]) && !is_up(&app, &["Tool2.exe".to_string()]));
+    }
+
+    /// Another account in N4N0, and an app started again on SteamVR files that lost their switches.
+    #[test]
+    fn ticks_survive_an_account_change_and_a_start_of_the_app_on_lost_switches() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let on = [steamvr_app("a", None, true), steamvr_app("b", None, false)];
+        keep_choices_from(&ctl, &on, Some(1), None, &[]);
+        ctl.update_settings(|s| s.vr_start.tools.push(core::OwnTool::at(Path::new("C:/Own.exe"), vec![])));
+        let before = ctl.view().settings.vr_start.clone();
+        ctl.test_another_account("someone");
+        ctl.test_another_account("someone-else");
+        assert_eq!(ctl.view().settings.vr_start, before);
+        // Started again (nothing seen yet in this run), the switches off in SteamVR's files.
+        let ctl = crate::controller::Controller::new((*ctl.view().settings).clone());
+        keep_choices_from(&ctl, &[steamvr_app("a", None, false), steamvr_app("b", None, false)], None, None, &[]);
+        let vr = ctl.view().settings.vr_start.clone();
+        assert_eq!((core::chosen_on(&vr, "a"), vr.tools), (Some(true), before.tools));
+        assert_eq!(vr.steamvr_pending, [Switch { key: "a".into(), on: true }]);
+        assert!(owed(&ctl.view().settings.vr_start), "written back while SteamVR is closed");
     }
 
     #[test]

@@ -22,6 +22,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[path = "vr_start_choices.rs"]
+mod choices;
+pub use choices::*;
+
 /// The `loadPriority` a favourite headset's driver gets: above every driver SteamVR ships (vrlink's 110 is the highest)
 /// and the ordinary 0, below Virtual Desktop's own driver (1000), which must load first to bring the Quest in.
 pub const FAVOURITE_PRIORITY: i64 = 900;
@@ -38,6 +42,13 @@ pub struct VrStartSettings {
     pub applied: Option<Applied>,
     /// Startup choices still owed to SteamVR. A reply retires only matching key/value pairs.
     pub steamvr_pending: Vec<Switch>,
+    /// What the person ticked or unticked among SteamVR's startup applications: N4N0's own record ([`Chosen`]).
+    pub chosen: Vec<Chosen>,
+    /// SteamVR applications whose tick was put back over a switch found off, until the person says it may stay or turns it
+    /// off: it may have been turned off in SteamVR while N4N0 was closed, and that cannot be told from a lost file.
+    pub restored: Vec<String>,
+    /// The ticked applications seen running in SteamVR's current run ([`Ran`]).
+    pub ran: Option<Ran>,
     /// SteamVR applications N4N0 also starts itself with Desktop play (their own program; by key).
     pub desktop_too: Vec<String>,
     /// Programs N4N0 starts itself when VRChat starts.
@@ -791,6 +802,16 @@ pub fn autolaunch_in(dir: &Path, key: &str) -> bool {
         .and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok())
         .and_then(|v| v["autolaunch"].as_bool())
         .unwrap_or(false)
+}
+
+/// Whether SteamVR started `key` by itself in its run that began at `since` (Unix seconds), as far as its file tells: it
+/// noted a launch since, or the switch was on already and not written since (it notes no launch for the ones it starts itself).
+pub fn started_by_steamvr(dir: &Path, key: &str, since: u64) -> bool {
+    let file = vrappconfig_file(dir, key);
+    let Some(v) = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok()) else { return false };
+    let launched = v["last_launch_time"].as_str().and_then(|t| t.parse::<u64>().ok()).is_some_and(|t| t >= since);
+    let written = std::fs::metadata(&file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+    launched || v["autolaunch"].as_bool() == Some(true) && written.is_some_and(|at| at < since)
 }
 
 /// Sets SteamVR's startup switch of `key` in its file (only `autolaunch`; the file made when there is none). The caller has

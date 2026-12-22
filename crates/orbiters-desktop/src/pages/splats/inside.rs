@@ -1,0 +1,437 @@
+//! The 3D view in its capture's window, in the place of the capture's picture (batch 1233, row 17: "View in 3D" and the window that opens on a
+//! 3D capture are one). The window shows the picture at once; the splats are drawn from the camera that took that very picture, with its
+//! framing and its tilt ([`views::pictured`]), and fade in over it, so that nothing jumps; the tilt goes once they are there. Then the view is
+//! moved through in the window, or over the whole of it ([`Viewer::chrome`]), and the modes that need the room (Edit in 3D, Select splats, the
+//! photo editor) take it and give it back.
+//!
+//! The splats are drawn unseen into their texture, and that texture is painted as the picture is: squircle corners, cropped to cover, faded.
+//! While the window's picture changes its size the texture keeps its own and the camera's field of view follows the frame, so that the framing
+//! moves with it.
+
+use super::*;
+use orbiters_ui::anim::{self, Spring};
+use orbiters_ui::blur::Textures;
+use orbiters_ui::{feedback, paint};
+
+/// How long the picture's tilt takes to go, seconds.
+const UPRIGHT: f64 = 0.9;
+
+/// The splats' texture as the window's painter knows it; it goes with the view.
+struct Native {
+    id: egui::TextureId,
+    textures: Textures,
+    /// The target it shows ([`Presented::serial`]).
+    serial: u64,
+}
+
+impl Drop for Native {
+    fn drop(&mut self) {
+        self.textures.write().free_texture(&self.id);
+    }
+}
+
+/// Every view fades in on a spring of its own.
+static VIEWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Default)]
+pub(super) struct State {
+    /// Told apart from every other view (0: not shown in a window yet).
+    serial: u64,
+    /// It took the picture's place, the window at rest.
+    taken: bool,
+    native: Option<Native>,
+    /// The size the splats are drawn at, kept while the window's picture is on its way to another.
+    size: Option<(u32, u32)>,
+    /// The tilt of the picture's camera (its up), and since when it goes.
+    up: Option<([f32; 3], Option<f64>)>,
+    /// Moved by the person: the hint has done its work.
+    touched: bool,
+    /// How the far and the poorly seen show is open.
+    display: bool,
+    corners: [f32; 4],
+}
+
+impl State {
+    /// The corners of what it is drawn in (none over the whole window).
+    pub(super) fn corners(&self) -> [f32; 4] {
+        self.corners
+    }
+}
+
+/// Where and how the window shows the view.
+pub(crate) struct Within<'a> {
+    pub gpu: &'a Handles,
+    /// The picture's frame now, and where it comes to rest.
+    pub picture: Rect,
+    pub settled: Rect,
+    pub radii: [f32; 4],
+    /// The shape (width over height) of the picture shown until the splats are there.
+    pub shape: f32,
+    /// How open the window is, 0 to 1: closing, the picture comes back over the splats.
+    pub open: f32,
+    /// It takes the pointer and the keys (not while the window closes).
+    pub live: bool,
+}
+
+/// The vertical field of view to draw a texture of shape `texture` with, for a frame of shape `frame` covered by it to show what a picture of
+/// shape `picture` and field of view `fov_y` shows covering that frame: the same middle at the same scale, whatever shape each has.
+fn framing(fov_y: f32, picture: f32, frame: f32, texture: f32) -> f32 {
+    let half = (0.5 * views::usable_fov(fov_y)).tan();
+    // A frame wider than the picture cuts it at the top and the bottom.
+    let shown = half * (picture / frame.max(1e-3)).min(1.0);
+    2.0 * (shown / (texture / frame.max(1e-3)).min(1.0)).atan()
+}
+
+/// The camera's up at `k` (0 to 1) of the way from the picture's to upright.
+fn upright(up: [f32; 3], k: f32) -> [f32; 3] {
+    let k = k.clamp(0.0, 1.0);
+    let k = k * k * (3.0 - 2.0 * k);
+    normalize([up[0] * (1.0 - k), up[1] * (1.0 - k) + k, up[2] * (1.0 - k)])
+}
+
+/// A point rect on the pixel grid: the splats' pixels land on the screen's.
+pub(crate) fn on_pixels(r: Rect, ppp: f32) -> Rect {
+    let s = |v: f32| (v * ppp).round() / ppp;
+    Rect::from_min_max(pos2(s(r.left()), s(r.top())), pos2(s(r.right()), s(r.bottom())))
+}
+
+impl Viewer {
+    /// A mode of the view needs the whole window: Edit in 3D (or it opens once the splats are there), Select splats, the photo editor.
+    pub fn needs_room(&self) -> bool {
+        self.editor.is_some() || self.select.on() || self.edit3d.opens()
+    }
+
+    /// Leaves whatever of it has the whole window.
+    pub fn give_back_room(&mut self, ctx: &egui::Context) {
+        self.editor = None;
+        self.edit3d.close();
+        if self.select.on() {
+            self.leave_select(ctx);
+        }
+    }
+
+    /// Edit in 3D, opened now or once the splats are there.
+    pub fn edit_in_3d(&mut self) {
+        self.edit3d.enter_once_loaded();
+    }
+
+    /// Its Export dialog is open.
+    pub fn exporting(&self) -> bool {
+        self.export.is_some()
+    }
+
+    /// It draws a first picture still sharpening.
+    pub fn first(&self) -> bool {
+        self.loaded.as_ref().is_some_and(|l| l.first)
+    }
+
+    /// The splats show in the window (screenshots wait for them).
+    pub fn shows_inside(&self) -> bool {
+        self.inside.native.is_some()
+    }
+
+    /// Goes to the next recorded view (`step` 1) or the one before (-1).
+    pub(super) fn step_view(&mut self, step: i64) {
+        let Some(l) = self.loaded.as_ref().filter(|l| !l.views.is_empty()) else { return };
+        self.view = (self.view as i64 + step).rem_euclid(l.views.len() as i64) as usize;
+        self.orbit = Some(Orbit::from_view(&l.views[self.view], l.depth));
+        self.inside.up = None;
+    }
+
+    /// Back to the recorded view it is on.
+    pub(super) fn to_recorded(&mut self) {
+        self.step_view(0);
+    }
+
+    /// The view where the picture's camera stood, framed and tilted as the picture is.
+    fn start_as_pictured(&mut self) {
+        let Some(l) = self.loaded.as_ref() else { return };
+        let Some(p) = l.pictured else { return };
+        let v = l.views[p.index];
+        self.view = p.index;
+        self.orbit = Some(Orbit::from_view(&View { forward: p.forward, fov_y: p.fov_y, ..v }, l.depth));
+        self.inside.up = Some((p.up, None));
+    }
+
+    /// Draws the splats in the window's picture, moved by `resp` (the picture's own response, which senses clicks and drags); how much of the
+    /// picture they cover, 0 to 1.
+    pub(crate) fn show_in(&mut self, ui: &Ui, resp: &egui::Response, w: &Within<'_>, integrated: bool) -> f32 {
+        let ctx = ui.ctx().clone();
+        let was = self.loaded.is_some();
+        self.tend(&ctx, integrated);
+        if !was && self.loaded.is_some() {
+            self.start_as_pictured();
+        }
+        self.inside.corners = w.radii;
+        if self.inside.serial == 0 {
+            self.inside.serial = VIEWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let now = ctx.input(|i| i.time);
+        let ppp = ctx.pixels_per_point();
+        let moving = (w.picture.min - w.settled.min).abs().max_elem() > 0.5 || (w.picture.max - w.settled.max).abs().max_elem() > 0.5;
+        let p = ui.painter().clone();
+        if w.live {
+            let mut turned = false;
+            if let Some(orbit) = self.orbit.as_mut() {
+                let before = *orbit;
+                let typing = ctx.memory(|m| m.focused().is_some());
+                steer(ui, resp, orbit, w.picture, ((w.picture.height() * ppp) as u32).max(16), false, !typing);
+                turned = *orbit != before;
+            }
+            if turned {
+                self.moved = now;
+                self.inside.touched = true;
+                if let Some((_, since)) = self.inside.up.as_mut() {
+                    since.get_or_insert(now);
+                }
+            }
+            if resp.double_clicked() {
+                self.to_recorded();
+                self.moved = now;
+            }
+        }
+        // Whole frames of it are there: the texture painted follows the target drawn into.
+        let ready = self.follow_target(w.gpu);
+        self.inside.taken |= ready && !moving;
+        let seen = anim::toggle(&ctx, Id::unique(("splats-inside", self.inside.serial)), self.inside.taken, Spring::SOFT).clamp(0.0, 1.0);
+        if let (Some(orbit), true, true) = (self.orbit, w.live, self.loaded.is_some()) {
+            if seen > 0.99 {
+                if let Some((_, since)) = self.inside.up.as_mut() {
+                    since.get_or_insert(now);
+                }
+            }
+            let up = match self.inside.up {
+                Some((up, since)) => {
+                    let k = since.map_or(0.0, |s| ((now - s) / UPRIGHT) as f32);
+                    if since.is_some() {
+                        ctx.request_repaint();
+                    }
+                    if k >= 1.0 {
+                        self.inside.up = None;
+                    }
+                    upright(up, k)
+                }
+                None => [0.0, 1.0, 0.0],
+            };
+            let settled = (((w.settled.width() * ppp).round() as u32).max(16), ((w.settled.height() * ppp).round() as u32).max(16));
+            let size = if moving { self.inside.size.unwrap_or(settled) } else { settled };
+            self.inside.size = Some(size);
+            let slow = self.integrated || self.loaded.as_ref().is_some_and(|l| l.source.integrated());
+            let size = if slow && now - self.moved < SHARP_AFTER {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(SHARP_AFTER - (now - self.moved)));
+                within(size.0, size.1, MOVING_PIXELS)
+            } else {
+                size
+            };
+            let frame = w.picture.width() / w.picture.height().max(1.0);
+            let fov_y = framing(orbit.fov_y, w.shape, frame, size.0 as f32 / size.1 as f32);
+            let f = orbit.forward();
+            let eye = std::array::from_fn(|k| orbit.pivot[k] - f[k] * orbit.distance);
+            let camera = Camera::look(eye, f, up, fov_y, size.0, size.1);
+            if let Some(e) = self.draw_splats(&ctx, &p, w.picture, camera, true) {
+                self.inside_problem(ui, &p, w.picture, &tr!("This view could not be drawn: {e}", e = e));
+            }
+            if !ready || seen < 1.0 {
+                ctx.request_repaint();
+            }
+        }
+        if let Some(e) = self.error.clone() {
+            self.inside_problem(ui, &p, w.picture, &tr!("The splats could not be shown: {e}", e = e));
+        }
+        let alpha = seen * w.open;
+        if let (Some(n), true) = (&self.inside.native, alpha > 0.001) {
+            let t = self.inside.size.map_or(1.0, |(w, h)| w as f32 / h.max(1) as f32);
+            let frame = w.picture.width() / w.picture.height().max(1.0);
+            // A pixel or less of difference is rounding: the texture is shown as it is.
+            let (u, v) = if (t / frame - 1.0).abs() < 0.004 { (1.0, 1.0) } else if frame > t { (1.0, t / frame) } else { (frame / t, 1.0) };
+            let uv = Rect::from_center_size(pos2(0.5, 0.5), vec2(u, v));
+            paint::squircle_texture(&p, w.picture, w.radii.map(theme::squircle), n.id, uv, Color32::WHITE.gamma_multiply(alpha));
+        }
+        alpha
+    }
+
+    /// The window's texture follows the splats' newest target once whole frames are in it; whether one is there to paint.
+    fn follow_target(&mut self, gpu: &Handles) -> bool {
+        let newest = self.loaded.as_ref().and_then(|l| match &l.source {
+            Source::Window(renderer) => {
+                let r = renderer.locked();
+                r.target.as_ref().filter(|_| r.drawn >= INCOMING_FRAMES).map(|t| (t.view.clone(), t.serial))
+            }
+            Source::Integrated(worker) => worker.shown().target(),
+        });
+        if let Some((view, serial)) = newest {
+            match self.inside.native.as_mut() {
+                Some(n) if n.serial == serial => {}
+                Some(n) => {
+                    n.textures.write().update_egui_texture_from_wgpu_texture(&gpu.device, &view, wgpu::FilterMode::Linear, n.id);
+                    n.serial = serial;
+                }
+                None => {
+                    let id = gpu.textures.write().register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear);
+                    self.inside.native = Some(Native { id, textures: gpu.textures.clone(), serial });
+                }
+            }
+        }
+        self.inside.native.is_some()
+    }
+
+    /// Why the splats are not there, over the picture.
+    fn inside_problem(&self, ui: &Ui, p: &egui::Painter, picture: Rect, text: &str) {
+        let t = Txt::new(text, 12.5).color(theme::DANGER);
+        let tw = widgets::text_size(ui, &t).x.min(picture.width() - 80.0);
+        let r = Rect::from_center_size(picture.center(), vec2(tw + 36.0, 40.0));
+        p.rect_filled(r, theme::radius(20.0), theme::black(0.72));
+        widgets::text_truncated(p, r.center(), Align2::CENTER_CENTER, &t, tw);
+    }
+
+    /// The view's own controls over the window's picture: what it is, Save this view and Select splats at the top left (up to `right`, where the
+    /// window's own start), its recorded views at the bottom left (the window's own row there starts at `row_left`), how the far and the
+    /// poorly seen show, and how to move until the person did.
+    pub(crate) fn window_controls(&mut self, ui: &mut Ui, picture: Rect, right: f32, row_left: f32) {
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().clone();
+        let first = self.first();
+        let sub = match &self.loaded {
+            Some(_) if first => sharpening_line(self.run, self.unfinished),
+            Some(l) => match l.edits.as_ref().map(|e| e.hidden() + e.deleted()).filter(|n| *n > 0) {
+                Some(removed) => tr!("{kept} of {count} splats", kept = format::integer((l.splats - removed) as f64), count = format::integer(l.splats as f64)),
+                None => tr!("{count} splats", count = format::integer(l.splats as f64)),
+            },
+            None if self.error.is_some() => tr("3D view").into(),
+            None => tr("Loading the splats…").into(),
+        };
+        let title_t = Txt::new(tr("3D capture"), 13.0).weight(weight::SEMIBOLD);
+        let sub_t = Txt::new(sub, 11.0).color(if first && !self.unfinished { theme::accent() } else { theme::fg_3() });
+        let actions = match &self.loaded {
+            None => [false; 4],
+            Some(_) if first => [false; 4],
+            Some(l) => [true, false, l.edits.is_some(), false],
+        };
+        let kept = actions.iter().filter(|a| **a).count() as f32 * 50.0 + 10.0;
+        let title_w = (widgets::text_size(ui, &title_t).x.max(widgets::text_size(ui, &sub_t).x) + 58.0).min((right - picture.left() - 16.0 - kept).max(120.0));
+        let title_r = Rect::from_min_size(picture.min + vec2(16.0, 10.0), vec2(title_w, 44.0));
+        p.rect_filled(title_r, theme::radius(22.0), theme::black(0.55));
+        if self.loaded.is_none() && self.error.is_none() {
+            feedback::spinner(&p, pos2(title_r.left() + 22.0, title_r.center().y), 6.5, 1.8, theme::accent());
+        } else {
+            widgets::icon(&p, pos2(title_r.left() + 22.0, title_r.center().y), icons::CUBE, 16.0, theme::accent());
+        }
+        widgets::text_truncated(&p, pos2(title_r.left() + 38.0, title_r.center().y - 7.0), Align2::LEFT_CENTER, &title_t, title_w - 54.0);
+        widgets::text_truncated(&p, pos2(title_r.left() + 38.0, title_r.center().y + 9.0), Align2::LEFT_CENTER, &sub_t, title_w - 54.0);
+        if self.loaded.is_none() {
+            return;
+        }
+        if !first {
+            self.save_view(ui, &p, picture, title_r, right, actions);
+        }
+        self.problem_chip(ui, &p, picture, title_r);
+
+        // Its recorded views, and what shows of the splats, at the bottom left: on the window's own row where both fit, else over it.
+        let Some(l) = self.loaded.as_ref() else { return };
+        let (views, far, seen) = (l.views.len(), l.far, l.seen);
+        let steps = views > 1;
+        let steps_w = if steps { 2.0 * STEP_W + STEP_LABEL_W + 8.0 } else { 0.0 };
+        let left_w = steps_w + 36.0 + if seen { 8.0 + 36.0 } else { 0.0 };
+        let shares_row = picture.left() + 16.0 + left_w + 12.0 <= row_left;
+        let bottom = picture.bottom() - 16.0 - if shares_row { 0.0 } else { 42.0 };
+        let mut x = picture.left() + 16.0;
+        if steps {
+            let r = Rect::from_min_size(pos2(x, bottom - 36.0), vec2(2.0 * STEP_W + STEP_LABEL_W, 36.0));
+            p.rect_filled(r, theme::radius(18.0), theme::black(0.55));
+            let label = Txt::new(tr!("View {n} of {total}", n = self.view + 1, total = views), 12.0).color(theme::fg_2());
+            widgets::text_truncated(&p, r.center(), Align2::CENTER_CENTER, &label, STEP_LABEL_W);
+            let prev = Rect::from_min_size(r.min, vec2(STEP_W, 36.0));
+            let next = Rect::from_min_size(pos2(r.right() - STEP_W, r.top()), vec2(STEP_W, 36.0));
+            let mut step = None;
+            if IconButton::new(icons::CARET_LEFT, mark("The view before")).size(36.0, 14.0).id_salt("inside-view-before").show_at(ui, prev).clicked() {
+                step = Some(-1);
+            }
+            if IconButton::new(icons::CARET_RIGHT, mark("The next view")).size(36.0, 14.0).id_salt("inside-view-next").show_at(ui, next).clicked() {
+                step = Some(1);
+            }
+            if let Some(step) = step {
+                self.step_view(step);
+            }
+            x = r.right() + 8.0;
+        }
+        let at = |x: f32| Rect::from_min_size(pos2(x, bottom - 36.0), vec2(36.0, 36.0));
+        if IconButton::new(icons::ARROW_COUNTER_CLOCKWISE, mark("Recorded view")).size(36.0, 15.0).backdrop(theme::black(0.55)).id_salt("inside-recorded").show_at(ui, at(x)).clicked() {
+            self.to_recorded();
+        }
+        x += 44.0;
+        if seen {
+            let on = self.inside.display;
+            let back = if on { theme::alpha(theme::accent(), 0.35) } else { theme::black(0.55) };
+            if IconButton::new(icons::EYE, mark("What is far away or poorly seen")).size(36.0, 16.0).backdrop(back).id_salt("inside-display").show_at(ui, at(x)).clicked() {
+                self.inside.display = !on;
+            }
+        }
+        let above = bottom - 36.0;
+        if seen && self.inside.display {
+            // The same two controls as over the whole window, above the rows.
+            self.controls(ui, &p, picture, Rect::from_min_max(pos2(picture.right(), above), picture.max), far);
+        } else {
+            // How to move, until the person moved.
+            let k = anim::toggle(&ctx, Id::unique(("inside-hint", self.inside.serial)), !self.inside.touched, Spring::SOFT).clamp(0.0, 1.0);
+            if k > 0.01 {
+                let t = Txt::new(move_hint(), 11.5).color(theme::fg_2());
+                let tw = widgets::text_size(ui, &t).x;
+                if tw + 28.0 + 32.0 <= picture.width() {
+                    let mut p = p.clone();
+                    p.multiply_opacity(k);
+                    let r = Rect::from_center_size(pos2(picture.center().x, above.min(picture.bottom() - 58.0) - 10.0 - 15.0), vec2(tw + 28.0, 30.0));
+                    p.rect_filled(r, theme::radius(15.0), theme::black(0.55));
+                    widgets::text(&p, r.center(), Align2::CENTER_CENTER, &t);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a frame of shape `frame` covered by a texture of shape `texture` drawn at `fov` shows of the world: half its height, half its width.
+    fn shown(fov: f32, frame: f32, texture: f32) -> (f32, f32) {
+        let h = (0.5 * fov).tan();
+        // Covering: cut at the top and the bottom in a wider frame, else at the sides.
+        if frame > texture { (h * texture / frame, h * texture) } else { (h, h * frame) }
+    }
+
+    /// The splats take the picture's place without a jump, and keep the framing while the window's picture changes its shape: whatever the
+    /// frame's and the texture's, the frame shows what the picture covering it would.
+    #[test]
+    fn the_splats_frame_what_the_picture_covering_the_frame_shows() {
+        let (fov, picture) = (50f32.to_radians(), 1.85);
+        for frame in [0.8f32, 1.2, 1.6, 1.85, 2.4, 3.1] {
+            let want = shown(fov, frame, picture);
+            for texture in [0.7f32, 1.3, 1.85, 2.2, 3.4] {
+                let got = shown(framing(fov, picture, frame, texture), frame, texture);
+                assert!((got.0 - want.0).abs() < 1e-4 && (got.1 - want.1).abs() < 1e-4, "{frame} {texture}: {got:?} {want:?}");
+            }
+        }
+    }
+
+    /// The picture's tilt goes slowly, from its own to upright, and is gone at the end.
+    #[test]
+    fn a_tilted_picture_is_put_upright() {
+        let up = normalize([0.3, 0.95, 0.0]);
+        assert!((upright(up, 0.0)[0] - up[0]).abs() < 1e-5);
+        assert!((upright(up, 1.0)[1] - 1.0).abs() < 1e-5);
+        let mut last = up[0];
+        for i in 1..=10 {
+            let x = upright(up, i as f32 / 10.0)[0];
+            assert!(x <= last + 1e-6 && last - x < 0.1, "{x} {last}");
+            last = x;
+        }
+    }
+
+    #[test]
+    fn a_frame_lands_on_the_screen_s_pixels() {
+        let r = on_pixels(Rect::from_min_max(pos2(10.3, 20.7), pos2(511.2, 300.1)), 1.5);
+        for v in [r.left(), r.top(), r.right(), r.bottom()] {
+            assert!((v * 1.5 - (v * 1.5).round()).abs() < 1e-3, "{v}");
+        }
+    }
+}

@@ -652,6 +652,27 @@ pub struct WorldInstances {
     pub remaining: Vec<String>,
 }
 
+/// How many people an instance had (`wrld_…:…`) as VRChat last said it, and when: noted from the answers read for something else
+/// (a world with its open instances, an instance looked up), never asked for.
+static PEOPLE: std::sync::Mutex<Option<HashMap<String, (u32, Instant)>>> = std::sync::Mutex::new(None);
+/// How long such a count is worth showing.
+const PEOPLE_FOR: Duration = Duration::from_secs(600);
+
+fn note_people(world: &str, instance: &str, people: u32) {
+    let mut all = PEOPLE.locked();
+    let all = all.get_or_insert_with(HashMap::new);
+    if all.len() >= 2048 {
+        all.retain(|_, (_, at)| at.elapsed() < PEOPLE_FOR);
+    }
+    all.insert(format!("{world}:{instance}"), (people, Instant::now()));
+}
+
+/// How many people `instance` of `world` has, when VRChat said it in the last ten minutes; asks nothing.
+pub fn people_in(world: &str, instance: &str) -> Option<u32> {
+    let all = PEOPLE.locked();
+    all.as_ref()?.get(&format!("{world}:{instance}")).filter(|(_, at)| at.elapsed() < PEOPLE_FOR).map(|(n, _)| *n)
+}
+
 fn instance_details(v: &serde_json::Value, world: &str, id: Option<&str>) -> Result<WorldInstance> {
     let instance = v["instanceId"].as_str().filter(|s| !s.is_empty()).ok_or(Error::InvalidResponse)?;
     if v["worldId"].as_str() != Some(world) || id.is_some_and(|id| id != instance) { return Err(Error::InvalidResponse); }
@@ -663,6 +684,7 @@ fn instance_details(v: &serde_json::Value, world: &str, id: Option<&str>) -> Res
         _ => InstanceAccess::Unknown,
     };
     let occupants = v["n_users"].as_u64().and_then(|n| n.try_into().ok()).ok_or(Error::InvalidResponse)?;
+    note_people(world, instance, occupants);
     let capacity = v["capacity"].as_u64().or_else(|| v["world"]["capacity"].as_u64()).and_then(|n| u32::try_from(n).ok());
     let full = v["full"].as_bool().unwrap_or(false) || v["hasCapacityForYou"].as_bool() == Some(false)
         || capacity.is_some_and(|c| occupants >= c);
@@ -2508,6 +2530,9 @@ impl Client {
     }
     fn keep_world(&mut self, id: &str, body: &[u8]) -> Result<World> {
         let w: World = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
+        for (instance, people, _) in &w.instances {
+            note_people(id, instance, *people);
+        }
         let mut caches = self.caches.locked();
         if caches.version == self.version && self.allowed.allowed() {
             if caches.worlds.len() >= 512 {
@@ -2610,7 +2635,14 @@ impl Client {
         let alive = match self.request_accepting("instances", "GET", url, None, None, &[404]) {
             Ok(r) if r.status == 404 => Ok(Some(false)),
             Ok(r) if (300..400).contains(&r.status) => Err(Error::Refused(r.status, String::new())),
-            Ok(r) => serde_json::from_slice(&r.body).map(|v| instance_open(&v)).map_err(|_| Error::InvalidResponse),
+            Ok(r) => serde_json::from_slice::<serde_json::Value>(&r.body)
+                .map(|v| {
+                    if let Some(n) = v["n_users"].as_u64().and_then(|n| u32::try_from(n).ok()) {
+                        note_people(world, instance, n);
+                    }
+                    instance_open(&v)
+                })
+                .map_err(|_| Error::InvalidResponse),
             Err(Error::NotFound) => Ok(None),
             Err(e) => Err(e),
         }?;
@@ -3324,6 +3356,22 @@ pub(crate) mod tests {
         let w = c.world("wrld_test").unwrap();
         assert_eq!((w.author_name.as_str(),w.description.as_str(),w.capacity,w.visits,w.favorites), ("Creator","A place",Some(20),Some(12),Some(7)));
         assert_eq!(seen.lock().unwrap().len(),4);
+    }
+    /// Batch 1233: how many people an instance has comes with what was read for something else; nothing else is known, and
+    /// nothing is asked for it.
+    #[test]
+    fn people_come_with_a_world_or_an_instance_read_for_something_else() {
+        let world = "wrld_people";
+        assert_eq!(people_in(world, "1~region(eu)"), None);
+        let (mut c, seen) = mock(vec![
+            json(serde_json::json!({"id":world,"name":"World","instances":[["1~region(eu)",17,{}],["2",0,{}]]})),
+            json(serde_json::json!({"id":"wrld_people:3","instanceId":"3","n_users":5,"active":true})),
+        ]);
+        c.world(world).unwrap();
+        assert_eq!((people_in(world, "1~region(eu)"), people_in(world, "2"), people_in(world, "3")), (Some(17), Some(0), None));
+        assert_eq!(c.instance_alive(world, "3"), Ok(Some(true)));
+        assert_eq!(people_in(world, "3"), Some(5));
+        assert_eq!(seen.lock().unwrap().len(), 2);
     }
     #[test]
     fn chooser_empty_hidden_expired_errors_and_no_session() {

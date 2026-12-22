@@ -332,58 +332,92 @@ impl Detector {
     }
 }
 
-/// The detector's input tensor: the area box-filtered down to the input's size, BGR planes normalised as PaddleOCR does.
+/// Which source pixels each of `n` output pixels covers along one side, from `start` over `length` of them, and how much of each:
+/// its first pixel, then its shares, which add up to 1. Every pixel counts for the part of it that is covered.
+fn shares(start: u32, length: u32, n: usize, end: u32) -> Vec<(usize, Vec<f32>)> {
+    let scale = f64::from(length) / n as f64;
+    (0..n)
+        .map(|k| {
+            let (a, b) = (f64::from(start) + k as f64 * scale, f64::from(start) + (k + 1) as f64 * scale);
+            let first = (a as usize).min(end.saturating_sub(1) as usize);
+            let last = ((b - 1e-6).ceil() as usize).clamp(first + 1, (end as usize).max(first + 1));
+            let part: Vec<f64> = (first..last).map(|p| ((p + 1) as f64).min(b) - (p as f64).max(a)).map(|v| v.max(0.0)).collect();
+            let sum = part.iter().sum::<f64>();
+            (first, if sum > 0.0 { part.iter().map(|v| (v / sum) as f32).collect() } else { vec![1.0] })
+        })
+        .collect()
+}
+
+/// How much of what a pixel has over its neighbours is added to it where the picture was made smaller.
+const SHARPENED: f32 = 0.5;
+
+/// The detector's input tensor: the area made smaller to the input's size, BGR planes normalised as PaddleOCR does.
+/// Each pixel is the mean of exactly what it covers, then a little sharper. Until 0.3.17-nightly.37 it was the mean of every
+/// pixel it touched, which at the usual 1.5 to 2.5 times smaller blurs a thin stroke into its surface: of a dim board's lines
+/// (After The Rain, 20 pictures) the detector found 158 so, 194 with the exact mean and 209 sharpened (batch 1233).
 pub fn det_tensor(input: &DetInput) -> Vec<f32> {
     let [w, h] = input.size;
     let (w, h) = (w as usize, h as usize);
     let [ax, ay, aw, ah] = input.area;
     let pic = input.picture;
-    let mut out = vec![0f32; 3 * w * h];
-    let (sx, sy) = (aw as f32 / w as f32, ah as f32 / h as f32);
-    let hidden: Vec<([f32; 4], &Polygon)> = input.hidden.iter().map(|p| (p.bounds(), p)).collect();
-    let grey = [(0.5 - DET_MEAN[0]) / DET_STD[0], (0.5 - DET_MEAN[1]) / DET_STD[1], (0.5 - DET_MEAN[2]) / DET_STD[2]];
     let plane = w * h;
-    for y in 0..h {
-        let (y0, y1) = (ay as f32 + y as f32 * sy, ay as f32 + (y + 1) as f32 * sy);
-        let (iy0, iy1) = (y0 as usize, (y1.ceil() as usize).max(y0 as usize + 1).min(pic.height as usize));
-        for x in 0..w {
-            let (x0, x1) = (ax as f32 + x as f32 * sx, ax as f32 + (x + 1) as f32 * sx);
-            let centre = [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
-            let i = y * w + x;
-            if hidden.iter().any(|(b, p)| centre[0] >= b[0] && centre[0] <= b[2] && centre[1] >= b[1] && centre[1] <= b[3] && p.contains(centre)) {
-                for c in 0..3 {
-                    out[c * plane + i] = grey[c];
+    let mut out = vec![0f32; 3 * plane];
+    let (sx, sy) = (aw as f32 / w as f32, ah as f32 / h as f32);
+    // Along each row once, then the rows together: every pixel of the area is read once.
+    let columns = shares(ax, aw, w, pic.width);
+    let mut across = vec![0f32; 3 * w];
+    let mut read = usize::MAX;
+    for (y, (first, parts)) in shares(ay, ah, h, pic.height).into_iter().enumerate() {
+        for (row, part) in (first..).zip(parts) {
+            if row != read {
+                read = row;
+                let pixels = &pic.pixels[row * pic.width as usize * 4..][..pic.width as usize * 4];
+                for (x, (first, parts)) in columns.iter().enumerate() {
+                    let mut sum = [0f32; 3];
+                    for (p, part) in pixels[first * 4..].chunks_exact(4).zip(parts) {
+                        for c in 0..3 { sum[c] += f32::from(p[c]) * part; }
+                    }
+                    across[3 * x..3 * x + 3].copy_from_slice(&sum);
                 }
-                continue;
             }
-            let (ix0, ix1) = (x0 as usize, (x1.ceil() as usize).max(x0 as usize + 1).min(pic.width as usize));
-            // At most a 4 x 4 footprint is averaged: enough against aliasing at the scales used, and cheap.
-            let (stepx, stepy) = (((ix1 - ix0) / 4).max(1), ((iy1 - iy0) / 4).max(1));
-            let mut sum = [0u32; 3];
-            let mut n = 0u32;
-            let mut yy = iy0;
-            while yy < iy1 {
-                let row = yy * pic.width as usize;
-                let mut xx = ix0;
-                while xx < ix1 {
-                    let p = (row + xx) * 4;
-                    sum[0] += pic.pixels[p] as u32;
-                    sum[1] += pic.pixels[p + 1] as u32;
-                    sum[2] += pic.pixels[p + 2] as u32;
-                    n += 1;
-                    xx += stepx;
-                }
-                yy += stepy;
-            }
-            let n = n.max(1) as f32 * 255.0;
             // BGR, as PaddleOCR's models were trained on OpenCV's pictures.
-            let bgr = [sum[2] as f32 / n, sum[1] as f32 / n, sum[0] as f32 / n];
             for c in 0..3 {
-                out[c * plane + i] = (bgr[c] - DET_MEAN[c]) / DET_STD[c];
+                for (o, a) in out[c * plane + y * w..][..w].iter_mut().zip(across[2 - c..].iter().step_by(3)) { *o += a * part / 255.0; }
+            }
+        }
+    }
+    if sx > 1.05 || sy > 1.05 {
+        for c in 0..3 { sharpen(&mut out[c * plane..][..plane], w, h); }
+    }
+    for c in 0..3 {
+        for v in &mut out[c * plane..][..plane] { *v = (*v - DET_MEAN[c]) / DET_STD[c]; }
+    }
+    for p in input.hidden {
+        let b = p.bounds();
+        let at = |v: f32, start: u32, scale: f32, n: usize| (((v - start as f32) / scale).max(0.0) as usize).min(n);
+        for y in at(b[1], ay, sy, h).saturating_sub(1)..(at(b[3], ay, sy, h) + 1).min(h) {
+            for x in at(b[0], ax, sx, w).saturating_sub(1)..(at(b[2], ax, sx, w) + 1).min(w) {
+                if p.contains([ax as f32 + (x as f32 + 0.5) * sx, ay as f32 + (y as f32 + 0.5) * sy]) {
+                    for c in 0..3 { out[c * plane + y * w + x] = (0.5 - DET_MEAN[c]) / DET_STD[c]; }
+                }
             }
         }
     }
     out
+}
+
+/// Adds to each value [`SHARPENED`] of what it has over the mean of the three by three round it, within 0 to 1.
+fn sharpen(plane: &mut [f32], w: usize, h: usize) {
+    let sums = |row: &[f32]| -> Vec<f32> { (0..w).map(|x| row[x.saturating_sub(1)] + row[x] + row[(x + 1).min(w - 1)]).collect() };
+    let mut above = sums(&plane[..w]);
+    let mut here = above.clone();
+    for y in 0..h {
+        let below = if y + 1 < h { sums(&plane[(y + 1) * w..][..w]) } else { here.clone() };
+        for (x, v) in plane[y * w..][..w].iter_mut().enumerate() {
+            *v = (*v + SHARPENED * (*v - (above[x] + here[x] + below[x]) / 9.0)).clamp(0.0, 1.0);
+        }
+        above = std::mem::replace(&mut here, below);
+    }
 }
 
 /// DB post-processing: the components of the map above `thresh`, each as its smallest rectangle made larger by the
@@ -711,6 +745,32 @@ pub fn read_dictionary(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Made smaller, a stroke one pixel wide keeps the share of the light it had, wherever it falls between the output's pixels,
+    /// and is a little lighter than that; a plain surface stays as it is.
+    #[test]
+    fn a_thin_stroke_is_still_there_once_the_picture_is_made_smaller() {
+        let (w, h) = (176u32, 176u32);
+        let mut pixels = vec![40u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in (8..w).step_by(16) { pixels[((y * w + x) * 4) as usize..][..3].fill(200); }
+        }
+        let input = DetInput { picture: Rgba { width: w, height: h, pixels: &pixels }, area: [0, 0, w, h], size: [96, 96], hidden: &[] };
+        let out = det_tensor(&input);
+        let light = |x: usize| out[48 * 96 + x] * DET_STD[0] + DET_MEAN[0];
+        let row: Vec<f32> = (0..96).map(light).collect();
+        let mean = row.iter().sum::<f32>() / 96.0;
+        assert!((mean - 50.0 / 255.0).abs() < 0.01, "the light as a whole is kept: {mean}");
+        for stroke in (8..w).step_by(16) {
+            let at = (f64::from(stroke) * 96.0 / 176.0) as usize;
+            let most = row[at.saturating_sub(1)..(at + 2).min(96)].iter().copied().fold(0.0, f32::max);
+            assert!(most > 0.33, "the stroke at {stroke}: {most}");
+        }
+        assert!((light(4 * 96 / 176) - 40.0 / 255.0).abs() < 0.01);
+        // At its own size the picture is read as it is.
+        let same = det_tensor(&DetInput { picture: input.picture, area: [0, 0, 96, 96], size: [96, 96], hidden: &[] });
+        assert!((same[8] * DET_STD[0] + DET_MEAN[0] - 200.0 / 255.0).abs() < 1e-4);
+    }
 
     #[test]
     fn a_tilted_line_of_the_map_becomes_one_box_along_it() {

@@ -2,7 +2,7 @@
 //! 2D picture.
 //!
 //! - **A community is a ball**, as large as its number of groups; two balls stand as close as the friends their groups share
-//!   say. In the plane a community has two neighbours at most without crossing another; in space it has as many as it needs.
+//!   say, with room between them. In the plane a community has two neighbours at most without crossing another; in space it has as many as it needs.
 //! - **A group in its ball**: the ones with the most links near the middle, and one that shares friends with another
 //!   community on that side of the ball, so what lies between two balls is what joins them.
 //! - **A wide ring of dust, far out**, holds the groups that share no friend with the rest: out of the way of what is related,
@@ -44,7 +44,7 @@ fn direction(i: usize, n: usize) -> P3 {
 
 /// A ball's radius for `size` groups: airy, so that its links show between them.
 fn ball(size: usize) -> f32 {
-    14.0 + 24.0 * (size as f32).cbrt()
+    12.0 + 15.0 * (size as f32).cbrt()
 }
 
 /// The groups no chain of shared friends joins to the rest: each island of them (by its lowest group), and `None` for those
@@ -148,10 +148,11 @@ pub fn layout(graph: &Graph, start: &HashMap<u32, P3>) -> Vec<P3> {
         for (k, &a) in free.iter().enumerate() {
             for &b in &free[k + 1..] {
                 let d3 = sub(centre[b], centre[a]);
-                let d = len(d3).max(0.01);
-                let touch = big[a] + big[b] + 70.0;
-                let want = touch + 280.0 * (1.0 - related[a][b]);
-                let pull = if d < touch { (d - touch) * 0.5 } else if d < want { (d - want) * 0.06 } else { (d - want) * 0.12 * related[a][b] };
+                // (Depth counts for less: two that stand one behind the other hide each other to who opens it.)
+                let d = len([d3[0], d3[1], 0.6 * d3[2]]).max(0.01);
+                let touch = big[a] + big[b] + 50.0;
+                let want = touch + 200.0 * (1.0 - related[a][b]);
+                let pull = if d < touch { (d - touch) * 0.5 } else if d < want { (d - want) * 0.06 } else { (d - want) * 0.05 * related[a][b] };
                 let (ma, mb) = (big[a].powi(3), big[b].powi(3));
                 let step = mul(d3, pull / d);
                 f[a] = add(f[a], mul(step, mb / (ma + mb)));
@@ -159,7 +160,9 @@ pub fn layout(graph: &Graph, start: &HashMap<u32, P3>) -> Vec<P3> {
             }
         }
         for &c in free.iter().filter(|c| !held[**c]) {
-            let step = add(f[c], mul(centre[c], -0.02));
+            // (Wider than high, as what it is shown in; less deep than either.)
+            let at = centre[c];
+            let step = add(f[c], [at[0] * -0.004, at[1] * -0.016, at[2] * -0.045]);
             let long = len(step);
             let most = 4.0 + 40.0 * heat;
             centre[c] = add(centre[c], if long > most { mul(step, most / long) } else { step });
@@ -351,7 +354,9 @@ fn settle(graph: &Graph, r: &[f32], p: &mut [P3], placed: &[bool], moves: &[f32]
             let d3 = sub(p[b], p[a]);
             let d = len(d3).max(0.01);
             // A group with many links is not torn between them.
-            let k = (0.5 + 0.8 * w) / degree[a].min(degree[b]).max(1.0).sqrt() * 0.22;
+            // One to another community only leans its groups that way: the room between the two stays.
+            let across = if graph.nodes[a].community == graph.nodes[b].community || home(a).is_none() || home(b).is_none() { 1.0 } else { 0.06 };
+            let k = (0.5 + 0.8 * w) / degree[a].min(degree[b]).max(1.0).sqrt() * 0.22 * across;
             let step = mul(d3, k * (d - want) / d);
             f[a] = add(f[a], step);
             f[b] = sub(f[b], step);
@@ -480,7 +485,8 @@ mod tests {
         for a in 0..big {
             let mean = of(a).map(|q| len(sub(q, middle(a)))).sum::<f32>() / g.communities[a].size as f32;
             for b in a + 1..big {
-                assert!(len(sub(middle(a), middle(b))) > mean * 1.3, "{a} and {b} lie in each other");
+                let other = of(b).map(|q| len(sub(q, middle(b)))).sum::<f32>() / g.communities[b].size as f32;
+                assert!(len(sub(middle(a), middle(b))) > (mean + other) * 1.2, "{a} and {b} lie in each other");
             }
         }
         let spread = |k: usize| {

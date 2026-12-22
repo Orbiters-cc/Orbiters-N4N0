@@ -365,7 +365,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
     let (near_z, far_z) = ((camera.dist - reach).max(0.0), camera.dist + reach);
     let far = |z: f32| {
         let k = ((z - near_z) / (far_z - near_z).max(1.0)).clamp(0.0, 1.0);
-        0.86 * k * k * (3.0 - 2.0 * k)
+        0.70 * k * k * (3.0 - 2.0 * k)
     };
     let seen: Vec<Option<Seen>> = (0..s.graph.nodes.len())
         .map(|i| eye.see(place(i)).map(|(at, z)| Seen { at, z, r: (BALL * gx::radius(s.graph.nodes[i].weight, s.max) * eye.focal / z).max(1.4), far: far(z) }))
@@ -410,7 +410,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         let of_anchor = anchor.is_some_and(|x| a == x || b == x);
         let on = if anchor.is_some() { of_anchor } else { lights[a] && lights[b] };
         let same = s.graph.nodes[a].community == s.graph.nodes[b].community;
-        let strong = if of_anchor { 0.85 } else if !on { 0.03 } else if same { 0.30 } else { 0.20 };
+        let strong = if of_anchor { 0.85 } else if !on { 0.03 } else if same { 0.24 } else { 0.11 };
         let color = if same { community_color(s.graph.nodes[a].community) } else { ink };
         let end = |v: &Seen| theme::alpha(color, strong * (1.0 - v.far * if of_anchor { 0.5 } else { 0.95 })).to_array();
         let wide = |v: &Seen| (if of_anchor { 1.0 } else { 0.5 }) * (camera.dist / v.z).clamp(0.6, 2.0);
@@ -428,7 +428,7 @@ pub(super) fn show(ui: &mut Ui, e: &mut Explore, stage: Rect, now: f64) {
         }
         let show = if lit { clear } else { 0.16 * clear };
         // The belt stays in the background.
-        let fade = if anchor.is_some() && lit { v.far * 0.5 } else if s.solid.apart[i] && *focus != Some(node.community) { 0.66 + 0.24 * v.far } else { v.far };
+        let fade = if anchor.is_some() && lit { v.far * 0.5 } else if s.solid.apart[i] && *focus != Some(node.community) { 0.72 + 0.2 * v.far } else { v.far };
         let color = theme::alpha(theme::mix(community_color(node.community), ground, fade), show);
         let kind = if node.mine && s.graph.view == View::Friends { gpu::RING } else { gpu::BALL };
         let rim = (v.r * 0.16).clamp(0.6, 2.0);

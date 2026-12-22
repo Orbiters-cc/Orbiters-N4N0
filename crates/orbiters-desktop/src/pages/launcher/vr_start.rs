@@ -1110,7 +1110,7 @@ mod tests {
 
     #[test]
     fn a_tick_survives_an_app_update_when_steamvr_lost_its_switch() {
-        let controller = crate::controller::Controller::new(Default::default());
+        let controller = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         press(&controller, &lost(), "kept");
         let folder = std::env::temp_dir().join(format!("vr-start-update-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&folder).unwrap();
@@ -1127,7 +1127,7 @@ mod tests {
 
     #[test]
     fn a_tick_survives_an_account_change_when_steamvr_lost_its_switch() {
-        let controller = crate::controller::Controller::new(Default::default());
+        let controller = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         controller.test_another_account("one");
         press(&controller, &lost(), "kept");
         controller.test_another_account("two");
@@ -1136,7 +1136,7 @@ mod tests {
 
     #[test]
     fn a_tick_survives_steamvr_not_listing_the_tool() {
-        let controller = crate::controller::Controller::new(Default::default());
+        let controller = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         press(&controller, &lost(), "kept");
         let read = Read { apps: vec![app("other", false, true)], ..Default::default() };
         assert_eq!(ticked(&read, &controller.with_settings(|s| s.clone())), ["kept"]);
@@ -1156,7 +1156,7 @@ mod tests {
     /// SteamVR's own settings turned a tool off while N4N0 was closed: the tick is back, said once, and one press turns it off.
     #[test]
     fn a_tick_put_back_is_said_until_the_person_answers() {
-        let controller = crate::controller::Controller::new(Default::default());
+        let controller = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         press(&controller, &lost(), "kept");
         controller.update_settings(|s| {
             let was = s.vr_start.clone();

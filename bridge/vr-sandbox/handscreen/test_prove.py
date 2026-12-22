@@ -30,6 +30,7 @@ def turn(opens):
 hs_live.time = types.SimpleNamespace(**{**vars(hs_live.time), 'sleep': lambda s: None})
 hs_live.subprocess = types.SimpleNamespace(**{**vars(hs_live.subprocess), 'Popen': lambda *a, **k: types.SimpleNamespace(wait=lambda t: 0)})
 hs_live.param = lambda *a, **k: None
+hs_live.Rate = lambda: None     # the real one joins a running SteamVR
 assert turn({'main': True, 'branch': True}) == (0, ['switch branch', 'switch main', 'fill main full', 'switch branch', 'fill branch 20', 'switch main', 'player main'])
 assert turn({'main': True, 'branch': False}) == (3, ['switch branch'])
 assert turn({'main': False, 'branch': True}) == (3, ['switch branch', 'switch main'])

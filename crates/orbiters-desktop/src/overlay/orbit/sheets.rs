@@ -479,7 +479,7 @@ impl Panels {
     pub fn live_view(&self) -> Option<(&sheet_view::SheetView, egui::Rect, f32)> {
         let view = self.sheet_view.as_ref().filter(|_| self.facts.opened.is_some() && self.facts.sheet == Some(Sheet::Pictures))?;
         view.layer()?;
-        Some((view, panels::live_place(&self.facts), 12.0))
+        Some((view, panels::live_place(&self.facts), panels::STAGE_ROUND))
     }
 
     /// The page's size in its own units.

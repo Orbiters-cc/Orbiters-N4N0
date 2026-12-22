@@ -2052,7 +2052,12 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
     // Best look (batch 1213): All tools lies on dark frosted glass of the background.
     let frosted = sheet == Sheet::All && super::ground::paint_frosted(p, page, egui::CornerRadius::ZERO, Rect::from_min_size(pos2(0.0, SHEET_HEAD), page.size() * PAGE_TO_SHEET), super::ground::FROST_PAGE_DARK);
-    if !frosted && !page_ground(p) {
+    // Clear where a capture is drawn straight to the screen under the page.
+    let clear = gallery_draw::shows_through(sheet, facts).map(|hole| (hole, gallery_draw::STAGE_ROUND));
+    if frosted || page_ground_shaped(p, 0.0, clear) {
+    } else if let Some((hole, round)) = clear {
+        super::super::worlds::panel::fill_around(p, page, 0.0, hole, round, look::opaque());
+    } else {
         // Crisp 2-triangle unfeathered opaque backdrop (saves 8 off-screen fringe triangles on CPU
         // and guarantees exact opaque coverage at pixel centers 0.5..w-0.5 on GPU single-pass).
         let fill = look::opaque();

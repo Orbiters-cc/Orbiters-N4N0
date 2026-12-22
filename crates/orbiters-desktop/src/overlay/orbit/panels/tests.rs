@@ -2003,13 +2003,15 @@ fn the_page_is_clear_over_a_view_drawn_straight_to_the_screen() {
     let recent = [Recent { title: "Palm Point".into(), kind: RecentKind::Capture, ..Default::default() }].into_iter().collect();
     let view = OpenedView { straight: true, ..Default::default() };
     let facts = Facts { desktop: true, recent, sheet: Some(Sheet::Pictures), opened: Some(0), opened_view: Some(view.clone()), ..Facts::default() };
-    let at_middle = |facts: &Facts| {
+    let alpha = |facts: &Facts, at: Pos2| {
         let mut canvas = crate::overlay::Canvas::zoomed(1024, 576, 1.0).in_orbit_look();
         canvas.paint(0.0, |p| paint_sheet(p, Sheet::Pictures, facts, None, None));
-        let at = live_place(facts).center();
         canvas.pixels()[(at.y as usize * 1024 + at.x as usize) * 4 + 3]
     };
+    let at_middle = |facts: &Facts| alpha(facts, live_place(facts).center());
     assert_eq!(at_middle(&facts), 0);
+    assert_eq!(alpha(&facts, live_place(&facts).left_center() - vec2(20.0, 0.0)), 255, "the page round it is whole");
+    assert_eq!(at_middle(&Facts { view_full: true, ..facts.clone() }), 0);
     let failed = Facts { opened_view: Some(OpenedView { failed: Some("no".into()), ..view }), ..facts.clone() };
     assert_eq!(at_middle(&failed), 255, "it says why instead");
     assert_eq!(at_middle(&Facts { opened_view: Some(OpenedView::default()), ..facts }), 255, "its picture while the view gets ready");

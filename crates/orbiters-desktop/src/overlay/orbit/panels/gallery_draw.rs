@@ -413,6 +413,15 @@ pub fn live_place(facts: &Facts) -> Rect {
     if facts.view_full { Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0)) } else { TURNING }
 }
 
+/// How round the corners of an opened capture's place are, in the page's units.
+pub(in crate::overlay::orbit) const STAGE_ROUND: f32 = 12.0;
+
+/// Where the page leaves itself clear, for the capture drawn straight to the screen under it.
+pub(super) fn shows_through(sheet: Sheet, facts: &Facts) -> Option<Rect> {
+    let straight = facts.opened_view.as_ref().is_some_and(|v| v.straight && v.failed.is_none());
+    (sheet == Sheet::Pictures && straight && facts.opened.is_some_and(|n| turns_on_the_sheet(facts, n))).then(|| live_place(facts))
+}
+
 /// Tile `n`'s 3D being made: how far, or none while it waits its turn.
 pub(super) fn making(facts: &Facts, n: usize) -> Option<Option<f32>> {
     facts.recent_making.iter().find(|m| m.0 == n).map(|m| m.1)

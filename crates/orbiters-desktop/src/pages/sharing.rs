@@ -165,7 +165,11 @@ pub struct Dialog {
     edits_watch: super::Watch<std::path::PathBuf, Result<String, String>>,
     pub changed: bool,
     pictures: crate::worlds::Pictures,
+    /// Its 3D view (batch 1233: the window opens on it, in the place of the picture, `splats/inside.rs`), what it is of (the item, the result
+    /// it shows), and since when the item is the one shown.
     viewer: Option<super::splats::Viewer>,
+    view_of: Option<(String, Option<String>)>,
+    item_since: Option<(String, f64)>,
     /// The photo editor on a copy of the picture ([`super::editor`]), over the page while it is open.
     editor: Option<super::editor::Editor>,
     /// Export… of a 3D capture of this computer ([`super::splat_export`]) over the window, and where its button was
@@ -264,6 +268,8 @@ impl Dialog {
             changed: false,
             pictures: crate::worlds::Pictures::new(ctx),
             viewer: None,
+            view_of: None,
+            item_since: None,
             editor: None,
             export: None,
             export_button: Rect::NOTHING,
@@ -373,7 +379,8 @@ impl Dialog {
 
     /// Whether another item may take this one's place now (nothing running, nothing being typed or asked).
     pub fn can_navigate(&self) -> bool {
-        self.operation_id.is_none() && self.warning.is_none() && !self.picker && self.again.is_none() && self.morph.as_ref().is_some_and(|m| !m.is_closing())
+        let view_busy = self.viewer.as_ref().is_some_and(|v| v.needs_room() || v.exporting());
+        !view_busy && self.operation_id.is_none() && self.warning.is_none() && !self.picker && self.again.is_none() && self.morph.as_ref().is_some_and(|m| !m.is_closing())
     }
 
     /// Edit: a 3D capture's 3D view directly in Edit in 3D; for a picture the photo editor on a copy of it (a multi-layer
@@ -546,7 +553,7 @@ impl Dialog {
             let new = state.result.is_some() && state.result != before;
             self.entry.set_session(state);
             if new {
-                self.notice = Some(if before.is_some() { tr("Reconstructed: View in 3D shows the new one") } else { tr("Reconstructed: View in 3D shows it, and it can be shared") }.into());
+                self.notice = Some(if before.is_some() { tr("Reconstructed: this is its new 3D view") } else { tr("Reconstructed: this is its 3D view, and it can be shared") }.into());
             }
         }
         let Some(controller::Local::Session(dir)) = self.entry.local.as_ref().filter(|_| !self.fixture_active) else { return };
@@ -733,8 +740,10 @@ impl Dialog {
         self.watch_edits(&ctx);
         self.watch_session(&ctx, cx, server);
         if std::mem::take(&mut self.edit_3d) {
-            if let (Some(controller::Local::Session(dir)), Some(gpu)) = (&self.entry.local, cx.gpu) {
-                self.viewer = Some(super::splats::Viewer::open_editing(&ctx, gpu, dir, self.entry.world_name.clone(), super::splats::on_integrated(cx)));
+            // In the view the window shows, or as it opens.
+            self.tend_view(&ctx, cx, true);
+            if let Some(v) = self.viewer.as_mut() {
+                v.edit_in_3d();
             }
         }
         let job = self.operation_id.as_ref().and_then(|id| cx.snap.capture_shares.iter().find(|j| &j.id == id));
@@ -762,14 +771,16 @@ impl Dialog {
             // Edit in 3D on a copy made there: its capture's 3D view where it was, with its layers.
             if let (Some((view, edit)), Some(gpu)) = (self.editor.as_mut().and_then(|e| e.take_3d()), cx.gpu) {
                 self.editor = None;
+                self.view_of = Some((self.entry.key.clone(), self.entry.result.clone()));
                 self.viewer = Some(super::splats::Viewer::open_edit(&ctx, gpu, view, edit, self.entry.world_name.clone(), super::splats::on_integrated(cx)));
             }
             return false;
         }
-        // The 3D view of the capture (and Edit in 3D in it), over the whole window under its title bar, as the photo editor: the window's own
-        // minimize, maximize and close stay seen and usable over it (batch 1218: they were under its top bar). The window waits under it.
-        if let Some(v) = self.viewer.as_mut() {
-            v.follow_run(cx.snap.reconstruction.as_ref());
+        self.tend_view(&ctx, cx, false);
+        // What of its 3D view needs the room (Edit in 3D, Select splats, a view saved open in the photo editor), over the whole window under its
+        // title bar, as the photo editor: the window's own minimize, maximize and close stay seen and usable over it (batch 1218: they were
+        // under its top bar). The window waits under it, and has the view back after.
+        if let Some(v) = self.viewer.as_mut().filter(|v| v.needs_room()) {
             let window = ctx.content_rect();
             let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
             let mut open = true;
@@ -778,8 +789,9 @@ impl Dialog {
                 open = v.show(ui, rect, super::splats::on_integrated(cx));
             });
             if !open {
-                self.viewer = None;
+                v.give_back_room(&ctx);
             }
+            ctx.request_repaint();
             return false;
         }
         let closed = self.window(ui, cx, server);
@@ -796,6 +808,70 @@ impl Dialog {
             }
         }
         closed
+    }
+
+    /// What the window's own 3D view would be of: a capture of this computer with its splats (its first ones while they sharpen), on a window
+    /// that has a GPU to draw them.
+    fn viewable(&self, cx: &Cx) -> Option<std::path::PathBuf> {
+        let Some(controller::Local::Session(dir)) = self.entry.local.as_ref().filter(|_| !self.fixture_active && cx.gpu.is_some()) else { return None };
+        let first = || cx.snap.reconstruction.as_ref().is_some_and(|j| &j.session_dir == dir && j.first);
+        (self.entry.ready || first()).then(|| dir.clone())
+    }
+
+    /// Keeps the window's 3D view that of what it shows: opened with it (a moment later on an item only gone through, `now` at once), let go
+    /// with it, and opened again on a new result.
+    fn tend_view(&mut self, ctx: &egui::Context, cx: &Cx, now: bool) {
+        let of = (self.entry.key.clone(), self.entry.result.clone());
+        // A first picture changes for the final one by itself.
+        if let (Some(v), Some(shown)) = (&self.viewer, self.view_of.as_mut()) {
+            if shown.0 == of.0 && shown.1 != of.1 && (v.first() || shown.1.is_none()) {
+                shown.1 = of.1.clone();
+            }
+        }
+        if self.viewer.is_some() && self.view_of.as_ref() != Some(&of) {
+            self.viewer = None;
+        }
+        let time = ctx.input(|i| i.time);
+        if self.item_since.as_ref().is_none_or(|(key, _)| *key != of.0) {
+            // The one it opened on is wanted at once.
+            let since = if self.item_since.is_none() { f64::NEG_INFINITY } else { time };
+            self.item_since = Some((of.0.clone(), since));
+        }
+        if self.viewer.is_none() && self.morph.as_ref().is_none_or(|m| !m.is_closing()) {
+            if let (Some(dir), Some(gpu)) = (self.viewable(cx), cx.gpu) {
+                let waited = time - self.item_since.as_ref().map_or(f64::NEG_INFINITY, |(_, at)| *at);
+                if now || waited >= SETTLED_ON {
+                    self.viewer = Some(super::splats::Viewer::open(ctx, gpu, &dir, self.entry.world_name.clone(), super::splats::on_integrated(cx)));
+                    self.view_of = Some(of);
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(SETTLED_ON - waited));
+                }
+            }
+        }
+        if let Some(v) = self.viewer.as_mut() {
+            v.follow_run(cx.snap.reconstruction.as_ref());
+        }
+    }
+
+    /// Its 3D view, left unseen (another page, the window away): given back when nothing of it would be lost; the window opens it again when
+    /// it shows. Whether it was.
+    pub fn let_go_of_view(&mut self) -> bool {
+        let unseen = self.viewer.as_ref().is_some_and(|v| v.closes_unseen() && !v.needs_room());
+        if unseen {
+            self.viewer = None;
+            self.view_of = None;
+        }
+        unseen
+    }
+
+    /// It holds a 3D view's memory.
+    pub fn has_view(&self) -> bool {
+        self.viewer.is_some()
+    }
+
+    /// Its 3D view (screenshots).
+    pub fn view_mut(&mut self) -> Option<&mut super::splats::Viewer> {
+        self.viewer.as_mut()
     }
 
     fn rollback_or_settle(&mut self, ctx: &egui::Context, cx: &mut Cx, done: Outcome) {
@@ -858,6 +934,7 @@ impl Dialog {
                 self.notice = Some(tr!("Saved to {path}", path = path.display()));
                 if let Some(item) = self.entry.remote.as_ref().filter(|i| i.kind == shares::Kind::Capture) {
                     if let Some(gpu) = cx.gpu {
+                        self.view_of = Some((self.entry.key.clone(), self.entry.result.clone()));
                         self.viewer = Some(super::splats::Viewer::open_shared(
                             ctx,
                             gpu,
@@ -904,10 +981,18 @@ impl Dialog {
             .or_else(|| self.entry.remote.as_ref().and_then(|i| i.picture.as_ref()).filter(|p| p.height > 0).map(|p| p.width as f32 / p.height as f32))
             .unwrap_or(16.0 / 9.0);
         let measured = &self.measured;
-        let layout = viewer::picture_layout(area, aspect, |w| {
-            measured.get(&(w.round() as u32)).copied().unwrap_or(if w <= viewer::SIDE_W + 1.0 { 260.0 } else { 118.0 })
-        });
-        let full_rect = viewer::contain(area, aspect);
+        let details_h = |w: f32| measured.get(&(w.round() as u32)).copied().unwrap_or(if w <= viewer::SIDE_W + 1.0 { 260.0 } else { 118.0 });
+        // A 3D capture is moved through in the window: as large as the page, and whole, the whole window under its title bar.
+        let scene = self.viewer.is_some() || self.viewable(cx).is_some();
+        let page_window = {
+            let w = ctx.content_rect();
+            Rect::from_min_max(pos2(w.left(), w.top() + crate::pages::TITLE_H), w.max)
+        };
+        let mut layout = if scene { viewer::scene_layout(area, details_h) } else { viewer::picture_layout(area, aspect, details_h) };
+        if scene {
+            layout.picture = super::splats::inside::on_pixels(layout.picture, ctx.pixels_per_point());
+        }
+        let full_rect = if scene { page_window } else { viewer::contain(area, aspect) };
         let full = anim::toggle(&ctx, Id::unique(("capture-window-full", &self.entry.key)), self.full, Spring::EXPAND);
         let (target, picture_target) = if self.full { (full_rect, full_rect) } else { (layout.window, layout.picture) };
         let origin = self.origin;
@@ -972,22 +1057,25 @@ impl Dialog {
             let p = ui.painter().clone();
 
             // The picture: the card's at once, the full one fading in over it once decoded.
-            let r = f.radius;
+            let r = if scene { f.radius * (1.0 - full).clamp(0.0, 1.0) } else { f.radius };
             let radii = match (self.full, layout.arrangement) {
                 (true, _) => [r; 4],
+                (false, Arrangement::Under) if scene => [r, r, 0.0, 0.0],
                 (false, Arrangement::Under) => [r, r, r * full, r * full],
                 (false, Arrangement::Beside) => [r, r * full, r * full, r],
             };
             // Dragging it out of the window (its page allows it): a press that moves past the slop is a drag out, a
             // press released before is its click, which shows it whole on the release (not on the press, which may be
             // a drag's).
-            let sense = match (closing, self.drag_out) {
+            let sense = match (closing, self.drag_out || self.viewer.is_some()) {
                 (true, _) => Sense::hover(),
                 (false, true) => Sense::click_and_drag(),
                 (false, false) => Sense::click(),
             };
             let pic_resp = ui.interact(picture, wid.with("picture"), sense);
-            self.dragged = self.drag_out && !closing && self.drag.update(&pic_resp);
+            // Its 3D view takes the drags on it: they move through it.
+            let drags_out = self.drag_out && self.viewer.is_none();
+            self.dragged = drags_out && !closing && self.drag.update(&pic_resp);
             let lift = anim::toggle(&ctx, wid.with("picture-lift"), self.lifted, Spring::BOUNCY);
             let hover = anim::toggle(&ctx, wid.with("picture-hover"), pic_resp.hovered() && self.entry.is_picture(), Spring::SOFT);
             let shown_large = feedback::loaded(&ctx, wid.with(("large", self.nav.0)), large_tex.is_some());
@@ -1019,7 +1107,24 @@ impl Dialog {
             self.last_picture = large_tex.clone().filter(|_| shown_large > 0.99).or_else(|| thumb_tex.clone());
             // A multi-layer picture's layers, stacked over a checkerboard, when they are shown instead of it.
             self.layers.paint(&np, at, radii, k, &mut self.pictures, &self.entry);
-            let cursor = if self.lifted || pic_resp.dragged() && self.drag_out { egui::CursorIcon::Grabbing } else { egui::CursorIcon::ZoomIn };
+            // The 3D view over it, once it is there.
+            if let (Some(v), Some(gpu)) = (self.viewer.as_mut(), cx.gpu) {
+                let within = super::splats::inside::Within {
+                    gpu,
+                    picture,
+                    settled: picture_target,
+                    radii,
+                    shape: aspect,
+                    open: if closing { viewer::smoothstep(0.35, 0.9, f.t) } else { 1.0 },
+                    live: !closing,
+                };
+                v.show_in(ui, &pic_resp, &within, super::splats::on_integrated(cx));
+            }
+            let cursor = match (self.lifted || pic_resp.dragged() && (self.drag_out || self.viewer.is_some()), self.viewer.is_some()) {
+                (true, _) => egui::CursorIcon::Grabbing,
+                (false, true) => egui::CursorIcon::Grab,
+                (false, false) => egui::CursorIcon::ZoomIn,
+            };
             let pic_resp = pic_resp.on_hover_cursor(cursor);
             self.picture_at = Some((pic_resp.id, picture));
             // Its menu (a right press on the picture), where its page hands pictures out: Copy, and its folder.
@@ -1040,15 +1145,33 @@ impl Dialog {
             if closing || f.content < 0.05 {
                 cu.disable();
             }
-            self.picture_overlays(&mut cu, cx, picture, busy, full, &mut act);
-            if viewer::close_button(&mut cu, f.rect, tr("Close")) {
-                close = true;
-            }
-            // Edit, on the close button's row: the photo editor for a picture, Edit in 3D for a 3D capture.
-            if let Some(b) = self.edit_button(cx) {
-                let r = viewer::beside_close(f.rect, b.desired_width(&cu));
-                if pressed(b.show_at(&mut cu, r)) {
-                    act = Some(Act::Edit);
+            let whole_view = self.viewer.is_some() && full > 0.5;
+            if let Some(v) = self.viewer.as_mut().filter(|_| whole_view) {
+                // Over the whole window: the view's own bar and controls.
+                cu.multiply_opacity(((full - 0.5) * 2.0).clamp(0.0, 1.0));
+                match v.chrome(&mut cu, picture, true) {
+                    super::splats::Asked::Stay => {}
+                    super::splats::Asked::Back => toggle_full = true,
+                    super::splats::Asked::Close => close = true,
+                }
+            } else {
+                let row_left = self.picture_overlays(&mut cu, cx, picture, busy, full, &mut act);
+                if viewer::close_button(&mut cu, f.rect, tr("Close")) {
+                    close = true;
+                }
+                // Edit, on the close button's row: the photo editor for a picture, Edit in 3D for a 3D capture.
+                let mut top_right = viewer::close_rect(f.rect).left();
+                if let Some(b) = self.edit_button(cx) {
+                    let r = viewer::beside_close(f.rect, b.desired_width(&cu));
+                    top_right = r.left();
+                    if pressed(b.show_at(&mut cu, r)) {
+                        act = Some(Act::Edit);
+                    }
+                }
+                if let Some(v) = self.viewer.as_mut() {
+                    let mut vu = cu.new_child(UiBuilder::new().max_rect(picture).id_salt("capture-window-view"));
+                    vu.multiply_opacity((1.0 - 2.0 * full).clamp(0.0, 1.0));
+                    v.window_controls(&mut vu, picture, top_right - 8.0, row_left);
                 }
             }
             // The items before and after it, over the picture's sides.
@@ -1102,7 +1225,8 @@ impl Dialog {
         if let Some(a) = act {
             self.act(&ctx, cx, server, a);
         }
-        if !closing && self.export.is_none() && self.again.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let exporting = self.export.is_some() || self.viewer.as_ref().is_some_and(|v| v.exporting());
+        if !closing && !exporting && self.again.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.full {
                 self.full = false;
             } else if self.warning.is_some() {
@@ -1140,7 +1264,8 @@ impl Dialog {
 
     /// Over the picture: what it is (top left), its 3D view or folder (bottom right), a share's or a reconstruction's
     /// progress (bottom edge).
-    fn picture_overlays(&mut self, ui: &mut Ui, cx: &Cx, picture: Rect, busy: bool, full: f32, act: &mut Option<Act>) {
+    /// Where the row at its bottom right starts.
+    fn picture_overlays(&mut self, ui: &mut Ui, cx: &Cx, picture: Rect, busy: bool, full: f32, act: &mut Option<Act>) -> f32 {
         let p = ui.painter().clone();
         let (glyph, label, color) = if self.entry.is_picture() { (icons::IMAGES, tr("Picture"), theme::fg()) } else { (icons::CUBE, tr("3D capture"), theme::accent()) };
         // A multi-layer picture's chosen layer says which.
@@ -1151,10 +1276,13 @@ impl Dialog {
         };
         let t = Txt::new(label, 11.5).weight(weight::SEMIBOLD).color(theme::fg());
         let tw = widgets::text_size(ui, &t).x;
-        let badge = Rect::from_min_size(picture.min + vec2(16.0, 16.0), vec2(tw + 38.0, 28.0));
-        p.rect_filled(badge, theme::radius(14.0), theme::black(0.55));
-        widgets::icon(&p, pos2(badge.left() + 17.0, badge.center().y), glyph, 14.0, color);
-        widgets::text(&p, pos2(badge.left() + 29.0, badge.center().y), Align2::LEFT_CENTER, &t);
+        // Its 3D view says it itself, with its splats (`Viewer::window_controls`).
+        if self.viewer.is_none() {
+            let badge = Rect::from_min_size(picture.min + vec2(16.0, 16.0), vec2(tw + 38.0, 28.0));
+            p.rect_filled(badge, theme::radius(14.0), theme::black(0.55));
+            widgets::icon(&p, pos2(badge.left() + 17.0, badge.center().y), glyph, 14.0, color);
+            widgets::text(&p, pos2(badge.left() + 29.0, badge.center().y), Align2::LEFT_CENTER, &t);
+        }
 
         // A share running: a light running along the picture's bottom edge, or how much is sent while sending. A
         // reconstruction: how far it got.
@@ -1191,7 +1319,7 @@ impl Dialog {
             if pressed(resp) {
                 *act = Some(Act::Full);
             }
-            return;
+            return picture.right();
         }
         // A multi-layer picture's layers, bottom left: the one chosen is what the window shares.
         if let Some(entry) = self.layers.strip(ui, picture, picture.width() - 32.0 - 96.0, &self.entry, &mut self.pictures, !busy) {
@@ -1199,17 +1327,21 @@ impl Dialog {
         }
         let mut right = picture.right() - 16.0;
         let bottom = picture.bottom() - 16.0;
-        if !self.entry.is_picture() {
-            // Its first picture opens while it sharpens (batch 1231).
-            let sharpening = |d: &std::path::Path| cx.snap.reconstruction.as_ref().is_some_and(|j| j.session_dir == d && j.first);
+        if self.viewer.is_some() || self.viewable(cx).is_some() {
+            // Its 3D view is in the window: over the whole of it.
+            let r = Rect::from_min_size(pos2(right - 32.0, bottom - 32.0), vec2(32.0, 32.0));
+            let resp = widgets::IconButton::new(icons::CORNERS_OUT, mark("Over the whole window")).size(32.0, 15.0).backdrop(theme::black(0.5)).show_at(ui, r);
+            if pressed(resp) {
+                *act = Some(Act::Full);
+            }
+            right = r.left() - 8.0;
+        } else if !self.entry.is_picture() {
+            // Not here yet (shared with you: downloaded first), or nothing to show it from.
             let (label, enabled, hint) = match &self.entry.local {
-                Some(controller::Local::Session(d)) if !self.entry.ready && sharpening(d) => {
-                    (tr("View in 3D"), cx.gpu.is_some(), Some(tr("It shows now and sharpens by itself")))
-                }
                 Some(controller::Local::Session(_)) if !self.entry.ready => {
                     (tr("View in 3D"), false, Some(tr("Reconstruct it first: the 3D view comes from its splats")))
                 }
-                Some(controller::Local::Session(_)) => (tr("View in 3D"), cx.gpu.is_some(), None),
+                Some(controller::Local::Session(_)) => (tr("View in 3D"), false, None),
                 _ if busy && matches!(self.last, Some(Action::Download)) => (tr("Downloading…"), false, None),
                 _ => (tr("View in 3D"), !busy, None),
             };
@@ -1220,7 +1352,7 @@ impl Dialog {
             let w = b.desired_width(ui);
             let r = Rect::from_min_size(pos2(right - w, bottom - 32.0), vec2(w, 32.0));
             if pressed(b.show_at(ui, r)) {
-                *act = Some(Act::View3d);
+                *act = Some(Act::Download);
             }
             right = r.left() - 8.0;
         }
@@ -1279,7 +1411,9 @@ impl Dialog {
             if pressed(resp) {
                 *act = Some(Act::Full);
             }
+            right = r.left() - 8.0;
         }
+        right
     }
 
     /// Screenshots: the picture's menu open, as a right press at its middle opens it (`popup::context_menu`'s point and
@@ -2047,14 +2181,6 @@ impl Dialog {
             Act::Update => self.update(ctx, server),
             Act::ShareTo => self.picker = !self.picker,
             Act::Download => self.start(ctx, server, Action::Download),
-            Act::View3d => match &self.entry.local {
-                Some(controller::Local::Session(path)) => {
-                    if let Some(gpu) = cx.gpu {
-                        self.viewer = Some(super::splats::Viewer::open(ctx, gpu, path, self.entry.world_name.clone(), super::splats::on_integrated(cx)));
-                    }
-                }
-                _ => self.start(ctx, server, Action::Download),
-            },
             Act::Reconstruct => {
                 if let Some(controller::Local::Session(path)) = self.entry.local.clone() {
                     self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_ref(), self.again_button);
@@ -2163,6 +2289,9 @@ const UPDATED_NOTICE: &str = mark("Updated: everyone now sees it as its 3D view 
 /// How often the open window reads the capture's splat edits again (a small file; edited in its 3D view meanwhile).
 const EDITS_EVERY: f64 = 2.0;
 
+/// How long the window shows an item gone to before its 3D view is opened: going through several opens none.
+const SETTLED_ON: f64 = 0.25;
+
 /// How long Copy public link says the link was copied.
 const COPIED_FOR: f64 = 2.4;
 
@@ -2177,7 +2306,6 @@ enum Act {
     Public,
     ShareTo,
     Download,
-    View3d,
     Reconstruct,
     ReconstructWearer(orbiters_core::picture::WearerRow),
     StopReconstruct,

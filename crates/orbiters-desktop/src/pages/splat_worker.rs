@@ -55,6 +55,8 @@ struct Shared {
 
 /// The texture on the window's device that shows the last frame.
 struct Shown {
+    /// Told apart from every other one ([`super::splats::next_target`]).
+    serial: u64,
     size: (u32, u32),
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
@@ -71,6 +73,12 @@ impl Latest {
     pub fn get(&self) -> Option<(wgpu::TextureView, (u32, u32), u64)> {
         let s = self.0.locked();
         s.as_ref().map(|s| (s.texture.create_view(&Default::default()), s.size, s.frames))
+    }
+
+    /// The texture once a frame is in it, and which one it is.
+    pub fn target(&self) -> Option<(wgpu::TextureView, u64)> {
+        let s = self.0.locked();
+        s.as_ref().filter(|s| s.frames > 0).map(|s| (s.texture.create_view(&Default::default()), s.serial))
     }
 }
 
@@ -322,7 +330,7 @@ impl egui_wgpu::CallbackTrait for FrameCallback {
                 view_formats: &[],
             });
             let bind_group = blit.bind_group(device, &texture.create_view(&Default::default()));
-            *shown = Some(Shown { size: frame.size, texture, bind_group, frames: 0 });
+            *shown = Some(Shown { serial: super::splats::next_target(), size: frame.size, texture, bind_group, frames: 0 });
         }
         let s = shown.as_mut().expect("made above");
         s.frames += 1;

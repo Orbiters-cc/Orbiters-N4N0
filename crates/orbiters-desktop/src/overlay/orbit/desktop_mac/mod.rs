@@ -935,7 +935,7 @@ impl Desk {
         }
         let hand = snap.n4n0.hand.as_ref().zip(snap.launcher.desktop_game)
             .filter(|(h, _)| {
-                crate::hand_player::SUPPORTED && front && self.allowed.0 && h.mine && snap.n4n0.player_open
+                crate::hand_player::MAC_TRACKED_PICTURE && front && self.allowed.0 && h.mine && snap.n4n0.player_open
                     && snap.settings.osc.remote.typed.is_none() && crate::hand_player::resolve::is_video_id(&h.video)
             })
             .map(|(h, pid)| self.hand.follow(&game, pid, &h.video, h.tag));

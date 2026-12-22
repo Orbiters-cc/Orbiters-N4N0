@@ -8,6 +8,7 @@ mod launch_card;
 mod translate_card;
 mod live_chart;
 pub mod capture;
+pub mod capture_people;
 pub mod community;
 pub mod community_talk;
 pub mod editor;

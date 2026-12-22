@@ -281,7 +281,12 @@ impl Detector {
 
     /// The faces in a keyframe: boxes in its pixels. `mask`: 1 where pixels are scene.
     pub fn detect(&mut self, image: &[u32], mask: &[f32], width: u32, height: u32) -> anyhow::Result<Vec<([f32; 4], f32)>> {
-        let (input, scale, top) = letterbox(image, mask, width, height);
+        self.detect_lit(image, mask, width, height, 1.0)
+    }
+
+    /// [`Self::detect`] in the keyframe made `gain` times brighter ([`gain_for`]). Training reads its keyframes as they are.
+    fn detect_lit(&mut self, image: &[u32], mask: &[f32], width: u32, height: u32, gain: f32) -> anyhow::Result<Vec<([f32; 4], f32)>> {
+        let (input, scale, top) = letterbox(image, mask, width, height, gain);
         let tensor = ort::value::Tensor::from_array(([1usize, 3, INPUT_H, INPUT_W], input)).map_err(|e| anyhow::anyhow!("{e}"))?;
         let outputs = self.session.run(ort::inputs!["images" => tensor]).map_err(|e| anyhow::anyhow!("{e}"))?;
         let (_, values) = outputs[0].try_extract_tensor::<f32>().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -291,7 +296,7 @@ impl Detector {
 
 /// The keyframe as the detector's input: RGB planes of 0..1, resampled over each input pixel's footprint, centred
 /// between grey bands, the strip and band painted grey. Also the scale and the top band's height.
-fn letterbox(image: &[u32], mask: &[f32], width: u32, height: u32) -> (Vec<f32>, f32, f32) {
+fn letterbox(image: &[u32], mask: &[f32], width: u32, height: u32, gain: f32) -> (Vec<f32>, f32, f32) {
     let scale = (INPUT_W as f32 / width as f32).min(INPUT_H as f32 / height as f32);
     let (w, h) = (((width as f32 * scale).round() as usize).min(INPUT_W), ((height as f32 * scale).round() as usize).min(INPUT_H));
     let (left, top) = ((INPUT_W - w) / 2, (INPUT_H - h) / 2);
@@ -308,7 +313,7 @@ fn letterbox(image: &[u32], mask: &[f32], width: u32, height: u32) -> (Vec<f32>,
                     n += 1.0;
                     if mask[i] > 0.5 {
                         for (c, s) in sum.iter_mut().enumerate() {
-                            *s += crate::dataset::channel(image[i], c);
+                            *s += (gain * crate::dataset::channel(image[i], c)).min(1.0);
                         }
                     } else {
                         for s in &mut sum {
@@ -427,52 +432,173 @@ pub fn heads(detections: &[Detection], cameras: &[Camera]) -> Vec<Vec<Detection>
     groups.into_values().filter(|g| g.len() >= 2).collect()
 }
 
-/// `orbiters-reconstruct --find-faces <keyframe.qoi>`: one line of JSON about a frame being recorded, for the 3D picture
-/// that is about to fly (the desktop's controller/burst.rs): the frame's size and projection from its strip, the faces' boxes in
-/// its pixels, the hips of the avatar wearing the capture kit from its band. The whole of it takes under a second, most of
-/// it loading the detector.
-pub fn find_faces_cli(args: &[String]) -> anyhow::Result<()> {
+/// A frame of a picture being taken, as the app reads it (the desktop's controller/around/crowd.rs `Look`): the camera from its
+/// strip, the faces' boxes in its pixels, the hips of the avatar wearing the capture kit from its band.
+#[derive(Debug, serde::Serialize)]
+struct Look {
+    camera_to_world: [f32; 12],
+    projection: [f32; 4],
+    width: u32,
+    height: u32,
+    /// x0, y0, x1, y1, confidence.
+    boxes: Vec<[f32; 5]>,
+    hips: Option<[f32; 3]>,
+}
+
+/// Reads one keyframe of a session being recorded.
+fn look_at(path: &Path, detector: Option<&mut Detector>) -> anyhow::Result<Look> {
     use orbiters_contracts::image::{ImageView, PixelOrder};
     use orbiters_contracts::{qoi, skeleton, strip};
-    let path = args.first().ok_or_else(|| anyhow::anyhow!("usage: --find-faces <keyframe.qoi>"))?;
-    let (header, rgba) = qoi::decode_rgba(&std::fs::read(path)?).map_err(|e| anyhow::anyhow!("{path}: {e:?}"))?;
+    let (header, rgba) = qoi::decode_rgba(&std::fs::read(path)?).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let (width, height) = (header.width, header.height);
     let view = ImageView::try_new(width, height, width as usize * 4, &rgba, PixelOrder::Rgba).map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    let decoded = strip::decode(&view).map_err(|e| anyhow::anyhow!("{path}: {e:?}"))?;
+    let decoded = strip::decode(&view).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     let hips = skeleton::decode(&view, decoded.flipped).and_then(|b| b.result.ok()).map(|s| s.hips);
-    let image: Vec<u32> = rgba.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect();
-    let mut mask = vec![1.0f32; (width * height) as usize];
-    let mut cut = |r: orbiters_contracts::image::Rect| {
-        for y in r.y0..r.y1.min(height) {
-            for x in r.x0..r.x1.min(width) {
-                mask[(y * width + x) as usize] = 0.0;
+    let mut boxes = Vec::new();
+    if let Some(detector) = detector {
+        let image: Vec<u32> = rgba.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], p[3]])).collect();
+        let mut mask = vec![1.0f32; (width * height) as usize];
+        let mut cut = |r: orbiters_contracts::image::Rect| {
+            for y in r.y0..r.y1.min(height) {
+                for x in r.x0..r.x1.min(width) {
+                    mask[(y * width + x) as usize] = 0.0;
+                }
+            }
+        };
+        if let Some(l) = strip::StripLayout::new(width, height) {
+            cut(l.reserved);
+        }
+        if let Some(b) = skeleton::BandLayout::new(width, height) {
+            cut(b.reserved());
+        }
+        let gain = gain_for(&image, &mask);
+        boxes = detector.detect_lit(&image, &mask, width, height, gain)?.iter().map(|(b, c)| [b[0], b[1], b[2], b[3], *c]).collect();
+    }
+    Ok(Look { camera_to_world: decoded.payload.camera_to_world, projection: decoded.payload.projection, width, height, boxes, hips })
+}
+
+/// How much brighter a frame is made for the detector while a picture is taken. In a world at night it finds nobody as the frame is:
+/// over four of Enzo's pictures of people taken at night (2026-12) it found a face in 2 of 452 keyframes, and in 158 with this. Up to
+/// three fifths of the frame below [`LIT`] in its brightest channel, never more than [`MOST_GAIN`] times.
+fn gain_for(image: &[u32], mask: &[f32]) -> f32 {
+    let mut histogram = [0u32; 256];
+    let mut n = 0u32;
+    for (p, _) in image.iter().zip(mask).step_by(37).filter(|(_, m)| **m > 0.5) {
+        let [r, g, b, _] = p.to_le_bytes();
+        histogram[r.max(g).max(b) as usize] += 1;
+        n += 1;
+    }
+    let mut below = 0;
+    let level = histogram.iter().position(|c| {
+        below += c;
+        below * 5 >= n * 3
+    });
+    (LIT * 255.0 / (level.unwrap_or(255) as f32).max(1.0)).clamp(1.0, MOST_GAIN)
+}
+
+const LIT: f32 = 0.5;
+const MOST_GAIN: f32 = 16.0;
+
+/// The keyframes of a session being recorded that the detector may read next, and from where it has read some.
+#[derive(Default)]
+struct Waiting {
+    /// Bytes of `frames.bin` taken so far.
+    taken: u64,
+    /// Keyframe, the camera's place, its forward.
+    keyframes: Vec<(i32, [f32; 3], [f32; 3])>,
+    read: Vec<([f32; 3], [f32; 3])>,
+}
+
+/// Two frames this alike or more show the same faces from the same side: 18° apart from one place, half a metre apart looking one way.
+const ALIKE: f32 = 0.6;
+
+impl Waiting {
+    /// Takes the records come since the last call. Each one is written after its keyframe's file.
+    fn poll(&mut self, dir: &Path) {
+        use orbiters_contracts::frame_record::{record_flags, FrameRecord, RECORD_SIZE};
+        use orbiters_contracts::strip::flags;
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let Ok(mut file) = std::fs::File::open(dir.join(orbiters_contracts::manifest::FRAMES_FILE)) else { return };
+        let mut bytes = Vec::new();
+        if file.seek(SeekFrom::Start(self.taken)).is_err() || file.read_to_end(&mut bytes).is_err() {
+            return;
+        }
+        let whole = bytes.len() - bytes.len() % RECORD_SIZE;
+        self.taken += whole as u64;
+        for record in bytes[..whole].chunks_exact(RECORD_SIZE).filter_map(|c| FrameRecord::from_bytes(c).ok()) {
+            // Not the rig's six views: they look where the camera has been, at a sixth of the pixels.
+            if record.keyframe_index > 0 && record.has(record_flags::STRIP_OK) && flags::kind(record.strip_flags) == flags::KIND_COLOUR && flags::face(record.strip_flags) == 0 {
+                let m = &record.camera_to_world;
+                self.keyframes.push((record.keyframe_index, [m[3], m[7], m[11]], [m[2], m[6], m[10]]));
             }
         }
-    };
-    if let Some(l) = strip::StripLayout::new(width, height) {
-        cut(l.reserved);
     }
-    if let Some(b) = skeleton::BandLayout::new(width, height) {
-        cut(b.reserved());
+
+    fn unlike(&self, eye: &[f32; 3], forward: &[f32; 3]) -> f32 {
+        let apart = |(e, f): &([f32; 3], [f32; 3])| {
+            let away = (0..3).map(|k| (e[k] - eye[k]).powi(2)).sum::<f32>().sqrt();
+            dot(*f, *forward).clamp(-1.0, 1.0).acos().to_degrees() / 30.0 + away / 0.8
+        };
+        self.read.iter().map(apart).fold(f32::MAX, f32::min)
     }
+
+    /// The keyframe least like those read so far. The detector reads about ten a second and more come: this way it has looked
+    /// everywhere once before it looks anywhere twice.
+    fn next(&mut self) -> Option<i32> {
+        let mut far: Vec<(f32, i32)> = self.keyframes.iter().map(|(k, e, f)| (self.unlike(e, f), *k)).collect();
+        far.retain(|(d, _)| *d >= ALIKE);
+        // What is like one read stays so.
+        self.keyframes.retain(|(k, _, _)| far.iter().any(|(_, f)| f == k));
+        let (_, key) = far.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+        let at = self.keyframes.iter().position(|(k, _, _)| *k == key)?;
+        let (_, eye, forward) = self.keyframes.swap_remove(at);
+        self.read.push((eye, forward));
+        Some(key)
+    }
+}
+
+/// `orbiters-reconstruct --watch-faces <session>`: reads the keyframes of a picture of people while it is taken, one line of JSON
+/// ([`Look`]) each, for the flight to know who is there (the desktop's controller/burst.rs). The first line is the frame the
+/// recording started on, whatever it shows. Ends when its standard input closes.
+pub fn watch_faces_cli(args: &[String]) -> anyhow::Result<()> {
+    use std::io::{Read as _, Write as _};
+    use std::time::Duration;
+    let dir = PathBuf::from(args.first().ok_or_else(|| anyhow::anyhow!("usage: --watch-faces <session>"))?);
+    std::thread::spawn(|| {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        std::process::exit(0);
+    });
     let threads = crate::priority::loading_threads().min(crate::priority::VRCHAT_LOADING_THREADS);
-    let boxes = match Detector::load(threads) {
-        Some(mut detector) => detector.detect(&image, &mask, width, height)?,
-        None => Vec::new(),
+    let mut detector = Detector::load(threads);
+    let keyframe = |i: i32| dir.join(orbiters_contracts::manifest::KEYFRAMES_DIR).join(format!("{i:06}.qoi"));
+    let say = |look: &Look| -> anyhow::Result<()> {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{}", serde_json::to_string(look)?)?;
+        Ok(out.flush()?)
     };
-    let list: Vec<[f32; 5]> = boxes.iter().map(|(b, c)| [b[0], b[1], b[2], b[3], *c]).collect();
-    println!(
-        "{}",
-        serde_json::json!({
-            "width": width,
-            "height": height,
-            "p00": decoded.payload.projection[0],
-            "p11": decoded.payload.projection[1],
-            "boxes": list,
-            "hips": hips,
-        })
-    );
-    Ok(())
+    // The capture writes a keyframe on a thread of its own: the first one may be a moment from whole.
+    let first = loop {
+        match look_at(&keyframe(0), detector.as_mut()) {
+            Ok(look) => break look,
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    say(&first)?;
+    if detector.is_none() {
+        return Ok(());
+    }
+    let m = &first.camera_to_world;
+    let mut waiting = Waiting { read: vec![([m[3], m[7], m[11]], [m[2], m[6], m[10]])], ..Waiting::default() };
+    loop {
+        waiting.poll(&dir);
+        match waiting.next() {
+            Some(key) => match look_at(&keyframe(key), detector.as_mut()) {
+                Ok(look) => say(&look)?,
+                Err(e) => eprintln!("keyframe {key}: {e:#}"),
+            },
+            None => std::thread::sleep(Duration::from_millis(15)),
+        }
+    }
 }
 
 /// A head's place, from its boxes: the middle, axis by axis, of where each pair of them comes closest (their rays when
@@ -615,6 +741,35 @@ mod tests {
         let groups = heads(&d, &[a, b, c]);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].len(), 2);
+    }
+
+    /// A frame at night is made bright enough to read, one already lit is left as it is; what the strip covers says nothing.
+    #[test]
+    fn a_dark_frame_is_made_brighter_for_the_detector() {
+        let frame = |v: u8| vec![u32::from_le_bytes([v / 2, v, v / 4, 255]); 4000];
+        let mask = vec![1.0; 4000];
+        assert_eq!(gain_for(&frame(200), &mask), 1.0);
+        assert!((gain_for(&frame(16), &mask) - 0.5 * 255.0 / 16.0).abs() < 1e-3);
+        assert_eq!(gain_for(&frame(0), &mask), MOST_GAIN);
+        let (mut image, mut mask) = (frame(16), mask);
+        for i in 0..2000 {
+            (image[i], mask[i]) = (u32::MAX, 0.0);
+        }
+        assert!((gain_for(&image, &mask) - 0.5 * 255.0 / 16.0).abs() < 1e-3);
+    }
+
+    /// While a picture is taken the detector looks everywhere once first, and at nothing twice.
+    #[test]
+    fn the_frames_least_alike_are_read_first() {
+        let turned = |deg: f32| [deg.to_radians().sin(), 0.0, deg.to_radians().cos()];
+        let mut waiting = Waiting { read: vec![([0.0; 3], turned(0.0))], ..Waiting::default() };
+        waiting.keyframes = [10.0, 40.0, 180.0, 170.0, 100.0].iter().enumerate().map(|(i, d)| (i as i32 + 1, [0.0; 3], turned(*d))).collect();
+        assert_eq!(waiting.next(), Some(3), "behind");
+        assert_eq!(waiting.next(), Some(5), "then to the side");
+        assert_eq!(waiting.next(), Some(2));
+        assert_eq!(waiting.next(), None, "the others show what was read");
+        waiting.keyframes.push((9, [1.0, 0.0, 0.0], turned(0.0)));
+        assert_eq!(waiting.next(), Some(9), "the same way from elsewhere");
     }
 
     #[test]

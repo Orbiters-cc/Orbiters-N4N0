@@ -587,6 +587,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     let mut picture_people = picture_world.clone();
     picture_people.capture.picture = Some(orbiters_core::settings::PictureMode::People);
     picture_people.capture.left_out = Default::default();
+    picture_people.capture.people = Some((5, 3));
     let cannot: &'static str = Box::leak(crate::controller::hide_self::cannot_hide_text(Some("The 1MB Ultirex"), Some("Orbiters Toolkit 0.4.11")).into_boxed_str());
     let mut picture_world_shows = picture_world.clone();
     picture_world_shows.capture.left_out = crate::state::LeftOut { wearer: orbiters_core::picture::Left::InPicture, others: orbiters_core::picture::Left::Out, why: Some(cannot.to_string()) };

@@ -103,7 +103,7 @@ fn after_look(room: &Room, start: Pose) -> Seen {
         seen.add(f.clone());
     }
     // About one frame in four of 37 a second.
-    for p in look(start, RATE).iter().step_by(11) {
+    for p in look(start, RATE, PictureMode::People).iter().step_by(11) {
         seen.add(draw_frame(&room.voxels, p));
     }
     seen
@@ -176,7 +176,7 @@ fn the_real_picture_finds_its_one_person_where_he_stood() {
     assert!(flat(head, HIPS) < 0.25, "over his hips: {head:?}");
     assert!((head[1] - (HIPS[1] + 0.38 * EYE_HEIGHT)).abs() < 0.25, "{head:?}");
     assert!((people[0].ground - (HIPS[1] - 0.62 * EYE_HEIGHT)).abs() < 1e-3, "the wearer's own ground");
-    assert!((Person { head, ground: people[0].ground }.height() - 2.0).abs() < 0.3, "{}", people[0].height());
+    assert!((Person { head, ground: people[0].ground, face: None }.height() - 2.0).abs() < 0.3, "{}", people[0].height());
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn a_person_at_a_wall_gets_the_arc_in_front_there_and_back() {
     }
     let room = Room { start_frames: Vec::new(), voxels };
     let start: Pose = [0.0, 1.6, -3.0, 5.0, 0.0, 0.0];
-    let person = Person { head: [0.0, 1.5, 0.5], ground: 0.0 };
+    let person = Person { head: [0.0, 1.5, 0.5], ground: 0.0, face: None };
     let mut seen = after_look(&room, start);
     let pieces = fly(&room, start, Photo3dLength::Standard, &[person], &mut seen);
     let poses: Vec<Pose> = pieces.iter().flat_map(|p| p.poses.clone()).collect();
@@ -287,7 +287,7 @@ fn a_person_at_a_wall_gets_the_arc_in_front_there_and_back() {
 #[test]
 fn what_no_depth_has_seen_is_not_flown_to() {
     let seen = Seen::default();
-    let person = Person { head: [0.0, 1.5, 3.0], ground: 0.0 };
+    let person = Person { head: [0.0, 1.5, 3.0], ground: 0.0, face: None };
     let start: Pose = [0.0, 1.6, 0.0, 0.0, 0.0, 0.0];
     let pieces = plan(start, P11, RATE, Photo3dLength::Standard, &[person], &seen);
     // The person is still gone around (N-people-mode, 2026-11-16: a picture of people goes around them past what depth did not
@@ -327,9 +327,9 @@ fn a_poster_is_nobody_and_a_small_or_weak_face_too() {
 
 #[test]
 fn people_together_are_one_subject_and_time_is_shared_out() {
-    let a = Person { head: [0.0, 1.5, 0.0], ground: 0.0 };
-    let b = Person { head: [0.8, 1.6, 0.0], ground: 0.0 };
-    let c = Person { head: [5.0, 1.5, 0.0], ground: 0.0 };
+    let a = Person { head: [0.0, 1.5, 0.0], ground: 0.0, face: None };
+    let b = Person { head: [0.8, 1.6, 0.0], ground: 0.0, face: None };
+    let c = Person { head: [5.0, 1.5, 0.0], ground: 0.0, face: None };
     let g = groups(&[a, b, c]);
     assert_eq!(g.len(), 2);
     assert!((g[0].spread - 0.4).abs() < 1e-3 && (g[0].height - 1.8).abs() < 1e-3);
@@ -422,7 +422,7 @@ fn dump_flight() {
     ] {
         let mut seen = after_look(&room, START);
         let people = start_people(&seen);
-        let lookp = look(START, RATE);
+        let lookp = look(START, RATE, PictureMode::People);
         let pieces = fly_for(&room, START, length, mode, &people, &mut seen);
         let mut list = vec![serde_json::json!({"rig": false, "kind": "look", "poses": lookp})];
         list.extend(pieces.iter().map(|p| serde_json::json!({"rig": p.rig, "poses": p.poses})));
@@ -767,7 +767,7 @@ fn a_picture_of_people_goes_around_them_with_or_without_depth() {
 /// its seconds; what a depth frame did measure still stops it.
 #[test]
 fn without_depth_a_picture_of_people_still_circles_them_close() {
-    let wearer = Person { head: [HIPS[0], HIPS[1] + 0.38 * EYE_HEIGHT, HIPS[2]], ground: HIPS[1] - 0.62 * EYE_HEIGHT };
+    let wearer = Person { head: [HIPS[0], HIPS[1] + 0.38 * EYE_HEIGHT, HIPS[2]], ground: HIPS[1] - 0.62 * EYE_HEIGHT, face: None };
     for length in [Photo3dLength::Standard, Photo3dLength::Full] {
         let seen = Seen { blind: true, ..Seen::default() };
         let mut flight = Flight::new(START, P11, RATE, length, PictureMode::People, &[wearer], true);
@@ -821,7 +821,7 @@ fn a_zoomed_in_camera_still_goes_around_close() {
 /// Extra opening turns come off the room's seconds, never the people's.
 #[test]
 fn longer_opening_turns_cost_the_room_not_the_people() {
-    let wearer = Person { head: [HIPS[0], HIPS[1] + 0.38 * EYE_HEIGHT, HIPS[2]], ground: HIPS[1] - 0.62 * EYE_HEIGHT };
+    let wearer = Person { head: [HIPS[0], HIPS[1] + 0.38 * EYE_HEIGHT, HIPS[2]], ground: HIPS[1] - 0.62 * EYE_HEIGHT, face: None };
     let seen = Seen { blind: true, ..Seen::default() };
     let seconds = |spent: f32| {
         let mut flight = Flight::new(START, P11, RATE, Photo3dLength::Full, PictureMode::People, &[wearer], true);
@@ -908,4 +908,143 @@ fn flights_of_the_evening() {
         );
         ends_home(&poses_of(&pieces), rec.start);
     }
+}
+
+fn standing(voxels: &mut HashSet<(i16, i16, i16)>, at: V, tall: f32) {
+    for i in 0..(tall / 0.1) as i32 {
+        for (x, z) in [(-0.15, 0.0), (0.0, 0.0), (0.15, 0.0), (0.0, -0.15), (0.0, 0.15)] {
+            voxels.insert(voxel([at[0] + x, at[1] + i as f32 * 0.1, at[2] + z]));
+        }
+    }
+}
+
+fn floor(voxels: &mut HashSet<(i16, i16, i16)>) {
+    for x in -60..60i16 {
+        for z in -60..60i16 {
+            voxels.insert((x, -1, z));
+        }
+    }
+}
+
+/// The frame a camera at `pose` gives with these heads' faces boxed.
+fn faces_from(pose: Pose, heads: &[V], confidence: f32) -> Look {
+    let boxes = heads
+        .iter()
+        .filter_map(|h| project(&pose, *h))
+        .map(|(x, y, z)| {
+            let half = HEAD_M * 960.0 * P00 / z / 2.0;
+            [x - half, y - half, x + half, y + half, confidence]
+        })
+        .collect();
+    Look { camera_to_world: matrix(&pose), projection: [P00, P11, 0.0, 0.0], width: 1920, height: 1080, boxes, hips: None }
+}
+
+/// Batch 1233: a head seen again is the same person, the wearer's face is the wearer, one weak box is nobody.
+#[test]
+fn everyone_seen_is_found_once() {
+    let mut voxels = HashSet::new();
+    floor(&mut voxels);
+    let (a, b): (V, V) = ([1.0, 1.6, 3.0], [-3.0, 1.5, 0.5]);
+    standing(&mut voxels, [a[0], 0.0, a[2]], 1.8);
+    standing(&mut voxels, [b[0], 0.0, b[2]], 1.7);
+    let wearer = Person { head: [0.0, 1.7, -1.0], ground: 0.0, face: None };
+    let turn: Vec<Pose> = [0.0, 20.0, -60.0, -90.0, 180.0].iter().map(|yaw| [0.0, 1.4, 0.0, -8.0, *yaw, 0.0]).collect();
+    let mut seen = Seen { left_out: Some(LeftOut { hips: [0.0, 1.0, -1.0], eye_height: 1.7 }), ..Seen::default() };
+    for p in &turn {
+        seen.add(draw_frame(&voxels, p));
+    }
+    let mut crowd = Crowd::new(&[wearer]);
+    for p in turn.iter().chain([&[1.0, 1.5, 1.2, 0.0, 0.0, 0.0], &[-1.5, 1.5, 0.5, 0.0, -90.0, 0.0]]) {
+        crowd.see(&faces_from(*p, &[a, b, wearer.head], 0.7), &seen);
+    }
+    let start = [0.0, 1.4, 0.0];
+    let found = crowd.people(start);
+    assert_eq!(found.len(), 3, "{found:?}");
+    for head in [a, b] {
+        let p = found.iter().find(|p| flat(p.head, head) < 0.3).unwrap_or_else(|| panic!("{head:?} in {found:?}"));
+        assert!(p.ground.abs() < 0.2, "on the floor: {p:?}");
+        assert!(p.face.is_some(), "and the side they face");
+    }
+    // One weak box where depth measured nothing is nobody; seen again, somebody.
+    let mut crowd = Crowd::default();
+    let far = faces_from([0.0, 1.4, 0.0, 0.0, 0.0, 0.0], &[[0.0, 1.6, 4.0]], 0.45);
+    crowd.see(&far, &Seen::default());
+    assert!(crowd.people(start).is_empty());
+    crowd.see(&far, &Seen::default());
+    assert_eq!(crowd.people(start).len(), 1);
+}
+
+/// What the picture is aimed at is somebody without a face in sight, when it stands there as a person does; a wall is not.
+#[test]
+fn who_the_picture_is_aimed_at_needs_no_face() {
+    let start: Pose = [0.0, 1.4, 0.0, 0.0, 0.0, 0.0];
+    let mut voxels = HashSet::new();
+    floor(&mut voxels);
+    let empty = Seen { frames: vec![draw_frame(&voxels, &start)], ..Seen::default() };
+    assert_eq!(aimed_at(start, &empty), None, "an open place");
+    standing(&mut voxels, [0.1, 0.0, 2.5], 1.8);
+    let seen = Seen { frames: vec![draw_frame(&voxels, &start)], ..Seen::default() };
+    let person = aimed_at(start, &seen).expect("somebody");
+    assert!(flat(person.head, [0.1, 0.0, 2.5]) < 0.3 && (person.head[1] - 1.6).abs() < 0.35, "{person:?}");
+    for x in -40..40i16 {
+        for y in 0..20i16 {
+            voxels.insert((x, y, voxel([0.0, 0.0, 2.5]).2));
+        }
+    }
+    let wall = Seen { frames: vec![draw_frame(&voxels, &start)], ..Seen::default() };
+    assert_eq!(aimed_at(start, &wall), None, "a wall");
+}
+
+/// Friends the first frame does not show, found while the camera is on its way, are gone around like the wearer: close, from nearly
+/// every side. Until 2026-12-22 the flight knew the first frame's faces alone, and they got what passed behind the wearer.
+#[test]
+fn people_found_on_the_way_are_gone_around_too() {
+    let mut voxels = HashSet::new();
+    floor(&mut voxels);
+    let places: [V; 4] = [[0.0, 1.6, 2.2], [-2.4, 1.6, 0.4], [2.6, 1.5, 0.8], [0.6, 1.6, -3.2]];
+    for p in &places {
+        standing(&mut voxels, [p[0], 0.0, p[2]], p[1] + CROWN);
+    }
+    let everyone: Vec<Person> = places.iter().map(|&head| Person { head, ground: 0.0, face: None }).collect();
+    let room = Room { start_frames: Vec::new(), voxels };
+    let start: Pose = [0.0, 1.5, 0.0, 0.0, 0.0, 0.0];
+    for length in [Photo3dLength::Standard, Photo3dLength::Full] {
+        let mut seen = after_look(&room, start);
+        let mut flight = Flight::new(start, P11, RATE, length, PictureMode::People, &everyone[..1], true);
+        let mut pieces: Vec<Piece> = Vec::new();
+        loop {
+            let known = (1 + pieces.len()).min(everyone.len());
+            flight.meet(&everyone[..known], Some(28.0), &mut seen);
+            let Some(piece) = flight.next(&seen) else { break };
+            for p in piece.poses.iter().step_by(11) {
+                seen.add(draw_frame(&room.voxels, p));
+            }
+            pieces.push(piece);
+        }
+        assert_eq!(flight.count(), (4, 4), "{:?}", flight.log);
+        let around: Vec<Pose> = pieces.iter().filter(|p| !p.rig).flat_map(|p| p.poses.clone()).collect();
+        for place_of in &places {
+            let mut sides = [false; 12];
+            for p in around.iter().filter(|p| flat(place(p), *place_of) < 3.2 && project(p, *place_of).is_some_and(|(x, y, _)| (0.0..1920.0).contains(&x) && (0.0..1080.0).contains(&y))) {
+                sides[((p[0] - place_of[0]).atan2(p[2] - place_of[2]).to_degrees().rem_euclid(360.0) / 30.0) as usize % 12] = true;
+            }
+            assert!(sides.iter().filter(|s| **s).count() >= 9, "{length:?} {place_of:?}: {sides:?} {:#?}", flight.log);
+        }
+        let all = poses_of(&pieces);
+        assert!(all.iter().all(|p| places.iter().all(|b| flat(place(p), *b) > 0.2 || p[1] > b[1] + CROWN)), "through nobody");
+        ends_home(&all, start);
+        let most = if length == Photo3dLength::Full { 13.0 } else { 7.5 };
+        assert!(seconds_of(&pieces) < most, "{length:?}: {} s", seconds_of(&pieces));
+    }
+}
+
+/// One person keeps the picture's own seconds; the picture only gets longer when everyone's two rings need it, and never without end.
+#[test]
+fn a_picture_gets_longer_only_for_more_people() {
+    use Photo3dLength::{Full, Quick, Standard};
+    assert_eq!((people_seconds(Standard, 1, 28.0), people_seconds(Full, 1, 5.0)), (2.9, 5.8));
+    assert!((people_seconds(Full, 3, 28.0) - 7.33).abs() < 0.1 && people_seconds(Full, 2, 28.0) == 5.8);
+    assert!(people_seconds(Full, 3, 15.0) > people_seconds(Full, 3, 28.0), "a slow stream takes longer to show as much");
+    assert_eq!((people_seconds(Standard, 8, 28.0), people_seconds(Full, 8, 10.0)), (PEOPLE_MOST_S[0], PEOPLE_MOST_S[1]));
+    assert_eq!(people_seconds(Quick, 5, 28.0), 0.0);
 }

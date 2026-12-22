@@ -71,7 +71,7 @@
   "Orbiters switched the camera to Stream with Spout Stream on, and still no picture came: in the camera's settings, check that Stream is chosen and Spout Stream is on.": "Orbiters przełączył kamerę na Stream z włączonym Spout Stream, a obraz wciąż nie przychodzi: w ustawieniach kamery sprawdź, czy wybrany jest Stream i włączony Spout Stream.",
   "Orbiters switches the camera to Stream by itself, over OSC, and VRChat's OSC is off: turn it on in VRChat's Action Menu, Options, OSC, Enabled.": "Orbiters sam przełącza kamerę na Stream przez OSC, a OSC w VRChat jest wyłączone: włącz je w menu akcji VRChat, Options, OSC, Enabled.",
   "Orbiters translates once you agree below.": "Orbiters tłumaczy, gdy wyrazisz zgodę poniżej.",
-  "Over all text in view, or only what a frame in your hand aims at": "Na całym tekście w polu widzenia albo tylko na tym, na co celuje ramka w dłoni",
+  "Over all text in view, or only what a frame in your hand aims at": "Cały tekst w polu widzenia albo tylko ten w ramce w dłoni",
   "Paused while a menu is open.": "Wstrzymane, gdy otwarte jest menu.",
   "Point the camera at a sign or the chat.": "Skieruj kamerę na napis lub czat.",
   "Reading the camera's picture…": "Odczytywanie obrazu kamery…",
@@ -166,7 +166,7 @@
   "{count} translations · move the screen to read again": "Tłumaczenia: {count} · porusz ekranem, aby przeczytać ponownie",
   "{count} translations · press the screen to read again": "{count} tłumaczeń · naciśnij ekran, aby przeczytać ponownie",
   "few\u0004{count} translations · press the screen to read again": "{count} tłumaczenia · naciśnij ekran, aby przeczytać ponownie",
-  "{free} free, the translator needs {needs}: close a program, or choose Orbiters.": "Wolne: {free}, tłumacz potrzebuje {needs}: zamknij jakiś program albo wybierz Orbiters.",
+  "{free} free, the translator needs {needs}: close a program, or choose Orbiters.": "Wolne: {free}, tłumacz potrzebuje {needs}: zamknij program albo wybierz Orbiters.",
   "{model} is a small model and translates signs poorly. TranslateGemma 4B or Qwen3 8B translate better.": "{model} to mały model i słabo tłumaczy napisy. TranslateGemma 4B lub Qwen3 8B tłumaczą lepiej.",
   "{what} ({seconds} s)": "{what} ({seconds} s)",
   "{what} {seconds} s": "{what} {seconds} s"

@@ -3,6 +3,7 @@
 //! would briefly return every protected trigger to the game.
 use super::{ActiveSet, ActionHandle, Orbit, MOST_SETS};
 use crate::overlay::orbit::vr::{ButtonRead, MenuButtons};
+use crate::overlay::space_drag::Twice;
 use orbiters_openvr::input::{DigitalData, Input, InputSource};
 use orbiters_openvr::{HeadPoseSource, Pose, MAX_DEVICES};
 use orbiters_core::locks::Locked;
@@ -156,6 +157,9 @@ struct State {
     quiet: Option<Quiet>,
     /// The two-tap sensor as last read while quiet.
     tap_seen: Option<bool>,
+    /// Each hand's press of the space drag, while it is on: read here, as the moment between two presses is shorter than a
+    /// drawn frame of a busy computer.
+    space: Option<[Twice; 2]>,
 }
 
 #[derive(Clone, Copy)]
@@ -166,6 +170,7 @@ pub(super) struct Handles {
     pub open: Option<ActionHandle>,
     pub tap: Option<ActionHandle>,
     pub sticks: Option<[ActionHandle; 2]>,
+    pub space: Option<[ActionHandle; 2]>,
 }
 
 impl State {
@@ -203,7 +208,12 @@ impl State {
             let action = if self.blocked[h] { keys.orbit.map(|o| o.triggers[h]) } else { keys.free.map(|f| f[h]) };
             self.edge(h, action.and_then(&mut read))
         });
-        let open = self.edge(2, keys.open.and_then(read));
+        let open = self.edge(2, keys.open.and_then(&mut read));
+        if let Some((twice, keys)) = self.space.as_mut().zip(keys.space) {
+            for (twice, key) in twice.iter_mut().zip(keys) {
+                twice.read(read(key), at);
+            }
+        }
         self.fault = fault;
         Frame { triggers, open }
     }
@@ -327,6 +337,15 @@ impl Sampler {
     /// When either hand's menu button last went down or up (the menu sampler's own reads, between draws included).
     pub fn menu_button_changed(&self) -> Option<Instant> {
         self.shared.locked().menu.last_edge()
+    }
+
+    /// Each hand's grip pressed twice and held, from now on read while `on`.
+    pub fn space(&self, on: bool) -> [bool; 2] {
+        let mut state = self.shared.locked();
+        if on != state.space.is_some() {
+            state.space = on.then(Default::default);
+        }
+        state.space.map_or([false; 2], |s| s.map(|t| t.held()))
     }
 
     pub fn menu_reads(&self) -> MenuReads {

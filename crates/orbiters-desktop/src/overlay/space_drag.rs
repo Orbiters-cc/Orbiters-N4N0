@@ -14,8 +14,10 @@
 //! told from a wrong one. Fast walk, for which a drag is such an application, waits and goes on from where the drag left the room.
 
 use super::floating::space::{compose, inverse};
+use super::orbit::vr::ButtonRead;
 use super::walk::{same_place, PlaySpace, PlaySpaceEvent, Setup};
 use crate::vr_space::Stuck;
+use orbiters_openvr::input::DigitalData;
 use orbiters_openvr::Matrix34;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -43,7 +45,7 @@ const SAID_FOR: Duration = Duration::from_secs(6);
 /// One hand's buttons now.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Buttons {
-    /// Bound to "press twice and hold".
+    /// What is bound to "press twice and hold" was, and is held ([`Twice`]).
     pub twice: bool,
     /// Bound to "hold".
     pub drag: bool,
@@ -64,7 +66,7 @@ pub struct Moment {
 
 /// A press, let go, and a press held.
 #[derive(Clone, Copy, Debug, Default)]
-struct Twice {
+pub struct Twice {
     down: bool,
     first: Option<Instant>,
     held: bool,
@@ -78,6 +80,16 @@ impl Twice {
         }
         self.down = down;
         self.held &= down;
+        self.held
+    }
+
+    /// A read by SteamVR's own time of the press, however late it is read.
+    pub fn read(&mut self, data: Option<DigitalData>, at: Instant) {
+        let read = data.filter(|d| d.active).map(|d| ButtonRead::from_steamvr(d.state, d.update_time, at));
+        self.step(read.is_some_and(|r| r.down), read.map_or(at, |r| r.since));
+    }
+
+    pub fn held(&self) -> bool {
         self.held
     }
 }
@@ -108,7 +120,6 @@ struct Pull {
 }
 
 pub struct SpaceDrag {
-    twice: [Twice; 2],
     grab: Option<Grab>,
     /// The hands must let go before they grab again.
     let_go: bool,
@@ -129,7 +140,7 @@ pub struct SpaceDrag {
 
 impl Default for SpaceDrag {
     fn default() -> Self {
-        Self { twice: Default::default(), grab: None, let_go: false, home: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
+        Self { grab: None, let_go: false, home: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
     }
 }
 
@@ -196,7 +207,6 @@ impl SpaceDrag {
     /// One turn. Returns whether the room moved (the next frame is wanted at once).
     pub fn update(&mut self, play: &mut dyn PlaySpace, m: &Moment, now: Instant) -> bool {
         if !m.on {
-            self.twice = Default::default();
             self.grab = None;
             self.pull = None;
             self.stuck = None;
@@ -206,9 +216,8 @@ impl SpaceDrag {
             return false;
         }
         let wants: [(bool, bool); 2] = std::array::from_fn(|h| {
-            let twice = self.twice[h].step(m.buttons[h].twice, now);
             let free = !m.blocked[h] && m.hands[h].is_some();
-            (free && (twice || m.buttons[h].drag), free && m.buttons[h].turn)
+            (free && (m.buttons[h].twice || m.buttons[h].drag), free && m.buttons[h].turn)
         });
         let how = match wants {
             [(true, _), (true, _)] => Some(How::Both),
@@ -511,17 +520,23 @@ mod tests {
         drag: SpaceDrag,
         now: Instant,
         m: Moment,
+        twice: [Twice; 2],
     }
 
     impl Person {
         fn new() -> Self {
             let hand = |x: f32| Some(level(0.3, [0.0; 3], [x, 1.2, -0.4]));
             let m = Moment { on: true, blocked: [false; 2], buttons: Default::default(), hands: [hand(-0.3), hand(0.3)], head: Some(level(0.0, [0.0; 3], [0.0, 1.7, 0.0])) };
-            Self { room: Room::new(), drag: SpaceDrag::default(), now: Instant::now(), m }
+            Self { room: Room::new(), drag: SpaceDrag::default(), now: Instant::now(), m, twice: Default::default() }
         }
         fn turn(&mut self) -> bool {
             self.now += Duration::from_millis(11);
-            self.drag.update(&mut self.room, &self.m, self.now)
+            // `m` has the grips as they are; the drag is told of two presses, as by the menu sampler.
+            let mut m = self.m;
+            for h in 0..2 {
+                m.buttons[h].twice = self.twice[h].step(m.buttons[h].twice, self.now);
+            }
+            self.drag.update(&mut self.room, &m, self.now)
         }
         fn turns(&mut self, n: usize) {
             (0..n).for_each(|_| drop(self.turn()));
@@ -567,6 +582,27 @@ mod tests {
         p.pull(0, [0.0, -0.5, 0.0]);
         assert!(apart(held, p.seen(0)) < 0.05);
         assert_eq!(p.drag.moved_changed().map(|_| ()), Some(()));
+    }
+
+    /// The reads between two drawn frames: both presses in one slow frame count, and a late read does not make them slower.
+    #[test]
+    fn two_presses_count_however_late_they_are_read() {
+        let t = Instant::now();
+        let read = |state, ago: f32| Some(DigitalData { active: true, state, update_time: -ago, ..Default::default() });
+        for (reads, held) in [
+            (vec![(0, true, 0.0), (90, false, 0.0), (200, true, 0.0)], true),
+            // 0.45 s apart, the second read 0.12 s late.
+            (vec![(5, true, 0.005), (230, false, 0.0), (570, true, 0.12)], true),
+            (vec![(0, true, 0.0), (300, false, 0.0), (700, true, 0.0)], false),
+        ] {
+            let mut twice = Twice::default();
+            for (ms, state, ago) in reads {
+                twice.read(read(state, ago), t + Duration::from_millis(ms));
+            }
+            assert_eq!(twice.held(), held);
+            twice.read(None, t + Duration::from_millis(900));
+            assert!(!twice.held(), "a hand no longer seen holds nothing");
+        }
     }
 
     /// Squeezed twice at an unhurried hand's pace.

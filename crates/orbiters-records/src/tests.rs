@@ -469,3 +469,67 @@ fn r2_measure_friends_places() -> anyhow::Result<()> {
     println!("60000 visits: {} bytes a visit; first publish {first:?}, publish with nothing new {:?}",(s1-s0)/60000,t.elapsed());
     std::fs::remove_dir_all(dir)?; Ok(())
 }
+
+
+#[test]
+fn a_new_reader_replays_deferred_rows_and_their_deletions() -> anyhow::Result<()> {
+    let (a,mut b)=(review_db()?,review_db()?);
+    a.execute_batch(r#"INSERT INTO device_changes(kind,k,v,rev) VALUES
+        ('future','[1,"w",1]','[30,"W","1"]',1),
+        ('future','[2,"w",1]','[90,"W","1"]',1)"#)?;
+    pull_all(&a,&mut b,"a")?;
+    a.execute_batch(r#"INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES('future','[2,"w",1]',NULL,2)"#)?;
+    pull_all(&a,&mut b,"a")?;
+    setup(&mut b)?;
+    assert_eq!(b.query_row("SELECT count(*) FROM device_deferred", [], |r|r.get::<_,usize>(0))?,2);
+    b.execute_batch("INSERT INTO stays VALUES(2,'w',1,90,'W','1'); UPDATE device_deferred SET kind='stays'")?;
+    setup(&mut b)?;
+    assert_eq!(b.query_row("SELECT group_concat(start_at) FROM stays", [], |r|r.get::<_,String>(0))?,"1");
+    assert_eq!(b.query_row("SELECT count(*) FROM device_deferred", [], |r|r.get::<_,usize>(0))?,0);
+    Ok(())
+}
+
+#[test]
+fn room_for_a_copy_alone_is_not_room_for_the_change_log() -> anyhow::Result<()> {
+    let dir=tmp("space");
+    let path=dir.join("history.sqlite3");
+    let db=history_store::open(&path)?;
+    let free=orbiters_core::history_backup::KEEP_FREE+7*orbiters_core::history_backup::needed(&[path.clone()]);
+    assert_eq!(super::failure(&backup(&path, |_|Some(free)).unwrap_err()), super::HistoryState::Space);
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn only_the_rolling_place_cache_is_bounded_on_both_sides() -> anyhow::Result<()> {
+    use orbiters_core::social::*;
+    let (mut a,mut b)=(review_db()?,review_db()?);
+    let id="usr_00000000-0000-0000-0000-000000000123";
+    a.execute("INSERT INTO users(vrc_id) VALUES(?)",[id])?;
+    let mut log=Log::new("usr_me");
+    for i in 1..=90 {
+        let loc=format!("wrld_00000000-0000-0000-0000-000000000123:{i}");
+        a.execute("INSERT INTO places VALUES(1,?,0,?,1,'World')",rusqlite::params![i,loc])?;
+        log.saw(id,Visit{at:i,together:false,seen:Seen::List,place:orbiters_core::launcher_feed::place(&loc,"World").unwrap()});
+        if i%30==0 {
+            crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
+            pull_all(&a,&mut b,"a")?;
+        }
+    }
+    for db in [&a,&b] {
+        assert_eq!(db.query_row("SELECT count(*) FROM device_changes WHERE kind='device_social'",[],|r|r.get::<_,usize>(0))?,PLACES_KEPT);
+        assert_eq!(db.query_row("SELECT min(CAST(substr(event,3) AS INTEGER)) FROM device_social",[],|r|r.get::<_,i64>(0))?,31);
+        assert_eq!(db.query_row("SELECT count(*) FROM places",[],|r|r.get::<_,usize>(0))?,90);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_initial_copy_continues_between_turns_except_during_play() {
+    use super::{continue_copy, HistoryState::*};
+    assert!(continue_copy(More,false));
+    assert!(!continue_copy(More,true));
+    assert!(!continue_copy(Link,false));
+    assert!(!continue_copy(Synced(42),false));
+}

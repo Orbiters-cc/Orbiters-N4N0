@@ -185,6 +185,18 @@ impl Exchange {
 
     /// The caller refreshes this lease only after checking the signed roster.
     pub fn turn(&self, bg: &Arc<Background>, account: String, path: PathBuf, until: Instant, current: Arc<dyn Fn() -> bool + Send + Sync>) {
+        self.turn_with_game(bg, account, path, until, current, Arc::new(|| false));
+    }
+
+    pub fn turn_with_game(
+        &self,
+        bg: &Arc<Background>,
+        account: String,
+        path: PathBuf,
+        until: Instant,
+        current: Arc<dyn Fn() -> bool + Send + Sync>,
+        playing: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) {
         let scope = Scope { account, path, until, current };
         {
             let mut active = self.scope.locked();
@@ -202,16 +214,23 @@ impl Exchange {
         let service = self.clone();
         let weak = Arc::downgrade(bg);
         // Keep SQLite and waits for remote machines off both the actor and iroh's worker.
-        let targets = peers.clone();
+        let mut targets = std::collections::VecDeque::from(peers.clone());
         let account_for_failure = scope.account.clone();
         let started = std::thread::Builder::new().name("device-history".into()).spawn(move || {
-            for id in targets {
+            while let Some(id) = targets.pop_front() {
+                if !scope.valid() {
+                    break;
+                }
                 let peer = id.to_string();
                 let sync = || -> Result<HistoryState> {
                     ensure!(scope.valid());
                     let mut db = history_store::open(&scope.path)?;
                     store::setup(&mut db)?;
                     for _ in 0..64 {
+                        if playing() {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        ensure!(scope.valid());
                         ensure!(service.active().is_some_and(|s| s.account == scope.account));
                         let q = store::cursor(&db, &peer, &scope.account)?;
                         let bytes = serde_json::to_vec(&q)?;
@@ -241,6 +260,12 @@ impl Exchange {
                 };
                 if scope.valid() {
                     service.report(&scope.account, peer, state);
+                    // Rotate among direct peers. During a game leave further
+                    // batches to the next normal turn. Never extend the lease.
+                    if continue_copy(state, playing()) {
+                        targets.push_back(id);
+                        std::thread::yield_now();
+                    }
                 }
             }
             service.working.store(false, Ordering::Release);
@@ -253,4 +278,8 @@ impl Exchange {
             }
         }
     }
+}
+
+fn continue_copy(state: HistoryState, playing: bool) -> bool {
+    state == HistoryState::More && !playing
 }

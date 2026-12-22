@@ -62,6 +62,7 @@ pub(crate) fn publish(db: &mut Connection, worlds: &visited::History, videos: &v
             }
         }
     }
+    super::store::trim_places(&tx)?;
     tx.commit()?;
     Ok(())
 }

@@ -767,7 +767,8 @@ impl Actor {
                     let ctl = self.ctl.clone();
                     let active = current.clone();
                     let account = user.clone();
-                    direct.history_turn(user, at, Arc::new(move || active() && super::social::account_of(&ctl.view()) == Some(account.as_str())));
+                    let game = self.ctl.clone();
+                    direct.history_turn(user, at, Arc::new(move || active() && super::social::account_of(&ctl.view()) == Some(account.as_str())), Arc::new(move || game.view().vrchat.running));
                 }
             } else {
                 direct.history.stop();

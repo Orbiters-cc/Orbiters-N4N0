@@ -45,19 +45,35 @@ fn disk_path(db: &Connection) -> Option<std::path::PathBuf> {
 pub(crate) fn backup(path: &std::path::Path, free: impl Fn(&std::path::Path) -> Option<u64>) -> Result<()> {
     use orbiters_core::history_backup::{copy_one, needed, KEEP_FREE};
     let saved = path.with_extension("before-device-sync");
-    if saved.is_file() {
-        return Ok(());
+    // Under the install lock and SQLite's writer lock. Only this store's
+    // interrupted backups are ours, even if a different process made them.
+    let prefix = path.with_extension("sync-");
+    if let (Some(dir), Some(prefix)) = (path.parent(), prefix.file_name().and_then(|n| n.to_str())) {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .and_then(|n| n.strip_prefix(prefix)) // i18n: not shown (file name)
+                .and_then(|s| s.strip_suffix(".partial"))
+                .is_some_and(|pid| pid.parse::<u32>().is_ok())
+                && entry.file_type()?.is_file()
+            {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
     }
-    let need = needed(&[path.to_owned()]).saturating_add(KEEP_FREE);
+    // Includes the compact copy, change rows, indexes and temporary WAL growth.
+    let need = needed(&[path.to_owned()]).saturating_mul(8).saturating_add(KEEP_FREE);
     let available = path.parent().and_then(free).ok_or_else(|| std::io::Error::other("unknown free space"))?; // i18n: not shown (diagnostic)
     if available < need {
         return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
     }
     let tmp = path.with_extension(format!("sync-{}.partial", std::process::id())); // i18n: not shown (file name)
-    let _ = std::fs::remove_file(&tmp);
     let result = (|| -> Result<()> {
         copy_one(path, &tmp)?;
-        orbiters_core::keystore::files::rename_new(&tmp, &saved)?;
+        std::fs::OpenOptions::new().write(true).open(&tmp)?.sync_all()?;
+        std::fs::rename(&tmp, &saved)?;
         Ok(())
     })();
     if result.is_err() {
@@ -123,17 +139,19 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
     use orbiters_core::locks::*;
     static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _install = INSTALL.locked();
-    if let Some(path) = disk_path(db) {
-        backup(&path, orbiters_core::disk::free_space)?;
-    }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // SQLite's metadata API can still see the schema cached before another
     // connection finished setup. Read the live catalog inside the write lock.
     let exists = |name: &str| {
-        tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)", [name], |r| r.get::<_, bool>(0)) // i18n: not shown (SQL)
+        tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)", [name], |r| r.get::<_, bool>(0))
+        // i18n: not shown (SQL)
     };
     let new = !exists("device_changes")?;
     if new {
+        // A backup file is not proof the first installation committed.
+        if let Some(path) = disk_path(&tx) {
+            backup(&path, orbiters_core::disk::free_space)?;
+        }
         tx.execute_batch(include_str!("schema.sql"))?;
     }
     let migrating = !exists("device_peer_intervals")?;
@@ -141,6 +159,18 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
         tx.execute_batch("CREATE TABLE device_peer_intervals(kind TEXT,subject INTEGER,source INTEGER,start_at INTEGER,PRIMARY KEY(kind,subject,source,start_at)) WITHOUT ROWID; -- i18n: not shown (SQL)
             CREATE TABLE device_checkpoint(seq INTEGER NOT NULL, stamp TEXT NOT NULL);
             INSERT INTO device_checkpoint VALUES(0,lower(hex(randomblob(16))));")?;
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS device_deferred(kind TEXT,k TEXT,v TEXT,rev INTEGER NOT NULL,PRIMARY KEY(kind,k)) WITHOUT ROWID; -- i18n: not shown (SQL)
+        CREATE TABLE IF NOT EXISTS device_place_dirty(person TEXT PRIMARY KEY) WITHOUT ROWID;",
+    )?;
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='device_place_added')", [], |r| r.get::<_, bool>(0))? {
+        // i18n: not shown (SQL)
+        tx.execute_batch(
+            "INSERT OR IGNORE INTO device_place_dirty SELECT person FROM device_social WHERE event GLOB 'p:*'; -- i18n: not shown (SQL)
+            CREATE TRIGGER device_place_added AFTER INSERT ON device_social WHEN NEW.event GLOB 'p:*'
+            BEGIN INSERT OR IGNORE INTO device_place_dirty VALUES(NEW.person); END;",
+        )?;
     }
     let actual = tx
         .prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'device_*'")? // i18n: not shown (SQL)
@@ -152,7 +182,8 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
             // Previous builds kept no provenance. Protect the existing intervals
             // conservatively, as any one of them may have come from another peer.
             if let Some(key) = interval_key(table) {
-                tx.execute_batch(&format!("INSERT OR IGNORE INTO device_peer_intervals SELECT '{table}',{key},source,start_at FROM {table}"))?; // i18n: not shown (SQL)
+                tx.execute_batch(&format!("INSERT OR IGNORE INTO device_peer_intervals SELECT '{table}',{key},source,start_at FROM {table}"))?;
+                // i18n: not shown (SQL)
             }
         }
         let mut repair = false;
@@ -174,6 +205,8 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
             reconcile(&tx, t)?;
         }
     }
+    replay_deferred(&tx)?;
+    trim_places(&tx)?;
     checkpoint(&tx, None)?;
     tx.commit()?;
     Ok(())
@@ -294,7 +327,8 @@ fn materialize(db: &Connection, c: &Change) -> Result<()> {
         values.extend(decode(t.fields, v)?);
         let updates = t.fields.split(',').map(|f| format!("{f}=excluded.{f}")).collect::<Vec<_>>().join(",");
         let args = vec!["?"; values.len()].join(",");
-        format!("INSERT INTO {table}({},{}) VALUES({args}) ON CONFLICT({}) DO UPDATE SET {updates}", t.keys, t.fields, t.keys) // i18n: not shown (SQL)
+        format!("INSERT INTO {table}({},{}) VALUES({args}) ON CONFLICT({}) DO UPDATE SET {updates}", t.keys, t.fields, t.keys)
+    // i18n: not shown (SQL)
     } else {
         let cond = t.keys.split(',').map(|f| format!("{f}=?")).collect::<Vec<_>>().join(" AND ");
         format!("DELETE FROM {table} WHERE {cond}") // i18n: not shown (SQL or diagnostic)
@@ -303,7 +337,7 @@ fn materialize(db: &Connection, c: &Change) -> Result<()> {
     Ok(())
 }
 
-// A replay of an equal value also establishes that a peer observed it.
+// Provenance follows the winning write. Echoes do not change ownership.
 // Never manufacture a player index for a stale change or a tombstone.
 fn mark_interval(db: &Connection, c: &Change) -> Result<()> {
     if interval_key(&c.kind).is_none() {
@@ -322,7 +356,8 @@ fn mark_interval(db: &Connection, c: &Change) -> Result<()> {
     let sql = if c.v.is_some() {
         "INSERT OR IGNORE INTO device_peer_intervals VALUES(?,?,?,?)" // i18n: not shown (SQL)
     } else {
-        "DELETE FROM device_peer_intervals WHERE kind=? AND subject=? AND source=? AND start_at=?" // i18n: not shown (SQL)
+        "DELETE FROM device_peer_intervals WHERE kind=? AND subject=? AND source=? AND start_at=?"
+        // i18n: not shown (SQL)
     };
     db.execute(sql, params![c.kind, subject, source, start])?;
     Ok(())
@@ -332,29 +367,104 @@ pub(crate) fn apply(db: &mut Connection, peer: &str, q: &Ask, page: Page) -> Res
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let saved = cursor(&tx, peer, &q.account)?;
     ensure!(saved.generation == q.generation && saved.after == q.after);
+    ensure!(!page.more || !page.rows.is_empty());
     let mut after = if page.generation == q.generation { q.after } else { 0 };
     tx.execute("UPDATE device_stream SET applying=1", [])?; // i18n: not shown (SQL or diagnostic)
     for c in page.rows {
         ensure!(c.seq > after && c.rev > 0 && c.rev < i64::MAX - 1);
         after = c.seq;
-        let prior: Option<(i64, Option<String>)> =
-            tx.query_row("SELECT rev,v FROM device_changes WHERE kind=?1 AND k=?2", params![c.kind, c.k], |r| Ok((r.get(0)?, r.get(1)?))).optional()?; // i18n: not shown (SQL or diagnostic)
-        if let Some((rev, v)) = prior {
-            // Logical per-key versions, then a deletion wins a tie. Canonical
-            // values give concurrent edits the same winner on every peer.
-            if (rev, v.is_none(), &v) >= (c.rev, c.v.is_none(), &c.v) {
-                if c.v.is_some() && v.is_some() {
-                    mark_interval(&tx, &c)?;
-                }
-                continue;
-            }
-        }
-        materialize(&tx, &c)?;
-        mark_interval(&tx, &c)?;
-        tx.execute("INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES(?1,?2,?3,?4)", params![c.kind, c.k, c.v, c.rev])?; // i18n: not shown (SQL)
+        accept(&tx, &c)?;
     }
     tx.execute("UPDATE device_stream SET applying=0", [])?; // i18n: not shown (SQL or diagnostic)
+    trim_places(&tx)?;
     tx.execute("INSERT OR REPLACE INTO device_cursor VALUES(?1,?2,?3)", params![peer, page.generation, after])?; // i18n: not shown (SQL or diagnostic)
     tx.commit()?;
+    Ok(())
+}
+
+// Unknown kinds advance the peer cursor atomically with a durable copy. Never
+// interpret peer-supplied names as SQL or forward an unvalidated record.
+fn accept(tx: &Connection, c: &Change) -> Result<()> {
+    if !TABLES.iter().any(|t| t.name == c.kind) {
+        tx.execute(
+            "INSERT INTO device_deferred(kind,k,v,rev) VALUES(?,?,?,?) -- i18n: not shown (SQL)
+            ON CONFLICT(kind,k) DO UPDATE SET v=excluded.v,rev=excluded.rev
+            WHERE excluded.rev>rev OR (excluded.rev=rev AND (excluded.v IS NULL OR excluded.v>v))",
+            params![c.kind, c.k, c.v, c.rev],
+        )?;
+        return Ok(());
+    }
+    let prior: Option<(i64, Option<String>)> =
+        tx.query_row("SELECT rev,v FROM device_changes WHERE kind=?1 AND k=?2", params![c.kind, c.k], |r| Ok((r.get(0)?, r.get(1)?))).optional()?; // i18n: not shown (SQL or diagnostic)
+    if let Some((rev, v)) = prior {
+        // Logical per-key versions, then a deletion wins a tie. Canonical
+        // values give concurrent edits the same winner on every peer.
+        if (rev, v.is_none(), &v) >= (c.rev, c.v.is_none(), &c.v) {
+            return Ok(());
+        }
+        if v == c.v {
+            // Advance the clock without reclassifying a row we authored.
+            tx.execute("INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES(?1,?2,?3,?4)", params![c.kind, c.k, c.v, c.rev])?; // i18n: not shown (SQL)
+            return Ok(());
+        }
+    }
+    materialize(tx, c)?;
+    mark_interval(tx, c)?;
+    tx.execute("INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES(?1,?2,?3,?4)", params![c.kind, c.k, c.v, c.rev])?; // i18n: not shown (SQL)
+    Ok(())
+}
+
+fn replay_deferred(tx: &Connection) -> Result<()> {
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM device_deferred)", [], |r| r.get::<_, bool>(0))? {
+        // i18n: not shown (SQL)
+        return Ok(());
+    }
+    tx.execute("UPDATE device_stream SET applying=1", [])?; // i18n: not shown (SQL)
+    let mut stmt = tx.prepare("SELECT kind,k,v,rev FROM device_deferred WHERE kind=? LIMIT 512")?; // i18n: not shown (SQL)
+    for t in TABLES {
+        loop {
+            let rows = stmt
+                .query_map([t.name], |r| Ok(Change { seq: 0, kind: r.get(0)?, k: r.get(1)?, v: r.get(2)?, rev: r.get(3)? }))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            if rows.is_empty() {
+                break;
+            }
+            for c in rows {
+                accept(tx, &c)?;
+                tx.execute("DELETE FROM device_deferred WHERE kind=? AND k=?", params![c.kind, c.k])?;
+                // i18n: not shown (SQL)
+            }
+        }
+    }
+    tx.execute("UPDATE device_stream SET applying=0", [])?; // i18n: not shown (SQL)
+    Ok(())
+}
+
+// The social log is a rolling display cache. Evict its oldest additive
+// observations without issuing network deletions. The account's full places
+// table and durable tombstones are separate and must never be trimmed here.
+pub(crate) fn trim_places(tx: &Connection) -> Result<()> {
+    let people = tx
+        .prepare("SELECT person FROM device_place_dirty")? // i18n: not shown (SQL)
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if people.is_empty() {
+        return Ok(());
+    }
+    tx.execute("UPDATE device_stream SET applying=1", [])?; // i18n: not shown (SQL)
+    let mut old = tx.prepare(
+        "SELECT event FROM device_social WHERE person=? AND event GLOB 'p:*' -- i18n: not shown (SQL)
+        ORDER BY CAST(substr(event,3) AS INTEGER) DESC,event DESC LIMIT -1 OFFSET ?",
+    )?;
+    let mut forget = tx.prepare("DELETE FROM device_changes WHERE kind='device_social' AND k=json_array(?,?) AND v IS NOT NULL")?; // i18n: not shown (SQL)
+    let mut remove = tx.prepare("DELETE FROM device_social WHERE person=? AND event=?")?; // i18n: not shown (SQL)
+    for id in people {
+        let events = old.query_map(params![id, orbiters_core::social::PLACES_KEPT as i64], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for key in events {
+            forget.execute(params![id, key])?;
+            remove.execute(params![id, key])?;
+        }
+    }
+    tx.execute_batch("DELETE FROM device_place_dirty; UPDATE device_stream SET applying=0;")?; // i18n: not shown (SQL)
     Ok(())
 }

@@ -142,6 +142,28 @@ fn pictures_far_from_the_page_are_let_go_and_no_longer_asked_for() {
     assert!(recents.asked.is_empty());
 }
 
+/// Batch 1233: the Media page opened again over empty tiles for some frames, its pictures read from the disk once more: those it opens with
+/// stay when it is left, when it is scrolled far down, and while All tools shows.
+#[test]
+fn the_gallery_s_first_pictures_stay_when_it_is_left() {
+    let mut recents = Recents { loaded: (0..100).map(|i| listed(&format!("{i}.png"), false, false)).collect(), ..Default::default() };
+    recents.arrange(panels::GalleryFilter::All, Default::default(), None);
+    let tiles = recents.shown_index.len();
+    recents.ask(0, tiles);
+    for r in &mut recents.loaded {
+        r.image = Some(ColorImage::from_rgb([1, 1], &[9, 9, 9]).into());
+    }
+    let top = |r: &Recents| (0..TOP_TILES).all(|n| r.tile(n).is_some_and(|t| t.image.is_some()));
+    recents.keep_with_top(80, 90);
+    assert!(top(&recents), "scrolled far down");
+    assert!(recents.tile(85).unwrap().image.is_some() && recents.tile(40).unwrap().image.is_none());
+    recents.rest();
+    assert!(top(&recents), "left");
+    assert!(recents.tile(85).unwrap().image.is_none(), "and no other");
+    recents.keep_the_newest();
+    assert!(top(&recents), "All tools");
+}
+
 #[test]
 #[ignore = "reads a real session: ORBIT_SESSION=<its folder>"]
 fn a_real_session_reads_for_the_3d_view() {
@@ -244,6 +266,24 @@ fn where_the_person_was_is_a_row_for_each_world_the_last_time_first() {
     // All of them: the sheet scrolls.
     let many: Vec<InstanceRow> = (0..120).map(|i| row("W", &i.to_string(), "1", now - i)).collect();
     assert_eq!(visited_worlds(&many, now, &HashMap::new(), None, &|_| panels::VisitStar::None).len(), 120);
+}
+
+/// Batch 1233: a row's picture was asked for once and its number kept, while the set of pictures let go of the ones not asked for lately: after
+/// a look at more worlds than are kept, every previous instance drew a texture that was gone.
+#[test]
+fn a_row_s_picture_is_the_one_there_is_now() {
+    let ctx = egui::Context::default();
+    let load = |n: u8| ctx.load_texture(format!("w{n}"), ColorImage::filled([4, 4], egui::Color32::from_gray(n)), egui::TextureOptions::LINEAR); // i18n: not shown (a test)
+    let mut kept = HashMap::new();
+    let first = load(1);
+    assert!(picture_now(&mut kept, "wrld_a", Some(first.id())));
+    assert!(!picture_now(&mut kept, "wrld_a", Some(first.id())), "the same: nothing to paint");
+    drop(first);
+    assert!(picture_now(&mut kept, "wrld_a", None), "gone: read again, and no dead number meanwhile");
+    assert!(kept.is_empty());
+    let again = load(2);
+    assert!(picture_now(&mut kept, "wrld_a", Some(again.id())));
+    assert_eq!(kept.get("wrld_a"), Some(&again.id()));
 }
 
 #[test]

@@ -181,9 +181,6 @@ fn details(ui: &mut Ui, cx: &Cx) {
         if button(ui, tr("Test efficiency mode for programs"), "booster-test-programs") {
             ctl.booster(Command::Overlay(Request::TestAnyway(Kind::Programs)));
         }
-        if status.overlay.panel_3d && button(ui, tr("Test lighter 3D panels"), "booster-test-panels") {
-            ctl.booster(Command::Overlay(Request::TestAnyway(Kind::PanelQuality)));
-        }
         if snap.reconstruction.is_some() && snap.settings.booster.level >= Level::Picture && button(ui, tr("Test 3D pictures waiting"), "booster-test-hold") {
             ctl.booster(Command::Overlay(Request::TestAnyway(Kind::ReconstructionHold)));
         }

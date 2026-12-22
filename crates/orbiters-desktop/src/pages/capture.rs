@@ -1334,7 +1334,7 @@ fn chips(ui: &mut Ui, cx: &mut Cx, projects: &mut super::projects::State) {
         snap.sources.iter().find(|s| s.name == snap.settings.spout_sender)
     };
     let osc = &snap.osc;
-    let osc_off = crate::overlay::orbit::panels::osc_off_of(snap);
+    let osc_off = crate::osc_off::osc_off_of(snap);
     let storage = &snap.storage;
     // Several VRChats: each line is about the one pictures are taken in, and says which.
     let vrchat_label = match snap.vrchat.several_target() {
@@ -1377,12 +1377,12 @@ fn chips(ui: &mut Ui, cx: &mut Cx, projects: &mut super::projects::State) {
             tr("Action Menu"),
             // OSC off by the camera tools' rule (batch 1227 round 7): that, before anything last heard.
             match osc_off {
-                Some(off) => crate::overlay::orbit::panels::osc_off_state(off),
+                Some(off) => crate::osc_off::osc_off_state(off),
                 None => osc.last_event
                     .clone()
                     .unwrap_or_else(|| if osc.listening { tr("N4N0 › Record").into() } else { osc.error.clone().unwrap_or_else(|| tr("OSC off").into()) }),
             },
-            if osc_off.is_some_and(|off| off != crate::overlay::orbit::panels::OscOff::Orbiters) {
+            if osc_off.is_some_and(|off| off != crate::osc_off::OscOff::Orbiters) {
                 Tone::Warn
             } else if osc.listening {
                 Tone::Ok

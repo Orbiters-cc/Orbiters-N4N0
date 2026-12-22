@@ -116,6 +116,17 @@ fn map_read(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D) -> Result<
     }
 }
 
+/// SteamVR's mirrors and the staging textures go with the reader, at once: the device outlives it ([`DEVICES`]), and Direct3D 11
+/// destroys what is let go of only at its context's next flush (an eye's mirror is some 44 MB on a Quest Pro; batch 1233).
+impl Drop for EyeReader {
+    fn drop(&mut self) {
+        self.release_mirrors();
+        *self.staging.borrow_mut() = [None, None];
+        // SAFETY: a live context, protected for several threads. Its state is left alone: the overlay's uploads share it.
+        unsafe { self.context.Flush() };
+    }
+}
+
 impl EyeReader {
     pub fn new(adapter: Option<u32>) -> Result<Self, String> {
         let (device, context) = shared_device(adapter)?;

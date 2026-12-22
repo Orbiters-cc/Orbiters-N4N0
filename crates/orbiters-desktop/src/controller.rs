@@ -328,7 +328,7 @@ pub type Shared = Arc<Controller>;
 
 /// Computes overall reconstruction progress via the sessions page helper (keeps upward layer ref localized).
 fn reconstruction_overall_progress(job: &ReconstructionJob) -> f32 {
-    crate::pages::sessions::overall_progress(job)
+    crate::state::overall_progress(job)
 }
 
 mod capture_ctl;

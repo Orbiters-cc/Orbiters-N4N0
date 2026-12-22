@@ -287,9 +287,9 @@ impl Panels {
             self.recents.keep_the_newest();
         } else if self.facts.sheet != Some(Sheet::Pictures) {
             self.pictures_window = None;
-            // Its pictures do not stay in memory once it is left.
+            // Its pictures do not stay in memory once it is left, but those it opens with.
             if !self.recents.asked.is_empty() {
-                self.recents.keep(1, 0);
+                self.recents.rest();
                 let art = self.art.as_ref().map(|a| a.0.clone());
                 if let Some(panel) = self.takeover.as_mut() {
                     panel.pictures.retain(|k, _| art.as_ref() == Some(k));
@@ -302,7 +302,7 @@ impl Panels {
                 if self.pictures_window != Some(win) || recents_came {
                     self.pictures_window = Some(win);
                     self.recents.ask(first, last + 6);
-                    self.recents.keep(first.saturating_sub(36), last + 36);
+                    self.recents.keep_with_top(first.saturating_sub(36), last + 36);
                     let here: std::collections::HashSet<String> = self.recents.asked.iter().filter_map(|i| self.recents.loaded.get(*i)).filter(|r| r.image.is_some()).map(|r| r.key.to_string_lossy().to_string()).collect();
                     let art = self.art.as_ref().map(|a| a.0.as_str());
                     let large = self.recents.big.as_ref().and_then(|b| if let crate::worlds::Picture::Shot { path, .. } = &b.0 { Some(format!("large {}", path.display())) } else { None }); // i18n: not shown (a key of the picture cache)
@@ -565,12 +565,7 @@ impl Panels {
             if self.facts.sheet == Some(Sheet::Pictures) {
                 let mut came = false;
                 for loaded in self.recents.loaded.iter().filter(|r| r.session && !r.has_view && r.asked && r.image.is_none() && !r.world_id.is_empty()) {
-                    if !self.gallery_world_pictures.contains_key(&loaded.world_id) {
-                        if let Some(picture) = worlds.world_thumbnail(&loaded.world_id) {
-                            self.gallery_world_pictures.insert(loaded.world_id.clone(), picture);
-                            came = true;
-                        }
-                    }
+                    came |= picture_now(&mut self.gallery_world_pictures, &loaded.world_id, worlds.world_thumbnail(&loaded.world_id));
                 }
                 if came {
                     if let Some(panel) = self.takeover.as_mut() {
@@ -581,11 +576,7 @@ impl Panels {
             if matches!(self.facts.sheet, Some(Sheet::Instances | Sheet::All)) {
                 let shown = panels::visits_shown(self.facts.gallery_scroll);
                 for visit in self.facts.worlds_visited.iter().skip(shown.start).take(shown.len()) {
-                    if !self.visit_pictures.contains_key(&visit.world_id) {
-                        if let Some(picture) = worlds.world_thumbnail(&visit.world_id) {
-                            self.visit_pictures.insert(visit.world_id.clone(), picture);
-                        }
-                    }
+                    picture_now(&mut self.visit_pictures, &visit.world_id, worlds.world_thumbnail(&visit.world_id));
                 }
             }
             // Shown or not: another tab, the sheet or the menu closed, and what turned on its side panel stops at once, not started again (verify-r15 B2).

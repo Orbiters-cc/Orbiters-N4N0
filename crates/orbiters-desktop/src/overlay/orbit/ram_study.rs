@@ -14,7 +14,7 @@ use super::gpu_sheet::GpuSheetRenderer;
 use super::panels::{self, Action, Sheet};
 use super::vr;
 use super::zones::{self, Around, Zone};
-use super::{faces, ground, LoadedRecent, Panels};
+use super::{faces, ground, LoadedRecent, Panel, Panels};
 use crate::overlay::Canvas;
 use crate::state::Snapshot;
 use anyhow::Context as _;
@@ -96,6 +96,7 @@ fn own_sample_json() -> serde_json::Value {
     serde_json::json!({
         "working_mb": s.working,
         "commit_mb": s.commit,
+        "graphics_mb": s.graphics,
         "private_working_mb": s.private_working,
         "heap_used_mb": s.heap_used,
         "heap_committed_mb": s.heap_committed,
@@ -1597,6 +1598,207 @@ fn run_vr(emitter: &mut Emitter, software_only: bool, idle: Idle, backend: crate
     Ok(())
 }
 
+// --------------------------------------------------------------------------------------------- A menu opened again
+
+/// A texture's pixels, as they lie (four bytes each).
+fn pixels_of(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, tex: &ID3D11Texture2D) -> anyhow::Result<Vec<u8>> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: a staging copy of a live texture of this device, mapped and read on this thread.
+    unsafe {
+        tex.GetDesc(&mut desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        desc.MiscFlags = 0;
+        let mut staging = None;
+        dev.CreateTexture2D(&desc, None, Some(&mut staging))?;
+        let staging: ID3D11Texture2D = staging.context("no staging texture")?;
+        ctx.CopyResource(&staging, tex);
+        let mut mapped = Default::default();
+        ctx.Map(&staging, 0, windows::Win32::Graphics::Direct3D11::D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let mut out = Vec::with_capacity((desc.Width * desc.Height * 4) as usize);
+        for y in 0..desc.Height as usize {
+            out.extend_from_slice(std::slice::from_raw_parts((mapped.pData as *const u8).add(y * mapped.RowPitch as usize), desc.Width as usize * 4));
+        }
+        ctx.Unmap(&staging, 0);
+        Ok(out)
+    }
+}
+
+/// The sheet as a picture beside the study, over black: `--shots <dir>`.
+fn sheet_shot(name: &str, tex: Option<&ID3D11Texture2D>, pixels: &[u8]) -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let (Some(dir), Some(tex)) = (args.iter().position(|a| a == "--shots").and_then(|i| args.get(i + 1)), tex) else { return Ok(()) };
+    std::fs::create_dir_all(dir)?;
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: a plain query of a live texture.
+    unsafe { tex.GetDesc(&mut desc) };
+    let bgra = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM;
+    let rgba: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| if bgra { [p[2], p[1], p[0], 255] } else { [p[0], p[1], p[2], 255] }).collect();
+    crate::overlay::worlds::shots::write_png(&Path::new(dir).join(format!("{name}.png")), desc.Width, desc.Height, &rgba)
+}
+
+/// The share of pixels that differ to the eye.
+fn differ(a: &[u8], b: &[u8]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 1.0;
+    }
+    let n = a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(x, y)| x.iter().zip(*y).any(|(p, q)| p.abs_diff(*q) > 24)).count();
+    n as f64 / (a.len() / 4) as f64
+}
+
+/// `--mode vr-reopen` (batch 1233): each page of the headset's menu opened, closed, rested as `vr::maybe_evict_idle` does after 30 s and after
+/// 10 min, with the graphics device kept or made again, then opened again: how many turns and milliseconds of the loop's own work until the
+/// page is as it was before (every visible picture there; pixels compared, reading them back not counted).
+fn run_vr_reopen(emitter: &mut Emitter, idle: Idle, backend: crate::backend::Ctl) -> anyhow::Result<()> {
+    crate::worlds::keep_by_default(crate::overlay::PICTURES_HOLD);
+    let scratch = orbiters_core::paths::cache_dir().join("ram-study-vr");
+    let _ = STUDY_PICTURES.set(ensure_pictures(&scratch.join("pictures"))?);
+    let mut settings = Settings { sessions_dir: scratch.join("sessions"), picture_folders: Vec::new(), ..Settings::default() };
+    settings.appearance = AppearanceSettings { background: Background::None, ..AppearanceSettings::default() };
+    settings.reduce_motion = true;
+    let mut snap = idle(&settings, &[]);
+    snap.steamvr.running = true;
+    snap.steamvr.overlay = true;
+    populate_friends(&mut snap);
+    let snap = Arc::new(snap);
+    ground::follow_settings(&snap.settings);
+    let mut panels = Panels::new(backend, 2.0, true).with_page_worker();
+    panels.recents.lister = Some(study_recents_list);
+    // A kept face: read and decoded in a few milliseconds.
+    panels.faces = Some(faces::Faces::with_loader(Arc::new(|job, deliver| {
+        std::thread::sleep(Duration::from_millis(3));
+        deliver(Some(make_synth_image(job.user.bytes().fold(0usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)), 128, 128)), false);
+    })));
+    panels.history.stand_in(panels::history_sheet::sample(HISTORY_COUNT, 1_800_000_000));
+    type Handles = HashMap<Zone, orbiters_openvr::OverlayHandle>;
+    let make = || -> anyhow::Result<(orbiters_openvr::gpu::OverlayTextures, GpuSheetRenderer)> {
+        let gpu = orbiters_openvr::gpu::OverlayTextures::new(None).map_err(|e| anyhow::anyhow!("OverlayTextures: {e}"))?;
+        let sheet = GpuSheetRenderer::new(gpu.device().clone(), gpu.context().clone()).map_err(|e| anyhow::anyhow!("GpuSheetRenderer: {e}"))?;
+        Ok((gpu, sheet))
+    };
+    let (mut gpu, mut sheet) = make()?;
+    let mut handles: Handles = HashMap::new();
+    // One turn of the loop, and the sheet as SteamVR would be handed it.
+    let turn = |panels: &mut Panels, gpu: &mut orbiters_openvr::gpu::OverlayTextures, sheet: &mut GpuSheetRenderer, handles: &mut Handles, last: &mut Option<ID3D11Texture2D>, open: bool| -> anyhow::Result<Duration> {
+        let began = Instant::now();
+        let around = open.then_some(Around::QuickMenu);
+        let mut places = if open { vr::quick_menu_places(0) } else { Vec::new() };
+        panels.way_back(around, &mut places);
+        panels.takeover_place = Some(vr::sheet_place(Zone::Takeover));
+        panels.back_place = Some(vr::sheet_place(Zone::SheetBack));
+        panels.view_taken = false;
+        panels.set_open(around, places, &snap);
+        panels.follow(&snap, 0);
+        panels.menu_turn(&snap);
+        panels.step_springs(0.05);
+        let _ = panels.world_relay(crate::overlay::worlds::panel::Status { headset: true, ..Default::default() });
+        let top = panels.all().find(|p| p.zone == Zone::SheetBack).zip(panels.takeover.as_ref()).and_then(|(b, p)| vr::page_row(b, p));
+        let mut write = |panel: &Panel, changed: [u32; 4], gpu: &mut orbiters_openvr::gpu::OverlayTextures| {
+            let next = handles.len() as orbiters_openvr::OverlayHandle + 1;
+            let _ = gpu.write_part(*handles.entry(panel.zone).or_insert(next), panel.pixels(), panel.px[0], panel.px[1], changed);
+        };
+        if let Some(top) = top {
+            let updated = panels.paint_vr_gpu(&snap, top, |p, changed| if !matches!(p.zone, Zone::SheetBack | Zone::Takeover) { write(p, changed, gpu) }, sheet).map_err(|e| anyhow::anyhow!("paint_vr_gpu: {e}"))?;
+            if let Some((top, px)) = updated {
+                let _ = gpu.render_target(1000, px[0], px[1], |_, _, dst| {
+                    *last = Some(dst.clone());
+                    sheet.compose_vr_sheet(dst, top)
+                });
+            }
+        } else {
+            panels.paint(&snap, |p, changed| write(p, changed, gpu));
+        }
+        Ok(began.elapsed())
+    };
+    for (page, title) in [(Sheet::Social, "Social"), (Sheet::Pictures, "Pictures"), (Sheet::Worlds, "Worlds"), (Sheet::VideoHistory, "Video history"), (Sheet::All, "All tools")] {
+        for (rest_s, device_again) in [(30u64, false), (600, false), (600, true)] {
+            // Whatever the case before left is closed and let go of, so that the sheet is drawn anew.
+            let mut last = None;
+            for _ in 0..3 {
+                turn(&mut panels, &mut gpu, &mut sheet, &mut handles, &mut last, false)?;
+            }
+            panels.evict_idle_caches(true);
+            sheet.clear_all_textures();
+            let open_page = |panels: &mut Panels, first: bool| {
+                if page == Sheet::Worlds {
+                    panels.act(Action::Worlds, &snap, &mut super::Pressed::default());
+                    if first {
+                        if let Some(worlds) = panels.stage.worlds.as_mut() {
+                            let (entries, images) = world_entries_and_images(WORLDS_THUMBS_CAP);
+                            let _ = worlds.freeze_scroll_fixture(entries, images);
+                        }
+                    }
+                } else {
+                    panels.open_sheet(page, title, &snap);
+                }
+            };
+            if page == Sheet::VideoHistory {
+                // The newest videos', those the page opens with.
+                for i in HISTORY_COUNT - 12..HISTORY_COUNT {
+                    panels.stage.host.put_picture(&format!("sample{i:05}"), make_synth_image(i, 320, 180));
+                }
+            }
+            turn(&mut panels, &mut gpu, &mut sheet, &mut handles, &mut last, true)?;
+            open_page(&mut panels, true);
+            for _ in 0..120 {
+                turn(&mut panels, &mut gpu, &mut sheet, &mut handles, &mut last, true)?;
+                std::thread::sleep(Duration::from_millis(11));
+            }
+            let before = pixels_of(gpu.device(), gpu.context(), last.as_ref().context("no sheet drawn")?)?;
+            let name = format!("{}-{rest_s}{}", title.replace(' ', "-"), if device_again { "-device" } else { "" });
+            sheet_shot(&format!("{name}-0-before"), last.as_ref(), &before)?;
+            for _ in 0..5 {
+                turn(&mut panels, &mut gpu, &mut sheet, &mut handles, &mut last, false)?;
+            }
+            panels.let_go(Instant::now() + Duration::from_secs(rest_s));
+            panels.evict_idle_caches(true);
+            for (_, h) in handles.drain() {
+                gpu.forget(h);
+            }
+            gpu.forget(1000);
+            sheet.clear_all_textures();
+            gpu.trim();
+            if device_again {
+                (gpu, sheet) = make()?;
+            }
+            last = None;
+            let mut spent = Duration::ZERO;
+            let mut seen = Vec::new();
+            for n in 1..=90 {
+                let took = turn(&mut panels, &mut gpu, &mut sheet, &mut handles, &mut last, true)?;
+                spent += took;
+                if n == 1 {
+                    open_page(&mut panels, false);
+                }
+                let now = last.as_ref().map(|t| pixels_of(gpu.device(), gpu.context(), t)).transpose()?;
+                let off = now.as_ref().map_or(1.0, |now| differ(&before, now));
+                if let Some(now) = now.as_ref().filter(|_| [2, 4, 8].contains(&n)) {
+                    sheet_shot(&format!("{name}-turn{n}"), last.as_ref(), now)?;
+                }
+                seen.push((n, spent.as_secs_f64() * 1000.0, took.as_secs_f64() * 1000.0, off));
+                let left = Duration::from_millis(11).saturating_sub(took);
+                std::thread::sleep(left);
+                spent += left;
+            }
+            let there = seen.iter().rposition(|s| s.3 > 0.005).map_or(0, |i| i + 1);
+            let first = seen.iter().position(|s| s.3 < 1.0);
+            let say = seen.get(there).map(|s| (s.0, s.1));
+            println!( // i18n: not shown (a developer's harness)
+                "{title:14} closed {rest_s:>3} s{}: first drawn at turn {:?}, as before at turn {}, {} ms; longest turn {:.1} ms; still off {:.2} %",
+                if device_again { ", device made again" } else { "" },
+                first.map(|i| seen[i].0),
+                say.map_or("never".to_string(), |s| s.0.to_string()),
+                say.map_or("-".to_string(), |s| format!("{:.0}", s.1)),
+                seen.iter().map(|s| s.2).fold(0.0, f64::max),
+                seen.last().map_or(0.0, |s| s.3 * 100.0)
+            );
+            emitter.checkpoint("vr_reopen", serde_json::json!({ "page": title, "rest_s": rest_s, "device_again": device_again, "turns": seen }));
+        }
+    }
+    Ok(())
+}
+
 // --------------------------------------------------------------------------------------------- Isolates + blur bench
 
 fn run_isolate(emitter: &mut Emitter, name: &str) -> anyhow::Result<()> {
@@ -1967,6 +2169,7 @@ pub fn run(args: &[String], idle: Idle, backend: crate::backend::Ctl) -> anyhow:
     match mode.as_str() {
         "desktop" => run_desktop(&mut emitter, idle, backend)?,
         "vr" => run_vr(&mut emitter, false, idle, backend)?,
+        "vr-reopen" => run_vr_reopen(&mut emitter, idle, backend)?,
         "vr-software" => run_vr(&mut emitter, true, idle, backend)?,
         "isolate" => run_isolate(&mut emitter, &isolate)?,
         "keep-times" => run_keep_times(&mut emitter, idle, backend)?,

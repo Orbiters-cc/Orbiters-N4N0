@@ -117,6 +117,11 @@ pub enum Request {
     Image {
         url: String,
     },
+    /// Where the picture of `user` is, anyone's (a person in your instance who is not a friend: batch 1233), as VRChat names it now
+    /// (`GET /users/{id}`, one a second at most as every such request): [`Response::PersonPicture`].
+    PersonPicture {
+        user: String,
+    },
     /// The Windows build of the account's own avatar `id`, written into the instant studio's downloads
     /// (`orbiters_projects::photoshoot::builds::downloads_dir`), answered as [`Response::AvatarBuild`].
     OwnAvatarBuild {
@@ -311,6 +316,8 @@ pub enum Response {
     Friends(Vec<User>),
     Instance(Option<bool>),
     InstanceSeen { open: Option<bool>, age_ms: u64 },
+    /// Its address; None: no personal VRChat session here, or VRChat names none.
+    PersonPicture(Option<String>),
     /// The file's bytes, as base64 on the link (CTL2-1).
     Image(#[serde(with = "super::vrchat_login::bytes_b64")] Vec<u8>),
     /// Where an own avatar's build was written, and with which Unity it was built.
@@ -613,6 +620,10 @@ impl Controller {
                     Response::InstanceSeen { open, age_ms: age.as_millis() as u64 }
                 }
                 Request::Image { url } => Response::Image(source.image(&url)?),
+                Request::PersonPicture { user } => {
+                    anyhow::ensure!(orbiters_core::vrchat_accounts::is_user_id(&user), "not a person's id"); // i18n: not shown (the log)
+                    Response::PersonPicture(source.person_picture(&user)?)
+                }
                 Request::OwnAvatarBuild { id } => {
                     let (file, unity_version) = own_avatar_build(&source, &id, &orbiters_projects::photoshoot::builds::downloads_dir())?;
                     Response::AvatarBuild { file, unity_version }

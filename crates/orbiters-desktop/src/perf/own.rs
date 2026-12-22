@@ -14,6 +14,39 @@ pub struct Own {
     /// The process heap (Rust's allocator and the system libraries'): allocated, and committed for it.
     pub heap_used: f32,
     pub heap_committed: f32,
+    /// Its memory on the graphics cards ([`graphics_memory`]).
+    pub graphics: f32,
+}
+
+/// This process's memory on the graphics cards' own chips, all cards together, in MB: Task Manager's "Dedicated GPU memory",
+/// as DXGI counts it. The adapters are found once a thread (a factory costs milliseconds; the query microseconds).
+#[cfg(windows)]
+pub fn graphics_memory() -> Option<f32> {
+    use windows::core::Interface;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter3, IDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO};
+    thread_local! {
+        static ADAPTERS: Vec<IDXGIAdapter3> = {
+            // SAFETY: plain DXGI factory and adapter queries.
+            let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok();
+            factory.map_or_else(Vec::new, |f| (0..).map_while(|i| unsafe { f.EnumAdapters1(i) }.ok()).filter_map(|a| a.cast().ok()).collect())
+        };
+    }
+    ADAPTERS.with(|adapters| {
+        let used: Vec<u64> = adapters
+            .iter()
+            .filter_map(|a| {
+                let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                // SAFETY: a read-only query of a live adapter, into a structure of ours.
+                unsafe { a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok().map(|()| info.CurrentUsage)
+            })
+            .collect();
+        (!used.is_empty()).then(|| super::megabytes(used.iter().sum()))
+    })
+}
+
+#[cfg(not(windows))]
+pub fn graphics_memory() -> Option<f32> {
+    None
 }
 
 /// This process now (zeros where neither Windows nor macOS).
@@ -26,6 +59,7 @@ pub fn now() -> Own {
             working: super::megabytes(m.resident),
             heap_used: super::megabytes(m.heap_used),
             heap_committed: super::megabytes(m.heap_committed),
+            ..Own::default()
         });
     }
     #[cfg(not(target_os = "macos"))]
@@ -42,6 +76,7 @@ pub fn now() -> Own {
             own.heap_used = super::megabytes(used);
             own.heap_committed = super::megabytes(committed);
         }
+        own.graphics = graphics_memory().unwrap_or(0.0);
         own
     }
 }
@@ -65,8 +100,8 @@ impl std::fmt::Display for Own {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "private working set {:.1} MB, commit {:.1} MB, working set {:.1} MB, heap {:.1} MB of {:.1} MB", // i18n: not shown (a developer's bench)
-            self.private_working, self.commit, self.working, self.heap_used, self.heap_committed
+            "private working set {:.1} MB, commit {:.1} MB, working set {:.1} MB, heap {:.1} MB of {:.1} MB, graphics memory {:.1} MB", // i18n: not shown (a developer's bench)
+            self.private_working, self.commit, self.working, self.heap_used, self.heap_committed, self.graphics
         )
     }
 }

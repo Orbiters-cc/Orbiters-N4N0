@@ -539,8 +539,6 @@ pub struct View {
     small_read: Option<Instant>,
     wide_placement: Option<Placement>,
     quality: Quality,
-    /// Chosen on the panel's bar: the FPS booster leaves it.
-    person_chose_quality: bool,
     /// The width the shared textures have (0: none yet).
     width: u32,
     phase: Phase,
@@ -664,7 +662,6 @@ impl View {
             small_read: None,
             wide_placement: None,
             quality: Quality::default(),
-            person_chose_quality: false,
             width: 0,
             phase: Phase::Off,
             loaded: false,
@@ -714,7 +711,7 @@ impl View {
             timed: false,
             thread_timed: false,
             gpu_batches: Vec::new(),
-            budget: Budget::default(),
+            budget: Budget::shipped(),
             density_sent: None,
             gpu_class_low: false,
         }
@@ -770,16 +767,6 @@ impl View {
 
     pub fn quality(&self) -> Quality {
         self.quality
-    }
-
-    /// The FPS booster's step 2 on a PC short of graphics card: Light, for now, never saved. A choice the person makes on the
-    /// panel's bar wins from then on.
-    pub fn set_light_for_booster(&mut self, light: bool) {
-        if self.person_chose_quality {
-            return;
-        }
-        let wanted = if light { Quality::Performance } else { Quality::default() };
-        self.change_quality(wanted);
     }
 
     /// Starts the render thread early (its device and shaders take a moment), while the capture downloads.
@@ -1179,12 +1166,8 @@ impl View {
         }
     }
 
+    /// The person's choice on the panel's bar: nothing else changes the quality (the FPS booster set Light until 0.3.17-nightly.33).
     pub fn set_quality(&mut self, quality: Quality) {
-        self.person_chose_quality = true;
-        self.change_quality(quality);
-    }
-
-    fn change_quality(&mut self, quality: Quality) {
         if quality == self.quality {
             return;
         }
@@ -1454,8 +1437,8 @@ impl View {
         }
     }
 
-    /// The wide views' pixels per unit of tangent for the next batch: the chosen quality's, or below it around the person under the budget and
-    /// head motion (`step`: one step of the controller, a wide batch's; a cube switch draws at the density reached). The render thread is told
+    /// The wide views' pixels per unit of tangent for the next batch: the chosen quality's ([`Budget::shipped`]; a controller that lowers it
+    /// around the person, `step`: one step of the controller, a wide batch's, a cube switch drawn at the density reached). The render thread is told
     /// the largest size and the edge lift when they change.
     fn density(&mut self, views: &[vr::Matrix34; 2], step: bool, now: Instant) -> f32 {
         let preset = self.quality.wide_per_tan();

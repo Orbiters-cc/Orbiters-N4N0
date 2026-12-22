@@ -1,5 +1,4 @@
 {
-  "3D panels: Light, unless you choose on the panel": "3Dパネル：軽量（パネルで選んだ場合を除く）",
   "3D pictures waiting": "3D写真を待機",
   "3D pictures: waiting until you leave VRChat": "3D写真：VRChatを終了するまで待機",
   "Also helps you limit other people's avatars. Some people will look simpler, turn into a stand-in, or disappear for you.": "他の人のアバターの制限も手伝います。一部の人はシンプルに見えたり、代替表示になったり、見えなくなったりします。",
@@ -34,7 +33,6 @@
   "Keeps other programs out of VRChat's way. VR looks the same.": "他のプログラムがVRChatの邪魔をしないようにします。VRの見た目は変わりません。",
   "Kept: more real frames": "維持：実フレームが増えました",
   "Let go of the test change": "テスト用の変更を解除",
-  "Lighter 3D panels": "軽い3Dパネル",
   "Lower sharpness": "鮮明さを下げる",
   "Maximum Shown Avatars": "Maximum Shown Avatars",
   "Measuring for {seconds} more seconds.": "あと{seconds}秒測定します。",
@@ -76,7 +74,6 @@
   "Stop the test load": "テスト負荷を停止",
   "Test 3D pictures waiting": "3D写真の待機をテスト",
   "Test efficiency mode for programs": "プログラムの効率モードをテスト",
-  "Test lighter 3D panels": "軽い3Dパネルをテスト",
   "Test sharpness anyway": "それでも鮮明さをテスト",
   "Testing for about a minute": "約1分間テストしています",
   "That can't be tested right now: VRChat needs the scene, with the dashboard closed.": "今はテストできません。VRChatがシーンを表示し、ダッシュボードが閉じている必要があります。",

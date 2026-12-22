@@ -64,6 +64,8 @@ pub(crate) fn bare(word: &str) -> String {
 
 /// "Miroir" as in the middle of a phrase; "WC" and "VIP" as they are.
 fn lowered(word: &str) -> String {
+    // "SteamVR" keeps its capitals.
+    if word.split(' ').any(|w| w.chars().any(char::is_lowercase) && w.chars().skip(1).any(char::is_uppercase)) { return word.to_owned(); }
     let mut letters = word.chars();
     match (letters.next(), letters.next()) {
         (Some(first), Some(second)) if second.is_lowercase() || second == '\'' || second == ' ' || second == '-' => {
@@ -146,7 +148,9 @@ created deleted removed invited joined reserved required trending upcoming four 
 automatic ready waiting \
 busy unavailable occupied vacant visible all none any both more less others everyone everybody nobody done finished complete allowed connected \
 disconnected fixed failed loading seated standing inactive angry calm better recommended one two three \
-basic male female scroll drag tap swipe pinch invert inverted reverse flip mirrored ask built-in missing raw expand collapse expanded minimize \
+basic male female dual flat haptic personal inner outer constant alternate relative absolute positive negative neutral balanced hired frozen burning \
+boiling melting growing falling spinning vegan vegetarian spicy sour bitter salty delicious lost found hiding escaped alive dead injured defeated destroyed captured \
+collected discovered equipped recruiting well scroll drag tap swipe pinch invert inverted reverse flip mirrored ask built-in missing raw expand collapse expanded minimize \
 maximize deselect discard revert restore rename duplicate merge split replace insert attach detach pin unpin pinned archived publish published unpublish \
 pending approved approve reject rejected refuse accepted declined cancelled canceled completed expired expires unread verified verify check outdated supported \
 unsupported compatible incompatible unknown unnamed untitled invalid valid critical running idle standby charging charged discharging listening speaking \
@@ -586,6 +590,7 @@ mod tests {
         assert_eq!(ways("Zorbla's Cabin", "fr"), ["cabane de Zorbla"]);
         assert_eq!(ways("By: Zorbla", "ja"), ["作：Zorbla"]);
         assert_eq!(ways("Loading Animations", "fr")[1], "Chargement des animations");
+        assert_eq!(ways("Restart SteamVR", "pt-BR"), ["Reiniciar SteamVR"]);
         assert_eq!(ways("Doors Locked", "fr"), ["portes verrouillés", "portes verrouillées"]);
         assert_eq!(ways("Folder Missing", "es"), ["carpeta que falta"]);
         assert_eq!(ways("This World", "fr"), ["ce monde", "cette monde"]);

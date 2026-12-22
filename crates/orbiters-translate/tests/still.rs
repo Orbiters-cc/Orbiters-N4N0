@@ -1614,7 +1614,7 @@ fn labels_stay_three_minutes_before_a_restless_head() {
     for (labels, taken_at) in signs.iter().map(|s| (*s, None)).chain([(signs[0], Some(90.0)), (signs[0], Some(5.0))]) {
         let taken_away = taken_at.is_some();
         let texts: Vec<Text> = labels.iter().enumerate()
-            .map(|(i, t)| Text { text: t.to_string(), at: [70.0 + 480.0 * (i / 5) as f32, 40.0 + 130.0 * (i % 5) as f32], size: 60.0, colour: [120, 180, 225] }).collect();
+            .map(|(i, t)| Text { text: t.to_string(), at: [70.0 + 600.0 * (i / 5) as f32, 40.0 + 130.0 * (i % 5) as f32], size: 60.0, colour: [120, 180, 225] }).collect();
         let pose = rotation([0.0, 1.0, 0.0], 12f32.to_radians(), [0.0, 1.55, -2.2]);
         let panel = Sign { picture: draw_text(1100, 720, [5, 22, 48], &texts), pose, width: 1.3 };
         let mut engine = engine();
@@ -1684,7 +1684,7 @@ fn labels_stay_three_minutes_before_a_restless_head() {
                 signs.extend(quads.iter().map(|q| {
                     let mut pose = q.pose;
                     let towards = geometry::axis(&pose, 2);
-                    for (k, v) in towards.iter().enumerate() { pose[k][3] += 0.004 * v; }
+                    for (k, v) in towards.iter().enumerate() { pose[k][3] += 0.05 * v; }
                     Sign { picture: Picture { width: q.picture.width, height: q.picture.height, rgba: q.picture.rgba.clone() }, pose, width: q.width }
                 }));
                 save(&signs, "after");

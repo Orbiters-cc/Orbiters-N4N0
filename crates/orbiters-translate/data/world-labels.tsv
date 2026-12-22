@@ -3652,3 +3652,321 @@ Uploaded	Mis en ligne	Subido	Enviado	アップロード済み
 Accessory	Accessoire	Accesorio	Acessório	アクセサリー
 Meters	Mètres	Metros	Metros	メートル
 Localization	Localisation	Localización	Localização	ローカライズ
+Exit Game	Quitter le jeu	Salir del juego	Sair do jogo	ゲームを終了
+Directory	Répertoire	Directorio	Diretório	ディレクトリ
+Ankle	Cheville	Tobillo	Tornozelo	足首
+Ankles	Chevilles	Tobillos	Tornozelos	足首
+Heel	Talon	Talón	Calcanhar	かかと
+Toe	Orteil	Dedo del pie	Dedo do pé	つま先
+Toes	Orteils	Dedos del pie	Dedos dos pés	つま先
+Thigh	Cuisse	Muslo	Coxa	太もも
+Thumb	Pouce	Pulgar	Polegar	親指
+Palm	Paume	Palma	Palma	手のひら
+Fist	Poing	Puño	Punho	拳
+Shoulders	Épaules	Hombros	Ombros	肩
+Elbows	Coudes	Codos	Cotovelos	肘
+Wrists	Poignets	Muñecas	Pulsos	手首
+Spine	Colonne vertébrale	Columna	Coluna	背骨
+Muscle	Muscle	Músculo	Músculo	筋肉
+Encryption	Chiffrement	Cifrado	Criptografia	暗号化
+Dual	Double	Doble	Duplo	デュアル
+Flat	Plat	Plano	Plano	平ら
+Chord	Combinaison	Combinación	Combinação	同時押し
+Chords	Combinaisons	Combinaciones	Combinações	同時押し
+Timing	Synchronisation	Sincronización	Tempo	タイミング
+Haptic	Haptique	Háptico	Háptico	触覚
+Amplitude	Amplitude	Amplitud	Amplitude	振幅
+Next Up	À suivre	A continuación	A seguir	次は
+Toggle Button	Bouton bascule	Botón de alternancia	Botão de alternância	切り替えボタン
+Toggle Switch	Interrupteur	Interruptor	Interruptor	切り替えスイッチ
+Yaw	Lacet	Guiñada	Guinada	ヨー
+Personal	Personnel	Personal	Pessoal	個人
+Inner	Intérieur	Interior	Interior	内側
+Outer	Extérieur	Exterior	Exterior	外側
+Constant	Constant	Constante	Constante	一定
+Alternate	Alternatif	Alternativo	Alternativo	代替
+Action	Action	Acción	Ação	アクション
+Actions	Actions	Acciones	Ações	アクション
+Reaction Time	Temps de réaction	Tiempo de reacción	Tempo de reação	反応時間
+Behavior	Comportement	Comportamiento	Comportamento	動作
+Method	Méthode	Método	Método	方法
+Process	Processus	Proceso	Processo	処理
+Service	Service	Servicio	Serviço	サービス
+Services	Services	Servicios	Serviços	サービス
+Session	Session	Sesión	Sessão	セッション
+Sessions	Sessions	Sesiones	Sessões	セッション
+Command	Commande	Comando	Comando	コマンド
+Commands	Commandes	Comandos	Comandos	コマンド
+Element	Élément	Elemento	Elemento	要素
+Component	Composant	Componente	Componente	コンポーネント
+Components	Composants	Componentes	Componentes	コンポーネント
+Structure	Structure	Estructura	Estrutura	構造
+Procedure	Procédure	Procedimiento	Procedimento	手順
+Operation	Opération	Operación	Operação	操作
+Operations	Opérations	Operaciones	Operações	操作
+Response	Réponse	Respuesta	Resposta	応答
+Reference	Référence	Referencia	Referência	参照
+Relative	Relatif	Relativo	Relativo	相対
+Absolute	Absolu	Absoluto	Absoluto	絶対
+Positive	Positif	Positivo	Positivo	正
+Negative	Négatif	Negativo	Negativo	負
+Neutral	Neutre	Neutro	Neutro	中立
+Balanced	Équilibré	Equilibrado	Equilibrado	バランス
+Quantity	Quantité	Cantidad	Quantidade	数量
+Percentage	Pourcentage	Porcentaje	Porcentagem	割合
+Difference	Différence	Diferencia	Diferença	差
+Change Log Page	Page des modifications	Página de cambios	Página de alterações	更新履歴ページ
+Period	Période	Periodo	Período	期間
+Moment	Moment	Momento	Momento	瞬間
+Decade	Décennie	Década	Década	十年
+Century	Siècle	Siglo	Século	世紀
+Months	Mois	Meses	Meses	か月
+Weeks	Semaines	Semanas	Semanas	週間
+Years	Années	Años	Anos	年
+Birthdays	Anniversaires	Cumpleaños	Aniversários	誕生日
+Morning Coffee	Café du matin	Café de la mañana	Café da manhã	朝のコーヒー
+Occupancy	Occupation	Ocupación	Ocupação	収容人数
+Attendance	Participation	Asistencia	Presença	出席
+Entrance Fee	Prix d'entrée	Precio de entrada	Taxa de entrada	入場料
+Free Entry	Entrée libre	Entrada libre	Entrada gratuita	入場無料
+Quiet Hours	Heures calmes	Horas de silencio	Horário de silêncio	静粛時間
+Showtime	Heure du spectacle	Hora del espectáculo	Hora do show	開演時間
+Intermission	Entracte	Intermedio	Intervalo	休憩
+Encore	Rappel	Bis	Bis	アンコール
+Applause	Applaudissements	Aplausos	Aplausos	拍手
+Costume Contest	Concours de costumes	Concurso de disfraces	Concurso de fantasias	仮装コンテスト
+Photo Contest	Concours photo	Concurso de fotos	Concurso de fotos	フォトコンテスト
+Applications Open	Candidatures ouvertes	Solicitudes abiertas	Inscrições abertas	応募受付中
+Registration	Inscription	Inscripción	Inscrição	登録
+Recruitment	Recrutement	Reclutamiento	Recrutamento	募集
+Recruiting	Recrutement	Reclutando	Recrutando	募集中
+Hired	Embauché	Contratado	Contratado	採用
+Career	Carrière	Carrera	Carreira	経歴
+Industry	Industrie	Industria	Indústria	産業
+Economy	Économie	Economía	Economia	経済
+Finance	Finance	Finanzas	Finanças	金融
+Law	Droit	Derecho	Direito	法律
+Politics	Politique	Política	Política	政治
+Religion	Religion	Religión	Religião	宗教
+Philosophy	Philosophie	Filosofía	Filosofia	哲学
+Psychology	Psychologie	Psicología	Psicologia	心理学
+Mental Health	Santé mentale	Salud mental	Saúde mental	メンタルヘルス
+Therapy	Thérapie	Terapia	Terapia	セラピー
+Fitness	Fitness	Fitness	Fitness	フィットネス
+Diet	Régime	Dieta	Dieta	ダイエット
+Vegan	Végétalien	Vegano	Vegano	ヴィーガン
+Vegetarian	Végétarien	Vegetariano	Vegetariano	ベジタリアン
+Spicy	Épicé	Picante	Picante	辛い
+Sour	Acide	Ácido	Azedo	酸っぱい
+Bitter	Amer	Amargo	Amargo	苦い
+Salty	Salé	Salado	Salgado	しょっぱい
+Delicious	Délicieux	Delicioso	Delicioso	おいしい
+Frozen	Gelé	Congelado	Congelado	凍結
+Burning	En feu	Ardiendo	Queimando	燃えている
+Boiling	Bouillant	Hirviendo	Fervendo	沸騰
+Melting	Fonte	Derritiéndose	Derretendo	溶ける
+Growing	En croissance	Creciendo	Crescendo	成長中
+Falling	Chute	Cayendo	Caindo	落下中
+Spinning	Rotation	Girando	Girando	回転中
+Singing	Chant	Canto	Canto	歌
+Painting Area	Coin peinture	Zona de pintura	Área de pintura	お絵かきエリア
+Drawing Board	Planche à dessin	Tablero de dibujo	Prancheta de desenho	お絵かきボード
+Gang	Gang	Banda	Gangue	ギャング
+Mafia	Mafia	Mafia	Máfia	マフィア
+Criminal	Criminel	Criminal	Criminoso	犯罪者
+Suspect	Suspect	Sospechoso	Suspeito	容疑者
+Suspects	Suspects	Sospechosos	Suspeitos	容疑者
+Victim	Victime	Víctima	Vítima	被害者
+Witness	Témoin	Testigo	Testemunha	目撃者
+Evidence	Preuve	Prueba	Evidência	証拠
+Clue	Indice	Pista	Pista	手がかり
+Clues	Indices	Pistas	Pistas	手がかり
+Crime	Crime	Crimen	Crime	犯罪
+Bystander	Passant	Espectador	Espectador	一般人
+Impostor	Imposteur	Impostor	Impostor	インポスター
+Traitor	Traître	Traidor	Traidor	裏切り者
+Guest Book	Livre d'or	Libro de visitas	Livro de visitas	ゲストブック
+Guestbook	Livre d'or	Libro de visitas	Livro de visitas	ゲストブック
+Tip Jar	Pot à pourboires	Bote de propinas	Pote de gorjetas	チップ入れ
+Bulletin Board	Tableau d'affichage	Tablón de anuncios	Quadro de avisos	掲示板
+Notice Board	Tableau d'affichage	Tablón de anuncios	Quadro de avisos	掲示板
+Billboard	Panneau publicitaire	Valla publicitaria	Outdoor	看板
+Advertisement	Publicité	Anuncio	Anúncio	広告
+Advertising	Publicité	Publicidad	Publicidade	広告
+Warning Sign	Panneau d'avertissement	Señal de advertencia	Placa de aviso	警告標識
+Lost	Perdu	Perdido	Perdido	迷子
+Found	Trouvé	Encontrado	Encontrado	見つかりました
+Hiding	Caché	Escondido	Escondido	隠れています
+Escaped	Échappé	Escapado	Escapou	脱出成功
+Alive	Vivant	Vivo	Vivo	生存
+Dead	Mort	Muerto	Morto	死亡
+Injured	Blessé	Herido	Ferido	負傷
+Defeated	Vaincu	Derrotado	Derrotado	敗北
+Destroyed	Détruit	Destruido	Destruído	破壊された
+Captured	Capturé	Capturado	Capturado	捕獲
+Collected	Collecté	Recogido	Coletado	収集済み
+Discovered	Découvert	Descubierto	Descoberto	発見済み
+Equipped	Équipé	Equipado	Equipado	装備中
+Discount Code	Code de réduction	Código de descuento	Código de desconto	割引コード
+Coupon	Coupon	Cupón	Cupom	クーポン
+Sale Price	Prix soldé	Precio de oferta	Preço promocional	セール価格
+Gift Card	Carte cadeau	Tarjeta de regalo	Cartão-presente	ギフトカード
+Merchandise	Produits dérivés	Mercancía	Mercadorias	グッズ
+Merch	Produits dérivés	Merchandising	Produtos	グッズ
+Sold	Vendu	Vendido	Vendido	売約済み
+Rent	Loyer	Alquiler	Aluguel	家賃
+For Sale	À vendre	En venta	À venda	販売中
+For Rent	À louer	Se alquila	Para alugar	賃貸
+For Free	Gratuit	Gratis	De graça	無料
+On Sale	En promotion	En oferta	Em promoção	セール中
+Boot	Démarrage	Arranque	Inicialização	起動
+Beam	Faisceau	Haz	Feixe	ビーム
+Spotlight	Projecteur	Foco	Holofote	スポットライト
+Spotlights	Projecteurs	Focos	Holofotes	スポットライト
+Strobe	Stroboscope	Estroboscopio	Estroboscópio	ストロボ
+Strobe Lights	Lumières stroboscopiques	Luces estroboscópicas	Luzes estroboscópicas	ストロボライト
+Flashing Lights	Lumières clignotantes	Luces intermitentes	Luzes piscantes	点滅する光
+Fairy Lights	Guirlande lumineuse	Guirnalda de luces	Luzinhas	イルミネーション
+String Lights	Guirlande lumineuse	Guirnalda de luces	Cordão de luzes	ストリングライト
+Light Shaft	Rayon de lumière	Rayo de luz	Raio de luz	光の筋
+Light Shafts	Rayons de lumière	Rayos de luz	Raios de luz	光の筋
+Light Show	Spectacle de lumières	Espectáculo de luces	Show de luzes	ライトショー
+Light Bar	Barre lumineuse	Barra de luz	Barra de luz	ライトバー
+Light Color	Couleur de la lumière	Color de la luz	Cor da luz	ライトの色
+Light Intensity	Intensité de la lumière	Intensidad de la luz	Intensidade da luz	ライトの強さ
+Headlight	Phare	Faro	Farol	ヘッドライト
+Night Light	Veilleuse	Luz nocturna	Luz noturna	常夜灯
+Night Vision	Vision nocturne	Visión nocturna	Visão noturna	暗視
+Thermostat	Thermostat	Termostato	Termostato	サーモスタット
+Humidity	Humidité	Humedad	Umidade	湿度
+Forecast	Prévisions	Pronóstico	Previsão	予報
+Breeze	Brise	Brisa	Brisa	そよ風
+Blizzard	Blizzard	Ventisca	Nevasca	吹雪
+Hail	Grêle	Granizo	Granizo	ひょう
+Puddle	Flaque	Charco	Poça	水たまり
+Stream View	Vue du stream	Vista de la transmisión	Visualização da transmissão	配信画面
+Creek	Ruisseau	Arroyo	Riacho	小川
+Bay	Baie	Bahía	Baía	湾
+Port	Port	Puerto	Porto	港
+Marina	Port de plaisance	Puerto deportivo	Marina	マリーナ
+Yacht	Yacht	Yate	Iate	ヨット
+Submarine	Sous-marin	Submarino	Submarino	潜水艦
+Tank	Char	Tanque	Tanque	戦車
+Fish Tank	Aquarium	Acuario	Aquário	水槽
+Motorbike	Moto	Moto	Moto	バイク
+Scooter	Scooter	Patinete	Patinete	スクーター
+Skateboard	Skateboard	Monopatín	Skate	スケートボード
+Tram	Tramway	Tranvía	Bonde	路面電車
+Van	Camionnette	Furgoneta	Van	バン
+Ambulance	Ambulance	Ambulancia	Ambulância	救急車
+Fire Truck	Camion de pompiers	Camión de bomberos	Caminhão de bombeiros	消防車
+Police Station	Commissariat	Comisaría	Delegacia	警察署
+Fire Station	Caserne de pompiers	Parque de bomberos	Corpo de bombeiros	消防署
+Town Hall	Mairie	Ayuntamiento	Prefeitura	市役所
+City Hall	Mairie	Ayuntamiento	Prefeitura	市役所
+Clinic	Clinique	Clínica	Clínica	クリニック
+Salon	Salon	Salón	Salão	サロン
+Spa	Spa	Spa	Spa	スパ
+Bathhouse	Bains publics	Casa de baños	Casa de banhos	銭湯
+Balconies	Balcons	Balcones	Varandas	バルコニー
+Veranda	Véranda	Porche	Varanda	ベランダ
+Chimney	Cheminée	Chimenea	Chaminé	煙突
+Doorway	Encadrement de porte	Umbral	Vão da porta	戸口
+Ceiling Fan	Ventilateur de plafond	Ventilador de techo	Ventilador de teto	シーリングファン
+Partition	Cloison	Tabique	Divisória	仕切り
+Pillar	Pilier	Pilar	Pilar	柱
+Column View	Vue en colonnes	Vista en columnas	Visualização em colunas	カラム表示
+Platform	Plateforme	Plataforma	Plataforma	プラットフォーム
+Platforms	Plateformes	Plataformas	Plataformas	プラットフォーム
+Ramp	Rampe	Rampa	Rampa	スロープ
+Pipe Organ	Orgue	Órgano	Órgão	パイプオルガン
+Sewer	Égout	Alcantarilla	Esgoto	下水道
+Mine	Mine	Mina	Mina	鉱山
+Quarry	Carrière	Cantera	Pedreira	採石場
+Windmill	Moulin à vent	Molino de viento	Moinho de vento	風車
+Well	Puits	Pozo	Poço	井戸
+Oasis	Oasis	Oasis	Oásis	オアシス
+Savanna	Savane	Sabana	Savana	サバンナ
+Tundra	Toundra	Tundra	Tundra	ツンドラ
+Vine	Vigne	Enredadera	Videira	つる
+Bamboo	Bambou	Bambú	Bambu	竹
+Moss	Mousse	Musgo	Musgo	苔
+Pine	Pin	Pino	Pinheiro	松
+Oak	Chêne	Roble	Carvalho	オーク
+Maple	Érable	Arce	Bordo	カエデ
+Lily	Lys	Lirio	Lírio	ユリ
+Lavender	Lavande	Lavanda	Lavanda	ラベンダー
+Tulip	Tulipe	Tulipán	Tulipa	チューリップ
+Squirrel	Écureuil	Ardilla	Esquilo	リス
+Hedgehog	Hérisson	Erizo	Ouriço	ハリネズミ
+Raccoon	Raton laveur	Mapache	Guaxinim	アライグマ
+Panda	Panda	Panda	Panda	パンダ
+Koala	Koala	Koala	Coala	コアラ
+Kangaroo	Kangourou	Canguro	Canguru	カンガルー
+Crocodile	Crocodile	Cocodrilo	Crocodilo	ワニ
+Lizard	Lézard	Lagarto	Lagarto	トカゲ
+Parrot	Perroquet	Loro	Papagaio	オウム
+Swan	Cygne	Cisne	Cisne	白鳥
+Seal	Phoque	Foca	Foca	アザラシ
+Starfish	Étoile de mer	Estrella de mar	Estrela-do-mar	ヒトデ
+Lobster	Homard	Langosta	Lagosta	ロブスター
+Snail	Escargot	Caracol	Caracol	カタツムリ
+Ant	Fourmi	Hormiga	Formiga	アリ
+Moth	Papillon de nuit	Polilla	Mariposa	蛾
+Scorpion	Scorpion	Escorpión	Escorpião	サソリ
+Predator	Prédateur	Depredador	Predador	捕食者
+Creature	Créature	Criatura	Criatura	生き物
+Creatures	Créatures	Criaturas	Criaturas	生き物
+Species	Espèce	Especie	Espécie	種族
+Cyborg	Cyborg	Cíborg	Ciborgue	サイボーグ
+Android Phone	Téléphone Android	Teléfono Android	Celular Android	Androidスマホ
+Werewolf	Loup-garou	Hombre lobo	Lobisomem	人狼
+Mummy	Momie	Momia	Múmia	ミイラ
+Troll	Troll	Trol	Troll	トロール
+Orc	Orc	Orco	Orc	オーク族
+Dwarf	Nain	Enano	Anão	ドワーフ
+Emperor	Empereur	Emperador	Imperador	皇帝
+Empire	Empire	Imperio	Império	帝国
+Kingdom	Royaume	Reino	Reino	王国
+Realm	Royaume	Reino	Reino	領域
+Tribe	Tribu	Tribu	Tribo	部族
+Clan	Clan	Clan	Clã	クラン
+Guild	Guilde	Gremio	Guilda	ギルド
+Faction	Faction	Facción	Facção	派閥
+Alliance	Alliance	Alianza	Aliança	同盟
+Rival	Rival	Rival	Rival	ライバル
+Rebel	Rebelle	Rebelde	Rebelde	反逆者
+Prophecy	Prophétie	Profecía	Profecia	予言
+Ritual	Rituel	Ritual	Ritual	儀式
+Sacrifice	Sacrifice	Sacrificio	Sacrifício	生贄
+Relic	Relique	Reliquia	Relíquia	遺物
+Artifact	Artefact	Artefacto	Artefato	アーティファクト
+Scroll of Fire	Parchemin de feu	Pergamino de fuego	Pergaminho de fogo	炎の巻物
+Loot	Butin	Botín	Saque	戦利品
+Craft Table	Établi	Mesa de trabajo	Mesa de trabalho	作業台
+Resources Left	Ressources restantes	Recursos restantes	Recursos restantes	残り資源
+Alternatives	Alternatives	Alternativas	Alternativas	代替案
+Extra	Supplément	Extra	Extra	追加
+Extras	Suppléments	Extras	Extras	おまけ
+Bonus Round	Manche bonus	Ronda extra	Rodada bônus	ボーナスラウンド
+Sudden Death	Mort subite	Muerte súbita	Morte súbita	サドンデス
+Overtime	Prolongation	Prórroga	Prorrogação	延長戦
+Half Time	Mi-temps	Descanso	Intervalo	ハーフタイム
+Time Out	Temps mort	Tiempo muerto	Tempo técnico	タイムアウト
+Timeout	Délai dépassé	Tiempo agotado	Tempo esgotado	タイムアウト
+Time's Up	Temps écoulé	Se acabó el tiempo	Tempo esgotado	時間切れ
+Get Ready	Préparez-vous	Prepárate	Prepare-se	準備して
+Good Try	Bien essayé	Buen intento	Boa tentativa	惜しい
+You Died	Vous êtes mort	Has muerto	Você morreu	死亡しました
+You Won	Vous avez gagné	Has ganado	Você venceu	勝利しました
+You Lost	Vous avez perdu	Has perdido	Você perdeu	敗北しました
+Game Started	Partie commencée	Partida iniciada	Jogo iniciado	ゲーム開始
+Game Ended	Partie terminée	Partida terminada	Jogo encerrado	ゲーム終了
+Game Full	Partie complète	Partida llena	Jogo cheio	満員
+Waiting for Players	En attente de joueurs	Esperando jugadores	Aguardando jogadores	プレイヤー待ち
+Not Enough Players	Pas assez de joueurs	No hay suficientes jugadores	Jogadores insuficientes	人数が足りません
+Players Needed	Joueurs requis	Jugadores necesarios	Jogadores necessários	必要人数
+Players Online	Joueurs en ligne	Jugadores en línea	Jogadores online	オンライン人数
+World Capacity	Capacité du monde	Capacidad del mundo	Capacidade do mundo	ワールド定員
+Room Full	Salle complète	Sala llena	Sala cheia	満室
+Room Empty	Salle vide	Sala vacía	Sala vazia	空室

@@ -821,6 +821,39 @@ fn whether_the_avatar_has_n4n0_is_known_only_once_it_is_read() {
     t.shutdown(&n);
 }
 
+/// Batch 1233: N4N0 holds another avatar than the one VRChat wears (a change it did not hear, an avatar worn before it started):
+/// what VRChat's tree says of the avatar worn is taken, not thrown away for ever.
+#[test]
+fn an_avatar_change_n4n0_missed_is_found_in_vrchats_tree() {
+    let (t, n, _vrchat) = started_on(avatar_tree("local:sdk_PlayerB1217"));
+    n.on_avatar("avtr_before".into());
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(12) && !(t.view().avatar_read && t.view().prop_sync == Some(8)) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let s = t.view();
+    assert_eq!((s.avatar_id.as_deref(), s.avatar_read, s.prop_sync), (Some("local:sdk_PlayerB1217"), true, Some(8)));
+    t.shutdown(&n);
+}
+
+/// The avatar VRChat's log named gives way sooner: only a guess. One the tree agrees with stays.
+#[test]
+fn an_avatar_from_the_log_gives_way_to_vrchats_own_word() {
+    let (t, n, _vrchat) = started_on(avatar_tree("local:sdk_PlayerB1217"));
+    n.on_avatar_in_log("avtr_before".into());
+    assert_eq!(t.view().avatar_id.as_deref(), Some("avtr_before"));
+    assert_eq!(n.worn_instead("avtr_before", Some("local:sdk_PlayerB1217")), None, "a switch may still be under way");
+    std::thread::sleep(Duration::from_millis(1650));
+    assert_eq!(n.worn_instead("avtr_before", None), None, "no tree read says nothing");
+    assert_eq!(n.worn_instead("avtr_before", Some("avtr_before")), None);
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(12) && t.view().prop_sync != Some(8) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!((t.view().avatar_id.as_deref(), t.view().avatar_read), (Some("local:sdk_PlayerB1217"), true));
+    t.shutdown(&n);
+}
+
 #[test]
 fn testing_holds_a_state_then_plays_them_all() {
     let (t, n, vrchat) = n4n0_with_vrchat();

@@ -1698,3 +1698,24 @@ fn log_avatar_fallback_keeps_local_sdk_and_live_osc_avatars() {
     assert_eq!(log_avatar_fallback(true, true, Some("avtr_old"), &mut last, Some("local:sdk_999")), None);
     assert_eq!(last.as_deref(), Some("avtr_old"));
 }
+
+/// Batch 1233: N4N0 started (or restarted) while a Build & Test avatar is worn takes that one from the log, never the avatar
+/// uploaded that was worn before it; and an avatar changed or cloned while N4N0 was off is the last one the log names.
+#[test]
+fn log_avatar_fallback_takes_the_avatar_worn_when_n4n0_starts() {
+    let line = |what: &str| format!("2026.12.22 02:23:23 Debug      -  {what}");
+    let started_after = |lines: &[&str]| {
+        let mut world = orbiters_core::vrchat_log::WorldState::default();
+        for event in lines.iter().filter_map(|l| orbiters_core::vrchat_log::parse_line(&line(l))) {
+            world.apply(&event);
+        }
+        log_avatar_fallback(true, true, world.local_avatar_id.as_deref(), &mut None, None).map(str::to_string)
+    };
+    let (own, clone) = ("Loading Avatar Data:avtr_own", "Loading Avatar Data:avtr_cloned");
+    let test = "Loading Avatar Data:local:sdk_PlayerB1217";
+    assert_eq!(started_after(&[own, "Saving Avatar Data:avtr_own", test]).as_deref(), Some("local:sdk_PlayerB1217"));
+    assert_eq!(started_after(&[own, test, clone]).as_deref(), Some("avtr_cloned"));
+    assert_eq!(started_after(&[own, clone]).as_deref(), Some("avtr_cloned"));
+    // Put on while N4N0 runs and hears it over OSC: nothing to take from the log.
+    assert_eq!(log_avatar_fallback(true, true, Some("local:sdk_a"), &mut Some("avtr_own".into()), Some("local:sdk_a")), None);
+}

@@ -126,11 +126,20 @@ struct Page {
     system: sysinfo::System,
     pid: sysinfo::Pid,
     check_close: bool,
-    closed: Option<Instant>,
+    closed: Option<Closed>,
     frame_delta_ms: Vec<f64>,
     last_frame: u64,
     peak_ws_mb: f64,
     cpu: Vec<f32>,
+}
+
+// Neither observation keeps a decoder, window, or frame alive. All the
+// decoder workers for this play share the same repaint callback.
+struct Closed {
+    at: Instant,
+    repaint: std::sync::Weak<dyn Fn() + Send + Sync>,
+    picture: Option<std::sync::Weak<orbiters_video::stream::StreamFrame>>,
+    reported: bool,
 }
 
 impl Page {
@@ -288,10 +297,15 @@ impl eframe::App for Page {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if let Some(at) = self.closed {
-            if at.elapsed() >= Duration::from_secs(5) {
-                let (cpu, ws) = self.measure();
-                println!("closed for 5 s, cpu {cpu:.1} %, ws {ws:.0} MB"); // i18n: not shown (developer command)
+        if let Some(closed) = &mut self.closed {
+            if closed.at.elapsed() >= Duration::from_secs(5) {
+                if !closed.reported {
+                    closed.reported = true;
+                    let callbacks = closed.repaint.strong_count();
+                    let frames = closed.picture.as_ref().map(std::sync::Weak::strong_count);
+                    let (cpu, ws) = self.measure();
+                    println!("closed for 5 s, cpu {cpu:.1} %, ws {ws:.0} MB, callback owners {callbacks}, frame owners {frames:?}"); // i18n: not shown (developer command)
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -299,6 +313,8 @@ impl eframe::App for Page {
         }
         self.session.poll();
         self.tick();
+        // A failed download has no more pictures to wake this test window.
+        ctx.request_repaint_after(Duration::from_secs(1));
         if let (Some(q), Some(since)) = (self.choose, self.playing_since) {
             if since.elapsed().as_secs_f64() >= 2.0 {
                 self.choose = None;
@@ -355,9 +371,14 @@ impl eframe::App for Page {
                 if n > 0 {
                     println!("picture vs player clock over {n} samples, p95 {:.1} ms, max {:.1} ms", self.frame_delta_ms[n * 95 / 100], self.frame_delta_ms[n - 1]); // i18n: not shown (developer command)
                 }
+                self.closed = Some(Closed {
+                    at: Instant::now(),
+                    repaint: Arc::downgrade(&self.session.repaint),
+                    picture: self.session.frame_after(0).as_ref().map(Arc::downgrade),
+                    reported: false,
+                });
                 self.view = View::default();
                 self.session = Session::empty("", "", 0., 0., Arc::new(|| {}), false);
-                self.closed = Some(Instant::now());
                 ctx.request_repaint();
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

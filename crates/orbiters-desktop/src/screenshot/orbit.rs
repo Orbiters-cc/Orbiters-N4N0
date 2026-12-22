@@ -484,7 +484,7 @@ pub(super) fn vr_shots(out: &Path, refs: &Path) -> anyhow::Result<()> {
         qm_scene_on(SideTiles::Wing(1), &youtube, None, Some(Sheet::Results), &format!("vr-sheet-{world}-youtube-wing-left"))?;
         qm_scene_on(SideTiles::Strip, &youtube, None, Some(Sheet::Results), &format!("vr-sheet-{world}-youtube-strip"))?;
         qm_scene(&youtube, None, Some(Sheet::Results), &format!("vr-sheet-{world}-youtube"))?;
-        let tracking = Facts { sheet: Some(Sheet::Tracking), sheet_title: "Smooth tracking".into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), ..facts.clone() };
+        let tracking = Facts { sheet: Some(Sheet::Tracking), sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), ..facts.clone() };
         qm_scene(&tracking, None, Some(Sheet::Tracking), &format!("vr-sheet-{world}-tracking"))?;
         qm_scene(&Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), ..facts.clone() }, None, Some(Sheet::Social), &format!("vr-sheet-{world}-talk"))?;
         qm_scene(&Facts { sheet: Some(Sheet::Worlds), sheet_title: "Worlds".into(), ..facts.clone() }, None, Some(Sheet::Worlds), &format!("vr-sheet-{world}-worlds"))?;
@@ -881,7 +881,7 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     booster_scenes(out, hd, &idle)?;
     translate_scenes(out, hd, &idle)?;
     held_screen_shots(out)?;
-    qm_scene("orbit-sheet-tracking", out, hd, &Facts { sheet: Some(Sheet::Tracking), sheet_title: orbiters_i18n::tr("Smooth tracking").into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Tracking))?;
+    qm_scene("orbit-sheet-tracking", out, hd, &Facts { sheet: Some(Sheet::Tracking), sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".to_string())), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Tracking))?;
     qm_scene("orbit-sheet-talk", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
     qm_scene("orbit-sheet-talk-listening", out, hd, &Facts { sheet: Some(Sheet::Social), sheet_title: "Ask N4N0".into(), talk_lines: lines.clone(), talk: crate::overlay::orbit::panels::TalkNow::Listening(0.6), beside_wing: true, ..idle.clone() }, None, Some(Sheet::Social))?;
     // VR feedback F23/F24: Ask signed out (said before a word), hands-free waiting, hearing with the words so far, making them out, by the button, and the
@@ -2722,7 +2722,7 @@ fn booster_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> anyh
 /// Behaviour regression pictures; event/ack ordering is verified separately in IPC and flow tests.
 pub fn behaviour_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Sheet, Smoothed};
-    let base = Facts { sheet: Some(Sheet::Tracking), sheet_title: orbiters_i18n::tr("Smooth tracking").into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
+    let base = Facts { sheet: Some(Sheet::Tracking), space: panels::SpaceFacts { strengths: true, ..Default::default() }, sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
     for (name, values, held) in [
         ("held", [0, 35, 78], Some((Smoothed::Device(1), 90))),
         ("released", [0, 90, 78], None),

@@ -102,6 +102,7 @@ mod splat_export;
 mod start_shots;
 mod startup;
 mod steamvr_start;
+mod vr_space;
 mod vr_start;
 mod state;
 mod streams;

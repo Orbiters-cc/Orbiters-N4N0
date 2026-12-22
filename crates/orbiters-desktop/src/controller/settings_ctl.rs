@@ -376,6 +376,16 @@ impl Controller {
         self.update(|s| s.steamvr.walk_path = Some(path));
     }
 
+    /// VR settings' calibration and drag now, for the windows.
+    pub fn set_vr_space(self: &Shared, status: crate::vr_space::SpaceStatus) {
+        self.update(|s| s.steamvr.space = status);
+    }
+
+    /// What a surface asks of them: numbered, so that the overlay does it once.
+    pub fn ask_vr_space(self: &Shared, ask: crate::vr_space::Ask) {
+        self.update(|s| s.steamvr.space_ask = Some((s.steamvr.space_ask.map_or(1, |(n, _)| n + 1), ask)));
+    }
+
     /// Sets the walk boost's strength (0 to 1): the SteamVR tab's slider, or (`from_avatar`) the avatar's Walk boost
     /// radial, which is not sent its own value back.
     pub fn set_walk_boost(self: &Shared, strength: f32, from_avatar: bool) {

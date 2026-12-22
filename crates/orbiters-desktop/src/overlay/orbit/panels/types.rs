@@ -349,7 +349,7 @@ pub enum Sheet {
     Results,
     /// How these menus lie, move, sound and look.
     Settings,
-    /// Tracking smoothing, in milliseconds.
+    /// VR settings: the space calibration, the space drag, and tracking smoothing with its strengths in milliseconds.
     Tracking,
     /// Microphones: what each hears, and which is used for what.
     Mics,
@@ -398,6 +398,8 @@ pub enum Pick {
     /// The next microphone for that, or the one before; and for N4N0.
     VoiceMic(bool),
     N4n0Mic(bool),
+    /// Something on VR settings' sheet.
+    Space(SpacePick),
     /// Tracking smoothing on or off.
     Smoothing(bool),
     /// The calibration check: two minutes recorded, or stopped (`calcheck`, batch 1227).
@@ -906,6 +908,8 @@ pub struct Facts {
     pub talk_actions: bool,
     /// Tracking smoothing: on or off and each kind's milliseconds, and what the driver does now (`None`: not here).
     pub tracking: Option<(bool, [u16; 3], String)>,
+    /// VR settings beside it.
+    pub space: SpaceFacts,
     /// Why not, when it is not here.
     pub tracking_note: String,
     /// The smoothing slider held, and where.

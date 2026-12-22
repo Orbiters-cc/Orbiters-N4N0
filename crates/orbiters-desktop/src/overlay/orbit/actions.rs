@@ -611,6 +611,18 @@ impl Panels {
                 self.booster_pick(pick, snap);
                 return;
             }
+            panels::Pick::Space(pick) => match pick {
+                panels::SpacePick::Ask(ask) => {
+                    self.backend.vr_space(ask);
+                    return;
+                }
+                panels::SpacePick::Strengths(show) => {
+                    self.space_strengths = show;
+                    return;
+                }
+                panels::SpacePick::Drag(on) => serde_json::json!({ "vr_space": { "drag": on } }),
+                panels::SpacePick::Follow(on) => serde_json::json!({ "vr_space": { "follow": on } }),
+            },
             panels::Pick::Smoothing(on) => serde_json::json!({ "tracking": { "enabled": on } }),
             panels::Pick::CalibrationCheck(on) => serde_json::json!({ "calibration_check": on }),
             panels::Pick::SplatTimings(on) => serde_json::json!({ "splat_timings": on }),

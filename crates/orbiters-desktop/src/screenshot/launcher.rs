@@ -1292,10 +1292,10 @@ fn pictures_on_screen(state: &crate::pages::launcher::State, f: u32) {
 
 /// What happens on frame `f` (of `frames`) of a launcher scenario.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, frames: u32, t: f64) {
-    if !name.starts_with("launcher-") {
+    if !name.starts_with("launcher-") && name != "b1233-vr-all-tools" {
         return;
     }
-    if name == "launcher-all-tools" && f == 0 {
+    if (name == "launcher-all-tools" || name == "b1233-vr-all-tools") && f == 0 {
         app.home_mut().open_all_tools();
     }
     // Round 4: Home's Free space dialogs.

@@ -41,6 +41,7 @@ pub(crate) mod camera_shift;
 pub(crate) mod translate_flat;
 pub(crate) mod translate_glass;
 pub(crate) mod translate_screen;
+pub mod space_drag;
 pub mod walk;
 pub mod world_motion;
 pub mod worlds;
@@ -119,6 +120,46 @@ struct Calm {
 fn turn_length(calm: Calm) -> Duration {
     let away = !calm.in_world || calm.worn == Some(false) || calm.dashboard;
     if away && !calm.ours { CALM_TURN } else { TURN }
+}
+
+/// VR settings' part of a turn: what was asked since the last one, the space drag, and what they say of themselves. Whether the
+/// room moved, which wants the next frame at once.
+#[allow(clippy::too_many_arguments)]
+fn vr_space_turn(steamvr: &vr::Client, backend: &Ctl, snap: &crate::state::Snapshot, actions: &actions::Actions, drag: &mut space_drag::SpaceDrag, asked: &mut u64, controllers: [Option<u32>; 2], blocked: [bool; 2], input_read: bool) -> bool {
+    use crate::vr_space::Ask;
+    let ask = snap.steamvr.space_ask.filter(|(n, _)| *n > *asked);
+    if let Some((n, ask)) = ask {
+        *asked = n;
+        if let Ask::Bindings { desktop } = ask {
+            if let Err(code) = steamvr.input().map_err(|e| e.to_string()).and_then(|i| i.open_binding_ui(c"cc.orbiters.n4n0", desktop).map_err(|code| format!("SteamVR input error {code}"))) { // i18n: not shown (the log)
+                log_warn!("SteamVR's bindings did not open: {e}", e = code);
+            }
+        }
+    }
+    let on = snap.settings.vr_space.drag;
+    let mut moved = false;
+    if on || drag.active() {
+        if let Ok(mut play) = steamvr.chaperone_setup() {
+            if ask.is_some_and(|(_, ask)| ask == Ask::PutBack) {
+                drag.put_back(&mut play);
+            }
+            // The poses are read only while a button of the drag is down.
+            let buttons = if input_read { actions.space(steamvr) } else { Default::default() };
+            let (mut hands, mut head) = ([None; 2], None);
+            if buttons != <[space_drag::Buttons; 2]>::default() {
+                let mut raw = [vr::Pose::default(); vr::MAX_DEVICES];
+                steamvr.poses(vr::Universe::Raw, &mut raw);
+                let pose = |i: u32| raw.get(i as usize).filter(|p| p.pose_is_valid && p.device_is_connected).map(|p| p.device_to_absolute);
+                hands = controllers.map(|c| c.and_then(pose));
+                head = pose(0);
+            }
+            moved = drag.update(&mut play, &space_drag::Moment { on, blocked, buttons, hands, head }, Instant::now());
+        }
+    }
+    if let Some(moved) = drag.moved_changed() {
+        backend.vr_space_status(crate::vr_space::SpaceStatus { moved, ..Default::default() });
+    }
+    moved
 }
 
 /// The touchpads and sticks go to the worn avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`): with N4N0 and
@@ -1570,6 +1611,7 @@ struct Teardown<'a> {
     /// The dashboard tab: the window's Home.
     tab: tab::Tab,
     walk: walk::WalkBoost,
+    space: space_drag::SpaceDrag,
     menu: menu::MenuOverlay,
     coverage: coverage::CoverageOverlayPanel,
     /// Quit everything's darkening and card (overlay/quit_veil.rs): taken down here on every exit, by SteamVR on any other.
@@ -1594,7 +1636,10 @@ impl Drop for Teardown<'_> {
         // Always: the menu may have closed on this turn's effects after its state was reported, unheard yet.
         self.backend.n4n0(N4n0Command::MenuState { open: false, dictation: false, keyboard: false });
         if !self.steamvr_gone {
-            if let Ok(mut play) = self.steamvr.chaperone_setup() { self.walk.restore_owned(&mut play); }
+            if let Ok(mut play) = self.steamvr.chaperone_setup() {
+                self.space.end(&mut play);
+                self.walk.restore_owned(&mut play);
+            }
         }
         self.walk.stop(Instant::now());
         self.menu.destroy(self.overlay);
@@ -1721,7 +1766,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -1771,6 +1816,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut picture_timings = worlds::live_timings::LiveTimings::default();
     let mut call_counts = CallCounts::default();
     let mut quiet_gate = quiet::Gate::default();
+    // What was asked of VR settings before this overlay is not done again.
+    let mut space_asked = backend.view().steamvr.space_ask.map_or(0, |(n, _)| n);
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -1813,6 +1860,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     if let Some(event) = walk::PlaySpaceEvent::from_event(&e) {
                         if let Some(orbit)=t.orbit.as_mut() { orbit.invalidate_camera_tracking(); }
                         t.walk.play_space_event(&steamvr, event);
+                        if let Ok(mut play) = steamvr.chaperone_setup() { t.space.play_space_event(&mut play, event); }
                     }
                 }
             }
@@ -2013,6 +2061,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if let Some(path) = t.walk.path_changed() {
             backend.walk_path(path);
         }
+        let dragging = vr_space_turn(&steamvr, &backend, &snap, &actions, &mut t.space, &mut space_asked, controllers, [dashboard || t.menu.host.menu.open; 2], input_read);
         meter.add(crate::perf::Part::Walk, part);
         part = Instant::now();
         // The triggers press where the index fingers point on N4N0's screen (N4N0 reads them only while its menu is open
@@ -2415,7 +2464,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         t.menu.worlds.view.publish(&overlay);
         meter.add(crate::perf::Part::View3d, part);
         let mut busy = turn.elapsed();
-        if t.walk.moving() {
+        if t.walk.moving() || dragging {
             // Walk boost moves the play space once per frame the compositor shows: unsynchronised steps judder.
             let sync = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::FrameSync);
             let waited = overlay.wait_frame_sync(frame_ms);
@@ -2462,7 +2511,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     ours,
                     seen: vr::seen::count(),
                     moving: orbit_animating || camera_carried || pace.high_res,
-                    sticks: pads_wanted || snap.settings.walk_boost.enabled,
+                    sticks: pads_wanted || snap.settings.walk_boost.enabled || snap.settings.vr_space.drag,
                     held: actions.held() || (menu::on_avatar_screen(&snap) && snap.n4n0.screen_open),
                 },
                 Instant::now(),

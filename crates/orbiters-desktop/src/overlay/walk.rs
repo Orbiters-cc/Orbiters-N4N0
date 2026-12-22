@@ -206,7 +206,7 @@ fn valid_frame(frame: &Matrix34) -> bool {
 }
 
 /// Whether two matrices place a universe at the same spot, the same way round.
-fn same_place(a: &Matrix34, b: &Matrix34) -> bool {
+pub(super) fn same_place(a: &Matrix34, b: &Matrix34) -> bool {
     (0..3).all(|r| (a.m[r][3] - b.m[r][3]).abs() <= SAME_PLACE && (0..3).all(|c| (a.m[r][c] - b.m[r][c]).abs() <= SAME_TURN))
 }
 
@@ -261,14 +261,14 @@ pub struct Setup {
 impl Setup {
     // A transform must be a rigid, right-handed tracking frame. A driver
     // returning an uninitialised matrix must never move the room or its walls.
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         valid_frame(&self.standing) && self.seated.as_ref().is_none_or(valid_frame)
             && self.bounds.iter().all(|q| q.corners.as_flattened().iter().all(|x| x.is_finite()))
     }
 
     /// This setup with its standing universe where it is `live`: the seated universe moves with it, and the walls stay
     /// where they are in the room. What another application's preview adds (its Space Drag) so stays under the walk.
-    fn at_live(&self, live: &Matrix34) -> Setup {
+    pub(super) fn at_live(&self, live: &Matrix34) -> Setup {
         if same_place(&self.standing, live) {
             return self.clone();
         }

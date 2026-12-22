@@ -1132,6 +1132,8 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             p.text(pos2(left + 34.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
         }
         Look::Segment { icon, label, on } => settings_sheet::draw_segment(p, rect, icon, label, on, hovered, pressed),
+        Look::SpaceButton { icon, label, main } => space_sheet::draw_button(p, rect, icon, label, main, hovered, pressed),
+        Look::SpaceSwitch(on) => space_sheet::draw_switch(p, rect, on, hovered, pressed),
         Look::SmoothingBar(which) => draw_smoothing_bar(p, rect, which, facts, hovered),
         Look::BoosterCell(level) => draw_booster_cell(p, rect, level, facts, hovered, pressed),
         Look::SoundName => draw_stepper_name(p, rect, icons::SPEAKER_HIGH, sound_name(facts)),

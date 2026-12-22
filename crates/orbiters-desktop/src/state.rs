@@ -687,6 +687,12 @@ pub struct SteamVrStatus {
     /// Someone wears the headset (SteamVR's activity level, read by the overlay); `None` without the overlay.
     #[serde(default)]
     pub headset_in_use: Option<bool>,
+    /// The space calibration and the space drag, as the overlay last said.
+    #[serde(default)]
+    pub space: crate::vr_space::SpaceStatus,
+    /// The last thing asked of them, and which it is.
+    #[serde(default)]
+    pub space_ask: Option<(u64, crate::vr_space::Ask)>,
     /// The latest T-pose calibration.
     pub calibration: Option<CalibrationInfo>,
 }

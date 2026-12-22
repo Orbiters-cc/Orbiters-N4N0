@@ -186,3 +186,68 @@ fn a_band_beside_another_leaves_it_whole() {
     }
     assert!(at(&beside, middle - 200.0, 50) > 200, "and so does the left one under its own");
 }
+
+/// Batch 1234, rows 1 and 4: a picture the app draws itself (a capture's live card, a project's 3D preview) goes on under the band
+/// as it is above it, not the flat picture it lies on; drawn again in the same texture, the band follows.
+#[test]
+fn the_apps_own_pictures_are_under_the_band_too() {
+    let Some(adapter) = Offscreen::every_window_gpu().into_iter().next() else { return };
+    let mut off = Offscreen::on(adapter).expect("a device");
+    let textures = off.textures().clone();
+    let ctx = egui::Context::default();
+    let size = wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 };
+    let own = off.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let queue = off.queue().clone();
+    let draw_own = |c: [u8; 4]| {
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(64), rows_per_image: None };
+        queue.write_texture(own.as_image_copy(), &c.repeat(256), layout, size);
+    };
+    let id = textures.write().register_native_texture(off.device(), &own.create_view(&Default::default()), wgpu::FilterMode::Linear);
+    let card = Rect::from_min_max(pos2(100.0, -60.0), pos2(900.0, 200.0));
+    let mut picture = |off: &mut Offscreen| {
+        let mut draw = |ui: &mut Ui| {
+            ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, Color32::BLACK);
+            let from = next_shape(ui);
+            ui.painter().rect_filled(card, 0.0, Color32::from_rgb(0, 0, 255));
+            ui.painter().image(id, card, Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+            under(ui, Id::unique("own"), &textures, from, Rect::from_min_size(egui::Pos2::ZERO, vec2(SIZE.x, 100.0)));
+        };
+        let input = || RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, SIZE)), ..Default::default() };
+        off.frame(&ctx, input(), &mut draw, false).expect("a frame");
+        off.frame(&ctx, input(), &mut draw, true).expect("a frame").expect("its picture")
+    };
+    for want in [[255u8, 0, 0], [0, 255, 0]] {
+        draw_own([want[0], want[1], want[2], 255]);
+        let shown = picture(&mut off);
+        for y in [30, 60, 90, 99, 100, 101, 150] {
+            let got = shown.pixels[y * shown.width() + 500];
+            for (g, w) in [got.r(), got.g(), got.b()].into_iter().zip(want) {
+                assert!(g.abs_diff(w) < 4, "at {y}: {got:?}, not {want:?}");
+            }
+        }
+    }
+}
+
+/// The darkening goes on left of the page it is drawn in, whose clip starts at its edge: cut there, it stood as a line beside the navigation.
+#[test]
+fn the_darkening_goes_on_beside_the_page() {
+    let ctx = egui::Context::default();
+    let page = Rect::from_min_max(pos2(200.0, 0.0), pos2(600.0, 400.0));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), page.max)), ..Default::default() }, |ui| {
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(page));
+        ui.set_clip_rect(page);
+        tint(&ui, 0.0, &[Tinted { x: 120.0, bottom: 150.0, strength: 0.0 }, Tinted { x: 600.0, bottom: 150.0, strength: 1.0 }]);
+    });
+    out.textures_delta.clear();
+    let mesh = out.shapes.iter().find(|s| matches!(s.shape, egui::Shape::Mesh(_))).expect("the darkening");
+    assert_eq!((mesh.clip_rect.left(), mesh.clip_rect.right()), (120.0, 600.0));
+}

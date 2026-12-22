@@ -134,8 +134,8 @@ struct Line {
     aside: Pose,
     /// Which of what it may look like now is tried next.
     other: u8,
-    /// Its picture taken anew: the other size and turn it may be seen at.
-    or: Option<(f32, Pose)>,
+    /// Its picture taken anew: the other sizes and turns it may be seen at.
+    or: Option<[(f32, Pose); 2]>,
     /// Looked for so often in a row and not found (a fast turn's frames, which look for no line, lose none).
     missed: u32,
     /// When it was last looked for.
@@ -289,7 +289,9 @@ impl DeskFollower {
                 (Some(l), Some(look))
                     if look.no > l.from.no
                         && if self.walks {
-                            l.seen_at.is_none() || l.missed >= FAR_AFTER
+                            // (at the picture's edge or out of it, it is not looked for: where the turn put it, a walk makes wrong, and the look knows better)
+                            let unsought = l.clipped || !l.in_view;
+                            l.seen_at.is_none_or(|s| unsought && t - s > MISS_HIDE_S && holds(look, target)) || l.missed >= FAR_AFTER
                         } else {
                             l.score < RECUT_BELOW || l.seen_at.is_none_or(|s| t - s > MISS_HIDE_S)
                         } =>
@@ -313,11 +315,12 @@ impl DeskFollower {
                 }
                 // Walking, its picture is always the newest look's, at the size it has now: one that was followed at a wrong place is not found there with it.
                 (Some(l), Some(look)) if self.walks && look.no > l.from.no && holds(look, target) => {
-                    // Its width now, and what a turn since the look alone, or a walk alone, makes of the new picture: whichever is more alike when it is looked for next is so.
+                    // Its width now, and what a turn since the look alone, or a walk alone, makes of the new picture, or the size it was just read at (what it was thought to be is
+                    // not always so, and at rest a wrong size would outlive every look): whichever is most alike when it is looked for next is so.
                     let wide = wide(&l);
                     let scale = wide / width_seen(look, target.dir, target.size[0], &lens, &pose).max(1.0);
                     let walked = Pose { yaw: pose.yaw - look.pose.yaw, pitch: pose.pitch - look.pose.pitch };
-                    let or = Some((wide / target.size[0].max(1.0), walked));
+                    let or = Some([(wide / target.size[0].max(1.0), walked), (1.0, Pose::default())]);
                     Some(Line { from: look.clone(), from_dir: target.dir, size: target.size, scale, far: 0, aside: Pose::default(), or, ..l })
                 }
                 (Some(l), _) => Some(l),
@@ -392,6 +395,8 @@ impl DeskFollower {
         let lost_far = |l: &Line| l.far < FAR_MOST && l.missed >= if l.seen_at.is_none() { 1 } else { FAR_AFTER } && (l.in_view || l.seen_at.is_none());
         let far = (0..n_lines).filter(|i| self.walks && max_ncc > 0 && lost_far(&self.lines[*i])).min_by_key(|i| self.lines[*i].far);
         for (i, l) in self.lines.iter_mut().enumerate() {
+            // (read large and walked away from, it may be all in the picture where it would not be as it was read)
+            let shrunk = if self.walks { (wide(l) / l.size[0].max(1.0)).min(1.0) } else { 1.0 };
             let Some(p) = lens.project(&rows, l.dir) else {
                 l.in_view = false;
                 continue;
@@ -405,7 +410,7 @@ impl DeskFollower {
             if selected[i] {
                 l.looked = t;
             }
-            let (tw, th) = (l.size[0] + 2.0 * MARGIN, l.size[1] + 2.0 * MARGIN);
+            let (tw, th) = (l.size[0] * shrunk + 2.0 * MARGIN, l.size[1] * shrunk + 2.0 * MARGIN);
             let corner = [p[0] - tw / 2.0, p[1] - th / 2.0];
             l.clipped = corner[0] < 0.0 || corner[1] < 0.0 || corner[0] + tw > size[0] as f32 || corner[1] + th > size[1] as f32;
             if !selected[i] && !is_far {
@@ -468,23 +473,22 @@ impl DeskFollower {
                 // Walked up to or away from: a step smaller or larger, or as much turned as the look had it (or as the frames tell, when it was so already), where that is more alike; the
                 // next of these the next time when it is not.
                 let anew = l.or.take();
-                let (scale, aside) = if let Some(or) = anew {
-                    or
-                } else {
-                    match l.other {
-                        0 => (l.scale / RESIZE, l.aside),
-                        1 => (l.scale * RESIZE, l.aside),
-                        _ => (l.scale, if l.aside == walked(l) { Pose::default() } else { walked(l) }),
-                    }
+                let next = match l.other {
+                    0 => (l.scale / RESIZE, l.aside),
+                    1 => (l.scale * RESIZE, l.aside),
+                    _ => (l.scale, if l.aside == walked(l) { Pose::default() } else { walked(l) }),
                 };
-                let other = warp(&l.from, l.from_dir, l.size, &lens, &turned(aside), scale);
-                let found = other
-                    .zip(region.as_ref())
-                    .and_then(|((other, at, middle), r)| follow::locate(&other, r).map(|h| (h, [at[0] - middle[0], at[1] - middle[1]])));
-                match found.filter(|(h, _)| hit.is_none_or(|was| h.1 > was.1)) {
-                    Some((h, corner)) => (hit, to_corner, l.scale, l.aside) = (Some(h), corner, scale, aside),
-                    None if anew.is_some() => {}
-                    None => l.other = (l.other + 1) % 3,
+                let mut better = false;
+                for &(scale, aside) in anew.as_ref().map_or(&[next][..], |or| &or[..]) {
+                    let found = warp(&l.from, l.from_dir, l.size, &lens, &turned(aside), scale)
+                        .zip(region.as_ref())
+                        .and_then(|((other, at, middle), r)| follow::locate(&other, r).map(|h| (h, [at[0] - middle[0], at[1] - middle[1]])));
+                    if let Some((h, corner)) = found.filter(|(h, _)| hit.is_none_or(|was| h.1 > was.1)) {
+                        (hit, to_corner, l.scale, l.aside, better) = (Some(h), corner, scale, aside, true);
+                    }
+                }
+                if !better && anew.is_none() {
+                    l.other = (l.other + 1) % 3;
                 }
             }
             let nearly = far == Some(i) && hit.is_some_and(|h| (FAR_NEARLY..trusted).contains(&h.1));
@@ -866,6 +870,103 @@ mod tests {
     fn turned_while_a_look_is_read_its_lines_are_found_where_they_are_by_then() {
         let told = read_late(&|t| (Pose { yaw: 0.26 * (t * std::f32::consts::TAU / 5.0).sin(), pitch: 0.0 }, [0.0; 3]));
         assert!(told < 0.05, "a turn, told a walk in {told} of the frames");
+    }
+
+    /// A walk the frames told as a turn left a line half over the picture's edge, where it is not looked for: the next look that reads it says where it is, and it is found there
+    /// (it stayed at the edge, and its sign without its translation, for as long as nobody moved).
+    #[test]
+    fn a_line_left_at_the_edge_is_found_where_the_next_look_reads_it() {
+        let size = [1920u32, 1080];
+        let room = Room::panels(3);
+        let shot = Shot { size, fov_v_deg: 60.0, pose: Pose::default(), eye: [0.0; 3] };
+        let full = room.render(&shot);
+        let lens = Lens::new(size, 60.0);
+        let (b, c) = (room.line_box(&shot, 0, 0).unwrap(), room.line_centre(&shot, 0, 0).unwrap());
+        let wide = [b[2] - b[0], b[3] - b[1]];
+        let look = |no: u64, pose: Pose| Arc::new(LookRef { no, gray: full.clone(), read: vec![1], pose, lens });
+        let target = |pose: &Pose| [Target { track: 1, dir: lens.direction(&pose.rows(), c), size: wide }];
+        let mut f = DeskFollower::new(size, 4.0);
+        f.walks = true;
+        let mut frame = |t: f64, pose: Pose, look: &Arc<LookRef>, target: &[Target]| {
+            f.track_lines(Step::default(), [0.0; 2], pose, lens, t, false, Some(3), false, Some(look), target, &mut |parts| parts.iter().map(|p| Some(full.cut(*p))).collect())
+        };
+        let still = Pose::default();
+        let (first, there) = (look(1, still), target(&still));
+        assert!(frame(1.0, still, &first, &there).line(1).unwrap().seen_at.is_some());
+        // The picture is the same, and the view said to have turned until the line lies over the edge.
+        let told = (1..200)
+            .map(|k| Pose { yaw: k as f32 * 0.005, pitch: 0.0 })
+            .find(|p| lens.project(&p.rows(), there[0].dir).is_some_and(|q| (q[0] - size[0] as f32 / 2.0).abs() + wide[0] / 2.0 > size[0] as f32 / 2.0))
+            .unwrap();
+        for k in 1..40 {
+            assert!(frame(1.0 + k as f64 / 30.0, told, &first, &there).line(1).unwrap().clipped);
+        }
+        let (second, there) = (look(2, told), target(&told));
+        let now = (0..6).map(|k| frame(2.4 + k as f64 / 30.0, told, &second, &there)).last().unwrap();
+        let line = now.line(1).unwrap();
+        let at = lens.project(&told.rows(), line.dir).unwrap();
+        assert!(line.seen_at.is_some_and(|s| now.t - s < 0.1) && (at[0] - c[0]).abs() < 2.0, "at {at:?}, not {c:?}");
+    }
+
+    /// A line followed at a wrong size (its picture alike enough at it) is as large as the next look reads it, not as it was thought to be: at rest, a translation
+    /// stayed four tenths too large through every look.
+    #[test]
+    fn a_line_followed_at_a_wrong_size_has_the_next_looks() {
+        let size = [1920u32, 1080];
+        let room = Room::panels(3);
+        let shot = Shot { size, fov_v_deg: 60.0, pose: Pose::default(), eye: [0.0; 3] };
+        let full = room.render(&shot);
+        let lens = Lens::new(size, 60.0);
+        let (b, c) = (room.line_box(&shot, 0, 0).unwrap(), room.line_centre(&shot, 0, 0).unwrap());
+        let targets = [Target { track: 1, dir: lens.direction(&Pose::default().rows(), c), size: [b[2] - b[0], b[3] - b[1]] }];
+        for wrong in [0.75, 0.88, 0.985, 1.12, 1.4] {
+            let mut f = DeskFollower::new(size, 4.0);
+            f.walks = true;
+            let mut wide = 0.0;
+            for k in 0..8 {
+                let look = Arc::new(LookRef { no: 1 + u64::from(k > 0), gray: full.clone(), read: vec![1], pose: Pose::default(), lens });
+                let now = f.track_lines(Step::default(), [0.0; 2], Pose::default(), lens, 1.0 + k as f64 / 30.0, false, Some(3), false, Some(&look), &targets, &mut |parts| {
+                    parts.iter().map(|p| Some(full.cut(*p))).collect()
+                });
+                wide = now.line(1).unwrap().wide / targets[0].size[0];
+                if k == 0 {
+                    f.lines[0].scale = wrong;
+                }
+            }
+            assert!((wide - 1.0).abs() < 0.004, "followed at {wrong}, then read again: {wide:.3} of its width");
+        }
+    }
+
+    /// Read large and walked away from, a line at the picture's side is all in the picture though it would not be at the size it was read: it is looked for there
+    /// (it was taken for one the edge cuts, and its translation stayed as large as when it was read).
+    #[test]
+    fn a_line_at_the_side_is_cut_by_the_edge_only_at_the_size_it_has() {
+        let size = [1920u32, 1080];
+        let room = Room::panels(3);
+        let shot = Shot { size, fov_v_deg: 60.0, pose: Pose::default(), eye: [0.0; 3] };
+        let lens = Lens::new(size, 60.0);
+        let (b, c) = (room.line_box(&shot, 0, 0).unwrap(), room.line_centre(&shot, 0, 0).unwrap());
+        let wide = [b[2] - b[0], b[3] - b[1]];
+        // The view turned until the line is a little inside the picture's left edge.
+        let turned = (1..2000)
+            .map(|k| Pose { yaw: k as f32 * 0.0005, pitch: 0.0 })
+            .take_while(|p| room.line_box(&Shot { pose: *p, ..shot }, 0, 0).is_some_and(|b| b[0] > 14.0 && b[2] < size[0] as f32 - 14.0))
+            .last()
+            .unwrap();
+        let (seen, centre) = (room.render(&Shot { pose: turned, ..shot }), room.line_centre(&Shot { pose: turned, ..shot }, 0, 0).unwrap());
+        let look = Arc::new(LookRef { no: 1, gray: room.render(&shot), read: vec![1], pose: Pose::default(), lens });
+        let targets = [Target { track: 1, dir: lens.direction(&Pose::default().rows(), c), size: wide }];
+        let mut f = DeskFollower::new(size, 4.0);
+        f.walks = true;
+        let mut frame = |f: &mut DeskFollower, t: f64| {
+            f.track_lines(Step::default(), [0.0; 2], turned, lens, t, false, Some(3), false, Some(&look), &targets, &mut |parts| parts.iter().map(|p| Some(seen.cut(*p))).collect())
+        };
+        frame(&mut f, 1.0);
+        // (as if read two and a half times as large: only what it was read at is changed, not its size now)
+        f.lines[0].size = wide.map(|v| v * 2.5);
+        f.lines[0].scale = 0.4;
+        f.lines[0].dir = lens.direction(&turned.rows(), centre);
+        assert!(!frame(&mut f, 1.03).line(1).unwrap().clipped);
     }
 
     /// A line nothing moved is as wide as the look had it, however wide and wherever it stands (told a seventh too narrow, it was drawn so).

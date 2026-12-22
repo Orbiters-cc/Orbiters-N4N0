@@ -1373,7 +1373,8 @@ impl<W: Surface> Labels<W> {
                             if (0.4..2.5).contains(&grown) && (grown - s.grown).abs() > 0.012 {
                                 s.grown = grown;
                             }
-                        } else if l.in_view && !l.clipped && v.ncc_ran > 0 && age > LINE_FRESH_S {
+                        } else if l.in_view && !l.clipped && (age <= LINE_FRESH_S || v.ncc_ran > 0) {
+                            // Not found, or found far from here: gone in a moment, then where it is found.
                             // (a look alone does not bring it back: whoever walks is elsewhere by the time it is read)
                             s.lost += dt;
                         } else if l.clipped && s.since_read < LOST_HIDE_S {
@@ -3524,6 +3525,13 @@ mod tests {
         assert_eq!(frame(&mut labels, 3.5, there, Some(2.363), false), 0);
         assert_eq!(frame(&mut labels, 3.6, rect.center(), Some(3.6), false), 1, "found again: back");
         assert!((middle(&labels, 21).unwrap() - rect.center()).length() < 1.5);
+        // Found much further off, and again and again: it is not left where it was, but there soon.
+        let off = rect.center() - egui::vec2(340.0, 0.0);
+        for k in 1..=12 {
+            let t = 3.6 + k as f64 * 0.033;
+            frame(&mut labels, t, off, Some(t), false);
+        }
+        assert!((middle(&labels, 21).unwrap() - off).length() < 1.5, "at {:?}, its line at {off:?}", middle(&labels, 21));
         // Partly out of the picture it cannot be looked for: shown where the view's turn has it once it is read.
         let mut labels = new();
         let shown: u32 = (0..5).map(|k| frame(&mut labels, 1.0 + k as f64 * 0.033, rect.center(), None, true)).sum();

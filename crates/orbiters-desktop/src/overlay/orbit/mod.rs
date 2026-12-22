@@ -273,6 +273,9 @@ pub struct Panels {
     list: Vec<Panel>,
     /// What stopped a 3D picture, said for a moment.
     note: PictureNote,
+    /// When a video was last asked for here, and the last refusal seen (`Snapshot::video_refused`).
+    video_asked: Option<Instant>,
+    video_refused_seen: Option<u32>,
     /// A 3D picture is being taken: its end is said.
     was_flying: bool,
     /// How far the person went during a 3D picture's flight (in a headset, `vr.rs` tells it the tracked poses): said at its end.
@@ -700,6 +703,8 @@ impl Panels {
             fonts_anew: false,
             takeover: None,
             note: PictureNote::default(),
+            video_asked: None,
+            video_refused_seen: None,
             was_flying: false,
             stillness: pose_timer::Stillness::default(),
             gallery_to: 0.0,
@@ -2206,6 +2211,9 @@ fn list_surface(sheet: Sheet) -> Option<Surface> {
 
 /// How long what stopped a 3D picture stays said.
 const NOTE_FOR: Duration = Duration::from_secs(8);
+
+/// A video asked for is refused within this: a start waits up to 10 s to be shown, then for its first frame.
+const VIDEO_ASKED_FOR: Duration = Duration::from_secs(30);
 
 /// Says what stopped a 3D picture when the service says so, which comes numbered: the press itself shows nothing happening, and this is why.
 #[derive(Debug, Default)]

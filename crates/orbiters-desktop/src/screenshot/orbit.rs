@@ -5000,6 +5000,63 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1233-fpv-camera`: "Record 1st person video" beside VRChat's camera, on a screen and in a headset: at rest, recording, while the
+/// camera's own video records, and refused.
+pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::{camera_reposition::Shown, detect};
+    use crate::state::VideoRecState;
+    use orbiters_i18n::tr;
+    use panels::{Action, CameraNow};
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
+    let (w, h) = frame.dimensions();
+    let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+    let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found"))?;
+    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::Es, "es"), (orbiters_i18n::Language::Ja, "ja"), (orbiters_i18n::Language::PtBr, "pt")] {
+        orbiters_i18n::set_language(lang);
+        for desktop in [false, true] {
+            let rest = Facts {
+                recent: recent(),
+                timer: 3,
+                n4n0: true,
+                desktop,
+                vr_close: !desktop,
+                camera: CameraNow { kit: Some(true), reposition: (!desktop).then_some(Shown::Idle), aspect: 16.0 / 9.0, ..Default::default() },
+                ..Default::default()
+            };
+            let video = |first_person: bool| CameraNow { video_state: VideoRecState::Recording, video_first_person: first_person, video_seconds: 78, ..rest.camera.clone() };
+            let refused = (tr("Video not recorded").to_string(), tr("Video recording needs a single running VRChat game.").to_string());
+            for (state, facts) in [
+                ("rest", rest.clone()),
+                ("pointed", Facts { pointed: Some(Action::CameraFirstPerson), ..rest.clone() }),
+                ("recording", Facts { camera: video(true), ..rest.clone() }),
+                ("recording-mic", Facts { pointed: Some(Action::CameraFirstPerson), camera: CameraNow { video_mic: true, ..video(true) }, ..rest.clone() }),
+                ("other", Facts { pointed: Some(Action::CameraFirstPerson), camera: video(false), ..rest.clone() }),
+                ("refused", Facts { note: Some(refused), ..rest.clone() }),
+            ] {
+                let name = format!("b1233-fpv-{}-{state}-{tag}", if desktop { "desktop" } else { "vr" });
+                if !desktop {
+                    camera_state(&name, out, &facts, false)?;
+                    continue;
+                }
+                let mut image = frame.as_raw().clone();
+                for placed in zones::camera_on_screen(panel, vec2(w as f32, h as f32)) {
+                    if (placed.zone.only_while_needed() && !panels::needed(placed.zone, &facts)) || (placed.zone == Zone::CameraCaption && panels::camera_words(&facts).is_none()) {
+                        continue;
+                    }
+                    let hovered = facts.pointed.and_then(|a| panels::items(placed.zone, placed.logical(), &facts).iter().position(|i| i.action == a));
+                    let (pixels, px) = picture(&placed, &facts, hovered, None);
+                    blit(&mut image, w, &pixels, px, placed.rect.min);
+                }
+                let path = out.join(format!("{name}.png"));
+                save_png(&path, &over_ground(&image, w, h))?;
+                println!("{}", path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `--only b1214-fpv-overlay` (batch 1214 item 17): "Show record button in overlay" on: the record button left of Free space
 /// above the Pictures sheet, at rest and recording, on the desktop and in a headset, in English, French and Japanese; and
 /// the top-of-view capsule that says a first-person video records in the headset, at rest and with a laser on it.

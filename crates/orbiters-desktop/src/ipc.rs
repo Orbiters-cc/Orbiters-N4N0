@@ -1960,6 +1960,7 @@ pub(crate) mod tests {
             picture_hidden: true,
             view_restored_until_s: 15,
         };
+        s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s
     }
 

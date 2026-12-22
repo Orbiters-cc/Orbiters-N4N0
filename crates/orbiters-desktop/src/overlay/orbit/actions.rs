@@ -854,7 +854,10 @@ impl Panels {
             // of the view, on a screen by the floating badge.
             // Record starts one, Stop stops the very video it showed: a press never does the other (REC-05).
             Action::RecordView => match snap.video_rec.state {
-                crate::state::VideoRecState::Idle => self.backend.view_video(!self.facts.desktop),
+                crate::state::VideoRecState::Idle => {
+                    self.video_asked = Some(Instant::now());
+                    self.backend.view_video(!self.facts.desktop);
+                }
                 crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording => self.backend.stop_video(snap.video_rec.session),
                 crate::state::VideoRecState::Stopping => out.clicked = false,
             },
@@ -1230,12 +1233,27 @@ impl Panels {
                 }
                 self.camera_dirty();
             }
+            // One video at a time: a press on the other one's button says so, and stops nothing.
+            Action::CameraVideo | Action::CameraFirstPerson if snap.video_rec.state != crate::state::VideoRecState::Idle && snap.video_rec.first_person != (action == Action::CameraFirstPerson) => {
+                let camera = panels::CameraNow { video_state: snap.video_rec.state, video_first_person: snap.video_rec.first_person, ..Default::default() };
+                let why = camera.other_video(action == Action::CameraFirstPerson).unwrap_or_default();
+                self.facts.note = Some((tr("Video not recorded").to_string(), why.to_string()));
+                self.note.until = Some(Instant::now() + NOTE_FOR);
+                self.camera_dirty();
+            }
+            // Beside VRChat's camera (batch 1233), as the button above the pages.
+            Action::CameraFirstPerson => {
+                self.camera_framing_open = false;
+                self.act(Action::RecordView, snap, out);
+                self.camera_dirty();
+            }
             // Quick MP4 video from VRChat's stream camera.
             Action::CameraVideo => {
                 use crate::state::VideoRecState;
                 match snap.video_rec.state {
                     VideoRecState::Idle => {
                         self.camera_framing_open = false;
+                        self.video_asked = Some(Instant::now());
                         self.backend.start_video(!self.facts.desktop, self.facts.sheet == Some(Sheet::All));
                         self.camera_dirty();
                     }

@@ -105,6 +105,8 @@ pub enum Action {
     CameraLinksClose,
     /// Quick normal video recording (.mp4) from VRChat's camera (or desktop window): starts or stops.
     CameraVideo,
+    /// "Record 1st person video" beside VRChat's camera (batch 1233): starts one, or stops it.
+    CameraFirstPerson,
     /// Opens or closes the framing guide picker beside/above VRChat's camera.
     CameraFraming,
     /// Selects a framing guide overlay (or None) over VRChat's camera viewfinder.
@@ -1079,6 +1081,8 @@ pub struct CameraNow {
     /// Quick video recording state (.mp4) and elapsed seconds.
     pub video_session: u64,
     pub video_state: crate::state::VideoRecState,
+    /// The video recording is a 1st person one, not VRChat's camera's.
+    pub video_first_person: bool,
     pub video_seconds: u64,
     pub video_mic: bool,
     pub video_window_mode: bool,
@@ -1130,6 +1134,18 @@ pub enum LineUp {
 }
 
 impl CameraNow {
+    /// The state of the 1st person video, or of VRChat's camera's: one records at a time.
+    pub fn video_of(&self, first_person: bool) -> crate::state::VideoRecState {
+        if self.video_first_person == first_person { self.video_state } else { crate::state::VideoRecState::Idle }
+    }
+
+    /// Why a press on one video's button starts nothing: the other video records.
+    pub fn other_video(&self, first_person: bool) -> Option<&'static str> {
+        (self.video_state != crate::state::VideoRecState::Idle && self.video_first_person != first_person).then(|| {
+            if first_person { tr("VRChat's camera is recording a video. Stop it first.") } else { tr("A 1st person video is recording. Stop it first.") }
+        })
+    }
+
     pub(super) fn can_record(&self) -> bool {
         orbiters_core::here::HERE.video_recording || self.engine_video
     }

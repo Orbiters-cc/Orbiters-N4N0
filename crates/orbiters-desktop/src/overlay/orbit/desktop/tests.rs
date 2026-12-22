@@ -555,7 +555,7 @@ fn with_vrchat_s_camera_open_only_the_column_takes_the_mouse() {
             hit_testing_reads_the_pixels(origin, &stand_in);
             let mut column = vec![Zone::CameraPeople, Zone::CameraWorld, Zone::CameraRecord, Zone::CameraQr, Zone::CameraLinks, Zone::CameraTranslate, Zone::CameraFraming];
             if orbiters_core::here::HERE.video_recording {
-                column.push(Zone::CameraVideo);
+                column.extend([Zone::CameraVideo, Zone::CameraFirstPerson]);
             }
             if !looking {
                 column.extend([Zone::CameraKitDemo, Zone::CameraKitAdd]);

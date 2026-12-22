@@ -592,12 +592,14 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 camera_label(p, rect, tr("Manual 3D pic"), if dim { theme::fg_4() } else { look::label() });
             }
         }
-        Look::CameraVideo => {
+        Look::CameraVideo | Look::CameraFirstPerson => {
             use crate::state::VideoRecState;
             let tint = theme::REC;
-            let state = facts.camera.video_state;
+            let first_person = item.look == Look::CameraFirstPerson;
+            let state = facts.camera.video_of(first_person);
             let live = state != VideoRecState::Idle;
-            let dim = state == VideoRecState::Stopping;
+            let other = facts.camera.other_video(first_person).is_some();
+            let dim = other || state == VideoRecState::Stopping;
             camera_tile_back(p, rect, hovered && !dim, pressed && !dim, live.then_some(tint), dim);
             let top = rect.center().y - 9.0;
             match state {
@@ -619,8 +621,9 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                     camera_label(p, rect, tr("Stopping…"), look::muted());
                 }
                 VideoRecState::Idle => {
-                    widgets::icon(p, pos2(rect.center().x, top), icons::FILM_STRIP, 22.0, theme::mix(tint, Color32::WHITE, 0.2));
-                    camera_label(p, rect, tr("Video"), look::label());
+                    let (icon, name) = if first_person { (icons::VIDEO_CAMERA, tr(camera_cluster::FIRST_PERSON)) } else { (icons::FILM_STRIP, tr("Video")) };
+                    widgets::icon(p, pos2(rect.center().x, top), icon, 22.0, if other { theme::fg_4() } else { theme::mix(tint, Color32::WHITE, 0.2) });
+                    camera_label(p, rect, name, if other { theme::fg_4() } else { look::label() });
                 }
             }
         }

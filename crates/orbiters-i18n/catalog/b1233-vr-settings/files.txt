@@ -1,0 +1,4 @@
+# Batch 1233: VR settings, the page in the window and the sheet in the headset (space calibration, space drag and turn).
+crates/orbiters-desktop/src/vr_space.rs
+crates/orbiters-desktop/src/pages/home/vr_settings.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/space_sheet.rs

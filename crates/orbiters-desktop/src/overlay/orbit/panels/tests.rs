@@ -409,14 +409,14 @@ fn all_tools_offers_only_what_can_work_here() {
     let on = names(&desktop);
     // The tabs would only repeat the large tiles: Enzo, and nowhere else.
     assert!(!items(Zone::SheetBack, vec2(704.0, 445.5), &desktop).iter().any(|i| matches!(i.look, Look::HeadTab { .. })));
-    for absent in ["Call", "Avatar state", "Light", "Fast walk", "Smooth tracking"] {
+    for absent in ["Call", "Avatar state", "Light", "Fast walk", "VR settings"] {
         assert!(!on.contains(&absent), "{absent} on a desktop with none of it");
     }
     for present in ["Worlds in 3D", "YouTube", "Instances", "Now playing", "Media", "Settings"] {
         assert!(on.contains(&present), "{present}");
     }
     let vr = names(&Facts { desktop: false, can_call: true, can_states: true, can_light: true, ..facts() });
-    for present in ["Avatar state", "Light", "Fast walk", "Smooth tracking"] {
+    for present in ["Avatar state", "Light", "Fast walk", "VR settings"] {
         assert!(vr.contains(&present), "{present}");
     }
     // They all fit the page, without overlapping (but the assistant's switch, on Ask N4N0's corner).
@@ -621,7 +621,7 @@ fn one_tab_row_on_every_page() {
     use orbiters_i18n::{in_language, Language};
     let pages: Vec<(Sheet, &str)> = vec![
         (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Media"),
-        (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
+        (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
         (Sheet::Menu, "Avatar state"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
     ];
     let size = Zone::SheetBack.units().size();
@@ -1593,7 +1593,7 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
     // Every sheet, with a name it opens with.
     const EVERY_SHEET: &[(Sheet, &str)] = &[
         (Sheet::All, "All tools"), (Sheet::Pictures, "Media"), (Sheet::Menu, "YouTube"), (Sheet::Worlds, "Worlds in 3D"), (Sheet::Instances, "Instances"),
-        (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "Smooth tracking"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"),
+        (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"),
         (Sheet::Translate, "Translation"), (Sheet::VideoHistory, "History"), (Sheet::AvatarGun, "Avatar gun"), (Sheet::PublicAvatars, "Public Avatars"), (Sheet::Social, "Social"),
         (Sheet::ServiceStatus, "VRChat servers"), (Sheet::Footprint, "Footprint"),
     ];
@@ -1781,11 +1781,14 @@ fn what_each_control_says_is_painted_inside_it_in_every_language() {
                         let texts = painted_texts(page, |p| paint_sheet(p, Sheet::Pictures, &facts, None, None));
                         check(&at(&format!("Media's video {what}")), &controls, &texts, page, &mut failures);
                     }
-                    // Smooth tracking: its rows' names before their sliders, their values after them, one off.
-                    let facts = Facts { desktop, sheet: Some(Sheet::Tracking), sheet_title: "Smooth tracking".into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".into())), ..base.clone() };
-                    let controls = sheet_items(Sheet::Tracking, &facts);
-                    let texts = painted_texts(page, |p| paint_sheet(p, Sheet::Tracking, &facts, None, None));
-                    check(&at("Smooth tracking"), &controls, &texts, page, &mut failures);
+                    // VR settings: its cards, and the smoothing's rows, their names before their sliders, their values after them, one off.
+                    for strengths in [false, true] {
+                        let space = SpaceFacts { strengths, status: crate::vr_space::SpaceStatus { moved: Some((1.4, 30.0)), ..Default::default() }, ..Default::default() };
+                        let facts = Facts { desktop, sheet: Some(Sheet::Tracking), sheet_title: "VR settings".into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".into())), space, ..base.clone() };
+                        let controls = sheet_items(Sheet::Tracking, &facts);
+                        let texts = painted_texts(page, |p| paint_sheet(p, Sheet::Tracking, &facts, None, None));
+                        check(&at(&format!("VR settings, strengths {strengths}")), &controls, &texts, page, &mut failures);
+                    }
                     let facts = Facts { desktop, sheet: Some(Sheet::Results), sheet_title: "YouTube".into(), ..base.clone() };
                     let controls = sheet_items(Sheet::Results, &facts);
                     let texts = painted_texts(page, |p| paint_sheet(p, Sheet::Results, &facts, None, None));

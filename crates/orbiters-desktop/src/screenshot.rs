@@ -91,6 +91,7 @@ mod b1216_issues;
 mod b1216_changelog;
 mod b1217_player_light;
 mod b1227_truth;
+mod b1233_vr_settings;
 mod b1229_measure;
 mod mac_b1221_ui2;
 mod b1227_guide;
@@ -443,6 +444,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1218-tools") {
         return orbit::b1218_tools_shots(&out);
+    }
+    // Batch 1233: VR settings' sheet in every state, in the five languages.
+    if only.as_deref() == Some("b1233-vr-sheet") {
+        return b1233_vr_settings::sheets(&out);
     }
     // Batch 1227 round 5: the calibration guide's card beside the held camera panel, in the motions' poses.
     if only.as_deref() == Some("b1227-guide") {
@@ -3437,6 +3442,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1233_rows::append(&mut scenarios);
     // Batch 1229 (measure): the 3D picture timings' switch beside it, off and on.
     b1229_measure::append(&mut scenarios);
+    // Batch 1233: VR settings, its tile and its page in every state.
+    b1233_vr_settings::append(&mut scenarios);
     // Second Mac pass of 2026-12-21: Home's Close of the session Home started, in its states.
     mac_b1221_ui2::append(&mut scenarios);
     // Batch 1233: a tick put back over SteamVR's lost switch, and a ticked tool that is gone.

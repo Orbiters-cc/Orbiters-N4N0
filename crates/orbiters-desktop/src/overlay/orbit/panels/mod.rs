@@ -48,6 +48,8 @@ mod settings_sheet;
 mod mic_sheet;
 pub use mic_sheet::MicTile;
 use mic_sheet::{draw_mics, mic_items};
+mod space_sheet;
+pub use space_sheet::{SpaceFacts, SpacePick};
 mod tracking_sheet;
 pub use tracking_sheet::{smoothing_at, Smoothed};
 mod translate_sheet;
@@ -935,7 +937,7 @@ fn tile_line(action: Action, facts: &Facts) -> Option<String> {
         // On: lit, and it says how to turn it off (batch 1203: a friend could not tell it was on, nor how to stop it).
         Action::FastWalk if facts.fast_walk => tr("On: press to turn it off"),
         Action::FastWalk => tr("Walk faster than VRChat lets you."),
-        Action::Page(Target::Tracking) => tr("Steadier headset and trackers"),
+        Action::Page(Target::Tracking) => tr("Steadier tracking, your space"),
         Action::Page(Target::Call) if facts.calls_soon => tr(orbiters_n4n0_core::menu::CALLS_SOON),
         Action::Page(Target::Call) => tr("Talk with a friend, anywhere"),
         Action::Page(Target::WorldFeedback) => tr("Like, label, comment"),
@@ -1302,7 +1304,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::PublicAvatars) => tr(public_avatars_sheet::OPEN_WHY),
         Some(Sheet::Social) => tr(social_sheet::OPEN_WHY),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
-        Some(Sheet::Tracking) => tr("Less jitter, a little more lag, in milliseconds."),
+        Some(Sheet::Tracking) => tr("Trackers, headset and space"),
         Some(Sheet::Mics) => tr("Speak: the one that moves is the one hearing you."),
         Some(Sheet::Booster) => tr("Spend what helps your frames. Shows what it really gains."),
         Some(Sheet::Translate) => tr("Signs and chat in your language, where they are."),
@@ -1830,7 +1832,7 @@ pub fn paint_with_items(p: &Painter, zone: Zone, size: Vec2, facts: &Facts, item
         let mut words: String = (' '..='~').chain("…".chars()).collect();
         for (_, _, label) in HEAD_TOOLS { words.push_str(tr_ctx("tile", label)); }
         let mut labels: Vec<&str> = HEAD_TOOLS.iter().map(|t| tr_ctx("tile", t.2)).collect();
-        labels.extend(["Settings", "Smooth tracking", "Microphones", "Boost FPS", "Avatar state", "All tools", "Instances", "Media", "Worlds", "Ask N4N0", "YouTube"].map(sheet_name)); // i18n: not shown (benchmark glyph corpus)
+        labels.extend(["Settings", "VR settings", "Microphones", "Boost FPS", "Avatar state", "All tools", "Instances", "Media", "Worlds", "Ask N4N0", "YouTube"].map(sheet_name)); // i18n: not shown (benchmark glyph corpus)
         for (size, weight) in [(13.5, weight::MEDIUM), (13.5, weight::BOLD), (15.5, weight::SEMIBOLD), (15.5, weight::BOLD), (18.0, weight::SEMIBOLD), (14.5, weight::BOLD), (12.5, weight::MEDIUM), (12.0, weight::SEMIBOLD), (13.5, weight::SEMIBOLD)] {
             let _ = p.layout_no_wrap(words.clone(), look::font(size, weight), Color32::WHITE);
             // Glyph keys also include subpixel shaping bins: allocate each real label at
@@ -2088,7 +2090,9 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     if sheet == Sheet::FreeSpace {
         free_space_sheet::draw_page(p, facts, hover, pressed);
     }
-    if sheet == Sheet::Tracking {
+    if sheet == Sheet::Tracking && !facts.space.strengths {
+        space_sheet::draw_page(p, facts);
+    } else if sheet == Sheet::Tracking {
         draw_tracking(p, facts);
     }
     if sheet == Sheet::Booster {

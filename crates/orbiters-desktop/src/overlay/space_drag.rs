@@ -1,0 +1,811 @@
+//! Space drag and turn (batch 1233): the room grabbed with a hand and pulled, or with both and turned like a wheel, so that a
+//! person reaches a shelf, climbs, or lies down where their avatar should be.
+//!
+//! It moves the play space as Fast walk's lesser way does ([`PlaySpace`]): the working copy of SteamVR's chaperone setup,
+//! previewed and never saved, the walls staying on the room's walls. So nothing of it outlives this process, and SteamVR's own
+//! setup is always there to go back to: **Put my space back**, the switch turned off, a recenter or the overlay's end all do.
+//!
+//! What the hand holds stays in the hand: a grab keeps the point of the world the hand was at under the hand, worked out from
+//! where the grab began, never added up from frame to frame, so nothing drifts. Both hands keep the two points under them as
+//! far as a level room can: the room is moved and turned about the vertical, never tilted.
+//!
+//! Another application that shows a play space of its own meanwhile (OVR Advanced Settings' drag, a recenter) wins: the grab
+//! is let go. A room that does not follow the hands is said so ([`Stuck`]): a gesture that does nothing without a word is not
+//! told from a wrong one. Fast walk, for which a drag is such an application, waits and goes on from where the drag left the room.
+
+use super::floating::space::{compose, inverse};
+use super::walk::{same_place, PlaySpace, PlaySpaceEvent, Setup};
+use crate::vr_space::Stuck;
+use orbiters_openvr::Matrix34;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// Two presses this close are one gesture: as Windows has it for a mouse. A squeeze is no quicker than a click, and one held
+/// longer than this (an object kept in VRChat) is never the first of two.
+const TWICE: Duration = Duration::from_millis(500);
+/// A hand moves this far before the room follows: a grip pressed twice by mistake moves nothing.
+const BEGINS_AT: f32 = 0.03;
+/// The same for a turn, in radians.
+const TURNS_AT: f32 = 0.05;
+/// The room goes no further than this from where it was: past it something is wrong, or the person is lost.
+const FURTHEST: f32 = 30.0;
+/// Hands closer than this, seen from above, say nothing of which way they turn.
+const HANDS_APART: f32 = 0.12;
+/// What was shown may be what everyone sees this late.
+const SHOWN_LATE: Duration = Duration::from_secs(1);
+/// The hands went this far (metres, radians) for this long and the room did not: it is not going to.
+const PULLED: f32 = 0.12;
+const PULLED_TURN: f32 = 0.25;
+const PULLED_FOR: Duration = Duration::from_millis(400);
+/// How long the headset says so.
+const SAID_FOR: Duration = Duration::from_secs(6);
+
+/// One hand's buttons now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Buttons {
+    /// Bound to "press twice and hold".
+    pub twice: bool,
+    /// Bound to "hold".
+    pub drag: bool,
+    pub turn: bool,
+}
+
+/// Everything a turn needs to know.
+#[derive(Clone, Copy, Debug)]
+pub struct Moment {
+    pub on: bool,
+    /// Our menus or the dashboard have the hands.
+    pub blocked: [bool; 2],
+    pub buttons: [Buttons; 2],
+    /// The hands and the headset in the raw tracking space.
+    pub hands: [Option<Matrix34>; 2],
+    pub head: Option<Matrix34>,
+}
+
+/// A press, let go, and a press held.
+#[derive(Clone, Copy, Debug, Default)]
+struct Twice {
+    down: bool,
+    first: Option<Instant>,
+    held: bool,
+}
+
+impl Twice {
+    fn step(&mut self, down: bool, now: Instant) -> bool {
+        if down && !self.down {
+            self.held = self.first.is_some_and(|t| now.saturating_duration_since(t) <= TWICE);
+            self.first = if self.held { None } else { Some(now) };
+        }
+        self.down = down;
+        self.held &= down;
+        self.held
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    One(usize),
+    Both,
+    Turn(usize),
+}
+
+struct Grab {
+    how: How,
+    /// The play space as the grab began.
+    from: Setup,
+    /// The hands then, in that standing universe.
+    hands: [Option<Matrix34>; 2],
+    head: [f32; 3],
+    moving: bool,
+}
+
+/// Hands that pull, and the room everyone saw as they began.
+struct Pull {
+    grab: Grab,
+    far: Option<Instant>,
+    /// The room followed, or was said not to.
+    settled: bool,
+}
+
+pub struct SpaceDrag {
+    twice: [Twice; 2],
+    grab: Option<Grab>,
+    /// The hands must let go before they grab again.
+    let_go: bool,
+    /// The play space before any drag, while one is in effect.
+    home: Option<Setup>,
+    /// The play space as last shown.
+    at: Option<Setup>,
+    shown: VecDeque<(Instant, Matrix34)>,
+    /// What everyone sees was seen to follow what is shown here: only then does a difference mean another application.
+    follows: bool,
+    moved: Option<(f32, f32)>,
+    said: Option<Option<(f32, f32)>>,
+    looked: Option<Instant>,
+    pull: Option<Pull>,
+    /// The last pull moved nothing, and since when that is said.
+    stuck: Option<(Stuck, Instant)>,
+}
+
+impl Default for SpaceDrag {
+    fn default() -> Self {
+        Self { twice: Default::default(), grab: None, let_go: false, home: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
+    }
+}
+
+fn at(m: &Matrix34) -> [f32; 3] {
+    [m.m[0][3], m.m[1][3], m.m[2][3]]
+}
+
+fn apply(m: &Matrix34, p: [f32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|r| m.m[r][0] * p[0] + m.m[r][1] * p[1] + m.m[r][2] * p[2] + m.m[r][3])
+}
+
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+}
+
+/// A turn of `angle` about the vertical that brings `from` to `to`.
+fn level(angle: f32, from: [f32; 3], to: [f32; 3]) -> Matrix34 {
+    let (s, c) = angle.sin_cos();
+    let turned = [c * from[0] + s * from[2], from[1], -s * from[0] + c * from[2]];
+    Matrix34 { m: [[c, 0.0, s, to[0] - turned[0]], [0.0, 1.0, 0.0, to[1] - turned[1]], [-s, 0.0, c, to[2] - turned[2]]] }
+}
+
+/// The turn about the vertical from one horizontal direction to another; `None` where either is too short to tell.
+fn turn_between(a: [f32; 3], b: [f32; 3], least: f32) -> Option<f32> {
+    let long = |v: [f32; 3]| (v[0] * v[0] + v[2] * v[2]).sqrt();
+    (long(a) >= least && long(b) >= least).then(|| (a[2] * b[0] - a[0] * b[2]).atan2(a[0] * b[0] + a[2] * b[2]))
+}
+
+impl Grab {
+    /// Where the standing universe goes for the hands as they are now; `None` where they cannot tell.
+    fn target(&self, hands: [Option<Matrix34>; 2]) -> Option<(Matrix34, bool)> {
+        let (to, metres, radians) = self.goes(hands)?;
+        Some((to, metres >= BEGINS_AT || radians >= TURNS_AT))
+    }
+
+    /// The same, with how far the hands ask it to go: metres and radians.
+    fn goes(&self, hands: [Option<Matrix34>; 2]) -> Option<(Matrix34, f32, f32)> {
+        let back = inverse(&self.from.standing);
+        let now = hands.map(|h| h.map(|h| compose(&back, &h)));
+        let (step, metres, radians) = match self.how {
+            How::One(h) => {
+                let (was, is) = (at(&self.hands[h]?), at(&now[h]?));
+                (level(0.0, was, is), apart(was, is), 0.0)
+            }
+            How::Both => {
+                let (was, is) = ([at(&self.hands[0]?), at(&self.hands[1]?)], [at(&now[0]?), at(&now[1]?)]);
+                let across = |p: [[f32; 3]; 2]| [p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2]];
+                let middle = |p: [[f32; 3]; 2]| [0, 1, 2].map(|i| (p[0][i] + p[1][i]) * 0.5);
+                let angle = turn_between(across(was), across(is), HANDS_APART)?;
+                (level(angle, middle(was), middle(is)), apart(middle(was), middle(is)), angle.abs())
+            }
+            How::Turn(h) => {
+                let ahead = |m: &Matrix34| [-m.m[0][2], -m.m[1][2], -m.m[2][2]];
+                // A hand that points nearly up or down has no heading.
+                let angle = turn_between(ahead(&self.hands[h]?), ahead(&now[h]?), 0.3)?;
+                (level(angle, self.head, self.head), 0.0, angle.abs())
+            }
+        };
+        Some((compose(&self.from.standing, &step), metres, radians))
+    }
+}
+
+impl SpaceDrag {
+    /// One turn. Returns whether the room moved (the next frame is wanted at once).
+    pub fn update(&mut self, play: &mut dyn PlaySpace, m: &Moment, now: Instant) -> bool {
+        if !m.on {
+            self.twice = Default::default();
+            self.grab = None;
+            self.pull = None;
+            self.stuck = None;
+            if self.home.is_some() {
+                self.put_back(play);
+            }
+            return false;
+        }
+        let wants: [(bool, bool); 2] = std::array::from_fn(|h| {
+            let twice = self.twice[h].step(m.buttons[h].twice, now);
+            let free = !m.blocked[h] && m.hands[h].is_some();
+            (free && (twice || m.buttons[h].drag), free && m.buttons[h].turn)
+        });
+        let how = match wants {
+            [(true, _), (true, _)] => Some(How::Both),
+            [(true, _), _] => Some(How::One(0)),
+            [_, (true, _)] => Some(How::One(1)),
+            [(_, true), _] => Some(How::Turn(0)),
+            [_, (_, true)] => Some(How::Turn(1)),
+            _ => None,
+        };
+        let Some(how) = how else {
+            self.let_go = false;
+            self.grab = None;
+            self.pull = None;
+            self.look_after(play, now);
+            return false;
+        };
+        if self.let_go && self.pull.is_none() {
+            return false;
+        }
+        let live = play.live_standing();
+        if let Some(live) = &live {
+            self.watch(how, m, live, now);
+        }
+        if self.let_go {
+            return false;
+        }
+        let Some(live) = live else {
+            // The headset is not tracked: nothing here can be right.
+            self.drop_grab();
+            return false;
+        };
+        if self.taken(&live) {
+            self.forget();
+            self.drop_grab();
+            return false;
+        }
+        if self.grab.as_ref().is_none_or(|g| g.how != how) {
+            self.grab = self.begin(play, how, m, &live, now);
+            if self.grab.is_none() {
+                self.drop_grab();
+            }
+            return false;
+        }
+        let grab = self.grab.as_mut().expect("just checked");
+        let Some((target, enough)) = grab.target(m.hands) else { return false };
+        if !grab.moving {
+            if !enough {
+                return false;
+            }
+            // From here, without a jump of the distance it took to begin.
+            let from = grab.from.clone();
+            let head = grab.head;
+            let back = inverse(&from.standing);
+            *grab = Grab { how, hands: m.hands.map(|h| h.map(|h| compose(&back, &h))), from, head, moving: true };
+            return true;
+        }
+        let next = grab.from.at_live(&target);
+        let home = self.home.get_or_insert_with(|| grab.from.clone());
+        if !next.standing.m.as_flattened().iter().all(|x| x.is_finite()) || apart(at(&home.standing), at(&next.standing)) > FURTHEST {
+            return false;
+        }
+        play.write(&next);
+        play.show();
+        self.shown.push_back((now, next.standing));
+        while self.shown.len() > 2 && self.shown.front().is_some_and(|(t, _)| now.saturating_duration_since(*t) > SHOWN_LATE) {
+            self.shown.pop_front();
+        }
+        self.at = Some(next);
+        self.measure(m.head);
+        true
+    }
+
+    /// Once a second while the room is moved and no hand holds it: SteamVR's own setup shown again by someone else means that
+    /// there is nothing left to put back.
+    fn look_after(&mut self, play: &mut dyn PlaySpace, now: Instant) {
+        let (Some(home), Some(at)) = (&self.home, &self.at) else { return };
+        if !self.follows || self.looked.is_some_and(|t| now.saturating_duration_since(t) < SHOWN_LATE) {
+            return;
+        }
+        self.looked = Some(now);
+        if !same_place(&home.standing, &at.standing) && play.live_standing().is_some_and(|live| same_place(&live, &home.standing)) {
+            self.forget();
+        }
+    }
+
+    fn drop_grab(&mut self) {
+        self.grab = None;
+        self.let_go = true;
+    }
+
+    fn begin(&mut self, play: &mut dyn PlaySpace, how: How, m: &Moment, live: &Matrix34, now: Instant) -> Option<Grab> {
+        play.revert();
+        // Without a room set up for this headset SteamVR has no setup to give: the one everyone sees now does as well.
+        let from = play.read().filter(Setup::valid).unwrap_or_else(|| Setup { standing: *live, seated: None, bounds: Vec::new() });
+        if !from.valid() {
+            return None;
+        }
+        // As everyone sees it now, a preview of whoever's included; what was just shown here, where that is a frame late.
+        let last = self.shown.back().filter(|(t, _)| now.saturating_duration_since(*t) <= SHOWN_LATE && self.near_shown(live)).map(|(_, s)| *s);
+        let from = from.at_live(&last.unwrap_or(*live));
+        let back = inverse(&from.standing);
+        self.shown.clear();
+        self.shown.push_back((now, from.standing));
+        Some(Grab { how, hands: m.hands.map(|h| h.map(|h| compose(&back, &h))), head: apply(&back, at(&m.head?)), from, moving: false })
+    }
+
+    /// Whether the room goes along with hands that pull.
+    fn watch(&mut self, how: How, m: &Moment, live: &Matrix34, now: Instant) {
+        if self.pull.as_ref().is_none_or(|p| p.grab.how != how) {
+            let back = inverse(live);
+            let from = Setup { standing: *live, seated: None, bounds: Vec::new() };
+            let head = m.head.map_or([0.0; 3], |h| apply(&back, at(&h)));
+            self.pull = Some(Pull { grab: Grab { how, from, hands: m.hands.map(|h| h.map(|h| compose(&back, &h))), head, moving: false }, far: None, settled: false });
+            return;
+        }
+        let pull = self.pull.as_mut().expect("just made");
+        if pull.settled {
+            return;
+        }
+        if !same_place(live, &pull.grab.from.standing) {
+            pull.settled = true;
+            self.stuck = None;
+            return;
+        }
+        if !pull.grab.goes(m.hands).is_some_and(|(_, metres, radians)| metres >= PULLED || radians >= PULLED_TURN) {
+            pull.far = None;
+        } else if now.saturating_duration_since(*pull.far.get_or_insert(now)) >= PULLED_FOR {
+            pull.settled = true;
+            let edge = self.home.as_ref().is_some_and(|home| apart(at(&home.standing), at(live)) > FURTHEST - 1.0);
+            self.stuck = Some((if edge { Stuck::Far } else { Stuck::Refused }, now));
+        }
+    }
+
+    /// The last pull moved nothing, and why.
+    pub fn stuck(&self) -> Option<Stuck> {
+        self.stuck.map(|(stuck, _)| stuck)
+    }
+
+    /// The same, while the headset is to say it.
+    pub fn says(&self, now: Instant) -> Option<Stuck> {
+        self.stuck.filter(|(_, at)| now.saturating_duration_since(*at) < SAID_FOR).map(|(stuck, _)| stuck)
+    }
+
+    /// Another application's play space is the one everyone sees.
+    fn taken(&mut self, live: &Matrix34) -> bool {
+        let Some(grab) = self.grab.as_ref().filter(|g| g.moving) else { return false };
+        if self.shown.is_empty() || (same_place(live, &grab.from.standing) && !self.follows) {
+            return false;
+        }
+        if self.near_shown(live) {
+            self.follows = true;
+            return false;
+        }
+        self.follows
+    }
+
+    /// What everyone sees is one of the places shown lately, or between two of them.
+    fn near_shown(&self, live: &Matrix34) -> bool {
+        self.shown.iter().any(|(_, s)| same_place(live, s))
+            || self.shown.iter().zip(self.shown.iter().skip(1)).any(|((_, a), (_, b))| {
+                let (a, b, l) = (at(a), at(b), at(live));
+                apart(a, l) + apart(l, b) <= apart(a, b) + 0.03
+            })
+    }
+
+    fn measure(&mut self, head: Option<Matrix34>) {
+        let (Some(home), Some(at_now), Some(head)) = (&self.home, &self.at, head) else { return };
+        // Where the headset is in the room everyone sees, and where it would be had nothing moved.
+        let here = apply(&inverse(&at_now.standing), at(&head));
+        let there = apply(&inverse(&home.standing), at(&head));
+        let turn = compose(&inverse(&home.standing), &at_now.standing);
+        self.moved = Some((apart(here, there), turn.m[0][2].atan2(turn.m[0][0]).to_degrees()));
+    }
+
+    /// The room where it was before any drag, at once.
+    pub fn put_back(&mut self, play: &mut dyn PlaySpace) {
+        self.drop_grab();
+        self.pull = None;
+        self.stuck = None;
+        let Some(home) = self.home.take() else { return };
+        self.forget();
+        // SteamVR's own setup, as nothing here was ever saved; and what another application showed over it, if that is what was there.
+        play.hide();
+        play.revert();
+        // (No setup to read is how it was: hiding ours is all there is to do.)
+        if play.read().is_some_and(|saved| !same_place(&saved.standing, &home.standing)) {
+            play.write(&home);
+            play.show();
+        }
+    }
+
+    fn forget(&mut self) {
+        self.home = None;
+        self.at = None;
+        self.moved = None;
+        self.shown.clear();
+    }
+
+    /// A recenter, a room setup or another room: the person's new play space is the one to have.
+    pub fn play_space_event(&mut self, play: &mut dyn PlaySpace, event: PlaySpaceEvent) {
+        let theirs = match event {
+            PlaySpaceEvent::StandingReset | PlaySpaceEvent::RoomSetupStarting | PlaySpaceEvent::SetupCommitted => true,
+            PlaySpaceEvent::UniverseChanged { from, to } => from != to,
+            PlaySpaceEvent::SeatedReset | PlaySpaceEvent::FlushCache => false,
+        };
+        if theirs {
+            self.stuck = None;
+        }
+        if theirs && self.home.is_some() {
+            self.forget();
+            self.drop_grab();
+            play.hide();
+        }
+    }
+
+    /// The overlay goes: nothing of the drag stays.
+    pub fn end(&mut self, play: &mut dyn PlaySpace) {
+        self.put_back(play);
+    }
+
+    /// How far the room is from where it was, when that changed enough to be said again.
+    pub fn moved_changed(&mut self) -> Option<Option<(f32, f32)>> {
+        // Not while it is being pulled: a surface that shows it would be made again at every frame.
+        if self.grab.as_ref().is_some_and(|g| g.moving) && self.said.is_some() {
+            return None;
+        }
+        let now = self.moved.filter(|(m, d)| *m >= 0.05 || d.abs() >= 1.0).map(|(m, d)| ((m * 10.0).round() / 10.0, d.round()));
+        // Dragged back by hand to where it was is still a play space of ours: Put back stays, saying nothing moved.
+        let now = now.or(self.home.is_some().then_some((0.0, 0.0)));
+        (self.said != Some(now)).then(|| {
+            self.said = Some(now);
+            now
+        })
+    }
+
+    /// Something of it is in effect, or was asked for.
+    pub fn active(&self) -> bool {
+        self.home.is_some() || self.grab.is_some() || self.stuck.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbiters_openvr::chaperone::Quad;
+
+    /// SteamVR's chaperone as one application sees it, the headset still in the room.
+    #[derive(Default)]
+    struct Room {
+        saved: Setup,
+        working: Setup,
+        preview: Option<Setup>,
+        lost: bool,
+        /// Never set up: SteamVR has no setup to give.
+        bare: bool,
+        /// SteamVR shows no preview.
+        deaf: bool,
+    }
+
+    impl Room {
+        fn new() -> Self {
+            let mut saved = Setup { standing: level(0.4, [0.0; 3], [1.0, 0.2, -2.0]), seated: None, bounds: vec![Quad { corners: [[1.0, 0.0, 1.0], [1.0, 2.0, 1.0], [1.0, 2.0, -1.0], [1.0, 0.0, -1.0]] }] };
+            saved.seated = Some(saved.standing);
+            Self { working: saved.clone(), saved, ..Default::default() }
+        }
+        fn live(&self) -> &Setup {
+            self.preview.as_ref().unwrap_or(&self.saved)
+        }
+        /// A wall's first corner in the raw space.
+        fn wall(&self) -> [f32; 3] {
+            apply(&self.live().standing, self.live().bounds[0].corners[0])
+        }
+    }
+
+    impl PlaySpace for Room {
+        fn revert(&mut self) {
+            self.working = self.live().clone();
+        }
+        fn read(&mut self) -> Option<Setup> {
+            (!self.bare || self.preview.is_some()).then(|| self.working.clone())
+        }
+        fn write(&mut self, setup: &Setup) {
+            self.working = setup.clone();
+        }
+        fn show(&mut self) {
+            if !self.deaf {
+                self.preview = Some(self.working.clone());
+            }
+        }
+        fn hide(&mut self) {
+            self.preview = None;
+        }
+        fn live_standing(&mut self) -> Option<Matrix34> {
+            (!self.lost).then_some(self.live().standing)
+        }
+    }
+
+    struct Person {
+        room: Room,
+        drag: SpaceDrag,
+        now: Instant,
+        m: Moment,
+    }
+
+    impl Person {
+        fn new() -> Self {
+            let hand = |x: f32| Some(level(0.3, [0.0; 3], [x, 1.2, -0.4]));
+            let m = Moment { on: true, blocked: [false; 2], buttons: Default::default(), hands: [hand(-0.3), hand(0.3)], head: Some(level(0.0, [0.0; 3], [0.0, 1.7, 0.0])) };
+            Self { room: Room::new(), drag: SpaceDrag::default(), now: Instant::now(), m }
+        }
+        fn turn(&mut self) -> bool {
+            self.now += Duration::from_millis(11);
+            self.drag.update(&mut self.room, &self.m, self.now)
+        }
+        fn turns(&mut self, n: usize) {
+            (0..n).for_each(|_| drop(self.turn()));
+        }
+        fn twice(&mut self, h: usize) {
+            for down in [true, false, true] {
+                self.m.buttons[h].twice = down;
+                self.turns(6);
+            }
+        }
+        fn pull(&mut self, h: usize, by: [f32; 3]) {
+            for _ in 0..40 {
+                let hand = self.m.hands[h].as_mut().unwrap();
+                (0..3).for_each(|i| hand.m[i][3] += by[i] / 40.0);
+                self.turn();
+            }
+        }
+        /// Where a hand is in the world everyone sees.
+        fn seen(&self, h: usize) -> [f32; 3] {
+            apply(&inverse(&self.room.live().standing), at(&self.m.hands[h].unwrap()))
+        }
+    }
+
+    #[test]
+    fn the_point_held_stays_in_the_hand_and_the_walls_in_the_room() {
+        let mut p = Person::new();
+        p.twice(0);
+        let (held, wall) = (p.seen(0), p.room.wall());
+        p.pull(0, [0.5, 0.3, -0.2]);
+        // All but the three centimetres it takes to begin, and never the height of a jump.
+        assert!(apart(held, p.seen(0)) < 0.05, "{held:?} {:?}", p.seen(0));
+        assert!(apart(wall, p.room.wall()) < 1e-3);
+        assert!(apart(at(&p.room.saved.standing), at(&p.room.live().standing)) > 0.5);
+        assert_eq!(p.room.saved, Room::new().saved, "nothing is ever saved");
+        // Let go, it stays; grabbed again, it goes on from there.
+        p.m.buttons[0].twice = false;
+        p.turns(40);
+        let left = p.room.live().standing;
+        p.pull(0, [0.4, 0.0, 0.0]);
+        assert_eq!(left, p.room.live().standing);
+        p.twice(0);
+        let held = p.seen(0);
+        p.pull(0, [0.0, -0.5, 0.0]);
+        assert!(apart(held, p.seen(0)) < 0.05);
+        assert_eq!(p.drag.moved_changed().map(|_| ()), Some(()));
+    }
+
+    /// Squeezed twice at an unhurried hand's pace.
+    #[test]
+    fn a_slow_double_press_counts() {
+        let mut p = Person::new();
+        for down in [true, false, true] {
+            p.m.buttons[0].twice = down;
+            p.turns(20);
+        }
+        p.pull(0, [0.4, 0.0, 0.0]);
+        assert!(p.room.preview.is_some());
+    }
+
+    #[test]
+    fn a_single_press_and_a_still_double_press_move_nothing() {
+        let mut p = Person::new();
+        p.m.buttons[0].twice = true;
+        p.turns(4);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        assert!(p.room.preview.is_none(), "a grip held as VRChat's own grab");
+        p.m.buttons[0].twice = false;
+        p.turns(60);
+        p.twice(0);
+        p.turns(200);
+        assert!(p.room.preview.is_none(), "nothing pulled");
+    }
+
+    /// VRChat holds an object while grip is held: keeping it, letting it go and taking it again never move the room, whatever the
+    /// hand does meanwhile.
+    #[test]
+    fn a_grip_that_holds_an_object_never_drags() {
+        let mut p = Person::new();
+        for _ in 0..3 {
+            // Held for most of a second, let go for a moment, taken again.
+            p.m.buttons[0].twice = true;
+            p.turns(50);
+            p.pull(0, [0.3, 0.2, 0.0]);
+            p.m.buttons[0].twice = false;
+            p.turns(4);
+        }
+        p.m.buttons[0].twice = true;
+        p.pull(0, [0.3, 0.0, 0.3]);
+        assert!(p.room.preview.is_none(), "nothing was moved");
+    }
+
+    #[test]
+    fn both_hands_turn_the_room_about_them_and_never_tilt_it() {
+        let mut p = Person::new();
+        p.twice(0);
+        p.twice(1);
+        let (was, wall) = ([p.seen(0), p.seen(1)], p.room.wall());
+        let start = p.m.hands.map(Option::unwrap);
+        for i in 1..=60 {
+            // As hands move, a little each frame: what it takes to begin is not followed.
+            let gone = 0.1 * i as f32 / 60.0;
+            let step = level(i as f32 * 0.02, [0.0, 0.0, -0.4], [gone, gone, -0.4]);
+            p.m.hands = start.map(|h| Some(compose(&step, &h)));
+            // The right hand a little higher than a level turn has it.
+            p.m.hands[1].as_mut().unwrap().m[1][3] += 0.03 * i as f32 / 60.0;
+            p.turn();
+        }
+        for (h, was) in was.into_iter().enumerate() {
+            assert!(apart(was, p.seen(h)) < 0.08, "{was:?} {:?}", p.seen(h));
+        }
+        let up = [0, 1, 2].map(|r| p.room.live().standing.m[r][1]);
+        assert!((up[1] - 1.0).abs() < 1e-5, "level: {up:?}");
+        assert!(apart(wall, p.room.wall()) < 1e-3);
+        p.m.buttons = Default::default();
+        p.turn();
+        let (_, degrees) = p.drag.moved_changed().unwrap().unwrap();
+        assert!((degrees.abs() - 1.15f32.to_degrees()).abs() < 4.0, "{degrees}");
+    }
+
+    #[test]
+    fn put_back_the_switch_and_the_end_all_bring_the_room_back() {
+        for way in 0..3 {
+            let mut p = Person::new();
+            p.twice(0);
+            p.pull(0, [0.5, 0.0, 0.0]);
+            assert!(p.room.preview.is_some());
+            match way {
+                0 => p.drag.put_back(&mut p.room),
+                1 => {
+                    p.m.on = false;
+                    p.turn();
+                }
+                _ => p.drag.end(&mut p.room),
+            }
+            assert_eq!(*p.room.live(), p.room.saved);
+            // The hand that still holds takes nothing until it lets go.
+            p.m.on = true;
+            p.pull(0, [0.5, 0.0, 0.0]);
+            assert_eq!(*p.room.live(), p.room.saved);
+            assert_eq!(p.drag.moved_changed(), Some(None));
+        }
+    }
+
+    #[test]
+    fn a_recenter_keeps_the_persons_new_place() {
+        let mut p = Person::new();
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.room.saved.standing = level(1.0, [0.0; 3], [0.0; 3]);
+        p.drag.play_space_event(&mut p.room, PlaySpaceEvent::StandingReset);
+        assert_eq!(p.room.live().standing, p.room.saved.standing);
+        p.turns(3);
+        assert_eq!(p.room.live().standing, p.room.saved.standing);
+    }
+
+    #[test]
+    fn another_applications_show_ends_the_grab_and_is_left_alone() {
+        let mut p = Person::new();
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        let theirs = Setup { standing: level(0.0, [0.0; 3], [4.0, 0.0, 4.0]), ..p.room.saved.clone() };
+        p.room.preview = Some(theirs.clone());
+        p.pull(0, [0.5, 0.0, 0.0]);
+        assert_eq!(*p.room.live(), theirs);
+    }
+
+    #[test]
+    fn a_lost_headset_or_hand_and_our_own_menus_let_go() {
+        for way in 0..3 {
+            let mut p = Person::new();
+            p.twice(0);
+            p.pull(0, [0.3, 0.0, 0.0]);
+            let left = p.room.live().standing;
+            match way {
+                0 => p.room.lost = true,
+                1 => p.m.blocked[0] = true,
+                _ => p.m.hands[0] = None,
+            }
+            p.turns(3);
+            p.room.lost = false;
+            p.m.blocked[0] = false;
+            p.m.hands[0] = Some(level(0.0, [0.0; 3], [3.0, 1.0, 3.0]));
+            p.turns(3);
+            assert!(apart(at(&left), at(&p.room.live().standing)) < 0.05, "no jump to where the hand came back ({way})");
+        }
+    }
+
+    #[test]
+    fn one_hand_bound_to_turn_turns_about_the_head() {
+        let mut p = Person::new();
+        let head = apply(&inverse(&p.room.live().standing), at(&p.m.head.unwrap()));
+        p.m.buttons[1].turn = true;
+        p.turn();
+        let start = p.m.hands[1].unwrap();
+        for i in 1..=50 {
+            p.m.hands[1] = Some(compose(&level(i as f32 * 0.02, [0.3, 1.2, -0.4], [0.3, 1.2, -0.4]), &start));
+            p.turn();
+        }
+        let after = apply(&inverse(&p.room.live().standing), at(&p.m.head.unwrap()));
+        assert!(apart(head, after) < 1e-3, "{head:?} {after:?}");
+        assert!((p.drag.moved.unwrap().1.abs() - (1.0f32 - TURNS_AT).to_degrees()).abs() < 3.0);
+    }
+
+    #[test]
+    fn a_room_someone_else_put_back_has_nothing_left_to_put_back() {
+        let mut p = Person::new();
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.m.buttons = Default::default();
+        p.room.preview = None;
+        p.turns(200);
+        assert_eq!(p.drag.moved_changed(), Some(None));
+    }
+
+    #[test]
+    fn a_headset_without_a_room_drags_all_the_same() {
+        let mut p = Person::new();
+        p.room.bare = true;
+        p.twice(0);
+        let held = p.seen(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        assert!(p.room.preview.is_some() && apart(held, p.seen(0)) < 0.05);
+        assert_eq!(p.drag.stuck(), None);
+        p.drag.put_back(&mut p.room);
+        assert!(p.room.preview.is_none(), "nothing of it stays");
+    }
+
+    /// Pressed twice, held and pulled, and nothing moves: it is said, once per pull, until a pull moves the room.
+    #[test]
+    fn a_room_that_does_not_follow_is_said_so() {
+        for both in [false, true] {
+            let mut p = Person::new();
+            p.room.deaf = true;
+            p.twice(0);
+            if both {
+                p.twice(1);
+            }
+            p.turns(200);
+            assert_eq!(p.drag.stuck(), None, "held still: nothing was asked");
+            p.pull(0, [0.4, 0.0, 0.0]);
+            p.turns(40);
+            assert_eq!(p.drag.stuck(), Some(Stuck::Refused));
+            assert_eq!(p.drag.says(p.now), Some(Stuck::Refused));
+            p.turns(700);
+            assert_eq!(p.drag.says(p.now), None, "the view is free again");
+            assert_eq!(p.drag.stuck(), Some(Stuck::Refused), "the page still says it");
+            // Set up: the next pull moves the room and nothing is left to say.
+            p.m.buttons = Default::default();
+            p.turns(40);
+            p.room.deaf = false;
+            p.twice(0);
+            p.pull(0, [0.4, 0.0, 0.0]);
+            assert_eq!(p.drag.stuck(), None);
+        }
+    }
+
+    #[test]
+    fn nothing_is_said_of_a_drag_that_works_or_was_stopped() {
+        let mut p = Person::new();
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.turns(100);
+        p.drag.put_back(&mut p.room);
+        // The hand still holds and goes on: it was put back on purpose.
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.turns(100);
+        assert_eq!(p.drag.stuck(), None);
+    }
+
+    #[test]
+    fn it_never_goes_out_of_reach() {
+        let mut p = Person::new();
+        p.m.buttons[0].drag = true;
+        p.turn();
+        for _ in 0..20 {
+            p.pull(0, [4.0, 0.0, 0.0]);
+        }
+        assert!(apart(at(&p.room.saved.standing), at(&p.room.live().standing)) <= FURTHEST);
+        p.m.buttons[0].drag = false;
+        p.turns(2);
+        p.m.buttons[0].drag = true;
+        p.turns(2);
+        p.pull(0, [4.0, 0.0, 0.0]);
+        p.turns(60);
+        assert_eq!(p.drag.stuck(), Some(Stuck::Far));
+    }
+}

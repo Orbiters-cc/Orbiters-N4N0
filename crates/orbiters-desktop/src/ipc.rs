@@ -644,6 +644,14 @@ pub enum ToService {
     WalkPath {
         path: crate::state::WalkPath,
     },
+    /// The space calibration and the space drag now, from the overlay.
+    VrSpace {
+        status: crate::vr_space::SpaceStatus,
+    },
+    /// What a surface asks of them: the overlay finds it in the snapshot.
+    VrSpaceAsk {
+        ask: crate::vr_space::Ask,
+    },
     /// The overlay changed the walk boost's strength (also sent to the avatar's `N4N0/WalkBoost`).
     WalkBoost {
         strength: f32,

@@ -205,6 +205,9 @@ pub enum Look {
     PlayingLink { copy: bool },
     /// The head's way back.
     HeadBack,
+    /// VR settings: a button, or a switch ([`space_sheet`]).
+    SpaceButton { icon: &'static str, label: &'static str, main: bool },
+    SpaceSwitch(bool),
     /// A smoothing slider.
     SmoothingBar(Smoothed),
     /// A stop of the FPS booster's slider.
@@ -822,7 +825,7 @@ pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static 
     }
     if !facts.desktop {
         small.push((Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk")));
-        small.push((Action::Page(Target::Tracking), icons::VIRTUAL_REALITY, tr("Smooth tracking")));
+        small.push((Action::Page(Target::Tracking), icons::VIRTUAL_REALITY, tr(crate::vr_space::TITLE)));
     }
     small.push((Action::Page(Target::WorldFeedback), icons::HEART, tr("World feedback")));
     // No QR code here (REQUEST15 item 2): reading one needs VRChat's camera open already, so it is a tile beside the camera, and only there.
@@ -1485,7 +1488,8 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             out
         }
         Sheet::Settings => settings_items(facts),
-        Sheet::Tracking => tracking_items(facts),
+        Sheet::Tracking if facts.space.strengths => tracking_items(facts),
+        Sheet::Tracking => space_sheet::items(facts),
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),
         Sheet::Translate => translate_items(facts),

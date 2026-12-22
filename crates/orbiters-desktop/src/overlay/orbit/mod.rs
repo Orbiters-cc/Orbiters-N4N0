@@ -316,6 +316,8 @@ pub struct Panels {
     smoothing_held: Option<(panels::Smoothed, u16)>,
     /// The FPS booster's sheet: its Details page, its one question, and the stop a press is held on.
     booster_details: bool,
+    /// VR settings' sheet shows its smoothing sliders.
+    space_strengths: bool,
     booster_asking: bool,
     booster_held: Option<orbiters_booster::Level>,
     /// The wheel's keys show.
@@ -757,6 +759,7 @@ impl Panels {
             keep_pose_held: None,
             smoothing_held: None,
             booster_details: false,
+            space_strengths: false,
             booster_asking: false,
             booster_held: None,
             key_caps: false,
@@ -2115,7 +2118,7 @@ fn page_title(target: Target) -> &'static str {
         Target::Call => mark("Call"),
         Target::States => mark("Avatar state"),
         Target::Light => mark("Light"),
-        Target::Tracking => mark("Smooth tracking"),
+        Target::Tracking => crate::vr_space::TITLE,
         Target::Microphones => mark("Your microphones"),
         Target::WorldFeedback => mark("World feedback"),
         Target::Qr => mark("QR code"),

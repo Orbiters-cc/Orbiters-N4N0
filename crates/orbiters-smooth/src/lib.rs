@@ -26,16 +26,19 @@
 
 use std::sync::atomic::{fence, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
+pub mod calibrate;
 mod control;
 #[cfg(feature = "install")]
 pub mod install;
+pub mod lineup;
+pub mod space;
 #[doc(hidden)]
 #[cfg(windows)]
 pub mod win;
 
 #[cfg(feature = "install")]
 pub use control::words;
-pub use control::{Control, Mapping, Refused, WalkLink};
+pub use control::{Control, Mapping, Refused, Shared, WalkLink};
 #[cfg(feature = "install")]
 pub use install::{install, installed, uninstall, AddOnState, Installation};
 

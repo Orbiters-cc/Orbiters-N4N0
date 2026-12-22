@@ -30,7 +30,7 @@ pub fn hit(items: &[Item], p: Pos2) -> Option<usize> {
 
 /// What the caption says of what is pointed at, in words for someone who has never seen any of this: a title and what it does.
 pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
-    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)).or_else(|| camera_cluster::caption(action, facts)) {
+    if let Some(said) = settings_caption(action).or_else(|| tracking_caption(action)).or_else(|| space_sheet::caption(action)).or_else(|| booster_caption(action)).or_else(|| translate_caption(action, facts.desktop)).or_else(|| camera_cluster::caption(action, facts)) {
         return Some(said);
     }
     let (a, b): (String, String) = match action {
@@ -198,7 +198,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::Music) => (tr("Now playing").into(), tr("What your computer plays, and its volume.").into()),
         Action::Page(Target::Light) => (tr_ctx("lamp", "Light").into(), tr("N4N0 as a light that follows you.").into()),
         Action::Page(Target::States) => (tr("Avatar state").into(), tr("Your avatar's saved states and carried pose.").into()),
-        Action::Page(Target::Tracking) => (tr("Smooth tracking").into(), tr("Steadier headset, controllers and trackers.").into()),
+        Action::Page(Target::Tracking) => (tr(crate::vr_space::TITLE).into(), tr("Smooth tracking, and moving your space with your hands.").into()),
         Action::Page(Target::WorldFeedback) => (tr("World feedback").into(), tr("Like this world, label it, comment on it.").into()),
         Action::Page(Target::Qr) => (tr("QR code").into(), tr("Open a link shown in the world, through VRChat's camera.").into()),
         Action::Page(Target::Suggest) => (tr("Suggest").into(), tr("Tell the Orbiters team what you would like.").into()),

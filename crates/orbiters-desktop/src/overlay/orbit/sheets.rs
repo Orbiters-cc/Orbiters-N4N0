@@ -383,6 +383,7 @@ impl Panels {
             self.mic_meters.get_or_insert_with(crate::audio_devices::Meters::start);
             return;
         } else if target == Target::Tracking {
+            self.space_strengths = false;
             self.open_sheet(Sheet::Tracking, title, snap);
         } else {
             self.open_sheet(Sheet::Menu, title, snap);

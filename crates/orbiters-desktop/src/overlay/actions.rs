@@ -76,11 +76,18 @@ const ACTIONS: &str = r#"{
     { "name": "/actions/grip/in/value_left", "type": "vector1" },
     { "name": "/actions/grip/in/value_right", "type": "vector1" },
     { "name": "/actions/small_view/in/stick_left", "type": "vector2" },
-    { "name": "/actions/small_view/in/stick_right", "type": "vector2" }
+    { "name": "/actions/small_view/in/stick_right", "type": "vector2" },
+    { "name": "/actions/space/in/drag_twice_left", "type": "boolean" },
+    { "name": "/actions/space/in/drag_twice_right", "type": "boolean" },
+    { "name": "/actions/space/in/drag_left", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/space/in/drag_right", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/space/in/turn_left", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/space/in/turn_right", "type": "boolean", "requirement": "optional" }
   ],
   "action_sets": [ { "name": "/actions/walk", "usage": "leftright" }, { "name": "/actions/menu", "usage": "leftright" }, { "name": "/actions/avatar", "usage": "leftright" },
     { "name": "/actions/panel", "usage": "leftright" }, { "name": "/actions/orbit", "usage": "leftright" }, { "name": "/actions/orbit_block", "usage": "leftright" },
-    { "name": "/actions/grip", "usage": "leftright" }, { "name": "/actions/small_view", "usage": "leftright" }, { "name": "/actions/orbit_hold", "usage": "leftright" } ],
+    { "name": "/actions/grip", "usage": "leftright" }, { "name": "/actions/small_view", "usage": "leftright" }, { "name": "/actions/orbit_hold", "usage": "leftright" },
+    { "name": "/actions/space", "usage": "leftright" } ],
   "localization": [ { "language_tag": "en_US", "/actions/walk": "Walk boost",
     "/actions/walk/in/move_left": "Walking stick (left hand)", "/actions/walk/in/move_right": "Walking stick (right hand)",
     "/actions/menu": "N4N0's menu", "/actions/menu/in/open": "Open N4N0's menu (a press)",
@@ -109,7 +116,11 @@ const ACTIONS: &str = r#"{
     "/actions/grip": "How far each grip is pulled (to grip VRChat's camera as VRChat does)",
     "/actions/grip/in/value_left": "Grip's pull (left hand)", "/actions/grip/in/value_right": "Grip's pull (right hand)",
     "/actions/small_view": "Stick on a 3D capture or its panel (taken from VRChat while pointing at them)",
-    "/actions/small_view/in/stick_left": "Move in a 3D capture, flip captures (left hand)", "/actions/small_view/in/stick_right": "Move in a 3D capture, flip captures (right hand)" } ]
+    "/actions/small_view/in/stick_left": "Move in a 3D capture, flip captures (left hand)", "/actions/small_view/in/stick_right": "Move in a 3D capture, flip captures (right hand)",
+    "/actions/space": "Space drag and turn (turned on in N4N0's VR settings)",
+    "/actions/space/in/drag_twice_left": "Drag your space: press twice and hold (left hand)", "/actions/space/in/drag_twice_right": "Drag your space: press twice and hold (right hand)",
+    "/actions/space/in/drag_left": "Drag your space: hold (left hand)", "/actions/space/in/drag_right": "Drag your space: hold (right hand)",
+    "/actions/space/in/turn_left": "Turn your space: hold (left hand)", "/actions/space/in/turn_right": "Turn your space: hold (right hand)" } ]
 }"#;
 
 /// How each controller opens N4N0's menu by default (its left hand), never with a stick's click: clicking a stick
@@ -176,9 +187,10 @@ fn bindings(controller: &str, input: &str, mode: &str) -> String {
     let grip = grip_bindings();
     let small_view = small_view_bindings(input, mode);
     let orbit_hold = orbit_hold_bindings(controller);
+    let space = space_bindings(controller);
     format!(
         r#"{{ "controller_type": "{controller}", "name": "Orbiters", "description": "Walk boost's sticks; {opens} N4N0's menu; the triggers press on N4N0's screen and the Orbiters panel; the touchpads and sticks reach the avatar; the grips move the Orbiters panel",
-  "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {menu}, {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view}, "/actions/orbit_hold": {orbit_hold} }} }}"#,
+  "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {menu}, {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view}, "/actions/orbit_hold": {orbit_hold}, "/actions/space": {space} }} }}"#,
         source("left"),
         source("right"),
         press("left"),
@@ -251,6 +263,19 @@ fn orbit_hold_bindings(controller: &str) -> String {
     };
     let source =
         |hand: &str| format!(r#"{{ "path": "/user/hand/{hand}/input/grip", "mode": "{mode}", "inputs": {{ "{input}": {{ "output": "/actions/orbit_hold/in/grip_{hand}" }} }} }}"#);
+    format!(r#"{{ "sources": [ {}, {} ] }}"#, source("left"), source("right"))
+}
+
+/// Each hand's grip drags the space (VR settings, batch 1233): pressed twice and held, which `overlay::space_drag` tells apart, so
+/// that a grip held once stays VRChat's alone. Holds and turns are offered in SteamVR's settings, bound to nothing.
+fn space_bindings(controller: &str) -> String {
+    let (mode, input) = match controller {
+        "knuckles" => ("grab", "grab"),
+        "vive_controller" => ("button", "click"),
+        _ => ("trigger", "click"),
+    };
+    let source =
+        |hand: &str| format!(r#"{{ "path": "/user/hand/{hand}/input/grip", "mode": "{mode}", "inputs": {{ "{input}": {{ "output": "/actions/space/in/drag_twice_{hand}" }} }} }}"#);
     format!(r#"{{ "sources": [ {}, {} ] }}"#, source("left"), source("right"))
 }
 
@@ -559,6 +584,8 @@ pub struct Actions {
     grips_taken: [bool; 2],
     grip_known: std::cell::Cell<[(bool, Option<std::time::Instant>); 2]>,
     sets: Vec<ActionSetHandle>,
+    /// Each hand's space drag (pressed twice, held) and turn.
+    space: Option<[[ActionHandle; 3]; 2]>,
     /// The manifest could not be loaded: why (said once).
     pub failed: Option<Unavailable>,
     menu_down: bool,
@@ -1020,6 +1047,15 @@ impl Actions {
         grip.map(|action| input.analog(action).ok().filter(|d| d.active).map(|d| d.x))
     }
 
+    /// The space drag's buttons of each hand (`overlay::space_drag`).
+    pub fn space(&self, steamvr: &vr::Client) -> [super::space_drag::Buttons; 2] {
+        let (Some(space), Ok(input)) = (self.space, steamvr.input()) else { return Default::default() };
+        space.map(|hand| {
+            let [twice, drag, turn] = hand.map(|action| input.digital(action).is_ok_and(|d| d.active && d.state));
+            super::space_drag::Buttons { twice, drag, turn }
+        })
+    }
+
     /// Each hand's grip held (left, right).
     pub fn grabs(&self, steamvr: &vr::Client) -> [bool; 2] {
         let (Some((_, grabs)), Ok(input)) = (self.panel, steamvr.input()) else { return [false; 2] };
@@ -1059,7 +1095,7 @@ fn blocked_sets(set: ActionSetHandle, hands: [orbiters_openvr::input::InputSourc
 
 /// The sets made active in a turn at most: the six of [`Actions`], the one that takes a trigger from VRChat for
 /// each hand, and the one that takes a stick from it for each hand.
-const MOST_SETS: usize = 12;
+const MOST_SETS: usize = 14;
 
 /// Which hands' sticks are taken from VRChat, while a stick moves in a 3D capture or flips captures (Enzo, 2026-11-15: moving in the small capture "doesn't work
 /// at all" on his Touch controllers, whose sticks also walk and turn in VRChat). The same means and rules as a trigger's ([`super::orbit::block`]):
@@ -1418,7 +1454,7 @@ mod tests {
         assert_eq!(take.step([true, true], [0.6, 0.6], false), [false, false], "nothing shows: free at once");
         let sets: Vec<ActiveSet> = blocked_sets(9, [11, 22], [true, false]).collect();
         assert_eq!(sets, vec![ActiveSet { set: 9, device: 11, priority: OVERLAY_GLOBAL_PRIORITY_MIN + 1 }], "only that hand's stick, at the overlay's priority");
-        assert!(MOST_SETS >= 6 + 2 + 2 + 2, "room for the trigger, stick and grip blocks");
+        assert!(MOST_SETS >= 7 + 2 + 2 + 2, "room for the trigger, stick and grip blocks");
     }
 
     #[test]
@@ -1437,7 +1473,7 @@ mod tests {
         let declared = manifest["actions"].as_array().unwrap();
         let actions: std::collections::BTreeMap<_, _> = declared.iter().map(|a| (a["name"].as_str().unwrap(), a["type"].as_str().unwrap())).collect();
         assert_eq!(actions.len(), declared.len(), "action names must be unique");
-        assert_eq!(actions.len(), 38);
+        assert_eq!(actions.len(), 44);
         for hand in ["left", "right"] {
             for (set, click) in [("menu", "press"), ("orbit_block", "trigger")] {
                 assert_eq!(actions[format!("/actions/{set}/in/{click}_{hand}").as_str()], "boolean");
@@ -1450,6 +1486,16 @@ mod tests {
             let sources = value["bindings"]["/actions/grip"]["sources"].as_array().unwrap();
             assert_eq!(sources[1]["path"], "/user/hand/right/input/grip");
             assert_eq!(sources[1]["inputs"]["pull"]["output"], "/actions/grip/in/value_right");
+        }
+        // Every controller drags the space with each grip pressed twice; holds and turns are offered, bound to nothing.
+        for (controller, _, _) in CONTROLLERS {
+            let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();
+            let sources = value["bindings"]["/actions/space"]["sources"].as_array().unwrap();
+            assert_eq!(sources.len(), 2, "{controller}");
+            for (source, hand) in sources.iter().zip(["left", "right"]) {
+                assert_eq!(source["path"], format!("/user/hand/{hand}/input/grip"));
+                assert!(source["inputs"].to_string().contains(&format!("/actions/space/in/drag_twice_{hand}")), "{source}");
+            }
         }
         // Every controller has the floating panel's lasers (each hand's tip) and grips.
         for (controller, _, _) in CONTROLLERS {
@@ -1491,7 +1537,14 @@ mod tests {
             }
         }
         for action in actions.keys() {
-            assert!(bound.contains(*action), "{action} has no default binding on any controller");
+            // Offered in SteamVR's settings and bound to nothing, on purpose: said to be optional there, or SteamVR warns of them.
+            let optional = declared.iter().any(|a| a["name"] == *action && a["requirement"] == "optional");
+            assert_eq!(bound.contains(*action), !optional, "{action}: a default binding on some controller, or said to be optional");
+        }
+        let optional = declared.iter().filter(|a| a["requirement"] == "optional").count();
+        assert_eq!(optional, 4, "only the space's holds and turns");
+        for hand in ["left", "right"] {
+            assert!(!bound.contains(&format!("/actions/space/in/drag_{hand}")) && !bound.contains(&format!("/actions/space/in/turn_{hand}")));
         }
         std::fs::remove_dir_all(dir).ok();
     }

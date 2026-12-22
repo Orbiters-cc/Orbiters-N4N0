@@ -25,6 +25,7 @@
 
 pub mod filter;
 pub mod openvr;
+pub mod space;
 pub mod walk;
 
 use filter::DeviceFilter;
@@ -36,7 +37,8 @@ use orbiters_smooth::win::{
     tick_ms, VirtualProtect, VirtualQuery, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
     PAGE_READWRITE,
 };
-use orbiters_smooth::{ControlBlock, DriverReport, Mapping, CONTROL_NAME};
+use orbiters_smooth::space::{SpaceBlock, SPACE_NAME};
+use orbiters_smooth::{ControlBlock, DriverReport, Mapping, Shared, CONTROL_NAME};
 use std::cell::{Cell, UnsafeCell};
 use std::ffi::{c_char, c_void, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -78,6 +80,10 @@ struct State {
     walk_block: AtomicPtr<ControlBlock>,
     /// The process writing the walk runs: without it, nothing is added.
     walk_alive: AtomicBool,
+    /// The overlay's block for lining tracking systems up, mapped until the process ends as `walk_block`.
+    space_block: AtomicPtr<SpaceBlock>,
+    /// The process that wrote it runs: without it every device is where its own system says.
+    space_alive: AtomicBool,
     /// Host interfaces hooked.
     hooks_installed: AtomicU32,
     attached_mask: AtomicU32,
@@ -121,6 +127,9 @@ struct Setup {
     ambiguous_said: [bool; MAX_HOOKS],
     /// The control block's owner, kept open so each frame's look is one wait, not open + wait + close.
     owner: OwnerWatch,
+    /// `GetTickCount64()` at the last attempt to open the block for lining systems up, and its owner.
+    last_space_open_ms: u64,
+    space_owner: OwnerWatch,
 }
 
 /// The filter bank: a filter per device, each guarded by a try-lock so the pose hook never waits (two updates for
@@ -178,6 +187,8 @@ impl State {
             walked: AtomicU64::new(0),
             walk_block: AtomicPtr::new(ptr::null_mut()),
             walk_alive: AtomicBool::new(false),
+            space_block: AtomicPtr::new(ptr::null_mut()),
+            space_alive: AtomicBool::new(false),
             hooks_installed: AtomicU32::new(0),
             attached_mask: AtomicU32::new(0),
             get_interface_original: AtomicUsize::new(0),
@@ -196,6 +207,8 @@ impl State {
                 hooks_said: Said::new(),
                 ambiguous_said: [false; MAX_HOOKS],
                 owner: OwnerWatch::new(),
+                last_space_open_ms: 0,
+                space_owner: OwnerWatch::new(),
             }),
             clock: OnceLock::new(),
         }
@@ -258,6 +271,23 @@ fn walk_now() -> Option<orbiters_smooth::WalkNow> {
     (!now.is_zero()).then_some(now)
 }
 
+/// The block for lining systems up, for a pose hook, while its writer runs.
+fn space_now() -> Option<&'static SpaceBlock> {
+    if !STATE.space_alive.load(Ordering::Relaxed) {
+        return None;
+    }
+    // SAFETY: null, or a view leaked when it was made: it stays mapped until the process ends. Every field is atomic.
+    unsafe { STATE.space_block.load(Ordering::Acquire).as_ref() }
+}
+
+/// Tests only, as [`use_control_name_for_tests`].
+#[doc(hidden)]
+pub fn use_space_name_for_tests(name: &str) {
+    *SPACE_NAME_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = Some(orbiters_smooth::win::wide(name));
+}
+
+static SPACE_NAME_OVERRIDE: Mutex<Option<Vec<u16>>> = Mutex::new(None);
+
 /// The control block's name (`CONTROL_NAME`), NUL-terminated UTF-16, unless a test chose another.
 static CONTROL_NAME_OVERRIDE: Mutex<Option<Vec<u16>>> = Mutex::new(None);
 
@@ -297,6 +327,20 @@ extern "system" fn detour<const INDEX: usize>(this: *mut c_void, device: u32, po
             if let Some(true) = STATE.filters.with(index, |f| f.apply(&mut copy, strength, now)) {
                 STATE.smoothed.fetch_add(1, Ordering::Relaxed);
                 smoothed = Some(copy);
+            }
+        }
+        if let Some(block) = space_now().filter(|_| ours) {
+            // SAFETY: SteamVR passes a readable `DriverPose_t` of the size checked above.
+            let came = unsafe { &*pose };
+            if block.looking.load(Ordering::Relaxed) != 0 {
+                let at = orbiters_smooth::win::micros() as i64 + (came.pose_time_offset.clamp(-1.0, 1.0) * 1e6) as i64;
+                block.saw(device, space::raw(came).as_ref(), at.max(0) as u64);
+            }
+            // The second system's space: before the walk, which goes on the room the two then share.
+            if let Some(place) = block.place_of(device) {
+                let mut moved = smoothed.unwrap_or(*came);
+                space::apply(&mut moved, &place);
+                smoothed = Some(moved);
             }
         }
         // Fast walk, after the smoothing: it eases each device's own motion, and the walk is not a device's motion.
@@ -794,6 +838,7 @@ extern "system" fn provider_cleanup(_this: *mut c_void) {
     let _ = catch_unwind(|| {
         STATE.active.store(false, Ordering::Release);
         STATE.walk_alive.store(false, Ordering::Release);
+        STATE.space_alive.store(false, Ordering::Release);
         STATE.attached_mask.store(0, Ordering::Release);
         if let Ok(mut setup) = STATE.setup.lock() {
             let pose = pose_detours();
@@ -808,6 +853,8 @@ extern "system" fn provider_cleanup(_this: *mut c_void) {
             });
             setup.control = None;
             setup.owner.forget();
+            setup.space_owner.forget();
+            setup.last_space_open_ms = 0;
             setup.hooks_said = Said::new();
             setup.ambiguous_said = [false; MAX_HOOKS];
             setup.last_hook_attempt_ms = 0;
@@ -915,14 +962,55 @@ unsafe fn revalidate_host_hooks(setup: &Setup) {
     }
 }
 
+/// SAFETY: as [`install_host_hooks`].
+unsafe fn hook_when_due(setup: &mut Setup, now: u64) {
+    if STATE.hooks_installed.load(Ordering::Relaxed) == 0
+        && (setup.last_hook_attempt_ms == 0 || now.saturating_sub(setup.last_hook_attempt_ms) >= HOOK_RETRY_MS)
+    {
+        install_host_hooks(setup);
+    }
+}
+
+/// The overlay's block for lining systems up: opened once, a heartbeat each frame, nothing moved once its writer ended.
+/// Whether poses are to be seen for it.
+fn refresh_space(setup: &mut Setup, now: u64) -> bool {
+    if STATE.space_block.load(Ordering::Acquire).is_null() {
+        if setup.last_space_open_ms != 0 && now.saturating_sub(setup.last_space_open_ms) < 1000 {
+            return false;
+        }
+        setup.last_space_open_ms = now.max(1);
+        let name = SPACE_NAME_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| orbiters_smooth::win::wide(SPACE_NAME));
+        let Ok(view) = Shared::<SpaceBlock>::open(&name) else { return false };
+        // Never unmapped: a pose hook may read it at any moment. One view, once.
+        let view: &'static Shared<SpaceBlock> = Box::leak(Box::new(view));
+        STATE.space_block.store(ptr::from_ref(view.block()).cast_mut(), Ordering::Release);
+    }
+    // SAFETY: just made sure of, and mapped until the process ends.
+    let block = unsafe { &*STATE.space_block.load(Ordering::Acquire) };
+    let pid = block.owner_pid.load(Ordering::Acquire);
+    let alive = block.is_valid() && pid != 0 && setup.space_owner.alive(pid);
+    if STATE.space_alive.swap(alive, Ordering::AcqRel) && !alive {
+        log_line("Orbiters smoothing: the app that lined the tracking systems up ended; every device is where its own system has it");
+    }
+    if alive {
+        block.driver_tick_ms.store(now, Ordering::Release);
+    }
+    alive && (block.looking.load(Ordering::Relaxed) != 0 || block.moves_any())
+}
+
 /// Reads the app's settings into the lock-free cache, hooks the hosts the first time smoothing is on, and bumps the
 /// heartbeat. Smoothing goes inactive when the block is gone, invalid, disabled, or its owner process has exited.
 fn refresh_from_control(setup: &mut Setup) {
     // SAFETY: RunFrame holds setup and provider lifecycle keeps host tables live.
     unsafe { revalidate_host_hooks(setup) };
     let now = tick_ms();
+    let space_wanted = refresh_space(setup, now);
     let Some(mapping) = setup.control.as_ref() else {
         STATE.active.store(false, Ordering::Release);
+        if space_wanted {
+            // SAFETY: as below.
+            unsafe { hook_when_due(setup, now) };
+        }
         return;
     };
     let block = mapping.block();
@@ -945,12 +1033,9 @@ fn refresh_from_control(setup: &mut Setup) {
     }
     let walk_wanted = block.walk_on.load(Ordering::Relaxed) != 0 && STATE.walk_alive.load(Ordering::Relaxed);
     // Turned on: the hosts are hooked now (once; again a second later if none could be).
-    if (wanted || walk_wanted)
-        && STATE.hooks_installed.load(Ordering::Relaxed) == 0
-        && (setup.last_hook_attempt_ms == 0 || now.saturating_sub(setup.last_hook_attempt_ms) >= HOOK_RETRY_MS)
-    {
+    if wanted || walk_wanted || space_wanted {
         // SAFETY: the context is set from `Init` until `Cleanup`, which runs under the same lock.
-        unsafe { install_host_hooks(setup) };
+        unsafe { hook_when_due(setup, now) };
     }
     let active = wanted && STATE.hooks_installed.load(Ordering::Relaxed) > 0;
     let was = STATE.active.swap(active, Ordering::Release);

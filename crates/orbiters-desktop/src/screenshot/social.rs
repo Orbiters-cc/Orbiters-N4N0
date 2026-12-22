@@ -170,7 +170,18 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             snapshot.settings.appearance.picture = super::appearance::sample_picture().unwrap_or_default();
         }
         let mut data = super::launcher::data(name);
-        data.source = orbiters_core::launcher::Source::SignedIn { user_id: ME.into(), name: "Sample Me".into() };
+        // A live list requires a verified session. The two history scenes read
+        // a kept list with no session, just as on a second computer.
+        data.source = if matches!(name, "launcher-social-instances" | "launcher-social-together") {
+            orbiters_core::launcher::Source::Database {
+                app: orbiters_core::launcher::DatabaseApp::Vrcx,
+                read_at: NOW,
+                following: false,
+                account: ME.into(),
+            }
+        } else {
+            orbiters_core::launcher::Source::SignedIn { user_id: ME.into(), name: "Sample Me".into() }
+        };
         let friend = data.friends[0].clone();
         // VRChat Plus on the made-up account, but for the scene of its hint.
         if let Some(me) = data.me.as_mut() {

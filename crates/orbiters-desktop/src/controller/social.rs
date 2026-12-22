@@ -6,8 +6,8 @@
 //! (`orbiters_core::social`): looked at each time the state the friends list is part of is published
 //! ([`Controller::social_observe`], from [`Controller::publish`]), as the friend alerts are. Nothing more is asked of VRChat
 //! for it. What the person sends goes through the friends list's own sends (`launcher.rs`), which write it here once VRChat
-//! took it ([`Controller::social_sent`]). An instances history is read on a press, from what was kept here and VRCX's and
-//! VRCNext's own logs on this computer ([`Command::History`]). Nothing of it leaves the computer.
+//! took it ([`Controller::social_sent`]). Instance history includes this account's synchronized records and local
+//! recorder logs ([`Command::History`]). Messages are excluded from the history exchange.
 
 use super::Controller;
 use crate::state::Snapshot;

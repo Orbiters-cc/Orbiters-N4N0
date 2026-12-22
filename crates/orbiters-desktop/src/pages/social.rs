@@ -1152,26 +1152,17 @@ fn instances(ui: &mut Ui, cx: &mut Cx, body: Rect, name: &str, history: Option<&
                 if h.loading {
                     system_line(ui, tr("Reading VRCX, VRCX-0 and VRCNext logs…"), theme::fg_3());
                 } else {
-                    let from = if h.read.vrcx0 {
-                        let mut apps = Vec::new();
-                        if h.read.vrcx0 {
-                            apps.push("VRCX-0"); // i18n: not shown (app name)
-                        }
-                        if h.read.vrcx {
-                            apps.push("VRCX"); // i18n: not shown (app name)
-                        }
-                        if h.read.vrcnext {
-                            apps.push("VRCNext"); // i18n: not shown (app name)
-                        }
-                        tr!("From what Orbiters saw, and the logs of {apps} on this computer. Nothing of it leaves it.", apps = apps.join(", "))
-                    } else {
-                        match (h.read.vrcx, h.read.vrcnext) {
-                            (true, true) => tr("From what Orbiters saw, and VRCX's and VRCNext's logs on this computer. Nothing of it leaves it.").to_string(),
-                            (true, false) => tr("From what Orbiters saw, and VRCX's logs on this computer. Nothing of it leaves it.").to_string(),
-                            (false, true) => tr("From what Orbiters saw, and VRCNext's logs on this computer. Nothing of it leaves it.").to_string(),
-                            (false, false) => tr("From what Orbiters saw on this computer. Nothing of it leaves it.").to_string(),
-                        }
-                    };
+                    let mut apps = vec!["Orbiters"]; // i18n: not shown (app name)
+                    if h.read.vrcx0 {
+                        apps.push("VRCX-0"); // i18n: not shown (app name)
+                    }
+                    if h.read.vrcx {
+                        apps.push("VRCX"); // i18n: not shown (app name)
+                    }
+                    if h.read.vrcnext {
+                        apps.push("VRCNext"); // i18n: not shown (app name)
+                    }
+                    let from = tr!("History from {apps}", apps = apps.join(", "));
                     system_line(ui, &from, theme::fg_4());
                 }
             }

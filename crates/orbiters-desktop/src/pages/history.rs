@@ -700,7 +700,7 @@ fn timeline_page(ui: &mut Ui, cx: &mut Cx, state: &mut State, now: u64, acts: &m
         let i = t.items.partition_point(|i| i.top + i.height <= top);
         t.items.get(i).map(|i| (i.key.clone(), i.top, t.serial))
     });
-    super::under_top(ui, cx, "history", from, content_top - 10.0);
+    super::under_top(ui, cx, "history", from, content_top - 10.0, output.state.offset().y);
 
     // The heading, the search, the pictures folder, the filters and the lists, over the timeline.
     let (head_r, head_a) = super::entering(ui, cx, 0, head);

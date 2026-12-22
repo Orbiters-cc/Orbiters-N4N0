@@ -1,8 +1,14 @@
-//! Progressive blur where scrolled content passes under a bar (the title bar, a sticky header), like the website's
-//! navigation bar with its stacked backdrop filters. egui cannot read back what it drew, so the shapes reaching
-//! into the band are drawn a second time offscreen, with the window's own textures, then blurred more the nearer
-//! they are to the band's top edge, and painted in place of the sharp ones. A band whose content, size and look
-//! are what they were last frame is not blurred again: its last result is painted.
+//! Progressive blur where scrolled content passes under a bar (the title bar, a page's heading): the one behind the
+//! Orbiters website's navigation bar, layer for layer. The website stacks seven `backdrop-filter: blur()` layers with a
+//! gradient mask each, then a black gradient ([`LAYERS`], [`TINT`]: `frontend/src/components/navbar/progressive-blur.css`
+//! in the server repository); a band taller than its bar keeps the strongest blur above the ramp, as the website does over
+//! a phone's safe area. Change both together.
+//!
+//! egui cannot read back what it drew, so the shapes reaching into the band are drawn a second time offscreen, with the
+//! window's own textures, then blurred and painted in place of the sharp ones. The wide blurs run on small copies (an
+//! eighth and a sixteenth of the size), each layer reading what the ones before it left, as in a browser. A band whose
+//! content and size are what they were last frame is not blurred again: its last result is painted, one texture read a
+//! pixel.
 
 use egui::epaint::emath::TSTransform;
 use egui::epaint::textures::{TextureFilter, TextureOptions, TextureWrapMode};
@@ -14,35 +20,90 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// How a band looks.
-#[derive(Clone, Copy, Debug)]
-pub struct Look {
-    /// Blur (gaussian sigma, points) at the band's top edge, easing out to none at its bottom edge.
-    pub blur: f32,
-    /// Points from the top edge that keep the full blur, darkening and fading before the ease out.
-    pub solid: f32,
-    /// How much darker content gets at the top edge (0 to 1), easing out the same way.
-    pub darken: f32,
-    /// How much of it fades away at the top edge (0 to 1): 1 under a sticky header, so that nothing is cut.
-    pub fade: f32,
+/// One of the website's blur layers.
+pub struct Layer {
+    /// `blur()`'s radius: the gaussian's standard deviation (points).
+    pub sigma: f32,
+    /// Its mask, in points from the top of the bar ([`BAR`] tall): clear at the top and opaque from `start` (`fades_in`) or
+    /// opaque from the top down to `start`, then fading out to nothing at `end` (never, when infinite).
+    pub fades_in: bool,
+    pub start: f32,
+    pub end: f32,
+    pub opacity: f32,
+}
+
+/// The website's bar (points): what the layers' masks are measured in.
+pub const BAR: f32 = 80.0;
+
+/// `.blur1` to `.blur7` of the website's `progressive-blur.css`.
+pub const LAYERS: [Layer; 7] = [
+    Layer { sigma: 32.0, fades_in: false, start: 24.0, end: 56.0, opacity: 1.0 },
+    Layer { sigma: 16.0, fades_in: true, start: 12.0, end: 40.0, opacity: 1.0 },
+    Layer { sigma: 8.0, fades_in: true, start: 24.0, end: 48.0, opacity: 1.0 },
+    Layer { sigma: 4.0, fades_in: true, start: 38.4, end: 64.0, opacity: 1.0 },
+    Layer { sigma: 2.0, fades_in: true, start: 48.0, end: 76.0, opacity: 1.0 },
+    Layer { sigma: 1.0, fades_in: true, start: 64.0, end: 80.0, opacity: 1.0 },
+    Layer { sigma: 1.0, fades_in: true, start: 16.0, end: f32::INFINITY, opacity: 0.5 },
+];
+
+/// `.blur-gradient`: this much black down to this many points from the bar's top, then fading out at its bottom.
+pub const TINT: (f32, f32) = (0.32, 12.0);
+
+/// How much of a layer shows `y` points under the top of the website's bar.
+pub fn mask(layer: &Layer, y: f32) -> f32 {
+    let fade_in = if layer.fades_in { (y / layer.start).clamp(0.0, 1.0) } else { 1.0 };
+    let fade_out = if layer.end.is_finite() { ((layer.end - y) / (layer.end - layer.start)).clamp(0.0, 1.0) } else { 1.0 };
+    layer.opacity * fade_in.min(fade_out)
 }
 
 /// The renderer that holds the textures the shapes use: the window's, or an offscreen one.
 pub type Textures = Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>;
-
-/// Points of content below the band that are drawn offscreen too, for the blur near the bottom edge to reach.
-const MARGIN: f32 = 8.0;
 
 /// The index the next shape of `ui`'s layer gets: where the content to blur starts.
 pub fn next_shape(ui: &Ui) -> ShapeIdx {
     ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx())
 }
 
-/// Takes the shapes `from..` of `ui`'s layer out of `band` (their clip ends at its bottom edge) and paints a
-/// progressively blurred copy of what they drew there instead. Call it after the content and before what sits on
-/// the band (the bar's text and buttons). `id` names the band's GPU objects: keep it stable, and give each band
-/// drawn in a frame its own (two sharing one would blur with each other's targets).
-pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, look: Look) {
+/// A column of [`tint`]: where it is, where its band ends, and how much of the tint shows there (1 all of it).
+#[derive(Clone, Copy, Debug)]
+pub struct Tinted {
+    pub x: f32,
+    pub bottom: f32,
+    pub strength: f32,
+}
+
+/// The website's black gradient over the bands, from `top` down, there whether anything passes under or not. Between two
+/// columns it goes from the one's to the other's, so that bands of different heights side by side show no edge.
+pub fn tint(ui: &Ui, top: f32, columns: &[Tinted]) {
+    use egui::epaint::{Mesh, Vertex, WHITE_UV};
+    if crate::is_optimized() || columns.len() < 2 {
+        return;
+    }
+    // (Straight between these rows in every column.)
+    let mut rows: Vec<f32> = columns.iter().flat_map(|c| [c.bottom - BAR + TINT.1, c.bottom]).filter(|y| *y > top).chain([top]).collect();
+    rows.sort_by(f32::total_cmp);
+    rows.dedup();
+    let mut mesh = Mesh::default();
+    for y in &rows {
+        for c in columns {
+            let a = TINT.0 * c.strength * ((c.bottom - y) / (BAR - TINT.1)).clamp(0.0, 1.0);
+            mesh.vertices.push(Vertex { pos: pos2(c.x, *y), uv: WHITE_UV, color: crate::theme::black(a) });
+        }
+    }
+    let n = columns.len() as u32;
+    for (row, col) in (0..rows.len() as u32 - 1).flat_map(|r| (0..n - 1).map(move |c| (r, c))) {
+        let i = row * n + col;
+        mesh.indices.extend([i, i + 1, i + n, i + n, i + 1, i + n + 1]);
+    }
+    ui.painter().add(Shape::mesh(mesh));
+}
+
+/// Takes the shapes `from..` of `ui`'s layer out of `band` (their clip ends at its bottom edge) and paints what they
+/// drew there as the website's navigation bar shows what passes under it, without its darkening ([`tint`]). The bar's ramp ([`BAR`] points) ends at the
+/// band's bottom edge. Call it after the content and before what sits on the band (the bar's text and buttons). `id` names
+/// the band's GPU objects: keep it stable, and give each band drawn in a frame its own (two sharing one would blur with
+/// each other's targets).
+pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
     let ctx = ui.ctx();
     let ppp = ctx.pixels_per_point();
     // On whole pixels, so the copy rasterizes exactly as the sharp content it continues.
@@ -64,10 +125,7 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, l
                 });
             }
         });
-        if look.fade > 0.0 || look.darken > 0.0 {
-            let a = (0.86 + 0.08 * look.darken.max(look.fade)).clamp(0.0, 0.96);
-            ui.painter().rect_filled(band, 0.0, crate::theme::alpha(crate::theme::ink_950(), a));
-        }
+        ui.painter().rect_filled(band, 0.0, crate::theme::alpha(crate::theme::ink_950(), 0.9));
         // Release any cached GPU blur band for this id when switching from Normal/Best look to Optimized.
         let has_band = textures
             .read()
@@ -86,45 +144,20 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, l
         // the one it has, it would come out garbled. The content stays sharp for this one frame.
         return;
     }
-    let reach = Rect::from_min_max(band.min, pos2(band.max.x, band.max.y + MARGIN));
-    let size = [(band.width() * ppp).round() as u32, (reach.height() * ppp).round() as u32];
-    let band_px = (band.height() * ppp).round();
-    let pass = ctx.cumulative_pass_nr();
-    if hits_empty_and_fast(ctx, ui.layer_id(), from, band, reach, size, band_px, ppp, look, id, textures, pass, ui) {
-        return;
-    }
+    let size = [(band.width() * ppp).round() as u32, (band.height() * ppp).round() as u32];
+    blurred(ui, id, textures, from, band, size, ppp);
 }
 
-/// Inner body of [`under`] using thread-local scratch buffers to eliminate per-frame `Vec` heap allocations.
-#[allow(clippy::too_many_arguments)]
-fn hits_empty_and_fast(
-    ctx: &egui::Context,
-    layer_id: egui::LayerId,
-    from: ShapeIdx,
-    band: Rect,
-    reach: Rect,
-    size: [u32; 2],
-    band_px: f32,
-    ppp: f32,
-    look: Look,
-    id: Id,
-    textures: &Textures,
-    pass: u64,
-    ui: &Ui,
-) -> bool {
+/// The copy of what passes under `band`, blurred, in its place.
+fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, size: [u32; 2], ppp: f32) {
+    let (ctx, layer_id, pass) = (ui.ctx(), ui.layer_id(), ui.ctx().cumulative_pass_nr());
+    // (Its buffers are kept from frame to frame.)
     thread_local! {
         static SCRATCH: std::cell::RefCell<(Vec<(ShapeIdx, Rect)>, Vec<TextureId>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
     }
     let to_band = TSTransform::from_translation(-band.min.to_vec2());
     let mut shape_h = Fingerprint::default();
-    (
-        size,
-        band_px.to_bits(),
-        ppp.to_bits(),
-        [band.min.x, band.min.y].map(f32::to_bits),
-        [look.blur, look.solid, look.darken, look.fade].map(f32::to_bits),
-    )
-        .hash(&mut shape_h);
+    (size, ppp.to_bits(), [band.min.x, band.min.y].map(f32::to_bits)).hash(&mut shape_h);
     let mut shape_hashable = true;
 
     SCRATCH.with(|cell| {
@@ -145,7 +178,7 @@ fn hits_empty_and_fast(
                     }
                     // GPU content of its own (a 3D view) is not drawn again: it ends at the band.
                     if !matches!(s.shape, Shape::Callback(_)) {
-                        let clipped = s.clip_rect.intersect(reach);
+                        let clipped = s.clip_rect.intersect(band);
                         hits.push((idx, clipped));
                         if shape_hashable {
                             [clipped.min.x, clipped.min.y, clipped.max.x, clipped.max.y].map(f32::to_bits).hash(&mut shape_h);
@@ -159,10 +192,8 @@ fn hits_empty_and_fast(
             }
         });
         if hits.is_empty() {
-            return true;
+            return;
         }
-
-        debug_assert!(look.solid < band.height(), "the plateau must end inside the band");
 
         if shape_hashable {
             let shape_fp = shape_h.finish();
@@ -188,16 +219,14 @@ fn hits_empty_and_fast(
                     primitives: egui::mutex::Mutex::new(Vec::new()),
                     textures: Vec::new(),
                     size,
-                    band_px,
                     ppp,
-                    look,
                     fingerprint: shape_fp,
                     shape_fingerprint: Some(shape_fp),
                     cached: true,
                     pass,
                 };
                 ui.painter().add(egui_wgpu::Callback::new_paint_callback(band, callback));
-                return true;
+                return;
             }
         }
 
@@ -213,8 +242,7 @@ fn hits_empty_and_fast(
                 });
             }
         });
-        let tess_ppp = if look.blur >= 4.0 { ppp * 0.5 } else { ppp };
-        let primitives = ctx.tessellate(copies, tess_ppp);
+        let primitives = ctx.tessellate(copies, ppp);
         let mut used: Vec<(TextureId, wgpu::Texture, TextureOptions)> = Vec::new();
         {
             let renderer = textures.read();
@@ -234,7 +262,7 @@ fn hits_empty_and_fast(
             Some(fp) => fp,
             None => {
                 let mut h = Fingerprint::default();
-                (size, band_px.to_bits(), ppp.to_bits(), [look.blur, look.solid, look.darken, look.fade].map(f32::to_bits)).hash(&mut h);
+                (size, ppp.to_bits()).hash(&mut h);
                 for p in &primitives {
                     let r = p.clip_rect;
                     [r.min.x, r.min.y, r.max.x, r.max.y].map(f32::to_bits).hash(&mut h);
@@ -252,17 +280,14 @@ fn hits_empty_and_fast(
             primitives: egui::mutex::Mutex::new(primitives),
             textures: used,
             size,
-            band_px,
             ppp,
-            look,
             fingerprint,
             shape_fingerprint: shape_fp,
             cached: false,
             pass,
         };
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(band, callback));
-        true
-    })
+    });
 }
 
 fn push_tex_id(tex_ids: &mut Vec<TextureId>, tid: TextureId) {
@@ -422,20 +447,23 @@ impl Hasher for Fingerprint {
 
 const SHADER: &str = r#"
 struct U {
-    // Offscreen size (pixels), band height (pixels), plateau height (pixels).
-    size: vec4<f32>,
-    // Strongest blur (pixels), darken, fade, linear target (1).
-    look: vec4<f32>,
-    // This blur pass: direction (0 across, 1 down), gaussian sigma (pixels).
+    // Band width and height (pixels), the bar's top edge and the pixels a point has.
+    band: vec4<f32>,
+    // This pass: the step between texels along the blur (uv), the layer it blurs for (0: only what `t0` holds), how many
+    // pairs of taps; in the last pass, 1 when the window stores linear colour.
     pass_: vec4<f32>,
+    // Pairs of taps: how far (texels) and how heavy; the middle tap's weight in the first one's z.
+    taps: array<vec4<f32>, PAIRS>,
 };
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var samp: sampler;
-// What a blur pass reads; the sharp content for the composite.
-@group(0) @binding(2) var src: texture_2d<f32>;
-// The composite's 2 pyramid levels (quarter, eighth when content is half-res; half, quarter otherwise).
-@group(0) @binding(3) var level1: texture_2d<f32>;
-@group(0) @binding(4) var level2: texture_2d<f32>;
+@group(0) @binding(2) var t0: texture_2d<f32>;
+@group(0) @binding(3) var t1: texture_2d<f32>;
+@group(0) @binding(4) var t2: texture_2d<f32>;
+@group(0) @binding(5) var t3: texture_2d<f32>;
+@group(0) @binding(6) var t4: texture_2d<f32>;
+@group(0) @binding(7) var t5: texture_2d<f32>;
+@group(0) @binding(8) var t6: texture_2d<f32>;
 
 struct V {
     @builtin(position) pos: vec4<f32>,
@@ -452,33 +480,100 @@ fn vs_main(@builtin(vertex_index) i: u32) -> V {
     return o;
 }
 
-// One direction of a gaussian: branchless 5-tap bilinear fast path for level-local sigmas <= 1.85 px (zero exp/loop).
+// Half the size: each texel the mean of four.
+@fragment
+fn fs_half(in: V) -> @location(0) vec4<f32> {
+    return textureSampleLevel(t0, samp, in.uv, 0.0);
+}
+
+// How much of layer `i` shows on this row (blur::mask).
+fn mask(i: u32, y: f32) -> f32 {
+    var layers = array<vec4<f32>, 7>(LAYERS);
+    let l = layers[i];
+    let fade_in = select(1.0, clamp(y / l.y, 0.0, 1.0), l.x > 0.5);
+    let fade_out = clamp((l.z - y) / (l.z - l.y), 0.0, 1.0);
+    return l.w * min(fade_in, fade_out);
+}
+
+// What the content, and each wide blur, still counts for after the first `n` layers: (content, first, second, third).
+fn left(n: u32, y: f32) -> vec4<f32> {
+    var w = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    if (n > 0u) { let m = mask(0u, y); w = vec4<f32>(1.0 - m, m, 0.0, 0.0); }
+    if (n > 1u) { let m = mask(1u, y); w = vec4<f32>(w.xy * (1.0 - m), m, 0.0); }
+    if (n > 2u) { let m = mask(2u, y); w = vec4<f32>(w.xyz * (1.0 - m), m); }
+    return w;
+}
+
+fn row(uv: vec2<f32>) -> f32 {
+    return (uv.y * u.band.y - u.band.z) / u.band.w;
+}
+
+fn under(uv: vec2<f32>, w: vec4<f32>, n: u32) -> vec4<f32> {
+    var c = textureSampleLevel(t0, samp, uv, 0.0) * w.x;
+    if (n > 0u) { c += textureSampleLevel(t1, samp, uv, 0.0) * w.y; }
+    if (n > 1u) { c += textureSampleLevel(t2, samp, uv, 0.0) * w.z; }
+    if (n > 2u) { c += textureSampleLevel(t3, samp, uv, 0.0) * w.w; }
+    return c;
+}
+
+// One direction of a gaussian, of what the layers before left (their masks only change from row to row, so the blur along
+// a row may mix them itself).
 @fragment
 fn fs_blur(in: V) -> @location(0) vec4<f32> {
-    let sigma = max(u.pass_.y, 1e-3);
-    let dir = select(vec2<f32>(1.0 / u.size.x, 0.0), vec2<f32>(0.0, 1.0 / u.size.y), u.pass_.x > 0.5);
-    if (sigma <= 1.85) {
-        let s = sigma * 0.6666667;
-        let o1 = dir * (1.3846154 * s);
-        let o2 = dir * (3.2307692 * s);
-        return textureSampleLevel(src, samp, in.uv, 0.0) * 0.2270270
-            + (textureSampleLevel(src, samp, in.uv + o1, 0.0) + textureSampleLevel(src, samp, in.uv - o1, 0.0)) * 0.3162162
-            + (textureSampleLevel(src, samp, in.uv + o2, 0.0) + textureSampleLevel(src, samp, in.uv - o2, 0.0)) * 0.0702703;
+    let n = u32(u.pass_.z);
+    let w = left(n, row(in.uv));
+    var sum = under(in.uv, w, n) * u.taps[0].z;
+    for (var i = 0u; i < u32(u.pass_.w); i++) {
+        let d = u.pass_.xy * u.taps[i].x;
+        sum += (under(in.uv + d, w, n) + under(in.uv - d, w, n)) * u.taps[i].y;
     }
-    let reach = 3.0 * sigma;
-    // Bilinear taps at most a pixel and a half apart.
-    let taps = clamp(ceil(reach / 1.5), 1.0, 48.0);
-    let step = reach / taps;
-    let inv = -0.5 / (sigma * sigma);
-    var sum = textureSampleLevel(src, samp, in.uv, 0.0);
-    var weight = 1.0;
-    for (var k = 1.0; k <= taps; k += 1.0) {
-        let d = k * step;
-        let w = exp(d * d * inv);
-        sum += w * (textureSampleLevel(src, samp, in.uv + dir * d, 0.0) + textureSampleLevel(src, samp, in.uv - dir * d, 0.0));
-        weight += 2.0 * w;
+    return sum;
+}
+
+// A small blur in one go: nine bilinear taps, a gaussian of `sigma` texels.
+fn small(t: texture_2d<f32>, uv: vec2<f32>, sigma: f32) -> vec4<f32> {
+    let g = exp(vec2<f32>(-0.5, -2.0) / (sigma * sigma));
+    let side = g.x + g.y;
+    let d = (g.x + 2.0 * g.y) / side / vec2<f32>(textureDimensions(t));
+    let k = side / (1.0 + 2.0 * side);
+    let m = 1.0 - 2.0 * k;
+    return textureSampleLevel(t, samp, uv, 0.0) * m * m
+        + (textureSampleLevel(t, samp, uv + vec2<f32>(d.x, 0.0), 0.0) + textureSampleLevel(t, samp, uv - vec2<f32>(d.x, 0.0), 0.0)
+            + textureSampleLevel(t, samp, uv + vec2<f32>(0.0, d.y), 0.0) + textureSampleLevel(t, samp, uv - vec2<f32>(0.0, d.y), 0.0)) * m * k
+        + (textureSampleLevel(t, samp, uv + d, 0.0) + textureSampleLevel(t, samp, uv - d, 0.0)
+            + textureSampleLevel(t, samp, uv + vec2<f32>(d.x, -d.y), 0.0) + textureSampleLevel(t, samp, uv + vec2<f32>(-d.x, d.y), 0.0)) * k * k;
+}
+
+// Every layer together. The last four are small enough next to how slowly their masks change that they are taken as one
+// blur whose variance is the sum of those showing, between pictures of deviation 0, 1, 2 and 4.6 points.
+@fragment
+fn fs_all(in: V) -> @location(0) vec4<f32> {
+    let y = row(in.uv);
+    if (y <= 0.0) {
+        return textureSampleLevel(t1, samp, in.uv, 0.0);
     }
-    return sum / weight;
+    let w = left(3u, y);
+    let wide = textureSampleLevel(t1, samp, in.uv, 0.0) * w.y + textureSampleLevel(t2, samp, in.uv, 0.0) * w.z + textureSampleLevel(t3, samp, in.uv, 0.0) * w.w;
+    let a = mask(3u, y);
+    let b = mask(4u, y);
+    let p = mask(5u, y);
+    let q = mask(6u, y);
+    let n = (p + q) * 0.0583;
+    let of_a = min(0.699 + 0.233 * b + n, 1.0);
+    let not_ab = (1.0 - a) * (1.0 - b);
+    let w4 = a * of_a + (1.0 - a) * b * n;
+    let w2 = a * (1.0 - of_a) + (1.0 - a) * b * (1.0 - n) + not_ab * p * q / 3.0;
+    let w1 = not_ab * (p + q - 2.0 * p * q + p * q * 2.0 / 3.0);
+    let w0 = not_ab * (1.0 - p) * (1.0 - q);
+    // On a dense screen the two small blurs come from smaller copies.
+    let scale = u.band.w;
+    var c = textureSampleLevel(t0, samp, in.uv, 0.0) * w0;
+    if (scale < 1.75) {
+        c += small(t0, in.uv, scale) * w1 + small(t5, in.uv, scale) * w2;
+    } else {
+        c += small(t5, in.uv, scale * 0.5) * w1 + small(t6, in.uv, scale * 0.5) * w2;
+    }
+    return wide * (w0 + w1 + w2) + c * w.x + textureSampleLevel(t4, samp, in.uv, 0.0) * w4;
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -487,59 +582,75 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
-// The band over the window (premultiplied): each row as blurred, darker and fainter as its depth under the top edge
-// asks (full through the plateau, easing out to nothing at the bottom edge), sampling only the 1 or 2 levels needed.
+// The blurred band over the window (premultiplied).
 @fragment
-fn fs_composite(in: V) -> @location(0) vec4<f32> {
-    let uv = in.uv * u.size.xy;
-    let depth = 1.0 - smoothstep(u.size.w, u.size.z, in.uv.y * u.size.z);
-    var c: vec4<f32>;
-    if (depth >= 0.9999) {
-        // Solid plateau (~75% of the band): only level 2 is needed (1 fetch instead of 3).
-        c = textureSampleLevel(level2, samp, uv, 0.0);
-    } else if (depth <= 0.5) {
-        let c0 = textureSampleLevel(src, samp, uv, 0.0);
-        let c1 = textureSampleLevel(level1, samp, uv, 0.0);
-        c = mix(c0, c1, clamp(depth * 2.0, 0.0, 1.0));
-    } else {
-        let c1 = textureSampleLevel(level1, samp, uv, 0.0);
-        let c2 = textureSampleLevel(level2, samp, uv, 0.0);
-        c = mix(c1, c2, clamp((depth - 0.5) * 2.0, 0.0, 1.0));
-    }
-    c = vec4<f32>(c.rgb * (1.0 - u.look.y * depth), c.a) * (1.0 - u.look.z * depth);
-    if (u.look.w > 0.5 && c.a > 0.0) {
-        c = vec4<f32>(srgb_to_linear(c.rgb / c.a) * c.a, c.a);
+fn fs_paint(in: V) -> @location(0) vec4<f32> {
+    let c = textureSampleLevel(t0, samp, in.uv, 0.0);
+    if (u.pass_.w > 0.5 && c.a > 0.0) {
+        return vec4<f32>(srgb_to_linear(c.rgb / c.a) * c.a, c.a);
     }
     return c;
 }
 "#;
 
+/// Pairs of taps a pass may take.
+const PAIRS: usize = 16;
+
+/// The shader, with [`LAYERS`] in it.
+fn shader() -> String {
+    let layers: Vec<String> = LAYERS
+        .iter()
+        .map(|l| format!("vec4<f32>({:.1}, {:.3}, {:.3}, {:.3})", if l.fades_in { 1.0 } else { 0.0 }, l.start, if l.end.is_finite() { l.end } else { 1e6 }, l.opacity))
+        .collect();
+    SHADER.replace("PAIRS", &PAIRS.to_string()).replace("LAYERS", &layers.join(", "))
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms {
-    size: [f32; 4],
-    look: [f32; 4],
+    band: [f32; 4],
     pass: [f32; 4],
+    taps: [[f32; 4]; PAIRS],
+}
+
+/// The taps of a gaussian of `sigma` texels: two texels read at once between them, weighted as the texels are.
+fn taps(sigma: f32) -> ([[f32; 4]; PAIRS], usize) {
+    let g = |i: usize| (-0.5 * (i as f32 / sigma.max(0.1)).powi(2)).exp();
+    let pairs = ((3.2 * sigma / 2.0).ceil() as usize).clamp(1, PAIRS);
+    let total = 1.0 + 2.0 * (1..=2 * pairs).map(g).sum::<f32>();
+    let mut out = [[0.0; 4]; PAIRS];
+    for (i, tap) in out.iter_mut().enumerate().take(pairs) {
+        let (near, far) = (2 * i + 1, 2 * i + 2);
+        let both = g(near) + g(far);
+        *tap = [(near as f32 * g(near) + far as f32 * g(far)) / both.max(1e-9), both / total, 0.0, 0.0];
+    }
+    out[0][2] = 1.0 / total;
+    (out, pairs)
 }
 
 /// What the offscreen passes draw into: egui-wgpu's own texture format, in which its colours are gamma encoded.
 pub(crate) const OFFSCREEN: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// Blur levels (quarter + eighth when content is half-res; half + quarter otherwise): 5 passes total instead of 7+.
-const LEVELS: usize = 2;
+/// Smaller copies of the content, each half the size of the one before.
+const COPIES: usize = 4;
 
-/// The sigma each level adds to the one before it (fractions of the strongest): level 0 holds 0.5, level 1 holds 1.0
-/// (gaussians add in squares: sqrt(1 - 0.25) = 0.8660254).
-fn level_steps() -> [f32; LEVELS] {
-    [0.5, 0.866_025_4]
-}
+/// The blurs kept as pictures: what each stands for (points; the fourth layer's with what those after it add), and which
+/// copy it is made from. At a point a pixel each is two texels wide there, which a bilinear read enlarges smoothly.
+const WIDE: [(f32, usize); 4] = [(LAYERS[0].sigma, 4), (LAYERS[1].sigma, 3), (LAYERS[2].sigma, 2), (4.6, 1)];
+
+/// The pictures a pass may read.
+const INPUTS: usize = 7;
+
+/// Passes with numbers of their own: two for each of [`WIDE`], the one that puts the layers together, the window's.
+const PASSES: usize = 2 * WIDE.len() + 2;
 
 /// GPU objects of the blurred bands, kept in egui-wgpu's callback resources.
 pub struct BlurResources {
+    half: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
-    composite: wgpu::RenderPipeline,
-    blur_layout: wgpu::BindGroupLayout,
-    composite_layout: wgpu::BindGroupLayout,
+    all: wgpu::RenderPipeline,
+    paint: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     linear_target: bool,
     bands: HashMap<Id, Band>,
@@ -556,12 +667,11 @@ struct Band {
     renderer: egui_wgpu::Renderer,
     /// The window renderer's textures as this renderer knows them.
     mirrored: HashMap<TextureId, (wgpu::Texture, TextureId)>,
-    /// Two per level (across, down), then the composite's.
+    /// One per pass with numbers of its own ([`PASSES`]).
     uniforms: Vec<wgpu::Buffer>,
     /// Last uniform parameters uploaded to `uniforms`, to skip redundant `queue.write_buffer` calls during scroll.
-    last_uniform_key: Option<([u32; 2], bool, u32, u32, [u32; 4])>,
+    last_uniform_key: Option<([u32; 2], u32)>,
     size: [u32; 2],
-    half_res: bool,
     requested_size: [u32; 2],
     targets: Option<Targets>,
     /// What the targets hold now ([`Fingerprint`]).
@@ -570,23 +680,29 @@ struct Band {
     shows_shape: Option<u64>,
     /// The pass it was last drawn in.
     pass: u64,
+    /// How many times its content was blurred.
+    blurs: u64,
 }
 
 struct Targets {
-    /// Content (half-res when `blur >= 4.0`, full-res otherwise), per-level horizontal scratch textures, and the 2 blur levels.
     content: wgpu::TextureView,
-    content_size: [u32; 2],
-    across: [wgpu::TextureView; LEVELS],
-    levels: [wgpu::TextureView; LEVELS],
-    level_sizes: [[u32; 2]; LEVELS],
-    /// Per level: across (reads the level before, or the content), down (reads the matching scale's across pass).
-    passes: Vec<wgpu::BindGroup>,
-    composite: wgpu::BindGroup,
+    copies: [wgpu::TextureView; COPIES],
+    copy_sizes: [[u32; 2]; COPIES],
+    /// For each of [`WIDE`]: blurred along the rows, then down the columns too.
+    across: [wgpu::TextureView; WIDE.len()],
+    wide: [wgpu::TextureView; WIDE.len()],
+    /// Every layer together: what the window paints.
+    all: wgpu::TextureView,
+    half_groups: [wgpu::BindGroup; COPIES],
+    across_groups: [wgpu::BindGroup; WIDE.len()],
+    wide_groups: [wgpu::BindGroup; WIDE.len()],
+    all_group: wgpu::BindGroup,
+    paint_group: wgpu::BindGroup,
 }
 
 /// Creates the pipelines for render targets of `format` (call once per renderer).
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters blur"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) }); // i18n: not shown (names a graphics debugger shows)
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters blur"), source: wgpu::ShaderSource::Wgsl(shader().into()) }); // i18n: not shown (names a graphics debugger shows)
     let texture = |binding| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -597,7 +713,7 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
         },
         count: None,
     };
-    let common = [
+    let mut entries = vec![
         wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -610,16 +726,13 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
-        texture(2),
     ];
-    let blur_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("orbiters blur pass"), entries: &common }); // i18n: not shown (names a graphics debugger shows)
-    let mut entries = common.to_vec();
-    entries.extend((0..LEVELS as u32).map(|i| texture(3 + i)));
-    let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("orbiters blur composite"), entries: &entries }); // i18n: not shown (names a graphics debugger shows)
-    let pipeline = |layout: &wgpu::BindGroupLayout, entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, samples: u32| {
+    entries.extend((0..INPUTS as u32).map(|i| texture(2 + i)));
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("orbiters blur"), entries: &entries }); // i18n: not shown (names a graphics debugger shows)
+    let pipeline = |entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, samples: u32| {
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
-            bind_group_layouts: &[Some(layout)],
+            bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -639,16 +752,21 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
             cache: None,
         })
     };
-    let blur = pipeline(&blur_layout, "fs_blur", OFFSCREEN, None, 1);
-    let composite = pipeline(&composite_layout, "fs_composite", format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), msaa_samples.max(1));
+    let half = pipeline("fs_half", OFFSCREEN, None, 1);
+    let blur = pipeline("fs_blur", OFFSCREEN, None, 1);
+    let all = pipeline("fs_all", OFFSCREEN, None, 1);
+    let paint = pipeline("fs_paint", format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), msaa_samples.max(1));
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
+        // What a blur reads past the band's edges is the band mirrored, as a browser's `backdrop-filter` does.
+        address_mode_u: wgpu::AddressMode::MirrorRepeat,
+        address_mode_v: wgpu::AddressMode::MirrorRepeat,
         ..Default::default()
     });
     // Created lazily on first scroll band so un-scrolled pages pay zero VRAM/renderer overhead.
-    resources.insert(BlurResources { blur, composite, blur_layout, composite_layout, sampler, linear_target: format.is_srgb(), bands: HashMap::new(), spare: None });
+    resources.insert(BlurResources { half, blur, all, paint, layout, sampler, linear_target: format.is_srgb(), bands: HashMap::new(), spare: None });
 }
 
 /// Immediately releases all blur render targets and mirrored texture references (e.g. when the window is minimized,
@@ -696,7 +814,7 @@ pub fn shed_unused(resources: &mut egui_wgpu::CallbackResources, current_pass: u
 impl Band {
     fn new(device: &wgpu::Device) -> Self {
         let renderer = egui_wgpu::Renderer::new(device, OFFSCREEN, egui_wgpu::RendererOptions { msaa_samples: 1, dithering: false, ..Default::default() });
-        let uniforms = (0..2 * LEVELS + 1)
+        let uniforms = (0..PASSES)
             .map(|_| {
                 device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("orbiters blur uniforms"), // i18n: not shown (names a graphics debugger shows)
@@ -712,12 +830,12 @@ impl Band {
             uniforms,
             last_uniform_key: None,
             size: [0, 0],
-            half_res: false,
             requested_size: [0, 0],
             targets: None,
             shows: None,
             shows_shape: None,
             pass: 0,
+            blurs: 0,
         }
     }
 
@@ -759,16 +877,14 @@ impl Band {
         self.shows_shape = None;
         self.last_uniform_key = None;
         self.size = [0, 0];
-        self.half_res = false;
         self.requested_size = [0, 0];
     }
 
-    fn resize(&mut self, device: &wgpu::Device, res: &BlurResources, size: [u32; 2], half_res: bool) {
-        if self.size == size && self.half_res == half_res && self.targets.is_some() {
+    fn resize(&mut self, device: &wgpu::Device, res: &BlurResources, size: [u32; 2]) {
+        if self.size == size && self.targets.is_some() {
             return;
         }
         self.size = size;
-        self.half_res = half_res;
         self.shows = None;
         self.shows_shape = None;
         self.last_uniform_key = None;
@@ -786,32 +902,51 @@ impl Band {
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let half = [size[0].div_ceil(2).max(1), size[1].div_ceil(2).max(1)];
-        let quarter = [half[0].div_ceil(2).max(1), half[1].div_ceil(2).max(1)];
-        let eighth = [quarter[0].div_ceil(2).max(1), quarter[1].div_ceil(2).max(1)];
-        let (content_size, level_sizes) = if half_res { (half, [quarter, eighth]) } else { (size, [half, quarter]) };
-        let content = view(content_size);
-        let across: [wgpu::TextureView; LEVELS] = std::array::from_fn(|k| view(level_sizes[k]));
-        let levels: [wgpu::TextureView; LEVELS] = std::array::from_fn(|k| view(level_sizes[k]));
-        let group = |layout: &wgpu::BindGroupLayout, uniforms: &wgpu::Buffer, textures: &[&wgpu::TextureView]| {
+        let copy_sizes: [[u32; 2]; COPIES] = std::array::from_fn(|i| size.map(|v| v.div_ceil(2 << i).max(1)));
+        let content = view(size);
+        let copies = copy_sizes.map(view);
+        let across = WIDE.map(|(_, copy)| view(copy_sizes[copy - 1]));
+        let wide = WIDE.map(|(_, copy)| view(copy_sizes[copy - 1]));
+        let all = view(size);
+        // An input a pass does not read still needs a picture: one no pass draws into while bound (its own first one).
+        let group = |uniforms: &wgpu::Buffer, inputs: &[&wgpu::TextureView]| {
             let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&res.sampler) },
             ];
-            entries.extend(
-                textures.iter().enumerate().map(|(i, t)| wgpu::BindGroupEntry { binding: 2 + i as u32, resource: wgpu::BindingResource::TextureView(t) }),
-            );
-            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("orbiters blur"), layout, entries: &entries }) // i18n: not shown (names a graphics debugger shows)
+            entries.extend((0..INPUTS).map(|i| wgpu::BindGroupEntry { binding: 2 + i as u32, resource: wgpu::BindingResource::TextureView(inputs.get(i).unwrap_or(&inputs[0])) }));
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("orbiters blur"), layout: &res.layout, entries: &entries }) // i18n: not shown (names a graphics debugger shows)
         };
-        let mut passes = Vec::with_capacity(2 * LEVELS);
-        for k in 0..LEVELS {
-            let source = if k == 0 { &content } else { &levels[k - 1] };
-            let scratch = &across[k];
-            passes.push(group(&res.blur_layout, &self.uniforms[2 * k], &[source]));
-            passes.push(group(&res.blur_layout, &self.uniforms[2 * k + 1], &[scratch]));
+        let half_groups = std::array::from_fn(|i| group(&self.uniforms[0], &[if i == 0 { &content } else { &copies[i - 1] }]));
+        let across_groups = std::array::from_fn(|i| {
+            let mut inputs = vec![&copies[WIDE[i].1 - 1]];
+            inputs.extend(&wide[..i]);
+            group(&self.uniforms[2 * i], &inputs)
+        });
+        let wide_groups = std::array::from_fn(|i| group(&self.uniforms[2 * i + 1], &[&across[i]]));
+        let all_group = group(&self.uniforms[PASSES - 2], &[&content, &wide[0], &wide[1], &wide[2], &wide[3], &copies[0], &copies[1]]);
+        let paint_group = group(&self.uniforms[PASSES - 1], &[&all]);
+        self.targets = Some(Targets { content, copies, copy_sizes, across, wide, all, half_groups, across_groups, wide_groups, all_group, paint_group });
+    }
+
+    /// The numbers of each pass, sent when the band's size or the screen's density changed. `bar` is where the bar's top is
+    /// in the band (pixels).
+    fn numbers(&mut self, queue: &wgpu::Queue, ppp: f32, bar: f32, linear_target: bool) {
+        let key = (self.size, ppp.to_bits());
+        let Some(t) = self.targets.as_ref().filter(|_| self.last_uniform_key != Some(key)) else { return };
+        let band = [self.size[0] as f32, self.size[1] as f32, bar, ppp];
+        let send = |i: usize, pass: [f32; 4], taps: [[f32; 4]; PAIRS]| queue.write_buffer(&self.uniforms[i], 0, bytemuck::bytes_of(&Uniforms { band, pass, taps }));
+        for (i, (sigma, copy)) in WIDE.into_iter().enumerate() {
+            // Without the blur of making the copy smaller and of enlarging the result.
+            let across = sigma * ppp / (1 << copy) as f32;
+            let (taps, pairs) = taps((across * across - 0.25).max(0.25).sqrt());
+            let [w, h] = t.copy_sizes[copy - 1].map(|v| v as f32);
+            send(2 * i, [1.0 / w, 0.0, i as f32, pairs as f32], taps);
+            send(2 * i + 1, [0.0, 1.0 / h, 0.0, pairs as f32], taps);
         }
-        let composite = group(&res.composite_layout, &self.uniforms[2 * LEVELS], &[&content, &levels[0], &levels[1]]);
-        self.targets = Some(Targets { content, content_size, across, levels, level_sizes, passes, composite });
+        send(PASSES - 2, [0.0; 4], [[0.0; 4]; PAIRS]);
+        send(PASSES - 1, [0.0, 0.0, 0.0, if linear_target { 1.0 } else { 0.0 }], [[0.0; 4]; PAIRS]);
+        self.last_uniform_key = Some(key);
     }
 }
 
@@ -842,12 +977,10 @@ struct BlurCallback {
     /// deep-cloning every `egui::Mesh` just to rewrite `texture_id`.
     primitives: egui::mutex::Mutex<Vec<ClippedPrimitive>>,
     textures: Vec<(TextureId, wgpu::Texture, TextureOptions)>,
-    /// Offscreen size in pixels: the band and the margin below it.
+    /// The band in pixels.
     size: [u32; 2],
-    band_px: f32,
     ppp: f32,
-    look: Look,
-    /// What the copies and the look sum up to ([`Fingerprint`]).
+    /// What the copies sum up to ([`Fingerprint`]).
     fingerprint: u64,
     /// Pre-tessellation shape fingerprint when all shapes in the band were hashable.
     shape_fingerprint: Option<u64>,
@@ -916,10 +1049,9 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
         let limit = device.limits().max_texture_dimension_2d.max(1) as f32;
         let k = (limit / self.size[0].max(1) as f32).min(limit / self.size[1].max(1) as f32).min(1.0);
         let size = self.size.map(|v| ((v as f32 * k).floor() as u32).max(1));
-        let (ppp, band_px) = (self.ppp * k, (self.band_px * k).round());
-        let half_res = self.look.blur >= 4.0;
+        let ppp = self.ppp * k;
         let textures_changed = band.mirror(device, &self.textures);
-        band.resize(device, res, size, half_res);
+        band.resize(device, res, size);
         if !textures_changed && band.shows == Some(self.fingerprint) && band.targets.is_some() {
             // Nothing under the band changed: last frame's blur is still right.
             band.shows_shape = self.shape_fingerprint;
@@ -939,45 +1071,33 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
             }
             Primitive::Callback(_) => false,
         });
-        let content_scale = if half_res { 0.5 } else { 1.0 };
-        let content_size = band.targets.as_ref().map_or(size, |t| t.content_size);
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: content_size, pixels_per_point: ppp * content_scale };
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp };
         let commands = band.renderer.update_buffers(device, queue, encoder, &primitives, &screen);
-        let strongest = self.look.blur * ppp;
-        let [w, h] = size.map(|v| v as f32);
-        let uniform_key = (size, half_res, band_px.to_bits(), ppp.to_bits(), [self.look.blur, self.look.solid, self.look.darken, self.look.fade].map(f32::to_bits));
-        let uniforms = |dim: [f32; 2], pass: [f32; 4]| Uniforms {
-            size: [dim[0], dim[1], band_px, (self.look.solid * ppp).round()],
-            look: [strongest, self.look.darken, self.look.fade, if res.linear_target { 1.0 } else { 0.0 }],
-            pass,
-        };
+        let bar = size[1] as f32 - BAR * ppp;
+        band.numbers(queue, ppp, bar, res.linear_target);
         if let Some(t) = &band.targets {
-            if band.last_uniform_key != Some(uniform_key) {
-                for (k, step) in level_steps().into_iter().enumerate() {
-                    let dim = t.level_sizes[k].map(|v| v as f32);
-                    let scale = [dim[0] / w.max(1.0), dim[1] / h.max(1.0)];
-                    for direction in 0..2 {
-                        queue.write_buffer(&band.uniforms[2 * k + direction], 0, bytemuck::bytes_of(&uniforms(dim, [direction as f32, step * strongest * scale[direction], 0.0, 0.0])));
-                    }
-                }
-                let uv_scale = [
-                    (w * content_scale) / (t.content_size[0].max(1) as f32),
-                    (band_px * content_scale) / (t.content_size[1].max(1) as f32),
-                ];
-                queue.write_buffer(&band.uniforms[2 * LEVELS], 0, bytemuck::bytes_of(&uniforms(uv_scale, [0.0; 4])));
-                band.last_uniform_key = Some(uniform_key);
-            }
             band.renderer.render(&mut begin(encoder, &t.content), &primitives, &screen);
-            // Each level from the one before: across into its scale's scratch texture, then down into the level.
-            for k in 0..LEVELS {
-                let scratch = &t.across[k];
-                for (pass, target) in [(2 * k, scratch), (2 * k + 1, &t.levels[k])] {
-                    let mut p = begin(encoder, target);
-                    p.set_pipeline(&res.blur);
-                    p.set_bind_group(0, &t.passes[pass], &[]);
-                    p.draw(0..3, 0..1);
-                }
+            // `from`: nothing above that row (of `dim`'s) is read.
+            let mut run = |pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, target: &wgpu::TextureView, dim: [u32; 2], from: f32| {
+                let from = (from.max(0.0) as u32).min(dim[1] - 1);
+                let mut p = begin(encoder, target);
+                p.set_scissor_rect(0, from, dim[0], dim[1] - from);
+                p.set_pipeline(pipeline);
+                p.set_bind_group(0, group, &[]);
+                p.draw(0..3, 0..1);
+            };
+            for ((group, copy), dim) in t.half_groups.iter().zip(&t.copies).zip(t.copy_sizes) {
+                run(&res.half, group, copy, dim, 0.0);
             }
+            for (i, (sigma, copy)) in WIDE.into_iter().enumerate() {
+                let (dim, scale) = (t.copy_sizes[copy - 1], (1 << copy) as f32);
+                // Above the bar's top only the first layer shows: the others are made from there down.
+                let top = if i == 0 { 0.0 } else { bar / scale - 2.0 };
+                run(&res.blur, &t.across_groups[i], &t.across[i], dim, top - 3.3 * sigma * ppp / scale);
+                run(&res.blur, &t.wide_groups[i], &t.wide[i], dim, top);
+            }
+            run(&res.all, &t.all_group, &t.all, size, 0.0);
+            band.blurs += 1;
             band.shows = Some(self.fingerprint);
             band.shows_shape = self.shape_fingerprint;
         }
@@ -988,8 +1108,12 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let Some(res) = resources.get::<BlurResources>() else { return };
         let Some(t) = res.bands.get(&self.id).and_then(|b| b.targets.as_ref()) else { return };
-        pass.set_pipeline(&res.composite);
-        pass.set_bind_group(0, &t.composite, &[]);
+        pass.set_pipeline(&res.paint);
+        pass.set_bind_group(0, &t.paint_group, &[]);
         pass.draw(0..3, 0..1);
     }
 }
+
+#[cfg(test)]
+#[path = "blur_tests.rs"]
+mod tests;

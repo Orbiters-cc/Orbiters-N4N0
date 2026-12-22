@@ -501,7 +501,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if launcher.places.take_reveal() {
         scroll = scroll.vertical_scroll_offset(0.0);
     }
-    scroll.auto_shrink([false, false]).scroll_bar_rect(super::below_bar(&left, cx)).show(&mut left, |ui| {
+    let scrolled = scroll.auto_shrink([false, false]).scroll_bar_rect(super::below_bar(&left, cx)).show(&mut left, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: margin_right, top: 8 + cx.top as i8, bottom: 40 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 20.0);
             // The hand player, playing, stays at the top of Home and of the music's page (YouTube's own page has it above its
@@ -543,7 +543,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
         });
-    });
+    }).state.offset().y;
     // Escape goes back to Home (to All tools from a feature opened there), unless the page took it for itself (a
     // rename it cancels): asked after the page.
     if page != Page::Home && ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -554,7 +554,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // A feature's page says where its way back goes.
     ctx.data_mut(|d| d.insert_temp(Id::unique("home-back-to-tools"), *all_tools));
     // Down to where the content starts (its top margin).
-    super::under_top(ui, cx, "home", from, ui.max_rect().top() + cx.top + 8.0);
+    super::under_top(ui, cx, "home", from, ui.max_rect().top() + cx.top + 8.0, scrolled);
     if let (Some(column), Some(side)) = (right_margin, side) {
         let (mut cu, column) = super::launcher::steady_column(ui, cx.visit, column);
         super::launcher::side_panel(&mut cu, cx, launcher, column, side);

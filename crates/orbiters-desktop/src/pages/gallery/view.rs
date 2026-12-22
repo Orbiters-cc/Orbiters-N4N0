@@ -526,7 +526,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         (slot, anchor) => *slot = anchor.map(|(i, y, made)| (entries[i].key.clone(), y, made)),
     }
     state.places = drawn.or(places);
-    crate::pages::under_top(&gu, cx, "photos-captures", from, top);
+    crate::pages::under_top(&gu, cx, "photos-captures", from, top, state.scroll_offset);
     if let Some(background) = &background {
         // The keys (Escape, Ctrl+A, Ctrl+C) are not the grid's under a window opened from a card's menu (Export,
         // Reconstruct again) or the requests' window: they belong to what is in front.

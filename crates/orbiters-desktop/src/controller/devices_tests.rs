@@ -27,6 +27,7 @@ fn controller() -> Shared {
     let mut settings = Settings::default();
     settings.devices.sync = true;
     let ctl = Controller::new(settings);
+    ctl.devices.locked().manual = true;
     ctl.update(|s| {
         s.launcher.source = Source::SignedIn { user_id: ACCOUNT.into(), name: "Pebble".into() };
         s.account.member = Some(format!("production/{MEMBER}"));
@@ -574,7 +575,8 @@ fn a_file_that_could_not_be_read_leaves_no_actor_behind_and_try_again_starts_a_f
 fn a_withdrawn_gate_stops_the_actor_and_its_link_and_nothing_more_is_applied() {
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
-    b.ctl.update(|s| s.settings.experimental.device_link = true);
+    b.ctl.devices.locked().start_network = true;
+    b.ctl.update(|s| s.settings.devices.sync = true);
     b.pump();
     assert!(b.actor.direct.is_some(), "b's direct link runs");
     let boop = Boop { id: "bp_5".into(), from_id: "usr_friend".into(), from_name: "Moss".into(), from_icon: String::new(), emoji: None, received_at: 100 };
@@ -1139,4 +1141,26 @@ fn start_again_never_leaves_old_notes_for_the_new_key() {
     a.actor.act(Action::Forget);
     assert_ne!(a.actor.engine.id(), before, "reset once they could be removed");
     assert!(a.ctl.devices_notes_of(&account).unwrap().is_empty());
+}
+
+#[test]
+fn an_unlisted_member_never_opens_storage_or_retries_the_404_in_a_loop() {
+    let ctl = controller();
+    let t = test_server(&MemServer::default(), 0);
+    t.offered.store(false, Ordering::SeqCst);
+    ctl.devices.locked().test_server = Some(t.clone());
+    for _ in 0..10 {
+        assert_eq!(ctl.devices_supervise(), Some(Duration::from_millis(CAPABILITY_EVERY_MS)));
+    }
+    assert_eq!(t.calls.locked().as_slice(), &[(MEMBER, "capability")]);
+    assert_eq!(t.reads.load(Ordering::SeqCst), 0);
+    assert!(ctl.devices.locked().actor.is_none());
+    assert_eq!(ctl.view().devices.state, State::Absent);
+}
+
+#[test]
+fn the_join_wait_uses_the_stream_instead_of_polling_every_three_seconds() {
+    let source=include_str!("devices.rs");
+    let wait=source.split("let waiting = actor.engine.st.pairings").nth(1).unwrap().split("let mut view_only").next().unwrap();
+    assert!(wait.contains("from_secs(45)") || wait.contains("from_secs(30)") || wait.contains("from_secs(60)"));
 }

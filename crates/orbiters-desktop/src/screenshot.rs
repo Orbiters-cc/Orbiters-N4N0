@@ -3472,7 +3472,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1216: History, Visited worlds and Video history in one timeline ([`stage_history`]): all of it, the
     // worlds alone, a search, a search nothing matches, nothing yet, and further down the days.
     if let Some(base) = scenarios.iter().find(|s| s.name == "videos").map(|s| s.snapshot.clone()) {
-        for (name, scroll) in [("history", 0.0), ("history-worlds", 0.0), ("history-search", 0.0), ("history-nothing-found", 0.0), ("history-empty", 0.0), ("history-scrolled", 700.0)] {
+        for (name, scroll) in [("history", 0.0), ("history-worlds", 0.0), ("history-search", 0.0), ("history-nothing-found", 0.0), ("history-empty", 0.0), ("history-scrolled", 700.0), ("history-peer", 0.0)] {
             scenarios.push(Scenario {
                 name,
                 page: Page::History,
@@ -3805,6 +3805,15 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             }
             if sc.name.starts_with("videos") || sc.name == "history" || sc.name.starts_with("history-") {
                 stage_history(&ctx, &mut app, sc.name);
+                if sc.name == "history-peer" {
+                    // One visit reported by two recorders, absent from the local JSON history.
+                    let db = orbiters_core::history_store::open(std::path::Path::new(":memory:"))?;
+                    db.execute_batch("INSERT INTO stays VALUES -- i18n: not shown (screenshot fixture)
+                        (unixepoch()-14000,'wrld_009442aa-7777-4d3e-9111-aabbccddeeff',1,1800,'Starlight Pier','4125'),
+                        (unixepoch()-13980,'wrld_009442aa-7777-4d3e-9111-aabbccddeeff',3,1780,'Starlight Pier','4125');
+                        INSERT INTO watched VALUES(unixepoch()-13600,'https://example.test/tide',1,'High Tide','Starlight Pier');")?;
+                    app.history_mut().stand_in_stored(orbiters_core::history_import::timeline(&db));
+                }
             }
         }
         launcher::stage(&ctx, &mut app, sc.name, f, sc.frames, t);

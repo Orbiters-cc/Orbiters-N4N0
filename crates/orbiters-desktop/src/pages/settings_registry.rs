@@ -219,7 +219,7 @@ impl Open {
             Gate::GpuChoice => self.gpu_choice,
             Gate::GpuSplit => self.gpu_split,
             Gate::AvatarGunChanged => HERE.vrchat_runs && self.avatar_gun,
-            Gate::Devices => orbiters_core::keystore::devices_here() && self.devices,
+            Gate::Devices => HERE.devices && self.devices,
         }
     }
 
@@ -379,10 +379,10 @@ pub static ENTRIES: &[Entry] = &[
     e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: link the one you play, choose the primary one, Unlink."), mark("link linked accounts alt alternate several primary unlink associate"))
         .whole()
         .controls(&[super::vrchat_link_card::YES, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::REPORT, super::vrchat_link_card::REPORT_SURE, super::vrchat_link_card::TRY_AGAIN]),
-    e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
-        .rows(&[mark("Use my devices together"), mark("Make this the first device"), mark("Ask to join"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Start over"), mark("Try again")])
+    e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop sync history photos videos remove"))
+        .rows(&[mark("Use my devices together"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Try again")])
         .gate(Gate::Devices)
-        .controls(&["devices-sync", "devices-name", "devices-code"]),
+        .controls(&["devices-sync", "devices-name"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
@@ -731,25 +731,17 @@ pub static ACTIONS: &[(&str, &str)] = &[
     (mark("VRChat account"), mark("Get a new QR code")),
     (mark("VRChat account"), mark("Use password instead")),
     (mark("VRChat account"), mark("Try again")),
-    // My devices: the code, joining, adding, refusing, removing, leaving, answering a start over and starting again are presses,
-    // not choices kept.
+    // My devices actions.
     (mark("My devices"), mark("Save")),
     (mark("My devices"), mark("Try again")),
     (mark("My devices"), mark("Cancel")),
-    (mark("My devices"), mark("Send the code")),
-    (mark("My devices"), mark("Confirm")),
-    (mark("My devices"), mark("Ask to join")),
-    (mark("My devices"), mark("Add")),
-    (mark("My devices"), mark("Compare codes")),
-    (mark("My devices"), mark("Same code")),
-    (mark("My devices"), mark("Refuse")),
+    (mark("My devices"), super::settings_devices::STOP_SHARING),
     (mark("My devices"), mark("Remove")),
     (mark("My devices"), mark("Remove it")),
     (mark("My devices"), mark("Leave")),
     (mark("My devices"), mark("Leave now")),
     (mark("My devices"), mark("It was me")),
     (mark("My devices"), mark("This was not me")),
-    (mark("My devices"), mark("Start over")),
     (mark("My devices"), mark("Start again on this device")),
     (mark("My devices"), mark("Start again here")),
     (mark("VRChat account"), mark("Sign out")),

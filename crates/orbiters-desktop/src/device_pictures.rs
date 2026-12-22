@@ -1,13 +1,13 @@
-//! Pictures and 3D pictures across the member's own devices (stream P, crate `orbiters-pictures`), run by the account's
-//! direct link (`device_link.rs`) behind `experimental.device_pictures` (off, not in Settings) and the link's own switch.
+//! Photos, captures and videos across the member's own devices (stream P, crate `orbiters-pictures`), run by the account's
+//! direct link while device sync is on.
 //!
 //! The owner's rule: no personal picture, thumbnail included, ever goes through Orbiters' servers. The index pages and the
 //! bytes travel on the direct link only (kinds and blobs the link sends on a direct path only); what rides the mailbox is a
 //! pointer of two numbers ("my index is at generation g, change n"), encrypted like every item.
 //!
-//! One thread ("pictures") per account link: it scans this computer's pictures (what Photos & captures lists) into the index
+//! A low-priority thread scans and hashes. The pictures worker publishes each completed batch into the index
 //! the link serves, reads the other devices' indexes when their pointer moved (only those reached directly now), fetches
-//! thumbnails the window asks for, and writes what the window shows into a sealed file (`tiles.bin`, under a key of this run
+//! thumbnails the window asks for, and writes what the window shows into a sealed file (a file per run, under a key of this run
 //! given to the window with its revision). Everything kept lives in the account link's store (`orbiters_pictures::db`,
 //! sealed under a key derived from the account's device key), none of it in memory.
 //!
@@ -22,7 +22,7 @@ use orbiters_core::locks::*;
 use orbiters_link::{Background, FetchReason, PeerPath};
 use orbiters_pictures::client::{self, Arrived, ClientError};
 use orbiters_pictures::db::Db;
-use orbiters_pictures::hashes::{Found, Hashes};
+use orbiters_pictures::hashes::{Found, Hashes, Scanned};
 use orbiters_pictures::holder::{Holder, Slot, Thumbnailer};
 use orbiters_pictures::place::{self, Copies, Place, Staging, Thumbs};
 use orbiters_pictures::remote::{DeviceKey, RemoteStore};
@@ -77,6 +77,8 @@ pub enum Cmd {
     /// Pause or resume it.
     Pause(bool),
     Rescan,
+    /// Only the scanner sends this. Acknowledge publication before reading the next video.
+    Scanned { batch: Scanned, append: bool, published: mpsc::Sender<()> },
     /// The link's status changed (a device reached or lost): what waited for it is looked at (batch 1215).
     Link,
 }
@@ -98,6 +100,7 @@ pub fn thumb_path(thumbs_dir: &Path, id: &Id) -> PathBuf {
 #[derive(Clone)]
 struct Dirs {
     base: PathBuf,
+    run: u64,
     blobs: PathBuf,
     documents: PathBuf,
 }
@@ -107,7 +110,7 @@ impl Dirs {
         self.base.join("thumbs")
     }
     fn tiles(&self) -> PathBuf {
-        self.base.join("tiles.bin")
+        self.base.join(format!("tiles-{}.bin", self.run))
     }
     fn opened(&self) -> PathBuf {
         self.base.join("opened")
@@ -131,11 +134,15 @@ impl Intent {
 
 struct Shared {
     stop: AtomicBool,
+    #[cfg(test)]
+    waiting_for_game: AtomicBool,
     cancels: Mutex<HashSet<Id>>,
     view: Mutex<PicturesView>,
     db: Arc<Db>,
     store: Mutex<RemoteStore>,
     copies: Copies,
+    trim: mpsc::Sender<Id>,
+    opened: Mutex<HashSet<Id>>,
     thumbs: Thumbs,
     holder: Arc<Holder>,
     names: Mutex<HashMap<DeviceKey, String>>,
@@ -229,8 +236,6 @@ pub type Member = Arc<dyn Fn(&DeviceKey) -> bool + Send + Sync>;
 pub struct Pictures {
     shared: Arc<Shared>,
     tx: mpsc::Sender<Cmd>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    holder_thread: Option<std::thread::JoinHandle<()>>,
     slot: Slot,
 }
 
@@ -243,6 +248,7 @@ pub struct Setup {
     pub data: PathBuf,
     pub documents: PathBuf,
     pub scan: Scan,
+    pub playing: Current,
     pub thumbnailer: Arc<dyn Thumbnailer>,
     /// The store's key (derived from the account's device key).
     pub key: [u8; 32],
@@ -260,19 +266,24 @@ pub type Free = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 impl Pictures {
     pub fn start(setup: Setup) -> std::io::Result<Pictures> {
         let base = setup.data.join("link").join(&setup.device).join("pictures");
-        let dirs = Dirs { base: base.clone(), blobs: setup.data.join("link").join(&setup.device).join("blobs"), documents: setup.documents };
+        let dirs = Dirs { run: orbiters_pictures::index::new_generation(), base: base.clone(), blobs: setup.data.join("link").join(&setup.device).join("blobs"), documents: setup.documents };
         let _ = std::fs::create_dir_all(dirs.thumbs());
         let _ = std::fs::create_dir_all(dirs.opened());
         let db = Arc::new(Db::open(&orbiters_pictures::index::store_file(&base), &setup.key)?);
         // What a crash left: staging folders the store recorded, and old blobs and partials in the link's folder (B05).
         Staging::clean_abandoned(&db);
-        clean_leftovers(&dirs.blobs);
-        let _ = std::fs::remove_file(dirs.tiles());
-        let (holder, holder_thread) = Holder::start(db.clone(), &base.join("holder"), setup.thumbnailer);
+        clean_leftovers(&dirs.blobs, &setup.link, true);
+        let _ = std::fs::remove_file(base.join("tiles.bin"));
+        let (holder, _holder_thread) = Holder::start(db.clone(), &base.join("holder"), setup.thumbnailer);
         setup.slot.set(Some(holder.clone()));
         let tiles_key = orbiters_pictures::tiles::new_key();
+        let (trim, cleanup) = mpsc::channel();
         let shared = Arc::new(Shared {
+            trim,
+            opened: Mutex::default(),
             stop: AtomicBool::new(false),
+            #[cfg(test)]
+            waiting_for_game: AtomicBool::new(false),
             cancels: Mutex::default(),
             view: Mutex::new(PicturesView {
                 tiles_file: dirs.tiles().to_string_lossy().into(),
@@ -317,13 +328,65 @@ impl Pictures {
                 }
             });
         }
-        let s = shared.clone();
-        let (scan, pointer) = (setup.scan, setup.pointer);
-        let thread = std::thread::Builder::new().name("pictures".into()).spawn(move || work(s, rx, scan, pointer)).ok();
-        Ok(Pictures { shared, tx, thread, holder_thread: Some(holder_thread), slot: setup.slot })
+        let pictures = Pictures { shared: shared.clone(), tx: tx.clone(), slot: setup.slot };
+        let (request, requested) = mpsc::sync_channel(1);
+        let weak = Arc::downgrade(&shared);
+        let db = shared.db.clone();
+        let scan = setup.scan;
+        let cache = Arc::downgrade(&shared);
+        let game = setup.playing.clone();
+        let wake = tx.clone();
+        std::thread::Builder::new().name("pictures-cache".into()).spawn(move || {
+            background_priority();
+            // The most recent file and every video opened this session may exceed the cap.
+            let mut except = [0; 32];
+            let mut swept = Instant::now();
+            loop {
+                while let Ok(id) = cleanup.try_recv() {
+                    except = id;
+                }
+                let Some(s) = cache.upgrade() else { return };
+                if s.stopped() { return; }
+                if swept.elapsed() >= Duration::from_secs(3600) {
+                    clean_leftovers(&s.dirs.blobs, &s.link, false);
+                    swept = Instant::now();
+                }
+                let interrupted = std::cell::Cell::new(false);
+                let pause = || {
+                    let pause = s.stopped() || game();
+                    interrupted.set(pause);
+                    pause
+                };
+                let protected = |id: &Id, kind| *id == except || (kind == Kind::Video && s.opened.locked().contains(id));
+                if !pause() && !s.copies.trim_except(COPIES_CAP, &protected, &pause).is_empty() {
+                    s.copies_rev.fetch_add(1, Ordering::SeqCst);
+                    let _ = wake.send(Cmd::Link);
+                }
+                drop(s);
+                if interrupted.get() {
+                    std::thread::sleep(Duration::from_secs(2));
+                } else {
+                    match cleanup.recv_timeout(Duration::from_secs(3600)) {
+                        Ok(id) => except = id,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            }
+        })?;
+        let playing = setup.playing;
+        let pointer = setup.pointer;
+        std::thread::Builder::new().name("pictures-scan".into()).spawn(move || {
+            scan_files(weak, db, scan, playing, requested, tx);
+        })?;
+        std::thread::Builder::new().name("pictures".into()).spawn(move || work(shared, rx, request, pointer))?;
+        Ok(pictures)
     }
 
     pub fn send(&self, cmd: Cmd) {
+        if let Cmd::Open(id) = &cmd {
+            self.shared.opened.locked().insert(*id);
+        }
         if let Cmd::Cancel(id) = &cmd {
             // Seen by a transfer under way at once (its thread does not read commands).
             self.shared.cancels.locked().insert(*id);
@@ -348,27 +411,150 @@ impl Pictures {
     }
 
     #[cfg(test)]
+    pub(crate) fn waiting_for_game(&self) -> bool {
+        self.shared.waiting_for_game.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transferring(&self, id: &Id) -> bool {
+        self.shared.in_flight.locked().contains_key(id)
+    }
+
+    #[cfg(test)]
     pub(crate) fn indexed_path(&self, id: &Id) -> Option<PathBuf> {
         self.shared.holder.index().path_of(id)
     }
 }
 
 impl Drop for Pictures {
-    /// Serving stops first, then everything is stopped and waited for (every wait looks at the stop every 100 ms), before the
-    /// link it uses can go: nothing is placed or written after the account's actor ended. Its list file goes with it.
+    /// Revoke serving and fence placement synchronously. An open file, a slow
+    /// enumeration or the current hash must never hold up the account actor.
     fn drop(&mut self) {
         self.slot.revoke();
-        self.slot.set(None);
         self.shared.stop.store(true, Ordering::SeqCst);
-        let _ = self.tx.send(Cmd::Rescan);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.slot.set(None);
         self.shared.holder.stop();
-        if let Some(t) = self.holder_thread.take() {
-            let _ = t.join();
+        let _ = self.tx.send(Cmd::Rescan);
+    }
+}
+
+fn background_priority() {
+    crate::controller::social::lower_priority();
+    #[cfg(target_os = "macos")]
+    // SAFETY: this changes only the calling thread, using the system background class.
+    let _ = unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_BACKGROUND, 0) };
+}
+
+fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Current, requested: mpsc::Receiver<()>, tx: mpsc::Sender<Cmd>) {
+    background_priority();
+    let stopped = || s.upgrade().is_none_or(|s| s.stop.load(Ordering::SeqCst));
+    let publish = |batch, append| {
+        let (published, done) = mpsc::channel();
+        !stopped() && tx.send(Cmd::Scanned { batch, append, published }).is_ok() && done.recv().is_ok()
+    };
+    let mut hashes = Hashes::new(db);
+    let mut restart = false;
+    'scan: while (restart || requested.recv().is_ok()) && !stopped() {
+        restart = false;
+        let (mut first, pending) = hashes.first(&scan(), &stopped);
+        // Cached videos already have checked metadata. Reuse it without
+        // fingerprinting every recording just to publish a new photo.
+        if let Some(shared) = s.upgrade() {
+            let index = shared.holder.index();
+            for (entry, _) in &mut first.entries {
+                if entry.kind == Kind::Video {
+                    if let Some(old) = index.get(&entry.id).filter(|old| old.kind == Kind::Video) {
+                        entry.world_id = old.world_id;
+                        entry.world_name = old.world_name;
+                        entry.instance = old.instance;
+                        entry.taken = old.taken;
+                        entry.dims = old.dims;
+                        entry.people = old.people;
+                    }
+                }
+            }
         }
-        let _ = std::fs::remove_file(self.shared.dirs.tiles());
+        if !publish(first, false) {
+            break;
+        }
+        // Each published id is the hash of the whole file. Check for an explicit
+        // rescan between videos and during game pauses, without restarting a
+        // long running hash every ten minutes.
+        #[cfg(not(test))]
+        let mut history = None;
+        let mut pending = pending.as_slice();
+        while !pending.is_empty() {
+            // Publish up to 16 photos at a time. A large capture or recording
+            // gets its own batch so earlier photos never wait behind it.
+            let count = pending.iter().take(16).take_while(|f| f.kind == Kind::Picture).count().max(1);
+            let (items, rest) = pending.split_at(count);
+            pending = rest;
+            let again = std::cell::Cell::new(false);
+            let stop = || {
+                while !stopped() && playing() {
+                    #[cfg(test)]
+                    if let Some(shared) = s.upgrade() {
+                        shared.waiting_for_game.store(true, Ordering::SeqCst);
+                    }
+                    match requested.recv_timeout(Duration::from_millis(100)) {
+                        Ok(()) => {
+                            again.set(true);
+                            return true;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return true,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+                #[cfg(test)]
+                if let Some(shared) = s.upgrade() {
+                    shared.waiting_for_game.store(false, Ordering::SeqCst);
+                }
+                stopped()
+            };
+            if stop() {
+                if again.get() {
+                    restart = true;
+                    continue 'scan;
+                }
+                return;
+            }
+            #[cfg(not(test))]
+            let mut enriched;
+            #[cfg(not(test))]
+            let items = if items[0].kind == Kind::Video && !orbiters_pictures::fsx::is_link(&items[0].path) {
+                enriched = items[0].clone();
+                let video = &mut enriched;
+                if let Some(meta) = crate::controller::video_rec::meta_for(&video.path) {
+                    if !meta.world_name.is_empty() {
+                        video.world_name = meta.world_name;
+                    }
+                    video.taken = meta.taken;
+                    video.world_id = meta.world_id;
+                    video.instance = meta.instance.or_else(|| {
+                        if video.world_id.is_empty() {
+                            return None;
+                        }
+                        let visits = history.get_or_insert_with(|| orbiters_core::visited::History::load(&orbiters_core::visited::history_file()));
+                        crate::controller::shares::instance_at(visits, &video.world_id, video.taken)
+                    });
+                    video.people = meta.people;
+                    video.dims = (meta.width > 0 && meta.height > 0).then_some([meta.width, meta.height]);
+                }
+                std::slice::from_ref(&enriched)
+            } else { items };
+            let batch = hashes.batch(items, &stop);
+            if stopped() {
+                return;
+            }
+            if !batch.entries.is_empty() && !publish(batch, true) {
+                return;
+            }
+            if again.get() || requested.try_recv().is_ok() {
+                // A new scan also picks up every completed hash from the cache.
+                restart = true;
+                continue 'scan;
+            }
+        }
     }
 }
 
@@ -377,10 +563,22 @@ pub const FROM_MY_DEVICES: &str = "From my devices"; // i18n: not shown here (a 
 
 /// Blobs and partial files of the link's folder older than a day: what a crash or an abandoned transfer left (the app's own
 /// folder, named by hashes; nothing else is there).
-fn clean_leftovers(blobs: &Path) {
-    for dir in [blobs.to_path_buf(), blobs.join("partial")] {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+fn clean_leftovers(blobs: &Path, link: &Background, startup: bool) {
+    if orbiters_pictures::fsx::is_link(blobs) { return; }
+    let partial = blobs.join("partial");
+    if !orbiters_pictures::fsx::is_link(&partial) {
+        if let Ok(files) = std::fs::read_dir(partial) {
+            for e in files.flatten() {
+                if let Some(id) = e.file_name().to_str().and_then(|n| n.strip_suffix(".part")).and_then(orbiters_pictures::from_hex) {
+                    link.discard_partial(&id, LEFTOVER_AGE);
+                }
+            }
+        }
+    }
+    if startup {
+        let Ok(rd) = std::fs::read_dir(blobs) else { return };
         for e in rd.flatten() {
+            if e.file_name().to_str().and_then(orbiters_pictures::from_hex).is_none() { continue; }
             let old = e.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age > LEFTOVER_AGE);
             if old {
                 let _ = std::fs::remove_file(e.path());
@@ -391,10 +589,9 @@ fn clean_leftovers(blobs: &Path) {
 
 struct Worker {
     s: Arc<Shared>,
-    hashes: Hashes,
     /// "Who was there" by (instance, the photo's own time): bounded, emptied when full (review S04).
     people: HashMap<(String, u64), Vec<String>>,
-    scan: Scan,
+    people_asked: usize,
     pointer: Arc<dyn Fn(Pointer) + Send + Sync>,
     sent: Option<(Pointer, Instant)>,
     read_at: HashMap<DeviceKey, Instant>,
@@ -425,9 +622,8 @@ fn read_again_in(e: &ClientError, failed: u32) -> u64 {
     }
 }
 
-fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, scan: Scan, pointer: Arc<dyn Fn(Pointer) + Send + Sync>) {
-    let hashes = Hashes::new(s.db.clone());
-    let mut w = Worker { s, hashes, people: HashMap::new(), scan, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
+fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, pointer: Arc<dyn Fn(Pointer) + Send + Sync>) {
+    let mut w = Worker { s, people: HashMap::new(), people_asked: 0, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
     let mut next_scan = Instant::now();
     loop {
         if w.s.stopped() {
@@ -447,7 +643,7 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, scan: Scan, pointer: Arc<dyn Fn
             break;
         }
         if Instant::now() >= next_scan || std::mem::take(&mut w.rescan) {
-            w.scan_here();
+            let _ = request.try_send(());
             next_scan = Instant::now() + SCAN_EVERY;
         }
         w.read_others();
@@ -455,7 +651,10 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, scan: Scan, pointer: Arc<dyn Fn
         w.fetch_queued();
         w.write_tiles();
     }
-    // Stopped: every transfer sees it within 100 ms; all are waited for before the link can go.
+    // A previous run cannot remove the new run's list.
+    drop(rx);
+    drop(request);
+    let _ = std::fs::remove_file(w.s.dirs.tiles());
     for t in w.fetchers.drain(..) {
         let _ = t.join();
     }
@@ -501,7 +700,13 @@ impl Worker {
                 }
                 self.seen.truncate(256);
             }
-            Cmd::Open(id) => self.queue(id, Intent::Open),
+            Cmd::Open(id) => {
+                if self.s.copies.here(&id).is_some() {
+                    self.s.copies.touch(&id);
+                } else {
+                    self.queue(id, Intent::Open);
+                }
+            }
             Cmd::Keep(id) => self.queue(id, Intent::Keep),
             Cmd::Cancel(id) => {
                 // Queued, not started: its record goes with it, so that a later request is never swallowed (S02). One under
@@ -509,6 +714,9 @@ impl Worker {
                 if self.queued.contains(&id) {
                     self.queued.retain(|q| *q != id);
                     self.s.in_flight.locked().remove(&id);
+                }
+                if !self.s.in_flight.locked().contains_key(&id) {
+                    self.s.link.discard_partial(&id, Duration::ZERO);
                 }
                 self.s.view.locked().fetching.retain(|f| f.id != hex(&id));
                 self.s.shown(true);
@@ -527,6 +735,12 @@ impl Worker {
                 self.s.shown(true);
             }
             Cmd::Rescan => self.rescan = true,
+            Cmd::Scanned { batch, append, published } => {
+                if !self.s.stopped() {
+                    self.publish(batch, append);
+                    let _ = published.send(());
+                }
+            }
             Cmd::Link => self.s.link_news.store(false, Ordering::SeqCst),
         }
     }
@@ -585,27 +799,29 @@ impl Worker {
 
     /// This computer's pictures into the index (ids from the cache; only new or changed files hashed), and the pointer
     /// when the index moved (or daily).
-    fn scan_here(&mut self) {
-        let found = (self.scan)();
-        let mut scanned = self.hashes.scan(&found);
-        drop(found);
-        // "Who was there", as this computer recorded it (VRCX's joins) at each photo's own time: each recorder's database
-        // opened once for the whole scan, at its first question (batch 1215).
-        let mut recorders = orbiters_core::vrchat_accounts::RosterReader::new();
-        let mut ask = |location: &str, taken: u64| -> Option<Vec<String>> {
-            if cfg!(test) || !recorders.any() {
-                return None;
-            }
-            Some(recorders.people(location, taken))
-        };
-        let s = self.s.clone();
-        let before = |id: &Id| s.holder.index().get(id);
-        who_was_there(&mut scanned.entries, &mut self.people, &before, &mut ask, &|| s.stopped());
-        drop(recorders);
+    fn publish(&mut self, mut scanned: Scanned, append: bool) {
+        if !append { self.people_asked = 0; }
+        if !append || scanned.entries.iter().any(|(e,_)| e.kind != Kind::Video) {
+            // "Who was there", as this computer recorded it (VRCX's joins) at each photo's own time: each recorder's database
+            // opened once for the whole scan, at its first question (batch 1215).
+            let mut recorders = orbiters_core::vrchat_accounts::RosterReader::new();
+            let mut ask = |location: &str, taken: u64| -> Option<Vec<String>> {
+                if cfg!(test) || self.people_asked >= PEOPLE_ASKED || !recorders.any() {
+                    return None;
+                }
+                self.people_asked += 1;
+                Some(recorders.people(location, taken))
+            };
+            let s = self.s.clone();
+            let before = |id: &Id| s.holder.index().get(id);
+            who_was_there(&mut scanned.entries, &mut self.people, &before, &mut ask, &|| s.stopped());
+            drop(recorders);
+        }
         if self.s.stopped() {
             return;
         }
-        match self.s.holder.update(scanned) {
+        let result = if append { self.s.holder.append(scanned) } else { self.s.holder.update(scanned) };
+        match result {
             Ok(true) => {
                 self.s.copies_rev.fetch_add(1, Ordering::SeqCst); // what is here changed: the tiles too
             }
@@ -616,7 +832,7 @@ impl Worker {
             let index = self.s.holder.index();
             Pointer { g: index.generation(), n: index.head() }
         };
-        if self.sent.as_ref().is_none_or(|(sent, at)| *sent != p || at.elapsed() >= Duration::from_secs(24 * 3600)) {
+        if !self.s.stopped() && self.sent.as_ref().is_none_or(|(sent, at)| *sent != p || at.elapsed() >= Duration::from_secs(24 * 3600)) {
             (self.pointer)(p);
             self.sent = Some((p, Instant::now()));
         }
@@ -785,7 +1001,7 @@ impl Worker {
                 out.push(TileOut { kept: c.place == Place::Kept, here: Some(c.path), holders: Vec::new(), entry: c.entry });
             }
         });
-        if !(self.s.current)() {
+        if self.s.stopped() {
             return;
         }
         if orbiters_pictures::tiles::write(&self.s.dirs.tiles(), &self.s.tiles_key, out).is_ok() {
@@ -915,6 +1131,10 @@ fn fetch_one(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     r
 }
 
+fn keep_on_open(kind: Kind, bytes: u64) -> bool {
+    kind == Kind::Capture || (kind == Kind::Picture && bytes > COPIES_CAP)
+}
+
 fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     let io = |e: std::io::Error| ClientError::Io(e.to_string());
     let intent = || s.in_flight.locked().get(&id).copied().unwrap_or(Intent::Open);
@@ -925,13 +1145,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
             None => return Err(ClientError::Gone),
         },
     };
-    // Opening a picture larger than the whole cache would evict it at once: it is kept instead (B03).
-    if entry.kind == Kind::Picture && entry.bytes > COPIES_CAP {
-        if let Some(i) = s.in_flight.locked().get_mut(&id) {
-            *i = Intent::Keep;
-        }
-    }
-    let keeps = || intent().keeps() || entry.kind == Kind::Capture;
+    let keeps = || intent().keeps() || keep_on_open(entry.kind, entry.bytes);
     // A mirror transfer also stops for Pause and the switch going off (B09).
     let stop = || s.cancelled(&id) || (intent() == Intent::Mirror && (!s.mirror_on.load(Ordering::SeqCst) || s.paused.load(Ordering::SeqCst)));
     let device = holders.first().map(|h| s.name_of(h)).unwrap_or_else(|| "Device".into()); // i18n: not shown (a folder name's fallback)
@@ -960,8 +1174,19 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     // this point is a promotion afterwards (`fetch_queued` runs the operation again from the copy here).
     let keeping = keeps();
     let dest = if keeping { kept_dir()? } else { place::safe_dir(&s.dirs.opened(), &[]).map_err(io)? };
-    // Twice its size: the blob, and its copy where the disk cannot link one to the other; both disks must hold it.
-    let _space = s.reserve(entry.bytes.saturating_mul(2), &[dest.as_path(), s.dirs.blobs.as_path()])?;
+    // Videos move directly from the verified blob to the cache. An explicit Keep
+    // can use a separate volume, in which case each disk needs one file's space.
+    let _space = if entry.kind == Kind::Video {
+        let partial = std::fs::symlink_metadata(client::partial_of(&s.dirs.blobs, &id)).ok()
+            .filter(|m| m.is_file() && m.len() <= entry.bytes).map_or(0, |m| m.len());
+        if keeping {
+            s.reserve(entry.bytes, &[dest.as_path(), s.dirs.blobs.as_path()])?
+        } else {
+            s.reserve(entry.bytes - partial, &[s.dirs.blobs.as_path()])?
+        }
+    } else {
+        s.reserve(entry.bytes.saturating_mul(2), &[dest.as_path(), s.dirs.blobs.as_path()])?
+    };
     let why = if intent() == Intent::Mirror { FetchReason::Background } else { FetchReason::Asked };
     let blobs = s.dirs.blobs.clone();
     let progress = |done: u64, total: u64| {
@@ -976,7 +1201,16 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     let s2 = s.clone();
     let (e2, h2, d2) = (entry.clone(), holders.clone(), dest.to_path_buf());
     let stop2 = move || s2.cancelled(&id) || (s2.in_flight.locked().get(&id) == Some(&Intent::Mirror) && (!s2.mirror_on.load(Ordering::SeqCst) || s2.paused.load(Ordering::SeqCst)));
-    let got = s.link.block_on(|l| async move { orbiters_pictures::tiles::until(&stop2, client::original(l, &h2, &e2, why, &blobs, &d2, &reserved, &progress)).await });
+    let part = Mutex::new(id);
+    let started = |hash| *part.locked() = hash;
+    let got = s.link.block_on(|l| async move {
+        orbiters_pictures::tiles::until(&stop2, client::original_tracking(l, &h2, &e2, why, &blobs, &d2, &reserved, &progress, &started)).await
+    });
+    // Pausing or losing the connection is resumable. An explicit cancel,
+    // a retired account or turning the mirror off abandons this transfer.
+    if s.cancelled(&id) || (intent() == Intent::Mirror && !s.mirror_on.load(Ordering::SeqCst)) {
+        s.link.discard_partial(&part.locked(), Duration::ZERO);
+    }
     let arrived = got.ok_or(ClientError::Offline)?;
     let reclaim = |hashes: Vec<Id>| {
         for h in hashes {
@@ -986,7 +1220,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     let arrived = match arrived {
         Ok(a) => a,
         Err(e) => {
-            // What a failure fetched goes (a cancel keeps its partial file to resume).
+            // A network failure keeps the partial for the next attempt.
             reclaim(vec![id]);
             return Err(e);
         }
@@ -999,6 +1233,15 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     // bytes came from still a member (the link's roster, now).
     let fenced = |from: &[DeviceKey]| !stop() && (s.current)() && from.iter().all(|k| (s.member)(k));
     let placed = match &arrived {
+        Arrived::Picture(blob, from) if entry.kind == Kind::Video => {
+            let leaf = if keeping { name.clone() } else { format!("{}.mp4", hex(&id)) };
+            match place::move_video(blob, &dest, &leaf, &id, &stop, &|| fenced(from)) {
+                Err(e) if keeping && e.kind() == std::io::ErrorKind::CrossesDevices => {
+                    client::place_picture(&s.db, blob, &id, &root()?, &dest, &leaf, &stop, &|| fenced(from))
+                }
+                result => result,
+            }
+        }
         Arrived::Picture(blob, from) => {
             let (staging_parent, name) = if keeping { (root()?.to_path_buf(), name.clone()) } else { (dest.to_path_buf(), format!("{}.{}", hex(&id), ext_of(&entry.name))) };
             client::place_picture(&s.db, blob, &id, &staging_parent, &dest, &name, &stop, &|| fenced(from))
@@ -1017,8 +1260,13 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
             return Err(io(e));
         }
     };
-    s.copies.add(&entry, path, if keeping { Place::Kept } else { Place::Cache }).map_err(io)?;
-    s.copies.trim_cache(COPIES_CAP, &id);
+    if let Err(e) = s.copies.add(&entry, path.clone(), if keeping { Place::Kept } else { Place::Cache }) {
+        if !keeping {
+            let _ = orbiters_pictures::fsx::delete_if_hash(&path, &id);
+        }
+        return Err(io(e));
+    }
+    let _ = s.trim.send(id);
     s.copies_rev.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
@@ -1142,33 +1390,7 @@ fn run_mirror(s: Arc<Shared>) {
     }
 }
 
-/// The thumbnails this computer makes for its other devices: a JPEG of at most 560 × 1120 of the picture, or of a 3D
-/// capture's own picture; decoded with limits (a picture over 16 384 a side or 512 MB of pixels is not decoded).
-pub struct AppThumbs;
-
-impl Thumbnailer for AppThumbs {
-    fn thumbnail(&self, path: &Path, kind: Kind) -> Option<Vec<u8>> {
-        let image = match kind {
-            Kind::Picture => {
-                let mut reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(16_384);
-                limits.max_image_height = Some(16_384);
-                limits.max_alloc = Some(512 << 20);
-                reader.limits(limits);
-                reader.decode().ok()?.thumbnail(560, 1120).to_rgb8()
-            }
-            Kind::Capture => {
-                let (w, h, rgba) = orbiters_core::bundle::read_thumbnail(path)?;
-                let full = image::RgbaImage::from_raw(w, h, rgba)?;
-                image::DynamicImage::ImageRgba8(full).thumbnail(560, 1120).to_rgb8()
-            }
-        };
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82).encode_image(&image).ok()?;
-        Some(out.into_inner())
-    }
-}
+pub use orbiters_pictures::thumbnails::AppThumbs;
 
 /// Fills in "who was there" for the scan's `entries` that have an instance and no one yet: from `known` (this worker's
 /// answers, by instance and the photo's own time), else from what the index said of the same picture at the same place and
@@ -1242,9 +1464,23 @@ pub fn app_scan() -> Scan {
         let settings = orbiters_core::settings::Settings::load();
         let server = if settings.development { orbiters_core::account::Server::Development } else { orbiters_core::account::Server::Production };
         // A recording the app or the computer stopped mid-way is still published here as the gallery's listing does
-        // (REC-06), without listing the videos: the synchronization sends none (batch 1215).
+        // (REC-06), before the list of complete videos is read.
         crate::controller::video_rec::recover_interrupted(&settings.video.dir);
-        found_of(crate::controller::shares::picture_entries(&settings.sessions_dir, server, &settings.picture_folders))
+        let mut files = found_of(crate::controller::shares::picture_entries(&settings.sessions_dir, server, &settings.picture_folders));
+        // Listing the gallery normally samples the head, middle and tail of each
+        // video and can decode posters. Only stat files on the first pass.
+        if let Ok(dir) = std::fs::read_dir(&settings.video.dir) {
+            for file in dir.flatten() {
+                let path = file.path();
+                if !orbiters_video::is_finished_video(&path) { continue; }
+                let Ok(meta) = file.metadata() else { continue };
+                if !meta.is_file() { continue; }
+                let taken = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+                let world_name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                files.push(Found { path, kind: Kind::Video, taken, world_name, world_id: String::new(), instance: None, people: Vec::new(), dims: None });
+            }
+        }
+        files
     })
 }
 
@@ -1258,7 +1494,7 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
             let (path, kind) = match e.local.as_ref()? {
                 Local::Picture(p) => (p.clone(), Kind::Picture),
                 Local::Session(p) => (p.clone(), Kind::Capture),
-                Local::Video { .. } => return None,
+                Local::Video { path, .. } => (path.clone(), Kind::Video),
             };
             Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name: e.world_name, instance: e.instance, people: e.people, dims: e.size })
         })
@@ -1267,6 +1503,21 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_video_larger_than_the_cache_is_still_temporary() {
+        use super::{keep_on_open, Kind, COPIES_CAP};
+        assert!(!keep_on_open(Kind::Video, COPIES_CAP + 1));
+        assert!(keep_on_open(Kind::Picture, COPIES_CAP + 1));
+        assert!(keep_on_open(Kind::Capture, 1));
+    }
+
+    #[test]
+    fn videos_wait_for_vrchat_even_for_fingerprints_and_gallery_posters() {
+        let code = include_str!("device_pictures.rs").split("pub fn app_scan()").nth(1).unwrap().split("pub fn found_of").next().unwrap();
+        assert!(!code.contains("local_entries_with_folders_and_videos"));
+        assert!(!code.contains("scan_videos("));
+    }
+
     /// Batch 1214: one failed read of a device's index (a slow answer on a busy computer) waited a minute before the next;
     /// now 5 s, doubling to the minute for a device that keeps failing.
     #[test]
@@ -1280,9 +1531,9 @@ mod tests {
     use super::*;
 
     /// Batch 1215: the synchronization's scan lists this computer's pictures and captures as the gallery does, in the same
-    /// order, without listing (and fingerprinting) the videos it would only drop.
+    /// order, and includes the video in the full scan.
     #[test]
-    fn the_synchronization_s_scan_lists_the_gallery_s_pictures_without_the_videos() {
+    fn the_synchronization_s_scan_lists_the_gallery_s_pictures_and_videos() {
         use crate::controller::shares;
         // Its scans' news are this test's own: from a thread that never listened they were everyone's, and woke the page of a
         // gallery test beside it that checks "no frame" (batch 1214, `gallery_folders`' revision test, twice in a day).
@@ -1316,9 +1567,10 @@ mod tests {
         };
         assert_eq!(got.len(), 3, "{got:?}");
         let all = shares::local_entries_with_folders_and_videos(&sessions, server, folders, &videos);
+        assert!(found_of(all.clone()).iter().any(|e| e.path.starts_with(&videos)), "the device index includes the video");
         assert!(all.iter().any(|e| matches!(e.local, Some(shares::Local::Video { .. }))), "the gallery lists the video");
         let pictures = shares::picture_entries(&sessions, server, folders);
-        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))), "the synchronization does not");
+        assert!(pictures.iter().all(|e| !matches!(e.local, Some(shares::Local::Video { .. }))), "the pictures-only helper still excludes videos");
         assert_eq!(listed(found_of(pictures)), listed(found_of(all)));
         let _ = std::fs::remove_dir_all(&dir);
     }

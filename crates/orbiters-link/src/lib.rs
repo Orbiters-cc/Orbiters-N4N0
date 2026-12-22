@@ -150,7 +150,7 @@ impl Default for Limits {
             uploads: 2,
             downloads: 2,
             upload_bytes_per_sec: Some(40 << 20),
-            max_blob: 8 << 30,
+            max_blob: 1_u64 << 40, // 1 TiB, still bounded by advertised size and available disk space.
             streams_per_connection: 32,
             connect_timeout: Duration::from_secs(10),
             call_timeout: Duration::from_secs(20),

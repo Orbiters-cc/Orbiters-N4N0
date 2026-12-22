@@ -236,7 +236,7 @@ async fn two_outbound_only_devices_are_told_it_is_not_possible() {
 #[test]
 fn only_reads_are_asked_again() {
     for k in orbiters_link::KINDS {
-        let read = matches!(k.name, "ping" | "hello" | "dial" | "pictures.index" | "pictures.prepare");
+        let read = matches!(k.name, "ping" | "hello" | "dial" | "pictures.index" | "pictures.prepare" | "history.changes");
         assert_eq!(k.idempotent, read, "{}", k.name);
     }
 }
@@ -263,4 +263,9 @@ async fn a_guarded_reply_is_not_written_once_its_guard_turns_off() {
     };
     let (reply, ()) = tokio::join!(call, flip);
     assert_eq!(reply.unwrap(), Reply::Failed("not ready".into()));
+}
+
+#[test]
+fn long_recordings_fit_the_direct_blob_limit() {
+    assert!(orbiters_link::Limits::default().max_blob >= 128_u64 << 30);
 }

@@ -202,22 +202,28 @@ pub struct EventsSettings {
 }
 
 /// This app among the member's devices.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DevicesSettings {
-    /// This app joins the member's devices: what is put away or received on one shows on the others. Off until switched on
-    /// (stream F of 2026-11-30: it stays off by default until its security review).
+    /// Previous versions wrote sync=false even when the switch was unavailable.
+    /// Only the new key records a choice since automatic enrollment shipped.
+    #[serde(rename = "automatic_sync")]
     pub sync: bool,
     /// This device's name as the member chose it (empty: the computer's name).
     pub name: String,
-    /// "Keep a copy of everything from my other devices here" (stream P; shown only while `experimental.device_pictures`
-    /// is on): off until chosen, a setting of each device.
+    /// Keep a local copy of all media, even when it has never been opened.
     #[serde(default)]
     pub keep_copies: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
     pub hide_at_vrchat: bool,
+}
+
+impl Default for DevicesSettings {
+    fn default() -> Self {
+        Self { sync: true, name: String::new(), keep_copies: false, hide_at_vrchat: false }
+    }
 }
 
 /// Who may change this player's avatar with an avatar gun (contracts `Docs/avatar-gun.md`, `avatar_gun.allow`).
@@ -396,16 +402,6 @@ pub struct ExperimentalSettings {
     /// The developer VR sandbox's folder (with Python and psutil), for the
     /// bridge's VR sessions: empty, none. Not shown in Settings.
     pub vrchat_bridge_vr_sandbox: String,
-    /// The direct link between this member's own devices (crate `orbiters-link`, its `LINK.md`): off, and not shown in
-    /// Settings, until the device list and its approval (sync stream F) are wired to it. Until then it admits nobody.
-    pub device_link: bool,
-    /// Pictures and 3D pictures of the member's other devices in Photos & captures, over the direct link only (stream P,
-    /// crate `orbiters-pictures`): off, and not shown in Settings. Needs `device_link` on too.
-    pub device_pictures: bool,
-    /// VRChat across the member's own devices (sync 1130 S): a device without a VRChat session gets one from another of them
-    /// (with the person's consent there), and one of them holds VRChat's events for the others. Needs `device_link`; off, and
-    /// not shown in Settings, until it was reviewed.
-    pub vrchat_devices: bool,
 }
 
 /// The sound devices Windows uses by default while SteamVR runs: set for all three of Windows' roles (console,
@@ -1361,9 +1357,17 @@ impl Settings {
     /// and every other keeps its value ([`crate::json_lenient`]). Such a file is first kept beside as
     /// `settings.json.bad-<time>`, so that the next save loses nothing for good. No file gives the defaults.
     pub fn load_from(path: &Path) -> Self {
+        // Older versions rewrite the JSON without automatic_sync. A separate
+        // opt-out survives that rewrite and also a temporarily absent file.
+        let off = path.with_extension("device-sync-off").try_exists().unwrap_or(true);
         let text = match crate::read_text(path) {
             Ok(Some(text)) => text,
-            Ok(None) => return Self::default(),
+            Ok(None) => {
+                let mut settings = Self::default();
+                settings.devices.sync &= !off;
+                known_until_unreadable(path, &settings);
+                return settings;
+            }
             Err(e) => {
                 // Unreadable for now: the defaults, until a save, which puts its changes on the file as it reads then
                 // ([`Settings::save_to`]) rather than these defaults over it.
@@ -1375,7 +1379,14 @@ impl Settings {
         };
         // A later read that works does NOT end the unreadable state: what this process holds (the service's live
         // settings) is still the defaults, and a save must go onto the person's file ([`Settings::save_to`]).
-        let (settings, dropped, migrated) = Self::parse(&text);
+        let (mut settings, dropped, migrated) = Self::parse(&text);
+        if !settings.devices.sync && !off && dropped.is_empty() {
+            // Carry forward explicit choices made before the marker existed.
+            if let Err(e) = crate::write_atomic(&path.with_extension("device-sync-off"), b"off") {
+                crate::log_warn!("settings: could not keep the device opt-out ({e})", e = e); // i18n: not shown (diagnostic)
+            }
+        }
+        settings.devices.sync &= !off;
         known_until_unreadable(path, &settings);
         if !dropped.is_empty() {
             let aside = crate::keep_aside(path);
@@ -1407,6 +1418,9 @@ impl Settings {
         }
         if dropped.iter().any(|d| d == "diagnostics" || d == "diagnostics.enabled" || d == "(not JSON)") {
             settings.diagnostics.enabled = false;
+        }
+        if dropped.iter().any(|d| d == "devices" || d == "devices.automatic_sync" || d == "(not JSON)") {
+            settings.devices.sync = false;
         }
         (settings, dropped, migrated)
     }
@@ -1457,7 +1471,18 @@ impl Settings {
         } else {
             self
         };
+        let opt_out = path.with_extension("device-sync-off");
+        if !settings.devices.sync && !opt_out.try_exists()? {
+            crate::write_atomic(&opt_out, b"off")?;
+        }
         crate::write_atomic(path, serde_json::to_string_pretty(settings)?.as_bytes())?;
+        // Only a switch back on can clear it, and only after the save succeeds.
+        if settings.devices.sync && self.devices.sync && KNOWN.locked().get(path).is_some_and(|s| !s.devices.sync) {
+            match std::fs::remove_file(opt_out) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
         // What this process holds is now on the file: the next save puts on it what changed since THIS one (a switch
         // turned on and then off again is off; night4, verify2).
         saved(path, self);
@@ -1470,6 +1495,7 @@ impl Settings {
         let mut s = Self::default();
         s.usage.enabled = false;
         s.diagnostics.enabled = false;
+        s.devices.sync = false;
         s
     }
 

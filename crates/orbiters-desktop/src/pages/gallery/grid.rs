@@ -259,8 +259,8 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
     };
     let queued = matches!(&e.local, Some(controller::Local::Session(d)) if cx.snap.reconstruct_queue.contains(d));
     let video_badge;
-    let (kind_label, kind_color) = if let Some(dur) = e.video_duration_s() {
-        let secs = dur.round() as u64;
+    let (kind_label, kind_color) = if e.is_video() {
+        let secs = e.video_duration_s().unwrap_or_default().round() as u64;
         video_badge = if secs > 0 {
             format!("{} · {}:{:02}", tr("Video"), secs / 60, secs % 60)
         } else {
@@ -310,6 +310,12 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
     if let Some(c) = look.elsewhere.as_ref() {
         devices::paint(&p, ui, id, thumb, tile, x - thumb.left(), c);
     }
+    // A narrow card can truncate the destination on the recording's badge.
+    let resp = if let Some(c) = look.elsewhere.as_ref().filter(|_| e.is_video() && e.local.is_some()) {
+        resp.map(|r| r.on_hover_text(c.line.clone()))
+    } else {
+        resp
+    };
     if let Some(item) = e.remote.as_ref().filter(|i| i.mine) {
         if item.public {
             crate::pages::sessions::badge(&p, ui, pos2(thumb.right() - 12.0, thumb.top() + 12.0), tr("Public"), theme::alpha(theme::OK, 0.22), theme::OK, true);

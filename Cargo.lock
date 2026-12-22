@@ -5543,6 +5543,7 @@ dependencies = [
  "orbiters-projects",
  "orbiters-qr",
  "orbiters-reconstruct",
+ "orbiters-records",
  "orbiters-smooth",
  "orbiters-sound",
  "orbiters-spout",
@@ -5591,6 +5592,7 @@ dependencies = [
  "orbiters-core",
  "orbiters-link",
  "orbiters-pictures",
+ "orbiters-records",
  "orbiters-sync",
  "orbiters-version",
  "serde",
@@ -5705,9 +5707,12 @@ dependencies = [
  "blake3",
  "bytes",
  "chacha20poly1305",
+ "image",
  "iroh",
  "libc",
+ "orbiters-core",
  "orbiters-link",
+ "orbiters-video",
  "postcard",
  "rand_core 0.6.4",
  "rusqlite",
@@ -5799,6 +5804,19 @@ dependencies = [
  "windows 0.62.2",
  "winresource",
  "zstd",
+]
+
+[[package]]
+name = "orbiters-records"
+version = "0.3.12"
+dependencies = [
+ "anyhow",
+ "orbiters-core",
+ "orbiters-link",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

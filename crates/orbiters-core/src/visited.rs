@@ -206,6 +206,20 @@ impl History {
         true
     }
 
+    /// A visit from another computer never changes which local log line the next room name belongs to.
+    pub fn merge_visit(&mut self, world: &str, at: u64, name: &str, instance: &str) -> bool {
+        let last = self.last.take();
+        let mut changed = self.record(world, at);
+        self.last = last;
+        if !name.is_empty() {
+            if let Some(w) = self.worlds.get_mut(world).filter(|w| w.name.is_none()) {
+                w.name = Some(name.to_string());
+                changed = true;
+            }
+        }
+        changed | self.record_instance(world, instance, at)
+    }
+
     /// Adds a join of `world_id:instance` at `at` (one entry per instance: joining it again moves it to the end);
     /// returns whether it changed anything.
     pub fn record_instance(&mut self, world_id: &str, instance: &str, at: u64) -> bool {

@@ -50,6 +50,10 @@ pub struct PendingReset {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogView {
+    #[serde(default)]
+    pub recoverable: bool,
+    #[serde(default)]
+    pub revoked: bool,
     /// The log's genesis hash (`None`: the member has no log).
     #[serde(default, with = "crate::ids::b64_32_opt")]
     pub genesis: Option<Hash>,

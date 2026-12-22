@@ -285,14 +285,23 @@ pub fn read_here(user: Option<&str>) -> Vec<PublicAvatar> {
     let store = user.and_then(crate::history_import::reader);
     let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
     let mut seen = Vec::new();
+    // An imported public catalog remains readable after uninstalling its
+    // recorder. A synchronized wear event alone says nothing about publicity.
+    if let Some(conn) = store.as_ref() {
+        for src in [Stored::Vrcx0, Stored::Vrcx] {
+            let from = crate::history_import::app_name(src);
+            seen.extend(crate::history_import::avatars_worn(conn, src).into_iter().map(|(at, avatar)| Seen { at, avatar, from }));
+        }
+    }
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
         let stored = match variant {
             crate::vrchat_accounts::VrcxVariant::Vrcx0 => Stored::Vrcx0,
             crate::vrchat_accounts::VrcxVariant::Vrcx => Stored::Vrcx,
         };
-        if let Some(conn) = imported(stored) {
-            seen.extend(crate::history_import::avatars_worn(conn, stored).into_iter().map(|(at, avatar)| Seen { at, avatar, from: variant.name() }));
-        } else if let Some(db) = crate::vrchat_accounts::open(&path) {
+        if imported(stored).is_some() {
+            continue;
+        }
+        if let Some(db) = crate::vrchat_accounts::open(&path) {
             seen.extend(from_vrcx(&db, user, variant.name()));
         }
     }

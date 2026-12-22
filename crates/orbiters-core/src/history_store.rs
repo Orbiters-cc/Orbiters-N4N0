@@ -10,7 +10,7 @@
 //!
 //! What changed from `presence-<hash>.sqlite3`: the watched time is one row per stretch for the whole list, not one per
 //! friend per stretch (about 3,800 rows a day, which hit its 200,000-row cap and deleted history after some 50 days);
-//! friends' membership of the list is one row per friendship. Nothing is capped or pruned. Nothing leaves the computer.
+//! friends' membership of the list is one row per friendship. The mirror preserves intervals contributed by another computer.
 
 use crate::locks::*;
 use crate::presence_history::{self as ph, ExternalAll, Interval, PersonPresenceRaw, Sources};
@@ -717,8 +717,8 @@ fn apply_external_if(conn: &mut Connection, account: &str, source: Source, ext: 
     Ok(Some(rows))
 }
 
-/// Makes `table`'s rows of `src` that start within `cover` exactly `want` (`(key, start) -> end`, `key` being `key_col`),
-/// writing only differences; rows outside it are only added to (no cover: nothing removed).
+/// Reconcile the current recorder's covered rows. Never erase or shorten an
+/// interval from another device using the same recorder type.
 fn replace_rows(tx: &rusqlite::Transaction<'_>, table: &str, key_col: &str, src: i64, want: &HashMap<(i64, i64), i64>, cover: Option<(i64, i64)>) -> rusqlite::Result<usize> {
     let mut have: HashMap<(i64, i64), i64> = HashMap::new();
     {
@@ -730,13 +730,35 @@ fn replace_rows(tx: &rusqlite::Transaction<'_>, table: &str, key_col: &str, src:
     }
     let mut rows = 0usize;
     {
+        // A recorder only corrects its local observations. Another device can use the
+        // very same source number for an entirely different recorder database.
+        let provenance = tx.table_exists(None, "device_peer_intervals")?;
+        // A store from the earlier sync build can be opened by the importer
+        // before the sync worker has had a chance to migrate it.
+        let untracked = !provenance && tx.table_exists(None, "device_changes")?;
+        let mut protected = if provenance {
+            Some(tx.prepare("SELECT 1 FROM device_peer_intervals WHERE kind=?1 AND subject=?2 AND source=?3 AND start_at=?4")?) // i18n: not shown (SQL)
+        } else {
+            None
+        };
+        let mut from_peer = |k: &(i64, i64)| -> rusqlite::Result<bool> {
+            match &mut protected {
+                Some(q) => q.exists(params![table, k.0, src, k.1]),
+                None => Ok(untracked),
+            }
+        };
         let mut del = tx.prepare(&format!("DELETE FROM {table} WHERE {key_col} = ?1 AND source = ?2 AND start_at = ?3"))?; // i18n: not shown (SQL)
         let covered = |start: i64| cover.is_some_and(|(a, b)| start >= a && start <= b);
         for (k, _) in have.iter().filter(|(k, _)| !want.contains_key(k) && covered(k.1)) {
-            rows += del.execute(params![k.0, src, k.1])?;
+            if !from_peer(k)? {
+                rows += del.execute(params![k.0, src, k.1])?;
+            }
         }
-        let mut put = tx.prepare(&format!("INSERT OR REPLACE INTO {table} ({key_col}, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4)"))?; // i18n: not shown (SQL)
+        let mut put = tx.prepare(&format!("INSERT INTO {table} ({key_col}, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO UPDATE SET end_at=excluded.end_at"))?; // i18n: not shown (SQL)
         for (k, e) in want.iter().filter(|(k, e)| have.get(k) != Some(e)) {
+            if have.get(k).is_some_and(|old| old > e) && from_peer(k)? {
+                continue;
+            }
             rows += put.execute(params![k.0, src, k.1, e])?;
         }
     }

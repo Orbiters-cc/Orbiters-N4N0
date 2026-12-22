@@ -215,6 +215,7 @@ pub struct Engine {
     key: DeviceKey,
     pub st: State,
     ring: Ring,
+    recoverable: bool,
     journal: Option<Journal>,
     /// Keys this engine made (epoch, key bytes): the model test's ground truth, in test builds only.
     #[cfg(any(test, feature = "fake"))]
@@ -254,6 +255,7 @@ impl Engine {
             key,
             st,
             ring,
+            recoverable: false,
             journal: None,
             #[cfg(any(test, feature = "fake"))]
             made: Vec::new(),
@@ -519,6 +521,12 @@ impl Engine {
         self.check_floor(&view)?;
         let head_before = self.st.chain.as_ref().map(|c| c.head_hash);
         self.st.log_exists = view.genesis.is_some();
+        self.recoverable = view.recoverable;
+        if view.revoked {
+            self.st.status = Status::Removed;
+            self.persist()?;
+            return Ok(Vec::new());
+        }
         self.st.pending_reset = view.pending_reset.clone();
         let me = self.id();
         match self.st.chain.clone() {
@@ -599,6 +607,9 @@ impl Engine {
         let me = self.id();
         let Ok(chain) = Chain::from_entries(&self.ctx, &view.entries) else { return };
         if !chain.is_member(&me) {
+            if chain.spans.contains_key(&me) {
+                self.st.status = Status::Removed;
+            }
             return;
         }
         // The log decides (A15): whatever pairing this file still holds (a copy of the disk may hold another's) is over.
@@ -1153,6 +1164,66 @@ impl Engine {
         self.persist()
     }
 
+    /// Run after a successful sync. Keep the same signed commitments, nonces and
+    /// transcript, but let the authenticated account authorize both participants.
+    pub fn automatic(&mut self, srv: &mut dyn Server, name: &str, platform: &str, now: u64) -> Result<(), Fail> {
+        if self.st.status == Status::Replaced {
+            // A former member returning after recovery starts from the new root.
+            // Retain this identity so a revoked device cannot escape its removal.
+            let old = std::mem::take(&mut self.st);
+            self.st = State {
+                outbox: old.outbox,
+                parked: old.parked,
+                restored_at: old.restored_at,
+                consumed: old.consumed,
+                sent: old.sent,
+                next_seq: old.next_seq,
+                mark: old.mark,
+                cloned: old.cloned,
+                server_now: old.server_now,
+                heard_local: old.heard_local,
+                ..State::default()
+            };
+            self.set_ring(Ring::default());
+            self.persist()?;
+            self.sync(srv, now)?;
+        }
+        if self.stopped() || self.cloned() || self.st.status == Status::Removed {
+            return Ok(());
+        }
+        if !self.member() && (!self.st.log_exists || self.recoverable) {
+            return match self.genesis(srv, GrantOp::Genesis, "", now) {
+                Err(Fail::Refused(c)) if c == "log_exists" => Ok(()),
+                other => other,
+            };
+        }
+        self.pair_advance(srv, now)?;
+        if self.may_pair(now) {
+            if self.ready() {
+                if let Some(offer) = self.offers(srv)?.first() {
+                    match self.pair_compare(srv, &offer.id, now) {
+                        Err(Fail::Refused(c)) if c == "not_participant" || c == "pairing_order" => {}
+                        result => result?,
+                    }
+                }
+            } else if !self.member() && !self.st.pairings.iter().any(|p| p.role == Role::New && !p.done && !p.broken) {
+                self.pair_open(srv, name, platform, now)?;
+            }
+        }
+        let mut advance = false;
+        for p in &mut self.st.pairings {
+            if !p.done && !p.broken && !p.pressed && p.transcript.is_some() {
+                p.pressed = true;
+                advance = true;
+            }
+        }
+        if advance {
+            self.persist()?;
+            self.pair_advance(srv, now)?;
+        }
+        Ok(())
+    }
+
     /// The approver starts comparing with the session `sid`: its commitment and opening are kept before the commitment is sent.
     pub fn pair_compare(&mut self, srv: &mut dyn Server, sid: &[u8; 16], now: u64) -> Result<(), Fail> {
         if !self.ready() || !self.may_pair(now) {
@@ -1220,14 +1291,26 @@ impl Engine {
             }
             let Some(s) = sessions.iter().find(|s| s.id == p.sid) else {
                 // Not listed any more (older than the server's window): past its time it is over here too (S11).
-                if p.began > 0 && t.saturating_sub(p.began) > PAIRING_MS * 3 {
-                    self.break_pairing(srv, i, now);
+                if t.saturating_sub(p.began) >= PAIRING_MS {
+                    if p.role == Role::New && p.approver.is_none() {
+                        self.st.pairings[i].broken = true;
+                        self.persist()?;
+                    } else {
+                        self.break_pairing(srv, i, now);
+                    }
                 }
                 continue;
             };
             if s.state == PairState::Done {
                 // Finished (perhaps while this device was away or its answer lost): the log says the rest.
                 self.st.pairings[i].done = p.role == Role::Approver || self.st.pairings[i].done;
+                continue;
+            }
+            // No member was online to answer. Retire this offer without charging
+            // the failure budget or sending a cancellation for an expired request.
+            if s.state == PairState::Expired && p.role == Role::New && p.approver.is_none() && s.approver.is_none() {
+                self.st.pairings[i].broken = true;
+                self.persist()?;
                 continue;
             }
             if matches!(s.state, PairState::Cancelled | PairState::Expired) {

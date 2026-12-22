@@ -220,6 +220,11 @@ impl State {
         self.found = registry::entry(id).map(|e| e.id);
     }
 
+    /// Show the device removal confirmation with a stand-in member.
+    pub(crate) fn stage_device_removal(&mut self, device: &str) {
+        self.devices.confirm_remove = Some(device.to_owned());
+    }
+
     /// Screenshots: arm Unlink or Report confirmation on the Linked VRChat accounts card.
     pub(crate) fn stage_vrchat_link_confirm(&mut self, confirm: Option<super::vrchat_link_card::Confirm>) {
         self.vrchat_link_confirm = confirm;
@@ -517,8 +522,8 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         gpu_choice: gpu_integrated.is_some(),
         gpu_split: gpu_integrated == Some(false),
         avatar_gun: snap.settings.avatar_gun.changed_once,
-        // Offered by Orbiters, or switched on (so it can always be turned off: F14).
-        devices: super::settings_devices::offered_or_on(&snap.devices, snap.settings.devices.sync),
+        // Only after a positive capability response for this account.
+        devices: super::settings_devices::offered(&snap.devices),
     }
 }
 

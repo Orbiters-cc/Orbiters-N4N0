@@ -19,5 +19,9 @@
   "Waiting for a network that isn't metered": "Esperando una red sin límite de datos",
   "another device": "otro dispositivo",
   "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "Las fotos y fotos 3D de tus otros dispositivos llegan aquí, a Documentos › Orbiters › From my devices, directamente desde ellos y nunca a través de Orbiters. Nada se borra aquí cuando se borra allí. Solo empieza si todo cabe en este ordenador.",
-  "{count} wait for their device to be reachable directly.": "{count} esperan a que su dispositivo esté accesible directamente."
+  "{count} wait for their device to be reachable directly.": "{count} esperan a que su dispositivo esté accesible directamente.",
+  "Photos, 3D captures and videos from your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "Las fotos, capturas 3D y vídeos de tus otros dispositivos llegan aquí, a Documentos › Orbiters › From my devices, directamente desde ellos y nunca a través de Orbiters. Nada se borra aquí cuando se borra allí. Solo empieza si todo cabe en este ordenador.",
+  "Temporary video in the N4N0 cache": "Vídeo temporal en la caché de N4N0",
+  "Saved in Documents › Orbiters › From my devices": "Guardado en Documentos › Orbiters › From my devices",
+  "History from {apps}": "Historial de {apps}"
 }

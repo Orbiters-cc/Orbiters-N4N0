@@ -4,8 +4,7 @@
 //! 1. **Diagnostics, always** (whatever the switches say): every end of a signed-in VRChat session here is told by the API
 //!    client (`orbiters_core::vrchat_api::SessionEnd`) and written to the log and to `<logs>/vrchat-session-ends.jsonl` (hard
 //!    size cap at each append), with what this device knows of the member's other devices signed in to the same account.
-//! 2. **Hand-over** and 3. **one event host**: only with Orbiters' device gate, `experimental.device_link` and
-//!    `experimental.vrchat_devices` on (the last two off and not in Settings).
+//! 2. **Hand-over** and 3. **one event host**: only for verified members while device sync is on.
 //!
 //! The rules (round 3):
 //! - **The last check and the bytes leaving are one step.** The answer to `vrchat.session.ask` never holds a session; the giver
@@ -1000,7 +999,16 @@ impl Share {
         let user_name = login.user.as_ref().filter(|u| u.id == user).map(|u| u.display_name.clone()).unwrap_or_default();
         let device = asker.to_string();
         let scope = self.scope_now();
-        let decision = self.machine.locked().decide(&device, &ask.request, &user, &user_name, &code_of(&asker), ctl.vrchat_borrowed_now(), self.conflict(&asker), Instant::now());
+        let decision = if self.manual_policy(&ctl) {
+            self.machine.locked().decide(&device, &ask.request, &user, &user_name, &code_of(&asker), ctl.vrchat_borrowed_now(), self.conflict(&asker), Instant::now())
+        } else {
+            // Never provide an unspecified account, an imported session from
+            // another app, or access for an ambiguous device.
+            if ask.last.as_deref() != Some(&user) || ctl.vrchat_borrowed_now() || self.conflict(&asker) {
+                return Answer::No;
+            }
+            self.machine.locked().member_grant(&device, &user)
+        };
         match decision {
             Decision::Always | Decision::Once => {}
             Decision::Refuse => return Answer::No,
@@ -1410,7 +1418,7 @@ fn switched(ctl: &Shared) -> bool {
 
 fn switched_ctl(ctl: &Controller) -> bool {
     let view = ctl.view();
-    view.settings.experimental.device_link && view.settings.experimental.vrchat_devices && view.settings.devices.sync
+    view.settings.devices.sync && view.devices.offered != Some(false)
 }
 
 impl Drop for Share {
@@ -1822,10 +1830,17 @@ impl Share {
         following
     }
 
+    fn manual_policy(&self, _ctl: &Shared) -> bool {
+        #[cfg(test)]
+        { _ctl.devices.locked().manual }
+        #[cfg(not(test))]
+        { false }
+    }
+
     fn maybe_ask(self: &Arc<Self>, ctl: &Shared, engine: &Engine) {
         let login = ctl.view().vrchat_login.clone();
         let takes = self.machine.locked().takes();
-        if !takes || !login.allowed || login.busy || !login.methods.is_empty() || login.user.is_some() || login.restoring || login.waiting {
+        if !takes || !login.allowed || login.busy || !login.methods.is_empty() || login.user.is_some() || login.restoring || login.waiting || ctl.deliberately_signed_out() {
             return;
         }
         if self.ask_after.locked().is_some_and(|t| Instant::now() < t) || self.asking.swap(true, Ordering::SeqCst) {
@@ -1836,7 +1851,19 @@ impl Share {
             self.asking.store(false, Ordering::SeqCst);
             return;
         }
-        let last = login.known.as_ref().map(|u| u.id.clone());
+        let mut last = login.known.as_ref().map(|u| u.id.clone());
+        if last.is_none() && !self.manual_policy(ctl) {
+            // First use: never guess between several VRChat accounts. Each
+            // advertised account is bound to the peer that signed its state.
+            let others = self.others.locked();
+            let users: BTreeSet<_> = others.iter().filter(|(id, (on, _, _))| *on && peers.contains(id))
+                .filter_map(|(_, (_, user, _))| user.clone()).collect();
+            if users.len() != 1 {
+                self.asking.store(false, Ordering::SeqCst);
+                return;
+            }
+            last = users.into_iter().next();
+        }
         if let Some(host) = last.as_deref().and_then(|u| lease::observe(engine, LEASE_KIND, &lease_source(u), super::unix_ms()).holder) {
             peers.sort_by_key(|d| *d != host);
         }
@@ -2206,7 +2233,7 @@ impl Controller {
     /// Windows' notification of an invite, a request or a boop, once per device and VRChat id; those on show when the run
     /// started not told; the oldest ids forgotten first. Only with the switch on.
     pub(super) fn vrchat_arrivals(&self, published: &crate::state::Snapshot) {
-        if !(published.settings.experimental.vrchat_devices && published.settings.experimental.device_link && published.settings.devices.sync) {
+        if !published.settings.devices.sync || published.devices.offered != Some(true) {
             return;
         }
         let orbiters_core::launcher::Source::SignedIn { user_id, .. } = &published.launcher.source else { return };

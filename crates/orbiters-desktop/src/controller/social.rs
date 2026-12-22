@@ -6,8 +6,8 @@
 //! (`orbiters_core::social`): looked at each time the state the friends list is part of is published
 //! ([`Controller::social_observe`], from [`Controller::publish`]), as the friend alerts are. Nothing more is asked of VRChat
 //! for it. What the person sends goes through the friends list's own sends (`launcher.rs`), which write it here once VRChat
-//! took it ([`Controller::social_sent`]). An instances history is read on a press, from what was kept here and VRCX's and
-//! VRCNext's own logs on this computer ([`Command::History`]). Nothing of it leaves the computer.
+//! took it ([`Controller::social_sent`]). Instance history includes this account's synchronized records and local
+//! recorder logs ([`Command::History`]). Messages are excluded from the history exchange.
 
 use super::Controller;
 use crate::state::Snapshot;
@@ -647,7 +647,7 @@ impl Controller {
 }
 
 /// This thread below normal priority (a pass reads hundreds of megabytes of another app's database).
-pub(super) fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(windows)]
     // SAFETY: the calling thread's own pseudo handle.
     unsafe {
@@ -1099,14 +1099,17 @@ impl Controller {
                     .spawn(move || {
                         let (others, read) = social::local_history(&account, &person);
                         let visits = social::history(&own, others, social::HISTORY_MOST);
-                        let played = orbiters_core::video_history::History::load(&orbiters_core::video_history::history_file()).videos;
+                        let mut played = orbiters_core::video_history::History::load(&orbiters_core::video_history::history_file()).videos;
+                        if let Some(conn) = orbiters_core::history_import::reader(&account) {
+                            played.extend(orbiters_core::history_import::timeline(&conn).videos);
+                        }
                         let videos = social::videos_together(&seen, &visits, &played);
                         let Some(ctl) = weak.upgrade() else { return };
                         if ctl.social.locked().asked != asked {
                             return;
                         }
                         ctl.update(|s| {
-                            if s.social.history.as_ref().is_none_or(|h| h.person != person) {
+                            if any_account_of(s) != Some(account.as_str()) || s.social.history.as_ref().is_none_or(|h| h.person != person) {
                                 return;
                             }
                             let mut status = (*s.social).clone();

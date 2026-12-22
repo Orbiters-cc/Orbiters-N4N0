@@ -416,6 +416,11 @@ impl Pictures {
     }
 
     #[cfg(test)]
+    pub(crate) fn transferring(&self, id: &Id) -> bool {
+        self.shared.in_flight.locked().contains_key(id)
+    }
+
+    #[cfg(test)]
     pub(crate) fn indexed_path(&self, id: &Id) -> Option<PathBuf> {
         self.shared.holder.index().path_of(id)
     }

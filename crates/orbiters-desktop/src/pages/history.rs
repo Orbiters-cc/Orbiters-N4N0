@@ -532,6 +532,11 @@ impl State {
         self.pick_first = picker;
     }
 
+    pub(crate) fn stand_in_stored(&mut self, stored: Stored) {
+        self.stored = stored;
+        self.visits_serial += 1;
+    }
+
     /// Reads the visits again when the tray service wrote them (looked at every few seconds while the page shows).
     fn refresh(&mut self, ctx: &egui::Context, visit: u64, account: Option<&str>) {
         if self.fixed {
@@ -1171,22 +1176,32 @@ mod tests {
 
     #[test]
     fn history_shows_peer_recorder_stays_and_videos_without_polluting_the_local_file() {
-        let root = std::env::temp_dir().join(format!("device-timeline-{}",std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let db=orbiters_core::history_store::open(&root.join("history.sqlite3")).unwrap();
-        db.execute_batch("INSERT INTO stays VALUES(100,'wrld_a',1,600,'A','42'),(120,'wrld_a',3,580,'A','42');
-            INSERT INTO watched VALUES(150,'https://example.test/a',1,'Video','A')").unwrap();
-        let mut state=State::default();
-        state.visits=Some(Arc::new(visited::History::default()));
-        state.stored=orbiters_core::history_import::timeline(&db);
-        let t=state.timeline(false, 1000).unwrap();
-        assert_eq!(t.visits.len(),1);
-        assert_eq!(t.visits[0].instance.as_deref(),Some("42"));
-        assert_eq!(t.visits[0].videos,[0]);
-        assert_eq!(t.rows[0].world_id.as_deref(),Some("wrld_a"));
-        assert!(state.visits.as_ref().unwrap().worlds.is_empty());
-        drop(db);
-        std::fs::remove_dir_all(root).unwrap();
+        let account = "usr_00000000-0000-4000-8000-0000000000f3";
+        let path = orbiters_core::history_store::file(account);
+        assert!(path.starts_with(orbiters_core::paths::test_roots().config.clone()));
+        let db = orbiters_core::history_store::open(&path).unwrap();
+        db.execute_batch(
+            "INSERT INTO stays VALUES(100,'wrld_from_peer',1,600,'A','42'),(120,'wrld_from_peer',3,580,'A','42');
+            INSERT INTO watched VALUES(150,'https://example.test/a',1,'Video','A')",
+        )
+        .unwrap();
+        let mut state = State::default();
+        let ctx = egui::Context::default();
+        let start = std::time::Instant::now();
+        while state.visits.is_none() {
+            state.refresh(&ctx, 1, Some(account));
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let t = state.timeline(false, 1000).unwrap();
+        let visits: Vec<_> = t.visits.iter().filter(|v| v.world_id == "wrld_from_peer").collect();
+        assert_eq!(visits.len(), 1);
+        assert_eq!(visits[0].instance.as_deref(), Some("42"));
+        assert_eq!(visits[0].videos.len(), 1);
+        assert_eq!(t.rows[visits[0].videos[0]].world_id.as_deref(), Some("wrld_from_peer"));
+        assert!(!state.visits.as_ref().unwrap().worlds.contains_key("wrld_from_peer"));
+        state.refresh(&ctx, 2, None);
+        assert!(state.timeline(false, 1000).is_none());
     }
 
     #[test]

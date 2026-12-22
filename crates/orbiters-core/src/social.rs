@@ -1011,6 +1011,24 @@ mod tests {
     }
 
     #[test]
+    fn long_gap_in_a_batch_preserves_both_evenings() {
+        let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
+        let mut log = Log::new(ME);
+        assert!(log.merge_visits(A, vec![v(86401), v(1), v(86501)]));
+        assert_eq!(log.places[A], [v(1), v(86401)]);
+    }
+
+    #[test]
+    fn long_gap_in_an_existing_json_file_survives_reload() {
+        let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
+        let mut log = Log::new(ME);
+        log.places.insert(A.to_string(), vec![v(1), v(86401)]);
+        let path = crate::paths::test_roots().config.join("device-two-evenings.json");
+        save(&path, &log).unwrap();
+        assert_eq!(load(&path, ME).places[A], [v(1), v(86401)]);
+    }
+
+    #[test]
     fn long_gap_survives_sightings_batches_and_json_reload() {
         let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
         let mut log = Log::new(ME);

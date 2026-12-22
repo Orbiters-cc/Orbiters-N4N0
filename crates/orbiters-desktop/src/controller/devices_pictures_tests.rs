@@ -700,19 +700,22 @@ fn shutting_down_does_not_wait_for_enumeration_or_hashing() {
 #[test]
 fn cancel_discards_the_partial_of_a_running_download() {
     let srv = MemServer::default();
-    let (mut a,mut b) = two(&srv);
+    let (mut a, mut b) = two(&srv);
     let dir = Scratch::new();
     big(dir.path(), "big.png", 160);
-    scans(&a,&b,None,dir.path().to_path_buf());
+    scans(&a, &b, None, dir.path().to_path_buf());
     on(&a);
     on(&b);
-    until(&mut a,&mut b,"listed",30,|a,_|tiles(a).len()==1);
-    let id=tiles(&a)[0].entry.id;
-    let blobs=orbiters_core::paths::local_data_root().join("link").join(a.actor.engine.id().to_string()).join("blobs");
-    let part=orbiters_pictures::client::partial_of(&blobs,&id);
-    act(&mut a,PictureAction::Open(hex(&id)));
-    until(&mut a,&mut b,"partial on disk",30,|_,_|part.metadata().is_ok_and(|m|m.len()>0));
-    act(&mut a,PictureAction::Cancel(hex(&id)));
-    until(&mut a,&mut b,"cancel removed partial",30,|a,_|!part.exists() && view(a).is_some_and(|v|v.fetching.is_empty()));
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    let id = tiles(&a)[0].entry.id;
+    let blobs = orbiters_core::paths::local_data_root().join("link").join(a.actor.engine.id().to_string()).join("blobs");
+    let part = orbiters_pictures::client::partial_of(&blobs, &id);
+    act(&mut a, PictureAction::Open(hex(&id)));
+    until(&mut a, &mut b, "partial on disk", 30, |_, _| part.metadata().is_ok_and(|m| m.len() > 0));
+    act(&mut a, PictureAction::Cancel(hex(&id)));
+    until(&mut a, &mut b, "cancel stopped the transfer", 30, |a, _| {
+        !a.actor.direct.as_ref().unwrap().pictures().unwrap().transferring(&id) && view(a).is_some_and(|v| v.fetching.is_empty())
+    });
+    assert!(!part.exists(), "cancel left partial bytes on disk");
     assert!(tiles(&a)[0].here.is_none());
 }

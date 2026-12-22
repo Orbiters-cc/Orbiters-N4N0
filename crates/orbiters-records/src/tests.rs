@@ -473,29 +473,31 @@ fn r2_measure_friends_places() -> anyhow::Result<()> {
 
 #[test]
 fn a_new_reader_replays_deferred_rows_and_their_deletions() -> anyhow::Result<()> {
-    let (a,mut b)=(review_db()?,review_db()?);
-    a.execute_batch(r#"INSERT INTO device_changes(kind,k,v,rev) VALUES
+    let (a, mut b) = (review_db()?, review_db()?);
+    a.execute_batch(
+        r#"INSERT INTO device_changes(kind,k,v,rev) VALUES
         ('future','[1,"w",1]','[30,"W","1"]',1),
-        ('future','[2,"w",1]','[90,"W","1"]',1)"#)?;
-    pull_all(&a,&mut b,"a")?;
+        ('future','[2,"w",1]','[90,"W","1"]',1)"#,
+    )?;
+    pull_all(&a, &mut b, "a")?;
     a.execute_batch(r#"INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES('future','[2,"w",1]',NULL,2)"#)?;
-    pull_all(&a,&mut b,"a")?;
+    pull_all(&a, &mut b, "a")?;
     setup(&mut b)?;
-    assert_eq!(b.query_row("SELECT count(*) FROM device_deferred", [], |r|r.get::<_,usize>(0))?,2);
+    assert_eq!(b.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 2);
     b.execute_batch("INSERT INTO stays VALUES(2,'w',1,90,'W','1'); UPDATE device_deferred SET kind='stays'")?;
     setup(&mut b)?;
-    assert_eq!(b.query_row("SELECT group_concat(start_at) FROM stays", [], |r|r.get::<_,String>(0))?,"1");
-    assert_eq!(b.query_row("SELECT count(*) FROM device_deferred", [], |r|r.get::<_,usize>(0))?,0);
+    assert_eq!(b.query_row("SELECT group_concat(start_at) FROM stays", [], |r| r.get::<_, String>(0))?, "1");
+    assert_eq!(b.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 0);
     Ok(())
 }
 
 #[test]
 fn room_for_a_copy_alone_is_not_room_for_the_change_log() -> anyhow::Result<()> {
-    let dir=tmp("space");
-    let path=dir.join("history.sqlite3");
-    let db=history_store::open(&path)?;
-    let free=orbiters_core::history_backup::KEEP_FREE+7*orbiters_core::history_backup::needed(&[path.clone()]);
-    assert_eq!(super::failure(&backup(&path, |_|Some(free)).unwrap_err()), super::HistoryState::Space);
+    let dir = tmp("space");
+    let path = dir.join("history.sqlite3");
+    let db = history_store::open(&path)?;
+    let free = orbiters_core::history_backup::KEEP_FREE + 7 * orbiters_core::history_backup::needed(&[path.clone()]);
+    assert_eq!(super::failure(&backup(&path, |_| Some(free)).unwrap_err()), super::HistoryState::Space);
     drop(db);
     std::fs::remove_dir_all(dir)?;
     Ok(())
@@ -504,23 +506,23 @@ fn room_for_a_copy_alone_is_not_room_for_the_change_log() -> anyhow::Result<()> 
 #[test]
 fn only_the_rolling_place_cache_is_bounded_on_both_sides() -> anyhow::Result<()> {
     use orbiters_core::social::*;
-    let (mut a,mut b)=(review_db()?,review_db()?);
-    let id="usr_00000000-0000-0000-0000-000000000123";
-    a.execute("INSERT INTO users(vrc_id) VALUES(?)",[id])?;
-    let mut log=Log::new("usr_me");
+    let (mut a, mut b) = (review_db()?, review_db()?);
+    let id = "usr_00000000-0000-0000-0000-000000000123";
+    a.execute("INSERT INTO users(vrc_id) VALUES(?)", [id])?;
+    let mut log = Log::new("usr_me");
     for i in 1..=90 {
-        let loc=format!("wrld_00000000-0000-0000-0000-000000000123:{i}");
-        a.execute("INSERT INTO places VALUES(1,?,0,?,1,'World')",rusqlite::params![i,loc])?;
-        log.saw(id,Visit{at:i,together:false,seen:Seen::List,place:orbiters_core::launcher_feed::place(&loc,"World").unwrap()});
-        if i%30==0 {
-            crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
-            pull_all(&a,&mut b,"a")?;
+        let loc = format!("wrld_00000000-0000-0000-0000-000000000123:{i}");
+        a.execute("INSERT INTO places VALUES(1,?,0,?,1,'World')", rusqlite::params![i, loc])?;
+        log.saw(id, Visit { at: i, together: false, seen: Seen::List, place: orbiters_core::launcher_feed::place(&loc, "World").unwrap() });
+        if i % 30 == 0 {
+            crate::library::publish(&mut a, &Default::default(), &Default::default(), Some(&log))?;
+            pull_all(&a, &mut b, "a")?;
         }
     }
-    for db in [&a,&b] {
-        assert_eq!(db.query_row("SELECT count(*) FROM device_changes WHERE kind='device_social'",[],|r|r.get::<_,usize>(0))?,PLACES_KEPT);
-        assert_eq!(db.query_row("SELECT min(CAST(substr(event,3) AS INTEGER)) FROM device_social",[],|r|r.get::<_,i64>(0))?,31);
-        assert_eq!(db.query_row("SELECT count(*) FROM places",[],|r|r.get::<_,usize>(0))?,90);
+    for db in [&a, &b] {
+        assert_eq!(db.query_row("SELECT count(*) FROM device_changes WHERE kind='device_social'", [], |r| r.get::<_, i64>(0))?, PLACES_KEPT as i64);
+        assert_eq!(db.query_row("SELECT min(CAST(substr(event,3) AS INTEGER)) FROM device_social", [], |r| r.get::<_, i64>(0))?, 31);
+        assert_eq!(db.query_row("SELECT count(*) FROM places", [], |r| r.get::<_, i64>(0))?, 90);
     }
     Ok(())
 }
@@ -528,19 +530,19 @@ fn only_the_rolling_place_cache_is_bounded_on_both_sides() -> anyhow::Result<()>
 #[test]
 fn an_initial_copy_continues_between_turns_except_during_play() {
     use super::{continue_copy, HistoryState::*};
-    assert!(continue_copy(More,false));
-    assert!(!continue_copy(More,true));
-    assert!(!continue_copy(Link,false));
-    assert!(!continue_copy(Synced(42),false));
+    assert!(continue_copy(More, false));
+    assert!(!continue_copy(More, true));
+    assert!(!continue_copy(Link, false));
+    assert!(!continue_copy(Synced(42), false));
 }
 
 #[test]
 fn cleanup_only_takes_interrupted_backups_for_this_database() -> anyhow::Result<()> {
     let dir = tmp("cleanup");
-    let path=dir.join("history.sqlite3");
-    let mut db=history_store::open(&path)?;
-    for name in ["history.sync-42.partial","other.sync-42.partial","history.sync-notes.partial"] {
-        std::fs::write(dir.join(name),b"leftover")?;
+    let path = dir.join("history.sqlite3");
+    let mut db = history_store::open(&path)?;
+    for name in ["history.sync-42.partial", "other.sync-42.partial", "history.sync-notes.partial"] {
+        std::fs::write(dir.join(name), b"leftover")?;
     }
     setup(&mut db)?;
     assert!(!dir.join("history.sync-42.partial").exists());
@@ -548,5 +550,67 @@ fn cleanup_only_takes_interrupted_backups_for_this_database() -> anyhow::Result<
     assert!(dir.join("history.sync-notes.partial").exists());
     drop(db);
     std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn one_turn_crosses_the_old_64_page_limit_over_a_direct_link() -> anyhow::Result<()> {
+    use super::{Exchange, HistoryState};
+    use orbiters_link::{
+        device_id_of,
+        memory::{FixedCost, MemoryBoard, MemoryPeers, NoBlobs},
+        Background, Bind, Config, Handlers, PeerPath,
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    let dir = tmp("large-turn");
+    let (a, b) = (Exchange::default(), Exchange::default());
+    let board = MemoryBoard::new();
+    let start = |seed: u8, peer: u8, service: &Exchange| {
+        let mut config = Config::new([seed; 32], dir.join(seed.to_string()));
+        config.bind = Bind::Loopback;
+        config.lan_discovery = false;
+        config.port_mapping = false;
+        Background::start(
+            config,
+            MemoryPeers::new([device_id_of(&[peer; 32])]),
+            board.device(device_id_of(&[seed; 32])),
+            Arc::new(NoBlobs),
+            Arc::new(FixedCost::default()),
+            service.handlers(Handlers::new()),
+        )
+        .map(Arc::new)
+    };
+    let path = dir.join("from.sqlite3");
+    let dest = dir.join("to.sqlite3");
+    let mut db = history_store::open(&path)?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<33000) INSERT INTO stays SELECT i,'world',1,20,'World','42' FROM n",
+    )?;
+    setup(&mut db)?;
+    drop(db);
+    let source = start(1, 2, &a)?;
+    let until = Instant::now() + Duration::from_secs(90);
+    a.turn(&source, "usr_test".into(), path, until, Arc::new(|| true));
+    let target = start(2, 1, &b)?;
+    while !matches!(target.status().borrow().peers.get(&source.id()), Some(PeerPath::Direct { .. })) {
+        assert!(Instant::now() < until, "missing direct path");
+        target.signalling_changed();
+        target.reach_all(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    b.turn(&target, "usr_test".into(), dest.clone(), until, Arc::new(|| true));
+    while b.working.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(Instant::now() < until, "copy stalled");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let count = history_store::open(&dest)?.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?;
+    let state = b.state(&source.id().to_string());
+    drop((source, target));
+    std::fs::remove_dir_all(dir)?;
+    assert_eq!(count, 33000, "one turn ended at {state:?}");
+    assert!(matches!(state, HistoryState::Synced(_)));
     Ok(())
 }

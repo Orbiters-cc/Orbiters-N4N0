@@ -737,6 +737,18 @@ pub fn face_tracking(files: &SteamFiles, steamvr_lists_it: bool, tools: &[core::
     (!tools.iter().any(|t| t.id == core::tool_id(&path))).then(|| core::OwnTool { off: true, ..core::OwnTool::at(&path, Vec::new()) })
 }
 
+/// The settings as the next start of the program reads them from the file (for tests: a window page never reads that file).
+#[cfg(test)]
+pub(crate) fn written_and_read_again(settings: &orbiters_core::settings::Settings) -> orbiters_core::settings::Settings {
+    let folder = std::env::temp_dir().join(format!("vr-start-update-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let file = folder.join("settings.json");
+    settings.save_to(&file).unwrap();
+    let read = orbiters_core::settings::Settings::load_from(&file);
+    std::fs::remove_dir_all(&folder).unwrap();
+    read
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1125,13 +1125,8 @@ mod tests {
     fn a_tick_survives_an_app_update_when_steamvr_lost_its_switch() {
         let controller = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         press(&controller, &lost(), "kept");
-        let folder = std::env::temp_dir().join(format!("vr-start-update-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&folder).unwrap();
-        let file = folder.join("settings.json");
-        controller.with_settings(|s| s.save_to(&file)).unwrap();
         // The new program reads what the old one wrote.
-        let updated = orbiters_core::settings::Settings::load_from(&file);
-        std::fs::remove_dir_all(&folder).unwrap();
+        let updated = controller.with_settings(crate::vr_start::written_and_read_again);
         assert_eq!(ticked(&lost(), &updated), ["kept"]);
         let controller = crate::controller::Controller::new(updated);
         press(&controller, &lost(), "kept");

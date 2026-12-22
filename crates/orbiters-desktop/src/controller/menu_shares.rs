@@ -386,7 +386,7 @@ impl super::Controller {
 /// server's) is kept, unless Japanese would come out as `?`: then the screen says where the reason is. The toast and the pages have the whole text.
 fn on_screen(message: &str) -> String {
     let text = tr_latin(english_of(message));
-    if language() == Language::Ja && text.chars().any(|c| c as u32 >= 0x2E80) {
+    if !language().on_avatar_screen() && text.chars().any(|c| c as u32 >= 0x2E80) {
         return tr_latin("the reason is in Orbiters - N4N0's window").into();
     }
     text.to_string()

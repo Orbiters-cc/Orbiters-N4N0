@@ -468,7 +468,7 @@ pub enum SettingKey {
     MenuTheme,
     /// Reduce motion: `on` or `off`.
     ReduceMotion,
-    /// The app's language: `en`, `ja`, `fr`, `es`, `pt-BR`.
+    /// The app's language: `en`, `ja`, `fr`, `es`, `pt-BR`, `ko`, `pl`, `zh-Hans`.
     AppLanguage,
 }
 
@@ -494,7 +494,7 @@ impl SettingKey {
         match self {
             SettingKey::MenuTheme => &["modern", "retro"],
             SettingKey::ReduceMotion => &["on", "off"],
-            SettingKey::AppLanguage => &["en", "ja", "fr", "es", "pt-BR"],
+            SettingKey::AppLanguage => &["en", "ja", "fr", "es", "pt-BR", "ko", "pl", "zh-Hans"],
         }
     }
 }

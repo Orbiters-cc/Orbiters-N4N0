@@ -4,5 +4,18 @@
   "Reconstructed: this is its new 3D view": "已重建：这是它的新 3D 视图",
   "The next view": "下一个视角",
   "The view before": "上一个视角",
-  "What is far away or poorly seen": "远处或看不清的部分"
+  "What is far away or poorly seen": "远处或看不清的部分",
+  "A loop of {length}, made in about {time}.": "循环时长 {length}，制作约需 {time}。",
+  "A loop of {length}.": "循环时长 {length}。",
+  "Click the picture to focus there, or keep a view. The camera goes slowly from one stop to the next, then back to the first.": "点击画面可对焦到该处，也可以保留一个视角。镜头会从一个停留点缓缓移到下一个，最后回到第一个。",
+  "Click to focus there · drag to look around · scroll to come closer · WASD to fly": "点击对焦 · 拖动环顾 · 滚动靠近 · WASD 飞行",
+  "Drag to change their order": "拖动可调整顺序",
+  "Keep this view": "保留此视角",
+  "Play the loop": "播放循环",
+  "Remove this stop": "移除此停留点",
+  "Share with people": "分享给他人",
+  "Stop the loop": "停止循环",
+  "Stops": "停留点",
+  "Your own view": "自定视角",
+  "{minutes} min {seconds} s": "{minutes} 分 {seconds} 秒"
 }

@@ -155,5 +155,17 @@
   "{when} · by {author}": "{when} · autor: {author}",
   "whole month\u0004May": "maja",
   "whole month\u0004{day} {month} {year}": "{day} {month} {year}",
-  "stat tile\u0004Frame rate": "Liczba klatek"
+  "stat tile\u0004Frame rate": "Liczba klatek",
+  "month and year\u0004January": "styczeń",
+  "month and year\u0004February": "luty",
+  "month and year\u0004March": "marzec",
+  "month and year\u0004April": "kwiecień",
+  "month and year\u0004May": "maj",
+  "month and year\u0004June": "czerwiec",
+  "month and year\u0004July": "lipiec",
+  "month and year\u0004August": "sierpień",
+  "month and year\u0004September": "wrzesień",
+  "month and year\u0004October": "październik",
+  "month and year\u0004November": "listopad",
+  "month and year\u0004December": "grudzień"
 }

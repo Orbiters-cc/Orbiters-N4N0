@@ -162,5 +162,9 @@
   "photoshoot-framing\u0004Portrait": "Portrait",
   "photoshoot-gaze\u0004Look": "Regard",
   "Grain": "Grain",
-  "Comic halftone": "Trame BD"
+  "Comic halftone": "Trame BD",
+  "photoshoot-focus\u0004Eyes": "Yeux",
+  "photoshoot-focus\u0004Point": "Point",
+  "How wide the lens is open: the wider, the more blurred what is out of focus.": "Ouverture de l'objectif : plus il est ouvert, plus ce qui est hors de la mise au point est flou.",
+  "How much lights out of focus stand out.": "À quel point les lumières floues ressortent."
 }

@@ -14,7 +14,7 @@ use super::protocol::{
     decode_binary, encode_frame, read_frame, verify_proof, ApplyPresetPayload, AssetPathPayload, AttachRequest, ByePayload,
     CapturePayload, CapturedMetaPayload, CatalogPayload, EndpointInfo, ErrorPayload, FrameMetaPayload, FrameType,
     HelloPayload, KeepArrangementPayload, LibraryChangePayload, ReloadLibraryPayload, StagedFiles, WelcomePayload, OpenAvatarPayload,
-    PathPayload, RenderPayload, ResetFramingPayload, SeqPayload, StateUpdatedPayload, SwatchMetaPayload, PROOF_TYPE, VERSION,
+    PathPayload, RenderPayload, ResetFramingPayload, SeqPayload, StateUpdatedPayload, SwatchMetaPayload, RAW_PIXELS, PROOF_TYPE, VERSION,
 };
 use super::player::PlayerConfig;
 use anyhow::{bail, Context};
@@ -948,7 +948,7 @@ fn reader_loop(
             }
             FrameType::Frame => {
                 if let Ok((meta, bytes)) = decode_binary::<FrameMetaPayload>(&frame.payload) {
-                    if let Ok(image) = decode_image(&bytes) {
+                    if let Ok(image) = decode_frame(&meta, bytes) {
                         emit(&update_tx, &repaint, WorkerUpdate::Frame { meta, image });
                     }
                 }
@@ -1171,6 +1171,16 @@ fn has_parent_steps(path: &Path) -> bool {
     path.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
+/// A live picture: its pixels as they came ([`RAW_PIXELS`]), or the JPG or PNG an older Toolkit sent.
+fn decode_frame(meta: &FrameMetaPayload, bytes: Vec<u8>) -> anyhow::Result<DecodedImage> {
+    if !meta.format.eq_ignore_ascii_case(RAW_PIXELS) {
+        return decode_image(&bytes);
+    }
+    let (width, height) = (meta.width, meta.height);
+    anyhow::ensure!(width > 0 && height > 0 && bytes.len() as u64 == u64::from(width) * u64::from(height) * 4, "a raw picture of another size"); // i18n: not shown (wire protocol invariant)
+    Ok(DecodedImage { width, height, rgba: bytes })
+}
+
 fn decode_image(bytes: &[u8]) -> anyhow::Result<DecodedImage> {
     let img = image::load_from_memory(bytes)?.to_rgba8();
     let (width, height) = img.dimensions();
@@ -1344,6 +1354,18 @@ mod tests {
     }
 
     #[test]
+    fn a_raw_picture_is_taken_as_it_is_and_an_encoded_one_is_still_read() {
+        let meta = |format: &str, width, height| FrameMetaPayload { format: format.into(), width, height, ..serde_json::from_str(r#"{"seq":1,"width":0,"height":0}"#).unwrap() };
+        let rgba: Vec<u8> = (0..4 * 3 * 4).map(|i| i as u8).collect();
+        let raw = decode_frame(&meta(RAW_PIXELS, 4, 3), rgba.clone()).unwrap();
+        assert_eq!((raw.width, raw.height, raw.rgba), (4, 3, rgba.clone()));
+        assert!(decode_frame(&meta(RAW_PIXELS, 4, 4), rgba.clone()).is_err(), "bytes for another size are not shown");
+        assert!(decode_frame(&meta(RAW_PIXELS, 0, 0), Vec::new()).is_err());
+        let png = decode_frame(&meta("png", 4, 3), tiny_png(12, 34, 56)).unwrap();
+        assert_eq!(&png.rgba[..4], &[12, 34, 56, 255]);
+    }
+
+    #[test]
     fn coalesces_consecutive_renders_and_preserves_order() {
         let r = |seq: u64| {
             WorkerCommand::Render(RenderPayload {
@@ -1353,6 +1375,7 @@ mod tests {
                 interactive: true,
                 refit: false,
                 force_blendshapes: false,
+                pixels: String::new(),
                 state: StateDto::default(),
             })
         };
@@ -1428,6 +1451,7 @@ mod tests {
                 text_bounds: None,
                 shot_colors: vec![[0.2, 0.6, 0.9]],
                 unsettled: false,
+                focus: 0.0,
             };
             sock.write_all(&encode_frame(FrameType::Frame as u8, "", &encode_binary(&fmeta, &png).unwrap()).unwrap())
                 .unwrap();
@@ -1998,7 +2022,7 @@ mod tests {
         for (seq, interactive) in [(100u64, true), (101, false)] {
             let t = Instant::now();
             let size = if interactive { (320, 240) } else { (512, 384) };
-            worker.send(WorkerCommand::Render(RenderPayload { seq, width: size.0, height: size.1, interactive, refit: false, force_blendshapes: false, state: state.clone() }));
+            worker.send(WorkerCommand::Render(RenderPayload { seq, width: size.0, height: size.1, interactive, refit: false, force_blendshapes: false, pixels: RAW_PIXELS.into(), state: state.clone() }));
             let mut got = None;
             assert!(wait(&worker, Duration::from_secs(60), &mut |u| {
                 if let WorkerUpdate::Frame { meta, image } = u {

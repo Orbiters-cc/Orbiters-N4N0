@@ -73,7 +73,7 @@ impl Lab {
     fn render(&mut self, name: &str, state: &StateDto, width: u32, height: u32, note: serde_json::Value) -> anyhow::Result<FrameMetaPayload> {
         self.seq += 1;
         let seq = self.seq;
-        self.worker.send(WorkerCommand::Render(RenderPayload { seq, width, height, interactive: false, refit: false, force_blendshapes: true, state: state.clone() }));
+        self.worker.send(WorkerCommand::Render(RenderPayload { seq, width, height, interactive: false, refit: false, force_blendshapes: true, pixels: String::new(), state: state.clone() }));
         let mut got = None;
         let path = self.out.join(format!("{name}.png"));
         self.wait(Duration::from_secs(60), |u| match u {

@@ -1311,26 +1311,75 @@ pub const LOOK_FOR: Duration = Duration::from_secs(8);
 pub const SPAWN_MARKS_FOR: Duration = Duration::from_millis(1200);
 
 /// A handheld photo uses the same camera mode as the preview. Stop requesting marks
-/// on the free trigger's initial travel, before the click. VRChat gives no end event
-/// for a delayed or repeated shutter, so releasing it must not relight the marks.
+/// on the free trigger's initial travel, before the click. The camera's timer may be
+/// running, so releasing it must not relight the marks: they may show again once VRChat's log says the picture was
+/// taken ([`AFTER_PICTURE`]), or once no timer can still be running ([`NO_PICTURE`]: the click took none). Before batch 1233 they stayed
+/// off until the camera was opened again or Reposition pressed ("After taking a pic, the calibration dots disappears").
 #[derive(Default)]
 pub(super) struct Shutter {
     pub(super) latched: bool,
+    /// A trigger is clicked in now, and was at the last look at VRChat's pictures.
+    clicking: bool,
+    clicked_before: bool,
+    /// When a trigger was last clicked in, and VRChat's count of pictures as that click began; when a picture came since, and the count then.
+    clicked: Option<(Instant, u64)>,
+    taken: Option<(Instant, u64)>,
     pub(super) pulling: [bool; 2],
     pub(super) armed: [bool; 2],
 }
 
+/// After a picture, how long the marks stay off: another press soon after, and pictures taken in a row, find them off.
+pub(super) const AFTER_PICTURE: Duration = Duration::from_millis(1500);
+/// After a click that took no picture: past the camera's longest timer (10 s), and its line in the log read.
+pub(super) const NO_PICTURE: Duration = Duration::from_secs(13);
+
 impl Shutter {
+    /// VRChat's count of pictures taken (`WorldState::pictures_taken`), once a turn after [`Self::observe`].
+    pub(super) fn pictures(&mut self, count: u64, now: Instant) {
+        if !self.latched {
+            (self.clicked, self.taken, self.clicked_before) = (None, None, false);
+            return;
+        }
+        if self.clicked.is_none() || (self.clicking && !self.clicked_before) {
+            self.clicked = Some((now, count));
+            self.taken = None;
+        }
+        self.clicked_before = self.clicking;
+        let Some((clicked, before)) = self.clicked.as_mut().map(|(at, before)| {
+            // The timer starts with the press; held in, it may still be about to.
+            if self.clicking {
+                *at = now;
+            }
+            (*at, *before)
+        }) else { return };
+        if count != self.taken.map_or(before, |(_, n)| n) {
+            self.taken = Some((now, count));
+        }
+        let over = match self.taken {
+            Some((at, _)) => now.saturating_duration_since(at) >= AFTER_PICTURE,
+            None => now.saturating_duration_since(clicked) >= NO_PICTURE,
+        };
+        if over && !self.clicking {
+            self.latched = false;
+            (self.clicked, self.taken) = (None, None);
+        }
+    }
+
     pub(super) fn observe(&mut self, pulls: [Option<f32>; 2], down: [Option<bool>; 2]) {
+        let mut clicks = [None; 2];
         for h in 0..2 {
             if down[h].is_some() || pulls[h].is_some() {
                 // The click that opened the camera can still be down. Keep
                 // the marks dark while held, then allow the initial alignment.
                 let click = down[h].unwrap_or_else(|| pulls[h].is_some_and(|p| p >= 0.8));
+                clicks[h] = Some(click);
                 self.pulling[h] = click || pulls[h].is_some_and(|p| p >= 0.1);
                 self.latched |= self.armed[h] && click;
                 self.armed[h] |= !click;
             }
+        }
+        if clicks != [None; 2] {
+            self.clicking = clicks.contains(&Some(true));
         }
     }
 
@@ -1403,6 +1452,55 @@ mod camera_motion_tests {
             assert!(s.quiet());
             assert!(!Shutter::default().quiet());
         }
+    }
+
+    /// Batch 1233, the owner: "After taking a pic, the calibration dots disappears". They stayed off until the camera was opened again. Now they
+    /// may show 1.5 s after the last picture; a running timer, a row of pictures and another press keep them off; a click that takes none
+    /// lets them back once no timer can be running.
+    #[test]
+    fn the_marks_may_show_again_once_the_picture_is_taken() {
+        for h in 0..2 {
+            // (press at, held for, the pictures' times, when the marks may show again), in ms.
+            for (what, held, pictures, back) in [
+                ("a picture", 120u64, &[40u64][..], 1540u64),
+                ("a picture whose line comes a second late", 120, &[1040], 2540),
+                ("a picture on the 10 s timer", 120, &[10_400], 11_900),
+                ("three in a row", 120, &[40, 900, 1800], 3300),
+                ("a click that takes none", 120, &[], 13_110),
+                ("held in for two seconds", 2000, &[40], 2000),
+            ] {
+                let t = Instant::now();
+                let mut s = Shutter::default();
+                s.observe([Some(0.0); 2], [Some(false); 2]);
+                let mut returned = None;
+                for ms in (0..15_000).step_by(10) {
+                    let mut pulls = [Some(0.0); 2];
+                    let mut down = [Some(false); 2];
+                    (pulls[h], down[h]) = if ms < held { (Some(1.0), Some(true)) } else { (Some(0.0), Some(false)) };
+                    s.observe(pulls, down);
+                    s.pictures(7 + pictures.iter().filter(|p| **p <= ms).count() as u64, t + Duration::from_millis(ms));
+                    if !s.quiet() {
+                        returned = Some(ms);
+                        break;
+                    }
+                }
+                let at = returned.unwrap_or_else(|| panic!("{what}: the marks never came back"));
+                assert!(at.abs_diff(back) <= 20, "{what}: back at {at} ms, not {back}");
+            }
+        }
+        // Another press before the first is over starts anew: its own picture ends it.
+        let t = Instant::now();
+        let ms = |n: u64| t + Duration::from_millis(n);
+        let mut s = Shutter::default();
+        let mut turn = |down: bool, count: u64, at: u64| {
+            s.observe([Some(if down { 1.0 } else { 0.0 }), None], [Some(down), None]);
+            s.pictures(count, ms(at));
+            s.quiet()
+        };
+        turn(false, 0, 0);
+        assert!(turn(true, 0, 10) && turn(false, 1, 100) && turn(true, 1, 1000) && turn(false, 1, 1100));
+        assert!(turn(false, 1, 2700), "the second one's timer still runs");
+        assert!(turn(false, 2, 6000) && turn(false, 2, 7400) && !turn(false, 2, 7510));
     }
 
     /// Batch 1218: turned a quarter (portrait, either way, either face), the tools over the camera are laid in a plane whose +Y is the

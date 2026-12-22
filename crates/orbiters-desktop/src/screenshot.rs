@@ -52,6 +52,7 @@ mod pause_resume;
 mod first_picture;
 mod language_live;
 mod vrchat_login;
+mod live_cards;
 mod launcher;
 mod groups;
 mod launcher_real;
@@ -320,6 +321,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("editor-3d-live") {
         return editor::three_d_live(&mut Offscreen::new()?, &out, &settings, scale);
+    }
+    if only.as_deref() == Some("live-cards") {
+        return live_cards::walk(&mut capture_3d_window::offscreen()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("capture-3d-window") {
         return capture_3d_window::walk(&mut capture_3d_window::offscreen()?, &out, &settings, scale);

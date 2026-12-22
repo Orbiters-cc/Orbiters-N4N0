@@ -514,6 +514,7 @@ fn an_edited_shared_capture_says_so_on_its_card() {
                 let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
                 let look = CardLook {
                     tex: None,
+                    live: None,
                     from: None,
                     shown: 1.0,
                     interactive: true,

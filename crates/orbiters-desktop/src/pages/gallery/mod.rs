@@ -16,6 +16,7 @@ mod devices;
 mod actions;
 mod grid;
 mod instance;
+pub(crate) mod live;
 mod view;
 #[cfg(test)]
 #[path = "gallery_tests.rs"]
@@ -177,6 +178,8 @@ pub struct State {
     query_changed: f64,
     error: Option<String>,
     pictures: Option<crate::worlds::Pictures>,
+    /// The cards of 3D captures drawn live, while VR is not running ([`live`]).
+    live: Option<live::Live>,
     infos: Option<crate::worlds::Infos>,
     kept_faces: KeptFaces<TextureHandle>,
     kept_faces_scope: Option<crate::controller::vrchat_data::Scope>,
@@ -404,7 +407,7 @@ impl State {
         !self.fixture
             && !self.holds()
             && self.video_viewer.is_none()
-            && (self.pictures.is_some() || !self.kept_faces.is_empty())
+            && (self.pictures.is_some() || self.live.is_some() || !self.kept_faces.is_empty())
     }
 
     /// Releases the gallery's picture loader (its textures and 3 worker threads) and cached face textures while unseen
@@ -414,6 +417,7 @@ impl State {
             return false;
         }
         let mut shed = self.pictures.take().is_some();
+        shed |= self.live.take().is_some();
         if !self.kept_faces.is_empty() {
             self.kept_faces.clear();
             shed = true;
@@ -423,6 +427,11 @@ impl State {
         self.instance_buttons.clear();
         self.instance_buttons.shrink_to_fit();
         shed
+    }
+
+    /// How the live cards go: drawn, of how many, seconds each, drawings so far (screenshots, the bench).
+    pub fn live_cards(&self) -> (usize, usize, f32, u64) {
+        self.live.as_ref().map_or((0, 0, 0.0, 0), live::Live::state)
     }
 
     fn busy_now(&self) -> bool {

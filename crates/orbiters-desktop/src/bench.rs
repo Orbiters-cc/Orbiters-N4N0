@@ -654,6 +654,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut frames = 60usize;
     let mut warmup = 15usize;
     let mut optimized = false;
+    // The page of captures of this library, scrolled at 60 frames a second in real time (batch 1233).
+    let mut captures: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -668,6 +670,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
                 let (w, h) = it.next().and_then(|s| s.split_once('x')).context("--size <w>x<h>")?;
                 size = [w.parse()?, h.parse()?];
             }
+            "--captures" => captures = Some(it.next().context("--captures <library>")?.into()),
+            "--flat-cards" => crate::pages::gallery::live::FLAT.store(true, std::sync::atomic::Ordering::Relaxed),
             "--frames" => frames = it.next().context("--frames <n>")?.parse()?,
             "--warmup" => warmup = it.next().context("--warmup <n>")?.parse()?,
             "--optimized" => optimized = true,
@@ -749,6 +753,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         ("settings-scroll", Page::Settings, Background::None, true, false),
         ("settings-static-blur", Page::Settings, Background::None, false, true),
     ];
+    let cases = if captures.is_some() { &[("captures-scroll", Page::Sessions, Background::None, true, false)] } else { cases };
 
     let mut all_means = Vec::with_capacity(cases.len());
     let mut all_cpu_means = Vec::with_capacity(cases.len());
@@ -760,6 +765,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
 
     for &(name, page, bg, do_scroll, pre_scroll) in cases {
         let mut settings = Settings::default();
+        if let Some(dir) = &captures {
+            settings.sessions_dir = dir.clone();
+        }
         settings.appearance.background = bg;
         settings.appearance.animate = bg != Background::None;
         if optimized {
@@ -767,7 +775,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         }
         let sessions = controller::list_sessions(&settings.sessions_dir);
         let ctl = Controller::new(settings.clone());
-        let snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);
+        let mut snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);
+        // (Captures' cards are live only while SteamVR is not running.)
+        snapshot.steamvr.running &= captures.is_none();
         ctl.set_snapshot(snapshot);
         let backend: Ctl = Arc::new(Local::new(ctl));
         let ctx = egui::Context::default();
@@ -791,8 +801,17 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         let mut gpu_ms = Vec::with_capacity(frames);
 
         let total_iters = warmup + frames;
+        let began = Instant::now();
+        let mut before = 0;
         for step in 0..total_iters {
-            let t = step as f64 / 60.0;
+            let due = began + Duration::from_secs_f64(step as f64 / 60.0);
+            if captures.is_some() {
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                if step == warmup {
+                    before = app.sessions_mut().gallery_mut().live_cards().3;
+                }
+            }
+            let t = if captures.is_some() { began.elapsed().as_secs_f64() } else { step as f64 / 60.0 };
             let mut raw = RawInput {
                 screen_rect: Some(screen),
                 time: Some(t),
@@ -803,6 +822,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             if do_scroll || (pre_scroll && step < 8) {
                 let delta = if pre_scroll {
                     -60.0
+                } else if captures.is_some() {
+                    // Down for four seconds, then up as long: past every card on the way.
+                    if (step / 240) % 2 == 0 { -9.0 } else { 9.0 }
                 } else if (step / 20) % 2 == 0 {
                     -36.0
                 } else {
@@ -899,6 +921,12 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             (mean, p50, p95)
         };
         let (tm, tp50, tp95) = stats(&mut total_ms);
+        if captures.is_some() {
+            let at = |q: f64| total_ms[((total_ms.len().saturating_sub(1)) as f64 * q).round() as usize];
+            let late = total_ms.iter().filter(|v| **v > 1000.0 / 60.0).count();
+            let (drawn, of, each, count) = app.sessions_mut().gallery_mut().live_cards();
+            println!("{late} of {} frames over 16.7 ms; p99 {:.2} max {:.2} ms; live cards {drawn} of {of}, {:.2} ms each, {:.0} drawn a second", total_ms.len(), at(0.99), at(1.0), each * 1e3, (count - before) as f64 * 60.0 / frames as f64);
+        }
         let (cm, _, _) = stats(&mut cpu_ms);
         let (tsm, _, _) = stats(&mut tess_ms);
         let (gm, _, _) = stats(&mut gpu_ms);

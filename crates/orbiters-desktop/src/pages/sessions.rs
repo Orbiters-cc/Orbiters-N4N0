@@ -398,7 +398,7 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     if super::new_search(&mut state.searched, &q) {
         scroll = scroll.vertical_scroll_offset(0.0);
     }
-    scroll.auto_shrink([false, false]).scroll_bar_rect(below_head).show(&mut gu, |ui| {
+    let scrolled = scroll.auto_shrink([false, false]).scroll_bar_rect(below_head).show(&mut gu, |ui| {
         egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 0, bottom: 32 }).show(ui, |ui| {
             ui.add_space(grid_top - grid_rect.top());
             let w = ui.available_width();
@@ -432,8 +432,8 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 }
             }
         });
-    });
-    super::under_top(&gu, cx, "sessions", grid_from, grid_top);
+    }).state.clamped_offset().y;
+    super::under_top(&gu, cx, "sessions", grid_from, grid_top, scrolled);
 
     let total: u64 = state.sessions.as_ref().map(|l| l.iter().map(|s| s.size_bytes).sum()).unwrap_or(0);
     let sub = match &state.sessions {

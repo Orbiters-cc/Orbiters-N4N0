@@ -40,6 +40,8 @@ pub struct State {
     favorites_asked: Option<(String, std::time::Instant)>,
     /// The last star press said (a toast once).
     favorite_said: u64,
+    /// How tall the rows of filters are: where the grid rests.
+    filters_h: f32,
 }
 
 impl State {
@@ -117,60 +119,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
     // The page runs to the window's foot: the grid scrolls on under it rather than stopping short of it.
     let area = Rect::from_min_max(pos2(full.left() + 32.0, full.top() + cx.top + 8.0), pos2(full.right() - 32.0, full.bottom()));
 
-    // The heading: back to Home, the title, what it is.
+    // The heading, the search and the filters stay over the grid, which is drawn first and scrolls up under them.
     let head = Rect::from_min_size(area.min, vec2(area.width(), 100.0));
-    {
-        let back = Button::new(tr("Home")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).hint(tr("Back to Home")).id_salt("public-avatars-back");
-        let w = back.desired_width(ui);
-        let link = Rect::from_min_size(head.min, vec2(w, 32.0));
-        widgets::note_control(&ctx, tr("Back to Home"), link, true);
-        if widgets::activated(&back.show_at(ui, link)) {
-            out = Some(Out::Home);
-        }
-        super::heading_in(
-            ui,
-            Rect::from_min_max(pos2(head.left(), head.top() + 44.0), head.max),
-            tr(gallery::TITLE),
-            Some(tr(gallery::SUB)),
-            head.width() * 0.8,
-        );
-    }
-
-    // The search field and the order on a row; the filters as chips under them, as many rows as they need.
     let bar_top = head.bottom() + 12.0;
-    let search_w = (area.width() * 0.42).clamp(220.0, 460.0);
-    let mut query = state.gallery.query().to_string();
-    let mut filters = state.gallery.filters.clone();
-    let mut enter = false;
-    let styles = state.gallery.styles();
-    let filters_h;
-    {
-        let mut bar = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(area.left(), bar_top), vec2(area.width(), 140.0))).id_salt("public-avatars-bar"));
-        let ui = &mut bar;
-        let field = widgets::search_field_clearable(ui, "public-avatars-search", &mut query, tr(gallery::SEARCH_HINT), search_w);
-        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            enter = true;
-        }
-        let sorts: Vec<SegOption<'_, Sort>> = Sort::ALL.iter().map(|s| SegOption::new(*s, sort_name(*s))).collect();
-        let sw = widgets::segmented_width(ui, &sorts, true);
-        if search_w + 16.0 + sw <= area.width() {
-            let mut row = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(area.right() - sw - 4.0, bar_top + 2.0), vec2(sw + 4.0, 36.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            widgets::segmented(&mut row, "public-avatars-sort", &mut filters.sort, &sorts, true);
-        }
-        filters_h = filter_chips(ui, Rect::from_min_size(pos2(area.left(), bar_top + 50.0), vec2(area.width(), 80.0)), &mut filters, &styles);
-    }
-    state.gallery.set_query(&query);
-    if enter {
-        state.gallery.search_now();
-    }
-    let author_now = filters.author.clone();
-    state.gallery.filters = filters;
-    state.gallery.set_author(author_now);
-
+    let top = bar_top + 50.0 + state.filters_h + 14.0;
     // The grid, and beside it the avatar picked.
-    let top = bar_top + 50.0 + filters_h + 14.0;
     let pane_w = (area.width() * 0.33).clamp(290.0, 380.0);
-    let grid = Rect::from_min_max(pos2(area.left(), top), pos2(area.right() - pane_w - 24.0, area.bottom()));
+    let grid = Rect::from_min_max(pos2(area.left(), full.top()), pos2(area.right() - pane_w - 24.0, area.bottom()));
     let pane = Rect::from_min_max(pos2(grid.right() + 24.0, top), pos2(area.right(), full.bottom() - 20.0));
     let scope = Scope::of(snap);
     let mut picture = {
@@ -196,8 +151,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
     let mut retry = false;
     let mut sign_in = false;
     let mut fav_commands: Vec<equip::Command> = Vec::new();
+    let from = orbiters_ui::blur::next_shape(ui);
     let mut list = ui.new_child(UiBuilder::new().max_rect(grid).id_salt("public-avatars-grid"));
-    egui::ScrollArea::vertical().id_salt("public-avatars-list").auto_shrink([false, false]).show(&mut list, |ui| {
+    let scrolled = egui::ScrollArea::vertical().id_salt("public-avatars-list").auto_shrink([false, false]).scroll_bar_rect(grid.with_min_y(top)).show(&mut list, |ui| {
+        ui.add_space(top - full.top());
         ui.spacing_mut().item_spacing = vec2(0.0, 12.0);
         let width = ui.available_width() - 12.0;
         for section in state.gallery.sections() {
@@ -304,8 +261,62 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
         }
         // The last row stands clear of the window's foot.
         ui.add_space(GRID_FOOT);
-    });
+    }).state.clamped_offset().y;
     drop(list);
+    super::under_top(ui, cx, "public-avatars", from, top - 6.0, scrolled);
+    // Back to Home, the title, what it is.
+    {
+        let back = Button::new(tr("Home")).icon(icons::ARROW_LEFT).variant(Variant::Ghost).size(Size::Sm).hint(tr("Back to Home")).id_salt("public-avatars-back");
+        let w = back.desired_width(ui);
+        let link = Rect::from_min_size(head.min, vec2(w, 32.0));
+        widgets::note_control(&ctx, tr("Back to Home"), link, true);
+        if widgets::activated(&back.show_at(ui, link)) {
+            out = Some(Out::Home);
+        }
+        super::heading_in(
+            ui,
+            Rect::from_min_max(pos2(head.left(), head.top() + 44.0), head.max),
+            tr(gallery::TITLE),
+            Some(tr(gallery::SUB)),
+            head.width() * 0.8,
+        );
+    }
+
+    // The search field and the order on a row; the filters as chips under them, as many rows as they need.
+    let search_w = (area.width() * 0.42).clamp(220.0, 460.0);
+    let mut query = state.gallery.query().to_string();
+    let mut filters = state.gallery.filters.clone();
+    let mut enter = false;
+    let styles = state.gallery.styles();
+    let filters_h;
+    {
+        let mut bar = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(area.left(), bar_top), vec2(area.width(), 140.0))).id_salt("public-avatars-bar"));
+        let ui = &mut bar;
+        let field = widgets::search_field_clearable(ui, "public-avatars-search", &mut query, tr(gallery::SEARCH_HINT), search_w);
+        if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            enter = true;
+        }
+        let sorts: Vec<SegOption<'_, Sort>> = Sort::ALL.iter().map(|s| SegOption::new(*s, sort_name(*s))).collect();
+        let sw = widgets::segmented_width(ui, &sorts, true);
+        if search_w + 16.0 + sw <= area.width() {
+            let mut row = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(area.right() - sw - 4.0, bar_top + 2.0), vec2(sw + 4.0, 36.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            widgets::segmented(&mut row, "public-avatars-sort", &mut filters.sort, &sorts, true);
+        }
+        filters_h = filter_chips(ui, Rect::from_min_size(pos2(area.left(), bar_top + 50.0), vec2(area.width(), 80.0)), &mut filters, &styles);
+    }
+    state.gallery.set_query(&query);
+    if enter {
+        state.gallery.search_now();
+    }
+    let author_now = filters.author.clone();
+    state.gallery.filters = filters;
+    state.gallery.set_author(author_now);
+    if (state.filters_h - filters_h).abs() > 0.5 {
+        // Another number of rows of filters: the grid is laid out again under them, in this same frame.
+        state.filters_h = filters_h;
+        ctx.request_discard("the filters' rows"); // i18n: not shown (a reason egui logs)
+    }
+
     for command in fav_commands {
         cx.ctl.public_avatars(command);
     }

@@ -2930,7 +2930,7 @@ mod tests {
         h.dialog.fixture("edited");
         h.settle();
         assert!(h.control("Update the shared capture").is_some_and(|(_, on)| on));
-        assert!(h.control("Share to …").is_some(), "its other actions stay");
+        assert!(h.control("Share with people").is_some(), "its other actions stay");
     }
 
     /// Batch 1129 G1: in Share to …, the friends who were there when the picture was taken come first, under "Were there

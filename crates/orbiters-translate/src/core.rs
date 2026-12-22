@@ -363,6 +363,9 @@ pub struct Core {
     /// A line newly followed is translated again even when its text was translated before (development builds, to
     /// measure the translator on texts seen before).
     pub no_cache: bool,
+    /// A flat picture's translation is as large as its line was last read ([`crate::track::Tracker::snap`]), not as when it was first painted: whoever walks reads a line first
+    /// from nearby or far off, and goes on (a Mac; the desktop on Windows keeps the first).
+    pub sized_as_read: bool,
     /// The labels of worlds' panels are taken from [`crate::labels`] first ([`Core::know_labels`]).
     labels: bool,
     /// Where translations are kept between sessions, whether some arrived since they were written, and when that was last tried.
@@ -410,6 +413,7 @@ impl Core {
             laid: HashMap::new(),
             chains: Vec::new(),
             no_cache: false,
+            sized_as_read: false,
             labels: false,
             cache_file: None,
             cache_changed: false,
@@ -767,7 +771,9 @@ impl Core {
             let fresh = match self.painted.get(&id) {
                 Some((text, c, _, (was_aspect, was_room, was_leading), prev)) => *prev != signature || text != &translation || colours_far(*c, colours)
                     || self.tracker.world_reads && ((aspect - was_aspect).abs() > 0.04 * aspect
-                        || leading != *was_leading || (room - was_room).abs() > 0.1 * placed.height),
+                        || leading != *was_leading || (room - was_room).abs() > 0.1 * placed.height)
+                    // (as large as it is read by its width, so painted anew only for a line of another shape)
+                    || self.sized_as_read && !self.tracker.world_reads && (aspect - was_aspect).abs() > 0.2 * was_aspect,
                 None => true,
             };
             if fresh {
@@ -779,7 +785,10 @@ impl Core {
                 self.painted.insert(id, (translation.clone(), colours, painted, (aspect, room, leading),signature));
             }
             let picture = self.painted[&id].2.clone();
-            let [width, height] = if self.tracker.world_reads { picture.world_size(placed.width, placed.height) } else { [picture.quad_width, picture.quad_height] };
+            let [width, height] = if self.tracker.world_reads { picture.world_size(placed.width, placed.height) } else {
+                let by = if self.sized_as_read { placed.width / self.painted[&id].3.1.max(1e-4) } else { 1.0 };
+                [picture.quad_width * by, picture.quad_height * by]
+            };
             if self.tracker.world_reads && (signature.is_some() || placed.width >= placed.height) {
                 // A longer label starts where its words start and runs on after them (into the room [`room_after`]
                 // found free), never back over what comes before them on the row (a bullet, an icon).
@@ -1936,6 +1945,32 @@ mod tests {
             let quads = core.after_look(at, gaze(0.0), Default::default()).quads;
             let rain = quads.iter().find(|q| q.track == first.track).expect("still shown");
             assert!((rain.width - first.width).abs() < 1e-4 && (rain.height - first.height).abs() < 1e-4, "at {at} s: {} x {} from {} x {}", rain.width, rain.height, first.width, first.height);
+        }
+    }
+
+    /// A flat picture (the desktop), whoever plays walking: first read from nearby, a line's translation shrinks with it as it is read from further off (it stayed a
+    /// third larger than its sign for as long as nobody moved again), its picture painted once; on Windows it is as it was.
+    #[test]
+    fn a_flat_translation_is_as_large_as_its_line_was_last_read() {
+        for sized in [true, false] {
+            let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+            core.tracker.snap = true;
+            core.sized_as_read = sized;
+            core.cache.put(&crate::roundtrip::cache_target("fr", "Rain", false), "Rain", "La pluie".into());
+            let mut read = |core: &mut Core, at: f64, by: f32| {
+                let mut l = line("Rain", 0.0);
+                (l.placed.width, l.placed.height, l.placed.measured) = (0.3 * by, 0.06 * by, false);
+                core.tracker.update(at, vec![l], &|_| Seen::Open);
+                core.after_look(at, gaze(0.0), Default::default()).quads.first().cloned()
+            };
+            read(&mut core, 0.0, 1.0);
+            let near = read(&mut core, 0.8, 1.0).expect("shown");
+            for (at, by) in [(1.6, 0.75), (2.4, 0.5), (3.2, 1.25)] {
+                let q = read(&mut core, at, by).expect("still shown");
+                let expect = if sized { by } else { 1.0 };
+                assert!((q.width / near.width - expect).abs() < 0.01 && (q.height / near.height - expect).abs() < 0.01, "read {by} as large: {} x {} from {} x {}", q.width, q.height, near.width, near.height);
+                assert!(Arc::ptr_eq(&q.picture, &near.picture), "painted once");
+            }
         }
     }
 

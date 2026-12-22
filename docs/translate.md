@@ -33,7 +33,8 @@ is in `desk_translate/win.rs`, what is a Mac's in `desk_translate/mac.rs`, with 
   finding it. A look is read half a second or more after it was
   taken, and whoever walks is elsewhere by then: its lines are looked for in much of the picture and at other sizes
   (`DeskFollower::walks`), and what the frames call a turn may be a step, so a line is tried both as turned past and as walked
-  past. Its translation grows with it (`Shown::grown`: the panel's picture is stretched, nothing is painted anew). Where none
+  past. Its translation grows with it (`Shown::grown`: the panel's picture is stretched, nothing is painted anew), and is as
+  large as its line was last read, not as when it was first painted (`Core::sized_as_read`; Windows' desktop keeps the first). Where none
   is found, the game's own words show; one cut by the picture's edge cannot be looked for and goes a second after it was last
   read or found, once whoever plays walked. A newer look's place is taken for a line at the
   edge or out of the picture that was not found lately (the turn alone carried it there, wrongly for whoever walked), and the

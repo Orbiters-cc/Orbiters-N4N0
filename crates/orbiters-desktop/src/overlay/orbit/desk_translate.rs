@@ -2089,6 +2089,8 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     };
     // One picture, places exact: a line read again is where it is read, and found by its text after a fast turn.
     core.tracker.snap = true;
+    // (the frames alone tell where whoever walks is: a line is read from nearer or further off than when it was first painted)
+    core.sized_as_read = !MOUSE_TELLS;
     // Turned away from, a line is kept a minute: turning back finds it where it was, translated, with no new look.
     core.tracker.away_s = Some(AWAY_S);
     {

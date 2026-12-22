@@ -25,8 +25,8 @@ pub struct View {
 }
 
 /// How long a recording can be to count as a 3D picture here, game seconds: an 8 s flight, the pause before it and what the
-/// capture adds around them came to 11 in the pictures of 2026-11-04.
-const PICTURE_S: f32 = 15.0;
+/// capture adds around them came to 11 in the pictures of 2026-11-04, and one that goes around six people flies 14.
+const PICTURE_S: f32 = 25.0;
 
 /// Every keyframe's camera, and which one to start from: a 3D picture's first frame, else the keyframe the reconstruction's
 /// preview shows, else the first. A short recording of another kind opens on its first frame too, which is as good a view.

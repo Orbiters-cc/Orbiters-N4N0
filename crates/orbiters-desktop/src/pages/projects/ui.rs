@@ -136,11 +136,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     state.scroll_anchor = first_in_view(&state.row_places, top).and_then(|path| state.row_places.iter().find(|(p, _)| *p == path).map(|(_, r)| (path, r.top() - top + offset)));
     // Across the whole page, not the cards' width only: the docked panel starts lower, and the cards blurred under the
     // header would otherwise stop at a hard edge above the gap between them and the panel.
-    // The panel's cards beside them pass under the header too, and are drawn before the band; over the cards (a sheet) it comes
-    // after the header.
+    // The panel's cards beside them pass under the header too, with a band of their own and one darkening over both; over the
+    // cards (a sheet) it comes after the header.
     let panel = split.docked && state.selected.is_some();
     if panel {
-        panel::show(ui, cx, state, page, &placed, split, dock, panel_w, Some((from, offset)));
+        let end = pages::under_top_in(ui, cx, "unity-projects", from, page.x_range(), 0.0, placed.band_bottom, offset, 0.0, 0.0);
+        panel::show(ui, cx, state, page, &placed, split, dock, panel_w, Some(end));
     } else {
         pages::under_top(ui, cx, "unity-projects", from, placed.band_bottom, offset);
     }

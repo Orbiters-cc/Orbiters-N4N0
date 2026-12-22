@@ -27,7 +27,7 @@ use orbiters_ui::{feedback, format, icons};
 const AVAILABLE_FIRST: usize = 8;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, header: &Placed, split: Split, dock: f32, panel_w: f32, beside: Option<(ShapeIdx, f32)>) {
+pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, header: &Placed, split: Split, dock: f32, panel_w: f32, beside: Option<f32>) {
     let ctx = ui.ctx().clone();
     let scan = state.scan.arc();
     let Some(project) = scan.projects.iter().find(|p| Some(&p.path) == state.selected.as_ref()) else { return };
@@ -164,23 +164,24 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, head
 const GUTTER: f32 = 14.0;
 /// How tall the bar is that keeps the project's name and Open in Unity in sight.
 const BAR_H: f32 = 48.0;
+/// How far left of the cards their light still shows under the header (the widest blur is 32 points).
+const SPILL: f32 = 80.0;
 
 /// Once the hero card scrolled away, the project's name and Open in Unity stay at the panel's top over the cards
 /// passing under it (the large title that becomes a bar), right under what the page keeps there down to `bottom`. The
-/// panel's column has a band of its own, which reaches further down with the bar; the project cards' (`beside`: where their
-/// shapes start and how far they scrolled) is made here too, so that one darkening goes over both. A sheet keeps its ×
+/// panel's column has a band of its own, which reaches further down with the bar; the project cards' ends at `beside`: one
+/// darkening goes over both. A sheet keeps its ×
 /// there too.
 #[allow(clippy::too_many_arguments)]
-fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, page: Rect, rect: Rect, bottom: f32, own: ShapeIdx, beside: Option<(ShapeIdx, f32)>, scrolled: f32) {
+fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, page: Rect, rect: Rect, bottom: f32, own: ShapeIdx, beside: Option<f32>, scrolled: f32) {
     let ctx = ui.ctx().clone();
     let sheet = beside.is_none();
     let threshold = hero_height(rect.width()) - 52.0;
     let k = anim::toggle(&ctx, Id::unique("project-panel-bar"), scrolled > threshold, Spring::SOFT).clamp(0.0, 1.0);
     let column = Rangef::new(rect.left() - PANE_GAP / 2.0, page.right());
-    let end = crate::pages::under_top_in(ui, cx, "project-panel", own, column, bottom, scrolled, BAR_H * k, BAR_H);
+    let end = crate::pages::under_top_in(ui, cx, "project-panel", own, column, SPILL, bottom, scrolled, BAR_H * k, BAR_H);
     let mut tinted = vec![(column.min, end, 0.0), (rect.left(), end, 1.0), (page.right(), end, 1.0)];
-    if let Some((from, cards)) = beside {
-        let end = crate::pages::under_top_in(ui, cx, "unity-projects", from, Rangef::new(page.left(), column.min), bottom, cards, 0.0, 0.0);
+    if let Some(end) = beside {
         tinted[0] = (rect.left() - PANE_GAP, end, 1.0);
         tinted.insert(0, (page.left(), end, 1.0));
     }

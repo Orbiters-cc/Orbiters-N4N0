@@ -246,7 +246,7 @@ const UNDER_TOP_PAST: f32 = 20.0;
 /// both have one while a card flies open): each keeps its own GPU targets.
 pub fn under_top(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::ShapeIdx, bottom: f32, scrolled: f32) {
     let page = ui.max_rect();
-    let end = under_top_in(ui, cx, name, from, page.x_range(), bottom, scrolled, 0.0, 0.0);
+    let end = under_top_in(ui, cx, name, from, page.x_range(), 0.0, bottom, scrolled, 0.0, 0.0);
     if cx.gpu.is_some() {
         blur::tint(ui, page.top(), &[page.left(), page.right()].map(|x| blur::Tinted { x, bottom: end, strength: 1.0 }));
     }
@@ -254,15 +254,17 @@ pub fn under_top(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::Shape
 
 /// [`under_top`] across `column` of the page only, and without the band's darkening ([`blur::tint`], the caller's: it goes
 /// over every column). `shown` of the `more` points a bar of the column's own takes under the page's heading are there now
-/// (it slides in). Returns where the band ends.
+/// (it slides in). The blur reaches `spill` left of the column, over what is beside it: light that ends at the column's edge
+/// would show as a line. Returns where the band ends.
 #[allow(clippy::too_many_arguments)]
-pub fn under_top_in(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::ShapeIdx, column: egui::Rangef, bottom: f32, scrolled: f32, shown: f32, more: f32) -> f32 {
+pub fn under_top_in(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::ShapeIdx, column: egui::Rangef, spill: f32, bottom: f32, scrolled: f32, shown: f32, more: f32) -> f32 {
     let top = ui.max_rect().top();
     let rest = Rect::from_x_y_ranges(column, top..=bottom + shown);
     let id = Id::unique(("orbiters-page-top", name));
     let _ = ui.interact(rest, id, Sense::click());
     let band = if orbiters_ui::is_optimized() { rest } else { top_band(column, top, bottom, scrolled, shown, more) };
     if let Some(gpu) = cx.gpu {
+        let band = if orbiters_ui::is_optimized() { band } else { band.with_min_x(band.left() - spill) };
         blur::under(ui, id, &gpu.textures, from, band);
     }
     band.bottom()

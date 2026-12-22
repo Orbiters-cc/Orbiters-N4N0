@@ -162,5 +162,9 @@
   "photoshoot-framing\u0004Portrait": "세로",
   "photoshoot-gaze\u0004Look": "시선",
   "Grain": "입자",
-  "Comic halftone": "만화 하프톤"
+  "Comic halftone": "만화 하프톤",
+  "photoshoot-focus\u0004Eyes": "눈",
+  "photoshoot-focus\u0004Point": "포인트",
+  "How wide the lens is open: the wider, the more blurred what is out of focus.": "렌즈가 얼마나 열려 있는지예요. 넓게 열수록 초점 밖이 더 흐려져요.",
+  "How much lights out of focus stand out.": "초점 밖의 조명이 얼마나 도드라지는지예요."
 }

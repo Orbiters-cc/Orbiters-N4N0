@@ -1,0 +1,7 @@
+{
+  "1 person found, going around them": "1명 찾음, 주위를 도는 중",
+  "3D picture of {count} people taken: it is being reconstructed.": "{count}명의 3D 사진을 찍었어요. 재구성 중이에요.",
+  "3D picture of {count} people taken: its reconstruction starts {when}.": "{count}명의 3D 사진을 찍었어요. {when} 재구성을 시작해요.",
+  "{count} people found, all done": "{count}명 찾음, 모두 촬영 완료",
+  "{count} people found, {gone} done so far": "{count}명 찾음, {gone}명 촬영 완료"
+}

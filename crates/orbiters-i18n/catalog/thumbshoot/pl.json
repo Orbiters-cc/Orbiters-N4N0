@@ -164,5 +164,9 @@
   "photoshoot-framing\u0004Portrait": "Pionowo",
   "photoshoot-gaze\u0004Look": "Spojrzenie",
   "Grain": "Ziarno",
-  "Comic halftone": "Raster komiksowy"
+  "Comic halftone": "Raster komiksowy",
+  "photoshoot-focus\u0004Eyes": "Oczy",
+  "photoshoot-focus\u0004Point": "Punkt",
+  "How wide the lens is open: the wider, the more blurred what is out of focus.": "Jak szeroko otwarty jest obiektyw: im szerzej, tym bardziej rozmyte jest to, co poza ostrością.",
+  "How much lights out of focus stand out.": "Jak bardzo wyróżniają się światła poza ostrością."
 }

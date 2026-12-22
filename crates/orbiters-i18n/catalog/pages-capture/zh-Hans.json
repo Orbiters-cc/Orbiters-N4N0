@@ -395,5 +395,6 @@
   "Three buttons, on your wrist in VR and in a corner of VRChat's window on the desktop, to press when N4N0's menus do not match VRChat's; each press keeps a report on this computer, never what you type or say.": "三个按钮，在 VR 中位于你的手腕，桌面模式下位于 VRChat 窗口一角；当 N4N0 的菜单与 VRChat 的不一致时按下。每次按下都会在这台电脑上保存一份报告，绝不记录你输入或说的内容。",
   "no answer": "没有回应",
   "VRChat's camera comes to a Mac with Obelisk's engine 0.1.16 or later, and Use VRChat's mouse and camera on in Settings, Overlay & VR. Captures made elsewhere open here, in Photos & captures.": "Mac 上需要 Obelisk 引擎 0.1.16 或更高版本，并在“设置 → 叠加层与 VR”中开启“使用 VRChat 的鼠标和相机”，才能获得 VRChat 相机。在别处拍的捕捉会在这里的“照片与捕捉”中打开。",
-  "Ready: a capture is tagged with the world you are in": "就绪：捕捉会打上你所在世界的标签"
+  "Ready: a capture is tagged with the world you are in": "就绪：捕捉会打上你所在世界的标签",
+  "Looks around, then goes around everyone there or through the place, as far as it can see it goes. Several people take a few seconds more": "先环顾四周，再环绕在场的每个人或穿过场地，能看到多远就飞多远。多人时会多用几秒"
 }

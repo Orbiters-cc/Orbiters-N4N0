@@ -395,5 +395,6 @@
   "Three buttons, on your wrist in VR and in a corner of VRChat's window on the desktop, to press when N4N0's menus do not match VRChat's; each press keeps a report on this computer, never what you type or say.": "N4N0 메뉴가 VRChat 메뉴와 맞지 않을 때 누르는 버튼 세 개예요. VR에서는 손목에, 데스크톱에서는 VRChat 창 구석에 있고, 누를 때마다 이 컴퓨터에 보고서가 저장돼요. 입력하거나 말한 내용은 저장되지 않아요.",
   "no answer": "응답 없음",
   "VRChat's camera comes to a Mac with Obelisk's engine 0.1.16 or later, and Use VRChat's mouse and camera on in Settings, Overlay & VR. Captures made elsewhere open here, in Photos & captures.": "Mac에서는 Obelisk 엔진 0.1.16 이상이 있고 설정 › 오버레이 및 VR에서 Use VRChat's mouse and camera를 켜면 VRChat 카메라를 쓸 수 있어요. 다른 곳에서 찍은 캡처는 여기 사진 및 캡처에서 열려요.",
-  "Ready: a capture is tagged with the world you are in": "준비 완료: 캡처에 지금 있는 월드가 표시돼요"
+  "Ready: a capture is tagged with the world you are in": "준비 완료: 캡처에 지금 있는 월드가 표시돼요",
+  "Looks around, then goes around everyone there or through the place, as far as it can see it goes. Several people take a few seconds more": "주위를 둘러본 다음, 갈 수 있는 곳까지 그곳의 모든 사람 주위를 돌거나 장소를 지나가요. 여러 명이면 몇 초 더 걸려요"
 }

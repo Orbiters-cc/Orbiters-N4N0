@@ -162,5 +162,9 @@
   "photoshoot-framing\u0004Portrait": "纵向",
   "photoshoot-gaze\u0004Look": "注视",
   "Grain": "颗粒",
-  "Comic halftone": "漫画网点"
+  "Comic halftone": "漫画网点",
+  "photoshoot-focus\u0004Eyes": "眼睛",
+  "photoshoot-focus\u0004Point": "点",
+  "How wide the lens is open: the wider, the more blurred what is out of focus.": "镜头的开口大小：开得越大，焦外越模糊。",
+  "How much lights out of focus stand out.": "焦外光点的突出程度。"
 }

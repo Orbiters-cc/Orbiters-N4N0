@@ -26,6 +26,7 @@ pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let pair = |flag: &str| value(flag).and_then(|v| v.split_once(',').and_then(|(a, b)| Some([a.trim().parse::<f32>().ok()?, b.trim().parse::<f32>().ok()?])));
     let seconds = value("--seconds").and_then(|v| v.parse::<f64>().ok()).unwrap_or(120.0);
+    let check_close = args.iter().any(|a| a == "--check-close");
     let script = args.iter().any(|a| a == "--script");
     // `--shot <png> [--shot-at S] [--open-quality] [--language fr]`: a picture of the window S seconds into playing (the
     // quality picker opened by a press first), then the window closes.
@@ -70,6 +71,7 @@ pub fn run(args: &[String], icon: egui::IconData) -> anyhow::Result<()> {
             let ctx = cc.egui_ctx.clone();
             let session = Session::start(&id, "", 0.0, super::volume_of_slider(volume), Arc::new(move || ctx.request_repaint()));
             let mut page = Page::new(session, seconds, script);
+            page.check_close = check_close;
             page.shot = shot;
             page.choose = choose;
             Ok(Box::new(page))
@@ -123,6 +125,10 @@ struct Page {
     frames_at_report: u64,
     system: sysinfo::System,
     pid: sysinfo::Pid,
+    check_close: bool,
+    closed: Option<Instant>,
+    frame_delta_ms: Vec<f64>,
+    last_frame: u64,
     peak_ws_mb: f64,
     cpu: Vec<f32>,
 }
@@ -149,6 +155,10 @@ impl Page {
             frames_at_report: 0,
             system: sysinfo::System::new(),
             pid,
+            check_close: false,
+            closed: None,
+            frame_delta_ms: Vec::new(),
+            last_frame: 0,
             peak_ws_mb: 0.0,
             cpu: Vec::new(),
         }
@@ -171,6 +181,14 @@ impl Page {
         }
         // The clocks are matched again whenever the video does not simply play on.
         let steady = state.playing && !state.paused && !state.buffering && !state.seeking && state.frames > 30;
+        // The picture's timestamp against the player clock that drives sound,
+        // sampled on the same turn as View. This cannot measure speaker latency.
+        if self.check_close && steady {
+            if let Some(frame) = self.session.frame_after(self.last_frame) {
+                self.last_frame = frame.serial;
+                self.frame_delta_ms.push((state.position_s - frame.pts_s).abs() * 1000.);
+            }
+        }
         match (steady, self.anchor) {
             (false, _) => self.anchor = None,
             (true, None) => self.anchor = Some((now, state.position_s)),
@@ -225,7 +243,7 @@ impl Page {
             }
         }
         if self.last_report.elapsed() >= Duration::from_secs(10) {
-            let fps = (state.frames - self.frames_at_report) as f64 / self.last_report.elapsed().as_secs_f64();
+            let fps = state.frames.saturating_sub(self.frames_at_report) as f64 / self.last_report.elapsed().as_secs_f64();
             let (cpu, ws) = self.measure();
             self.peak_ws_mb = self.peak_ws_mb.max(ws);
             if self.playing_since.is_some() {
@@ -270,6 +288,15 @@ impl eframe::App for Page {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(at) = self.closed {
+            if at.elapsed() >= Duration::from_secs(5) {
+                let (cpu, ws) = self.measure();
+                println!("closed for 5 s, cpu {cpu:.1} %, ws {ws:.0} MB"); // i18n: not shown (developer command)
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
         self.session.poll();
         self.tick();
         if let (Some(q), Some(since)) = (self.choose, self.playing_since) {
@@ -322,7 +349,19 @@ impl eframe::App for Page {
             let worst = self.drifts.iter().copied().fold(0.0, f64::max);
             let cpu = if self.cpu.is_empty() { 0.0 } else { self.cpu.iter().sum::<f32>() / self.cpu.len() as f32 };
             println!("SUMMARY drift worst {worst:.1} ms over {} windows, cpu mean {cpu:.1} % of the machine, ws peak {:.0} MB", self.drifts.len(), self.peak_ws_mb);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            if self.check_close {
+                self.frame_delta_ms.sort_unstable_by(f64::total_cmp);
+                let n = self.frame_delta_ms.len();
+                if n > 0 {
+                    println!("picture vs player clock over {n} samples, p95 {:.1} ms, max {:.1} ms", self.frame_delta_ms[n * 95 / 100], self.frame_delta_ms[n - 1]); // i18n: not shown (developer command)
+                }
+                self.view = View::default();
+                self.session = Session::empty("", "", 0., 0., Arc::new(|| {}), false);
+                self.closed = Some(Instant::now());
+                ctx.request_repaint();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(orbiters_ui::theme::surface())).show(ui, |ui| {

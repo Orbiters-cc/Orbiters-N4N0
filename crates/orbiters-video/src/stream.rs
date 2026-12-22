@@ -27,6 +27,8 @@ pub struct StreamOptions {
     pub start_at_s: f64,
     /// Linear volume, 0..=1.
     pub volume: f32,
+    /// Keep the slider value even when a replacement decoder starts muted.
+    pub muted: bool,
     /// Widest picture handed out; taller or wider streams are scaled down on the GPU (aspect kept).
     pub max_width: u32,
     /// Tallest picture handed out.
@@ -45,7 +47,7 @@ pub struct StreamOptions {
 
 impl Default for StreamOptions {
     fn default() -> Self {
-        Self { autoplay: true, start_at_s: 0.0, volume: 1.0, max_width: 1280, max_height: 720, max_fps: 0, audio_endpoint: None, announced_size: None, fps_hint: 0.0 }
+        Self { autoplay: true, start_at_s: 0.0, volume: 1.0, muted: false, max_width: 1280, max_height: 720, max_fps: 0, audio_endpoint: None, announced_size: None, fps_hint: 0.0 }
     }
 }
 
@@ -523,9 +525,9 @@ mod imp {
             }
         }
         let mut volume = options.volume.clamp(0.0, 1.0);
-        let mut muted = false;
+        let mut muted = options.muted;
         unsafe {
-            engine.SetVolume(volume as f64)?;
+            engine.SetVolume(if muted { 0.0 } else { volume as f64 })?;
             engine.SetAutoPlay(options.autoplay)?;
             engine.SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC)?;
             engine.SetSource(&BSTR::from(url))?;

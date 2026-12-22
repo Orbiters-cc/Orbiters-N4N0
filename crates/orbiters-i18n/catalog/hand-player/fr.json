@@ -64,5 +64,6 @@
   "Point at the screen: YouTube is on its controls.": "Pointe l'écran : YouTube est dans ses commandes.",
   "Your current avatar does not have N4N0 installed. Add N4N0 from Unity projects.": "Ton avatar actuel n’a pas N4N0 installé. Ajoute N4N0 depuis Projets Unity.",
   "Your avatar's N4N0 has no hand player yet. Update it from Unity projects.": "Le N4N0 de ton avatar n’a pas encore de lecteur en main. Mets-le à jour depuis Projets Unity.",
-  "Hand player: waiting for your avatar": "Lecteur en main : en attente de ton avatar"
+  "Hand player: waiting for your avatar": "Lecteur en main : en attente de ton avatar",
+  "Play in the Orbiters window": "Lire dans la fenêtre d’Orbiters"
 }

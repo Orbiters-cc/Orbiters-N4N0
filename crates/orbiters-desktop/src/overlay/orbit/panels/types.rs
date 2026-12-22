@@ -184,6 +184,10 @@ pub enum Action {
     FullView,
     /// The capture opened on the sheet, in Orbiters' own 3D viewer.
     SeeInApp,
+    /// The capture opened on the sheet, to friends: N4N0's own share page, on the sheet too (batch 1222).
+    ShareOpened,
+    /// The 3D picture just taken, on the sheet in 3D: from its share buttons beside VRChat's camera, on a screen (batch 1222).
+    ShareSee(u64),
     /// No capture kit on this avatar: the Orbiters window to the front on Unity projects, its dialog that adds N4N0 open on the avatar worn
     /// when a listed project holds it, else asking which (batch 1209, [`crate::backend::add_n4n0_page`]).
     AddKit,
@@ -787,6 +791,8 @@ pub struct Facts {
     pub clip: Option<Clip>,
     /// A capture shown on the sheet in 3D, on the desktop: how far it is, and its picture now.
     pub opened_view: Option<OpenedView>,
+    /// The gallery's tiles whose 3D is being made (how far) or waits to be (none): on a screen a press opens one, and it turns there once it is made (batch 1222).
+    pub recent_making: Vec<(usize, Option<f32>)>,
     /// The world's player's video's own picture.
     pub world_video_picture: Option<TextureId>,
     pub recent_words: std::sync::Arc<Vec<(usize, String, Option<f32>)>>,
@@ -1011,7 +1017,7 @@ impl Facts {
 }
 
 /// A capture turning on a sheet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct OpenedView {
     /// Its picture, once there is one; the plate it stands on, as a line over it (0 to 1).
     pub picture: Option<TextureId>,
@@ -1020,6 +1026,8 @@ pub struct OpenedView {
     pub failed: Option<String>,
     /// It is a first picture, sharpening into the final one by itself (batch 1231).
     pub sharpening: bool,
+    /// It is drawn straight to the screen, under the page: the page leaves its place clear (a Mac, batch 1222).
+    pub straight: bool,
 }
 
 /// Result of the last manual Done in this camera session.

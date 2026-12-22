@@ -5,6 +5,10 @@
 //! What it may cost, beside a running game: the budget the 3D view holds in VR ([`DUTY`]), and no more frames a second than a slow turn needs.
 //! Nothing is drawn while nothing moves. The picture gets smaller, and later larger again, by what the last ones took. Everything of it,
 //! on the GPU and in memory, goes with its thread when the view closes.
+//!
+//! On a Mac it is drawn straight to the screen, in a layer of the page's own window ([`super::live_layer`], batch 1222): at the display's own pace while a hand
+//! has it, as sharp as the screen where it rests, and with no picture through memory nor the page painted again for one. Without its layer (the page
+//! painted for a file, a layer macOS did not give) it is the picture the sheet paints, as on Windows.
 
 use orbiters_core::locks::*;
 use super::super::worlds::catalog::{self, Capture};
@@ -14,7 +18,7 @@ use super::super::worlds::stereo;
 use orbiters_openvr::Matrix34;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// Sizes of the picture, largest first (16:9, as a sheet's page).
@@ -38,6 +42,9 @@ const PITCH: (f32, f32) = (-0.55, 0.75);
 const TANGENT: f32 = 0.58;
 /// What is left of what it shows, zoomed all the way out and in.
 const ZOOM: (f32, f32) = (0.35, 1.6);
+/// How soon a view drawn straight to the screen is where the hand put it, in seconds (the time for two thirds of the way): a turn, and coming closer.
+const TURN_FOLLOWS: f32 = 0.028;
+const ZOOM_FOLLOWS: f32 = 0.07;
 
 /// A picture of it, and the plate it stands on as a line in the picture (0 to 1 from its top left).
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +77,25 @@ impl Default for Pose {
 }
 
 impl Pose {
+    /// On its way to `goal`, `dt` seconds later, and there once what is left cannot be seen: a mouse says where it is in steps, and a wheel's notch is a jump.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn toward(self, goal: Self, dt: f32) -> Self {
+        let (turn, near) = (1.0 - (-dt / TURN_FOLLOWS).exp(), 1.0 - (-dt / ZOOM_FOLLOWS).exp());
+        // The short way round.
+        let yaw = (goal.yaw - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        let (pitch, zoom) = (goal.pitch - self.pitch, goal.zoom - self.zoom);
+        if yaw.abs() < 3e-4 && pitch.abs() < 3e-4 && zoom.abs() < 5e-4 {
+            return goal;
+        }
+        Self { yaw: (self.yaw + yaw * turn).rem_euclid(std::f32::consts::TAU), pitch: self.pitch + pitch * turn, zoom: self.zoom + zoom * near }
+    }
+
+    /// Two fingers opened or closed on a trackpad: `by` times nearer.
+    fn pinched(mut self, by: f32) -> Self {
+        self.zoom = (self.zoom / by.clamp(0.2, 5.0)).clamp(ZOOM.0, ZOOM.1);
+        self
+    }
+
     fn turned(mut self, yaw: f32, pitch: f32) -> Self {
         self.yaw = (self.yaw + yaw).rem_euclid(std::f32::consts::TAU);
         self.pitch = (self.pitch + pitch).clamp(PITCH.0, PITCH.1);
@@ -87,16 +113,36 @@ fn sway(seconds: f32) -> f32 {
     SWAY * (seconds * SWAY_RATE).sin()
 }
 
+/// Where on the screen a view drawn straight to it shows.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// Its size there, in the screen's pixels.
+    pub px: [u32; 2],
+    /// How long one of the display's frames lasts.
+    pub frame: Duration,
+}
+
 #[derive(Default)]
 struct Asked {
     pose: Pose,
     /// A hand is on it, or was lately: when it was let go.
     held: bool,
     let_go: Option<Instant>,
+    /// Where it shows on the screen, once its layer is there.
+    place: Option<Place>,
+    /// Counts what was asked: a view at rest waits for more ([`Shared::news`]).
+    count: u64,
 }
 
 struct Shared {
     asked: Mutex<Asked>,
+    /// Something was asked of it, or it is to stop.
+    news: Condvar,
+    /// The layer it is drawn straight to, and whether it is by now.
+    #[cfg(target_os = "macos")]
+    layer: Option<Arc<super::live_layer::LiveLayer>>,
+    straight: AtomicBool,
     stop: AtomicBool,
     /// The largest of [`SIZES`] worth drawing where it shows now (a side panel's frame, or the whole page).
     largest: AtomicUsize,
@@ -118,6 +164,33 @@ pub struct Costs {
     pub width: u32,
 }
 
+impl Shared {
+    fn cost(&self, ms: f32, width: u32) {
+        let mut costs = self.costs.locked();
+        costs.frames += 1;
+        costs.total_ms += ms;
+        costs.longest_ms = costs.longest_ms.max(ms);
+        costs.width = width;
+    }
+
+    /// Until something more than the `count`th thing is asked, or for `most`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn wait(&self, count: u64, most: Duration) {
+        let asked = self.asked.locked();
+        if asked.count == count {
+            drop(self.news.wait_timeout_locked(asked, most));
+        }
+    }
+
+    fn ask(&self, change: impl FnOnce(&mut Asked)) {
+        let mut asked = self.asked.locked();
+        change(&mut asked);
+        asked.count = asked.count.wrapping_add(1);
+        drop(asked);
+        self.news.notify_all();
+    }
+}
+
 /// The view while a capture is open on a sheet. Dropped, its thread ends, and all it holds goes with it.
 pub struct SheetView {
     shared: Arc<Shared>,
@@ -131,6 +204,13 @@ impl SheetView {
         Self::open_following(move || catalog::read_local(&read, &Default::default()), turning, 0, Some(dir))
     }
 
+    /// [`SheetView::open`], drawn straight to the screen when `straight` and the system has a layer for it (a Mac): its owner lays the layer
+    /// ([`SheetView::layer`]) in the page's window and says how large it is there ([`SheetView::placed`]).
+    pub fn open_on(dir: PathBuf, turning: bool, straight: bool) -> Self {
+        let read = dir.clone();
+        Self::start(move || catalog::read_local(&read, &Default::default()), turning, 0, Some(dir), straight)
+    }
+
     /// The same, of what `load` gets, wherever that is: `largest` is the largest of [`SIZES`] it is worth drawing, for where it is shown.
     pub fn open_with(load: impl FnOnce() -> anyhow::Result<Capture> + Send + 'static, turning: bool, largest: usize) -> Self {
         Self::open_following(load, turning, largest, None)
@@ -138,8 +218,18 @@ impl SheetView {
 
     /// [`SheetView::open_with`], following the session `follow` from a first picture to its final one.
     pub fn open_following(load: impl FnOnce() -> anyhow::Result<Capture> + Send + 'static, turning: bool, largest: usize, follow: Option<PathBuf>) -> Self {
+        Self::start(load, turning, largest, follow, false)
+    }
+
+    fn start(load: impl FnOnce() -> anyhow::Result<Capture> + Send + 'static, turning: bool, largest: usize, follow: Option<PathBuf>, straight: bool) -> Self {
+        #[cfg(not(target_os = "macos"))]
+        let _ = straight;
         let shared = Arc::new(Shared {
             asked: Mutex::new(Asked::default()),
+            news: Condvar::new(),
+            #[cfg(target_os = "macos")]
+            layer: if straight { super::live_layer::LiveLayer::new().map(Arc::new) } else { None },
+            straight: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             largest: AtomicUsize::new(largest.min(SIZES.len() - 1)),
             frame: Mutex::new(None),
@@ -158,6 +248,7 @@ impl SheetView {
                     // The step it failed at, and the kinds of what failed (batch 1209: "an error of words alone" told nothing).
                     log_warn!("the sheet's 3D view: {step}: {e:#}", step = orbiters_core::app_log::Word(step.0), e = e);
                 }
+                for_thread.straight.store(false, Ordering::Release);
                 *for_thread.state.locked() = ViewState::Failed(format!("{e:#}"));
             }
         });
@@ -170,6 +261,25 @@ impl SheetView {
     /// Where it shows grew or shrank: `largest` is the largest of [`SIZES`] worth drawing now.
     pub fn set_largest(&self, largest: usize) {
         self.shared.largest.store(largest.min(SIZES.len() - 1), Ordering::Relaxed);
+    }
+
+    /// The layer it is drawn straight to: to lie in the page's window where the view shows, while it lives.
+    #[cfg(target_os = "macos")]
+    pub fn layer(&self) -> Option<&Arc<super::live_layer::LiveLayer>> {
+        self.shared.layer.as_ref()
+    }
+
+    /// Where its layer lies now; none, and it draws nothing until it lies somewhere again.
+    #[cfg(target_os = "macos")]
+    pub fn placed(&self, place: Option<Place>) {
+        if self.shared.asked.locked().place != place {
+            self.shared.ask(|asked| asked.place = place);
+        }
+    }
+
+    /// What it shows is on its layer, not in a picture for the page to paint: the page leaves its place clear.
+    pub fn straight(&self) -> bool {
+        self.shared.straight.load(Ordering::Acquire)
     }
 
     /// The newest picture, once.
@@ -192,38 +302,49 @@ impl SheetView {
 
     /// A hand took it, or let it go.
     pub fn hold(&self, held: bool) {
-        let mut asked = self.shared.asked.locked();
-        if asked.held && !held {
-            asked.let_go = Some(Instant::now());
-        }
-        asked.held = held;
+        self.shared.ask(|asked| {
+            if asked.held && !held {
+                asked.let_go = Some(Instant::now());
+            }
+            asked.held = held;
+        });
     }
 
     /// The pointer moved this far over it, in the sheet's page's units.
     pub fn turn(&self, dx: f32, dy: f32) {
-        let mut asked = self.shared.asked.locked();
-        asked.pose = asked.pose.turned(dx * 0.008, dy * 0.005);
+        self.shared.ask(|asked| asked.pose = asked.pose.turned(dx * 0.008, dy * 0.005));
     }
 
     /// The mouse's wheel, in notches: up comes closer.
     pub fn zoom(&self, notches: f32) {
-        let mut asked = self.shared.asked.locked();
-        asked.pose = asked.pose.zoomed(notches);
-        asked.let_go = Some(Instant::now());
+        self.shared.ask(|asked| {
+            asked.pose = asked.pose.zoomed(notches);
+            asked.let_go = Some(Instant::now());
+        });
+    }
+
+    /// A trackpad's pinch: `by` times nearer (over 1 as the fingers open).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn pinch(&self, by: f32) {
+        self.shared.ask(|asked| {
+            asked.pose = asked.pose.pinched(by);
+            asked.let_go = Some(Instant::now());
+        });
     }
 }
 
 impl Drop for SheetView {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        self.shared.ask(|_| {});
     }
 }
 
 /// How bright what shows is brought to, at most, on average: a night capture stood dim on a flat stage (round 16's judges).
 const LIFT_TO: f32 = 0.4;
 
-/// A table that lifts a dark picture's middle tones toward [`LIFT_TO`], from what its first picture shows; none for one bright enough.
-fn lift_table(rgba: &[u8]) -> Option<[u8; 256]> {
+/// The gamma that lifts a dark picture's middle tones toward [`LIFT_TO`], from what its first picture shows; none for one bright enough.
+fn lift_gamma(rgba: &[u8]) -> Option<f32> {
     let (mut sum, mut n) = (0.0f64, 0u64);
     for px in rgba.chunks_exact(4).filter(|px| px[3] > 200) {
         sum += (0.2126 * px[0] as f64 + 0.7152 * px[1] as f64 + 0.0722 * px[2] as f64) / 255.0;
@@ -233,7 +354,12 @@ fn lift_table(rgba: &[u8]) -> Option<[u8; 256]> {
     if n == 0 || mean >= LIFT_TO || mean <= 0.01 {
         return None;
     }
-    let gamma = (LIFT_TO.ln() / mean.ln()).clamp(0.5, 1.0);
+    Some((LIFT_TO.ln() / mean.ln()).clamp(0.5, 1.0))
+}
+
+/// [`lift_gamma`] for each value a colour has.
+fn lift_table(rgba: &[u8]) -> Option<[u8; 256]> {
+    let gamma = lift_gamma(rgba)?;
     Some(std::array::from_fn(|v| ((v as f32 / 255.0).powf(gamma) * 255.0).round() as u8))
 }
 
@@ -262,6 +388,90 @@ fn stopped(shared: &Shared, e: &anyhow::Error) -> bool {
 /// How often a first picture looks whether its final one is there.
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 
+/// A first picture (batch 1231): its final one is read beside the drawing once it is there, then drawn from the same eye, placement and brightness, in
+/// place: nothing moves and nothing flashes.
+struct Follow {
+    dir: Option<PathBuf>,
+    looked: Instant,
+    coming: Option<std::sync::mpsc::Receiver<anyhow::Result<Capture>>>,
+}
+
+impl Follow {
+    fn new(dir: Option<PathBuf>, shared: &Shared) -> Self {
+        shared.sharpening.store(dir.is_some(), Ordering::Relaxed);
+        Self { dir, looked: Instant::now(), coming: None }
+    }
+
+    /// The final one, once, when it was read.
+    fn came(&mut self) -> anyhow::Result<Option<Capture>> {
+        if let Some(rx) = &self.coming {
+            match rx.try_recv() {
+                Ok(Ok(sharp)) => {
+                    self.dir = None;
+                    self.coming = None;
+                    return Ok(Some(sharp));
+                }
+                Ok(Err(e)) => {
+                    // The first picture stays; it is looked for again.
+                    log_warn!("the sheet's 3D view: the final picture could not be read: {e:#}", e = e); // i18n: not shown (the log)
+                    self.coming = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.coming = None,
+            }
+        } else if let Some(dir) = self.dir.as_ref().filter(|_| self.looked.elapsed() >= FOLLOW_EVERY) {
+            self.looked = Instant::now();
+            if orbiters_core::reconstruction::read_report(dir).is_some() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let dir = dir.clone();
+                std::thread::Builder::new().name("orbit-sheet-final".into()).spawn(move || {
+                    let _ = tx.send(catalog::read_local(&dir, &Default::default()).and_then(|c| if c.first { anyhow::bail!("not final yet") /* i18n: not shown (the log) */ } else { Ok(c) }));
+                })?;
+                self.coming = Some(rx);
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// The capture on the GPU, seen from where it was taken.
+struct Drawing {
+    renderer: FaceRenderer,
+    placement: stereo::Placement,
+    eye_height: f32,
+    all: usize,
+    turning: bool,
+    /// How long the slow turn has gone on, in seconds of its own.
+    swaying: f32,
+}
+
+impl Drawing {
+    /// Puts `capture` in place of what is drawn, seen from the same eye.
+    fn take(&mut self, capture: &Capture, shared: &Shared) -> anyhow::Result<()> {
+        self.renderer.load(capture)?;
+        self.renderer.make_transparent()?;
+        self.all = capture.gaussians.len();
+        shared.costs.locked().splats = self.all;
+        Ok(())
+    }
+
+    /// Where it is to look `dt` seconds after the last time, and whether it goes by itself: it looks slowly around, unless a hand has it or just had it.
+    fn goal(&mut self, asked: &Asked, dt: f32) -> (Pose, bool) {
+        let free = !asked.held && asked.let_go.is_none_or(|t| t.elapsed() >= STAYS_AFTER_A_DRAG);
+        if self.turning && free {
+            self.swaying += dt;
+        }
+        (asked.pose.turned(sway(self.swaying), 0.0), self.turning && free)
+    }
+
+    fn camera(&self, pose: Pose, [w, h]: [u32; 2], aspect: f32) -> orbiters_reconstruct::camera::Camera {
+        let head = looking(self.eye_height, pose);
+        // The wheel narrows the view: nearer what is in its middle.
+        let tangent = TANGENT * pose.zoom;
+        stereo::eye_camera(&head, [-tangent * aspect, tangent * aspect, -tangent, tangent], w, h, &self.placement)
+    }
+}
+
 fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning: bool, step: &mut Step, follow: Option<PathBuf>) -> anyhow::Result<()> {
     let started = Instant::now();
     // All of it, as the Orbiters window shows it: nothing cut round its middle.
@@ -271,7 +481,8 @@ fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning:
         return Ok(());
     }
     *step = Step("opening the GPU"); // i18n: not shown (the log)
-    let (_adapter, device, queue) = render::device(None)?;
+    let instance = render::instance();
+    let (adapter, device, queue) = render::device_of(&instance, None, false)?;
     crate::gpu::report_errors(&device);
     *step = Step("loading the splats on the GPU"); // i18n: not shown (the log)
     let mut renderer = FaceRenderer::new(device, queue);
@@ -287,58 +498,35 @@ fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning:
     let eye_height = capture.view.eye()[1] - capture.view.ground();
     let level = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, eye_height], [0.0, 0.0, 1.0, 0.0]] };
     let placement = stereo::Placement::at(&capture.view, &level);
-    let mut all = capture.gaussians.len();
-    let (mut size, mut drawn, mut last, mut smooth_ms, mut swaying) = (START_SIZE.max(shared.largest.load(Ordering::Relaxed)), None::<(Pose, usize)>, Instant::now(), 0.0f32, 0.0f32);
-    let mut lifted: Option<Option<[u8; 256]>> = None;
-    // A first picture (batch 1231): its final one is read beside the drawing once it is there, then drawn from the same eye, placement and
-    // brightness, in place: nothing moves and nothing flashes.
-    let mut following = follow.filter(|_| capture.first);
-    shared.sharpening.store(following.is_some(), Ordering::Relaxed);
-    let mut looked = Instant::now();
-    let mut coming: Option<std::sync::mpsc::Receiver<anyhow::Result<Capture>>> = None;
-    while !shared.stop.load(Ordering::Relaxed) {
-        if let Some(rx) = &coming {
-            match rx.try_recv() {
-                Ok(Ok(sharp)) => {
-                    *step = Step("loading the final splats on the GPU"); // i18n: not shown (the log)
-                    renderer.load(&sharp)?;
-                    renderer.make_transparent()?;
-                    all = sharp.gaussians.len();
-                    shared.costs.locked().splats = all;
-                    *step = Step("drawing"); // i18n: not shown (the log)
-                    following = None;
-                    coming = None;
-                    drawn = None;
-                    shared.sharpening.store(false, Ordering::Relaxed);
-                }
-                Ok(Err(e)) => {
-                    // The first picture stays; it is looked for again.
-                    log_warn!("the sheet's 3D view: the final picture could not be read: {e:#}", e = e); // i18n: not shown (the log)
-                    coming = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => coming = None,
-            }
-        } else if let Some(dir) = following.as_ref().filter(|_| looked.elapsed() >= FOLLOW_EVERY) {
-            looked = Instant::now();
-            if orbiters_core::reconstruction::read_report(dir).is_some() {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let dir = dir.clone();
-                std::thread::Builder::new().name("orbit-sheet-final".into()).spawn(move || {
-                    let _ = tx.send(catalog::read_local(&dir, &Default::default()).and_then(|c| if c.first { anyhow::bail!("not final yet") /* i18n: not shown (the log) */ } else { Ok(c) }));
-                })?;
-                coming = Some(rx);
-            }
+    let drawing = Drawing { renderer, placement, eye_height, all: capture.gaussians.len(), turning, swaying: 0.0 };
+    let follow = Follow::new(follow.filter(|_| capture.first), shared);
+    drop(capture);
+    #[cfg(target_os = "macos")]
+    if let Some(layer) = &shared.layer {
+        match super::live_layer::Screen::new(&instance, &adapter, &drawing.renderer.device, &drawing.renderer.queue, layer.clone()) {
+            Ok(screen) => return run_straight(shared, screen, drawing, follow, step),
+            // The picture the page paints, then.
+            Err(e) => log_warn!("the sheet's 3D view: its layer: {e:#}", e = e), // i18n: not shown (the log)
         }
-        // It looks slowly around by itself, unless a hand has it or just had it.
-        let pose = {
-            let asked = shared.asked.locked();
-            let free = !asked.held && asked.let_go.is_none_or(|t| t.elapsed() >= STAYS_AFTER_A_DRAG);
-            if turning && free {
-                swaying += last.elapsed().as_secs_f32();
-            }
-            asked.pose.turned(sway(swaying), 0.0)
-        };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = adapter;
+    run_in_pictures(shared, drawing, follow, step)
+}
+
+/// Draws pictures for the sheet to paint.
+fn run_in_pictures(shared: &Shared, mut drawing: Drawing, mut follow: Follow, step: &mut Step) -> anyhow::Result<()> {
+    let (mut size, mut drawn, mut last, mut smooth_ms) = (START_SIZE.max(shared.largest.load(Ordering::Relaxed)), None::<(Pose, usize)>, Instant::now(), 0.0f32);
+    let mut lifted: Option<Option<[u8; 256]>> = None;
+    while !shared.stop.load(Ordering::Relaxed) {
+        if let Some(sharp) = follow.came()? {
+            *step = Step("loading the final splats on the GPU"); // i18n: not shown (the log)
+            drawing.take(&sharp, shared)?;
+            *step = Step("drawing"); // i18n: not shown (the log)
+            drawn = None;
+            shared.sharpening.store(false, Ordering::Relaxed);
+        }
+        let (pose, _) = drawing.goal(&shared.asked.locked(), last.elapsed().as_secs_f32());
         last = Instant::now();
         if drawn == Some((pose, size)) {
             std::thread::sleep(FRAME);
@@ -350,13 +538,9 @@ fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning:
             size = largest;
         }
         let [w, h] = SIZES[size];
-        let aspect = w as f32 / h as f32;
-        let head = looking(eye_height, pose);
-        // The wheel narrows the view: nearer what is in its middle.
-        let tangent = TANGENT * pose.zoom;
-        let camera = stereo::eye_camera(&head, [-tangent * aspect, tangent * aspect, -tangent, tangent], w, h, &placement);
+        let camera = drawing.camera(pose, [w, h], w as f32 / h as f32);
         let began = Instant::now();
-        let mut rgba = renderer.render_view(&camera, all)?;
+        let mut rgba = drawing.renderer.render_view(&camera, drawing.all)?;
         // A dark capture is lifted, by what its first picture shows (round 16's judges).
         if lifted.is_none() {
             lifted = Some(lift_table(&rgba));
@@ -366,13 +550,7 @@ fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning:
         }
         let ms = began.elapsed().as_secs_f32() * 1000.0;
         smooth_ms = if smooth_ms == 0.0 { ms } else { smooth_ms * 0.8 + ms * 0.2 };
-        {
-            let mut costs = shared.costs.locked();
-            costs.frames += 1;
-            costs.total_ms += ms;
-            costs.longest_ms = costs.longest_ms.max(ms);
-            costs.width = w;
-        }
+        shared.cost(ms, w);
         *shared.frame.locked() = Some(Frame { size: [w as usize, h as usize], rgba, plate: Vec::new() });
         *shared.state.locked() = ViewState::Shown;
         drawn = Some((pose, size));
@@ -386,6 +564,171 @@ fn run(shared: &Shared, load: impl FnOnce() -> anyhow::Result<Capture>, turning:
         }
         std::thread::sleep(pause_after(ms));
     }
+    Ok(())
+}
+
+/// How finely a view drawn straight to the screen is drawn while it moves, as a share of the screen's own pixels across: the finest whose picture leaves a running
+/// game its time. At rest it is drawn once, whole.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const FINENESS: [f32; 6] = [1.0, 0.84, 0.7, 0.58, 0.48, 0.4];
+/// What share of the time it may draw while a hand has it, and while it only turns by itself ([`DUTY`], what the 3D view has in VR).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const HELD_DUTY: f32 = 0.55;
+/// The slow turn has no use for more pictures a second than this.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const SWAY_FRAME: Duration = Duration::from_micros(16_600);
+
+/// What the pictures took lately, and how finely the next is drawn.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct Pace {
+    at: usize,
+    smooth_ms: f32,
+    since: u32,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Pace {
+    fn new() -> Self {
+        // The middle: the first pictures say which way.
+        Self { at: 2, smooth_ms: 0.0, since: 0 }
+    }
+
+    fn fineness(&self) -> f32 {
+        FINENESS[self.at]
+    }
+
+    /// The longest a picture may take for it to come at every one of the display's frames, or at sixty a second where the display shows more.
+    fn room(frame: Duration) -> f32 {
+        frame.max(Duration::from_micros(16_600)).as_secs_f32() * 1000.0 * HELD_DUTY
+    }
+
+    /// A picture drawn at this fineness took `ms`.
+    fn took(&mut self, ms: f32, frame: Duration) {
+        self.smooth_ms = if self.since == 0 { ms } else { self.smooth_ms * 0.75 + ms * 0.25 };
+        self.since += 1;
+        let room = Self::room(frame);
+        // One long picture is a hiccup; three are what it costs.
+        if self.smooth_ms > room && self.since >= 3 && self.at + 1 < FINENESS.len() {
+            self.to(self.at + 1);
+        } else if self.at > 0 && self.since >= 12 {
+            // What a finer one would take grows with its pixels, at most.
+            let finer = (FINENESS[self.at - 1] / FINENESS[self.at]).powi(2);
+            if self.smooth_ms * finer < room * 0.8 {
+                self.to(self.at - 1);
+            }
+        }
+    }
+
+    fn to(&mut self, at: usize) {
+        *self = Self { at, smooth_ms: self.smooth_ms, since: 0 };
+    }
+
+    /// From one picture's start to the next's.
+    fn interval(&self, ms: f32, frame: Duration, held: bool) -> Duration {
+        let (least, duty) = if held { (frame, HELD_DUTY) } else { (frame.max(SWAY_FRAME), DUTY as f32) };
+        least.max(Duration::from_secs_f32((ms / 1000.0 / duty).min(0.25)))
+    }
+}
+
+/// The size of a picture `share` as fine as the screen's `px`: whole pixels, and never none.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn drawn_size(px: [u32; 2], share: f32) -> [u32; 2] {
+    px.map(|v| ((v as f32 * share).round() as u32).clamp(16.min(v), v))
+}
+
+/// Draws it straight to the screen: at rest once, as fine as the screen is, then not at all until something is asked of it.
+#[cfg(target_os = "macos")]
+fn run_straight(shared: &Shared, mut screen: super::live_layer::Screen, mut drawing: Drawing, mut follow: Follow, step: &mut Step) -> anyhow::Result<()> {
+    use super::live_layer::Given;
+    let mut pace = Pace::new();
+    let mut shown: Option<Pose> = None;
+    let mut drawn: Option<(Pose, [u32; 2], [u32; 2])> = None;
+    let mut last = Instant::now();
+    let mut gamma: Option<f32> = None;
+    let mut hidden = false;
+    loop {
+        // (what Metal makes for a picture goes with it: a thread of ours has no pool of its own)
+        let rest = objc2::rc::autoreleasepool(|_| -> anyhow::Result<Option<Duration>> {
+            if shared.stop.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            if let Some(sharp) = follow.came()? {
+                *step = Step("loading the final splats on the GPU"); // i18n: not shown (the log)
+                drawing.take(&sharp, shared)?;
+                *step = Step("drawing"); // i18n: not shown (the log)
+                drawn = None;
+                shared.sharpening.store(false, Ordering::Relaxed);
+            }
+            let began = Instant::now();
+            // (after a rest, the first step is one of the display's frames and no leap)
+            let dt = began.duration_since(last).as_secs_f32().min(0.05);
+            last = began;
+            let (place, goal, sways, held, count) = {
+                let asked = shared.asked.locked();
+                let (goal, sways) = drawing.goal(&asked, dt);
+                (asked.place, goal, sways, asked.held, asked.count)
+            };
+            // Not in a window yet, or put aside.
+            let laid = shared.layer.as_ref().is_some_and(|layer| layer.laid());
+            let Some(place) = place.filter(|p| laid && p.px[0] > 0 && p.px[1] > 0) else {
+                drawn = None;
+                shared.wait(count, FOLLOW_EVERY);
+                return Ok(Some(Duration::ZERO));
+            };
+            let pose = shown.map_or(goal, |was| was.toward(goal, dt));
+            shown = Some(pose);
+            let moves = sways || held || pose != goal;
+            let part = drawn_size(place.px, if moves { pace.fineness() } else { 1.0 });
+            if drawn == Some((pose, place.px, part)) {
+                // At rest, or held still.
+                shared.wait(count, FOLLOW_EVERY);
+                return Ok(Some(Duration::ZERO));
+            }
+            if hidden && !screen.takes() {
+                shared.wait(count, FRAME * 2);
+                return Ok(Some(Duration::ZERO));
+            }
+            let aspect = place.px[0] as f32 / place.px[1] as f32;
+            // A dark capture is lifted, by what its first picture shows (round 16's judges).
+            let gamma = match gamma {
+                Some(gamma) => gamma,
+                None => {
+                    let small = SIZES[SIZES.len() - 1];
+                    let first = drawing.camera(pose, small, aspect);
+                    *gamma.insert(lift_gamma(&drawing.renderer.render_view(&first, drawing.all)?).unwrap_or(1.0))
+                }
+            };
+            drawing.renderer.keep_room(place.px[0], place.px[1]);
+            let target = screen.target(place.px).clone();
+            let camera = drawing.camera(pose, part, aspect);
+            let draws = Instant::now();
+            let again = drawing.renderer.draw_into(&camera, drawing.all, &target)?;
+            let ms = draws.elapsed().as_secs_f32() * 1000.0;
+            let given = screen.give(part, gamma)?;
+            hidden = given == Given::Hidden;
+            shared.cost(ms, part[0]);
+            if moves {
+                pace.took(ms, place.frame);
+            }
+            if hidden {
+                drawn = None;
+                return Ok(Some(FRAME));
+            }
+            drawn = Some((pose, place.px, part)).filter(|_| !again);
+            if !shared.straight.swap(true, Ordering::AcqRel) {
+                *shared.state.locked() = ViewState::Shown;
+            }
+            // (a little less: the screen itself says when the next is due)
+            Ok(Some(pace.interval(ms, place.frame, held || !sways).saturating_sub(began.elapsed() + Duration::from_millis(1))))
+        })?;
+        match rest {
+            None => break,
+            Some(rest) => std::thread::sleep(rest),
+        }
+    }
+    let costs = *shared.costs.locked();
+    log_info!("the sheet's 3D view: {frames} pictures of {splats} splats, {mean} ms each and {longest} ms at most, {width} pixels across last", frames = costs.frames, splats = costs.splats, mean = (costs.total_ms / costs.frames.max(1) as f32 * 10.0).round() / 10.0, longest = costs.longest_ms.round(), width = costs.width); // i18n: not shown (the log)
     Ok(())
 }
 
@@ -478,6 +821,64 @@ mod tests {
         assert!((forward(&head)[2] + 1.0).abs() < 1e-5, "it looks ahead");
         assert!(forward(&looking(1.6, Pose { pitch: 0.4, ..level }))[1] > 0.3, "up is up");
         assert!(forward(&looking(1.6, Pose { yaw: 0.4, ..level }))[0] < -0.3, "a yaw turns it");
+    }
+
+    /// A view on the screen follows the hand smoothly, the short way round, and comes to rest exactly where it was put: only then is it drawn no more.
+    #[test]
+    fn it_follows_the_hand_and_comes_to_rest() {
+        let goal = Pose { yaw: 0.1, pitch: 0.2, zoom: 0.5 };
+        let mut at = Pose { yaw: std::f32::consts::TAU - 0.1, pitch: 0.0, zoom: 1.0 };
+        let first = at.toward(goal, 1.0 / 120.0);
+        assert!(first.yaw > at.yaw && first != goal, "on past the turn's end, not back through all of it");
+        let mut frames = 0;
+        while at != goal {
+            at = at.toward(goal, 1.0 / 120.0);
+            frames += 1;
+            assert!(frames < 120, "within a second: {at:?}");
+        }
+        // Most of the way of a turn within three of a display's frames at sixty a second.
+        let near = Pose::default().toward(Pose { yaw: 1.0, ..Pose::default() }, 0.05);
+        assert!(near.yaw > 0.8, "{near:?}");
+    }
+
+    #[test]
+    fn a_pinch_comes_closer_and_stops_where_the_wheel_does() {
+        assert!(Pose::default().pinched(1.2).zoom < Pose::default().zoom, "the fingers open: nearer");
+        assert!(Pose::default().pinched(0.8).zoom > Pose::default().zoom);
+        assert_eq!((0..40).fold(Pose::default(), |p, _| p.pinched(1.3)).zoom, ZOOM.0);
+        assert_eq!((0..40).fold(Pose::default(), |p, _| p.pinched(0.7)).zoom, ZOOM.1);
+    }
+
+    /// Beside a game the pictures get coarser until one takes no more than its share of a frame, and finer again when there is room.
+    #[test]
+    fn a_view_on_the_screen_is_as_fine_as_there_is_room_for() {
+        let frame = Duration::from_micros(8_333);
+        let settle = |full_ms: f32| {
+            let mut pace = Pace::new();
+            for _ in 0..400 {
+                pace.took(full_ms * pace.fineness().powi(2), frame);
+            }
+            pace
+        };
+        assert_eq!(settle(4.0).fineness(), 1.0, "a small capture: every pixel");
+        let heavy = settle(20.0);
+        assert!(heavy.fineness() < 1.0 && 20.0 * heavy.fineness().powi(2) <= Pace::room(frame), "{heavy:?}");
+        assert_eq!(settle(500.0).fineness(), FINENESS[FINENESS.len() - 1], "and no coarser than this");
+        // One long picture changes nothing.
+        let mut pace = settle(4.0);
+        pace.took(14.0, frame);
+        assert_eq!(pace.fineness(), 1.0);
+        // As often as the display shows while a hand has it, less often by itself, and never more than its share.
+        assert_eq!(pace.interval(3.0, frame, true), frame);
+        assert_eq!(pace.interval(3.0, frame, false), SWAY_FRAME);
+        assert!(pace.interval(30.0, frame, true) >= Duration::from_millis(54));
+    }
+
+    #[test]
+    fn a_coarser_picture_keeps_whole_pixels() {
+        assert_eq!(drawn_size([1600, 900], 1.0), [1600, 900]);
+        assert_eq!(drawn_size([1601, 901], 0.5), [801, 451]);
+        assert_eq!(drawn_size([8, 1], 0.4), [8, 1]);
     }
 
     #[test]

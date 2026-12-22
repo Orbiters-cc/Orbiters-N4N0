@@ -42,6 +42,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::ShareWaitCancel(..) => (tr(share_sheet::CANCEL).into(), tr("It waits for its 3D view: press to call it off, nothing is sent.").into()),
         // Its question says it already.
         Action::ShareHere(_) | Action::ShareHereYes(_) | Action::ShareHereClose(_) => return share_here::caption(action, facts.share_here.as_ref()),
+        Action::ShareSee(_) => (tr(share_sheet::SEE).into(), tr(share_sheet::SEE_WHY).into()),
         Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareHereNo | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry => return None,
         Action::Peek => (tr("Hide Orbiters").into(), tr("Reach VRChat's own menus. Nothing here closes.").into()),
         Action::Worlds => (tr("Worlds in 3D").into(), tr("Search any world. See the ones captured in 3D.").into()),
@@ -248,6 +249,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             let says = match recent.kind {
                 RecentKind::Capture if facts.desktop => tr("Press to see it in 3D, here on the sheet."),
                 RecentKind::Capture => tr("Press to see it in 3D around you."),
+                RecentKind::NoView if facts.desktop && making(facts, n).is_some() => tr("Its 3D is being made. Press to see how far it is."),
                 RecentKind::NoView => tr("It has no 3D yet. The Orbiters window can make it."),
                 RecentKind::Picture => tr("Press to see it large."),
                 RecentKind::Video => tr("Press to play it here."),
@@ -349,7 +351,8 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             (tr_ctx("tile", "Press again").into(), quit_expand::armed_line(facts))
         }
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
-        Action::SeeInApp => (tr("See it in 3D, in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
+        Action::SeeInApp => (tr("Open in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
+        Action::ShareOpened => (tr("Share").into(), tr("Choose friends who see this 3D picture.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
         Action::Back => (tr("Back").into(), tr("To the last screen.").into()),
         Action::MicDefault(_) => (tr("Your microphones").into(), tr("Press one to make it Windows' default.").into()),

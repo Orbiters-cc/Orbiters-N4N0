@@ -36,6 +36,10 @@ pub const NOTHING_LEFT: &str = mark("No points left in this world");
 pub const SHARE_TO_WHY: &str = mark("Choose friends who see this 3D picture.");
 pub const SHARE_PUBLICLY_WHY: &str = mark("Everyone on Orbiters sees it, on the world's page too.");
 
+/// On a screen: the picture just taken, in 3D on the sheet (batch 1222).
+pub const SEE: &str = mark("See in 3D");
+pub const SEE_WHY: &str = mark("Shows it here in 3D, or how far its 3D is.");
+
 /// Friends on one page of the chooser.
 pub const ROWS: usize = 6;
 
@@ -122,8 +126,10 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
             Item { action: slot_action(&view.offer.people, Action::ShareTo(id), Action::ShareWaitCancel(id, false)), rect: r(0.0, 0.0, w, first), look: Look::ShareSlot(false) },
             Item { action: slot_action(&view.offer.public, Action::SharePublic(id), Action::ShareWaitCancel(id, true)), rect: r(0.0, first + 8.0, w, tall(&view.offer.public)), look: Look::ShareSlot(true) },
         ];
+        // Under them, the picture itself: here in 3D, whatever its shares do.
+        let y = first + 8.0 + tall(&view.offer.public) + 8.0;
+        out.push(Item { action: Action::ShareSee(id), rect: r(0.0, y, w - PUT_AWAY_W - 8.0, PUT_AWAY_W), look: Look::ShareSee });
         if !view.offer.busy() {
-            let y = first + 8.0 + tall(&view.offer.public) + 8.0;
             out.push(Item { action: Action::ShareDismiss(id), rect: r(w - PUT_AWAY_W, y, PUT_AWAY_W, PUT_AWAY_W), look: Look::ShareDismiss });
         }
         return out;
@@ -375,6 +381,16 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
             p.tile_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
             widgets::icon(p, rect.center(), icons::X, 18.0, if hovered { look::label() } else { look::muted() });
         }
+        Look::ShareSee => {
+            button_back(p, rect, hovered, pressed, false);
+            // How far its 3D is, under its name, until it is made.
+            let under = match view.offer.stage {
+                ex::OfferStage::Reconstructing(Some(done)) => Some(orbiters_ui::format::percent(done as f64, 1.0)),
+                ex::OfferStage::Reconstructing(None) => Some(tr("Waiting").to_string()),
+                ex::OfferStage::Saved | ex::OfferStage::Ready => None,
+            };
+            face(p, rect, icons::CUBE, tr(SEE), under.as_deref(), look::label(), look::muted());
+        }
         Look::ShareQuestion => {
             let round = look::radius(14.0);
             // A calm line beside the two buttons, small and quiet: what sharing publicly means, as on any social network (Enzo, batch 1205: no
@@ -500,7 +516,7 @@ mod tests {
     #[test]
     fn the_buttons_name_their_picture_and_follow_their_shares() {
         let mut v = view();
-        assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::SharePublic(7), Action::ShareDismiss(7)]);
+        assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::SharePublic(7), Action::ShareDismiss(7)], "in a headset, as before");
         v.offer.public = Step::Busy { making: true, sent: None };
         assert_eq!(actions(&share_items(520.0, 84.0, &v)), [Action::ShareTo(7), Action::ShareWaitCancel(7, true)], "nothing put away while a share runs; one waiting for its 3D view can be called off");
         v.offer.public = Step::Busy { making: false, sent: Some(0.3) };
@@ -519,10 +535,16 @@ mod tests {
         assert_eq!(actions(&column), [Action::Idle, Action::ShareConfirm(7), Action::ShareCancelConfirm]);
         v.confirming = false;
         let column = share_items(190.0, 308.0, &v);
-        assert_eq!(actions(&column), [Action::Idle, Action::SharePublic(7), Action::ShareDismiss(7)]);
-        for pair in column.windows(2) {
-            assert!(pair[0].rect.bottom() <= pair[1].rect.top() && pair[1].rect.bottom() <= 308.0, "{pair:?}");
+        assert_eq!(actions(&column), [Action::Idle, Action::SharePublic(7), Action::ShareSee(7), Action::ShareDismiss(7)]);
+        for (i, a) in column.iter().enumerate() {
+            assert!(Rect::from_min_size(pos2(0.0, 0.0), vec2(190.0, 308.0)).contains_rect(a.rect), "{a:?}");
+            assert!(column[i + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{a:?}");
         }
+        // Seen in 3D whatever its shares do: a share on its way cannot be put away, the picture can still be looked at. Its longest outcomes leave it its place.
+        v.offer.people = Step::Busy { making: false, sent: None };
+        assert_eq!(actions(&share_items(190.0, 308.0, &v)), [Action::Idle, Action::SharePublic(7), Action::ShareSee(7)]);
+        v.offer.people = Step::Failed("No".into());
+        assert!(share_items(190.0, 308.0, &v).iter().all(|i| i.rect.bottom() <= 308.0));
     }
 
     /// The row is up only beside the camera in a headset. Batch 1209: the demo avatar's button no longer takes its line (it is a tile beside the

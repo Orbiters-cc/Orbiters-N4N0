@@ -223,6 +223,8 @@ pub enum Look {
     Step(bool),
     /// The capture opened, in Orbiters' own 3D viewer: the next step from its live 3D on the sheet.
     SeeInApp,
+    /// Share, for the capture turning on the sheet.
+    ShareOpened,
     /// Now playing's play or pause, with its word.
     PlayButton,
     /// A video of Media playing on the sheet: its picture on a dark stage, what it is doing over it; a press plays or pauses it.
@@ -437,6 +439,8 @@ pub enum Look {
     /// The share row's and the chooser's ([`share_sheet`]).
     ShareSlot(bool),
     ShareDismiss,
+    /// The picture just taken, in 3D on the sheet.
+    ShareSee,
     ShareQuestion,
     /// "Share 3D capture" ([`share_here`]): the tile, its question, its two answers.
     ShareHere,
@@ -1421,7 +1425,11 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             }
             if turning {
                 out.push(Item { action: Action::SeeInApp, rect: SEE_IN_APP, look: Look::SeeInApp });
-                out.push(Item { action: Action::FullView, rect: full_button(TURNING), look: Look::FullView });
+                // Not made yet: nothing to turn, nor to give.
+                if facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture) {
+                    out.push(Item { action: Action::ShareOpened, rect: SHARE_OPENED, look: Look::ShareOpened });
+                    out.push(Item { action: Action::FullView, rect: full_button(TURNING), look: Look::FullView });
+                }
             }
             out
         }

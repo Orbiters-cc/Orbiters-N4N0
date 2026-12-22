@@ -1273,7 +1273,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::Worlds => tr("Press a world for its details. Scroll for more.").to_string(),
         // A capture open in 3D: how to look around it, which is all there is to say while it fills the sheet.
         Sheet::Pictures if facts.opened.is_some() && facts.clip.is_some() => tr("Press the picture to pause or play. Back returns to Media.").to_string(),
-        Sheet::Pictures if facts.opened.is_some_and(|n| turns_on_the_sheet(facts, n)) => tr("Drag to look around. The mouse's wheel brings it closer.").to_string(),
+        Sheet::Pictures if facts.opened.is_some_and(|n| turns_on_the_sheet(facts, n)) => how_to_turn(facts).to_string(),
         Sheet::Pictures => match &facts.gallery_set {
             Some(name) => tr!("{name}, every capture of it. Back shows all your pictures.", name = name),
             None => tr("A tile with a number opens to the captures it stands for.").to_string(),

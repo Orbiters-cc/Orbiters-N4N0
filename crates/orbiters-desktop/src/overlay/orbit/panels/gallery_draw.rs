@@ -247,8 +247,8 @@ pub(super) fn tile_picture(facts: &Facts, n: usize) -> Option<TextureId> {
 /// A picture of the gallery whole on its page, on its small picture until the large one has come.
 pub(super) fn draw_big_picture(p: &Painter, rect: Rect, n: usize, facts: &Facts) {
     let Some(recent) = facts.recent.get(n) else { return };
-    if let Some(view) = &facts.opened_view {
-        draw_turning(p, rect, n, facts, view);
+    if facts.opened_view.is_some() || (recent.kind == RecentKind::NoView && turns_on_the_sheet(facts, n)) {
+        draw_turning(p, rect, n, facts, facts.opened_view.as_ref());
         return;
     }
     p.tile_filled(rect, look::radius(12.0), theme::alpha(theme::ink_900(), 0.92));
@@ -374,7 +374,9 @@ pub(super) const TURNING: Rect = Rect { min: pos2(112.0, 12.0), max: pos2(912.0,
 pub(super) const TURNING_FOOT: f32 = 474.0;
 /// The live view's stage, a step lighter than the sheet.
 pub(super) const STAGE: Color32 = Color32::from_rgb(22, 26, 31);
-pub(super) const SEE_IN_APP: Rect = Rect { min: pos2(700.0, 488.0), max: pos2(1000.0, 544.0) };
+/// Its two next steps, at the right of its words: to Orbiters' own viewer, and to friends (the one that stands out: it is seen in 3D already).
+pub(super) const SEE_IN_APP: Rect = Rect { min: pos2(568.0, 488.0), max: pos2(804.0, 544.0) };
+pub(super) const SHARE_OPENED: Rect = Rect { min: pos2(816.0, 488.0), max: pos2(1000.0, 544.0) };
 
 /// A band along each edge of `rect`, from `ink` at the edge to nothing `depth` in.
 pub(super) fn fade_edges(p: &Painter, rect: Rect, depth: f32, ink: Color32) {
@@ -400,31 +402,77 @@ pub(super) fn full_button(frame: Rect) -> Rect {
     Rect::from_min_size(frame.right_bottom() - vec2(56.0, 56.0), vec2(44.0, 44.0))
 }
 
-/// Whether the picture opened is a capture turning in 3D on this sheet: on a screen, where the sheet holds it.
+/// Whether the picture opened is a capture turning in 3D on this sheet, or one that will as soon as its 3D is made: on a screen, where the sheet holds it.
 pub(in crate::overlay::orbit) fn turns_on_the_sheet(facts: &Facts, n: usize) -> bool {
-    facts.desktop && facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture)
+    facts.desktop && facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture || r.kind == RecentKind::NoView && facts.opened == Some(n))
 }
 
-/// A capture turning on the sheet: on a dark stage, on its plate, live; its own picture until that is ready, and if it cannot be.
-pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, view: &OpenedView) {
+/// Where the 3D view shows on its page: its frame, or all of it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn live_place(facts: &Facts) -> Rect {
+    if facts.view_full { Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0)) } else { TURNING }
+}
+
+/// Tile `n`'s 3D being made: how far, or none while it waits its turn.
+pub(super) fn making(facts: &Facts, n: usize) -> Option<Option<f32>> {
+    facts.recent_making.iter().find(|m| m.0 == n).map(|m| m.1)
+}
+
+/// How to look around, by what this computer's hand has.
+pub(super) fn how_to_turn(facts: &Facts) -> &'static str {
+    if facts.mac {
+        tr("Drag to look around. Scroll or pinch to come closer.")
+    } else {
+        tr("Drag to look around. The mouse's wheel brings it closer.")
+    }
+}
+
+/// A capture turning on the sheet: on a dark stage, on its plate, live; its own picture until that is ready, and if it cannot be. With no `view`, its 3D is not made yet:
+/// its picture, how far its making is, and the 3D in its place by itself once it is there.
+pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, view: Option<&OpenedView>) {
     let Some(recent) = facts.recent.get(n) else { return };
     // Full screen: the whole page; else its frame under the head, its words under it.
     let full = facts.view_full;
     let rect = if full { page } else { TURNING.translate(page.min.to_vec2()) };
     let stage = rect;
-    p.tile_filled(stage, look::radius(12.0), STAGE);
+    let straight = view.is_some_and(|v| v.straight && v.failed.is_none());
+    if straight {
+        // Its pictures come under the page, where nothing is painted: only the hairline that frames them.
+        p.tile_stroke(stage, look::radius(12.0), Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
+    } else {
+        p.tile_filled(stage, look::radius(12.0), STAGE);
+    }
     let waiting = |p: &Painter, words: &str| {
         if let Some(id) = facts.opened_picture.or_else(|| tile_picture(facts, n)) {
             squircle_picture(p, stage, [theme::squircle(12.0); 4], id, cover_uv_of(stage.size(), recent.shape()), Color32::from_gray(120));
         }
         let font = look::font(17.0, weight::SEMIBOLD);
-        let wide = p.layout_no_wrap(words.to_string(), font.clone(), look::label()).size().x + 34.0;
+        let words = fit(p, words, &font, stage.width() - 80.0);
+        let wide = p.layout_no_wrap(words.clone(), font.clone(), look::label()).size().x + 34.0;
         let pill = Rect::from_center_size(stage.center(), vec2(wide, 40.0));
         p.tile_filled(pill, look::radius(20.0), theme::alpha(theme::ink_900(), 0.9));
         p.text(pill.center(), Align2::CENTER_CENTER, words, font, look::label());
+        pill
     };
-    match (&view.failed, view.picture) {
-        (Some(_), _) => waiting(p, tr("Its 3D cannot show here. It can in Orbiters.")),
+    match (view.and_then(|v| v.failed.as_ref()), view.and_then(|v| v.picture)) {
+        _ if straight => {}
+        _ if view.is_none() => {
+            let making = making(facts, n);
+            let words = match making {
+                Some(Some(done)) => tr!("Making its 3D view {percent}", percent = orbiters_ui::format::percent(done as f64, 1.0)),
+                Some(None) => tr("Its 3D view is next in line").to_string(),
+                None => tr("It has no 3D yet. The Orbiters window can make it.").to_string(),
+            };
+            let pill = waiting(p, &words);
+            if let Some(Some(done)) = making {
+                let track = Rect::from_center_size(pos2(pill.center().x, pill.bottom() + 18.0), vec2(300.0, 8.0));
+                p.tile_filled(track, look::radius(4.0), theme::alpha(theme::ink_900(), 0.9));
+                p.tile_filled(Rect::from_min_size(track.min, vec2(track.width() * done.clamp(0.02, 1.0), track.height())), look::radius(4.0), look::accent());
+            }
+        }
+        (Some(_), _) => {
+            waiting(p, tr("Its 3D cannot show here. It can in Orbiters."));
+        }
         (None, Some(id)) => {
             // A frame that reads as one: a stage a step lighter than the sheet, with a hairline round it (round 15's pre-check saw no frame).
             p.tile_filled(stage, look::radius(12.0), STAGE);
@@ -434,7 +482,9 @@ pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, vie
             let uv = cover_uv_of(rect.size(), 16.0 / 9.0);
             p.add(RectShape::filled(rect, look::radius(12.0), Color32::WHITE).with_texture(id, uv));
         }
-        (None, None) => waiting(p, tr("Getting its 3D ready\u{2026}")),
+        (None, None) => {
+            waiting(p, tr("Getting its 3D ready\u{2026}"));
+        }
     }
     if full {
         // What is looked at stays said (round 18's judges: on the whole sheet nothing named it), in its lower left corner, clear of the button that brings it back.
@@ -442,7 +492,7 @@ pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, vie
         let galley = fit_galley(p, &recent.title, &font, rect.width() - 150.0, Color32::WHITE);
         // A first picture says, quietly and after its name, that it sharpens by itself (batch 1231): the same words as its line on the sheet.
         let state = facts.recent_words.iter().find(|w| w.0 == n).map_or(recent.state.as_str(), |w| w.1.as_str());
-        let after = view.sharpening.then(|| fit_galley(p, state, &look::font(15.0, weight::MEDIUM), (rect.width() - 150.0 - galley.size().x - 16.0).max(0.0), look::muted()));
+        let after = view.is_some_and(|v| v.sharpening).then(|| fit_galley(p, state, &look::font(15.0, weight::MEDIUM), (rect.width() - 150.0 - galley.size().x - 16.0).max(0.0), look::muted()));
         let wide = galley.size().x + 28.0 + after.as_ref().map_or(0.0, |a| a.size().x + 12.0);
         let pill = Rect::from_min_size(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - 36.0), vec2(wide, 36.0));
         p.tile_filled(pill, look::radius(18.0), theme::alpha(theme::ink_900(), 0.78));
@@ -464,7 +514,12 @@ pub(super) fn draw_turning(p: &Painter, page: Rect, n: usize, facts: &Facts, vie
     let top = page.top() + TURNING_FOOT;
     paint_fit(p, pos2(left, top + 14.0), Align2::LEFT_CENTER, &recent.title, big, room, look::label());
     paint_fit(p, pos2(left, top + 39.0), Align2::LEFT_CENTER, state, small.clone(), room, look::muted());
-    paint_fit(p, pos2(left, top + 62.0), Align2::LEFT_CENTER, tr("Drag to look around. The mouse's wheel brings it closer."), small, room, look::label());
+    let how = match (view, making(facts, n)) {
+        (Some(_), _) => how_to_turn(facts),
+        (None, Some(_)) => tr("It shows in 3D here as soon as it is made."),
+        (None, None) => "",
+    };
+    paint_fitted(p, pos2(left, top + 62.0), Align2::LEFT_CENTER, how, 16.0, weight::MEDIUM, room, 13.0, look::label());
 }
 
 /// Keeps the first visible source at its existing offset when a refreshed list inserts entries above it.

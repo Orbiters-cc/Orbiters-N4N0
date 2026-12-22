@@ -57,7 +57,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::Blank => {}
         Look::FavoriteVeil | Look::FavoriteCard | Look::FavoriteList(_) | Look::FavoriteRemove => paint_favorite(p, item.look, rect, facts, hovered, pressed),
         // Drawn above ([`share_sheet::draw`]).
-        Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
+        Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareSee | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
         Look::Cell { icon, label, badge: has_badge } => {
             let (ring, center) = shape.ring.expect("a cell is on a ring");
             let waiting = zone == Zone::WheelPictures && facts.picture_wait.is_some();
@@ -1651,16 +1651,21 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             p.circle_stroke(rect.center(), rect.width() / 2.0, Stroke::new(1.0, Color32::from_white_alpha(if hovered { 110 } else { 50 })));
             widgets::icon(p, rect.center(), if facts.view_full { icons::CORNERS_IN } else { icons::CORNERS_OUT }, 22.0, look::label());
         }
-        Look::SeeInApp => {
-            // The page's one accent button: where to go from here.
-            let fill = if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.12) } else { look::accent() };
+        Look::SeeInApp | Look::ShareOpened => {
+            // The page's one accent button is Share: what it shows is in 3D here already.
+            let share = item.look == Look::ShareOpened;
+            let (fill, ink) = if share {
+                (if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.12) } else { look::accent() }, look::on_accent())
+            } else {
+                (if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() }, look::label())
+            };
             p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
-            let font = look::font(17.0, weight::BOLD);
-            let words = fit(p, tr("See it in 3D, in Orbiters"), &font, rect.width() - 64.0);
-            let wide = p.layout_no_wrap(words.clone(), font.clone(), look::on_accent()).size().x + 30.0;
+            let (label, glyph) = if share { (tr("Share"), icons::PAPER_PLANE_TILT) } else { (tr("Open in Orbiters"), icons::CUBE) };
+            let (words, font) = fitted(p, label, 17.0, weight::BOLD, rect.width() - 58.0, 13.0);
+            let wide = p.layout_no_wrap(words.clone(), font.clone(), ink).size().x + 30.0;
             let from = rect.center().x - wide / 2.0;
-            widgets::icon(p, pos2(from + 11.0, rect.center().y), icons::CUBE, 21.0, look::on_accent());
-            p.text(pos2(from + 30.0, rect.center().y), Align2::LEFT_CENTER, words, font, look::on_accent());
+            widgets::icon(p, pos2(from + 11.0, rect.center().y), glyph, 21.0, ink);
+            p.text(pos2(from + 30.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
         Look::Step(after) => {
             p.circle_filled(rect.center(), rect.width() / 2.0, if hovered { theme::ink_750() } else { theme::alpha(theme::ink_900(), 0.88) });

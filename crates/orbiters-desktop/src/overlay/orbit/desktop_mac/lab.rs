@@ -3,7 +3,8 @@
 //! - `hand <out>` shows the kit card in a stand-in window and saves the marked and playing pictures.
 //! - `frames <testdata> <out> <width> <height>` writes `wheel.bgra`, `qm.bgra`, `none.bgra`, `beside.bgra` and `camera.bgra`: pictures of that size with the real frames of VRChat's menus in their places.
 //! - `desk <launcher's process> [<the engine's host folder>]` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
-//!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `sheet <name>` (a page of ours that scrolls), `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
+//!   `captures <folder>` (that folder's captures are the gallery's), `capture` (the first one with a 3D view, pressed), `making <folder> <share>|done`, `turn <dx> <dy>` and `pinch <by>` (a hand on
+//!   the 3D view, as the page hears one), `view` (what it drew and what this process holds), `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `sheet <name>` (a page of ours that scrolls), `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
 //!   does, and each `say`, is a line of JSON on its standard output.
 //! - `picture <window> <process> <width> <height> <out.png>`: one look's picture of a window.
 
@@ -11,7 +12,7 @@
 mod hand;
 
 use orbiters_core::locks::*;
-use super::super::panels::Sheet;
+use super::super::panels::{Action, RecentKind, Sheet};
 use super::super::zones::{self, Zone};
 use super::keyboard::{self, Source};
 use super::{panel, Desk, Next};
@@ -451,6 +452,50 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                 ["trace"] => {
                     let unit = desk.panels.page_unit();
                     println!("{}", serde_json::json!({ "trace": { "rows": std::mem::take(&mut trace), "unit": unit, "scale": desk.last.map(|g| g.scale) } }));
+                }
+                // The gallery's captures: a folder of copies of the caller's, never the person's own.
+                ["captures", dir] => {
+                    let mut view = stub.view.locked();
+                    let settings = &mut Arc::make_mut(&mut view).settings;
+                    (settings.sessions_dir, settings.picture_folders) = (PathBuf::from(dir), Vec::new());
+                }
+                // The first capture of the gallery with a 3D view (or, `any`, the first of all), pressed as its tile is.
+                ["capture", how @ ..] => {
+                    let kinds: &[RecentKind] = if how == ["any"] { &[RecentKind::Capture, RecentKind::NoView] } else { &[RecentKind::Capture] };
+                    let n = desk.panels.facts.recent.iter().position(|r| kinds.contains(&r.kind));
+                    if let Some(n) = n {
+                        let snap = stub.view.locked().clone();
+                        desk.panels.act(Action::Capture(n), &snap, &mut Default::default());
+                    }
+                    println!("{}", serde_json::json!({ "capture": n, "opened": desk.panels.facts.opened }));
+                }
+                // Its 3D being made, so far; or done.
+                ["making", _, "done"] => Arc::make_mut(&mut *stub.view.locked()).reconstruction = None,
+                ["making", dir, share] => {
+                    let mut job = crate::state::ReconstructionJob::new(PathBuf::from(dir), false);
+                    job.progress = share.parse()?;
+                    Arc::make_mut(&mut *stub.view.locked()).reconstruction = Some(job);
+                }
+                ["turn", dx, dy] => {
+                    if let Some(view) = &desk.panels.sheet_view {
+                        view.hold(true);
+                        view.turn(dx.parse()?, dy.parse()?);
+                        view.hold(false);
+                    }
+                }
+                ["pinch", by] => desk.panels.pinch(by.parse()?),
+                ["full"] => {
+                    let snap = stub.view.locked().clone();
+                    desk.panels.act(Action::FullView, &snap, &mut Default::default());
+                }
+                ["view"] => {
+                    let view = desk.panels.sheet_view.as_ref().map(|view| {
+                        let c = view.costs();
+                        serde_json::json!({ "state": format!("{:?}", view.state()), "straight": view.straight(), "frames": c.frames, "total_ms": c.total_ms, "longest_ms": c.longest_ms, "load_ms": c.load_ms, "splats": c.splats, "width": c.width })
+                    });
+                    // (the graphics card's memory is this process's own on a Mac, and counted in its footprint)
+                    let held = orbiters_core::mac_memory::own_memory().map(|m| m.phys_footprint >> 20);
+                    println!("{}", serde_json::json!({ "view": view, "footprint_mb": held, "clock": began.elapsed().as_secs_f64() }));
                 }
                 // The lab's clock, which `trace` times its turns by.
                 ["clock"] => println!("{}", serde_json::json!({ "clock": began.elapsed().as_secs_f64() })),

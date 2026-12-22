@@ -329,3 +329,143 @@ fn two_connections_opened_before_the_first_sync_both_serve_history() -> anyhow::
     std::fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+fn tmp(name:&str)->std::path::PathBuf{let d=std::env::temp_dir().join(format!("rev2-{name}-{}",std::process::id()));let _=std::fs::remove_dir_all(&d);std::fs::create_dir_all(&d).unwrap();d}
+
+// After one round trip, are A's own mirror rows still correctable by A's own mirror?
+#[test]
+fn r2_own_mirror_rows_can_still_be_corrected_after_an_echo() -> anyhow::Result<()> {
+    use orbiters_core::presence_history::{ExternalAll, Interval, PersonDerived};
+    let (mut a, mut b) = (review_db()?, review_db()?);
+    let p=|start,end| PersonDerived{user_id:"usr_00000000-0000-0000-0000-000000000001".into(),online:vec![Interval::new(start,end)],..Default::default()};
+    let one = ExternalAll { uptime: vec![Interval::new(0, 1000)], people: vec![p(100,900)], ..Default::default() };
+    history_store::apply_external(&mut a, "usr_me", history_store::Source::Vrcx, &one, 1001)?;
+    pull_all(&a, &mut b, "a")?;
+    pull_all(&b, &mut a, "b")?;
+    println!("peer-marked on A: {}", a.query_row("SELECT count(*) FROM device_peer_intervals",[],|r|r.get::<_,i64>(0))?);
+    let two = ExternalAll { uptime: vec![Interval::new(0, 1000)], people: vec![p(100,500)], ..Default::default() };
+    history_store::apply_external(&mut a, "usr_me", history_store::Source::Vrcx, &two, 1002)?;
+    assert_eq!(a.query_row("SELECT end_at FROM sessions", [], |r| r.get::<_, i64>(0))?, 500);
+    Ok(())
+}
+
+// Restore the pre-sync copy: deletions made since stay deleted, own rows come back.
+#[test]
+fn r2_restoring_the_first_backup_does_not_resurrect_deletions() -> anyhow::Result<()> {
+    let dir=tmp("restore"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1'),(2,'w',0,1,'W','1')")?;
+    setup(&mut a)?;
+    let mut b=review_db()?;
+    pull_all(&a,&mut b,"a")?; pull_all(&b,&mut a,"b")?;
+    a.execute_batch("DELETE FROM stays WHERE start_at=1; INSERT INTO stays VALUES(3,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    drop(a);
+    for x in ["sqlite3","sqlite3-wal","sqlite3-shm"] {let _=std::fs::remove_file(dir.join(format!("history.{x}")));}
+    std::fs::copy(dir.join("history.before-device-sync"),&path)?;
+    let mut a=history_store::open(&path)?; setup(&mut a)?;
+    pull_all(&a,&mut b,"a")?; pull_all(&b,&mut a,"b")?; pull_all(&a,&mut b,"a")?;
+    for d in [&a,&b]{assert_eq!(d.query_row("SELECT group_concat(start_at) FROM (SELECT start_at FROM stays ORDER BY 1)",[],|r|r.get::<_,String>(0))?,"2,3");}
+    std::fs::remove_dir_all(dir)?; Ok(())
+}
+
+// Killed while the copy is written: what is left behind.
+#[test]
+fn r2_a_killed_backup_leaves_nothing_behind() -> anyhow::Result<()> {
+    let dir=tmp("killed"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    std::fs::write(dir.join("history.sync-99999999.partial"), vec![0;1<<20])?;
+    setup(&mut a)?;
+    let left=dir.join("history.sync-99999999.partial").exists();
+    std::fs::remove_dir_all(dir)?; assert!(!left,"partial of a killed run stays for ever"); Ok(())
+}
+
+// Backup made, first setup did not commit (disk full, quit). Days later setup works: is the copy of that day?
+#[test]
+fn r2_the_backup_is_of_the_moment_before_the_first_trigger() -> anyhow::Result<()> {
+    let dir=tmp("stale"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    backup(&path, |_| Some(1<<40))?;
+    a.execute_batch("INSERT INTO stays VALUES(5,'w',0,1,'W','1')")?;
+    setup(&mut a)?;
+    let n:i64=Connection::open(dir.join("history.before-device-sync"))?.query_row("SELECT count(*) FROM stays",[],|r|r.get(0))?;
+    std::fs::remove_dir_all(dir)?; assert_eq!(n,1,"the copy misses what was recorded since"); Ok(())
+}
+
+// A row of a table a later version adds.
+#[test]
+fn r2_a_newer_peer_does_not_stop_the_known_tables() -> anyhow::Result<()> {
+    let (a,mut b)=(review_db()?,review_db()?);
+    a.execute_batch("INSERT INTO device_changes(kind,k,v,rev) VALUES('future','[1]','[1]',1); INSERT INTO stays VALUES(5,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    assert_eq!(b.query_row("SELECT count(*) FROM stays",[],|r|r.get::<_,i64>(0))?,1); Ok(())
+}
+
+// A crash between the checkpoint file and the commit: harmless replay?
+#[test]
+fn r2_crash_between_watermark_and_commit_loses_nothing() -> anyhow::Result<()> {
+    let dir=tmp("crash"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?; setup(&mut a)?;
+    let mut b=review_db()?;
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    b.execute_batch("DELETE FROM stays")?;
+    std::fs::write(dir.join("history.device-watermark"),"other 9 9")?;
+    setup(&mut a)?;
+    pull_all(&a,&mut b,"a")?; pull_all(&b,&mut a,"b")?;
+    assert_eq!(a.query_row("SELECT count(*) FROM stays",[],|r|r.get::<_,i64>(0))?,0);
+    std::fs::remove_dir_all(dir)?; Ok(())
+}
+
+// REPLACE from the older app (triggers fire there too), and an older version's DELETE.
+#[test]
+fn r2_an_older_app_writing_the_same_file_is_followed() -> anyhow::Result<()> {
+    let (a,mut b)=(review_db()?,review_db()?);
+    a.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_x'); INSERT INTO sessions VALUES(1,0,10,20); INSERT OR REPLACE INTO sessions VALUES(1,0,10,30); INSERT OR IGNORE INTO sessions VALUES(1,0,10,40);")?;
+    pull_all(&a,&mut b,"a")?;
+    assert_eq!(b.query_row("SELECT end_at FROM sessions",[],|r|r.get::<_,i64>(0))?,30);
+    Ok(())
+}
+
+#[test]
+fn r2_measure_a_year() -> anyhow::Result<()> {
+    let dir=tmp("year"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    let now=1_797_000_000;
+    history_store::synthetic(&mut a,"usr_00000000-0000-4000-8000-00000000ffff",400,365,now,history_store::Source::Vrcx)?;
+    a.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300000)
+      INSERT INTO places SELECT 1+i%400, 1765000000+i*100, 0, printf('wrld_%08x-0000-4000-8000-00000000abcd:%d~private(usr_00000000-0000-4000-8000-00000000abcd)~region(eu)',i%5000,i%90000), 1,'Some world name' FROM n;
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000)
+      INSERT INTO met SELECT 1+i%400, 1765000000+i*100, 1, 600,'Somebody' FROM n;
+      PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let size=|| std::fs::metadata(&path).unwrap().len()>>20;
+    let rows:i64=a.query_row("SELECT (SELECT count(*) FROM places)+(SELECT count(*) FROM met)+(SELECT count(*) FROM sessions)",[],|r|r.get(0))?;
+    let before=size(); let t=std::time::Instant::now();
+    setup(&mut a)?;
+    let took=t.elapsed(); let wal=std::fs::metadata(dir.join("history.sqlite3-wal")).map_or(0,|m|m.len())>>20;
+    a.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    println!("rows {rows}: file {before} MB -> {} MB (wal peak {wal} MB), setup+backup {took:?}",size());
+    let mut b=history_store::open(&dir.join("b.sqlite3"))?; setup(&mut b)?;
+    let t=std::time::Instant::now(); let mut pages=0;
+    loop{let q=cursor(&b,"a","me")?;let p=page(&a,&q)?;let more=p.more;apply(&mut b,"a",&q,p)?;pages+=1;if !more{break}}
+    println!("first copy: {pages} pages, {:?}",t.elapsed());
+    std::fs::remove_dir_all(dir)?; Ok(())
+}
+
+// What friends' places cost a day and a year, and what republishing the social file costs a minute.
+#[test]
+fn r2_measure_friends_places() -> anyhow::Result<()> {
+    use orbiters_core::social::*;
+    let dir=tmp("places"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?; setup(&mut a)?;
+    let mut log=Log::new("usr_me");
+    for p in 0..1000 { let id=format!("usr_00000000-0000-0000-0000-{p:012}"); for v in 0..60 {
+        log.saw(&id, Visit{at:1000*v+p,together:false,seen:Seen::List,place:orbiters_core::launcher_feed::place(&format!("wrld_00000000-0000-0000-0000-{v:012}:{v}{p}~private(usr_00000000-0000-0000-0000-000000000001)~region(eu)"),"Some world name").unwrap()});}}
+    let size=|c:&Connection|{c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();std::fs::metadata(&path).unwrap().len()};
+    let s0=size(&a); let t=std::time::Instant::now();
+    crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
+    let first=t.elapsed(); let s1=size(&a); let t=std::time::Instant::now();
+    crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
+    println!("60000 visits: {} bytes a visit; first publish {first:?}, publish with nothing new {:?}",(s1-s0)/60000,t.elapsed());
+    std::fs::remove_dir_all(dir)?; Ok(())
+}

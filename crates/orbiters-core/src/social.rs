@@ -971,4 +971,28 @@ mod tests {
         assert_eq!(log.places[A], [v(100)]);
         assert_eq!(log.entries[A].len(), 1);
     }
+
+    // A friend in a lasting instance on Monday, offline or private in between, again on Tuesday.
+    #[test]
+    fn r2_two_evenings_in_one_lasting_instance_are_two_visits() {
+        let v = |at, together| Visit { at, place: place(LOC, "Room"), seen: Seen::Vrcx, together };
+        let monday = 1_797_000_000; let tuesday = monday + 86_400;
+        let shown = history(&[], vec![v(monday, false), v(tuesday, true)], 80);
+        println!("shown: {:?}", shown.iter().map(|v| (v.at - monday, v.together)).collect::<Vec<_>>());
+        assert_eq!(shown.len(), 2);
+    }
+
+    // The PC imported VRCX; the Mac (no VRCX folder) received those rows. What its own history reads.
+    #[test]
+    fn r2_rows_a_peer_imported_from_vrcx_are_in_my_history() {
+        let me = "usr_00000000-0000-4000-8000-0000000000f1";
+        let conn = crate::history_store::open(&crate::history_store::file(me)).unwrap();
+        conn.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_00000000-0000-4000-8000-0000000000f2');
+            INSERT INTO stays VALUES(100,'wrld_a',1,600,'World','1'); INSERT INTO met VALUES(1,100,1,600,'Friend');
+            INSERT INTO worn VALUES('avtr_a',100,1,600,'Avatar'); INSERT INTO watched VALUES(100,'https://example.test',1,'T','W');").unwrap();
+        println!("vrcx here: {:?}", crate::vrchat_accounts::vrcx_dbs());
+        let parts = crate::my_history::read_local(Some(me), 0);
+        println!("parts: {}", parts.len());
+        assert!(parts.iter().any(|(_, p)| !p.stays.is_empty() && !p.met.is_empty()), "received, never read");
+    }
 }

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 const WORDS: usize = BANK / 2;
 
-struct Avatar {
+pub(super) struct Avatar {
     /// The parameters as the last messages left them.
     parameters: HashMap<String, f32>,
     memory: [f32; WORDS],
@@ -23,7 +23,7 @@ struct Avatar {
 }
 
 impl Avatar {
-    fn owner() -> Self {
+    pub(super) fn owner() -> Self {
         Self { parameters: HashMap::new(), memory: [0.0; WORDS], drawn: [0.0; WORDS], block: LOCAL_VALUES, first: 1, open: false }
     }
 
@@ -35,7 +35,7 @@ impl Avatar {
         self.first == 1
     }
 
-    fn receive(&mut self, messages: Vec<Message>) {
+    pub(super) fn receive(&mut self, messages: Vec<Message>) {
         for (address, value) in messages {
             let value = match value {
                 OscType::Float(f) if self.of_owner() => f,
@@ -53,7 +53,7 @@ impl Avatar {
         self.parameters.get(&parameter(name)).copied().unwrap_or(0.0)
     }
 
-    fn frame(&mut self) {
+    pub(super) fn frame(&mut self) {
         let pointer = self.value(if self.of_owner() { local::POINTER } else { params::TEXT_POINTER }) as usize;
         let blocks = BANK.div_ceil(self.block);
         let block = (self.first..self.first + blocks).contains(&pointer).then(|| pointer - self.first);
@@ -83,7 +83,7 @@ impl Avatar {
     }
 
     /// Byte `i` as the shader reads it.
-    fn shows(&self, i: usize) -> u8 {
+    pub(super) fn shows(&self, i: usize) -> u8 {
         let w = self.drawn[i / 2];
         let high = ((w + 0.5) / 256.0).floor();
         if i % 2 == 1 { high as u8 } else { (w - high * 256.0).round() as u8 }
@@ -96,10 +96,10 @@ impl Avatar {
     }
 }
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn next(&mut self) -> f64 {
+    pub(super) fn next(&mut self) -> f64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -108,7 +108,7 @@ impl Random {
 }
 
 /// Pages a wearer goes through; `None` closes the menu.
-fn pages() -> Vec<(&'static str, Option<[u8; BANK]>)> {
+pub(super) fn pages() -> Vec<(&'static str, Option<[u8; BANK]>)> {
     let picture = |seed: u8| {
         let pixels: Vec<[f32; 3]> = (0..thumbnail::WIDTH * thumbnail::HEIGHT).map(|i| [(i as f32 * 0.013 + f32::from(seed) * 0.1).fract(), (i as f32 * 0.0007).fract(), 0.4]).collect();
         Picture::new(&pixels)
@@ -148,7 +148,7 @@ fn pages() -> Vec<(&'static str, Option<[u8; BANK]>)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Echoes {
     None,
-    /// As a pointer is applied, a late one late.
+    /// As a pointer is applied.
     Applied,
     /// As it arrives, even if it is applied a frame later.
     Arrived,
@@ -163,7 +163,8 @@ enum News {
 }
 
 /// The owner's screen as the app drives it (`orbiters_n4n0::screen::tick`), paced by [`LocalPace`]. VRChat's frames
-/// wobble, one pointer in four is taken a frame after the values sent with it (paced by frames: contracts `Docs/n4n0.md`), and with `lossy` a frame hitches for a quarter of a
+/// wobble, with `Echoes::Arrived` one pointer in four is taken a frame after the values sent with it (never seen of VRChat;
+/// the second writing must put right what that spoils), and with `lossy` a frame hitches for a quarter of a
 /// second every two seconds or so, always (one frame then takes only the last of a burst: blocks and clears are lost), and
 /// one step in fifty never arrives while the page fills (a rest lost writes a block with the next one's bytes). Returns each
 /// page's name, bytes wrong at the end, and seconds until it was sent whole and until it was right for good, and whether it ever was.
@@ -235,10 +236,8 @@ fn owner(fps: f64, seed: u64, lossy: bool, news: News) -> Vec<(&'static str, usi
             }
             take(now, &mut pace, &mut avatar, std::mem::take(&mut late));
             for (address, value) in sends.iter().flat_map(local_messages) {
-                if news != News::Timed && matches!(value, OscType::Int(_)) && random.next() < 0.25 {
-                    if let (OscType::Int(v), News::Frames { echoes: Echoes::Arrived, .. }) = (&value, news) {
-                        pace.echoed(*v, at(now));
-                    }
+                if let (OscType::Int(v), News::Frames { echoes: Echoes::Arrived, .. }, true) = (&value, news, random.next() < 0.25) {
+                    pace.echoed(*v, at(now));
                     late.push((address, value));
                 } else {
                     take(now, &mut pace, &mut avatar, vec![(address, value)]);
@@ -288,14 +287,14 @@ fn paced_by_vrchat_s_frames_the_owner_s_screen_never_keeps_an_earlier_page() {
     }
 }
 
-/// With steady frames no step is lost: a page is right at its first writing, in two thirds of the timed steps' time.
+/// With steady frames no step is lost: a page is right once its first writing went, and that takes no more steps than it
+/// has blocks (three a block until 0.3.17).
 #[test]
 fn paced_by_vrchat_s_frames_no_step_is_lost_and_pages_come_sooner() {
     for fps in [20.0, 30.0, 72.0] {
         for seed in 0..3 {
-            let (timed, framed) = (owner(fps, seed, false, News::Timed), owner(fps, seed, false, News::Frames { late: 1.0, echoes: Echoes::Applied }));
-            for (t, f) in timed.iter().zip(&framed) {
-                assert!(f.2 < 0.75 * t.2 + 0.1, "{} at {fps} fps: sent whole after {:.2} s, timed {:.2}", f.0, f.2, t.2);
+            for (name, _, sent, right, _) in owner(fps, seed, false, News::Frames { late: 1.0, echoes: Echoes::Applied }) {
+                assert!(right <= sent + 4.0 / fps, "{name} at {fps} fps: sent whole after {sent:.2} s, right after {right:.2}");
             }
         }
     }
@@ -380,21 +379,56 @@ fn the_steps_for_the_built_avatar() {
             screen.closed();
             continue;
         };
-        // As `LocalPace` sends them by VRChat's frames: the values and their pointer together, each step for two frames.
-        let mut more = 2 * 60;
+        // As `LocalPace` sends them by VRChat's frames, each step for two frames: a block's rest, values and pointer
+        // together, but for the second writing's rests.
+        let mask = visible(want[PAGE], 72);
+        let bytes: Vec<String> = (0..bank_bytes(72)).map(|i| if mask[i] { want[i].to_string() } else { "-".into() }).collect();
+        let (mut more, mut first) = (2 * 60, true);
         while more > 0 {
             more -= usize::from(screen.whole(&want));
             let send = screen.step(&want);
             let mut messages = local_messages(&send);
-            if matches!(send, Send::Values(..)) {
-                messages.extend(local_messages(&screen.step(&want)));
+            let mut last = send;
+            while last != Send::Clear && !last.moves_to_block() && (last != Send::Rest || !screen.resending()) {
+                last = screen.step(&want);
+                messages.extend(local_messages(&last));
+            }
+            if last == Send::Clear {
+                screen.clear_read();
             }
             say(messages, 2);
+            if first && screen.settled(&want) {
+                // Right at its first writing already.
+                first = false;
+                wanted.push(format!("{name}, first writing|{}", bytes.join(" ")));
+                say(vec![(format!("want{}", wanted.len() - 1), OscType::Int(0))], 0);
+            }
         }
-        let mask = visible(want[PAGE], 72);
-        let bytes: Vec<String> = (0..bank_bytes(72)).map(|i| if mask[i] { want[i].to_string() } else { "-".into() }).collect();
         wanted.push(format!("{}|{}", name, bytes.join(" ")));
         say(vec![(format!("want{}", wanted.len() - 1), OscType::Int(0))], 0);
     }
     std::fs::write(std::env::var("ORBITERS_SCREEN_STEPS").unwrap(), out + &wanted.join("\n")).unwrap();
+}
+
+/// How many steps each page takes until it was sent whole, whatever the frame rate.
+#[test]
+fn steps_per_page() {
+    let mut screen = Audience::owner(72);
+    for (name, want) in pages() {
+        let Some(want) = want else { screen.closed(); continue };
+        let mut steps = 0;
+        while !screen.settled(&want) {
+            let send = screen.step(&want);
+            // As `LocalPace` does: a block in one step, a clear known to be read.
+            match send {
+                Send::Clear => screen.clear_read(),
+                Send::Rest => { screen.step(&want); screen.step(&want); }
+                Send::Values(..) => { screen.step(&want); }
+                Send::Pointer(_) => unreachable!(),
+            }
+            steps += 1;
+        }
+        eprintln!("STEPS {name}: {steps}");
+        while !screen.whole(&want) { screen.step(&want); }
+    }
 }

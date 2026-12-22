@@ -11,7 +11,37 @@ const CHUNK: Duration = Duration::from_secs(10);
 /// The compositor keeps the last frames: reading 64 of them five times a second misses none below 320 Hz.
 const POLL: Duration = Duration::from_millis(200);
 
+/// How long VRChat's frames were: from one's start to the next's in SteamVR's records, over [`FrameLengths::ACROSS`] frames, a
+/// start being put on one of the headset's own frames. SteamVR's "client frame interval" says something else: 15.1 ms at
+/// 33.5 frames a second, 6.7 ms at 44 (recorded 2026-12-21).
+#[derive(Default)]
+struct FrameLengths {
+    starts: std::collections::VecDeque<(u32, f64)>,
+    lengths_ms: Vec<f32>,
+}
+
+impl FrameLengths {
+    const ACROSS: usize = 5;
+
+    /// Frame `index` started at `start` (seconds, SteamVR's clock): each frame once, oldest first.
+    fn started(&mut self, index: u32, start: f64) {
+        if self.starts.back().is_some_and(|&(last, at)| index <= last || start - at > 2.0) {
+            self.starts.clear();
+        }
+        self.starts.push_back((index, start));
+        if self.starts.len() > Self::ACROSS {
+            let (first, at) = self.starts.pop_front().unwrap();
+            // (A record missed is a frame all the same.)
+            let ms = (start - at) * 1000.0 / f64::from(index - first);
+            if ms > 0.5 {
+                self.lengths_ms.push(ms as f32);
+            }
+        }
+    }
+}
+
 pub struct FrameSampler {
+    lengths: FrameLengths,
     last_frame: Option<u32>,
     /// The FPS booster's frames since the last turn, and the last one it was given.
     fresh: Vec<orbiters_booster::frames::Frame>,
@@ -29,6 +59,7 @@ pub struct FrameSampler {
 impl FrameSampler {
     pub fn new(steamvr: &vr::Client) -> Self {
         Self {
+            lengths: FrameLengths::default(),
             last_frame: None,
             fresh: Vec::new(),
             fresh_through: None,
@@ -82,10 +113,15 @@ impl FrameSampler {
         if vrchat_scene {
             for t in &timings[..n] {
                 let new = self.last_frame.is_none_or(|last| t.frame_index > last);
+                if new && self.lengths.starts.back().is_none_or(|s| s.0 != t.frame_index) {
+                    self.lengths.started(t.frame_index, t.system_time_s);
+                }
                 if new && t.client_frame_interval_ms > 0.5 && t.client_frame_interval_ms < 2000.0 {
                     self.intervals.push(t.client_frame_interval_ms);
                 }
             }
+        } else {
+            self.lengths.starts.clear();
         }
         if newest.is_some() {
             self.last_frame = newest;
@@ -98,6 +134,7 @@ impl FrameSampler {
             return None;
         }
         Some(FrameChunk {
+            lengths_ms: std::mem::take(&mut self.lengths.lengths_ms),
             intervals_ms: std::mem::take(&mut self.intervals),
             refresh_hz: self.refresh_hz,
             headset: self.headset.clone(),
@@ -114,4 +151,46 @@ fn adapter_name(steamvr: &vr::Client) -> Option<String> {
 #[cfg(not(windows))]
 fn adapter_name(_: &vr::Client) -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frames SteamVR recorded of VRChat (the VR sandbox, 2026-12-21), their starts in seconds: at 33.5 frames a second,
+    /// where its "client frame interval" read 15.1 ms, and at 44, where it read 6.7.
+    const AT_33: [f64; 36] = [0.0, 0.0329, 0.052, 0.0808, 0.1209, 0.1551, 0.1702, 0.1976, 0.2321, 0.2711, 0.287, 0.3181, 0.3489, 0.3809, 0.4126, 0.4404, 0.482, 0.5115, 0.5376, 0.5654, 0.5982, 0.6129, 0.6531, 0.667, 0.6948, 0.7401, 0.7704, 0.7876, 0.8293, 0.8571, 0.8987, 0.9149, 0.9404, 0.9713, 0.9992, 1.0316];
+    const AT_44: [f64; 36] = [0.0, 0.0176, 0.0299, 0.0556, 0.0877, 0.114, 0.1389, 0.1528, 0.169, 0.1944, 0.2222, 0.25, 0.2639, 0.2917, 0.3194, 0.3333, 0.3611, 0.3783, 0.4028, 0.4306, 0.4498, 0.4722, 0.4861, 0.5139, 0.5282, 0.5417, 0.5833, 0.6111, 0.6389, 0.6667, 0.6945, 0.7222, 0.7361, 0.7778, 0.7917, 0.8194];
+
+    fn lengths(starts: &[f64]) -> (f32, f32) {
+        let mut l = FrameLengths::default();
+        for (i, start) in starts.iter().enumerate() {
+            l.started(100 + i as u32, 500.0 + start);
+        }
+        let mut v = l.lengths_ms;
+        v.sort_by(f32::total_cmp);
+        (v[v.len() / 2], v[v.len() * 9 / 10])
+    }
+
+    #[test]
+    fn a_frame_s_length_is_from_start_to_start() {
+        let ((usual, slow), (usual_44, slow_44)) = (lengths(&AT_33), lengths(&AT_44));
+        assert!((28.0..31.5).contains(&usual) && slow < 34.0, "33.5 fps: {usual} {slow}");
+        assert!((21.0..25.0).contains(&usual_44) && slow_44 < 28.0, "44 fps: {usual_44} {slow_44}");
+        // What the owner's screen makes of it: two frames, where it made less than one and a half of them.
+        let mut pace = orbiters_n4n0_core::menu::screen::LocalPace::new(Instant::now());
+        pace.frames(&[slow; 30]);
+        assert!((0.058..0.07).contains(&pace.local_step().as_secs_f32()), "{:?}", pace.local_step());
+    }
+
+    #[test]
+    fn a_missed_record_and_a_time_out_of_the_scene_are_no_long_frames() {
+        let mut l = FrameLengths::default();
+        for i in (0..30u32).filter(|i| i % 7 != 3) {
+            l.started(i, f64::from(i) * 0.02);
+        }
+        l.started(1000, 60.0);
+        assert!(l.lengths_ms.len() > 15 && l.lengths_ms.iter().all(|ms| (ms - 20.0).abs() < 0.1), "{:?}", l.lengths_ms);
+        assert_eq!(l.starts.len(), 1);
+    }
 }

@@ -828,7 +828,10 @@ pub use orbiters_n4n0::status::{
 /// VRChat's frames the SteamVR overlay saw, about ten seconds of them (contracts `Docs/world-performance.md`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameChunk {
-    /// Time between VRChat's frames, oldest first.
+    /// How long VRChat's frames were (from start to start), oldest first: what N4N0's screen on the avatar goes by.
+    #[serde(default)]
+    pub lengths_ms: Vec<f32>,
+    /// SteamVR's client frame intervals, oldest first.
     pub intervals_ms: Vec<f32>,
     pub refresh_hz: Option<f32>,
     /// The headset's model (SteamVR's model number).

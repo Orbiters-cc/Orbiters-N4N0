@@ -15,8 +15,8 @@ pub const LOCAL_IDLE: Duration = Duration::from_millis(250);
 /// or once. The frames cover a hitch, the time covers a step that arrived just before one was told.
 const FRAMES: u64 = 2;
 const FRAMES_LONG: f32 = 1.5;
-/// VRChat may take a pointer a frame later than the values beside it (contracts `Docs/n4n0.md`), so the frames count from
-/// its echo of the step's pointer. Where it echoes nothing, a step stays a frame longer instead.
+/// The frames count from VRChat's echo of the step's pointer, which says it arrived. Where it echoes nothing, a step stays a
+/// frame longer instead.
 const FRAMES_UNHEARD: u64 = 3;
 /// The page's second writing, which repairs what the first lost and shows nothing new, stays this much longer: a pointer
 /// applied a frame after its echo is still read.
@@ -24,7 +24,7 @@ const FRAMES_AGAIN: u64 = 1;
 /// A pointer not echoed after this many frames was lost: its step goes again, once.
 const FRAMES_LOST: u64 = 4;
 /// So many steps in a row without an echo: VRChat sends none.
-const MISSES: u8 = 3;
+pub(crate) const MISSES: u8 = 3;
 /// No frame heard of for this long: the steps are timed (VRChat's desktop mode, the overlay gone, a long loading).
 const SILENCE: Duration = Duration::from_secs(2);
 
@@ -33,9 +33,10 @@ const SILENCE: Duration = Duration::from_secs(2);
 /// VRChat's OSC echoes: it sends those back outside its frames, up to nineteen steps' within one of them (2026-12-22). An echo
 /// only says that the step arrived: the frames that count are those after it, so it never makes a step go sooner.
 ///
-/// Paced by frames a block takes two steps, the pointer at rest, then its values and the pointer together (values first;
-/// should a frame fall between them, it reads new values under a pointer at rest): four frames. Timed, it takes
-/// three steps two measured frames apart: six.
+/// A block goes in one step: the pointer to rest, its values and the pointer to it, in that order. Wherever a frame falls
+/// among them it reads new values under a pointer at rest or the block whole, and once they all arrived the block whole.
+/// (The avatar takes the pointer and its values one update late together: contracts `Docs/n4n0.md`, Screen.) Only the page's second writing, which
+/// repairs, takes the careful way: the rest a step of its own, so that even a pointer applied late writes no other block.
 pub struct LocalPace {
     /// The slowest tenth of VRChat's frame intervals, in milliseconds, as the overlay measured them.
     frame_ms: Option<f32>,
@@ -85,6 +86,13 @@ impl Send {
     }
 }
 
+/// When something the frames must read went, or arrived: the frames drawn by then, and the time.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    drawn: u64,
+    at: Instant,
+}
+
 struct Sent {
     sends: Vec<Send>,
     pointer: i32,
@@ -97,10 +105,11 @@ impl LocalPace {
         Self { frame_ms: None, drawn: 0, last: None, drawn_at_step: 0, step_at: now, lengths: [Duration::ZERO; 8], sent: None, repair: false, misses: 0, next_local: now, whole: false, idle_until: now, counts: PaceCounts::default() }
     }
 
-    /// VRChat's frame intervals as the SteamVR overlay measured them (milliseconds between frames): the slowest tenth paces
+    /// How long VRChat's frames were, as the SteamVR overlay measured them (milliseconds from one's start to the next's, never
+    /// SteamVR's own "client frame interval", which reads 15 ms at 33 fps): the slowest tenth paces
     /// the timed steps.
-    pub fn frames(&mut self, intervals_ms: &[f32]) {
-        let mut sorted: Vec<f32> = intervals_ms.iter().copied().filter(|v| v.is_finite() && *v > 0.0).collect();
+    pub fn frames(&mut self, lengths_ms: &[f32]) {
+        let mut sorted: Vec<f32> = lengths_ms.iter().copied().filter(|v| v.is_finite() && *v > 0.0).collect();
         if sorted.len() < 10 {
             return;
         }
@@ -147,9 +156,29 @@ impl LocalPace {
 
     /// The usual frame, `FRAMES_LONG` of it after the step.
     fn long_enough(&self) -> Instant {
+        self.step_at + self.usual_frame().mul_f32(FRAMES_LONG)
+    }
+
+    fn usual_frame(&self) -> Duration {
         let mut lengths = self.lengths;
         lengths.sort_unstable();
-        self.step_at + lengths[lengths.len() / 2].mul_f32(FRAMES_LONG)
+        lengths[lengths.len() / 2]
+    }
+
+    /// The frames drawn so far, for what else has to be read by them (the full pictures' chunks).
+    pub fn mark(&self, now: Instant) -> Mark {
+        Mark { drawn: self.drawn, at: now }
+    }
+
+    /// When what went (`heard`: arrived) at `mark` was surely read, given the frames drawn so far; `None` while too few were.
+    pub fn read_since(&self, mark: Mark, heard: bool, echoes: bool) -> Option<Instant> {
+        let frames = if heard { FRAMES } else if echoes { FRAMES_LOST } else { FRAMES_UNHEARD };
+        (self.drawn >= mark.drawn + frames).then(|| mark.at + self.usual_frame().mul_f32(FRAMES_LONG))
+    }
+
+    /// Until when no frame heard of means that none will be.
+    pub fn silent_at(&self) -> Option<Instant> {
+        self.last.map(|(_, heard)| heard + SILENCE)
     }
 
     fn enough_frames(&self) -> bool {
@@ -187,13 +216,19 @@ impl LocalPace {
                 }
             }
         }
-        self.sent = None;
+        // The clear arrived and was read: what the memory drew is gone, no blank need say so.
+        if self.sent.take().is_some_and(|sent| framed && sent.heard && sent.pointer == LOCAL_CLEAR) {
+            owner.clear_read();
+        }
         self.whole = owner.whole(want);
         if self.whole && now < self.idle_until {
             return Vec::new();
         }
         let mut sends = vec![owner.step(want)];
-        if framed && matches!(sends[0], Send::Values(..)) {
+        if sends[0] == Send::Rest && !owner.resending() {
+            sends.push(owner.step(want));
+        }
+        if matches!(sends.last(), Some(Send::Values(..))) && (framed || !owner.resending()) {
             sends.push(owner.step(want));
         }
         if sends.iter().any(Send::moves_to_block) && owner.resending() {
@@ -264,12 +299,22 @@ mod tests {
         assert!(!pace.drew(116, ms(320)));
         pace.echoed(1, ms(321));
         assert!(!pace.drew(117, ms(340)) && pace.drew(118, ms(360)));
-        assert_eq!(pace.turn(ms(360), &mut owner, &want), vec![Send::Rest]);
-        assert_eq!((pace.counts.steps, pace.counts.framed, pace.counts.again), (3, 3, 1));
+        // The next block: the rest, its values and its pointer in one go.
+        let next = pace.turn(ms(360), &mut owner, &want);
+        assert!(matches!(next.as_slice(), [Send::Rest, Send::Values(1, _), Send::Pointer(1)]), "{next:?}");
+        pace.echoed(2, ms(361));
+        assert!(!pace.drew(119, ms(380)) && pace.drew(120, ms(400)));
+        // The page's second writing, the careful way: the rest is a step of its own.
+        while owner.doubtful(1).is_some() || owner.mid_block() {
+            owner.step(&want);
+        }
+        assert!(owner.settled(&want));
+        assert_eq!(pace.turn(ms(400), &mut owner, &want), vec![Send::Rest]);
+        assert_eq!((pace.counts.steps, pace.counts.framed, pace.counts.again), (4, 4, 1));
         // No frame heard of any more: timed steps, one send each.
-        assert_eq!(pace.due(ms(361)), ms(360) + SILENCE);
-        assert!(pace.ready(ms(360) + SILENCE));
-        assert!(matches!(pace.turn(ms(360) + SILENCE, &mut owner, &want).as_slice(), [Send::Values(..)]));
+        assert_eq!(pace.due(ms(401)), ms(400) + SILENCE);
+        assert!(pace.ready(ms(400) + SILENCE));
+        assert!(matches!(pace.turn(ms(400) + SILENCE, &mut owner, &want).as_slice(), [Send::Values(..)]));
     }
 
     #[test]

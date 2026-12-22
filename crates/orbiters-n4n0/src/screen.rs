@@ -317,7 +317,9 @@ pub(crate) struct ScreenRuntime {
     picture_everyone: Option<Synced>,
     picture_turns: u8,
     picture_send: Option<bool>,
-    picture_next: Instant,
+    picture_pace: full::OwnerPace,
+    /// A repair round went since the pictures wanted last changed.
+    picture_repaired: bool,
     picture_repair: Option<Instant>,
     /// Testing: the screen shows the full pictures' diagnostics (its flags' bit 3), here and to everyone.
     pub(crate) pictures_diagnostics: bool,
@@ -445,7 +447,8 @@ impl Default for ScreenRuntime {
             picture_everyone: None,
             picture_turns: 0,
             picture_send: None,
-            picture_next: now,
+            picture_pace: full::OwnerPace::new(now),
+            picture_repaired: false,
             picture_repair: None,
             pictures_diagnostics: false,
             picture_logged: Vec::new(),
@@ -597,6 +600,7 @@ impl ScreenRuntime {
     /// whether it is open.
     pub(crate) fn lost(&mut self) {
         self.picture_owner.forget();
+        self.picture_pace.forget();
         if let Some(everyone) = self.picture_everyone.as_mut() {
             everyone.forget();
         }
@@ -684,11 +688,6 @@ impl ScreenRuntime {
         (on != self.menu_shown(now)).then_some(on)
     }
 
-    /// The owner's timed step: two of VRChat's frames, as measured (the full pictures' chunks go this far apart).
-    fn local_step(&self) -> Duration {
-        self.pace.local_step()
-    }
-
     /// When the screen next has something to do (for the N4N0 thread's sleep).
     pub(crate) fn next_due(&self, now: Instant) -> Option<Instant> {
         let mut due: Option<Instant> = None;
@@ -716,7 +715,7 @@ impl ScreenRuntime {
         }
         // The owner's picture chunks, a local step apart; the bridge off after the last; a round again later.
         if self.picture_owner.wants() || self.picture_send == Some(true) {
-            at(self.picture_next.max(now));
+            at(self.picture_pace.due(&self.pace, now).max(now));
         }
         if let Some(t) = self.picture_repair {
             at(t);
@@ -1243,6 +1242,7 @@ impl ScreenRuntime {
     /// picture pointers.
     fn reset_pictures(&mut self) {
         self.picture_owner = Lane::local();
+        self.picture_pace.forget();
         self.picture_everyone = self.sync.filter(|&n| self.full_pictures && orbiters_contracts::n4n0::picture::chunk::reaches_everyone(n, self.thumbnail)).map(Synced::new);
         self.picture_send = None;
         self.picture_repair = None;
@@ -1282,7 +1282,7 @@ impl ScreenRuntime {
         out
     }
 
-    /// The owner's picture lane at `now`: what the slots should hold, then a chunk a local step while one is due, the bridge
+    /// The owner's picture lane at `now`: what the slots should hold, then a chunk each time VRChat read the last, the bridge
     /// on meanwhile (`N4N0/Picture/Send`), off once every chunk went its rounds; a round again every so often.
     fn picture_owner_step(&mut self, now: Instant, out: &mut Vec<Message>) {
         if !self.full_pictures {
@@ -1296,6 +1296,7 @@ impl ScreenRuntime {
                 if self.picture_everyone.is_some() { "on" } else { "off (the text channel cannot reach the picture pointers)" } // i18n: not shown
             ));
             self.picture_logged = summary;
+            self.picture_repaired = false;
         }
         if self.picture_log_at.is_none_or(|t| now >= t) {
             if self.picture_sent != [0; 2] {
@@ -1314,26 +1315,26 @@ impl ScreenRuntime {
             self.picture_owner.again();
             self.picture_repair = None;
         }
-        let wants = self.picture_owner.wants();
-        if wants && now >= self.picture_next {
+        let due = now >= self.picture_pace.due(&self.pace, now);
+        let next = if due { self.picture_pace.turn(now, &self.pace, &mut self.picture_owner) } else { None };
+        if let Some(chunk) = next {
             if self.picture_send != Some(true) {
                 self.picture_send = Some(true);
                 picture_log("N4N0/Picture/Send on"); // i18n: not shown
                 out.push(full::local_send(true));
             }
-            if let Some(chunk) = self.picture_owner.next_chunk() {
-                self.picture_sent[0] += 1;
-                out.extend(full::local_messages(&chunk));
-            }
-            self.picture_next = now + self.local_step();
-        } else if !wants && now >= self.picture_next {
+            self.picture_sent[0] += 1;
+            out.extend(full::local_messages(&chunk));
+        } else if due {
             if self.picture_send != Some(false) {
                 self.picture_send = Some(false);
-                picture_log("N4N0/Picture/Send off (every chunk went its rounds)"); // i18n: not shown
+                let c = std::mem::take(&mut self.picture_pace.counts);
+                picture_log(&format!("N4N0/Picture/Send off: {} chunks, {} known to be read, {} lost and sent again", c.sent, c.read, c.lost)); // i18n: not shown
                 out.push(full::local_send(false));
             }
             if !wanted.is_empty() && self.picture_repair.is_none() {
-                self.picture_repair = Some(now + full::LOCAL_REPAIR);
+                let first = !std::mem::replace(&mut self.picture_repaired, true);
+                self.picture_repair = Some(now + if first { full::LOCAL_FIRST_REPAIR } else { full::LOCAL_REPAIR });
             }
         }
     }
@@ -2156,10 +2157,10 @@ impl N4n0 {
         true
     }
 
-    /// VRChat's frame times as the SteamVR overlay measured them (milliseconds between frames): the slowest tenth of them
+    /// VRChat's frame times as the SteamVR overlay measured them (milliseconds from one's start to the next's): the slowest tenth of them
     /// paces the owner's steps, two frames apart, while the frames themselves are not heard of (`LocalPace`).
-    pub fn frames(&self, intervals_ms: &[f32]) {
-        self.n4n0.locked().screen.pace.frames(intervals_ms);
+    pub fn frames(&self, lengths_ms: &[f32]) {
+        self.n4n0.locked().screen.pace.frames(lengths_ms);
     }
 
     /// VRChat drew frame `index` (SteamVR's number for it), as the overlay saw while the menu shows on the avatar: the
@@ -2167,13 +2168,24 @@ impl N4n0 {
     pub fn frame_drawn(&self, index: u32) {
         crate::screen_trace::line('f', index.into());
         let mut rt = self.n4n0.locked();
-        if rt.screen.pace.drew(index, Instant::now()) && rt.screen.menu.open {
+        let now = Instant::now();
+        let (step, s) = (rt.screen.pace.drew(index, now), &rt.screen);
+        // (A chunk's time may still have to pass: its turn is due then.)
+        if step && s.menu.open || s.picture_pace.waits() && s.picture_pace.due(&s.pace, now) <= now + Duration::from_millis(30) {
             rt.wake();
         }
     }
 
-    /// VRChat's echo of the owner's screen pointer. Returns whether `name` was it.
+    /// VRChat's echo of the owner's screen pointer or of a full picture's value. Returns whether `name` was one.
     pub(crate) fn screen_echo(&self, name: &str, value: &OscValue) -> bool {
+        if let Some(i) = name.strip_prefix(params::PICTURE_VALUE_PREFIX) {
+            if let (Ok(i), OscValue::Float(v)) = (i.parse(), value) {
+                let (mut rt, now) = (self.n4n0.locked(), Instant::now());
+                let s = &mut rt.screen;
+                s.picture_pace.echoed(i, *v, &s.pace, now);
+            }
+            return true;
+        }
         if name != screen::local::POINTER {
             return false;
         }

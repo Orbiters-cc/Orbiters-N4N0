@@ -589,8 +589,7 @@ impl Core {
         }
         for id in &inconclusive {
             if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == *id) {
-                t.first_failed_check = None;
-                t.inconclusive(now,geometry::origin(&look.pair.views[0].eye));
+                t.found_empty(now,geometry::origin(&look.pair.views[0].eye));
             }
         }
         for (id, last_seen, in_view, sightings, misses, peeks, view) in shown_before {
@@ -1623,6 +1622,24 @@ mod tests {
         assert_eq!(core.after_look(1.6, gaze(0.0), Default::default()).quads.len(), 1);
         core.tracker.update(2.4, vec![], &|_| Seen::Covered { changed: true });
         assert!(core.after_look(2.4, gaze(0.0), Default::default()).quads.is_empty());
+    }
+
+    /// A message in the world, read from two directions for a moment and then gone: three looks under its label without a word
+    /// and it goes as soon as a notice does; after two it still has the time any line has.
+    #[test]
+    fn a_message_whose_place_is_found_empty_three_times_goes_as_a_notice_does() {
+        for (looks, stays) in [(2, true), (3, false)] {
+            let mut core = Core::new(None, Box::new(Echo), Reader { target: "fr".into(), reads: vec![] });
+            core.tracker.world_reads = true;
+            known_world(&mut core, "Round over", "Manche terminée".into());
+            for at in [0.0, 1.7] { core.tracker.update(at, vec![line("Round over", 0.0)], &|_| Seen::Open); }
+            core.tracker.tracks[0].on_world = true;
+            for k in 0..looks { core.tracker.tracks[0].found_empty(8.0 + 1.7 * k as f64, [0.0; 3]); }
+            core.tracker.expire(13.0);
+            assert_eq!(core.tracker.tracks.len(), 1, "never sooner than a notice");
+            core.tracker.expire(14.0);
+            assert_eq!(!core.tracker.tracks.is_empty(), stays, "{looks} looks");
+        }
     }
 
     /// Batch 1233: a sign's lines, read twice and under their own labels since, in front of a person who never keeps still

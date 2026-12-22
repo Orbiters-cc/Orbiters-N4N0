@@ -55,6 +55,8 @@ pub const SHORT_UNCONFIRMED_S: f64 = 12.0;
 pub const SHORT_URGENT_S: f64 = 6.0;
 /// Between two such checks of one row that could not see its words.
 const URGENT_RETRY_S: f64 = 1.5;
+/// So many of them in a row that find no words, and a line read for a moment only goes as a notice does.
+const EMPTY_OPENINGS: u8 = 3;
 /// The net: no line is kept, whatever kept it (covered, masked, at the edge, checks unproved), once its words have gone this
 /// long unread. A row restored by a read of its words keeps its identity ([`Tracker`]'s dormant rows).
 pub const UNCONFIRMED_MOST_S: f64 = 90.0;
@@ -217,6 +219,8 @@ pub struct Track {
     pub on_world: bool,
     /// When it was last out of sight ([`Seen::Away`]).
     pub away_at: f64,
+    /// Looks in a row under its hidden label that found no words, without a proof that they are gone.
+    pub empty_openings: u8,
 }
 
 impl Track {
@@ -263,8 +267,18 @@ impl Track {
     /// notice, [`UNCONFIRMED_MOST_S`] for any other.
     pub fn unconfirmed_too_long(&self, now: f64) -> bool {
         let unread = now - self.last_seen;
+        // A message in the world that went: read for a moment only, and its place looked at again and again without a word.
+        let went = self.short_lived() && self.empty_openings >= EMPTY_OPENINGS;
         // Nothing could look at it while it was out of sight: back in view, its words get the time to be looked at.
-        unread > if self.passing() { SHORT_UNCONFIRMED_S } else { UNCONFIRMED_MOST_S } && now - self.away_at > SHORT_URGENT_S
+        unread > if self.passing() || went { SHORT_UNCONFIRMED_S } else { UNCONFIRMED_MOST_S } && now - self.away_at > SHORT_URGENT_S
+    }
+
+    /// The words were looked for under the hidden label and not found, which does not yet prove them gone.
+    pub(crate) fn found_empty(&mut self, now: f64, eye: V3) {
+        self.first_failed_check = None;
+        self.empty_openings = self.empty_openings.saturating_add(1);
+        self.inconclusive(now, eye);
+        if self.short_lived() && self.empty_openings < EMPTY_OPENINGS { self.retry_after = now + URGENT_RETRY_S; }
     }
 
     pub(crate) fn new_check_view(&self, eye: V3) -> bool {
@@ -706,6 +720,7 @@ impl Tracker {
                     t.last_seen = now;
                     t.inconclusive_opening = None;
                     t.first_failed_check = None;
+                    t.empty_openings = 0;
                     t.retry_after = now;
                     t.retry_open = false;
                     t.in_view = now;
@@ -719,6 +734,7 @@ impl Tracker {
                     first_view: (s.placed.centre(), s.in_eye),
                     on_world: false,
                     away_at: f64::MIN,
+                    empty_openings: 0,
                     source_strokes: None,
                     mirror_delay_step: 0,
                     inconclusive_opening: None,

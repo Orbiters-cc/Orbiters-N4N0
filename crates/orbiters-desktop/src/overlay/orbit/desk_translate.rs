@@ -2998,6 +2998,7 @@ mod tests {
             first_view: ([0.0; 3], [0.0; 3]),
             on_world: false,
             away_at: f64::MIN,
+            empty_openings: 0,
             first_shown_at: None,
             last_seen: 0.0,
             in_view: 0.0,

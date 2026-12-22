@@ -214,6 +214,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         first_view: ([0.0; 3], [0.0; 3]),
         on_world: false,
         away_at: f64::MIN,
+        empty_openings: 0,
     };
     assert_eq!(pipeline::seen(&look, &track, &[]), Seen::Covered { changed: false });
     track.id = 2;
@@ -1612,7 +1613,7 @@ fn labels_stay_three_minutes_before_a_restless_head() {
     let signs: [&[&str]; 4] = [&["Entrance"], &["Mirror", "Chairs"], &["Pens", "Colliders", "Twilight", "Respawn Pickups"],
         &["Pens", "Colliders", "Chairs", "Pickups", "Respawn Pickups", "Twilight", "Rain", "Brushes", "Ambience", "Info"]];
     let mut failures = Vec::new();
-    for (labels, taken_at) in signs.iter().map(|s| (*s, None)).chain([(signs[0], Some(90.0)), (signs[0], Some(5.0))]) {
+    for (labels, taken_at) in [(signs[0], Some(5.0)), (signs[0], Some(90.0))].into_iter().chain(signs.iter().map(|s| (*s, None))) {
         let taken_away = taken_at.is_some();
         let texts: Vec<Text> = labels.iter().enumerate()
             .map(|(i, t)| Text { text: t.to_string(), at: [70.0 + 600.0 * (i / 5) as f32, 40.0 + 130.0 * (i % 5) as f32], size: 60.0, colour: [120, 180, 225] }).collect();

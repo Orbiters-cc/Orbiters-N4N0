@@ -28,18 +28,19 @@ struct Film {
     last: std::collections::HashMap<String, [f32; 2]>,
     largest: f32,
     ends: [f32; 2],
-    /// Frames so far: every third is kept, from the first to the last in one run.
+    /// Frames so far, each painted; every third is kept (`all`: each), from the first to the last in one run, and written at the end (writing
+    /// takes longer than a frame).
     count: usize,
-    out: PathBuf,
+    all: bool,
+    kept: Vec<(usize, egui::ColorImage)>,
 }
 
 impl Film {
     fn frame(&mut self, run: &mut Run<'_>, events: Vec<Event>) -> anyhow::Result<()> {
         let began = std::time::Instant::now();
         self.count += 1;
-        if let Some(image) = run.frame(events, self.count % 3 == 0)? {
-            save_png(&self.out.join(format!("film-{:04}.png", self.count)), &image)?;
-        }
+        let image = run.frame(events, true)?;
+        self.kept.extend(image.filter(|_| self.all || self.count % 3 == 0).map(|i| (self.count, i)));
         let now: std::collections::HashMap<_, _> = run.app.sessions_mut().gallery_mut().live_poses().into_iter().map(|(k, _, p, _)| (k, p)).collect();
         // (A card that comes in starts as its picture is; on the film's first frame, where it is.)
         let first = self.last.is_empty();
@@ -49,7 +50,7 @@ impl Film {
             self.ends = [self.ends[0].min(p[1]), self.ends[1].max(p[1])];
         }
         self.last = now;
-        std::thread::sleep(Duration::from_millis(16).saturating_sub(began.elapsed()));
+        std::thread::sleep(Duration::from_millis(17).saturating_sub(began.elapsed()));
         Ok(())
     }
 
@@ -64,7 +65,8 @@ fn wheel(by: f32) -> Event {
 
 /// A scroll down the page, the pointer across a card and off it, its capture opened, moved in and closed.
 fn film(run: &mut Run<'_>, out: &Path) -> anyhow::Result<()> {
-    let mut film = Film { out: out.to_owned(), ..Default::default() };
+    let mut film = Film::default();
+    run.stepped = Some(run.time());
     run.frame(vec![Event::PointerMoved(pos2(5.0, 700.0))], false)?;
     run.frame(vec![Event::PointerMoved(pos2(300.0, 5.0))], false)?;
     for _ in 0..90 {
@@ -97,18 +99,36 @@ fn film(run: &mut Run<'_>, out: &Path) -> anyhow::Result<()> {
     for _ in 1..60 {
         film.frame(run, Vec::new())?;
     }
-    run.until("the splats in the window", 60.0, |run| run.app.sessions_mut().gallery_mut().window().and_then(|d| d.view_mut()).is_some_and(|v| v.shows_inside()))?;
+    // (Painted meanwhile: the view is there once whole frames of it are.)
+    let since = run.time();
+    while !run.app.sessions_mut().gallery_mut().window().and_then(|d| d.view_mut()).is_some_and(|v| v.shows_inside()) {
+        anyhow::ensure!(run.time() - since < 60.0, "the splats never came in the window");
+        film.frame(run, Vec::new())?;
+    }
+    println!("[frame {}] the splats in the window {:.2} s after", film.count, run.time() - since);
     film.rest(run, 90)?;
     super::capture_actions::drag(run, pos2(run.size.x * 0.4, 300.0), pos2(run.size.x * 0.4 - 220.0, 360.0))?;
     film.rest(run, 40)?;
     let key = |pressed| Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    println!("[frame {}] closing", film.count + 1);
+    film.all = true;
     film.frame(run, vec![key(true)])?;
     for i in 1..50 {
         film.frame(run, if i == 1 { vec![key(false)] } else { Vec::new() })?;
+        if i < 24 {
+            if let Some(v) = run.app.sessions_mut().gallery_mut().window().and_then(|d| d.view_mut()) {
+                println!("[frame {}] {}", film.count, v.looks());
+            }
+        }
     }
+    film.all = false;
     film.rest(run, 60)?;
     film.frame(run, Vec::new())?;
     println!("[frame {}] opened and closed: {:.2} degrees at most from a frame to the next", film.count, film.largest.to_degrees());
+    for (n, image) in film.kept.drain(..) {
+        save_png(&out.join(format!("film-{n:04}.png")), &image)?;
+    }
+    run.stepped = None;
     anyhow::ensure!(film.largest.to_degrees() < 3.0, "a card's view jumped");
     let count = cards(run).count;
     film.rest(run, 90)?;
@@ -170,6 +190,8 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     let sessions = controller::list_sessions(&settings.sessions_dir);
     let mut snapshot = idle_snapshot(settings, &sessions);
     snapshot.steamvr.running = false;
+    // (With VRChat there the window's 3D view draws on the integrated GPU of a PC with both: ORBITERS_SHOT_PLAYING=0 for the graphics card's.)
+    snapshot.vrchat.running &= std::env::var("ORBITERS_SHOT_PLAYING").map_or(true, |v| v != "0");
     ctl.set_snapshot(snapshot.clone());
     let backend: Ctl = std::sync::Arc::new(crate::backend::Local::new(ctl.clone()));
     let mut handles = crate::gpu::Handles::of_offscreen(gpu);

@@ -4447,6 +4447,9 @@ struct Run<'a> {
     app: App,
     scale: f32,
     start: Instant,
+    /// The time its frames are told instead of the clock's, a 60th of a second on with each: a film's movements are then as the app's at 60 a
+    /// second, however long a frame takes to keep.
+    stepped: Option<f64>,
     /// A press of the last frame, let go of in this one.
     release: Option<Pos2>,
     /// Pause between frames (longer while a reconstruction trains).
@@ -4462,7 +4465,7 @@ impl<'a> Run<'a> {
         widgets::watch_controls();
         backend.attach(&ctx);
         let mut app = App::offline(backend);
-        Self { gpu: Some(gpu), cpu: None, ctx, app, scale, start: Instant::now(), release: None, pace: Duration::from_millis(16), size: vec2(1280.0, 820.0) }
+        Self { gpu: Some(gpu), cpu: None, ctx, app, scale, start: Instant::now(), stepped: None, release: None, pace: Duration::from_millis(16), size: vec2(1280.0, 820.0) }
     }
 
     /// A run painted on the CPU: no GPU, no 3D view.
@@ -4473,16 +4476,17 @@ impl<'a> Run<'a> {
         backend.attach(&ctx);
         let mut app = App::offline(backend);
         let painter = orbiters_ui::software::Software::new((1280.0 * scale).round() as u32, (820.0 * scale).round() as u32);
-        Run { gpu: None, cpu: Some(painter), ctx, app, scale, start: Instant::now(), release: None, pace: Duration::from_millis(16), size: vec2(1280.0, 820.0) }
+        Run { gpu: None, cpu: Some(painter), ctx, app, scale, start: Instant::now(), stepped: None, release: None, pace: Duration::from_millis(16), size: vec2(1280.0, 820.0) }
     }
 
     fn time(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
+        self.stepped.unwrap_or_else(|| self.start.elapsed().as_secs_f64())
     }
 
     /// One frame with `events` (and the release of last frame's press); its picture when `capture`.
     fn frame(&mut self, mut events: Vec<Event>, capture: bool) -> anyhow::Result<Option<egui::ColorImage>> {
         let t = self.time();
+        self.stepped = self.stepped.map(|t| t + 1.0 / 60.0);
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(t), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.scale), focused: Some(true), ..Default::default() });
         if let Some(p) = self.release.take() {

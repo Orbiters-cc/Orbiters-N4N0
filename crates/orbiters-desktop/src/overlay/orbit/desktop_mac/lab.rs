@@ -5,10 +5,14 @@
 //! - `desk <launcher's process> [<the engine's host folder>]` turns the overlay's loop over the window of that process's window server, with a keyboard read from its standard input: `press esc|r|option|1..9`,
 //!   `let go ...`, `button down|up`, `scroll` (a notch of the wheel), `fill instances <n>`, `sheet <name>` (a page of ours that scrolls), `trace`, `point <zone>` (the pointer over that part, while the keyboard is ours), `click`, `type <code>`, `say`, `cpu`, `quit`. Each change of what it
 //!   does, and each `say`, is a line of JSON on its standard output.
+//!   `translate on|off|camera on|camera off` turns translation as Settings and the camera's tile do; what it says of itself is said as it changes.
+//! - `signs` and `film`: translation over a room that turns (lab_translate.rs).
 //! - `picture <window> <process> <width> <height> <out.png>`: one look's picture of a window.
 
 #[path = "lab_hand.rs"]
 mod hand;
+#[path = "lab_translate.rs"]
+mod translate;
 
 use orbiters_core::locks::*;
 use super::super::panels::Sheet;
@@ -36,7 +40,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         ["frames", data, out, w, h] => frames(Path::new(data), Path::new(out), w.parse()?, h.parse()?),
         ["desk", launcher] => desk(launcher.parse()?, None),
         ["desk", launcher, host, ..] => desk(launcher.parse()?, Some(PathBuf::from(host))),
-        _ => bail!("--orbit-lab frames <testdata> <out> <width> <height> | desk <process> | hand <out>"), // i18n: not shown (a developer's command)
+        args if translate::run(args)? => Ok(()),
+        _ => bail!("--orbit-lab frames <testdata> <out> <width> <height> | desk <process> | hand <out> | signs <out> | film <width> <height>"), // i18n: not shown (a developer's command)
     }
 }
 
@@ -222,6 +227,9 @@ impl Backend for Stub {
     fn orbit_status(&self, status: crate::state::OrbitStatus) {
         self.say(format!("status {:?} {:?}", status.needs, status.note)); // i18n: not shown
     }
+    fn translate_status(&self, status: crate::state::TranslateStatus) {
+        self.say(format!("translate {:?} shown {} lines {} look {:?} first {:?}", status.state, status.shown, status.lines, status.look_ms, status.first_line)); // i18n: not shown
+    }
     fn typed(&self, key: orbiters_n4n0_core::menu::KeyInput) {
         self.say(format!("typed {key:?}")); // i18n: not shown
     }
@@ -384,6 +392,16 @@ fn desk(launcher: u32, host: Option<PathBuf>) -> anyhow::Result<()> {
                     snap.vrchat.running = true;
                     snap.settings.osc.enabled = true;
                     snap.osc.vrchat_silent = *is == "off";
+                }
+                // Translation's own recording of how it follows, as Settings starts it (two minutes, in this lab's logs).
+                ["translate", "record"] => println!("{}", serde_json::json!({ "record": std::fs::write(orbiters_core::paths::logs_dir().join(crate::translate_words::RECORD_FLAG), "").is_ok() })),
+                ["translate", rest @ ..] => {
+                    let mut view = stub.view.locked();
+                    let t = &mut Arc::make_mut(&mut view).settings.translate;
+                    match rest {
+                        ["camera", on] => t.camera = *on == "on",
+                        _ => t.turn(rest == ["on"]),
+                    }
                 }
                 ["scroll"] => keys.scrolls.set(keys.scrolls.get() + 1),
                 ["pick", how, rest] => {

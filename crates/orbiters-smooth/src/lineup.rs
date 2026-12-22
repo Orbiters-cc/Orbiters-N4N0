@@ -784,6 +784,49 @@ mod tests {
         assert!(l.follow().is_some() && off(&l, &truth().0) < 0.012);
     }
 
+    /// A person looks around: left and right and a little up and down, never tilting, slower than a hand draws.
+    /// `stops`: the headset's picture of itself is a new one only this often (seconds), as with a stream that struggles.
+    fn looks(seconds: f64, late: f64, stops: f64, dice: &mut Dice) -> (Vec<Seen>, Vec<Seen>) {
+        let sits = Rigid { q: exp([0.7, 0.0, 0.0]), t: [0.03, 0.12, 0.05] };
+        let (space, _) = truth();
+        let head = |t: f64| {
+            let t = if stops > 0.0 { (t / stops).floor() * stops } else { t };
+            Rigid {
+            q: quat_mul(exp([0.0, 0.7 * (0.9 * t).sin(), 0.0]), exp([0.45 * (1.4 * t).sin(), 0.0, 0.0])),
+            t: [0.05 * t.sin(), 1.65, 0.03 * (1.7 * t).sin()],
+            }
+        };
+        let mut rough = |r: Rigid, by: f64| Rigid { q: quat_mul(r.q, exp(std::array::from_fn(|_| (dice.next() - 0.5) * 3.4 * by * 2.0))), t: r.t.map(|x| x + (dice.next() - 0.5) * 3.4 * by) };
+        let mut out = (Vec::new(), Vec::new());
+        for i in 0..(seconds * 72.0) as usize {
+            let at = i as f64 / 72.0;
+            out.0.push(Seen { at, pose: head(at) });
+            out.1.push(Seen { at, pose: rough(space.inverse().then(&head(at - late).then(&sits)), 4e-4) });
+        }
+        out
+    }
+
+    #[test]
+    fn looking_around_is_enough_to_find_the_tracker_on_the_headset() {
+        let mut missed = false;
+        for (seed, late, stops) in [(51, 0.0, 0.0), (52, 0.015, 0.0), (53, 0.03, 0.0), (54, 0.015, 0.022), (55, 0.015, 0.035), (56, 0.015, 0.05), (57, 0.02, 0.1)] {
+            let mut l = LineUp::default();
+            l.start(0.0);
+            let start = play(&mut l, 0.0, 1, &drawn(16.0, 0.0, TURN, NOISE, &mut Dice(seed)), |_, _| {});
+            assert!(matches!(l.step(), Step::Lined { .. }));
+            l.set_follow(true);
+            let mut found = None;
+            play(&mut l, start + 0.5, 0, &looks(45.0, late, stops, &mut Dice(seed)), |l, now| {
+                if found.is_none() && matches!(l.follow(), Some(Follow::Steady { .. })) {
+                    found = Some(now - start);
+                }
+            });
+            println!("late {late} stops {stops}: found {found:?} {:?} {:?}", l.follow(), l.on_head);
+            missed |= !found.is_some_and(|t| t < 25.0);
+        }
+        assert!(!missed);
+    }
+
     #[test]
     fn a_tracker_that_sleeps_leaves_the_room_where_it_was() {
         let (mut l, start) = followed();

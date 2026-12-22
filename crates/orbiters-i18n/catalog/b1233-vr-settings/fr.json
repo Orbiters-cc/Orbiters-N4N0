@@ -1,4 +1,6 @@
 {
+  "The buttons are open on your computer's screen.": "Les boutons sont ouverts sur l'écran de ton ordinateur.",
+  "SteamVR didn't open them. Look in its settings, under Controllers.": "SteamVR ne les a pas ouverts. Cherche dans ses paramètres, sous Manettes.",
   "SteamVR isn't letting your space move": "SteamVR ne laisse pas ton espace bouger",
   "Run Room Setup in SteamVR, then try again.": "Lance la configuration de la pièce dans SteamVR, puis réessaie.",
   "Your space can't go any further": "Ton espace ne peut pas aller plus loin",

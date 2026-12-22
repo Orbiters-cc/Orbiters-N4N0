@@ -201,7 +201,8 @@ fn between(track: &[Seen], at: f64) -> Option<Rigid> {
 
 /// Turning speeds, a hundred a second from `from` on, 0 where they are not known.
 fn speeds(track: &[Seen], from: f64, count: usize) -> Vec<Option<f64>> {
-    const HALF: f64 = 0.02;
+    // Wide enough that a stream that comes in steps still turns evenly.
+    const HALF: f64 = 0.08;
     (0..count)
         .map(|i| {
             let at = from + i as f64 * 0.01;

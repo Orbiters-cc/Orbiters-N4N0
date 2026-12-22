@@ -3,13 +3,15 @@
 
 use super::{orbit, HomeShot, MenuPage, Page, Scenario};
 use crate::overlay::orbit::panels::{Facts, Sheet, SpaceFacts};
-use crate::vr_space::{Advice, Calibration, Follow, SpaceStatus, Stuck};
+use crate::vr_space::{Advice, Buttons, Calibration, Follow, SpaceStatus, Stuck};
 use std::path::Path;
 
+/// Asked for in the headset, they opened on the computer.
+const BUTTONS: &str = "b1233-vr-buttons";
 /// Pulled, and nothing moved.
 const STUCK: &str = "b1233-vr-stuck";
 
-const STATES: [(&str, Calibration, bool, bool); 17] = [
+const STATES: [(&str, Calibration, bool, bool); 18] = [
     ("b1233-vr-plain", Calibration::Absent, false, false),
     ("b1233-vr-plain-moved", Calibration::Absent, false, true),
     ("b1233-vr-start", Calibration::Ready, false, false),
@@ -26,11 +28,12 @@ const STATES: [(&str, Calibration, bool, bool); 17] = [
     ("b1233-vr-other", Calibration::OtherCalibrator, false, false),
     ("b1233-vr-failed", Calibration::Failed, false, false),
     (STUCK, Calibration::OneSystem, false, false),
+    (BUTTONS, Calibration::Lined { within_mm: 3 }, true, false),
     ("b1233-vr-off", Calibration::SteamVrOff, false, false),
 ];
 
 fn status(name: &str, calibration: &Calibration, undo: bool, moved: bool) -> SpaceStatus {
-    SpaceStatus { calibration: calibration.clone(), undo, moved: moved.then_some((1.4, 30.0)), stuck: (name == STUCK).then_some(Stuck::Refused) }
+    SpaceStatus { calibration: calibration.clone(), undo, moved: moved.then_some((1.4, 30.0)), stuck: (name == STUCK).then_some(Stuck::Refused), buttons: (name == BUTTONS).then_some(Buttons::OnDesktop) }
 }
 
 /// On, not used yet, in one state: what is said of the grip then.

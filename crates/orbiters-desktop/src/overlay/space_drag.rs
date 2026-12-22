@@ -20,8 +20,9 @@ use orbiters_openvr::Matrix34;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// Two presses this close are one gesture.
-const TWICE: Duration = Duration::from_millis(350);
+/// Two presses this close are one gesture: as Windows has it for a mouse. A squeeze is no quicker than a click, and one held
+/// longer than this (an object kept in VRChat) is never the first of two.
+const TWICE: Duration = Duration::from_millis(500);
 /// A hand moves this far before the room follows: a grip pressed twice by mistake moves nothing.
 const BEGINS_AT: f32 = 0.03;
 /// The same for a turn, in radians.
@@ -568,6 +569,18 @@ mod tests {
         assert_eq!(p.drag.moved_changed().map(|_| ()), Some(()));
     }
 
+    /// Squeezed twice at an unhurried hand's pace.
+    #[test]
+    fn a_slow_double_press_counts() {
+        let mut p = Person::new();
+        for down in [true, false, true] {
+            p.m.buttons[0].twice = down;
+            p.turns(20);
+        }
+        p.pull(0, [0.4, 0.0, 0.0]);
+        assert!(p.room.preview.is_some());
+    }
+
     #[test]
     fn a_single_press_and_a_still_double_press_move_nothing() {
         let mut p = Person::new();
@@ -590,7 +603,7 @@ mod tests {
         for _ in 0..3 {
             // Held for most of a second, let go for a moment, taken again.
             p.m.buttons[0].twice = true;
-            p.turns(40);
+            p.turns(50);
             p.pull(0, [0.3, 0.2, 0.0]);
             p.m.buttons[0].twice = false;
             p.turns(4);

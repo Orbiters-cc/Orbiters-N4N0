@@ -1,4 +1,6 @@
 {
+  "The buttons are open on your computer's screen.": "ボタン設定をパソコンの画面で開きました。",
+  "SteamVR didn't open them. Look in its settings, under Controllers.": "SteamVRで開けませんでした。SteamVRの設定の「コントローラー」から開いてください。",
   "SteamVR isn't letting your space move": "SteamVRが空間を動かせない状態です",
   "Run Room Setup in SteamVR, then try again.": "SteamVRでルームセットアップを行ってから、もう一度お試しください。",
   "Your space can't go any further": "これ以上は動かせません",

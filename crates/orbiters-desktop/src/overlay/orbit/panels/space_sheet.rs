@@ -201,13 +201,15 @@ fn drag(p: &Painter, card: Rect, facts: &Facts) {
     let y = title(p, card, vr_space::drag_words().0);
     let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
     let moved = facts.space.status.moved_words();
-    let y = match facts.space.status.stuck.filter(|_| facts.space.drag) {
-        Some(stuck) => {
+    let status = &facts.space.status;
+    let y = match (status.buttons, status.stuck.filter(|_| facts.space.drag)) {
+        (Some(buttons), _) => lines(p, pos2(x, y), buttons.words(), 17.0, weight::SEMIBOLD, look::label(), width, 2),
+        (None, Some(stuck)) => {
             let (what, how) = stuck.words();
             let y = lines(p, pos2(x, y), what, 17.0, weight::SEMIBOLD, theme::WARN, width, 2);
             lines(p, pos2(x, y), how, 17.0, weight::MEDIUM, look::muted(), width, 2)
         }
-        None => lines(p, pos2(x, y), moved.as_deref().unwrap_or(if facts.space.drag { vr_space::grip_words() } else { vr_space::drag_words().1 }), 17.0, weight::MEDIUM, if moved.is_some() { look::label() } else { look::muted() }, width, 2),
+        (None, None) => lines(p, pos2(x, y), moved.as_deref().unwrap_or(if facts.space.drag { vr_space::grip_words() } else { vr_space::drag_words().1 }), 17.0, weight::MEDIUM, if moved.is_some() { look::label() } else { look::muted() }, width, 2),
     };
     let foot = row(card, 0, &[1.0])[0].top();
     let half = (width - 12.0) / 2.0;

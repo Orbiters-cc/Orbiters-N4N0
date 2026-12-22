@@ -79,6 +79,28 @@ impl Stuck {
     }
 }
 
+/// Whether "Keep them lined up" is offered. Finding the tracker on the headset held in simulation and not in SteamVR with
+/// emulated devices (batch 1233): it is off, setting included, until it did.
+pub const KEEPS: bool = false;
+
+/// What became of asking for N4N0's bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Buttons {
+    /// In SteamVR's own window.
+    OnDesktop,
+    Refused,
+}
+
+impl Buttons {
+    pub fn words(self) -> &'static str {
+        match self {
+            Buttons::OnDesktop => tr("The buttons are open on your computer's screen."),
+            Buttons::Refused => tr("SteamVR didn't open them. Look in its settings, under Controllers."),
+        }
+    }
+}
+
 /// Everything VR settings shows that is not a setting.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -90,6 +112,8 @@ pub struct SpaceStatus {
     pub moved: Option<(f32, f32)>,
     /// The last pull moved nothing.
     pub stuck: Option<Stuck>,
+    /// Said for a while after they were asked for.
+    pub buttons: Option<Buttons>,
 }
 
 /// What a surface asks.
@@ -140,7 +164,7 @@ impl SpaceStatus {
         let again = if self.undo { Some((Ask::Calibrate, icons::ARROW_CLOCKWISE, tr("Calibrate again"))) } else { start(tr("Start calibrating")) };
         let cancel = Some((Ask::Cancel, icons::X, tr("Cancel")));
         let plain = |title, line: &str, art| View { title, line: line.to_string(), main: None, other: None, art, follow: false };
-        Some(match &self.calibration {
+        let view = match &self.calibration {
             Calibration::Absent => return None,
             Calibration::SteamVrOff => plain(tr("Start SteamVR first"), tr("Then turn on your headset and trackers."), Art::Resting),
             Calibration::OneSystem => plain(tr("Nothing to line up"), tr("Your headset, controllers and trackers already share the same space."), Art::Lined),
@@ -183,7 +207,8 @@ impl SpaceStatus {
                 };
                 View { main: again, other: undo, follow: true, ..plain(title, &line, art) }
             }
-        })
+        };
+        Some(View { follow: view.follow && KEEPS, ..view })
     }
 
     /// Something is being measured: the picture moves.
@@ -424,6 +449,13 @@ mod tests {
             assert_eq!(view.art == Art::BareHeadset, view.title == tr("Fix a tracker to your headset"));
             // And can be measured again as it is, without taking it off first.
             assert_eq!(view.main.map(|m| m.0), Some(Ask::Calibrate));
+        }
+    }
+
+    #[test]
+    fn what_is_not_proven_is_not_offered() {
+        for state in [Calibration::Ready, Calibration::Lined { within_mm: 3 }] {
+            assert_eq!(at(state).view().unwrap().follow, KEEPS);
         }
     }
 

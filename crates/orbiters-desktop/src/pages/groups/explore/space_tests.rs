@@ -134,8 +134,12 @@ fn a_press_chooses_the_group_it_is_on_and_comes_close_to_it() {
     assert!(Rect::from_min_size(Pos2::ZERO, stage.size()).shrink(30.0).contains(at.to_pos2()), "{at:?} in {stage:?}");
     assert!(!w.frame(Vec::new()), "still again");
     // On nothing: none is chosen, as in 2D.
-    let stage = w.explore().space.stage;
-    w.press(stage.min + vec2(12.0, 12.0));
+    let (stage, eye) = (w.explore().space.stage, c.eye(w.explore().space.stage.size()));
+    let s = w.explore().shown.as_ref().unwrap();
+    let balls: Vec<(Vec2, f32)> = (0..s.graph.nodes.len()).filter_map(|i| eye.see(s.pos3[i]).map(|(at, z)| (at, BALL * gx::radius(s.graph.nodes[i].weight, s.max) * eye.focal / z))).collect();
+    let spots = (0..40).flat_map(|y| (0..40).map(move |x| vec2(x as f32, y as f32) / 40.0 * stage.size() * 0.8 + vec2(12.0, 12.0)));
+    let empty = spots.into_iter().find(|at| balls.iter().all(|(b, r)| (*at - *b).length() > r + 8.0)).unwrap();
+    w.press(stage.min + empty);
     assert_eq!(w.explore().selected, None);
 }
 

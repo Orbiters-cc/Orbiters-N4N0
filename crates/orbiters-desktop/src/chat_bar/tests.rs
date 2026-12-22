@@ -1692,3 +1692,119 @@ fn the_bar_becomes_socials_n4n0_row_and_back() {
     w.settle();
     assert!(crate::chat_bar::docked(&w.ctx), "closed on Social: the bar becomes the row");
 }
+
+/// A window with the sample's friends, "Nova Sample" in a friends+ instance (their Select shows), signed in to VRChat.
+#[cfg(not(target_os = "macos"))]
+fn window_with_friends(width: f32) -> (Window, orbiters_core::launcher::Place) {
+    use orbiters_core::launcher::{InstanceAccess, Place, Presence, Source, Whereabouts};
+    let mut data = orbiters_core::launcher::sample();
+    let Source::SignedIn { user_id: me, name } = data.source.clone() else { panic!("the sample is signed in") };
+    let place = Place {
+        world_id: "wrld_00000000-0000-4000-8000-000000000a01".into(),
+        world_name: "Lantern Garden".into(),
+        world_picture: String::new(),
+        instance_id: "77123~hidden(usr_00000000-0000-4000-8000-0000000000aa)~region(eu)".into(),
+        access: InstanceAccess::FriendsPlus,
+        region: "eu".into(),
+    };
+    for f in data.friends.iter_mut().filter(|f| f.name == "Nova Sample") {
+        (f.presence, f.whereabouts) = (Presence::InGame, Whereabouts::World(place.clone()));
+    }
+    data.friends[0].look.icon = "https://api.vrchat.cloud/api/1/image/file_00000000-0000-4000-8000-000000000001/1/256".into();
+    let mut snap = ready();
+    snap.launcher = data.clone().into();
+    snap.vrchat_login.allowed = true;
+    snap.vrchat_login.user = Some(serde_json::from_value(serde_json::json!({ "id": me, "displayName": name })).unwrap());
+    let mut w = Window::new(snap, width);
+    let l = w.app.home_mut().launcher_mut();
+    l.set_data(Arc::new(data));
+    l.stand_in(1_795_000_000, "");
+    l.places.stand_in(Some(crate::pages::launcher::destinations::HistoryView::default()), Vec::new(), None, true);
+    (w, place)
+}
+
+/// Batch 1234 (owner: "when clicking Select I would like to be brought in the home tab scrolled to the top and have the
+/// instance highlighted"): from Social, with Home left scrolled down and at its All tools, Select ends on Home itself, at its
+/// top, the instance chosen, in view and lit for a moment; the light goes, the choice stays. The window at its usual width and
+/// at its narrowest, where the friends list is a drawer and Where shows a card or two at a time.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn select_on_social_ends_on_home_with_the_instance_in_view() {
+    use orbiters_ui::widgets::control;
+    for width in [1280.0, 900.0] {
+        let (mut w, place) = window_with_friends(width);
+        w.app.set_page(Page::Home, w.time);
+        w.settle();
+        let top = control(&w.ctx, "Home world").expect("Where shows").0;
+        for _ in 0..30 {
+            w.frame(vec![Event::PointerMoved(pos2(400.0, 500.0)), Event::MouseWheel { source: egui::MouseWheelSource::Wheel, unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -60.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE }]);
+        }
+        w.settle();
+        assert!(control(&w.ctx, "Home world").is_none_or(|(r, _)| r.top() < top.top() - 100.0), "{width}: Home scrolled down (precondition)");
+        if width < 1000.0 {
+            w.app.home_mut().open_all_tools();
+            w.settle();
+        }
+        w.app.set_page(Page::Social, w.time);
+        w.settle();
+        let ctx = w.ctx.clone();
+        let id = w.app.home_mut().launcher_mut().data_for_tests().friends.iter().find(|f| f.name == "Nova Sample").unwrap().id.clone();
+        w.app.home_mut().launcher_mut().open_profile(&ctx, &id, Rect::from_min_size(pos2(600.0, 300.0), vec2(200.0, 50.0)));
+        w.settle();
+        let (at, _) = control(&w.ctx, "Select").expect("Select in the profile");
+        w.press(at.center());
+        for _ in 0..20 {
+            w.frame(Vec::new());
+        }
+        assert_eq!(w.app.shown_page(), Page::Home, "{width}");
+        let key = format!("previous:{}:{}", place.world_id, place.instance_id);
+        assert_eq!(w.app.home_mut().launcher_mut().places.selected_key(), Some(key.as_str()), "{width}: chosen");
+        let (card, _) = control(&w.ctx, "Lantern Garden").unwrap_or_else(|| panic!("{width}: its card is on the page of cards shown"));
+        assert!((card.top() - top.top()).abs() < 8.0, "{width}: Home at its top: {card:?}, {top:?}");
+        assert!(w.app.home_mut().launcher_mut().places.lighting(), "{width}: lit");
+        w.settle();
+        w.settle();
+        w.settle();
+        assert!(!w.app.home_mut().launcher_mut().places.lighting(), "{width}: for a moment");
+        assert_eq!(w.app.home_mut().launcher_mut().places.selected_key(), Some(key.as_str()), "{width}: still chosen");
+    }
+}
+
+/// Batch 1234: each row of the Notifications list and of the Automation tab starts with who it is about: their picture where
+/// the friends list has it, their initial where it does not, both people of a rule about two.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn every_automation_row_starts_with_its_persons_picture() {
+    use orbiters_n4n0_core::automations::{Act, Person, Rule, SetBy, Trigger};
+    use orbiters_n4n0_core::watches::{Watch, When};
+    let (mut w, _) = window_with_friends(1280.0);
+    let data = w.app.home_mut().launcher_mut().data_for_tests();
+    let orbiters_core::launcher::Source::SignedIn { user_id: me, .. } = data.source.clone() else { unreachable!() };
+    let people: Vec<Person> = data.friends.iter().take(3).map(|f| Person::new(&f.id, &f.name)).collect();
+    let pictured = data.friends[0].look.icon.clone();
+    let texture = w.ctx.load_texture("face", egui::ColorImage::filled([8, 8], egui::Color32::RED), egui::TextureOptions::LINEAR);
+    w.app.home_mut().launcher_mut().provide_picture(&pictured, texture);
+    let gone = Person::new("usr_00000000-0000-4000-8000-0000000000ff", "Gone Friend");
+    let watch = |id: u64, p: &Person| Watch { by: SetBy::Me, id, account: me.clone(), friend: p.id.clone(), name: p.name.clone(), when: When::Online, every: true, made_at: 1, armed: true, fired: 0, contains: None, on: id != 2 };
+    w.backend.set(|s| {
+        s.friend_watch.watches = vec![watch(1, &people[0]), watch(2, &people[1]), watch(3, &gone)];
+        s.automations.account = Some(me.clone());
+        s.automations.rules = vec![Rule { id: 1, account: me.clone(), trigger: Trigger::InviteRequest { from: vec![people[0].clone(), people[2].clone()] }, conditions: Vec::new(), act: Act::InviteToMyInstance, until: None, by: SetBy::Me, made_at: 1, paused: false, last_acted: None, acted: 0 }];
+    });
+    let expected = |id: &str| id == people[0].id;
+    let drawn = |w: &mut Window| {
+        w.app.home_mut().launcher_mut().row_faces.clear();
+        w.frame(Vec::new());
+        w.app.home_mut().launcher_mut().row_faces.clone()
+    };
+    w.app.set_page(Page::Automation, w.time);
+    w.settle();
+    let ids = |list: &[&Person]| list.iter().map(|p| (p.id.clone(), expected(&p.id))).collect::<Vec<_>>();
+    assert_eq!(drawn(&mut w), ids(&[&people[0], &people[2], &people[0], &people[1], &gone]), "the rule's two people, then each alert's");
+    w.app.set_page(Page::Home, w.time);
+    w.settle();
+    let ctx = w.ctx.clone();
+    crate::pages::friend_alerts::open_list(&ctx, Rect::from_center_size(pos2(1197.0, 88.0), vec2(32.0, 32.0)));
+    w.settle();
+    assert_eq!(drawn(&mut w), ids(&[&people[0], &people[1], &gone]), "the Notifications list");
+}

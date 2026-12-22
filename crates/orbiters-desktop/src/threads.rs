@@ -2,6 +2,16 @@
 
 use std::collections::BTreeMap;
 
+/// Lowers this thread's priority: what it does (reading text, drawing cards) must never take time from VRChat.
+pub(crate) fn lower_priority() {
+    #[cfg(windows)]
+    // SAFETY: the calling thread's own pseudo handle.
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
 /// A thread of this process: its name, how often it was switched to, its processor time (100 ns units).
 pub(crate) struct Thread {
     pub(crate) name: String,

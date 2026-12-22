@@ -389,6 +389,11 @@ pub fn blocked_by_windows(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(4551 | 4580..=4583 | 1260 | 225))
 }
 
+/// An app that is not the person's own: a sandboxed one (its own account folders), a harness's or a test's.
+pub(crate) fn sandboxed() -> bool {
+    std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some() || sandboxed_service().is_some() || orbiters_core::paths::roots().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

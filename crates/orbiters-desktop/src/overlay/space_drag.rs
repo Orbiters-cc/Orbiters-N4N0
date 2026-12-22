@@ -276,7 +276,14 @@ impl SpaceDrag {
         }
         let next = grab.from.at_live(&target);
         let home = self.home.get_or_insert_with(|| grab.from.clone());
-        if !next.standing.m.as_flattened().iter().all(|x| x.is_finite()) || apart(at(&home.standing), at(&next.standing)) > FURTHEST {
+        if !next.standing.m.as_flattened().iter().all(|x| x.is_finite()) {
+            return false;
+        }
+        if apart(at(&home.standing), at(&next.standing)) > FURTHEST {
+            // It followed the hand up to here, and stops.
+            if self.stuck.is_none() {
+                self.stuck = Some((Stuck::Far, now));
+            }
             return false;
         }
         play.write(&next);
@@ -836,6 +843,7 @@ mod tests {
             p.pull(0, [4.0, 0.0, 0.0]);
         }
         assert!(apart(at(&p.room.saved.standing), at(&p.room.live().standing)) <= FURTHEST);
+        assert_eq!(p.drag.stuck(), Some(Stuck::Far), "said by the pull that got there");
         p.m.buttons[0].drag = false;
         p.turns(2);
         p.m.buttons[0].drag = true;

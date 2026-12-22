@@ -177,7 +177,7 @@ impl Viewer {
             _ => (super::super::splat_worker::DRAWN.load(std::sync::atomic::Ordering::Relaxed), self.error.clone()),
         };
         let at = self.orbit.map(|o| (o.yaw.to_degrees(), o.pitch.to_degrees(), o.distance, o.fov_y.to_degrees()));
-        format!("{at:.1?}, {drawn} drawn, {error:?}")
+        format!("{at:.1?}, {drawn} drawn, {error:?}") // i18n: not shown (the screenshot tool)
     }
 
     /// Goes to the next recorded view (`step` 1) or the one before (-1).

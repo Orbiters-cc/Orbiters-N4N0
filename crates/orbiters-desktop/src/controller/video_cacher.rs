@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 const EXE: &str = "VRCVideoCacher.exe";
 /// Its number on Steam's store.
-const STEAM_APP: u32 = crate::pages::launcher::tool_uninstall::CACHER;
+const STEAM_APP: u32 = crate::vr_tool_uninstall::CACHER;
 /// How long a person may take to confirm in Steam's window (Steam itself may have to start first).
 const STEAM_CONFIRM: Duration = Duration::from_secs(180);
 /// How long Steam may take to download it, behind whatever else it downloads.

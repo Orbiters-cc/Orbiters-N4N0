@@ -1,6 +1,7 @@
 //! Interactive 4:3 photoshoot preview canvas, text overlay drag/resize with center snap guides,
-//! optional VRChat card safe-area guide, and My Avatar's Framing card (`OrbitSphere`, `ScrubDial`, presets).
+//! VRChat's own avatar card around the picture (`vrc_card`) or the picture alone, and My Avatar's Framing card (`OrbitSphere`, `ScrubDial`, presets).
 
+use super::vrc_card;
 use super::orbit_sphere::{
     draw_compact_toggle, draw_orbit_sphere, draw_scrub_dial, draw_segmented_bar, wrap_degrees, BarOption,
     ScrubDialSpec,
@@ -38,7 +39,8 @@ pub(super) struct CanvasActions {
 /// Interactive drag state kept across frames on the canvas.
 #[derive(Default)]
 pub(super) struct CanvasState {
-    pub show_card_guide: bool,
+    /// The picture alone, whole, instead of on VRChat's card.
+    pub plain: bool,
     pub dragging_camera: bool,
     pub turning_camera: bool,
     pub dragging_text: bool,
@@ -79,6 +81,7 @@ pub(super) fn show_stage_and_framing(
     canvas: &mut CanvasState,
     preview_tex: Option<&TextureHandle>,
     custom_tex: Option<&TextureHandle>,
+    about: &vrc_card::About,
     placement_per_frame: [f32; 2],
     ref_sheet_lift_per_view: f32,
     text_bounds: Option<[f32; 4]>,
@@ -96,36 +99,47 @@ pub(super) fn show_stage_and_framing(
 
     // Center the stage within the left column.
     let (slot, _) = ui.allocate_exact_size(vec2(avail_w, stage_h), Sense::hover());
-    let stage_rect = Rect::from_center_size(slot.center(), vec2(stage_w, stage_h));
-
-    act.stage = Some(stage_rect.size());
-
     let p = ui.painter().clone();
-    widgets::frame(&p, stage_rect, 16.0, theme::ink_950());
-    p.rect_stroke(stage_rect, theme::radius(16.0), Stroke::new(1.0, theme::white(0.06)), StrokeKind::Inside);
-
+    let on_card = !canvas.plain && !state.ref_sheet_open;
     let shown_tex = custom_tex.or(preview_tex);
-    if let Some(tex) = shown_tex {
-        // At the picture's own aspect: a picture of another shape (one asked before the mode changed) is fitted, never stretched.
-        let (uv, at) = true_aspect(stage_rect.shrink(1.0), tex.size_vec2());
-        paint::squircle_texture(&p, at, [theme::squircle(15.0); 4], tex.id(), uv, Color32::WHITE);
-    } else {
-        feedback::shimmer(&p, stage_rect.shrink(1.0), 15.0);
-        feedback::spinner(&p, stage_rect.center(), 14.0, 2.5, theme::accent());
-    }
 
-    // Optional VRChat card safe-area guide overlay (rounded card boundary & center crosshairs).
-    if canvas.show_card_guide && custom_tex.is_none() && !state.ref_sheet_open {
-        draw_card_guide(&p, stage_rect);
+    // VRChat's card in its menu, across the column; or the picture alone. Both take the same height, so nothing moves between them.
+    // `picture` is the whole 4:3 picture on screen, `seen` the part of it that shows.
+    let (stage_rect, picture, seen) = if on_card {
+        let shown = match (custom_tex, preview_tex) {
+            (Some(t), _) => vrc_card::Shown::Picked(t),
+            (None, Some(t)) => vrc_card::Shown::Live(t),
+            (None, None) => vrc_card::Shown::Waiting,
+        };
+        let at = vrc_card::show(ui, slot, about, shown);
+        (slot, at.picture, at.media)
+    } else {
+        let r = Rect::from_center_size(slot.center(), vec2(stage_w, stage_h));
+        (r, r, r)
+    };
+    act.stage = Some(picture.size());
+
+    if !on_card {
+        widgets::frame(&p, stage_rect, 16.0, theme::ink_950());
+        p.rect_stroke(stage_rect, theme::radius(16.0), Stroke::new(1.0, theme::white(0.06)), StrokeKind::Inside);
+
+        if let Some(tex) = shown_tex {
+            // At the picture's own aspect: a picture of another shape (one asked before the mode changed) is fitted, never stretched.
+            let (uv, at) = true_aspect(stage_rect.shrink(1.0), tex.size_vec2());
+            paint::squircle_texture(&p, at, [theme::squircle(15.0); 4], tex.id(), uv, Color32::WHITE);
+        } else {
+            feedback::shimmer(&p, stage_rect.shrink(1.0), 15.0);
+            feedback::spinner(&p, stage_rect.center(), 14.0, 2.5, theme::accent());
+        }
     }
 
     // Live camera interaction (disabled when previewing a picked local image).
     let mut stage_hovered = false;
     if custom_tex.is_none() {
-        handle_text_overlay(ui, stage_rect, state, canvas, text_bounds, text_tab_active, &mut act);
-        stage_hovered = handle_stage_camera(ui, stage_rect, state, canvas, placement_per_frame, ref_sheet_lift_per_view, &mut act);
-        handle_focus_dot(ui, stage_rect, state, canvas, &mut act);
-    } else {
+        handle_text_overlay(ui, picture, seen, state, canvas, text_bounds, text_tab_active, &mut act);
+        stage_hovered = handle_stage_camera(ui, picture, seen, state, canvas, placement_per_frame, ref_sheet_lift_per_view, &mut act);
+        handle_focus_dot(ui, picture, seen, state, canvas, &mut act);
+    } else if !on_card {
         let label = Txt::new(tr("Picked image"), 11.0).weight(weight::MEDIUM).color(Color32::WHITE);
         let tw = widgets::text_size(ui, &label).x + 18.0;
         let badge = Rect::from_min_size(pos2(stage_rect.left() + 12.0, stage_rect.top() + 12.0), vec2(tw, 24.0));
@@ -147,7 +161,9 @@ pub(super) fn show_stage_and_framing(
         let tw = widgets::text_size(ui, &Txt::new(&shown, 10.5)).x.min(max_pill_w - 18.0);
         let pill_w = tw + 18.0;
         let y_off = 4.0 * (1.0 - hint_k);
-        let pill = Rect::from_center_size(pos2(stage_rect.center().x, stage_rect.bottom() - 18.0 + y_off), vec2(pill_w, 22.0));
+        // Under the card, on the menu; over the picture when it is alone.
+        let up = if on_card { (stage_rect.height() / 30.0).max(13.0) } else { 18.0 };
+        let pill = Rect::from_center_size(pos2(stage_rect.center().x, stage_rect.bottom() - up + y_off), vec2(pill_w, 22.0));
         p.rect_filled(pill, theme::radius(10.0), theme::black(0.74 * hint_k));
         widgets::text_truncated(
             &p,
@@ -166,7 +182,7 @@ pub(super) fn show_stage_and_framing(
 
     ui.add_space(8.0);
 
-    // Compact action bar under stage: Browse image / Live camera + Card guide + Live shot readout (My Avatar's Shots row).
+    // Compact action bar under stage: Browse image / Live camera, the card or the picture alone, Live shot readout (My Avatar's Shots row).
     let (bar, _) = ui.allocate_exact_size(vec2(avail_w, 30.0), Sense::hover());
     let mut bx = bar.left();
     if custom_tex.is_some() {
@@ -183,17 +199,6 @@ pub(super) fn show_stage_and_framing(
             act.browse_image = true;
         }
         bx += bw + 8.0;
-
-        let guide_btn = Button::new(tr("Card guide"))
-            .icon(icons::FRAME_CORNERS)
-            .variant(if canvas.show_card_guide { Variant::Primary } else { Variant::Ghost })
-            .size(Size::Sm)
-            .id_salt("ps-card-guide");
-        let gw = guide_btn.desired_width(ui).min((avail_w - (bx - bar.left())).max(40.0));
-        if widgets::activated(&guide_btn.show_at(ui, Rect::from_min_size(pos2(bx, bar.top()), vec2(gw, 30.0)))) {
-            canvas.show_card_guide = !canvas.show_card_guide;
-        }
-        bx += gw + 10.0;
     } else {
         // Batch 1213: the ref sheet, full size, to a file of the person's choice.
         let b = Button::new(tr("Save PNG")).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).size(Size::Sm).id_salt("ps-save-png");
@@ -203,6 +208,21 @@ pub(super) fn show_stage_and_framing(
             act.save_png = true;
         }
         bx += bw + 8.0;
+    }
+
+    if !state.ref_sheet_open {
+        // Batch 1234: as VRChat shows it, or the whole picture.
+        let options = [
+            BarOption { value: false, label: tr("VRChat card"), hint: Some(tr("As VRChat shows it in its menu")), dot: false },
+            BarOption { value: true, label: tr("Picture"), hint: Some(tr("The whole picture, as it is saved")), dot: false },
+        ];
+        let wide: f32 = options.iter().map(|o| widgets::text_size(ui, &Txt::new(o.label, 12.0).weight(weight::MEDIUM)).x + 22.0).sum::<f32>() + 6.0;
+        let w = wide.min((bar.right() - bx).max(80.0));
+        let mut plain = Some(canvas.plain);
+        if draw_segmented_bar(ui, "ps-card-or-picture", Rect::from_min_size(pos2(bx, bar.top()), vec2(w, 30.0)), &mut plain, &options) {
+            canvas.plain = plain.unwrap_or_default();
+        }
+        bx += w + 10.0;
     }
 
     // Right side of bar: calm status dot + resolution readout matching My Avatar's `Live · 1200×900` / `Live · 1920×1080`.
@@ -246,23 +266,12 @@ pub(super) fn true_aspect(stage: Rect, size: Vec2) -> (Rect, Rect) {
     (full, Rect::from_center_size(stage.center(), fitted))
 }
 
-fn draw_card_guide(p: &egui::Painter, rect: Rect) {
-    let inner = rect.shrink2(vec2(rect.width() * 0.06, rect.height() * 0.06));
-    p.rect_stroke(inner, theme::radius(14.0), Stroke::new(1.2, theme::white(0.45)), StrokeKind::Inside);
-    let sq_side = rect.height() * 0.92;
-    let sq = Rect::from_center_size(rect.center(), vec2(sq_side, sq_side));
-    p.rect_stroke(sq, theme::radius(10.0), Stroke::new(1.0, theme::alpha(theme::accent(), 0.55)), StrokeKind::Inside);
-    let cx = rect.center().x;
-    let cy = rect.center().y;
-    p.line_segment([pos2(cx, rect.top() + 8.0), pos2(cx, rect.top() + 16.0)], Stroke::new(1.0, theme::white(0.35)));
-    p.line_segment([pos2(cx, rect.bottom() - 16.0), pos2(cx, rect.bottom() - 8.0)], Stroke::new(1.0, theme::white(0.35)));
-    p.line_segment([pos2(rect.left() + 8.0, cy), pos2(rect.left() + 16.0, cy)], Stroke::new(1.0, theme::white(0.35)));
-    p.line_segment([pos2(rect.right() - 16.0, cy), pos2(rect.right() - 8.0, cy)], Stroke::new(1.0, theme::white(0.35)));
-}
-
+/// The text's box on the picture (`stage`: the whole of it on screen; `seen`: the part that shows, all that is drawn on or pressed).
+#[allow(clippy::too_many_arguments)]
 fn handle_text_overlay(
     ui: &mut Ui,
     stage: Rect,
+    seen: Rect,
     state: &mut StateDto,
     canvas: &mut CanvasState,
     text_bounds: Option<[f32; 4]>,
@@ -283,7 +292,13 @@ fn handle_text_overlay(
         vec2(bw * stage.width(), bh * stage.height()),
     )
     .expand(6.0)
-    .intersect(stage.shrink(4.0));
+    .intersect(seen.shrink(4.0));
+    // The card cuts the picture above and below: a text wholly out of it is moved on the picture alone.
+    if box_rect.width() < 8.0 || box_rect.height() < 8.0 {
+        canvas.dragging_text = false;
+        canvas.resizing_text = false;
+        return;
+    }
 
     let id = Id::unique("ps-text-box");
     let handle_rect = Rect::from_center_size(box_rect.right_bottom(), vec2(16.0, 16.0));
@@ -355,7 +370,7 @@ fn handle_text_overlay(
         let p = ui.painter();
         if canvas.dragging_text && canvas.snap_x {
             let cx = stage.center().x;
-            p.line_segment([pos2(cx, stage.top() + 8.0), pos2(cx, stage.bottom() - 8.0)], Stroke::new(1.2, theme::alpha(theme::accent(), 0.75)));
+            p.line_segment([pos2(cx, seen.top() + 8.0), pos2(cx, seen.bottom() - 8.0)], Stroke::new(1.2, theme::alpha(theme::accent(), 0.75)));
         }
         if canvas.dragging_text && canvas.snap_y {
             let cy = stage.center().y;
@@ -370,7 +385,7 @@ fn handle_text_overlay(
 }
 
 /// Depth of field's focus dot, dragged over what is to be sharp (as the photo editor's in Edit in 3D).
-fn handle_focus_dot(ui: &mut Ui, stage: Rect, state: &mut StateDto, canvas: &mut CanvasState, act: &mut CanvasActions) {
+fn handle_focus_dot(ui: &mut Ui, stage: Rect, seen: Rect, state: &mut StateDto, canvas: &mut CanvasState, act: &mut CanvasActions) {
     let fx = &mut state.effects;
     let lens = fx.lens.as_mut().filter(|l| fx.depth_of_field.on && l.focus == FOCUS_POINT);
     let Some(lens) = lens.filter(|_| canvas.effects_tab && !state.ref_sheet_open) else {
@@ -379,13 +394,14 @@ fn handle_focus_dot(ui: &mut Ui, stage: Rect, state: &mut StateDto, canvas: &mut
     };
     let at = stage.min + vec2(lens.point[0], lens.point[1]) * stage.size();
     let resp = ui
-        .interact(Rect::from_center_size(at, vec2(44.0, 44.0)), Id::unique("ps-focus-dot"), Sense::click_and_drag())
+        .interact(Rect::from_center_size(at, vec2(44.0, 44.0)).intersect(seen.expand(1.0)), Id::unique("ps-focus-dot"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::Grab);
     if resp.drag_started() {
         canvas.dragging_focus = true;
     }
     if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
-        let to = at + resp.drag_delta() - stage.min;
+        // Never dragged where the card cuts the picture: it could not be seen there.
+        let to = seen.clamp(at + resp.drag_delta()) - stage.min;
         lens.point = [(to.x / stage.width()).clamp(0.0, 1.0), (to.y / stage.height()).clamp(0.0, 1.0)];
         act.render = Some(true);
     }
@@ -394,12 +410,14 @@ fn handle_focus_dot(ui: &mut Ui, stage: Rect, state: &mut StateDto, canvas: &mut
         act.render = Some(false);
     }
     let at = stage.min + vec2(lens.point[0], lens.point[1]) * stage.size();
-    crate::pages::editor::focus_reticle(&ui.painter().with_clip_rect(stage), at, canvas.dragging_focus, canvas.focus);
+    crate::pages::editor::focus_reticle(&ui.painter().with_clip_rect(seen), at, canvas.dragging_focus, canvas.focus);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_stage_camera(
     ui: &mut Ui,
     stage: Rect,
+    seen: Rect,
     state: &mut StateDto,
     canvas: &mut CanvasState,
     placement_per_frame: [f32; 2],
@@ -409,7 +427,7 @@ fn handle_stage_camera(
     if canvas.dragging_text || canvas.resizing_text {
         return false;
     }
-    let resp = ui.interact(stage, Id::unique("ps-stage-camera"), Sense::click_and_drag());
+    let resp = ui.interact(seen, Id::unique("ps-stage-camera"), Sense::click_and_drag());
     let shift = ui.input(|i| i.modifiers.shift);
     let secondary = ui.input(|i| i.pointer.secondary_down());
 
@@ -888,5 +906,66 @@ mod hint_tests {
         assert_eq!(fitting_parts(hint, |s| s.chars().count() <= 45), "Glisser : déplacer · Clic droit : pivoter");
         assert_eq!(fitting_parts(hint, |s| s.chars().count() <= 20), "Glisser : déplacer");
         assert_eq!(fitting_parts(hint, |_| false), "Glisser : déplacer");
+    }
+
+    /// Batch 1234: on VRChat's card the picture is still the live one: dragged, zoomed and its focus dot moved by the whole
+    /// picture's measure where the card shows it, untouched from the card's words; the picture alone takes the same height.
+    #[test]
+    fn the_picture_is_handled_on_vrchats_card() {
+        use super::{show_stage_and_framing, vrc_card, CanvasState, FOCUS_POINT};
+        use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Rect};
+        const BODY: f32 = 620.0;
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut state = orbiters_projects::photoshoot::StateDto { zoom: 1.0, ..Default::default() };
+        let mut canvas = CanvasState::default();
+        let mut time = 0.0;
+        let mut frame = |state: &mut orbiters_projects::photoshoot::StateDto, canvas: &mut CanvasState, events: Vec<Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(506.0, BODY))), events, ..Default::default() };
+            let mut said = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let at = ui.max_rect().min;
+                let tex = ui.ctx().load_texture("t", egui::ColorImage::filled([12, 9], egui::Color32::RED), Default::default());
+                let act = show_stage_and_framing(ui, state, canvas, Some(&tex), None, &vrc_card::About::default(), [1.0, 1.0], 1.0, None, false, false, BODY);
+                said = Some((at, act));
+            });
+            out.textures_delta.clear();
+            said.unwrap()
+        };
+        let (at, act) = frame(&mut state, &mut canvas, vec![]);
+        let stage = Rect::from_min_size(at, vec2(506.0 - 2.0 * at.x, 350.0));
+        let card = vrc_card::places(stage);
+        assert!((act.stage.unwrap() - card.picture.size()).length() < 0.5, "asked at the size it is shown: {:?}", act.stage);
+        let mut drag = |state: &mut _, canvas: &mut _, from: Pos2, by: egui::Vec2| {
+            let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            frame(state, canvas, vec![Event::PointerMoved(from)]);
+            frame(state, canvas, vec![press(from, true)]);
+            frame(state, canvas, vec![Event::PointerMoved(from + by * 0.5)]);
+            frame(state, canvas, vec![Event::PointerMoved(from + by)]);
+            frame(state, canvas, vec![press(from + by, false)]);
+        };
+        drag(&mut state, &mut canvas, card.media.center(), vec2(card.picture.width() * 0.2, 0.0));
+        assert!((state.placement[0] - 0.2).abs() < 0.01, "a fifth of the picture: {:?}", state.placement);
+        let kept = state.placement;
+        drag(&mut state, &mut canvas, card.media.center_bottom() + vec2(0.0, 40.0), vec2(30.0, 0.0));
+        assert_eq!(state.placement, kept, "the name is not the picture");
+
+        // The focus dot follows the pointer, and stays in the part the card shows.
+        canvas.effects_tab = true;
+        state.effects.depth_of_field.on = true;
+        state.effects.lens = Some(orbiters_projects::photoshoot::LensDto { focus: FOCUS_POINT, point: [0.5, 0.5], ..Default::default() });
+        drag(&mut state, &mut canvas, card.media.center(), vec2(card.picture.width() * 0.1, 0.0));
+        let point = state.effects.lens.as_ref().unwrap().point;
+        assert!((point[0] - 0.6).abs() < 0.01 && (point[1] - 0.5).abs() < 0.01, "{point:?}");
+        drag(&mut state, &mut canvas, card.picture.min + vec2(point[0], point[1]) * card.picture.size(), vec2(0.0, 400.0));
+        let low = state.effects.lens.as_ref().unwrap().point[1];
+        assert!(low < 0.89 && low > 0.8, "still in sight: {low}");
+        assert_eq!(state.placement, kept, "the dot, not the camera");
+
+        // Alone, the picture is whole, larger and as high as the card's stage.
+        canvas.plain = true;
+        let (_, act) = frame(&mut state, &mut canvas, vec![]);
+        assert!((act.stage.unwrap().y - stage.height()).abs() < 0.5, "{:?}", act.stage);
     }
 }

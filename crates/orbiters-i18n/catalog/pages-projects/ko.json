@@ -467,7 +467,7 @@
   "{count} triangles": "삼각형 {count}개",
   "{count} uncommitted change": "커밋하지 않은 변경 {count}개",
   "{count} uncommitted changes": "커밋하지 않은 변경 {count}개",
-  "{current} accepts {package} {range} only; {v} works with {wanted}": "{current}은(는) {package} {range}만 허용해요. {v}은(는) {wanted}과(와) 맞아요",
+  "{current} accepts {package} {range} only; {v} works with {wanted}": "{current}: {package} {range}만 · {v}: {wanted} 호환",
   "{day} {month} {year}, {time}": "{year}년 {month} {day}일, {time}",
   "{disk} has {free} free. Unity opens as usual, but a large import can run out of room: Orbiters looks for at least {gigabytes} GB free.": "{disk}에 {free} 여유가 있어요. Unity는 평소처럼 열리지만 큰 가져오기는 공간이 부족할 수 있어요: Orbiters는 최소 {gigabytes}GB 여유를 확인해요.",
   "{done} of {total} checked · {files_done} of {files_total}": "{total}개 중 {done}개 확인 · {files_total}개 중 {files_done}개",

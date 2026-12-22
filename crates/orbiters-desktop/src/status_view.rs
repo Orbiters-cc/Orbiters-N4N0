@@ -13,7 +13,7 @@ pub fn when(at: i64) -> String {
     if t.date() == now.date() {
         format!("{:02}:{:02}", t.hour(), t.minute())
     } else {
-        format!("{} {} {:02}:{:02}", t.day(), orbiters_i18n::tr(month(t.month())), t.hour(), t.minute())
+        format!("{} {:02}:{:02}", orbiters_i18n::tr!("{day} {month}", day = t.day(), month = orbiters_i18n::tr(month(t.month()))), t.hour(), t.minute())
     }
 }
 

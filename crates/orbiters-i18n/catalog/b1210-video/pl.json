@@ -56,7 +56,7 @@
   "Recording ended early. Saved {seconds} s of video.": "Nagrywanie zakończyło się przedwcześnie. Zapisano {seconds} s filmu.",
   "Could not check free disk space.": "Nie udało się sprawdzić wolnego miejsca na dysku.",
   "The camera stopped delivering video frames.": "Kamera przestała dostarczać klatki.",
-  "Mic on": "Mikrofon włączony",
+  "Mic on": "Mikrofon wł.",
   "Some requested audio was unavailable during this recording.": "Część żądanego dźwięku była niedostępna podczas tego nagrania.",
   "Video recording needs a single running VRChat game.": "Nagrywanie wideo wymaga jednej działającej gry VRChat.",
   "Unsupported video size or frame rate.": "Nieobsługiwany rozmiar filmu lub liczba klatek.",

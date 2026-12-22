@@ -28,6 +28,11 @@ fn shows(run: &mut Run<'_>) -> bool {
     run.app.sessions_mut().gallery_mut().window().and_then(|d| d.view_mut()).is_some_and(|v| v.shows_inside())
 }
 
+/// The walks of 3D captures draw on the integrated GPU, as every one; on the graphics card, as most windows do, with `ORBITERS_SHOT_GPU=card`.
+pub(super) fn offscreen() -> anyhow::Result<Offscreen> {
+    if std::env::var("ORBITERS_SHOT_GPU").is_ok_and(|g| g == "card") { Offscreen::for_one_picture() } else { Offscreen::new() }
+}
+
 pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32) -> anyhow::Result<()> {
     let wanted = std::env::var("ORBITERS_SHOT_CAPTURE").unwrap_or_default();
     let dir = controller::list_sessions(&settings.sessions_dir)

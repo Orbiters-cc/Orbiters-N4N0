@@ -1499,7 +1499,7 @@ impl Dialog {
                     let variant = if edited { Variant::Secondary } else { Variant::Primary };
                     actions.push((Act::Public, Button::new(label).icon(icons::GLOBE).variant(variant).enabled(can_share && !busy)));
                 }
-                actions.push((Act::ShareTo, Button::new(tr("Share to …")).icon(icons::USERS).variant(Variant::Secondary).enabled(can_share && !busy)));
+                actions.push((Act::ShareTo, Button::new(tr("Share with people")).icon(icons::USERS).variant(Variant::Secondary).enabled(can_share && !busy)));
                 if !self.entry.is_picture() {
                     actions.push((Act::CopyLink, self.copy_button(ui, busy, can_share)));
                 }

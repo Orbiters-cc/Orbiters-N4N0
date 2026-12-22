@@ -36,8 +36,6 @@
   "It is your background now. Its filter and blur are in Settings, Appearance.": "C’est ton arrière-plan maintenant. Son filtre et son flou sont dans Paramètres, Apparence.",
   "Moves slowly": "Bouge lentement",
   "What it looks at stays sharp; nearer and farther soften.": "Ce qu’elle regarde reste net ; ce qui est plus près ou plus loin s’adoucit.",
-  "It moves slowly around the views it was captured from, where it looks best.": "Elle bouge lentement autour des points de vue d’où elle a été capturée, là où elle rend le mieux.",
-  "Its picture from the view its 3D view opens on.": "Son image depuis le point de vue sur lequel s’ouvre sa vue 3D.",
   "Making its loop… {percent} %": "Création de sa boucle… {percent} %",
   "Making its picture…": "Création de son image…",
   "A moving background is made on Windows only.": "Un arrière-plan animé ne se crée que sous Windows."

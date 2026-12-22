@@ -183,10 +183,7 @@ impl Panels {
         }
         // A capture turning on a sheet: it goes when the sheet does, and all it holds goes with it.
         if self.sheet_view.is_some() && (self.open.is_none() || self.facts.opened.is_none() || self.facts.sheet != Some(Sheet::Pictures)) {
-            self.sheet_view = None;
-            self.view_texture = None;
-            self.view_frame = None;
-            self.turning = None;
+            self.stop_sheet_view();
         }
         if let Some(view) = &self.sheet_view {
             let state = view.state();

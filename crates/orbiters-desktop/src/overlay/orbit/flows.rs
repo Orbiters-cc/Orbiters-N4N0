@@ -223,6 +223,30 @@ fn a_menu_going_away_under_a_held_press_does_nothing() {
     assert!(p.pressed_late.is_some(), "a let-go runs the press, as before");
 }
 
+/// Batch 1233: a menu closed over a 3D picture lets go of it at once, as no turn follows with no menu up; its thread is told to stop,
+/// even while it still loads.
+#[test]
+fn a_menu_closed_over_a_3d_picture_lets_go_of_it() {
+    let (mut person, _) = Person::heard();
+    let snap = person.snap.clone();
+    let p = &mut person.panels;
+    p.open = Some(Around::QuickMenu);
+    p.facts.sheet = Some(super::Sheet::Pictures);
+    p.facts.opened = Some(0);
+    let (gone, went) = std::sync::mpsc::channel::<()>();
+    p.sheet_view = Some(super::sheet_view::SheetView::open_with(
+        move || {
+            let _held = gone;
+            anyhow::bail!("no capture in a test")
+        },
+        false,
+        0,
+    ));
+    p.set_open(None, Vec::new(), &snap);
+    assert!(p.sheet_view.is_none(), "the capture went with the menu");
+    assert_eq!(went.recv_timeout(std::time::Duration::from_secs(20)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected), "and what it was loading");
+}
+
 /// verify-vr on OVL2-17: a tap let go on a list row earns its action; the menu closing before the next turn does not erase it, and
 /// it runs exactly once.
 #[test]

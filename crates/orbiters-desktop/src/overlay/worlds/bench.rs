@@ -23,8 +23,8 @@
 //! has them). For the E5 probe: `--gpu-priority idle|below|normal|above` (the process's GPU scheduling class, D3DKMT) and `--vulkan` / `--vulkan-low`
 //! (the same renderer on Vulkan, its queue at LOW global priority).
 //!
-//! Batch 1229 budget: `--budget on|off|budget|motion` (on: the shipped density and rate controller, [`super::budget`]; off: the chosen quality's
-//! density and rate, as before; budget or motion: one method alone), `--hz <n>` (the headset's refresh, 90), `--game <fps>:<gpu ms>` (SteamVR's
+//! Batch 1229 budget: `--budget shipped|on|off|budget|motion` (shipped, unless said: what the overlay runs, [`super::budget`]; on: the density
+//! lowered by the GPU budget and head motion as 0.3.17-nightly.20 to .33 did; off: the chosen quality's density and rate; budget or motion: one method alone), `--hz <n>` (the headset's refresh, 90), `--game <fps>:<gpu ms>` (SteamVR's
 //! frame timings of a game at that rate taking that GPU time a frame, as the budget reads them: a stand-in's own load runs beside the bench),
 //! or `--game <s>:<fps>:<gpu ms>,...` a game whose load changes at those seconds (a film's).
 //! `--film <dir>` and `--stills <dir>`: [`film`].
@@ -281,6 +281,8 @@ fn set_gpu_priority(word: &str) -> anyhow::Result<()> {
 /// What moves the density and the rate in a bench (`--budget`), the headset's refresh (`--hz`) and the game SteamVR would report (`--game`).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Control {
+    /// What the overlay runs; the two next are then off.
+    shipped: bool,
     budget: bool,
     motion: bool,
     pub(super) hz: f32,
@@ -291,12 +293,15 @@ pub(super) struct Control {
 
 impl Control {
     fn parse(budget: Option<&str>, hz: Option<&str>, game: Option<&str>) -> anyhow::Result<Self> {
-        let (budget, motion) = match budget.unwrap_or("on") {
+        let word = budget.unwrap_or("shipped");
+        let shipped = word == "shipped";
+        let (budget, motion) = match word {
+            "shipped" => (false, false),
             "on" => (true, true),
             "off" => (false, false),
             "budget" => (true, false),
             "motion" => (false, true),
-            other => bail!("--budget on|off|budget|motion, not {other}"),
+            other => bail!("--budget shipped|on|off|budget|motion, not {other}"),
         };
         let hz = hz.map(str::parse::<f32>).transpose()?.unwrap_or(90.0);
         let mut parts = [(0.0, 0.0, 0.0); 4];
@@ -312,10 +317,13 @@ impl Control {
             parts[games] = p;
             games += 1;
         }
-        Ok(Self { budget, motion, hz, game: parts, games })
+        Ok(Self { shipped, budget, motion, hz, game: parts, games })
     }
 
     fn word(&self) -> &'static str {
+        if self.shipped {
+            return "shipped";
+        }
         match (self.budget, self.motion) {
             (true, true) => "on",
             (false, false) => "off",
@@ -325,6 +333,9 @@ impl Control {
     }
 
     pub(super) fn controller(&self) -> Budget {
+        if self.shipped {
+            return Budget::shipped();
+        }
         Budget::with(self.budget, self.motion)
     }
 

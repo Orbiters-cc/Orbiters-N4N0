@@ -714,7 +714,7 @@ impl View {
             timed: false,
             thread_timed: false,
             gpu_batches: Vec::new(),
-            budget: Budget::default(),
+            budget: Budget::shipped(),
             density_sent: None,
             gpu_class_low: false,
         }
@@ -1454,8 +1454,8 @@ impl View {
         }
     }
 
-    /// The wide views' pixels per unit of tangent for the next batch: the chosen quality's, or below it around the person under the budget and
-    /// head motion (`step`: one step of the controller, a wide batch's; a cube switch draws at the density reached). The render thread is told
+    /// The wide views' pixels per unit of tangent for the next batch: the chosen quality's ([`Budget::shipped`]; a controller that lowers it
+    /// around the person, `step`: one step of the controller, a wide batch's, a cube switch drawn at the density reached). The render thread is told
     /// the largest size and the edge lift when they change.
     fn density(&mut self, views: &[vr::Matrix34; 2], step: bool, now: Instant) -> f32 {
         let preset = self.quality.wide_per_tan();

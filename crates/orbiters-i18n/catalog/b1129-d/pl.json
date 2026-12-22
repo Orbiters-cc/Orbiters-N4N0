@@ -18,6 +18,6 @@
   "Wear the N4N0 demo avatar": "Załóż awatar demo N4N0",
   "Could not switch": "Nie udało się przełączyć",
   "Your avatar has no capture kit: 3D pictures need an avatar with N4N0.": "Twój awatar nie ma zestawu do ujęć: zdjęcia 3D wymagają awatara z N4N0.",
-  "Needs N4N0 on your avatar: press to add it from Unity projects.": "Potrzebny N4N0 na twoim awatarze: naciśnij, aby dodać go z projektów Unity.",
-  "Your N4N0 has no link card: press to update it in Unity projects.": "Twój N4N0 nie ma karty z linkiem: naciśnij, aby zaktualizować go w projektach Unity."
+  "Needs N4N0 on your avatar: press to add it from Unity projects.": "Wymaga N4N0 na awatarze: dodaj w projektach Unity.",
+  "Your N4N0 has no link card: press to update it in Unity projects.": "N4N0 nie ma karty z linkiem: zaktualizuj w Unity."
 }

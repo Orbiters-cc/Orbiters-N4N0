@@ -570,7 +570,7 @@ def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4
          blind=0, sdk_lower=0.0, tile=None, top=0):
     """Puts the avatar `name` ("SDK: <x>") on through the main menu. Raises WearError with what was seen. The caller closes menus
     (a neutral pass) and verifies with worn(). Known from an earlier turn, each saves a reading (10-20 s): `blind` scrolls down
-    before the list is first read (after `top` scrolls up: VRChat reopens the list where it was left, 2026-12-22 11:04), `sdk_lower` how far under SDK Test Avatars' read name its row takes the click, `tile` what the
+    once the list was read and does not show the avatar (after `top` scrolls up: VRChat reopens the list where it was left, 2026-12-22 11:04), `sdk_lower` how far under SDK Test Avatars' read name its row takes the click, `tile` what the
     tile's name reads, where two avatars' names are alike."""
     eye = Eye(call, owner, folder, say, head, quat_head, until)
     short, tile_rx = tile_pattern(name)
@@ -620,11 +620,6 @@ def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4
     has_tile = lambda ls: find(ls, tile_rx, where=in_list) is not None   # noqa: E731
     order = ["down"] * scrolls + ["up"] * (2 * scrolls)
     hit = None
-    if blind or top:
-        eye.aim(*to_px(box, REL["list"]), box)
-        for way in [1] * top + [-1] * blind:
-            eye.call(owner, {"action": "input", "device": "right", "input": "stick_y", "value": way, "duration_s": 0.45})
-            time.sleep(1.3 if way < 0 else 0.6)
     for step in range(len(order) + 1):
         # 2026-12-22 (a launch nearly lost): the laser left on the list by the scroll lay over the middle tile's name, OCR missed it,
         # and the wear scrolled past the avatar it looked for, four times. The right hand goes down and aside before each reading.
@@ -637,6 +632,13 @@ def wear(call, owner, folder, name, say, quat_head, left, right, head, scrolls=4
         if hit or step == len(order):
             break
         seen = [t for t, u, v in lines if in_list(u, v) and re.search(r"SDK|:", t)][:4]
+        if step == 0 and (blind or top):
+            say(f"  list: '{short}' not read where the list was left (read {seen}); {top} scrolls up, {blind} down")
+            eye.aim(*to_px(box, REL["list"]), box)
+            for way in [1] * top + [-1] * blind:
+                eye.call(owner, {"action": "input", "device": "right", "input": "stick_y", "value": way, "duration_s": 0.45})
+                time.sleep(1.3 if way < 0 else 0.6)
+            continue
         say(f"  list: '{short}' not read (step {step}; read {seen}); scroll {order[step]}")
         eye.aim(*to_px(box, REL["list"]), box)
         eye.call(owner, {"action": "input", "device": "right", "input": "stick_y", "value": -1 if order[step] == "down" else 1, "duration_s": 0.45})

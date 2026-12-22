@@ -33,7 +33,9 @@ RECEIVERS = [(-W / 2 - M, HT / 2 + M, 0), (W / 2 + M, HT / 2 + M, 0), (0, -HT / 
 # The letters: the keyboard's first row, the same places on QWERTY and AZERTY. Backspace: on AZERTY, 784 wide or less on QWERTY.
 TARGETS = {'YouTube': (188, 266), 'Search': (908, 52), 'Back': (60, 52), 'Backspace': (900, 466),
            **{c: (80 + 96 * i, 346) for i, c in enumerate('  ertyuiop') if c != ' '}}
-QUERIES = {'results': 'retro', 'results-b': 'retroit'}      # two different pages of results, one typed on from the other
+QUERY = 'retro'       # one page of results, the same in every film
+REPS = 3
+AGAIN = 2       # a press the app did not take is made again this often
 FPS_20 = (15.0, 25.0)       # a film counts as "20" only when VRChat ran at this during it
 FILM = Path(r'C:\Users\Enzo\.orbiters-build\vr-sandbox\film-probe-fast.exe')     # build-film-fast.ps1
 NUDGE_M, NUDGE_DEG, NUDGE_S = 0.02, 4.0, 0.4
@@ -293,6 +295,13 @@ class Live:
         said = [l[21:] for l in self.lines('n4n0-pointer.log', at) if ' press at ' in l]
         return said[-1] if said else None
 
+    @staticmethod
+    def taken(name, said):
+        """Whether the app's log says that `name` was pressed on the page that has it."""
+        want = f"Key('{name}')" if len(name) == 1 else name
+        page = 'home' if name == 'YouTube' else 'search'
+        return bool(re.search(rf": {re.escape(want)} on {page}", said or ''))
+
     # ---- films ----
     def film(self, folder, seconds, hz, act, nudges):
         """Films `seconds` after `act`'s event (and 1 s before). `nudges`: seconds after the event the head moves a moment."""
@@ -319,20 +328,35 @@ class Live:
         return {'event': box['event'] + off, 'nudges': [(a + off, b + off) for a, b in self.keeper.nudges], 'vrchat_fps': fps,
                 'frames': len(list(folder.glob('f-*-left.jpg'))), 'exit': [r.returncode, s.returncode], 'err': (r.stderr or '')[:200]}
 
-    def filmed(self, label, rate, page, seconds, hz, act, **more):
+    @staticmethod
+    def void(page, more, pictures):
+        """Why the app's own log does not say that this film is of `page`; None when it does (2026-12-22: five of eight results'
+        films were of other pages)."""
+        if page.startswith('home'):
+            opened = (more.get('opened') or [None])[-1] or ''
+            return None if opened.startswith('home') else f'the menu opened on {opened or "nothing"}'
+        said = (more.get('pressed') or [None])[-1]
+        if not Live.taken('Search', said):
+            return f'Search was not pressed: {said}'
+        slots = [len(re.findall(r'\(\d+, \d+\)', l)) for l in pictures if 'slots wanted' in l]
+        return None if 5 in slots else f"no page of five results came up: its pictures {slots}"
+
+    def filmed(self, label, rate, page, rep, seconds, hz, act, **more):
         """One film of a page coming up, with what the app logged and traced meanwhile."""
-        folder = self.out / 'fill' / f'{label}-{rate}-{page}'
+        folder = self.out / 'fill' / f'{label}-{rate}-{page}-{rep}'
+        pictures = self.size('n4n0-pictures.log')
         at, trace = self.size('n4n0-screen.log'), self.size('n4n0-screen-trace.txt')
         m = self.film(folder, seconds, hz, act, [n for n in (5.6, 11.2, 16.8) if n < seconds - 0.5])
         fps = m['vrchat_fps']
-        m.update(label=label, rate=rate, page=page, rep=1, log=self.lines('n4n0-screen.log', at), trace=[self.traces + 1, trace, self.size('n4n0-screen-trace.txt')],
+        void = self.void(page, more, self.lines('n4n0-pictures.log', pictures))
+        m.update(label=label, rate=rate, page=page, rep=rep, void=void, log=self.lines('n4n0-screen.log', at), trace=[self.traces + 1, trace, self.size('n4n0-screen-trace.txt')],
                  rate_ok=rate != '20' or bool(fps and FPS_20[0] <= fps <= FPS_20[1]), **more)
         (folder / 'meta.json').write_text(json.dumps(m, indent=1), encoding='utf-8')
-        self.note(step='fill', **{k: m[k] for k in ('label', 'rate', 'page', 'vrchat_fps', 'rate_ok', 'frames', 'log', *more)})
+        self.note(step='fill', **{k: m[k] for k in ('label', 'rate', 'page', 'rep', 'void', 'vrchat_fps', 'rate_ok', 'frames', 'log', *more)})
         return m
 
-    def home(self, label, rate, page):
-        """The menu closed, then opened: Home comes up."""
+    def home(self, label, rate, rep):
+        """The menu closed, then opened: Home comes up again."""
         self.close_menu()
         time.sleep(2.2)
         self.keeper.still()
@@ -343,49 +367,48 @@ class Live:
             t = time.perf_counter()
             opened.append(self.open_menu())
             return t
-        self.filmed(label, rate, page, 8.0, 15, act, opened=opened)
+        self.filmed(label, rate, 'home-again', rep, 8.0, 15, act, opened=opened)
         return opened[0]
 
     def pressed(self, *names):
-        """Each pressed, once more if the app did not take it; what it said. The head is still while a finger presses: swaying, VRChat
-        sends its own contacts' values between ours, and half the presses of 2026-12-22 11:00 were lost. It moves a moment between two.
-        A press that lands elsewhere ends the page: its film would be of another."""
+        """Each pressed, again (at most twice) if the app did not take it; what it said. The head is still while a finger presses:
+        swaying, VRChat sends its own contacts' values between ours, and half the presses of 2026-12-22 11:00 were lost. It moves a
+        moment between two. A press that lands elsewhere ends the page: its film would be of another."""
         said = []
         for n in names:
             self.keeper.nudge()
             time.sleep(0.3)
-            said.append(self.press(n) or self.press(n))
-            want = f"Key('{n}')" if len(n) == 1 else n
-            if want not in (said[-1] or ''):
+            for _ in range(1 + AGAIN):
+                said.append(self.press(n))
+                if said[-1]:
+                    break
+            if not self.taken(n, said[-1]):
                 raise Lost(f'{n}: {said[-1]}')
         return said
 
     def touch(self, name, said):
-        """The press a film starts from: the moment the finger reached the face."""
-        t = time.perf_counter()
-        said.append(self.press(name))
-        if said[-1] is None:
+        """The press a film starts from: the moment the finger reached the face, of the press the app took."""
+        for _ in range(1 + AGAIN):
             t = time.perf_counter()
             said.append(self.press(name))
+            if said[-1]:       # taken elsewhere: another press would only go further astray
+                break
         return t + 11 / 30
 
-    def results(self, label, rate, page):
-        """From Home: YouTube, the query (the field keeps the last one), then the film from Search's press."""
-        query = QUERIES[page]
+    def typed(self):
+        """From Home: YouTube, and the query in its field (which keeps the last one)."""
         self.keeper.still()
         same = 0
-        while same < min(len(query), len(self.field)) and query[same] == self.field[same]:
+        while same < min(len(QUERY), len(self.field)) and QUERY[same] == self.field[same]:
             same += 1
-        said = self.pressed('YouTube', *['Backspace'] * (len(self.field) - same), *query[same:])
-        self.field = query
-        self.filmed(label, rate, page, 21.0 if rate == '20' else 15.0, 10, lambda: self.touch('Search', said), pressed=said)
+        said = self.pressed('YouTube', *['Backspace'] * (len(self.field) - same), *QUERY[same:])
+        self.field = QUERY
+        return said
 
-    def back(self, label, rate, page):
-        """From the results: Back to Search, then the film from the Back that brings Home up, the menu open throughout."""
-        self.keeper.still()
-        said = self.pressed('Back')
-        time.sleep(1.5)
-        self.filmed(label, rate, page, 8.0, 15, lambda: self.touch('Back', said), pressed=said)
+    def results(self, label, rate, rep):
+        """From Home: the query, then the film from Search's press."""
+        said = self.typed()
+        self.filmed(label, rate, 'results', rep, 21.0 if rate == '20' else 15.0, 10, lambda: self.touch('Search', said), pressed=said)
 
     def signal(self, label, rate):
         """The right hand sways beside the open menu, so the avatar's contacts change every frame VRChat draws: do SteamVR's frames of
@@ -420,32 +443,34 @@ class Live:
         self.note(step='rate', rate=rate, settled=self.rate_fine, took=round(time.time() - since), last=self.fpslog.read_text(encoding='utf-8').splitlines()[-3:])
 
     def fills(self, label, rate):
-        """One cycle in one app: Home, results, Home by Back, other results, the menu closed and Home again."""
+        """The same in both apps: the results once unfilmed, so that every film comes after the same page, then REPS times Home
+        reopened and the results. What goes wrong in one is noted and the next begins with the menu closed."""
         self.keeper.pitch = 0.0
         self.hands_away()
-        if self.home(label, rate, 'home') is None:
-            self.capture(f'no-menu-{label}-{rate}')
-            self.note(step='fill', problem="the menu did not open on the avatar's screen", replace=self.value('N4N0/Screen/Replace'),
-                      menu=self.value('N4N0/Menu'), open=self.value('N4N0/Screen/Open'))
-            return
-        for do, page in ((self.results, 'results'), (self.back, 'home-back'), (self.results, 'results-b'), (self.home, 'home-again')):
+        self.close_menu()
+        time.sleep(2.2)
+        try:
+            if self.open_menu() is None:
+                raise Lost('the menu did not open')
+            time.sleep(1.5)
+            self.touch('Search', self.typed())
+            time.sleep(6)
+        except Lost as e:
+            self.field = '?' * 8     # what it holds is not known: emptied first
+            self.note(step='warm-up', label=label, rate=rate, lost=str(e))
+        for rep in range(1, REPS + 1):
             if self.left() < 60:
-                self.note(step='skipped', what=f'{label}:{rate}:{page}', why='no time left')
+                self.note(step='skipped', what=f'{label}:{rate}:{rep}', why='no time left')
                 break
             try:
-                do(label, rate, page)
-            except Lost as e:       # from Home again, once
-                self.note(step='fill', label=label, rate=rate, page=page, lost=str(e))
-                self.field = '?' * 8     # what it holds is not known: emptied first
-                self.close_menu()
-                time.sleep(2.5)
-                if page != 'home-back' and self.open_menu():
-                    time.sleep(4)
-                    try:
-                        do(label, rate, page)
-                    except Lost as again:
-                        self.note(step='fill', label=label, rate=rate, page=page, lost=str(again))
-        if label == 'branch' and self.left() > 40:
+                if self.home(label, rate, rep) is None:
+                    self.capture(f'no-menu-{label}-{rate}-{rep}')
+                    raise Lost("the menu did not open on the avatar's screen")
+                self.results(label, rate, rep)
+            except Lost as e:
+                self.field = '?' * 8
+                self.note(step='fill', label=label, rate=rate, page='results', rep=rep, void=str(e))
+        if label == 'branch' and rate == '20' and self.left() > 40:
             self.signal(label, rate)
         self.keeper.sway()
         self.close_menu()
@@ -676,7 +701,7 @@ class Live:
             for label, exe in exes.items():
                 d = self.out / f'logs-{label}'
                 d.mkdir(exist_ok=True)
-                for f in ('vr-test.log', 'n4n0-screen.log', 'n4n0-pointer.log', 'n4n0-app/n4n0.log'):
+                for f in ('vr-test.log', 'n4n0-screen.log', 'n4n0-pointer.log', 'n4n0-pictures.log', 'n4n0-app/n4n0.log'):
                     s = Path(exe).parent / 'logs' / f
                     if s.exists():
                         (d / s.name).write_bytes(s.read_bytes())

@@ -11,8 +11,8 @@ import wear  # noqa: E402
 class Menu:
     """Two list pages; the avatar is on the second, at its top edge. A page read while the laser is on it hides the avatar's name."""
 
-    def __init__(self):
-        self.page, self.on_list, self.clicked = 0, False, None
+    def __init__(self, page):
+        self.page, self.on_list, self.clicked, self.scrolls = page, False, None, 0
 
     def call(self, owner, args, **_):
         if args["action"] == "pose" and args["device"] == "right":
@@ -20,12 +20,13 @@ class Menu:
         elif args["action"] == "point":
             self.on_list = True
         elif args["action"] == "input" and args["input"] == "stick_y":
+            self.scrolls += 1
             self.page = max(0, self.page + (1 if args["value"] < 0 else -1))
         return {}
 
 
-def main(**known):
-    menu = Menu()
+def main(page=0, **known):
+    menu = Menu(page)
     box = (600, 600, 1500, 1200)
     wear.time.sleep = lambda s: None
     wear.open_main_menu = lambda eye, *a, **k: (None, None, box)
@@ -52,8 +53,11 @@ def main(**known):
             assert str(error) == "clicked", error
     assert menu.page == 1, menu.page
     assert menu.clicked == (0.4, wear.TILE_TOP), menu.clicked
-    print("wear list PASSED", known)
+    # Read where VRChat left the list before anything scrolls it.
+    assert page == 0 or menu.scrolls == 0, menu.scrolls
+    print("wear list PASSED", page, known)
 
 
 main()
 main(top=2, blind=1, sdk_lower=0.052, tile="PlayerB1217")
+main(page=1, top=2, blind=1, sdk_lower=0.052, tile="PlayerB1217")

@@ -386,6 +386,10 @@ class Live:
             self.hands_away()
             self.keeper.sway()
             page = self.open_menu()
+            if not page:     # the app takes a press in an avatar's first 2 s for the avatar's own default: one more, later
+                self.close_menu()
+                time.sleep(3)
+                page = self.open_menu()
             time.sleep(1.5)
             opened, shot = self.value('N4N0/Screen/Open'), self.capture(f'proof-{label}')
             self.close_menu()

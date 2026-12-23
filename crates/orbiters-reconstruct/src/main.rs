@@ -473,7 +473,7 @@ fn run(args: Args) -> anyhow::Result<Ended> {
             scope.spawn(move || {
                 let mut found = timing::section("1b faces parallel", None, || orbiters_reconstruct::portraits::find(data));
                 if found.ran {
-                    eprintln!("faces: {} heads ({} known still), {} of {} boxes in {} keyframes kept, {:.2} s", found.heads, found.still, found.portraits.len(), found.detections, found.keyframes, found.seconds);
+                    eprintln!("faces: {} heads ({} known still), {} views of the wearer's, {} views from {} boxes in {} keyframes, {:.2} s", found.heads, found.still, found.wearer, found.portraits.len(), found.detections, found.keyframes, found.seconds);
                 }
                 found.portraits.retain(in_scene);
                 *boxes = found.portraits;

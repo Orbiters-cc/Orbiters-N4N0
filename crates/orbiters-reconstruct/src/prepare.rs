@@ -8,10 +8,6 @@ use crate::depthfix::{self, FixParams, FixStats};
 use crate::photodepth;
 use std::path::Path;
 
-/// Depth frames made for a session without any (crate::photodepth::make), at most, and the pixels between their samples.
-const MADE_FRAMES: usize = 80;
-const MADE_SPACING: u32 = 8;
-
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Training width at most (an integer fraction of the captured width).
@@ -80,9 +76,7 @@ pub fn prepare(dir: &Path, options: &Options, progress: impl FnMut(f32)) -> anyh
     // Last: on the photos as they are trained on, without the ones that score the result.
     let photos = options.photos.as_ref().map(|p| {
         let held_out = crate::train::held_out_views(&data, crate::train::Settings::default().hold_out_every);
-        // Without any depth, from the photos alone.
-        let none = data.depth_views.iter().all(|d| (0..d.depth.len()).all(|i| d.is_unknown(i)));
-        crate::priority::on_loading_threads(|| if none { photodepth::make(&mut data, &held_out, MADE_FRAMES, MADE_SPACING, p) } else { photodepth::check(&mut data, &held_out, p) })
+        crate::priority::on_loading_threads(|| photodepth::apply(&mut data, &held_out, p))
     });
     Ok(Prepared { data, depth, undo, wearer, wearer_not_found, photos })
 }

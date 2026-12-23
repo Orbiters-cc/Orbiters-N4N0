@@ -154,7 +154,7 @@ fn main() -> anyhow::Result<()> {
             }
         }
         println!("  keyframe {:>4}: PSNR {f:.2} dB, trimmed-90% {t:.2} dB, SSIM {s:.4}", data.views[i].keyframe);
-        rows.push(serde_json::json!({ "keyframe": data.views[i].keyframe, "psnr": f, "psnr_trimmed90": t, "ssim": s, "face_psnr": face, "boxes": boxes }));
+        rows.push(serde_json::json!({ "keyframe": data.views[i].keyframe, "psnr": f, "psnr_trimmed90": t, "ssim": s, "face_psnr": face, "boxes": boxes, "scene": scene.iter().sum::<f32>() / mask.iter().sum::<f32>().max(1.0) }));
         sf += f;
         st += t;
         ss += s;

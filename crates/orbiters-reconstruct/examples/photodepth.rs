@@ -16,9 +16,11 @@ fn main() -> anyhow::Result<()> {
     let data = &mut prepared.data;
     let before: Vec<_> = data.depth_views.iter().map(|d| (d.depth.clone(), d.unknown.clone())).collect();
     let held_out = train::held_out_views(data, train::Settings::default().hold_out_every);
-    println!("{:?}", photodepth::check(data, &held_out, &photodepth::Params::default()));
+    println!("{:?}", photodepth::apply(data, &held_out, &photodepth::Params::default()));
     let (Some(out), every) = (args.get(1).map(PathBuf::from), args.get(2).map_or(Ok(10), |n| n.parse::<usize>())?) else { return Ok(()) };
     std::fs::create_dir_all(&out)?;
+    // (A session without depth has none from before.)
+    let before: Vec<_> = if before.len() == data.depth_views.len() { before } else { data.depth_views.iter().map(|d| (vec![0.0; d.depth.len()], Default::default())).collect() };
     for (k, d) in data.depth_views.iter().enumerate().step_by(every) {
         let (gw, gh) = (d.grid.width as usize, d.grid.height as usize);
         let far = |v: &orbiters_reconstruct::dataset::View| (0..3).map(|a| (v.camera.position()[a] - d.camera.position()[a]).powi(2)).sum::<f32>();

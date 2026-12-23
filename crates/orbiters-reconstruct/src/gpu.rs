@@ -1011,17 +1011,14 @@ impl Profiler {
         self.readback.unmap();
         let labels = std::mem::take(&mut *self.labels.borrow_mut());
         let mut totals = self.totals.borrow_mut();
-        let (mut first, mut last) = (u64::MAX, 0u64);
-        for (k, label) in labels.iter().enumerate() {
-            let (a, b) = (ticks[2 * k], ticks[2 * k + 1]);
-            first = first.min(a);
-            last = last.max(b);
+        let (own, span) = own_ticks(&ticks);
+        for (label, ticks) in labels.iter().zip(own) {
             let e = totals.entry(label).or_insert((0.0, 0));
-            e.0 += b.saturating_sub(a) as f64 * self.period_ns / 1e6;
+            e.0 += ticks as f64 * self.period_ns / 1e6;
             e.1 += 1;
         }
         let (s, c) = self.span.get();
-        self.span.set((s + last.saturating_sub(first) as f64 * self.period_ns / 1e6, c + 1));
+        self.span.set((s + span as f64 * self.period_ns / 1e6, c + 1));
         self.used.set(0);
     }
 
@@ -1031,6 +1028,23 @@ impl Profiler {
         self.submits.set(0);
         self.timed.set(0);
     }
+}
+
+/// Each pass's own time from its (start, end) stamps, and from the first start to the last end. Metal runs passes that
+/// share no written buffer beside one another (the sky's gradient beside the backward pass): a pass counts from when
+/// those that ended before it had ended, so that no moment counts twice. A pass without stamps (both 0) counts nothing.
+fn own_ticks(stamps: &[u64]) -> (Vec<u64>, u64) {
+    let mut own = vec![0; stamps.len() / 2];
+    let mut order: Vec<usize> = (0..own.len()).filter(|&k| stamps[2 * k] != 0 && stamps[2 * k + 1] != 0).collect();
+    order.sort_by_key(|&k| (stamps[2 * k + 1], stamps[2 * k]));
+    let first = order.iter().map(|&k| stamps[2 * k]).min().unwrap_or(0);
+    let mut done = first;
+    for k in order {
+        let (start, end) = (stamps[2 * k], stamps[2 * k + 1]);
+        own[k] = end.saturating_sub(start.max(done));
+        done = done.max(end);
+    }
+    (own, done - first)
 }
 
 /// The order a batch's sections are listed in ([`PassTimes::passes`]): the renderer's, then the caller's.
@@ -3877,6 +3891,11 @@ impl Gpu {
         let count = width as usize * (width as usize / 2);
         let info = self.uniform_at(("sky adam", 0), &SkyAdamInfo { rate: [self.sky_lr, 0.9, 0.999, 1e-15], n: [count as u32, self.step, 0, 0] });
         let t = self.k.training.as_ref().expect("a training GPU");
+        if let Some(sp) = self.splats.as_ref().filter(|_| self.profiler.is_some()) {
+            // Timed, it waits for the splats' own backward pass as it does in a step's one pass: nothing it writes is
+            // theirs, so Metal would run it beside them. (The clear below takes back what this copies.)
+            enc.copy_buffer_to_buffer(&sp.grad2d, 0, &dirty_meta, 0, 4);
+        }
         enc.clear_buffer(&dirty_meta, 0, Some(4));
         self.section("sky gradient");
         let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads), (9, &dirty_bits), (10, &dirty_list), (11, &dirty_meta)]);
@@ -6193,6 +6212,18 @@ mod tests {
         gpu.upload(&g);
         assert!(gpu.step(&cam, [0.0; 3], Target::None, None).is_err());
         gpu.ring[slot].state.store(0, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn passes_beside_one_another_count_once() {
+        // One after another, with a gap: each its whole length.
+        assert_eq!(own_ticks(&[10, 20, 25, 30]), (vec![10, 5], 20));
+        // The second began with the first and ended a little later: the little is its own. In either order.
+        assert_eq!(own_ticks(&[10, 20, 11, 22]), (vec![10, 2], 12));
+        assert_eq!(own_ticks(&[11, 22, 10, 20]), (vec![2, 10], 12));
+        // No stamps: neither time nor a span from the clock's zero.
+        assert_eq!(own_ticks(&[0, 0, 10, 20]), (vec![0, 10], 10));
+        assert_eq!(own_ticks(&[]), (vec![], 0));
     }
 
     #[test]

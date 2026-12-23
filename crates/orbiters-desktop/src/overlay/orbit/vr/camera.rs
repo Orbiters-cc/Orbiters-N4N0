@@ -365,7 +365,7 @@ impl OrbitVr {
         let main_menu_up = snap.vrchat.world.main_menu.up() || self.buttons.held_for_menu();
         // Its page too, or it would go on over VRChat's Quick Menu when that is up.
         if own_menu_said_off(kind, &mut self.standalone) {
-            (self.standalone_ask, self.standalone_page) = (None, None);
+            self.standalone_ask = None;
             self.panels.close_sheet();
             if kind == Kind::WrongMenu {
                 return format!("wrong menu showing: N4N0's own menu closed, {was:?} as it was"); // i18n: not shown (a log's line)

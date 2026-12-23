@@ -36,6 +36,8 @@ pub enum Control {
     Close,
     /// N4N0's YouTube page, in the standalone menu fixed in the play space (as the wrist's N4N0 button opens it).
     YouTube,
+    /// The avatar's screen is looked for again and the video put on it.
+    Reposition,
     /// The quality picker's sizes up, or put away.
     Quality,
     /// The size at this place in [`Shows::choices`] (for this person alone).
@@ -101,6 +103,7 @@ pub enum ControlAt {
     Volume,
     Close,
     YouTube,
+    Reposition,
     Quality,
     Choice(u8),
 }
@@ -108,7 +111,9 @@ pub enum ControlAt {
 const TIMELINE: Rect = Rect { min: egui::Pos2 { x: 28.0, y: 18.0 }, max: egui::Pos2 { x: 996.0, y: 52.0 } };
 const ROW_Y: f32 = 112.0;
 const ROUND: f32 = 64.0;
-const SLIDER: Rect = Rect { min: egui::Pos2 { x: 520.0, y: 96.0 }, max: egui::Pos2 { x: 628.0, y: 128.0 } };
+/// Where the sound's button is; the time runs up to it.
+const MUTE_X: f32 = 412.0;
+const SLIDER: Rect = Rect { min: egui::Pos2 { x: 456.0, y: 96.0 }, max: egui::Pos2 { x: 556.0, y: 128.0 } };
 
 /// The quality picker's button, at the end of the timeline's row (the timeline stops short of it).
 const QUALITY: Rect = Rect { min: egui::Pos2 { x: 850.0, y: 15.0 }, max: egui::Pos2 { x: 996.0, y: 55.0 } };
@@ -130,11 +135,12 @@ fn round_at(x: f32) -> Rect {
 }
 
 /// The round buttons and where their centres are.
-fn rounds() -> [(ControlAt, f32); 8] {
+fn rounds() -> [(ControlAt, f32); 9] {
     [
         (ControlAt::PlayPause, 64.0),
         (ControlAt::Stop, 140.0),
-        (ControlAt::Mute, 482.0),
+        (ControlAt::Mute, MUTE_X),
+        (ControlAt::Reposition, 602.0),
         (ControlAt::YouTube, 676.0),
         (ControlAt::Mode, 750.0),
         (ControlAt::Smaller, 824.0),
@@ -193,8 +199,19 @@ pub fn control(at: (ControlAt, f32), shows: &Shows) -> Option<Control> {
         ControlAt::Mute | ControlAt::Volume => return None,
         ControlAt::Close => Control::Close,
         ControlAt::YouTube => Control::YouTube,
-        ControlAt::Quality | ControlAt::Choice(_) => return None,
+        ControlAt::Reposition if shows.mine => Control::Reposition,
+        ControlAt::Reposition | ControlAt::Quality | ControlAt::Choice(_) => return None,
     })
+}
+
+/// The slider a trigger was closed on, while it stays closed: the bar gives it wherever the laser goes, on it or past its ends.
+pub fn dragged(from: ControlAt, uv_x: f32, shows: &Shows) -> Option<Control> {
+    let along = match from {
+        ControlAt::Volume => SLIDER,
+        ControlAt::Timeline => timeline(shows),
+        _ => return None,
+    };
+    control((from, ((uv_x * PX[0] as f32 - along.left()) / along.width()).clamp(0.0, 1.0)), shows)
 }
 
 fn clock(s: f64) -> String {
@@ -249,7 +266,7 @@ pub fn paint(p: &Painter, shows: &Shows) {
     };
     // Up to the sound's button (long words shrink to fit).
     let left = if shows.viewer { 40.0 } else { 186.0 };
-    let (time, font) = super::super::panels::fitted(p, &time, 22.0, weight::SEMIBOLD, 482.0 - ROUND / 2.0 - 12.0 - left, 15.0);
+    let (time, font) = super::super::panels::fitted(p, &time, 22.0, weight::SEMIBOLD, MUTE_X - ROUND / 2.0 - 12.0 - left, 15.0);
     let ink = if shows.no_world_picture && !shows.mine { theme::WARN } else { look::label() };
     p.text(pos2(left, ROW_Y), Align2::LEFT_CENTER, time, font, ink);
     // The sound's slider.
@@ -277,6 +294,7 @@ pub fn paint(p: &Painter, shows: &Shows) {
             ControlAt::Close if shows.viewer => (icons::X, tr("Stop watching"), true),
             ControlAt::Close => (icons::X, tr("Close"), true),
             ControlAt::YouTube => (icons::YOUTUBE_LOGO, tr("Find a video on YouTube"), true),
+            ControlAt::Reposition => (icons::CROSSHAIR_SIMPLE, tr("Reposition"), shows.mine),
             ControlAt::Timeline | ControlAt::Volume | ControlAt::Quality | ControlAt::Choice(_) => continue,
         };
         let hovered = pointed == Some(c);
@@ -404,13 +422,82 @@ pub(super) struct Bar {
     until: Option<Instant>,
     painted: Option<(Shows, Instant)>,
     visible: bool,
-    triggers_was: [bool; 2],
+    /// Each hand's trigger, or its finger on the bar, was closed at the last turn.
+    closed_was: [bool; 2],
+    touch: [Touch; 2],
+    drag: Drag,
+}
+
+/// A finger touches the bar this near its face, and has let it go past the second.
+const TOUCH_M: [f32; 2] = [0.012, 0.028];
+/// Nearer than this, what is under it shows as pointed.
+pub(super) const NEAR_M: f32 = 0.06;
+
+/// A finger at the bar: it has to come from off it, so that a hand holding the screen by its edge presses nothing.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Touch {
+    came: bool,
+    on: bool,
+}
+
+impl Touch {
+    pub(super) fn turn(&mut self, away: f32) -> bool {
+        if away > TOUCH_M[1] {
+            *self = Self { came: true, on: false };
+        } else if away <= TOUCH_M[0] && self.came {
+            self.on = true;
+        }
+        self.on
+    }
+}
+
+/// The slider each hand holds, from where it was pressed until it is let go.
+#[derive(Clone, Copy, Default)]
+struct Drag {
+    held: [Option<ControlAt>; 2],
+    to: Option<Control>,
+    /// The timeline is taken elsewhere than where it was pressed: the video goes there when it is let go.
+    later: bool,
+}
+
+impl Drag {
+    /// A turn of hand `h`: `pressed` just now at `on`, or `closed` still with the laser `along` the bar. What the video is to do.
+    fn turn(&mut self, h: usize, pressed: bool, closed: bool, on: Option<(ControlAt, f32)>, along: Option<f32>, shows: &Shows) -> Option<Control> {
+        if pressed {
+            let done = on.and_then(|at| control(at, shows));
+            self.held[h] = on.map(|at| at.0).filter(|c| done.is_some() && matches!(c, ControlAt::Volume | ControlAt::Timeline));
+            if self.held[h].is_some() {
+                self.to = done;
+                self.later = false;
+            }
+            return done;
+        }
+        if !closed {
+            return (self.held[h].take() == Some(ControlAt::Timeline) && std::mem::take(&mut self.later)).then_some(self.to).flatten();
+        }
+        let (from, x) = self.held[h].zip(along)?;
+        let to = dragged(from, x, shows).filter(|to| self.to != Some(*to))?;
+        self.to = Some(to);
+        if from == ControlAt::Timeline {
+            self.later = true;
+            return None;
+        }
+        Some(to)
+    }
+
+    /// Where the timeline is being taken (a share of the video).
+    fn seeking(&self) -> Option<f32> {
+        match self.to {
+            Some(Control::Seek(share)) if self.later => Some(share),
+            _ => None,
+        }
+    }
 }
 
 impl Bar {
     /// `slot`: its overlay's name among this process's (after the key).
     pub(super) fn new(slot: &'static str, sort_order: u32) -> Self {
-        Self { slot, sort_order, bar: None, until: None, painted: None, visible: false, triggers_was: [false; 2] }
+        Self { slot, sort_order, bar: None, until: None, painted: None, visible: false, closed_was: [false; 2], touch: Default::default(), drag: Drag::default() }
     }
 
     pub(super) fn hide(&mut self, overlay: &vr::Overlay) {
@@ -459,13 +546,33 @@ impl Bar {
         let lasers = cx.actions.lasers(cx.steamvr, 0.0);
         let now = Instant::now();
         let mut on_bar: [Option<(ControlAt, f32)>; 2] = [None; 2];
+        let mut along: [Option<f32>; 2] = [None; 2];
+        let mut touching = [false; 2];
         let mut ends: [Option<(space::V3, Matrix34)>; 2] = [None; 2];
         for hand in 0..2 {
             let Some(tip) = lasers[hand] else { continue };
             let (origin, direction) = space::ray(&tip);
             let shown = self.until.is_some_and(|t| t > now);
             let in_view = |hit: &space::Hit| poses[0].pose_is_valid && crate::overlay::actions::hit_in_view(cx.steamvr, &poses[0].device_to_absolute, hit.point);
-            if let Some(hit) = bar.hit(origin, direction, 0.0).filter(|hit| shown && in_view(hit)) {
+            // A finger at it, before the laser that comes out of the same hand.
+            let finger = space::position(&tip);
+            let (under, away) = bar.nearest(finger);
+            touching[hand] = self.touch[hand].turn(away) && shown;
+            if screen.nearest(finger).1 <= NEAR_M {
+                self.until = Some(now + LINGER);
+            }
+            if self.drag.held[hand].is_some() {
+                // A slider held goes on wherever the laser or the finger goes, past its ends and off the bar too.
+                if let Some(hit) = if touching[hand] { Some(under) } else { bar.plane_hit(origin, direction) } {
+                    along[hand] = Some(hit.uv[0]);
+                    ends[hand] = Some((hit.point, bar_pose));
+                }
+                on_bar[hand] = self.drag.held[hand].map(|c| (c, 0.0));
+                self.until = Some(now + LINGER);
+            } else if shown && away <= NEAR_M && in_view(&under) {
+                on_bar[hand] = at(under.uv, &shows);
+                self.until = Some(now + LINGER);
+            } else if let Some(hit) = bar.hit(origin, direction, 0.0).filter(|hit| shown && in_view(hit)) {
                 on_bar[hand] = at(hit.uv, &shows);
                 ends[hand] = Some((hit.point, bar_pose));
                 self.until = Some(now + LINGER);
@@ -477,14 +584,17 @@ impl Bar {
         let shown = self.until.is_some_and(|t| t > now);
         let triggers = cx.actions.orbit_triggers(cx.steamvr, cx.actions.blocked_active());
         shows.pointed = on_bar.iter().flatten().next().map(|(c, _)| *c);
-        shows.pressed = (0..2).any(|h| on_bar[h].is_some() && triggers[h]);
+        let closed: [bool; 2] = std::array::from_fn(|h| triggers[h] || touching[h]);
+        shows.pressed = (0..2).any(|h| on_bar[h].is_some() && closed[h]);
         let mut pressed = None;
         for h in 0..2 {
-            if self.visible && triggers[h] && !self.triggers_was[h] && cx.actions.blocked_active()[h] {
-                pressed = pressed.or(on_bar[h].and_then(|at| control(at, &shows)));
-            }
+            let edge = self.visible && closed[h] && !self.closed_was[h] && (touching[h] || cx.actions.blocked_active()[h]);
+            pressed = pressed.or(self.drag.turn(h, edge, closed[h], on_bar[h], along[h], &shows));
         }
-        self.triggers_was = triggers;
+        self.closed_was = closed;
+        if let Some(share) = self.drag.seeking() {
+            shows.position_s = f64::from(share) * shows.duration_s;
+        }
         if !shown {
             cx.actions.set_player_block([false; 2]);
             self.hide(cx.overlay);
@@ -545,14 +655,61 @@ mod tests {
         assert_eq!(control(at(uv(512.0, 35.0), &mine).unwrap(), &mine), Some(Control::Seek((512.0 - 28.0) / 968.0)));
         assert_eq!(control(at(uv(64.0, 112.0), &mine).unwrap(), &mine), Some(Control::PlayPause));
         assert_eq!(control(at(uv(140.0, 112.0), &mine).unwrap(), &mine), Some(Control::Stop));
-        assert_eq!(control(at(uv(482.0, 112.0), &mine).unwrap(), &mine), Some(Control::Mute));
-        assert_eq!(control(at(uv(574.0, 112.0), &mine).unwrap(), &mine), Some(Control::Volume(0.5)));
+        assert_eq!(control(at(uv(412.0, 112.0), &mine).unwrap(), &mine), Some(Control::Mute));
+        assert_eq!(control(at(uv(506.0, 112.0), &mine).unwrap(), &mine), Some(Control::Volume(0.5)));
+        assert_eq!(control(at(uv(602.0, 112.0), &mine).unwrap(), &mine), Some(Control::Reposition));
         assert_eq!(control(at(uv(676.0, 112.0), &mine).unwrap(), &mine), Some(Control::YouTube));
         assert_eq!(control(at(uv(750.0, 112.0), &mine).unwrap(), &mine), Some(Control::Mode));
         assert_eq!(control(at(uv(824.0, 112.0), &mine).unwrap(), &mine), Some(Control::Smaller));
         assert_eq!(control(at(uv(898.0, 112.0), &mine).unwrap(), &mine), Some(Control::Larger));
         assert_eq!(control(at(uv(972.0, 112.0), &mine).unwrap(), &mine), Some(Control::Close));
         assert_eq!(at(uv(330.0, 150.0), &mine), None, "the time is no control");
+    }
+
+    /// A slider held follows the laser past its ends and off the bar; what is no slider is not dragged, nor what is not this person's.
+    #[test]
+    fn the_sound_and_the_timeline_are_dragged() {
+        let mine = Shows { mine: true, duration_s: 100.0, ..Default::default() };
+        let x = |px: f32| px / PX[0] as f32;
+        assert_eq!(dragged(ControlAt::Volume, x(481.0), &mine), Some(Control::Volume(0.25)));
+        assert_eq!(dragged(ControlAt::Volume, x(900.0), &mine), Some(Control::Volume(1.0)));
+        assert_eq!(dragged(ControlAt::Volume, -0.4, &mine), Some(Control::Volume(0.0)));
+        assert_eq!(dragged(ControlAt::Timeline, x(512.0), &mine), Some(Control::Seek((512.0 - 28.0) / 968.0)));
+        assert_eq!(dragged(ControlAt::PlayPause, x(512.0), &mine), None);
+        assert_eq!(dragged(ControlAt::Timeline, x(512.0), &Shows { viewer: true, ..mine.clone() }), None);
+        assert_eq!(dragged(ControlAt::Volume, x(481.0), &Shows { mine: false, ..mine.clone() }), None);
+        // The sound follows the hand turn by turn, and stays where it is let go.
+        let mut drag = Drag::default();
+        assert_eq!(drag.turn(1, true, true, at(uv(506.0, 112.0), &mine), None, &mine), Some(Control::Volume(0.5)));
+        assert_eq!(drag.turn(1, false, true, None, Some(x(531.0)), &mine), Some(Control::Volume(0.75)));
+        assert_eq!(drag.turn(1, false, true, None, Some(x(531.0)), &mine), None, "nothing new");
+        assert_eq!(drag.turn(0, false, false, None, None, &mine), None, "the other hand is not holding it");
+        assert_eq!(drag.turn(1, false, true, None, Some(x(700.0)), &mine), Some(Control::Volume(1.0)));
+        assert_eq!(drag.turn(1, false, false, None, None, &mine), None);
+        assert_eq!(drag.turn(1, false, true, None, Some(x(481.0)), &mine), None, "let go");
+        // The video goes where the timeline was let go, once.
+        assert!(matches!(drag.turn(0, true, true, at(uv(270.0, 35.0), &mine), None, &mine), Some(Control::Seek(_))));
+        assert_eq!(drag.seeking(), None);
+        assert_eq!(drag.turn(0, false, true, None, Some(x(512.0)), &mine), None);
+        assert_eq!(drag.seeking(), Some(0.5));
+        assert_eq!(drag.turn(1, false, false, None, None, &mine), None);
+        assert_eq!(drag.turn(0, false, false, None, None, &mine), Some(Control::Seek(0.5)));
+        assert_eq!(drag.seeking(), None);
+        // A press on a button holds nothing.
+        assert_eq!(drag.turn(0, true, true, at(uv(64.0, 112.0), &mine), None, &mine), Some(Control::PlayPause));
+        assert_eq!(drag.turn(0, false, true, None, Some(x(506.0)), &mine), None);
+    }
+
+    #[test]
+    fn a_finger_presses_by_coming_to_the_bar() {
+        let mut t = Touch::default();
+        assert!(!t.turn(0.005), "it was there already, holding the screen");
+        assert!(!t.turn(0.02));
+        assert!(!t.turn(0.05));
+        assert!(!t.turn(0.02));
+        assert!(t.turn(0.01) && t.turn(0.02), "held through a tremble");
+        assert!(!t.turn(0.03));
+        assert!(t.turn(0.0));
     }
 
     #[test]
@@ -563,8 +720,9 @@ mod tests {
         assert_eq!(control(at(uv(750.0, 112.0), &viewer).unwrap(), &viewer), None);
         assert_eq!(control(at(uv(824.0, 112.0), &viewer).unwrap(), &viewer), None);
         assert_eq!(control(at(uv(676.0, 112.0), &viewer).unwrap(), &viewer), None, "YouTube is the owner's");
-        assert_eq!(control(at(uv(482.0, 112.0), &viewer).unwrap(), &viewer), Some(Control::Mute));
-        assert_eq!(control(at(uv(632.0, 112.0), &viewer).unwrap(), &viewer), Some(Control::Volume(1.0)));
+        assert_eq!(control(at(uv(412.0, 112.0), &viewer).unwrap(), &viewer), Some(Control::Mute));
+        assert_eq!(control(at(uv(560.0, 112.0), &viewer).unwrap(), &viewer), Some(Control::Volume(1.0)));
+        assert_eq!(control(at(uv(602.0, 112.0), &viewer).unwrap(), &viewer), None);
         assert_eq!(control(at(uv(972.0, 112.0), &viewer).unwrap(), &viewer), Some(Control::Close));
     }
 
@@ -573,7 +731,8 @@ mod tests {
         let world = Shows { mine: false, duration_s: 100.0, can_smaller: true, can_larger: false, ..Default::default() };
         assert_eq!(control(at(uv(512.0, 35.0), &world).unwrap(), &world), None);
         assert_eq!(control(at(uv(64.0, 112.0), &world).unwrap(), &world), None);
-        assert_eq!(control(at(uv(482.0, 112.0), &world).unwrap(), &world), None);
+        assert_eq!(control(at(uv(412.0, 112.0), &world).unwrap(), &world), None);
+        assert_eq!(control(at(uv(602.0, 112.0), &world).unwrap(), &world), None);
         assert_eq!(control(at(uv(676.0, 112.0), &world).unwrap(), &world), Some(Control::YouTube), "a video to play instead");
         assert_eq!(control(at(uv(750.0, 112.0), &world).unwrap(), &world), Some(Control::Mode));
         assert_eq!(control(at(uv(898.0, 112.0), &world).unwrap(), &world), None, "already the largest");

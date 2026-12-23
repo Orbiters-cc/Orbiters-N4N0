@@ -17,5 +17,6 @@
   "3D once you leave VR": "VRを終えたら3D",
   "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "この3DビューはVRを終えたら作られます。そのとき、またはヘッドセットを外して1分たつと、続きから進みます。",
   "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "VRを終えたら作るよう選びました。そのとき、またはヘッドセットを外して1分たつと続きます。",
-  "continues once you leave VR": "VRを終えたら続行"
+  "continues once you leave VR": "VRを終えたら続行",
+  "Back to the video": "動画に戻る"
 }

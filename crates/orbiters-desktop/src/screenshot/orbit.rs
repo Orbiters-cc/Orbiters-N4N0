@@ -5493,6 +5493,60 @@ pub(super) fn b1230_player_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1235-player` (batch 1235), in every language: the bar with Reposition, and the search in the player's own frame: what is typed with its
+/// suggestions, its results, both beside the video going on small and without it, and a search under way.
+pub(super) fn b1235_player_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr::hand_controls::{self as hc, ControlAt, Shows};
+    use crate::overlay::orbit::vr::hand_search::{self as hs, At};
+    use orbiters_n4n0_core::menu::Target;
+    let words = ["rain sounds", "rain sounds for sleeping", "rain sounds 10 hours", "rain sounds and distant thunder", "rain sounds on a tent"];
+    let found = [
+        ("Rain on a tent in the forest, 10 hours for sleeping and studying, with a very long name", "Quiet Places", "10:00:00"),
+        ("Soft rain", "Weather Room", "3:01"),
+        ("Rain radio, live day and night", "Quiet Places", ""),
+        ("窓に降る雨の音", "雨の部屋", "1:04:42"),
+        ("City rain at night", "Walks", "42:10"),
+        ("One more", "Walks", "2:00"),
+    ];
+    for lang in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(lang);
+        let tag = lang.tag();
+        let [bw, bh] = hc::PX;
+        let bar = Shows { position_s: 74.0, duration_s: 212.0, playing: true, mine: true, volume: 0.6, can_smaller: true, can_larger: true, quality: "720p".into(), ..Default::default() };
+        for (name, shows) in [("bar", bar.clone()), ("bar-reposition", Shows { pointed: Some(ControlAt::Reposition), ..bar.clone() }), ("bar-sound", Shows { pointed: Some(ControlAt::Volume), pressed: true, ..bar.clone() })] {
+            let mut canvas = Canvas::new(bw, bh);
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| hc::paint(p, &shows));
+            }
+            let path = out.join(format!("b1235-player-{name}-{tag}.png"));
+            save_png(&path, &ColorImage::from_rgba_premultiplied([bw as usize, bh as usize], canvas.pixels()))?;
+            println!("{}", path.display());
+        }
+        let typed = hs::sample("rain", &words, &[]);
+        let results = hs::sample("rain sounds", &words, &found);
+        let states = [
+            ("search-empty", hs::sample("", &[], &[]), true, None),
+            ("search-typed", typed, true, Some(At::Menu(Target::Suggestion(1)))),
+            ("search-results", results.clone(), true, Some(At::Play(0))),
+            ("search-results-back", results.clone(), true, Some(At::Video)),
+            ("search-results-alone", results, false, None),
+        ];
+        for (name, menu, small, hover) in states {
+            let mut canvas = Canvas::new(hs::PX[0], hs::PX[1]);
+            let pictures: Vec<_> = (0..4u8).map(|i| canvas.ctx().load_texture(format!("found-{i}"), stand_in(i), egui::TextureOptions::LINEAR)).collect();
+            let picture = |id: &str| id.parse::<usize>().ok().filter(|i| *i != 3).map(|i| pictures[i % 4].id());
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| hs::paint(p, &menu, small, hover, false, &picture, Some(pictures[3].id())));
+            }
+            let path = out.join(format!("b1235-player-{name}-{tag}.png"));
+            save_png(&path, &ColorImage::from_rgba_premultiplied([hs::PX[0] as usize, hs::PX[1] as usize], canvas.pixels()))?;
+            println!("{}", path.display());
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 /// `--only b1217-vr-menu` (batch 1217, Enzo's picture: "the stop all button is slipping with the beta elements"), in `en` and `fr`: in a
 /// headset, the wing over the Quick Menu on each hand (`-left-hand` lays it right of the menu, `-right-hand` mirrors it left), at rest,
 /// recording and with a 3D picture under way: Quit everything at the wing's outer end, the beta and activity chips after it. `-before`

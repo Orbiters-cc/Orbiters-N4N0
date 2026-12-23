@@ -6078,6 +6078,19 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
     desk_camera_states(out, vec![("../desktop_portrait/portrait-home.jpg", None, named(&upright))])?;
     #[cfg(not(target_os = "macos"))]
     drop(upright);
+    // The pages the hand player is started from (made-up videos), which a Mac has since its hand player: Video history, "Play in hand" pointed at, and YouTube's results.
+    let mut store = panels::history_sheet::Store::default();
+    let now = 1_800_000_000u64;
+    store.stand_in(panels::history_sheet::sample(40, now));
+    let sheet = |which: Sheet, title: &str| Facts { sheet: Some(which), sheet_title: orbiters_i18n::tr(title).into(), beside_wing: true, ..idle.clone() };
+    let history = Facts { history: store.facts(0.0, None, true, now + 30, |_| None), ..sheet(Sheet::VideoHistory, panels::history_sheet::TITLE) };
+    let play = Action::HistoryPlay(1);
+    r19_scene("orbit-mac-history", out, vec2(1280.0, 720.0), &history, None, false)?;
+    r19_scene("orbit-mac-history-play", out, vec2(1280.0, 720.0), &Facts { pointed: Some(play.clone()), ..history }, Some(play), false)?;
+    let video = |title: &str, channel: &str, duration: &str| panels::VideoTile { id: String::new(), title: title.into(), channel: channel.into(), duration: Some(duration.into()), picture: None };
+    let videos = vec![video("Rain on a forest cabin, 8 hours", "Quiet Hours", "8:00:12"), video("A walk through a rainy city at night", "Wander", "22:09")];
+    let results = Facts { videos, videos_for: "rain sounds".into(), ..sheet(Sheet::Results, "YouTube") };
+    r19_scene("orbit-mac-results", out, vec2(1280.0, 720.0), &results, None, false)?;
     Ok(())
 }
 

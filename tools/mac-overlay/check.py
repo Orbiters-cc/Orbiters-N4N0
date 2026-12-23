@@ -198,12 +198,13 @@ class Check:
         return False
 
     def start_desk(self):
+        # (macOS's allocator as the service starts the overlay with it: what is let go is given back)
         # A home of its own, with VRChat's settings as the lab's room is seen (its view 60 degrees high): never the person's.
         account = self.tmp / "account"
         prefix = account / "Home/Library/Application Support/cc.orbiters.obelisk-cli/Prefixes/steam-438100-windows-linux/prefix"
         prefix.mkdir(parents=True, exist_ok=True)
         (prefix / "user.reg").write_text('WINE REGISTRY Version 2\n\n[Software\\\\VRChat\\\\VRChat] 1700000000\n"FIELD_OF_VIEW_h2031753091"=hex(4):' + ",".join(f"{b:02x}" for b in struct.pack("<d", 60.0)) + "\n")
-        self.desk = Lines([self.a.app, "--orbit-lab", "desk", str(self.wsd_pid)] + ([str(self.host)] if self.free else []), stderr=open(self.tmp / "desk.err", "a"), env={**os.environ, "ORBITERS_SETUP_SANDBOX": str(account)})
+        self.desk = Lines([self.a.app, "--orbit-lab", "desk", str(self.wsd_pid)] + ([str(self.host)] if self.free else []), stderr=open(self.tmp / "desk.err", "a"), env={**os.environ, "MallocLargeCache": "0", "ORBITERS_SETUP_SANDBOX": str(account)})
 
     # ---- what the overlay does
     def doing(self, good, seconds=3.0, since=None):
@@ -365,6 +366,10 @@ class Check:
             return
         if self.a.only == "quick":
             self.quick_menu()
+            self.tell("quit")
+            return
+        if self.a.only == "together":
+            self.together(base)
             self.tell("quit")
             return
         if self.a.only == "camera":
@@ -568,6 +573,79 @@ class Check:
         time.sleep(2.0)
         self.ok("the camera closed: its translations are gone", (shown() or [0])[-1] == 0, str(self.said_of_translation(since)[-3:]))
         self.tell("translate camera off")
+
+    def together(self, base):
+        """Translation on while the overlay's other parts are up: a 3D capture turning on its page (none over it, its memory given back), VRChat's camera with our tiles beside it
+        (translations under them, never over), and a page opened there as "See in 3D" does (none again)."""
+        frames, folder = self.tmp / "frames", self.tmp / "captures"
+        subprocess.run([self.a.app, "--orbit-lab", "signs", str(frames)], check=True)
+        (frames / "size.txt").write_text(f"{self.size[0]} {self.size[1]}\n")
+        # (a copy: the original is never opened here)
+        shutil.copytree(self.a.session, folder / "session-check")
+        self.tell(f"captures {folder}")
+        def shown(want, seconds, since):
+            began = time.time()
+            while time.time() - began < seconds:
+                said = [int(what.split(" shown ")[1].split()[0]) for _, what in self.said_of_translation(since)]
+                if said and want(said[-1]):
+                    return round(time.time() - began, 2)
+                time.sleep(0.05)
+        memory = lambda: self.view()["footprint_mb"]
+        self.note("the overlay's memory before, MB", memory())
+        since = len(self.desk.lines)
+        self.game.say("text on"); self.game.say("scene 60 still")
+        self.tell("translate on")
+        if not self.ok("translations show", shown(lambda n: n >= 4, 60, since) is not None, str(self.said_of_translation(since)[-3:])):
+            return
+        self.note("with translation on, MB", memory())
+        # A capture in 3D on its page.
+        since = len(self.desk.lines)
+        opened, seen = self.open_wheel()
+        self.ok("the wheel opens while translation is on", opened is not None, str(seen))
+        self.answer("sheet Pictures", "sheet")
+        began, capture = time.time(), None
+        while time.time() - began < 15 and capture is None:
+            capture = self.answer("capture any", "capture")
+            time.sleep(0.25)
+        while time.time() - began < 60 and not ((self.view()["view"] or {}).get("frames") or 0) > 0:
+            time.sleep(0.05)
+        self.ok("the 3D capture is drawn while translation is on", ((self.view()["view"] or {}).get("frames") or 0) > 0, str(self.view()))
+        self.ok("no translation shows over its page", shown(lambda n: n == 0, 4, since) is not None, str(self.said_of_translation(since)[-3:]))
+        time.sleep(1.0)
+        rate, zero = self.shown_rate(2)
+        self.note("frames of the game shown a second behind it", round(rate, 1))
+        self.ok("the game's frames go on behind both", rate > 0.9 * base and zero == 0, f"{rate} of {base}, {zero}")
+        self.note("translation on and the capture open, MB", memory())
+        self.screen("together-capture")
+        since = len(self.desk.lines)
+        self.close_menu()
+        self.game.say("scene 60 still")
+        took = shown(lambda n: n >= 4, 20, since)
+        self.ok("its page closed: the translations are back", took is not None and self.view()["view"] is None, str(self.said_of_translation(since)[-3:]))
+        self.note("from the page's end to the translations back, seconds", took)
+        time.sleep(3.0)
+        self.note("3 s after, MB", memory())
+        # VRChat's camera open, all of the view translated: the tiles beside it lie over the translations.
+        since = len(self.desk.lines)
+        self.game.say("show camera"); self.tell("camera open")
+        column = self.doing(lambda d: d["open"] == "Camera" and len(d["shown"]) >= 4, 6)[0]
+        self.ok("the camera's tiles are beside it while translation is on", column is not None)
+        came = shown(lambda n: n >= 2, 20, since)
+        self.ok("the view round the camera is translated", came is not None, str(self.said_of_translation(since)[-3:]))
+        time.sleep(1.5)
+        self.screen("together-camera")
+        order = [who for who, *_ in self.answer("order", "order") or []]
+        self.ok("no translation lies over a tile", "own" in order and "ours" in order and max(i for i, w in enumerate(order) if w == "ours") < min(i for i, w in enumerate(order) if w == "own"), str(order))
+        since = len(self.desk.lines)
+        self.answer("sheet Pictures", "sheet")
+        self.ok("a page opened beside the camera: no translation shows", shown(lambda n: n == 0, 4, since) is not None, str(self.said_of_translation(since)[-3:]))
+        time.sleep(0.8)
+        self.screen("together-camera-page")
+        self.tell("camera closed"); self.close_menu()
+        self.tell("translate off")
+        for after in (2, 8):
+            time.sleep(after)
+            self.note(f"translation off for {after if after == 2 else 10} s, MB", memory())
 
     def seen_as(self, picture):
         """The whole screen as a person sees it now, from a film of half a second."""
@@ -1593,11 +1671,11 @@ def main():
     p.add_argument("--wsd")
     p.add_argument("--headers", default=os.path.expanduser("~/.orbiters-forks/src/voile-lkd/wsd"))
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
-    p.add_argument("--only", choices=["hands", "camera", "quick", "capture", "translate"], help="capture: only a 3D capture (a copy of --session's) opened in the overlay, turned, brought closer and closed. translate: translations over a room that turns, filmed (needs --films, ORBITERS_TRANSLATE_MODELS and ORBITERS_ONNXRUNTIME). quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
+    p.add_argument("--only", choices=["hands", "camera", "quick", "capture", "translate", "together"], help="together: translation on while a 3D capture (a copy of --session's) is on its page and while the camera's tools are up (needs what translate needs). capture: only a 3D capture (a copy of --session's) opened in the overlay, turned, brought closer and closed. translate: translations over a room that turns, filmed (needs --films, ORBITERS_TRANSLATE_MODELS and ORBITERS_ONNXRUNTIME). quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
     p.add_argument("--session", help="the 3D capture --only capture copies and opens: a folder of Orbiters/Sessions")
     a = p.parse_args()
-    if a.only == "capture" and not (a.session and os.path.isdir(a.session)):
-        sys.exit("--only capture needs --session FOLDER, a 3D capture")
+    if a.only in ("capture", "together") and not (a.session and os.path.isdir(a.session)):
+        sys.exit(f"--only {a.only} needs --session FOLDER, a 3D capture")
     # The check builds nothing: an app older than its sources would be filmed as if it were them (2026-12-22: three films of a fix that was not in them).
     app = pathlib.Path(a.app)
     if a.app == p.get_default("app"):

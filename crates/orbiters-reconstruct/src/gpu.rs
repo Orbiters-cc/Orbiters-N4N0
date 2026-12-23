@@ -395,6 +395,9 @@ struct Training {
     forward_nested: wgpu::ComputePipeline,
     forward_nested8: wgpu::ComputePipeline,
     forward_nested_depth8: Option<wgpu::ComputePipeline>,
+    /// The nested forward for colour steps, which walks no pixel the loss leaves out (not on Direct3D 12, whose forward is flat).
+    forward_scene: Option<wgpu::ComputePipeline>,
+    forward_scene8: Option<wgpu::ComputePipeline>,
 }
 
 /// A relocation round decided on the CPU (crate::train::plan_relocation) for [`Gpu::apply_relocation`]: sources' new
@@ -835,6 +838,9 @@ pub struct Gpu {
     /// Lab (crate::train::Settings::nested_forward): a training device's steps render with the forward whose loop is
     /// nested (shaders/raster_forward_nested.wgsl) instead of `forward`: the same entries, order and outputs.
     pub nested_forward: bool,
+    /// Test switch: colour steps walk the masked pixels too (the reference of the test that they need not).
+    #[cfg(test)]
+    pub(crate) forward_whole: bool,
     pub(crate) reference_backward: bool,
     /// Loss masks: each image size's own ([`Gpu::set_mask`]), and those colour steps name ([`Gpu::set_step_mask`]).
     masks: Vec<(MaskKey, wgpu::Buffer)>,
@@ -1207,8 +1213,8 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_visible", "duplicate_big"]),
             source("raster forward 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
             source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward", "backward_color", "backward_depth", "backward_depth_stats"]),
-            source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
-            source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_depth"]),
+            source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_scene"]),
+            source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_scene", "forward_nested_depth"]),
             source("sort train", &[include_str!("shaders/sort_train.wgsl")], &["count_blocks8", "scan_hist_digits", "scan_digits", "scatter_blocks8"]),
         ]);
     }
@@ -1657,6 +1663,8 @@ impl Gpu {
             forward_nested: pipe("raster forward nested", "forward_nested"),
             forward_nested8: pipe("raster forward nested 8", "forward_nested"),
             forward_nested_depth8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_depth")),
+            forward_scene: (!dx12).then(|| pipe("raster forward nested", "forward_nested_scene")),
+            forward_scene8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_scene")),
         });
         let k = Kernels {
             project: pipe("project", "main"),
@@ -1832,6 +1840,8 @@ impl Gpu {
             tile8_step: false,
             tile8_all: false,
             nested_forward: false,
+            #[cfg(test)]
+            forward_whole: false,
             reference_backward: false,
             masks: Vec::new(),
             step_mask: None,
@@ -2892,6 +2902,16 @@ impl Gpu {
         out
     }
 
+    /// The forward for a colour step that walks no pixel its mask leaves out, where the nested one runs.
+    fn forward_masked(&self, tile8: bool) -> Option<&wgpu::ComputePipeline> {
+        let t = self.k.training.as_ref().filter(|_| self.nested_forward)?;
+        #[cfg(test)]
+        if self.forward_whole {
+            return None;
+        }
+        if tile8 { t.forward_scene8.as_ref() } else { t.forward_scene.as_ref() }
+    }
+
     /// What [`Gpu::step`] does, or with `seen` one view of a visibility round (raster_visibility.wgsl) in place of the
     /// forward pass. `counted`: it waits for its tile count and sorts over all of it, whatever its size's estimate.
     fn run(&mut self, cam: &Camera, background: [f32; 3], target: Target<'_>, lr: Option<LearningRates>, seen: Option<&wgpu::Buffer>, counted: bool) -> anyhow::Result<u32> {
@@ -3181,8 +3201,17 @@ impl Gpu {
                     (false, true, _) => &t.forward_nested,
                     (false, false, _) => &self.k.forward,
                 };
-                let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-                self.dispatch_in(&mut pass, forward, &bind, tiles);
+                let over = [(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)];
+                match (self.forward_masked(tile8), &loss_prep) {
+                    (Some(forward), LossPrep::Color { mask, .. }) => {
+                        let bind = self.bind_cached(forward, &[over[0], over[1], over[2], over[3], over[4], over[5], (6, mask)]);
+                        self.dispatch_in(&mut pass, forward, &bind, tiles);
+                    }
+                    _ => {
+                        let bind = self.bind_cached(forward, &over);
+                        self.dispatch_in(&mut pass, forward, &bind, tiles);
+                    }
+                }
             }
             if !depth_step {
                 if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
@@ -3486,8 +3515,17 @@ impl Gpu {
             Some(t) if self.nested_forward => &t.forward_nested,
             _ => &self.k.forward,
         };
-        let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-        self.dispatch(&mut enc, forward, &bind, tiles);
+        let over = [(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)];
+        match (self.forward_masked(tile8), mask.as_ref().filter(|_| colour_step)) {
+            (Some(forward), Some(mask)) => {
+                let bind = self.bind_cached(forward, &[over[0], over[1], over[2], over[3], over[4], over[5], (6, mask)]);
+                self.dispatch(&mut enc, forward, &bind, tiles);
+            }
+            _ => {
+                let bind = self.bind_cached(forward, &over);
+                self.dispatch(&mut enc, forward, &bind, tiles);
+            }
+        }
         if !depth_step {
             if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
                 self.section("sky composite");
@@ -6257,27 +6295,32 @@ mod tests {
                 gpu.device.generate_allocator_report().map(|r| r.total_allocated_bytes)
             }
         };
-        let before = held(&gpu);
-        gpu.set_keyframes(&images.iter().map(Vec::as_slice).collect::<Vec<_>>());
-        for k in 0..64 {
-            gpu.resident_target = Some(k);
-            gpu.step(&cam, [0.0; 3], color(k), None).expect("step");
-        }
-        gpu.resident_target = Some(5);
-        gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
-        assert_eq!(gpu.read_d_pixel().expect("gradients"), uploaded, "a resident keyframe trains as an uploaded one");
-        gpu.wait_readbacks().expect("counts");
-        let with = held(&gpu);
-        gpu.release_keyframes();
-        wait_for_gpu(&gpu.device, "the release").expect("poll");
-        gpu.resident_target = Some(5);
-        gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
-        assert_eq!(gpu.read_d_pixel().expect("gradients"), uploaded, "and so after the release");
-        wait_for_gpu(&gpu.device, "the release").expect("poll");
-        if let (Some(before), Some(with), Some(after)) = (before, with, held(&gpu)) {
+        for attempt in 1.. {
+            let before = held(&gpu);
+            gpu.set_keyframes(&images.iter().map(Vec::as_slice).collect::<Vec<_>>());
+            for k in 0..64 {
+                gpu.resident_target = Some(k);
+                gpu.step(&cam, [0.0; 3], color(k), None).expect("step");
+            }
+            gpu.resident_target = Some(5);
+            gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
+            assert_eq!(gpu.read_d_pixel().expect("gradients"), uploaded, "a resident keyframe trains as an uploaded one");
+            gpu.wait_readbacks().expect("counts");
+            let with = held(&gpu);
+            gpu.release_keyframes();
+            wait_for_gpu(&gpu.device, "the release").expect("poll");
+            gpu.resident_target = Some(5);
+            gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
+            assert_eq!(gpu.read_d_pixel().expect("gradients"), uploaded, "and so after the release");
+            wait_for_gpu(&gpu.device, "the release").expect("poll");
+            let (Some(before), Some(with), Some(after)) = (before, with, held(&gpu)) else { return };
             let keyframes = (64 * px * 4) as u64;
-            assert!(with >= before + keyframes, "{before} then {with} with {keyframes} of keyframes");
-            assert!(after < with - keyframes * 9 / 10, "{with} with the keyframes, {after} after their release");
+            // The count is the whole process's: the tests beside this one move it too, so that it is taken again when it says no.
+            if with >= before + keyframes && after < with - keyframes * 9 / 10 {
+                return;
+            }
+            assert!(attempt < 20, "{before}, then {with} with {keyframes} of keyframes, {after} after their release");
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
 
@@ -6774,6 +6817,50 @@ mod tests {
         let diffs = v_cnt.iter().zip(&c_cnt).filter(|(a, b)| a != b).count();
         assert_eq!(diffs, 0, "project_cull disagreed with project.wgsl on {diffs} Gaussians");
         assert!(max_px < 1e-4, "rendered image differed: {max_px}");
+    }
+
+    /// A colour step walks no pixel its mask or its keyframe leaves out, and its loss skips the tiles without a scene pixel:
+    /// the loss's gradient is the same to the bit as when every pixel is walked, whatever the step before left behind.
+    #[test]
+    fn a_step_trains_the_same_without_walking_masked_pixels() {
+        let Some(mut whole) = devices().into_iter().next() else { return };
+        let Some(mut spared) = devices().into_iter().next() else { return };
+        whole.forward_whole = true;
+        let (w, h) = (200u32, 120u32);
+        let (g, cam) = scene(4000, w, h, 311);
+        let mut rng = fastrand::Rng::with_seed(312);
+        // Whole tiles masked (a strip below, a column), and an edge through the middle of others; a square the keyframe leaves
+        // out, as a wearer's.
+        let mask: Vec<f32> = (0..w * h).map(|p| if p / w >= 75 || (32..64).contains(&(p % w)) || p % w == 100 { 0.0 } else { 1.0 }).collect();
+        let target: Vec<u32> = (0..w * h).map(|p| rng.u32(..) & 0xff_ffff | if (112..150).contains(&(p % w)) && (16..50).contains(&(p / w)) { 0 } else { 0xff00_0000 }).collect();
+        let open: Vec<u32> = target.iter().map(|t| t | 0xff00_0000).collect();
+        for gpu in [&mut whole, &mut spared] {
+            gpu.nested_forward = true;
+            gpu.upload(&g);
+        }
+        for (tile8, ssim, robust) in [(false, 0.2, 0.0), (true, 0.2, 0.0), (false, 0.2, 0.3), (false, 0.0, 0.0)] {
+            let mut left = Vec::new();
+            for gpu in [&mut whole, &mut spared] {
+                gpu.tile8_all = tile8;
+                // A step over every pixel first: what it leaves in the loss's buffers must not reach the masked one.
+                gpu.set_mask(w, h, &vec![1.0; (w * h) as usize]).expect("mask");
+                gpu.step(&cam, [0.2; 3], Target::Color { rgba: &open, scene_pixels: 1e4, weight: 1.0, ssim, robust }, None).expect("open step");
+                gpu.set_mask(w, h, &mask).expect("mask");
+                gpu.step(&cam, [0.2; 3], Target::Color { rgba: &target, scene_pixels: 1e4, weight: 1.0, ssim, robust }, None).expect("masked step");
+                left.push((gpu.read_d_pixel().expect("gradient"), gpu.read_grads().expect("gradients")));
+            }
+            let (a, b) = (&left[0], &left[1]);
+            assert!(a.0.iter().flatten().zip(b.0.iter().flatten()).all(|(a, b)| a == b), "tiles of 8 {tile8}, ssim {ssim}, robust {robust}");
+            let trained = a.0.iter().enumerate().filter(|(p, d)| {
+                let out = mask[*p] == 0.0 || target[*p] >> 24 == 0;
+                assert!(!out || **d == [0.0; 4], "pixel {p} left out has a gradient");
+                **d != [0.0; 4]
+            });
+            assert!(trained.count() > 3000);
+            // Sums of floats in the order the threads came: the same but for their last bits.
+            let most = a.1.iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(most > 0.0 && a.1.iter().zip(&b.1).all(|(a, b)| (a - b).abs() <= 1e-5 * most), "tiles of 8 {tile8}, ssim {ssim}, robust {robust}");
+        }
     }
 
     /// Nested colour forward (`MIN_POWER` gate), depth-only forward (`forward_nested_depth`, using `load_depth` &

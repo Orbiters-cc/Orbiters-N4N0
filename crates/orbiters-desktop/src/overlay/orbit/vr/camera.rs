@@ -44,6 +44,11 @@ pub fn camera_marks_withdrawn(told: Option<&OrbitStatus>) -> Option<OrbitStatus>
     told.filter(|t| t.camera_marks).map(|t| OrbitStatus { camera_marks: false, ..t.clone() })
 }
 
+/// VRChat's camera pose is its lens away from its panel: Flying, or N4N0 flies it for a 3D capture (which switches Flying on).
+pub fn lens_flies(snap: &Snapshot) -> bool {
+    snap.vrchat_camera_flying || (snap.capture.photo_3d && matches!(snap.capture.state, crate::state::CaptureState::Starting | crate::state::CaptureState::Recording | crate::state::CaptureState::Paused | crate::state::CaptureState::Stopping))
+}
+
 /// Whether the camera's grips go through the verification by the marks ([`crate::overlay::orbit::camera_reckon::Reckon::camera_step`]): Reposition on grab on, the
 /// avatar not said to lack the marks, and the eyes' pictures readable for the camera (`readable`), or the person lining the tools up. Whether the
 /// tools show is no part of it (CT2).
@@ -1608,7 +1613,8 @@ impl OrbitVr {
             let received = now.checked_sub(Duration::from_nanos(consumed.saturating_sub(ns))).unwrap_or(now);
             crate::flight::push(crate::flight::Rec::CameraPose { t: consumed, received: ns, pose, smooth: options.smooth, level: options.level });
             self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
-            if self.camera_reckon.pending_anchor().is_some() && now.saturating_duration_since(received) < Duration::from_millis(90) {
+            // The lens flying apart from its panel (a 3D capture) proves no grab of the panel (batch 1235).
+            if self.camera_reckon.pending_anchor().is_some() && !self.camera_resync.lens_is_away(received) && now.saturating_duration_since(received) < Duration::from_millis(90) {
                 if let Some(predicted) = self.camera_resync.pickup_prediction_at(received, ahead) {
                     if self.camera_reckon.camera_motion_options(received, pose, predicted, self.camera_resync.world.as_ref().map(|w| w.scale), options) {
                         crate::overlay::vr_log::line(&format!("camera reckon: grab confirmed by VRChat's camera pose (hand {:?}, smooth {:?}, level {:?})", self.camera_reckon.held_hand(), options.smooth, options.level)); // i18n: not shown (diagnostics)

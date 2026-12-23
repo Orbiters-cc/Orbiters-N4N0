@@ -1844,6 +1844,7 @@ pub(crate) mod tests {
         s.vrchat_wrists_ns = [7, 0];
         s.vrchat_camera_pose = Some([-8.5, 0.9, 6.9, 60.0, 68.0, 0.0]);
         s.vrchat_camera_pose_ns = 9;
+        s.vrchat_camera_flying = true;
         s.vrchat_camera_smooth = Some(true);
         s.vrchat_camera_level = Some(false);
         s.vrchat_world_moved_ns = 11;

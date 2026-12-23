@@ -1059,6 +1059,9 @@ pub struct Snapshot {
     pub vrchat_camera_pose: Option<[f32; 6]>,
     #[serde(default)]
     pub vrchat_camera_pose_ns: u64,
+    /// That pose is VRChat's lens flying apart from its panel (its Flying, or a flight of N4N0's for a 3D capture): no word of where the panel is.
+    #[serde(default)]
+    pub vrchat_camera_flying: bool,
     #[serde(default)]
     pub vrchat_camera_smooth: Option<bool>,
     /// VRChat's camera Auto Level (`/usercamera/AutoLevelRoll` or `AutoLevelPitch`; None: not said): its pose then stays level, its place does not.
@@ -1363,7 +1366,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1425,6 +1428,7 @@ impl Snapshot {
             vrchat_wrists_ns: [0; 2],
             vrchat_camera_pose: None,
             vrchat_camera_pose_ns: 0,
+            vrchat_camera_flying: false,
             vrchat_camera_smooth: None,
             vrchat_camera_level: None,
             vrchat_world_moved_ns: 0,

@@ -212,3 +212,22 @@ fn a_3d_picture_leaves_the_camera_as_it_found_it() {
         ctl.shutdown();
     }
 }
+
+/// Batch 1235, row 22: the pose VRChat sends during a flight of ours is told to the overlay as the lens's, not the panel's, also before
+/// VRChat says Flying; and one after it as the panel's again.
+#[test]
+fn a_pose_during_a_flight_is_said_to_be_the_lens_s() {
+    let (ctl, _socket) = vrchat(Some(false));
+    let pose = |x: f32| said(&ctl, POSE, [x, 1.6, 2.0, 0.0, 90.0, 0.0].map(OscValue::Float).to_vec());
+    pose(1.1);
+    assert!(!ctl.view().vrchat_camera_flying, "in the hand");
+    let flown = ctl.flight_begins(7);
+    pose(1.2);
+    assert!(ctl.view().vrchat_camera_flying, "N4N0 flies it");
+    drop(flown);
+    pose(1.3);
+    assert!(!ctl.view().vrchat_camera_flying, "landed");
+    said(&ctl, FLYING, vec![OscValue::Bool(true)]);
+    pose(1.4);
+    assert!(ctl.view().vrchat_camera_flying, "the person flies it");
+}

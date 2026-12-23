@@ -1203,6 +1203,10 @@ impl OrbitVr {
             // A sighting from before this opening says nothing of this panel (camera4/m2 compared against one 2 minutes old).
             self.camera_sighting = None;
         }
+        // The lens flies apart from the panel (N4N0's flight for a 3D capture, VRChat's own Flying): its pose is no word of the panel (batch 1235).
+        if lens_flies(cx.snap) {
+            self.camera_resync.lens_away(Instant::now() + super::camera_reckon::LENS_LANDS);
+        }
         if camera_read != self.camera_watch.is_some() {
             if let Some(watch) = self.camera_watch.take() {
                 watch.stop();

@@ -26,9 +26,17 @@ For VRChat the app asks a directly connected member for the same account after a
 
 The existing encrypted mailbox carries device and addressing information, media index counters and the existing small cross-device items. The iroh endpoint runs with relays off. Direct reachability requires an available LAN or other reachable address. Firewalls and NAT can prevent a connection. Media, history and session handovers wait for a direct path.
 
+Each member now gets its own connection attempt on admission or a new address. A failed attempt used to wait for the account actor’s five-minute retry. The link retries independently after 2 seconds, then 4, doubling to a maximum of five minutes. A connection closing starts a fresh attempt. A busy gallery cannot postpone the periodic roster check. On macOS a failed connection with a private peer address gets a Network.framework path check. Only an explicit local network denial shows the System Settings instructions. No media goes into the check. A working direct connection needs no warning.
+
+The first authorization lasts only for the time left since the roster read began. Previously a read that began before the media holder existed was discarded. An unavailable holder now signals that it is busy and sends no file. An interrupted Open or Keep waits for a direct path, frees its download slot and resumes automatically unless cancelled. Index failures record a fixed reason and attempt count without peer-supplied text.
+
+The local index changes immediately. After its first nonempty publication the newest pending head is advertised at most once per ten seconds. Startup writes use two batches of up to three per regular turn, spaced five seconds apart when draining a backlog. Addresses and media hints can pass unsequenced inventory. Viewing tiles and transfer progress does not request another server sync. This limits bursts. The exact reason for the earlier production refusals was not available.
+
 Photos & captures uses the gallery scan for photos, whole 3D capture bundles and MP4 recordings. It exchanges incremental indexes, gets JPEG thumbnails for visible tiles and fetches the original on click. The tile shows progress and its menu can stop the fetch. Offline devices retain their last known index and cached thumbnails. Previously fetched files remain subject to the existing cache and Keep rules. No personal media bytes, thumbnail or media index crosses the Orbiters backend. The optional full copy still checks free space first.
 
 A background scanner first publishes unchanged files using verified hashes. At low priority it reads new photos and 3D captures newest first, publishing up to 16 photos or one capture per batch. New MP4s follow, one at a time, newest first. All new hashing pauses while VRChat runs. It checks for shutdown or a running VRChat between 1 MiB reads. A new recording becomes visible once its full BLAKE3 hash is known. A provisional ID would break the check that the thumbnail, resumable transfer and final bytes all belong to the same file. The index, thumbnails, downloads and shutdown can proceed during a long scan.
+
+The gallery counts distinct remote items after omitting originals already in this computer’s scan. The viewer shows an available holder for photos and captures and uses the original recording filename as a display title only. The video length comes from recording metadata, in rounded seconds. The version 1 index page and sealed rows can carry a trailing little-endian 32-bit length for each video in order. Old readers ignore it, old records without the field still work and zero means unknown. No database or server migration is needed.
 
 The direct link accepts a recording up to 1 TiB, subject to the advertised size and available disk space. Open moves the verified download to the app's temporary cache without staging another full copy. A resumed transfer reserves the missing bytes plus the usual safety margin. Even a recording larger than the normal 4 GiB cache remains temporary. The newest download and every video opened during this device session are protected from cache cleanup. Reopening an existing copy also protects it. Cancelling a download discards its unfinished file, including the current part of a 3D capture. A pause or temporary disconnection keeps it for resumption. An hourly sweep and a startup check discard idle partials after 24 hours. Old files are checked before removal and cleanup pauses during VRChat. The gallery distinguishes temporary playback from **Keep on this device**, which saves a copy under `Documents/Orbiters/From my devices/<computer>`. Keeping on another volume can require room on both disks.
 
@@ -125,6 +133,23 @@ Results before the fixes, abbreviated from the local test logs, are below. Missi
 | Search | The registry still named the seven retired add, comparison and start-over actions |
 
 The native macOS workspace check and Windows GNU desktop test compilation passed. The i18n tests passed for all five languages. The separate `scripts/linux/check.sh mac` needs the Windows Git Bash harness and failed here at `pwd -W`. No release build or GPU benchmark ran.
+
+### December 23 connection and gallery checks
+
+Sandbox on one Mac using the local PostgreSQL 17 router, two test processes and disposable accounts. The timer starts at the peer’s link-start event after membership and ends at its first observed direct status. Polling for the status can add time. The joining laptop took 1.555 s on IPv4 loopback only and 1.805 s with both address families enabled. The first member started before the other joined and observed the connection after 13.100 s and 13.084 s respectively. The rebuilt peer repeated the IPv4 measurement in 1.715 s for the joining device and 12.894 s for the first member. Repeat the IPv4 run with `N4N0_TEST_IPV4_ONLY=1` before the PostgreSQL command above. Both runs verified thumbnails and bytes for PNG, 3D capture and MP4, records both ways, an offline deletion, recovery of 500 sessions after restore and removal that survived another poll.
+
+| Before the change | Observed failure |
+|---|---|
+| `an_address_arriving_after_the_first_miss_needs_no_more_server_turns` | No connection within ten seconds of supplying the address |
+| `a_roster_verified_before_the_holder_started_authorizes_only_the_remainder` | The unexpired lease was refused |
+| `an_unready_holder_never_reports_a_missing_file` | `Err(NotFound)` for a file still held |
+| `the_holder_going_offline_mid_transfer_then_back_resumes_it` | Timed out waiting for Keep after a 120-second wait |
+| `first_inventory_is_sent_in_bounded_turns_without_losing_writes` | More than six operations sent at once |
+| `recent_history_uses_the_same_relative_time_as_other_pages` | A just-completed sync showed a UTC timestamp |
+
+[Gallery counts and video duration](devices-sync/gallery-devices-grid.jpg), [opened picture](devices-sync/gallery-devices-open.jpg), [recording title](devices-sync/gallery-devices-movie.jpg) and [My devices](devices-sync/devices-network.jpg) use generated fixtures. The permission test checks denial classification, the working-path exception and a loopback probe. A real macOS privacy refusal and physical Windows-to-Mac networking were not exercised in this check. These measurements do not establish the delay on a home network.
+
+The final native workspace check with all targets and Windows GNU desktop test compilation passed. The focused desktop run passed 162 tests. Two unrelated hardware checks were ignored. The language suite passed 22 checks, pictures 59, link 32, records 27, sync 37 and the server 30. The records test requiring real history was left ignored. No full desktop suite or release build ran here.
 
 ### Debug screenshots
 

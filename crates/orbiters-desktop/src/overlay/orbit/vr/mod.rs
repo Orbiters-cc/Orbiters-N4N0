@@ -1034,7 +1034,9 @@ impl OrbitVr {
             self.buttons.held_still_by_word();
         }
         self.buttons.main_menu_still(said.up() || self.buttons.held_for_menu(), now);
-        self.buttons.log_silent(quick.is_some() && held.changes > 0 && !held.still && !held.flying && !said.up(), now);
+        let tells = quick.is_some() && held.changes > 0 && !held.still && !held.flying && !said.up();
+        self.buttons.log_silent(tells, now);
+        self.ghost.told(said.up() || self.buttons.held_for_menu(), tells, now);
         let free = self.aligning.is_none() && !cx.actions.sticks_taken()[walk];
         self.noted.menu_axes = menu_reads.apply(&mut self.buttons, free.then_some(walk), |down| {
             crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
@@ -2237,9 +2239,10 @@ impl OrbitVr {
                 }
                 if let Some(press) = self.ghost.pressed(1 - hand, vrchat_laser_on_menu(cx, hand)).filter(|_| matches!(open, Open::QuickMenu(_))) {
                     let [x, y] = press.at;
-                    super::super::vr_log::line(&format!("quick menu: VRChat's laser pressed {} at {x:.0}, {y:.0} (hand {hand}), its Main Menu {:.0} %", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a log's line)
+                    let decides = self.ghost.decides(1 - hand, press, now);
+                    super::super::vr_log::line(&format!("quick menu: VRChat's laser pressed {} at {x:.0}, {y:.0} (hand {hand}), its Main Menu {:.0} %, decides {decides}", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a log's line)
                     crate::mismatch::note("decide: VRChat's laser pressed", || format!("{} at {x:.0}, {y:.0}, its Main Menu {:.0} %", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a menu mismatch report's line)
-                    if ghost::ACTS && press.opens_main_menu() {
+                    if decides {
                         self.buttons.main_menu_pressed();
                     }
                 }

@@ -5,7 +5,9 @@
 //! pressed. Nothing here is an overlay: no laser is taken, no click is swallowed, and VRChat does not know of it.
 //!
 //! It is one voice of several (`docs/orbit-overlays.md`, "What we believe of VRChat's menus"): a press where the Main Menu is the likelier takes ours away on
-//! the next turn, and VRChat's log and the looks at the eye's picture say within a second or so whether that was right.
+//! the next turn, and VRChat's log and the looks at the eye's picture say within a second or so whether that was right. It has to earn that, hand by hand:
+//! until VRChat's log has borne out one of a hand's presses it only watches, and it goes back to watching when the log says otherwise ([`Ghost::told`]). A
+//! controller, a headset or a new VRChat where the measured place is wrong then costs nothing but the second it takes the log to tell.
 //!
 //! Where the menu stands ([`ON_HAND`]) is measured in the SteamVR sandbox (2026-12-23): VRChat's own menu matched in both eyes' pictures, nine poses over the two
 //! hands within 0.3 mm of each other, so it is fixed to the controller. [`super::layout::QM_LEFT`], where Enzo laid our tiles on VRChat's in his headset, lies within
@@ -16,6 +18,7 @@
 use super::{Plane, Saved};
 use crate::overlay::floating::space;
 use orbiters_openvr::Matrix34;
+use std::time::Instant;
 
 /// What a press on a part of the Quick Menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,10 +82,6 @@ pub const TILES: [Tile; 26] = [
     tile("the microphone", None, [-205.0, 164.0, -174.0, 195.0], Does::Stays),
     tile("the safety shield", None, [174.0, 164.0, 205.0, 195.0], Does::Stays),
 ];
-
-/// Whether what it says is acted on. Off until a build with the measured [`ON_HAND`] has been pressed in VRChat itself: its presses were only replayed (the tests).
-/// Off, each press is still written to `vr-test.log` with the tile it is taken for, and VRChat's own word comes after it there: how often the two agree.
-pub const ACTS: bool = false;
 
 /// Metres to one unit of [`TILES`].
 pub const UNIT_M: f32 = 0.000_962;
@@ -163,11 +162,15 @@ pub struct Ghost {
     page: Page,
     down: [Option<[f32; 2]>; 2],
     was: [bool; 2],
+    /// A press VRChat's log has not answered yet: which hand's, what it was, when.
+    waits: Option<(usize, Press, Instant)>,
+    /// Whether the last of each hand's presses the log could judge was what it was taken for.
+    borne_out: [bool; 2],
 }
 
 impl Default for Ghost {
     fn default() -> Self {
-        Self { page: Page::LaunchPad, down: [None; 2], was: [true; 2] }
+        Self { page: Page::LaunchPad, down: [None; 2], was: [true; 2], waits: None, borne_out: [false; 2] }
     }
 }
 
@@ -193,6 +196,28 @@ impl Ghost {
             self.page = page;
         }
         Some(press)
+    }
+
+    /// A press of `hand`'s on the Quick Menu, taken as up: whether it is to be acted on. VRChat's log is waited for either way.
+    pub fn decides(&mut self, hand: usize, press: Press, now: Instant) -> bool {
+        self.waits = Some((hand, press, now));
+        self.borne_out[hand] && press.opens_main_menu()
+    }
+
+    /// Each turn: whether VRChat's Main Menu is up by its log, and whether that log would tell (`MenuButtons::log_silent`).
+    pub fn told(&mut self, up: bool, tells: bool, now: Instant) {
+        let Some((hand, press, at)) = self.waits else { return };
+        if up {
+            // Beside the tiles it may have been a card, which says nothing against the place.
+            if press.opens_main_menu() || press.tile.is_some() {
+                self.borne_out[hand] = press.opens_main_menu();
+            }
+        } else if now.saturating_duration_since(at) < super::buttons::LOG_WOULD_SAY {
+            return;
+        } else if tells && press.opens_main_menu() {
+            self.borne_out[hand] = false;
+        }
+        self.waits = None;
     }
 }
 
@@ -308,6 +333,41 @@ mod tests {
                 assert_eq!(press.tile, tile, "{press:?}");
             }
         }
+    }
+
+    /// Sandbox, 2026-12-23: of 107 presses taken for the Main Menu, VRChat ignored one, the first of the session with that hand, its laser on Worlds.
+    #[test]
+    fn it_decides_only_for_a_hand_whose_presses_the_log_bears_out() {
+        use std::time::Duration;
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let (worlds, tab, card) = (press_at([0.0, 26.0], Page::LaunchPad), press_at([112.0, 180.0], Page::LaunchPad), press_at([0.0, -120.0], Page::LaunchPad));
+        let mut ghost = Ghost::default();
+        assert!(!ghost.decides(1, worlds, at(0)), "nothing has borne it out");
+        ghost.told(false, true, at(600));
+        ghost.told(true, true, at(800));
+        assert!(ghost.decides(1, worlds, at(5000)));
+        assert!(!ghost.decides(0, worlds, at(6000)), "the other hand has its own to show");
+        ghost.told(false, true, at(7600));
+        assert!(ghost.decides(1, worlds, at(8000)), "the other hand's miss is not this one's");
+        // Ignored by VRChat: it watches again, until the next that comes true.
+        ghost.told(false, true, at(9600));
+        assert!(!ghost.decides(1, worlds, at(10_000)));
+        ghost.told(true, true, at(10_300));
+        // A tab opens nothing, and a card may open what it likes.
+        assert!(!ghost.decides(1, tab, at(11_000)));
+        ghost.told(false, true, at(13_000));
+        assert!(!ghost.decides(1, card, at(14_000)));
+        ghost.told(true, true, at(14_300));
+        assert!(ghost.decides(1, worlds, at(15_000)));
+        // Its log cannot tell: that is no word against it.
+        ghost.told(false, false, at(17_000));
+        assert!(ghost.decides(1, worlds, at(18_000)));
+        ghost.told(true, true, at(18_300));
+        // The Main Menu came where it saw a tab: the place is wrong.
+        ghost.decides(1, tab, at(20_000));
+        ghost.told(true, true, at(20_300));
+        assert!(!ghost.decides(1, worlds, at(21_000)));
     }
 
     #[test]

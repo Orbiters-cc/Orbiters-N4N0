@@ -577,9 +577,8 @@ mod tests {
         let mut transfer = Transfer::default();
         let stalled = Artifact { url: "stall".into(), ..release.installer.clone() };
         let mut step = Step("");
-        let client = ureq::Agent::config_builder().timeout_recv_body(Some(Duration::from_millis(300))).build().new_agent();
         let stopped = dir.join("stalled");
-        assert!(download_with_policy(client, &stalled, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer, 1, &[]).is_err());
+        assert!(download_with_policy(agent(), &stalled, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer, 1, &[], Duration::from_millis(300)).is_err());
         assert_eq!((step, transfer.status, transfer.received), (Step("receiving"), Some(200), 16));
         assert!(!stopped.exists());
         assert_eq!(std::fs::read(dir.join("stalled.part")).unwrap(), setup[..16]);

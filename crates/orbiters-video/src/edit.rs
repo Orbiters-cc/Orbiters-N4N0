@@ -330,6 +330,23 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> Result<(), (std::io::
     }
 }
 
+/// How far the lengths of one recording may be apart: a small offset of the first picture, trailing AAC packets.
+#[cfg(any(windows, test))]
+const INDEX_DURATION_TOLERANCE_S: f64 = 0.25;
+/// How far past the length its header gives a recording in fragments is copied: the sound goes on after the last picture.
+#[cfg(any(windows, test))]
+const INDEX_LONGER_S: f64 = 1.0;
+
+/// Whether what was copied is the whole recording (its first picture at `first_ts_s`), and all of it is in the indexed
+/// file. The header of a recording in fragments may say less than there is, never more: longer by up to what the copy
+/// asks for ([`INDEX_LONGER_S`]; at that much, there could be more) is whole, shorter is something lost.
+#[cfg(any(windows, test))]
+fn index_durations_agree(copied_s: f64, first_ts_s: f64, header_s: f64, indexed_s: f64) -> bool {
+    let short = header_s - (copied_s + first_ts_s.max(0.0));
+    let longer = copied_s - header_s;
+    short < INDEX_DURATION_TOLERANCE_S && longer < INDEX_LONGER_S && (indexed_s - copied_s).abs() < INDEX_DURATION_TOLERANCE_S
+}
+
 #[cfg(windows)]
 pub(crate) use imp::index_recording;
 
@@ -729,10 +746,6 @@ mod imp {
 
     /// Maximum tolerated initial PTS offset for the first clean-point keyframe when indexing a full recording (500 ms).
     const INDEX_FIRST_KF_MAX_OFFSET_100NS: i64 = 5_000_000;
-    /// Duration verification tolerance between source fMP4 header, stream-copied packets, and faststart output (250 ms),
-    /// accommodating small initial PTS offsets and trailing AAC packets.
-    const INDEX_DURATION_TOLERANCE_S: f64 = 0.25;
-
     enum IndexCopyOutcome {
         Copied { frames: u64, duration_s: f64, first_ts_100ns: i64 },
         NotAligned { first_ts_100ns: i64 },
@@ -756,7 +769,7 @@ mod imp {
         let guard = WorkingFileGuard::new(reserve_export(dir, "index").map_err(|_| IndexFailure::ReserveTemp)?);
         // No trim. Include the last whole AAC packet even when the advertised
         // duration ends at the video boundary.
-        let end = header.duration_s + 1.0;
+        let end = header.duration_s + super::INDEX_LONGER_S;
         let copied = try_index_stream_copy(path, guard.path(), (end * 1e7) as i64)?;
         let IndexCopyOutcome::Copied { frames, duration_s, first_ts_100ns } = copied else {
             let first_ts_ms = match copied {
@@ -784,10 +797,7 @@ mod imp {
             });
         }
         let first_ts_s = first_ts_100ns.max(0) as f64 / 10_000_000.0;
-        let source_dur_ok = ((duration_s + first_ts_s) - header.duration_s).abs() < INDEX_DURATION_TOLERANCE_S
-            || (duration_s - header.duration_s).abs() < INDEX_DURATION_TOLERANCE_S;
-        let indexed_dur_ok = (indexed.duration_s - duration_s).abs() < INDEX_DURATION_TOLERANCE_S;
-        if !source_dur_ok || !indexed_dur_ok {
+        if !super::index_durations_agree(duration_s, first_ts_s, header.duration_s, indexed.duration_s) {
             return Err(IndexFailure::DurationMismatch {
                 copied_ms: (duration_s * 1000.0).round() as i64,
                 header_ms: (header.duration_s * 1000.0).round() as i64,
@@ -3136,6 +3146,22 @@ mod tests {
             assert_eq!((hdr.width, hdr.height), (320, 180));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// Production 12-19..12-22 (nightly.3 to .6): recordings whose every packet was copied and indexed stayed in fragments,
+    /// because the sound ran 256 to 320 ms past the length the fragmented header gives. A copy that lost something is
+    /// still refused (one was 5.4 s short).
+    #[test]
+    fn a_copy_longer_than_the_header_says_is_whole_and_a_shorter_one_is_not() {
+        for longer in [0.0, 0.033, 0.256, 0.289, 0.32] {
+            assert!(index_durations_agree(60.0 + longer, 0.0, 60.0, 60.0 + longer), "{longer}");
+        }
+        assert!(index_durations_agree(59.8, 0.0, 60.0, 59.8));
+        assert!(index_durations_agree(59.6, 0.4, 60.0, 59.6), "what came before the first picture counts");
+        assert!(!index_durations_agree(14.037, 0.0, 19.468, 14.037), "a part of it is missing");
+        assert!(!index_durations_agree(59.7, 0.0, 60.0, 59.7));
+        assert!(!index_durations_agree(62.0, 0.0, 60.0, 62.0), "more than the copy asks for");
+        assert!(!index_durations_agree(60.3, 0.0, 60.0, 60.0), "not all that was copied is in the indexed file");
     }
 
     /// N23: every typed IndexFailure formats via `orbiters_core::app_log::Plain` with zero `…` redaction.

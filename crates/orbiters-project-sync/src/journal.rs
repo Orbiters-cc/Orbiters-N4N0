@@ -35,6 +35,8 @@ pub struct Job {
     pub conflict: bool,
     pub restore_copy: bool,
     #[serde(default)]
+    pub version: Option<Version>,
+    #[serde(default)]
     pub files_only: bool,
     pub old: Option<Backup>,
     root: FileId,
@@ -105,6 +107,7 @@ impl Job {
             staged: part.folder,
             moves,
             files_only: false,
+            version: None,
             rollback: false,
             package_conflict: None,
         })
@@ -218,6 +221,7 @@ impl Job {
             staged: part.folder,
             moves,
             files_only: false,
+            version: None,
             rollback: false,
             package_conflict: None,
         })
@@ -418,6 +422,9 @@ impl Job {
         let mut card = b.remote.get(&self.key.device).and_then(|v| v.iter().find(|c| c.id == self.key.id)).ok_or(Reason::Recovery)?.clone();
         if self.conflict || self.restore_copy {
             card.version = Version::default();
+        } else if let Some(version) = &self.version {
+            // A newer listing may have arrived while this job waited on a lock.
+            card.version = version.clone();
         }
         card.id = id.clone();
         card.revision = self.revision;

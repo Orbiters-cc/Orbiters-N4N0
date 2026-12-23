@@ -650,6 +650,9 @@ impl Service {
                             .or_else(|| b.local.get(&c.id).and_then(|f| f.card.item.clone()))
                             .or_else(|| Some(if e == Reason::Name { c.name.clone() } else { "Packages/manifest.json".into() }));
                     }
+                    if e == Reason::SavedBeside {
+                        p.stopped = true;
+                    }
                     p.issue = Some(e);
                 }
             }

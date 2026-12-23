@@ -248,7 +248,7 @@ fn old_link_and_expired_lease_are_harmless() {
     ex.stop();
 }
 
-fn mock_card() -> Card {
+pub(crate) fn mock_card() -> Card {
     Card {
         id: fresh(),
         name: "Sample".into(),

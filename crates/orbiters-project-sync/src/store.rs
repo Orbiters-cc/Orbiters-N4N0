@@ -387,7 +387,11 @@ impl Store {
                     }
                 }
                 Err(e) => {
-                    b.pairs.entry(job.key.tag()).or_default().issue = Some(e);
+                    let pair = b.pairs.entry(job.key.tag()).or_default();
+                    pair.issue = Some(e);
+                    if e == Reason::SavedBeside {
+                        pair.stopped = true;
+                    }
                     if job.untouched() {
                         b.pending.remove(&id);
                     }

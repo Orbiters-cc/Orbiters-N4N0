@@ -214,7 +214,8 @@ fn r05_ide_save_during_apply() {
         v.sort();
         v
     };
-    assert!(r.is_err() && roll);
+    assert_eq!(r, Err(Reason::SavedBeside));
+    assert!(roll);
     assert_eq!(names().len(), 5);
     let again = job.apply(|_| Ok(()), || Ok(()));
     assert!(again.is_err() && job.untouched());
@@ -783,4 +784,66 @@ fn manifest_read_is_not_a_get() {
     let ask = |request| t.n[1].ex.call(t.n[0].bg.id(), request);
     ask(wire::Ask::Manifest(t.id.clone(), card.revision, 0)).unwrap();
     assert!(ask(wire::Ask::Got(t.id.clone(), card.revision)).is_err());
+}
+
+#[test]
+fn disk_error_after_every_move_restores_the_original() {
+    for step in 1..=6 {
+        let d = tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let dest = root.join("Sample");
+        let stage = journal::private_dir(&root).unwrap();
+        fixture(&dest);
+        fixture(&stage);
+        for name in ["scene", "scene.meta", "other"] {
+            fs::write(dest.join("Assets").join(name), "original").unwrap();
+            fs::write(stage.join("Assets").join(name), "new").unwrap();
+        }
+        let card = super::tests::mock_card();
+        let key = Key { id: card.id.clone(), device: "peer".into() };
+        let folder = Folder {
+            path: dest.clone(),
+            identity: owned::id_of(&dest).unwrap(),
+            anchor: None,
+            card,
+            cache: String::new(),
+            count: 0,
+            outside: false,
+            registered: true,
+        };
+        let before = scan::read(&dest, None, &|| false).unwrap();
+        let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
+        let diff = journal::Difference::between(&before, &after);
+        let part = Partial { revision: digest(&after), path: stage.clone(), folder: owned::id_of(&stage).unwrap(), base: None };
+        let job = journal::Job::update(key, &folder, &part, &before, &after, &diff).unwrap();
+        let mut rolling = false;
+        assert_eq!(
+            job.apply(
+                |at| if at == step { Err(Reason::Disk) } else { Ok(()) },
+                || {
+                    rolling = true;
+                    Ok(())
+                }
+            ),
+            Err(Reason::Disk)
+        );
+        assert!(rolling && job.untouched());
+        let actual = scan::read(&dest, None, &|| false).unwrap();
+        assert!(actual.iter().map(|s| &s.entry).eq(before.iter().map(|s| &s.entry)));
+    }
+}
+
+#[test]
+fn equal_vectors_cannot_silently_replace_different_bytes() {
+    let mut t = two(|_| ());
+    let copy = t.get();
+    set(&copy, "different");
+    let sv = t.n[1].sv.clone();
+    sv.collect(&mut t.n[1].b).unwrap();
+    let mut other = t.n[1].b.clone();
+    other.local.get_mut(&t.id).unwrap().card.version = t.n[0].b.local[&t.id].card.version.clone();
+    *sv.published.locked() = other;
+    t.n[0].round().unwrap();
+    assert_eq!(scene(&t.src), "hello");
+    assert_eq!(scene(t.pair(0).conflict.as_ref().unwrap()), "different");
 }

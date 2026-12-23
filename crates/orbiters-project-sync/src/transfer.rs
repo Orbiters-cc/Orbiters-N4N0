@@ -634,6 +634,7 @@ impl Service {
         for (portable, local, hash) in localized {
             job.use_local(&portable, local, hash)?;
         }
+        job.version = Some(card.version.clone());
         job.package_conflict = b.pairs[&tag].package_conflict.clone();
         let prepared = if base.is_some()
             && !diff.removed.iter().any(|&i| cache[i].entry.file.rel.starts_with("Packages/"))

@@ -93,14 +93,134 @@ fn in_cloud(_: &Path) -> bool {
     false
 }
 
-/// Whether a program of this name is the tool, or something of its own that may write its database (VRCX-0's logger, an installer).
+/// Whether a program of this name is the tool, or something of its own that may write its database (VRCX-0's logger, an installer). VRCX's file is
+/// also that of VRCXF, VRCX-Jirai, BetterVRCX and VRCX-Pro (with its `VRCX-Pro.Backend.exe`).
 pub fn is_of(tool: Tool, program: &str) -> bool {
     let name = program.to_ascii_lowercase();
     match tool {
-        Tool::Vrcx => name.starts_with("vrcx") && !name.starts_with("vrcx-0"), // i18n: not shown (program names)
-        Tool::Vrcx0 => name.starts_with("vrcx-0"), // i18n: not shown (program names)
+        Tool::Vrcx => name.contains("vrcx") && !name.contains("vrcx-0"), // i18n: not shown (program names)
+        Tool::Vrcx0 => name.contains("vrcx-0"), // i18n: not shown (program names)
         _ => name.starts_with("vrcnext"), // i18n: not shown (program names)
     }
+}
+
+/// Whether a program other than this one has the database at `path`, or its log, open (none: the system would not say). Whatever its name: the
+/// file is what matters. A program of another user, or one of higher rights, may stay unseen on a Mac and on Linux; the names tell those.
+pub fn held(path: &Path) -> Option<bool> {
+    let files: Vec<std::path::PathBuf> = ["", "-wal", "-shm"]
+        .iter()
+        .map(|end| {
+            let mut p = path.as_os_str().to_owned();
+            p.push(end);
+            p.into()
+        })
+        .filter(|p: &std::path::PathBuf| p.is_file())
+        .collect();
+    let own = std::process::id();
+    Some(holders(&files)?.into_iter().any(|pid| pid != own))
+}
+
+/// The programs that have one of `files` open, by the Restart Manager, as installers ask; it needs no rights of an administrator.
+#[cfg(windows)]
+fn holders(files: &[std::path::PathBuf]) -> Option<Vec<u32>> {
+    use std::os::windows::ffi::OsStrExt;
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Holder {
+        pid: u32,
+        started: [u32; 2],
+        app: [u16; 256],
+        service: [u16; 64],
+        kind: i32,
+        status: u32,
+        session: u32,
+        restartable: i32,
+    }
+    #[link(name = "rstrtmgr", kind = "raw-dylib")]
+    extern "system" {
+        fn RmStartSession(session: *mut u32, flags: u32, key: *mut u16) -> u32;
+        fn RmRegisterResources(session: u32, files: u32, names: *const *const u16, apps: u32, of_apps: *const std::ffi::c_void, services: u32, of_services: *const *const u16) -> u32;
+        fn RmGetList(session: u32, needed: *mut u32, count: *mut u32, list: *mut Holder, reasons: *mut u32) -> u32;
+        fn RmEndSession(session: u32) -> u32;
+    }
+    const MORE: u32 = 234;
+    struct Session(u32);
+    impl Drop for Session {
+        fn drop(&mut self) {
+            // SAFETY: a session this began, ended once.
+            unsafe { RmEndSession(self.0) };
+        }
+    }
+    let names: Vec<Vec<u16>> = files.iter().map(|f| f.as_os_str().encode_wide().chain([0]).collect()).collect();
+    let names: Vec<*const u16> = names.iter().map(|n| n.as_ptr()).collect();
+    let mut key = [0u16; 33];
+    let mut session = 0;
+    // SAFETY: a number and a buffer of the length the call asks for (32 and a 0), both ours.
+    if unsafe { RmStartSession(&mut session, 0, key.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let session = Session(session);
+    // SAFETY: as many texts as said, each ending with 0, that live until the call is back; no apps, no services.
+    if unsafe { RmRegisterResources(session.0, names.len() as u32, names.as_ptr(), 0, std::ptr::null(), 0, std::ptr::null()) } != 0 {
+        return None;
+    }
+    let mut room = 16u32;
+    // More may open it between two calls.
+    for _ in 0..4 {
+        // SAFETY: a struct of numbers only.
+        let mut list = vec![unsafe { std::mem::zeroed::<Holder>() }; room as usize];
+        let (mut needed, mut count, mut reasons) = (0, room, 0);
+        // SAFETY: a list of `count` places, and three numbers, all ours.
+        match unsafe { RmGetList(session.0, &mut needed, &mut count, list.as_mut_ptr(), &mut reasons) } {
+            0 => return Some(list.iter().take(count as usize).map(|h| h.pid).collect()),
+            MORE => room = needed + 8,
+            _ => return None,
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn holders(files: &[std::path::PathBuf]) -> Option<Vec<u32>> {
+    use std::os::unix::ffi::OsStrExt;
+    extern "C" {
+        fn proc_listpidspath(kind: u32, info: u32, path: *const libc::c_char, flags: u32, buffer: *mut libc::c_void, size: i32) -> i32;
+    }
+    const ALL: u32 = 1;
+    // Not those that only wait for word of a change.
+    const NOT_WATCHERS: u32 = 2;
+    let mut out = Vec::new();
+    for f in files {
+        let path = std::ffi::CString::new(f.as_os_str().as_bytes()).ok()?;
+        let mut pids = [0i32; 256];
+        // SAFETY: a path that ends with 0 and a buffer of ours with its size in bytes.
+        let bytes = unsafe { proc_listpidspath(ALL, 0, path.as_ptr(), NOT_WATCHERS, pids.as_mut_ptr().cast(), std::mem::size_of_val(&pids) as i32) };
+        if bytes < 0 {
+            return None;
+        }
+        out.extend(pids.iter().take(bytes as usize / 4).filter(|p| **p > 0).map(|p| *p as u32));
+    }
+    Some(out)
+}
+
+#[cfg(target_os = "linux")]
+fn holders(files: &[std::path::PathBuf]) -> Option<Vec<u32>> {
+    let files: Vec<_> = files.iter().filter_map(|f| f.canonicalize().ok()).collect();
+    let mut out = Vec::new();
+    for p in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
+        // Another user's are not readable.
+        let open = std::fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten().filter_map(|fd| std::fs::read_link(fd.path()).ok());
+        if open.into_iter().any(|to| files.contains(&to)) {
+            out.push(pid);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn holders(_: &[std::path::PathBuf]) -> Option<Vec<u32>> {
+    None
 }
 
 /// A program that runs.

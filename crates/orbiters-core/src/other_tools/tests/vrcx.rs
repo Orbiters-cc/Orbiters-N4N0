@@ -271,18 +271,51 @@ fn a_visit_that_goes_on_holds_back_what_vrcx_would_step_over() {
     assert_eq!(b.rows("SELECT world_id FROM gamelog_location"), ["'wrld_a'", "'wrld_b'"]);
 }
 
+/// The visits VRCX is past: written, and where it reads on stays where it was.
 #[test]
-fn an_older_visit_never_sets_vrcx_back() {
+fn an_older_visit_is_written_and_never_sets_vrcx_back() {
     let mut b = Bench::new(Tool::Vrcx);
-    read_on(&b, &[Line::Location(T + 50 * MIN, "c".into()), Line::Left(T + 51 * MIN)], 0);
-    two_visits(&mut b);
-    b.now = T + 48 * HOUR;
+    let theirs = [Line::Location(T + 50 * MIN, "c".into()), Line::Join(T + 50 * MIN + 5_000, 9), Line::Left(T + 51 * MIN)];
+    read_on(&b, &theirs, 0);
+    let mut lines = two_visits(&mut b);
+    b.read_log(T, T + 55 * MIN, None);
+    b.logs = vec![(T / 1000, (T + 55 * MIN) / 1000)];
+    b.now = T + 2 * HOUR;
+    let position = |b: &Bench| b.rows("SELECT id, created_at FROM gamelog_location WHERE id = (SELECT max(id) FROM gamelog_location) UNION ALL SELECT id, created_at FROM gamelog_join_leave WHERE id = (SELECT max(id) FROM gamelog_join_leave)");
+    let before = position(&b);
+    assert_eq!(b.wrote(), 7);
+    assert_eq!(position(&b), before, "the last rows are the tool's own");
+    assert_eq!(b.rows("SELECT created_at, time FROM gamelog_location ORDER BY created_at"), ["'2026-12-23T12:10:00.000Z', 1200000", "'2026-12-23T12:31:00.000Z', 600000", "'2026-12-23T12:50:00.000Z', 60000"]);
+    assert_eq!(b.count("gamelog_join_leave WHERE id < 1"), 4);
+    assert_eq!(b.rows("SELECT type FROM gamelog_join_leave WHERE id < 1 AND display_name = 'Friend 1' ORDER BY id"), ["'OnPlayerJoined'", "'OnPlayerLeft'"], "in the order they happened");
+    // What the person deletes of it stays deleted when VRCX reads on.
+    b.db().execute_batch(&format!("DELETE FROM gamelog_location WHERE location = '{A}'")).unwrap();
+    lines.extend(theirs);
+    lines.extend([Line::Location(T + 130 * MIN, "a".into()), Line::Left(T + 140 * MIN)]);
+    vrcx_starts(&b, &lines, T + 150 * MIN);
+    assert_eq!(b.rows("SELECT created_at, id > 0 FROM gamelog_location ORDER BY created_at"), ["'2026-12-23T12:31:00.000Z', 0", "'2026-12-23T12:50:00.000Z', 1", "'2026-12-23T14:10:00.000Z', 1"]);
+    b.now = T + 30 * HOUR;
+    b.keeper = Keeper::default();
     assert_eq!(b.wrote(), 0);
-    assert_eq!(b.count("gamelog_location"), 1);
+}
+
+/// A visit VRCX was opened in the middle of, and began reading there: what it lacks is written.
+#[test]
+fn a_visit_whose_beginning_vrcx_missed_is_made_whole() {
+    let mut b = Bench::new(Tool::Vrcx);
+    b.stay(Tool::N4n0, T + 10 * MIN, 1200, "a", &[(1, 60, 600), (2, 700, 100)]);
+    b.read_log(T, T + 40 * MIN, None);
+    b.logs = vec![(T / 1000, (T + 40 * MIN) / 1000)];
+    let lines = [Line::Location(T + 10 * MIN, "a".into()), Line::Join(T + 11 * MIN, 1), Line::Leave(T + 21 * MIN, 1), Line::Join(T + 21 * MIN + 40_000, 2), Line::Leave(T + 23 * MIN + 20_000, 2), Line::Left(T + 30 * MIN)];
+    read_on(&b, &lines, T + 15 * MIN);
+    assert_eq!(game_log(&b), [0, 3, 0]);
+    b.now = T + 48 * HOUR;
+    assert_eq!(b.wrote(), 2, "its place, and who had come before");
+    assert_eq!(game_log(&b), [1, 4, 0]);
 }
 
 #[test]
-fn vrcx0_goes_on_from_its_place_in_the_log_so_only_other_computers_visits_are_written() {
+fn vrcx0_goes_on_from_its_place_in_the_log_and_gets_what_it_is_past() {
     let mut b = Bench::new(Tool::Vrcx0);
     b.db().execute_batch("INSERT INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', '{\"x\":1}')").unwrap();
     let lines = two_visits(&mut b);
@@ -292,9 +325,18 @@ fn vrcx0_goes_on_from_its_place_in_the_log_so_only_other_computers_visits_are_wr
     b.now = T + 48 * HOUR;
     assert_eq!(b.wrote(), 3);
     assert_eq!(b.rows("SELECT l.world_id, o.user_id FROM gamelog_location l JOIN owners o ON o.id = l.owner_id"), [format!("'wrld_c', '{ME}'")]);
+    assert_eq!(b.pass().standing, Standing::Waits(Wait::Reads));
+    // It reads the second visit only, as when it had begun reading there, and is past the first then.
+    read_on(&b, &lines, T + 30 * MIN + 30_000);
+    assert_eq!(game_log(&b), [2, 4, 0]);
+    b.now += HOUR;
+    assert_eq!(b.wrote(), 4);
+    assert_eq!(game_log(&b), [3, 6, 1]);
+    assert_eq!(b.rows("SELECT world_id FROM gamelog_location WHERE id > 0"), ["'wrld_b'"]);
     read_on(&b, &lines, 0);
     assert_eq!(game_log(&b), [3, 6, 1]);
     assert_eq!(b.count("owners"), 1);
+    assert_eq!(b.pass().standing, Standing::UpToDate);
 }
 
 #[test]
@@ -354,7 +396,7 @@ fn the_reading_starts_before_what_is_near_and_not_at_the_first_row() {
 }
 
 #[test]
-fn a_visit_not_surely_over_is_not_stepped_over_by_a_later_one() {
+fn a_visit_not_surely_over_holds_no_later_one_back() {
     let mut b = Bench::new(Tool::Vrcx);
     // Another computer's, whose record may still grow; then one of this computer, over as its log says.
     b.stay(Tool::N4n0, T + 10 * MIN, 1200, "a", &[]);
@@ -362,8 +404,8 @@ fn a_visit_not_surely_over_is_not_stepped_over_by_a_later_one() {
     b.read_log(T + 34 * MIN, T + 45 * MIN, None);
     b.logs = vec![((T + 34 * MIN) / 1000, (T + 45 * MIN) / 1000)];
     b.now = T + 46 * MIN;
-    assert_eq!(b.wrote(), 0);
+    assert_eq!(b.wrote(), 1);
     b.now = T + 61 * MIN;
-    assert_eq!(b.wrote(), 2);
-    assert_eq!(b.rows("SELECT world_id FROM gamelog_location ORDER BY id"), ["'wrld_a'", "'wrld_b'"]);
+    assert_eq!(b.wrote(), 1);
+    assert_eq!(b.rows("SELECT world_id, id > 0 FROM gamelog_location ORDER BY created_at"), ["'wrld_a', 1", "'wrld_b', 0"], "the later one did not take the first one's place as the last");
 }

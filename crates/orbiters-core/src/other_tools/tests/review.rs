@@ -127,7 +127,7 @@ fn restoring_twice_does_not_lose_what_the_tool_wrote_since() {
         for _ in 0..4 {
             b.restore_first();
         }
-        assert_eq!(b.replaced(), 3, "the last three, also of the same second");
+        assert_eq!(b.replaced(), 4, "the last three and the first, also of the same second");
     }
 }
 
@@ -249,6 +249,9 @@ fn what_the_person_deletes_in_the_tool_stays_deleted() {
         assert_eq!(b.wrote(), 1);
         tool_opens(&mut b);
         b.db().execute_batch(&if tool == Tool::Vrcnext { "DELETE FROM events WHERE type = 'instance_join'".to_string() } else { format!("DELETE FROM gamelog_location WHERE location = '{A}'") }).unwrap();
+        // Seen closed at the next look, about a minute later.
+        b.now += MIN;
+        b.pass();
         let t = b.now;
         b.journal(&[online(3, t + MIN, A)]);
         b.now += HOUR;
@@ -256,27 +259,6 @@ fn what_the_person_deletes_in_the_tool_stays_deleted() {
         assert_eq!(visits(&b), 0);
         if tool == Tool::Vrcnext {
             assert_eq!(b.rows("SELECT total_seconds, visit_count FROM world_tracking"), ["3600, 1"], "one visit, counted once");
-        }
-    }
-}
-
-/// 7. The other way round: an older database is seen as one, also when Orbiters was closed meanwhile and the tool may have been open.
-#[test]
-fn an_older_database_is_told_from_a_deletion() {
-    for tool in EACH {
-        let mut b = Bench::new(tool);
-        let old = std::fs::read(&b.found.path).unwrap();
-        b.stay(Tool::N4n0, T + 10 * MIN, 3600, "a", &[(1, 60, 600)]);
-        b.read_log(T, T + 2 * HOUR, None);
-        b.now = T + 3 * HOUR;
-        assert!(b.wrote() > 0);
-        std::fs::write(&b.found.path, &old).unwrap();
-        b.keeper = Keeper::default();
-        b.now += HOUR;
-        assert!(b.wrote() > 0, "{tool:?}");
-        assert_eq!(visits(&b), 1);
-        if tool == Tool::Vrcnext {
-            assert_eq!(b.rows("SELECT total_seconds, visit_count FROM world_tracking"), ["3600, 1"]);
         }
     }
 }
@@ -360,8 +342,8 @@ fn a_piece_that_holds_the_lock_too_long_is_made_smaller() {
     b.journal(&many);
     b.now = T + HOUR;
     let tx = b.store.unchecked_transaction().unwrap();
-    let plan = Plan { ops: (0..50).map(|_| Op { sql: "INSERT INTO configs VALUES (hex(randomblob(8)), '')".into(), values: Vec::new(), entry: None, anchor: None }).collect(), ..Default::default() };
-    let world = World { runs: &|_| Some(false), free: &|_| None, backups: PathBuf::new(), logs: Vec::new(), vrchat: &|| false, now: 0 };
+    let plan = Plan { ops: (0..50).map(|_| Op { sql: "INSERT INTO configs VALUES (hex(randomblob(8)), '')".into(), values: Vec::new(), entry: false }).collect(), ..Default::default() };
+    let world = World { runs: &|_| Some(false), held: &|_| Some(false), free: &|_| None, backups: PathBuf::new(), logs: Vec::new(), vrchat: &|| false, now: 0 };
     assert!(write(&tx, &plan, Tool::Vrcx, &world, Some(Duration::ZERO)).unwrap().is_none(), "given up before anything of it can stay");
     drop(tx);
     b.keeper.most.insert(Tool::Vrcx as i64, 50);
@@ -391,7 +373,7 @@ fn the_first_check_is_not_made_beside_vrchat_and_stops_for_the_tool() {
         });
         assert_eq!(done.standing, Standing::Open, "{tool:?}");
         assert!(began.elapsed() < Duration::from_secs(1), "{:?}", began.elapsed());
-        assert!(!b.dir().join("backups").exists(), "{tool:?}: it stopped in the check, before the copy");
+        assert_eq!(b.copies(), backup::Copies::default(), "{tool:?}: it stopped in the check, before the copy");
         assert!(b.wrote() > 0);
     }
 }

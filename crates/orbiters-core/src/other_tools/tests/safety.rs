@@ -18,7 +18,7 @@ fn beside(b: &Bench) -> [u64; 2] {
 }
 
 fn world(dir: &Path, runs: Option<bool>, now: i64) -> World<'static> {
-    World { runs: Box::leak(Box::new(move |_: Tool| runs)), free: &|_| Some(100 << 30), backups: dir.to_path_buf(), logs: Vec::new(), vrchat: &|| false, now }
+    World { runs: Box::leak(Box::new(move |_: Tool| runs)), held: &|_| Some(false), free: &|_| Some(100 << 30), backups: dir.to_path_buf(), logs: Vec::new(), vrchat: &|| false, now }
 }
 
 /// A row the tool writes itself: someone coming online.
@@ -90,7 +90,7 @@ fn a_tool_that_runs_is_never_opened() {
         b.runs.set(None);
         assert_eq!(b.pass().standing, Standing::Cannot(Why::CannotTell));
         assert_eq!(bytes(&b), before);
-        assert!(!b.dir().join("backups").exists());
+        assert_eq!(b.copies(), backup::Copies::default());
     }
 }
 
@@ -134,6 +134,9 @@ fn the_time_a_tool_ran_is_left_to_it() {
             tool_writes(&b, 9, T + m * MIN);
         }
         b.runs.set(Some(false));
+        // Seen closed a minute or two later, as it is looked at about once a minute.
+        b.now = T + 62 * MIN;
+        b.pass();
         b.now = T + 2 * HOUR;
         assert!(b.wrote() > 0);
         let sql = if tool == Tool::Vrcnext { "SELECT DISTINCT friend_id FROM friend_events".into() } else { format!("SELECT DISTINCT user_id FROM {U}_feed_online_offline") };
@@ -252,6 +255,12 @@ fn programs_are_told_apart() {
     for (tool, name, is) in [
         (Tool::Vrcx, "VRCX.exe", true),
         (Tool::Vrcx, "VRCX-0.exe", false),
+        (Tool::Vrcx, "VRCXF.exe", true),
+        (Tool::Vrcx, "vrcx-jirai.EXE", true),
+        (Tool::Vrcx, "BetterVRCX.exe", true),
+        (Tool::Vrcx, "VRCX-Pro.exe", true),
+        (Tool::Vrcx, "VRCX-Pro.Backend.exe", true),
+        (Tool::Vrcx, "VRCNext.exe", false),
         (Tool::Vrcx0, "vrcx-0-logger.exe", true),
         (Tool::Vrcx0, "VRCX.exe", false),
         (Tool::Vrcnext, "VRCNext.exe", true),
@@ -297,7 +306,7 @@ fn one_copy_a_day_before_the_write_and_three_kept() {
                 assert!(done.wrote > 0);
                 assert_eq!(done.backed_up, k == 0);
                 if k == 0 {
-                    let copies = backup::copies(&b.dir().join("backups"), tool, &b.found.path);
+                    let copies = backup::copies(&b.dir().join("backups"), tool, &b.found.path, b.now);
                     let copy = Connection::open(&copies.days.first().or(copies.first.as_ref()).unwrap().path).unwrap();
                     let sql = if tool == Tool::Vrcnext { "SELECT count(*) FROM friend_events".into() } else { format!("SELECT (SELECT count(*) FROM {U}_feed_gps) + (SELECT count(*) FROM {U}_feed_online_offline)") };
                     assert_eq!(copy.query_row(&sql, [], |r| r.get::<_, i64>(0)).unwrap(), had, "as it was before the write");
@@ -306,14 +315,14 @@ fn one_copy_a_day_before_the_write_and_three_kept() {
             }
         }
         // The one from before N4N0 ever wrote is there for good, beside the last three.
-        let copies = backup::copies(&b.dir().join("backups"), tool, &b.found.path);
+        let copies = backup::copies(&b.dir().join("backups"), tool, &b.found.path, b.now);
         assert_eq!(copies.days.len(), backup::KEPT);
         let of = |c: &backup::Backup| Connection::open(&c.path).unwrap().query_row(if tool == Tool::Vrcnext { "SELECT count(*) FROM friend_events".to_string() } else { format!("SELECT count(*) FROM {U}_feed_online_offline") }.as_str(), [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(of(copies.first.as_ref().expect("the first copy")), 0, "nothing of N4N0's in it");
         assert!(of(&copies.days[2]) > 0);
         assert_eq!(copies.bytes(), copies.first.iter().chain(&copies.days).map(|c| c.bytes).sum::<u64>());
         let left: Vec<_> = std::fs::read_dir(b.dir().join("backups")).unwrap().flatten().collect();
-        assert_eq!(left.len(), backup::KEPT + 1, "nothing half made, and no log beside a copy");
+        assert_eq!(left.len(), backup::KEPT + 2, "with the notes; nothing half made, and no log beside a copy");
         assert_eq!(std::fs::read_dir(b.dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("sqlite3-")).filter(|e| !e.file_name().to_string_lossy().starts_with("tool") && !e.file_name().to_string_lossy().starts_with("own")).count(), 0);
     }
 }
@@ -339,53 +348,57 @@ fn a_copy_put_back_is_the_database_as_it_was() {
         busy_day(&mut b);
         assert!(b.wrote() > 0);
         let dir = b.dir().join("backups");
-        let copy = backup::copies(&dir, tool, &b.found.path).first.unwrap();
+        let copy = backup::copies(&dir, tool, &b.found.path, b.now).first.unwrap();
         let world = |runs: Option<bool>| world(&dir, runs, T + HOUR);
         let before = bytes(&b);
-        assert_eq!(restore(&b.store, &b.found, &copy.path, &world(Some(true))), Err(Why::Started));
+        assert_eq!(restore(&b.found, &copy.path, &world(Some(true))), Err(Why::Started));
         assert_eq!(bytes(&b), before);
-        restore(&b.store, &b.found, &copy.path, &world(Some(false))).unwrap();
+        restore(&b.found, &copy.path, &world(Some(false))).unwrap();
         assert_eq!(entries(&b), 0);
         assert_eq!(b.rows("PRAGMA journal_mode"), ["'wal'"]);
         assert!(sound_now(&b.db()) && layout::differs(tool, &b.db(), ME).unwrap().is_empty());
         assert_eq!(beside(&b), [0, 0], "nothing left beside the file");
         // The state before is kept, and is no day's copy.
-        let copies = backup::copies(&dir, tool, &b.found.path);
+        let copies = backup::copies(&dir, tool, &b.found.path, b.now);
         assert_eq!((copies.first.is_some(), copies.days.len(), copies.replaced.len()), (true, 0, 1));
         // A copy that is no database is refused before anything is touched.
         std::fs::write(&copy.path, b"not a database, not at all, not even a little").unwrap();
         let before = bytes(&b);
-        assert_eq!(restore(&b.store, &b.found, &copy.path, &world(Some(false))), Err(Why::NoBackup));
+        assert_eq!(restore(&b.found, &copy.path, &world(Some(false))), Err(Why::NoBackup));
         assert_eq!(bytes(&b), before);
     }
 }
 
+/// Done is done: the person's own older copy stays that copy, and a new database begins with what happens from then on.
 #[test]
-fn an_older_database_put_back_and_a_new_one_get_what_they_lack() {
+fn an_older_database_put_back_and_a_new_one_get_only_what_is_new() {
     for tool in EACH {
         let mut b = Bench::new(tool);
         busy_day(&mut b);
-        let n = b.wrote();
-        let old = std::fs::read(&backup::copies(&b.dir().join("backups"), tool, &b.found.path).first.unwrap().path).unwrap();
-        b.journal(&[online(2, b.now + MIN, A)]);
-        b.now += HOUR;
-        let more = b.wrote();
-        let all = entries(&b);
-        // The person puts yesterday's file back themselves, over the present one and touching nothing beside it.
-        std::fs::write(&b.found.path, &old).unwrap();
-        assert!(sound_now(&b.db()), "{tool:?}: nothing of ours was read into it");
-        b.db().execute_batch("PRAGMA journal_mode = WAL").unwrap();
-        b.now += HOUR;
-        assert_eq!(b.wrote(), n + more, "{tool:?}");
-        assert_eq!(entries(&b), all);
-        // The tool installed anew: an empty database.
-        for end in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{end}", b.found.path.display()));
+        b.stay(Tool::N4n0, T + 5 * MIN, 600, "a", &[(1, 60, 100)]);
+        b.now = T + 30 * HOUR;
+        assert!(b.wrote() > 0);
+        let old = std::fs::read(&b.copies().first.unwrap().path).unwrap();
+        for new in [false, true] {
+            if new {
+                // The tool installed anew: an empty database.
+                for end in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(format!("{}{end}", b.found.path.display()));
+                }
+                make(tool, &b.found.path);
+            } else {
+                std::fs::write(&b.found.path, &old).unwrap();
+                b.db().execute_batch("PRAGMA journal_mode = WAL").unwrap();
+            }
+            b.keeper = Keeper::default();
+            b.now += HOUR;
+            assert_eq!((b.wrote(), entries(&b)), (0, 0), "{tool:?}, new: {new}");
+            let t = b.now;
+            b.journal(&[online(2, t + MIN, A)]);
+            b.now += HOUR;
+            assert_eq!((b.wrote(), entries(&b)), (1, 1));
+            assert_eq!(b.count(if tool == Tool::Vrcnext { "events" } else { "gamelog_location" }), 0);
         }
-        make(tool, &b.found.path);
-        b.now += HOUR;
-        assert_eq!(b.wrote(), n + more);
-        assert_eq!(b.wrote(), 0);
     }
 }
 

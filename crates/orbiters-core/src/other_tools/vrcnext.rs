@@ -40,8 +40,6 @@ fn id(parts: &[&str]) -> String {
 }
 
 struct Sql {
-    events: Arc<str>,
-    friend_events: Arc<str>,
     event: Arc<str>,
     friend: Arc<str>,
 }
@@ -52,8 +50,6 @@ const WORLD_THUMB: &str = "coalesce((SELECT world_thumb FROM world_tracking WHER
 
 pub(super) fn plan(job: &Job) -> rusqlite::Result<Plan> {
     let sql = Sql {
-        events: "events".into(), // i18n: not shown (SQL)
-        friend_events: "friend_events".into(), // i18n: not shown (SQL)
         event: format!("INSERT OR IGNORE INTO events (id, type, timestamp, world_id, world_name, world_thumb, location, user_id, user_name, user_image, notif_id, notif_type, sender_name, sender_id, sender_image, message, left_at, tracked) VALUES (?, ?, ?, ?, ?, {WORLD_THUMB}, ?, ?, ?, {USER_IMAGE}, ?, ?, ?, ?, {USER_IMAGE}, ?, ?, ?)").into(), // i18n: not shown (SQL)
         friend: format!("INSERT OR IGNORE INTO friend_events (id, type, timestamp, friend_id, friend_name, friend_image, world_id, world_name, world_thumb, location, old_value, new_value, left_at, tracked) VALUES (?, ?, ?, ?, ?, {USER_IMAGE}, ?, ?, {WORLD_THUMB}, ?, ?, ?, ?, ?)").into(), // i18n: not shown (SQL)
     };
@@ -87,16 +83,16 @@ fn event(sql: &Sql, plan: &mut Plan, id: &str, r: Row) {
         text(id), text(r.kind), text(at.as_str()), text(r.world), text(r.world_name), text(r.world), text(r.location), text(r.user), text(r.user_name), text(r.user), text(r.notice.0), text(r.notice.1), text(r.sender.0), text(r.sender.1),
         text(r.sender.1), text(r.message), r.left_at.map_or(Value::Null, |t| text(o(t))), Value::Integer(r.tracked),
     ];
-    plan.entry(&sql.event, &sql.events, &at, values);
+    plan.entry(&sql.event, values);
 }
 
 fn there(job: &Job, table: &str, id: &str) -> rusqlite::Result<bool> {
     job.db.prepare_cached(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id = ?1)"))?.query_row([id], |r| r.get(0)) // i18n: not shown (SQL)
 }
 
-/// The first and the last row VRCNext itself wrote of the friends between `from` and `to` (Unix milliseconds).
+/// The first and the last row VRCNext itself wrote, of the friends or of one's own, between `from` and `to` (Unix milliseconds).
 pub(super) fn wrote(db: &rusqlite::Connection, from: i64, to: i64) -> rusqlite::Result<Option<(i64, i64)>> {
-    let row: (Option<String>, Option<String>) = db.query_row("SELECT min(timestamp), max(timestamp) FROM friend_events WHERE timestamp BETWEEN ?1 AND ?2 AND id NOT GLOB 'n4n0_*'", [o(from), o(to)], |r| Ok((r.get(0)?, r.get(1)?)))?; // i18n: not shown (SQL)
+    let row: (Option<String>, Option<String>) = db.query_row("SELECT min(t), max(t) FROM (SELECT timestamp AS t FROM friend_events WHERE timestamp BETWEEN ?1 AND ?2 AND id NOT GLOB 'n4n0_*' UNION ALL SELECT timestamp FROM events WHERE timestamp BETWEEN ?1 AND ?2 AND id NOT GLOB 'n4n0_*')", [o(from), o(to)], |r| Ok((r.get(0)?, r.get(1)?)))?; // i18n: not shown (SQL)
     Ok(row.0.as_deref().and_then(super::parse).zip(row.1.as_deref().and_then(super::parse)))
 }
 
@@ -182,8 +178,7 @@ fn friends(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
             let id = id(&[TYPES[kind as usize], &e.user_id, &at, place.2, values.1]);
             let left_at = left.flatten().map_or(Value::Null, |t| text(o(t)));
             let row = vec![text(id), text(TYPES[kind as usize]), text(at.as_str()), text(&*e.user_id), text(&*e.name), text(&*e.user_id), text(place.0), text(place.1), text(place.0), text(place.2), text(values.0), text(values.1), left_at, Value::Integer(left.is_some().into())];
-            plan.entry(&sql.friend, &sql.friend_events, &at, row);
-            plan.remember((kind == status).then(|| (e.user_id.clone(), at.clone())));
+            plan.entry(&sql.friend, row);
         };
         let nowhere = ("", "", "");
         if leaves(e) {
@@ -271,19 +266,44 @@ fn notices(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Whether VRCNext has this visit, or part of it, under an event of its own.
+/// Whether VRCNext has this visit under an event of its own: one in the same instance that lasted at the same time. Right after each other are two
+/// visits, and what N4N0 wrote is no event of its own.
 fn has(job: &Job, stay: &Stay) -> rusqlite::Result<bool> {
-    let (from, to) = (stay.start * 1000 - 120_000, stay.end * 1000 + 120_000);
-    let mut q = job.db.prepare_cached("SELECT timestamp, left_at FROM events WHERE type = 'instance_join' AND location = ?1")?; // i18n: not shown (SQL)
+    let (from, to) = (stay.start * 1000, stay.end * 1000);
+    let mut q = job.db.prepare_cached("SELECT timestamp, left_at FROM events WHERE type = 'instance_join' AND location = ?1 AND id NOT GLOB 'n4n0_*'")?; // i18n: not shown (SQL)
     let mut rows = q.query([&stay.location])?;
     while let Some(r) = rows.next()? {
         let Some(at) = super::parse(&r.get::<_, String>(0)?) else { continue };
         let left = r.get::<_, Option<String>>(1)?.as_deref().and_then(super::parse).unwrap_or(at);
-        if at <= to && left.max(at) >= from {
+        if (at >= from - 2_000 && at < to) || (at < from && left > from + 2_000) {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+/// Whether VRCNext was there during this visit, though it has no event of it: it wrote one then, which the person deleted, and its totals have it.
+/// Said by a time it was seen running, by anything it wrote of its own then, or by the last visit it counted in that world, when no event tells
+/// of that one.
+fn counted(job: &Job, stay: &Stay) -> rusqlite::Result<bool> {
+    let (from, to) = (stay.start * 1000, stay.end * 1000);
+    if job.state.ran_in(from, to, false) || wrote(job.db, from, to)?.is_some() {
+        return Ok(true);
+    }
+    let last: Option<String> = job.db.prepare_cached("SELECT last_visited FROM world_tracking WHERE world_id = ?1")?.query_row([&stay.world], |r| r.get(0)).optional()?; // i18n: not shown (SQL)
+    let Some(last) = last.as_deref().and_then(super::parse).filter(|at| *at > from) else { return Ok(false) };
+    // It ran while N4N0 was not there, and was in that world then or later.
+    if job.state.ran_in(from, to, true) {
+        return Ok(true);
+    }
+    if last > to + 5_000 {
+        return Ok(false);
+    }
+    let told: bool = job
+        .db
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM events WHERE type = 'instance_join' AND world_id = ?1 AND timestamp <= ?2 AND coalesce(left_at, timestamp) >= ?3)")? // i18n: not shown (SQL)
+        .query_row([&stay.world, &o(last + 2_000), &o(last - 2_000)], |r| r.get(0))?;
+    Ok(!told)
 }
 
 /// The seconds up to `end` in each year of this computer's time, as VRCNext splits them.
@@ -325,7 +345,7 @@ fn visits(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
             continue;
         }
         let visit = id(&["instance_join", &stay.start.to_string(), &stay.location]); // i18n: not shown (the tool's own value)
-        if stay.location.is_empty() || there(job, "events", &visit)? || has(job, stay)? {
+        if stay.location.is_empty() || stay.end * 1000 <= job.state.floor || there(job, "events", &visit)? || has(job, stay)? || counted(job, stay)? {
             plan.done.push(stay.what());
             continue;
         }
@@ -337,7 +357,6 @@ fn visits(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
         let name = job.world_name(&stay.name, &stay.location);
         let (start, end) = (stay.start * 1000, stay.end * 1000);
         event(sql, plan, &visit, Row { kind: "instance_join", at: start, world: &stay.world, world_name: &name, location: &stay.location, left_at: Some(end), tracked: 1, ..Default::default() }); // i18n: not shown (the tool's own value)
-        plan.remember(Some((stay.world.clone(), o(end))));
         let seconds = |s: i64| if (1..=LONGEST_S).contains(&s) { s } else { 0 };
         plan.put(&world_total, vec![text(&*stay.world), Value::Integer(seconds(stay.end - stay.start)), text(o(end)), text(&*name)]);
         // Everyone there, with each time they came and went.
@@ -393,6 +412,9 @@ fn visits(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
             last = Some((at, url));
         }
         plan.done.push(stay.what());
+    }
+    if stays.len() == super::MOST_STAYS && !plan.done.is_empty() {
+        plan.more = true;
     }
     Ok(())
 }

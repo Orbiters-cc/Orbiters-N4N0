@@ -8,7 +8,7 @@
 //! id or path. N4N0's own store and the backup go into the copy's folder.
 
 use orbiters_core::friend_journal::{self as journal, Event, Kind};
-use orbiters_core::other_tools::{self as ot, layout, Found, Keeper, Tool, World};
+use orbiters_core::other_tools::{layout, Found, Keeper, Tool, World};
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 
@@ -54,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut keeper = Keeper::default();
     let pass = |keeper: &mut Keeper, store: &mut Connection, now: i64| {
         // Which copy is open is this check's own doing; whether the tool itself runs on this computer does not matter to it.
-        let world = World { runs: &|_| Some(false), free: &orbiters_core::disk::free_space, backups: folder.join("backups"), logs: Vec::new(), vrchat: &|| false, now };
+        let world = World { runs: &|_| Some(false), held: &|_| Some(false), free: &orbiters_core::disk::free_space, backups: folder.join("backups"), logs: Vec::new(), vrchat: &|| false, now };
         keeper.pass(store, account, "N4N0 trial", &found, then, &world)
     };
     println!("switched on: {:?}", pass(&mut keeper, &mut store, then).standing);

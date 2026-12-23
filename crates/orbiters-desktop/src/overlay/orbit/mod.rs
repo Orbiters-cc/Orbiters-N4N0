@@ -325,7 +325,7 @@ pub struct Panels {
     /// The FPS booster's sheet: its Details page, its one question, and the stop a press is held on.
     booster_details: bool,
     /// VR settings' sheet shows its smoothing sliders.
-    space_strengths: bool,
+    space_page: panels::SpacePage,
     booster_asking: bool,
     booster_held: Option<orbiters_booster::Level>,
     /// The wheel's keys show.
@@ -781,7 +781,7 @@ impl Panels {
             keep_pose_held: None,
             smoothing_held: None,
             booster_details: false,
-            space_strengths: false,
+            space_page: Default::default(),
             booster_asking: false,
             booster_held: None,
             key_caps: false,

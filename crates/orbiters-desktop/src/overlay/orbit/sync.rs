@@ -845,7 +845,7 @@ impl Panels {
             talk_heard: snap.n4n0.voice.provisional.as_ref().filter(|_| self.n4n0_open()).map(|p| p.text.clone()),
             talk_signing_in: snap.account.state == crate::state::AccountState::SigningIn,
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
-            space: if self.facts.sheet == Some(Sheet::Tracking) { panels::SpaceFacts::of(snap, self.space_strengths) } else { Default::default() },
+            space: if self.facts.sheet == Some(Sheet::Tracking) { panels::SpaceFacts::of(snap, self.space_page) } else { Default::default() },
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
             social: if self.facts.sheet != Some(Sheet::Social) {

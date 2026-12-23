@@ -2,7 +2,10 @@
 //! space drag beside each other. What they say is `crate::vr_space`'s, the headset's sheet's too.
 
 use super::*;
+use crate::vr_space::buttons::{self, Preset, Which};
 use crate::vr_space::{self, Art, Ask, Inks};
+use orbiters_core::settings::{SpaceButton, SpaceHand, SpacePress, VrSpaceSettings};
+use orbiters_ui::popup;
 
 pub(super) fn page(ui: &mut Ui, cx: &Cx, menu: &Menu, acts: &mut Vec<Act>) {
     top(ui, cx, tr(vr_space::TITLE), tr("Trackers, headset and space"), acts);
@@ -104,12 +107,13 @@ fn drag(ui: &mut Ui, cx: &Cx) {
         ui.add_space(4.0);
         let width = ui.available_width();
         let half = (width - 12.0) * 0.5;
-        let gestures = [vr_space::one_hand(), vr_space::both_hands()];
+        let settings = cx.snap.settings.vr_space.clone();
+        let gestures = vr_space::gestures(&settings, space.pads);
         let texts: Vec<_> = gestures
             .iter()
-            .map(|(name, how)| {
+            .map(|(_, name, how)| {
                 let p = ui.painter();
-                (p.layout_job(Txt::new(*name, 13.5).weight(weight::SEMIBOLD).line_height(18.0).job(half - 32.0)), p.layout_job(Txt::new(*how, 12.5).color(theme::fg_3()).line_height(18.0).job(half - 32.0)))
+                (p.layout_job(Txt::new(*name, 13.5).weight(weight::SEMIBOLD).line_height(18.0).job(half - 32.0)), p.layout_job(Txt::new(how, 12.5).color(theme::fg_3()).line_height(18.0).job(half - 32.0)))
             })
             .collect();
         let text_h = texts.iter().map(|(a, b)| a.size().y + 4.0 + b.size().y).fold(0.0, f32::max);
@@ -122,7 +126,7 @@ fn drag(ui: &mut Ui, cx: &Cx) {
             let card = Rect::from_min_size(row.min + vec2(i as f32 * (half + 12.0), 0.0), vec2(half, row.height()));
             let p = ui.painter();
             p.add(egui::Shape::mesh(widgets::squircle_mesh_fast(card, theme::squircle(16.0), theme::control(), 1.0 / ui.ctx().pixels_per_point())));
-            vr_space::paint_gesture(p, Rect::from_min_size(card.min + vec2(0.0, 18.0), vec2(half, 64.0)), i == 1, inks);
+            vr_space::paint_gesture(p, Rect::from_min_size(card.min + vec2(0.0, 18.0), vec2(half, 64.0)), gestures[i].0, inks);
             let y = card.top() + 98.0;
             let h = name.size().y;
             p.galley(pos2(card.left() + 16.0, y), name, theme::fg());
@@ -141,11 +145,16 @@ fn drag(ui: &mut Ui, cx: &Cx) {
                 note(what, theme::WARN, weight::SEMIBOLD);
                 note(how, theme::fg_2(), weight::MEDIUM);
             }
-            (None, None) => note(vr_space::grip_words(), theme::fg_3(), weight::MEDIUM),
+            (None, None) => {}
+        }
+        ui.add_space(8.0);
+        presets(ui, cx, &settings);
+        for which in [Which::Drag, Which::Turn] {
+            press(ui, cx, &settings, space.pads, which);
         }
         ui.add_space(14.0);
         let ready = cx.snap.steamvr.running && cx.snap.steamvr.overlay;
-        let mut buttons = vec![(Ask::Bindings { desktop: true }, icons::GAME_CONTROLLER, tr("Change the buttons"), ready, if ready { tr("Opens N4N0's buttons in SteamVR") } else { tr("Start SteamVR first") })];
+        let mut buttons = vec![(Ask::Bindings { desktop: true }, icons::SLIDERS_HORIZONTAL, tr("Advanced"), ready, if ready { tr("Opens N4N0's buttons in SteamVR") } else { tr("Start SteamVR first") })];
         if space.moved.is_some() {
             buttons.push((Ask::PutBack, icons::ARROW_COUNTER_CLOCKWISE, tr("Put my space back"), true, ""));
         }
@@ -173,6 +182,56 @@ fn drag(ui: &mut Ui, cx: &Cx) {
         }
         ui.add_space(4.0);
     });
+}
+
+/// The few choices of both buttons at once.
+fn presets(ui: &mut Ui, cx: &Cx, settings: &VrSpaceSettings) {
+    let was = Preset::of(settings);
+    let mut now = was;
+    let options: Vec<_> = Preset::ALL.iter().map(|p| widgets::SegOption::new(Some(*p), p.words().0).hint(p.words().1)).collect();
+    if widgets::segmented(ui, "home-vr-presets", &mut now, &options, false) && now != was {
+        if let Some(preset) = now {
+            cx.ctl.patch_settings(preset.patch());
+        }
+    }
+    ui.add_space(4.0);
+}
+
+/// What drags the space, or what turns it: its button, how it is held and by which hand, and what else it does in VRChat.
+fn press(ui: &mut Ui, cx: &Cx, settings: &VrSpaceSettings, pads: buttons::Pads, which: Which) {
+    let press = if which == Which::Drag { Some(settings.grab) } else { settings.turn };
+    let hand = press.map_or(SpaceHand::Either, |p| p.hand);
+    let choose = |press| cx.ctl.patch_settings(buttons::choose(settings, which, press));
+    let said = buttons::said(which, settings, pads);
+    let mut choices: Vec<(Option<SpaceButton>, &'static str)> = SpaceButton::ALL.into_iter().filter(|b| pads.has(*b)).map(|b| (Some(b), pads.name(b, hand))).collect();
+    if which == Which::Turn {
+        choices.insert(0, (None, if buttons::both_turn(settings) { tr("Both hands") } else { tr("Nothing yet") }));
+    }
+    let wide = (ui.available_width() * 0.5).clamp(120.0, 180.0);
+    let about = press.is_none().then_some(said.how.as_str()).or(said.clash);
+    widgets::field(ui, said.title, about, wide, |ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(wide, 36.0), Sense::hover());
+        let items: Vec<_> = choices.iter().map(|(_, name)| popup::Item::new(name)).collect();
+        let chosen = choices.iter().position(|(b, _)| *b == press.map(|p| p.button));
+        if let Some(i) = popup::dropdown(ui, ("home-vr-press", said.title), rect, said.button, &items, chosen, true) {
+            choose(choices[i].0.map(|button| SpacePress { button, ..press.unwrap_or(SpacePress::new(button, false, SpaceHand::Either)) }));
+        }
+    });
+    let Some(press) = press else { return };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        let mut twice = press.twice;
+        let holds = [widgets::SegOption::new(false, tr("Hold")), widgets::SegOption::new(true, tr("Twice, then hold"))];
+        if widgets::segmented(ui, ("home-vr-twice", said.title), &mut twice, &holds, true) {
+            choose(Some(SpacePress { twice, ..press }));
+        }
+        let mut hand = press.hand;
+        let hands = SpaceHand::ALL.map(|h| widgets::SegOption::new(h, buttons::hand_words(h)));
+        if widgets::segmented(ui, ("home-vr-hand", said.title), &mut hand, &hands, true) {
+            choose(Some(SpacePress { hand, ..press }));
+        }
+    });
+    ui.add_space(8.0);
 }
 
 /// Tracking smoothing: the switch, each kind of device's time constant in milliseconds, and what the driver does now.

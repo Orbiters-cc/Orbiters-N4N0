@@ -50,8 +50,9 @@ mod mic_sheet;
 pub mod say;
 pub use mic_sheet::{loops_back, picked as mic_picked, MicTile, MicUse};
 use mic_sheet::{draw_mics, mic_items};
+mod space_buttons;
 mod space_sheet;
-pub use space_sheet::{SpaceFacts, SpacePick};
+pub use space_sheet::{SpaceFacts, SpacePage, SpacePick};
 mod tracking_sheet;
 pub use tracking_sheet::{smoothing_at, Smoothed};
 mod translate_sheet;
@@ -2143,10 +2144,12 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     if sheet == Sheet::FreeSpace {
         free_space_sheet::draw_page(p, facts, hover, pressed);
     }
-    if sheet == Sheet::Tracking && !facts.space.strengths {
-        space_sheet::draw_page(p, facts);
-    } else if sheet == Sheet::Tracking {
-        draw_tracking(p, facts);
+    if sheet == Sheet::Tracking {
+        match facts.space.page {
+            SpacePage::Cards => space_sheet::draw_page(p, facts),
+            SpacePage::Strengths => draw_tracking(p, facts),
+            SpacePage::Buttons => space_buttons::draw_page(p, facts),
+        }
     }
     if sheet == Sheet::Booster {
         draw_booster(p, facts);

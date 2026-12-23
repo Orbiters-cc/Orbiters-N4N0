@@ -17,6 +17,7 @@ use super::floating::space::{compose, inverse};
 use super::orbit::vr::ButtonRead;
 use super::walk::{same_place, PlaySpace, PlaySpaceEvent, Setup};
 use crate::vr_space::Stuck;
+use orbiters_core::settings::SpacePress;
 use orbiters_openvr::input::DigitalData;
 use orbiters_openvr::Matrix34;
 use std::collections::VecDeque;
@@ -42,14 +43,18 @@ const PULLED_FOR: Duration = Duration::from_millis(400);
 /// How long the headset says so.
 const SAID_FOR: Duration = Duration::from_secs(6);
 
-/// One hand's buttons now.
+/// What one hand holds now.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Buttons {
-    /// What is bound to "press twice and hold" was, and is held ([`Twice`]).
-    pub twice: bool,
-    /// Bound to "hold".
     pub drag: bool,
     pub turn: bool,
+}
+
+/// The presses that do it, as VR settings has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chosen {
+    pub grab: SpacePress,
+    pub turn: Option<SpacePress>,
 }
 
 /// Everything a turn needs to know.
@@ -87,6 +92,23 @@ impl Twice {
     pub fn read(&mut self, data: Option<DigitalData>, at: Instant) {
         let read = data.filter(|d| d.active).map(|d| ButtonRead::from_steamvr(d.state, d.update_time, at));
         self.step(read.is_some_and(|r| r.down), read.map_or(at, |r| r.since));
+    }
+}
+
+/// A press as it was chosen: held at once, or twice and held.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pressed {
+    twice: Twice,
+    held: bool,
+    /// Seen up: only then is down a press.
+    up: bool,
+}
+
+impl Pressed {
+    pub fn read(&mut self, data: Option<DigitalData>, twice: bool, at: Instant) {
+        self.twice.read(data, at);
+        self.held = if twice { self.twice.held } else { self.twice.down && self.up };
+        self.up |= !self.twice.down;
     }
 
     pub fn held(&self) -> bool {
@@ -217,7 +239,7 @@ impl SpaceDrag {
         }
         let wants: [(bool, bool); 2] = std::array::from_fn(|h| {
             let free = !m.blocked[h] && m.hands[h].is_some();
-            (free && (m.buttons[h].twice || m.buttons[h].drag), free && m.buttons[h].turn)
+            (free && m.buttons[h].drag, free && m.buttons[h].turn)
         });
         let how = match wants {
             [(true, _), (true, _)] => Some(How::Both),
@@ -528,20 +550,21 @@ mod tests {
         now: Instant,
         m: Moment,
         twice: [Twice; 2],
+        /// Pressed twice and held as people do; `m`'s own buttons are held at once.
+        grips: [bool; 2],
     }
 
     impl Person {
         fn new() -> Self {
             let hand = |x: f32| Some(level(0.3, [0.0; 3], [x, 1.2, -0.4]));
             let m = Moment { on: true, blocked: [false; 2], buttons: Default::default(), hands: [hand(-0.3), hand(0.3)], head: Some(level(0.0, [0.0; 3], [0.0, 1.7, 0.0])) };
-            Self { room: Room::new(), drag: SpaceDrag::default(), now: Instant::now(), m, twice: Default::default() }
+            Self { room: Room::new(), drag: SpaceDrag::default(), now: Instant::now(), m, twice: Default::default(), grips: [false; 2] }
         }
         fn turn(&mut self) -> bool {
             self.now += Duration::from_millis(11);
-            // `m` has the grips as they are; the drag is told of two presses, as by the menu sampler.
             let mut m = self.m;
             for h in 0..2 {
-                m.buttons[h].twice = self.twice[h].step(m.buttons[h].twice, self.now);
+                m.buttons[h].drag |= self.twice[h].step(self.grips[h], self.now);
             }
             self.drag.update(&mut self.room, &m, self.now)
         }
@@ -550,7 +573,7 @@ mod tests {
         }
         fn twice(&mut self, h: usize) {
             for down in [true, false, true] {
-                self.m.buttons[h].twice = down;
+                self.grips[h] = down;
                 self.turns(6);
             }
         }
@@ -579,7 +602,7 @@ mod tests {
         assert!(apart(at(&p.room.saved.standing), at(&p.room.live().standing)) > 0.5);
         assert_eq!(p.room.saved, Room::new().saved, "nothing is ever saved");
         // Let go, it stays; grabbed again, it goes on from there.
-        p.m.buttons[0].twice = false;
+        p.grips[0] = false;
         p.turns(40);
         let left = p.room.live().standing;
         p.pull(0, [0.4, 0.0, 0.0]);
@@ -606,10 +629,24 @@ mod tests {
             for (ms, state, ago) in reads {
                 twice.read(read(state, ago), t + Duration::from_millis(ms));
             }
-            assert_eq!(twice.held(), held);
+            assert_eq!(twice.held, held);
             twice.read(None, t + Duration::from_millis(900));
-            assert!(!twice.held(), "a hand no longer seen holds nothing");
+            assert!(!twice.held, "a hand no longer seen holds nothing");
         }
+    }
+
+    #[test]
+    fn a_press_as_chosen_holds_at_once_or_the_second_time() {
+        let t = Instant::now();
+        let read = |state| Some(DigitalData { active: true, state, ..Default::default() });
+        let held = |twice, reads: &[bool]| {
+            let mut p = Pressed::default();
+            reads.iter().enumerate().map(|(i, down)| { p.read(read(*down), twice, t + Duration::from_millis(100 * i as u64)); p.held() }).collect::<Vec<_>>()
+        };
+        assert_eq!(held(false, &[false, true, true, false]), [false, true, true, false]);
+        assert_eq!(held(true, &[false, true, false, true, false]), [false, false, false, true, false]);
+        // The press that chose the button moves nothing until it is let go.
+        assert_eq!(held(false, &[true, true, false, true]), [false, false, false, true]);
     }
 
     /// Squeezed twice at an unhurried hand's pace.
@@ -617,7 +654,7 @@ mod tests {
     fn a_slow_double_press_counts() {
         let mut p = Person::new();
         for down in [true, false, true] {
-            p.m.buttons[0].twice = down;
+            p.grips[0] = down;
             p.turns(20);
         }
         p.pull(0, [0.4, 0.0, 0.0]);
@@ -627,11 +664,11 @@ mod tests {
     #[test]
     fn a_single_press_and_a_still_double_press_move_nothing() {
         let mut p = Person::new();
-        p.m.buttons[0].twice = true;
+        p.grips[0] = true;
         p.turns(4);
         p.pull(0, [0.5, 0.0, 0.0]);
         assert!(p.room.preview.is_none(), "a grip held as VRChat's own grab");
-        p.m.buttons[0].twice = false;
+        p.grips[0] = false;
         p.turns(60);
         p.twice(0);
         p.turns(200);
@@ -645,13 +682,13 @@ mod tests {
         let mut p = Person::new();
         for _ in 0..3 {
             // Held for most of a second, let go for a moment, taken again.
-            p.m.buttons[0].twice = true;
+            p.grips[0] = true;
             p.turns(50);
             p.pull(0, [0.3, 0.2, 0.0]);
-            p.m.buttons[0].twice = false;
+            p.grips[0] = false;
             p.turns(4);
         }
-        p.m.buttons[0].twice = true;
+        p.grips[0] = true;
         p.pull(0, [0.3, 0.0, 0.3]);
         assert!(p.room.preview.is_none(), "nothing was moved");
     }
@@ -678,7 +715,7 @@ mod tests {
         let up = [0, 1, 2].map(|r| p.room.live().standing.m[r][1]);
         assert!((up[1] - 1.0).abs() < 1e-5, "level: {up:?}");
         assert!(apart(wall, p.room.wall()) < 1e-3);
-        p.m.buttons = Default::default();
+        p.grips = [false; 2];
         p.turn();
         let (_, degrees) = p.drag.moved_changed().unwrap().unwrap();
         assert!((degrees.abs() - 1.15f32.to_degrees()).abs() < 4.0, "{degrees}");
@@ -773,7 +810,7 @@ mod tests {
         let mut p = Person::new();
         p.twice(0);
         p.pull(0, [0.5, 0.0, 0.0]);
-        p.m.buttons = Default::default();
+        p.grips = [false; 2];
         p.room.preview = None;
         p.turns(200);
         assert_eq!(p.drag.moved_changed(), Some(None));
@@ -812,7 +849,7 @@ mod tests {
             assert_eq!(p.drag.says(p.now), None, "the view is free again");
             assert_eq!(p.drag.stuck(), Some(Stuck::Refused), "the page still says it");
             // Set up: the next pull moves the room and nothing is left to say.
-            p.m.buttons = Default::default();
+            p.grips = [false; 2];
             p.turns(40);
             p.room.deaf = false;
             p.twice(0);

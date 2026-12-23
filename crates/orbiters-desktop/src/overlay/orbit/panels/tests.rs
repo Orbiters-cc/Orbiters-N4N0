@@ -1783,12 +1783,12 @@ fn what_each_control_says_is_painted_inside_it_in_every_language() {
                         check(&at(&format!("Media's video {what}")), &controls, &texts, page, &mut failures);
                     }
                     // VR settings: its cards, and the smoothing's rows, their names before their sliders, their values after them, one off.
-                    for strengths in [false, true] {
-                        let space = SpaceFacts { strengths, status: crate::vr_space::SpaceStatus { moved: Some((1.4, 30.0)), ..Default::default() }, ..Default::default() };
+                    for on_page in [SpacePage::Cards, SpacePage::Strengths, SpacePage::Buttons] {
+                        let space = SpaceFacts { page: on_page, status: crate::vr_space::SpaceStatus { moved: Some((1.4, 30.0)), ..Default::default() }, ..Default::default() };
                         let facts = Facts { desktop, sheet: Some(Sheet::Tracking), sheet_title: "VR settings".into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".into())), space, ..base.clone() };
                         let controls = sheet_items(Sheet::Tracking, &facts);
                         let texts = painted_texts(page, |p| paint_sheet(p, Sheet::Tracking, &facts, None, None));
-                        check(&at(&format!("VR settings, strengths {strengths}")), &controls, &texts, page, &mut failures);
+                        check(&at(&format!("VR settings, {on_page:?}")), &controls, &texts, page, &mut failures);
                     }
                     let facts = Facts { desktop, sheet: Some(Sheet::Results), sheet_title: "YouTube".into(), ..base.clone() };
                     let controls = sheet_items(Sheet::Results, &facts);

@@ -2,9 +2,12 @@
 //! their words and pictures. The window's page and the headset's sheet both draw from here, each in its own layout.
 
 use egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use orbiters_core::settings::{SpacePress, VrSpaceSettings};
 use orbiters_i18n::tr;
 use orbiters_ui::icons;
 use serde::{Deserialize, Serialize};
+
+pub mod buttons;
 
 /// The tile, the page and the sheet's name.
 pub const TITLE: &str = orbiters_i18n::mark("VR settings");
@@ -110,6 +113,10 @@ pub struct SpaceStatus {
     pub stuck: Option<Stuck>,
     /// Said for a while after they were asked for.
     pub buttons: Option<Buttons>,
+    /// The next button pressed will do this.
+    pub listening: Option<buttons::Which>,
+    /// The controllers in the hands.
+    pub pads: buttons::Pads,
 }
 
 /// What a surface asks.
@@ -123,6 +130,8 @@ pub enum Ask {
     PutBack,
     /// N4N0's bindings in SteamVR, in the headset or on the computer's screen.
     Bindings { desktop: bool },
+    /// The next button pressed on a controller does this; asked again, no more.
+    Listen(buttons::Which),
 }
 
 /// A state of the calibration in words: what it is, one line, and what can be pressed.
@@ -231,12 +240,18 @@ impl View {
     }
 }
 
-pub fn one_hand() -> (&'static str, &'static str) {
-    (tr("One hand moves"), tr("Press grip twice, keep holding, and pull."))
-}
-
-pub fn both_hands() -> (&'static str, &'static str) {
-    (tr("Both hands turn"), tr("Do the same with both, then turn them like a wheel."))
+/// The two gestures with the buttons as they are: a picture, what it does, and how.
+pub fn gestures(settings: &VrSpaceSettings, pads: buttons::Pads) -> [(Gesture, &'static str, String); 2] {
+    let button = |press: SpacePress| pads.name(press.button, press.hand);
+    let grab = settings.grab;
+    let drag = if grab.twice { orbiters_i18n::tr!("{button}: press twice, keep holding, and pull.", button = button(grab)) } else { orbiters_i18n::tr!("{button}: hold, and pull.", button = button(grab)) };
+    let turn = match settings.turn {
+        Some(p) if p.twice => (Gesture::Twist, tr("One hand turns"), orbiters_i18n::tr!("{button}: press twice, keep holding, and turn your hand.", button = button(p))),
+        Some(p) => (Gesture::Twist, tr("One hand turns"), orbiters_i18n::tr!("{button}: hold, and turn your hand.", button = button(p))),
+        None if buttons::both_turn(settings) => (Gesture::Wheel, tr("Both hands turn"), tr("Do the same with both, then turn them like a wheel.").into()),
+        None => (Gesture::Wheel, tr("Nothing turns it yet"), tr("Choose a button for it.").into()),
+    };
+    [(Gesture::Pull, tr("One hand moves"), drag), turn]
 }
 
 /// "Keep them lined up" and what it needs.
@@ -389,8 +404,18 @@ fn tick(p: &Painter, at: Pos2, r: f32, inks: Inks) {
     p.circle_filled(b, r * 0.12, inks.ground);
 }
 
-/// A gesture of the space drag: one hand pulled along an arrow, or two around a circle.
-pub fn paint_gesture(p: &Painter, rect: Rect, both: bool, inks: Inks) {
+/// The space drag's gestures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    /// One hand pulled along an arrow.
+    Pull,
+    /// Two hands around a circle.
+    Wheel,
+    /// One hand turned where it is.
+    Twist,
+}
+
+pub fn paint_gesture(p: &Painter, rect: Rect, gesture: Gesture, inks: Inks) {
     let c = rect.center();
     let r = rect.height() * 0.5;
     let line = Stroke::new((r * 0.075).max(2.0), inks.accent);
@@ -399,17 +424,22 @@ pub fn paint_gesture(p: &Painter, rect: Rect, both: bool, inks: Inks) {
         p.add(Shape::convex_polygon(vec![tip + d * r * 0.2, tip + n * r * 0.17, tip - n * r * 0.17], inks.accent, Stroke::NONE));
     };
     let size = r * 0.95;
-    if both {
+    if gesture != Gesture::Pull {
+        let wide = if gesture == Gesture::Wheel { vec2(1.0, 0.8) } else { vec2(0.92, 0.92) };
         for side in [0.0f32, std::f32::consts::PI] {
             let points: Vec<Pos2> = (0..=20)
                 .map(|i| {
                     let a = side - 2.3 + i as f32 / 20.0 * 1.3;
-                    c + vec2(a.cos() * r * 1.0, a.sin() * r * 0.8)
+                    c + vec2(a.cos() * r * wide.x, a.sin() * r * wide.y)
                 })
                 .collect();
             let (last, before) = (points[20], points[18]);
             p.add(Shape::line(points, line));
             head(last, (last - before).normalized());
+        }
+        if gesture == Gesture::Twist {
+            orbiters_ui::widgets::icon(p, c, icons::HAND_GRABBING, size, inks.ink);
+            return;
         }
         orbiters_ui::widgets::icon(p, c + vec2(-r * 0.95, 0.05 * r), icons::HAND_GRABBING, size, inks.ink);
         orbiters_ui::widgets::icon(p, c + vec2(r * 0.95, 0.05 * r), icons::HAND_GRABBING, size, inks.ink);

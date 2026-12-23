@@ -2744,7 +2744,7 @@ fn booster_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> anyh
 /// Behaviour regression pictures; event/ack ordering is verified separately in IPC and flow tests.
 pub fn behaviour_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Sheet, Smoothed};
-    let base = Facts { sheet: Some(Sheet::Tracking), space: panels::SpaceFacts { strengths: true, ..Default::default() }, sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
+    let base = Facts { sheet: Some(Sheet::Tracking), space: panels::SpaceFacts { page: panels::SpacePage::Strengths, ..Default::default() }, sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
     for (name, values, held) in [
         ("held", [0, 35, 78], Some((Smoothed::Device(1), 90))),
         ("released", [0, 90, 78], None),

@@ -1,0 +1,3 @@
+# Batch 1235: the play space: the buttons that drag and turn it, calibration by shaking, and jumps put right.
+crates/orbiters-desktop/src/vr_space/buttons.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/space_buttons.rs

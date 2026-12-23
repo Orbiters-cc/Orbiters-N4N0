@@ -45,6 +45,7 @@ pub(crate) mod translate_glass;
 pub(crate) mod translate_screen;
 pub mod space_drag;
 pub mod space_lines;
+mod space_turn;
 pub mod walk;
 pub mod world_motion;
 pub mod worlds;
@@ -123,125 +124,6 @@ struct Calm {
 fn turn_length(calm: Calm) -> Duration {
     let away = !calm.in_world || calm.worn == Some(false) || calm.dashboard;
     if away && !calm.ours { CALM_TURN } else { TURN }
-}
-
-/// N4N0's bindings asked for: shown in the headset, or else on the computer's screen, and the person is told where. SteamVR says
-/// yes to showing them in the headset whether its dashboard opens or not.
-#[derive(Default)]
-struct BindingsAsked {
-    since: Option<Instant>,
-    said: Option<(crate::vr_space::Buttons, Instant)>,
-}
-
-impl BindingsAsked {
-    /// SteamVR's dashboard opens well within this.
-    const OPENS: Duration = Duration::from_millis(1500);
-    const SAID: Duration = Duration::from_secs(20);
-
-    fn turn(&mut self, asked: Option<bool>, dashboard: bool, now: Instant, mut open: impl FnMut(bool) -> bool) -> Option<crate::vr_space::Buttons> {
-        use crate::vr_space::Buttons;
-        let mut on_desktop = asked == Some(true);
-        if let Some(desktop) = asked {
-            (self.since, self.said) = (None, None);
-            if !desktop && open(false) {
-                self.since = Some(now);
-            } else {
-                on_desktop = true;
-            }
-        }
-        if self.since.is_some() && dashboard {
-            self.since = None;
-        } else if self.since.is_some_and(|t| now.saturating_duration_since(t) >= Self::OPENS) {
-            self.since = None;
-            on_desktop = true;
-        }
-        if on_desktop {
-            self.said = Some((if open(true) { Buttons::OnDesktop } else { Buttons::Refused }, now));
-        }
-        self.said = self.said.filter(|(_, t)| now.saturating_duration_since(*t) < Self::SAID);
-        self.said.map(|(said, _)| said)
-    }
-}
-
-#[cfg(test)]
-mod bindings_tests {
-    use super::*;
-    use crate::vr_space::Buttons;
-
-    #[test]
-    fn a_press_for_the_bindings_always_ends_somewhere_visible() {
-        let t = Instant::now();
-        let later = |ms| t + Duration::from_millis(ms);
-        let (mut b, mut calls) = (BindingsAsked::default(), Vec::new());
-        // The dashboard opens: they are in front of the person.
-        assert_eq!(b.turn(Some(false), false, t, |d| { calls.push(d); true }), None);
-        assert_eq!(b.turn(None, true, later(400), |d| { calls.push(d); true }), None);
-        assert_eq!(b.turn(None, false, later(9000), |d| { calls.push(d); true }), None);
-        assert_eq!(calls, [false]);
-        // It does not: on the computer's screen, once, and said for a while.
-        calls.clear();
-        b.turn(Some(false), false, t, |d| { calls.push(d); true });
-        assert_eq!(b.turn(None, false, later(1600), |d| { calls.push(d); true }), Some(Buttons::OnDesktop));
-        assert_eq!(b.turn(None, false, later(5000), |d| { calls.push(d); true }), Some(Buttons::OnDesktop));
-        assert_eq!(calls, [false, true]);
-        assert_eq!(b.turn(None, false, later(30_000), |_| true), None);
-        // From the window, and where SteamVR refuses both.
-        assert_eq!(b.turn(Some(true), false, t, |_| true), Some(Buttons::OnDesktop));
-        assert_eq!(b.turn(Some(false), false, t, |_| false), Some(Buttons::Refused));
-    }
-}
-
-/// VR settings' part of a turn: what was asked since the last one, the space drag, and what they say of themselves. Whether the
-/// room moved, which wants the next frame at once.
-#[allow(clippy::too_many_arguments)]
-fn vr_space_turn(steamvr: &vr::Client, backend: &Ctl, snap: &crate::state::Snapshot, actions: &actions::Actions, drag: &mut space_drag::SpaceDrag, lines: &mut space_lines::SpaceLines, bindings: &mut BindingsAsked, dashboard: bool, said: &mut crate::vr_space::SpaceStatus, asked: &mut u64, controllers: [Option<u32>; 2], blocked: [bool; 2], input_read: bool) -> bool {
-    use crate::vr_space::Ask;
-    let ask = snap.steamvr.space_ask.filter(|(n, _)| *n > *asked);
-    let mut wanted = None;
-    if let Some((n, ask)) = ask {
-        *asked = n;
-        if let Ask::Bindings { desktop } = ask {
-            wanted = Some(desktop);
-        }
-    }
-    let buttons = bindings.turn(wanted, dashboard, Instant::now(), |desktop| {
-        steamvr.input().map_err(|e| e.to_string()).and_then(|i| i.open_binding_ui(c"cc.orbiters.n4n0", desktop).map_err(|code| format!("SteamVR input error {code}"))) // i18n: not shown (the log)
-            .map_err(|e| log_warn!("SteamVR's bindings did not open: {e}", e = e))
-            .is_ok()
-    });
-    let on = snap.settings.vr_space.drag;
-    let mut moved = false;
-    if on || drag.active() {
-        if let Ok(mut play) = steamvr.chaperone_setup() {
-            if ask.is_some_and(|(_, ask)| ask == Ask::PutBack) {
-                drag.put_back(&mut play);
-            }
-            // The poses are read only while a button of the drag is down.
-            let buttons = if input_read { actions.space(steamvr, on) } else { Default::default() };
-            let (mut hands, mut head) = ([None; 2], None);
-            if buttons != <[space_drag::Buttons; 2]>::default() {
-                let mut raw = [vr::Pose::default(); vr::MAX_DEVICES];
-                steamvr.poses(vr::Universe::Raw, &mut raw);
-                let pose = |i: u32| raw.get(i as usize).filter(|p| p.pose_is_valid && p.device_is_connected).map(|p| p.device_to_absolute);
-                hands = controllers.map(|c| c.and_then(pose));
-                head = pose(0);
-            }
-            moved = drag.update(&mut play, &space_drag::Moment { on, blocked, buttons, hands, head }, Instant::now());
-        }
-    }
-    lines.turn(steamvr, snap.settings.vr_space.follow, ask.map(|(_, ask)| ask), Instant::now());
-    let mut now = said.clone();
-    if let Some(moved) = drag.moved_changed() {
-        now.moved = moved;
-    }
-    now.stuck = drag.stuck();
-    now.buttons = buttons;
-    lines.say(&mut now);
-    if now != *said {
-        backend.vr_space_status(now.clone());
-        *said = now;
-    }
-    moved
 }
 
 /// The touchpads and sticks go to the worn avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`): with N4N0 and
@@ -1906,10 +1788,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut call_counts = CallCounts::default();
     let mut quiet_gate = quiet::Gate::default();
     // What was asked of VR settings before this overlay is not done again.
-    let mut space_said = crate::vr_space::SpaceStatus::default();
-    let mut bindings_asked = BindingsAsked::default();
-    backend.vr_space_status(space_said.clone());
-    let mut space_asked = backend.view().steamvr.space_ask.map_or(0, |(n, _)| n);
+    let mut space_turn = space_turn::SpaceTurn::new(&backend);
     loop {
         let turn = Instant::now();
         #[cfg(windows)]
@@ -2162,7 +2041,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if let Some(path) = t.walk.path_changed() {
             backend.walk_path(path);
         }
-        let dragging = vr_space_turn(&steamvr, &backend, &snap, &actions, &mut t.space, &mut t.lines, &mut bindings_asked, dashboard, &mut space_said, &mut space_asked, controllers, [dashboard || t.menu.host.menu.open; 2], input_read);
+        let dragging = space_turn.turn(&steamvr, &backend, &snap, &mut actions, &mut t.space, &mut t.lines, dashboard, controllers, [dashboard || t.menu.host.menu.open; 2], input_read);
         meter.add(crate::perf::Part::Walk, part);
         part = Instant::now();
         // The triggers press where the index fingers point on N4N0's screen (N4N0 reads them only while its menu is open

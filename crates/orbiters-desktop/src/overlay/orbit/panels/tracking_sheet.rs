@@ -105,7 +105,7 @@ pub(super) fn tracking_items(facts: &Facts) -> Vec<Item> {
     if !reset_done(facts) {
         out.push(Item { action: Action::Set(Pick::SmoothingReset), rect: RESET, look: Look::Choice { icon: icons::ARROW_COUNTER_CLOCKWISE, label: tr("Reset"), on: false } });
     }
-    out.push(Item { action: Action::Set(Pick::Space(SpacePick::Strengths(false))), rect: BACK, look: Look::SpaceButton { icon: icons::ARROW_LEFT, label: tr(crate::vr_space::TITLE), main: false } });
+    out.push(Item { action: Action::Set(Pick::Space(SpacePick::Page(SpacePage::Cards))), rect: BACK, look: Look::SpaceButton { icon: icons::ARROW_LEFT, label: tr(crate::vr_space::TITLE), main: false } });
     out
 }
 
@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn without_the_driver_only_the_tiles_are_left() {
-        let (back, items): (Vec<_>, Vec<_>) = tracking_items(&Facts::default()).into_iter().partition(|i| i.action == Action::Set(Pick::Space(SpacePick::Strengths(false))));
+        let (back, items): (Vec<_>, Vec<_>) = tracking_items(&Facts::default()).into_iter().partition(|i| i.action == Action::Set(Pick::Space(SpacePick::Page(SpacePage::Cards))));
         assert_eq!(back.len(), 1, "and the way back to VR settings");
         assert!(items.iter().all(|i| matches!(i.look, Look::SmoothingBar(Smoothed::QuickMenu | Smoothed::Wheel))), "{}", items.len());
         assert_eq!(items.len(), 2);

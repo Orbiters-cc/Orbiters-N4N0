@@ -1,44 +1,57 @@
 //! VR settings in the headset (batch 1233): the space calibration large at the left, tracking smoothing and the space drag beside
-//! it, each with one thing to press first. Smoothing's sliders are a page of their own ([`super::tracking_sheet`]). Words and
+//! it, each with one thing to press first. Smoothing's sliders are a page of their own ([`super::tracking_sheet`]), the drag's
+//! buttons another ([`super::space_buttons`]). Words and
 //! pictures are `crate::vr_space`'s, the window's too.
 
 use super::*;
 use crate::state::Snapshot;
+use crate::vr_space::buttons::{Preset, Which};
 use crate::vr_space::{self, Art, Ask, Inks, SpaceStatus};
+use orbiters_core::settings::{SpacePress, VrSpaceSettings};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SpacePick {
     Ask(Ask),
-    /// Smoothing's sliders, or back from them.
-    Strengths(bool),
+    Page(SpacePage),
+    Preset(Preset),
+    /// What drags or turns the space.
+    Press(Which, Option<SpacePress>),
     Drag(bool),
     Follow(bool),
+}
+
+/// The sheet's own pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpacePage {
+    #[default]
+    Cards,
+    /// Smoothing's sliders.
+    Strengths,
+    /// What drags and turns the space.
+    Buttons,
 }
 
 /// What the sheet draws beside the smoothing's own facts.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SpaceFacts {
     pub status: SpaceStatus,
-    pub drag: bool,
-    pub follow: bool,
-    pub strengths: bool,
+    pub settings: VrSpaceSettings,
+    pub page: SpacePage,
 }
 
 impl SpaceFacts {
-    pub fn of(snap: &Snapshot, strengths: bool) -> Self {
-        Self { status: snap.steamvr.space.clone(), drag: snap.settings.vr_space.drag, follow: snap.settings.vr_space.follow, strengths }
+    pub fn of(snap: &Snapshot, page: SpacePage) -> Self {
+        Self { status: snap.steamvr.space.clone(), settings: snap.settings.vr_space.clone(), page }
     }
 }
 
-const BINDINGS: Ask = Ask::Bindings { desktop: false };
-
 const TOP: f32 = 12.0;
 const FOOT: f32 = 564.0;
-const PAD: f32 = 20.0;
-const HIGH: f32 = 58.0;
-const LEFT: Rect = Rect { min: Pos2 { x: 24.0, y: TOP }, max: Pos2 { x: 506.0, y: FOOT } };
-const RIGHT_X: f32 = 518.0;
-const RIGHT: f32 = 1000.0;
+pub(super) const PAD: f32 = 20.0;
+pub(super) const HIGH: f32 = 58.0;
+pub(super) const LEFT: Rect = Rect { min: Pos2 { x: 24.0, y: TOP }, max: Pos2 { x: 506.0, y: FOOT } };
+pub(super) const RIGHT_X: f32 = 518.0;
+pub(super) const RIGHT: f32 = 1000.0;
 
 struct Places {
     calibration: Option<Rect>,
@@ -58,7 +71,7 @@ fn places(facts: &Facts) -> Places {
 }
 
 /// A row of buttons at a card's foot, `up` rows from it, sharing its width as `shares`.
-fn row(card: Rect, up: usize, shares: &[f32]) -> Vec<Rect> {
+pub(super) fn row(card: Rect, up: usize, shares: &[f32]) -> Vec<Rect> {
     let gap = 10.0;
     let wide = card.width() - 2.0 * PAD - gap * (shares.len() - 1) as f32;
     let sum: f32 = shares.iter().sum();
@@ -75,7 +88,7 @@ fn row(card: Rect, up: usize, shares: &[f32]) -> Vec<Rect> {
         .collect()
 }
 
-fn pick(p: SpacePick) -> Action {
+pub(super) fn pick(p: SpacePick) -> Action {
     Action::Set(Pick::Space(p))
 }
 
@@ -92,7 +105,7 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
             }
         }
         if view.follow {
-            out.push(Item { action: pick(SpacePick::Follow(!space.follow)), rect: follow_rect(card), look: Look::SpaceSwitch(space.follow) });
+            out.push(Item { action: pick(SpacePick::Follow(!space.settings.follow)), rect: follow_rect(card), look: Look::SpaceSwitch(space.settings.follow) });
         }
     }
     if let Some((on, ..)) = &facts.tracking {
@@ -100,11 +113,11 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     }
     // Without the driver the tiles' own smoothing is still there.
     let strengths = row(places.smoothing, 0, &[1.0])[0];
-    out.push(Item { action: pick(SpacePick::Strengths(true)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
-    out.push(Item { action: pick(SpacePick::Drag(!space.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.drag) });
+    out.push(Item { action: pick(SpacePick::Page(SpacePage::Strengths)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
+    out.push(Item { action: pick(SpacePick::Drag(!space.settings.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.settings.drag) });
     let moved = space.status.moved.is_some();
     let foot = row(places.drag, 0, if moved { &[1.0, 1.0] } else { &[1.0] });
-    out.push(Item { action: pick(SpacePick::Ask(BINDINGS)), rect: foot[0], look: Look::SpaceButton { icon: icons::GAME_CONTROLLER, label: tr("Change the buttons"), main: false } });
+    out.push(Item { action: pick(SpacePick::Page(SpacePage::Buttons)), rect: foot[0], look: Look::SpaceButton { icon: icons::GAME_CONTROLLER, label: tr("Change the buttons"), main: false } });
     if moved {
         out.push(Item { action: pick(SpacePick::Ask(Ask::PutBack)), rect: foot[1], look: Look::SpaceButton { icon: icons::ARROW_COUNTER_CLOCKWISE, label: tr("Put my space back"), main: false } });
     }
@@ -120,13 +133,13 @@ fn follow_rect(card: Rect) -> Rect {
     r(card.right() - 104.0, card.bottom() - PAD - HIGH - 78.0, 96.0, 58.0)
 }
 
-fn inks() -> Inks {
+pub(super) fn inks() -> Inks {
     Inks { ink: look::label(), quiet: look::muted(), accent: look::accent(), warn: theme::WARN, ground: look::tile() }
 }
 
 /// Text wrapped in a width, at most so many rows; where it ended.
 #[allow(clippy::too_many_arguments)]
-fn lines(p: &Painter, at: Pos2, text: &str, size: f32, strength: f32, color: Color32, width: f32, rows: usize) -> f32 {
+pub(super) fn lines(p: &Painter, at: Pos2, text: &str, size: f32, strength: f32, color: Color32, width: f32, rows: usize) -> f32 {
     let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(size, strength), color, width);
     job.wrap.max_rows = rows;
     let galley = p.layout_job(job);
@@ -137,7 +150,12 @@ fn lines(p: &Painter, at: Pos2, text: &str, size: f32, strength: f32, color: Col
 
 /// A card's title beside its switch, smaller where a language's words are longer.
 fn title(p: &Painter, card: Rect, words: &str) -> f32 {
-    let (words, font) = fitted(p, words, 22.0, weight::BOLD, card.width() - PAD - 112.0, 16.0);
+    draw_card_title(p, card, words, 112.0)
+}
+
+/// A card's title with `beside` of its width left at the right; where what is under it begins.
+pub(super) fn draw_card_title(p: &Painter, card: Rect, words: &str, beside: f32) -> f32 {
+    let (words, font) = fitted(p, words, 22.0, weight::BOLD, card.width() - PAD - beside, 16.0);
     p.text(pos2(card.left() + PAD, card.top() + 37.0), Align2::LEFT_CENTER, words, font, look::label());
     card.top() + 62.0
 }
@@ -197,35 +215,45 @@ fn smoothing(p: &Painter, card: Rect, facts: &Facts, tall: bool) {
     }
 }
 
+/// Under the drag's name: what it is, or what else its buttons do.
+fn note(facts: &Facts) -> &'static str {
+    let settings = &facts.space.settings;
+    let clash = |press| vr_space::buttons::clash(facts.space.status.pads, press);
+    match settings.drag {
+        true => clash(settings.grab).or_else(|| settings.turn.and_then(clash)).unwrap_or(vr_space::drag_words().1),
+        false => vr_space::drag_words().1,
+    }
+}
+
 fn drag(p: &Painter, card: Rect, facts: &Facts) {
     let y = title(p, card, vr_space::drag_words().0);
     let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
     let moved = facts.space.status.moved_words();
     let status = &facts.space.status;
-    let y = match (status.buttons, status.stuck.filter(|_| facts.space.drag)) {
+    let y = match (status.buttons, status.stuck.filter(|_| facts.space.settings.drag)) {
         (Some(buttons), _) => lines(p, pos2(x, y), buttons.words(), 17.0, weight::SEMIBOLD, look::label(), width, 2),
         (None, Some(stuck)) => {
             let (what, how) = stuck.words();
             let y = lines(p, pos2(x, y), what, 17.0, weight::SEMIBOLD, theme::WARN, width, 2);
             lines(p, pos2(x, y), how, 17.0, weight::MEDIUM, look::muted(), width, 2)
         }
-        (None, None) => lines(p, pos2(x, y), moved.as_deref().unwrap_or(if facts.space.drag { vr_space::grip_words() } else { vr_space::drag_words().1 }), 17.0, weight::MEDIUM, if moved.is_some() { look::label() } else { look::muted() }, width, 2),
+        (None, None) => lines(p, pos2(x, y), moved.as_deref().unwrap_or(note(facts)), 17.0, weight::MEDIUM, if moved.is_some() { look::label() } else { look::muted() }, width, 2),
     };
     let foot = row(card, 0, &[1.0])[0].top();
     let half = (width - 12.0) / 2.0;
     let mut inks = inks();
-    if !facts.space.drag {
+    if !facts.space.settings.drag {
         inks.accent = look::muted();
     }
     // The gestures in the middle of what is left.
     let high = 74.0 + 76.0;
     let top = y + ((foot - y - high) * 0.5).max(4.0);
-    for (i, (name, how)) in [vr_space::one_hand(), vr_space::both_hands()].into_iter().enumerate() {
+    for (i, (gesture, name, how)) in vr_space::gestures(&facts.space.settings, facts.space.status.pads).into_iter().enumerate() {
         let left = x + i as f32 * (half + 12.0);
-        vr_space::paint_gesture(p, r(left, top, half, 64.0), i == 1, inks);
+        vr_space::paint_gesture(p, r(left, top, half, 64.0), gesture, inks);
         let (name, font) = fitted(p, name, 18.0, weight::SEMIBOLD, half, 13.0);
         p.text(pos2(left + half * 0.5, top + 84.0), Align2::CENTER_CENTER, name, font, look::label());
-        let mut job = egui::text::LayoutJob::simple(how.to_string(), look::font(14.5, weight::MEDIUM), look::muted(), half);
+        let mut job = egui::text::LayoutJob::simple(how, look::font(14.5, weight::MEDIUM), look::muted(), half);
         job.wrap.max_rows = 3;
         job.halign = egui::Align::Center;
         p.galley(pos2(left + half * 0.5, top + 97.0), p.layout_job(job), look::muted());
@@ -265,12 +293,12 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
     let (a, b) = match pick {
         SpacePick::Drag(_) => vr_space::drag_words(),
         SpacePick::Follow(_) => vr_space::follow_words(),
-        SpacePick::Strengths(true) => (tr("Strengths"), tr("How much each device and these tiles are eased, in milliseconds")),
-        SpacePick::Strengths(false) => (tr(vr_space::TITLE), tr("Trackers, headset and space")),
-        SpacePick::Ask(BINDINGS) => (tr("Change the buttons"), tr("Opens N4N0's buttons in SteamVR")),
+        SpacePick::Page(SpacePage::Strengths) => (tr("Strengths"), tr("How much each device and these tiles are eased, in milliseconds")),
+        SpacePick::Page(SpacePage::Cards) => (tr(vr_space::TITLE), tr("Trackers, headset and space")),
+        SpacePick::Page(SpacePage::Buttons) => (tr("Change the buttons"), tr("Which button drags your space, and which one turns it")),
         SpacePick::Ask(Ask::PutBack) => (tr("Put my space back"), tr("Everything returns to where it was before you moved it")),
         SpacePick::Ask(Ask::Undo) => (tr("Undo"), tr("Takes the last line-up off at once")),
-        SpacePick::Ask(_) => return None,
+        other => return space_buttons::caption(other).map(|(a, b)| (a.to_string(), b.to_string())),
     };
     Some((a.to_string(), b.to_string()))
 }
@@ -323,7 +351,7 @@ mod tests {
             let has = |ask| items(&facts).iter().any(|i| i.action == pick(SpacePick::Ask(ask)));
             assert_eq!(has(Ask::Cancel), matches!(facts.space.status.calibration, Calibration::Looking | Calibration::Measuring { .. }));
             assert_eq!(has(Ask::PutBack), facts.space.status.moved.is_some());
-            assert!(has(BINDINGS));
+            assert!(items(&facts).iter().any(|i| i.action == pick(SpacePick::Page(SpacePage::Buttons))));
         }
     }
 }

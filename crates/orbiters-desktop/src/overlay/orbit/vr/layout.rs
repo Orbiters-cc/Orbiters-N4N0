@@ -1102,20 +1102,25 @@ pub(super) const QM_LASER_REACH_M: f32 = 2.0;
 
 /// Whether `laser` (VRChat's, [`space::vrchat_touch_laser`]: its origin and its −Z) meets the Quick Menu's panel on `menu`, margin included.
 pub fn laser_on_quick_menu(menu: &Plane, laser: &Matrix34) -> bool {
+    let Some(at) = laser_at(menu, laser) else { return false };
+    let [x0, y0, x1, y1] = QM_PANEL;
+    (x0 - QM_PANEL_MARGIN..=x1 + QM_PANEL_MARGIN).contains(&at[0]) && (y0 - QM_PANEL_MARGIN..=y1 + QM_PANEL_MARGIN).contains(&at[1])
+}
+
+/// Where `laser` meets the plane of a menu, in its units (y down), at most [`QM_LASER_REACH_M`] away.
+pub(super) fn laser_at(menu: &Plane, laser: &Matrix34) -> Option<[f32; 2]> {
     let (origin, direction) = space::ray(laser);
     let back = space::inverse(&menu.frame);
     let (o, d) = (space::apply(&back, origin), space::rotate(&back, direction));
     if d[2].abs() < 1e-4 {
-        return false;
+        return None;
     }
     let t = -o[2] / d[2];
     if !(0.0..=QM_LASER_REACH_M).contains(&t) {
-        return false;
+        return None;
     }
     let hit = space::add(o, space::scale(d, t));
-    let at = [hit[0] / menu.unit, -hit[1] / menu.unit];
-    let [x0, y0, x1, y1] = QM_PANEL;
-    (x0 - QM_PANEL_MARGIN..=x1 + QM_PANEL_MARGIN).contains(&at[0]) && (y0 - QM_PANEL_MARGIN..=y1 + QM_PANEL_MARGIN).contains(&at[1])
+    Some([hit[0] / menu.unit, -hit[1] / menu.unit])
 }
 
 /// Whether the click VRChat just got from the hand that is not `hand` had its laser on its Quick Menu's panel, as that menu lies on `hand` now.
@@ -1129,6 +1134,22 @@ pub(super) fn click_on_quick_menu(cx: &Cx<'_, '_>, hand: usize, tune: &Tune) -> 
     let (Some(grip), Some(pointer)) = (pose(hand), pose(1 - hand)) else { return false };
     let plane = quick_menu_plane(&grip, hand, tune, cx.snap.settings.orbit.vr_size);
     laser_on_quick_menu(&plane, &space::vrchat_touch_laser(&pointer))
+}
+
+/// Where VRChat's laser from the hand that is not `hand` meets its Quick Menu, as that stands on `hand` now ([`ghost::plane`]). `None` too for a controller
+/// whose laser in VRChat is not known.
+pub(super) fn vrchat_laser_on_menu(cx: &Cx<'_, '_>, hand: usize) -> Option<[f32; 2]> {
+    let mut poses = [Pose::default(); MAX_DEVICES];
+    cx.steamvr.predicted_poses(Universe::Standing, 0.0, &mut poses);
+    let device = |h: usize| {
+        let role = if h == 0 { ControllerRole::LeftHand } else { ControllerRole::RightHand };
+        cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && poses[d as usize].pose_is_valid)
+    };
+    let (holds, points) = (device(hand)?, device(1 - hand)?);
+    if !cx.actions.follows_vrchat(cx.steamvr, 1 - hand, points) || !cx.actions.follows_vrchat(cx.steamvr, hand, holds) {
+        return None;
+    }
+    laser_at(&ghost::plane(&poses[holds as usize].device_to_absolute, hand), &space::vrchat_touch_laser(&poses[points as usize].device_to_absolute))
 }
 
 /// The Quick Menu and every part of ours round it, either hand's wing or the strip, in its units (y down): left, top, right, foot.

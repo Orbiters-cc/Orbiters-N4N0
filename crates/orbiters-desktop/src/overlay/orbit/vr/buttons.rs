@@ -136,6 +136,10 @@ pub(super) enum Event {
     SaidOff(bool),
     SaidWrong(bool),
     MainMenuOpened,
+    /// A press on a tile of VRChat's Quick Menu that opens its Main Menu ([`super::ghost`]).
+    MainMenuPressed,
+    /// VRChat's log, which tells of its Main Menu, says nothing of the one [`Event::MainMenuPressed`] or [`Event::MainMenuOpened`] took as opened.
+    MainMenuDenied,
     NotOpened,
     SeenOpen(usize),
     Walking,
@@ -161,6 +165,10 @@ pub const CLICK_TO_LINE: Duration = Duration::from_millis(100);
 /// report that has both (batch 1235); the rest is room for a slow frame at the 17 to 38 frames a second he plays at.
 pub(super) const CLICK_TO_HELD: Duration = Duration::from_millis(500);
 
+/// A press on a tile that opens the Main Menu is in VRChat's log within this: its line is written in the frame it opens, and the log is read five times a
+/// second ([`super::menu_log`]).
+pub(super) const LOG_WOULD_SAY: Duration = Duration::from_millis(1500);
+
 /// This long after the last press, what VRChat's log says of its Main Menu is from after that press: its lines say whole seconds, and the log is read
 /// about once a second.
 pub(super) const LOG_SETTLED: Duration = Duration::from_millis(2500);
@@ -168,11 +176,13 @@ pub(super) const LOG_SETTLED: Duration = Duration::from_millis(2500);
 /// One frame of VRChat's at the emulated headset's 72 Hz, where it was measured: two presses that begin within it are one to VRChat.
 pub const FRAME_72: Duration = Duration::from_micros(13_889);
 
-/// Losing the tab row can suggest the Main Menu but cannot establish it.
-/// Only the former decision can be reversed by fresh pictures of the tabs.
+/// Losing the tab row, or a press on one of its tiles, can suggest the Main Menu but cannot establish it.
+/// Only those decisions can be reversed, by fresh pictures of the tabs or by VRChat's log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MainMenu {
     Inferred,
+    /// By a press on a tile that opens it, with the Quick Menu up on that hand.
+    Pressed(usize),
     Confirmed,
 }
 
@@ -222,6 +232,8 @@ pub struct MenuButtons {
     pub(super) clicked: Option<Instant>,
     /// VRChat holds the player still for its Main Menu: from the line that says so to the one that lets go ([`MenuButtons::held_still_said`]).
     pub(super) held_for_menu: bool,
+    /// The last press taken as opening VRChat's Main Menu ([`MenuButtons::main_menu_pressed`]).
+    pub(super) pressed_at: Option<Instant>,
 }
 
 impl Default for MenuButtons {
@@ -249,6 +261,7 @@ impl Default for MenuButtons {
             activations: Vec::new(),
             clicked: None,
             held_for_menu: false,
+            pressed_at: None,
         }
     }
 }
@@ -326,6 +339,24 @@ impl MenuButtons {
         self.record(self.said_at(), Event::MainMenuOpened);
     }
 
+    /// VRChat got a press on a tile of its Quick Menu that opens its Main Menu: ours go on the next turn. Its log and the looks say after whether it did.
+    pub fn main_menu_pressed(&mut self) {
+        if matches!(self.open, Open::QuickMenu(_)) {
+            self.pressed_at = Some(self.said_at());
+            self.record(self.said_at(), Event::MainMenuPressed);
+        }
+    }
+
+    /// Each turn: whether VRChat's log would have said that its Main Menu came up (`tells`: it has told of it before, and the player is not held still by
+    /// something else). With nothing said for [`LOG_WOULD_SAY`] after a press taken as opening it, it did not open: the Quick Menu the person opened is still
+    /// there, and ours come back round it. What only the looks had suggested is let go, and nothing comes back.
+    pub fn log_silent(&mut self, tells: bool, now: Instant) {
+        let guessed = matches!(self.main_menu, Some(MainMenu::Pressed(_)));
+        if guessed && tells && !self.pressing() && self.pressed_at.is_some_and(|at| now.saturating_duration_since(at) >= LOG_WOULD_SAY) {
+            self.record(self.said_at(), Event::MainMenuDenied);
+        }
+    }
+
     /// VRChat's Quick Menu was not seen at all after these took it as opened, by a look that has seen it at earlier openings this session (round 2): VRChat did
     /// not open it (ours and VRChat's were out of step), so nothing is taken as open.
     pub fn not_opened(&mut self) {
@@ -341,7 +372,7 @@ impl MenuButtons {
     pub(in crate::overlay::orbit) fn check_after_change(&self, check: &mut crate::overlay::orbit::qm_buttons::QmCheck, now: Instant) {
         // The walking axis must still dismiss immediately. Verify that
         // prediction before a following hold can be mistaken for a wheel.
-        if self.main_menu == Some(MainMenu::Inferred) || matches!(self.journal.last(), Some((_, Event::Walking | Event::WheelGone(_)))) {
+        if matches!(self.main_menu, Some(MainMenu::Inferred | MainMenu::Pressed(_))) || matches!(self.journal.last(), Some((_, Event::Walking | Event::WheelGone(_)))) {
             check.recheck_loss(now);
         } else {
             check.taken(matches!(self.open, Open::QuickMenu(_)), now);
@@ -655,6 +686,20 @@ impl MenuButtons {
                 self.main_menu = Some(MainMenu::Inferred);
                 self.why = "the Quick Menu's tabs were gone from the eye's picture after a click VRChat got: its Main Menu, most likely"; // i18n: not shown (a menu mismatch report's line)
             }
+            Event::MainMenuPressed => {
+                if let Open::QuickMenu(hand) = self.open {
+                    self.clear();
+                    self.main_menu = Some(MainMenu::Pressed(hand));
+                    self.why = "VRChat got a press on a tile of its Quick Menu that opens its Main Menu"; // i18n: not shown (a menu mismatch report's line)
+                }
+            }
+            Event::MainMenuDenied => {
+                if let Some(MainMenu::Pressed(hand)) = self.main_menu {
+                    self.main_menu = None;
+                    self.open = Open::QuickMenu(hand);
+                    self.why = "VRChat's log says nothing of a Main Menu after that press: its Quick Menu is still there"; // i18n: not shown (a menu mismatch report's line)
+                }
+            }
             Event::NotOpened => {
                 if matches!(self.open, Open::QuickMenu(_)) && !self.pressing() {
                     self.open = Open::Closed;
@@ -891,6 +936,17 @@ pub(super) fn log_second_end(at: Option<u64>, now: Instant) -> Instant {
         Err(behind) => now.checked_sub(behind.duration()).unwrap_or(now),
     })
 }
+
+/// [`log_second_end`], known better when the log was read at `after` without the line: it was written since, give or take how long VRChat keeps its lines back
+/// ([`LOG_KEPT_BACK`]). What is asked of it is the start of its second, a second before.
+pub(super) fn log_line_end(at: Option<u64>, after: Option<Instant>, now: Instant) -> Instant {
+    let second = log_second_end(at, now);
+    let since = after.and_then(|t| t.checked_sub(LOG_KEPT_BACK)).map(|t| t + Duration::from_secs(1));
+    since.map_or(second, |since| since.max(second).min(now + Duration::from_secs(1)))
+}
+
+/// How long after it says something VRChat's line of it is in the file, at most.
+pub(super) const LOG_KEPT_BACK: Duration = Duration::from_millis(100);
 
 /// VRChat's setting "Hold Quick Menu for Action Menu" for a SteamVR controller type (`VRC_BINDING_STEAMVR_<TOUCH|INDEX>_HOLD_QM`, Enzo's: 1 on both,
 /// read 2026-11-29): off, a held menu button does not open VRChat's wheel. `None` where it has no such setting or it cannot be read: VRChat's default, on.

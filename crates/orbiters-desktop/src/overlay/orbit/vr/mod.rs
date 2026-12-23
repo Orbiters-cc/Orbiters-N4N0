@@ -48,6 +48,7 @@ mod camera_pick;
 use camera_pick::camera_aim;
 mod chip_squeeze;
 mod flight_path;
+mod ghost;
 pub(crate) mod hand_controls;
 mod hand_eyes;
 mod hand_screen;
@@ -58,6 +59,7 @@ use flight_path::PicturePath;
 /// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
 #[cfg(all(test, windows))]
 mod live;
+mod menu_log;
 
 mod buttons;
 pub use buttons::{idle_step, ButtonRead, IdleStep, MenuButtons, Open};
@@ -167,6 +169,10 @@ pub struct OrbitVr {
     main_menu_changes: Option<u64>,
     /// The same of its holding the player still ([`orbiters_core::vrchat_log::HeldStill`]).
     held_still_changes: Option<u64>,
+    /// VRChat's log read for its menus alone, five times a second.
+    menu_log: menu_log::MenuLog,
+    /// Where VRChat's Quick Menu and its tiles are, and what is pressed on it.
+    ghost: ghost::Ghost,
     /// The place of the last of VRChat's moves of the player taken from its log ([`orbiters_core::vrchat_log::PlayerMove::n`]).
     moves_seen: Option<u64>,
     aligning: Option<Aligning>,
@@ -441,6 +447,8 @@ impl OrbitVr {
             camera_said_off: None,
             main_menu_changes: None,
             held_still_changes: None,
+            menu_log: Default::default(),
+            ghost: Default::default(),
             moves_seen: None,
             aligning: None,
             jelly: HashMap::new(),
@@ -1000,11 +1008,15 @@ impl OrbitVr {
         }
         self.buttons.set_rule(rule.0, rule.1, rule.2);
         // VRChat's Main Menu, as its log says (a Quick Menu button, a double press, a binding of its own opened it): the Quick Menu is not what shows.
-        let said = &cx.snap.vrchat.world.main_menu;
+        // Read here five times a second, or from the app's own reading of the log, once a second, until that has caught up.
+        let quick = self.menu_log.read(cx.snap.vrchat.world.log_file.as_deref(), now);
+        let world = &cx.snap.vrchat.world;
+        let (said, held) = quick.as_ref().map_or((&world.main_menu, &world.held_still), |q| (&q.main_menu, &q.held_still));
+        let (said_after, held_after) = quick.as_ref().map_or((None, None), |q| (q.main_menu_after, q.held_still_after));
         if self.main_menu_changes != Some(said.changes) {
             let first = self.main_menu_changes.is_none();
             self.main_menu_changes = Some(said.changes);
-            let until = log_second_end(said.at, now);
+            let until = log_line_end(said.at, said_after, now);
             crate::mismatch::note("vrchat: Main Menu up (its log)", || format!("{} {}", said.up(), if first { "(as found)" } else { "" })); // i18n: not shown (a menu mismatch report's line)
             super::super::vr_log::line(&format!("buttons: VRChat's log says its Main Menu is {}, taken as {:?}", if said.up() { "up" } else { "closed" }, self.buttons.open())); // i18n: not shown (a log's line)
             // A named page gone with the player still held: it went to a page the log does not name (Avatars).
@@ -1013,11 +1025,10 @@ impl OrbitVr {
             }
         }
         // Up on whatever page, it holds the player still (its camera flying does too, and is told apart).
-        let held = &cx.snap.vrchat.world.held_still;
         if self.held_still_changes != Some(held.changes) {
             let first = self.held_still_changes.is_none();
             self.held_still_changes = Some(held.changes);
-            let menu = self.buttons.held_still_said(held.still, log_second_end(held.at, now), said.up());
+            let menu = self.buttons.held_still_said(held.still, log_line_end(held.at, held_after, now), said.up());
             crate::mismatch::note("vrchat: holds the player still (its log)", || format!("{}, its camera flying {}, for its Main Menu {menu} {}", held.still, held.flying, if first { "(as found)" } else { "" })); // i18n: not shown (a menu mismatch report's line)
             super::super::vr_log::line(&format!("buttons: VRChat's log says the player is held still: {}, by its camera {}, for its Main Menu {menu}, taken as {:?}", held.still, held.flying, self.buttons.open())); // i18n: not shown (a log's line)
         }
@@ -1025,6 +1036,7 @@ impl OrbitVr {
             self.buttons.held_still_by_word();
         }
         self.buttons.main_menu_still(said.up() || self.buttons.held_for_menu(), now);
+        self.buttons.log_silent(quick.is_some() && held.changes > 0 && !held.still && !held.flying && !said.up(), now);
         let free = self.aligning.is_none() && !cx.actions.sticks_taken()[walk];
         self.noted.menu_axes = menu_reads.apply(&mut self.buttons, free.then_some(walk), |down| {
             crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
@@ -2219,9 +2231,20 @@ impl OrbitVr {
                 self.pointing_since = now;
             }
             // Where it landed, whatever is taken as open: on the Quick Menu's panel, it may be its Respawn.
-            if self.menu_clicks.step(self.block.blocked(), triggers, pointing) && click_on_quick_menu(cx, hand, &self.tune) {
-                super::super::vr_log::line(&format!("quick menu: VRChat got a click on its Quick Menu's panel (hand {hand}), taken as {open:?}")); // i18n: not shown (a log's line)
-                self.buttons.quick_menu_activated(now, hand);
+            self.ghost.triggers(triggers, |h| (h != hand).then(|| vrchat_laser_on_menu(cx, hand)).flatten());
+            if self.menu_clicks.step(self.block.blocked(), triggers, pointing) {
+                if click_on_quick_menu(cx, hand, &self.tune) {
+                    super::super::vr_log::line(&format!("quick menu: VRChat got a click on its Quick Menu's panel (hand {hand}), taken as {open:?}")); // i18n: not shown (a log's line)
+                    self.buttons.quick_menu_activated(now, hand);
+                }
+                if let Some(press) = self.ghost.pressed(1 - hand, vrchat_laser_on_menu(cx, hand)).filter(|_| matches!(open, Open::QuickMenu(_))) {
+                    let [x, y] = press.at;
+                    super::super::vr_log::line(&format!("quick menu: VRChat's laser pressed {} at {x:.0}, {y:.0} (hand {hand}), its Main Menu {:.0} %", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a log's line)
+                    crate::mismatch::note("decide: VRChat's laser pressed", || format!("{} at {x:.0}, {y:.0}, its Main Menu {:.0} %", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a menu mismatch report's line)
+                    if press.opens_main_menu() {
+                        self.buttons.main_menu_pressed();
+                    }
+                }
             }
         }
         let look = self.qm_sight.as_mut().and_then(|s| s.take());

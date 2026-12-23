@@ -1044,7 +1044,7 @@ impl Actions {
     }
 
     /// Whether this hand's controller (`device`) points with VRChat's Touch laser, read once per device.
-    fn follows_vrchat(&self, steamvr: &vr::Client, hand: usize, device: u32) -> bool {
+    pub(crate) fn follows_vrchat(&self, steamvr: &vr::Client, hand: usize, device: u32) -> bool {
         let mut kinds = self.laser_kinds.locked();
         match kinds[hand] {
             Some((known, follows)) if known == device => follows,

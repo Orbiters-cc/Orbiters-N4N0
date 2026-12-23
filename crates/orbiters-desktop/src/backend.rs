@@ -251,6 +251,8 @@ pub trait Backend: Send + Sync {
     fn watch_quick_clean(&self) {}
     /// Home's "Import database" cards: look for the recorders, import one, close a finished card (controller/db_import.rs).
     fn db_import(&self, _ask: crate::parts::db_import::Ask) {}
+    /// The other VRChat tools whose databases are kept up to date: look for them, put a copy back (controller/other_tools.rs).
+    fn other_tools(&self, _ask: crate::parts::other_tools::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
     fn vrchat_link(&self, _ask: crate::parts::vrchat_link::Ask) {}
     /// VRChat's pictures moved to `destination` from `shown`, VRChat's folder as the surface showed it (controller/move_pictures.rs).
@@ -671,6 +673,9 @@ impl Backend for Remote {
     fn db_import(&self, ask: crate::parts::db_import::Ask) {
         self.0.send(&ToService::DbImport { ask });
     }
+    fn other_tools(&self, ask: crate::parts::other_tools::Ask) {
+        self.0.send(&ToService::OtherTools { ask });
+    }
     fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
         self.0.send(&ToService::VrchatLink { ask });
     }
@@ -1019,6 +1024,9 @@ impl Backend for Local {
     }
     fn db_import(&self, ask: crate::parts::db_import::Ask) {
         self.ctl.db_import(ask);
+    }
+    fn other_tools(&self, ask: crate::parts::other_tools::Ask) {
+        self.ctl.other_tools(ask);
     }
     fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
         self.ctl.vrchat_link(ask);

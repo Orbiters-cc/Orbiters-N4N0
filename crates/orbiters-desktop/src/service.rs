@@ -873,6 +873,7 @@ impl Service {
             ToService::WatchQuickClean => ctl.watch_quick_clean(),
             ToService::QuickClean { ask } => ctl.quick_clean(ask),
             ToService::DbImport { ask } => ctl.db_import(ask),
+            ToService::OtherTools { ask } => ctl.other_tools(ask),
             ToService::VrchatLink { ask } => ctl.vrchat_link(ask),
             ToService::MovePictures { destination, shown } => ctl.move_pictures(shown, destination),
             ToService::LookPictures => ctl.look_pictures(),

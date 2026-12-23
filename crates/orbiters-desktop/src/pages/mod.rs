@@ -72,6 +72,7 @@ pub mod video_viewer;
 pub mod videos;
 pub mod vrchat_cache_card;
 pub mod db_backup_card;
+pub mod other_tools_card;
 pub mod db_import_card;
 pub mod vrchat_link_card;
 pub mod sign_in_words;

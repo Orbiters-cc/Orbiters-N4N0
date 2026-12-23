@@ -25,6 +25,8 @@ struct Recorder {
     links: Mutex<Vec<crate::parts::vrchat_link::Ask>>,
     /// Update actions triggered from Settings (b1220).
     updates: Mutex<Vec<crate::ipc::UpdateAction>>,
+    /// What the other VRChat tools' card asked (batch 1235).
+    other_tools: Mutex<Vec<crate::parts::other_tools::Ask>>,
 }
 
 impl Backend for Recorder {
@@ -58,6 +60,9 @@ impl Backend for Recorder {
     fn stop_reconstruction(&self) {}
     fn unqueue_reconstruction(&self, _dir: PathBuf) {}
     fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
+    fn other_tools(&self, ask: crate::parts::other_tools::Ask) {
+        self.other_tools.lock().unwrap().push(ask);
+    }
     fn sign_in(&self) {
         *self.sign_ins.lock().unwrap() += 1;
     }
@@ -194,6 +199,11 @@ impl Harness {
         snap.n4n0.calls.link = crate::state::CallLink::Off;
         // The add-on listening: its address, token, controls and recent actions show.
         snap.bridge.listening = true;
+        // The other VRChat tools here, each with a copy of its database.
+        {
+            use crate::parts::other_tools::{Row, Standing, Status, Tool};
+            snap.other_tools = Status { rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
+        }
         Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None, notice: None }
     }
 
@@ -249,7 +259,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true };
+const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -1310,6 +1320,8 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("uninstall_offer.rs"),
         // Database backup (batch 1215).
         include_str!("db_backup_card.rs"),
+        // The other VRChat tools (batch 1235).
+        include_str!("other_tools_card.rs"),
         // Start's favourite headset and programs (batch 1216).
         include_str!("launcher/vr_start.rs"),
     ]
@@ -1689,3 +1701,56 @@ fn vrchat_link_home_linked_hides_report_and_settings_requires_confirmation() {
     assert_eq!(h.recorder.links.lock().unwrap().as_slice(), &[Ask::Report { vrchat_id: "usr_nova".into() }]);
 }
 
+
+/// Batch 1235: the other tools' card is there only with a tool, each switch is its own, and a backup is put back by a second press, never
+/// while the tool is open, and with its switch turned off.
+#[test]
+fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure() {
+    use crate::parts::other_tools::{Ask, Restored, Standing, Tool, Which};
+    orbiters_ui::widgets::watch_controls();
+    let asked = |h: &Harness| h.recorder.other_tools.lock().unwrap().iter().filter(|a| **a != Ask::Look).copied().collect::<Vec<_>>();
+    let spot = |h: &Harness, key: &str| h.state.seen_controls.iter().find(|(_, k, _)| k == key).map(|(_, _, r)| r.center()).unwrap_or_else(|| panic!("{key}"));
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 3400.0);
+    h.snap.other_tools.rows.truncate(1);
+    h.open("capture");
+    assert_eq!(*h.recorder.other_tools.lock().unwrap(), [Ask::Look], "looked for once a visit");
+    assert!(!h.snap.settings.other_tools.any(), "off until turned on");
+    let at = spot(&h, "other-tools-vrcx");
+    h.press(at);
+    let patch = h.patches().last().cloned().expect("a change written");
+    let (patched, left_out) = (*h.snap.settings).clone().patched(&patch);
+    assert!(left_out.is_empty() && patched.other_tools.vrcx && patched.other_tools.vrcx_since > 0 && !patched.other_tools.vrcx0 && !patched.other_tools.vrcnext);
+    *h.snap.settings = patched;
+    // Open: nothing to press.
+    h.snap.other_tools.rows[0].standing = Standing::Open;
+    h.settle_a_little();
+    assert!(!orbiters_ui::widgets::control(&h.ctx, "Restore").expect("Restore is drawn").1);
+    h.snap.other_tools.rows[0].standing = Standing::UpToDate;
+    h.settle_a_little();
+    let at = orbiters_ui::widgets::control(&h.ctx, "Restore").unwrap().0.center();
+    h.press(at);
+    assert!(asked(&h).is_empty(), "the first press only asks");
+    let at = orbiters_ui::widgets::control(&h.ctx, "Restore").unwrap().0.center();
+    h.press(at);
+    assert_eq!(asked(&h), [Ask::Restore(Tool::Vrcx, Which::First)]);
+    let patch = h.patches().last().cloned().unwrap();
+    assert!(!(*h.snap.settings).clone().patched(&patch).0.other_tools.vrcx, "and its switch is off, for the page's own next change too");
+    // A copy of a later day too: each has its own button, and says which it is.
+    h.recorder.other_tools.lock().unwrap().clear();
+    h.snap.other_tools.rows[0].newest = Some(86_400 * 3);
+    h.settle_a_little();
+    let at = orbiters_ui::widgets::control(&h.ctx, "Restore").unwrap().0.center();
+    h.press(at);
+    h.settle_a_little();
+    let at = orbiters_ui::widgets::control(&h.ctx, "The newest one").expect("the newest").0.center();
+    assert!(orbiters_ui::widgets::control(&h.ctx, "Before N4N0").expect("the first").1);
+    h.press(at);
+    assert_eq!(asked(&h), [Ask::Restore(Tool::Vrcx, Which::Newest)]);
+    h.snap.other_tools.rows[0].restored = Some(Restored::Done);
+    h.settle_a_little();
+    // No tool here (a Mac without them): no card.
+    h.snap.other_tools.rows.clear();
+    h.settle_a_little();
+    assert!(!h.state.seen_controls.iter().any(|(_, k, _)| k.starts_with("other-tools-")));
+}

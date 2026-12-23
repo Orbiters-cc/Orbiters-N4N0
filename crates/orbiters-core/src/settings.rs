@@ -45,6 +45,62 @@ pub struct QuickCleanChoice {
     pub age_days: u32,
 }
 
+/// One switch for each of the other VRChat tools ([`crate::other_tools`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OtherToolsSettings {
+    pub vrcx: bool,
+    pub vrcx0: bool,
+    pub vrcnext: bool,
+    /// When each was turned on (Unix milliseconds): one moment for every VRChat account.
+    pub vrcx_since: i64,
+    pub vrcx0_since: i64,
+    pub vrcnext_since: i64,
+}
+
+impl OtherToolsSettings {
+    pub fn of(&self, tool: crate::other_tools::Tool) -> bool {
+        use crate::other_tools::Tool;
+        match tool {
+            Tool::Vrcx => self.vrcx,
+            Tool::Vrcx0 => self.vrcx0,
+            Tool::Vrcnext => self.vrcnext,
+            Tool::N4n0 => false,
+        }
+    }
+
+    /// Turns `tool` on or off at `now` (Unix milliseconds); one that is on already stays on since when it was.
+    pub fn set(&mut self, tool: crate::other_tools::Tool, on: bool, now: i64) {
+        use crate::other_tools::Tool;
+        let (switch, since) = match tool {
+            Tool::Vrcx => (&mut self.vrcx, &mut self.vrcx_since),
+            Tool::Vrcx0 => (&mut self.vrcx0, &mut self.vrcx0_since),
+            Tool::Vrcnext => (&mut self.vrcnext, &mut self.vrcnext_since),
+            Tool::N4n0 => return,
+        };
+        if !on || !*switch || *since <= 0 {
+            *since = if on { now } else { 0 };
+        }
+        *switch = on;
+    }
+
+    /// Since when `tool` is on (0: it is off, or nobody said when).
+    pub fn since(&self, tool: crate::other_tools::Tool) -> i64 {
+        use crate::other_tools::Tool;
+        match tool {
+            _ if !self.of(tool) => 0,
+            Tool::Vrcx => self.vrcx_since,
+            Tool::Vrcx0 => self.vrcx0_since,
+            Tool::Vrcnext => self.vrcnext_since,
+            Tool::N4n0 => 0,
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        crate::other_tools::TOOLS.iter().any(|t| self.of(*t))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -176,6 +232,10 @@ pub struct Settings {
     pub groups_graph_3d: bool,
     /// Where Settings' database backups go; `None`: Documents › Orbiters › Database backups (batch 1215).
     pub db_backup_dir: Option<PathBuf>,
+    /// The other VRChat tools whose databases N4N0 keeps up to date while they are closed (batch 1235). Off until turned on: they are
+    /// other programs' files.
+    #[serde(default)]
+    pub other_tools: OtherToolsSettings,
     /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
     /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
     pub flight_recorder: bool,
@@ -1358,6 +1418,7 @@ impl Default for Settings {
             photos_card_size: 1.0,
             groups_graph_3d: false,
             db_backup_dir: None,
+            other_tools: OtherToolsSettings::default(),
             picture_folders: Vec::new(),
             status_details_open: false,
             sounds: SoundSettings::default(),

@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let session = session.context("usage: eval <session> <splats.ply>")?;
-    let prepared = prepare::prepare(&session, &prepare::Options { width, aberration: ca, ..Default::default() }, |_| {})?;
+    let prepared = prepare::prepare(&session, &prepare::Options { width, aberration: ca, photos: false, ..Default::default() }, |_| {})?;
     for line in prepared.describe() {
         println!("{line}");
     }

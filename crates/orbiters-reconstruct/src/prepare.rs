@@ -5,6 +5,7 @@
 use crate::aberration::{self, Undo};
 use crate::dataset::{self, Budget, Dataset};
 use crate::depthfix::{self, FixParams, FixStats};
+use crate::photodepth;
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -18,6 +19,8 @@ pub struct Options {
     pub aberration: bool,
     /// Whether the wearer leaves this session's views and depth (crate::wearer).
     pub wearer: WearerOut,
+    /// The recorded depth checked against the photos (crate::photodepth).
+    pub photos: bool,
 }
 
 /// Whether [`prepare`] takes the wearer out (crate::wearer).
@@ -43,7 +46,7 @@ impl WearerOut {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 1920, budget: Budget::default(), validate: true, aberration: true, wearer: WearerOut::Auto }
+        Self { width: 1920, budget: Budget::default(), validate: true, aberration: true, wearer: WearerOut::Auto, photos: true }
     }
 }
 
@@ -57,6 +60,8 @@ pub struct Prepared {
     pub wearer: Option<(crate::wearer::Volume, crate::wearer::Stats)>,
     /// The wearer should have gone and nothing of them was found (or the session has no skeleton to find them by).
     pub wearer_not_found: bool,
+    /// What the photos said of the recorded depth (`None`: not asked).
+    pub photos: Option<photodepth::Stats>,
 }
 
 /// Loads and prepares a session; `progress` (0..1) follows the loading.
@@ -68,7 +73,12 @@ pub fn prepare(dir: &Path, options: &Options, progress: impl FnMut(f32)) -> anyh
     let wearer = if goes { crate::wearer::Track::read(dir).and_then(|track| crate::priority::on_loading_threads(|| crate::wearer::remove(&mut data, &track))) } else { None };
     let wearer_not_found = goes && wearer.is_none();
     let undo = if options.aberration { aberration::undo(&mut data) } else { None };
-    Ok(Prepared { data, depth, undo, wearer, wearer_not_found })
+    // Last: on the photos as they are trained on, without the ones that score the result.
+    let photos = options.photos.then(|| {
+        let held_out = crate::train::held_out_views(&data, crate::train::Settings::default().hold_out_every);
+        crate::priority::on_loading_threads(|| photodepth::check(&mut data, &held_out, &photodepth::Params::default()))
+    });
+    Ok(Prepared { data, depth, undo, wearer, wearer_not_found, photos })
 }
 
 impl Prepared {
@@ -128,6 +138,12 @@ impl Prepared {
                 f.sky_samples,
                 f.misread_tiles,
                 f.near_samples
+            ));
+        }
+        if let Some(s) = self.photos.as_ref().filter(|s| s.samples > 0) {
+            out.push(format!(
+                "depth against the photos: {} of {} samples judged, {} right, {} moved nearer ({} of them plain), left out: {} among those, {} that other frames look through, {:.2} s",
+                s.judged, s.samples, s.right, s.moved, s.between, s.dropped, s.seen_through, s.seconds
             ));
         }
         if let Some((_, s)) = &self.wearer {

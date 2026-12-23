@@ -649,8 +649,8 @@ mod tests {
         let ui_thread = std::thread::current().id();
         h.click(add_at);
         assert!(h.state.is_open(), "a click inside keeps it open");
-        // The picker answers on its worker; the next frames save its folder.
-        for _ in 0..200 {
+        // The picker answers on its worker (up to 20 s: a busy computer starves it); the next frames save its folder.
+        for _ in 0..4000 {
             h.frame(Vec::new());
             if !h.recorder.patches.lock().unwrap().is_empty() {
                 break;

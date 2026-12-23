@@ -709,3 +709,154 @@ fn q14b_changed_file_number_must_not_erase_retained_file() {
 #[cfg(unix)]
 #[path = "random.rs"]
 mod random;
+
+#[test]
+fn reconnect_offers_only_identical_unpaired_projects() {
+    let mut t = two(|_| ());
+    let existing = t.root.join("Local");
+    fixture(&existing);
+    t.n[1].list.locked().push(existing.clone());
+    let k = key(&t, 0);
+    t.n[1].round().unwrap();
+    let row = t.n[1].ex.snapshot().unwrap().projects.remove(0);
+    assert_eq!(row.matching, vec![existing.clone()]);
+    assert_eq!(row.files, 7);
+    assert!(row.required_bytes.unwrap() > size::RESERVE);
+    assert!(row.destination.is_none());
+    set(&existing, "other");
+    t.n[1].ex.command(Command::Reconnect(k.clone(), existing.clone()));
+    t.n[1].round().unwrap();
+    assert!(!t.n[1].b.local.contains_key(&t.id));
+    assert!(t.n[1].ex.snapshot().unwrap().projects[0].matching.is_empty());
+    t.n[1].ex.command(Command::Stop(k.clone()));
+    t.n[1].round().unwrap();
+    set(&existing, "hello");
+    t.n[1].round().unwrap();
+    t.n[1].ex.command(Command::Reconnect(k.clone(), existing.clone()));
+    swap(&mut t, 3);
+    assert_eq!(t.n[1].b.local[&t.id].path, existing);
+    assert_eq!(t.n[1].list.locked().len(), 1);
+    set(&existing, "rejoined");
+    swap(&mut t, 2);
+    assert_eq!(scene(&t.src), "rejoined");
+    let new = existing.with_file_name("Moved");
+    fs::rename(existing, &new).unwrap();
+    t.n[1].list.locked()[0] = new.clone();
+    t.n[1].ex.command(Command::Stop(k));
+    swap(&mut t, 2);
+    let snap = t.n[1].ex.snapshot().unwrap();
+    assert_eq!(snap.local[&t.id], new);
+    assert_eq!(snap.projects[0].destination, Some(new));
+    assert_eq!(snap.projects[0].paused_by, vec![peer(t.n[1].bg.id())]);
+}
+
+#[test]
+fn plan_lock_and_single_keeper() {
+    let mut t = two(|_| ());
+    let copy = t.get();
+    for i in 0..2 {
+        let mut h = host(t.root.join(["a", "b"][i]), t.n[i].list.clone(), Default::default());
+        h.keeps = Arc::new(|_, _| true);
+        let sv = t.n[i].ex.attach(&t.n[i].bg, vec![t.n[1 - i].bg.id()], Some(Instant::now() + Duration::from_secs(600)), h);
+        t.n[i].sv = sv;
+    }
+    swap(&mut t, 3);
+    let winner = t.n.iter().map(|d| peer(d.bg.id())).min().unwrap();
+    for d in &t.n {
+        assert_eq!(d.ex.snapshot().unwrap().keepers[&t.id], winner);
+        assert_eq!(d.ex.may_update_packages(&d.b.local[&t.id].path), peer(d.bg.id()) == winner);
+    }
+    let guard = orbiters_projects::package_lock::acquire(&t.src).unwrap();
+    set(&t.src, "plan in progress");
+    swap(&mut t, 1);
+    assert_eq!(scene(&copy), "hello");
+    assert_eq!(t.n[1].ex.snapshot().unwrap().projects[0].error_device, Some(peer(t.n[0].bg.id())));
+    drop(guard);
+    swap(&mut t, 2);
+    assert_eq!(scene(&copy), "plan in progress");
+}
+
+#[test]
+fn either_decision_resumes_all_three() {
+    for local in [true, false] {
+        let mut t = tri();
+        set(&t.src, "first");
+        set(&t.path(1), "second");
+        for _ in 0..4 {
+            for n in &mut t.n {
+                n.round().unwrap();
+            }
+        }
+        let k = Key { device: peer(t.n[1].bg.id()), id: t.id.clone() };
+        t.n[0].ex.command(if local { Command::UseLocal(k) } else { Command::UseRemote(k) });
+        for _ in 0..4 {
+            for n in &mut t.n {
+                n.round().unwrap();
+            }
+        }
+        for i in 0..3 {
+            assert_eq!(scene(&t.path(i)), if local { "first" } else { "second" });
+            assert!(t.n[i].list.locked().len() <= 2);
+            assert!(t.n[i].b.pairs.values().all(|p| p.conflict.is_none()));
+        }
+        set(&t.path(2), "follow");
+        for _ in 0..3 {
+            for n in &mut t.n {
+                n.round().unwrap();
+            }
+        }
+        assert_eq!(scene(&t.src), "follow");
+    }
+}
+
+#[test]
+fn embedded_choice_preserves_checkout() {
+    let mut t = two(git_package);
+    let copy = t.get();
+    fs::write(copy.join("Packages/com.example.git/new.cs"), "local").unwrap();
+    swap(&mut t, 5);
+    assert_eq!(t.n[0].list.locked().len(), 2);
+    let embedded = t.pair(0).conflict.clone().unwrap();
+    t.n[0].ex.command(Command::UseRemote(key(&t, 1)));
+    swap(&mut t, 3);
+    assert_eq!(t.n[0].b.local[&t.id].path, embedded);
+    assert!(fs::read_to_string(t.src.join("Packages/manifest.json")).unwrap().contains("https://"));
+    set(&copy, "edit");
+    swap(&mut t, 2);
+    assert_eq!(scene(&embedded), "edit");
+    assert_eq!(scene(&t.src), "hello");
+}
+
+#[test]
+fn case_rename_preserves_directory_and_excluded_children() {
+    let mut t = two(drop_tool);
+    let copy = t.get();
+    let at = copy.join("Assets/Tool");
+    let id = owned::id_of(&at).unwrap();
+    fs::create_dir(at.join(".git")).unwrap();
+    fs::write(at.join(".git/HEAD"), "private").unwrap();
+    fs::rename(t.src.join("Assets/Tool"), t.src.join("Assets/Tmp")).unwrap();
+    fs::rename(t.src.join("Assets/Tmp"), t.src.join("Assets/tool")).unwrap();
+    swap(&mut t, 3);
+    assert!(fs::read_dir(copy.join("Assets")).unwrap().flatten().any(|e| e.file_name() == "tool"));
+    assert_eq!(owned::id_of(&copy.join("Assets/tool")).unwrap(), id);
+    assert_eq!(fs::read(copy.join("Assets/tool/.git/HEAD")).unwrap(), b"private");
+}
+
+#[test]
+fn rescue_after_project_went_away() {
+    let mut t = two(|_| ());
+    let copy = t.get();
+    set(&t.src, "next");
+    t.n[0].round().unwrap();
+    journal::KILL.set(1);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.n[1].round())).is_err());
+    t.n[1].b = t.n[1].sv.store.load().unwrap();
+    fs::rename(&copy, t.root.join("MovedElsewhere")).unwrap();
+    t.n[1].ex.command(Command::Rescue(key(&t, 0)));
+    t.n[1].round().unwrap();
+    assert!(t.n[1].b.pending.is_empty());
+    let rescued = t.pair(1).recovered.as_ref().unwrap();
+    assert_eq!(scene(&rescued.join("Previous")), "hello");
+    assert_eq!(scene(&rescued.join("Incoming")), "next");
+}

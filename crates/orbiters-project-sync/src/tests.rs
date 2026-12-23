@@ -69,6 +69,7 @@ pub(crate) fn host(root: PathBuf, list: Arc<Mutex<Vec<PathBuf>>>, fail: Arc<Atom
     let dest = root.join("projects");
     fs::create_dir_all(&dest).unwrap();
     Host {
+        age_retired: Arc::new(|_| ()),
         keeps: Arc::new(|_, _| false),
         data: root.join("data"),
         destination: dest,

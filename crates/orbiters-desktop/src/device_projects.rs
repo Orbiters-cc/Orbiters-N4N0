@@ -7,8 +7,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub fn host(data: PathBuf, key: [u8; 32], current: Check, playing: Check, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
+    let links = data.parent().and_then(Path::parent).map(Path::to_owned);
     Host {
-        keeps:Arc::new(|_,_|false),
+        age_retired: Arc::new(move |elapsed| {
+            let Some(root) = &links else { return };
+            for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    let _ = orbiters_project_sync::age_retired(&entry.path().join("projects"), elapsed);
+                }
+            }
+        }),
+        keeps: Arc::new(orbiters_projects::package_lock::keeps),
         destination: orbiters_core::paths::documents_root().join("Unity"),
         data,
         key,
@@ -107,7 +116,9 @@ fn decode_cover(path: &Path) -> Option<String> {
 }
 
 pub fn recover() {
-    if !orbiters_booster::vrchat::pids().is_empty(){return;}
+    if !orbiters_booster::vrchat::pids().is_empty() {
+        return;
+    }
     let root = orbiters_core::paths::local_data_root().join("link");
     let Ok(folders) = std::fs::read_dir(root) else { return };
     for entry in folders.flatten() {

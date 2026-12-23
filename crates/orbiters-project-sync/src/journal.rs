@@ -28,9 +28,9 @@ struct Move {
     id: FileId,
     // Out and back via a private slot, even on a case-insensitive disk.
     #[serde(default)]
-    case_out:Option<PathBuf>,
+    case_out: Option<PathBuf>,
     #[serde(default)]
-    case_in:bool,
+    case_in: bool,
     hash: Option<Id>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -106,7 +106,7 @@ impl Job {
         if dest.try_exists()? {
             return Err(Reason::Changed);
         }
-        let moves = vec![Move { from: part.path.clone(), to: dest.clone(), id: part.folder, case_out:None,case_in:false,hash: None }];
+        let moves = vec![Move { from: part.path.clone(), to: dest.clone(), id: part.folder, case_out: None, case_in: false, hash: None }];
         Ok(Self {
             key,
             dest,
@@ -149,14 +149,15 @@ impl Job {
         // Empty directories get individual slots, separate from the retained files.
         // Children leave before their parents. New parents arrive before children.
         let mut leaving = HashSet::new();
-        let dirs:BTreeMap<_,_>=diff.incoming.iter().map(|&i|&entries[i]).filter(|e|e.dir).map(|e|(e.file.rel.to_uppercase(),&e.file.rel)).collect();
-        let mut slots=BTreeMap::new();
+        let mut departing_dirs = HashSet::new();
+        let dirs: BTreeMap<_, _> = diff.incoming.iter().map(|&i| &entries[i]).filter(|e| e.dir).map(|e| (e.file.rel.to_uppercase(), &e.file.rel)).collect();
+        let mut slots = BTreeMap::new();
         for &i in diff.removed.iter().rev() {
             let src = &cache[i];
             let entry = &src.entry;
             let rel = &entry.file.rel;
             let from = scan::disk_path(dest, rel, cache);
-            let case_out=if entry.dir {dirs.get(&rel.to_uppercase()).map(|r|scan::disk_path(dest,r,cache))}else{None};
+            let case_out = if entry.dir { dirs.get(&rel.to_uppercase()).map(|r| scan::disk_path(dest, r, cache)) } else { None };
             if entry.dir && case_out.is_none() {
                 // A directory containing an excluded child remains in place.
                 // A subsequent attempt to install a file here must fail closed.
@@ -185,19 +186,24 @@ impl Job {
                 }
             }
             let hash = if entry.dir { None } else { Some(src.disk_hash()) };
-            let id=owned::id_of(&from)?;
-            if let Some(target)=&case_out {slots.insert(target.clone(),(to.clone(),id));}
-            moves.push(Move { id, from, to, hash, case_out,case_in:false });
+            let id = owned::id_of(&from)?;
+            if entry.dir {
+                departing_dirs.insert(id);
+            }
+            if let Some(target) = &case_out {
+                slots.insert(target.clone(), (to.clone(), id));
+            }
+            moves.push(Move { id, from, to, hash, case_out, case_in: false });
         }
         for &i in &diff.incoming {
             let entry = &entries[i];
             let rel = &entry.file.rel;
             let target = scan::disk_path(dest, rel, cache);
-            if let Some((from,id))=slots.remove(&target) {
-                moves.push(Move{from,to:target,id,case_out:None,case_in:true,hash:None});
+            if let Some((from, id)) = slots.remove(&target) {
+                moves.push(Move { from, to: target, id, case_out: None, case_in: true, hash: None });
                 continue;
             }
-            if entry.dir && target.is_dir() && !fsx::is_link(&target) && !moves.iter().any(|m| m.hash.is_none() && owned::is_same(&target, m.id)) {
+            if entry.dir && target.is_dir() && !fsx::is_link(&target) && !departing_dirs.contains(&owned::id_of(&target)?) {
                 continue;
             }
             let from = if entry.dir {
@@ -208,7 +214,7 @@ impl Job {
                 part.path.join(rel)
             };
             let hash = if entry.dir { None } else { Some(entry.file.hash) };
-            moves.push(Move { id: owned::id_of(&from)?, from, to: target, hash,case_out:None,case_in:false });
+            moves.push(Move { id: owned::id_of(&from)?, from, to: target, hash, case_out: None, case_in: false });
         }
         // Pair replacements. Keep the original child-before-parent and
         // parent-before-child order for structural changes.
@@ -330,7 +336,7 @@ impl Job {
     }
 
     pub fn untouched(&self) -> bool {
-        self.old.as_ref().is_some_and(|old| owned::is_same(&old.path, old.identity))
+        self.old.as_ref().is_some_and(|old| owned::is_same(&old.path, old.identity) && old.empty_except_generated(&old.path))
             && owned::is_same(&self.dest, self.root)
             && owned::is_same(&self.stage, self.staged)
             && self.moves.iter().all(|m| {
@@ -376,7 +382,17 @@ impl Job {
         }
         // The last move committed, but the book may not have been written.
         // Never hash and undo work saved after that commit.
-        if self.old.is_some() && self.moves.iter().all(Move::arrived) {
+        if self.old.is_some()
+            && !self.moves.is_empty()
+            && self.moves.iter().all(|m| {
+                m.arrived()
+                    || (m.hash.is_some()
+                        && m.to.starts_with(&self.dest)
+                        && matches!(fs::symlink_metadata(&m.from),Err(e) if e.kind()==std::io::ErrorKind::NotFound)
+                        && m.to.is_file()
+                        && !m.to.ancestors().any(fsx::is_link))
+            })
+        {
             return self.flush();
         }
         between(0)?;
@@ -384,7 +400,9 @@ impl Job {
         if fresh {
             let mut parents = HashSet::new();
             for m in &self.moves {
-                if m.case_in {continue;}
+                if m.case_in {
+                    continue;
+                }
                 if !owned::is_same(&m.from, m.id) {
                     return Err(Reason::Changed);
                 }
@@ -574,25 +592,57 @@ impl Job {
     }
 }
 
+impl Backup {
+    // Refuse to discard even an unrecognized file in a retained tree. The
+    // portable manifest variants are the only files made before any moves.
+    fn empty_except_generated(&self, dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else { return false };
+        entries.into_iter().all(|e| {
+            let Ok(e) = e else { return false };
+            let path = e.path();
+            if fsx::is_link(&path) {
+                return false;
+            }
+            if path.is_dir() {
+                return self.empty_except_generated(&path);
+            }
+            self.portable.values().any(|name| self.path.join(name) == path)
+        })
+    }
+}
+
 fn metadata(child: &fs::DirEntry) -> bool {
-    templates::device_metadata(&child.file_name().to_string_lossy()) && child.file_type().is_ok_and(|t| t.is_file())
+    templates::device_metadata(&child.file_name().to_string_lossy())
+        && child.file_type().is_ok_and(|t| t.is_file() || t.is_dir())
+        && !fsx::is_link(&child.path())
 }
 
 impl Move {
-    fn arrived(&self)->bool {
-        let exact=|p:&Path| {
-            if !owned::is_same(p,self.id) {return false;}
-            let mut here=p;
+    fn arrived(&self) -> bool {
+        let exact = |p: &Path| {
+            if !owned::is_same(p, self.id) {
+                return false;
+            }
+            use unicode_normalization::UnicodeNormalization;
+            let mut here = p;
             // A lookup by id alone also succeeds for the old spelling.
-            while let (Some(parent),Some(name))=(here.parent(),here.file_name()) {
-                if !fs::read_dir(parent).is_ok_and(|mut dir|dir.any(|e|e.is_ok_and(|e|e.file_name()==name))){return false;}
-                here=parent;
-                if here.file_name().is_none_or(|s|s=="Assets"||s=="Packages"||s=="ProjectSettings"){break;}
+            while let (Some(parent), Some(name)) = (here.parent(), here.file_name()) {
+                if !fs::read_dir(parent)
+                    .is_ok_and(|mut dir| dir.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().nfc().eq(name.to_string_lossy().nfc()))))
+                {
+                    return false;
+                }
+                here = parent;
+                if here.file_name().is_none_or(|s| s == "Assets" || s == "Packages" || s == "ProjectSettings") {
+                    break;
+                }
             }
             true
         };
-        if self.case_in {return exact(&self.to);}
-        owned::is_same(&self.to,self.id) || self.case_out.as_deref().is_some_and(exact)
+        if self.case_in {
+            return exact(&self.to);
+        }
+        owned::is_same(&self.to, self.id) || self.case_out.as_deref().is_some_and(exact)
     }
     fn check(&self, path: &Path) -> Result<()> {
         self.check_hash(path)?;
@@ -620,8 +670,42 @@ fn rename(from: &Path, to: &Path) -> Result<()> {
     if to.try_exists()? {
         return Err(Reason::Changed);
     }
-    fsx::rename_new(from, to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Reason::Changed } else { e.into() })?;
+    #[cfg(windows)]
+    let result = move_windows(from, to, false);
+    #[cfg(not(windows))]
+    let result = fsx::rename_new(from, to);
+    result.map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Reason::Changed } else { e.into() })?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn retry<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..10 {
+        match op() {
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => std::thread::sleep(Duration::from_millis(100)),
+            other => return other,
+        }
+    }
+    op()
+}
+
+/// A durable rename of the sealed record must precede every project move.
+/// Require write-through on both volumes, including the final project move.
+#[cfg(windows)]
+pub fn move_windows(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (a, b) = (wide(from), wide(to));
+    let flags = MOVEFILE_WRITE_THROUGH | if replace { MOVEFILE_REPLACE_EXISTING } else { 0 };
+    retry(|| {
+        // SAFETY: both UTF-16 buffers are terminated and alive until return.
+        if unsafe { MoveFileExW(a.as_ptr(), b.as_ptr(), flags) } == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    })
 }
 
 fn reveal(_path: &Path) -> Result<()> {
@@ -709,9 +793,17 @@ pub fn expire(b: &mut Book, elapsed: Duration) {
 
 fn preserve(path: &Path) -> Result<()> {
     let name = path.file_name().ok_or(Reason::Recovery)?.to_string_lossy();
-    let stem: String = name.chars().take(40).collect();
-    rename(path, &path.with_file_name(format!("{stem} (saved {})", &fresh()[..8])))?;
-    sync_dir(path.parent().ok_or(Reason::Recovery)?)
+    let mut parent = path.parent().ok_or(Reason::Recovery)?;
+    let suffix = format!(" (saved {})", &fresh()[..8]);
+    while parent.to_string_lossy().encode_utf16().count() + suffix.len() + 2 >= 260 {
+        parent = parent.parent().ok_or(Reason::Name)?;
+    }
+    let mut stem: String = name.chars().take(40).collect();
+    while parent.join(format!("{stem}{suffix}")).to_string_lossy().encode_utf16().count() >= 260 {
+        stem.pop().ok_or(Reason::Name)?;
+    }
+    rename(path, &parent.join(format!("{stem}{suffix}")))?;
+    sync_dir(parent)
 }
 
 fn access(path: &Path, parent: bool) -> Result<()> {
@@ -720,11 +812,7 @@ fn access(path: &Path, parent: bool) -> Result<()> {
         use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::*;
         let rights = if parent { FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY } else { DELETE | FILE_READ_ATTRIBUTES };
-        fs::OpenOptions::new()
-            .access_mode(rights)
-            .share_mode(7)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
+        retry(|| fs::OpenOptions::new().access_mode(rights).share_mode(7).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(path))
             .map_err(|_| Reason::Busy)?;
     }
     #[cfg(unix)]

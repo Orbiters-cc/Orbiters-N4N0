@@ -1459,6 +1459,19 @@ impl Actor {
             }
         }
         *self.seen.locked() = None;
+        #[cfg(not(test))]
+        {
+            if let Some(link) = &self.direct {
+                link.projects.stop();
+            }
+            let root = orbiters_core::paths::local_data_root().join("link").join(self.engine.id().to_string()).join("projects");
+            let key = orbiters_pictures::at_rest_key(&self.engine.key().to_bytes());
+            let _ = std::thread::Builder::new().name("retire-projects".into()).spawn(move || {
+                if let Err(cause) = orbiters_project_sync::retire(&root, key) {
+                    orbiters_core::log_warn!("devices: project retention pending ({cause})", cause = cause); // i18n: not shown (diagnostic)
+                }
+            });
+        }
         let key = DeviceKey::generate();
         self.link = (self.make_link)(&DeviceKey::from_bytes(&key.to_bytes()));
         self.intents.locked().clear();

@@ -360,7 +360,24 @@ pub fn verify_named(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mu
         let s = by_name.remove(rel(p)?.as_str()).ok_or(Reason::Changed)?;
         match item {
             Dir if s.entry.dir && s.path == root.join(p) => (),
-            File(o) if s.stamp.is_some() && s.path == payload.source(o) => s.check()?,
+            File(o) if s.stamp.is_some() && s.path == payload.source(o) => {
+                if let Err(e) = s.check() {
+                    // A change to Windows archive/hidden attributes alone
+                    // advances ChangeTime. Re-hash before accepting the bytes.
+                    #[cfg(windows)]
+                    {
+                        let current = stamp(&s.path)?;
+                        if current.readonly == s.entry.readonly
+                            && current.len == s.entry.file.size
+                            && fsx::hash_file_stop(&s.path, stop)? == Some(s.entry.file.hash)
+                            && current == stamp(&s.path)?
+                        {
+                            continue;
+                        }
+                    }
+                    return Err(e);
+                }
+            }
             Made(b) if s.made.as_ref() == Some(b) && s.local.as_deref() == Some(fs::read(root.join(p))?.as_slice()) => (),
             _ => return Err(Reason::Changed),
         }

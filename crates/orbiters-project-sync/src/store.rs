@@ -90,6 +90,8 @@ pub struct Pair {
     #[serde(default)]
     pub saved: Vec<String>,
     #[serde(default)]
+    pub reconnect: Option<PathBuf>,
+    #[serde(default)]
     pub confirm: Option<State>,
     #[serde(default)]
     pub approved: Option<(Id, Id)>,
@@ -228,7 +230,19 @@ impl Store {
         }
         #[cfg(test)]
         self.written.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(windows))]
         fsx::write_atomic(&self.root.join(name), &data)?;
+        #[cfg(windows)]
+        {
+            use std::io::Write;
+            fs::create_dir_all(&self.root)?;
+            let temp = self.root.join(fresh());
+            let mut output = fs::File::create_new(&temp)?;
+            output.write_all(&data)?;
+            output.sync_all()?;
+            drop(output);
+            journal::move_windows(&temp, &self.root.join(name), true)?;
+        }
         sync_dir(&self.root)
     }
     fn bytes(&self, name: &str) -> Result<Vec<u8>> {
@@ -259,6 +273,8 @@ impl Store {
             #[cfg(not(test))]
             if pending && !capsule.try_exists()? {
                 orbiters_core::sealed::write(&capsule, &self.key, RECOVERY).map_err(|_| Reason::Disk)?;
+                #[cfg(windows)]
+                fs::OpenOptions::new().write(true).open(&capsule)?.sync_all()?;
             }
             self.raw("book", &bytes)?;
             #[cfg(not(test))]
@@ -314,7 +330,8 @@ impl Store {
         }
         // No changes to the advertised header until both sets of immutable
         // pages and both indices are durable.
-        folder.outside = set.iter().any(|s| s.made.is_some() || !s.entry.dir && !s.path.starts_with(&folder.path));
+        let library = folder.path.join("Library");
+        folder.outside = set.iter().any(|s| s.made.is_none() && !s.entry.dir && (!s.path.starts_with(&folder.path) || s.path.starts_with(&library)));
         folder.cache = cache;
         folder.count = set.len() as u32;
         let card = &mut folder.card;
@@ -516,16 +533,87 @@ impl Pair {
 }
 
 impl Book {
-    /// An owner uses only receipts written by its own serving handler.
-    /// Copies can also meet sibling copies named by their direct source.
+    /// Trust starts with a local Get or a Get served here. Only those
+    /// already in the group can introduce the next member. A stranger's
+    /// claim about its own membership is never sufficient.
     pub fn allows(&self, k: &Key) -> bool {
-        if self.issued.get(&k.id).is_some_and(|v| v.contains(&k.device)) {
-            return true;
+        let mut known = HashSet::new();
+        let mut todo: Vec<_> = self.parent.get(&k.id).into_iter().chain(self.issued.get(&k.id).into_iter().flatten()).collect();
+        while let Some(d) = todo.pop() {
+            if d == &k.device {
+                return true;
+            }
+            if !known.insert(d) {
+                continue;
+            }
+            if let Some(c) = self.remote.get(d).and_then(|list| list.iter().find(|c| c.id == k.id)) {
+                todo.extend(&c.holders);
+            }
         }
-        self.parent.get(&k.id).is_some_and(|owner| {
-            owner == &k.device
-                || self.remote.get(&k.device).is_some_and(|cards| cards.iter().any(|c| c.id == k.id && c.holders.contains(owner)))
-                || self.remote.get(owner).is_some_and(|list| list.iter().any(|c| c.id == k.id && c.holders.contains(&k.device)))
-        })
+        false
     }
+
+    pub fn matches(&self, c: &Card) -> Vec<PathBuf> {
+        if self.local.contains_key(&c.id) || c.error.is_some() {
+            return Vec::new();
+        }
+        self.local
+            .iter()
+            .filter(|(id, f)| {
+                f.registered
+                    && f.card.error.is_none()
+                    && f.card.revision == c.revision
+                    && !self.parent.contains_key(*id)
+                    && !self.pending.contains_key(*id)
+                    && !self.issued.contains_key(*id)
+            })
+            .map(|(_, f)| f.path.clone())
+            .collect()
+    }
+}
+
+// Forget destroys the device key. Retain only enough authenticated local
+// information to expire its private directories after observed running time.
+#[cfg(not(test))]
+const RETIRED: &[u8] = b"Orbiters retired project sets v1";
+
+#[cfg(not(test))]
+pub fn retire(root: &Path, key: Id) -> Result<()> {
+    if !root.join("book").try_exists()? {
+        return Ok(());
+    }
+    if root.ancestors().any(fsx::is_link) {
+        return Err(Reason::Link);
+    }
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("worker.lock"))?;
+    lock.lock()?;
+    let b = Store::at(root.into(), key).load()?;
+    let sets: Vec<_> = b.pairs.into_values().flat_map(|p| p.backups).map(|v| (v.path, v.uuid, v.identity, 0u64)).collect();
+    if !sets.is_empty() {
+        orbiters_core::sealed::write(&root.join("retired"), &sets, RETIRED).map_err(|_| Reason::Disk)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+pub fn age_retired(root: &Path, by: Duration) -> Result<()> {
+    let file = root.join("retired");
+    if !file.try_exists()? {
+        return Ok(());
+    }
+    if file.ancestors().any(fsx::is_link) {
+        return Err(Reason::Link);
+    }
+    let mut sets: Vec<(PathBuf, Option<String>, owned::FileId, u64)> =
+        orbiters_core::sealed::read_authenticated(&file, RETIRED).map_err(|_| Reason::Recovery)?;
+    sets.retain_mut(|(path, uuid, id, age)| {
+        *age = age.saturating_add(by.as_secs());
+        *age < 7 * 86400 || journal::mounted(path, uuid, *id).and_then(|id| journal::discard(path, id)).is_err()
+    });
+    if sets.is_empty() {
+        fs::remove_file(file)?;
+    } else {
+        orbiters_core::sealed::write(&file, &sets, RETIRED).map_err(|_| Reason::Disk)?;
+    }
+    Ok(())
 }

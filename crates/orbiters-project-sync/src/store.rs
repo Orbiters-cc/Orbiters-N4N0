@@ -67,6 +67,12 @@ pub struct Pair {
     pub restore: Option<PathBuf>,
     pub partial: Option<Partial>,
     pub backups: Vec<journal::Backup>,
+    #[serde(default)]
+    pub recovered: Option<PathBuf>,
+    #[serde(default)]
+    pub retained_files_only: bool,
+    #[serde(default)]
+    pub recovery_error: Option<Reason>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Partial {
@@ -378,5 +384,11 @@ impl Version {
         let next = self.at(&id).checked_add(1).filter(|n| *n < u64::MAX).ok_or(Reason::TooLarge)?;
         self.0.insert(id, next);
         Ok(())
+    }
+}
+
+impl Pair {
+    pub fn previous(&self) -> Option<&journal::Backup> {
+        self.backups.iter().rev().find(|v| !v.brought).or_else(|| self.backups.last())
     }
 }

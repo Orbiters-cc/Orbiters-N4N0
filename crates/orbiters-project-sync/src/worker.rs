@@ -16,6 +16,7 @@ pub(crate) struct Service {
     pub staged: std::sync::atomic::AtomicU64,
     watches: Mutex<watch::Watches>,
     revisions: Mutex<BTreeMap<String, Id>>,
+    observed: Mutex<Instant>,
     until: Mutex<Instant>,
     roster: Mutex<Vec<DeviceId>>,
     view: Mutex<Snapshot>,
@@ -74,6 +75,7 @@ impl Exchange {
             host,
             watches: Mutex::default(),
             revisions: Mutex::default(),
+            observed: Mutex::new(Instant::now()),
             until: Mutex::new(verified_until.unwrap_or_else(Instant::now)),
             roster: Mutex::new(peers),
             view: Mutex::default(),
@@ -158,6 +160,9 @@ impl Service {
                     conflict: p.conflict,
                     conflict_reason: p.package_conflict.as_ref().map(|_| Reason::PackageConflict),
                     can_bring_back: !p.backups.is_empty(),
+                    recovered: p.recovered,
+                    retained_files_only: p.retained_files_only,
+                    recovery_error: p.recovery_error,
                     item: p.package_conflict.or_else(|| c.item.clone()),
                 });
             }
@@ -374,7 +379,7 @@ impl Service {
                 Command::BringBack(_) => {
                     let result = if b.pending.contains_key(&k.id) { Err(Reason::Recovery) } else { self.bring_back(b, k) };
                     if let Err(e) = result {
-                        b.pairs.entry(k.tag()).or_default().issue = Some(e);
+                        b.pairs.entry(k.tag()).or_default().recovery_error = Some(e);
                     }
                 }
             }
@@ -467,7 +472,8 @@ impl Service {
         let direct: Vec<_> = peers.iter().copied().filter(|d| self.direct(*d)).collect();
         if (scan || !self.ready.load(Ordering::Acquire)) && !direct.is_empty() {
             self.collect(b)?;
-            journal::expire(b);
+            let last = std::mem::replace(&mut *self.observed.locked(), Instant::now());
+            journal::expire(b, last.elapsed().min(Duration::from_secs(90)));
             self.store.sweep(b);
             self.store.save(b)?;
             *self.published.locked() = b.clone();

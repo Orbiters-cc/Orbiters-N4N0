@@ -835,7 +835,9 @@ fn three_rounds_preserve_local_references_case_and_replaced_directories() {
     assert!(!peer.following);
     limited.store(false, Ordering::Release);
     fs::remove_file(file).unwrap();
-    assert_eq!(two.bring_back(&mut bb, &k), Err(Reason::Changed));
+    two.bring_back(&mut bb, &k).unwrap();
+    assert!(bb.pairs[&tag].retained_files_only);
+    assert!(bb.pairs[&tag].recovered.as_ref().unwrap().join("Assets/scene").is_file());
     assert!(bb.pairs[&tag].backups.last().unwrap().path.exists());
     a.stop();
     b.stop();

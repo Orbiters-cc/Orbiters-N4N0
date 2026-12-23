@@ -9,6 +9,12 @@ pub struct Backup {
     pub path: PathBuf,
     pub identity: FileId,
     pub time: u64,
+    #[serde(default)]
+    pub observed: u64,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub brought: bool,
     pub bytes: u64,
     pub revision: Id,
     pub portable: BTreeMap<String, String>,
@@ -28,6 +34,8 @@ pub struct Job {
     pub revision: Id,
     pub conflict: bool,
     pub restore_copy: bool,
+    #[serde(default)]
+    pub files_only: bool,
     pub old: Option<Backup>,
     root: FileId,
     pub staged: FileId,
@@ -96,6 +104,7 @@ impl Job {
             root: part.folder,
             staged: part.folder,
             moves,
+            files_only: false,
             rollback: false,
             package_conflict: None,
         })
@@ -111,6 +120,9 @@ impl Job {
             identity: owned::id_of(&path)?,
             path,
             time: discovery::now(),
+            observed: 0,
+            generation: 0,
+            brought: false,
             bytes: diff.retained,
             revision: folder.card.revision,
             portable: BTreeMap::new(),
@@ -205,6 +217,7 @@ impl Job {
             root: folder.identity,
             staged: part.folder,
             moves,
+            files_only: false,
             rollback: false,
             package_conflict: None,
         })
@@ -373,11 +386,24 @@ impl Job {
             p.destination = Some(self.dest.clone());
             p.requested = false;
             if let Some(old) = &self.old {
-                p.backups.push(old.clone())
+                let mut old = old.clone();
+                old.generation = b.generation + 1;
+                p.backups.push(old)
             }
         }
         if self.restore_copy {
-            p.backups.pop();
+            if let Some(path) = p.previous().map(|v| v.path.clone()) {
+                if let Some(old) = p.backups.iter_mut().find(|v| v.path == path) {
+                    old.brought = true;
+                }
+            }
+            p.recovered = Some(self.dest.clone());
+            p.retained_files_only = self.files_only;
+            p.recovery_error = None;
+            if self.files_only {
+                b.journal = None;
+                return Ok(());
+            }
         } else {
             p.partial = None;
         }
@@ -468,9 +494,21 @@ pub fn discard(path: &Path, id: FileId) -> Result<()> {
     fs::remove_dir_all(path)?;
     Ok(())
 }
-pub fn expire(b: &mut Book) {
-    for pair in b.pairs.values_mut() {
-        pair.backups.retain(|v| discovery::now().saturating_sub(v.time) < 7 * 86400 || discard(&v.path, v.identity).is_err());
+pub fn expire(b: &mut Book, elapsed: Duration) {
+    let mut newest = BTreeMap::new();
+    for (tag, pair) in &b.pairs {
+        let Some((_, id)) = tag.split_once('.') else { continue };
+        for backup in &pair.backups {
+            let at = newest.entry(id.to_owned()).or_insert(0);
+            *at = backup.generation.max(*at);
+        }
+    }
+    for (tag, pair) in &mut b.pairs {
+        let Some((_, id)) = tag.split_once('.') else { continue };
+        pair.backups.retain_mut(|v| {
+            v.observed = v.observed.saturating_add(elapsed.as_secs());
+            newest.get(id) == Some(&v.generation) || v.observed < 7 * 86400 || discard(&v.path, v.identity).is_err()
+        });
     }
 }
 

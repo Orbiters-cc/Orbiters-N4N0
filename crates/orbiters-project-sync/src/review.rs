@@ -293,6 +293,9 @@ fn r09_bring_back_after_an_edit() {
     let k = Key { device: peer(t.n[0].bg.id()), id: t.id.clone() };
     let mut b = t.n[1].b.clone();
     t.n[1].sv.bring_back(&mut b, &k).unwrap();
+    let pair = &b.pairs[&k.tag()];
+    assert!(pair.retained_files_only);
+    assert_eq!(scene(pair.recovered.as_ref().unwrap()), "hello");
 }
 #[test]
 fn r09b_two_recoveries() {
@@ -312,6 +315,11 @@ fn r09b_two_recoveries() {
     let mut b = t.n[1].b.clone();
     t.n[1].sv.bring_back(&mut b, &k).unwrap();
     t.n[1].sv.bring_back(&mut b, &k).unwrap();
+    let pair = &b.pairs[&k.tag()];
+    assert!(!pair.retained_files_only);
+    let path = pair.recovered.as_ref().unwrap();
+    assert_eq!(scene(path), "hello");
+    assert_eq!(fs::read(path.join("Assets/note")).unwrap(), b"n1");
 }
 #[test]
 fn r10_deleted_copy_cannot_be_got_again() {

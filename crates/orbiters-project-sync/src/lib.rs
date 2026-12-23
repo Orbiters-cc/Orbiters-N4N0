@@ -111,6 +111,9 @@ pub struct Project {
     pub conflict: Option<PathBuf>,
     pub conflict_reason: Option<Reason>,
     pub can_bring_back: bool,
+    pub recovered: Option<PathBuf>,
+    pub retained_files_only: bool,
+    pub recovery_error: Option<Reason>,
     /// A relative file or package identifier for the person, never for a log.
     pub item: Option<String>,
 }

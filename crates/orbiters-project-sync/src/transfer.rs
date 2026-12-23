@@ -157,14 +157,13 @@ impl Service {
                 }
                 return Err(e);
             }
-            let restored = if job.restore_copy { b.pairs.get(&job.key.tag()).and_then(|p| p.backups.last()).cloned() } else { None };
             job.finish(b)?;
             self.store.save(b)?;
             if job.old.is_some() {
                 let _ = journal::discard(&job.stage, job.staged);
             }
-            if let Some(old) = restored {
-                let _ = journal::discard(&old.path, old.identity);
+            if job.files_only {
+                return Ok(());
             }
             self.register_with(b, &job.key, &job.dest, prepared)?;
         }
@@ -220,19 +219,60 @@ impl Service {
         self.store.save(b)
     }
     pub fn bring_back(&self, b: &mut Book, k: &Key) -> Result<()> {
-        let backup = b.pairs.get(&k.tag()).and_then(|p| p.backups.last()).ok_or(Reason::Missing)?;
+        let backup = b.pairs.get(&k.tag()).and_then(Pair::previous).ok_or(Reason::Missing)?;
         let folder = b.local.get(&k.id).ok_or(Reason::Missing)?;
         let dest = place(backup.path.parent().ok_or(Reason::Disk)?, &folder.card.name, " (recovered)")?;
-        if !owned::is_same(&backup.path, backup.identity) || !owned::is_same(&folder.path, folder.identity) {
+        if !owned::is_same(&backup.path, backup.identity) {
             return Err(Reason::Missing);
         }
-        scan::closed(&folder.path)?;
+        let current = owned::is_same(&folder.path, folder.identity);
+        if current {
+            scan::closed(&folder.path)?;
+        }
         let entries = self.store.manifest(backup.revision)?;
         let need = scan::validate(entries.iter(), Some(&dest))?;
         let parent = dest.parent().ok_or(Reason::Disk)?;
-        room(&need, (self.host.room)(parent))?;
-        let cache = self.store.sources(folder)?;
+        let cache = if current { self.store.sources(folder).unwrap_or_default() } else { Vec::new() };
         let by_hash: std::collections::HashMap<_, _> = cache.iter().filter(|s| !s.entry.dir).map(|s| (s.entry.file.hash, s)).collect();
+        let mut missing = HashSet::new();
+        let retained = |entry: &Entry| backup.path.join(backup.portable.get(&entry.file.rel).unwrap_or(&entry.file.rel));
+        for e in entries.iter().filter(|e| !e.dir) {
+            if !retained(e).is_file() && !by_hash.get(&e.file.hash).is_some_and(|s| s.check().is_ok()) {
+                missing.insert(e.file.hash);
+            }
+        }
+        let mut found = std::collections::HashMap::new();
+        for other in b.pairs.iter().filter(|(tag, _)| tag.ends_with(&k.id)).flat_map(|(_, p)| &p.backups) {
+            if missing.is_empty() {
+                break;
+            }
+            if other.path == backup.path || !owned::is_same(&other.path, other.identity) {
+                continue;
+            }
+            let Ok(manifest) = self.store.manifest(other.revision) else { continue };
+            for e in manifest {
+                let f = e.file;
+                if missing.contains(&f.hash) {
+                    let path = other.path.join(other.portable.get(&f.rel).unwrap_or(&f.rel));
+                    if path.is_file() && !path.ancestors().any(fsx::is_link) && fsx::hash_file(&path).ok() == Some(f.hash) {
+                        missing.remove(&f.hash);
+                        found.insert(f.hash, path);
+                    }
+                }
+            }
+        }
+        let files_only = !missing.is_empty();
+        let entries = if files_only { entries.into_iter().filter(|e| !e.dir && retained(e).is_file()).collect::<Vec<_>>() } else { entries };
+        let need = if files_only {
+            let mut size = size::Need::default();
+            for entry in &entries {
+                size.file(entry.file.size);
+            }
+            size
+        } else {
+            need
+        };
+        room(&need, (self.host.room)(parent))?;
         let stage = journal::private_dir(parent)?;
         let part = Partial { revision: backup.revision, path: stage.clone(), folder: owned::id_of(&stage)?, base: None };
         let stop = || !self.active() || self.cancelled(k);
@@ -247,10 +287,15 @@ impl Service {
                     fs::create_dir(&path)?;
                     continue;
                 }
-                let saved = backup.path.join(backup.portable.get(&f.rel).unwrap_or(&f.rel));
+                if files_only {
+                    fs::create_dir_all(path.parent().ok_or(Reason::Disk)?)?;
+                }
+                let saved = retained(entry);
                 let mut generated = None;
                 let src = if saved.is_file() {
                     saved
+                } else if let Some(other) = found.get(&f.hash) {
+                    other.clone()
                 } else {
                     let src = by_hash.get(&f.hash).ok_or(Reason::Changed)?;
                     src.check().map_err(|_| Reason::Changed)?;
@@ -272,10 +317,16 @@ impl Service {
                 }
                 finish_file(&path, entry)?;
             }
-            audit_files(&stage, &entries)?;
+            if !files_only {
+                audit_files(&stage, &entries)?;
+            }
             flush_tree(&stage, &entries.iter().collect::<Vec<_>>())?;
-            scan::closed(&folder.path)?;
-            Job::plan(k.clone(), dest, &part, false, true)
+            if current {
+                scan::closed(&folder.path)?;
+            }
+            let mut job = Job::plan(k.clone(), dest, &part, false, true)?;
+            job.files_only = files_only;
+            Ok(job)
         })();
         let job = build.inspect_err(|_| {
             let _ = journal::discard(&part.path, part.folder);

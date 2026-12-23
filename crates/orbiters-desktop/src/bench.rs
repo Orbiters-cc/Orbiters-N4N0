@@ -372,6 +372,9 @@ impl Bench {
                     println!("  GPU {:.1} MB {kind}", crate::perf::megabytes(*bytes));
                 }
             }
+            // (Who holds the memory of ours, by call: a build with this feature and ORBITERS_RAM_TRACE=1.)
+            #[cfg(all(windows, feature = "ram-study", not(test)))]
+            println!("ram {}", crate::ram_alloc::snapshot_json(128));
         }
         let _ = std::io::Write::flush(&mut std::io::stdout());
         tour.at += 1;

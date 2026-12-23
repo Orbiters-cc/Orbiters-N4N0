@@ -1576,6 +1576,26 @@ mod mf {
         _mf: MfGuard, // Must drop AFTER reader so MFShutdown/CoUninitialize run after COM release.
     }
 
+    /// `CODECAPI_AVDecNumWorkerThreads`.
+    const DECODER_THREADS: GUID = GUID::from_u128(0x9561c3e8_ea9e_4435_9b1e_a93e691894d8);
+
+    /// The decoder's threads for a video without sound (a background, a card): by default it takes one per processor, and each holds
+    /// its own pictures: 106 MB for a 720p file on 20 processors, 42 MB with two. The pictures are the same. The numbers leave room
+    /// for twice the speed; from a larger picture on, the decoder chooses.
+    fn silent_decoder_threads(width: u32, height: u32, fps: f64) -> Option<u32> {
+        let rate = f64::from(width) * f64::from(height) * fps;
+        let limit = |w: f64, h: f64, fps: f64| w * h * fps * 1.05;
+        if rate <= 0.0 {
+            None
+        } else if rate <= limit(1280.0, 720.0, 60.0) {
+            Some(2)
+        } else if rate <= limit(1920.0, 1088.0, 60.0) {
+            Some(4)
+        } else {
+            None
+        }
+    }
+
     impl MfReader {
         /// `sound`: whether its sound is going to be read. One left selected and never read piles up in the source reader, all that
         /// was played of it, for as long as the picture plays.
@@ -1647,7 +1667,8 @@ mod mf {
                 dec_v.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
                 reader.SetCurrentMediaType(v_stream, None, &dec_v).context("configure RGB32 decoder")?; // i18n: not shown
 
-                if accelerated {
+                let threads = if sound { None } else { silent_decoder_threads(native_w, native_h, fps) };
+                if accelerated || threads.is_some() {
                     // The video processor should convert colour only. Its default
                     // frame-rate conversion retimes and drops variable-rate samples.
                     use windows::core::Interface;
@@ -1658,7 +1679,11 @@ mod mf {
                         if pipeline.GetTransformForStream(v_stream, index, Some(&mut category), &mut transform).is_err() {
                             break;
                         }
-                        if category == MFT_CATEGORY_VIDEO_PROCESSOR {
+                        if let (true, Some(threads), Some(decoder)) = (category == MFT_CATEGORY_VIDEO_DECODER, threads, &transform) {
+                            // A decoder without the setting keeps its own number of threads.
+                            let _ = decoder.GetAttributes().and_then(|a| a.SetUINT32(&DECODER_THREADS, threads));
+                        }
+                        if accelerated && category == MFT_CATEGORY_VIDEO_PROCESSOR {
                             let processor = transform.context("no video processor")?; // i18n: not shown
                             processor.GetAttributes()?.SetUINT32(&MF_XVP_DISABLE_FRC, 1)?;
                         }

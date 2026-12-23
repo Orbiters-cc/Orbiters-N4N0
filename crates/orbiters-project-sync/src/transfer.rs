@@ -117,7 +117,11 @@ impl Service {
     fn apply(&self, b: &mut Book, prepared: Option<Prepared>) -> Result<()> {
         if let Some(job) = b.journal.clone() {
             let folder = b.local.get(job.refresh.as_ref().unwrap_or(&job.key.id)).cloned();
-            let common = b.pairs.get(&job.key.tag()).and_then(|p| if job.refresh.is_some() { p.shown_revision } else { p.common });
+            let common = if let Some(id) = &job.refresh {
+                b.open_copies.get(&job.key.id).and_then(|copies| copies.get(id)).copied()
+            } else {
+                b.pairs.get(&job.key.tag()).and_then(|p| p.common)
+            };
             let result = job.apply(
                 |step| {
                     if step != 0 || !job.untouched() {
@@ -288,7 +292,7 @@ impl Service {
         let part = Partial { uuid: scan::volume(&stage), revision: backup.revision, path: stage.clone(), folder: owned::id_of(&stage)?, base: None };
         let stop = || !self.active() || self.cancelled(k);
         let mut done = 0;
-        let mut last = Instant::now();
+        let last = std::cell::Cell::new(Instant::now());
         self.progress(k, State::BringingBack { bytes: 0, total: need.bytes });
         let build = (|| {
             for entry in &entries {
@@ -322,7 +326,15 @@ impl Service {
                     if src.ancestors().any(fsx::is_link) {
                         return Err(Reason::Link);
                     }
-                    if !fsx::copy_new_staged(&src, &path, &stop)? {
+                    let copying = || {
+                        if last.get().elapsed() >= Duration::from_millis(250) {
+                            let copied = path.metadata().map_or(0, |m| m.len().min(f.size));
+                            self.progress(k, State::BringingBack { bytes: done + copied, total: need.bytes });
+                            last.set(Instant::now());
+                        }
+                        stop()
+                    };
+                    if !fsx::copy_new_staged(&src, &path, &copying)? {
                         return Err(Reason::Paused);
                     }
                 }
@@ -331,9 +343,9 @@ impl Service {
                 }
                 finish_file(&path, entry)?;
                 done += f.size;
-                if last.elapsed() >= Duration::from_millis(250) || done == need.bytes {
+                if last.get().elapsed() >= Duration::from_millis(250) || done == need.bytes {
                     self.progress(k, State::BringingBack { bytes: done, total: need.bytes });
-                    last = Instant::now();
+                    last.set(Instant::now());
                 }
             }
             if !files_only {
@@ -358,9 +370,30 @@ impl Service {
         let key = Key { device: peer(to), id: card.id.clone() };
         let tag = key.tag();
         let stop = || !ex.valid(Some(to)) || self.cancelled(&key);
-        let refresh = if conflict {
-            let path = b.pairs[&tag].conflict.as_ref();
-            path.and_then(|path| b.local.iter().find(|(_, f)| &f.path == path).map(|(id, _)| id.clone()))
+        let refresh = if conflict && !b.pairs[&tag].restored && b.pairs[&tag].conflict.is_some() {
+            // Prefer this peer's own copy. Two peers can converge on a
+            // single revision, freeing one copy for their next divergence.
+            // Never mutate a folder still named by another question.
+            let shown = b.pairs[&tag].conflict.as_ref();
+            b.open_copies
+                .get(&card.id)
+                .into_iter()
+                .flatten()
+                .filter_map(|(id, rev)| {
+                    let f = b.local.get(id)?;
+                    (f.registered
+                        && f.card.error.is_none()
+                        && f.card.revision == *rev
+                        && !b.recovering(id)
+                        && !b.rescued.contains(id)
+                        && owned::is_same(&f.path, f.identity)
+                        && !b.issued.contains_key(id)
+                        && !b.parent.contains_key(id)
+                        && !b.pairs.iter().any(|(other, p)| other != &tag && p.conflict.as_ref() == Some(&f.path)))
+                    .then_some((Some(&f.path) != shown, id))
+                })
+                .min()
+                .map(|(_, id)| id.clone())
         } else {
             None
         };

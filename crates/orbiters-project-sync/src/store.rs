@@ -156,6 +156,10 @@ pub struct Book {
     pub choice_ended: BTreeMap<String, String>,
     #[serde(default)]
     pub calendar: journal::Calendar,
+    /// Folder ids and original revisions of the copies created for a
+    /// still-open question. Multiple peers can refer to one copy.
+    #[serde(default)]
+    pub open_copies: BTreeMap<String, BTreeMap<String, Id>>,
 }
 pub fn sibling(id: &str, rev: Id) -> String {
     format!("{id}.{}", hex(&rev))
@@ -551,11 +555,19 @@ impl Version {
             self.0.insert(device.clone(), self.at(device).max(*n));
         }
     }
+    fn writer(device: &str, incarnation: &str) -> String {
+        URL_SAFE_NO_PAD.encode(blake3::hash(format!("{device}.{incarnation}").as_bytes()).as_bytes())
+    }
+    /// A restored tree has its own lineage even if its question is
+    /// cancelled. Record that fact without advancing this device's counter.
+    pub fn restored(&mut self, device: &str, incarnation: &str) {
+        self.0.insert(Self::writer(device, incarnation), 1);
+    }
     /// A device may Get an older copy after deleting its own. Its new
     /// counter must not imply it has seen its previous incarnation's work.
     /// A second component per incarnation records that causal dependency.
     pub fn issue(&mut self, device: String, highest: &mut u64, incarnation: &str) -> Result<()> {
-        let marker = URL_SAFE_NO_PAD.encode(blake3::hash(format!("{device}.{incarnation}").as_bytes()).as_bytes());
+        let marker = Self::writer(&device, incarnation);
         self.0.insert(device.clone(), self.at(&device).max(*highest));
         self.edit(device.clone())?;
         *highest = self.at(&device);
@@ -604,15 +616,17 @@ impl Book {
         false
     }
 
-    pub fn holds(&self, c: &Card) -> bool {
+    pub fn held(&self, c: &Card) -> Option<&Folder> {
         let sibling = self.siblings.get(&sibling(&c.id, c.revision));
-        self.local.iter().any(|(id, f)| {
-            (id == &c.id || Some(&f.path) == sibling)
+        self.local.iter().find_map(|(id, f)| {
+            ((id == &c.id || Some(&f.path) == sibling)
                 && f.registered
                 && f.card.error.is_none()
                 && f.card.revision == c.revision
-                && !self.pending.contains_key(id)
-                && owned::is_same(&f.path, f.identity)
+                && !self.recovering(id)
+                && !self.rescued.contains(id)
+                && owned::is_same(&f.path, f.identity))
+            .then_some(f)
         })
     }
 
@@ -627,7 +641,8 @@ impl Book {
                     && f.card.error.is_none()
                     && f.card.revision == c.revision
                     && !self.parent.contains_key(*id)
-                    && !self.pending.contains_key(*id)
+                    && !self.recovering(id)
+                    && !self.rescued.contains(*id)
                     && !self.issued.contains_key(*id)
             })
             .map(|(_, f)| f.path.clone())

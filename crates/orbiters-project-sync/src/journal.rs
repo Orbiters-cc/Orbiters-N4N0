@@ -531,6 +531,9 @@ impl Job {
     }
 
     pub fn finish(&self, b: &mut Book) -> Result<()> {
+        if b.calendar.last == 0 {
+            b.calendar.last = discovery::now();
+        }
         let p = b.pairs.entry(self.key.tag()).or_default();
         if self.conflict {
             b.siblings.retain(|_, path| path != &self.dest);
@@ -587,6 +590,9 @@ impl Job {
         } else {
             self.key.id.clone()
         };
+        if self.conflict && self.package_conflict.is_none() {
+            b.open_copies.entry(self.key.id.clone()).or_default().insert(id.clone(), self.revision);
+        }
         let mut card = b.remote.get(&self.key.device).and_then(|v| v.iter().find(|c| c.id == self.key.id)).ok_or(Reason::Recovery)?.clone();
         if self.conflict || self.restore_copy {
             card.version = Version::default();
@@ -823,14 +829,24 @@ impl Calendar {
             return observed;
         }
         let wall = now - last;
-        if wall > elapsed + 3600 {
-            self.gap = self.gap.saturating_add(wall - elapsed);
-            self.stable = 0;
-            return observed;
+        // A daily visit (including a daylight saving transition) counts
+        // normally. Confirm longer gaps after an hour across visits.
+        if self.gap != 0 {
+            self.stable = self.stable.saturating_add(elapsed);
         }
-        self.stable = self.stable.saturating_add(elapsed);
-        let credit = if self.stable >= 3600 { std::mem::take(&mut self.gap) } else { 0 };
-        Duration::from_secs(wall.max(elapsed).saturating_add(credit))
+        let credit = if self.stable >= 3600 {
+            self.stable = 0;
+            std::mem::take(&mut self.gap)
+        } else {
+            0
+        };
+        let current = if wall > elapsed.saturating_add(25 * 3600) {
+            self.gap = self.gap.saturating_add(wall - elapsed);
+            elapsed
+        } else {
+            wall.max(elapsed)
+        };
+        Duration::from_secs(current.saturating_add(credit))
     }
 }
 pub fn expire(b: &mut Book, elapsed: Duration) -> Duration {

@@ -54,7 +54,7 @@ impl Exchange {
         let me = peer(bg.id());
         let b = s.published.locked();
         let Some((id, f)) = b.local.iter().find(|(_, f)| f.path == path && f.registered) else { return true };
-        if s.receiving.locked().contains(id) || b.pending.contains_key(id) || f.card.error.is_some() {
+        if s.receiving.locked().contains(id) || b.recovering(id) || b.rescued.contains(id) || f.card.error.is_some() {
             return false;
         }
         let peers = s.roster.locked().clone();
@@ -249,7 +249,7 @@ impl Service {
                     State::Conflict
                 } else if p.stopped || c.stopped {
                     State::Stopped
-                } else if p.requested {
+                } else if p.requested || p.take.is_some() {
                     State::Waiting
                 } else if p.common.is_some() {
                     State::Following
@@ -323,6 +323,25 @@ impl Service {
                 continue;
             }
             let Ok(identity) = owned::id_of(&path) else { continue };
+            // Settings may have moved before a crash. A quarantined tree
+            // remains the same directory even when its product GUID changed.
+            if let Some((id, _)) = b.local.iter().find(|(id, f)| {
+                (b.recovering(id) || b.rescued.contains(*id))
+                    && f.identity.index == identity.index
+                    && f.identity.born == identity.born
+                    && (f.identity == identity || f.anchor.as_ref().is_some_and(|a| scan::volume(&path).as_ref() == Some(&a.volume)))
+            }) {
+                let id = id.clone();
+                found.insert(id.clone());
+                let f = b.local.get_mut(&id).unwrap();
+                if b.rescued.contains(&id) {
+                    f.anchor = scan::anchor(&path);
+                    f.identity = identity;
+                }
+                f.path = path;
+                f.registered = true;
+                continue;
+            }
             let anchor = scan::anchor(&path);
             let id = b
                 .local
@@ -500,6 +519,14 @@ impl Service {
                 }
             }
         }
+        // An edited or separately shared sibling becomes independent.
+        // Never allow a later undo to make it refreshable again.
+        b.open_copies.retain(|project, copies| {
+            copies.retain(|id, rev| {
+                found.contains(id) && b.local.get(id).is_some_and(|f| f.card.revision == *rev) && !b.parent.contains_key(id) && !b.issued.contains_key(id)
+            });
+            !copies.is_empty() && b.pairs.iter().any(|(t, p)| t.ends_with(project) && p.conflict.is_some())
+        });
         for (id, folder) in &mut b.local {
             if !found.contains(id) && !b.pending.contains_key(id) {
                 folder.registered = false;
@@ -512,6 +539,16 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    fn holds(&self, b: &Book, c: &Card) -> bool {
+        // An answer may be pressed between a local save and the next scan.
+        // Never join an extra history on the strength of a stale folder card.
+        let Some(f) = b.held(c) else { return false };
+        let Ok(_lock) = scan::package_lock(&f.path) else { return false };
+        scan::closed(&f.path).is_ok()
+            && self.store.sources(f).is_ok_and(|cache| scan::verify(&f.path, &cache, &|| !self.active()).is_ok())
+            && scan::closed(&f.path).is_ok()
     }
 
     fn commands(&self, ex: &Exchange, b: &mut Book) -> Result<()> {
@@ -595,6 +632,7 @@ impl Service {
                 }
                 Command::KeepBoth(_) => {
                     if p.conflict.take().is_some() {
+                        b.open_copies.remove(&k.id);
                         p.package_conflict = None;
                         p.stopped_for_loss = false;
                         p.stopped = true;
@@ -628,6 +666,13 @@ impl Service {
                     }
                     if (remote || restoring) && p.shown_revision != Some(c.revision) {
                         // A newer save was never part of the old question.
+                        // Keep a restored folder protected, even when its
+                        // old vector looks like an ordinary predecessor.
+                        if restoring {
+                            p.shown_revision = Some(c.revision);
+                            b.choice_ended.insert(k.id.clone(), k.device.clone());
+                            continue;
+                        }
                         p.cancel_choice();
                         p.conflict = None;
                         p.package_conflict = None;
@@ -652,16 +697,13 @@ impl Service {
                     };
                     // Publishing a backup is itself a destructive choice for
                     // the peer. Keep the chosen current revision here first.
-                    if matches!(cmd, Command::PublishRestored(_)) && !b.holds(&c) {
+                    if matches!(cmd, Command::PublishRestored(_)) && !self.holds(b, &c) {
                         if let Err(e) = self.receive(ex, b, to.unwrap(), &c, true) {
                             b.pairs.get_mut(&k.tag()).unwrap().issue = Some(e);
                             continue;
                         }
                     }
                     let Some(local) = b.local.get_mut(&k.id) else { continue };
-                    if restoring {
-                        local.incarnation = fresh();
-                    }
                     let incarnation = local.incarnation.clone();
                     let mut version = local.card.version.clone();
                     if restoring {
@@ -675,7 +717,7 @@ impl Service {
                     for device in roster.into_iter().map(peer).filter(|device| device != &k.device) {
                         if b.allows(&Key { id: k.id.clone(), device: device.clone() }) {
                             if let Some(other) = b.remote.get(&device).and_then(|cards| cards.iter().find(|other| other.id == k.id)) {
-                                if b.holds(other) {
+                                if self.holds(b, other) {
                                     version.join(&other.version);
                                 }
                             }
@@ -690,6 +732,7 @@ impl Service {
                     }
                     version.mark_decision(&me);
                     b.choice_ended.remove(&k.id);
+                    b.open_copies.remove(&k.id);
                     for (tag, p) in &mut b.pairs {
                         if tag.ends_with(&k.id) {
                             p.cancel_choice();
@@ -732,8 +775,15 @@ impl Service {
                             Ok(path) => {
                                 b.pending.remove(&k.id);
                                 b.rescued.insert(k.id.clone());
+                                b.open_copies.remove(&k.id);
                                 if let Some(id) = &job.refresh {
                                     b.rescued.insert(id.clone());
+                                }
+                                for id in std::iter::once(&k.id).chain(job.refresh.iter()) {
+                                    if let Some(f) = b.local.get_mut(id) {
+                                        f.card.error = Some(Reason::Changed);
+                                        f.card.bytes = None;
+                                    }
                                 }
                                 p.partial = None;
                                 p.recovered = Some(path);
@@ -831,6 +881,11 @@ impl Service {
                 // A peer has already seen a later edit *by this device*. A
                 // restored application database cannot safely issue that edit again.
                 *high = c.version.at(&me);
+                if !pair.restored {
+                    let f = b.local.get_mut(&c.id).unwrap();
+                    f.incarnation = fresh();
+                    f.card.version.restored(&me, &f.incarnation);
+                }
                 pair.restored = true;
                 pair.shown_revision = Some(c.revision);
                 return Ok(());
@@ -865,6 +920,18 @@ impl Service {
                 return Ok(());
             }
             let conflict = !take && (current == &c.version || !c.version.includes(current));
+            if conflict && pair.package_conflict.is_none() {
+                if let Some(path) = b
+                    .siblings
+                    .get(&sibling(&k.id, c.revision))
+                    .filter(|p| b.local.values().any(|f| f.registered && &f.path == *p && f.card.revision == c.revision && owned::is_same(p, f.identity)))
+                {
+                    pair.conflict = Some(path.clone());
+                    pair.conflict_version = Some(c.version.clone());
+                    pair.shown_revision = Some(c.revision);
+                    return Ok(());
+                }
+            }
             if let Some(path) = &pair.conflict {
                 if conflict || pair.package_conflict.is_some() {
                     if pair.shown_revision == Some(c.revision) {
@@ -889,18 +956,6 @@ impl Service {
                     }
                 } else {
                     pair.conflict = None;
-                }
-            }
-            if conflict {
-                if let Some(path) = b
-                    .siblings
-                    .get(&sibling(&k.id, c.revision))
-                    .filter(|p| b.local.values().any(|f| f.registered && &f.path == *p && f.card.revision == c.revision && owned::is_same(p, f.identity)))
-                {
-                    pair.conflict = Some(path.clone());
-                    pair.conflict_version = Some(c.version.clone());
-                    pair.shown_revision = Some(c.revision);
-                    return Ok(());
                 }
             }
             // This hash is a local verification baseline and page cache hint.

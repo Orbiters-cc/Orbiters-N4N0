@@ -436,7 +436,7 @@ pub fn applied(root: &Path, cache: Vec<Source>, entries: Vec<Entry>, diff: &jour
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Anchor {
-    volume: String,
+    pub(crate) volume: String,
     created: Option<u128>,
     product: Option<String>,
 }

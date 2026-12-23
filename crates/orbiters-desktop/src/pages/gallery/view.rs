@@ -572,7 +572,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
     let (head_r, head_a) = crate::pages::entering(ui, cx, 0, head);
     let mb = Button::new(tr("Manage captures")).icon(icons::FOLDER_OPEN).hint(tr("Reconstruct, free up space and import raw captures"));
     let mw = mb.desired_width(ui);
-    let fw = Button::new(folders::LABEL).icon(icons::FOLDER_OPEN).desired_width(ui);
+    let fw = Button::new(tr(folders::LABEL)).icon(icons::FOLDER_OPEN).desired_width(ui);
     // The line under the title stops before the two buttons on the head's right (Night PG2-12: cut at 60 % of the
     // head whatever stood there, it ran under "Manage folders" in French and Portuguese at the minimum width).
     let sub_room = (head.width() - mw - 10.0 - fw - 12.0).min(head.width() * 0.6).max(0.0);

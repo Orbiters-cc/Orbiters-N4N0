@@ -170,7 +170,11 @@ impl Viewer {
     /// Where it looks, how many frames were drawn and why one could not be (screenshots follow a closing window's).
     pub(crate) fn looks(&self) -> String {
         let (drawn, error) = match self.loaded.as_ref().map(|l| &l.source) {
-            Some(Source::Window(r)) => (r.locked().drawn, r.locked().error.clone()),
+            Some(Source::Window(r)) => {
+                // (locked once: twice in one expression waits for itself for ever)
+                let r = r.locked();
+                (r.drawn, r.error.clone())
+            }
             _ => (super::super::splat_worker::DRAWN.load(std::sync::atomic::Ordering::Relaxed), self.error.clone()),
         };
         let at = self.orbit.map(|o| (o.yaw.to_degrees(), o.pitch.to_degrees(), o.distance, o.fov_y.to_degrees()));

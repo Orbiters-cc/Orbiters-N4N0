@@ -213,6 +213,68 @@ impl State {
         self.entries.iter().filter(|e| find.matches(&e.world_name) || e.people.iter().any(|p| find.matches(p))).cloned().collect()
     }
 
+    /// What the member shared from another device is one item, not two: the entry Orbiters gives of it (`entries`, before
+    /// the other devices' are added) becomes that device's, with what Orbiters says of it. A 3D capture is known by its
+    /// folder's name, its source key there. A picture's source key is a hash the other device does not give, so it is known
+    /// by its world, its second and its size, and only when nothing else could be meant. Gives the keys joined.
+    pub(super) fn join(&self, entries: &mut [Entry]) -> HashSet<String> {
+        use orbiters_core::shares::Kind as Shared;
+        let mut joined = HashSet::new();
+        let shared = |e: &Entry| e.local.is_none() && e.remote.as_ref().is_some_and(|i| i.mine);
+        if self.entries.is_empty() || !entries.iter().any(shared) {
+            return joined;
+        }
+        let mut captures: HashMap<&str, Vec<&Entry>> = HashMap::new();
+        let mut pictures: HashMap<(&str, u64), Vec<&Entry>> = HashMap::new();
+        for e in &self.entries {
+            match self.tile(&e.key).map(|t| &t.entry) {
+                Some(t) if t.kind == Kind::Capture => captures.entry(&t.name).or_default().push(e),
+                Some(t) if t.kind == Kind::Picture && !t.world_id.is_empty() => pictures.entry((&t.world_id, t.taken)).or_default().push(e),
+                _ => {}
+            }
+        }
+        // Two pictures shared of the same world and second: neither can be told from the other.
+        let mut seconds: HashMap<(String, u64), usize> = HashMap::new();
+        for e in entries.iter().filter(|e| shared(e) && e.is_picture()) {
+            *seconds.entry((e.world_id.clone(), e.taken)).or_default() += 1;
+        }
+        for e in entries.iter_mut().filter(|e| shared(e)) {
+            let Some(item) = e.remote.clone() else { continue };
+            let found = match item.kind {
+                Shared::Capture => {
+                    let Some(name) = item.source_key.as_deref().filter(|k| !k.is_empty()) else { continue };
+                    let same = captures.get(name).into_iter().flatten().filter(|d| d.world_id.is_empty() || d.world_id == e.world_id);
+                    // The copy here first, when two devices have it.
+                    same.min_by_key(|d| d.local.is_none())
+                }
+                Shared::Picture => {
+                    if item.taken_at.is_none() || seconds.get(&(e.world_id.clone(), e.taken)) != Some(&1) {
+                        continue;
+                    }
+                    match pictures.get(&(e.world_id.as_str(), e.taken)).map(Vec::as_slice) {
+                        Some([d]) if d.size.is_none() || e.size.is_none() || d.size == e.size => Some(d),
+                        _ => None,
+                    }
+                }
+            };
+            let Some(&found) = found.filter(|d| !joined.contains(&d.key)) else { continue };
+            joined.insert(found.key.clone());
+            let one = Entry {
+                world_id: e.world_id.clone(),
+                world_name: e.world_name.clone(),
+                instance: found.instance.clone().or_else(|| e.instance.clone()),
+                source_key: item.source_key.clone(),
+                content: e.content.clone(),
+                picture: found.picture.clone().or_else(|| e.picture.clone()),
+                size: found.size.or(e.size),
+                remote: Some(item),
+                ..found.clone()
+            };
+            *e = one;
+        }
+        joined
+    }
+
     fn tile(&self, key: &str) -> Option<&TileOut> {
         self.tiles.get(key)
     }
@@ -339,6 +401,10 @@ impl State {
             }
             return false;
         }
+        // Shared too, and its device cannot give it now: the copy on Orbiters opens instead.
+        if e.remote.is_some() && self.reach(cx, &e.key) != Some(Reach::Direct) {
+            return false;
+        }
         if self.reach(cx, &e.key) == Some(Reach::Direct) && !self.fetching(cx, &e.key) {
             Self::send(cx, PictureAction::Open(id_of(&e.key).unwrap_or_default().to_string()));
             self.open_when_here = Some((e.key.clone(), share));
@@ -399,6 +465,23 @@ impl State {
         self.fixture = Some((tiles, view, thumbs));
         self.loaded = None;
     }
+}
+
+/// The caption of an item that is shared too ([`State::join`]): where it lives, then who sees it, in the one pill.
+pub(super) fn with_sharing(mut c: Caption, e: &Entry) -> Caption {
+    let Some(item) = e.remote.as_ref().filter(|i| i.mine && c.progress.is_none()) else { return c };
+    let said = if item.public {
+        tr("Public").to_string()
+    } else if !item.grants.is_empty() {
+        tr!("Shared · {count}", count = item.grants.len())
+    } else {
+        return c;
+    };
+    if let Some(badge) = c.badge.as_mut() {
+        *badge = format!("{badge} · {said}");
+    }
+    c.line = format!("{} · {said}", c.line);
+    c
 }
 
 /// A tile's rows in its card's menu: Open and "Keep on this device" while it can come (a holder reached directly), Stop
@@ -483,6 +566,71 @@ mod tests {
         // A menu offers Share only for what can come.
         let rows = menu_rows(&state, &cx, &e.key);
         assert!(rows.iter().any(|r| r.0 == super::super::Menu::ShareTo));
+    }
+
+    /// Owner, 2026-12-23: a 3D capture taken on the PC and shared from it showed twice on the Mac, as shared and as the PC's.
+    #[test]
+    fn what_was_shared_from_another_device_is_one_tile() {
+        use orbiters_core::shares::{Item, Kind as Shared};
+        let holder = [4u8; 32];
+        let world = "wrld_11111111-1111-1111-1111-111111111111";
+        let tile = |n: u8, kind: Kind, name: &str, taken: u64| TileOut {
+            entry: orbiters_pictures::Entry { id: [n; 32], kind, name: name.into(), taken, world_id: world.into(), world_name: "Bay".into(), instance: None, people: vec!["Mika".into()], bytes: 10, dims: Some([1920, 1080]), duration_s: 0, thumb: None },
+            holders: vec![holder],
+            here: None,
+            kept: false,
+        };
+        let state_of = |tiles: Vec<TileOut>| {
+            let made = make((0, String::new(), 1, 0), tiles, Path::new("."), Some(&HashSet::new()));
+            State { tiles: made.tiles, entries: made.entries, ..Default::default() }
+        };
+        let shared = |id: u64, kind: Shared, key: &str, taken: u64| {
+            let mut item = Item { kind, id, mine: true, can_share: true, source_key: Some(key.into()), taken_at: Some(crate::controller::shares::iso(taken)), explicit: true, ..Default::default() };
+            item.world.id = world.into();
+            item.grants = vec![Default::default()];
+            crate::controller::shares::remote_entry(item)
+        };
+        let state = state_of(vec![
+            tile(1, Kind::Capture, "2026-12-16_02-10-00", 100),
+            tile(2, Kind::Capture, "2026-12-16_02-20-00", 700),
+            tile(3, Kind::Picture, "a.png", 900),
+            tile(4, Kind::Picture, "b.png", 950),
+            tile(5, Kind::Picture, "c.png", 950),
+        ]);
+        let mut entries = vec![
+            shared(1, Shared::Capture, "2026-12-16_02-10-00", 100),
+            shared(2, Shared::Picture, "a hash", 900),
+            // Two pictures of that second there: which one is meant cannot be known, so nothing is hidden.
+            shared(3, Shared::Picture, "another hash", 950),
+            shared(4, Shared::Capture, "only on Orbiters", 100),
+        ];
+        // Someone else's of the same name is theirs.
+        let mut other = shared(5, Shared::Capture, "2026-12-16_02-20-00", 700);
+        other.remote.as_mut().unwrap().mine = false;
+        entries.push(other);
+        let joined = state.join(&mut entries);
+        let keys: Vec<&str> = entries.iter().map(|e| e.key.as_str()).collect();
+        let (capture, picture) = (state.entries[0].key.clone(), state.entries[2].key.clone());
+        assert_eq!(joined, HashSet::from([capture.clone(), picture.clone()]));
+        assert_eq!((keys[0], keys[1]), (capture.as_str(), picture.as_str()));
+        assert!(entries[2..].iter().all(|e| !owns(&e.key)), "{keys:?}");
+        assert_eq!(entries[0].remote.as_ref().unwrap().id, 1);
+        assert!(entries[0].content.explicit, "what Orbiters says of it stays with it");
+        assert_eq!(entries[0].people, ["Mika"]);
+        assert!(!entries[0].is_picture() && entries[1].is_picture());
+
+        // Its one pill says both; its device away, the copy on Orbiters opens.
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        let mut state = state;
+        for (reach, taken) in [(Reach::Direct, true), (Reach::Offline, false)] {
+            snap.devices.pictures = Some(PicturesView { devices: vec![PictureDevice { key: hex(&holder), name: "Desk PC".into(), reach }], ..Default::default() });
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            let badge = with_sharing(state.caption(&cx, &capture).unwrap(), &entries[0]).badge.unwrap();
+            assert!(badge.contains("Desk PC") && badge.ends_with("Shared · 1"), "{badge}");
+            assert_eq!(state.clicked(&cx, &entries[0]), taken, "{reach:?}");
+        }
     }
 
     #[test]

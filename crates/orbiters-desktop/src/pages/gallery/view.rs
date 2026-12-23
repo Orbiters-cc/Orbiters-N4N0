@@ -126,6 +126,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                 entries.push(e);
             }
         }
+        // The member's other devices' pictures: theirs as much as this computer's (All and Mine).
+        let theirs = state.filter.own() && state.filter != Filter::Shared && !state.fixture_server_only;
+        let joined = if theirs { state.devices.join(&mut entries) } else { Default::default() };
         let find = orbiters_core::search::Query::new(&q);
         entries.retain(|e| {
             find.matches(&e.world_name)
@@ -138,9 +141,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                         .and_then(|s| s.to_str())
                         .is_some_and(|s| find.matches(s)))
         });
-        // The member's other devices' pictures: theirs as much as this computer's (All and Mine).
-        if state.filter.own() && state.filter != Filter::Shared && !state.fixture_server_only {
-            entries.extend(state.devices.entries(&find));
+        if theirs {
+            entries.extend(state.devices.entries(&find).into_iter().filter(|e| !joined.contains(&e.key)));
         }
         if state.filter.communities() {
             entries.extend(state.community.entries(&find));
@@ -383,7 +385,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                         });
                         let shown = if open_key.as_ref() == Some(&e.key) { 0.0 } else { state.community.card_shown(&e.key) };
                         let about = if assets::owns(&e.key) { state.assets.labels(e) } else { None };
-                        let elsewhere = if devices::owns(&e.key) { state.devices.caption(cx, &e.key) } else { None };
+                        let elsewhere = if devices::owns(&e.key) { state.devices.caption(cx, &e.key).map(|c| devices::with_sharing(c, e)) } else { None };
                         state.devices.drawn(&e.key);
                         let running = cx.snap.capture_shares.iter().filter(|j| j.key == e.key && j.outcome.is_none());
                         let (sharing, updating) = running.fold((false, false), |(s, u), j| (s || !j.update, u || j.update));
@@ -738,7 +740,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         // The items before and after it in the gallery: arrows and ←/→ go through them (not through the communities' and
         // the assets' pictures, which have a window of their own).
         // Nor through another device's picture not here yet: it opens only once fetched, from its card (review S05).
-        let own = |e: &&Entry| !crate::pages::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
+        let own = |e: &&Entry| !crate::pages::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none() && e.remote.is_none());
         let card = d.layers.card_key(&d.entry);
         d.device_location = state.devices.location(cx, card);
         if entries.get(state.dialog_at).is_none_or(|e| e.key != card) {
@@ -816,7 +818,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         state.video_viewer = Some(state.open_video(&ctx, next_video, false));
     }
     if let Some(mut v) = state.video_viewer.take() {
-        let own = |e: &&Entry| !crate::pages::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
+        let own = |e: &&Entry| !crate::pages::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none() && e.remote.is_none());
         let pos = entries.iter().position(|e| e.key == v.entry.key && own(&e));
         let before = pos.and_then(|i| entries[..i].iter().rev().find(own)).cloned();
         let after = pos.and_then(|i| entries[i + 1..].iter().find(own)).cloned();

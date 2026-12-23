@@ -76,7 +76,11 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
     let mut acts: Vec<(Menu, String, &'static str)> = vec![(Menu::Open, tr("Open").into(), icons::ARROWS_OUT)];
     // Another device's picture not here: open it (it comes first), keep it here, or stop it coming; nothing that needs its
     // bytes here before they are (sharing is offered once it is here, with the same steps as any picture of this computer).
-    if devices::owns(&e.key) && e.local.is_none() {
+    // One shared too has what its copy on Orbiters allows as well.
+    let away = devices::owns(&e.key) && e.local.is_none();
+    if away && e.remote.is_some() {
+        acts.extend(devices::menu_rows(devices, cx, &e.key).into_iter().filter(|r| !matches!(r.0, Menu::Open | Menu::ShareTo)));
+    } else if away {
         acts = devices::menu_rows(devices, cx, &e.key);
         if e.instance.is_some() {
             acts.push((Menu::Instance, tr("Instance…").into(), icons::INFO));
@@ -86,7 +90,7 @@ pub(super) fn menu_rows(ui: &Ui, resp: &egui::Response, e: &Entry, select: &crat
         }
         return acts.into_iter().map(|(menu, label, glyph)| (menu, label, glyph, None)).collect();
     }
-    if devices.kept(&e.key) == Some(false) {
+    if !away && devices.kept(&e.key) == Some(false) {
         acts.extend(devices::menu_rows(devices, cx, &e.key));
     }
     // Why the row at this place takes no press.
@@ -329,7 +333,7 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
         Menu::Open => *opened.clicked = Some((e, thumb)),
         Menu::KeepHere => state.devices.keep(cx, &e.key),
         // Another device's picture not here: fetched first, then its window opens on sharing (S05).
-        Menu::ShareTo | Menu::SharePublicly if devices::owns(&e.key) && e.local.is_none() => {
+        Menu::ShareTo | Menu::SharePublicly if devices::owns(&e.key) && e.local.is_none() && e.remote.is_none() => {
             state.devices.share(cx, &e);
         }
         Menu::StopFetch => state.devices.stop(cx, &e.key),

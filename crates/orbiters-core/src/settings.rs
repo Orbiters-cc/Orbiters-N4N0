@@ -2147,8 +2147,8 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(
             loaded,
-            Settings { usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, ..Default::default() },
-            "unreadable: the defaults for now, statistics and diagnostics reports off"
+            Settings { usage: UsageSettings { enabled: false, ..Default::default() }, diagnostics: DiagnosticsSettings { enabled: false, ..Default::default() }, devices: DevicesSettings { sync: false, ..Default::default() }, ..Default::default() },
+            "unreadable: the defaults for now, statistics, diagnostics reports and the sync of devices off"
         );
         let changed = Settings { dolly_streams: true, n4n0: N4n0Settings { wake_word: !N4n0Settings::default().wake_word, ..loaded.n4n0.clone() }, ..loaded };
         assert!(changed.save_to(&path).is_err(), "not written while it cannot be read");
@@ -2158,6 +2158,7 @@ mod tests {
         assert_eq!((after.picture_folders.clone(), after.storage_limit_gb), (real.picture_folders.clone(), 7.0), "the real settings kept");
         assert!(after.dolly_streams && after.n4n0.wake_word != N4n0Settings::default().wake_word, "and the change made meanwhile");
         assert!(after.usage.enabled, "the statistics off for that run only: the file's own choice kept");
+        assert!(after.devices.sync && !path.with_extension("device-sync-off").exists(), "the sync of devices off for that run only, no choice of the person written");
         std::fs::remove_dir_all(dir).ok();
     }
 

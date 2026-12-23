@@ -31,16 +31,16 @@ fn now() -> u64 {
 /// What is around a project that is only on another computer.
 fn away<'a>(cx: &'a Cx, device: &'a str) -> Around<'a> {
     let paused = cx.snap.devices.projects.as_ref().is_some_and(|p| p.error.is_some());
-    Around { device, this: &cx.snap.devices.this_id, here: false, twin: None, sibling: false, playing: cx.snap.vrchat.running, unity: false, paused }
+    Around { device, this: &cx.snap.devices.this_id, here: false, twin: None, sibling: false, later: false, playing: cx.snap.vrchat.running, unity: false, paused }
 }
 
 /// What `link` says in the panel and on the card of `project`, which is here.
 fn say(cx: &Cx, page: &PageState, link: &Link, project: &Path, unity: bool) -> Said {
-    words::said(&link.row, &linked(cx, page.elsewhere.name(&link.row.key.device), link, project, unity))
+    words::said(&link.row, &linked(cx, page.elsewhere.name(&link.row.key.device), link, project, unity, page.elsewhere.later.contains(&super::tag(&link.row.key))))
 }
 
-fn linked<'a>(cx: &'a Cx, device: &'a str, link: &Link, project: &'a Path, unity: bool) -> Around<'a> {
-    Around { here: true, twin: (link.kind == LinkKind::Twin).then_some(project), sibling: link.kind == LinkKind::Sibling, unity, ..away(cx, device) }
+fn linked<'a>(cx: &'a Cx, device: &'a str, link: &Link, project: &'a Path, unity: bool, later: bool) -> Around<'a> {
+    Around { here: true, later, twin: (link.kind == LinkKind::Twin).then_some(project), sibling: link.kind == LinkKind::Sibling, unity, ..away(cx, device) }
 }
 
 /// A card's or a panel's picture: the one the other computer sent, its kind's icon without one.
@@ -208,6 +208,11 @@ fn bar(p: &egui::Painter, id: Id, track: Rect, part: f32) {
     p.rect_filled(filled, theme::radius(track.height() * 0.5), theme::accent());
 }
 
+/// Kept the same, without a change that waits for a yes.
+fn same(row: &Row) -> bool {
+    super::follows(row) && !matches!(row.state, RowState::Confirm { .. })
+}
+
 /// What the card of a project that is here says of the other computers: where else it is, or what waits for the person.
 pub(in crate::pages::projects) fn mark(p: &egui::Painter, ui: &Ui, cx: &Cx, page: &PageState, project: &Path, picture: Rect) {
     // One that computer does not have any more says nothing on the card (its panel does).
@@ -222,9 +227,9 @@ pub(in crate::pages::projects) fn mark(p: &egui::Painter, ui: &Ui, cx: &Cx, page
     let (glyph, label, color) = match loudest {
         Some(said) if said.tone == Tone::Asks && versions.len() > 1 => (said.glyph, tr("Changed on several computers").to_string(), said.tone.color()),
         Some(said) if said.tone > Tone::Calm => (said.glyph, said.title, said.tone.color()),
-        _ if count > 1 && links().all(|l| super::follows(&l.row)) => (icons::DESKTOP, tr_n("Same as on {count} computer", "Same as on {count} computers", count as u64), theme::fg_2()),
+        _ if count > 1 && links().all(|l| same(&l.row)) => (icons::DESKTOP, tr_n("Same as on {count} computer", "Same as on {count} computers", count as u64), theme::fg_2()),
         _ if count > 1 => (icons::DESKTOP, tr_n("Also on {count} computer", "Also on {count} computers", count as u64), theme::fg_2()),
-        _ if super::follows(&first.row) => (icons::DESKTOP, tr!("Same as on {device}", device = name(first)), theme::fg_2()),
+        _ if same(&first.row) => (icons::DESKTOP, tr!("Same as on {device}", device = name(first)), theme::fg_2()),
         _ => (icons::DESKTOP, tr!("Also on {device}", device = name(first)), theme::fg_2()),
     };
     badge_within(p, ui, pos2(picture.left() + 12.0, picture.bottom() - 34.0), Some(glyph), &label, theme::black(0.6), color, false, picture.width() - 24.0);
@@ -242,6 +247,9 @@ fn press(ctx: &egui::Context, cx: &mut Cx, page: &mut PageState, row: &Row, act:
             }
         }
         Act::Folder(path) => reveal(ctx, page, path),
+        Act::Later => {
+            page.elsewhere.later.insert(super::tag(&row.key));
+        }
         _ => {
             let keys = if keys.is_empty() { std::slice::from_ref(&row.key) } else { keys };
             for command in keys.iter().filter_map(|key| act.command(key.clone())) {
@@ -309,7 +317,7 @@ fn buttons(ui: &mut Ui, page: &mut PageState, salt: &str, acts: &[Choice], first
 }
 
 /// A state's card in a panel: its title (with the switch when it has one), its sentence, how far it is, its actions.
-fn notice(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, salt: &str, row: &Arc<Row>, said: &Said, kept: Option<(String, Vec<Choice>)>) {
+fn notice(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, salt: &str, row: &Arc<Row>, said: &Said, kept: Vec<words::Kept>) {
     let ctx = ui.ctx().clone();
     let time = ctx.input(|i| i.time);
     let id = Id::unique(("project-elsewhere-notice", salt));
@@ -335,7 +343,7 @@ fn notice(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, salt: &str, row: &Arc<
         let (r, _) = cu.allocate_exact_size(vec2(cu.available_width(), 18.0), Sense::hover());
         widgets::text_truncated(cu.painter(), r.left_center(), Align2::LEFT_CENTER, &Txt::new(item.as_str(), 12.0).color(theme::fg_3()), r.width());
     }
-    if let Some(part) = said.bar {
+    if let Some(part) = said.bar.filter(|_| !said.switch) {
         let (r, _) = cu.allocate_exact_size(vec2(cu.available_width(), 6.0), Sense::hover());
         bar(cu.painter(), id.with("bar"), r, part);
         cu.add_space(2.0);
@@ -344,11 +352,26 @@ fn notice(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, salt: &str, row: &Arc<
     // Stopping and giving up are never the bright one, and of several versions none is.
     let quiet = said.acts.first().is_some_and(|c| matches!(c.act, Act::Stop | Act::Rescue) || !c.why.is_empty());
     let first = if quiet { Variant::Secondary } else { Variant::Primary };
-    let mut pressed = buttons(&mut cu, page, &format!("elsewhere-{salt}"), &said.acts, first, free);
-    if let Some((words, acts)) = kept.filter(|_| said.acts.is_empty()) {
-        para(&mut cu, body(words).color(theme::fg_3()));
-        pressed = pressed.or(buttons(&mut cu, page, &format!("elsewhere-{salt}-kept"), &acts, Variant::Secondary, free));
+    let mut pressed = None;
+    // The news first: above a question it is about.
+    for (i, kept) in kept.into_iter().enumerate() {
+        let salt = format!("elsewhere-{salt}-kept{i}");
+        if kept.closes {
+            let full = cu.available_width();
+            let galley = cu.painter().layout_job(body(kept.words).color(theme::fg_3()).job(full - 34.0));
+            let (r, _) = cu.allocate_exact_size(vec2(full, galley.size().y.max(24.0)), Sense::hover());
+            cu.painter().galley(r.min, galley, theme::fg());
+            let close = Rect::from_center_size(pos2(r.right() - 12.0, r.top() + 9.0), vec2(24.0, 24.0));
+            page.anchors.insert(format!("{salt}-close"), close);
+            if widgets::activated(&IconButton::new(icons::X, orbiters_i18n::mark("Close")).size(24.0, 12.0).id_salt((&salt, "close")).show_at(&mut cu, close)) {
+                pressed = pressed.or(Some(Choice { label: String::new(), glyph: icons::X, act: Act::Dismiss, why: String::new(), keys: vec![] }));
+            }
+        } else {
+            para(&mut cu, body(kept.words).color(theme::fg_3()));
+        }
+        pressed = pressed.or(buttons(&mut cu, page, &salt, &kept.acts, Variant::Secondary, free));
     }
+    pressed = pressed.or(buttons(&mut cu, page, &format!("elsewhere-{salt}"), &said.acts, first, free));
     if let Some(note) = &said.note {
         para(&mut cu, body(note.as_str()).color(theme::fg_3()));
     }
@@ -375,6 +398,10 @@ fn notice(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, salt: &str, row: &Arc<
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(super::ANSWER + 0.05));
         }
     }
+    // In the card's lower edge: an update that begins or ends moves nothing under it.
+    if let Some(part) = said.bar.filter(|_| said.switch) {
+        bar(ui.painter(), id.with("bar"), Rect::from_min_size(pos2(inner.left(), rect.bottom() - 10.0), vec2(inner.width(), 4.0)), part);
+    }
     ui.allocate_exact_size(vec2(w, h), Sense::hover());
     if let Some(choice) = pressed {
         press(&ctx, cx, page, row, choice.act, &choice.keys);
@@ -383,10 +410,11 @@ fn notice(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, salt: &str, row: &Arc<
 
 /// The lines of an ordinary panel about the other computers that have this project, one for each.
 pub(in crate::pages::projects) fn follow(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, project: &Project) {
-    if page.elsewhere.links(&project.path).is_empty() {
+    let now = ui.input(|i| i.time);
+    let links = page.elsewhere.lines(&project.path, page.switches, cx.visit, now);
+    if links.is_empty() {
         return;
     }
-    let links = page.elsewhere.links(&project.path).to_vec();
     let unity = page.session(&project.path).open();
     // One question for all the computers that ask it.
     let asking = |state: fn(&RowState) -> bool| links.iter().filter(|l| l.kind == LinkKind::Same && state(&l.row.state)).collect::<Vec<_>>();
@@ -396,7 +424,7 @@ pub(in crate::pages::projects) fn follow(ui: &mut Ui, cx: &mut Cx, page: &mut Pa
     let mut said: Vec<(&Link, Said)> = Vec::new();
     for link in &links {
         let device = page.elsewhere.name(&link.row.key.device);
-        let around = linked(cx, device, link, &project.path, unity);
+        let around = linked(cx, device, link, &project.path, unity, page.elsewhere.later.contains(&super::tag(&link.row.key)));
         let group = [&changed, &restored].into_iter().find(|g| g.len() > 1 && g.iter().any(|l| std::ptr::eq(*l, link)));
         let what = match group {
             Some(group) if !std::ptr::eq(group[0], link) => continue,
@@ -412,7 +440,15 @@ pub(in crate::pages::projects) fn follow(ui: &mut Ui, cx: &mut Cx, page: &mut Pa
         last.note = keeper;
     }
     for (i, (link, said)) in said.into_iter().enumerate() {
-        let kept = if link.kind == LinkKind::Same { words::kept(&link.row) } else { None };
+        let mut kept = Vec::new();
+        if link.kind == LinkKind::Same {
+            // Once for the project, whatever the number of computers.
+            if let Some(device) = link.row.choice_ended.as_ref().filter(|_| i == 0) {
+                kept.push(words::ended(page.elsewhere.name(device)));
+            }
+            // Below a question or a problem, only that.
+            kept.extend(words::kept(&link.row).filter(|_| said.acts.is_empty()));
+        }
         notice(ui, cx, page, &format!("follow-{i}"), &link.row, &said, kept);
     }
 }
@@ -519,7 +555,7 @@ fn contents(ui: &mut Ui, cx: &mut Cx, page: &mut PageState, remote: &Remote, she
     if !new {
         // The switch belongs to a project that is here.
         let said = Said { switch: false, ..said };
-        notice(ui, cx, page, "state", row, &said, None);
+        notice(ui, cx, page, "state", row, &said, vec![]);
     }
 }
 

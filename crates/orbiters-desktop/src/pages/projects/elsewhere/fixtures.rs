@@ -2,7 +2,7 @@
 //! for each state the panel and the cards can say.
 
 use super::super::state::{State as PageState, STAND_IN_PROJECTS};
-use orbiters_project_sync::{Exclusions, Key, Project as Row, Reason, Snapshot, State};
+use orbiters_project_sync::{Counts, Exclusions, Key, Project as Row, Reason, Snapshot, State};
 use orbiters_projects::discovery::{self, Kind};
 use std::path::PathBuf;
 
@@ -44,6 +44,12 @@ pub(crate) const SCENES: &[&str] = &[
     "projects-elsewhere-stuck",
     "projects-elsewhere-rescued",
     "projects-elsewhere-late",
+    "projects-elsewhere-later",
+    "projects-elsewhere-bringing",
+    "projects-elsewhere-asks-there",
+    "projects-elsewhere-package-there",
+    "projects-elsewhere-ended",
+    "projects-elsewhere-busy",
 ];
 
 /// The computers of the scenes: how the rows name them, and their names.
@@ -89,6 +95,11 @@ pub(super) fn row(id: &str, device: &str, name: &str) -> Row {
         destination: None,
         matching: vec![],
         paused_by: vec![],
+        requested: false,
+        waiting_for: None,
+        restore_on: None,
+        choice_ended: None,
+        question_revision: None,
         error_device: None,
         files: 48_210,
         required_bytes: Some(8_300_000_000),
@@ -101,6 +112,11 @@ pub(super) fn row(id: &str, device: &str, name: &str) -> Row {
         recovery_error: None,
         item: None,
     }
+}
+
+fn big() -> State {
+    let count = |removed, replaced, files| Counts { removed, replaced, files };
+    State::Confirm { revision: [7; 32], removed: 214, replaced: 1_082, files: 3_120, assets: count(12, 80, 1_900), settings: count(0, 4, 40), packages: count(202, 998, 1_180) }
 }
 
 /// What the other computers have in the scene `name`.
@@ -156,7 +172,13 @@ pub(crate) fn rows(name: &str) -> Snapshot {
             (main.state, main.following, main.conflict) = (State::Conflict, false, Some(at(BESIDE)));
             (main.conflict_reason, main.item) = (Some(Reason::PackageConflict), Some("com.sample.toolkit".into()));
         }
-        "big" => main.state = State::Confirm { revision: [7; 32], removed: 214, replaced: 1_082, files: 3_120 },
+        "later" => main.state = big(),
+        "bringing" => main.state = State::BringingBack { bytes: 6_100_000_000, total: 17_900_000_000 },
+        "asks-there" => (main.state, main.waiting_for, main.restore_on) = (State::Waiting, Some("desk".into()), Some("desk".into())),
+        "package-there" => (main.state, main.waiting_for, main.item, main.error_device) = (State::Error(Reason::PackageConflict), Some("desk".into()), Some("com.sample.toolkit".into()), Some("desk".into())),
+        "ended" => (main.state, main.following, main.conflict, main.choice_ended) = (State::Conflict, false, Some(at(BESIDE)), Some("desk".into())),
+        "busy" => (festival.state, festival.requested, festival.error_device) = (State::Error(Reason::UnityOpen), true, Some("desk".into())),
+        "big" => main.state = big(),
         "restored" => (main.state, main.following) = (State::RestoreChoice, false),
         "beside" => main.recovery_error = Some(Reason::SavedBeside),
         "kept" => main.can_bring_back = true,
@@ -189,7 +211,7 @@ pub(in crate::pages::projects) fn stage(page: &mut PageState, name: &str) {
         return;
     }
     let scene = name.trim_start_matches("projects-elsewhere").trim_start_matches('-');
-    if matches!(scene, "changed" | "changed-other" | "changed-three" | "package") {
+    if matches!(scene, "changed" | "changed-other" | "changed-three" | "package" | "ended") {
         if let Some(p) = page.scan.projects.get_mut(1) {
             (p.path, p.name) = (at(BESIDE), BESIDE.into());
         }
@@ -201,7 +223,11 @@ pub(in crate::pages::projects) fn stage(page: &mut PageState, name: &str) {
         "hidden" => page.show_hidden = true,
         // As they stand when they came while what is under the cards was being read.
         "late" => page.elsewhere.late = ["festival", "cabin"].map(String::from).into(),
-        "open" | "offline" | "no-room" | "no-size" | "copying" | "waiting" | "game" | "stopped" | "gone" | "failed" => page.elsewhere.selected = Some("festival".into()),
+        "open" | "offline" | "no-room" | "no-size" | "copying" | "waiting" | "game" | "stopped" | "gone" | "failed" | "busy" => page.elsewhere.selected = Some("festival".into()),
+        "later" => {
+            page.elsewhere.later.insert(("desk".into(), "main".into()));
+            page.selected = first;
+        }
         "changed-other" => page.selected = Some(at(BESIDE)),
         _ => page.selected = first,
     }

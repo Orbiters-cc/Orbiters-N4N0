@@ -5,7 +5,7 @@
 
 use egui::Color32;
 use orbiters_i18n::{mark, tr};
-use orbiters_project_sync::{Exclusions, Key, Project as Row, Reason, State};
+use orbiters_project_sync::{Counts, Exclusions, Key, Project as Row, Reason, State};
 use orbiters_ui::{format, icons, theme};
 use std::path::{Path, PathBuf};
 
@@ -45,6 +45,10 @@ pub(super) enum Act {
     TakeTheirs,
     KeepMine,
     Approve(orbiters_pictures::Id),
+    /// Puts a question off: nothing is sent, and nothing changes until it is answered.
+    Later,
+    /// Lasting news was read.
+    Dismiss,
     /// Turns following on.
     GoOn,
     /// The files of a change that never ends, in a folder the person can see.
@@ -72,7 +76,8 @@ impl Act {
             Self::GoOn => C::Follow(key, true),
             Self::Rescue => C::Rescue(key),
             Self::Reconnect(path) => C::Reconnect(key, path.clone()),
-            Self::Show(_) | Self::Folder(_) => return None,
+            Self::Dismiss => C::Dismiss(key),
+            Self::Later | Self::Show(_) | Self::Folder(_) => return None,
         })
     }
 }
@@ -110,6 +115,8 @@ pub(super) struct Around<'a> {
     pub unity: bool,
     /// How the rows name this computer.
     pub this: &'a str,
+    /// The person put this row's question off.
+    pub later: bool,
     /// The service cannot work on projects now (VRChat runs, or the other computers are not verified yet).
     pub paused: bool,
 }
@@ -149,9 +156,10 @@ fn percent(bytes: u64, total: u64) -> f32 {
 pub(super) fn said(row: &Row, a: &Around) -> Said {
     let device = a.device;
     let calm = |glyph, title: String, words: String| Said { tone: Tone::Calm, glyph, title, words, item: None, bar: None, acts: vec![], note: None, switch: true };
+    let stop = || choice(mark("Stop getting it"), icons::X, Act::Stop);
     let waits = |mut said: Said| {
         if !a.here {
-            said.acts = vec![choice(mark("Stop getting it"), icons::X, Act::Stop)];
+            said.acts = vec![stop()];
         }
         said
     };
@@ -180,11 +188,21 @@ pub(super) fn said(row: &Row, a: &Around) -> Said {
             } else if !row.online || a.paused {
                 tr!("{device} is offline. Changes go across once it's back.", device = device)
             } else {
-                String::new()
+                // Always a line under the title: what is under it stays in place when an update begins or ends.
+                tr("What you change on one goes to the other.").to_string()
             };
             calm(icons::CHECK_CIRCLE, title, words)
         }
         State::Following => calm(icons::DESKTOP, on(device, row.online), String::new()),
+        // Another pair of the same project, or the other computer, has a question open.
+        State::Waiting if row.restore_on.is_some() => {
+            if row.restore_on.as_deref() == Some(a.this) {
+                calm(icons::HOURGLASS_MEDIUM, tr("Waits for your answer").into(), tr("It goes on by itself once you have chosen here.").into())
+            } else {
+                elsewhere(device, tr!("Orbiters' own data there was put back from an older copy. Choose on {device} which version is current. It goes on by itself then.", device = device))
+            }
+        }
+        State::Waiting if a.here && row.waiting_for.is_some() => held().unwrap_or_else(|| calm(icons::HOURGLASS_MEDIUM, tr!("Waiting for {device}", device = device), tr("The version you chose comes from there. It goes on by itself.").into())),
         State::Waiting if a.here => held().unwrap_or_else(|| calm(icons::HOURGLASS_MEDIUM, tr!("Waiting for {device}", device = device), tr("It goes on by itself.").into())),
         State::Waiting => waits(held().unwrap_or_else(|| calm(icons::HOURGLASS_MEDIUM, tr("Getting ready…").into(), String::new()))),
         State::Copying { bytes, total } => {
@@ -200,6 +218,16 @@ pub(super) fn said(row: &Row, a: &Around) -> Said {
             }
         }
         State::Restoring => Said { tone: Tone::Working, ..calm(icons::DOWNLOAD_SIMPLE, tr("Checking its packages…").into(), String::new()) },
+        State::BringingBack { bytes, total } => {
+            let part = percent(*bytes, *total);
+            Said {
+                tone: Tone::Working,
+                title: if *total == 0 { tr("Getting ready…").into() } else { tr!("Bringing the earlier version back… {percent}%", percent = (part * 100.0).floor() as u32) },
+                words: if *total == 0 { tr("It comes beside this one, as a project of its own.").into() } else { tr!("{done} of {total}", done = format::bytes(*bytes as f64), total = format::bytes(*total as f64)) },
+                bar: Some(part),
+                ..calm(icons::CLOCK_COUNTER_CLOCKWISE, String::new(), String::new())
+            }
+        }
         // Turned off on the other computer: only that one turns it on again.
         State::Stopped if a.here && !row.paused_by.is_empty() && !row.paused_by.iter().any(|d| d == a.this) => Said {
             switch: false,
@@ -210,27 +238,48 @@ pub(super) fn said(row: &Row, a: &Around) -> Said {
             let words = if both { tr!("Each computer keeps its own changes. It is turned off on {device} too: both have to be turned on.", device = device) } else { tr("Each computer keeps its own changes.").to_string() };
             calm(icons::PAUSE, tr!("Not kept the same as on {device}", device = device), words)
         }
+        State::Stopped if !row.paused_by.is_empty() && !row.paused_by.iter().any(|d| d == a.this) => {
+            let (words, act) = if row.requested { (tr("It starts by itself once it is turned on there."), stop()) } else { (tr("If it doesn't start, turn it on there too."), choice(mark("Get it here"), icons::DOWNLOAD_SIMPLE, Act::Get)) };
+            Said { acts: vec![act], ..calm(icons::PAUSE, tr!("Turned off on {device}", device = device), words.into()) }
+        }
         State::Stopped => Said {
             acts: vec![choice(mark("Go on"), icons::PLAY, Act::Get)],
             ..calm(icons::PAUSE, tr("Stopped").into(), tr("What already came is kept, and it goes on from there.").into())
         },
         State::Conflict => conflict(&[(row, device)], a),
         State::RestoreChoice => restored(&[(row, device)], a),
-        State::Confirm { revision, removed, replaced, files } => Said {
-            tone: Tone::Asks,
-            glyph: icons::WARNING,
-            title: tr!("A big change from {device}", device = device),
-            words: tr!(
-                "Files it removes here: {removed}. Files it replaces: {replaced}. That is out of {files}, counting what came since yesterday. The old files are kept for about a week, so you can bring them back.",
-                removed = format::integer(f64::from(*removed)),
-                replaced = format::integer(f64::from(*replaced)),
-                files = format::integer(f64::from(*files))
-            ),
-            acts: vec![choice(mark("Make the change"), icons::CHECK_CIRCLE, Act::Approve(*revision)), choice(mark("Not now"), icons::PAUSE, Act::Stop)],
-            switch: false,
-            ..calm("", String::new(), String::new())
-        },
-        State::Error(reason) => error(*reason, row, a, &held),
+        State::Confirm { revision, removed, replaced, files, assets, settings, packages } => {
+            // What the person made first, the packages apart.
+            let own = Counts { removed: assets.removed + settings.removed, replaced: assets.replaced + settings.replaced, files: assets.files + settings.files };
+            let mut lines: Vec<String> = [
+                counted(|removed, replaced, files| tr!("Assets and settings: {removed} removed, {replaced} replaced, out of {files} files.", removed = removed, replaced = replaced, files = files), own),
+                counted(|removed, replaced, files| tr!("Packages: {removed} removed, {replaced} replaced, out of {files} files.", removed = removed, replaced = replaced, files = files), *packages),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if lines.is_empty() {
+                let all = Counts { removed: *removed, replaced: *replaced, files: *files };
+                lines.extend(counted(|removed, replaced, files| tr!("In all: {removed} removed, {replaced} replaced, out of {files} files.", removed = removed, replaced = replaced, files = files), all));
+            }
+            let make = choice(mark("Make the change"), icons::CHECK_CIRCLE, Act::Approve(*revision));
+            if a.later {
+                lines.push(tr("Nothing changes here until you say yes.").into());
+                return Said { acts: vec![make], ..calm(icons::HOURGLASS_MEDIUM, tr!("A big change from {device} waits", device = device), lines.join("\n")) };
+            }
+            lines.push(tr("This counts what came in the last day. The old files are kept for seven days, so you can bring them back.").into());
+            asks(tr!("A big change from {device}", device = device), lines.join("\n"), vec![make, choice(mark("Not now"), icons::CLOCK, Act::Later)])
+        }
+        State::Error(reason) => {
+            let mut said = error(*reason, row, a, &held);
+            said.item = item(row, a);
+            // Still trying, for a project that is not here: it can be given up.
+            if row.requested && (!a.here || a.twin.is_some()) && said.acts.len() < 2 && !said.acts.iter().any(|c| c.act == Act::Stop) {
+                said.acts.push(stop());
+            }
+            said.switch &= a.twin.is_none();
+            said
+        }
     }
 }
 
@@ -241,6 +290,17 @@ pub(super) fn on(device: &str, online: bool) -> String {
     } else {
         tr!("On {device} — offline", device = device)
     }
+}
+
+/// A question that is open on the other computer: it is answered there.
+fn elsewhere(device: &str, words: String) -> Said {
+    Said { switch: true, ..asks(tr!("{device} waits for your answer", device = device), words, vec![]) }
+}
+
+/// How much of `what` a change takes away, when it takes anything.
+fn counted(what: impl Fn(&str, &str, &str) -> String, c: Counts) -> Option<String> {
+    let n = |n: u32| format::integer(f64::from(n));
+    (c.removed > 0 || c.replaced > 0).then(|| what(&n(c.removed), &n(c.replaced), &n(c.files)))
 }
 
 fn asks(title: String, words: String, acts: Vec<Choice>) -> Said {
@@ -292,7 +352,7 @@ pub(super) fn conflict(rows: &[(&Row, &str)], a: &Around) -> Said {
         let why = if package {
             tr!("“{name}” is the one kept the same from then on. Yours stays here, as a project of its own.", name = name(path))
         } else {
-            tr!("“{name}” becomes like it. What that replaces is kept for about a week, so you can bring it back.", name = yours)
+            tr!("“{name}” becomes like it. What that replaces is kept, so you can bring it back.", name = yours)
         };
         acts.push(Choice { keys: vec![rows[0].0.key.clone()], ..explained(label, icons::DOWNLOAD_SIMPLE, Act::UseRemote, why) });
     }
@@ -312,7 +372,7 @@ pub(super) fn restored(rows: &[(&Row, &str)], _: &Around) -> Said {
         .iter()
         .map(|(row, device)| Choice {
             keys: vec![row.key.clone()],
-            ..explained(tr!("Use the one from {device}", device = device), icons::DOWNLOAD_SIMPLE, Act::TakeTheirs, tr("What it replaces here is kept for about a week, so you can bring it back.").into())
+            ..explained(tr!("Use the one from {device}", device = device), icons::DOWNLOAD_SIMPLE, Act::TakeTheirs, tr("What it replaces here is kept, so you can bring it back.").into())
         })
         .collect();
     acts.push(Choice { keys: vec![rows[0].0.key.clone()], ..explained(tr("Keep this one").into(), icons::DESKTOP, Act::KeepMine, tr("It goes to your other computers.").into()) });
@@ -395,27 +455,40 @@ fn error(reason: Reason, row: &Row, a: &Around, held: &dyn Fn() -> Option<Said>)
             vec![choice(mark("Put the files in a folder"), icons::FOLDER_OPEN, Act::Rescue)],
         ),
         Reason::UnsupportedVolume => wrong(tr("This disk can't keep it the same").into(), tr("Move the project to a disk of the APFS format on a Mac, or NTFS on Windows, then try again.").into()),
-        Reason::BackupFull => wrong(tr("Too many replaced files are kept").into(), tr("Orbiters keeps them about a week in case you want them back. Try again in a few days.").into()),
-        Reason::PackageConflict => said(
-            Tone::Asks,
-            icons::WARNING,
-            tr("A package was changed in one of the two").into(),
-            tr!("{device} put the two versions side by side. Choose there what to keep; this one stays as it is until you go on.", device = device),
-            vec![choice(mark("Go on"), icons::PLAY, Act::GoOn)],
-        ),
+        Reason::BackupFull => wrong(tr("Too many replaced files are kept").into(), tr("Each is kept for seven days, then makes room by itself. Those left aside when you chose between two versions stay.").into()),
+        // The question is on the other computer: "Go on" only undoes a stop made here.
+        Reason::PackageConflict if row.paused_by.iter().any(|d| d == a.this) => Said {
+            acts: vec![choice(mark("Go on"), icons::PLAY, Act::GoOn)],
+            switch: false,
+            ..elsewhere(device, tr!("A package was changed in one of the two, and {device} has both versions side by side. Choose there what to keep. “Go on” waits for that, then keeps the two the same again.", device = device))
+        },
+        Reason::PackageConflict => elsewhere(device, tr!("A package was changed in one of the two, and {device} has both versions side by side. Choose there what to keep. It goes on by itself then.", device = device)),
         Reason::SavedBeside => waits(tr("Something was saved during a change").into(), tr("It goes on by itself.").into()),
     }
 }
 
+/// News that stays under a state until it is read.
+pub(super) struct Kept {
+    pub words: String,
+    pub acts: Vec<Choice>,
+    /// It can be put away.
+    pub closes: bool,
+}
+
+/// A decision that did not take effect: the other computer's files or its place among the person's changed before it was done.
+pub(super) fn ended(device: &str) -> Kept {
+    Kept { words: tr!("Your last choice was not carried out: something changed on {device} first. If there is still a question here, answer it again.", device = device), acts: vec![], closes: true }
+}
+
 /// What was kept of this project's files, under what a panel says of its state: a save made during a change, an earlier version.
-pub(super) fn kept(row: &Row) -> Option<(String, Vec<Choice>)> {
+pub(super) fn kept(row: &Row) -> Option<Kept> {
     let bring = |label| choice(label, icons::CLOCK_COUNTER_CLOCKWISE, Act::BringBack);
     if row.recovery_error == Some(Reason::SavedBeside) {
         let mut acts: Vec<Choice> = row.destination.as_deref().and_then(Path::parent).map(|p| choice(mark("Open the folder"), icons::FOLDER_OPEN, Act::Folder(p.to_path_buf()))).into_iter().collect();
         if row.can_bring_back {
             acts.push(bring(mark("Bring back the earlier version")));
         }
-        return Some((tr("What you saved during a change is in a folder beside this one, with “saved” in its name.").into(), acts));
+        return Some(Kept { words: tr("What you saved during a change is in a folder beside this one, with “saved” in its name.").into(), acts, closes: true });
     }
     if let Some(path) = &row.recovered {
         let name = file_name(path);
@@ -428,7 +501,7 @@ pub(super) fn kept(row: &Row) -> Option<(String, Vec<Choice>)> {
         if row.can_bring_back {
             acts.push(bring(mark("Bring back an older one")));
         }
-        return Some((words, acts));
+        return Some(Kept { words, acts, closes: true });
     }
     if !row.can_bring_back {
         return None;
@@ -437,9 +510,9 @@ pub(super) fn kept(row: &Row) -> Option<(String, Vec<Choice>)> {
         Some(Reason::NoSpace) => tr("Not enough space to bring the earlier version back."),
         Some(Reason::UnityOpen) => tr("Close Unity to bring the earlier version back."),
         Some(_) => tr("The earlier version could not be brought back this time."),
-        None => tr("The version from before the last change is kept for a while."),
+        None => tr("The version from before the last change is kept."),
     };
-    Some((words.into(), vec![bring(mark("Bring it back"))]))
+    Some(Kept { words: words.into(), acts: vec![bring(mark("Bring it back"))], closes: row.recovery_error.is_some() })
 }
 
 /// Why a project cannot be got here now, when it cannot. The service looks again before it starts.

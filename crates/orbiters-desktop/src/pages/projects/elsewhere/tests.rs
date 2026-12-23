@@ -3,7 +3,7 @@ use super::words::{self, Act, Around, Said, Tone};
 use super::*;
 use crate::state::Snapshot as AppState;
 use egui::{pos2, vec2, Event, PointerButton, RawInput, Rect};
-use orbiters_project_sync::Exclusions;
+use orbiters_project_sync::{Counts, Exclusions};
 
 thread_local! {
     /// What the presses of this thread's test sent to the service.
@@ -88,7 +88,12 @@ fn what_arrives_comes_after_what_is_there() {
 }
 
 fn around(device: &str, here: bool) -> Around<'_> {
-    Around { device, this: "this", here, twin: None, sibling: false, playing: false, unity: false, paused: false }
+    Around { device, this: "this", here, twin: None, sibling: false, later: false, playing: false, unity: false, paused: false }
+}
+
+fn confirm() -> RowState {
+    let count = |removed, replaced, files| Counts { removed, replaced, files };
+    RowState::Confirm { revision: [3; 32], removed: 30, replaced: 4, files: 60, assets: count(3, 1, 20), settings: count(1, 0, 4), packages: count(26, 3, 36) }
 }
 
 fn every_state() -> Vec<RowState> {
@@ -101,7 +106,9 @@ fn every_state() -> Vec<RowState> {
         RowState::Stopped,
         RowState::Conflict,
         RowState::RestoreChoice,
-        RowState::Confirm { revision: [3; 32], removed: 30, replaced: 4, files: 60 },
+        confirm(),
+        RowState::BringingBack { bytes: 0, total: 0 },
+        RowState::BringingBack { bytes: 1, total: 4 },
     ];
     use Reason::*;
     states.extend(
@@ -127,7 +134,8 @@ fn every_state_has_a_way_on() {
             assert!(!said.title.is_empty() && said.acts.len() <= most, "{state:?} {said:?}");
             assert!(!said.title.contains('{') && !said.words.contains('{'), "{said:?}");
             if said.tone == Tone::Asks {
-                assert!(!said.acts.is_empty(), "{state:?} asks and offers nothing");
+                // (or it is asked on the other computer, which it names)
+                assert!(!said.acts.is_empty() || said.words.contains("Desk PC") && said.words.contains("by itself"), "{state:?} asks and offers nothing");
             }
             if said.tone == Tone::Wrong {
                 assert!(!said.acts.is_empty() || said.words.contains("by itself"), "{state:?} {said:?}");
@@ -150,9 +158,45 @@ fn the_answers_are_the_right_commands() {
     let key = || Key { device: "desk".into(), id: "p".into() };
     assert_eq!(acts(RowState::Conflict), [Command::UseLocal(key()), Command::UseRemote(key()), Command::KeepBoth(key())]);
     assert_eq!(acts(RowState::RestoreChoice), [Command::TakeCurrent(key()), Command::PublishRestored(key())]);
-    assert_eq!(acts(RowState::Confirm { revision: [3; 32], removed: 1, replaced: 1, files: 2 }), [Command::Approve(key(), [3; 32]), Command::Stop(key())]);
+    assert_eq!(acts(confirm()), [Command::Approve(key(), [3; 32])], "\"Not now\" sends nothing");
     assert_eq!(acts(RowState::Error(Reason::Recovery)), [Command::Rescue(key())]);
     assert_eq!(acts(RowState::Error(Reason::Restore)), [Command::Get(key())]);
+}
+
+/// The person's own files are said before the packages, and only what a change takes away.
+#[test]
+fn a_big_change_says_assets_first_and_packages_apart() {
+    let said = |state| words::said(&Row { state, destination: Some("/P/Mine".into()), ..row("p", "desk", "Mine") }, &around("Desk PC", true)).words;
+    let both = said(confirm());
+    assert!(both.starts_with("Assets and settings: 4 removed, 1 replaced, out of 24 files.\nPackages: 26 removed, 3 replaced, out of 36 files.\n"), "{both}");
+    let RowState::Confirm { revision, removed, replaced, files, packages, .. } = confirm() else { unreachable!() };
+    let only = said(RowState::Confirm { revision, removed, replaced, files, assets: Counts::default(), settings: Counts::default(), packages });
+    assert!(only.starts_with("Packages: "), "{only}");
+}
+
+/// What is still tried for a project that is not here can be stopped, whatever stands in its way.
+#[test]
+fn a_waiting_error_can_be_stopped() {
+    for reason in [Reason::UnityOpen, Reason::Busy, Reason::Changed, Reason::Offline, Reason::NoSpace, Reason::Invalid] {
+        let row = Row { state: RowState::Error(reason), requested: true, ..row("p", "desk", "Mine") };
+        assert!(words::said(&row, &around("Desk PC", false)).acts.iter().any(|c| c.act == Act::Stop), "{reason:?}");
+        let here = Row { destination: Some("/P/Mine".into()), ..row };
+        assert!(!words::said(&here, &around("Desk PC", true)).acts.iter().any(|c| c.act == Act::Stop), "{reason:?}: here, the switch does it");
+    }
+}
+
+/// Of several computers, one that is on and has the project comes before one that was stopped or failed; the one it was asked
+/// from stays while it is tried.
+#[test]
+fn a_stopped_or_failed_computer_comes_after_one_that_has_it() {
+    let first = |a: Row| merge(&snapshot(vec![Row { modified: 99, ..a }, row("p", "laptop", "Mine")], &[]), &[], "this", &[]).remote[0].row.key.device.clone();
+    for state in [RowState::Stopped, RowState::Error(Reason::Invalid), RowState::Error(Reason::Missing), RowState::Error(Reason::NoSpace)] {
+        assert_eq!(first(Row { state: state.clone(), requested: true, ..row("p", "desk", "Mine") }), "laptop", "{state:?}");
+    }
+    assert_eq!(first(Row { online: false, ..row("p", "desk", "Mine") }), "laptop");
+    for state in [RowState::Waiting, RowState::Error(Reason::UnityOpen), RowState::Error(Reason::Busy)] {
+        assert_eq!(first(Row { state: state.clone(), requested: true, ..row("p", "desk", "Mine") }), "desk", "{state:?}");
+    }
 }
 
 /// Get it here is off, with why, without a known size, a known free space, or enough of it.
@@ -401,4 +445,59 @@ fn every_scene_draws() {
         h.size = vec2(1040.0, 700.0);
         h.frames(30);
     }
+}
+
+/// "Not now" only puts the question off: nothing is sent, following stays on, and it can still be answered.
+#[test]
+fn not_now_puts_a_big_change_off() {
+    let mut h = Harness::new("projects-elsewhere-big");
+    h.press("elsewhere-follow-0-1");
+    assert!(sent().is_empty());
+    h.frames(30);
+    assert!(h.has("elsewhere-follow-0-switch"));
+    h.press("elsewhere-follow-0-0");
+    assert!(matches!(&sent()[..], [Command::Approve(..)]));
+    // A later change asks again.
+    let main = |h: &mut Harness, state| h.snap.devices.projects.as_mut().unwrap().projects[0].state = state;
+    main(&mut h, RowState::Following);
+    h.frames(5);
+    assert!(h.state.elsewhere.later.is_empty());
+}
+
+/// Lasting news has a close of its own.
+#[test]
+fn news_is_put_away() {
+    for name in ["beside", "brought-back", "rescued", "ended"] {
+        let mut h = Harness::new(&format!("projects-elsewhere-{name}"));
+        h.size = vec2(1280.0, 1400.0);
+        h.frames(30);
+        h.press("elsewhere-follow-0-kept0-close");
+        assert_eq!(sent(), [Command::Dismiss(Key { device: "desk".into(), id: "main".into() })], "{name}");
+    }
+}
+
+/// A line that comes while the project's panel is open waits for its next opening, and an update that begins changes no height.
+#[test]
+fn an_open_panel_does_not_move() {
+    let mut h = Harness::new("projects-elsewhere-same");
+    let height = |h: &Harness| h.state.anchors["elsewhere-follow-0"].height();
+    let before = height(&h);
+    let all = h.snap.devices.projects.clone();
+    h.snap.devices.projects.as_mut().unwrap().projects[0].state = RowState::Copying { bytes: 1, total: 4 };
+    h.frames(30);
+    assert_eq!(height(&h), before);
+    h.snap.devices.projects = None;
+    h.frames(60);
+    h.state.anchors.clear();
+    h.snap.devices.projects = all;
+    h.frames(60);
+    assert!(!h.has("elsewhere-follow-0"));
+    let path = h.state.selected.clone().unwrap();
+    let other = h.state.scan.projects[1].path.clone();
+    let ctx = h.ctx.clone();
+    h.state.open(&ctx, other);
+    h.frames(5);
+    h.state.open(&ctx, path);
+    h.frames(5);
+    assert!(h.has("elsewhere-follow-0"));
 }

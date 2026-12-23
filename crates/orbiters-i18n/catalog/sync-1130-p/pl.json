@@ -23,5 +23,7 @@
   "Photos, 3D captures and videos from your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "Zdjęcia, przechwycenia 3D i filmy z innych urządzeń trafiają tutaj, do Dokumenty › Orbiters › From my devices, prosto z nich i nigdy przez Orbiters. Nic tu nie znika, gdy zostanie usunięte tam. Zaczyna się tylko wtedy, gdy wszystko zmieści się na tym komputerze.",
   "Temporary video in the N4N0 cache": "Tymczasowy film w pamięci podręcznej N4N0",
   "Saved in Documents › Orbiters › From my devices": "Zapisano w Dokumenty › Orbiters › From my devices",
-  "History from {apps}": "Historia z {apps}"
+  "History from {apps}": "Historia z {apps}",
+  "{count} on other devices": "{count} na innych urządzeniach",
+  "To connect on this network, allow Orbiters - N4N0 in System Settings › Privacy & Security › Local Network.": "Aby połączyć się w tej sieci, zezwól aplikacji Orbiters - N4N0 na dostęp w Ustawieniach systemowych › Prywatność i ochrona › Sieć lokalna."
 }

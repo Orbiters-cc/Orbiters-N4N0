@@ -14,6 +14,7 @@ pub enum LinkLine {
     NotPossible,
     /// That device's firewall lets nothing in: it calls when it needs to (on this device's own row: this one).
     CallsOutOnly,
+    LocalDenied,
 }
 
 impl LinkLine {
@@ -22,6 +23,7 @@ impl LinkLine {
             LinkLine::Lan => tr("Direct connection: on your network"),
             LinkLine::Internet => tr("Direct connection: over the internet"),
             LinkLine::NotPossible => tr("Direct connection: not possible right now"),
+            LinkLine::LocalDenied => tr("To connect on this network, allow Orbiters - N4N0 in System Settings › Privacy & Security › Local Network."),
             LinkLine::CallsOutOnly => tr("Direct connection: this device can only call out"),
         }
         .to_string()

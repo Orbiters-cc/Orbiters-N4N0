@@ -93,6 +93,9 @@ pub enum Bind {
     /// Loopback only: tests, and a process told not to listen on the network (`ORBITERS_NO_NETWORK_LISTENING`): no
     /// firewall prompt, nothing found beyond this computer.
     Loopback,
+    /// The two-process harness can exclude IPv6 on both ends.
+    #[doc(hidden)]
+    LoopbackV4ForTests,
     /// No IP socket at all, only relays: a test's way to have a connection that can never be direct.
     #[doc(hidden)]
     RelayOnlyForTests,
@@ -460,12 +463,14 @@ impl Link {
         if config.bind == Bind::RelayOnlyForTests {
             builder = builder.clear_ip_transports();
         }
-        if config.bind == Bind::Loopback {
+        if matches!(config.bind, Bind::Loopback | Bind::LoopbackV4ForTests) {
             builder = builder
                 .clear_ip_transports()
                 .bind_addr((Ipv4Addr::LOCALHOST, 0))
-                .map_err(|e| LinkError::Start(e.to_string()))?
-                .bind_addr((Ipv6Addr::LOCALHOST, 0))
+                .map_err(|e| LinkError::Start(e.to_string()))?;
+        }
+        if config.bind == Bind::Loopback {
+            builder = builder.bind_addr((Ipv6Addr::LOCALHOST, 0))
                 .map_err(|e| LinkError::Start(e.to_string()))?;
         }
         // The relays this device uses, and the only ones it accepts in another device's record.

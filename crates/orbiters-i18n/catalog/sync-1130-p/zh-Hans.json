@@ -23,5 +23,7 @@
   "Photos, 3D captures and videos from your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "你其他设备上的照片、3D 捕捉和视频会来到这里：文档 › Orbiters › From my devices，直接从那些设备传来，绝不经过 Orbiters。在那边删除时，这里不会删除。只有全部都能放进这台电脑时才会开始。",
   "Temporary video in the N4N0 cache": "N4N0 缓存中的临时视频",
   "Saved in Documents › Orbiters › From my devices": "已保存到 文档 › Orbiters › From my devices",
-  "History from {apps}": "来自 {apps} 的历史"
+  "History from {apps}": "来自 {apps} 的历史",
+  "{count} on other devices": "其他设备上有 {count} 项",
+  "To connect on this network, allow Orbiters - N4N0 in System Settings › Privacy & Security › Local Network.": "如需通过此网络连接，请在“系统设置 › 隐私与安全性 › 本地网络”中允许 Orbiters - N4N0 访问。"
 }

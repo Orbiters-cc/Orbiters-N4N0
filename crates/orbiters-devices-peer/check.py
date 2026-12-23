@@ -28,7 +28,7 @@ def start(name):
     (folder/'media').mkdir(parents=True,exist_ok=True)
     children[name] = subprocess.Popen([binary,'run','--dir',folder,'--store','file',
         '--name',name,'--env','development','--member','713','--server',url,
-        '--token-file',root/'token','--link','--bind','loopback','--lan','off',
+        '--token-file',root/'token','--link','--bind',('loopback4' if os.getenv('N4N0_TEST_IPV4_ONLY') else 'loopback'),'--lan','off',
         '--pictures',folder/'media','--app-thumbs','--history','usr_fixture'],env=env,stdout=subprocess.DEVNULL)
 
 def ctl(name,*args):
@@ -74,6 +74,17 @@ try:
     start('Laptop')
     wait_for('both control folders ready',lambda:all((root/n/'ctl').is_dir() for n in ('Desk','Laptop')))
     wait_for('automatic membership and direct link',lambda: any('direct' in (d['path'] or '') for d in ctl('Laptop','devices')['devices']))
+    # The peer timestamps its events. Polling the control socket would round
+    # a fast connection up to the interval between two checks.
+    def connected(name):
+        lines = (root/name/'events.jsonl').read_text().splitlines(keepends=True)
+        return any('link-status' in line and 'direct (' in line and line.endswith('\n') for line in lines)
+    wait_for('direct status on both peers',lambda:all(connected(n) for n in ('Desk','Laptop')))
+    for name in ('Desk','Laptop'):
+        events = [json.loads(line) for line in (root/name/'events.jsonl').read_text().splitlines(keepends=True) if line.endswith('\n')]
+        joined = next(e['at'] for e in events if e['event']=='link' and e.get('running'))
+        direct = next(e['at'] for e in events if e['event']=='link-status' and any(v.startswith('direct') for v in e['peers'].values()))
+        print(name, 'link start to first direct status (ms)', direct-joined, flush=True)
     wait_for('all three media kinds indexed',lambda:ctl('Laptop','pictures')['others']==3)
     tiles=ctl('Laptop','pictures')['tiles']
     for tile in tiles:

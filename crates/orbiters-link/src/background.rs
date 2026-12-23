@@ -10,6 +10,7 @@ use tokio::sync::watch;
 pub struct Background {
     runtime: Option<tokio::runtime::Runtime>,
     link: Option<Link>,
+    reaching: std::sync::Mutex<std::collections::HashMap<DeviceId, tokio::task::JoinHandle<()>>>,
 }
 
 /// A new device key's secret (from the system's random source): what the device list (stream F) makes once per install.
@@ -45,7 +46,7 @@ impl Background {
             .build()
             .map_err(|e| LinkError::Start(e.to_string()))?;
         let link = runtime.block_on(Link::start(config, peers, signalling, source, cost, handlers))?;
-        Ok(Background { runtime: Some(runtime), link: Some(link) })
+        Ok(Background { runtime: Some(runtime), link: Some(link), reaching: Default::default() })
     }
 
     fn link(&self) -> &Link {
@@ -91,6 +92,57 @@ impl Background {
         self.block_on(|l| l.signalling_changed());
     }
 
+    /// Start on admission, restart on a fresh publication and stop on removal.
+    /// No server turn is needed to retry or notice a dropped connection.
+    pub fn maintain_peers(&self, before: &[(DeviceId, Vec<u8>, u64)], after: &[(DeviceId, Vec<u8>, u64)]) {
+        let ids = self.link().inner.peers.approved();
+        let mut reaching = crate::locked(&self.reaching);
+        reaching.retain(|peer, task| {
+            let was = before.iter().find(|r| r.0 == *peer);
+            let now = after.iter().find(|r| r.0 == *peer);
+            let keep = ids.contains(peer) && was == now && !task.is_finished();
+            if !keep {
+                task.abort();
+            }
+            keep
+        });
+        for peer in ids.into_iter().filter(|id| *id != self.id()) {
+            reaching.entry(peer).or_insert_with(|| self.maintain(peer));
+        }
+    }
+
+    /// One dial loop per approved peer. A new address replaces the loop,
+    /// never an established connection. Waiting for the RPC connection itself
+    /// to close also works when a separate blob connection stays open.
+    fn maintain(&self, peer: DeviceId) -> tokio::task::JoinHandle<()> {
+        let inner = self.link().inner.clone();
+        self.runtime.as_ref().expect("a running link").spawn(async move {
+            let mut misses = 0u32;
+            while inner.approved(&peer) {
+                let dial = inner.connection(peer, crate::wire::ALPN_RPC);
+                let result = if misses < 2 && !inner.status.borrow().outbound_only_peers.contains(&peer) {
+                    tokio::time::timeout(Duration::from_secs(5), dial).await.unwrap_or(Err(LinkError::Timeout))
+                } else {
+                    dial.await
+                };
+                match result {
+                    Ok(conn) => {
+                        misses = 0;
+                        conn.closed().await;
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    Err(LinkError::NotApproved | LinkError::Stopped) => break,
+                    Err(_) => {
+                        inner.unreachable(peer);
+                        let delay = (2u64 << misses.min(8)).min(300);
+                        misses = misses.saturating_add(1);
+                        tokio::time::sleep(Duration::from_secs(delay)).await;
+                    }
+                }
+            }
+        })
+    }
+
     /// See [`Link::reach_all`].
     pub fn reach_all(&self, again: Duration) {
         let _guard = self.runtime.as_ref().map(|r| r.enter());
@@ -128,6 +180,9 @@ impl Background {
 
 impl Drop for Background {
     fn drop(&mut self) {
+        for (_, dial) in crate::locked(&self.reaching).drain() {
+            dial.abort();
+        }
         if let (Some(runtime), Some(link)) = (self.runtime.as_ref(), self.link.take()) {
             // Closing politely tells the other devices at once; never more than two seconds of an app's quit.
             runtime.block_on(async {

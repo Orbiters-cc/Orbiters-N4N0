@@ -932,10 +932,11 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 30] = [
+const DEPENDENT: [&str; 31] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
+    "appearance.speed",
     "appearance.filter",
     "appearance.filter-opacity",
     "appearance.blur",
@@ -997,6 +998,14 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
                 ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with an animated background")),
                 // Batch 1232: a video of one's own moves, by the same rules.
                 ("one's own video", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.mp4".into()), None),
+            ],
+        ),
+        (
+            "appearance.speed",
+            vec![
+                ("one's own video", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.mp4".into()), None),
+                ("one's own picture", |h| (h.snap.settings.appearance.background, h.snap.settings.appearance.picture) = (Background::Picture, "0123456789abcdef.jpg".into()), Some("Shown with a video of your own as the background")),
+                ("a scene", |h| h.snap.settings.appearance.background = Background::WoolStitches, Some("Shown with a video of your own as the background")),
             ],
         ),
         (

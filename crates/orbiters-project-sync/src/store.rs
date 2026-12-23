@@ -24,6 +24,14 @@ pub struct Card {
     #[serde(default)]
     pub version: Version,
     #[serde(default)]
+    pub restored: bool,
+    #[serde(default)]
+    pub keeps: bool,
+    #[serde(default)]
+    pub allocation: Vec<u64>,
+    #[serde(default)]
+    pub files: u32,
+    #[serde(default)]
     pub holders: Vec<String>,
     #[serde(default)]
     pub excluded: Exclusions,
@@ -37,6 +45,8 @@ impl Card {
             && self.unity.len() <= 80
             && self.cover.len() <= 16384
             && self.item.as_ref().is_none_or(|s| s.len() <= 512)
+            && (self.allocation.is_empty() || self.allocation.len() == 13 && self.allocation.iter().all(|n| *n <= 3 * MAX_BYTES))
+            && (self.error.is_some() || self.files <= self.count)
             && self.holders.len() <= 256
             && self.holders.iter().all(|id| URL_SAFE_NO_PAD.decode(id).is_ok_and(|v| v.len() == 32))
             && self.version.0.len() <= 256
@@ -58,6 +68,8 @@ pub struct Folder {
     pub registered: bool,
     #[serde(default)]
     pub outside: bool,
+    #[serde(default = "fresh")]
+    pub incarnation: String,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Pair {
@@ -69,6 +81,22 @@ pub struct Pair {
     pub restored: bool,
     #[serde(default)]
     pub take: Option<Version>,
+    #[serde(default)]
+    pub resolve: Option<Version>,
+    #[serde(default)]
+    pub conflict_version: Option<Version>,
+    #[serde(default)]
+    pub required: Option<u64>,
+    #[serde(default)]
+    pub free: Option<u64>,
+    #[serde(default)]
+    pub resolving_base: Option<Id>,
+    #[serde(default)]
+    pub saved: Vec<String>,
+    #[serde(default)]
+    pub saved_pending: bool,
+    #[serde(default)]
+    pub reconnect: Option<PathBuf>,
     #[serde(default)]
     pub confirm: Option<State>,
     #[serde(default)]
@@ -92,6 +120,8 @@ pub struct Pair {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Partial {
+    #[serde(default)]
+    pub uuid: Option<String>,
     pub revision: Id,
     pub path: PathBuf,
     pub folder: owned::FileId,
@@ -110,6 +140,25 @@ pub struct Book {
     pub parent: BTreeMap<String, String>,
     #[serde(default)]
     pub issued: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub highest: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub siblings: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    pub changes: BTreeMap<String, Changes>,
+}
+pub fn sibling(id: &str, rev: Id) -> String {
+    format!("{id}.{}", hex(&rev))
+}
+#[derive(Default, Serialize, Deserialize, Clone)]
+pub struct Changes {
+    pub elapsed: u64,
+    pub removed: usize,
+    pub replaced: usize,
+    pub work_removed: usize,
+    pub work_replaced: usize,
+    #[serde(default)]
+    pub packages: usize,
 }
 impl Key {
     pub(crate) fn tag(&self) -> String {
@@ -120,7 +169,7 @@ impl Book {
     pub fn cards(&self, device: &str) -> Vec<Card> {
         self.local
             .values()
-            .filter(|l| l.registered && !self.pending.contains_key(&l.card.id))
+            .filter(|l| l.registered || self.pending.contains_key(&l.card.id))
             .map(|l| {
                 let mut c = l.card.clone();
                 c.holders = self.issued.get(&c.id).cloned().unwrap_or_default();
@@ -134,6 +183,17 @@ impl Book {
                         c.error = Some(Reason::PackageConflict);
                         c.item = p.package_conflict.clone();
                     }
+                }
+                c.restored = self.pairs.iter().any(|(tag, p)| tag.ends_with(&c.id) && p.restored);
+                if let Some(parent) = self.parent.get(&c.id) {
+                    if !c.holders.contains(parent) && c.holders.len() < 256 {
+                        c.holders.push(parent.clone());
+                    }
+                }
+                if self.pending.contains_key(&c.id) {
+                    c.error = Some(Reason::Recovery);
+                    c.bytes = None;
+                    c.stopped = false;
                 }
                 c
             })
@@ -178,7 +238,19 @@ impl Store {
         }
         #[cfg(test)]
         self.written.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(windows))]
         fsx::write_atomic(&self.root.join(name), &data)?;
+        #[cfg(windows)]
+        {
+            use std::io::Write;
+            fs::create_dir_all(&self.root)?;
+            let temp = self.root.join(fresh());
+            let mut output = fs::File::create_new(&temp)?;
+            output.write_all(&data)?;
+            output.sync_all()?;
+            drop(output);
+            journal::move_windows(&temp, &self.root.join(name), true)?;
+        }
         sync_dir(&self.root)
     }
     fn bytes(&self, name: &str) -> Result<Vec<u8>> {
@@ -209,6 +281,8 @@ impl Store {
             #[cfg(not(test))]
             if pending && !capsule.try_exists()? {
                 orbiters_core::sealed::write(&capsule, &self.key, RECOVERY).map_err(|_| Reason::Disk)?;
+                #[cfg(windows)]
+                fs::OpenOptions::new().write(true).open(&capsule)?.sync_all()?;
             }
             self.raw("book", &bytes)?;
             #[cfg(not(test))]
@@ -264,12 +338,23 @@ impl Store {
         }
         // No changes to the advertised header until both sets of immutable
         // pages and both indices are durable.
-        folder.outside = set.iter().any(|s| s.made.is_some() || !s.entry.dir && !s.path.starts_with(&folder.path));
+        let library = folder.path.join("Library");
+        folder.outside = set.iter().any(|s| s.made.is_none() && !s.entry.dir && (!s.path.starts_with(&folder.path) || s.path.starts_with(&library)));
         folder.cache = cache;
         folder.count = set.len() as u32;
         let card = &mut folder.card;
         card.revision = revision;
         card.count = folder.count;
+        let mut need = size::Need::default();
+        for src in set {
+            if src.entry.dir {
+                need.folder()
+            } else {
+                need.file(src.entry.file.size)
+            }
+        }
+        card.files = need.files as u32;
+        card.allocation = (0..13).map(|i| need.room(512 << i)).collect();
         card.modified = set.iter().map(|s| s.modified()).max().unwrap_or_default();
         card.bytes = Some(set.iter().map(|s| s.entry.file.size).sum());
         card.error = None;
@@ -349,7 +434,12 @@ pub fn recover_at_start(root: &Path) -> Result<()> {
         return Err(Reason::Link);
     }
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("worker.lock"))?;
-    lock.lock()?;
+    match lock.try_lock() {
+        Ok(()) => (),
+        // The account worker owning this lock replays before its next turn.
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+    }
     if !capsule.try_exists()? {
         return Ok(());
     }
@@ -362,12 +452,20 @@ impl Store {
         if let Some(job) = b.journal.take() {
             b.pending.insert(job.key.id.clone(), job);
         }
-        for (id, job) in b.pending.clone() {
+        for (id, mut job) in b.pending.clone() {
+            if let Err(e) = job.locate() {
+                b.pairs.entry(job.key.tag()).or_default().issue = Some(e);
+                continue;
+            }
+            if let Some(f) = b.local.get_mut(&id).filter(|_| job.old.is_some()) {
+                f.path = job.dest.clone();
+                f.identity = owned::id_of(&job.dest)?;
+            }
+            b.pending.insert(id.clone(), job.clone());
             if job.old.is_some() && job.untouched() {
                 b.pending.remove(&id);
-                if let Some(old) = &job.old {
-                    let _ = journal::discard(&old.path, old.identity);
-                }
+                self.save(&b)?;
+                job.discard_unused();
                 continue;
             }
             let result = job.apply(
@@ -390,10 +488,13 @@ impl Store {
                     let pair = b.pairs.entry(job.key.tag()).or_default();
                     pair.issue = Some(e);
                     if e == Reason::SavedBeside {
-                        pair.stopped = true;
+                        pair.saved_pending = true;
+                        pair.recovery_error = Some(e);
                     }
                     if job.untouched() {
                         b.pending.remove(&id);
+                        self.save(&b)?;
+                        job.discard_unused();
                     }
                 }
             }
@@ -417,6 +518,22 @@ impl Version {
     pub fn includes(&self, other: &Self) -> bool {
         other.0.iter().all(|(id, n)| self.at(id) >= *n)
     }
+    pub fn join(&mut self, other: &Self) {
+        for (device, n) in &other.0 {
+            self.0.insert(device.clone(), self.at(device).max(*n));
+        }
+    }
+    /// A device may Get an older copy after deleting its own. Its new
+    /// counter must not imply it has seen its previous incarnation's work.
+    /// A second component per incarnation records that causal dependency.
+    pub fn issue(&mut self, device: String, highest: &mut u64, incarnation: &str) -> Result<()> {
+        let marker = URL_SAFE_NO_PAD.encode(blake3::hash(format!("{device}.{incarnation}").as_bytes()).as_bytes());
+        self.0.insert(device.clone(), self.at(&device).max(*highest));
+        self.edit(device.clone())?;
+        *highest = self.at(&device);
+        self.0.insert(marker, *highest);
+        Ok(())
+    }
     pub fn edit(&mut self, id: String) -> Result<()> {
         let next = self.at(&id).checked_add(1).filter(|n| *n < u64::MAX).ok_or(Reason::TooLarge)?;
         self.0.insert(id, next);
@@ -431,14 +548,87 @@ impl Pair {
 }
 
 impl Book {
-    /// An owner uses only receipts written by its own serving handler.
-    /// Copies can also meet sibling copies named by their direct source.
+    /// Trust starts with a local Get or a Get served here. Only those
+    /// already in the group can introduce the next member. A stranger's
+    /// claim about its own membership is never sufficient.
     pub fn allows(&self, k: &Key) -> bool {
-        if self.issued.get(&k.id).is_some_and(|v| v.contains(&k.device)) {
-            return true;
+        let mut known = HashSet::new();
+        let mut todo: Vec<_> = self.parent.get(&k.id).into_iter().chain(self.issued.get(&k.id).into_iter().flatten()).collect();
+        while let Some(d) = todo.pop() {
+            if d == &k.device {
+                return true;
+            }
+            if !known.insert(d) {
+                continue;
+            }
+            if let Some(c) = self.remote.get(d).and_then(|list| list.iter().find(|c| c.id == k.id)) {
+                todo.extend(&c.holders);
+            }
         }
-        self.parent.get(&k.id).is_some_and(|owner| {
-            owner == &k.device || self.remote.get(owner).is_some_and(|list| list.iter().any(|c| c.id == k.id && c.holders.contains(&k.device)))
-        })
+        false
     }
+
+    pub fn matches(&self, c: &Card) -> Vec<PathBuf> {
+        if self.local.contains_key(&c.id) || c.error.is_some() {
+            return Vec::new();
+        }
+        self.local
+            .iter()
+            .filter(|(id, f)| {
+                f.registered
+                    && f.card.error.is_none()
+                    && f.card.revision == c.revision
+                    && !self.parent.contains_key(*id)
+                    && !self.pending.contains_key(*id)
+                    && !self.issued.contains_key(*id)
+            })
+            .map(|(_, f)| f.path.clone())
+            .collect()
+    }
+}
+
+// Forget destroys the device key. Retain only enough authenticated local
+// information to expire its private directories after observed running time.
+#[cfg(not(test))]
+const RETIRED: &[u8] = b"Orbiters retired project sets v1";
+
+#[cfg(not(test))]
+pub fn retire(root: &Path, key: Id) -> Result<()> {
+    if !root.join("book").try_exists()? {
+        return Ok(());
+    }
+    if root.ancestors().any(fsx::is_link) {
+        return Err(Reason::Link);
+    }
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("worker.lock"))?;
+    lock.lock()?;
+    let b = Store::at(root.into(), key).load()?;
+    let sets: Vec<_> = b.pairs.into_values().flat_map(|p| p.backups).map(|v| (v.path, v.uuid, v.identity, 0u64)).collect();
+    if !sets.is_empty() {
+        orbiters_core::sealed::write(&root.join("retired"), &sets, RETIRED).map_err(|_| Reason::Disk)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+pub fn age_retired(root: &Path, by: Duration) -> Result<()> {
+    let file = root.join("retired");
+    if !file.try_exists()? {
+        return Ok(());
+    }
+    if file.ancestors().any(fsx::is_link) {
+        return Err(Reason::Link);
+    }
+    let mut sets: Vec<(PathBuf, Option<String>, owned::FileId, u64)> =
+        orbiters_core::sealed::read_authenticated(&file, RETIRED).map_err(|_| Reason::Recovery)?;
+    sets.retain_mut(|(path, uuid, id, age)| {
+        *age = age.saturating_add(by.as_secs());
+        *age < 7 * 86400 || journal::mounted(path, uuid, *id).and_then(|id| journal::discard(path, id)).is_err()
+    });
+    if sets.is_empty() {
+        fs::remove_file(file)?;
+    } else {
+        orbiters_core::sealed::write(&file, &sets, RETIRED).map_err(|_| Reason::Disk)?;
+    }
+    Ok(())
 }

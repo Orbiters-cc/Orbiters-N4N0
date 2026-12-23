@@ -25,10 +25,14 @@ pub enum Command {
     Stop(Key),
     Follow(Key, bool),
     KeepBoth(Key),
+    UseLocal(Key),
+    UseRemote(Key),
     BringBack(Key),
     TakeCurrent(Key),
     PublishRestored(Key),
     Approve(Key, Id),
+    Rescue(Key),
+    Reconnect(Key, PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,10 +60,14 @@ pub enum Reason {
     PackageConflict,
     Busy,
     SavedBeside,
+    UnsupportedVolume,
 }
 type Result<T> = std::result::Result<T, Reason>;
 impl From<std::io::Error> for Reason {
     fn from(e: std::io::Error) -> Self {
+        if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) {
+            return Self::Busy;
+        }
         if e.kind() == std::io::ErrorKind::StorageFull {
             Self::NoSpace
         } else {
@@ -111,6 +119,12 @@ pub struct Project {
     pub following: bool,
     pub state: State,
     pub destination: Option<PathBuf>,
+    pub matching: Vec<PathBuf>,
+    pub paused_by: Vec<String>,
+    pub error_device: Option<String>,
+    pub files: u32,
+    pub required_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
     pub conflict: Option<PathBuf>,
     pub conflict_reason: Option<Reason>,
     pub can_bring_back: bool,
@@ -127,6 +141,8 @@ pub struct Snapshot {
     pub gallery_generation: u64,
     /// Project id to device ids known to hold a copy, including this device.
     pub holders: BTreeMap<String, Vec<String>>,
+    pub local: BTreeMap<String, PathBuf>,
+    pub keepers: BTreeMap<String, String>,
 }
 
 pub struct Local {
@@ -139,6 +155,8 @@ pub struct Host {
     pub data: PathBuf,
     pub destination: PathBuf,
     pub key: [u8; 32],
+    pub age_retired: Arc<dyn Fn(Duration) + Send + Sync>,
+    pub keeps: Arc<dyn Fn(&Path, bool) -> bool + Send + Sync>,
     pub list: Arc<dyn Fn() -> Vec<Local> + Send + Sync>,
     pub register: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
     pub restore: Arc<dyn Fn(&Path, owned::FileId) -> bool + Send + Sync>,
@@ -195,6 +213,6 @@ fn fresh() -> String {
 
 pub use scan::{stamp as file_stamp, Stamp as FileStamp};
 #[cfg(not(test))]
-pub use store::recover_at_start;
+pub use store::{age_retired, recover_at_start, retire};
 
 pub use templates::Exclusions;

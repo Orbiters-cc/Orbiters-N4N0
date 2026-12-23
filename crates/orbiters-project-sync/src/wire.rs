@@ -70,6 +70,9 @@ impl Exchange {
                 let end = (start + 32).min(cards.len());
                 for card in &mut cards[start..end] {
                     let path = data.published.locked().local.get(&card.id).map(|l| l.path.clone()).ok_or(Reason::Changed)?;
+                    if card.error == Some(Reason::Recovery) {
+                        continue;
+                    }
                     if let Err(e) = scan::closed(&path) {
                         card.error = Some(e);
                         card.bytes = None;
@@ -85,7 +88,13 @@ impl Exchange {
                 encode(&Listing { generation: current, cards: cards[start..end].to_vec(), more: end < cards.len() })?
             }
             Ask::Get(ref id, rev, _) | Ask::Got(ref id, rev) | Ask::Manifest(ref id, rev, _) | Ask::Bytes(ref id, rev, _) | Ask::Unchanged(ref id, rev, _) => {
-                let folder = data.published.locked().local.get(id).cloned().ok_or(Reason::Missing)?;
+                let folder = {
+                    let book = data.published.locked();
+                    if book.pending.contains_key(id) || book.pairs.iter().any(|(t, p)| t.ends_with(id) && p.restored) {
+                        return Err(Reason::Recovery);
+                    }
+                    book.local.get(id).cloned().ok_or(Reason::Missing)?
+                };
                 if !folder.registered || folder.card.error.is_some() || folder.card.revision != rev || !owned::is_same(&folder.path, folder.identity) {
                     return Err(Reason::Changed);
                 }

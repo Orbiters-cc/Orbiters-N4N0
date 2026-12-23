@@ -215,6 +215,7 @@ pub(super) enum Msg {
 
 struct Handle {
     tx: mpsc::Sender<Msg>,
+    projects: orbiters_project_sync::Exchange,
     generation: u64,
     account: String,
     /// The identity epoch it was selected for (B1: taken with the credential, never read again later).
@@ -747,6 +748,9 @@ impl Actor {
                 share.attach(direct.background(), direct.watch(), direct.relays_off());
                 self.share = Some(share.clone());
                 let mut rt = self.ctl.devices.locked();
+                if let Some(h) = rt.actor.as_mut().filter(|h| h.generation == self.generation) {
+                    h.projects = direct.projects.clone();
+                }
                 let before = rt.actor.as_ref().is_some_and(|h| h.generation == self.generation).then(|| rt.share.replace(share)).flatten();
                 drop(rt);
                 // One left by this actor before a restart ends outside the lock (retired first).
@@ -1459,6 +1463,19 @@ impl Actor {
             }
         }
         *self.seen.locked() = None;
+        #[cfg(not(test))]
+        {
+            if let Some(link) = &self.direct {
+                link.projects.stop();
+            }
+            let root = orbiters_core::paths::local_data_root().join("link").join(self.engine.id().to_string()).join("projects");
+            let key = orbiters_pictures::at_rest_key(&self.engine.key().to_bytes());
+            let _ = std::thread::Builder::new().name("retire-projects".into()).spawn(move || {
+                if let Err(cause) = orbiters_project_sync::retire(&root, key) {
+                    orbiters_core::log_warn!("devices: project retention pending ({cause})", cause = cause); // i18n: not shown (diagnostic)
+                }
+            });
+        }
         let key = DeviceKey::generate();
         self.link = (self.make_link)(&DeviceKey::from_bytes(&key.to_bytes()));
         self.intents.locked().clear();
@@ -1971,6 +1988,13 @@ impl Controller {
         !rt.stop && rt.actor.as_ref().is_some_and(|h| h.generation == generation)
     }
 
+    /// Ask in the service before sending a project to the automatic updater.
+    /// A manual package plan only takes the project's package lock.
+    pub(crate) fn may_update_packages(&self, path: &std::path::Path) -> bool {
+        let projects = self.devices.locked().actor.as_ref().map(|h| h.projects.clone());
+        projects.is_none_or(|exchange| exchange.may_update_packages(path))
+    }
+
     /// The Orbiters account (environment and member) signed in now, as the devices' files name it.
     pub(super) fn devices_account(&self) -> Option<String> {
         account_of(&self.view()).map(|(a, _)| a)
@@ -2018,7 +2042,7 @@ impl Controller {
         let (generation, previous) = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { tx: tx.clone(), generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), tx: tx.clone(), generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
             rt.known_watches = None;
             (rt.generation, rt.retiring.take())
         };
@@ -2493,7 +2517,7 @@ impl Controller {
         let generation = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { tx, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), tx, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
             rt.offered = Some((account.clone(), true, super::unix_ms()));
             rt.known_watches = Some(watch_map(&self.view().friend_watch.watches));
             rt.generation

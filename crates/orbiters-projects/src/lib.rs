@@ -26,6 +26,7 @@ pub mod network;
 mod no_write_tests;
 pub mod own;
 pub mod owned;
+pub mod package_lock;
 pub mod photoshoot;
 pub mod preview;
 mod programs;

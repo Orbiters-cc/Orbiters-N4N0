@@ -69,6 +69,8 @@ pub(crate) fn host(root: PathBuf, list: Arc<Mutex<Vec<PathBuf>>>, fail: Arc<Atom
     let dest = root.join("projects");
     fs::create_dir_all(&dest).unwrap();
     Host {
+        age_retired: Arc::new(|_| ()),
+        keeps: Arc::new(|_, _| false),
         data: root.join("data"),
         destination: dest,
         key: [42; 32],
@@ -266,6 +268,10 @@ pub(crate) fn mock_card() -> Card {
         common: None,
         stopped: false,
         version: Default::default(),
+        restored: false,
+        keeps: false,
+        allocation: vec![],
+        files: 0,
         holders: vec![],
         excluded: Default::default(),
     }
@@ -384,6 +390,7 @@ fn interrupted_journal_recovers_after_each_rename() {
             cache: String::new(),
             count: 0,
             outside: false,
+            incarnation: fresh(),
             registered: true,
         };
         fs::write(dest.join("Assets/scene.meta"), "old meta").unwrap();
@@ -397,7 +404,13 @@ fn interrupted_journal_recovers_after_each_rename() {
         let before = scan::read(&dest, None, &|| false).unwrap();
         let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
         let diff = journal::Difference::between(&before, &after);
-        let partial = Partial { base: Some(folder.card.revision), revision: digest(&after), folder: owned::id_of(&stage).unwrap(), path: stage };
+        let partial = Partial {
+            uuid: scan::volume(&stage),
+            base: Some(folder.card.revision),
+            revision: digest(&after),
+            folder: owned::id_of(&stage).unwrap(),
+            path: stage,
+        };
         let job = journal::Job::update(key.clone(), &folder, &partial, &before, &after, &diff).unwrap();
         let steps = job.steps();
         assert!(steps >= 10);
@@ -907,12 +920,19 @@ fn late_edit_rolls_back_even_after_a_kill_during_undo() {
             cache: String::new(),
             count: 0,
             outside: false,
+            incarnation: fresh(),
             registered: true,
         };
         let before = scan::read(&dest, None, &|| false).unwrap();
         let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
         let diff = journal::Difference::between(&before, &after);
-        let partial = Partial { base: Some(folder.card.revision), revision: digest(&after), folder: owned::id_of(&stage).unwrap(), path: stage };
+        let partial = Partial {
+            uuid: scan::volume(&stage),
+            base: Some(folder.card.revision),
+            revision: digest(&after),
+            folder: owned::id_of(&stage).unwrap(),
+            path: stage,
+        };
         let job = journal::Job::update(key, &folder, &partial, &before, &after, &diff).unwrap();
         let step = if cut == 0 { 0 } else { job.steps() * 2 - 2 + cut };
         store.save(&Book { journal: Some(job), ..Default::default() }).unwrap();

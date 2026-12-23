@@ -174,6 +174,10 @@ fn r05_ide_save_during_apply() {
         common: None,
         stopped: false,
         version: Default::default(),
+        restored: false,
+        keeps: false,
+        allocation: vec![],
+        files: 0,
         holders: vec![],
         excluded: Default::default(),
     };
@@ -186,12 +190,13 @@ fn r05_ide_save_during_apply() {
         cache: String::new(),
         count: 0,
         outside: false,
+        incarnation: fresh(),
         registered: true,
     };
     let before = scan::read(&dest, None, &|| false).unwrap();
     let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
     let diff = journal::Difference::between(&before, &after);
-    let part = Partial { base: None, revision: digest(&after), folder: owned::id_of(&stage).unwrap(), path: stage };
+    let part = Partial { uuid: scan::volume(&stage), base: None, revision: digest(&after), folder: owned::id_of(&stage).unwrap(), path: stage };
     let mut job = journal::Job::update(key, &folder, &part, &before, &after, &diff).unwrap();
     // After a.cs is installed, an IDE saves b.cs just as its old name leaves.
     let d = dest.clone();
@@ -379,7 +384,8 @@ fn r11_partial_removed() {
     let tag = k.tag();
     let stage = journal::private_dir(&t.n[1].sv.host.destination).unwrap();
     let rev = t.n[0].b.local[&t.id].card.revision;
-    t.n[1].b.pairs.entry(tag).or_default().partial = Some(Partial { revision: rev, folder: owned::id_of(&stage).unwrap(), path: stage.clone(), base: None });
+    t.n[1].b.pairs.entry(tag).or_default().partial =
+        Some(Partial { uuid: scan::volume(&stage), revision: rev, folder: owned::id_of(&stage).unwrap(), path: stage.clone(), base: None });
     fs::remove_dir_all(&stage).unwrap();
     for _ in 0..2 {
         t.n[1].ex.command(Command::Get(k.clone()));
@@ -810,12 +816,13 @@ fn disk_error_after_every_move_restores_the_original() {
             cache: String::new(),
             count: 0,
             outside: false,
+            incarnation: fresh(),
             registered: true,
         };
         let before = scan::read(&dest, None, &|| false).unwrap();
         let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
         let diff = journal::Difference::between(&before, &after);
-        let part = Partial { revision: digest(&after), path: stage.clone(), folder: owned::id_of(&stage).unwrap(), base: None };
+        let part = Partial { uuid: scan::volume(&stage), revision: digest(&after), path: stage.clone(), folder: owned::id_of(&stage).unwrap(), base: None };
         let job = journal::Job::update(key, &folder, &part, &before, &after, &diff).unwrap();
         let mut rolling = false;
         assert_eq!(
@@ -874,3 +881,6 @@ fn bring_back_error_keeps_later_commands_and_ages_only_older_sets() {
     assert!(!old[0].path.exists());
     assert!(old[1].path.exists());
 }
+
+#[path = "second.rs"]
+mod second;

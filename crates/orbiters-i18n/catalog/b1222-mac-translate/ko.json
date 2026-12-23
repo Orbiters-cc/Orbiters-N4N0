@@ -1,0 +1,7 @@
+{
+  "Reads the text VRChat's window shows, a few times a second. Off, nothing of it runs.": "VRChat 창에 보이는 글자를 1초에 몇 번씩 읽어요. 끄면 아무것도 실행되지 않아요.",
+  "The recording starts as soon as translations show over VRChat.": "VRChat 위에 번역이 표시되는 대로 녹화가 시작돼요.",
+  "In VRChat: All tools, Translation.": "VRChat에서: 모든 도구, 번역.",
+  "macOS gives no picture of VRChat's window: see Orbiters' Settings, Translation.": "macOS가 VRChat 창의 화면을 주지 않아요: Orbiters 설정의 번역을 보세요.",
+  "macOS does not let Orbiters - N4N0 see VRChat's window, so nothing in it can be read. Allow it, switch Orbiters - N4N0 on in System Settings if macOS opens it, then quit and reopen Orbiters - N4N0.": "macOS가 Orbiters - N4N0에게 VRChat 창을 보여 주지 않아서 아무것도 읽을 수 없어요. 허용하고, macOS가 시스템 설정을 열면 Orbiters - N4N0를 켠 다음 Orbiters - N4N0를 종료하고 다시 여세요."
+}

@@ -884,3 +884,6 @@ fn bring_back_error_keeps_later_commands_and_ages_only_older_sets() {
 
 #[path = "second.rs"]
 mod second;
+
+#[path = "third.rs"]
+mod third;

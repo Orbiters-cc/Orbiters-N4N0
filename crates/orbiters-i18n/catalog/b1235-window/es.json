@@ -1,0 +1,22 @@
+{
+  "Keep up to date": "Mantener al día",
+  "Package updates install by themselves while the project is closed in Unity. A new major version and the VRChat SDK are left to you.": "Las actualizaciones de paquetes se instalan solas mientras el proyecto está cerrado en Unity. Una nueva versión mayor y el SDK de VRChat los decides tú.",
+  "Every project's package updates install by themselves while it is closed in Unity. New major versions and the VRChat SDK are left to you. Each project has its own switch too, in its Packages.": "Las actualizaciones de paquetes de cada proyecto se instalan solas mientras está cerrado en Unity. Las nuevas versiones mayores y el SDK de VRChat los decides tú. Cada proyecto tiene también su propio interruptor, en sus Paquetes.",
+  "On for every project. Press to turn it off everywhere.": "Activado para todos los proyectos. Pulsa para desactivarlo en todos.",
+  "Updated {when}: {packages}": "Actualizado {when}: {packages}",
+  "Not updated {when} ({packages}): {why}": "Sin actualizar {when} ({packages}): {why}",
+  "The project is open in Unity: its packages were not changed.": "El proyecto está abierto en Unity: sus paquetes no se han cambiado.",
+  "a major version, left to you": "una versión mayor, la decides tú",
+  "and {count} more project": "y {count} proyecto más",
+  "and {count} more projects": "y {count} proyectos más",
+  "Updated by itself. {projects}": "Actualizado automáticamente. {projects}",
+  "{project} could not be updated by itself: {why}": "No se pudo actualizar {project} automáticamente: {why}",
+  "Unity projects updated": "Proyectos de Unity actualizados",
+  "Unity project not updated": "Proyecto de Unity sin actualizar",
+  "Video speed": "Velocidad del vídeo",
+  "From a quarter of its speed to twice as fast. Changes as it plays.": "De un cuarto de su velocidad al doble. Cambia mientras se reproduce.",
+  "Shown with a video of your own as the background": "Se muestra cuando un vídeo tuyo es el fondo",
+  "slow motion fast faster slower rate wallpaper video background": "cámara lenta rápido más lento velocidad fondo de pantalla vídeo",
+  "A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound while this window is in front and in use, and stands still at its last picture otherwise. With Best look it plays behind the pages around VRChat's menus too.": "Se guarda una copia en la carpeta de Orbiters, así que se queda aunque muevas el archivo. Se reproduce sin sonido mientras esta ventana está delante y en uso, y si no se queda en su última imagen. Con Mejor aspecto también se reproduce detrás de las páginas alrededor de los menús de VRChat.",
+  "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "Optimizado es tan nítido y fluido como Normal, y usa la menor memoria y potencia gráfica: un fondo liso, sin desenfoque ni sombras. Normal mantiene el aspecto habitual. Mejor aspecto reproduce el fondo, también un vídeo tuyo, y esmerila las barras."
+}

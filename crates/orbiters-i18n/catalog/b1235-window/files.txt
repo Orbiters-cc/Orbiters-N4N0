@@ -1,0 +1,5 @@
+# The files this area covers: every text in them is wrapped and translated (tests/coverage.rs). Batch 1235: projects kept up to date
+# by themselves, the speed of a video background.
+crates/orbiters-desktop/src/pages/projects/kept.rs
+crates/orbiters-desktop/src/controller/kept_projects.rs
+crates/orbiters-projects/src/keep.rs

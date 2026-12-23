@@ -45,6 +45,24 @@ impl State {
                 }
             }
         }
+        // Kept up to date by themselves: every project but one, and what was done in the one shown (`kept`).
+        if name == "projects-update-all-kept" || name.starts_with("projects-updates-kept") {
+            let paths: Vec<std::path::PathBuf> = self.scan.projects.iter().filter(|p| p.registered).map(|p| p.path.clone()).collect();
+            self.refresh_updates.set_fixture_packages(paths);
+            self.kept.choices.set_all(true);
+            let failed = name == "projects-updates-kept-failed";
+            let moved = |name: &str, from: &str, to: &str| orbiters_projects::keep::Moved { name: name.into(), from: from.into(), to: to.into() };
+            self.kept.done.projects.insert(
+                orbiters_projects::discovery::key(&first),
+                orbiters_projects::keep::Done {
+                    path: first.clone(),
+                    name: "Alpha".into(), // i18n: not shown (a sample project)
+                    at: 1_766_500_000,
+                    moved: vec![moved("Modular Avatar", "1.13.0", "1.13.2"), moved("Orbiters Toolkit", "0.4.9", "0.4.10")], // i18n: not shown (sample packages)
+                    failed: failed.then(|| orbiters_i18n::tr("Nothing was changed: the project's packages are as they were").to_string()),
+                },
+            );
+        }
         if name.starts_with("projects-updates") || name.starts_with("projects-update-all") || name.starts_with("projects-updating-all") || name == "projects-card-updating-one" || name.starts_with("projects-missing") || name.starts_with("projects-conflict") {
             // The package set of Enzo's screenshot: Orbiters' tools a patch behind, the SDK held by the tools pinning it.
             for (n, installed, versions) in [

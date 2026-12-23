@@ -71,7 +71,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         scenarios.push(scene(name, Page::Home, snap));
     }
 
-    for name in ["projects-update-all", "projects-updating-all"] {
+    for name in ["projects-update-all", "projects-updating-all", "projects-update-all-kept", "projects-updates-kept", "projects-updates-kept-failed"] {
         scenarios.push(scene(name, Page::Projects, base.clone()));
     }
 }

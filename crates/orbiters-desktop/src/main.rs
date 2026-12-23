@@ -297,6 +297,7 @@ fn main() -> anyhow::Result<()> {
         Some("--world-sequence") => overlay::worlds::sequence::run(&args[1..]),
         Some("--n4n0-menu-strings") => overlay::menu_pages::run_strings(&args[1..]),
         Some("--prepare-upload") => upload_prep::run(&args[1..]),
+        Some("--keep-projects") => controller::kept_projects::run(),
         #[cfg(windows)]
         Some("--eye-picture") => overlay::eye_picture::run(&args[1..]),
         #[cfg(windows)]

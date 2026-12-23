@@ -407,6 +407,7 @@ fn r12_git_package_and_unitys_lock() {
         t.n[0].round().unwrap();
     }
     assert!(t.n[1].b.local[&t.id].card.error.is_none());
+    fs::write(copy.join("Packages/manifest.json"), br#"{"dependencies":{"com.example.git":"file:com.example.git"},"round":2}"#).unwrap();
     set(&copy, "after opening");
     let path = copy.join("Packages/packages-lock.json");
     let mut lock: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -415,6 +416,9 @@ fn r12_git_package_and_unitys_lock() {
     t.n[1].round().unwrap();
     t.n[0].round().unwrap();
     assert_eq!(scene(&t.src), "after opening");
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(t.src.join("Packages/manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["dependencies"]["com.example.git"], "https://unavailable.invalid/x.git");
+    assert_eq!(manifest["round"], 2);
     assert!(fs::read_to_string(t.src.join("Packages/packages-lock.json")).unwrap().contains("abc123"));
 }
 #[test]

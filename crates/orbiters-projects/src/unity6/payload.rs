@@ -1002,27 +1002,48 @@ mod tests;
 /// already installed. Use that representation on the wire and retain the
 /// complete original Git or registry record in the local sealed cache.
 fn portable_lock(scan: &mut Scan) -> anyhow::Result<()> {
-    let path=Path::new("Packages/packages-lock.json");
-    let Some(bytes)=scan.read(path)? else {return Ok(())};
-    let mut lock:serde_json::Value=serde_json::from_slice(without_bom(&bytes))?;
-    let mut changed=false;
-    for (name,dep) in lock["dependencies"].as_object_mut().into_iter().flatten() {
-        if !matches!(dep["source"].as_str(),Some("git"|"registry"|"embedded")) {continue;}
-        let folder=Path::new("Packages").join(name);
-        if !scan.out.items.contains_key(&folder) {continue}
-        if name.contains(['/', '\\', ':']) || !names(scan,&folder,name) {
+    let path = Path::new("Packages/packages-lock.json");
+    let Some(bytes) = scan.read(path)? else { return Ok(()) };
+    let mut lock: serde_json::Value = serde_json::from_slice(without_bom(&bytes))?;
+    let Some(bytes) = scan.read(Path::new(MANIFEST))? else { return Ok(()) };
+    let mut manifest: serde_json::Value = serde_json::from_slice(without_bom(&bytes))?;
+    let mut changed = false;
+    let mut direct = false;
+    for (name, dep) in lock["dependencies"].as_object_mut().into_iter().flatten() {
+        if !matches!(dep["source"].as_str(), Some("git" | "registry" | "embedded")) {
+            continue;
+        }
+        let folder = Path::new("Packages").join(name);
+        if !scan.out.items.contains_key(&folder) {
+            continue;
+        }
+        if name.contains(['/', '\\', ':']) || !names(scan, &folder, name) {
             scan.out.problems.push(name.clone());
             continue;
         }
-        *dep=serde_json::json!({"source":"embedded","version":entry_for(&folder),"depth":0,
-            "dependencies":dep.get("dependencies").cloned().unwrap_or_else(||serde_json::json!({}))});
-        changed=true;
+        let uri = entry_for(&folder);
+        if let Some(value) = manifest.get_mut("dependencies").and_then(|d| d.get_mut(name)) {
+            if value.as_str().is_some_and(|s| !s.starts_with("file:") || s == uri) {
+                *value = uri.clone().into();
+                direct = true;
+            }
+        }
+        *dep = serde_json::json!({
+            "source": "embedded", "version": uri, "depth": 0,
+            "dependencies": dep.get("dependencies").cloned().unwrap_or_else(|| serde_json::json!({}))
+        });
+        changed = true;
     }
-    if changed {scan.out.items.insert(path.to_owned(),Item::Made(serde_json::to_vec_pretty(&lock)?));}
+    if changed {
+        scan.out.items.insert(path.to_owned(), Item::Made(serde_json::to_vec_pretty(&lock)?));
+    }
+    if direct {
+        scan.out.items.insert(PathBuf::from(MANIFEST), Item::Made(serde_json::to_vec_pretty(&manifest)?));
+    }
     Ok(())
 }
 
-pub fn without_bom(bytes:&[u8])->&[u8] {
+pub fn without_bom(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
 

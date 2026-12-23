@@ -33,7 +33,8 @@ impl Rules {
                     let (Some(local), Some(travelling)) = (version(&raw, section, name), version(&portable, section, name)) else { continue };
                     let outside = local.starts_with("file:") && local != travelling;
                     let installed = matches!(raw[section][name]["source"].as_str(), Some("git" | "registry"));
-                    if (outside || installed) && travelling.starts_with("file:") {
+                    let direct = src.entry.file.rel == "Packages/manifest.json" && local != travelling;
+                    if (outside || installed || direct) && travelling.starts_with("file:") {
                         rules.push(Reference {
                             rel: src.entry.file.rel.clone(),
                             section: section.into(),

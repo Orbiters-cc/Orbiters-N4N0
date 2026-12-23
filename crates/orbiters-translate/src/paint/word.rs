@@ -1,7 +1,10 @@
 //! Typeset a horizontal world translation on the observed baseline.
-use super::{text_colour, world_box_pixels, Colours, Painted, Painter, LETTERS_IN_BOX, MOST_PIXELS, SMALLEST};
+use super::{text_colour, world_box_pixels, Colours, Painted, Painter, LETTERS_IN_BOX, MOST_PIXELS};
 use crate::track::LetterBody;
 use std::sync::Arc;
+
+/// The smallest words between two rows, against the original's letters.
+const LEAST_BETWEEN: f32 = 0.5;
 
 #[derive(Clone)]
 pub(crate) struct WordLayout {
@@ -139,8 +142,8 @@ impl Painter {
         if fits {
             return Some(full);
         }
-        // (Smaller than that between its neighbours, it is not read any more: it goes on the line's own box instead.)
-        let (mut lo, mut hi) = ((SMALLEST * nominal).max(1.), nominal);
+        // (Smaller than that, it is not read any more: it goes on the line's own box instead.)
+        let (mut lo, mut hi) = ((LEAST_BETWEEN * nominal).max(1.), nominal);
         let (fits, mut best) = candidate(lo);
         if !fits {
             return None;
@@ -174,15 +177,17 @@ mod tests {
             (layout.paint(p, colours), size, ink_baseline)
         };
         let (free, large, b0) = run(&mut painter, f32::INFINITY);
-        let (crowded, small, b1) = run(&mut painter, -0.009);
+        let (crowded, small, b1) = run(&mut painter, -0.005);
         assert!(small < large && free.font_descent_px >= crowded.font_descent_px);
         assert!((b0 - b1).abs() < 0.001, "font origin must place both runs on the original baseline");
         let last = |p: &Painted| {
             p.rgba.chunks_exact(4 * p.width as usize).rposition(|r| r.chunks_exact(4).any(|px| px[0] > 128)).unwrap() as f32 + 1. - p.top_extra_px as f32
         };
-        let ceiling = 72. - 0.009 * (72. / 0.12);
+        let ceiling = 72. - 0.005 * (72. / 0.12);
         assert!(last(&free) > ceiling && last(&crowded) < ceiling);
         assert!(crowded.quad_width >= 0.28 && crowded.quad_height >= 0.12);
+        // A neighbour that leaves room for letters a third as large only (until batch 1235 it was painted so): not readable, so it is for the line's own box to take the words.
+        assert!(painter.world_word("Hall", "Happy", body, 0.28, 0.12, 1.0, 0., |_, _| [f32::INFINITY, -0.009]).is_none());
     }
 
     #[test]

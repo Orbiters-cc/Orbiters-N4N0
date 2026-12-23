@@ -18,7 +18,7 @@ fn own_part(ends: [f32; 2], half: f32, others: impl Iterator<Item = Other>) -> O
         // (Beside it, or the same row read twice.)
         let least = half.min(other);
         if off.abs() < 1.4 * least { continue; }
-        let edge = (0.5 * (half + off.abs() - other)).max(1.1 * half).min((off.abs() - other).max(1.1 * least));
+        let edge = (0.5 * (half + off.abs() - other)).max(1.3 * half).min((off.abs() - other).max(1.3 * least));
         if off < 0.0 { kept[0] = kept[0].max(-edge) } else { kept[1] = kept[1].min(edge) }
     }
     (kept != ends && kept[1] - kept[0] >= 0.8 * half).then_some(kept)
@@ -123,7 +123,8 @@ mod tests {
             let letters = 0.03 * (1.0 - i as f32);
             assert!(top >= letters + 0.0099 && bottom <= letters - 0.0099, "row {i} keeps its own letters: {top} {bottom}");
             for other in [-0.03, 0.0, 0.03].into_iter().filter(|o| (o - letters).abs() > 0.01) {
-                assert!(bottom >= other + 0.0099 || top <= other - 0.0099, "row {i} leaves the letters at {other}: {top} {bottom}");
+                // (A graze is allowed: a sixth of a letter, `source::GRAZE`.)
+                assert!(bottom >= other + 0.007 || top <= other - 0.007, "row {i} leaves the letters at {other}: {top} {bottom}");
             }
         }
     }

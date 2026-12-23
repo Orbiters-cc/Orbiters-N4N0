@@ -1111,7 +1111,7 @@ impl Tall {
 #[test]
 fn a_note_under_the_cards_going_moves_none_of_them() {
     let (mut g, mut state) = Tall::new();
-    state.error = Some("Sign in first".into());
+    state.error = Some("Sign in first".into()); // i18n: not shown (a test)
     g.frames(&mut state, 8);
     g.wheel(&mut state, -100_000.0);
     // (The places of the cards drawn now: those scrolled out of view are remembered too.)

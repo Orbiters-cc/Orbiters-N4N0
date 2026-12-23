@@ -306,6 +306,8 @@ impl Job {
                     rename(&m.from, &m.to)?;
                     #[cfg(test)]
                     record_gap(m, &self.dest);
+                    #[cfg(test)]
+                    kill_point();
                 }
                 between(i + 1)?;
             }
@@ -366,6 +368,8 @@ impl Job {
                     saved = true;
                 }
                 rename(&m.to, &m.from).map_err(|_| Reason::Recovery)?;
+                #[cfg(test)]
+                kill_point();
             }
             between(self.moves.len() + i + 1)?;
         }
@@ -584,4 +588,21 @@ fn record_gap(m: &Move, dest: &Path) {
             }
         }
     });
+}
+
+#[cfg(test)]
+thread_local! { pub static HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) }; pub static KILL: std::cell::Cell<i32> = const { std::cell::Cell::new(0) }; pub static KILLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+fn kill_point() {
+    let n = KILL.get();
+    if n > 0 {
+        KILL.set(n - 1);
+        if n == 1 {
+            if let Some(f) = HOOK.take() {
+                return f();
+            }
+            KILLED.set(KILLED.get() + 1);
+            std::panic::resume_unwind(Box::new("kill"));
+        }
+    }
 }

@@ -874,3 +874,6 @@ fn bring_back_error_keeps_later_commands_and_ages_only_older_sets() {
     assert!(!old[0].path.exists());
     assert!(old[1].path.exists());
 }
+
+#[path = "second.rs"]
+mod second;

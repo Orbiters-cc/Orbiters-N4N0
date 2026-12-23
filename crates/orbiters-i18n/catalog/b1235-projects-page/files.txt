@@ -1,0 +1,6 @@
+# The texts about the Unity projects of the person's other computers (docs/devices-sync.md); the files it adds.
+crates/orbiters-desktop/src/pages/projects/elsewhere.rs
+crates/orbiters-desktop/src/pages/projects/elsewhere/fixtures.rs
+crates/orbiters-desktop/src/pages/projects/elsewhere/view.rs
+crates/orbiters-desktop/src/pages/projects/elsewhere/words.rs
+crates/orbiters-desktop/src/pages/settings_device_projects.rs

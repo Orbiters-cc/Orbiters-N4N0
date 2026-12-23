@@ -188,6 +188,18 @@ header and the sections' pills, and the choice of the project the docked panel s
 pressed again. Hiding the project shown moves the panel on (a sheet slides away). VCC and ALCOM keep listing them;
 nothing in the projects changes.
 
+## Projects on the person's other computers
+
+`pages/projects/elsewhere.rs` puts the rows of `devices::Status.projects` (docs/devices-sync.md, "Unity projects") on the page. It shows nothing without another computer, with "Unity projects" off in Settings, My devices, or while the account has no device sync.
+
+- Each project is one card. A row whose `destination` is in this computer's scan becomes a mark on that project's card and a line in its panel. Any other row becomes a card after the person's own, one for each project id however many computers have it. A project that `holders` says is here, in a folder the scan does not name, is not offered again.
+- The lists and the cards' pictures are made on a worker when the rows, the scan or the computers' names change. Cards that arrive while the page is open go after those already there. The page's scroll anchor keeps the first row in view in place.
+- `elsewhere/words.rs` is the one table of what each state says and offers: a title, a sentence, at most two actions, and the switch for a project that is here.
+- Get it here is off while the size or the free space is unknown or too small. The page only knows the sender's byte count, so it adds the 1 GiB reserve and leaves the exact check to the service.
+- When a copy arrives, its open panel becomes the project's ordinary panel.
+
+The scenes are `projects-elsewhere*` and `devices-projects` (`screenshot/projects_elsewhere.rs`).
+
 ## Right-click menus
 
 A right press on a project card or on a project found on the computer opens its menu (`menus.rs`, through

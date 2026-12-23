@@ -66,6 +66,8 @@ fn archive(manifest: &Value) -> Vec<u8> {
 
 struct Server {
     base: String,
+    /// A file answered as not found from then on.
+    missing: Arc<std::sync::Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -96,6 +98,8 @@ fn serve(listings: Vec<(&'static str, &'static str, Vec<(&'static str, &'static 
     }
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
+    let missing: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    let gone = missing.clone();
     let worker = std::thread::spawn(move || {
         while !stopped.load(Ordering::Relaxed) {
             let (mut stream, _) = match listener.accept() {
@@ -119,7 +123,7 @@ fn serve(listings: Vec<(&'static str, &'static str, Vec<(&'static str, &'static 
             }
             let request = String::from_utf8_lossy(&data);
             let path = request.split_whitespace().nth(1).unwrap_or_default().to_string();
-            let (status, body) = match files.get(&path) {
+            let (status, body) = match files.get(&path).filter(|_| gone.lock().unwrap().as_ref() != Some(&path)) {
                 Some(b) => ("200 OK", b.clone()),
                 None => ("404 Not Found", vec![]),
             };
@@ -130,7 +134,7 @@ fn serve(listings: Vec<(&'static str, &'static str, Vec<(&'static str, &'static 
             let _ = stream.shutdown(std::net::Shutdown::Write);
         }
     });
-    Server { base, stop, worker: Some(worker) }
+    Server { base, missing, stop, worker: Some(worker) }
 }
 
 fn vcc(root: &Path) {
@@ -612,5 +616,89 @@ fn batch_update_all_updates_multiple_projects_sequentially_and_isolates_failures
         assert_eq!(installed(&proj_a, "com.vrchat.base").as_deref(), Some("3.8.0"), "SDK kept untouched");
         assert_eq!(installed(&proj_b, "com.vrchat.base").as_deref(), Some("3.8.0"), "SDK kept untouched");
         assert_eq!(installed(&proj_d, "test.mixer").as_deref(), Some("0.2.4"), "Delta still updated after Broken failed");
+    });
+}
+
+/// "Keep up to date" (batch 1235): a round installs the releases a project can take by itself, never a major version, a
+/// pre-release or the VRChat SDK, only while Unity has the project closed; a failure puts everything back, is said, and is not
+/// tried again at every round.
+#[test]
+fn kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_puts_everything_back() {
+    let none = json!({});
+    let server = serve(vec![(
+        "index.json",
+        "test.repo",
+        vec![
+            ("com.vrchat.base", "3.8.0", none.clone()),
+            ("com.vrchat.base", "3.9.0", none.clone()),
+            ("test.toolkit", "0.4.10", none.clone()),
+            ("test.toolkit", "0.4.11", none.clone()),
+            ("test.toolkit", "0.5.0-beta.1", none.clone()),
+            ("test.mixer", "1.2.3", none.clone()),
+            ("test.mixer", "1.3.0", none.clone()),
+            ("test.mixer", "2.0.0", none.clone()),
+            // Its update would bring the mixer's major version along.
+            ("test.addon", "1.0.0", none.clone()),
+            ("test.addon", "1.1.0", json!({"test.mixer": "2.x"})),
+            ("test.gone", "1.0.0", none.clone()),
+            ("test.gone", "1.0.1", none.clone()),
+        ],
+    )]);
+    let root = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("done.json");
+    let (a, open, broken) = (dir.path().join("Alpha"), dir.path().join("Open"), dir.path().join("Broken"));
+    for p in [&a, &open, &broken] {
+        project(p);
+    }
+    vcc(root.path());
+    let kept = [(broken.clone(), "Broken".to_string()), (a.clone(), "Alpha".to_string()), (open.clone(), "Open".to_string())];
+    let in_unity = {
+        let open = open.clone();
+        move |p: &Path| p == open
+    };
+    let rt = orbiters_projects::runtime().unwrap();
+    rt.block_on(async {
+        vpm::add_repo(root.path(), &format!("{}/index.json", server.base), Default::default()).await.unwrap();
+        install(root.path(), &a, &[("com.vrchat.base", "3.8.0"), ("test.toolkit", "0.4.10"), ("test.mixer", "1.2.3"), ("test.addon", "1.0.0")]).await.unwrap();
+        install(root.path(), &open, &[("test.toolkit", "0.4.10")]).await.unwrap();
+        install(root.path(), &broken, &[("test.toolkit", "0.4.10"), ("test.gone", "1.0.0")]).await.unwrap();
+        // A file of the person's in a package, and an update whose download fails after the toolkit's went through.
+        std::fs::write(broken.join("Packages/test.toolkit/mine.txt"), "mine").unwrap();
+        *server.missing.lock().unwrap() = Some("/zip/test.gone/1.0.1.zip".into());
+        let manifest = std::fs::read(broken.join("Packages/vpm-manifest.json")).unwrap();
+
+        let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &in_unity).await;
+        assert_eq!(done.iter().map(|d| (d.name.as_str(), d.failed.is_some())).collect::<Vec<_>>(), [("Broken", true), ("Alpha", false)], "{done:?}");
+        // The one that failed is as it was, to the byte, and the others went on.
+        assert_eq!(std::fs::read(broken.join("Packages/vpm-manifest.json")).unwrap(), manifest);
+        assert_eq!(installed(&broken, "test.toolkit").as_deref(), Some("0.4.10"));
+        assert_eq!(std::fs::read_to_string(broken.join("Packages/test.toolkit/mine.txt")).unwrap(), "mine");
+        // Releases of the major version it has; what a person decides stays.
+        assert_eq!(installed(&a, "test.toolkit").as_deref(), Some("0.4.11"), "no pre-release");
+        assert_eq!(installed(&a, "test.mixer").as_deref(), Some("1.3.0"), "no major version");
+        assert_eq!(installed(&a, "test.addon").as_deref(), Some("1.0.0"), "nor one brought along");
+        assert_eq!(installed(&a, "com.vrchat.base").as_deref(), Some("3.8.0"), "nor the SDK");
+        let moved: Vec<_> = done[1].moved.iter().map(|m| (m.name.as_str(), m.from.as_str(), m.to.as_str())).collect();
+        assert_eq!(moved.len(), 2, "{moved:?}");
+        assert!(moved.contains(&("test.mixer display", "1.2.3", "1.3.0")) && moved.contains(&("test.toolkit display", "0.4.10", "0.4.11")), "{moved:?}");
+        let held = updates::check_for_keeping(root.path(), &a).await.unwrap().held;
+        assert!(held.iter().any(|h| h.name == "test.mixer" && h.version == "2.0.0" && h.why.contains("major")), "said as left to the person: {held:?}");
+        // Open in Unity: not touched.
+        assert_eq!(installed(&open, "test.toolkit").as_deref(), Some("0.4.10"));
+
+        // The next round: nothing left in Alpha, the failure not tried again, and the project closed meanwhile is updated.
+        let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &|_: &Path| false).await;
+        assert_eq!(done.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Open"], "{done:?}");
+        assert_eq!(installed(&open, "test.toolkit").as_deref(), Some("0.4.11"));
+        let noted = orbiters_projects::keep::journal_from(&journal);
+        assert!(noted.of(&broken).unwrap().failed.is_some(), "what failed is still said");
+        assert_eq!(noted.of(&a).unwrap().moved.len(), 2);
+
+        // Unity opened on it right as its change begins: refused with nothing changed.
+        let unity = |_: &Path| true;
+        let e = vpm::change_while_closed(root.path(), &broken, vpm::Change::Plan { install: vec![("test.toolkit".into(), "0.4.11".into())], remove: vec![], prerelease: false }, &unity).await.unwrap_err();
+        assert!(e.is::<vpm::OpenInUnity>(), "{e:#}");
+        assert_eq!(installed(&broken, "test.toolkit").as_deref(), Some("0.4.10"));
     });
 }

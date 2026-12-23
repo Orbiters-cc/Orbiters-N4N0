@@ -130,7 +130,7 @@ impl Panels {
             }
         }
         if self.takeover.is_none() {
-            let live = !snap.settings.reduce_motion && !snap.settings.orbit.rendering.is_optimized();
+            let live = !snap.settings.reduce_motion;
             let middle = self.back_place.map_or(place.rect.center(), |back| back.rect.center());
             let mut page = self.part(place, 0, live);
             // Opened by a press: the sheet comes out of the tile or the button pressed. Its own parts take the page's spring as they join it (`sync`).

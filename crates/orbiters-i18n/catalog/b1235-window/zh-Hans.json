@@ -1,0 +1,22 @@
+{
+  "Keep up to date": "保持最新",
+  "Package updates install by themselves while the project is closed in Unity. A new major version and the VRChat SDK are left to you.": "项目在 Unity 中关闭时，软件包更新会自动安装。新的主版本和 VRChat SDK 由你决定。",
+  "Every project's package updates install by themselves while it is closed in Unity. New major versions and the VRChat SDK are left to you. Each project has its own switch too, in its Packages.": "每个项目在 Unity 中关闭时，其软件包更新都会自动安装。新的主版本和 VRChat SDK 由你决定。每个项目的软件包卡片里也有单独的开关。",
+  "On for every project. Press to turn it off everywhere.": "已对所有项目开启。按下可全部关闭。",
+  "Updated {when}: {packages}": "{when}已更新：{packages}",
+  "Not updated {when} ({packages}): {why}": "{when}未能更新（{packages}）：{why}",
+  "The project is open in Unity: its packages were not changed.": "项目正在 Unity 中打开：其软件包未更改。",
+  "a major version, left to you": "主版本，由你决定",
+  "and {count} more project": "以及另外 {count} 个项目",
+  "and {count} more projects": "以及另外 {count} 个项目",
+  "Updated by itself. {projects}": "已自动更新。{projects}",
+  "{project} could not be updated by itself: {why}": "未能自动更新 {project}：{why}",
+  "Unity projects updated": "Unity 项目已更新",
+  "Unity project not updated": "Unity 项目未更新",
+  "Video speed": "视频速度",
+  "From a quarter of its speed to twice as fast. Changes as it plays.": "从四分之一速度到两倍速。播放时即时生效。",
+  "Shown with a video of your own as the background": "仅在用你自己的视频作背景时显示",
+  "slow motion fast faster slower rate wallpaper video background": "慢动作 快 更快 更慢 速度 壁纸 视频 背景",
+  "A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound while this window is in front and in use, and stands still at its last picture otherwise. With Best look it plays behind the pages around VRChat's menus too.": "副本保存在 Orbiters 自己的文件夹中，移动原文件后仍会保留。此窗口在前台并使用时无声播放，其他时候停在最后一帧。选择“最佳外观”时，它也会在 VRChat 菜单周围的页面后面播放。",
+  "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "“优化”与“普通”同样清晰流畅，占用的内存和显卡性能最少：纯色背景，没有模糊和阴影。“普通”保持标准外观。“最佳外观”会播放背景（包括你自己的视频）并磨砂菜单栏。"
+}

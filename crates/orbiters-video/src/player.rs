@@ -200,6 +200,7 @@ mod engine {
         SetLoop(bool),
         SetVolume(f32),
         SetMuted(bool),
+        SetRate(f64),
         Stop,
     }
 
@@ -302,6 +303,10 @@ mod engine {
                 a.set_muted(muted);
             }
             let _ = self.tx.send(Cmd::SetMuted(muted));
+        }
+
+        pub(crate) fn set_rate(&self, rate: f64) {
+            let _ = self.tx.send(Cmd::SetRate(rate));
         }
 
         pub(crate) fn state(&self) -> PlayerState {
@@ -652,6 +657,8 @@ mod engine {
         let mut pending: Option<RawVideoFrame> = None;
         let mut clock_base = Instant::now();
         let mut clock_pts_s = current_pos_s;
+        // Seconds of the video a second: 1 with sound, which sets the clock and is never stretched.
+        let mut rate = 1.0f64;
         let mut terminal_error = false;
         let mut audio_st = AudioPumpState {
             eof: !info.has_audio,
@@ -710,7 +717,7 @@ mod engine {
             if playing && !terminal_error {
                 // Detect audio output device change / disconnect and resync audio cleanly to current video position.
                 let mut audio_clock = None;
-                let mut now_pts = clock_pts_s + clock_base.elapsed().as_secs_f64();
+                let mut now_pts = clock_pts_s + clock_base.elapsed().as_secs_f64() * rate;
                 if let Some(a) = &audio {
                     if info.has_audio {
                         let gen = a.device_generation();
@@ -765,7 +772,7 @@ mod engine {
                     // from the pre-decode timestamp adds that cost a second time.
                     now_pts = match audio_clock {
                         Some((a, anchor)) => anchor + a.played_frames() as f64 / AUDIO_RATE as f64,
-                        None => clock_pts_s + clock_base.elapsed().as_secs_f64(),
+                        None => clock_pts_s + clock_base.elapsed().as_secs_f64() * rate,
                     };
                     match next {
                         Ok(Some(f)) => {
@@ -817,7 +824,7 @@ mod engine {
                             }
                             wait = Some(Duration::ZERO);
                         } else {
-                            let rem = (f.pts_s - now_pts).clamp(0.001, 0.020);
+                            let rem = ((f.pts_s - now_pts) / rate).clamp(0.001, 0.020);
                             wait = Some(Duration::from_secs_f64(rem));
                         }
                     } else if video_eof {
@@ -896,7 +903,7 @@ mod engine {
                                 sync_state(false, looping, true, target_end.max(audio_st.max_end_s), None);
                             }
                         } else {
-                            let rem_v = (target_end - now_pts).max(0.0);
+                            let rem_v = (target_end - now_pts).max(0.0) / rate;
                             let rem_a = if !audio_done { 0.015 } else { 0.0 };
                             wait = Some(Duration::from_secs_f64(rem_v.max(rem_a).clamp(0.002, 0.020)));
                         }
@@ -1359,6 +1366,16 @@ mod engine {
                             a.set_muted(m);
                         }
                     }
+                    Cmd::SetRate(r) => {
+                        if audio.is_none() && r.is_finite() {
+                            // From where it is now: no jump, forward or back.
+                            if playing {
+                                clock_pts_s += clock_base.elapsed().as_secs_f64() * rate;
+                                clock_base = Instant::now();
+                            }
+                            rate = r.clamp(0.1, 4.0);
+                        }
+                    }
                 }
                 // A restart or seek changes the baseline for the next report.
                 if !matches!(c, Cmd::SetLoop(_) | Cmd::SetVolume(_) | Cmd::SetMuted(_)) {
@@ -1399,10 +1416,15 @@ mod imp {
             audio: Option<Arc<dyn AudioSink>>,
             on_frame: Arc<dyn Fn() + Send + Sync>,
         ) -> anyhow::Result<Self> {
+            #[cfg(windows)]
+            let sound = audio.is_some();
             let core = PlayerCore::spawn(autoplay, audio, on_frame, move |cancel| {
                 if cancel.load(Ordering::Acquire) {
                     anyhow::bail!("cancelled"); // i18n: not shown
                 }
+                #[cfg(windows)]
+                let r = Reader::open(&path, sound)?;
+                #[cfg(target_os = "macos")]
                 let r = Reader::open(&path)?;
                 Ok(Box::new(r))
             })?;
@@ -1444,6 +1466,11 @@ mod imp {
 
         pub fn set_muted(&self, muted: bool) {
             self.core.set_muted(muted);
+        }
+
+        /// How many seconds of the video play in one (0.1 to 4), for a player opened without sound; one with sound keeps to 1.
+        pub fn set_rate(&self, rate: f64) {
+            self.core.set_rate(rate);
         }
 
         pub fn state(&self) -> PlayerState {
@@ -1549,20 +1576,42 @@ mod mf {
         _mf: MfGuard, // Must drop AFTER reader so MFShutdown/CoUninitialize run after COM release.
     }
 
+    /// `CODECAPI_AVDecNumWorkerThreads`.
+    const DECODER_THREADS: GUID = GUID::from_u128(0x9561c3e8_ea9e_4435_9b1e_a93e691894d8);
+
+    /// The decoder's threads for a video without sound (a background, a card): by default it takes one per processor, and each holds
+    /// its own pictures: 106 MB for a 720p file on 20 processors, 42 MB with two. The pictures are the same. The numbers leave room
+    /// for twice the speed; from a larger picture on, the decoder chooses.
+    fn silent_decoder_threads(width: u32, height: u32, fps: f64) -> Option<u32> {
+        let rate = f64::from(width) * f64::from(height) * fps;
+        let limit = |w: f64, h: f64, fps: f64| w * h * fps * 1.05;
+        if rate <= 0.0 {
+            None
+        } else if rate <= limit(1280.0, 720.0, 60.0) {
+            Some(2)
+        } else if rate <= limit(1920.0, 1088.0, 60.0) {
+            Some(4)
+        } else {
+            None
+        }
+    }
+
     impl MfReader {
-        pub(super) fn open(path: &Path) -> anyhow::Result<Self> {
+        /// `sound`: whether its sound is going to be read. One left selected and never read piles up in the source reader, all that
+        /// was played of it, for as long as the picture plays.
+        pub(super) fn open(path: &Path, sound: bool) -> anyhow::Result<Self> {
             // The simple converter avoids both the device startup cost and
             // the GPU chroma filtering visible in low-resolution edits. At
             // headset resolution it managed about 60 Mpix/s under load. Keep
             // half that budget free for the viewer, sound and other apps.
-            let simple = Self::configured(path, false);
+            let simple = Self::configured(path, false, sound);
             let high_rate = simple.as_ref().map_or(true, |r| {
                 f64::from(r.layout.width) * f64::from(r.layout.height) * r.fps > 30_000_000.0
             });
             if high_rate {
                 // Actually read a picture. Some drivers accept RGB32 during
                 // setup but fail when asked for the first buffer.
-                if let Ok(mut reader) = Self::configured(path, true) {
+                if let Ok(mut reader) = Self::configured(path, true, sound) {
                     if let Ok(Some(first)) = reader.read_video() {
                         reader.first = Some(first);
                         orbiters_core::log_info!("video reader using D3D11");
@@ -1574,7 +1623,7 @@ mod mf {
             simple
         }
 
-        fn configured(path: &Path, accelerated: bool) -> anyhow::Result<Self> {
+        fn configured(path: &Path, accelerated: bool, sound: bool) -> anyhow::Result<Self> {
             let mf = MfGuard::init()?;
             unsafe {
                 let url = HSTRING::from(path.as_os_str());
@@ -1618,7 +1667,8 @@ mod mf {
                 dec_v.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
                 reader.SetCurrentMediaType(v_stream, None, &dec_v).context("configure RGB32 decoder")?; // i18n: not shown
 
-                if accelerated {
+                let threads = if sound { None } else { silent_decoder_threads(native_w, native_h, fps) };
+                if accelerated || threads.is_some() {
                     // The video processor should convert colour only. Its default
                     // frame-rate conversion retimes and drops variable-rate samples.
                     use windows::core::Interface;
@@ -1629,7 +1679,11 @@ mod mf {
                         if pipeline.GetTransformForStream(v_stream, index, Some(&mut category), &mut transform).is_err() {
                             break;
                         }
-                        if category == MFT_CATEGORY_VIDEO_PROCESSOR {
+                        if let (true, Some(threads), Some(decoder)) = (category == MFT_CATEGORY_VIDEO_DECODER, threads, &transform) {
+                            // A decoder without the setting keeps its own number of threads.
+                            let _ = decoder.GetAttributes().and_then(|a| a.SetUINT32(&DECODER_THREADS, threads));
+                        }
+                        if accelerated && category == MFT_CATEGORY_VIDEO_PROCESSOR {
                             let processor = transform.context("no video processor")?; // i18n: not shown
                             processor.GetAttributes()?.SetUINT32(&MF_XVP_DISABLE_FRC, 1)?;
                         }
@@ -1647,7 +1701,9 @@ mod mf {
                 let layout = VisibleLayout { offset_x: ox, offset_y: oy, width: vw, height: vh, rotation_deg };
                 let default_stride = cur_v.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|s| s as i32).unwrap_or((coded_w * 4) as i32);
 
-                let has_audio = if reader.GetNativeMediaType(a_stream, 0).is_ok() {
+                let has_audio = if !sound {
+                    reader.GetNativeMediaType(a_stream, 0).is_ok() && reader.SetStreamSelection(a_stream, false).is_ok()
+                } else if reader.GetNativeMediaType(a_stream, 0).is_ok() {
                     let dec_a = MFCreateMediaType()?;
                     dec_a.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                     dec_a.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
@@ -1852,7 +1908,7 @@ mod mf {
     /// decoder may pad both axes (2280x1282 becomes 2288x1296, stride 9152).
     /// Skip a black headset lead-in without decoding the entire recording.
     pub(crate) fn poster_frame(path: &Path) -> anyhow::Result<RawVideoFrame> {
-        let mut reader = MfReader::configured(path, false)?;
+        let mut reader = MfReader::configured(path, false, false)?;
         let first = reader.read_video()?.context("no video frame decoded")?; // i18n: not shown
         let visible = |frame: &RawVideoFrame| {
             frame.rgba.chunks_exact(4).step_by(97)
@@ -1931,7 +1987,7 @@ mod mf {
 
             // A late viewer must catch up without paying to copy every missed
             // picture. Reading one exact frame after that must still work.
-            let mut playback = MfReader::open(&path).unwrap();
+            let mut playback = MfReader::open(&path, true).unwrap();
             let first = playback.read_video().unwrap().unwrap();
             assert!((first.pts_s - written[0]).abs() < 0.001);
             let current = playback.read_playing(written[5] + 0.002).unwrap().unwrap();
@@ -1939,7 +1995,7 @@ mod mf {
             let next = playback.read_video().unwrap().unwrap();
             assert!((next.pts_s - written[6]).abs() < 0.001, "step by exactly one frame");
             drop(playback);
-            let mut reader = MfReader::open(&path).unwrap();
+            let mut reader = MfReader::open(&path, true).unwrap();
             let mut read = Vec::new();
             while let Some(frame) = reader.read_video().unwrap() {
                 read.push(frame.pts_s);
@@ -1985,6 +2041,7 @@ mod imp {
         pub fn set_loop(&self, _looping: bool) {}
         pub fn set_volume(&self, _volume: f32) {}
         pub fn set_muted(&self, _muted: bool) {}
+        pub fn set_rate(&self, _rate: f64) {}
         pub fn state(&self) -> PlayerState {
             PlayerState::default()
         }
@@ -2150,6 +2207,31 @@ mod tests {
             self.a_idx = self.audio.iter().position(|a| a.0 + a.1 >= seconds).unwrap_or(self.audio.len());
             Ok(())
         }
+    }
+
+    /// Batch 1235, the speed of a background's video: half as fast shows half as much of it in the same time, twice twice, and a
+    /// change while it plays goes on from the frame shown.
+    #[test]
+    fn a_silent_video_plays_at_the_speed_asked_from_where_it_is() {
+        let mut player = PlayerCore::spawn(true, None, Arc::new(|| {}), |_| Ok(Box::new(FakeBackend {
+            frames: (0..1200).map(|i| (i as f64 / 60.0, 1.0 / 60.0, 1)).collect(),
+            keyframes: vec![0],
+            audio: Vec::new(),
+            v_idx: 0, a_idx: 0, fail_after: None, eof_after_seek: false,
+            seeks: 0, duration_s: 20.0, dropped_flag: None,
+        }))).unwrap();
+        let mut last = 0.0;
+        for rate in [0.25, 1.0, 2.0] {
+            player.set_rate(rate);
+            std::thread::sleep(Duration::from_millis(60));
+            let (from, at) = (player.state().position_s, Instant::now());
+            assert!(from >= last && from - last < 0.4, "no jump at {rate}: {last} then {from}");
+            std::thread::sleep(Duration::from_millis(1000));
+            last = player.state().position_s;
+            let measured = (last - from) / at.elapsed().as_secs_f64();
+            assert!((measured / rate - 1.0).abs() < 0.2, "{measured} of the video a second at {rate}");
+        }
+        assert!(player.close_with_timeout(Duration::from_secs(2)));
     }
 
     #[test]

@@ -620,7 +620,7 @@ fn picture_tile(ui: &Ui, state: &mut State, name: &str) -> Option<egui::TextureH
     if state.tile.as_ref().is_none_or(|t| t.0 != name) {
         let read = name.to_string();
         let job = Job::spawn(ui.ctx(), move || {
-            let shown = crate::wallpaper_picture::load(&read)?;
+            let shown = crate::wallpaper_picture::load_card(&read)?;
             let [w, h] = shown.image.size;
             let k = (320.0 / w as f32).max(180.0 / h as f32).min(1.0);
             let small = image::imageops::resize(
@@ -764,6 +764,17 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
                 choose_picture(ui, state);
             }
         });
+        if video {
+            widgets::separator(ui);
+            widgets::field(ui, tr(SPEED), Some(tr(SPEED_ABOUT)), 284.0, |ui| {
+                let speeds = orbiters_core::appearance::SPEEDS;
+                let mut speed = a.custom.bounded().speed;
+                if widgets::slider(ui, "appearance-speed", &mut speed, speeds, 0.05, |v| format!("{v:.2}×")) {
+                    a.custom.speed = speed;
+                    changed = true;
+                }
+            });
+        }
         changed |= custom_look(ui, a);
         if video {
             widgets::separator(ui);
@@ -813,7 +824,9 @@ fn backgrounds(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings, reduc
 }
 
 pub const PICTURE_ABOUT: &str = mark("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need.");
-pub const VIDEO_ABOUT: &str = mark("A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound, and only while this window is in front and in use.");
+pub const VIDEO_ABOUT: &str = mark("A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound while this window is in front and in use, and stands still at its last picture otherwise. With Best look it plays behind the pages around VRChat's menus too.");
+pub const SPEED: &str = mark("Video speed");
+pub const SPEED_ABOUT: &str = mark("From a quarter of its speed to twice as fast. Changes as it plays.");
 pub const FILTER_ABOUT: &str = mark("A color laid over it to dim it. Words stay readable at every setting: anything they still need is darkened.");
 pub const BLUR_ABOUT: &str = mark("Softens it behind the pages. Lens spreads its highlights into the lens's shape.");
 
@@ -1024,6 +1037,11 @@ fn swatches(p: &Painter, r: Rect, b: &Backdrop) {
 /// What the settings' search says of the picture's row while no picture of one's own is the background.
 pub fn needs_picture(s: &crate::state::Snapshot) -> Option<&'static str> {
     s.settings.appearance.shown_picture().is_none().then_some(mark("Shown with a picture of your own as the background"))
+}
+
+/// What the settings' search says of the video's speed while no video of one's own is the background.
+pub fn needs_video(s: &crate::state::Snapshot) -> Option<&'static str> {
+    (!s.settings.appearance.shown_picture().is_some_and(orbiters_core::appearance::is_video_name)).then_some(mark("Shown with a video of your own as the background"))
 }
 
 /// What the settings' search says of those that need something else.

@@ -293,6 +293,22 @@ updates that do not go together) and applies it at once. Updates go through `pan
 lists' path. A manifest still holding the old "3.2-3.8" range spelling (which `UnityProject::load` rewrites) is not
 checked automatically.
 
+### Kept up to date by themselves
+
+**Keep up to date** (batch 1235, `orbiters_projects::keep`): one switch for every project on the "Your projects" row, one per
+project at the head of its Packages card. The tray service looks every half hour, and at once when a switch is turned
+(`controller::kept_projects`), on a process of its own (`--keep-projects`), so that the listings' memory goes back.
+
+- Only projects in the list, there, and **closed in Unity**: looked at again right before anything changes
+  (`vpm::change_while_closed`); one that is open waits for a later round.
+- What Update all would install, less what a person decides (`updates::check_for_keeping`): a new major version, also one an
+  update would bring along, the VRChat SDK, a pre-release, a package taken away, a package that is a git checkout.
+- `Change::Plan`: every folder it changes is kept until the whole plan went through and put back when it does not. A failure is
+  said with its reason, and the same updates are tried again after a day, not at every round.
+- What was done is said in the open window, else by a notification of the system, and stays under the project's switch.
+- Files: `kept-projects.json` (the switches), `kept-projects-done.json` (each project's last round). Test:
+  `kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_puts_everything_back`.
+
 ## Packages missing from the repositories
 
 When a change fails with the resolver's "Following dependencies are not found: …", the panel's error banner becomes a

@@ -104,6 +104,31 @@ pub async fn check(root: &Path, path: &Path) -> anyhow::Result<Check> {
     Ok(Check { stable: find(&project, &packages, false).await, prerelease: find(&project, &packages, true).await, skipped: None })
 }
 
+/// What may be updated by itself in the project at `path` ([`crate::keep`]): releases of the major version it has, and in
+/// [`Updates::all`] what of them goes together without moving the VRChat SDK, another package to a new major version, or taking
+/// a package away. A newer major version is in [`Updates::held`]. Reads only.
+pub async fn check_for_keeping(root: &Path, path: &Path) -> anyhow::Result<Updates> {
+    std::fs::metadata(path.join("Packages/vpm-manifest.json"))?;
+    if !crate::vpm::loads_unchanged(path)? {
+        return Ok(Updates::default());
+    }
+    let (_, packages) = crate::vpm::collection(root, false).await?;
+    let project = UnityProject::load(crate::disk::project_io(path)?).await?;
+    // A package that is a git checkout is somebody's work: never replaced by itself.
+    let own = |name: &str| path.join("Packages").join(name).join(".git").exists();
+    Ok(search(&project, &packages, false, false, Some(&own)).await)
+}
+
+/// A step a person should decide: a new major version, or a package taken away.
+fn major(step: &Step) -> bool {
+    let first = |v: &str| v.split('.').next().map(str::to_string);
+    match (&step.from, &step.to) {
+        (Some(from), Some(to)) => first(from) != first(to),
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 /// One read of the enabled listings shared by the cards. This path never downloads a
 /// repository or opens a project for writing. The selected panel still builds the full plan.
 pub struct Cached(crate::vpm::EnabledCollection);
@@ -210,10 +235,11 @@ impl CardProject<'_> {
 /// Every installed package's newest version the project can take (releases only unless `prerelease`), what holds the
 /// others back, and Update all's plan.
 pub async fn find(project: &UnityProject, packages: &impl PackageCollection, prerelease: bool) -> Updates {
-    search(project, packages, prerelease, false).await
+    search(project, packages, prerelease, false, None).await
 }
 
-async fn search(project: &UnityProject, packages: &impl PackageCollection, prerelease: bool, first_only: bool) -> Updates {
+/// `alone`: only what may be updated by itself, leaving out the packages it names.
+async fn search(project: &UnityProject, packages: &impl PackageCollection, prerelease: bool, first_only: bool, alone: Option<&(dyn Fn(&str) -> bool + Sync)>) -> Updates {
     let unity = project.unity_version();
     let names = if first_only { HashMap::new() } else { display_names(project, packages) };
     let mut locked: Vec<(String, vrc_get_vpm::version::Version)> = project.locked_packages().map(|l| (l.name().to_string(), l.version().clone())).collect();
@@ -226,10 +252,16 @@ async fn search(project: &UnityProject, packages: &impl PackageCollection, prere
         candidates.sort_by(|a, b| b.version().cmp(a.version()));
         candidates.dedup_by(|a, b| a.version() == b.version());
         let Some(newest) = candidates.first().copied() else { continue };
+        if alone.is_some() {
+            candidates.retain(|c| c.version().major == current.major);
+        }
         let mut first_why = None;
         let mut found = None;
         for candidate in candidates.iter().take(TRIES) {
             match attempt(project, packages, &[*candidate], prerelease, &names).await {
+                Ok(steps) if alone.is_some_and(|own| steps.iter().any(|s| major(s) || own(&s.name))) => {
+                    first_why.get_or_insert_with(|| tr("a major version, left to you").to_string());
+                }
                 Ok(steps) => {
                     // A package's update that would also move the VRChat SDK is not offered: the SDK changes from
                     // its own row only.
@@ -270,19 +302,22 @@ async fn search(project: &UnityProject, packages: &impl PackageCollection, prere
                 name: name.clone(),
                 display_name: display,
                 version: newest.version().to_string(),
-                why: first_why.unwrap_or_else(|| tr("cannot be installed with the other packages").into()),
+                why: first_why.unwrap_or_else(|| match alone {
+                    Some(_) => tr("a major version, left to you").into(),
+                    None => tr("cannot be installed with the other packages").into(),
+                }),
             }),
         }
     }
     if !first_only {
-        out.all = plan(project, packages, &out.updates, prerelease, &names).await;
+        out.all = plan(project, packages, &out.updates, prerelease, &names, alone).await;
     }
     out
 }
 
 /// Update all: every update but the SDK's, added one after the other while the whole still resolves without
 /// conflicts and without moving the SDK.
-async fn plan(project: &UnityProject, packages: &impl PackageCollection, updates: &[Update], prerelease: bool, names: &HashMap<String, String>) -> Plan {
+async fn plan(project: &UnityProject, packages: &impl PackageCollection, updates: &[Update], prerelease: bool, names: &HashMap<String, String>, alone: Option<&(dyn Fn(&str) -> bool + Sync)>) -> Plan {
     let mut chosen: Vec<PackageInfo<'_>> = vec![];
     let mut out = Plan::default();
     for u in updates {
@@ -298,7 +333,7 @@ async fn plan(project: &UnityProject, packages: &impl PackageCollection, updates
         let mut trial = chosen.clone();
         trial.push(info);
         match attempt(project, packages, &trial, prerelease, names).await {
-            Ok(steps) if !steps.iter().any(|s| is_sdk(&s.name)) => {
+            Ok(steps) if !steps.iter().any(|s| is_sdk(&s.name) || alone.is_some_and(|own| major(s) || own(&s.name))) => {
                 chosen = trial;
                 out.steps = steps;
             }

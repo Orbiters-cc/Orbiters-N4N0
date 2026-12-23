@@ -83,7 +83,7 @@ pub fn now() -> Own {
 
 /// The process heap's bytes allocated and committed.
 #[cfg(windows)]
-fn heap() -> Option<(u64, u64)> {
+pub(super) fn heap() -> Option<(u64, u64)> {
     use windows::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
     let mut summary = HEAP_SUMMARY { cb: std::mem::size_of::<HEAP_SUMMARY>() as u32, ..Default::default() };
     // SAFETY: the process's own heap, and a structure of the size said.
@@ -92,7 +92,7 @@ fn heap() -> Option<(u64, u64)> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn heap() -> Option<(u64, u64)> {
+pub(super) fn heap() -> Option<(u64, u64)> {
     None
 }
 

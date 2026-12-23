@@ -1052,7 +1052,6 @@ impl Panels {
 
     /// The mouse points at the parts rather than at VRChat's wheel: the veil comes over the wheel. Nothing changes for what is not on the wheel.
     pub fn set_pointing(&mut self, pointing: bool, live: bool) {
-        let live = live && !ground::optimized();
         let show = pointing && !self.hidden && !self.peek;
         for panel in self.list.iter_mut().filter(|p| p.zone == Zone::WheelVeil) {
             if panel.shown != show {
@@ -1301,14 +1300,10 @@ impl Panels {
         self.hidden
     }
 
-    /// Effective pixel density for panel canvases and the stage: halves VR supersampling (`2.0 -> 1.0`,
-    /// 4× fewer pixels) in Optimized mode while keeping desktop windows at 1:1 native screen size (`1.0`).
+    /// Pixel density of the panels' canvases and the stage, the same in every mode: text drawn for half of it was blurred in a headset
+    /// (batch 1235, what Optimized did until then).
     pub(super) fn effective_sharp(&self) -> f32 {
-        if ground::optimized() && self.sharp > 1.0 {
-            (self.sharp * 0.5).max(1.0)
-        } else {
-            self.sharp
-        }
+        self.sharp
     }
 
     /// Keeps a part that leaves the menu, for the next opening. One for a zone: the platform has one overlay or window for a zone, which holds the picture of the part last
@@ -1550,7 +1545,7 @@ impl Panels {
                 p.rect = panels::quit_expand::grown(p.rect, p.unit, snap.virtual_desktop_active);
             }
         }
-        let live = !snap.settings.reduce_motion && !snap.settings.orbit.rendering.is_optimized();
+        let live = !snap.settings.reduce_motion;
         // OWNER DECISION, DO NOT REMOVE: the Quick Menu's side tiles (the wing, or the strip in that layout, its caption and Stop) STAY while a page is open, on either
         // hand, to see and to point at. Enzo asked for this repeatedly (2026-11-09; again 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay
         // even when a page is open"); 2026-11-11's F8 had them go and is overruled. They stand off the page (`vr::clear_of_sheet`), and pressing the open tool's tile

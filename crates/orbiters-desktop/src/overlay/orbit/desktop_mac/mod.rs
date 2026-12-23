@@ -969,7 +969,7 @@ impl Desk {
             self.mouse = false;
             self.gesture_over();
             self.panels.serve_menu(&snap);
-            if self.idle.closed(now, super::ground::optimized()) {
+            if self.idle.closed(now) {
                 self.evict_idle();
             }
             let wait = if !front && self.panels.is_empty() && !holding { REST_AWAY } else { REST };
@@ -1144,7 +1144,7 @@ impl Desk {
             }
             self.say(now);
             self.pill.show(self.mtm, words, &game, panel::level(&game, true));
-            if self.idle.closed(now, super::ground::optimized()) {
+            if self.idle.closed(now) {
                 self.evict_idle();
             }
             if desk_translate::came() {
@@ -1235,8 +1235,8 @@ impl Desk {
         let moving = self.mouse && self.moved.is_some_and(|t| now.duration_since(t) < MOVED_FOR);
         let detecting = looking && self.watcher.look_every(now).is_zero();
         let quick = self.hold.held() || self.panels.busy() || moving || pushed.is_some() || !moves.is_empty() && open == Some(Around::Wheel);
-        // A trackpad's scroll and its momentum: a page at each of the display's frames (capped to ~30 Hz in Optimized mode), and back to rest after.
-        let mut wait = panel_wait(super::ground::optimized(), self.panels.gliding(), detecting, quick, || panel::frame_interval(self.mtm, &game));
+        // A trackpad's scroll and its momentum: a page at each of the display's frames, and back to rest after.
+        let mut wait = panel_wait(self.panels.gliding(), detecting, quick, || panel::frame_interval(self.mtm, &game));
         // (beside the camera's panel, its picture's translations move with it)
         if self.translations.needs_display_rate() {
             wait = wait.min(panel::frame_interval(self.mtm, &game));
@@ -1497,23 +1497,13 @@ pub struct Doing {
     pub left_out: Option<Zone>,
 }
 
-/// Sleep interval between turns while Mac panels are open.
-/// Normal/Best look keep full ProMotion glide, 8 ms active hover/springs, and 33 ms rest.
-/// Optimized keeps initial menu detection (`detecting`) at 8 ms, caps glide/hover to `OPT_ACTIVE_TURN` (33 ms, ~30 Hz),
-/// and slows stationary open panels to `OPT_IDLE_TURN` (100 ms, ~10 Hz), matching Windows' `ScrollPacer`.
-fn panel_wait(optimized: bool, gliding: bool, detecting: bool, quick: bool, frame_interval: impl FnOnce() -> Duration) -> Duration {
+/// Sleep interval between turns while Mac panels are open, the same in every mode: full ProMotion glide, 8 ms active
+/// hover/springs, and 33 ms rest.
+fn panel_wait(gliding: bool, detecting: bool, quick: bool, frame_interval: impl FnOnce() -> Duration) -> Duration {
     if detecting {
         return TURN;
     }
-    if optimized {
-        if gliding {
-            frame_interval().max(super::pacing::OPT_ACTIVE_TURN)
-        } else if quick {
-            super::pacing::OPT_ACTIVE_TURN
-        } else {
-            super::pacing::OPT_IDLE_TURN
-        }
-    } else if gliding {
+    if gliding {
         frame_interval()
     } else if quick {
         TURN
@@ -1557,21 +1547,13 @@ mod tests {
     }
 
     #[test]
-    fn optimized_mode_paces_open_mac_panels_without_slowing_menu_detection() {
+    fn open_mac_panels_glide_at_the_display_s_rate_in_every_mode() {
         let pro_motion = || Duration::from_micros(8_333);
-        // Normal / Best look unchanged: 120 Hz glide, 8 ms active, 33 ms stationary rest.
-        assert_eq!(panel_wait(false, true, false, false, pro_motion), Duration::from_micros(8_333));
-        assert_eq!(panel_wait(false, false, true, false, pro_motion), TURN);
-        assert_eq!(panel_wait(false, false, false, true, pro_motion), TURN);
-        assert_eq!(panel_wait(false, false, false, false, pro_motion), REST);
-
-        // Optimized: menu detection stays 8 ms; glide & hover cap to 33 ms (~30 Hz); stationary open slows to 100 ms (~10 Hz).
-        assert_eq!(panel_wait(true, false, true, false, pro_motion), TURN);
-        assert_eq!(panel_wait(true, true, false, false, pro_motion), super::super::pacing::OPT_ACTIVE_TURN);
-        assert_eq!(panel_wait(true, false, false, true, pro_motion), super::super::pacing::OPT_ACTIVE_TURN);
-        assert_eq!(panel_wait(true, false, false, false, pro_motion), super::super::pacing::OPT_IDLE_TURN);
-        // Even on a slower external display (>33 ms), Optimized never speeds it up.
-        assert_eq!(panel_wait(true, true, false, false, || Duration::from_millis(42)), Duration::from_millis(42));
+        // 120 Hz glide, 8 ms active, 33 ms stationary rest.
+        assert_eq!(panel_wait(true, false, false, pro_motion), Duration::from_micros(8_333));
+        assert_eq!(panel_wait(false, true, false, pro_motion), TURN);
+        assert_eq!(panel_wait(false, false, true, pro_motion), TURN);
+        assert_eq!(panel_wait(false, false, false, pro_motion), REST);
     }
 
     #[test]
@@ -1603,11 +1585,11 @@ mod tests {
         assert!(rested_before > 0, "closing Mac menus leaves rested panels cached");
         assert!(stage_before > 0, "stage canvas holds sheet framebuffer + font atlas before eviction");
 
-        // Trigger the exact eviction IdleEviction fires after 20 s (2 s in Optimized).
+        // Trigger the exact eviction IdleEviction fires after 20 s.
         let t0 = Instant::now();
         let mut idle = desk_shared::IdleEviction::default();
-        assert!(!idle.closed(t0, true));
-        assert!(idle.closed(t0 + desk_shared::IDLE_EVICT_OPT, true));
+        assert!(!idle.closed(t0));
+        assert!(idle.closed(t0 + desk_shared::IDLE_EVICT));
         panels.evict_idle_caches(false);
 
         let stage_after = panels.stage.canvas.pixels().len() + panels.stage.canvas.atlas_bytes();

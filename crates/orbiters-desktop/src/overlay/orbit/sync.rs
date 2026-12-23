@@ -173,7 +173,7 @@ impl Panels {
         if self.open.is_none() {
             return;
         }
-        self.elastic = !snap.settings.reduce_motion && !snap.settings.orbit.rendering.is_optimized();
+        self.elastic = !snap.settings.reduce_motion;
         if let Some(clip) = &mut self.clip {
             if self.hidden || self.facts.sheet != Some(Sheet::Pictures) || self.facts.opened.is_none() {
                 self.stop_clip();
@@ -1663,7 +1663,7 @@ impl Panels {
         // Another tab pressed before the pill was home: it turns from where it is.
         let on_its_way = self.facts.tab_slide;
         let slide = match (before, lit, self.back_place) {
-            (Some(before), Some(now), Some(back)) if self.elastic && !self.tab_cut && !panels::look::retro() && !ground::optimized() => {
+            (Some(before), Some(now), Some(back)) if self.elastic && !self.tab_cut && !panels::look::retro() => {
                 panels::TabSlide::between(&self.facts, back.logical().x, before, now).map(|slide| on_its_way.map_or(slide, |rolling| slide.from_where(&rolling)))
             }
             _ => None,

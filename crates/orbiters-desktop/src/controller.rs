@@ -397,6 +397,7 @@ mod obelisk_cli;
 mod identity;
 mod incident;
 mod picture;
+pub mod kept_projects;
 mod language;
 mod maps;
 pub mod member;
@@ -731,6 +732,7 @@ impl Controller {
         self.start_release_notes();
         self.start_cache_sweep();
         self.start_updates();
+        self.start_kept_projects();
         self.start_vrchat_service();
     }
 

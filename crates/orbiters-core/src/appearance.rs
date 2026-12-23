@@ -161,7 +161,12 @@ pub struct CustomLook {
     pub blur_amount: f32,
     /// A lens blur's shape.
     pub lens_shape: LensShape,
+    /// How fast a video plays: seconds of it in one, [`SPEEDS`]' least to its most.
+    pub speed: f32,
 }
+
+/// The speeds a video of the person's own may play at behind the pages.
+pub const SPEEDS: std::ops::RangeInclusive<f32> = 0.25..=2.0;
 
 /// The filter's opacity unless another is chosen: the picture's presence before there was a filter (70 %).
 pub const FILTER_OPACITY: f32 = 0.3;
@@ -170,7 +175,7 @@ pub const FILTER_MOST: f32 = 0.95;
 
 impl Default for CustomLook {
     fn default() -> Self {
-        Self { filter_color: None, filter_opacity: FILTER_OPACITY, blur: CustomBlur::Off, blur_amount: 0.4, lens_shape: LensShape::Round }
+        Self { filter_color: None, filter_opacity: FILTER_OPACITY, blur: CustomBlur::Off, blur_amount: 0.4, lens_shape: LensShape::Round, speed: 1.0 }
     }
 }
 
@@ -180,6 +185,7 @@ impl CustomLook {
         let ok = |v: f32, most: f32, or: f32| if v.is_finite() { v.clamp(0.0, most) } else { or };
         self.filter_opacity = ok(self.filter_opacity, FILTER_MOST, FILTER_OPACITY);
         self.blur_amount = ok(self.blur_amount, 1.0, 0.4);
+        self.speed = if self.speed.is_finite() { self.speed.clamp(*SPEEDS.start(), *SPEEDS.end()) } else { 1.0 };
         self
     }
 
@@ -270,6 +276,9 @@ mod tests {
         assert_eq!((b.filter_opacity, b.blur_amount, b.blurs()), (FILTER_MOST, 0.0, false));
         let nan = CustomLook { filter_opacity: f32::NAN, blur_amount: f32::INFINITY, ..c }.bounded();
         assert_eq!((nan.filter_opacity, nan.blur_amount), (FILTER_OPACITY, 0.4));
+        // The speed of a video (batch 1235): 1 for settings of before, between a quarter and twice whatever is written.
+        assert_eq!((c.speed, nan.speed), (1.0, 1.0));
+        assert_eq!([0.0, 0.5, 9.0, f32::NAN].map(|speed| CustomLook { speed, ..c }.bounded().speed), [0.25, 0.5, 2.0, 1.0]);
         let json = serde_json::to_string(&c).unwrap();
         assert!(json.contains(r#""blur":"lens""#) && json.contains(r#""lens_shape":"star""#), "{json}");
         let mut a = AppearanceSettings { background: Background::WoolStitches, picture: "0123abcd.mp4".into(), custom: c, ..Default::default() };

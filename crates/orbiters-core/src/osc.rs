@@ -1528,6 +1528,22 @@ pub fn local_network_refused() -> bool {
     NETWORK_REFUSED.load(Ordering::Relaxed)
 }
 
+/// Asks the system now whether it keeps this app off the local network, by an empty multicast datagram to the discard
+/// port: refused both while macOS' question is unanswered and after a no. Without a network it says no.
+#[cfg(target_os = "macos")]
+pub fn local_network_held() -> bool {
+    if no_network_listening() { return false; }
+    let Some(ip) = primary_ipv4() else { return false };
+    let send = || {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+        socket.set_multicast_if_v4(&ip)?;
+        socket.set_multicast_ttl_v4(1)?;
+        socket.set_multicast_loop_v4(false)?;
+        socket.send_to(&[], &SocketAddr::from(([224, 0, 0, 251], 9)).into())
+    };
+    send().is_err_and(|e| refused_by_system(&e))
+}
+
 /// Whether a send failed because the system refused it (`EHOSTUNREACH` on Apple's systems).
 fn refused_by_system(e: &std::io::Error) -> bool {
     cfg!(target_vendor = "apple") && e.raw_os_error() == Some(65)

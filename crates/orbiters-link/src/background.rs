@@ -11,6 +11,8 @@ pub struct Background {
     runtime: Option<tokio::runtime::Runtime>,
     link: Option<Link>,
     reaching: std::sync::Mutex<std::collections::HashMap<DeviceId, tokio::task::JoinHandle<()>>>,
+    /// Changes when every waiting dial is to be tried now ([`Background::redial`]).
+    again: watch::Sender<()>,
 }
 
 /// A new device key's secret (from the system's random source): what the device list (stream F) makes once per install.
@@ -46,7 +48,7 @@ impl Background {
             .build()
             .map_err(|e| LinkError::Start(e.to_string()))?;
         let link = runtime.block_on(Link::start(config, peers, signalling, source, cost, handlers))?;
-        Ok(Background { runtime: Some(runtime), link: Some(link), reaching: Default::default() })
+        Ok(Background { runtime: Some(runtime), link: Some(link), reaching: Default::default(), again: watch::channel(()).0 })
     }
 
     fn link(&self) -> &Link {
@@ -111,14 +113,26 @@ impl Background {
         }
     }
 
+    /// What to call when what kept this computer from the others is gone (macOS' local network permission was given):
+    /// every device not connected is dialled now, not at the end of a wait that may be minutes long. A dial in progress
+    /// is tried again at once if it fails; an open connection is not touched. It does not keep the link alive.
+    pub fn redial(&self) -> impl Fn() + Send + Sync + 'static {
+        let again = self.again.clone();
+        move || {
+            again.send_replace(());
+        }
+    }
+
     /// One dial loop per approved peer. A new address replaces the loop,
     /// never an established connection. Waiting for the RPC connection itself
     /// to close also works when a separate blob connection stays open.
     fn maintain(&self, peer: DeviceId) -> tokio::task::JoinHandle<()> {
         let inner = self.link().inner.clone();
+        let mut again = self.again.subscribe();
         self.runtime.as_ref().expect("a running link").spawn(async move {
             let mut misses = 0u32;
             while inner.approved(&peer) {
+                again.borrow_and_update();
                 let dial = inner.connection(peer, crate::wire::ALPN_RPC);
                 let result = if misses < 2 && !inner.status.borrow().outbound_only_peers.contains(&peer) {
                     tokio::time::timeout(Duration::from_secs(5), dial).await.unwrap_or(Err(LinkError::Timeout))
@@ -136,7 +150,9 @@ impl Background {
                         inner.unreachable(peer);
                         let delay = (2u64 << misses.min(8)).min(300);
                         misses = misses.saturating_add(1);
-                        tokio::time::sleep(Duration::from_secs(delay)).await;
+                        if let Ok(Ok(())) = tokio::time::timeout(Duration::from_secs(delay), again.changed()).await {
+                            misses = 0;
+                        }
                     }
                 }
             }

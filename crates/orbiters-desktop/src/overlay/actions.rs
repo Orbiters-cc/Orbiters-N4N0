@@ -10,6 +10,9 @@ pub(super) use sampler::MenuReads;
 pub(crate) use sampler::Quiet as SamplerQuiet;
 mod loading;
 mod health;
+mod saved;
+pub use saved::binding_in_use;
+use saved::keep_saved_bindings_whole;
 pub(super) use health::BindingWatch;
 
 use orbiters_core::locks::*;
@@ -331,81 +334,6 @@ const CONTROLLERS: [(&str, &str, &str); 9] = [
     ("frame_controller", "thumbstick", "joystick"),
 ];
 
-/// The application's key, under which SteamVR keeps its settings.
-const APP_KEY_SECTION: &std::ffi::CStr = c"cc.orbiters.n4n0";
-
-/// A binding saved for this application, which SteamVR's own autosave also makes, is used in place of the default ones, and knows nothing of the action sets added since: on 2026-11-07
-/// Enzo's Touch controllers had one from two days before, so `/actions/orbit` was not bound and no panel ever opened in VR, with nothing to say so. So what a saved binding lacks is added to
-/// a copy of it, and the copy becomes the saved one: what the person chose stays. One that cannot be read goes, and the defaults apply. Before the manifest is set, which is when it is read.
-/// The binding SteamVR uses for this application's actions on `controller` (a controller type), for a menu mismatch report: a saved one
-/// (its address) or this application's own.
-pub fn binding_in_use(steamvr: &vr::Client, controller: &str) -> String {
-    let key = std::ffi::CString::new(format!("{controller}_250820_CurrentURL_steamvrinput")).unwrap_or_default();
-    match steamvr.setting_string(APP_KEY_SECTION, &key) {
-        Some(url) if !url.is_empty() => format!("saved: {url}"), // i18n: not shown (a menu mismatch report's line)
-        _ => format!("N4N0's own: bindings_{controller}.json"), // i18n: not shown (a menu mismatch report's line)
-    }
-}
-
-fn keep_saved_bindings_whole(steamvr: &vr::Client, dir: &Path) {
-    use std::ffi::CString;
-    let runtime = vr::runtime_dir();
-    // Every section SteamVR may read for this process: the application's, and its program's name, by which SteamVR knows a connection it does not take for the application.
-    let program = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| format!("system.generated.{}", name.to_string_lossy().to_lowercase())));
-    let mut sections = vec![APP_KEY_SECTION.to_owned()];
-    for name in steamvr.own_application_key().into_iter().chain(program) {
-        if let Ok(name) = CString::new(name) {
-            if !sections.contains(&name) {
-                sections.push(name);
-            }
-        }
-    }
-    for section in &sections {
-    let section: &std::ffi::CStr = section;
-    let other = if section == APP_KEY_SECTION { String::new() } else { format!("{}_", section.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "_")) };
-    for (controller, _, _) in CONTROLLERS {
-        let key = |what: &str| CString::new(format!("{controller}_250820_{what}_steamvrinput")).expect("no NUL in these");
-        // The old default presses are taken out of a saved binding once: one bound again after that is the person's. With none saved, all to come are.
-        let done = dir.join(format!("old_openers_gone_{other}{controller}"));
-        let Some(url) = steamvr.setting_string(section, &key("CurrentURL")) else {
-            let _ = std::fs::write(&done, "");
-            continue;
-        };
-        let saved = saved_binding_file(&url, runtime.as_deref()).and_then(|file| std::fs::read_to_string(file).ok());
-        let Ok(ours) = std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))) else { continue };
-        let Some(saved) = saved else {
-            // Only a file that is gone is let go (the default applies); one unreadable for now (a Workshop item not downloaded
-            // yet, a drive not there, a file in use, an address of another kind) stays the person's choice (OVERLAY-3).
-            let autosave = steamvr.setting_string(section, &key("AutosaveURL"));
-            match unreadable_binding(&url, autosave.as_deref(), |p| std::fs::exists(p).ok()) {
-                Unreadable::Gone { autosave_too } => {
-                    super::vr_log::line(&format!("bindings: SteamVR's saved binding for {controller} is a file that is gone: the default one applies")); // i18n: not shown (a log's line)
-                    steamvr.remove_setting(section, &key("CurrentURL"));
-                    if autosave_too {
-                        steamvr.remove_setting(section, &key("AutosaveURL"));
-                    }
-                }
-                Unreadable::Kept(why) => super::vr_log::line(&format!("bindings: SteamVR's saved binding for {controller} cannot be read now ({why}): left as it is")), // i18n: not shown (a log's line)
-            }
-            continue;
-        };
-        let Some(merged) = merged_binding(&saved, &ours, !done.exists()) else {
-            let _ = std::fs::write(&done, "");
-            continue;
-        };
-        let file = dir.join(format!("merged_bindings_{other}{controller}.json"));
-        let Ok(()) = std::fs::write(&file, merged) else { continue };
-        let url = format!("file:///{}", file.to_string_lossy().replace('\\', "/"));
-        log_info!("SteamVR's saved binding for {controller} lacked some of this application's actions: they were added ({url})", controller = controller, url = url);
-        if let Ok(url) = CString::new(url) {
-            steamvr.set_setting_string(section, &key("CurrentURL"), &url);
-            steamvr.set_setting_string(section, &key("AutosaveURL"), &url);
-            let _ = std::fs::write(&done, "");
-        }
-    }
-    }
-}
-
 /// What becomes of a saved binding that could not be read.
 #[derive(Debug, PartialEq)]
 enum Unreadable {
@@ -525,7 +453,7 @@ pub(super) fn write_manifest(dir: &Path) -> std::io::Result<PathBuf> {
         std::fs::write(dir.join(format!("bindings_{controller}.json")), bindings(controller, input, mode))?;
     }
     let path = dir.join("actions.json");
-    std::fs::write(&path, ACTIONS)?;
+    std::fs::write(&path, saved::manifest(dir))?;
     Ok(path)
 }
 

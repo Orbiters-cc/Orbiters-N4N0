@@ -348,3 +348,18 @@ fn the_reading_starts_before_what_is_near_and_not_at_the_first_row() {
     assert!((40_000..=80_000).contains(&near(99_000)), "{}", near(99_000));
     assert!(near(50_000) <= 30_001 && near(1) < 1);
 }
+
+#[test]
+fn a_visit_not_surely_over_is_not_stepped_over_by_a_later_one() {
+    let mut b = Bench::new(Tool::Vrcx);
+    // Another computer's, whose record may still grow; then one of this computer, over as its log says.
+    b.stay(Tool::N4n0, T + 10 * MIN, 1200, "a", &[]);
+    b.stay(Tool::N4n0, T + 35 * MIN, 300, "b", &[]);
+    b.read_log(T + 34 * MIN, T + 45 * MIN, None);
+    b.logs = vec![((T + 34 * MIN) / 1000, (T + 45 * MIN) / 1000)];
+    b.now = T + 46 * MIN;
+    assert_eq!(b.wrote(), 0);
+    b.now = T + 61 * MIN;
+    assert_eq!(b.wrote(), 2);
+    assert_eq!(b.rows("SELECT world_id FROM gamelog_location ORDER BY id"), ["'wrld_a'", "'wrld_b'"]);
+}

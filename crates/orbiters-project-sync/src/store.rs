@@ -24,6 +24,14 @@ pub struct Card {
     #[serde(default)]
     pub version: Version,
     #[serde(default)]
+    pub restored: bool,
+    #[serde(default)]
+    pub keeps: bool,
+    #[serde(default)]
+    pub allocation: Vec<u64>,
+    #[serde(default)]
+    pub files: u32,
+    #[serde(default)]
     pub holders: Vec<String>,
     #[serde(default)]
     pub excluded: Exclusions,
@@ -37,6 +45,8 @@ impl Card {
             && self.unity.len() <= 80
             && self.cover.len() <= 16384
             && self.item.as_ref().is_none_or(|s| s.len() <= 512)
+            && self.allocation.len() <= 13
+            && (self.error.is_some() || self.files <= self.count)
             && self.holders.len() <= 256
             && self.holders.iter().all(|id| URL_SAFE_NO_PAD.decode(id).is_ok_and(|v| v.len() == 32))
             && self.version.0.len() <= 256
@@ -58,6 +68,8 @@ pub struct Folder {
     pub registered: bool,
     #[serde(default)]
     pub outside: bool,
+    #[serde(default = "fresh")]
+    pub incarnation: String,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Pair {
@@ -69,6 +81,14 @@ pub struct Pair {
     pub restored: bool,
     #[serde(default)]
     pub take: Option<Version>,
+    #[serde(default)]
+    pub resolve: Option<Version>,
+    #[serde(default)]
+    pub conflict_version: Option<Version>,
+    #[serde(default)]
+    pub required: Option<u64>,
+    #[serde(default)]
+    pub saved: Vec<String>,
     #[serde(default)]
     pub confirm: Option<State>,
     #[serde(default)]
@@ -92,6 +112,8 @@ pub struct Pair {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Partial {
+    #[serde(default)]
+    pub uuid: Option<String>,
     pub revision: Id,
     pub path: PathBuf,
     pub folder: owned::FileId,
@@ -110,6 +132,23 @@ pub struct Book {
     pub parent: BTreeMap<String, String>,
     #[serde(default)]
     pub issued: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub highest: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub siblings: BTreeMap<String, PathBuf>,
+    #[serde(default)]
+    pub changes: BTreeMap<String, Changes>,
+}
+pub fn sibling(id: &str, rev: Id) -> String {
+    format!("{id}.{}", hex(&rev))
+}
+#[derive(Default, Serialize, Deserialize, Clone)]
+pub struct Changes {
+    pub elapsed: u64,
+    pub removed: usize,
+    pub replaced: usize,
+    pub work_removed: usize,
+    pub work_replaced: usize,
 }
 impl Key {
     pub(crate) fn tag(&self) -> String {
@@ -120,7 +159,7 @@ impl Book {
     pub fn cards(&self, device: &str) -> Vec<Card> {
         self.local
             .values()
-            .filter(|l| l.registered && !self.pending.contains_key(&l.card.id))
+            .filter(|l| l.registered || self.pending.contains_key(&l.card.id))
             .map(|l| {
                 let mut c = l.card.clone();
                 c.holders = self.issued.get(&c.id).cloned().unwrap_or_default();
@@ -134,6 +173,17 @@ impl Book {
                         c.error = Some(Reason::PackageConflict);
                         c.item = p.package_conflict.clone();
                     }
+                }
+                c.restored = self.pairs.iter().any(|(tag, p)| tag.ends_with(&c.id) && p.restored);
+                if let Some(parent) = self.parent.get(&c.id) {
+                    if !c.holders.contains(parent) && c.holders.len() < 256 {
+                        c.holders.push(parent.clone());
+                    }
+                }
+                if self.pending.contains_key(&c.id) {
+                    c.error = Some(Reason::Recovery);
+                    c.bytes = None;
+                    c.stopped = false;
                 }
                 c
             })
@@ -270,6 +320,16 @@ impl Store {
         let card = &mut folder.card;
         card.revision = revision;
         card.count = folder.count;
+        let mut need = size::Need::default();
+        for src in set {
+            if src.entry.dir {
+                need.folder()
+            } else {
+                need.file(src.entry.file.size)
+            }
+        }
+        card.files = need.files as u32;
+        card.allocation = (0..13).map(|i| need.room(512 << i)).collect();
         card.modified = set.iter().map(|s| s.modified()).max().unwrap_or_default();
         card.bytes = Some(set.iter().map(|s| s.entry.file.size).sum());
         card.error = None;
@@ -362,7 +422,16 @@ impl Store {
         if let Some(job) = b.journal.take() {
             b.pending.insert(job.key.id.clone(), job);
         }
-        for (id, job) in b.pending.clone() {
+        for (id, mut job) in b.pending.clone() {
+            if let Err(e) = job.locate() {
+                b.pairs.entry(job.key.tag()).or_default().issue = Some(e);
+                continue;
+            }
+            if let Some(f) = b.local.get_mut(&id).filter(|_| job.old.is_some()) {
+                f.path = job.dest.clone();
+                f.identity = owned::id_of(&job.dest)?;
+            }
+            b.pending.insert(id.clone(), job.clone());
             if job.old.is_some() && job.untouched() {
                 b.pending.remove(&id);
                 if let Some(old) = &job.old {
@@ -390,7 +459,7 @@ impl Store {
                     let pair = b.pairs.entry(job.key.tag()).or_default();
                     pair.issue = Some(e);
                     if e == Reason::SavedBeside {
-                        pair.stopped = true;
+                        pair.recovery_error = Some(e);
                     }
                     if job.untouched() {
                         b.pending.remove(&id);
@@ -417,6 +486,22 @@ impl Version {
     pub fn includes(&self, other: &Self) -> bool {
         other.0.iter().all(|(id, n)| self.at(id) >= *n)
     }
+    pub fn join(&mut self, other: &Self) {
+        for (device, n) in &other.0 {
+            self.0.insert(device.clone(), self.at(device).max(*n));
+        }
+    }
+    /// A device may Get an older copy after deleting its own. Its new
+    /// counter must not imply it has seen its previous incarnation's work.
+    /// A second component per incarnation records that causal dependency.
+    pub fn issue(&mut self, device: String, highest: &mut u64, incarnation: &str) -> Result<()> {
+        let marker = URL_SAFE_NO_PAD.encode(blake3::hash(format!("{device}.{incarnation}").as_bytes()).as_bytes());
+        self.0.insert(device.clone(), self.at(&device).max(*highest));
+        self.edit(device.clone())?;
+        *highest = self.at(&device);
+        self.0.insert(marker, *highest);
+        Ok(())
+    }
     pub fn edit(&mut self, id: String) -> Result<()> {
         let next = self.at(&id).checked_add(1).filter(|n| *n < u64::MAX).ok_or(Reason::TooLarge)?;
         self.0.insert(id, next);
@@ -438,7 +523,9 @@ impl Book {
             return true;
         }
         self.parent.get(&k.id).is_some_and(|owner| {
-            owner == &k.device || self.remote.get(owner).is_some_and(|list| list.iter().any(|c| c.id == k.id && c.holders.contains(&k.device)))
+            owner == &k.device
+                || self.remote.get(&k.device).is_some_and(|cards| cards.iter().any(|c| c.id == k.id && c.holders.contains(owner)))
+                || self.remote.get(owner).is_some_and(|list| list.iter().any(|c| c.id == k.id && c.holders.contains(&k.device)))
         })
     }
 }

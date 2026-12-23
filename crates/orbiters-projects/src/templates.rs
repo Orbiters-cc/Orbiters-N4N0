@@ -1562,7 +1562,7 @@ mod tests {
 }
 
 /// Reuse Duplicate's read-only walk, file-package localization and installed packages.
-pub use crate::unity6::payload::Item as SharedItem;
+pub use crate::unity6::payload::{Item as SharedItem,Payload as SharedPayload};
 
 pub fn shared_payload(project: &Path, stop: &(dyn Fn() -> bool + Sync)) -> anyhow::Result<Payload> {
     let how = Making { strict: true, installed: true, sharing: Some(stop), ..Default::default() };

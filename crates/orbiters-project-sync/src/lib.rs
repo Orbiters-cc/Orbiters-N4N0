@@ -25,10 +25,13 @@ pub enum Command {
     Stop(Key),
     Follow(Key, bool),
     KeepBoth(Key),
+    UseLocal(Key),
+    UseRemote(Key),
     BringBack(Key),
     TakeCurrent(Key),
     PublishRestored(Key),
     Approve(Key, Id),
+    Rescue(Key),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +59,7 @@ pub enum Reason {
     PackageConflict,
     Busy,
     SavedBeside,
+    UnsupportedVolume,
 }
 type Result<T> = std::result::Result<T, Reason>;
 impl From<std::io::Error> for Reason {
@@ -111,6 +115,10 @@ pub struct Project {
     pub following: bool,
     pub state: State,
     pub destination: Option<PathBuf>,
+    pub paused_by: Vec<String>,
+    pub error_device: Option<String>,
+    pub files: u32,
+    pub required_bytes: Option<u64>,
     pub conflict: Option<PathBuf>,
     pub conflict_reason: Option<Reason>,
     pub can_bring_back: bool,
@@ -127,6 +135,8 @@ pub struct Snapshot {
     pub gallery_generation: u64,
     /// Project id to device ids known to hold a copy, including this device.
     pub holders: BTreeMap<String, Vec<String>>,
+    pub local: BTreeMap<String, PathBuf>,
+    pub keepers: BTreeMap<String, String>,
 }
 
 pub struct Local {
@@ -139,6 +149,7 @@ pub struct Host {
     pub data: PathBuf,
     pub destination: PathBuf,
     pub key: [u8; 32],
+    pub keeps: Arc<dyn Fn(&Path, bool) -> bool + Send + Sync>,
     pub list: Arc<dyn Fn() -> Vec<Local> + Send + Sync>,
     pub register: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
     pub restore: Arc<dyn Fn(&Path, owned::FileId) -> bool + Send + Sync>,

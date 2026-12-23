@@ -187,12 +187,14 @@ impl Service {
         }
         self.progress(key, State::Restoring);
         scan::closed(path)?;
+        let guard = scan::package_lock(path)?;
         let prepared = prepared.filter(|_| templates::installed_dependencies_complete(path).unwrap_or(false));
         if !(self.host.restore)(path, folder.identity) {
             return Err(Reason::Restore);
         }
         // Advertise the actual post-restore state and prime the new file identities.
         scan::closed(path)?;
+        drop(guard);
         let mut sources = if let Some(p) = prepared {
             scan::applied(path, p.cache, p.entries, &p.diff, &|| !self.active())?
         } else {
@@ -213,7 +215,11 @@ impl Service {
         let mut next = folder.clone();
         self.store.publish(&sources, &mut next)?;
         if next.card.revision != before || next.card.version.0.is_empty() {
-            next.card.version.edit(peer(self.bg.upgrade().ok_or(Reason::Offline)?.id()))?;
+            next.card.version.issue(
+                peer(self.bg.upgrade().ok_or(Reason::Offline)?.id()),
+                b.highest.entry(next.card.id.clone()).or_default(),
+                &next.incarnation,
+            )?;
         }
         *folder = next;
         pair.restore = None;
@@ -225,7 +231,7 @@ impl Service {
         let backup = b.pairs.get(&k.tag()).and_then(Pair::previous).ok_or(Reason::Missing)?;
         let folder = b.local.get(&k.id).ok_or(Reason::Missing)?;
         let dest = place(backup.path.parent().ok_or(Reason::Disk)?, &folder.card.name, " (recovered)")?;
-        if !owned::is_same(&backup.path, backup.identity) {
+        if journal::mounted(&backup.path, &backup.uuid, backup.identity).is_err() {
             return Err(Reason::Missing);
         }
         let current = owned::is_same(&folder.path, folder.identity);
@@ -249,7 +255,7 @@ impl Service {
             if missing.is_empty() {
                 break;
             }
-            if other.path == backup.path || !owned::is_same(&other.path, other.identity) {
+            if other.path == backup.path || journal::mounted(&other.path, &other.uuid, other.identity).is_err() {
                 continue;
             }
             let Ok(manifest) = self.store.manifest(other.revision) else { continue };
@@ -277,7 +283,7 @@ impl Service {
         };
         room(&need, (self.host.room)(parent))?;
         let stage = journal::private_dir(parent)?;
-        let part = Partial { revision: backup.revision, path: stage.clone(), folder: owned::id_of(&stage)?, base: None };
+        let part = Partial { uuid: scan::volume(&stage), revision: backup.revision, path: stage.clone(), folder: owned::id_of(&stage)?, base: None };
         let stop = || !self.active() || self.cancelled(k);
         let build = (|| {
             for entry in &entries {
@@ -381,8 +387,16 @@ impl Service {
         if digest(&entries) != card.revision {
             return Err(Reason::Invalid);
         }
-        let diff = Difference::between(&cache, &entries);
+        let mut diff = Difference::between(&cache, &entries);
+        let saved = &b.pairs[&tag].saved;
+        if !saved.is_empty() {
+            diff.removed.retain(|i| !saved.contains(&cache[*i].entry.file.rel));
+            if diff.incoming.iter().any(|i| saved.contains(&entries[*i].file.rel)) {
+                return Err(Reason::SavedBeside);
+            }
+        }
         let pair = b.pairs.entry(tag.clone()).or_default();
+        pair.package_conflict = None;
         if let Some(package) = rules.conflict(&cache, &entries, &diff) {
             // In a two-sided conflict our own outside edits are not peer edits.
             let common = pair.common.filter(|_| conflict).map(|id| self.store.manifest(id)).transpose()?;
@@ -392,8 +406,12 @@ impl Service {
         }
         let conflict = conflict || pair.package_conflict.is_some();
         let base = local.as_ref().filter(|_| !conflict).map(|f| f.card.revision);
+        let mut changes = None;
         if let Some(here) = base {
+            let work = |e: &Entry| e.file.rel.starts_with("Assets/") || e.file.rel.starts_with("ProjectSettings/");
             let files = cache.iter().filter(|s| !s.entry.dir).count();
+            let mine = cache.iter().filter(|s| !s.entry.dir && work(&s.entry)).count();
+            let mut delta = b.changes.get(&card.id).cloned().unwrap_or_default();
             let mut removed = 0;
             let mut replaced = 0;
             for &i in &diff.removed {
@@ -403,14 +421,24 @@ impl Service {
                 }
                 if entries.binary_search_by(|v| v.file.rel.cmp(&e.file.rel)).is_ok() {
                     replaced += 1;
+                    delta.work_replaced += usize::from(work(e));
                 } else {
                     removed += 1;
+                    delta.work_removed += usize::from(work(e));
                 }
             }
-            if removed + replaced > 20 && 3 * (removed + replaced) > files && pair.approved != Some((here, card.revision)) {
+            delta.removed += removed;
+            delta.replaced += replaced;
+            let large = |n: usize, total: usize| n > 20 && 3 * n > total;
+            let removed = delta.removed;
+            let replaced = delta.replaced;
+            if pair.approved == Some((here, card.revision)) {
+                delta = Changes::default();
+            } else if removed > 200 || large(removed + replaced, files) || large(delta.work_removed + delta.work_replaced, mine) {
                 pair.confirm = Some(State::Confirm { revision: card.revision, files: files as u32, removed: removed as u32, replaced: replaced as u32 });
                 return Ok(());
             }
+            changes = Some(delta);
             diff.check_budget(b)?
         }
         let dest = match &local {
@@ -422,6 +450,7 @@ impl Service {
         if !templates::shared_place(&dest) || parent.ancestors().any(fsx::is_link) {
             return Err(Reason::Link);
         }
+        scan::persistent(parent)?;
         // Both the staged copy and a retained version must be addressable.
         let staging_name = parent.join(format!(".orbiters-{}", fresh()));
         if let Some(bad) = entries.iter().find(|e| [&staging_name, &dest].iter().any(|p| p.join(&e.file.rel).to_string_lossy().encode_utf16().count() >= 260)) {
@@ -442,6 +471,9 @@ impl Service {
                 partial = None;
                 b.pairs.get_mut(&tag).unwrap().partial = None;
             }
+        }
+        if let Some(p) = &mut partial {
+            p.folder = journal::mounted(&p.path, &p.uuid, p.folder)?;
         }
         if partial.as_ref().is_some_and(|p| p.revision != card.revision || p.base != base || p.path.parent() != Some(parent)) {
             if let Some(p) = partial.take() {
@@ -474,13 +506,15 @@ impl Service {
             };
             required.file(entry.file.size.saturating_sub(credit));
         }
-        room(&required, (self.host.room)(parent))?;
+        let free = (self.host.room)(parent);
+        b.pairs.entry(tag.clone()).or_default().required = free.as_ref().map(|r| required.room(r.unit));
+        room(&required, free)?;
         let part = if let Some(part) = partial {
             part
         } else {
             fs::create_dir_all(parent)?;
             let stage = journal::private_dir(parent)?;
-            let p = Partial { base, revision: card.revision, path: stage.clone(), folder: owned::id_of(&stage)? };
+            let p = Partial { uuid: scan::volume(&stage), base, revision: card.revision, path: stage.clone(), folder: owned::id_of(&stage)? };
             b.pairs.get_mut(&tag).unwrap().partial = Some(p.clone());
             self.store.save(b)?;
             p
@@ -634,9 +668,11 @@ impl Service {
         for (portable, local, hash) in localized {
             job.use_local(&portable, local, hash)?;
         }
-        job.version = Some(card.version.clone());
+        job.changes = changes;
+        job.version = if conflict { Some(card.version.clone()) } else { Some(b.pairs[&tag].resolve.clone().unwrap_or_else(|| card.version.clone())) };
         job.package_conflict = b.pairs[&tag].package_conflict.clone();
-        let prepared = if base.is_some()
+        let prepared = if b.pairs[&tag].saved.is_empty()
+            && base.is_some()
             && !diff.removed.iter().any(|&i| cache[i].entry.file.rel.starts_with("Packages/"))
             && !diff.incoming.iter().any(|&i| entries[i].file.rel.starts_with("Packages/") || !entries[i].file.rel.is_ascii())
         {

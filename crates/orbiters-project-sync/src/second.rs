@@ -370,7 +370,8 @@ fn q13_disk_number_changes() {
     let k = key(&t, 0);
     let stage = journal::private_dir(&t.n[1].sv.host.destination).unwrap();
     let rev = t.n[0].b.local[&t.id].card.revision;
-    t.n[1].b.pairs.entry(k.tag()).or_default().partial = Some(Partial { revision: rev, folder: owned::id_of(&stage).unwrap(), path: stage, base: None });
+    t.n[1].b.pairs.entry(k.tag()).or_default().partial =
+        Some(Partial { uuid: scan::volume(&stage), revision: rev, folder: owned::id_of(&stage).unwrap(), path: stage, base: None });
     bump(&mut t.n[1]);
     for _ in 0..3 {
         t.n[1].ex.command(Command::Get(k.clone()));

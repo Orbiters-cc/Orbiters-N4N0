@@ -504,6 +504,7 @@ pub(crate) async fn change_with(
     // the project: replaced under an editor loading their assemblies, its packages left it stuck on its splash (2026-12-01).
     let _gate = openings.gate_for_change(root, path, request).await?;
     openings.clear_of_opening(system, path, request).await?;
+    let _packages = crate::package_lock::acquire(path)?;
     // The same project, still to be changed so, before anything is put back or changed (REVIEW-2 F02).
     approved.still(path)?;
     // Serialize mutations across this app's windows. VCC's database has its own upstream shared LiteDB mutex.

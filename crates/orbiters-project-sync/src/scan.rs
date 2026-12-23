@@ -51,6 +51,20 @@ impl Source {
         Ok(())
     }
 }
+static EDITORS: Mutex<Option<Vec<orbiters_projects::editor::Editor>>> = Mutex::new(None);
+pub fn sample() {
+    let mut list = EDITORS.locked();
+    if !cfg!(test) || list.is_none() {
+        *list = Some(orbiters_projects::editor::sync_editors());
+    }
+}
+pub fn package_lock(path: &Path) -> Result<fs::File> {
+    let lock = orbiters_projects::package_lock::acquire(path).map_err(|_| Reason::Busy)?;
+    if fs::read_dir(path)?.any(|e| e.is_ok_and(|v| v.file_name().to_string_lossy().to_ascii_lowercase().starts_with(".orbiters-plan-"))) {
+        return Err(Reason::Busy);
+    }
+    Ok(lock)
+}
 pub fn closed(path: &Path) -> Result<()> {
     if !path.is_dir() {
         return Err(Reason::Missing);
@@ -58,7 +72,7 @@ pub fn closed(path: &Path) -> Result<()> {
     if fsx::is_link(path) {
         return Err(Reason::Link);
     }
-    if orbiters_projects::project_in_use(path) {
+    if orbiters_projects::editor::sync_in_use(path, EDITORS.locked().get_or_insert_with(orbiters_projects::editor::sync_editors)) {
         return Err(Reason::UnityOpen);
     }
     Ok(())
@@ -134,7 +148,8 @@ pub fn validate<'a>(entries: impl Iterator<Item = &'a Entry>, dest: Option<&Path
             }
         }
         let depth = f.rel.split('/').count();
-        if templates::device_metadata(f.rel.rsplit('/').next().unwrap())
+        if f.rel.to_ascii_lowercase().starts_with(".orbiters-plan-")
+            || templates::device_metadata(f.rel.rsplit('/').next().unwrap())
             || templates::left_out(f.rel.rsplit('/').next().unwrap(), depth, e.dir, Default::default(), true)
         {
             return Err(Reason::Invalid);
@@ -202,11 +217,28 @@ pub fn disk_path(root: &Path, name: &str, cache: &[Source]) -> PathBuf {
 
 /// Duplicate's canonical payload is also the wire view. Only the generated package
 /// manifest has synthetic bytes. A second walk catches additions and removals too.
+fn portable(root: &Path, stop: Stop<'_>) -> Result<templates::SharedPayload> {
+    let mut payload = templates::shared_payload(root, stop).map_err(|_| if stop() { Reason::Paused } else { Reason::Disk })?;
+    for name in ["Packages/manifest.json", "Packages/packages-lock.json", "Packages/vpm-manifest.json"] {
+        let path = Path::new(name);
+        let Some(bytes) = payload.read(path).map_err(|_| Reason::Package)? else { continue };
+        if let Ok(mut doc) = serde_json::from_slice::<serde_json::Value>(templates::without_bom(&bytes)) {
+            doc.sort_all_objects();
+            let canonical = serde_json::to_vec(&doc).map_err(|_| Reason::Package)?;
+            if canonical != bytes {
+                payload.items.insert(path.into(), templates::SharedItem::Made(canonical));
+            }
+        }
+    }
+    Ok(payload)
+}
+
 pub fn read(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>) -> Result<Vec<Source>> {
     read_named(root, cache, stop, &mut None, &mut Exclusions::default())
 }
 pub fn read_named(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &mut Option<String>, excluded: &mut Exclusions) -> Result<Vec<Source>> {
     closed(root)?;
+    let _packages = package_lock(root)?;
     let old: HashMap<_, _> = cache.unwrap_or_default().iter().map(|s| (s.entry.file.rel.as_str(), s)).collect();
     let sources = read_locked(root, |path| old.get(path).map(|s| (s.stamp.clone(), s.entry.file.hash, s.entry.exec)), stop, item, excluded)?;
     closed(root)?;
@@ -222,7 +254,7 @@ fn read_locked(
     item: &mut Option<String>,
     excluded: &mut Exclusions,
 ) -> Result<Vec<Source>> {
-    let walk = || templates::shared_payload(root, stop).map_err(|_| if stop() { Reason::Paused } else { Reason::Disk });
+    let walk = || portable(root, stop);
     let mut payload = walk()?;
     *excluded = payload.excluded;
     if let Some(p) = payload.nowhere.first() {
@@ -309,7 +341,7 @@ pub fn verify(root: &Path, cache: &[Source], stop: Stop<'_>) -> Result<()> {
     verify_named(root, cache, stop, &mut Exclusions::default())
 }
 pub fn verify_named(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mut Exclusions) -> Result<()> {
-    let payload = templates::shared_payload(root, stop).map_err(|_| Reason::Changed)?;
+    let payload = portable(root, stop)?;
     *excluded = payload.excluded;
     if payload.items.len() != cache.len()
         || !payload.nowhere.is_empty()
@@ -385,6 +417,56 @@ pub struct Anchor {
     created: Option<u128>,
     product: Option<String>,
 }
+pub fn persistent(path: &Path) -> Result<()> {
+    let dir = path.ancestors().find(|p| p.is_dir()).ok_or(Reason::SpaceUnknown)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let p = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(|_| Reason::Name)?;
+        let mut info = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: terminated path, full statfs output, read on success only.
+        let name = unsafe {
+            if libc::statfs(p.as_ptr(), info.as_mut_ptr()) != 0 {
+                return Err(Reason::SpaceUnknown);
+            }
+            std::ffi::CStr::from_ptr(info.assume_init_ref().f_fstypename.as_ptr()).to_string_lossy()
+        };
+        if !matches!(&*name, "apfs" | "hfs") {
+            return Err(Reason::UnsupportedVolume);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let path: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let mut root = vec![0u16; path.len().max(260) + 2];
+        let mut ty = [0u16; 64];
+        // SAFETY: NUL terminated input, both output buffers have the given lengths.
+        unsafe {
+            if GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) == 0
+                || GetVolumeInformationW(
+                    root.as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    ty.as_mut_ptr(),
+                    64,
+                ) == 0
+            {
+                return Err(Reason::SpaceUnknown);
+            }
+        }
+        let name = String::from_utf16_lossy(&ty[..ty.iter().position(|v| *v == 0).unwrap_or(64)]);
+        if !matches!(name.as_str(), "NTFS" | "ReFS") {
+            return Err(Reason::UnsupportedVolume);
+        }
+    }
+    volume(dir).map(|_| ()).ok_or(Reason::UnsupportedVolume)
+}
+
 pub fn anchor(path: &Path) -> Option<Anchor> {
     use std::io::Read;
     let settings = path.join("ProjectSettings/ProjectSettings.asset");
@@ -399,7 +481,7 @@ pub fn anchor(path: &Path) -> Option<Anchor> {
     Some(Anchor { volume: volume(path)?, created: Some(created), product })
 }
 #[cfg(target_os = "macos")]
-fn volume(path: &Path) -> Option<String> {
+pub(crate) fn volume(path: &Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: attrlist has integer fields, zero means no attributes.
@@ -417,12 +499,12 @@ fn volume(path: &Path) -> Option<String> {
     Some(format!("{:x?}", &buf[1..]))
 }
 #[cfg(windows)]
-fn volume(path: &Path) -> Option<String> {
+pub(crate) fn volume(path: &Path) -> Option<String> {
     use orbiters_projects::unity6::budget::{Disks, Room};
     Disks.of(path).map(|(key, _)| key)
 }
 #[cfg(not(any(windows, target_os = "macos")))]
-fn volume(path: &Path) -> Option<String> {
+pub(crate) fn volume(path: &Path) -> Option<String> {
     Some(owned::id_of(path).ok()?.volume.to_string())
 }
 
@@ -431,6 +513,7 @@ fn volume(path: &Path) -> Option<String> {
 /// around punctuation and decomposed names, so seek by page boundaries.
 pub fn paged(root: &Path, store: &Store, folder: &Folder, stop: Stop<'_>, item: &mut Option<String>, excluded: &mut Exclusions) -> Result<Vec<Source>> {
     closed(root)?;
+    let _packages = package_lock(root)?;
     let names = store.read::<Vec<String>>(&folder.cache).unwrap_or_default();
     let mut first = Vec::with_capacity(names.len());
     for name in &names {

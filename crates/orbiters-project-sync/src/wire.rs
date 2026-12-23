@@ -70,6 +70,9 @@ impl Exchange {
                 let end = (start + 32).min(cards.len());
                 for card in &mut cards[start..end] {
                     let path = data.published.locked().local.get(&card.id).map(|l| l.path.clone()).ok_or(Reason::Changed)?;
+                    if card.error == Some(Reason::Recovery) {
+                        continue;
+                    }
                     if let Err(e) = scan::closed(&path) {
                         card.error = Some(e);
                         card.bytes = None;

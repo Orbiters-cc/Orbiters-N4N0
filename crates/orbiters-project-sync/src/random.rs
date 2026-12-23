@@ -1,5 +1,5 @@
-// Randomised test of the second review. RT_SEED=first seed, RT_N=seeds, RT_MODE=serial|both, RT_DEV=2|3, RT_HARD=1 adds
-// (RT_FINDER=1: Finder leaves .DS_Store files) refused undos and games started at any moment (healed at the end by the person pressing Follow or Get).
+// Randomised test of the second review. RT_SEED=first seed, RT_N=seeds, RT_MODE=serial|both, RT_DEV=2|3|4, RT_HARD=1 adds
+// (RT_FINDER=1: Finder leaves .DS_Store files) refused undos and games started at any moment.
 use super::*;
 use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
 struct Rng(u64);
@@ -312,7 +312,7 @@ fn run(seed: u64, n: usize, serial: bool, hard: bool) -> std::result::Result<Str
     let mut all: HashSet<String> = files(&w.path(0)).into_values().collect();
     let mut model = files(&w.path(0));
     let mut serials = 0;
-    let (mut kills, mut healed) = (journal::KILLED.get(), 0);
+    let mut kills = journal::KILLED.get();
     for step in 0..160 {
         let i = r.n(n);
         if std::env::var_os("RT_FINDER").is_some() && r.p(15) && w.d[i].shut.is_none() {
@@ -462,21 +462,8 @@ fn run(seed: u64, n: usize, serial: bool, hard: bool) -> std::result::Result<Str
         if same(&w) && last == 99 {
             last = turn
         }
-        if turn >= 4 {
-            for i in 0..n {
-                let keys: Vec<_> = w.d[i]
-                    .b
-                    .pairs
-                    .iter()
-                    .filter(|(t, p)| t.ends_with(&w.id) && p.conflict.is_none() && (p.stopped || p.restore.is_some() && p.issue.is_some()))
-                    .filter_map(|(t, _)| t.split_once('.').map(|(d, id)| Key { device: d.into(), id: id.into() }))
-                    .collect();
-                for k in keys {
-                    healed += 1;
-                    w.log.push(format!("  person presses Follow on {i}"));
-                    w.d[i].ex.command(Command::Follow(k, true))
-                }
-            }
+        if turn >= 4 && same(&w) && !conflict(&w) {
+            break;
         }
     }
     let versions: Vec<_> = w.d.iter().map(|d| d.b.local[&w.id].card.version.clone()).collect();
@@ -524,6 +511,85 @@ fn run(seed: u64, n: usize, serial: bool, hard: bool) -> std::result::Result<Str
             }
         }
     }
+    // Check the original oracle first, before any deliberate choice.
+    if bad.is_empty() {
+        let settle = |w: &mut World| {
+            for _ in 0..5 {
+                for i in 0..n {
+                    w.round(i, true);
+                }
+            }
+        };
+        if conflicts {
+            let mut options = Vec::new();
+            for (i, d) in w.d.iter().enumerate() {
+                for (tag, p) in &d.b.pairs {
+                    if tag.ends_with(&w.id) && p.conflict.is_some() {
+                        options.push((i, Key { device: tag.split_once('.').unwrap().0.to_owned(), id: w.id.clone() }));
+                    }
+                }
+            }
+            let (i, k) = options.swap_remove(r.n(options.len()));
+            let remote = r.p(50);
+            let winner = if remote { w.d.iter().position(|d| peer(d.bg.id()) == k.device).unwrap() } else { i };
+            let chosen = files(&w.path(winner));
+            w.log.push(format!("decision on {i} winner {winner}"));
+            w.d[i].ex.command(if remote { Command::UseRemote(k) } else { Command::UseLocal(k) });
+            settle(&mut w);
+            if !same(&w) || conflict(&w) || files(&w.path(i)) != chosen {
+                bad.push("decision did not settle".into());
+            }
+        }
+        if bad.is_empty() {
+            let i = 1 + r.n(n - 1);
+            let k = Key { device: peer(w.d[0].bg.id()), id: w.id.clone() };
+            let copy = w.path(i);
+            let prev = w.d[i].b.clone();
+            let after = copy.join("Assets/after-backup");
+            fs::write(&after, "after backup").unwrap();
+            w.round(i, true);
+            settle(&mut w);
+            w.d[i].b = prev;
+            fs::remove_file(&after).unwrap();
+            w.round(i, true);
+            if !w.d[i].b.pairs[&k.tag()].restored {
+                bad.push(format!("no restore question {}", w.state()));
+            }
+            w.d[i].ex.command(if r.p(50) { Command::TakeCurrent(k.clone()) } else { Command::PublishRestored(k.clone()) });
+            settle(&mut w);
+            if !same(&w) || conflict(&w) {
+                bad.push("restore did not settle".into());
+            }
+            fs::remove_dir_all(&copy).unwrap();
+            w.d[i].list.locked().retain(|p| p != &copy);
+            w.d[i].ex.command(Command::Get(k));
+            w.round(i, true);
+            settle(&mut w);
+            if !same(&w)
+                || conflict(&w)
+                || w.d.iter().any(|d| {
+                    !d.b.pending.is_empty()
+                        || d.b.pairs.iter().any(|(t, p)| t.ends_with(&w.id) && (p.restore.is_some() || p.stopped || p.restored || p.issue.is_some()))
+                })
+            {
+                bad.push("copy did not resume".into());
+            }
+        }
+        let mut final_tokens = HashSet::new();
+        for d in &w.d {
+            for p in d.list.locked().iter() {
+                final_tokens.extend(files(p).into_values());
+            }
+            for p in d.b.pairs.values() {
+                for backup in &p.backups {
+                    final_tokens.extend(files(&backup.path).into_values());
+                }
+            }
+        }
+        if all.iter().any(|t| !gone.contains(t) && !final_tokens.contains(t)) {
+            bad.push("edit lost after resolution".into());
+        }
+    }
     let copies: usize = w.d.iter().map(|d| d.list.locked().len()).sum();
     let leftover: usize =
         w.d.iter()
@@ -538,7 +604,7 @@ fn run(seed: u64, n: usize, serial: bool, hard: bool) -> std::result::Result<Str
                     .count()
             })
             .sum();
-    let line = format!("edits {token} kills {kills} healed {healed} conflict {conflicts} projects {copies} leftover folders {leftover}");
+    let line = format!("edits {token} kills {kills} conflict {conflicts} projects {copies} leftover folders {leftover}");
     let state = w.state();
     let log = w.log.join("\n");
     for d in &w.d {
@@ -557,19 +623,31 @@ fn random() {
     let (seed, count, dev) = (get("RT_SEED", "1").parse::<u64>().unwrap(), get("RT_N", "1").parse::<u64>().unwrap(), get("RT_DEV", "3").parse().unwrap());
     let (serial, hard) = (get("RT_MODE", "serial") == "serial", get("RT_HARD", "0") == "1");
     let out = std::env::temp_dir();
-    let mut failed = 0;
-    for s in seed..seed + count {
-        assert!(size::free_space(&out).unwrap() > 8 << 30);
-        let at = Instant::now();
-        match run(s, dev, serial, hard) {
-            Ok(l) => println!("seed {s} ok {l} {:.1?}", at.elapsed()),
-            Err(e) => {
-                failed += 1;
-                println!("seed {s} FAIL {} {:.1?}", e.lines().take(3).collect::<Vec<_>>().join(" | "), at.elapsed());
-                println!("{e}")
-            }
+    let jobs = get("RT_JOBS", "1").parse::<u64>().unwrap().max(1);
+    let failed = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for worker in 0..jobs {
+            let out = &out;
+            let failed = &failed;
+            scope.spawn(move || {
+                for s in (seed + worker..seed + count).step_by(jobs as usize) {
+                    let (dev, serial) = if dev == 0 { (2 + (s % 3) as usize, s % 2 == 0) } else { (dev, serial) };
+                    assert!(size::free_space(&out).unwrap() > 8 << 30);
+                    println!("starting seed {s} devices {dev}");
+                    let at = Instant::now();
+                    match run(s, dev, serial, hard) {
+                        Ok(l) => println!("seed {s} ok {l} {:.1?}", at.elapsed()),
+                        Err(e) => {
+                            failed.fetch_add(1, SeqCst);
+                            println!("seed {s} FAIL {} {:.1?}", e.lines().take(3).collect::<Vec<_>>().join(" | "), at.elapsed());
+                            println!("{e}")
+                        }
+                    }
+                }
+            });
         }
-    }
+    });
+    let failed = failed.load(SeqCst);
     assert_eq!(failed, 0);
     println!("rounds {count} failed {failed} devices {dev} serial {serial} hard {hard}");
 }

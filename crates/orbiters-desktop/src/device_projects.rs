@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 pub fn host(data: PathBuf, key: [u8; 32], current: Check, playing: Check, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
     Host {
+        keeps:Arc::new(|_,_|false),
         destination: orbiters_core::paths::documents_root().join("Unity"),
         data,
         key,
@@ -106,6 +107,7 @@ fn decode_cover(path: &Path) -> Option<String> {
 }
 
 pub fn recover() {
+    if !orbiters_booster::vrchat::pids().is_empty(){return;}
     let root = orbiters_core::paths::local_data_root().join("link");
     let Ok(folders) = std::fs::read_dir(root) else { return };
     for entry in folders.flatten() {

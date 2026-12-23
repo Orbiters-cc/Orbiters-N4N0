@@ -1762,6 +1762,14 @@ fn at_rest_the_desktop_loop_turns_as_often_as_before() {
     assert_eq!(turn_wait(pacer.step(false, false, now + Duration::from_secs(1))), TURN, "settled again");
 }
 
+#[test]
+fn a_page_opened_beside_the_camera_hides_the_translations_as_any_other() {
+    assert!(!ours_cover(false, false, false), "nothing of ours up");
+    assert!(!ours_cover(true, true, false), "the camera's tiles lie beside the view");
+    assert!(ours_cover(true, true, true), "a page opened from them is up");
+    assert!(ours_cover(true, false, false) && ours_cover(true, false, true), "a menu of ours");
+}
+
 /// With a menu up, one wait ends a turn: the pacer's while the menu moves (translations then move at that rate too), the display's refresh while
 /// only translations move (as with no menu up), else TURN less what the turn took.
 #[test]

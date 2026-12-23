@@ -7,6 +7,7 @@
 //!     [--out <dir>] [--kept <threshold>] [--ca auto|off]
 //! ```
 //! `--faces` scores the union of detector boxes on each held-out view. Place the model and runtime beside eval.
+//! `--not-through` leaves out what the photos see through one-sided posters from behind (orbiters_reconstruct::photodepth).
 //! `--reference DIR` writes four evenly spaced held-out views plus two views displaced right and back from the first.
 //! `--out` writes every held-out render; with `--kept`, also the pixels a robust colour step would keep (white) or
 //! leave out (black; strip and band grey), so models can be compared on the pixels both keep. With the world's
@@ -31,10 +32,12 @@ fn main() -> anyhow::Result<()> {
     let mut it = std::env::args().skip(1);
     let (mut session, mut splats, mut width, mut json, mut out, mut kept, mut ca) = (None, None, 1920u32, None, None, 0f32, true);
     let mut faces = false;
+    let mut through = false;
     let mut reference = None;
     while let Some(a) = it.next() {
         match a.as_str() {
             "--faces" => faces = true,
+            "--not-through" => through = true,
             "--reference" => reference = Some(PathBuf::from(it.next().context("--reference")?)),
             "--width" => width = it.next().context("--width")?.parse()?,
             "--json" => json = Some(PathBuf::from(it.next().context("--json")?)),
@@ -52,7 +55,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let session = session.context("usage: eval <session> <splats.ply>")?;
-    let prepared = prepare::prepare(&session, &prepare::Options { width, aberration: ca, photos: false, ..Default::default() }, |_| {})?;
+    let prepared = prepare::prepare(&session, &prepare::Options { width, aberration: ca, photos: through.then(|| orbiters_reconstruct::photodepth::Params { held_out_too: true, ..Default::default() }), ..Default::default() }, |_| {})?;
     for line in prepared.describe() {
         println!("{line}");
     }

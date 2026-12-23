@@ -294,7 +294,7 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     let device = std::thread::spawn(move || timing::section("2 device", None, || gpu::Gpu::with_options(device_options)));
     // Within the memory budget; depth that says nothing becomes unknown, the world's chromatic aberration leaves the
     // keyframes.
-    let prepared = timing::section("1 prepare", None, || prepare::prepare(dir, &prepare::Options { width: args.width, wearer: args.wearer, photos: args.photos, ..Default::default() }, |p| stage(Stage::Loading, p)))?;
+    let prepared = timing::section("1 prepare", None, || prepare::prepare(dir, &prepare::Options { width: args.width, wearer: args.wearer, photos: args.photos.then(Default::default), ..Default::default() }, |p| stage(Stage::Loading, p)))?;
     for line in prepared.describe() {
         eprintln!("{line}");
     }

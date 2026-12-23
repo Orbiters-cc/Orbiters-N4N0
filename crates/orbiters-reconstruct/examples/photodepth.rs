@@ -12,7 +12,7 @@ use std::path::PathBuf;
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let session = PathBuf::from(args.first().context("usage: photodepth <session> [<out dir> <every nth>]")?);
-    let mut prepared = prepare::prepare(&session, &prepare::Options { photos: false, ..Default::default() }, |_| {})?;
+    let mut prepared = prepare::prepare(&session, &prepare::Options { photos: None, ..Default::default() }, |_| {})?;
     let data = &mut prepared.data;
     let before: Vec<_> = data.depth_views.iter().map(|d| (d.depth.clone(), d.unknown.clone())).collect();
     let held_out = train::held_out_views(data, train::Settings::default().hold_out_every);

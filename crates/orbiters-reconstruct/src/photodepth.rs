@@ -19,6 +19,11 @@
 //! right, was moved by chance and becomes unknown.
 //! Held-out keyframes are never looked at: they score the result.
 //!
+//! What the depth texture leaves out is often drawn from one side only: from behind, the game shows what lies beyond it. Splats
+//! have no back, so the views from behind would tear the poster apart that the views from the front build. Where the photos
+//! from behind do not show it, what they show through it is left out of training ([`one_sided`]): the poster stays, from both
+//! sides.
+//!
 //! A session without a single depth frame gets its depth from the photos alone ([`make`]): the same search from every place, with
 //! nothing recorded to start from. What no photo can place stays unknown.
 
@@ -53,11 +58,15 @@ pub struct Params {
     /// How far, in samples, a plain one looks for moved ones on both sides, and how many times wider its patches are.
     pub reach: usize,
     pub wide: f32,
+    /// The held-out keyframes' pixels seen through a one-sided surface leave too (for a score of the rest: examples/eval.rs).
+    pub held_out_too: bool,
+    /// The least of a surface, square metres within about half a metre, that may be one-sided.
+    pub panel: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
-        Self { height: 270, sources: 5, contrast: 4.0, right: 0.75, better: 0.8, gain: 0.25, from: 1.045, step: 1.02, most: 6.0, nearest: 0.4, farthest: 60.0, open_step: 1.03, neighbours: 4, reach: 40, wide: 4.0 }
+        Self { height: 270, sources: 5, contrast: 4.0, right: 0.75, better: 0.8, gain: 0.25, from: 1.045, step: 1.02, most: 6.0, nearest: 0.4, farthest: 60.0, open_step: 1.03, neighbours: 4, reach: 40, wide: 4.0, held_out_too: false, panel: 0.12 }
     }
 }
 
@@ -79,6 +88,12 @@ pub struct Stats {
     pub right_dropped: usize,
     /// Became unknown: moved to a place another frame looks through.
     pub seen_through: usize,
+    /// Points of moved surfaces the photos do not show from behind, of those looked at from there; the views (keyframes, rig
+    /// faces, depth frames) something was left out of, and how many whole keyframes the pixels left out make.
+    pub one_sided: usize,
+    pub two_sided: usize,
+    pub views_through: usize,
+    pub frames_through: f32,
     pub seconds: f32,
 }
 
@@ -265,6 +280,7 @@ fn check_all(data: &mut Dataset, held_out: &[usize], p: &Params) -> (Stats, Vec<
     let checked: Vec<Checked> = data.depth_views.par_iter_mut().map(|d| check_frame(d, &views, &smalls, factor as f32, p)).collect();
     let mut stats = Stats::default();
     let mut marks = Vec::with_capacity(checked.len());
+    let mut firsts = Vec::with_capacity(checked.len());
     for c in checked {
         let s = c.stats;
         stats.samples += s.samples;
@@ -275,6 +291,7 @@ fn check_all(data: &mut Dataset, held_out: &[usize], p: &Params) -> (Stats, Vec<
         stats.dropped += s.dropped;
         stats.right_dropped += s.right_dropped;
         marks.push(c.marks);
+        firsts.push(c.first);
     }
     if stats.moved > 0 {
         let through: Vec<Vec<usize>> = (0..data.depth_views.len()).into_par_iter().map(|k| seen_through(&data.depth_views, &marks, k)).collect();
@@ -283,6 +300,7 @@ fn check_all(data: &mut Dataset, held_out: &[usize], p: &Params) -> (Stats, Vec<
             list.into_iter().for_each(|i| d.unknown.insert(i));
         }
         stats.moved -= stats.seen_through;
+        one_sided(data, held_out, &marks, &firsts, &smalls, factor as f32, p, &mut stats);
     }
     stats.seconds = start.elapsed().as_secs_f32();
     (stats, marks)
@@ -331,14 +349,14 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
     let n = d.depth.len();
     let mut stats = Stats::default();
     if n != d.grid.len() || n != gw * gh {
-        return Checked { stats, marks: Vec::new() };
+        return Checked { stats, marks: Vec::new(), first: 0 };
     }
     // In a file whose zeros may be samples nobody read, they are no statement to check.
     let known = |d: &DepthView, i: usize| !d.is_unknown(i) && (d.depth[i] > 0.0 || !d.zero_may_be_unread);
     let at_depth = |d: &DepthView, i: usize| if d.depth[i] > 0.0 { d.depth[i] } else { FAR };
     stats.samples = (0..n).filter(|&i| known(d, i)).count();
     if stats.samples == 0 {
-        return Checked { stats, marks: Vec::new() };
+        return Checked { stats, marks: Vec::new(), first: 0 };
     }
     // The middle depth of what was hit; a room's when nothing was.
     let mut depths: Vec<f32> = d.depth.iter().copied().filter(|z| *z > 0.0).collect();
@@ -348,9 +366,11 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
         let half = depths.len() / 2;
         *depths.select_nth_unstable_by(half, f32::total_cmp).1
     };
-    let sources: Vec<Source> = choose(&d.camera, d.game_time, middle, views, p.sources).into_iter().filter_map(|i| smalls[i].as_ref()).map(|s| Source::new(s, &d.camera)).collect();
+    let chosen = choose(&d.camera, d.game_time, middle, views, p.sources);
+    let first = chosen.first().copied().unwrap_or(0);
+    let sources: Vec<Source> = chosen.into_iter().filter_map(|i| smalls[i].as_ref()).map(|s| Source::new(s, &d.camera)).collect();
     if sources.len() < 3 {
-        return Checked { stats, marks: Vec::new() };
+        return Checked { stats, marks: Vec::new(), first: 0 };
     }
     let c = d.camera;
     let step = [spacing / c.fx, spacing / c.fy];
@@ -506,7 +526,7 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
             drop.push(i);
         }
     }
-    let mut frame = Checked { stats, marks: vec![Mark::Silent; n] };
+    let mut frame = Checked { stats, marks: vec![Mark::Silent; n], first };
     for i in 0..n {
         if let Some(z) = placed[i] {
             d.depth[i] = z;
@@ -535,6 +555,8 @@ enum Mark {
 struct Checked {
     stats: Stats,
     marks: Vec<Mark>,
+    /// The keyframe its samples' patches come from.
+    first: usize,
 }
 
 /// The grid cell of `d` whose sample lies nearest to pixel (`x`, `y`), when one does. (Grid rows and columns are regular up to a
@@ -546,7 +568,50 @@ fn cell(d: &DepthView, x: f32, y: f32) -> Option<usize> {
     (a > -0.5 && b > -0.5 && a < gw as f32 - 0.5 && b < gh as f32 - 0.5).then(|| b.round() as usize * gw + a.round() as usize)
 }
 
-/// Moved samples that more frames look through, at a sample known right or itself moved, than have something there.
+/// The plane a moved sample lies on, as `n` with `n · P = 1` for its points P in its frame's camera space (`n · P > 1`: behind
+/// it), from the moved samples around it; one that faces the camera when too few lie around it.
+fn plane(d: &DepthView, marks: &[Mark], i: usize) -> [f32; 3] {
+    let (gw, gh, c) = (d.grid.width as usize, d.grid.height as usize, &d.camera);
+    let ray = |j: usize| [(d.grid.pixels[j][0] - c.cx) / c.fx, (d.grid.pixels[j][1] - c.cy) / c.fy];
+    let (x, y, s, w) = ((i % gw) as i64, (i / gw) as i64, d.grid.step(i) as i64, 1.0 / d.depth[i]);
+    let here = ray(i);
+    // Least squares of w(x, y) = w0 + a·dx + b·dy.
+    let (mut n, mut sx, mut sy, mut sxx, mut sxy, mut syy, mut sw, mut swx, mut swy) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for v in -4..=4i64 {
+        for u in -4..=4i64 {
+            let (a, b) = (x + u * s, y + v * s);
+            if a < 0 || b < 0 || a >= gw as i64 || b >= gh as i64 {
+                continue;
+            }
+            let j = b as usize * gw + a as usize;
+            if marks[j] != Mark::Moved || (1.0 / d.depth[j] - w).abs() > 0.1 * w {
+                continue;
+            }
+            let q = ray(j);
+            let (dx, dy, dw) = (q[0] - here[0], q[1] - here[1], 1.0 / d.depth[j] - w);
+            n += 1.0;
+            sx += dx;
+            sy += dy;
+            sxx += dx * dx;
+            sxy += dx * dy;
+            syy += dy * dy;
+            sw += dw;
+            swx += dw * dx;
+            swy += dw * dy;
+        }
+    }
+    let (cxx, cxy, cyy) = (sxx - sx * sx / n, sxy - sx * sy / n, syy - sy * sy / n);
+    let (cwx, cwy) = (swx - sw * sx / n, swy - sw * sy / n);
+    let det = cxx * cyy - cxy * cxy;
+    if n < 8.0 || det <= 1e-3 * cxx * cyy {
+        return [0.0, 0.0, w];
+    }
+    let (a, b) = ((cwx * cyy - cwy * cxy) / det, (cwy * cxx - cwx * cxy) / det);
+    [a, b, w - a * here[0] - b * here[1]]
+}
+
+/// Moved samples that more frames look through from the front, at a sample known right or itself moved, than have something
+/// there. (From behind, a one-sided surface shows what lies beyond it.)
 fn seen_through(views: &[DepthView], marks: &[Vec<Mark>], frame: usize) -> Vec<usize> {
     let d = &views[frame];
     let others: Vec<usize> = (0..views.len()).filter(|&k| k != frame && marks[k].len() == views[k].depth.len() && views[k].grid.width > 1 && views[k].grid.height > 1).collect();
@@ -557,6 +622,7 @@ fn seen_through(views: &[DepthView], marks: &[Vec<Mark>], frame: usize) -> Vec<u
         .filter(|&i| marks[frame][i] == Mark::Moved)
         .filter(|&i| {
             let p = d.camera.unproject(d.grid.pixels[i][0], d.grid.pixels[i][1], d.depth[i]);
+            let n = plane(d, &marks[frame], i);
             let (mut there, mut through) = (0, 0);
             for &k in &others {
                 let o = &views[k];
@@ -571,11 +637,246 @@ fn seen_through(views: &[DepthView], marks: &[Vec<Mark>], frame: usize) -> Vec<u
                 }
                 let z = if o.depth[j] > 0.0 { o.depth[j] } else { FAR };
                 there += usize::from((z - q[2]).abs() < 0.05 * q[2]);
-                through += usize::from(z > 1.1 * q[2]);
+                through += usize::from(z > 1.1 * q[2] && dot(n, seen_from(&d.camera, c)) < 1.0);
             }
             through > there
         })
         .collect()
+}
+
+/// Where camera `o` stands, in the space of camera `c`.
+fn seen_from(c: &Camera, o: &Camera) -> [f32; 3] {
+    let p = o.position();
+    std::array::from_fn(|a| dot(c.r[a], p) + c.t[a])
+}
+
+/// A point of a moved surface, for the views from behind it.
+struct Panel {
+    at: [f32; 3],
+    /// Towards the side it was seen from, unit length.
+    front: [f32; 3],
+    /// Half the distance to the next sample, metres.
+    radius: f32,
+    /// The depth frame and the sample it is, for its patch.
+    frame: usize,
+    sample: usize,
+    plane: [f32; 3],
+}
+
+/// Pixels across a cell of the maps of what lies in front of what.
+const CELL: f32 = 8.0;
+
+/// Per cell of a view, the nearest thing the depth frames nearest to it recorded there (infinite where they say nothing).
+struct Map {
+    width: usize,
+    height: usize,
+    near: Vec<f32>,
+}
+
+impl Map {
+    fn new(c: &Camera) -> Self {
+        let (width, height) = ((c.width as f32 / CELL).ceil() as usize, (c.height as f32 / CELL).ceil() as usize);
+        Self { width, height, near: vec![f32::INFINITY; width * height] }
+    }
+
+    /// Lowers the cells within `radius` pixels of pixel (`u`, `v`), its own at least, to `z`.
+    fn lower(&mut self, u: f32, v: f32, radius: f32, z: f32) {
+        let span = |at: f32, n: usize| {
+            let (a, b) = (((at - radius) / CELL).floor().max(0.0), ((at + radius) / CELL).floor().min(n as f32 - 1.0));
+            (a <= b).then_some(a as usize..=b as usize)
+        };
+        let (Some(xs), Some(ys)) = (span(u, self.width), span(v, self.height)) else { return };
+        for y in ys {
+            for x in xs.clone() {
+                let c = &mut self.near[y * self.width + x];
+                *c = c.min(z);
+            }
+        }
+    }
+
+    fn at(&self, u: f32, v: f32) -> Option<f32> {
+        (u >= 0.0 && v >= 0.0).then(|| ((u / CELL) as usize, (v / CELL) as usize)).filter(|(x, y)| *x < self.width && *y < self.height).map(|(x, y)| self.near[y * self.width + x])
+    }
+
+    /// What the three depth frames that look most like `c` hit, moved samples aside, as `c` sees it.
+    fn recorded(c: &Camera, depth_views: &[DepthView], marks: &[Vec<Mark>]) -> Self {
+        let mut map = Self::new(c);
+        let here = c.position();
+        let far = |d: &DepthView| {
+            let p = d.camera.position();
+            (0..3).map(|k| (p[k] - here[k]).powi(2)).sum::<f32>().sqrt() + (1.0 - dot(d.camera.r[2], c.r[2])) * 2.0
+        };
+        let mut order: Vec<(f32, usize)> = depth_views.iter().enumerate().map(|(k, d)| (far(d), k)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for &(_, k) in order.iter().take(3) {
+            let d = &depth_views[k];
+            for i in 0..d.depth.len() {
+                if d.depth[i] <= 0.0 || d.is_unknown(i) || marks[k].get(i) == Some(&Mark::Moved) {
+                    continue;
+                }
+                let p = d.camera.unproject(d.grid.pixels[i][0], d.grid.pixels[i][1], d.depth[i]);
+                if let Some((u, v, z)) = c.project(p).filter(|q| q.2 > 0.1) {
+                    let radius = d.grid.spacing * d.grid.step(i) as f32 / 2.0 * d.depth[i] / d.camera.fx * c.fx / z;
+                    map.lower(u, v, radius.min(4.0 * CELL), z);
+                }
+            }
+        }
+        map
+    }
+}
+
+/// How far a surface may lie before what was recorded and still be the same, of its depth.
+const SAME: f32 = 0.05;
+
+/// Leaves out what views from behind see through moved surfaces the photos do not show from there (the module's comment): the
+/// pixels of keyframes and rig faces (as crate::wearer leaves out the wearer), and the samples of depth frames.
+#[allow(clippy::too_many_arguments)]
+fn one_sided(data: &mut Dataset, held_out: &[usize], marks: &[Vec<Mark>], firsts: &[usize], smalls: &[Option<Small>], spacing: f32, p: &Params, stats: &mut Stats) {
+    use std::collections::HashMap;
+    // One point in each 4 cm: the frames say most of them many times.
+    let mut points: HashMap<[i32; 3], Panel> = HashMap::new();
+    for (frame, d) in data.depth_views.iter().enumerate() {
+        for sample in 0..marks[frame].len() {
+            if marks[frame][sample] != Mark::Moved || d.is_unknown(sample) {
+                continue;
+            }
+            let at = d.camera.unproject(d.grid.pixels[sample][0], d.grid.pixels[sample][1], d.depth[sample]);
+            let radius = d.grid.spacing * d.grid.step(sample) as f32 / 2.0 * d.depth[sample] / d.camera.fx;
+            let key = at.map(|x| (x / 0.04).floor() as i32);
+            if points.get(&key).is_none_or(|q| q.radius > radius) {
+                points.insert(key, Panel { at, front: [0.0; 3], radius, frame, sample, plane: [0.0; 3] });
+            }
+        }
+    }
+    let mut points: Vec<Panel> = points.into_values().collect();
+    // (A map's order changes from run to run.)
+    points.sort_unstable_by_key(|q| (q.frame, q.sample));
+    points.par_iter_mut().for_each(|q| {
+        let d = &data.depth_views[q.frame];
+        q.plane = plane(d, &marks[q.frame], q.sample);
+        let c = &d.camera;
+        let n: [f32; 3] = std::array::from_fn(|a| -(0..3).map(|k| c.r[k][a] * q.plane[k]).sum::<f32>());
+        q.front = crate::camera::normalize(n);
+    });
+    let behind = |q: &Panel, eye: [f32; 3]| (0..3).map(|k| (eye[k] - q.at[k]) * q.front[k]).sum::<f32>() < -0.05;
+    // From behind, does a keyframe that has nothing before the point show it there? (hidden, shown)
+    let depth_views = &data.depth_views;
+    let votes: Vec<(u32, u32)> = data
+        .views
+        .par_iter()
+        .zip(smalls)
+        .filter_map(|(v, s)| s.as_ref().map(|s| (v, s)))
+        .fold(
+            || vec![(0u32, 0u32); points.len()],
+            |mut votes, (v, small)| {
+                let eye = v.camera.position();
+                let mut map = None;
+                for (q, vote) in points.iter().zip(&mut votes) {
+                    if !behind(q, eye) {
+                        continue;
+                    }
+                    let Some((x, y, z)) = v.camera.project(q.at).filter(|k| k.2 > 0.1 && k.0 >= 0.0 && k.1 >= 0.0 && k.0 < v.camera.width as f32 && k.1 < v.camera.height as f32) else { continue };
+                    let map: &Map = map.get_or_insert_with(|| Map::recorded(&v.camera, depth_views, marks));
+                    if map.at(x, y).is_some_and(|near| near * (1.0 + SAME) < z) {
+                        continue;
+                    }
+                    let d = &depth_views[q.frame];
+                    let (c, Some(first)) = (&d.camera, smalls[firsts[q.frame]].as_ref()) else { continue };
+                    let at = d.grid.pixels[q.sample];
+                    let (ray, w) = ([(at[0] - c.cx) / c.fx, (at[1] - c.cy) / c.fy], 1.0 / d.depth[q.sample]);
+                    let step = [spacing / c.fx, spacing / c.fy];
+                    let slope = [q.plane[0] / w * step[0], q.plane[1] / w * step[1]];
+                    let (Some((a, contrast)), Some((b, _))) = (Source::new(first, c).patch(ray, w, step, slope), Source::new(small, c).patch(ray, w, step, slope)) else { continue };
+                    if contrast < p.contrast {
+                        continue;
+                    }
+                    let shown = a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>() >= 0.6;
+                    if shown { vote.1 += 1 } else { vote.0 += 1 }
+                }
+                votes
+            },
+        )
+        .reduce(|| vec![(0, 0); points.len()], |mut a, b| {
+            a.iter_mut().zip(b).for_each(|(x, y)| *x = (x.0 + y.0, x.1 + y.1));
+            a
+        });
+    // A poster is one thing: its plain parts go by what is said within half a metre.
+    let place = |q: &Panel| q.at.map(|x| (x / 0.25).floor() as i32);
+    let mut said: HashMap<[i32; 3], (u32, u32, f32)> = HashMap::new();
+    for (q, v) in points.iter().zip(&votes) {
+        let s = said.entry(place(q)).or_default();
+        *s = (s.0 + v.0, s.1 + v.1, s.2 + (2.0 * q.radius).clamp(0.01, 0.04).powi(2));
+    }
+    let around = |q: &Panel| {
+        let c = place(q);
+        let mut sum = (0, 0, 0.0);
+        for k in 0..125 {
+            if let Some(s) = said.get(&[c[0] + k % 5 - 2, c[1] + k / 5 % 5 - 2, c[2] + k / 25 - 2]) {
+                sum = (sum.0 + s.0, sum.1 + s.1, sum.2 + s.2);
+            }
+        }
+        sum
+    };
+    let one: Vec<Panel> = points
+        .into_iter()
+        .filter(|q| {
+            let (hidden, shown, area) = around(q);
+            // A surface of some size: a few samples moved by chance show from nowhere else either.
+            let only = hidden >= 8 && hidden > 3 * shown && area >= p.panel;
+            stats.one_sided += usize::from(only);
+            stats.two_sided += usize::from(!only && shown >= 8);
+            only
+        })
+        .collect();
+    if one.is_empty() {
+        return;
+    }
+    // Per camera, the cells one-sided points seen from behind cover, at the points' depth.
+    let covered = |c: &Camera| -> Option<Map> {
+        let eye = c.position();
+        let mut map: Option<Map> = None;
+        for q in one.iter().filter(|q| behind(q, eye)) {
+            let Some((u, v, z)) = c.project(q.at).filter(|k| k.2 > 0.05) else { continue };
+            // (A cell more than its own, for the points' gaps and the poster's edge.)
+            let radius = q.radius.max(0.03) * c.fx / z + CELL / 2.0;
+            if u + radius < 0.0 || v + radius < 0.0 || u - radius >= c.width as f32 || v - radius >= c.height as f32 {
+                continue;
+            }
+            map.get_or_insert_with(|| Map::new(c)).lower(u, v, radius, z);
+        }
+        map
+    };
+    let leave_out = |v: &mut View| -> f32 {
+        let Some(front) = covered(&v.camera) else { return 0.0 };
+        let recorded = Map::recorded(&v.camera, depth_views, marks);
+        let width = v.camera.width as usize;
+        let mut left = 0usize;
+        for (i, pixel) in v.image.iter_mut().enumerate() {
+            let cell = (i / width) / CELL as usize * front.width + (i % width) / CELL as usize;
+            if front.near[cell] < recorded.near[cell] * (1.0 - SAME) {
+                *pixel &= 0x00FF_FFFF;
+                left += 1;
+            }
+        }
+        left as f32 / v.image.len() as f32
+    };
+    let mut shares: Vec<f32> = data.views.par_iter_mut().enumerate().map(|(i, v)| if p.held_out_too || held_out.binary_search(&i).is_err() { leave_out(v) } else { 0.0 }).collect();
+    if let Some(f) = &mut data.faces {
+        shares.par_extend(f.views.par_iter_mut().map(leave_out));
+    }
+    let samples: Vec<Vec<usize>> = depth_views
+        .par_iter()
+        .map(|d| {
+            let Some(front) = covered(&d.camera) else { return Vec::new() };
+            let far = |i: usize| if d.depth[i] > 0.0 { d.depth[i] } else { FAR };
+            (0..d.depth.len()).filter(|&i| !d.is_unknown(i) && front.at(d.grid.pixels[i][0], d.grid.pixels[i][1]).is_some_and(|z| z < far(i) * (1.0 - SAME))).collect()
+        })
+        .collect();
+    stats.views_through = shares.iter().filter(|s| **s > 0.0).count() + samples.iter().filter(|s| !s.is_empty()).count();
+    stats.frames_through = shares.iter().sum();
+    for (d, list) in data.depth_views.iter_mut().zip(samples) {
+        list.into_iter().for_each(|i| d.unknown.insert(i));
+    }
 }
 
 #[cfg(test)]
@@ -672,6 +973,53 @@ mod tests {
         let mut data = scene(WALL, false, true);
         let s = check(&mut data, &[], &Params::default());
         assert!(s.moved == 0, "{s:?}");
+    }
+
+    /// The poster seen from behind: the photos show the wall on the other side of the room, or the poster's back.
+    fn with_views_from_behind(two_sided: bool) -> (Dataset, usize) {
+        let mut data = scene(WALL, false, false);
+        let front = data.views.len();
+        for k in 0..6 {
+            let c = Camera::look([k as f32 * 0.2 - 0.5, 1.5, 3.9], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], 0.9, W, H);
+            let image = (0..W * H)
+                .map(|i| {
+                    let (x, y) = ((i % W) as f32, (i / W) as f32);
+                    let p = c.unproject(x, y, 3.9 - POSTER);
+                    let q = c.unproject(x, y, 5.0);
+                    (if two_sided && on_poster(p) { grey(p[0], p[1], 1) } else { grey(q[0], q[1], 3) }) as u32 * 0x01_0101 | 0xFF00_0000
+                })
+                .collect();
+            data.views.push(View { camera: c, image, game_time: 10.0 + k as f32, keyframe: 10 + k });
+        }
+        (data, front)
+    }
+
+    #[test]
+    fn what_shows_through_a_one_sided_poster_from_behind_is_left_out() {
+        let (mut data, front) = with_views_from_behind(false);
+        let s = check(&mut data, &[], &Params::default());
+        assert!(s.one_sided > 100 && s.two_sided == 0, "{s:?}");
+        let out = |v: &View, on: bool| {
+            let c = v.camera;
+            let of: Vec<bool> = (0..W * H)
+                .filter(|i| {
+                    let (x, y) = ((i % W) as f32, (i / W) as f32);
+                    let p = c.unproject(x, y, if c.position()[2] > POSTER { 3.9 - POSTER } else { POSTER });
+                    let m = if on { -0.1 } else { 0.15 };
+                    (p[0].abs() < 0.7 + m && (p[1] - 1.5).abs() < 0.5 + m) == on
+                })
+                .map(|i| crate::wearer::is_out(v.image[i as usize]))
+                .collect();
+            of.iter().filter(|o| **o).count() as f32 / of.len().max(1) as f32
+        };
+        for v in &data.views[front..] {
+            assert!(out(v, true) > 0.9 && out(v, false) < 0.05, "{} of the poster, {} beside it", out(v, true), out(v, false));
+        }
+        assert!(data.views[..front].iter().all(|v| v.image.iter().all(|p| !crate::wearer::is_out(*p))), "the views from the front stay whole");
+        // One with a back shows it.
+        let (mut data, _) = with_views_from_behind(true);
+        let s = check(&mut data, &[], &Params::default());
+        assert!(s.one_sided == 0 && s.two_sided > 100 && s.views_through == 0, "{s:?}");
     }
 
     /// A screen that hangs before the sky, or in a world drawn without depth: recorded as "nothing there".

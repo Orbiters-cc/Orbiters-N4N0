@@ -23,8 +23,8 @@ pub struct Options {
     pub aberration: bool,
     /// Whether the wearer leaves this session's views and depth (crate::wearer).
     pub wearer: WearerOut,
-    /// The recorded depth checked against the photos (crate::photodepth).
-    pub photos: bool,
+    /// The recorded depth checked against the photos (crate::photodepth; `None`: taken as it came).
+    pub photos: Option<photodepth::Params>,
 }
 
 /// Whether [`prepare`] takes the wearer out (crate::wearer).
@@ -50,7 +50,7 @@ impl WearerOut {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 1920, budget: Budget::default(), validate: true, aberration: true, wearer: WearerOut::Auto, photos: true }
+        Self { width: 1920, budget: Budget::default(), validate: true, aberration: true, wearer: WearerOut::Auto, photos: Some(photodepth::Params::default()) }
     }
 }
 
@@ -78,12 +78,11 @@ pub fn prepare(dir: &Path, options: &Options, progress: impl FnMut(f32)) -> anyh
     let wearer_not_found = goes && wearer.is_none();
     let undo = if options.aberration { aberration::undo(&mut data) } else { None };
     // Last: on the photos as they are trained on, without the ones that score the result.
-    let photos = options.photos.then(|| {
+    let photos = options.photos.as_ref().map(|p| {
         let held_out = crate::train::held_out_views(&data, crate::train::Settings::default().hold_out_every);
-        let p = photodepth::Params::default();
         // Without any depth, from the photos alone.
         let none = data.depth_views.iter().all(|d| (0..d.depth.len()).all(|i| d.is_unknown(i)));
-        crate::priority::on_loading_threads(|| if none { photodepth::make(&mut data, &held_out, MADE_FRAMES, MADE_SPACING, &p) } else { photodepth::check(&mut data, &held_out, &p) })
+        crate::priority::on_loading_threads(|| if none { photodepth::make(&mut data, &held_out, MADE_FRAMES, MADE_SPACING, p) } else { photodepth::check(&mut data, &held_out, p) })
     });
     Ok(Prepared { data, depth, undo, wearer, wearer_not_found, photos })
 }
@@ -155,6 +154,12 @@ impl Prepared {
                 "depth against the photos: {} of {} samples judged, {} right, {} moved nearer ({} of them plain), left out: {} among those ({} of them right), {} that other frames look through, {:.2} s",
                 s.judged, s.samples, s.right, s.moved, s.between, s.dropped, s.right_dropped, s.seen_through, s.seconds
             ));
+            if s.one_sided + s.two_sided > 0 {
+                out.push(format!(
+                    "seen from behind: {} points not shown, {} shown; what {} views see through them is left out, {:.1} keyframes' worth",
+                    s.one_sided, s.two_sided, s.views_through, s.frames_through
+                ));
+            }
         }
         if let Some((_, s)) = &self.wearer {
             out.push(format!(

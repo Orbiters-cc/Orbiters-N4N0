@@ -86,6 +86,10 @@ pub struct Pair {
     #[serde(default)]
     pub conflict_version: Option<Version>,
     #[serde(default)]
+    pub shown_revision: Option<Id>,
+    #[serde(default)]
+    pub take_revision: Option<Id>,
+    #[serde(default)]
     pub required: Option<u64>,
     #[serde(default)]
     pub free: Option<u64>,
@@ -146,6 +150,16 @@ pub struct Book {
     pub siblings: BTreeMap<String, PathBuf>,
     #[serde(default)]
     pub changes: BTreeMap<String, Changes>,
+    #[serde(default)]
+    pub rescued: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub choice_ended: BTreeMap<String, String>,
+    #[serde(default)]
+    pub calendar: journal::Calendar,
+    /// Folder ids and original revisions of the copies created for a
+    /// still-open question. Multiple peers can refer to one copy.
+    #[serde(default)]
+    pub open_copies: BTreeMap<String, BTreeMap<String, Id>>,
 }
 pub fn sibling(id: &str, rev: Id) -> String {
     format!("{id}.{}", hex(&rev))
@@ -155,10 +169,10 @@ pub struct Changes {
     pub elapsed: u64,
     pub removed: usize,
     pub replaced: usize,
-    pub work_removed: usize,
-    pub work_replaced: usize,
+    // Distinct relative paths since approval. true means removed, false
+    // replaced. A later removal supersedes a replacement of the same file.
     #[serde(default)]
-    pub packages: usize,
+    pub paths: BTreeMap<String, bool>,
 }
 impl Key {
     pub(crate) fn tag(&self) -> String {
@@ -166,10 +180,13 @@ impl Key {
     }
 }
 impl Book {
+    pub fn recovering(&self, id: &str) -> bool {
+        self.pending.contains_key(id) || self.pending.values().any(|job| job.refresh.as_deref() == Some(id))
+    }
     pub fn cards(&self, device: &str) -> Vec<Card> {
         self.local
             .values()
-            .filter(|l| l.registered || self.pending.contains_key(&l.card.id))
+            .filter(|l| !self.rescued.contains(&l.card.id) && (l.registered || self.pending.contains_key(&l.card.id)))
             .map(|l| {
                 let mut c = l.card.clone();
                 c.holders = self.issued.get(&c.id).cloned().unwrap_or_default();
@@ -190,7 +207,7 @@ impl Book {
                         c.holders.push(parent.clone());
                     }
                 }
-                if self.pending.contains_key(&c.id) {
+                if self.recovering(&c.id) {
                     c.error = Some(Reason::Recovery);
                     c.bytes = None;
                     c.stopped = false;
@@ -457,7 +474,7 @@ impl Store {
                 b.pairs.entry(job.key.tag()).or_default().issue = Some(e);
                 continue;
             }
-            if let Some(f) = b.local.get_mut(&id).filter(|_| job.old.is_some()) {
+            if let Some(f) = b.local.get_mut(job.refresh.as_ref().unwrap_or(&id)).filter(|_| job.old.is_some()) {
                 f.path = job.dest.clone();
                 f.identity = owned::id_of(&job.dest)?;
             }
@@ -512,6 +529,21 @@ impl Store {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version(pub BTreeMap<String, u64>);
 impl Version {
+    // Keep a decision dot across later edits and indirect delivery. A
+    // receiving machine may never have seen the conflict that caused it.
+    fn decision(device: &str) -> String {
+        URL_SAFE_NO_PAD.encode(blake3::hash(format!("decision.{device}").as_bytes()).as_bytes())
+    }
+    pub fn mark_decision(&mut self, device: &str) {
+        self.0.insert(Self::decision(device), self.at(device));
+    }
+    pub fn new_decision(&self, old: &Self) -> bool {
+        self.0.keys().any(|id| {
+            let marker = Self::decision(id);
+            self.at(&marker) > old.at(&marker)
+        })
+    }
+
     pub fn at(&self, id: &str) -> u64 {
         self.0.get(id).copied().unwrap_or_default()
     }
@@ -523,11 +555,19 @@ impl Version {
             self.0.insert(device.clone(), self.at(device).max(*n));
         }
     }
+    fn writer(device: &str, incarnation: &str) -> String {
+        URL_SAFE_NO_PAD.encode(blake3::hash(format!("{device}.{incarnation}").as_bytes()).as_bytes())
+    }
+    /// A restored tree has its own lineage even if its question is
+    /// cancelled. Record that fact without advancing this device's counter.
+    pub fn restored(&mut self, device: &str, incarnation: &str) {
+        self.0.insert(Self::writer(device, incarnation), 1);
+    }
     /// A device may Get an older copy after deleting its own. Its new
     /// counter must not imply it has seen its previous incarnation's work.
     /// A second component per incarnation records that causal dependency.
     pub fn issue(&mut self, device: String, highest: &mut u64, incarnation: &str) -> Result<()> {
-        let marker = URL_SAFE_NO_PAD.encode(blake3::hash(format!("{device}.{incarnation}").as_bytes()).as_bytes());
+        let marker = Self::writer(&device, incarnation);
         self.0.insert(device.clone(), self.at(&device).max(*highest));
         self.edit(device.clone())?;
         *highest = self.at(&device);
@@ -542,6 +582,14 @@ impl Version {
 }
 
 impl Pair {
+    pub fn cancel_choice(&mut self) {
+        self.take = None;
+        self.take_revision = None;
+        self.resolve = None;
+        self.resolving_base = None;
+        self.restored = false;
+    }
+
     pub fn previous(&self) -> Option<&journal::Backup> {
         self.backups.iter().rev().find(|v| !v.brought).or_else(|| self.backups.last())
     }
@@ -568,6 +616,20 @@ impl Book {
         false
     }
 
+    pub fn held(&self, c: &Card) -> Option<&Folder> {
+        let sibling = self.siblings.get(&sibling(&c.id, c.revision));
+        self.local.iter().find_map(|(id, f)| {
+            ((id == &c.id || Some(&f.path) == sibling)
+                && f.registered
+                && f.card.error.is_none()
+                && f.card.revision == c.revision
+                && !self.recovering(id)
+                && !self.rescued.contains(id)
+                && owned::is_same(&f.path, f.identity))
+            .then_some(f)
+        })
+    }
+
     pub fn matches(&self, c: &Card) -> Vec<PathBuf> {
         if self.local.contains_key(&c.id) || c.error.is_some() {
             return Vec::new();
@@ -579,7 +641,8 @@ impl Book {
                     && f.card.error.is_none()
                     && f.card.revision == c.revision
                     && !self.parent.contains_key(*id)
-                    && !self.pending.contains_key(*id)
+                    && !self.recovering(id)
+                    && !self.rescued.contains(*id)
                     && !self.issued.contains_key(*id)
             })
             .map(|(_, f)| f.path.clone())
@@ -603,7 +666,7 @@ pub fn retire(root: &Path, key: Id) -> Result<()> {
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("worker.lock"))?;
     lock.lock()?;
     let b = Store::at(root.into(), key).load()?;
-    let sets: Vec<_> = b.pairs.into_values().flat_map(|p| p.backups).map(|v| (v.path, v.uuid, v.identity, 0u64)).collect();
+    let sets: Vec<_> = b.pairs.into_values().flat_map(|p| p.backups).filter(|v| !v.decision).map(|v| (v.path, v.uuid, v.identity, 0u64)).collect();
     if !sets.is_empty() {
         orbiters_core::sealed::write(&root.join("retired"), &sets, RETIRED).map_err(|_| Reason::Disk)?;
     }

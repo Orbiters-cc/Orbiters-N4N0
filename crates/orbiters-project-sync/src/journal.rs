@@ -17,6 +17,8 @@ pub struct Backup {
     pub generation: u64,
     #[serde(default)]
     pub brought: bool,
+    #[serde(default)]
+    pub decision: bool,
     pub bytes: u64,
     pub revision: Id,
     pub portable: BTreeMap<String, String>,
@@ -42,6 +44,9 @@ pub struct Job {
     pub stage: PathBuf,
     pub revision: Id,
     pub conflict: bool,
+    /// Updating an untouched sibling uses its folder, never the main project's.
+    #[serde(default)]
+    pub refresh: Option<String>,
     pub restore_copy: bool,
     #[serde(default)]
     pub version: Option<Version>,
@@ -115,6 +120,7 @@ impl Job {
             revision: part.revision,
             conflict,
             restore_copy,
+            refresh: None,
             old: None,
             root: part.folder,
             staged: part.folder,
@@ -141,6 +147,7 @@ impl Job {
             observed: 0,
             generation: 0,
             brought: false,
+            decision: false,
             bytes: diff.retained,
             revision: folder.card.revision,
             portable: BTreeMap::new(),
@@ -153,6 +160,7 @@ impl Job {
             stage: part.path.clone(),
             revision: part.revision,
             conflict: false,
+            refresh: None,
             restore_copy: false,
             old: Some(old),
             root: folder.identity,
@@ -523,10 +531,15 @@ impl Job {
     }
 
     pub fn finish(&self, b: &mut Book) -> Result<()> {
+        if b.calendar.last == 0 {
+            b.calendar.last = discovery::now();
+        }
         let p = b.pairs.entry(self.key.tag()).or_default();
         if self.conflict {
+            b.siblings.retain(|_, path| path != &self.dest);
             b.siblings.insert(sibling(&self.key.id, self.revision), self.dest.clone());
             p.conflict_version = self.version.clone();
+            p.shown_revision = Some(self.revision);
             p.conflict = Some(self.dest.clone());
             p.package_conflict = self.package_conflict.clone();
         } else if !self.restore_copy {
@@ -543,16 +556,14 @@ impl Job {
             p.approved = None;
             p.confirm = None;
             p.common = Some(self.revision);
-            p.take = None;
-            p.resolve = None;
-            p.restored = false;
+            p.cancel_choice();
             p.destination = Some(self.dest.clone());
             p.requested = false;
-            if let Some(old) = &self.old {
-                let mut old = old.clone();
-                old.generation = b.generation + 1;
-                p.backups.push(old)
-            }
+        }
+        if let Some(old) = &self.old {
+            let mut old = old.clone();
+            old.generation = b.generation + 1;
+            p.backups.push(old)
         }
         if self.restore_copy {
             if let Some(path) = p.previous().map(|v| v.path.clone()) {
@@ -572,7 +583,16 @@ impl Job {
         }
         p.issue = None;
         p.restore = Some(self.dest.clone());
-        let id = if self.conflict || self.restore_copy { fresh() } else { self.key.id.clone() };
+        let id = if let Some(id) = &self.refresh {
+            id.clone()
+        } else if self.conflict || self.restore_copy {
+            fresh()
+        } else {
+            self.key.id.clone()
+        };
+        if self.conflict && self.package_conflict.is_none() {
+            b.open_copies.entry(self.key.id.clone()).or_default().insert(id.clone(), self.revision);
+        }
         let mut card = b.remote.get(&self.key.device).and_then(|v| v.iter().find(|c| c.id == self.key.id)).ok_or(Reason::Recovery)?.clone();
         if self.conflict || self.restore_copy {
             card.version = Version::default();
@@ -789,7 +809,48 @@ pub fn discard(path: &Path, id: FileId) -> Result<()> {
     fs::remove_dir_all(path)?;
     Ok(())
 }
-pub fn expire(b: &mut Book, elapsed: Duration) {
+// Include time while Orbiters was closed. A jump across days must
+// persist for an hour of monotonic time before it can expire any data.
+// Rolling the clock back during that hour discards the suspect interval.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Calendar {
+    last: u64,
+    gap: u64,
+    stable: u64,
+}
+
+impl Calendar {
+    pub fn advance(&mut self, now: u64, observed: Duration) -> Duration {
+        let last = std::mem::replace(&mut self.last, now);
+        let elapsed = observed.as_secs();
+        if last == 0 || now < last {
+            self.gap = 0;
+            self.stable = 0;
+            return observed;
+        }
+        let wall = now - last;
+        // A daily visit (including a daylight saving transition) counts
+        // normally. Confirm longer gaps after an hour across visits.
+        if self.gap != 0 {
+            self.stable = self.stable.saturating_add(elapsed);
+        }
+        let credit = if self.stable >= 3600 {
+            self.stable = 0;
+            std::mem::take(&mut self.gap)
+        } else {
+            0
+        };
+        let current = if wall > elapsed.saturating_add(25 * 3600) {
+            self.gap = self.gap.saturating_add(wall - elapsed);
+            elapsed
+        } else {
+            wall.max(elapsed)
+        };
+        Duration::from_secs(current.saturating_add(credit))
+    }
+}
+pub fn expire(b: &mut Book, elapsed: Duration) -> Duration {
+    let calendar = b.calendar.advance(discovery::now(), elapsed);
     b.changes.retain(|_, delta| {
         delta.elapsed = delta.elapsed.saturating_add(elapsed.as_secs());
         delta.elapsed < 86400
@@ -805,12 +866,15 @@ pub fn expire(b: &mut Book, elapsed: Duration) {
     for (tag, pair) in &mut b.pairs {
         let Some((_, id)) = tag.split_once('.') else { continue };
         pair.backups.retain_mut(|v| {
-            v.observed = v.observed.saturating_add(elapsed.as_secs());
-            newest.get(id) == Some(&v.generation)
+            let age = discovery::now().saturating_sub(v.time);
+            v.observed = v.observed.saturating_add(elapsed.as_secs()).max(v.observed.saturating_add(calendar.as_secs()).min(age));
+            v.decision
+                || newest.get(id) == Some(&v.generation)
                 || v.observed < 7 * 86400
                 || mounted(&v.path, &v.uuid, v.identity).and_then(|id| discard(&v.path, id)).is_err()
         });
     }
+    calendar
 }
 
 fn preserve(path: &Path) -> Result<()> {

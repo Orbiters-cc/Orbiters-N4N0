@@ -26,6 +26,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
+mod apple_kernels;
+
 const GRAD2D: usize = 10;
 /// [`Gpu::birth_stats`]: colour steps record each Gaussian's positional gradient and blended colour error, depth steps
 /// its distance from the measured surface (shaders/param_grads.wgsl).
@@ -1253,7 +1255,8 @@ impl Gpu {
             && info.subgroup_min_size == 32
             && info.subgroup_max_size == 32
             && adapter.limits().max_compute_workgroup_storage_size >= 28672;
-        if sort8 {
+        let apple = apple_kernels::candidate(&info, &adapter);
+        if sort8 || apple {
             features |= wgpu::Features::SUBGROUP_BARRIER;
         }
         let desc = wgpu::DeviceDescriptor { label: Some("orbiters-reconstruct"), required_features: features, required_limits: adapter.limits(), ..Default::default() };
@@ -1294,6 +1297,9 @@ impl Gpu {
         let name = format!("{} ({:?}, {}{})", info.name, info.backend, sums.name(), if low_priority { ", low priority" } else { "" });
         let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12, sort8);
         gpu.errors = errors;
+        if apple {
+            gpu.enable_apple_kernels();
+        }
         gpu.integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
         gpu.wgpu_adapter = Some(adapter);
         if profile {
@@ -5445,6 +5451,35 @@ mod tests {
         for k in sources.iter().filter(|k| k.name.starts_with("ranges")) {
             assert!(!signature(k, "main").contains("num_workgroups"), "{}", k.name);
         }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn apple_sort_matches_fallback_order_and_image() {
+        let mut gpu = Gpu::new().expect("Metal");
+        assert!(gpu.k.training.as_ref().unwrap().sort_train.is_some(), "Apple radix not selected");
+        let (mut g, cam) = scene(18_000, 723, 437, 85);
+        // Equal depths crossing block boundaries, long tile lists and incomplete tiles.
+        for _ in 0..2100 {
+            g.push(cam.unproject(721.5, 433.0, 3.0), [-4.5; 3], [1.0, 0.0, 0.0, 0.0], -2.0, [0.5; 3]);
+        }
+        gpu.nested_forward = true;
+        gpu.upload(&g);
+        let run = |gpu: &mut Gpu| {
+            gpu.step(&cam, [0.1; 3], Target::None, None).unwrap();
+            let n = gpu.read::<u32>(&gpu.total_out, 2).unwrap()[1] as usize;
+            let sort = gpu.sort.as_ref().unwrap();
+            assert!(n > 2048 && n <= sort.cap);
+            let keys = gpu.read::<u32>(&sort.keys[0], n).unwrap();
+            let ids = gpu.read::<u32>(&sort.values[0], n).unwrap();
+            assert!(keys.iter().zip(&ids).is_sorted());
+            (keys, ids, gpu.read_image().unwrap(), gpu.read_transmittance().unwrap())
+        };
+        let fast = run(&mut gpu);
+        gpu.k.training.as_mut().unwrap().sort_train = None;
+        gpu.sort = None;
+        let generic = run(&mut gpu);
+        assert!(fast == generic, "changed keys, IDs, image or transmittance");
     }
 
     /// The two projection paths must still produce identical sorted entries.

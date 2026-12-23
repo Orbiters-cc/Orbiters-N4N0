@@ -271,6 +271,8 @@ pub struct MismatchSettings {
     pub buttons: bool,
     /// A small, blurred picture of the game at the press goes with the report.
     pub picture: bool,
+    /// The buttons are folded into one small handle, as the person last left them.
+    pub folded: bool,
 }
 
 /// The beta's usage statistics (`orbiters-desktop`'s `usage`): the names of the pages and controls used and performance figures, never what

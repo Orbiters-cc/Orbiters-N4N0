@@ -729,8 +729,8 @@ mod tests {
         let x = space::apply(&band.transform, [(u - 0.5) * band.width, (0.5 - v) * band.height, 0.0]);
         let mut i = Interaction::default();
         let aim = |trigger| hand([0.15, 1.25, -0.15], x, trigger, false);
-        assert_eq!(i.step(&head(), [None, Some(aim(false))], &t).strip_hover.and_then(strip::hit_at), Some(strip::Hit::Close));
-        assert_eq!(i.step(&head(), [None, Some(aim(true))], &t).strip_press.and_then(strip::hit_at), Some(strip::Hit::Close));
+        assert_eq!(i.step(&head(), [None, Some(aim(false))], &t).strip_hover.and_then(|uv| strip::hit_at(uv, false)), Some(strip::Hit::Close));
+        assert_eq!(i.step(&head(), [None, Some(aim(true))], &t).strip_press.and_then(|uv| strip::hit_at(uv, false)), Some(strip::Hit::Close));
     }
 
     /// The panel to the left and N4N0's menu ahead, with the 3D worlds' pill under the menu.

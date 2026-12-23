@@ -42,6 +42,7 @@ mod gallery_folders;
 mod gallery_assets;
 mod gallery_talk;
 mod projects_panel;
+mod projects_elsewhere;
 mod editor;
 mod capture_background;
 mod splat_export;
@@ -3505,6 +3506,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     // Batch 1222: the apps that start with VRChat, on a Mac.
     mac_b1222::append(&mut scenarios);
+    projects_elsewhere::append(&mut scenarios);
 
     // Translation on a Mac's desktop: off, macOS not letting the app see the game, the models on their way, a download that failed, and translating. Sample figures.
     #[cfg(target_os = "macos")]

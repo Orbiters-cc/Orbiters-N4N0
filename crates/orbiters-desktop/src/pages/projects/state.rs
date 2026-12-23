@@ -149,9 +149,14 @@ pub struct State {
     pub(super) started: bool,
     pub(super) fixture: bool,
     pub(super) visit: u64,
+    pub(super) device_gallery: u64,
     pub(super) scan_rx: Option<mpsc::Receiver<ScanEvent>>,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) selected: Option<PathBuf>,
+    /// The projects of the person's other computers.
+    pub(super) elsewhere: super::elsewhere::State,
+    /// What the gallery has after the cards (projects found on the computer, trials being made) was in view last frame.
+    pub(super) found_in_view: bool,
     pub(super) panel_serial: u64,
     /// The panel scrolls to its packages, or to Mixer's card, on its next frame (screenshots).
     pub(super) scroll_to_packages: bool,
@@ -435,9 +440,12 @@ impl Default for State {
             started: false,
             fixture: false,
             visit: 0,
+            device_gallery: 0,
             scan_rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
             selected: None,
+            elsewhere: Default::default(),
+            found_in_view: false,
             panel_serial: 0,
             scroll_to_packages: false,
             scroll_to_mixer: false,
@@ -848,6 +856,7 @@ impl State {
                 || !self.banners.is_empty()
                 || !self.icons.is_empty()
                 || !self.repo_icons.is_empty()
+                || self.elsewhere.has_textures()
                 || self.preview.has_unseen_cache())
     }
 
@@ -872,6 +881,7 @@ impl State {
         self.repo_icons.clear();
         self.repo_icons.shrink_to_fit();
         self.repo_icons_asked.clear();
+        self.elsewhere.let_go();
         self.preview.release_unseen();
         self.thumb_warmed = false;
         self.thumb_preload = None;
@@ -947,7 +957,8 @@ impl State {
             return;
         }
         // A panel already on screen changes its project (no slide); a closed one slides in again.
-        if self.selected.is_none() || self.panel_closing {
+        let elsewhere = self.elsewhere.selected.take().is_some();
+        if (self.selected.is_none() && !elsewhere) || self.panel_closing {
             self.panel_serial += 1;
         }
         self.selected = Some(path);
@@ -2593,6 +2604,7 @@ impl State {
             }
         }
         self.stage_unity6(name);
+        super::elsewhere::stage(self, name);
         if self.modal.is_some() {
             self.modal_serial = 1;
             self.modal_origin = Rect::from_center_size(ctx.content_rect().center() + egui::vec2(0.0, 120.0), egui::vec2(180.0, 44.0));
@@ -2756,6 +2768,7 @@ impl State {
         // scan's list again and every picture asked for again, as `poll` takes them.
         // Right-click menus: a project card's, a found project's, an avatar's row.
         match (name, frame) {
+            ("projects-elsewhere-menu", 40) => return self.anchors.get("elsewhere-card-0").map(|r| Poke::Context(r.center())),
             ("projects-card-menu", 40) => return self.anchors.get("card-1").map(|r| Poke::Context(r.center())),
             ("projects-unity-menu", 40) => return self.anchors.get("card-0").map(|r| Poke::Context(r.center())),
             ("projects-avatar-menu", 50) => return self.anchors.get("vrchat-picture-0").map(|r| Poke::Context(r.center() + egui::vec2(220.0, 0.0))),

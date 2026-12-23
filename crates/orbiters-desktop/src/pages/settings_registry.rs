@@ -388,9 +388,9 @@ pub static ENTRIES: &[Entry] = &[
         .whole()
         .controls(&[super::vrchat_link_card::YES, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::REPORT, super::vrchat_link_card::REPORT_SURE, super::vrchat_link_card::TRY_AGAIN]),
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop sync history photos videos remove"))
-        .rows(&[mark("Use my devices together"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Try again")])
+        .rows(&[mark("Use my devices together"), mark("Someone asked to reset your devices"), mark("This device's name"), super::settings_device_projects::SWITCH, mark("Leave"), mark("Try again")])
         .gate(Gate::Devices)
-        .controls(&["devices-sync", "devices-name"]),
+        .controls(&["devices-sync", "devices-name", "devices-share-projects"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),

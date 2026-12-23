@@ -28,55 +28,14 @@ const AVAILABLE_FIRST: usize = 8;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, header: &Placed, split: Split, dock: f32, panel_w: f32, beside: Option<f32>) {
+    // One that is only on another computer has its own, in the same column.
+    if state.elsewhere.selected.is_some() {
+        return super::elsewhere::panel(ui, cx, state, page, header, split, dock, panel_w, beside);
+    }
     let ctx = ui.ctx().clone();
     let scan = state.scan.arc();
     let Some(project) = scan.projects.iter().find(|p| Some(&p.path) == state.selected.as_ref()) else { return };
-    // The cards' column, from the window's top to its foot: they rest at `content_top` and scroll on past both.
-    let (rect, content_top) = if split.docked {
-        state.panel_closing = false;
-        let out = (1.0 - dock) * (panel_w + PAD_X + 24.0);
-        (Rect::from_min_max(pos2(page.right() - PAD_X - panel_w + out, page.top()), pos2(page.right() - PAD_X + out, page.bottom())), header.content_top)
-    } else {
-        // Over the cards: slides in from the right edge, the page dimmed behind it; a press beside it closes it.
-        let v =
-            anim::spring_from(&ctx, Id::unique(("project-sheet", state.panel_serial)), [0.0], [if state.panel_closing { 0.0 } else { 1.0 }], Spring::SOFT)[0];
-        if state.panel_closing && v < 0.02 {
-            state.selected = None;
-            state.panel_closing = false;
-            return;
-        }
-        if !state.panel_closing {
-            orbiters_ui::front::hold(&ctx, Id::unique("project-sheet"));
-        }
-        let w = split.panel;
-        let out = (1.0 - v) * (w + 24.0);
-        let scrim = ui.interact(page, Id::unique("project-sheet-scrim"), Sense::click());
-        ui.painter().rect_filled(page, 0.0, theme::black(0.5 * v.clamp(0.0, 1.0)));
-        if widgets::pressed(&scrim) {
-            state.panel_closing = true;
-        }
-        let sheet = Rect::from_min_max(pos2(page.right() - 20.0 - w + out, page.top()), pos2(page.right() - 20.0 + out, page.bottom()));
-        // Its cards let light through: what is behind them is out of sight, and comes back left of them without an edge.
-        let behind = |x: f32, at: f32| [pos2(x, page.top()), pos2(x, page.bottom())].map(|p| (p, theme::alpha(theme::ink_950(), at * v.clamp(0.0, 1.0))));
-        let mut mesh = egui::Mesh::default();
-        for (p, color) in [behind(sheet.left() - 72.0, 0.0), behind(sheet.left() - 36.0, 0.55), behind(sheet.left(), 1.0), behind(page.right().max(sheet.left()), 1.0)].concat() {
-            mesh.colored_vertex(p, color);
-        }
-        for i in [0, 2, 4] {
-            mesh.add_triangle(i, i + 1, i + 2);
-            mesh.add_triangle(i + 1, i + 2, i + 3);
-        }
-        ui.painter().add(egui::Shape::mesh(mesh));
-        (sheet, page.top() + cx.top + 8.0)
-    };
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !split.docked && state.modal.is_none() && !popup::any_open(&ctx) {
-        state.panel_closing = true;
-    }
-    // Clicks on the panel stay there.
-    let _ = ui.interact(rect, Id::unique("project-panel-body"), Sense::click());
-    if split.docked {
-        resize_handle(ui, state, page, rect.with_min_y(content_top));
-    }
+    let Some((rect, content_top)) = column(ui, cx, state, page, header, split, dock, panel_w) else { return };
 
     // Switching projects: the cards fade and rise into the new one.
     let k = anim::spring_from(&ctx, Id::unique(("project-panel-content", state.switches)), [0.0], [1.0], Spring::SOFT)[0];
@@ -117,6 +76,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, head
             ui.spacing_mut().item_spacing = vec2(0.0, 10.0);
             let top = ui.cursor().top();
             hero(ui, cx, state, project, !split.docked);
+            // The person's other computers that have it too.
+            super::elsewhere::follow(ui, cx, state, project);
             // Unity stuck while opening it, or a package change and Open waiting for each other.
             super::unity_session::opening_card(ui, state, project, "panel");
             // What Open in Unity came to, right under it.
@@ -160,24 +121,71 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, head
     sticky_bar(ui, cx, state, project, page, rect, bottom, own, beside, out.state.clamped_offset().y);
 }
 
+/// Where the panel is this frame, docked or sliding over the cards (with what is behind it dimmed), and where its first card
+/// rests; none once it slid away. What closes a sheet is taken here.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn column(ui: &mut Ui, cx: &Cx, state: &mut State, page: Rect, header: &Placed, split: Split, dock: f32, panel_w: f32) -> Option<(Rect, f32)> {
+    let ctx = ui.ctx().clone();
+    // The cards' column, from the window's top to its foot: they rest at `content_top` and scroll on past both.
+    let (rect, content_top) = if split.docked {
+        state.panel_closing = false;
+        let out = (1.0 - dock) * (panel_w + PAD_X + 24.0);
+        (Rect::from_min_max(pos2(page.right() - PAD_X - panel_w + out, page.top()), pos2(page.right() - PAD_X + out, page.bottom())), header.content_top)
+    } else {
+        // Over the cards: slides in from the right edge, the page dimmed behind it; a press beside it closes it.
+        let v =
+            anim::spring_from(&ctx, Id::unique(("project-sheet", state.panel_serial)), [0.0], [if state.panel_closing { 0.0 } else { 1.0 }], Spring::SOFT)[0];
+        if state.panel_closing && v < 0.02 {
+            state.selected = None;
+            state.elsewhere.selected = None;
+            state.panel_closing = false;
+            return None;
+        }
+        if !state.panel_closing {
+            orbiters_ui::front::hold(&ctx, Id::unique("project-sheet"));
+        }
+        let w = split.panel;
+        let out = (1.0 - v) * (w + 24.0);
+        let scrim = ui.interact(page, Id::unique("project-sheet-scrim"), Sense::click());
+        ui.painter().rect_filled(page, 0.0, theme::black(0.5 * v.clamp(0.0, 1.0)));
+        if widgets::pressed(&scrim) {
+            state.panel_closing = true;
+        }
+        let sheet = Rect::from_min_max(pos2(page.right() - 20.0 - w + out, page.top()), pos2(page.right() - 20.0 + out, page.bottom()));
+        // Its cards let light through: what is behind them is out of sight, and comes back left of them without an edge.
+        let behind = |x: f32, at: f32| [pos2(x, page.top()), pos2(x, page.bottom())].map(|p| (p, theme::alpha(theme::ink_950(), at * v.clamp(0.0, 1.0))));
+        let mut mesh = egui::Mesh::default();
+        for (p, color) in [behind(sheet.left() - 72.0, 0.0), behind(sheet.left() - 36.0, 0.55), behind(sheet.left(), 1.0), behind(page.right().max(sheet.left()), 1.0)].concat() {
+            mesh.colored_vertex(p, color);
+        }
+        for i in [0, 2, 4] {
+            mesh.add_triangle(i, i + 1, i + 2);
+            mesh.add_triangle(i + 1, i + 2, i + 3);
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
+        (sheet, page.top() + cx.top + 8.0)
+    };
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !split.docked && state.modal.is_none() && !popup::any_open(&ctx) {
+        state.panel_closing = true;
+    }
+    // Clicks on the panel stay there.
+    let _ = ui.interact(rect, Id::unique("project-panel-body"), Sense::click());
+    if split.docked {
+        resize_handle(ui, state, page, rect.with_min_y(content_top));
+    }
+    Some((rect, content_top))
+}
+
 /// Right of the cards, where their scroll bar goes.
-const GUTTER: f32 = 14.0;
+pub(super) const GUTTER: f32 = 14.0;
 /// How tall the bar is that keeps the project's name and Open in Unity in sight.
 const BAR_H: f32 = 48.0;
 /// How far left of the cards their light still shows under the header (the widest blur is 32 points).
 const SPILL: f32 = 80.0;
 
-/// Once the hero card scrolled away, the project's name and Open in Unity stay at the panel's top over the cards
-/// passing under it (the large title that becomes a bar), right under what the page keeps there down to `bottom`. The
-/// panel's column has a band of its own, which reaches further down with the bar; the project cards' ends at `beside`: one
-/// darkening goes over both. A sheet keeps its ×
-/// there too.
+/// The header's blur and darkening over the panel's column, `k` of the way to a bar under it.
 #[allow(clippy::too_many_arguments)]
-fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, page: Rect, rect: Rect, bottom: f32, own: ShapeIdx, beside: Option<f32>, scrolled: f32) {
-    let ctx = ui.ctx().clone();
-    let sheet = beside.is_none();
-    let threshold = hero_height(rect.width()) - 52.0;
-    let k = anim::toggle(&ctx, Id::unique("project-panel-bar"), scrolled > threshold, Spring::SOFT).clamp(0.0, 1.0);
+pub(super) fn under(ui: &mut Ui, cx: &Cx, page: Rect, rect: Rect, bottom: f32, own: ShapeIdx, beside: Option<f32>, scrolled: f32, k: f32) {
     let left = rect.left() - PANE_GAP / 2.0;
     let end = crate::pages::under_top_in(ui, cx, "project-panel", own, Rangef::new(left, page.right()), SPILL, bottom, scrolled, BAR_H * k, BAR_H);
     let column = |x: f32, bottom: f32, strength: f32| blur::Tinted { x, bottom, strength };
@@ -193,6 +201,20 @@ fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, pa
     if cx.gpu.is_some() {
         blur::tint(ui, page.top(), &tinted);
     }
+}
+
+/// Once the hero card scrolled away, the project's name and Open in Unity stay at the panel's top over the cards
+/// passing under it (the large title that becomes a bar), right under what the page keeps there down to `bottom`. The
+/// panel's column has a band of its own, which reaches further down with the bar; the project cards' ends at `beside`: one
+/// darkening goes over both. A sheet keeps its ×
+/// there too.
+#[allow(clippy::too_many_arguments)]
+fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, page: Rect, rect: Rect, bottom: f32, own: ShapeIdx, beside: Option<f32>, scrolled: f32) {
+    let ctx = ui.ctx().clone();
+    let sheet = beside.is_none();
+    let threshold = hero_height(rect.width()) - 52.0;
+    let k = anim::toggle(&ctx, Id::unique("project-panel-bar"), scrolled > threshold, Spring::SOFT).clamp(0.0, 1.0);
+    under(ui, cx, page, rect, bottom, own, beside, scrolled, k);
     if k < 0.01 {
         return;
     }

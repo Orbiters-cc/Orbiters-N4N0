@@ -77,6 +77,175 @@ The local VRCX and VRCNext mirrors can correct their own rows, even after an unc
 
 Friend locations are sorted before combining adjacent observations of the same instance and applying the display limit. The earlier start and any shared time are kept. A gap longer than four hours, or going somewhere else and coming back, starts a new visit. The rolling social cache and its change rows retain the newest 60 place observations per person. Trimming this cache emits no deletions. The full SQL `places` history and deletion markers remain available to peers returning after an absence. Alerts for one friend with identical text within three minutes appear once, including duplicate entries already on disk.
 
+## Unity projects
+
+Project sharing uses the same positive server offer, signed-in member, signed roster and six-minute verification lease as photos. The separate `devices.share_projects` setting defaults to on. Turning off that setting, retiring the actor or signing out stops the worker and disables the handler. Neither catalogue hints nor project data enter the device mailbox. The direct-only `projects.read` RPC (0x0400) serves a catalogue digest, pages of 32 cards, pages of 256 manifest entries, and at most 768 KiB of file ranges per reply. Both ends check the direct path, membership, account, game state and lease. An unsupported request gets the link's ordinary unknown-kind reply. A peer can only request a published revision and file numbers within it.
+
+A device lists gallery projects and the page's cached discoveries, excluding explicit removals and projects blocked by the Unity trial rules. Hidden is a display preference. **Hidden projects are shared too.** A verified member can read the entire published project, including private assets, source, settings and embedded dependencies. A device that can supply a followed project can also supply code that Unity may run on opening. Use Remove for a lost device. The setting does not recall a copy.
+
+The device keeps a random project identifier and local folder identity in its own sealed data. A match uses the folder index, volume UUID where available, creation time and the Unity product GUID where present. Renaming a folder on the same volume retains the association. A different product GUID makes a separate project. Matching names, Unity identifiers, or identical bytes alone do not link projects. Known remote cards survive a disconnection. A card contains a name, kind, Unity version, hidden flag, last file change in Unix seconds, transfer bytes and optionally a small base64 JPEG from an existing picture. Covers have a 12 KiB JPEG limit and a 512 KiB encoded budget per local catalogue. The catalogue limit is 4,096 cards and 4 MiB per device. The cover cache checks the picture's file stamp before decoding again.
+
+### Window contract
+
+`devices::Status.projects` carries an optional `orbiters_project_sync::Snapshot`. Its `projects` rows use `Key { device, id }`. Match the device to `Status.devices` for its display name. Render peer text as text. Never interpret it as a local path. `destination` and `conflict` are locally chosen paths. `item` can name a refused relative file or package. Keep it out of logs. The snapshot's `holders` maps each project id to device ids known to have a copy. The `excluded` flags (`git`, `user_settings`, `logs`, `node_modules`) report what the sender found before Get. These stay on that machine. `error` on the snapshot applies to the worker. `gallery_generation` changes after registration and restoration, including retained projects with an error.
+
+`Snapshot.local` maps each project held here to its latest gallery path. `keepers` maps a project id to the elected device id when someone keeps its packages up to date. On each row, `paused_by` lists the device ids that stopped a pair. `error_device` identifies the device reporting the error. `files` excludes directories. `bytes` is payload length. The space check uses `required_bytes` and `free_bytes` on this machine, including allocation rounding and the reserve in the requirement. A list can estimate this before Get from the sender's allocation totals. The receiver recalculates it from verified entries and local partial files before staging. Missing readings mean unknown.
+
+After a device rejoins with fresh app data, `matching` offers unpaired local folders whose entire portable revision matches this card. `Reconnect(key, path)` verifies the selected folder and the sender's Get pages again before associating the existing files. It sends a normal Get receipt. There is no automatic association by appearance or hash.
+
+Send `devices::Action::Projects(Command)` with the current device generation. Reading the list never asks for a copy. `Get(key)` starts or resumes one in the application's documents root under Unity, using an unused name. A completed copy follows both ways. An explicit Get can start again after a lost original or copy. Its receipt clears a stop due to loss on the serving machine. A manual stop still applies. Missing staging is forgotten, while a different object at the same path is refused. `Stop(key)` keeps partial files. `Follow(key, false)` pauses a pair. `Follow(key, true)` resumes. A stopped peer also has to allow following. `KeepBoth(key)` acknowledges a conflict and leaves independent copies with following off. `BringBack(key)` tries the newest retained version that has not already been brought back, then the newest again when all have been used. Show `recovered` and `retained_files_only` together. Only a complete recovered project enters the gallery. `recovery_error` belongs to this row and does not cancel later commands.
+
+| State or reason | Meaning and action |
+|---|---|
+| Available, Waiting | Only listed, or requested and waiting for a direct holder. Check `online` separately. |
+| Copying, Restoring | Bytes placed out of total bytes, including locally reused files. Then the listed copy's packages are checked. |
+| Following, Stopped | Automatic following is enabled, or either device paused it. |
+| Confirm | Show the counts of removed and replaced files and the original file count. `Approve(key, revision)` accepts only this change against the same local revision. Stop declines. |
+| RestoreChoice | This computer's application data predates its own previously seen edits. `TakeCurrent(key)` takes the peer's version. `PublishRestored(key)` makes this computer's version a new edit. No automatic overwrite. |
+| Busy | A file or parent folder refused the access needed for a move. The worker retries. |
+| SavedBeside | A concurrent save blocked a rollback. A visible sibling with a saved suffix holds the new work. Following retries automatically. Show the notice from `recovery_error` even after following resumes. |
+| Conflict | The peer revision was received beside this project. Offer `UseLocal(key)`, `UseRemote(key)` naming the other device, and `KeepBoth(key)`. |
+| PackageConflict | The other device changed a localized package or its reference. Show the package name in `item`. On the completed sibling this appears in `conflict_reason` alongside the ordinary Conflict state. The paired device sees Error(PackageConflict) with following paused. |
+| Missing | The folder or listing disappeared. Following stops. Other machines keep their copies. |
+| UnityOpen, Changed | Close Unity or allow writes to settle. The worker checks again. |
+| Name, Collision, Link | A name cannot travel, two names coincide after normalization or case folding, or a redirect was found. Correct the source before retrying. |
+| Package | A referenced package, package archive or manifest is incomplete or unsafe to move. Check the named item. |
+| Registration, Restore | A copy was retained at the displayed path. Retry Get after fixing gallery storage or missing locked dependencies. |
+| UnsupportedVolume | Receiving requires stable file numbers. Use APFS or HFS on Mac, NTFS or ReFS on Windows. A FAT or exFAT source can still publish. |
+| SizeUnknown, SpaceUnknown, NoSpace | No known complete size, no disk reading, or too little free space. A new copy cannot begin. |
+| TooLarge, Invalid | A size, count, layout or hash failed validation. Nothing is published from staging. |
+| Disk, Recovery, BackupFull | Local storage failed, a journal object could not be identified, or preserving another revision would exceed the retention budget. Keep the existing folders. |
+| Offline, Paused, Update | Wait for a verified direct path, the end of VRChat or a compatible peer. Older peers without the RPC are skipped. |
+
+### Copy and recovery
+
+A single process sample per worker turn includes batch Unity. The worker checks Unity's lock file at each access. A per-project package lock coordinates VPM, scans and installation. An unfinished `.orbiters-plan-*` directory prevents publishing an intermediate tree. The plan directory never travels. The host supplies `keeps(path, shown)` using the updater's per-project choices. When several devices report true, the lowest encoded device id wins. Check `Controller::may_update_packages(path)` in the desktop service before handing a project to an unattended updater. It asks the current actor's `Exchange::may_update_packages(path)`. A separate updater process must obtain that decision from the service that owns the link. A newer revision in transit, a pending decision or another keeper can defer it. Manual changes use the project lock regardless of keeper.
+
+The worker checks the catalogue head about every 12 seconds and scans about once per minute while another member is reachable. Folder notifications skip quiet trees, with a half-hour safety scan and ordinary polling for unsupported volumes or outside dependencies. The background file walk uses Duplicate's exclusions and package localization without changing the product GUID. It refuses links and junctions in the payload. Finder metadata, AppleDouble sidecars, Spotlight and trash folders, Thumbs.db, desktop.ini and similar system entries stay local. System files leave with a removed directory. Directories containing only system files or excluded children are absent from the shared scan. A Git checkout can keep a directory alive locally without reviving its removed files elsewhere. The receiver reuses an existing real directory and uses a private intermediate name to change the case of the directory itself. Declared outside packages travel as ordinary files inside the copy. A sealed cache pairs the original and travelling references from `manifest.json`, `packages-lock.json` and `vpm-manifest.json` for this project on this device. A transitive package stays transitive. The source machine translates incoming manifests back to its own references. Its outside package stays in place. Edits there follow to the embedded copy. If the other machine edits that embedded package, the machine with the outside reference receives a separate conflict project. It never writes to the outside source. Installed non-Unity registry and Git packages available from the package cache are included according to Duplicate's rules. An installed package travels as embedded with its actual files. The machine using a Git or registry lock keeps its original entry including the exact revision. An inbound edit to a package from Library makes a package conflict like an edit to an outside package. UTF-8 package lists may begin with a byte-order mark. Unity's own registry downloads are still Unity's responsibility. The gallery is updated before isolated VPM restoration. Only missing packages at locked versions can be added without replacing a working package or manifest.
+
+The content revision covers sorted NFC relative names, directory entries, lengths, BLAKE3 hashes and executable and read-only flags. The scan caches hashes by file identity, length, nanosecond modification time and ctime or Windows ChangeTime, then repeats the walk and checks metadata. Limits are 500,000 entries, a 128 MiB encoded manifest, 1 TiB of file contents, 512 UTF-8 bytes per relative path, 255 per component and fewer than 260 UTF-16 units in the destination and staging paths. Windows names and case collisions are checked on both systems. The receiver checks the complete manifest before reserving space. A first copy or independent conflict project needs the full size. An update needs only new or changed files, their staging folders and any local versions of generated manifests. Each check includes allocation units and 1 GiB spare. Resume credits existing bytes.
+
+The three package documents compare by parsed JSON, including sorted object keys. Formatting-only differences keep their spelling on each computer. Equal revisions join both histories by component-wise maximum without an installation or retained set.
+
+Each project has a version vector with a counter per writing device. The device's highest number persists separately from the folder. An additional counter per writing copy distinguishes edits skipped when deleting a copy and getting an older one. The vector limit is 256 components. A stable local change advances that device's counter, even after undo or a branch switch. Receiving a revision adopts its vector. A vector at least as high in every component and higher in one supersedes the older one. Equal vectors with different bytes and incomparable vectors cause conflicts. A peer reporting a higher counter for this computer's own edits instead triggers the restore choice. While the question is open that card tells other devices to wait. Saves leave its counter unchanged. Either choice issues a number above those already observed. Wall clocks never select a revision. The devices keep a common manifest per pair for verification and page reuse.
+
+A published id or claimed common hash never grants write authority. The serving worker records the authenticated peer after serving every page of an explicit Get in order and receiving the Get acknowledgement for that revision. A copy follows its source and other holders introduced through the existing group. A stranger claiming membership on its own card cannot write here. This records a protocol exchange. It cannot prove what another computer kept on disk. A peer already entitled to request Get can do so without the owner's intervention. Approval precedes staging when more than 200 files are removed, or when removals and replacements total more than 20 files and over a third of the files. The latter threshold applies independently to the whole project, Assets plus ProjectSettings, and Packages. These counts accumulate across updates until approval or 24 observed hours. Directories and additions are outside these counts.
+
+When one side changes, the receiver can reuse unchanged pages from the acknowledged revision. It validates the complete result by digest and requests missing bytes by file number and offset. Staging and retained files are private siblings on the same volume. Unchanged files stay in place with their original file IDs and modification times.
+
+When both machines change a project while disconnected, **each keeps its own original name and work**. On reconnect each receives the other's complete revision under a free name ending in ` (conflict)` with a number if needed. A revision already kept beside this project can be reused across several peers. Keep Both leaves following off. Use Local makes the version here the next shared revision. Use Remote adopts the named peer's version here. Both choices join the known histories and resume following across the group. The previous files remain in a conflict project or retained set. For a protected package, choosing the embedded version switches following to its existing sibling. The original project and outside checkout remain independent. Neither modification time nor connection order selects a winner. A missing project never supplies an empty revision.
+
+Interactive and batch-mode Unity both block publication and installation. Under the project's Unity lock, the worker verifies the local file set against the sealed common state. The cache is valid for unchanged files only at the same identity, size, modification time, change time and flags. Replacements and removals are hashed again at their moves. The worker preflights every affected object and its move parents. A sealed journal records no-replace renames. Ordinary replacements move out and in as adjacent operations. Directory flushes are batched. Old children leave before parents, new directories arrive before children, and the asset and its metadata commit in the same revision. A failed move or intervening edit triggers rollback under the lock. A new file occupying the old name moves to a free visible sibling. Windows retries sharing violations for about one second and uses write-through renames for both record and project. The service replays pending moves before controller startup using an authenticated OS-user recovery record. It skips heavy startup recovery during VRChat. The active worker retries when the game stops. Recovery needs no sign-in, project setting, link or verification lease. A substituted folder, unavailable disk or open Unity editor can still block recovery for that project. A pending project stays listed with Recovery so other devices wait without stopping. Recovery verifies volume UUID and file number for private folders and moves. It looks beside the original location for a renamed project. If all moves completed, subsequent edits take precedence over replaying the incoming bytes. After placement, Paused, UnityOpen, Changed, Offline, Busy and transient disk errors retry automatically. Other projects proceed independently.
+
+As a last resort `Rescue(key)` puts the remaining retained and staged directories in a visible Recovered files folder and releases the pending journal. It stops following that project. These are loose files, possibly incomplete. Inspect them alongside the working folder. The worker refuses to move a substituted directory.
+
+The retained set holds displaced files and the previous manifest for seven days of observed running time, with a combined 128 GiB budget. While the device is enrolled the newest set per project never ages out. Forget records a sealed list of its retained directories for expiry after seven days of observed running time on the rejoined computer. Exceeding that budget stops new replacements. Bring Back needs room for a full project. It verifies retained bytes and reuses other bytes by hash from the current project or another retained set. If required content has disappeared, the retained files are copied to a visible sibling marked as files only. The original and retained sets remain intact.
+
+### Project verification
+
+Development tests use temporary projects and stand-in device keys. No real Unity editor, production account, headset, physical Windows machine or real power interruption was involved. The interruption test starts a child process that exits without unwinding after the journal is saved and after each rename. The parent reloads the sealed record and verifies the previous payload, the complete replacement, local cache and nested Git history.
+
+| Before the change | Observed result |
+|---|---|
+| Baseline at `51355f9de` | `cargo test -p orbiters-project-sync` reported that the package ID matched no packages. With an empty crate the first test failed with E0433, no `scan` module. |
+| Initial journal replay | `interrupted_journal_recovers_after_each_rename` stopped at step 7 with Recovery after an excluded Git directory had already moved with Assets. Replay now recognizes the final identity. |
+| Per-file regression on `927f67c7b` | `direct_project_lifecycle` failed the identity assertion for untouched package data after a scene edit. |
+| First local package round trip | `three_rounds_preserve_local_references_case_and_replaced_directories` failed with Restore on the return trip. Exact dependency checks now include the outside package in the portable view. |
+| Initial large loopback follow | The six-minute test lease expired with `Some(Paused)`. Local reuse was flushing each file twice. Sampling showed `File::sync_all` inside the copier. The project stage now flushes at verification, with a drive-wide barrier once per staged payload on macOS. |
+
+Run `cargo test -p orbiters-project-sync --lib` for direct transfers in both directions, deletion and unplugged folders, hidden entries, restore errors and retries, conflict handling and Bring Back, no space, stop and resume, an older peer, lease expiry, hostile references and manifests, changes during hashing and a project lock held in a second process. For the long tests use `cargo test -p orbiters-project-sync --lib --no-run` and pass the printed executable to `python3 scripts/project-sync-bench.py <binary> <case>`. Run `maximum_project`, `hundred_thousand`, `large_loopback` and the macOS-only `ten_quiet_projects` one at a time. The wrapper checks free space, removes the temporary root on normal exit, failure or interruption and reports peak resident memory on macOS. The scanner test measured 5.24 seconds on the first scan and 2.29 seconds for a cached scan after one edit, with 117,227,520 bytes maximum resident size for the test process. Both scans held their results for comparison.
+
+`interrupted_journal_recovers_after_each_rename` kills the child at step zero and every forward move, including a file becoming a directory and the reverse. `late_edit_rolls_back_even_after_a_kill_during_undo` edits a file after verification with the original identity, length and mtime, then exits at the rollback decision and each undo. `three_rounds_preserve_local_references_case_and_replaced_directories` exercises six alternating updates, NFC/NFD names, a case-only rename with its metadata, space for just a change, three manifests and a package conflict.
+
+Debug runs of `large_loopback` used actual direct links on one Mac, 100,000 seven-byte files and the same small Unity fixture. The time to follow includes the sender scan and publication, manifest check, staging, local verification, install and registration. It excludes waiting for the scheduled poll. These numbers characterize these sandbox runs only. Other disk activity overlapped the original run.
+
+| Measurement | Whole project at `927f67c7b` | Per-file journal at `35bd2f4fb` | Review fixes | Second review at `76c9a63d3` |
+|---|---:|---:|---:|---:|
+| Initial scan and publication | 20.77 s | 11.84 s | 11.84 s | 11.53 s |
+| Get, 700,242 content bytes | 73.44 s | 43.98 s | 52.09 s | 38.70 s |
+| Follow one seven-byte edit | 64.46 s | 7.89 s | 7.92 s | 8.65 s |
+| Follow file bytes over link | 7 | 7 | 7 | 7 |
+| Follow staged project bytes | 700,242 | 7 | 7 | 7 |
+| Follow retained project bytes | 700,242 | 7 | 7 | 7 |
+| Sealed metadata bytes written during follow, both devices | Unmeasured | 242,434 | 251,170 | 251,402 |
+| Process time including setup and cleanup | 245.57 s | 83.86 s | 88.74 s | 73.77 s |
+| Maximum resident size, bytes | 174,407,680 | 191,004,672 | 190,529,536 | 161,136,640 |
+| Peak memory footprint, bytes | 147,063,576 | 110,723,912 | 96,518,936 | Unmeasured |
+
+The sender accounted for 3.43 seconds at `35bd2f4fb`, 3.45 seconds after the first review and 4.24 seconds after the second review. An intermediate run took 13.14 seconds because a local edit before the first receipt prevented page reuse. The worker now remembers the verified predecessor even in that order. All 100,006 unchanged files, including fixture files, kept their IDs and nanosecond modification times. The staged-byte counter counts payload writes. The metadata counter includes the sealed journal, book, cache and manifest pages at both endpoints. These counters exclude protocol traffic and filesystem overhead. Adding or removing entries can shift more pages than the single in-place edit measured here.
+
+The idle run at `6bab59745` used two active device workers on loopback. One listed ten temporary projects with 100,000 distinct empty files each plus the fixture contents. Measurement began after both workers were connected and the initial scan had finished. Over 600.019 seconds the process used 1.4098 seconds of CPU (0.2350% of one core). Resident memory sampled every ten seconds ranged from 19,776 to 60,832 KiB. Nine scheduled list refreshes ran. The measurement includes both link endpoints, a synthetic gallery list and the samplers. It excludes project creation, initial hashing, cleanup, the desktop window and the half-hour safety scan. A previous run stopped at the disk guard after two minutes and was discarded.
+
+The idle measurement above is historical. The new path also checks the directory creation time, volume UUID and Unity product GUID. It caches the result of cover decoding by file stamp. The earlier synthetic list contained no covers.
+
+The `maximum_project` sandbox at the entry limit ran a real temporary tree through collection and publication, then edited one file and repeated. The first attempt exposed an off-by-one check on excluded items at the limit. The corrected run took 74.13 s and 39.29 s respectively, with 397,656,064 bytes maximum resident size and 316,277,672 bytes peak footprint. This is a scan measurement. It does not bound a full 500,000-file transfer, rollback or a different path length. Large project scans read the previous sealed cache a page at a time and publish manifest pages without cloning the full entry list.
+
+### Review regressions
+
+All 23 assertions in the initial `review` module failed on `8d23cb4ef` with only the test fixtures added. Names below omit the `review::` prefix. The timing test originally sampled an incomplete directory. It now times each gap individually from the first rename returning to the second returning and checks all 1,000 installed files. Two serial debug runs timed 1,000 replacements after approval. One took 1.165 s with a median gap of 0.083 ms, 99th percentile of 0.163 ms and maximum of 0.189 ms. The second took 6.04 s with a median gap of 0.118 ms, 99th percentile of 3.20 ms and maximum of 12.88 ms. An earlier run under concurrent test load saw a maximum of 25.52 ms. These are measurements on one machine, with no bound on scheduler delays. The gate test also failed on that head and now passes without changing the gate test.
+
+Additional checks inject a disk failure after each of six moves, simulate equal vectors with different bytes, exercise all six pair meeting orders on three devices, check that an ordinary manifest read grants no Get receipt, and leave a stand-in batch Unity process running after its interactive editor exits. A failed publication keeps the last revision and retries. The 100,000-file timing column was measured before the last receipt, recovery notice and package mapping changes. The 500,000-entry run preceded the exclusion flags.
+
+| Finding | Failing baseline cases |
+|---|---|
+| 1 | `r06_one_refused_file_leaves_half` |
+| 2 | `r05_ide_save_during_apply`, `r16_apply_time` |
+| 3 | `r01_undo_before_receipt`, `r04b_three_undo_echo` |
+| 4 | `r03_restored_backup` |
+| 5 | `r02_save_again_before_receipt`, `r04_three_false_conflict` |
+| 6 | `r09_bring_back_after_an_edit`, `r09b_two_recoveries` |
+| 7 | `r15_clock` |
+| 8 | `r10_deleted_copy_cannot_be_got_again`, `r10b_original_lost` |
+| 9 | `r17_volume_number_changed` (simulated) |
+| 10 | `r07_ds_store` |
+| 11 | `r12_git_package_and_unitys_lock`, `r18_overridden_registry_package` |
+| 12 | `r12b_cache_edit` |
+| 13 | `r08_removed_folder_holding_git` |
+| 14 | `r13_bom_in_package_json` |
+| 15 | `r11_partial_removed` |
+| 16 | `r19_same_stamp` |
+| 17 | `r14_peer_replaces_a_project_never_shared` |
+
+### Second review regressions
+
+The second review fixtures ran on the pre-fix tree (now `5eb006bbc`) with test-only kill hooks. There were 23 failures, three passing controls and one ignored randomized test. The short names below identify tests in `review::second`. Each row includes a failing baseline case. The controls `q06`, `q15` and `q22` already passed. The two-project control also checks that the other project finishes while its neighbour is locked.
+
+| Finding | Baseline failure | Verification |
+|---|---|---|
+| 1 | q05, q05b | Restore question survives edits while the other Unity is open |
+| 2 | q06b | Deleting and immediately getting again cannot erase work seen only by a third device |
+| 3 | q01 | Finder data leaves with a deleted folder |
+| 4 | q02, q21 | Directory reuse, case rename and excluded children |
+| 5 | q08 | Game starts during restoration, then automatic retry |
+| 6 | q07 | A pending journal stays listed |
+| 7 | q10, q11, q20 | Deduplicated conflict projects and a concurrent save |
+| 8 | q03 | Equal edits join histories |
+| 9 | q13 | Simulated device-number change for backups, jobs and partials |
+| 10 | q16 | Project renamed during recovery |
+| 11 | q09 | Embedded package count and split removals cannot hide large changes |
+| 12 | q04, k_kept_up_to_date_on_both | Undo and equal package documents keep history without empty backups |
+| 13 | q14b | Changed file number cannot cause retained data to be discarded |
+| 14 | q12 | Follow another group member after the initial source disappears |
+| 15 | q17 | Work after the final move survives restart |
+| 16 | q19, k_three_kept | Reverted package edits clear stale conflicts and equal copies converge |
+| Packages | k_plan_folder_travels | Plan staging never travels |
+
+The ignored `review::second::random::random` test prints each seed. Run `RT_SEED=70101 RT_N=300 RT_DEV=0 RT_JOBS=6 RT_FINDER=1 RT_HARD=1 python3 scripts/project-sync-bench.py <binary> random` with the test executable above. Device count cycles through two, three and four. Even seeds use serial edits, odd seeds allow concurrent edits. Each case makes 160 random choices before checking the edit history, choosing a conflict winner if needed, restoring a backup, answering the restore question, deleting a copy and getting it again. The kill hook unwinds at a journal move and reopens the persisted state. Separate child-process tests exit at each move. Neither test simulates a hardware power cut.
+
+Two sandbox runs of seeds 70101 through 70400 each passed all 300 rounds, with the same counts below. The second run at `e526515e5` took 962.57 s and peaked at 58,490,880 resident bytes. The counts cover 48,000 choices per run. A new value is a distinct token generated for a write or creation. The oracle checks surviving edits, convergence after decisions, completion of recovery and resumed following. No edits were lost or copies left waiting without a question in these runs.
+
+| Devices | Seeds | New values | Interrupted moves | Conflict choices |
+|---|---:|---:|---:|---:|
+| 2 | 100 | 3,473 | 116 | 50 |
+| 3 | 100 | 3,536 | 155 | 50 |
+| 4 | 100 | 3,843 | 220 | 50 |
+
+The first run also counted 14 untracked private directories in 13 temporary fixtures before cleanup. Three directories remained on the second run, on seeds 70219 and 70397. A stale plan could create an empty retention folder before discovering that an old file had disappeared. `stale_plan_removes_only_the_empty_retention_folder` failed with two folders where only staging should remain. The planner now removes unused slots and generated manifests on error, retaining anything else. Each of the 13 affected seeds and 70013 passed again with zero untracked directories. The random test now fails on an untracked directory. These were targeted reruns after the cleanup fix.
+
+`deferred_replay_after_play_without_a_verification_lease` initially left a scene missing when startup recovery found the worker lock held and that worker lacked a current lease. The worker now also performs local replay after play ends with an expired lease. This test, the stale plan regression and all 79 other ordinary tests outside the timing run passed. The project lock, stand-in editor and Unity gate tests passed. Desktop checks passed on macOS and for Windows GNU. The separate package updater process and window were outside this test.
+
+An earlier run during concurrent tests missed the 50 ms target for the longest gap in 1,000 replacements. It took 11.58 s, with median 0.670 ms, 99th percentile 15.91 ms and maximum 53.41 ms. The separate run at `76c9a63d3` passed in 0.987 s with median 0.082 ms, 99th percentile 0.125 ms and maximum 0.144 ms. These measurements include scheduler pauses. The idle and 500,000-entry measurements above predate this review.
+
 ## Security
 
 - A stolen Orbiters sign-in for an allowed account can enroll a fresh device without a second check.

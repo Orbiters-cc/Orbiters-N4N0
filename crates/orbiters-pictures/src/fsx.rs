@@ -74,6 +74,16 @@ pub fn hash_file_stop(path: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<O
 /// Copies `src` into `dst`, a file made new (never over one), looking at `stop` between chunks: on a stop or an error
 /// what was written goes (it was made by this call). Whether it finished.
 pub fn copy_new_stop(src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<bool> {
+    copy_new(src, dst, stop, true)
+}
+
+/// For private staging only. The caller must flush the verified files before
+/// committing its journal. This avoids flushing locally reused files twice.
+pub fn copy_new_staged(src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> std::io::Result<bool> {
+    copy_new(src, dst, stop, false)
+}
+
+fn copy_new(src: &Path, dst: &Path, stop: &dyn Fn() -> bool, flush: bool) -> std::io::Result<bool> {
     use std::io::{Read, Write};
     let mut input = std::fs::File::open(src)?;
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(dst)?;
@@ -85,7 +95,9 @@ pub fn copy_new_stop(src: &Path, dst: &Path, stop: &dyn Fn() -> bool) -> std::io
             }
             let n = input.read(&mut buf)?;
             if n == 0 {
-                out.sync_all()?;
+                if flush {
+                    out.sync_all()?;
+                }
                 return Ok(true);
             }
             out.write_all(&buf[..n])?;

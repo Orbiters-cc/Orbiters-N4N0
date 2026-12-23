@@ -499,6 +499,18 @@ impl NewFile {
 }
 
 impl WriteRoot {
+    /// A device copy already listed and pinned by the receiving journal. For adding missing
+    /// packages only. The caller never passes a folder selected by the sending device.
+    pub(crate) fn for_restore(path: &Path, id: FileId) -> io::Result<Self> {
+        crate::disk::content(path).map_err(io::Error::other)?;
+        let dir = sys::open_root(path, false)?;
+        if id_of_file(&dir)? != id || sys::is_link(&dir)? || !dir.metadata()?.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(Self { id, real: sys::final_path(&dir)?, path: path.into(), dir, last: Mutex::default() })
+    }
+
+
     /// The folder a job of the journal in `dir` has in `role`, when it may be written in now and is the very one recorded:
     /// looked up here, so that no other place (the job's original, a folder chosen somewhere) can ever be passed for it.
     pub fn of_job(dir: &Path, id: &str, role: Role) -> anyhow::Result<Self> {
@@ -822,3 +834,8 @@ fn empty(dir: &File) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// Apply the same protected-folder policy to a device copy as a local one.
+pub(crate) fn shared_place(path: &Path) -> bool {
+    crate::disk::tree(path).is_ok()
+}

@@ -197,3 +197,7 @@ crates/orbiters-desktop/src/overlay/worlds/live_timings.rs
 crates/orbiters-desktop/src/lists_bench.rs
 # The hand player's place bench (batch 1230, ignored test): simulated sightings, case names and numbers in the console.
 crates/orbiters-desktop/src/overlay/orbit/vr/hand_place_bench.rs
+# The projects of the person's other computers (batch 1235): the page's made-up scenes for the screenshots.
+crates/orbiters-desktop/src/pages/projects/elsewhere/fixtures.rs
+# The project service (batch 1235): folder and file names on disk and hash contexts; the page words every reason itself (pages/projects/elsewhere/words.rs).
+crates/orbiters-project-sync

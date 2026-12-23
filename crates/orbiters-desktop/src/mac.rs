@@ -67,8 +67,10 @@ define_class!(
         fn should_terminate(&self, _: &NSApplication) -> NSApplicationTerminateReply {
             if let Some(service) = SERVICE.get() {
                 let service = service.clone();
-                std::thread::spawn(move || service.quit());
-                return NSApplicationTerminateReply::TerminateLater;
+                // Without a thread to save on, the system is not left waiting for an answer that never comes.
+                if orbiters_core::threads::start("mac-quit", move || service.quit()) {
+                    return NSApplicationTerminateReply::TerminateLater;
+                }
             }
             NSApplicationTerminateReply::TerminateNow
         }
@@ -112,17 +114,19 @@ fn tray() -> anyhow::Result<TrayIcon> {
             // Batch 1203 B: as Windows' tray (`Service::restart_from_tray`), off the menu bar's thread.
             "restart" => {
                 let service = service.clone();
-                std::thread::spawn(move || service.restart_from_tray());
+                orbiters_core::threads::start("mac-restart", move || service.restart_from_tray());
             }
             // Quitting saves what records: off the thread that keeps the menu bar alive. The icon goes at once, as Windows' does: its Show would do nothing now.
             "quit" => {
-                SHOWN.with(|shown| {
-                    if let Some(icon) = shown.borrow().as_ref() {
-                        let _ = icon.set_visible(false);
-                    }
-                });
                 let service = service.clone();
-                std::thread::spawn(move || service.quit());
+                // Not started: the icon stays, to press again.
+                if orbiters_core::threads::start("mac-quit", move || service.quit()) {
+                    SHOWN.with(|shown| {
+                        if let Some(icon) = shown.borrow().as_ref() {
+                            let _ = icon.set_visible(false);
+                        }
+                    });
+                }
             }
             _ => {}
         }

@@ -1119,7 +1119,7 @@ impl Share {
         let Some(handed) = Handed::from_bytes(&plain) else { return };
         drop(plain);
         *self.pending.locked() = None;
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("vrchat-handed", move || {
             ctl.vrchat_command_handed(handed, give.user, pending.version, pending.scope);
         });
     }
@@ -1894,11 +1894,12 @@ impl Share {
 
     /// Asks `peers` in turn; at the first "coming", waits for the session (taken by [`Self::given`]).
     fn ask_round(self: &Arc<Self>, ctl: &Shared, pending: Pending, peers: Vec<DeviceId>) {
-        let say = !self.shown.swap(true, Ordering::SeqCst);
+        let mut say = !self.shown.swap(true, Ordering::SeqCst);
         let line = self.line.fetch_add(1, Ordering::SeqCst) + 1;
         if say {
             let (share, ctl2) = (Arc::downgrade(self), ctl.clone());
-            std::thread::spawn(move || {
+            // Without the thread that takes the line away, the line is not shown.
+            say = orbiters_core::threads::start("vrchat-ask-line", move || {
                 std::thread::sleep(ASK_SHOWN);
                 if share.upgrade().is_some_and(|s| s.line.load(Ordering::SeqCst) == line) {
                     ctl2.vrchat_from_device(None);
@@ -1981,7 +1982,7 @@ impl Share {
         }
         if let Ok(id) = question.device.parse::<DeviceId>() {
             let share = self.clone();
-            std::thread::spawn(move || {
+            orbiters_core::threads::start("vrchat-nudge", move || {
                 if let (Some(to), Some(link)) = (link_id(&id), share.link.locked().upgrade()) {
                     let _ = link.block_on(|l| async move { tokio::time::timeout(Duration::from_secs(5), l.notify(to, wire::SESSION_ASK, b"nudge")).await });
                 }

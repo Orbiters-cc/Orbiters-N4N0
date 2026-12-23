@@ -15,10 +15,27 @@ fn main() -> anyhow::Result<()> {
     let mut prepared = prepare::prepare(&session, &prepare::Options { photos: None, ..Default::default() }, |_| {})?;
     let data = &mut prepared.data;
     let before: Vec<_> = data.depth_views.iter().map(|d| (d.depth.clone(), d.unknown.clone())).collect();
+    let whole: Vec<_> = data.views.iter().map(|v| v.image.clone()).collect();
     let held_out = train::held_out_views(data, train::Settings::default().hold_out_every);
     println!("{:?}", photodepth::apply(data, &held_out, &photodepth::Params::default()));
     let (Some(out), every) = (args.get(1).map(PathBuf::from), args.get(2).map_or(Ok(10), |n| n.parse::<usize>())?) else { return Ok(()) };
     std::fs::create_dir_all(&out)?;
+    // The keyframes most was left out of, a third as large, what was left out in red.
+    let left = |k: usize| whole[k].iter().zip(&data.views[k].image).filter(|(a, b)| a != b).count();
+    let mut most: Vec<(usize, usize)> = (0..whole.len()).map(|k| (left(k), k)).filter(|q| q.0 > 0).collect();
+    most.sort_by(|a, b| b.cmp(a));
+    for &(_, k) in most.iter().step_by(most.len().div_ceil(8).max(1)) {
+        let (w, h) = (data.width as usize / 3, data.height as usize / 3);
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for i in (0..w * h).map(|i| i / w * 3 * data.width as usize + i % w * 3) {
+            let p = whole[k][i];
+            let c = [p as u8, (p >> 8) as u8, (p >> 16) as u8];
+            rgb.extend(if p != data.views[k].image[i] { [c[0] / 2 + 127, c[1] / 2, c[2] / 2] } else { c });
+        }
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(out.join(format!("out-{k:04}.png")))?), w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header()?.write_image_data(&rgb)?;
+    }
     // (A session without depth has none from before.)
     let before: Vec<_> = if before.len() == data.depth_views.len() { before } else { data.depth_views.iter().map(|d| (vec![0.0; d.depth.len()], Default::default())).collect() };
     for (k, d) in data.depth_views.iter().enumerate().step_by(every) {

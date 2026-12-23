@@ -148,10 +148,10 @@ impl Prepared {
                 "depth against the photos: {} of {} samples judged, {} right, {} moved nearer ({} of them plain), left out: {} among those ({} of them right), {} that other frames look through, {:.2} s",
                 s.judged, s.samples, s.right, s.moved, s.between, s.dropped, s.right_dropped, s.seen_through, s.seconds
             ));
-            if s.one_sided + s.two_sided > 0 {
+            if s.one_sided + s.two_sided + s.veiled > 0 {
                 out.push(format!(
-                    "seen from behind: {} points not shown, {} shown; what {} views see through them is left out, {:.1} keyframes' worth",
-                    s.one_sided, s.two_sided, s.views_through, s.frames_through
+                    "seen from behind: {} points not shown, {} shown, {} of curtains or glass; what {} views see through them does not count, {:.1} keyframes' worth ({:.1} show their front instead)",
+                    s.one_sided, s.two_sided, s.veiled, s.views_through, s.frames_through, s.painted
                 ));
             }
         }

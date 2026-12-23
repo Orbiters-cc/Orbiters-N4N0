@@ -1,0 +1,4 @@
+{
+  "Orbiters - N4N0 could not save everything: {disk} is full or nearly full. Free some space on it.": "Orbiters - N4N0 未能保存全部内容：{disk} 已满或几乎已满。请在上面腾出一些空间。",
+  "Version {version} could not be downloaded: it needs {need} free on {disk}, and {free} is left. Free some space, then check for updates again.": "无法下载版本 {version}：{disk} 上需要 {need} 的可用空间，目前剩余 {free}。请腾出空间，然后再次检查更新。"
+}

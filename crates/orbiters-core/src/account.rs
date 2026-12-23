@@ -552,7 +552,8 @@ impl Api {
     fn agent_with(handoff: Option<crate::handoff::Handoff>) -> ureq::Agent {
         let config = ureq::Agent::config_builder()
             // A credential of another environment is refused here, before anything is sent.
-            .middleware(crate::origin::guard);
+            .middleware(crate::origin::guard)
+            .middleware(traced);
         let config = match handoff {
             Some(handoff) => config.middleware(handoff),
             None => config,
@@ -569,7 +570,7 @@ impl Api {
     /// The same API on a connection of its own, never one kept from an earlier call: what a read that lost its connection
     /// is asked again on (a kept connection the server had just closed: "Peer disconnected").
     pub fn fresh(&self) -> Self {
-        let config = ureq::Agent::config_builder().middleware(crate::origin::guard);
+        let config = ureq::Agent::config_builder().middleware(crate::origin::guard).middleware(traced);
         let agent = config
             .tls_config(crate::http_tls())
             .http_status_as_error(false)
@@ -610,10 +611,16 @@ impl Api {
     pub fn json<T: serde::de::DeserializeOwned>(response: ureq::http::Response<ureq::Body>) -> anyhow::Result<T> {
         let status = response.status().as_u16();
         let mut body = response.into_body();
-        let text = body.with_config().limit(32 * 1024 * 1024).read_to_string().unwrap_or_default();
+        let text = body.with_config().limit(32 * 1024 * 1024).read_to_string();
         if !(200..300).contains(&status) {
-            return Err(error(status, &text).into());
+            return Err(error(status, &text.unwrap_or_default()).into());
         }
+        // A good answer that was cut, or came with nothing in it, is the connection's failure, not words that are no JSON
+        // (production 12-19..12-22, an account's language: "JSON: Eof at 1:0").
+        let text = text.map_err(anyhow::Error::from).and_then(|text| {
+            if text.trim().is_empty() { Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()) } else { Ok(text) }
+        });
+        let text = text.with_context(|| tr!("unexpected answer from Orbiters ({status})", status = status))?;
         serde_json::from_str(&text).with_context(|| tr!("unexpected answer from Orbiters ({status})", status = status))
     }
 
@@ -850,6 +857,33 @@ fn respond(stream: &mut TcpStream, location: Option<&str>) {
     let _ = stream.flush();
 }
 
+/// What finds a refused request in Orbiters' own log: the beginning of the id its answer carries (`X-Request-Id`, made by the
+/// server for each request). The first two of a UUID's five groups: with the time they name one request, and the log keeps
+/// no longer run of letters and digits.
+fn request_id(value: &str) -> Option<String> {
+    let id = uuid::Uuid::try_parse(value.trim()).ok()?.hyphenated().to_string();
+    id.get(..13).map(str::to_string)
+}
+
+/// Whether an answer of this status is worth finding in Orbiters' log: a fault of the server, or a refusal nothing
+/// expected. Not a credential (401), something that is not there (404) or a limit (429), which are answers like others.
+fn worth_finding(status: u16) -> bool {
+    status >= 400 && !matches!(status, 401 | 404 | 425 | 429)
+}
+
+/// The middleware that says a failed request's id in the log's lines, which a report of the failure brings along
+/// (production 12-20..12-21: three single failures nothing in the server's log could be matched to).
+fn traced(request: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let response = next.handle(request)?;
+    let status = response.status().as_u16();
+    if worth_finding(status) {
+        if let Some(id) = response.headers().get("x-request-id").and_then(|v| v.to_str().ok()).and_then(request_id) {
+            crate::log_info!("Orbiters answered {status}, request {id}", status = status, id = crate::app_log::RequestId(id)); // i18n: not shown (the log)
+        }
+    }
+    Ok(response)
+}
+
 fn error(status: u16, body: &str) -> ApiError {
     let value = serde_json::from_str::<serde_json::Value>(body).ok();
     let text = |key: &str| value.as_ref().and_then(|v| v.get(key)).and_then(|e| e.as_str()).map(str::to_string);
@@ -998,6 +1032,33 @@ pub(crate) mod tests {
         assert!(api.language("orbit-x").is_err());
         server.join().unwrap();
         assert!(Api::at("http://127.0.0.1:9/").language("orbit-x").is_err(), "nobody there");
+    }
+
+    /// Production 12-19..12-22: "language with the account: JSON: Eof at 1:0", a good answer with nothing in it. It is the
+    /// connection's failure (asked again, quietly), and an answer that is no JSON stays one.
+    #[test]
+    fn an_answer_with_nothing_in_it_is_the_connections_failure() {
+        let (api, server) = serve(vec![("200 OK", ""), ("200 OK", "<html>")]);
+        let ended = |e: &anyhow::Error| e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::UnexpectedEof));
+        let nothing = api.language("orbit-x").unwrap_err();
+        assert!(ended(&nothing), "{nothing:#}");
+        assert!(!ended(&api.language("orbit-x").unwrap_err()));
+        server.join().unwrap();
+    }
+
+    /// What a report brings to find a failed request in Orbiters' log: the id's beginning, never anything else a server
+    /// between here and there may put in that header, and in a form the log and the reports keep.
+    #[test]
+    fn a_failed_request_is_named_by_the_beginning_of_its_id() {
+        use crate::app_log::{redacted, Plain as _, RequestId};
+        assert_eq!(request_id("3F2A9C1E-77b0-4d1c-9e55-0a1b2c3d4e5f").as_deref(), Some("3f2a9c1e-77b0"));
+        for no in ["", "someone@example.com", "3f2a9c1e", "GET /users/12"] {
+            assert_eq!(request_id(no), None, "{no}");
+        }
+        assert!([500, 409, 403, 400].into_iter().all(worth_finding) && ![200, 304, 401, 404, 425, 429].into_iter().any(worth_finding));
+        let line = format!("Orbiters answered 500, request {}", RequestId("3f2a9c1e-77b0".into()).plain());
+        assert_eq!(redacted(&line), line);
+        assert_eq!(crate::diagnostics::mask::Masker::new(&crate::diagnostics::basic_identity()).mask(&line), line);
     }
 
     #[test]

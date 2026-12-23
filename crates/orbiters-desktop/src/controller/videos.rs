@@ -13,14 +13,50 @@ use std::time::{Duration, Instant};
 /// Titles asked for in one go, and the pause between two.
 const TITLES_AT_ONCE: usize = 12;
 const TITLE_PAUSE: Duration = Duration::from_millis(800);
-/// YouTube could not be asked (no network): not again for this long.
+/// YouTube could not be asked (no network): not again for this long, twice as long after each further failure, at most
+/// [`LONGEST_PAUSE`].
 const OFFLINE_PAUSE: Duration = Duration::from_secs(120);
+const LONGEST_PAUSE: Duration = Duration::from_secs(30 * 60);
 
 /// What YouTube said of a link: its title and channel, none (private, removed), or that it could not be asked.
 type Answer = (String, anyhow::Result<Option<(String, String)>>);
 
 fn malformed(e: &anyhow::Error) -> bool {
     orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == "oEmbed invalid reply") // i18n: not shown (diagnostics only)
+}
+
+/// How asking YouTube goes in this run: when to ask again, and what the log was told. A title is a nicety: a failure is a
+/// warning (a diagnostics report) once a run at most, and never one for a network that is away or cut on the way.
+#[derive(Default)]
+struct Asking {
+    /// Failures in a row.
+    failed: u32,
+    not_before: Option<Instant>,
+    /// Videos YouTube's answer could not be read for: not asked again before the next start.
+    aside: std::collections::HashSet<String>,
+    said: bool,
+}
+
+impl Asking {
+    fn answered(&mut self) {
+        self.failed = 0;
+        self.not_before = None;
+    }
+
+    /// The title of `url` could not be had at `now`: whether that is worth a warning.
+    fn failed(&mut self, now: Instant, url: String, e: &anyhow::Error) -> bool {
+        if malformed(e) {
+            self.aside.insert(url);
+        } else {
+            let pause = OFFLINE_PAUSE.saturating_mul(1 << self.failed.min(8)).min(LONGEST_PAUSE);
+            self.failed = self.failed.saturating_add(1);
+            self.not_before = Some(now + pause);
+            if super::streak::offline(e) || super::streak::passing(e) {
+                return false;
+            }
+        }
+        !std::mem::replace(&mut self.said, true)
+    }
 }
 
 pub(super) struct Viewing {
@@ -51,7 +87,7 @@ pub(super) struct Videos {
     changed: bool,
     /// The titles being asked for.
     titles: Option<mpsc::Receiver<Answer>>,
-    offline_until: Option<Instant>,
+    asking: Asking,
     flush: bool,
 }
 
@@ -59,7 +95,7 @@ impl Videos {
     /// The videos kept in `video-history.json`.
     pub(super) fn load() -> Self {
         let file = orbiters_core::video_history::history_file();
-        Self { recent: Default::default(), history: History::load(&file), file, changed: false, flush: false, titles: None, offline_until: None }
+        Self { recent: Default::default(), history: History::load(&file), file, changed: false, flush: false, titles: None, asking: Asking::default() }
     }
 
     pub(super) fn viewed(&mut self, v: Viewing) {
@@ -123,10 +159,16 @@ impl Videos {
         let Some(rx) = &self.titles else { return };
         loop {
             match rx.try_recv() {
-                Ok((url, Ok(found))) => self.changed |= self.history.set_title(&url, found),
-                Ok((_, Err(e))) => {
-                    log_warn!("video history: YouTube's titles: {e}", e = e);
-                    self.offline_until = Some(Instant::now() + OFFLINE_PAUSE);
+                Ok((url, Ok(found))) => {
+                    self.asking.answered();
+                    self.changed |= self.history.set_title(&url, found);
+                }
+                Ok((url, Err(e))) => {
+                    if self.asking.failed(Instant::now(), url, &e) {
+                        log_warn!("video history: YouTube's titles: {e}", e = e);
+                    } else {
+                        log_info!("video history: YouTube's titles: {e}", e = e);
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -139,10 +181,12 @@ impl Videos {
 
     /// Asks YouTube for the titles of the latest videos without one, unless it is being asked or could not be.
     fn ask_titles(&mut self) {
-        if self.titles.is_some() || self.offline_until.is_some_and(|t| Instant::now() < t) {
+        if self.titles.is_some() || self.asking.not_before.is_some_and(|t| Instant::now() < t) {
             return;
         }
-        let urls = self.history.wanting_titles(TITLES_AT_ONCE);
+        let mut urls = self.history.wanting_titles(TITLES_AT_ONCE + self.asking.aside.len());
+        urls.retain(|url| !self.asking.aside.contains(url));
+        urls.truncate(TITLES_AT_ONCE);
         if urls.is_empty() {
             return;
         }
@@ -162,7 +206,7 @@ fn ask(urls: Vec<String>, tx: &mpsc::Sender<Answer>, oembed: impl Fn(&str) -> an
         }
         let answer = oembed(&url);
         // A malformed answer concerns just this title. Keep asking for the others
-        // in this batch, then wait before trying this title again.
+        // in this batch; this one is put aside until the next start.
         let failed = answer.as_ref().is_err_and(|e| !malformed(e));
         if tx.send((url, answer)).is_err() || failed {
             return;
@@ -197,7 +241,7 @@ mod tests {
         let visits = root.join("visits.json");
         let mut videos = Videos {
             file: file.clone(), history: History::default(), changed: false, titles: None,
-            offline_until: Some(Instant::now() + Duration::from_secs(60)), flush: false, recent: Default::default(),
+            asking: Asking { not_before: Some(Instant::now() + Duration::from_secs(60)), ..Default::default() }, flush: false, recent: Default::default(),
         };
         let mut worlds = visited::History::default();
         let turn = |game: &mut OwnGame, videos: &mut Videos, worlds: &mut visited::History| {
@@ -242,7 +286,7 @@ mod tests {
     fn history_retries_do_not_increment_but_another_session_does() {
         let mut videos = Videos {
             file: PathBuf::new(), history: History::default(), changed: false, titles: None,
-            offline_until: None, flush: false, recent: Default::default(),
+            asking: Asking::default(), flush: false, recent: Default::default(),
         };
         let id = "aqz-KE-bpKQ";
         let url = format!("https://www.youtube.com/watch?v={id}");
@@ -253,6 +297,45 @@ mod tests {
         }
         videos.history.set_title(&url, None);
         assert_eq!(videos.history.get(&url).unwrap().title.as_deref(), Some("Local"));
+    }
+
+    /// Production 12-17..12-22: 383 reports of one unreadable title each, 200 of an unstable network. One line for a run at
+    /// most, and the pauses grow.
+    #[test]
+    fn a_title_that_cannot_be_had_is_reported_once_and_a_network_never() {
+        let now = Instant::now();
+        let bad = || orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), "bad");
+        let cut = || anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+        let mut asking = Asking::default();
+        for _ in 0..3 {
+            assert!(!asking.failed(now, "a".into(), &cut()), "a network that cuts is no report");
+        }
+        assert_eq!(asking.not_before, Some(now + OFFLINE_PAUSE * 4), "each failure doubles the pause");
+        for _ in 0..20 {
+            asking.failed(now, "a".into(), &cut());
+        }
+        assert_eq!(asking.not_before, Some(now + LONGEST_PAUSE));
+        asking.answered();
+        assert_eq!(asking.not_before, None);
+        assert!(asking.failed(now, "b".into(), &bad()), "said once");
+        assert!(!asking.failed(now, "c".into(), &bad()), "not for each video");
+        assert!(asking.aside.contains("b") && asking.aside.contains("c") && !asking.aside.contains("a"));
+        assert_eq!(asking.not_before, None, "one bad answer stops no other title");
+    }
+
+    #[test]
+    fn a_video_put_aside_is_not_asked_for_again() {
+        let mut videos = Videos {
+            file: PathBuf::new(), history: History::default(), changed: false, titles: None,
+            asking: Asking::default(), flush: false, recent: Default::default(),
+        };
+        let url = "https://www.youtube.com/watch?v=36YnV9STBqc";
+        videos.history.follow("output_log_2026-10-18_21-33-10.txt", 0, 90, &[LogEvent::Video { url: url.into(), at: Some(1_792_359_193) }]);
+        let wanted = videos.history.wanting_titles(1);
+        assert_eq!(wanted.len(), 1);
+        videos.asking.failed(Instant::now(), wanted[0].clone(), &orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), "bad"));
+        videos.ask_titles();
+        assert!(videos.titles.is_none(), "nothing is asked");
     }
 
     #[test]
@@ -301,7 +384,7 @@ fn review_no_home_session_no_bridge_history_on_ten_second_beat() {
     std::fs::write(&path, format!("2026.10.18 21:33:13 Debug      -  [Video Playback] Attempting to resolve URL '{url}'\n")).unwrap();
     let mut videos = Videos {
         file: root.join("videos.json"), history: History::default(), changed: false, titles: None,
-        offline_until: Some(Instant::now() + Duration::from_secs(60)), flush: false, recent: Default::default(),
+        asking: Asking { not_before: Some(Instant::now() + Duration::from_secs(60)), ..Default::default() }, flush: false, recent: Default::default(),
     };
     videos.step(None, &[], true);
     std::fs::remove_file(path).unwrap();

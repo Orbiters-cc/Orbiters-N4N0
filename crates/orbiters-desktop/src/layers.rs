@@ -39,7 +39,9 @@ const LAYERS: &[(&str, &[&str])] = &[
         // Batch 1233: a tool that starts with VRChat taken off this computer, asked by the controller and the pages.
         "vr_tool_uninstall",
         // Batch 1222's bottom-right desktop notification cards (pushed by controller, hosted by tray service).
-        "desktop_notify"]),
+        "desktop_notify",
+        // Production issues 1223: a full disk said once, asked by the watchers and the update; the pages name a disk with it.
+        "disk_full"]),
     // What the window and the overlay share.
     ("surface", &["translate_words", "appearance", "footprint_view", "status_view", "states_view", "camera_fits", "avatar_gun_picker", "avatar_gun_ui", "public_avatars", "backend", "drag_out", "drop_link", "friend_watch_ui", "invite_me", "mac_cover", "shared_marks", "mismatch", "shared_view_ui", "wake_offer", "wallpaper_picture", "wallpaper_video", "window_rest", "world_notice", "worlds", "restart_ask", "play_intent_ui", "social_notice_ui", "vrchat_link_ui", "presence_heatmap_ui",
         // Batch 1214: a test window's scripted pointer and keys (egui and std only), read by the window.

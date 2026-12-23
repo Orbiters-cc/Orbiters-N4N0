@@ -69,9 +69,48 @@ unsafe impl Send for SharedGpu {}
 
 static SHARED_GPU: Mutex<Option<SharedGpu>> = Mutex::new(None);
 
+/// What of the capture could not be made: the step and Windows' code for the log (production 12-22: "capture: …"), its
+/// words for whoever reads the whole line.
+#[derive(Debug)]
+pub(in crate::overlay::orbit) struct NotMade {
+    step: &'static str,
+    code: i32,
+    words: String,
+}
+
+impl NotMade {
+    fn at(step: &'static str, e: windows::core::Error) -> Self {
+        Self { step, code: e.code().0, words: e.message() }
+    }
+
+    fn missing(step: &'static str) -> Self {
+        Self { step, code: 0, words: String::new() }
+    }
+}
+
+impl std::fmt::Display for NotMade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({:#010X}) {}", self.step, self.code, self.words)
+    }
+}
+
+impl std::error::Error for NotMade {}
+
+impl orbiters_core::app_log::Plain for NotMade {
+    fn plain(&self) -> String {
+        format!("{} ({:#010X})", self.step, self.code)
+    }
+}
+
+impl From<NotMade> for String {
+    fn from(e: NotMade) -> Self {
+        e.to_string()
+    }
+}
+
 impl Gpu {
     /// Returns the process-wide shared D3D11 device (recreating it transparently if the device was removed/reset).
-    pub(in crate::overlay::orbit) fn new() -> Result<Self, String> {
+    pub(in crate::overlay::orbit) fn new() -> Result<Self, NotMade> {
         let mut slot = SHARED_GPU.locked();
         if let Some(existing) = slot.as_ref() {
             // SAFETY: plain D3D11 health check on a live device.
@@ -85,10 +124,10 @@ impl Gpu {
         Ok(made)
     }
 
-    fn create_fresh() -> Result<Self, String> {
+    fn create_fresh() -> Result<Self, NotMade> {
         // Its captures' objects stay valid whichever threads join and leave the apartment meanwhile.
         crate::hold_the_mta();
-        let text = |what: &str, e: windows::core::Error| format!("{what}: {}", e.message());
+        let text = NotMade::at;
         let (mut device, mut context): (Option<ID3D11Device>, Option<ID3D11DeviceContext>) = (None, None);
         // SAFETY: the outputs are valid.
         unsafe {
@@ -105,7 +144,7 @@ impl Gpu {
             )
         }
         .map_err(|e| text("Direct3D", e))?;
-        let (device, context) = (device.ok_or("no Direct3D device")?, context.ok_or("no Direct3D context")?); // i18n: not shown (logged by the caller, never drawn)
+        let (device, context) = (device.ok_or_else(|| NotMade::missing("no Direct3D device"))?, context.ok_or_else(|| NotMade::missing("no Direct3D context"))?); // i18n: not shown (logged by the caller, never drawn)
         // Enable D3D11 thread safety so Looker, DesktopGpuSheet, and desk_translate can share one device safely.
         if let Ok(mt) = device.cast::<ID3D11Multithread>() {
             // SAFETY: plain COM call enabling critical-section synchronization on the immediate context.
@@ -164,8 +203,8 @@ fn map_staging_read(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D) ->
 }
 
 impl Capture {
-    pub(super) fn new(window: HWND, gpu: &Gpu) -> Result<Self, String> {
-        let text = |what: &str, e: windows::core::Error| format!("{what}: {}", e.message());
+    pub(super) fn new(window: HWND, gpu: &Gpu) -> Result<Self, NotMade> {
+        let text = NotMade::at;
         let Gpu { device, context, winrt } = gpu.clone();
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(|e| text("capture item", e))?; // i18n: not shown (logged, never drawn)
         // SAFETY: a window handle; asking for one that is gone only fails.

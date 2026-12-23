@@ -12,6 +12,7 @@ extern crate orbiters_core;
 mod addon;
 mod addon_ask;
 mod app;
+mod disk_full;
 mod appearance;
 mod flight;
 mod footprint_view;

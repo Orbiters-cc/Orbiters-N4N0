@@ -726,6 +726,8 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("vpm", Kind::Folder),
     ("project-sizes.json", Kind::File),
     ("hidden-projects.json", Kind::File),
+    ("kept-projects.json", Kind::File),
+    ("kept-projects-done.json", Kind::File),
     ("unity-cache-folders.json", Kind::File),
     // What a disk scan keeps for the next one, the records of copies and of projects being made, and the Unity 6 trials'
     // (the copies' and trials' own folders are the person's, and stay).
@@ -780,7 +782,7 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged
 /// (`orbiters_projects::own`), or that a write was cut of: `<name>.json` and those beside it.
-pub(crate) const OWN_LISTS: &[&str] = &["unity-gallery", "unity-gallery-shared", "unity-projects", "project-sizes", "hidden-projects", "unity-cache-folders"];
+pub(crate) const OWN_LISTS: &[&str] = &["unity-gallery", "unity-gallery-shared", "unity-projects", "project-sizes", "hidden-projects", "unity-cache-folders", "kept-projects", "kept-projects-done"];
 
 /// Whether `name` is one of `list`'s files.
 pub(crate) fn of_list(list: &str, name: &str) -> bool {
@@ -1445,6 +1447,9 @@ pub(crate) mod tests {
             "unity-projects.json.4312-0.tmp",
             "unity-scenes.json",
             "unity-folders.bin",
+            "kept-projects.json",
+            "kept-projects-done.previous.json",
+            "link/test/projects/book",
             "project-copies/0123.json",
             "project-stage/0123.lock",
             "unity6-trials.journal",
@@ -1470,7 +1475,7 @@ pub(crate) mod tests {
         let failed = remove_own_data(&root, &["orbiters-desktop".into()]);
         assert_eq!(failed.len(), 1, "{failed:?}");
         assert!(failed[0].contains("hidden-projects.json") && root.join("hidden-projects.json/inside").is_dir());
-        for gone in ["vrchat-session.bin", "vrchat-session.bin.prev", "usage", "menu-reports", "orbit-vr-tune.json", "unity-projects.json", "project-pictures", "avatar-thumbnails", "world-thumbnails", "package-icons", "vpm", "unity-gallery.json", "unity-gallery.previous.json", "unity-gallery.lock", "unity-gallery.damaged-0123abcd.json", "unity-gallery-shared.json", "unity-projects.json.4312-0.tmp", "unity-scenes.json", "unity-folders.bin", "project-copies", "project-stage", "unity6-trials.journal", "unity6-logs", "group-drafts", "logs/perf.jsonl", "logs/shares.log", "logs/perf-report-20261119.json", "logs/orbiters-desktop.log", "logs/orbiters-desktop.old.log", "logs/vr-test-frames"] {
+        for gone in ["vrchat-session.bin", "vrchat-session.bin.prev", "usage", "menu-reports", "orbit-vr-tune.json", "unity-projects.json", "project-pictures", "avatar-thumbnails", "world-thumbnails", "package-icons", "vpm", "unity-gallery.json", "unity-gallery.previous.json", "unity-gallery.lock", "unity-gallery.damaged-0123abcd.json", "unity-gallery-shared.json", "unity-projects.json.4312-0.tmp", "unity-scenes.json", "unity-folders.bin", "kept-projects.json", "kept-projects-done.previous.json", "link", "project-copies", "project-stage", "unity6-trials.journal", "unity6-logs", "group-drafts", "logs/perf.jsonl", "logs/shares.log", "logs/perf-report-20261119.json", "logs/orbiters-desktop.log", "logs/orbiters-desktop.old.log", "logs/vr-test-frames"] {
             assert!(std::fs::symlink_metadata(root.join(gone)).is_err(), "{gone} left");
         }
         for kept in ["account.json", "Avatars/avtr_a.json", "Mixer/inbox.json", "booster/journal.json", "logs/toolkit.log", "VCC/settings.json", "unity-gallery.txt", "unity-gallery-of-mine.json"] {

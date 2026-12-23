@@ -151,10 +151,10 @@ impl Scan<'_> {
         let start = self.out.items.len();
         let mut nonempty = false;
         for e in entries {
-            nonempty = true;
             if self.how.sharing.is_some() && device_metadata(&e.name.to_string_lossy()) {
                 continue;
             }
+            nonempty = true;
             let (from, to) = (rel.join(&e.name), at.join(&e.name));
             let out = left_out(&e, depth, self.how.keep, project);
             if let Some(stop) = self.how.sharing {

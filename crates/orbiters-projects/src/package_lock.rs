@@ -15,7 +15,7 @@ pub fn acquire(project: &Path) -> io::Result<File> {
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT};
     let id = crate::owned::id_of(project)?;
     let path = std::env::temp_dir().join(format!("orbiters-packages-{}-{}.lock", id.volume, id.index));
-    File::options().write(true).create_new(true).share_mode(0).custom_flags((FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).0).open(path)
+    File::options().write(true).create(true).truncate(false).share_mode(0).custom_flags((FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).0).open(path)
 }
 
 /// The automatic updater stores per-project exceptions keyed by discovery

@@ -169,11 +169,20 @@ impl View {
             job.halign = egui::Align::Center;
             let galley = ui.painter().layout_job(job);
             let at = pos2(centre.x, centre.y + 6.0);
+            let retry_y = at.y + galley.size().y + 26.;
             painter.galley(at, galley, theme::fg());
+            if !busy {
+                let retry = widgets::Button::new(tr("Try again")).icon(icons::ARROW_CLOCKWISE).size(widgets::Size::Sm).id_salt("hand-player-retry");
+                let button = Rect::from_center_size(pos2(centre.x, retry_y), vec2(150., 32.));
+                if retry.show_at(ui, button).clicked() {
+                    session.retry();
+                    *self = Self::default();
+                    ui.ctx().request_repaint();
+                }
+            }
         }
         // A click on the picture plays or pauses, as on YouTube's own player.
-        let stage_resp = ui.interact(stage, Id::unique(("hand-player-stage", &session.video_id)), Sense::click());
-        if stage_resp.clicked() && phase == Phase::Playing {
+        if phase == Phase::Playing && ui.interact(stage, Id::unique(("hand-player-stage", &session.video_id)), Sense::click()).clicked() {
             if session.paused() { session.play() } else { session.pause() }
         }
 
@@ -312,4 +321,36 @@ mod tests {
         assert_eq!(clock(3600.0 + 61.0), "1:01:01");
         assert_eq!(clock(-3.0), "0:00");
     }
+}
+
+#[test]
+fn retry_download_keeps_the_viewing_and_controls() {
+    use super::resolve::ResolveError;
+    let ctx = egui::Context::default();
+    orbiters_ui::install(&ctx);
+    let mut view = View::default();
+    // An invalid id keeps this test entirely offline, including on retry.
+    let mut session = Session::empty("invalid", "", 0., 0.4, std::sync::Arc::new(|| {}), false);
+    session.failure = Some(Failure::Video(ResolveError::Tools(String::new())));
+    session.viewing.accepted = true;
+    session.set_muted(true);
+    let rect = Rect::from_min_size(pos2(0., 0.), vec2(640., 360. + CONTROLS_H));
+    let pos = pos2(320., 228.);
+    for events in [vec![], vec![egui::Event::PointerMoved(pos)], [true, false].map(|pressed| egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+    }).to_vec()] {
+        let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            view.show(ui, rect, &mut session);
+        });
+        output.textures_delta.clear();
+    }
+    assert!(!matches!(session.failure, Some(Failure::Video(ResolveError::Tools(_)))));
+    assert!(session.viewing.accepted && session.muted());
+    assert_eq!(session.volume(), 0.4);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_window_hint_names_the_destination() {
+    assert!(super::PlayerWhy::Can.says().contains("Orbiters"));
 }

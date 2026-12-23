@@ -642,6 +642,14 @@ pub(super) fn ago(seconds: u64) -> String {
     }
 }
 
+/// Whether the 3D of the capture in `key` is being made (how far) or in line to be (none).
+pub(super) fn making_3d(key: &std::path::Path, snap: &Snapshot) -> Option<Option<f32>> {
+    if let Some(job) = snap.reconstruction.as_ref().filter(|j| j.session_dir == key) {
+        return Some(Some(job.progress.clamp(0.0, 1.0)));
+    }
+    snap.reconstruct_queue.iter().any(|dir| dir == key).then_some(None)
+}
+
 /// What a recent capture reads as.
 pub(super) fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> String {
     // A video: when, and how long it lasts.

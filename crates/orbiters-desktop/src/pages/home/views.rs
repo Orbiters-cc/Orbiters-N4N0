@@ -139,6 +139,59 @@ pub(super) fn photo(ui: &mut Ui, cx: &Cx, menu: &Menu, blocked: Option<&str>, ac
     });
 }
 
+// The Mac media reader sees Music and Spotify, neither of which provides
+// a YouTube video ID. Only a link entered here goes to the player.
+#[cfg(target_os = "macos")]
+fn music_link(ui: &mut Ui, why: crate::hand_player::PlayerWhy, acts: &mut Vec<Act>) {
+    let key = Id::unique("music-youtube-link");
+    let mut link = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_default();
+    ui.horizontal(|ui| {
+        let button = Button::new(tr("Play")).icon(icons::MONITOR_PLAY).variant(Variant::Primary).id_salt("music-play-link");
+        let width = button.desired_width(ui).max(110.);
+        let field = (ui.available_width() - width - 12.).max(60.);
+        let at = ui.cursor().min + vec2(field + 12., 0.);
+        let edit = widgets::text_field(ui, key, &mut link, tr(crate::hand_player::LINK_HINT), field, false);
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let id = orbiters_n4n0_core::youtube::video_in_address(&link);
+        let enabled = !why.greyed() && id.is_some();
+        let pressed = button.enabled(enabled).hint(why.says()).show_at(ui, Rect::from_min_size(at, vec2(width, 36.))).clicked();
+        if enabled && (pressed || enter) {
+            if let Some(id) = id {
+                acts.push(Act::PlayVideo(id, String::new()));
+                link.clear();
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(key, link));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn music_plays_a_pasted_youtube_link_only_on_request() {
+    use crate::hand_player::PlayerWhy;
+    let ctx = egui::Context::default();
+    orbiters_ui::install(&ctx);
+    let mut acts = Vec::new();
+    let key = Id::unique("music-youtube-link");
+    let pos = pos2(580., 20.);
+    for (link, why, count) in [
+        ("https://example.test/video", PlayerWhy::Can, 0),
+        ("https://youtu.be/aqz-KE-bpKQ", PlayerWhy::NoPlayer, 0),
+        ("https://youtu.be/aqz-KE-bpKQ", PlayerWhy::Can, 1),
+    ] {
+        ctx.data_mut(|d| d.insert_temp(key, link.to_string()));
+        for events in [vec![], vec![egui::Event::PointerMoved(pos)], [true, false].map(|pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        }).to_vec()] {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640., 100.))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| music_link(ui, why, &mut acts));
+            out.textures_delta.clear();
+        }
+        assert_eq!(acts.len(), count);
+    }
+    assert!(matches!(acts.as_slice(), [Act::PlayVideo(id, _)] if id == "aqz-KE-bpKQ"));
+}
+
 pub(super) fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) -> Option<TextureId>, copied: Option<&str>, acts: &mut Vec<Act>) {
     let media = menu.media.as_ref().filter(|m| !m.title.is_empty());
     let sub = match media {
@@ -235,6 +288,11 @@ pub(super) fn music(ui: &mut Ui, cx: &Cx, menu: &Menu, picture: &dyn Fn(&str) ->
                         }
                     }
                 });
+            }
+            #[cfg(target_os = "macos")]
+            if crate::hand_player::SUPPORTED && media.and_then(|m| m.video.as_ref()).is_none() {
+                widgets::separator(ui);
+                music_link(ui, crate::hand_player::PlayerWhy::of_snapshot(cx.snap), acts);
             }
             // The app playing alone, where Windows gives each app a volume (Enzo, 2026-11-16); the speakers where apps have none.
             let app = media.map(|m| m.app.as_str()).filter(|app| !app.is_empty());

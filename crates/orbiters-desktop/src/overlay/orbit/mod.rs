@@ -57,6 +57,8 @@ pub mod qm_buttons;
 mod page_painter;
 pub mod retro;
 pub mod sheet_view;
+#[cfg(target_os = "macos")]
+pub mod live_layer;
 mod clip;
 pub mod standalone;
 pub mod vr;
@@ -300,7 +302,12 @@ pub struct Panels {
     clip: Option<clip::Playback>,
     sheet_view: Option<sheet_view::SheetView>,
     view_frame: Option<sheet_view::Frame>,
-    view_state: Option<sheet_view::ViewState>,
+    /// How it is getting on, and whether it still sharpens, as last seen.
+    view_state: Option<(sheet_view::ViewState, bool)>,
+    /// It is drawn straight to the screen where the system has a way (a Mac's own loop says so: [`Panels::draws_straight`]).
+    straight: bool,
+    /// A capture to open on the gallery as soon as the list has it, and since when ([`Panels::show_capture`]).
+    to_show: Option<(PathBuf, Instant)>,
     view_texture: Option<TextureHandle>,
     view_plate: Vec<[f32; 2]>,
     turning: Option<Pos2>,
@@ -671,6 +678,8 @@ impl Drawn {
     }
 }
 
+/// How long a capture asked for by name is waited for on the gallery ([`Panels::show_capture`]): its list is read again within a moment of it being saved.
+const SHOWS_WITHIN: Duration = Duration::from_secs(15);
 /// How long Stop says Stopping after a press while the service has not said so yet; how long the camera says the demo avatar was put on.
 const STOP_SAID_FOR: Duration = Duration::from_secs(4);
 const DEMO_DONE_SAID_FOR: Duration = Duration::from_secs(20);
@@ -748,6 +757,8 @@ impl Panels {
             style_seen: None,
             clip: None,
             sheet_view: None,
+            straight: false,
+            to_show: None,
             view_frame: None,
             view_state: None,
             view_texture: None,
@@ -906,6 +917,13 @@ impl Panels {
         self.facts.mac = true;
         // (a Mac's trackpad and pointer, read afterwards from a real hand's session)
         self.trace_scrolls = true;
+        self
+    }
+
+    /// The capture turning on the sheet is drawn straight to the screen, in a layer the caller lays in the page's window ([`Panels::live_view`]).
+    #[cfg(target_os = "macos")]
+    pub fn draws_straight(mut self) -> Self {
+        self.straight = true;
         self
     }
 

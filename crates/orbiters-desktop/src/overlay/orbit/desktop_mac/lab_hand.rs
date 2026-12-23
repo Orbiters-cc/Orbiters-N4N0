@@ -160,7 +160,7 @@ pub(super) fn run(dir: &Path) -> Result<()> {
         turn();
     }
     game.window = mac_windows::window(game.window.id).context("stand-in window")?; // i18n: not shown (lab diagnostic)
-    let target = movie.follow(&game, pid, &session.video_id, Some(72));
+    let target = movie.follow(&game, pid, &session.video_id, session.window_session, Some(72));
     capture(&game, None, &dir.join("marks.png"))?;
     looker.ask(Some(Ask {
         window: game.window.id,

@@ -186,7 +186,7 @@ impl Panels {
             self.stop_sheet_view();
         }
         if let Some(view) = &self.sheet_view {
-            let state = view.state();
+            let state = (view.state(), view.sharpening());
             let frame = view.take_frame();
             if frame.is_some() || self.view_state.as_ref() != Some(&state) {
                 self.view_frame = frame.or(self.view_frame.take());
@@ -268,6 +268,13 @@ impl Panels {
                 if let Some(panel) = self.takeover.as_mut() {
                     panel.dirty = true;
                 }
+            }
+        }
+        // A capture asked for by its name, once it is listed; and one open on the sheet since before its 3D was there: it turns now, in its place.
+        self.follow_to_show(snap);
+        if self.facts.desktop && self.sheet_view.is_none() && self.facts.sheet == Some(Sheet::Pictures) {
+            if let Some(n) = self.facts.opened.filter(|n| self.recents.tile(*n).is_some_and(|r| r.kind() == panels::RecentKind::Capture)) {
+                self.open_tile(n, snap);
             }
         }
         self.follow_note(snap);
@@ -655,6 +662,16 @@ impl Panels {
             view_full: self.facts.view_full,
             opened_picture: None,
             opened_view: None,
+            recent_making: if self.facts.sheet == Some(Sheet::Pictures) && (snap.reconstruction.is_some() || !snap.reconstruct_queue.is_empty()) {
+                let named = snap.reconstruction.iter().map(|j| &j.session_dir).chain(snap.reconstruct_queue.iter());
+                let tiles = named.filter_map(|dir| self.recents.loaded.iter().find(|r| r.session && !r.has_view && r.key == *dir)?.at);
+                let mut tiles: Vec<usize> = tiles.collect();
+                tiles.sort_unstable();
+                tiles.dedup();
+                tiles.into_iter().filter_map(|n| Some((n, making_3d(&self.recents.tile(n)?.key, snap)?))).collect()
+            } else {
+                Vec::new()
+            },
             clip: self.clip.as_ref().map(|c| c.info.clone()),
             world_video_picture: if self.facts.sheet == Some(Sheet::All) { menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)).and_then(|id| self.stage.host.picture(&id, false)) } else { None },
             strip_caption: self.list.iter().any(|p| p.zone == Zone::QmStrip),

@@ -68,6 +68,8 @@ pub struct Status {
     /// What other devices may use could not be read: why, in plain words (nothing is given or taken meanwhile).
     #[serde(default)]
     pub vrchat_trouble: Option<String>,
+    #[serde(default)]
+    pub vrchat_borrowed: bool,
     /// Whether Orbiters still offers My devices is being asked again (a refusal not confirmed, a check that failed): nothing
     /// new is applied, and nothing is done outside this app, until it answers (B5).
     #[serde(default)]
@@ -228,6 +230,8 @@ pub struct Shown {
     /// It may use this device's VRChat sign-in without asking ("Always", sync 1130 S).
     #[serde(default)]
     pub vrchat_always: bool,
+    #[serde(default)]
+    pub history: Option<orbiters_records::HistoryState>,
     /// The code of its key (sync 1130 S): shown beside its name, and on that device as its own.
     #[serde(default)]
     pub code: String,

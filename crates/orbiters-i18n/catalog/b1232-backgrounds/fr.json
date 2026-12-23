@@ -37,6 +37,5 @@
   "Moves slowly": "Bouge lentement",
   "What it looks at stays sharp; nearer and farther soften.": "Ce qu’elle regarde reste net ; ce qui est plus près ou plus loin s’adoucit.",
   "Making its loop… {percent} %": "Création de sa boucle… {percent} %",
-  "Making its picture…": "Création de son image…",
-  "A moving background is made on Windows only.": "Un arrière-plan animé ne se crée que sous Windows."
+  "Making its picture…": "Création de son image…"
 }

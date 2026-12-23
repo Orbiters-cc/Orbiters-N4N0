@@ -1266,6 +1266,10 @@ impl Controller {
             Ok(()) => {
                 // Bound to the account it was asked on.
                 *started = Some(Instant::now());
+                // The programs the person starts with VRChat, as on a PC. (Obelisk's own window opened for a start by hand starts none.)
+                if direct {
+                    crate::vr_start::after_start(self, true);
+                }
                 // A game the person starts by hand takes its destination as an invite once it is up.
                 if way == Way::AfterProof {
                     self.launcher_join_after(machine, errand.clone(), Vec::new());

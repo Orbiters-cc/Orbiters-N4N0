@@ -1,6 +1,6 @@
-//! Photos & captures: the pictures of the member's other devices (stream P, experimental, off), in the one timeline with
+//! Photos & captures: media from the member's other devices, in the one timeline with
 //! this computer's. Each tile says quietly where it lives when it is not here ("On Laptop", "On Laptop — offline", "Direct
-//! connection not possible right now"); opening one fetches it into Documents › Orbiters › From my devices › <device>
+//! connection not possible right now"); opening a video fetches it into the app cache
 //! (progress on the tile, Stop in its menu) and opens it once here; "Keep on this device" keeps the copy. A copy here is
 //! an ordinary picture of this computer for everything else (Share, Edit, Copy: what needs the bytes has them).
 //!
@@ -9,7 +9,7 @@
 //! while painting, a tile is found by its key in a map (review S03), and a new list never moves what the person looks at
 //! (the gallery's anchor keeps the place). The list belongs to the account's actor that made it (its generation and file):
 //! another one, or none, clears it at once, and a read asked for an earlier one is dropped when it lands (review B07).
-//! Entries are keyed `device:<picture id>` (`:3d` after a 3D capture's).
+//! Entries are keyed `device:<picture id>` with `:3d` for captures and `:video` for videos.
 
 use super::super::{Cx, Job};
 use crate::controller::shares::{Entry, Local};
@@ -30,7 +30,7 @@ pub fn owns(key: &str) -> bool {
     key.starts_with(KEY)
 }
 
-/// The picture's id (hex) of a key: `device:<id>`, or `device:<id>:3d` for a 3D capture.
+/// All device media keys start with the hexadecimal ID, before any kind suffix.
 fn id_of(key: &str) -> Option<&str> {
     key.strip_prefix(KEY).map(|rest| rest.split(':').next().unwrap_or(rest))
 }
@@ -38,7 +38,7 @@ fn id_of(key: &str) -> Option<&str> {
 /// What a tile of another device says on it, and its progress while it is fetched.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Caption {
-    /// On the picture's corner: where it lives, or why it cannot come (none for a copy here).
+    /// On the picture's corner: where it lives, or why it cannot come, or a downloaded video’s destination.
     pub badge: Option<String>,
     /// The grid card's line under the picture.
     pub line: String,
@@ -88,12 +88,13 @@ fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
     let local = t.here.as_ref().map(|p| match t.entry.kind {
         Kind::Picture => Local::Picture(p.clone()),
         Kind::Capture => Local::Session(p.clone()),
+        Kind::Video => Local::Video { path: p.clone(), duration_s: 0.0, notes: String::new(), favorite: false },
     });
     let picture = match (&t.here, t.entry.kind) {
         (Some(p), Kind::Picture) => Some(crate::worlds::Picture::Shot { path: p.clone(), size: t.entry.bytes, width: crate::worlds::THUMB_WIDTH }),
         (Some(p), Kind::Capture) => Some(crate::worlds::Picture::Session(p.clone())),
-        (None, _) if thumbs.contains(&id) => Some(crate::worlds::Picture::Shot { path: crate::device_pictures::thumb_path(thumbs_dir, &t.entry.id), size: 0, width: crate::worlds::THUMB_WIDTH }),
-        (None, _) => None,
+        (_, _) if thumbs.contains(&id) => Some(crate::worlds::Picture::Shot { path: crate::device_pictures::thumb_path(thumbs_dir, &t.entry.id), size: 0, width: crate::worlds::THUMB_WIDTH }),
+        _ => None,
     };
     let ready = match (&t.here, t.entry.kind) {
         (Some(p), Kind::Capture) => orbiters_core::reconstruction::read_report(p).is_some(),
@@ -128,6 +129,8 @@ fn key_of(t: &TileOut) -> String {
     let id = hex(&t.entry.id);
     if t.entry.kind == Kind::Capture {
         format!("{KEY}{id}:3d")
+    } else if t.entry.kind == Kind::Video {
+        format!("{KEY}{id}:video")
     } else {
         format!("{KEY}{id}")
     }
@@ -244,8 +247,15 @@ impl State {
         let name = best.map(|d| d.name.clone()).unwrap_or_else(|| tr("another device").to_string());
         let fetch = v.fetching.iter().find(|f| f.id == id);
         if t.here.is_some() {
-            let line = if t.kept { tr!("From {device}", device = name) } else { tr!("From {device} · not kept yet", device = name) };
-            return Some(Caption { badge: None, line, glyph: icons::HARD_DRIVE, color: theme::fg_3(), progress: None });
+            let line = match (t.entry.kind, t.kept) {
+                (Kind::Video, false) => tr("Temporary video in the N4N0 cache").to_string(),
+                (Kind::Video, true) => tr("Saved in Documents › Orbiters › From my devices").to_string(),
+                (_, true) => tr!("From {device}", device = name),
+                (_, false) => tr!("From {device} · not kept yet", device = name),
+            };
+            // Rows have no text below the picture. Keep the destination visible there too.
+            let badge = (t.entry.kind == Kind::Video).then(|| line.clone());
+            return Some(Caption { badge, line, glyph: icons::HARD_DRIVE, color: theme::fg_2(), progress: None });
         }
         if let Some(f) = fetch {
             if let Some(why) = f.failed {
@@ -289,7 +299,17 @@ impl State {
     }
 
     fn fetch_first(&mut self, cx: &Cx, e: &Entry, share: bool) -> bool {
-        if !owns(&e.key) || e.local.is_some() || self.fixture.is_some() {
+        if !owns(&e.key) || self.fixture.is_some() {
+            return false;
+        }
+        if let Some(local) = &e.local {
+            // Already cached: protect the file for the rest of this session
+            // while letting the normal local player open it immediately.
+            if matches!(local, Local::Video { .. }) {
+                if let Some(id) = id_of(&e.key) {
+                    Self::send(cx, PictureAction::Open(id.to_owned()));
+                }
+            }
             return false;
         }
         if self.reach(cx, &e.key) == Some(Reach::Direct) && !self.fetching(cx, &e.key) {
@@ -368,7 +388,7 @@ pub(super) fn menu_rows(state: &State, cx: &Cx, key: &str) -> Vec<(super::Menu, 
         rows.push((super::Menu::KeepHere, tr("Keep on this device").to_string(), icons::HARD_DRIVE));
     }
     // A picture not here can be shared: it comes first, then the window shares it as any of this computer's (S05).
-    if !here && can_come && !fetching && !key.ends_with(":3d") {
+    if !here && can_come && !fetching && state.tile(key).is_some_and(|t| t.entry.kind == Kind::Picture) {
         rows.push((super::Menu::ShareTo, tr("Share to …").to_string(), icons::USERS));
     }
     if fetching {
@@ -433,5 +453,39 @@ mod tests {
         // A menu offers Share only for what can come.
         let rows = menu_rows(&state, &cx, &e.key);
         assert!(rows.iter().any(|r| r.0 == super::super::Menu::ShareTo));
+    }
+
+    #[test]
+    fn a_remote_video_offers_open_and_stop_without_a_picture_share_action() {
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let mut snap = (*ctl.view()).clone();
+        let holder = [4u8; 32];
+        snap.devices.pictures = Some(PicturesView { devices: vec![PictureDevice { key: hex(&holder), name: "Desk PC".into(), reach: Reach::Direct }], ..Default::default() });
+        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Video, name: "video.mp4".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, thumb: None };
+        let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
+        let mut state = State::default();
+        let made = make((0, String::new(), 1, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
+        state.tiles = made.tiles;
+        state.entries = made.entries;
+        let e = state.entries[0].clone();
+        assert!(e.is_video() && !e.is_picture());
+        let mut toasts = orbiters_ui::toast::Toasts::default();
+        let cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+        let rows = menu_rows(&state, &cx, &e.key);
+        assert!(rows.iter().any(|r| r.0 == super::super::Menu::Open));
+        assert!(!rows.iter().any(|r| r.0 == super::super::Menu::ShareTo));
+        assert!(state.clicked(&cx, &e));
+        state.stop(&cx, &e.key);
+        assert!(state.open_when_here.is_none());
+        assert!(state.clicked(&cx, &e));
+        let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("video.mp4".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
+        let (opened, share) = state.take_open(&here.entries).unwrap();
+        assert!(!share && matches!(opened.local, Some(Local::Video { .. })));
+        state.tiles = here.tiles;
+        for kept in [false, true] {
+            state.tiles.get_mut(&e.key).unwrap().kept = kept;
+            let caption = state.caption(&cx, &e.key).unwrap();
+            assert_eq!(caption.badge.as_deref(), Some(caption.line.as_str()), "the destination must be visible in rows");
+        }
     }
 }

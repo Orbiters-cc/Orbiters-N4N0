@@ -37,6 +37,29 @@ use std::time::{Duration, Instant};
 #[allow(unused_imports)]
 use zones::{Around, Group, Placed, Zone};
 
+/// The capture turning on the sheet as its page shows it: its newest picture as the page's texture, how it is getting on, and whether it is drawn straight to the
+/// screen, under a place the page leaves clear.
+fn opened_view(view: &sheet_view::SheetView, frame: &mut Option<sheet_view::Frame>, texture: &mut Option<TextureHandle>, plate: &mut Vec<[f32; 2]>, load: impl FnOnce(ColorImage) -> TextureHandle) -> panels::OpenedView {
+    if let Some(frame) = frame.take() {
+        let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
+        match texture {
+            Some(texture) => texture.set(image, TextureOptions::LINEAR),
+            None => *texture = Some(load(image)),
+        }
+        *plate = frame.plate;
+    }
+    panels::OpenedView {
+        picture: texture.as_ref().map(|t| t.id()),
+        plate: plate.clone(),
+        failed: match view.state() {
+            sheet_view::ViewState::Failed(why) => Some(why),
+            _ => None,
+        },
+        sharpening: view.sharpening(),
+        straight: view.straight(),
+    }
+}
+
 impl Panels {
     /// Paints what changed and hands each new picture to `show`, with the part that changed. Nothing changed: nothing happens, at no cost.
     pub(super) fn native_paint_facts(&mut self, sheet: Sheet, snap: &Snapshot) -> Facts {
@@ -74,23 +97,7 @@ impl Panels {
                     }
                     if let Some(clip) = &mut self.clip { clip.paint(&mut facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
                     if let Some(view) = &self.sheet_view {
-                        if let Some(frame) = self.view_frame.take() {
-                            let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
-                            match &mut self.view_texture {
-                                Some(texture) => texture.set(image, TextureOptions::LINEAR),
-                                None => self.view_texture = Some(ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)),
-                            }
-                            self.view_plate = frame.plate;
-                        }
-                        facts.opened_view = Some(panels::OpenedView {
-                            picture: self.view_texture.as_ref().map(|t| t.id()),
-                            plate: self.view_plate.clone(),
-                            failed: match view.state() {
-                                sheet_view::ViewState::Failed(why) => Some(why),
-                                _ => None,
-                            },
-                            sharpening: view.sharpening(),
-                        });
+                        facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
                     }
                     if sheet == Sheet::Pictures {
                         let ctx = &ctx;
@@ -673,23 +680,7 @@ impl Panels {
                 }
                 if let Some(clip) = &mut self.clip { clip.paint(facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
                 if let Some(view) = &self.sheet_view {
-                    if let Some(frame) = self.view_frame.take() {
-                        let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
-                        match &mut self.view_texture {
-                            Some(texture) => texture.set(image, TextureOptions::LINEAR),
-                            None => self.view_texture = Some(ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)),
-                        }
-                        self.view_plate = frame.plate;
-                    }
-                    facts.opened_view = Some(panels::OpenedView {
-                        picture: self.view_texture.as_ref().map(|t| t.id()),
-                        plate: self.view_plate.clone(),
-                        failed: match view.state() {
-                            sheet_view::ViewState::Failed(why) => Some(why),
-                            _ => None,
-                        },
-                        sharpening: view.sharpening(),
-                    });
+                    facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
                 }
                 if sheet == Sheet::Pictures {
                     let ctx_ref = &ctx;
@@ -1000,23 +991,7 @@ impl Panels {
                     }
                     if let Some(clip) = &mut self.clip { clip.paint(&mut facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
                     if let Some(view) = &self.sheet_view {
-                        if let Some(frame) = self.view_frame.take() {
-                            let image = ColorImage::from_rgba_premultiplied(frame.size, &frame.rgba);
-                            match &mut self.view_texture {
-                                Some(texture) => texture.set(image, TextureOptions::LINEAR),
-                                None => self.view_texture = Some(ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)),
-                            }
-                            self.view_plate = frame.plate;
-                        }
-                        facts.opened_view = Some(panels::OpenedView {
-                            picture: self.view_texture.as_ref().map(|t| t.id()),
-                            plate: self.view_plate.clone(),
-                            failed: match view.state() {
-                                sheet_view::ViewState::Failed(why) => Some(why),
-                                _ => None,
-                            },
-                            sharpening: view.sharpening(),
-                        });
+                        facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
                     }
                     if sheet == Sheet::Pictures {
                         let ctx = &ctx;

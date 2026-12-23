@@ -72,6 +72,13 @@ impl Videos {
         }
     }
 
+    pub(super) fn merge_devices(&mut self, visits: &mut orbiters_core::visited::History, delta: &orbiters_records::library::Delta) -> bool {
+        let (worlds, plays) = delta.merge(visits, &mut self.history);
+        self.changed |= plays;
+        self.flush |= plays;
+        worlds
+    }
+
     /// VRChat closed: what changed is saved at the next beat, how far the logs were read included.
     pub(super) fn flush(&mut self) {
         self.flush = true;

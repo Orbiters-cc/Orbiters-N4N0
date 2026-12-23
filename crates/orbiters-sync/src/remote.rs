@@ -52,7 +52,7 @@ impl<T: Transport> Remote<T> {
 
     fn raw(&self, method: &str, path: &str, body: Option<&Value>, session: bool) -> Result<Value, Fail> {
         let bytes = body.map(|b| serde_json::to_vec(b).unwrap_or_default());
-        let mut headers = vec![("Content-Type", "application/json")];
+        let mut headers = vec![("Content-Type", "application/json"), ("X-Orbiters-Devices", "2.5")];
         let s;
         if session {
             s = self.session.clone().unwrap_or_default();

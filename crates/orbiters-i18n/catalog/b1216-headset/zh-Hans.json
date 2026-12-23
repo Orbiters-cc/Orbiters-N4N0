@@ -45,5 +45,11 @@
   "Play in VR starts SteamVR on this headset when it is connected, else on the one that is.": "VR 模式游玩时，若此头显已连接，SteamVR 就用它启动，否则用已连接的那个。",
   "headset Index Quest Pico Virtual Desktop SteamVR driver favourite": "头显 Index Quest Pico Virtual Desktop SteamVR 驱动 首选",
   "VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both.": "VRCFaceTracking、SteamVR 的启动应用和你添加的程序随 VRChat 启动：VR、桌面或两者。",
-  "VRCFaceTracking face tracking tools programs startup overlay apps": "VRCFaceTracking 面捕 面部追踪 工具 程序 启动 叠加层 应用"
+  "VRCFaceTracking face tracking tools programs startup overlay apps": "VRCFaceTracking 面捕 面部追踪 工具 程序 启动 叠加层 应用",
+  "Apps": "应用",
+  "That is not an app: choose one from your Applications folder.": "这不是应用：请从“应用程序”文件夹中选择。",
+  "Add an app to start with VRChat.": "添加随 VRChat 启动的应用。",
+  "Starts with VRChat.": "随 VRChat 启动。",
+  "Apps you add start with VRChat, and can close with it.": "你添加的应用会随 VRChat 启动，也可以随它关闭。",
+  "Removing an app here only takes it off this list: it stays installed.": "在这里移除应用只会将它从列表中去掉：它仍保持安装。"
 }

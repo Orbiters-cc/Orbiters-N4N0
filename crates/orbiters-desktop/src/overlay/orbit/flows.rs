@@ -6390,6 +6390,137 @@ mod osc_line {
     }
 }
 
+/// Captures in 3D or not made yet, as the gallery's list has them, newest first.
+fn captures(of: &[(&str, &str, bool)]) -> Vec<super::LoadedRecent> {
+    let each = |(i, (dir, world, has_view)): (usize, &(&str, &str, bool))| {
+        let key = std::path::PathBuf::from(dir);
+        super::LoadedRecent {
+            source: crate::worlds::Picture::Session(key.clone()),
+            key,
+            world_id: String::new(),
+            title: (*world).into(),
+            image: None,
+            asked: false,
+            has_view: *has_view,
+            session: true,
+            picture: true,
+            video: None,
+            taken: 1_700_000_000 - i as u64,
+            modified: 1_700_000_000,
+            aspect: 16.0 / 9.0,
+            at: None,
+        }
+    };
+    of.iter().enumerate().map(each).collect()
+}
+
+/// Batch 1222: on a screen, the 3D picture just taken is seen from its own button: the gallery opens, and it on that as soon as the list has it, though its 3D is still
+/// being made; how far that is shows, and once it is made it turns there by itself. In a headset, or with nothing making it, a press on one with no 3D opens nothing.
+#[test]
+fn a_capture_just_taken_is_seen_on_the_sheet_from_its_making_to_its_3d() {
+    fn older(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
+        captures(&[("sessions/old", "Sky Dream", true)])
+    }
+    fn taken(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
+        captures(&[("sessions/new", "Palm Point", false), ("sessions/old", "Sky Dream", true)])
+    }
+    fn made(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
+        captures(&[("sessions/new", "Palm Point", true), ("sessions/old", "Sky Dream", true)])
+    }
+    let mut person = Person::new();
+    let mut snap = (*person.snap).clone();
+    snap.n4n0.desktop_mode = true;
+    let mut job = crate::state::ReconstructionJob::new("sessions/new".into(), false);
+    job.progress = 0.25;
+    snap.reconstruction = Some(job);
+    person.snap = Arc::new(snap);
+    person.panels.recents.lister = Some(older);
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+
+    let snap = person.snap.clone();
+    person.panels.show_capture("sessions/new".into(), &snap);
+    person.turns_until("the list from before it", |p| p.panels.recents.loaded.len() == 1);
+    person.turns(2);
+    assert_eq!((person.panels.facts.sheet, person.panels.facts.opened), (Some(Sheet::Pictures), None), "the gallery, until the list has it");
+    person.panels.recents.lister = Some(taken);
+    person.library = 1;
+    person.turns_until("it opens", |p| p.panels.facts.opened.is_some());
+    person.turns(2);
+    assert_eq!(person.panels.facts.recent.get(0).map(|t| t.title.as_str()), Some("Palm Point"));
+    assert_eq!(person.panels.facts.opened, Some(0));
+    assert_eq!(person.panels.facts.recent_making, [(0, Some(0.25))]);
+    assert!(person.panels.sheet_view.is_none(), "nothing to turn yet");
+    person.panels.recents.lister = Some(made);
+    person.library = 2;
+    person.turns_until("its 3D in its place", |p| p.panels.sheet_view.is_some());
+    assert_eq!(person.panels.facts.opened, Some(0));
+
+    // Back to the gallery: it stays there, and is not opened again.
+    person.press(Action::Back);
+    person.turns(5);
+    assert_eq!((person.panels.facts.opened, person.panels.sheet_view.is_some(), person.panels.to_show.is_some()), (None, false, false));
+
+    // With nothing making it, a press on one with no 3D opens nothing, on a screen as in a headset.
+    person.panels.recents.lister = Some(taken);
+    person.library = 3;
+    let mut snap = (*person.snap).clone();
+    snap.reconstruction = None;
+    person.snap = Arc::new(snap);
+    person.turns_until("the list again", |p| p.panels.facts.recent.get(0).is_some_and(|t| t.kind == super::panels::RecentKind::NoView));
+    person.turns(2);
+    person.press(Action::Capture(0));
+    person.turns(2);
+    assert_eq!(person.panels.facts.opened, None);
+}
+
+/// Asked for and never listed (deleted meanwhile, another library's), it is waited for a moment and no more; another page opened meanwhile is not taken over.
+#[test]
+fn a_capture_that_never_comes_is_not_waited_for_on_another_page() {
+    fn none(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
+        Vec::new()
+    }
+    let mut person = Person::new();
+    person.panels.recents.lister = Some(none);
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    let snap = person.snap.clone();
+    person.panels.show_capture("sessions/gone".into(), &snap);
+    person.turns(3);
+    assert!(person.panels.to_show.is_some());
+    person.panels.open_sheet(Sheet::Settings, "Settings", &snap);
+    person.turns(3);
+    assert_eq!((person.panels.facts.sheet, person.panels.to_show.is_some()), (Some(Sheet::Settings), false));
+}
+
 mod backspace_held;
 #[cfg(windows)]
 mod first_person_video;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_results_and_history_send_one_play_each_to_the_window() {
+    let (mut person, heard) = Person::heard();
+    person.panels.worlds_here = false;
+    person.around = Some(Around::QuickMenu);
+    person.turns(3);
+    person.panels.history.stand_in(super::panels::history_sheet::sample(40, 1_800_000_000));
+    person.press(Action::Page(Target::YouTube));
+    person.turns(2);
+    let videos = crate::overlay::menu_pages::sample_videos();
+    let first = crate::hand_player::page_asking(&videos[0].id, &videos[0].title);
+    person.panels.stage.host.menu.results = videos;
+    person.panels.stage.host.menu.page = orbiters_n4n0_core::menu::Page::Results;
+    person.turns(2);
+    person.press(Action::VideoPlay(0));
+    person.turns(2);
+    person.press(Action::VideoHistory);
+    person.turns(2);
+    person.press(Action::HistoryPlay(1));
+    person.turns(2);
+    let pages = heard.pages.lock().unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0], first);
+    assert!(pages[1].starts_with("hand-player:sample00038\t"));
+    assert!(person.panels.hand_asked.is_none());
+}

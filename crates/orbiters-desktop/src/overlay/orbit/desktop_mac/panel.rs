@@ -5,6 +5,7 @@
 //! **No picture of ours ever covers the game's whole window.** macOS stops showing a window that another covers, and the engine then presents nothing: measured with a panel
 //! whose every pixel was opaque (2026-11-25), at once, whatever the panel says of itself. [`covered`] is asked before anything shows, and what would cover it is left out.
 
+use super::super::live_layer::{self, LiveLayer};
 use super::super::{desk_shared, zones::Zone};
 use crate::state::{VideoRecState, VideoRecStatus};
 use super::game::Game;
@@ -179,6 +180,16 @@ pub struct PanelWindow {
     /// The frame it was given.
     frame: Option<NSRect>,
     catches: bool,
+    live: Option<Live>,
+}
+
+/// A 3D view drawn straight to the screen inside a part ([`super::super::live_layer`]): its layer at its place, and over it, on a layer of its own, the part's picture,
+/// clear there. (What a view's own layer shows lies under every layer in it.)
+struct Live {
+    layer: std::sync::Arc<LiveLayer>,
+    page: Retained<AnyObject>,
+    /// Where it lies, in the part's pixels.
+    rect: Rect,
 }
 
 impl PanelWindow {
@@ -188,7 +199,7 @@ impl PanelWindow {
         let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
         view.setWantsLayer(true);
         panel.setContentView(Some(&view));
-        Self { panel, view, px, pixels: vec![0; px[0] as usize * px[1] as usize * 4], stale: false, shown: false, at: None, frame: None, catches: false }
+        Self { panel, view, px, pixels: vec![0; px[0] as usize * px[1] as usize * 4], stale: false, shown: false, at: None, frame: None, catches: false, live: None }
     }
 
     pub fn px(&self) -> [u32; 2] {
@@ -224,9 +235,76 @@ impl PanelWindow {
         self.panel.orderFrontRegardless();
     }
 
-    /// Whether the pixel of its picture at `at` (pixels from its corner) is painted: where it is not, the mouse is the game's.
+    /// Whether the pixel of its picture at `at` (pixels from its corner) is painted: where it is not, the mouse is the game's. (A 3D view under the picture is ours as well:
+    /// a drag on it that reached the game would turn the person's head.)
     pub fn painted(&self, at: Pos2) -> bool {
-        Self::painted_at(self.px, &self.pixels, at)
+        self.live.as_ref().is_some_and(|live| live.rect.contains(at)) || Self::painted_at(self.px, &self.pixels, at)
+    }
+
+    /// The 3D view of this part: its layer, where it lies (the part's pixels) and how round its corners are; none, and it goes with all its pictures.
+    /// Says whether it came just now: its view waits to be told.
+    pub fn live(&mut self, view: Option<(&std::sync::Arc<LiveLayer>, Rect, f32)>) -> bool {
+        let Some((layer, rect, round)) = view else {
+            self.no_live();
+            return false;
+        };
+        if self.live.as_ref().is_some_and(|live| !std::sync::Arc::ptr_eq(&live.layer, layer)) {
+            self.no_live();
+        }
+        let whole = NSRect::new(NSPoint::new(0.0, 0.0), self.view.frame().size);
+        let k = whole.size.width / f64::from(self.px[0]);
+        let came = self.live.is_none();
+        if came {
+            // SAFETY: Core Animation's own calls on the main thread; the layers are kept by their parent and by us.
+            let page = unsafe {
+                let page: Option<Retained<AnyObject>> = msg_send![objc2::class!(CALayer), layer];
+                let host: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
+                let (Some(page), Some(host)) = (page, host) else { return false };
+                live_layer::at_once(|| {
+                    let () = msg_send![&page, setFrame: whole];
+                    let () = msg_send![&host, addSublayer: layer.object()];
+                    let () = msg_send![&host, addSublayer: &*page];
+                    // The part's picture as it is now, until its next.
+                    let picture: *mut AnyObject = msg_send![&host, contents];
+                    let () = msg_send![&page, setContents: picture];
+                    let () = msg_send![&host, setContents: std::ptr::null::<AnyObject>()];
+                });
+                page
+            };
+            self.live = Some(Live { layer: layer.clone(), page, rect: Rect::NOTHING });
+            layer.set_laid(true);
+        }
+        let Some(live) = self.live.as_mut().filter(|live| live.rect != rect) else { return came };
+        live.rect = rect;
+        // (AppKit's y goes up)
+        let frame = NSRect::new(
+            NSPoint::new(f64::from(rect.min.x) * k, whole.size.height - f64::from(rect.max.y) * k),
+            NSSize::new(f64::from(rect.width()) * k, f64::from(rect.height()) * k),
+        );
+        // SAFETY: as above.
+        live_layer::at_once(|| unsafe {
+            let () = msg_send![layer.object(), setFrame: frame];
+            let () = msg_send![layer.object(), setCornerRadius: f64::from(round) * k];
+            let () = msg_send![layer.object(), setMasksToBounds: true];
+        });
+        came
+    }
+
+    fn no_live(&mut self) {
+        let Some(live) = self.live.take() else { return };
+        live.layer.set_laid(false);
+        // SAFETY: Core Animation's own calls on the main thread.
+        unsafe {
+            let host: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
+            live_layer::at_once(|| {
+                if let Some(host) = &host {
+                    let picture: *mut AnyObject = msg_send![&live.page, contents];
+                    let () = msg_send![host, setContents: picture];
+                }
+                let () = msg_send![&live.page, removeFromSuperlayer];
+                let () = msg_send![live.layer.object(), removeFromSuperlayer];
+            });
+        }
     }
 
     fn painted_at(px: [u32; 2], pixels: &[u8], at: Pos2) -> bool {
@@ -277,9 +355,15 @@ impl PanelWindow {
             } else {
                 CGImageCreate(w, h, 8, 32, w * 4, space, 1 | (4 << 12), provider, std::ptr::null(), false, 0)
             };
-            let layer: Option<Retained<AnyObject>> = msg_send![&self.view, layer];
+            let layer: Option<Retained<AnyObject>> = match &self.live {
+                Some(live) => Some(live.page.clone()),
+                None => msg_send![&self.view, layer],
+            };
             if let Some(layer) = layer.filter(|_| !image.is_null()) {
-                let () = msg_send![&layer, setContents: image.cast::<AnyObject>()];
+                // (a layer of ours, no view's, would fade from one picture to the next)
+                live_layer::at_once(|| {
+                    let () = msg_send![&layer, setContents: image.cast::<AnyObject>()];
+                });
                 self.stale = false;
             }
             for object in [image, space, provider, data] {
@@ -315,6 +399,8 @@ impl PanelWindow {
     }
 
     pub fn hide(&mut self) {
+        // Its pictures on the graphics card go too: nothing else would let go of them while no menu is up.
+        self.no_live();
         if self.shown {
             self.catch_mouse(false);
             self.panel.setAlphaValue(0.0);

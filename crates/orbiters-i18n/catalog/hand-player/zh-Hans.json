@@ -64,5 +64,7 @@
   "Point at the screen: YouTube is on its controls.": "指向屏幕：YouTube 控件在上面。",
   "Your current avatar does not have N4N0 installed. Add N4N0 from Unity projects.": "你当前的虚拟形象没有安装 N4N0。请从 Unity 项目中添加。",
   "Your avatar's N4N0 has no hand player yet. Update it from Unity projects.": "你虚拟形象的 N4N0 还没有手持播放器。请从 Unity 项目中更新。",
-  "Hand player: waiting for your avatar": "手持播放器：正在等待你的虚拟形象"
+  "Hand player: waiting for your avatar": "手持播放器：正在等待你的虚拟形象",
+  "Play in the Orbiters window": "在 Orbiters 窗口中播放",
+  "Paste a YouTube link": "粘贴 YouTube 链接"
 }

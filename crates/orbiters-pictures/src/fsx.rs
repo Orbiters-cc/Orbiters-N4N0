@@ -166,8 +166,21 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(windows)]
 pub fn delete_if_hash(path: &Path, id: &crate::Id) -> std::io::Result<bool> {
+    delete_if_hash_stop(path, id, &|| false)
+}
+
+// Interruption must keep both file and ledger entry. Ok(false) means the file changed.
+fn matches_file(f: &std::fs::File, id: &crate::Id, stop: &dyn Fn() -> bool) -> std::io::Result<bool> {
+    let digest = hash_reader_stop(f, stop)?.ok_or(std::io::ErrorKind::Interrupted)?;
+    if stop() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
+    Ok(&digest == id)
+}
+
+#[cfg(windows)]
+pub fn delete_if_hash_stop(path: &Path, id: &crate::Id, stop: &dyn Fn() -> bool) -> std::io::Result<bool> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{FileDispositionInfo, SetFileInformationByHandle, FILE_DISPOSITION_INFO};
@@ -180,7 +193,7 @@ pub fn delete_if_hash(path: &Path, id: &crate::Id) -> std::io::Result<bool> {
     if !f.metadata()?.is_file() || is_link(path) {
         return Ok(false);
     }
-    if hash_reader_stop(&f, &|| false)? != Some(*id) {
+    if !matches_file(&f, id, stop)? {
         return Ok(false);
     }
     #[cfg(test)]
@@ -199,11 +212,11 @@ pub fn delete_if_hash(path: &Path, id: &crate::Id) -> std::io::Result<bool> {
 /// Deletes the file at `path` only if its bytes hash to `id`: checked on an open descriptor, deleted only if the path still
 /// names that very file (device and inode) right before (review B03; a POSIX system deletes by name only).
 #[cfg(unix)]
-pub fn delete_if_hash(path: &Path, id: &crate::Id) -> std::io::Result<bool> {
+pub fn delete_if_hash_stop(path: &Path, id: &crate::Id, stop: &dyn Fn() -> bool) -> std::io::Result<bool> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
     let held = f.metadata()?;
-    if !held.is_file() || hash_reader_stop(&f, &|| false)? != Some(*id) {
+    if !held.is_file() || !matches_file(&f, id, stop)? {
         return Ok(false);
     }
     #[cfg(test)]

@@ -131,5 +131,21 @@
   "{platform} · asks to join · code {code}: add it only if {device} shows the same": "{platform} · prosi o dołączenie · kod {code}: dodaj tylko, jeśli {device} pokazuje ten sam",
   "{platform} · asks to join · waiting for it to answer the comparison…": "{platform} · prosi o dołączenie · czeka na odpowiedź na porównanie…",
   "{platform} · asks to join: compare codes first": "{platform} · prosi o dołączenie: najpierw porównaj kody",
-  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · kod {code} · dodano tutaj: dołączy, gdy potwierdzi ten sam kod"
+  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · kod {code} · dodano tutaj: dołączy, gdy potwierdzi ten sam kod",
+  "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "Urządzenia zalogowane na twoje konto Orbiters dołączają automatycznie. Mogą bezpośrednio udostępniać sobie twoją historię, multimedia i logowanie do VRChat.",
+  "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "Czekam, aż inne urządzenie będzie online. Jeśli żadne nie połączy się przez 24 godziny, to urządzenie utworzy nową grupę.",
+  "{name} joined your devices. You can remove it in Settings under My devices.": "{name}: nowe urządzenie wśród twoich. Możesz je usunąć w Ustawieniach, w sekcji Moje urządzenia.",
+  "Stop sharing sign-in": "Przestań udostępniać logowanie",
+  "devices computers laptop sync history photos videos remove": "urządzenia komputery laptop synchronizacja historia zdjęcia filmy usuń",
+  "A VRChat sign-in borrowed from VRCX stays on this computer.": "Logowanie do VRChat pożyczone z VRCX pozostaje na tym komputerze.",
+  "History last synced {time}": "Ostatnia synchronizacja historii: {time}",
+  "Waiting for a direct connection to sync history.": "Czekam na bezpośrednie połączenie, aby zsynchronizować historię.",
+  "Sign in to the same VRChat account on both computers to sync history.": "Aby synchronizować historię, zaloguj się na to samo konto VRChat na obu komputerach.",
+  "Syncing history…": "Synchronizuję historię…",
+  "This computer couldn’t read or save your history. It will try again.": "Ten komputer nie mógł odczytać lub zapisać twojej historii. Spróbuje ponownie.",
+  "Free up space on this computer to sync history.": "Zwolnij miejsce na tym komputerze, aby synchronizować historię.",
+  "The other computer couldn’t send your history. It will try again.": "Drugi komputer nie mógł wysłać twojej historii. Spróbuje ponownie.",
+  "Update N4N0 on both computers to sync history.": "Zaktualizuj N4N0 na obu komputerach, aby synchronizować historię.",
+  "History sync paused until the devices reconnect.": "Synchronizacja historii wstrzymana do ponownego połączenia urządzeń.",
+  "Removing this computer stops sync. If it’s lost, also sign it out of Orbiters.": "Usunięcie tego komputera zatrzymuje synchronizację. Jeśli go zgubiono, wyloguj go też z Orbiters."
 }

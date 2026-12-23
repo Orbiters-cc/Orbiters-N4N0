@@ -353,6 +353,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             let mut history_flush = false;
             // The videos the worlds played, the same way (the Videos page).
             let mut videos = videos::Videos::load();
+            let mut records = orbiters_records::library::Watcher::default();
             let mut tick = 0u64;
             let mut storage_sweep = StorageSweep::default();
             let mut rate = PublishRate::default();
@@ -534,6 +535,24 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                         let following = log.last_read().map(|(name, _, to)| (name, to));
                         history_changed |= history.read_log_files(&files.paths, following);
                         videos.scan(files, following);
+                    }
+                }
+                if tick.is_multiple_of(10) {
+                    let view = ctl.view();
+                    let active = view.settings.devices.sync && view.devices.state == crate::devices::State::Member;
+                    if let Some(account) = super::social::account_of(&view).filter(|_| active) {
+                        // The two old JSON libraries are computer-wide. Only attribute them to a single profile.
+                        if let Some(delta) = records.poll(account, !view.launcher.several_profiles) {
+                            if videos.merge_devices(&mut history, &delta) {
+                                history_changed = true;
+                                history_flush = true;
+                            }
+                            if delta.has_activity() && ctl.social_edit(account, |log| delta.merge_activity(log)).is_err() {
+                                records = Default::default();
+                            }
+                        }
+                    } else {
+                        records = Default::default();
                     }
                 }
                 videos.step(log.last_read(), &events, tick.is_multiple_of(10));
@@ -724,7 +743,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     });
                     #[cfg(target_os = "macos")]
                     let can_save = true;
-                    if can_save {
+                    if can_save || history_flush {
                         // At once when a visit is new, every few minutes for how far the logs were read; a save that
                         // failed stays to do and is tried again.
                         let flush = std::mem::take(&mut history_flush);

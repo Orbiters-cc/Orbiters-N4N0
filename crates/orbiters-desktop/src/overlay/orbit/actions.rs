@@ -533,7 +533,7 @@ impl Panels {
         let Some(recent) = self.recents.tile(n) else { return };
         self.clip = (recent.kind() == panels::RecentKind::Video).then(|| clip::Playback::open(recent.key.clone()));
         self.facts.clip = self.clip.as_ref().map(|c| c.info.clone());
-        self.sheet_view = (recent.kind() == panels::RecentKind::Capture).then(|| sheet_view::SheetView::open(recent.key.clone(), !snap.settings.reduce_motion));
+        self.sheet_view = (recent.kind() == panels::RecentKind::Capture).then(|| sheet_view::SheetView::open_on(recent.key.clone(), !snap.settings.reduce_motion, self.straight));
         self.view_texture = None;
         self.view_frame = None;
         self.view_state = None;
@@ -542,6 +542,45 @@ impl Panels {
         self.recents.big = None;
         if self.clip.is_none() { self.recents.open_big(n); }
         self.gallery_dirty();
+    }
+
+    /// The capture in folder `dir` on the sheet, in 3D or how far that is: its gallery opens, and it on that as soon as the list has it (one just taken may be
+    /// newer than the list is).
+    pub(super) fn show_capture(&mut self, dir: PathBuf, snap: &Snapshot) {
+        self.social_picking = false;
+        self.open_sheet(Sheet::Pictures, panels::MEDIA, snap);
+        self.facts.opened = None;
+        self.stop_sheet_view();
+        self.to_show = Some((dir, Instant::now()));
+        self.follow_to_show(snap);
+    }
+
+    /// The capture asked for by [`Panels::show_capture`], once the gallery has it.
+    pub(super) fn follow_to_show(&mut self, snap: &Snapshot) {
+        let Some((dir, asked)) = self.to_show.clone() else { return };
+        if self.facts.sheet != Some(Sheet::Pictures) || self.facts.opened.is_some() || asked.elapsed() > SHOWS_WITHIN {
+            self.to_show = None;
+            return;
+        }
+        // By its folder's name: the service and this list may write the way to it differently.
+        let Some(i) = self.recents.loaded.iter().position(|r| r.session && r.key.file_name() == dir.file_name()) else { return };
+        let Some(at) = self.recents.loaded[i].at else {
+            // Left out by what the gallery was last asked to show.
+            if self.facts.gallery_filter != panels::GalleryFilter::All || self.recents.set.is_some() {
+                self.facts.gallery_filter = panels::GalleryFilter::All;
+                self.facts.gallery_set = None;
+                self.recents.set = None;
+                self.gallery_dirty();
+            }
+            return;
+        };
+        if self.recents.tile(at).is_some_and(|r| r.key == self.recents.loaded[i].key) {
+            self.to_show = None;
+            self.open_tile(at, snap);
+        } else {
+            // One of several of its place, under one tile: that opens first.
+            self.act(Action::Capture(at), snap, &mut Pressed::default());
+        }
     }
 
     /// Something pressed on the FPS booster's sheet. The level is a setting like any other, so that the window shows it too;
@@ -1026,6 +1065,8 @@ impl Panels {
                     panels::RecentKind::Capture if self.worlds_here && !self.facts.desktop => {
                         self.local_asked.push(crate::overlay::worlds::Relayed::ShowLocal { dir: recent.key.clone(), name: shown_title(&recent.title), changed: recent.modified });
                     }
+                    // On a screen, one being made (or in line to be) opens on the sheet: how far it is, then its 3D in its place (batch 1222).
+                    panels::RecentKind::NoView if self.facts.desktop && making_3d(&recent.key, snap).is_some() => self.open_tile(n, snap),
                     // Its caption says why not.
                     panels::RecentKind::NoView => out.clicked = false,
                     // A deferred press must not start sound after the menu went away.
@@ -1661,6 +1702,11 @@ impl Panels {
                     self.backend.show_page(&format!("session:{}", loaded.key.display())); // i18n: not shown (a page's name for the app)
                 }
             }
+            Action::ShareOpened => {
+                if let Some(key) = self.facts.opened.and_then(|n| self.recents.tile(n)).map(|loaded| loaded.key.clone()) {
+                    self.share_capture(&key, snap);
+                }
+            }
             Action::AvatarGun => {
                 self.open_sheet(Sheet::AvatarGun, panels::avatar_gun_sheet::TITLE, snap);
                 // Its lists read again (VRChat's answers are kept a minute by the service).
@@ -2079,7 +2125,7 @@ impl Panels {
                 self.cancel();
             }
             // Asked for, never by itself: it waits for VRChat to have put it on and for the kit to be seen (camera-core).
-            Action::ShareTo(id) | Action::SharePublic(id) | Action::ShareConfirm(id) | Action::ShareDismiss(id) | Action::ChooserSend(id) | Action::ShareWaitCancel(id, _)
+            Action::ShareTo(id) | Action::SharePublic(id) | Action::ShareConfirm(id) | Action::ShareDismiss(id) | Action::ShareSee(id) | Action::ChooserSend(id) | Action::ShareWaitCancel(id, _)
                 if snap.explorer.offer.as_ref().is_none_or(|o| o.id != id) => {}
             Action::ShareTo(id) => {
                 if self.facts.desktop {
@@ -2094,6 +2140,12 @@ impl Panels {
                     self.share.chooser = Some(camera_share::Chooser::open(id, &self.backend, snap));
                 }
                 self.camera_dirty();
+            }
+            // The picture just taken, on the sheet: in 3D, or how far that is.
+            Action::ShareSee(_) => {
+                if let Some(offer) = snap.explorer.offer.as_ref() {
+                    self.show_capture(PathBuf::from(&offer.key), snap);
+                }
             }
             Action::SharePublic(id) => {
                 self.share.chooser = None;

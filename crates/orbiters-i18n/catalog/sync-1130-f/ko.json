@@ -129,5 +129,21 @@
   "{platform} · asks to join · code {code}: add it only if {device} shows the same": "{platform} · 참가 요청 · 코드 {code}: {device}에 같은 코드가 표시될 때만 추가하세요",
   "{platform} · asks to join · waiting for it to answer the comparison…": "{platform} · 참가 요청 · 비교에 답하길 기다리는 중…",
   "{platform} · asks to join: compare codes first": "{platform} · 참가 요청: 먼저 코드를 비교하세요",
-  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · 코드 {code} · 여기서 추가함: 같은 코드를 확인하면 참가해요"
+  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · 코드 {code} · 여기서 추가함: 같은 코드를 확인하면 참가해요",
+  "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "Orbiters 계정에 로그인한 장치는 자동으로 참가해요. 기록, 미디어, VRChat 로그인을 서로 직접 공유할 수 있어요.",
+  "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "다른 장치가 온라인이 되기를 기다리는 중이에요. 24시간 동안 아무 장치도 연결되지 않으면 이 장치가 새 그룹을 시작해요.",
+  "{name} joined your devices. You can remove it in Settings under My devices.": "{name} 장치가 내 장치에 참가했어요. 설정의 내 장치에서 제거할 수 있어요.",
+  "Stop sharing sign-in": "로그인 공유 중지",
+  "devices computers laptop sync history photos videos remove": "장치 컴퓨터 노트북 동기화 기록 사진 동영상 제거",
+  "A VRChat sign-in borrowed from VRCX stays on this computer.": "VRCX에서 빌려 온 VRChat 로그인은 이 컴퓨터에만 남아요.",
+  "History last synced {time}": "기록 마지막 동기화: {time}",
+  "Waiting for a direct connection to sync history.": "기록을 동기화하려고 직접 연결을 기다리는 중이에요.",
+  "Sign in to the same VRChat account on both computers to sync history.": "기록을 동기화하려면 두 컴퓨터에서 같은 VRChat 계정으로 로그인하세요.",
+  "Syncing history…": "기록 동기화 중…",
+  "This computer couldn’t read or save your history. It will try again.": "이 컴퓨터가 기록을 읽거나 저장하지 못했어요. 다시 시도할게요.",
+  "Free up space on this computer to sync history.": "기록을 동기화하려면 이 컴퓨터의 공간을 비우세요.",
+  "The other computer couldn’t send your history. It will try again.": "다른 컴퓨터가 기록을 보내지 못했어요. 다시 시도할게요.",
+  "Update N4N0 on both computers to sync history.": "기록을 동기화하려면 두 컴퓨터에서 N4N0를 업데이트하세요.",
+  "History sync paused until the devices reconnect.": "장치가 다시 연결될 때까지 기록 동기화가 멈췄어요.",
+  "Removing this computer stops sync. If it’s lost, also sign it out of Orbiters.": "이 컴퓨터를 제거하면 동기화가 멈춰요. 잃어버렸다면 Orbiters에서도 로그아웃시키세요."
 }

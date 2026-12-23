@@ -56,8 +56,14 @@ pub struct Plan {
 
 impl Default for Plan {
     fn default() -> Self {
-        Self { depth: true, shape: None, strength: 0.5, moves: cfg!(windows) }
+        Self { depth: true, shape: None, strength: 0.5, moves: can_move() }
     }
+}
+
+/// Whether a background that moves can be made here: where Orbiters has an encoder for its video (Windows, and a Mac whose
+/// graphics chip encodes H.264).
+pub fn can_move() -> bool {
+    orbiters_video::can_record()
 }
 
 /// How far the camera swings either way of the opening view (radians), from the keyframes' bearings off it seen from what
@@ -379,7 +385,7 @@ fn make(o: &mut Offline, plan: Plan, stops: &[Stop], recorded: &[[f32; 3]], (w, 
     let dir = orbiters_core::paths::backgrounds_dir();
     std::fs::create_dir_all(&dir)?;
     let started = std::time::Instant::now();
-    if !plan.moves || !cfg!(windows) {
+    if !plan.moves || !can_move() {
         total.store(1, Ordering::Relaxed);
         let stop = stops.first().copied().unwrap_or_else(|| opening(o));
         let pose = looked(&stop);
@@ -415,7 +421,6 @@ fn said(seconds: f32) -> String {
     if s % 60 == 0 { orbiters_i18n::tr!("{minutes} min", minutes = s / 60) } else { orbiters_i18n::tr!("{minutes} min {seconds} s", minutes = s / 60, seconds = s % 60) }
 }
 
-#[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn loop_video(
     o: &mut Offline,
@@ -428,20 +433,53 @@ fn loop_video(
     cancel: &AtomicBool,
     started: std::time::Instant,
 ) -> anyhow::Result<String> {
-    use orbiters_video::encoder::{EncoderConfig, MfEncoder};
     let frames = (way.seconds() * FPS as f32).round() as u32;
     total.store(frames, Ordering::Relaxed);
     let part = dir.join(format!(".capture-{}.mp4", std::process::id()));
+    let mut drawing = std::time::Duration::ZERO;
+    encode(&part, (w, h), frames, done, cancel, |i| {
+        let Some(pose) = way.at(i as f32 / frames as f32 * way.seconds()) else { return Ok(None) };
+        let at = std::time::Instant::now();
+        let img = o.draw(&camera(&pose, (w, h)), dof_of(&plan, pose.focus))?;
+        drawing += at.elapsed();
+        Ok(Some(img.pixels))
+    })?;
+    let kept = crate::wallpaper_picture::keep_video(&part).map_err(|e| anyhow::anyhow!("{e}"));
+    let _ = std::fs::remove_file(&part);
+    let took = started.elapsed().as_secs_f32();
+    LAST_EACH.store((took * 1e6 / frames.max(1) as f32) as u32, Ordering::Relaxed);
+    log_info!("capture background: {frames} pictures {w}x{h} in {took:.1} s, {:.1} ms a picture drawn", drawing.as_secs_f32() * 1000.0 / frames.max(1) as f32, frames = frames, w = w, h = h, took = took);
+    kept
+}
+
+/// The video at `part` of the `frames` pictures `draw` gives (RGBA, `w` by `h`; none ends it), encoded on a thread of its own while the next
+/// one is drawn. Nothing stays at `part` when it was stopped or failed.
+#[cfg(any(windows, target_os = "macos"))]
+fn encode(
+    part: &Path,
+    (w, h): (u32, u32),
+    frames: u32,
+    done: &AtomicU32,
+    cancel: &AtomicBool,
+    mut draw: impl FnMut(u32) -> anyhow::Result<Option<Vec<u8>>>,
+) -> anyhow::Result<()> {
+    use orbiters_video::encoder::EncoderConfig;
+    // Left by a session that ended while it made one: a Mac's encoder writes over nothing.
+    let _ = std::fs::remove_file(part);
     // About 0.12 bits a pixel a picture: a soft, slow picture needs no more (16 s at 1080p is some 15 MB).
     let bitrate = ((w * h * FPS) as f32 * 0.12) as u32;
-    // Encoded on a thread of its own while the next picture is drawn; `None` ends the video, a hang-up without it leaves it.
+    // `None` ends the video, a hang-up without it leaves it.
     let (tx, rx) = mpsc::sync_channel::<Option<Vec<u8>>>(3);
-    let path = part.clone();
+    let path = part.to_path_buf();
     let encoding = std::thread::Builder::new()
         .name("capture-background-video".into()) // i18n: not shown
         .spawn(move || -> anyhow::Result<()> {
             let _working = crate::pages::Working::begin();
-            let mut encoder = MfEncoder::open(EncoderConfig { path, out_width: w, out_height: h, fps: FPS, bitrate_bps: bitrate.max(1_000_000), with_audio: false, fragmented: false }, None)?;
+            let config = EncoderConfig { path, out_width: w, out_height: h, fps: FPS, bitrate_bps: bitrate.max(1_000_000), with_audio: false, fragmented: false };
+            #[cfg(windows)]
+            let mut encoder = orbiters_video::encoder::MfEncoder::open(config, None)?;
+            #[cfg(target_os = "macos")]
+            let mut encoder = orbiters_video::encoder::AvEncoder::open(config)?;
             let crop = orbiters_core::video::CropRect { x: 0, y: 0, width: w, height: h };
             let each = 10_000_000 / FPS as i64;
             let mut i = 0i64;
@@ -452,23 +490,20 @@ fn loop_video(
             }
             Ok(())
         })?;
-    let mut drawing = std::time::Duration::ZERO;
     let mut drawn = Ok(());
     for i in 0..frames {
         if cancel.load(Ordering::Relaxed) {
             drawn = Err(anyhow::anyhow!("{}", tr("Stopped.")));
             break;
         }
-        let Some(pose) = way.at(i as f32 / frames as f32 * way.seconds()) else { break };
-        let at = std::time::Instant::now();
-        match o.draw(&camera(&pose, (w, h)), dof_of(&plan, pose.focus)) {
-            Ok(img) => {
-                drawing += at.elapsed();
+        match draw(i) {
+            Ok(Some(pixels)) => {
                 // Its thread ended: it says why below.
-                if tx.send(Some(img.pixels)).is_err() {
+                if tx.send(Some(pixels)).is_err() {
                     break;
                 }
             }
+            Ok(None) => break,
             Err(e) => {
                 drawn = Err(e);
                 break;
@@ -481,22 +516,15 @@ fn loop_video(
     }
     drop(tx);
     let encoded = encoding.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the video's thread"))); // i18n: not shown
-    if let Err(e) = drawn.and(encoded) {
-        let _ = std::fs::remove_file(&part);
-        return Err(e);
-    }
-    let kept = crate::wallpaper_picture::keep_video(&part).map_err(|e| anyhow::anyhow!("{e}"));
-    let _ = std::fs::remove_file(&part);
-    let took = started.elapsed().as_secs_f32();
-    LAST_EACH.store((took * 1e6 / frames.max(1) as f32) as u32, Ordering::Relaxed);
-    log_info!("capture background: {frames} pictures {w}x{h} in {took:.1} s, {:.1} ms a picture drawn", drawing.as_secs_f32() * 1000.0 / frames.max(1) as f32, frames = frames, w = w, h = h, took = took);
-    kept
+    drawn.and(encoded).inspect_err(|_| {
+        let _ = std::fs::remove_file(part);
+    })
 }
 
-#[cfg(not(windows))]
-#[allow(clippy::too_many_arguments)]
-fn loop_video(_: &mut Offline, _: Plan, _: &Way, _: (u32, u32), _: &Path, _: &AtomicU32, _: &AtomicU32, _: &AtomicBool, _: std::time::Instant) -> anyhow::Result<String> {
-    anyhow::bail!("{}", tr("A moving background is made on Windows only."))
+/// Never asked for here ([`can_move`]).
+#[cfg(not(any(windows, target_os = "macos")))]
+fn encode(_: &Path, _: (u32, u32), _: u32, _: &AtomicU32, _: &AtomicBool, _: impl FnMut(u32) -> anyhow::Result<Option<Vec<u8>>>) -> anyhow::Result<()> {
+    anyhow::bail!("no encoder here") // i18n: not shown
 }
 
 /// A stop of the list, told apart from the others however they are ordered.
@@ -1196,7 +1224,7 @@ fn choices(ui: &mut Ui, plan: &mut Plan, width: f32) {
         let (r, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
         widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(text, 13.0).weight(weight::MEDIUM).color(theme::fg()), width);
     };
-    if cfg!(windows) {
+    if can_move() {
         label(ui, tr("Camera"));
         let options = [SegOption::new(true, tr("Moves slowly")), SegOption::new(false, tr("Still"))];
         widgets::segmented(ui, "capture-background-camera", &mut plan.moves, &options, true);
@@ -1238,6 +1266,36 @@ fn choices(ui: &mut Ui, plan: &mut Plan, width: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Batch 1222: a background that moves was Windows' only, though a Mac plays one and has an encoder. It is offered, and what is made
+    /// opens as a video of its own pictures, in their colours; one stopped half way leaves no file.
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn a_background_that_moves_is_made_wherever_a_video_can_be() {
+        assert_eq!(Plan::default().moves, orbiters_video::can_record(), "offered as it opens");
+        if !can_move() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("orbiters-capture-loop-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(".capture.mp4");
+        std::fs::write(&part, b"left by a session that ended").unwrap();
+        let (done, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
+        let orange = [230u8, 120, 20, 255].repeat(320 * 180);
+        encode(&part, (320, 180), FPS, &done, &cancel, |_| Ok(Some(orange.clone()))).expect("made");
+        assert_eq!(done.load(Ordering::Relaxed), FPS);
+        let first = crate::wallpaper_picture::first_frame(&part).expect("it plays here");
+        assert_eq!(first.dimensions(), (320, 180));
+        let p = first.get_pixel(160, 90).0;
+        assert!(p[0].abs_diff(230) < 16 && p[1].abs_diff(120) < 16 && p[2].abs_diff(20) < 24, "its colours: {p:?}");
+        // Stopped half way.
+        let stopped = encode(&part, (320, 180), FPS, &done, &cancel, |i| {
+            cancel.store(i == 5, Ordering::Relaxed);
+            Ok(Some(orange.clone()))
+        });
+        assert!(stopped.is_err() && !part.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The camera stays where the capture was seen from: its swing within the nearer side's keyframes, at least a little
     /// and at most MAX_SWING; the loop meets itself and never goes nearer.

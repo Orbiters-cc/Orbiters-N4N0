@@ -203,6 +203,27 @@ pub fn runs(exe: &str) -> Option<bool> {
     }
 }
 
+/// The names of the programs running for anyone on this computer; only names are read.
+#[cfg(windows)]
+pub(crate) fn programs() -> Option<Vec<String>> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    // SAFETY: a snapshot closed below, read with an entry of the size it says.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        let mut names = Vec::new();
+        while more {
+            let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+            names.push(String::from_utf16_lossy(&entry.szExeFile[..length]));
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snapshot);
+        // A list without anything is a list that could not be read.
+        (!names.is_empty()).then_some(names)
+    }
+}
+
 /// A query of an app's table, `None` when the table or a column is not there (an older version of that app: nothing to
 /// read, not "busy"); `Err` when the database could not be read now.
 fn prepared<'a>(db: &'a rusqlite::Connection, sql: &str) -> Result<Option<rusqlite::Statement<'a>>, ()> {

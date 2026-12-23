@@ -96,6 +96,21 @@ pub fn processes() -> Vec<Listed> {
     all
 }
 
+/// The names of the programs running for anyone on this computer (none: the system would not say): only names are read.
+pub(crate) fn programs() -> Option<Vec<String>> {
+    let names: Vec<String> = pids()
+        .into_iter()
+        .filter_map(|pid| {
+            let mut name = [0u8; 256];
+            // SAFETY: the buffer and its length are ours.
+            let n = unsafe { libc::proc_name(pid as i32, name.as_mut_ptr().cast(), name.len() as u32) };
+            let n = usize::try_from(n).ok().filter(|n| *n > 0)?;
+            Some(String::from_utf8_lossy(&name[..n.min(name.len())]).into_owned())
+        })
+        .collect();
+    (!names.is_empty()).then_some(names)
+}
+
 /// Every process number in use.
 fn pids() -> Vec<u32> {
     // SAFETY: the buffer and its length are ours; a null one asks how many there are.

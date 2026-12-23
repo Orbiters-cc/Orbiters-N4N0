@@ -191,6 +191,8 @@ impl Engine {
                     lineup::Advice::Tighter => Advice::Tighter,
                 },
             },
+            // Nothing here starts one yet.
+            (Step::Shaking(_), _) => Calibration::Looking,
             (Step::Failed, _) => Calibration::Failed,
             (_, Some(follow)) => Calibration::Following(match follow {
                 lineup::Follow::Looking => Follow::Looking,

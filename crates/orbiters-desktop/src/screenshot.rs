@@ -100,6 +100,7 @@ mod b1218_link;
 mod capture_3d_window;
 mod b1219_tools;
 mod b1233_tools;
+pub(crate) mod b1233_groups_3d;
 mod b1233_rows;
 mod b1234_rows;
 mod b1219_social_player;
@@ -274,6 +275,11 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         }
     }
     let _text_report = text_report;
+    // `ORBITERS_SHOT_BACKGROUND=<picture>`: any scene, over that picture of one's own.
+    if let Some(picture) = std::env::var_os("ORBITERS_SHOT_BACKGROUND") {
+        settings.appearance.background = orbiters_core::appearance::Background::Picture;
+        settings.appearance.picture = crate::wallpaper_picture::keep(Path::new(&picture)).map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
     // A scene's picture never depends on when a thread finished: a sheet's ground is made before it is painted on.
     crate::overlay::orbit::ground::make_at_once(true);
     crate::overlay::orbit::ground::follow_settings(&settings);
@@ -3453,6 +3459,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1233_tools::append(&mut scenarios);
     // Batch 1234: Select from Social, and Automation's rows with their people's pictures.
     b1234_rows::append(&mut scenarios);
+    // Batch 1233, row 26: Explore groups in 3D.
+    b1233_groups_3d::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3715,10 +3723,11 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 input.events.push(Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed: f + 30 == sc.frames, modifiers: egui::Modifiers::NONE });
             }
         }
-        // `ORBITERS_SCREENSHOT_SCROLL`: any scene, further down.
+        // `ORBITERS_SCREENSHOT_SCROLL`: any scene, further down (what is under `ORBITERS_SCREENSHOT_SCROLL_X`, 760 without it).
         let wanted = std::env::var("ORBITERS_SCREENSHOT_SCROLL").ok().and_then(|s| s.parse::<f32>().ok());
         if let (Some(scroll), true) = (wanted, f + 30 == sc.frames) {
-            input.events.push(Event::PointerMoved(pos2(760.0, 500.0)));
+            let x = std::env::var("ORBITERS_SCREENSHOT_SCROLL_X").ok().and_then(|x| x.parse().ok()).unwrap_or(760.0);
+            input.events.push(Event::PointerMoved(pos2(x, 500.0)));
             input.events.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -scroll), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: egui::MouseWheelSource::Wheel });
         }
         if sc.scroll != 0.0 && f + 30 == sc.frames && !staged {
@@ -3825,6 +3834,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1215_groups::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1216_shell::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        b1233_groups_3d::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
+        input.events.extend(b1233_groups_3d::act(sc.name, f, size));
         b1214_events::stage(&mut app, sc.name, f);
         b1215_events::stage(&ctx, &mut app, sc.name, f);
         vrchat_kept::stage(&mut app, sc.name, f);
@@ -4449,6 +4460,9 @@ struct Run<'a> {
     app: App,
     scale: f32,
     start: Instant,
+    /// The time its frames are told instead of the clock's, a 60th of a second on with each: a film's movements are then as the app's at 60 a
+    /// second, however long a frame takes to keep.
+    stepped: Option<f64>,
     /// A press of the last frame, let go of in this one.
     release: Option<Pos2>,
     /// Pause between frames (longer while a reconstruction trains).
@@ -4464,7 +4478,7 @@ impl<'a> Run<'a> {
         widgets::watch_controls();
         backend.attach(&ctx);
         let mut app = App::offline(backend);
-        Self { gpu: Some(gpu), cpu: None, ctx, app, scale, start: Instant::now(), release: None, pace: Duration::from_millis(16), size: vec2(1280.0, 820.0) }
+        Self { gpu: Some(gpu), cpu: None, ctx, app, scale, start: Instant::now(), stepped: None, release: None, pace: Duration::from_millis(16), size: vec2(1280.0, 820.0) }
     }
 
     /// A run painted on the CPU: no GPU, no 3D view.
@@ -4475,16 +4489,17 @@ impl<'a> Run<'a> {
         backend.attach(&ctx);
         let mut app = App::offline(backend);
         let painter = orbiters_ui::software::Software::new((1280.0 * scale).round() as u32, (820.0 * scale).round() as u32);
-        Run { gpu: None, cpu: Some(painter), ctx, app, scale, start: Instant::now(), release: None, pace: Duration::from_millis(16), size: vec2(1280.0, 820.0) }
+        Run { gpu: None, cpu: Some(painter), ctx, app, scale, start: Instant::now(), stepped: None, release: None, pace: Duration::from_millis(16), size: vec2(1280.0, 820.0) }
     }
 
     fn time(&self) -> f64 {
-        self.start.elapsed().as_secs_f64()
+        self.stepped.unwrap_or_else(|| self.start.elapsed().as_secs_f64())
     }
 
     /// One frame with `events` (and the release of last frame's press); its picture when `capture`.
     fn frame(&mut self, mut events: Vec<Event>, capture: bool) -> anyhow::Result<Option<egui::ColorImage>> {
         let t = self.time();
+        self.stepped = self.stepped.map(|t| t + 1.0 / 60.0);
         let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)), time: Some(t), ..Default::default() };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(self.scale), focused: Some(true), ..Default::default() });
         if let Some(p) = self.release.take() {

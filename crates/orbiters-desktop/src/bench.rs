@@ -653,6 +653,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut size = [1280.0f32, 820.0];
     let mut frames = 60usize;
     let mut warmup = 15usize;
+    // Explore groups alone, 2,500 made-up groups: its 2D graph dragged, its 3D one turned, and that one still (batch 1233).
+    let mut groups = false;
     let mut optimized = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -671,6 +673,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--frames" => frames = it.next().context("--frames <n>")?.parse()?,
             "--warmup" => warmup = it.next().context("--warmup <n>")?.parse()?,
             "--optimized" => optimized = true,
+            "--groups" => groups = true,
             other => anyhow::bail!("unknown option {other}"),
         }
     }
@@ -750,6 +753,12 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         ("settings-static-blur", Page::Settings, Background::None, false, true),
     ];
 
+    let cases = if groups {
+        &[("groups-2d-drag", Page::Home, Background::None, false, false), ("groups-3d-turn", Page::Home, Background::None, false, false), ("groups-3d-still", Page::Home, Background::None, false, false)]
+    } else {
+        cases
+    };
+
     let mut all_means = Vec::with_capacity(cases.len());
     let mut all_cpu_means = Vec::with_capacity(cases.len());
     let mut all_tess_means = Vec::with_capacity(cases.len());
@@ -767,8 +776,11 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
         }
         let sessions = controller::list_sessions(&settings.sessions_dir);
         let ctl = Controller::new(settings.clone());
-        let snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);
-        ctl.set_snapshot(snapshot);
+        let mut snapshot = crate::screenshot::idle_snapshot(&settings, &sessions);
+        if groups {
+            snapshot = crate::screenshot::b1233_groups_3d::signed_in(&snapshot);
+        }
+        ctl.set_snapshot(snapshot.clone());
         let backend: Ctl = Arc::new(Local::new(ctl));
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
@@ -784,6 +796,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             },
         });
         app.set_page(page, 0.0);
+        if groups {
+            crate::screenshot::b1233_groups_3d::open(&ctx, &mut app, &snapshot, name != "groups-2d-drag", orbiters_core::group_explore::View::Friends, false);
+        }
 
         let mut total_ms = Vec::with_capacity(frames);
         let mut cpu_ms = Vec::with_capacity(frames);
@@ -800,6 +815,15 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
                 ..Default::default()
             };
             raw.viewports.entry(ViewportId::ROOT).or_default().focused = Some(true);
+            if groups && name != "groups-3d-still" {
+                // A drag round and round the graph's middle.
+                let a = t as f32 * 1.2;
+                let at = pos2(760.0, 500.0) + vec2(160.0 * a.cos(), 60.0 * (2.0 * a).sin());
+                raw.events.push(Event::PointerMoved(at));
+                if step == 1 {
+                    raw.events.push(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+                }
+            }
             if do_scroll || (pre_scroll && step < 8) {
                 let delta = if pre_scroll {
                     -60.0

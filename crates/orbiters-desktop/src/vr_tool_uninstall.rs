@@ -6,6 +6,9 @@ use orbiters_core::tool_origin::{self as from, Listed};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// VRCVideoCacher's number on Steam's store.
+pub const CACHER: u32 = 4_296_960;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// Our copy runs and could not be closed: nothing was removed.

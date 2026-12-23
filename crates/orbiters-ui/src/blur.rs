@@ -59,6 +59,34 @@ pub fn mask(layer: &Layer, y: f32) -> f32 {
 /// The renderer that holds the textures the shapes use: the window's, or an offscreen one.
 pub type Textures = Arc<egui::mutex::RwLock<egui_wgpu::Renderer>>;
 
+/// What a texture of the window's renderer is made of, for a renderer of our own to draw it too.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Source {
+    /// egui's: another picture is another texture.
+    Egui(wgpu::Texture),
+    /// The app's own (a 3D view): drawn into again without a word.
+    Native(wgpu::TextureView),
+}
+
+impl Source {
+    pub(crate) fn view(&self) -> wgpu::TextureView {
+        match self {
+            Self::Egui(t) => t.create_view(&wgpu::TextureViewDescriptor::default()),
+            Self::Native(v) => v.clone(),
+        }
+    }
+}
+
+/// The texture `id` of `renderer`.
+pub(crate) fn source(renderer: &egui_wgpu::Renderer, id: &TextureId) -> Option<(Source, TextureOptions)> {
+    let t = renderer.texture(id)?;
+    match (&t.texture, t.options, &t.native) {
+        (Some(texture), Some(o), _) => Some((Source::Egui(texture.clone()), o)),
+        (_, _, Some((view, o))) => Some((Source::Native(view.clone()), *o)),
+        _ => None,
+    }
+}
+
 /// The index the next shape of `ui`'s layer gets: where the content to blur starts.
 pub fn next_shape(ui: &Ui) -> ShapeIdx {
     ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx())
@@ -95,7 +123,8 @@ pub fn tint(ui: &Ui, top: f32, columns: &[Tinted]) {
         let i = row * n + col;
         mesh.indices.extend([i, i + 1, i + n, i + n, i + 1, i + n + 1]);
     }
-    ui.painter().add(Shape::mesh(mesh));
+    let (left, right) = (columns[0].x, columns[columns.len() - 1].x);
+    beyond(ui, Rect::from_x_y_ranges(left..=right, top..=top)).add(Shape::mesh(mesh));
 }
 
 /// Takes the shapes `from..` of `ui`'s layer out of `band` (their clip ends at its bottom edge) and paints what they
@@ -212,8 +241,10 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
                     b.shows_shape == Some(shape_fp)
                         && b.requested_size == size
                         && b.targets.is_some()
-                        && tex_ids.iter().all(|tid| match (b.mirrored.get(tid), renderer.texture(tid).and_then(|t| t.texture.as_ref())) {
-                            (Some((mirrored, _)), Some(cur)) => mirrored == cur,
+                        && tex_ids.iter().all(|tid| match (b.mirrored.get(tid), source(&renderer, tid)) {
+                            // (One of the app's own may show something else by now.)
+                            (_, Some((Source::Native(_), _))) => false,
+                            (Some((mirrored, _)), Some((cur, _))) => *mirrored == cur,
                             (None, None) => true,
                             _ => false,
                         })
@@ -231,7 +262,7 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
                     cached: true,
                     pass,
                 };
-                ui.painter().add(egui_wgpu::Callback::new_paint_callback(band, callback));
+                beyond(ui, band).add(egui_wgpu::Callback::new_paint_callback(band, callback));
                 return;
             }
         }
@@ -249,7 +280,7 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
             }
         });
         let primitives = ctx.tessellate(copies, ppp);
-        let mut used: Vec<(TextureId, wgpu::Texture, TextureOptions)> = Vec::new();
+        let mut used: Vec<(TextureId, Source, TextureOptions)> = Vec::new();
         {
             let renderer = textures.read();
             for p in &primitives {
@@ -257,8 +288,8 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
                     if used.iter().any(|(id, _, _)| *id == m.texture_id) {
                         continue;
                     }
-                    if let Some(egui_wgpu::Texture { texture: Some(t), options: Some(o), .. }) = renderer.texture(&m.texture_id) {
-                        used.push((m.texture_id, t.clone(), *o));
+                    if let Some((t, o)) = source(&renderer, &m.texture_id) {
+                        used.push((m.texture_id, t, o));
                     }
                 }
             }
@@ -292,8 +323,17 @@ fn blurred(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect, siz
             cached: false,
             pass,
         };
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(band, callback));
+        beyond(ui, band).add(egui_wgpu::Callback::new_paint_callback(band, callback));
     });
+}
+
+/// `ui`'s painter, also over what `band` reaches of the left of it.
+fn beyond(ui: &Ui, band: Rect) -> egui::Painter {
+    let clip = ui.clip_rect();
+    let mut painter = ui.painter().clone();
+    // (`with_clip_rect` only ever makes it smaller.)
+    painter.set_clip_rect(clip.with_min_x(clip.left().min(band.left())));
+    painter
 }
 
 fn push_tex_id(tex_ids: &mut Vec<TextureId>, tid: TextureId) {
@@ -672,7 +712,7 @@ const FORGET_AFTER: u64 = 4;
 struct Band {
     renderer: egui_wgpu::Renderer,
     /// The window renderer's textures as this renderer knows them.
-    mirrored: HashMap<TextureId, (wgpu::Texture, TextureId)>,
+    mirrored: HashMap<TextureId, (Source, TextureId)>,
     /// One per pass with numbers of its own ([`PASSES`]).
     uniforms: Vec<wgpu::Buffer>,
     /// Last uniform parameters uploaded to `uniforms`, to skip redundant `queue.write_buffer` calls during scroll.
@@ -847,7 +887,7 @@ impl Band {
 
     /// Knows exactly this frame's textures (a texture the window renderer replaced is registered again); true when
     /// that changed anything.
-    fn mirror(&mut self, device: &wgpu::Device, textures: &[(TextureId, wgpu::Texture, TextureOptions)]) -> bool {
+    fn mirror(&mut self, device: &wgpu::Device, textures: &[(TextureId, Source, TextureOptions)]) -> bool {
         if self.mirrored.len() == textures.len()
             && textures.iter().all(|(id, t, _)| self.mirrored.get(id).is_some_and(|(m, _)| m == t))
         {
@@ -865,7 +905,7 @@ impl Band {
             if self.mirrored.contains_key(id) {
                 continue;
             }
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let view = texture.view();
             let mine = self.renderer.register_native_texture_with_sampler_options(device, &view, sampler(*options));
             self.mirrored.insert(*id, (texture.clone(), mine));
             changed = true;
@@ -982,7 +1022,7 @@ struct BlurCallback {
     /// The copies, tessellated in band coordinates (empty when `cached` is true); taken mutably in `prepare` to avoid
     /// deep-cloning every `egui::Mesh` just to rewrite `texture_id`.
     primitives: egui::mutex::Mutex<Vec<ClippedPrimitive>>,
-    textures: Vec<(TextureId, wgpu::Texture, TextureOptions)>,
+    textures: Vec<(TextureId, Source, TextureOptions)>,
     /// The band in pixels.
     size: [u32; 2],
     ppp: f32,
@@ -1058,7 +1098,8 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
         let ppp = self.ppp * k;
         let textures_changed = band.mirror(device, &self.textures);
         band.resize(device, res, size);
-        if !textures_changed && band.shows == Some(self.fingerprint) && band.targets.is_some() {
+        let redrawn = self.textures.iter().any(|(_, t, _)| matches!(t, Source::Native(_)));
+        if !textures_changed && !redrawn && band.shows == Some(self.fingerprint) && band.targets.is_some() {
             // Nothing under the band changed: last frame's blur is still right.
             band.shows_shape = self.shape_fingerprint;
             res.bands.insert(self.id, band);

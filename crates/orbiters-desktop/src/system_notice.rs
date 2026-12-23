@@ -403,6 +403,13 @@ pub mod mac {
     }
 }
 
+/// Whether this run names the app in the person's registry: their own app alone. A capture of the interface, a sandboxed app or a
+/// test keeps its icon in a folder that goes with it, and the person's notifications would point there (batch 1234).
+#[cfg(windows)]
+fn registers() -> bool {
+    !crate::children::sandboxed()
+}
+
 #[cfg(all(windows, not(test)))]
 mod win {
     use super::APP_ID;
@@ -415,6 +422,9 @@ mod win {
     fn register() {
         static DONE: std::sync::Once = std::sync::Once::new();
         DONE.call_once(|| {
+            if !super::registers() {
+                return;
+            }
             let icon = icon_file();
             let key = format!(r"Software\Classes\AppUserModelId\{APP_ID}");
             let mut hkey = HKEY::default();
@@ -463,6 +473,14 @@ mod win {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run in folders of its own (a test's here, given as the screenshot tool's are) leaves the person's registry alone.
+    #[cfg(windows)]
+    #[test]
+    fn a_run_in_its_own_folders_names_no_app_in_the_registry() {
+        assert!(orbiters_core::paths::roots().is_some(), "folders of its own (precondition)");
+        assert!(!registers());
+    }
 
     #[test]
     fn a_toast_says_its_words_as_text_only() {

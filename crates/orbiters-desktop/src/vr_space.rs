@@ -79,10 +79,6 @@ impl Stuck {
     }
 }
 
-/// Whether "Keep them lined up" is offered. Finding the tracker on the headset held in simulation and not in SteamVR with
-/// emulated devices (batch 1233): it is off, setting included, until it did.
-pub const KEEPS: bool = false;
-
 /// What became of asking for N4N0's bindings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,7 +204,7 @@ impl SpaceStatus {
                 View { main: again, other: undo, follow: true, ..plain(title, &line, art) }
             }
         };
-        Some(View { follow: view.follow && KEEPS, ..view })
+        Some(view)
     }
 
     /// Something is being measured: the picture moves.
@@ -449,13 +445,6 @@ mod tests {
             assert_eq!(view.art == Art::BareHeadset, view.title == tr("Fix a tracker to your headset"));
             // And can be measured again as it is, without taking it off first.
             assert_eq!(view.main.map(|m| m.0), Some(Ask::Calibrate));
-        }
-    }
-
-    #[test]
-    fn what_is_not_proven_is_not_offered() {
-        for state in [Calibration::Ready, Calibration::Lined { within_mm: 3 }] {
-            assert_eq!(at(state).view().unwrap().follow, KEEPS);
         }
     }
 

@@ -135,7 +135,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     }
 }
 
-fn signed_in(base: &Snapshot) -> Snapshot {
+pub(super) fn signed_in(base: &Snapshot) -> Snapshot {
     let mut s = base.clone();
     s.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };
     s.vrchat_login = Status { allowed: true, user: Some(User { id: ME.into(), display_name: "Desktop Tester".into(), ..Default::default() }), ..Default::default() };

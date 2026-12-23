@@ -247,10 +247,28 @@ const UNDER_TOP_PAST: f32 = 20.0;
 /// both have one while a card flies open): each keeps its own GPU targets.
 pub fn under_top(ui: &Ui, cx: &Cx, name: &'static str, from: egui::layers::ShapeIdx, bottom: f32, scrolled: f32) {
     let page = ui.max_rect();
-    let end = under_top_in(ui, cx, name, from, page.x_range(), 0.0, bottom, scrolled, 0.0, 0.0);
+    let end = under_top_in(ui, cx, name, from, page.x_range(), HEAD_SPILL, bottom, scrolled, 0.0, 0.0);
     if cx.gpu.is_some() {
-        blur::tint(ui, page.top(), &[page.left(), page.right()].map(|x| blur::Tinted { x, bottom: end, strength: 1.0 }));
+        let mut columns = head_edge(page.left(), end);
+        columns.push(blur::Tinted { x: page.right(), bottom: end, strength: 1.0 });
+        blur::tint(ui, page.top(), &columns);
     }
+}
+
+/// How far left of the page the light of what passes under its head still shows (the widest blur is 32 points).
+pub const HEAD_SPILL: f32 = 80.0;
+
+/// The left end of a head's darkening, whose band ends at `bottom`: it fades out beside the navigation, from the page's
+/// margin to well left of it, where one that stopped with the page stood as a line over a bright background (batch 1234).
+pub fn head_edge(left: f32, bottom: f32) -> Vec<blur::Tinted> {
+    const STEPS: usize = 12;
+    let (from, to) = (left - HEAD_SPILL, left + 32.0);
+    (0..=STEPS)
+        .map(|i| {
+            let k = i as f32 / STEPS as f32;
+            blur::Tinted { x: from + (to - from) * k, bottom, strength: k * k * (3.0 - 2.0 * k) }
+        })
+        .collect()
 }
 
 /// [`under_top`] across `column` of the page only, and without the band's darkening ([`blur::tint`], the caller's: it goes

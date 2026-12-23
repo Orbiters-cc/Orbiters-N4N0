@@ -2,7 +2,6 @@
 //! they are written and says where the faces are, a line a frame (its own process: the app itself carries no detector).
 
 use super::around::Look;
-use std::io::BufRead as _;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
@@ -39,7 +38,7 @@ impl Watch {
         std::thread::Builder::new()
             .name("face-finder".into())
             .spawn(move || {
-                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                for line in crate::worker::records(out, "face finder") { // i18n: not shown (the log)
                     if serde_json::from_str(&line).is_ok_and(|look| tell.send(look).is_err()) {
                         return;
                     }

@@ -907,4 +907,65 @@ mod hint_tests {
         assert_eq!(fitting_parts(hint, |s| s.chars().count() <= 20), "Glisser : déplacer");
         assert_eq!(fitting_parts(hint, |_| false), "Glisser : déplacer");
     }
+
+    /// Batch 1234: on VRChat's card the picture is still the live one: dragged, zoomed and its focus dot moved by the whole
+    /// picture's measure where the card shows it, untouched from the card's words; the picture alone takes the same height.
+    #[test]
+    fn the_picture_is_handled_on_vrchats_card() {
+        use super::{show_stage_and_framing, vrc_card, CanvasState, FOCUS_POINT};
+        use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Rect};
+        const BODY: f32 = 620.0;
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut state = orbiters_projects::photoshoot::StateDto { zoom: 1.0, ..Default::default() };
+        let mut canvas = CanvasState::default();
+        let mut time = 0.0;
+        let mut frame = |state: &mut orbiters_projects::photoshoot::StateDto, canvas: &mut CanvasState, events: Vec<Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(506.0, BODY))), events, ..Default::default() };
+            let mut said = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                let at = ui.max_rect().min;
+                let tex = ui.ctx().load_texture("t", egui::ColorImage::filled([12, 9], egui::Color32::RED), Default::default());
+                let act = show_stage_and_framing(ui, state, canvas, Some(&tex), None, &vrc_card::About::default(), [1.0, 1.0], 1.0, None, false, false, BODY);
+                said = Some((at, act));
+            });
+            out.textures_delta.clear();
+            said.unwrap()
+        };
+        let (at, act) = frame(&mut state, &mut canvas, vec![]);
+        let stage = Rect::from_min_size(at, vec2(506.0 - 2.0 * at.x, 350.0));
+        let card = vrc_card::places(stage);
+        assert!((act.stage.unwrap() - card.picture.size()).length() < 0.5, "asked at the size it is shown: {:?}", act.stage);
+        let mut drag = |state: &mut _, canvas: &mut _, from: Pos2, by: egui::Vec2| {
+            let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            frame(state, canvas, vec![Event::PointerMoved(from)]);
+            frame(state, canvas, vec![press(from, true)]);
+            frame(state, canvas, vec![Event::PointerMoved(from + by * 0.5)]);
+            frame(state, canvas, vec![Event::PointerMoved(from + by)]);
+            frame(state, canvas, vec![press(from + by, false)]);
+        };
+        drag(&mut state, &mut canvas, card.media.center(), vec2(card.picture.width() * 0.2, 0.0));
+        assert!((state.placement[0] - 0.2).abs() < 0.01, "a fifth of the picture: {:?}", state.placement);
+        let kept = state.placement;
+        drag(&mut state, &mut canvas, card.media.center_bottom() + vec2(0.0, 40.0), vec2(30.0, 0.0));
+        assert_eq!(state.placement, kept, "the name is not the picture");
+
+        // The focus dot follows the pointer, and stays in the part the card shows.
+        canvas.effects_tab = true;
+        state.effects.depth_of_field.on = true;
+        state.effects.lens = Some(orbiters_projects::photoshoot::LensDto { focus: FOCUS_POINT, point: [0.5, 0.5], ..Default::default() });
+        drag(&mut state, &mut canvas, card.media.center(), vec2(card.picture.width() * 0.1, 0.0));
+        let point = state.effects.lens.as_ref().unwrap().point;
+        assert!((point[0] - 0.6).abs() < 0.01 && (point[1] - 0.5).abs() < 0.01, "{point:?}");
+        drag(&mut state, &mut canvas, card.picture.min + vec2(point[0], point[1]) * card.picture.size(), vec2(0.0, 400.0));
+        let low = state.effects.lens.as_ref().unwrap().point[1];
+        assert!(low < 0.89 && low > 0.8, "still in sight: {low}");
+        assert_eq!(state.placement, kept, "the dot, not the camera");
+
+        // Alone, the picture is whole, larger and as high as the card's stage.
+        canvas.plain = true;
+        let (_, act) = frame(&mut state, &mut canvas, vec![]);
+        assert!((act.stage.unwrap().y - stage.height()).abs() < 0.5, "{:?}", act.stage);
+    }
 }

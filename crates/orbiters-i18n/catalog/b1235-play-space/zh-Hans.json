@@ -96,5 +96,7 @@
   "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "关闭它，立即移除其校正，并在 SteamVR 启动时保持停用",
   "Everything about it is as it was before you disabled it": "一切恢复到停用之前的状态",
   "Next: {tracker}.": "下一个：{tracker}。",
-  "Next: {tracker}. Then: {trackers}.": "下一个：{tracker}。然后：{trackers}。"
+  "Next: {tracker}. Then: {trackers}.": "下一个：{tracker}。然后：{trackers}。",
+  "First: {tracker}.": "先：{tracker}。",
+  "First: {tracker}. Then: {trackers}.": "先：{tracker}。然后：{trackers}。"
 }

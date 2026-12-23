@@ -96,5 +96,7 @@
   "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "終了して補正をすぐに外し、SteamVRの起動時もオフのままにします",
   "Everything about it is as it was before you disabled it": "無効にする前の状態に戻ります",
   "Next: {tracker}.": "次：{tracker}。",
-  "Next: {tracker}. Then: {trackers}.": "次：{tracker}。その後：{trackers}。"
+  "Next: {tracker}. Then: {trackers}.": "次：{tracker}。その後：{trackers}。",
+  "First: {tracker}.": "最初：{tracker}。",
+  "First: {tracker}. Then: {trackers}.": "最初：{tracker}。その後：{trackers}。"
 }

@@ -96,5 +96,7 @@
   "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "Le ferme, retire sa correction maintenant et le garde désactivé au démarrage de SteamVR",
   "Everything about it is as it was before you disabled it": "Tout redevient comme avant la désactivation",
   "Next: {tracker}.": "Ensuite : {tracker}.",
-  "Next: {tracker}. Then: {trackers}.": "Ensuite : {tracker}. Puis : {trackers}."
+  "Next: {tracker}. Then: {trackers}.": "Ensuite : {tracker}. Puis : {trackers}.",
+  "First: {tracker}.": "D'abord : {tracker}.",
+  "First: {tracker}. Then: {trackers}.": "D'abord : {tracker}. Puis : {trackers}."
 }

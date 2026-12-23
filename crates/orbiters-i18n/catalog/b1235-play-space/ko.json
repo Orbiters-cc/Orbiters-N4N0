@@ -96,5 +96,7 @@
   "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "종료하고 보정을 바로 없애며, SteamVR를 시작해도 꺼진 채로 둬요",
   "Everything about it is as it was before you disabled it": "끄기 전 상태 그대로 돌아가요",
   "Next: {tracker}.": "다음: {tracker}.",
-  "Next: {tracker}. Then: {trackers}.": "다음: {tracker}. 그다음: {trackers}."
+  "Next: {tracker}. Then: {trackers}.": "다음: {tracker}. 그다음: {trackers}.",
+  "First: {tracker}.": "먼저: {tracker}.",
+  "First: {tracker}. Then: {trackers}.": "먼저: {tracker}. 그다음: {trackers}."
 }

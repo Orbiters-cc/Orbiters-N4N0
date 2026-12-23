@@ -84,9 +84,12 @@ impl Shaking {
         let named = self.trackers.iter().any(|(role, _)| tracker_name(role) != tr("Tracker"));
         let left: Vec<&str> = self.trackers.iter().filter(|(_, done)| !done && named).map(|(role, _)| tracker_name(role)).collect();
         let (tracker, then) = left.split_first()?;
-        Some(match then.is_empty() {
-            true => orbiters_i18n::tr!("Next: {tracker}.", tracker = tracker),
-            false => orbiters_i18n::tr!("Next: {tracker}. Then: {trackers}.", tracker = tracker, trackers = then.join(", ")),
+        let trackers = then.join(", ");
+        Some(match (self.taken(), then.is_empty()) {
+            (0, true) => orbiters_i18n::tr!("First: {tracker}.", tracker = tracker),
+            (0, false) => orbiters_i18n::tr!("First: {tracker}. Then: {trackers}.", tracker = tracker, trackers = trackers),
+            (_, true) => orbiters_i18n::tr!("Next: {tracker}.", tracker = tracker),
+            (_, false) => orbiters_i18n::tr!("Next: {tracker}. Then: {trackers}.", tracker = tracker, trackers = trackers),
         })
     }
 

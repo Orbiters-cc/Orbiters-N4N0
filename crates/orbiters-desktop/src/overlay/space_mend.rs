@@ -93,8 +93,8 @@ impl SpaceMend {
 
     /// As everyone saw it before the last correction; not where someone has moved the room since.
     /// The move that was taken back, if it was.
-    /// `dragged`: where the space drag has the room since, if it has.
-    pub fn undo(&mut self, play: &mut dyn PlaySpace, dragged: Option<Matrix34>) -> Option<Matrix34> {
+    /// `dragged`: where the space drag has the room since, if it has. `own`: where it was before anything of ours, if that is known.
+    pub fn undo(&mut self, play: &mut dyn PlaySpace, dragged: Option<Matrix34>, own: Option<Matrix34>) -> Option<Matrix34> {
         let live = play.live_standing()?;
         let [was, ours, by] = self.done.take()?;
         self.lately.clear();
@@ -102,7 +102,17 @@ impl SpaceMend {
             dragged.filter(|at| same_place(at, &live))?;
             play.revert();
             let from = setup(play, &live).at_live(&live);
-            play.write(&Setup { standing: compose(&inverse(&by), &live), ..from });
+            let back = inverse(&by);
+            play.write(&Setup { standing: compose(&back, &live), seated: from.seated.map(|seated| compose(&back, &seated)), ..from });
+            play.show();
+            return Some(by);
+        }
+        // From one preview to the other: hidden in between, SteamVR would show neither.
+        if own.is_some_and(|own| !same_place(&own, &was)) {
+            play.revert();
+            let from = setup(play, &live).at_live(&live);
+            let back = inverse(&by);
+            play.write(&Setup { standing: was, seated: from.seated.map(|seated| compose(&back, &seated)), ..from });
             play.show();
             return Some(by);
         }
@@ -210,7 +220,7 @@ mod tests {
         assert!(same_place(&before, &seen(&room, &after_jump)));
         assert_eq!(room.live().bounds, walls, "the walls around the person too");
         let saved = room.saved.standing;
-        mend.undo(&mut room, None);
+        mend.undo(&mut room, None, None);
         assert!(same_place(&room.live().standing, &saved) && room.preview.is_none(), "nothing of it stays");
     }
 
@@ -235,7 +245,7 @@ mod tests {
         assert!(mend.jumped(&mut room, &place(0.5, [1.0, 0.0, 0.0]), now));
         let theirs = Setup { standing: matrix(&place(0.0, [3.0, 0.0, 0.0])), ..room.saved.clone() };
         room.preview = Some(theirs.clone());
-        assert!(mend.undo(&mut room, None).is_none());
+        assert!(mend.undo(&mut room, None, None).is_none());
         assert!(same_place(&room.live().standing, &theirs.standing));
     }
 }

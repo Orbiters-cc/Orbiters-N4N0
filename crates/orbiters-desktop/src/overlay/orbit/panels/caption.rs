@@ -36,13 +36,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
     let (a, b): (String, String) = match action {
         // Said above.
         Action::Settings => return None,
-        Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) => return None,
+        Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) | Action::CameraDrag => return None,
         Action::ShareTo(_) => (tr(share_sheet::SHARE_TO).into(), tr(share_sheet::SHARE_TO_WHY).into()),
         Action::SharePublic(_) => (tr(share_sheet::SHARE_PUBLICLY).into(), tr(share_sheet::SHARE_PUBLICLY_WHY).into()),
         Action::ShareWaitCancel(..) => (tr(share_sheet::CANCEL).into(), tr("It waits for its 3D view: press to call it off, nothing is sent.").into()),
         // Its question says it already.
         Action::ShareHere(_) | Action::ShareHereYes(_) | Action::ShareHereClose(_) => return share_here::caption(action, facts.share_here.as_ref()),
         Action::ShareSee(_) => (tr(share_sheet::SEE).into(), tr(share_sheet::SEE_WHY).into()),
+        Action::ShareMake(_, make) => (tr(share_sheet::make_words(make)).into(), tr(share_sheet::make_why(make)).into()),
         Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareHereNo | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry => return None,
         Action::Peek => (tr("Hide Orbiters").into(), tr("Reach VRChat's own menus. Nothing here closes.").into()),
         Action::Worlds => (tr("Worlds in 3D").into(), tr("Search any world. See the ones captured in 3D.").into()),
@@ -248,6 +249,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 TileAct::Small => tr("Shows it small before you: grip it to take it, its hand's stick zooms."),
                 TileAct::Share => tr("Choose friends who see this 3D picture."),
                 TileAct::Hide => tr("The 3D picture showing goes."),
+                TileAct::Make(make) => return Some((format!("{} · {}", tr(share_sheet::make_words(make)), title), tr(share_sheet::make_why(make)).into())),
             };
             (format!("{} · {}", tile_act_words(act), title), says.into())
         }
@@ -259,7 +261,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 RecentKind::Capture if facts.desktop => tr("Press to see it in 3D, here on the sheet."),
                 RecentKind::Capture => tr("Press to see it in 3D around you."),
                 RecentKind::NoView if facts.desktop && making(facts, n).is_some() => tr("Its 3D is being made. Press to see how far it is."),
-                RecentKind::NoView => tr("It has no 3D yet. The Orbiters window can make it."),
+                RecentKind::NoView if facts.desktop => tr("It has no 3D yet. The Orbiters window can make it."),
+                RecentKind::NoView if making(facts, n).is_some() => tr("Its 3D is being made. The buttons on it change when, or stop it."),
+                RecentKind::NoView => tr("It has no 3D yet. The buttons on it make it."),
                 RecentKind::Picture => tr("Press to see it large."),
                 RecentKind::Video => tr("Press to play it here."),
             };

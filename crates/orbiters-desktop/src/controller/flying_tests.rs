@@ -1,6 +1,7 @@
 use super::super::burst::POSE;
 use super::*;
 use crate::state::CaptureState;
+use orbiters_core::osc::OscEvent;
 use orbiters_core::settings::{Photo3dLength, PictureMode, Settings};
 use std::io::{Read, Write};
 use std::net::UdpSocket;
@@ -218,7 +219,11 @@ fn a_3d_picture_leaves_the_camera_as_it_found_it() {
 #[test]
 fn a_pose_during_a_flight_is_said_to_be_the_lens_s() {
     let (ctl, _socket) = vrchat(Some(false));
-    let pose = |x: f32| said(&ctl, POSE, [x, 1.6, 2.0, 0.0, 90.0, 0.0].map(OscValue::Float).to_vec());
+    // As the receiver hands it over: the overlay's copy of the panel is told there.
+    let pose = |x: f32| {
+        let values = [x, 1.6, 2.0, 0.0, 90.0, 0.0].map(OscValue::Float).to_vec();
+        ctl.on_osc_events(&mut vec![OscEvent::Values { address: POSE.into(), values }], orbiters_core::clock::now_ns(), "");
+    };
     pose(1.1);
     assert!(!ctl.view().vrchat_camera_flying, "in the hand");
     let flown = ctl.flight_begins(7);

@@ -1,0 +1,21 @@
+{
+  "Grab to drag": "抓住拖动",
+  "Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.": "对准它按住扳机或握把并移动手：所有工具会一起移动。会为这个虚拟形象保存。",
+  "Make its 3D now": "现在制作 3D",
+  "Your game may lose some FPS": "游戏可能会掉一些帧",
+  "It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.": "它使用游戏没有用到的显卡性能，以及几 GB 显存。如果游戏一分钟内没有留出任何余量，就会等你退出 VR。",
+  "When I leave VR": "退出 VR 后",
+  "Costs your game nothing": "不影响你的游戏",
+  "It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.": "你退出 VR 后，或摘下头显满一分钟后开始。在那之前不影响你的游戏。",
+  "Stop making its 3D": "停止制作 3D",
+  "Its 3D is not made. The recording stays: you can start again.": "不会制作它的 3D。录制内容仍会保留：你可以重新开始。",
+  "Make 3D": "制作 3D",
+  "After VR": "VR 之后",
+  "Its 3D is being made. The buttons on it change when, or stop it.": "正在制作它的 3D。上面的按钮可以更改时间或停止。",
+  "It has no 3D yet. The buttons on it make it.": "它还没有 3D。上面的按钮可以制作。",
+  "3D at {percent}%, goes on after VR": "3D 已完成 {percent}%，VR 之后继续",
+  "3D once you leave VR": "退出 VR 后制作 3D",
+  "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "这个 3D 视图会在你退出 VR 后制作：到时，或摘下头显满一分钟后，从中断处继续。",
+  "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "你选择了退出 VR 后制作。到时，或摘下头显满一分钟后继续。",
+  "continues once you leave VR": "退出 VR 后继续"
+}

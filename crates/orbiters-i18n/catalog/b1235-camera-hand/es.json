@@ -1,0 +1,21 @@
+{
+  "Grab to drag": "Arrastrar",
+  "Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.": "Mantén el gatillo o el agarre sobre él y mueve la mano: todas estas herramientas van con ella. Se guarda para este avatar.",
+  "Make its 3D now": "Hacer su 3D ahora",
+  "Your game may lose some FPS": "Tu juego puede perder FPS",
+  "It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.": "Usa lo que tu juego deja libre de la tarjeta gráfica y unos GB de su memoria. Si tu juego no deja nada durante un minuto, espera a que salgas de la VR.",
+  "When I leave VR": "Cuando salga de la VR",
+  "Costs your game nothing": "No le cuesta nada a tu juego",
+  "It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.": "Empieza cuando sales de la VR, o cuando el visor lleva un minuto quitado. Hasta entonces no le cuesta nada a tu juego.",
+  "Stop making its 3D": "Dejar de hacer su 3D",
+  "Its 3D is not made. The recording stays: you can start again.": "Su 3D no se hace. La grabación se queda: puedes empezar otra vez.",
+  "Make 3D": "Hacer 3D",
+  "After VR": "Tras la VR",
+  "Its 3D is being made. The buttons on it change when, or stop it.": "Su 3D se está haciendo. Los botones encima cambian el momento o la detienen.",
+  "It has no 3D yet. The buttons on it make it.": "Todavía no tiene 3D. Los botones encima la hacen.",
+  "3D at {percent}%, goes on after VR": "3D al {percent} %, sigue tras la VR",
+  "3D once you leave VR": "3D cuando salgas de la VR",
+  "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "Esta vista 3D se hace cuando sales de la VR: sigue entonces desde donde estaba, o cuando el visor lleva un minuto quitado.",
+  "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "Elegiste hacerla al salir de la VR. Sigue entonces, o cuando el visor lleva un minuto quitado.",
+  "continues once you leave VR": "sigue cuando salgas de la VR"
+}

@@ -8,7 +8,7 @@
 
 use super::camera_reckon::{facing, then, undone};
 use super::camera_reposition::{area_for, on_panel, project};
-use super::camera_track::{glyph_pairs, GlyphPair, Mirror, PANEL_CHEVRON, PANEL_SIZE, PANEL_X};
+use super::camera_track::{glyph_pairs, GlyphPair, Mirror, PANEL_SIZE};
 use orbiters_openvr::Matrix34;
 use std::time::{Duration, Instant};
 
@@ -20,6 +20,11 @@ const MOST_MOVED_M: f32 = 0.20;
 /// width are known within about 2°, 2 %).
 const RMS_PX: f32 = 1.5;
 const RMS_SHARE: f32 = 0.02;
+/// Where the middles of the X and of the chevron are, in the panel's units from the middle of its picture, y down, and how far before it (towards the
+/// eyes): measured on eight of VRChat's own pictures (`where_the_glyphs_lie_on_the_panel`). `camera_track`'s flat places only seed its search:
+/// they put the panel 20 to 30 mm off here.
+const X_AT: [f32; 3] = [-178.8, -89.5, -0.4];
+const CHEVRON_AT: [f32; 3] = [-0.4, 105.0, 1.1];
 /// How much of what else is always on the panel both eyes together must show round the two (`camera_track`'s support, four at most an eye).
 const SUPPORT: usize = 2;
 /// Two readings this near are the same place (metres).
@@ -103,6 +108,12 @@ fn normal(rows: &[([f32; 3], f32)]) -> Option<[f32; 3]> {
     })
 }
 
+/// A glyph of the panel in the room.
+fn glyph(frame: &Matrix34, unit: f32, at: [f32; 3]) -> [f32; 3] {
+    let flat = on_panel(frame, unit, [at[0], at[1]]);
+    std::array::from_fn(|i| flat[i] + frame.m[i][2] * at[2] * unit)
+}
+
 /// The place that puts the X and the chevron where both eyes see them (`seen`: each eye's, whole-eye pixels), and what they miss it by.
 fn solve(seen: [&GlyphPair; 2], eyes: &[Matrix34; 2], mirrors: &[Mirror; 2], whole: [[f32; 2]; 2], expected: &Expected) -> Option<(Matrix34, f32)> {
     let inverse = [undone(&eyes[0]), undone(&eyes[1])];
@@ -111,10 +122,10 @@ fn solve(seen: [&GlyphPair; 2], eyes: &[Matrix34; 2], mirrors: &[Mirror; 2], who
     for _ in 0..4 {
         let mut rows = Vec::with_capacity(8);
         for k in 0..2 {
-            for (at, on) in [(seen[k].x, PANEL_X), (seen[k].chevron, PANEL_CHEVRON)] {
+            for (at, on) in [(seen[k].x, X_AT), (seen[k].chevron, CHEVRON_AT)] {
                 let t = mirrors[k].tangent(at[0] / whole[k][0], at[1] / whole[k][1]);
                 let i = &inverse[k].m;
-                let r = on_panel(&frame, expected.unit, on);
+                let r = glyph(&frame, expected.unit, on);
                 let arm: [f32; 3] = std::array::from_fn(|c| r[c] - frame.m[c][3]);
                 // v = I(p + arm): v.x + t.x v.z = 0 and v.y - t.y v.z = 0 (the picture's y runs down).
                 for (axis, s) in [(0, t[0]), (1, -t[1])] {
@@ -128,8 +139,8 @@ fn solve(seen: [&GlyphPair; 2], eyes: &[Matrix34; 2], mirrors: &[Mirror; 2], who
     }
     let mut sum = 0.0;
     for k in 0..2 {
-        for (at, on) in [(seen[k].x, PANEL_X), (seen[k].chevron, PANEL_CHEVRON)] {
-            let q = project(&eyes[k], &mirrors[k], whole[k], on_panel(&frame, expected.unit, on))?;
+        for (at, on) in [(seen[k].x, X_AT), (seen[k].chevron, CHEVRON_AT)] {
+            let q = project(&eyes[k], &mirrors[k], whole[k], glyph(&frame, expected.unit, on))?;
             sum += (q[0] - at[0]).powi(2) + (q[1] - at[1]).powi(2);
         }
     }
@@ -142,8 +153,8 @@ pub fn locate(parts: &[Part; 2], eyes: &[Matrix34; 2], mirrors: &[Mirror; 2], ex
     let mut seen: [Vec<GlyphPair>; 2] = Default::default();
     let mut apart = [0f32; 2];
     for k in 0..2 {
-        let at = |on| project(&eyes[k], &mirrors[k], whole[k], on_panel(&expected.frame, expected.unit, on));
-        let (Some(x), Some(c)) = (at(PANEL_X), at(PANEL_CHEVRON)) else { return Err("the panel's place is behind an eye") }; // i18n: not shown (diagnostics)
+        let at = |on| project(&eyes[k], &mirrors[k], whole[k], glyph(&expected.frame, expected.unit, on));
+        let (Some(x), Some(c)) = (at(X_AT), at(CHEVRON_AT)) else { return Err("the panel's place is behind an eye") }; // i18n: not shown (diagnostics)
         let along = [c[0] - x[0], c[1] - x[1]];
         apart[k] = along[0].hypot(along[1]);
         let halve = whole[k][0] / mirrors[k].spans[0] > HALVE_OVER;

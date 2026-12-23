@@ -704,7 +704,8 @@ impl Reckon {
         if dot(nudge, nudge).sqrt() > crate::camera_fits::FIT_MOST_NUDGE_M {
             return Err(LineUpResult::NotSavedOverLimit);
         }
-        if fit.is_some_and(|f| !f.sound()) {
+        // The person's own: how far it may be is said above, not by where a picture could have measured it.
+        if fit.is_some_and(|f| !Fit { by_person: true, ..f }.sound()) {
             return Err(LineUpResult::NotSavedInvalid);
         }
         Ok(fit)
@@ -783,6 +784,22 @@ impl Reckon {
         let (laid, by) = (self.laid?, self.laid_by?);
         let fit = by.moved_to(&laid, seen, width_m);
         (dot(fit.nudge_m, fit.nudge_m).sqrt() <= crate::camera_fits::FIT_MOST_NUDGE_M && fit.sound()).then_some(fit)
+    }
+
+    /// The picture showed VRChat's panel at `room` while it still lies where it opened (`panel_spot`, batch 1235): the copy is put there, and the
+    /// opening counts as laid there from now on. Where it was, and the fit that lays this avatar's next openings there (none when VRChat's wrist
+    /// did not lay it, or for one no VRChat panel could have). None once a hand took it.
+    pub fn found_where_opened(&mut self, room: &Matrix34) -> Option<(Matrix34, Option<Fit>)> {
+        if self.taken_since_open || self.held.is_some() {
+            return None;
+        }
+        let before = self.at?;
+        let fit = self.laid.zip(self.laid_by).map(|(laid, by)| by.moved_to(&laid, room, by.width_m));
+        self.put(None, *room, None);
+        self.laid = Some(*room);
+        self.laid_by = fit.or(self.laid_by);
+        self.shifted = [0.0; 3];
+        Some((before, fit.filter(Fit::sound)))
     }
 
     /// Whether a hand took it since it opened.
@@ -3777,7 +3794,8 @@ mod tests {
                     resync.turn(ms(t), f, [None, hand(x)], grips, &h);
                 };
                 while t < 6000 {
-                    let x = if carried { 0.1 * (t as f32 / 900.0).sin() } else { 0.0 };
+                    // The hand moves from the grip on.
+                    let x = if carried { 0.1 * (t.saturating_sub(33) as f32 / 900.0).sin() } else { 0.0 };
                     turn(t, x, &mut reckon, &mut resync);
                     resync.lens_away(ms(t) + LENS_LANDS);
                     if t >= sent + 1000 / fps {
@@ -3789,7 +3807,7 @@ mod tests {
                     assert_eq!(resync.settle(ms(t), &mut reckon), None, "{fps} fps, carried {carried}, {t} ms");
                     t += 11;
                 }
-                let x = if carried { 0.1 * ((t - 11) as f32 / 900.0).sin() } else { 0.0 };
+                let x = if carried { 0.1 * ((t - 11).saturating_sub(33) as f32 / 900.0).sin() } else { 0.0 };
                 let mut want = panel;
                 want.m[0][3] += x;
                 let now = reckon.where_now([None, hand(x)]).unwrap();
@@ -4241,8 +4259,8 @@ mod tests {
             reckon.open_fitted(&at([0., 1.65, 0.]), &wrist, Some(&wrist), &Fit::SANDBOX);
             let previous = reckon.adjustment();
             reckon.drag_to([0.; 2], [mm / 1000. / reckon.unit(), 0.]);
-            let fit = reckon.fit_now().expect("a tracked wrist gives a candidate to validate on Done");
-            assert_eq!(fit.sound(), mm < 100.);
+            assert!(reckon.fit_now().is_some(), "a tracked wrist gives a candidate to validate on Done");
+            assert_eq!(reckon.line_up_candidate().is_ok(), mm < 100., "{mm} mm");
             if mm > 100. {
                 assert_eq!(reckon.line_up_candidate(), Err(super::super::panels::LineUpResult::NotSavedOverLimit));
                 reckon.restore_adjustment(previous);

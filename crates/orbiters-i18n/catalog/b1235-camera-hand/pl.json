@@ -1,0 +1,21 @@
+{
+  "Grab to drag": "Przeciągnij",
+  "Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.": "Przytrzymaj na nim spust lub grip i rusz ręką: wszystkie te narzędzia pójdą za nią. Zapamiętane dla tego awatara.",
+  "Make its 3D now": "Zrób 3D teraz",
+  "Your game may lose some FPS": "Gra może stracić trochę FPS",
+  "It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.": "Używa tego, co gra zostawia z karty graficznej, i kilku GB jej pamięci. Jeśli przez minutę gra nie zostawi nic, czeka, aż wyjdziesz z VR.",
+  "When I leave VR": "Gdy wyjdę z VR",
+  "Costs your game nothing": "Nic nie kosztuje gry",
+  "It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.": "Zaczyna się, gdy wyjdziesz z VR albo gdy gogle są zdjęte od minuty. Do tego czasu nic nie kosztuje gry.",
+  "Stop making its 3D": "Przerwij robienie 3D",
+  "Its 3D is not made. The recording stays: you can start again.": "3D nie powstanie. Nagranie zostaje: możesz zacząć ponownie.",
+  "Make 3D": "Zrób 3D",
+  "After VR": "Po VR",
+  "Its 3D is being made. The buttons on it change when, or stop it.": "3D właśnie powstaje. Przyciski na nim zmieniają moment lub je przerywają.",
+  "It has no 3D yet. The buttons on it make it.": "Nie ma jeszcze 3D. Zrobią je przyciski na nim.",
+  "3D at {percent}%, goes on after VR": "3D na {percent}%, dalej po VR",
+  "3D once you leave VR": "3D, gdy wyjdziesz z VR",
+  "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "Ten widok 3D powstaje, gdy wyjdziesz z VR: ruszy wtedy od miejsca, w którym był, albo gdy gogle są zdjęte od minuty.",
+  "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "Wybrano robienie go po wyjściu z VR. Ruszy wtedy albo gdy gogle są zdjęte od minuty.",
+  "continues once you leave VR": "dalej, gdy wyjdziesz z VR"
+}

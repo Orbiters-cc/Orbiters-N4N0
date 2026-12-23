@@ -236,6 +236,9 @@ pub enum Zone {
     CameraLeftHand,
     CameraReposition,
     CameraRightHand,
+    /// In a headset (batch 1235), a small round button beside Translation, as Links is beside the QR code: "Grab to drag", all the tools with the
+    /// hand that holds it. Where the avatar has no N4N0 it takes Reposition's part, and "Update" is here.
+    CameraDrag,
     /// The timer's seconds, large, over the camera's top edge: read from the lens side as well while posing.
     CameraCount,
     /// While the person lines our tools up with VRChat's camera (batch 1129 J): the corners round where we have its picture, which a laser drags.
@@ -354,7 +357,7 @@ impl Zone {
     ];
 
     /// The zones around a menu.
-    pub const CAMERA: [Zone; 31] = [
+    pub const CAMERA: [Zone; 32] = [
         Zone::CameraScan,
         Zone::CameraGuide,
         Zone::CameraTimer,
@@ -362,6 +365,7 @@ impl Zone {
         Zone::CameraLeftHand,
         Zone::CameraReposition,
         Zone::CameraRightHand,
+        Zone::CameraDrag,
         Zone::CameraCount,
         Zone::CameraLineUp,
         Zone::CameraPattern,
@@ -488,6 +492,7 @@ impl Zone {
                 | Zone::CameraLeftHand
                 | Zone::CameraReposition
                 | Zone::CameraRightHand
+                | Zone::CameraDrag
                 | Zone::CameraKitDemo
                 | Zone::CameraKitAdd
         )
@@ -571,6 +576,8 @@ impl Zone {
             Zone::CameraLeftHand => cluster(-108.0, -66.0, -40.0, 0.0),
             Zone::CameraReposition => cluster(-36.0, -80.0, 36.0, -14.0),
             Zone::CameraRightHand => cluster(40.0, -66.0, 108.0, 0.0),
+            // Links' place, mirrored: up beside Translation's circle.
+            Zone::CameraDrag => cluster(114.0, -135.0, 148.0, -103.0),
             Zone::CameraRecord => camera_tile(2),
             // Without the capture kit (batch 1209): between the locked 3D pictures, under the timer's arc, where the length's arc is with
             // the kit (it never shows without: [`super::panels::needed`]); side by side, inside the cluster's width.
@@ -680,7 +687,7 @@ pub const VRCHAT_CAMERA_ROW: [f32; 3] = [180.0, 225.0, 188.0];
 const CAMERA_UNDER: [f32; 2] = [196.0, 256.0];
 /// The share row's line (from, to): right under VRChat's row of buttons, where the caption is the rest of the time
 /// (Enzo: "right under the camera UI"). While the row is up the caption goes under it ([`caption_under_share`]).
-pub const CAMERA_SHARE: [f32; 2] = [CAMERA_UNDER[0], CAMERA_UNDER[0] + 104.0];
+pub const CAMERA_SHARE: [f32; 2] = [CAMERA_UNDER[0], CAMERA_UNDER[0] + 104.0 + 8.0 + 58.0];
 
 /// While the share row is up, the camera's caption (what the tiles say: a pointed tile, a QR code's state, a recording's
 /// clock…) lies under the row instead of where the row is: in a headset's places (in units), moved down by the row's height.

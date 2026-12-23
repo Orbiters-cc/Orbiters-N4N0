@@ -1,0 +1,21 @@
+{
+  "Grab to drag": "Arrastar",
+  "Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.": "Segure o gatilho ou o grip nele e mova a mão: todas estas ferramentas vão junto. Fica salvo para este avatar.",
+  "Make its 3D now": "Fazer o 3D agora",
+  "Your game may lose some FPS": "Seu jogo pode perder FPS",
+  "It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.": "Usa o que seu jogo deixa livre da placa de vídeo e alguns GB da memória dela. Se o jogo não deixar nada por um minuto, espera você sair da VR.",
+  "When I leave VR": "Quando eu sair da VR",
+  "Costs your game nothing": "Não custa nada ao seu jogo",
+  "It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.": "Começa quando você sai da VR, ou quando o headset está fora há um minuto. Até lá, não custa nada ao seu jogo.",
+  "Stop making its 3D": "Parar de fazer o 3D",
+  "Its 3D is not made. The recording stays: you can start again.": "O 3D não é feito. A gravação fica: você pode começar de novo.",
+  "Make 3D": "Fazer 3D",
+  "After VR": "Após a VR",
+  "Its 3D is being made. The buttons on it change when, or stop it.": "O 3D está sendo feito. Os botões em cima mudam o momento ou param.",
+  "It has no 3D yet. The buttons on it make it.": "Ainda não tem 3D. Os botões em cima fazem.",
+  "3D at {percent}%, goes on after VR": "3D em {percent}%, continua após a VR",
+  "3D once you leave VR": "3D quando você sair da VR",
+  "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "Esta vista 3D é feita quando você sai da VR: continua então de onde estava, ou quando o headset está fora há um minuto.",
+  "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "Você escolheu fazer ao sair da VR. Continua então, ou quando o headset está fora há um minuto.",
+  "continues once you leave VR": "continua quando você sair da VR"
+}

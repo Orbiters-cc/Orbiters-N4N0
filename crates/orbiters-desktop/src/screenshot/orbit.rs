@@ -1626,6 +1626,11 @@ pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
             f.translate.status = crate::state::TranslateStatus { state: crate::state::TranslateState::Looking, ..Default::default() };
             f
         }),
+        // "Grab to drag" (batch 1235): beside Reposition, in its place on an avatar without N4N0, and in a hand.
+        ("drag-point".into(), pointed(Action::CameraDrag, &idle)),
+        ("no-n4n0".into(), Facts { camera: CameraNow { reposition: Some(Shown::NoMarks), ..idle.camera.clone() }, ..idle.clone() }),
+        ("no-n4n0-drag".into(), Facts { pointed: Some(Action::CameraDrag), camera: CameraNow { reposition: Some(Shown::NoMarks), dragging: true, ..idle.camera.clone() }, ..idle.clone() }),
+        ("no-n4n0-update".into(), Facts { pointed: Some(Action::CameraReposition), camera: CameraNow { reposition: Some(Shown::NoMarks), ..idle.camera.clone() }, ..idle.clone() }),
     ];
     for (name, facts) in &states {
         camera_state(&format!("orbit-camera-b1206-{name}"), out, facts, false)?;
@@ -1633,7 +1638,7 @@ pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
     camera_state("orbit-camera-b1206-right", out, &Facts { camera: CameraNow { on_the_right: true, ..idle.camera.clone() }, ..idle.clone() }, true)?;
     for language in orbiters_i18n::Language::TRANSLATED {
         orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
-            for (name, facts) in states.iter().filter(|(n, _)| matches!(n.as_str(), "idle" | "more" | "point-length-8" | "point-reposition")) {
+            for (name, facts) in states.iter().filter(|(n, _)| matches!(n.as_str(), "idle" | "more" | "point-length-8" | "point-reposition" | "no-n4n0-drag")) {
                 camera_state(&format!("orbit-camera-b1206-{name}-{}", language.tag()), out, facts, false)?;
             }
             camera_hand_state(&format!("orbit-camera-b1206-left-hand-{}", language.tag()), out, &Facts { camera: CameraNow { tools_on: CameraToolsOn::LeftHand, ..idle.camera.clone() }, ..idle.clone() }, 0)?;
@@ -2208,6 +2213,13 @@ fn tile_scenes(out: &Path, facts: &Facts) -> anyhow::Result<()> {
     page("orbit-pictures-tile-pointed", &pointed, Some(Action::Capture(0)))?;
     page("orbit-pictures-tile-around", &pointed, Some(Action::Tile(0, TileAct::Around)))?;
     page("orbit-pictures-tile-share", &pointed, Some(Action::Tile(0, TileAct::Share)))?;
+    // A recording with no 3D yet (batch 1235): not asked for, being made now, and put off to the end of VR.
+    let mut recent: Vec<_> = facts.recent.iter().cloned().collect();
+    recent[0].kind = panels::RecentKind::NoView;
+    let recording = Facts { recent: recent.into_iter().collect(), ..pointed.clone() };
+    page("orbit-pictures-tile-make", &recording, Some(Action::Tile(0, TileAct::Make(panels::Make::Now))))?;
+    page("orbit-pictures-tile-making", &Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }, Some(Action::Tile(0, TileAct::Make(panels::Make::AfterVr))))?;
+    page("orbit-pictures-tile-make-later", &Facts { recent_making: vec![(0, None)], recent_later: vec![0], ..recording.clone() }, Some(Action::Tile(0, TileAct::Make(panels::Make::Stop))))?;
     let showing = Facts { view_dir: Some(PathBuf::from("Sky Dream")), view_small: true, view_showing: true, ..facts.clone() };
     page("orbit-pictures-tile-showing", &showing, None)?;
     page("orbit-pictures-tile-showing-pointed", &Facts { gallery_pointed: Some(0), ..showing.clone() }, Some(Action::Tile(0, TileAct::Hide)))?;
@@ -2759,7 +2771,9 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     let next = |key: &str, points: f64, now: f64| Next { key: key.into(), points, name: key.into(), remaining: points - now };
     let at = |points: f64, t: Option<Title>, n: Option<Next>| Explorer { points, half_points: Some((points * 2.0) as i64), title: t, next: n, titles: Vec::new() };
     let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people, stage: Default::default(), fresh: false };
-    let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser };
+    let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser, make: None };
+    // Its 3D under the share buttons (batch 1235).
+    let its_3d = |making: Option<Option<f32>>, later: bool| ShareView { make: Some(panels::MakeView { making, later }), ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None) };
     let done = |earned: Option<f64>, nothing: Option<Nothing>, after: Option<Explorer>, reached: Option<Title>| Step::Done(Done { people: 0, earned, nothing, after, reached });
     let names = ["Nova Fox", "Pixel Moth", "Sora Lantern", "Kite Runner", "Juniper", "Echo Vale", "Mika Drift", "Orbit Cat"];
     let rows = |chosen: &[usize], here: &[usize]| {
@@ -2775,6 +2789,9 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     };
     let states: Vec<(&str, ShareView, Option<Action>)> = vec![
         ("idle", share(offer(Some(1.0), Step::Idle, Step::Idle), false, None), None),
+        ("make-not-asked", its_3d(None, false), None),
+        ("make-now", its_3d(Some(Some(0.42)), false), Some(Action::ShareMake(7, panels::Make::AfterVr))),
+        ("make-after-vr", its_3d(Some(None), true), Some(Action::ShareMake(7, panels::Make::Now))),
         ("idle-half", share(offer(Some(0.5), Step::Idle, Step::Idle), false, None), Some(Action::SharePublic(7))),
         ("idle-full", share(offer(Some(0.0), Step::Idle, Step::Idle), false, None), None),
         ("confirm", share(offer(Some(1.0), Step::Idle, Step::Idle), true, None), Some(Action::ShareConfirm(7))),
@@ -6047,7 +6064,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
         })?;
     }
     let offer = |stage: OfferStage| Offer { id: 7, key: "a capture".into(), world_id: "wrld_sample".into(), would_earn: Some(1.0), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage, fresh: false };
-    let beside = |stage: OfferStage| Facts { camera: CameraNow { share: Some(ShareView { offer: offer(stage), confirming: false, asks_first: true, chooser: None }), ..camera.camera.clone() }, ..camera.clone() };
+    let beside = |stage: OfferStage| Facts { camera: CameraNow { share: Some(ShareView { offer: offer(stage), confirming: false, asks_first: true, chooser: None, make: None }), ..camera.camera.clone() }, ..camera.clone() };
     desk_camera_states(
         out,
         vec![(

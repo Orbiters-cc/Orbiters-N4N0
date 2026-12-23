@@ -691,10 +691,17 @@ pub(super) fn stage_label(stage: Stage) -> &'static str {
 
 pub(crate) use crate::state::overall_progress;
 
+/// The one on show was put off to the end of VR, from VR (batch 1235).
+fn waits_for_vr(snap: &crate::state::Snapshot) -> bool {
+    snap.steamvr.running && snap.reconstruction.as_ref().is_some_and(|j| snap.chosen_when(&j.session_dir) == Some(crate::state::MakeWhen::AfterVr))
+}
+
 /// Why a paused reconstruction waits and when it goes on, as a sentence.
 pub(crate) fn pause_why(snap: &crate::state::Snapshot) -> &'static str {
     if snap.is_capturing() {
         tr("A capture needs the graphics card. It continues when the capture ends.")
+    } else if waits_for_vr(snap) {
+        tr("You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.")
     } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat {
         tr("VRChat is running. It continues once VRChat closes or the headset has been off a minute.")
     } else {
@@ -706,6 +713,8 @@ pub(crate) fn pause_why(snap: &crate::state::Snapshot) -> &'static str {
 pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
     if snap.is_capturing() {
         tr("continues after the capture")
+    } else if waits_for_vr(snap) {
+        tr("continues once you leave VR")
     } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat {
         tr("continues when VRChat closes")
     } else {

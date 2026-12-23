@@ -196,6 +196,9 @@ pub struct OrbitVr {
     block: Block,
     /// The grips taken from VRChat on the standalone menu, by the trigger's rules (batch 1202 round 4), and each grip as last read.
     grip_block: Block,
+    /// "Grab to drag" (batch 1235): where the person put the camera's tools, the hand that holds them, and each hand's grip while it is ours for that.
+    tools_drag: super::tools_drag::ToolsDrag,
+    tools_grip: [bool; 2],
     grip_was: [bool; 2],
     /// The standalone menu (batch 1202 round 3): asked by the wrist's N4N0 button, fixed in the play space ([`super::standalone`]).
     standalone: super::standalone::Standalone,
@@ -238,6 +241,10 @@ pub struct OrbitVr {
     camera_reposition: super::camera_reposition::Reposition,
     camera_looker: Option<super::camera_reposition::Looker>,
     camera_lookers_retired: Vec<super::camera_reposition::Looker>,
+    /// An opening's quick reading of the eyes' pictures for VRChat's panel (`panel_spot`), those stopping, and what its readings said.
+    camera_spotter: Option<super::panel_spot::Spotter>,
+    camera_spotters_retired: Vec<super::panel_spot::Spotter>,
+    camera_spot_seen: super::panel_spot::Agreeing,
     camera_reposition_ease: Option<(Instant, Matrix34, Duration)>,
     /// The last reader's cost (milliseconds: reading, finding, solving; how many looks), said with the press's result.
     camera_reposition_cost: Option<([f32; 3], usize)>,
@@ -420,6 +427,9 @@ impl Drop for OrbitVr {
         for watch in &mut self.camera_retired { watch.finish(); }
         if let Some(looker) = self.camera_looker.as_mut() { looker.finish(); }
         for looker in &mut self.camera_lookers_retired { looker.finish(); }
+        // Dropped, each is joined.
+        self.camera_spotter = None;
+        self.camera_spotters_retired.clear();
         self.hand_eyes.finish();
     }
 }
@@ -459,6 +469,8 @@ impl OrbitVr {
             noted: Noted::default(),
             block: Block::default(),
             grip_block: Block::default(),
+            tools_drag: Default::default(),
+            tools_grip: [false; 2],
             grip_was: [false; 2],
             standalone: Default::default(),
             standalone_ask: None,
@@ -493,6 +505,9 @@ impl OrbitVr {
             camera_reposition: Default::default(),
             camera_looker: None,
             camera_lookers_retired: Vec::new(),
+            camera_spotter: None,
+            camera_spotters_retired: Vec::new(),
+            camera_spot_seen: Default::default(),
             camera_reposition_ease: None,
             camera_reposition_cost: None,
             camera_looker_retry: (None, Duration::ZERO),
@@ -1139,12 +1154,14 @@ impl OrbitVr {
             }
         }
         self.camera_lookers_retired.retain(|looker| !looker.stopped());
+        self.camera_spotters_retired.retain(|spotter| !spotter.finished());
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is
         // measured against (camera-truth.jsonl), and the reckoning still places the tools.
         let camera_sandbox = crate::steamvr_start::sandbox_test_app();
         if !camera_wanted || camera_just_opened || (settings.camera_pattern && self.camera_keeping) {
             self.camera_grab_window = Default::default();
             self.camera_measuring = Measuring::default();
+            self.retire_spotter();
             self.camera_stereo_sighting = None;
             // Lining up ends with the camera, and nothing of it is kept (Done keeps it).
             self.camera_drag = None;
@@ -1453,6 +1470,10 @@ impl OrbitVr {
         // that avatar. Never offered by itself (owner, 2026-12-19: normal use asks for no calibration).
         if self.panels.take_line_up_done() {
             self.camera_drag = None;
+            // Lined up anew: the tools are on it, no longer where they were dragged.
+            if self.tools_drag.forget(orbiters_core::settings::CameraToolsOn::Camera) {
+                self.save_tools();
+            }
             use super::panels::LineUpResult;
             let avatar = self.camera_measuring.avatar.as_deref();
             // Kept at the avatar's size, and where VRChat's poses put the copy is learnt anew with it (batch 1227 D round 2).
@@ -1520,6 +1541,20 @@ impl OrbitVr {
         if !self.camera_lining {
             self.camera_drag = None;
         }
+        // "Grab to drag" (batch 1235): the tools' plane is where they would stand, moved as the person dragged them; in a hand now, with it.
+        self.tools_drag.asleep = self.camera_lining;
+        let drag_on = if hand_plane.is_some() { tools_on } else { orbiters_core::settings::CameraToolsOn::Camera };
+        let hands_at = devices.map(|d| d.map(|d| poses[d as usize].device_to_absolute));
+        if let Some(base) = hand_plane.or(self.camera_plane_now) {
+            self.tools_drag.follow(drag_on, &base.frame, hands_at);
+        }
+        self.panels.camera_dragging_state(self.tools_drag.grabbed().is_some());
+        let hand_plane = hand_plane.map(|p| Plane { frame: self.tools_drag.placed(drag_on, &p.frame), unit: p.unit });
+        // VRChat's picture as best known (what lies on it, and its own buttons), and the plane of the tools over it.
+        let picture_plane = self.camera_plane_now.map(|p| Plane { frame: self.tools_drag.picture(&p.frame), unit: p.unit });
+        let tools_plane = if hand_plane.is_some() { picture_plane } else { self.camera_plane_now.map(|p| Plane { frame: self.tools_drag.placed(drag_on, &p.frame), unit: p.unit }) };
+        let believed_plane = self.camera_plane_now;
+        let camera_for = move |zone: Zone| camera_plane_for(zone, believed_plane, picture_plane, tools_plane);
         if camera_on {
             camera_column_out(&mut places, self.camera_clearance, self.camera_side == camera_track::Side::Right, hand_plane.is_some());
             // While Reposition shows our markers (rigid on the camera's plane, `camera_placing`), they and what says so only: the round
@@ -1535,9 +1570,9 @@ impl OrbitVr {
         }
         // Beside VRChat's Quick Menu, none of the camera's parts lies over it or our side tiles (batch 1206): a part that would steps away until the
         // camera or the menu moves off.
-        if let (true, Some(camera), Some(menu_plane)) = (camera_too, self.camera_plane_now, self.plane) {
+        if let (true, Some(menu_plane)) = (camera_too, self.plane) {
             // Above a hand, the hand's layout stays whole (batch 1213): the hand is moved off the menu, not its buttons one by one.
-            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !over_the_quick_menu(&camera_part_quad_rolled(p, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
+            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !camera_for(p.zone).is_some_and(|camera| over_the_quick_menu(&camera_part_quad_rolled(p, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), &menu_plane)));
         }
         // Explicit standalone request (watch or menu shortcut) leaves hidden mode before layout.
         if standalone && !self.standalone.homed {
@@ -1608,7 +1643,7 @@ impl OrbitVr {
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // The camera's parts lie in the fitted panel's own plane, with no depth (camera-core); the page a code opened stood up on its top
                 // edge; the cluster above a hand on that hand's plane (batch 1206).
-                if let Some(camera) = camera_now.filter(|_| Zone::CAMERA.contains(&p.zone)) {
+                if let Some(camera) = camera_for(p.zone).filter(|_| Zone::CAMERA.contains(&p.zone)) {
                     return (camera_part_quad_rolled(&p.placed, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), p.placed);
                 }
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
@@ -1639,7 +1674,7 @@ impl OrbitVr {
         // D1 (batch 1227): the camera's tools are rigid on VRChat's panel while it is held or being measured, whatever Motion says: a
         // spring lags each tile by its own lever as the wrist turns, which the eye cannot tell from a calibration error. They spring again
         // once it lies.
-        let camera_springy = springy && !(self.camera_reckon.held_hand().is_some() || self.camera_reposition.is_measuring() || self.camera_keeping);
+        let camera_springy = springy && self.tools_drag.grabbed().is_none() && !(self.camera_reckon.held_hand().is_some() || self.camera_reposition.is_measuring() || self.camera_keeping);
         let seconds = now.duration_since(self.born).as_secs_f32();
         let mut ahead = [Pose::default(); MAX_DEVICES];
         cx.steamvr.predicted_poses(Universe::Standing, cx.prediction + 2.0 * cx.frame, &mut ahead);
@@ -1658,7 +1693,9 @@ impl OrbitVr {
         let camera_flights = &mut self.camera_flights;
         let camera_aimed = self.camera_aimed;
         // Over VRChat's panel (not above a hand, where the parts are laid on the hand's plane): kept clear of it ([`above_the_panel`]).
-        let over_panel = tools_on.hand().is_none();
+        // Nor where the person dragged them aside of it: there they are where they were put.
+        let aside = self.tools_drag.aside(drag_on);
+        let over_panel = tools_on.hand().is_none() && !aside;
         let camera_unit = camera_now.map_or(super::camera_reckon::PANEL_WIDTH_M / camera_track::PANEL_SIZE[0], |c| c.unit);
         let aligning = self.aligning.is_some();
         let from_wheel = self.takeover_plane.is_some();
@@ -1669,7 +1706,7 @@ impl OrbitVr {
             .zip(&lies)
             .map(|((p, (quad, _)), (lies, back))| {
                 if camera_now.is_some() && Zone::CAMERA.contains(&p.zone) {
-                    return camera_placing(p.zone, &p.placed, quad, camera_springy, camera_unit, camera_jelly, camera_flights, seconds, dt, camera_aimed, over_panel, camera_now.as_ref().zip(eye_positions));
+                    return camera_placing(p.zone, &p.placed, quad, camera_springy, camera_unit, camera_jelly, camera_flights, seconds, dt, camera_aimed, over_panel, picture_plane.as_ref().zip(eye_positions));
                 }
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // A sheet from the wheel stays in the room. What is being laid on VRChat's menu goes with the other hand.
@@ -1703,7 +1740,7 @@ impl OrbitVr {
                 let (mut frozen, mut pose) = (*q, *place);
                 submitted_on_edge(&mut frozen, &mut pose, self.sent.0.get(&placed.zone));
                 if let Placing::At(at) = pose {
-                    if placed.zone == Zone::CameraAct || camera_now.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).beyond(&at)) {
+                    if placed.zone == Zone::CameraAct || aside || picture_plane.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).beyond(&at)) {
                         (*q, *place) = (frozen, pose);
                     }
                 }
@@ -1718,7 +1755,12 @@ impl OrbitVr {
         // The held camera's tools ride the holding controller (batch 1227 B): every part on VRChat's panel, not the cluster laid above a hand.
         let carrier = self.camera_carrier.filter(|_| camera_now.is_some());
         let on_hand_plane = hand_plane.is_some();
-        self.sent.carry(|zone| carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))));
+        // Dragged, they ride the hand that drags them: SteamVR moves them with it at every one of its frames.
+        let dragged_by = self.tools_drag.grabbed().and_then(|(h, _)| devices[h]).map(|d| (d, poses[d as usize].device_to_absolute));
+        self.sent.carry(|zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
+            Some(by) => Some(by),
+            None => carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))),
+        });
         if camera_now.is_none() { self.camera_flights.clear(); }
         if hand_now.is_none() {
             self.smooth = None;
@@ -1740,7 +1782,7 @@ impl OrbitVr {
             (seen, q.1)
         }).collect();
         // VRChat's camera panel, while our tools stand around it: a laser by its X is VRChat's alone (`camera_reckon::by_the_close`).
-        let camera_panel = self.camera_plane_now;
+        let camera_panel = picture_plane;
         let viewer = poses[0].pose_is_valid.then(|| space::position(&poses[0].device_to_absolute));
         let mut by_the_x = [false; 2];
         let sheet_unshown = self.sheet_unshown;
@@ -1904,9 +1946,22 @@ impl OrbitVr {
         // with the grip already taken takes it.
         let grips = if cx.input_read { cx.actions.orbit_grips(cx.steamvr, self.grip_block.blocked()) } else { self.grip_was };
         let grip_taken_before = self.grip_block.blocked();
-        let grip_hands: [HandNow; 2] = std::array::from_fn(|i| HandNow { on_panel: standalone && (hits[i].is_some() || self.standalone.held() == Some(i)), trigger: grips[i] });
-        let grip_taken = self.grip_block.step(grip_hands, standalone);
+        // The camera's "Grab to drag" takes the grip by the same rules.
+        let on_drag: [bool; 2] = std::array::from_fn(|i| self.cluster_held[i].is_some_and(|(_, action)| action == super::Action::CameraDrag) || self.tools_drag.grabbed() == Some((i, true)));
+        let grip_hands: [HandNow; 2] = std::array::from_fn(|i| HandNow { on_panel: on_drag[i] || standalone && (hits[i].is_some() || self.standalone.held() == Some(i)), trigger: grips[i] });
+        let grip_taken = self.grip_block.step(grip_hands, standalone || camera_now.is_some());
         cx.actions.set_grip_block(grip_taken);
+        self.tools_grip = std::array::from_fn(|i| grip_taken[i] && on_drag[i]);
+        let tools_at = hand_plane.or(tools_plane).map(|p| p.frame);
+        if let Some((h, by_grip)) = self.tools_drag.grabbed() {
+            if !(if by_grip { grips[h] } else { triggers[h] }) {
+                self.let_go_of_the_tools();
+            }
+        } else if let Some(h) = (0..2).find(|&i| grips[i] && !self.grip_was[i] && grip_taken_before[i] && on_drag[i]) {
+            if let (Some(pose), Some(tools)) = (hands_at[h], tools_at) {
+                self.tools_drag.begin(drag_on, h, true, &pose, &tools);
+            }
+        }
         if standalone {
             let took: [bool; 2] = std::array::from_fn(|i| grips[i] && !self.grip_was[i] && grip_taken_before[i] && hits[i].is_some());
             let held_hands: [Option<Matrix34>; 2] = std::array::from_fn(|i| devices[i].map(|d| poses[d as usize].device_to_absolute));
@@ -2012,6 +2067,11 @@ impl OrbitVr {
                 let pressed = self.panels.press(cx.snap);
                 turn.clicked |= pressed.clicked;
                 note_press(&mut self.panel_press, h, zone);
+                if action == Some(super::Action::CameraDrag) && pressed.clicked && self.tools_drag.grabbed().is_none() {
+                    if let (Some(pose), Some(tools)) = (hands_at[h], tools_at) {
+                        self.tools_drag.begin(drag_on, h, false, &pose, &tools);
+                    }
+                }
                 if let Some(zone) = zone.filter(|zone| Zone::CAMERA.contains(zone)) {
                     super::super::vr_log::line(&format!("camera tools: press {zone:?} {action:?} by the {} hand, {} (ms {})", if h == 0 { "left" } else { "right" }, if pressed.clicked { "taken" } else { "nothing under it" }, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()))); // i18n: not shown (a log's line)
                 }
@@ -2511,6 +2571,14 @@ impl OrbitVr {
     }
 
     /// Everything down and the trigger free, at once.
+    /// "Grab to drag" ends: the tools stay where they are, for the avatar worn.
+    fn let_go_of_the_tools(&mut self) {
+        if let Some((m, rad)) = self.tools_drag.end() {
+            super::super::vr_log::line(&format!("camera tools: dragged by hand, now {:.0} mm and {:.0}° from where they would stand", m * 1000.0, rad.to_degrees())); // i18n: not shown (diagnostics)
+            self.save_tools();
+        }
+    }
+
     fn close(&mut self, cx: &mut Cx<'_, '_>) {
         #[cfg(windows)]
         self.panels.video_visibility(cx.snap, true, false);
@@ -2521,6 +2589,8 @@ impl OrbitVr {
         }
         self.camera_squeezes = Default::default();
         self.release_closed_triggers(cx);
+        self.let_go_of_the_tools();
+        self.tools_grip = [false; 2];
         self.grip_block.release();
         cx.actions.set_grip_block([false; 2]);
         self.grip_was = [false; 2];

@@ -442,6 +442,11 @@ pub enum ToService {
         dir: PathBuf,
     },
     StopReconstruction,
+    /// Makes a session's 3D now, or once the person leaves VR.
+    ReconstructWhen {
+        dir: PathBuf,
+        when: crate::state::MakeWhen,
+    },
     /// Takes a session off the reconstruction waiting list.
     Unqueue {
         dir: PathBuf,
@@ -1970,6 +1975,7 @@ pub(crate) mod tests {
             view_restored_until_s: 15,
         };
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
+        s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s
     }
 

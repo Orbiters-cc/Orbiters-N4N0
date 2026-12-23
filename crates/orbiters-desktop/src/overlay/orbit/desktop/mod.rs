@@ -533,7 +533,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         panels.serve_menu(&snap);
         panels.serve_assistant(&snap);
         panels.serve_avatar_gun(&snap);
-        let covered = menu_up || snap.vrchat.world.main_menu.up() || (!panels.is_empty() && camera_shown.is_none());
+        let covered = menu_up || snap.vrchat.world.main_menu.up() || ours_cover(!panels.is_empty(), camera_shown.is_some(), panels.sheet_open());
         let reads_window = super::desk_translate::reads_window(&snap.settings.translate);
         let walking_keys = keyboard
             && !panels.typing()
@@ -841,6 +841,11 @@ fn evict_desktop_idle(
 enum MenuUpWait {
     Timed(Duration, bool),
     DisplayRefresh,
+}
+
+/// Whether ours hide VRChat's view from its translations: a menu of ours, or a page. The tiles beside the camera's panel do not, until a page opens there.
+fn ours_cover(parts: bool, beside_camera: bool, page: bool) -> bool {
+    page || parts && !beside_camera
 }
 
 fn menu_up_wait(pace: super::pacing::PaceDecision, translations_move: bool, spent: Duration) -> MenuUpWait {

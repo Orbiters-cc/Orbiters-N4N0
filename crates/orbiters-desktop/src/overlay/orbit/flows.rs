@@ -6494,6 +6494,7 @@ fn a_capture_that_never_comes_is_not_waited_for_on_another_page() {
 }
 
 mod backspace_held;
+#[cfg(windows)]
 mod first_person_video;
 
 #[cfg(target_os = "macos")]

@@ -330,6 +330,7 @@ fn two_connections_opened_before_the_first_sync_both_serve_history() -> anyhow::
     Ok(())
 }
 
+// Windows deletes no open file: a test closes its databases before it removes this folder.
 fn tmp(name:&str)->std::path::PathBuf{let d=std::env::temp_dir().join(format!("rev2-{name}-{}",std::process::id()));let _=std::fs::remove_dir_all(&d);std::fs::create_dir_all(&d).unwrap();d}
 
 // After one round trip, are A's own mirror rows still correctable by A's own mirror?
@@ -366,7 +367,7 @@ fn r2_restoring_the_first_backup_does_not_resurrect_deletions() -> anyhow::Resul
     let mut a=history_store::open(&path)?; setup(&mut a)?;
     pull_all(&a,&mut b,"a")?; pull_all(&b,&mut a,"b")?; pull_all(&a,&mut b,"a")?;
     for d in [&a,&b]{assert_eq!(d.query_row("SELECT group_concat(start_at) FROM (SELECT start_at FROM stays ORDER BY 1)",[],|r|r.get::<_,String>(0))?,"2,3");}
-    std::fs::remove_dir_all(dir)?; Ok(())
+    drop(a); std::fs::remove_dir_all(dir)?; Ok(())
 }
 
 // Killed while the copy is written: what is left behind.
@@ -377,7 +378,7 @@ fn r2_a_killed_backup_leaves_nothing_behind() -> anyhow::Result<()> {
     std::fs::write(dir.join("history.sync-99999999.partial"), vec![0;1<<20])?;
     setup(&mut a)?;
     let left=dir.join("history.sync-99999999.partial").exists();
-    std::fs::remove_dir_all(dir)?; assert!(!left,"partial of a killed run stays for ever"); Ok(())
+    drop(a); std::fs::remove_dir_all(dir)?; assert!(!left,"partial of a killed run stays for ever"); Ok(())
 }
 
 // Backup made, first setup did not commit (disk full, quit). Days later setup works: is the copy of that day?
@@ -389,7 +390,7 @@ fn r2_the_backup_is_of_the_moment_before_the_first_trigger() -> anyhow::Result<(
     a.execute_batch("INSERT INTO stays VALUES(5,'w',0,1,'W','1')")?;
     setup(&mut a)?;
     let n:i64=Connection::open(dir.join("history.before-device-sync"))?.query_row("SELECT count(*) FROM stays",[],|r|r.get(0))?;
-    std::fs::remove_dir_all(dir)?; assert_eq!(n,1,"the copy misses what was recorded since"); Ok(())
+    drop(a); std::fs::remove_dir_all(dir)?; assert_eq!(n,1,"the copy misses what was recorded since"); Ok(())
 }
 
 // A row of a table a later version adds.
@@ -414,7 +415,7 @@ fn r2_crash_between_watermark_and_commit_loses_nothing() -> anyhow::Result<()> {
     setup(&mut a)?;
     pull_all(&a,&mut b,"a")?; pull_all(&b,&mut a,"b")?;
     assert_eq!(a.query_row("SELECT count(*) FROM stays",[],|r|r.get::<_,i64>(0))?,0);
-    std::fs::remove_dir_all(dir)?; Ok(())
+    drop(a); std::fs::remove_dir_all(dir)?; Ok(())
 }
 
 // REPLACE from the older app (triggers fire there too), and an older version's DELETE.
@@ -449,7 +450,7 @@ fn r2_measure_a_year() -> anyhow::Result<()> {
     let t=std::time::Instant::now(); let mut pages=0;
     loop{let q=cursor(&b,"a","me")?;let p=page(&a,&q)?;let more=p.more;apply(&mut b,"a",&q,p)?;pages+=1;if !more{break}}
     println!("first copy: {pages} pages, {:?}",t.elapsed());
-    std::fs::remove_dir_all(dir)?; Ok(())
+    drop((a,b)); std::fs::remove_dir_all(dir)?; Ok(())
 }
 
 // What friends' places cost a day and a year, and what republishing the social file costs a minute.
@@ -467,7 +468,7 @@ fn r2_measure_friends_places() -> anyhow::Result<()> {
     let first=t.elapsed(); let s1=size(&a); let t=std::time::Instant::now();
     crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
     println!("60000 visits: {} bytes a visit; first publish {first:?}, publish with nothing new {:?}",(s1-s0)/60000,t.elapsed());
-    std::fs::remove_dir_all(dir)?; Ok(())
+    drop(a); std::fs::remove_dir_all(dir)?; Ok(())
 }
 
 

@@ -692,10 +692,10 @@ mod tests {
     /// or draws in memory), with why. A thread added later and not classified fails this test.
     #[test]
     fn every_thread_the_window_starts_is_counted_or_classified() {
-        const IDLE: [(&str, &str); 20] = [
+        const IDLE: [(&str, &str); 19] = [
             ("window.rs:window-link", "makes the link to the service once, while the GPU starts, before the first frame"),
             ("pages/editor/preview.rs", "draws the editor's previews in memory"),
-            ("pages/gallery/live.rs", "draws the cards of 3D captures in memory, from small sets it keeps on the disk (a cache)"),
+            ("pages/gallery/live.rs", "reads 3D captures and draws their cards in memory"),
             ("pages/gallery_select.rs", "fetches pictures to hand out by a drag (a cache)"),
             ("pages/projects/builds.rs", "builds project previews (a cache)"),
             ("pages/projects/thumb_cache.rs", "makes project pictures (a cache)"),

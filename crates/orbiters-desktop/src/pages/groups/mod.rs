@@ -1915,7 +1915,11 @@ pub mod stage {
     use super::*;
     /// Explore groups on a made-up graph (said so on the page), `selected` open with `found`.
     pub fn explore(ctx: &egui::Context, state: &mut State, input: orbiters_core::group_explore::Input, view: orbiters_core::group_explore::View, selected: Option<&str>, found: Option<orbiters_core::group_explore::Found>) {
-        super::explore::stage(ctx, state, input, view, selected, found);
+        super::explore::stage(ctx, state, input, view, selected, found, false);
+    }
+    /// The same in 3D (batch 1233, row 26).
+    pub fn explore_3d(ctx: &egui::Context, state: &mut State, input: orbiters_core::group_explore::Input, view: orbiters_core::group_explore::View, selected: Option<&str>, found: Option<orbiters_core::group_explore::Found>) {
+        super::explore::stage(ctx, state, input, view, selected, found, true);
     }
     pub fn groups(state: &mut State, cards: Vec<GroupCard>) {
         state.staged = true;

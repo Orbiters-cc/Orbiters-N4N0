@@ -218,8 +218,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         state.live = None;
     }
     if let Some(l) = state.live.as_mut() {
-        l.begin(page);
+        l.begin(&ctx, page);
     }
+    let closing = state.dialog.as_ref().is_some_and(Dialog::closing);
     let output = scroll
         .auto_shrink([false, false])
         .scroll_bar_rect(Rect::from_min_max(pos2(page.left(), top), page.max))
@@ -388,10 +389,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                                 let picture = if tiles { r } else { Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0)) };
                                 let l = state.live.get_or_insert_with(|| {
                                     let mut l = live::Live::start(&ctx, gpu);
-                                    l.begin(page);
+                                    l.begin(&ctx, page);
                                     l
                                 });
-                                l.card(&ctx, gpu, &e.key, dir, format!("{} {edits}", e.result.as_deref().unwrap_or_default()), picture)
+                                let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|p| !modal && p.y > top && picture.contains(*p) && ui.rect_contains_pointer(picture));
+                                let has = live::Held {
+                                    pointer: pointer.map(|p| live::on(picture, p)),
+                                    open: window_key.as_ref() == Some(&e.key) && !closing,
+                                    still: cx.snap.settings.reduce_motion,
+                                };
+                                l.card(&ctx, gpu, &e.key, dir, format!("{} {edits}", e.result.as_deref().unwrap_or_default()), picture, has)
                             }
                             _ => None,
                         };
@@ -436,10 +443,11 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                             window_card = Some(sharing::Source {
                                 home: r,
                                 picture,
+                                live,
                                 paint: Box::new(move |ui, cx| {
                                     let look = CardLook {
                                         tex: tex.as_ref(),
-                                        live: None,
+                                        live,
                                         from: from_tex.as_ref(),
                                         shown: 1.0,
                                         interactive: false,

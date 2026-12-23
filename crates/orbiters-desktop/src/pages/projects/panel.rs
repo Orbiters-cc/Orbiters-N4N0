@@ -178,15 +178,20 @@ fn sticky_bar(ui: &mut Ui, cx: &mut Cx, state: &mut State, project: &Project, pa
     let sheet = beside.is_none();
     let threshold = hero_height(rect.width()) - 52.0;
     let k = anim::toggle(&ctx, Id::unique("project-panel-bar"), scrolled > threshold, Spring::SOFT).clamp(0.0, 1.0);
-    let column = Rangef::new(rect.left() - PANE_GAP / 2.0, page.right());
-    let end = crate::pages::under_top_in(ui, cx, "project-panel", own, column, SPILL, bottom, scrolled, BAR_H * k, BAR_H);
-    let mut tinted = vec![(column.min, end, 0.0), (rect.left(), end, 1.0), (page.right(), end, 1.0)];
-    if let Some(end) = beside {
-        tinted[0] = (rect.left() - PANE_GAP, end, 1.0);
-        tinted.insert(0, (page.left(), end, 1.0));
-    }
+    let left = rect.left() - PANE_GAP / 2.0;
+    let end = crate::pages::under_top_in(ui, cx, "project-panel", own, Rangef::new(left, page.right()), SPILL, bottom, scrolled, BAR_H * k, BAR_H);
+    let column = |x: f32, bottom: f32, strength: f32| blur::Tinted { x, bottom, strength };
+    let mut tinted = match beside {
+        Some(end) => {
+            let mut cards = crate::pages::head_edge(page.left(), end);
+            cards.push(column(rect.left() - PANE_GAP, end, 1.0));
+            cards
+        }
+        None => vec![column(left, end, 0.0)],
+    };
+    tinted.extend([column(rect.left(), end, 1.0), column(page.right(), end, 1.0)]);
     if cx.gpu.is_some() {
-        blur::tint(ui, page.top(), &tinted.into_iter().map(|(x, bottom, strength)| blur::Tinted { x, bottom, strength }).collect::<Vec<_>>());
+        blur::tint(ui, page.top(), &tinted);
     }
     if k < 0.01 {
         return;

@@ -1428,21 +1428,7 @@ fn set_status(shared: &Mutex<Shared>, state: TranslateState) {
     s.status.state = state;
 }
 
-/// Lowers this thread's priority: reading text must never take time from VRChat.
-pub(crate) fn lower_priority() {
-    #[cfg(windows)]
-    // SAFETY: the calling thread's own pseudo handle.
-    unsafe {
-        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
-    #[cfg(target_os = "macos")]
-    // Below an app's ordinary work, but not "utility": macOS keeps that to the slow cores once the others are busy, and a look then took 8 to 11 s instead of half a one.
-    // SAFETY: a plain call for the calling thread.
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_DEFAULT, -10);
-    }
-}
+pub(crate) use crate::threads::lower_priority;
 
 /// The translator the settings ask for, with what Settings says of it.
 /// `window`: for the desktop's translation, which reads VRChat's window and has an agreement of its own for Orbiters (verify-r15 B7).

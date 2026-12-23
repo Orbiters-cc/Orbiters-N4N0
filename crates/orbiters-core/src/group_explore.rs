@@ -18,6 +18,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+pub mod space;
+
 /// A group as a friend's list (or the account's own) shows it: enough for a node and its label.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
@@ -753,6 +755,48 @@ pub fn synthetic(friends: usize, groups: usize) -> Input {
     let mine = (0..6).map(|i| (i * groups / 6) as u32).collect();
     let time = (0..groups).step_by(7).map(|g| (g as u32, ((next() % 400) as i64 + 1) * 600)).collect();
     Input { groups: groups_v, friends: friends_v, mine, time, progress: Progress { friends, read: friends, hidden: 0 }, next_in: None, crawl: Crawl::default() }
+}
+
+/// A made-up graph's input shaped as a real account's (batch 1233, row 26: the 3D graph's pictures, tests and bench): a few
+/// circles of friends around well-known groups, some groups everyone is in, and a long tail of groups one friend alone is in.
+/// Deterministic; `friends` more or less, the ones before are the same.
+pub fn crowd(friends: usize, groups: usize) -> Input {
+    let mut input = synthetic(0, groups);
+    let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    // Groups everyone knows, then each circle's own, then the tail.
+    let (known, circles) = ((groups / 120).max(1), 7usize);
+    let per = groups / 16;
+    let tail = known + circles * per;
+    for f in 0..friends {
+        let home = ((next() * 1.15 * circles as f64) as usize).min(circles - 1);
+        let beside = (home + 1 + (next() * 2.0) as usize) % circles;
+        let many = 6 + (next().powi(2) * 60.0) as usize;
+        let mut gs: Vec<u32> = Vec::new();
+        for _ in 0..many {
+            let (kind, pick) = (next(), next());
+            let g = if kind < 0.10 {
+                (pick.powi(3) * known as f64) as usize
+            } else if kind < 0.62 {
+                known + home * per + (pick.powf(1.7) * per as f64) as usize
+            } else if kind < 0.72 {
+                known + beside * per + (pick.powi(3) * per as f64) as usize
+            } else {
+                tail + (pick * (groups - tail) as f64) as usize
+            };
+            gs.push(g.min(groups - 1) as u32);
+        }
+        gs.sort_unstable();
+        gs.dedup();
+        input.friends.push((format!("usr_{f:08x}-0000-4000-8000-{f:012x}"), gs));
+    }
+    input.progress = Progress { friends, read: friends, hidden: 0 };
+    input
 }
 
 #[cfg(test)]

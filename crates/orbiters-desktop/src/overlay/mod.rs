@@ -229,7 +229,7 @@ fn vr_space_turn(steamvr: &vr::Client, backend: &Ctl, snap: &crate::state::Snaps
             moved = drag.update(&mut play, &space_drag::Moment { on, blocked, buttons, hands, head }, Instant::now());
         }
     }
-    lines.turn(steamvr, snap.settings.vr_space.follow && crate::vr_space::KEEPS, ask.map(|(_, ask)| ask), Instant::now());
+    lines.turn(steamvr, snap.settings.vr_space.follow, ask.map(|(_, ask)| ask), Instant::now());
     let mut now = said.clone();
     if let Some(moved) = drag.moved_changed() {
         now.moved = moved;

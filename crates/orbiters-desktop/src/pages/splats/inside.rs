@@ -9,6 +9,7 @@
 //! moves with it.
 
 use super::*;
+use crate::pages::gallery::live::turned;
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::blur::Textures;
 use orbiters_ui::{feedback, paint};
@@ -44,6 +45,10 @@ pub(super) struct State {
     size: Option<(u32, u32)>,
     /// The tilt of the picture's camera (its up), and since when it goes.
     up: Option<([f32; 3], Option<f64>)>,
+    /// The window closes: where the view was as it started to, its up, and how open the window was. It goes from there to where the card's is.
+    leaving: Option<(Orbit, [f32; 3], f32)>,
+    /// How far it has given way to the card's view under it, closing on frames that come too late to follow the window ([`Viewer::show_in`]).
+    gone: f32,
     /// Moved by the person: the hint has done its work.
     touched: bool,
     /// How the far and the poorly seen show is open.
@@ -67,8 +72,12 @@ pub(crate) struct Within<'a> {
     pub radii: [f32; 4],
     /// The shape (width over height) of the picture shown until the splats are there.
     pub shape: f32,
-    /// How open the window is, 0 to 1: closing, the picture comes back over the splats.
+    /// How much of the view shows: closing, the card's comes back over it.
     pub open: f32,
+    /// How open the window is, 0 to 1.
+    pub way: f32,
+    /// Where the camera of the card's own live view is, and what it turns about ([`turned`]).
+    pub card: Option<([f32; 2], f32)>,
     /// It takes the pointer and the keys (not while the window closes).
     pub live: bool,
 }
@@ -80,6 +89,34 @@ pub(in crate::pages) fn framing(fov_y: f32, picture: f32, frame: f32, texture: f
     // A frame wider than the picture cuts it at the top and the bottom.
     let shown = half * (picture / frame.max(1e-3)).min(1.0);
     2.0 * (shown / (texture / frame.max(1e-3)).min(1.0)).atan()
+}
+
+/// The window's way open where a closing view is where its card's is: the splats start to fade over the card's own view there ([`Within::open`]).
+const HANDED: f32 = 0.35;
+
+/// Between two views, `k` of the way (0 to 1), the shorter way round.
+fn between(a: Orbit, b: Orbit, k: f32) -> Orbit {
+    use std::f32::consts::{PI, TAU};
+    let mix = |x: f32, y: f32| x + (y - x) * k;
+    Orbit {
+        pivot: std::array::from_fn(|i| mix(a.pivot[i], b.pivot[i])),
+        yaw: a.yaw + ((b.yaw - a.yaw + PI).rem_euclid(TAU) - PI) * k,
+        pitch: mix(a.pitch, b.pitch),
+        distance: mix(a.distance.max(1e-3).ln(), b.distance.max(1e-3).ln()).exp(),
+        fov_y: mix(a.fov_y, b.fov_y),
+    }
+}
+
+/// How far a view is on its way back to its card's, with the window's own movement: it was `from` open when it started to close, and is `way`
+/// open now.
+fn handed(from: f32, way: f32) -> f32 {
+    ((from - way) / (from - HANDED).max(1e-3)).clamp(0.0, 1.0)
+}
+
+/// A closing view and its up, on the way from where they were as the window started to close, that much open, to their card's.
+fn homeward((from, from_up, open): (Orbit, [f32; 3], f32), (to, to_up): (Orbit, [f32; 3]), way: f32) -> (Orbit, [f32; 3]) {
+    let k = handed(open, way);
+    (between(from, to, k), normalize(std::array::from_fn(|i| from_up[i] + (to_up[i] - from_up[i]) * k)))
 }
 
 /// The camera's up at `k` (0 to 1) of the way from the picture's to upright.
@@ -130,6 +167,16 @@ impl Viewer {
         self.inside.native.is_some()
     }
 
+    /// Where it looks, how many frames were drawn and why one could not be (screenshots follow a closing window's).
+    pub(crate) fn looks(&self) -> String {
+        let (drawn, error) = match self.loaded.as_ref().map(|l| &l.source) {
+            Some(Source::Window(r)) => (r.locked().drawn, r.locked().error.clone()),
+            _ => (super::super::splat_worker::DRAWN.load(std::sync::atomic::Ordering::Relaxed), self.error.clone()),
+        };
+        let at = self.orbit.map(|o| (o.yaw.to_degrees(), o.pitch.to_degrees(), o.distance, o.fov_y.to_degrees()));
+        format!("{at:.1?}, {drawn} drawn, {error:?}") // i18n: not shown (the screenshot tool)
+    }
+
     /// Goes to the next recorded view (`step` 1) or the one before (-1).
     pub(super) fn step_view(&mut self, step: i64) {
         let Some(l) = self.loaded.as_ref().filter(|l| !l.views.is_empty()) else { return };
@@ -153,6 +200,16 @@ impl Viewer {
         self.inside.up = Some((p.up, None));
     }
 
+    /// Where the card's live view is, seen from the picture's camera: the view it closes to, and its up.
+    fn on_the_card(&self, card: Option<([f32; 2], f32)>) -> Option<(Orbit, [f32; 3])> {
+        let l = self.loaded.as_ref()?;
+        let p = l.pictured?;
+        let v = l.views[p.index];
+        let (pose, depth) = card.unwrap_or(([0.0; 2], l.depth));
+        let (position, forward) = turned(v.position, p.forward, p.up, depth, pose);
+        Some((Orbit::from_view(&View { position, forward, fov_y: p.fov_y, ..v }, depth), p.up))
+    }
+
     /// Draws the splats in the window's picture, moved by `resp` (the picture's own response, which senses clicks and drags); how much of the
     /// picture they cover, 0 to 1.
     pub(crate) fn show_in(&mut self, ui: &Ui, resp: &egui::Response, w: &Within<'_>, integrated: bool) -> f32 {
@@ -171,14 +228,18 @@ impl Viewer {
         let moving = (w.picture.min - w.settled.min).abs().max_elem() > 0.5 || (w.picture.max - w.settled.max).abs().max_elem() > 0.5;
         let p = ui.painter().clone();
         if w.live {
-            let mut turned = false;
+            // Opened again on its way back: it goes on from where it is.
+            if self.inside.leaving.take().is_some() {
+                self.moved = now;
+            }
+            let mut steered = false;
             if let Some(orbit) = self.orbit.as_mut() {
                 let before = *orbit;
                 let typing = ctx.memory(|m| m.focused().is_some());
                 steer(ui, resp, orbit, w.picture, ((w.picture.height() * ppp) as u32).max(16), false, !typing);
-                turned = *orbit != before;
+                steered = *orbit != before;
             }
-            if turned {
+            if steered {
                 self.moved = now;
                 self.inside.touched = true;
                 if let Some((_, since)) = self.inside.up.as_mut() {
@@ -194,13 +255,13 @@ impl Viewer {
         let ready = self.follow_target(w.gpu);
         self.inside.taken |= ready && !moving;
         let seen = anim::toggle(&ctx, Id::unique(("splats-inside", self.inside.serial)), self.inside.taken, Spring::SOFT).clamp(0.0, 1.0);
-        if let (Some(orbit), true, true) = (self.orbit, w.live, self.loaded.is_some()) {
-            if seen > 0.99 {
+        if let (Some(mut orbit), true) = (self.orbit, self.loaded.is_some()) {
+            if seen > 0.99 && w.live {
                 if let Some((_, since)) = self.inside.up.as_mut() {
                     since.get_or_insert(now);
                 }
             }
-            let up = match self.inside.up {
+            let mut up = match self.inside.up {
                 Some((up, since)) => {
                     let k = since.map_or(0.0, |s| ((now - s) / UPRIGHT) as f32);
                     if since.is_some() {
@@ -213,6 +274,18 @@ impl Viewer {
                 }
                 None => [0.0, 1.0, 0.0],
             };
+            if let Some(to) = self.on_the_card(w.card).filter(|_| !w.live) {
+                let from = *self.inside.leaving.get_or_insert((orbit, up, w.way.max(HANDED + 0.05)));
+                (orbit, up) = homeward(from, to, w.way);
+                // The integrated GPU's frames come a few of the window's later, the window lands within as many: it turns into the card's own view
+                // on its way back instead of holding the old one until it lands.
+                if self.loaded.as_ref().is_some_and(|l| l.source.integrated()) {
+                    self.inside.gone = self.inside.gone.max(orbiters_ui::viewer::smoothstep(0.0, 1.0, handed(from.2, w.way)));
+                }
+                self.orbit = Some(orbit);
+                self.inside.up = Some((up, None));
+                self.moved = now;
+            }
             let settled = (((w.settled.width() * ppp).round() as u32).max(16), ((w.settled.height() * ppp).round() as u32).max(16));
             let size = if moving { self.inside.size.unwrap_or(settled) } else { settled };
             self.inside.size = Some(size);
@@ -238,7 +311,12 @@ impl Viewer {
         if let Some(e) = self.error.clone() {
             self.inside_problem(ui, &p, w.picture, &tr!("The splats could not be shown: {e}", e = e));
         }
-        let alpha = seen * w.open;
+        if w.live && self.inside.gone > 0.0 {
+            // Opened again on its way back: it comes back as it went.
+            self.inside.gone = (self.inside.gone - 8.0 * ctx.input(|i| i.stable_dt).min(0.05)).max(0.0);
+            ctx.request_repaint();
+        }
+        let alpha = seen * w.open * (1.0 - self.inside.gone);
         if let (Some(n), true) = (&self.inside.native, alpha > 0.001) {
             let t = self.inside.size.map_or(1.0, |(w, h)| w as f32 / h.max(1) as f32);
             let frame = w.picture.width() / w.picture.height().max(1.0);
@@ -391,6 +469,52 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A closing view goes the shorter way round, starts where it was and is where its card's is before the window lands.
+    #[test]
+    fn a_closing_view_comes_back_to_its_card() {
+        let o = |yaw: f32, distance: f32| Orbit { pivot: [0.0; 3], yaw, pitch: 0.1, distance, fov_y: 1.0 };
+        let (a, b) = (o(3.0, 1.0), o(-3.0, 4.0));
+        assert_eq!(between(a, b, 0.0), a);
+        let half = between(a, b, 0.5);
+        assert!((half.yaw - std::f32::consts::PI).abs() < 1e-3 && (half.distance - 2.0).abs() < 1e-3, "{half:?}");
+        assert!((between(a, b, 1.0).forward()[0] - b.forward()[0]).abs() < 1e-4);
+        assert_eq!((handed(1.0, 1.0), handed(1.0, HANDED), handed(1.0, 0.0)), (0.0, 1.0, 1.0));
+        assert_eq!(handed(HANDED + 0.05, 0.2), 1.0, "closed as it opens");
+    }
+
+    /// From far away in the window, over the frames its window takes to close at 60 a second: the view never turns by more of its way than the
+    /// window moves of its own, and is its card's, lens and tilt too, from before the splats fade over the card to the end.
+    #[test]
+    fn a_view_far_away_closes_with_its_window_into_its_card_s() {
+        use orbiters_ui::{anim::Spring, morph};
+        let ctx = egui::Context::default();
+        let far = (Orbit { pivot: [4.0, 1.0, -2.0], yaw: 2.6, pitch: 0.7, distance: 9.0, fov_y: 1.2 }, [0.0, 1.0, 0.0], 1.0);
+        let card = (Orbit { pivot: [0.0, 1.0, 1.0], yaw: -0.2, pitch: -0.1, distance: 1.5, fov_y: 0.6 }, normalize([0.2, 1.0, 0.0]));
+        let angle = |a: Orbit, b: Orbit| a.forward().iter().zip(b.forward()).map(|(a, b)| a * b).sum::<f32>().clamp(-1.0, 1.0).acos();
+        let whole = angle(far.0, card.0);
+        let (mut last, mut way, mut turning, mut landed) = (far.0, 1.0, 0, false);
+        for i in 0..240 {
+            let mut t = 0.0;
+            let input = egui::RawInput { time: Some(f64::from(i) / 60.0), ..Default::default() };
+            ctx.run_ui(input, |ui| t = morph::travel(ui.ctx(), Id::unique("closing"), i < 120, Spring::EXPAND).t).textures_delta.clear();
+            if i < 120 {
+                // Opening, and at rest.
+                continue;
+            }
+            let (now, up) = homeward(far, card, t);
+            let (step, moved) = (angle(last, now), (way - t).max(0.0) / (1.0 - HANDED));
+            assert!(step <= whole * moved * 1.6 + 1e-3 && step < 0.4 * whole, "frame {i}: {step} of {whole} while the window moved {moved}");
+            turning += usize::from(step > 1e-3);
+            if t <= HANDED {
+                landed = true;
+                assert!(angle(now, card.0) < 1e-3 && (now.distance - card.0.distance).abs() < 1e-3 && (now.fov_y - card.0.fov_y).abs() < 1e-4, "{now:?}");
+                assert!((0..3).all(|k| (now.pivot[k] - card.0.pivot[k]).abs() < 1e-3 && (up[k] - card.1[k]).abs() < 1e-3), "{now:?} {up:?}");
+            }
+            (last, way) = (now, t);
+        }
+        assert!(landed && turning >= 4, "{turning} frames of turning");
+    }
 
     /// What a frame of shape `frame` covered by a texture of shape `texture` drawn at `fov` shows of the world: half its height, half its width.
     fn shown(fov: f32, frame: f32, texture: f32) -> (f32, f32) {

@@ -172,6 +172,8 @@ pub struct Settings {
     /// How large Photos & captures draws its cards (its slider beside the layout picker): 1 is the layout's own size,
     /// from [`PHOTOS_CARD_SIZE`]'s first to its last (batch 1215).
     pub photos_card_size: f32,
+    /// Explore groups shows its graph in 3D, as chosen beside its views (batch 1233, row 26).
+    pub groups_graph_3d: bool,
     /// Where Settings' database backups go; `None`: Documents › Orbiters › Database backups (batch 1215).
     pub db_backup_dir: Option<PathBuf>,
     /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
@@ -1347,6 +1349,7 @@ impl Default for Settings {
             dolly_streams: false,
             photos_layout: GalleryLayout::default(),
             photos_card_size: 1.0,
+            groups_graph_3d: false,
             db_backup_dir: None,
             picture_folders: Vec::new(),
             status_details_open: false,

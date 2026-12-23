@@ -310,6 +310,14 @@ pub(super) fn floats(values: &[OscValue]) -> Vec<f32> {
     values.iter().filter_map(|v| if let OscValue::Float(f) = v { Some(*f) } else { None }).collect()
 }
 
+/// VRChat's camera (and its wearer's eye height) as a 3D picture found it.
+pub(super) struct CameraBefore {
+    pub(super) pose: [f32; 6],
+    pub(super) focus: f32,
+    pub(super) smooth: Option<bool>,
+    pub(super) eye_height: Option<f32>,
+}
+
 impl super::Controller {
     /// Whether VRChat's camera is open (`/usercamera/Mode` not 0): `None` when VRChat does not say (not found, or before
     /// 2025.3.3, whose tree has no camera).
@@ -381,8 +389,20 @@ impl super::Controller {
             || *self.burst.locked() = BurstRuntime { recording: true, mode, length },
             || self.burst.locked().recording = false,
         )?;
+        if let Err(e) = self.fly_3d_picture(owner, length, mode, CameraBefore { pose, focus, smooth, eye_height }) {
+            // Accepted, but nothing would fly it or end it: it ends here, as an ordinary recording.
+            self.give_up_start_of(owner, || self.burst.locked().recording = false);
+            return Err(e.into());
+        }
+        Ok(owner)
+    }
+
+    /// The flight of the picture `owner` is recording, on a thread of its own: it waits for the recording, flies, puts the
+    /// camera back as it was `before` and stops the recording.
+    pub(super) fn fly_3d_picture(self: &Shared, owner: u64, length: Photo3dLength, mode: PictureMode, before: CameraBefore) -> std::io::Result<std::thread::JoinHandle<()>> {
+        let CameraBefore { pose, focus, smooth, eye_height } = before;
         let ctl = self.clone();
-        let flight = std::thread::Builder::new().name("3d-picture".into()).spawn(move || {
+        std::thread::Builder::new().name("3d-picture".into()).spawn(move || {
             let started = Instant::now();
             while ctl.snapshot.locked().capture.state != CaptureState::Recording {
                 if started.elapsed() > Duration::from_secs(8) || !ctl.owns_recording(owner) {
@@ -447,6 +467,7 @@ impl super::Controller {
                 }
                 true
             };
+            let flown = ctl.flight_begins(owner);
             let dolly_wanted = ctl.with_settings(|s| s.dolly_streams);
             let mut around = false;
             let frame;
@@ -621,16 +642,11 @@ impl super::Controller {
                     });
                 }
             }
-            std::thread::sleep(Duration::from_millis(250));
+            // A moment after its last pose: VRChat's sticks walk again.
+            drop(flown);
             // Its own recording only: a start asked since, or a recording begun since, is left alone.
             ctl.stop_recording_of(owner);
-        });
-        if let Err(e) = flight {
-            // Accepted, but nothing would fly it or end it: it ends here, as an ordinary recording.
-            self.give_up_start_of(owner, || self.burst.locked().recording = false);
-            return Err(e.into());
-        }
-        Ok(owner)
+        })
     }
 
     /// A 3D picture whose recording did not reach Recording in time (or ended first): its flag goes, and a start still
@@ -704,11 +720,19 @@ impl super::Controller {
             self.notify(NoticeKind::Warning, tr!("Could not note what this 3D picture is of: {error}", error = e));
         }
         match self.queue_reconstruction(dir) {
-            Ok(waits) if people > 1 => self.notify(NoticeKind::Success, crate::pages::capture_people::taken(people, waits.then(|| tr(self.reconstruction_waits_for())))),
+            Ok(waits) if people > 1 => self.notify(NoticeKind::Success, people_taken(people, waits.then(|| tr(self.reconstruction_waits_for())))),
             Ok(false) => self.notify(NoticeKind::Success, tr("3D picture taken: it is being reconstructed.")),
             Ok(true) => self.notify(NoticeKind::Success, tr!("3D picture taken: its reconstruction starts {when}.", when = tr(self.reconstruction_waits_for()))),
             Err(e) => self.notify(NoticeKind::Warning, tr!("3D picture taken, not reconstructed: {error}", error = e)),
         }
+    }
+}
+
+/// A picture of several people is taken; `when`: what its reconstruction waits for.
+fn people_taken(people: usize, when: Option<&str>) -> String {
+    match when {
+        None => orbiters_i18n::tr!("3D picture of {count} people taken: it is being reconstructed.", count = people),
+        Some(when) => orbiters_i18n::tr!("3D picture of {count} people taken: its reconstruction starts {when}.", count = people, when = when),
     }
 }
 

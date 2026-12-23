@@ -474,6 +474,7 @@ fn encode(
     let encoding = std::thread::Builder::new()
         .name("capture-background-video".into()) // i18n: not shown
         .spawn(move || -> anyhow::Result<()> {
+            let _working = crate::pages::Working::begin();
             let config = EncoderConfig { path, out_width: w, out_height: h, fps: FPS, bitrate_bps: bitrate.max(1_000_000), with_audio: false, fragmented: false };
             #[cfg(windows)]
             let mut encoder = orbiters_video::encoder::MfEncoder::open(config, None)?;

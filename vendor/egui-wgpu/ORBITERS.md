@@ -36,6 +36,12 @@ A fourth change, in `src/lib.rs` (`WgpuConfiguration::on_device_created`, `WgpuE
 
 To update egui: take the new version's crate from the registry, apply the same changes, and keep this file.
 
+A sixth change, in `src/renderer.rs` (`Texture::native`, `native_options`), also marked "Orbiters - N4N0" (batch 1234):
+
+- A texture registered with `register_native_texture` keeps its view and its filters, so that the blur under a page's head, which
+  draws the page's shapes a second time with a renderer of its own, can draw it too. Upstream keeps only the bind group, which
+  belongs to the first renderer: the blur left those pictures out and showed what is under them.
+
 A fifth change, in `src/lib.rs` (`WgpuConfiguration::on_stage`, `RenderState::create`) and `src/winit.rs` (`Painter::new`, `Painter::set_window`,
 `Painter::add_surface`, `Painter::paint_and_update_textures`), also marked "Orbiters - N4N0" (batch 1230):
 

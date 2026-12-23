@@ -91,7 +91,7 @@ pub(super) fn heap() -> Option<(u64, u64)> {
     ok.as_bool().then_some((summary.cbAllocated as u64, summary.cbCommitted as u64))
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(windows))]
 pub(super) fn heap() -> Option<(u64, u64)> {
     None
 }

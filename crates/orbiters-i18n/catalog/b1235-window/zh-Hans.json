@@ -18,5 +18,17 @@
   "Shown with a video of your own as the background": "仅在用你自己的视频作背景时显示",
   "slow motion fast faster slower rate wallpaper video background": "慢动作 快 更快 更慢 速度 壁纸 视频 背景",
   "A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound while this window is in front and in use, and stands still at its last picture otherwise. With Best look it plays behind the pages around VRChat's menus too.": "副本保存在 Orbiters 自己的文件夹中，移动原文件后仍会保留。此窗口在前台并使用时无声播放，其他时候停在最后一帧。选择“最佳外观”时，它也会在 VRChat 菜单周围的页面后面播放。",
-  "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "“优化”与“普通”同样清晰流畅，占用的内存和显卡性能最少：纯色背景，没有模糊和阴影。“普通”保持标准外观。“最佳外观”会播放背景（包括你自己的视频）并磨砂菜单栏。"
+  "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "“优化”与“普通”同样清晰流畅，占用的内存和显卡性能最少：纯色背景，没有模糊和阴影。“普通”保持标准外观。“最佳外观”会播放背景（包括你自己的视频）并磨砂菜单栏。",
+  "There was no internet connection, or {site} could not be found.": "当时没有网络连接，或找不到 {site}。",
+  "There was no internet connection.": "当时没有网络连接。",
+  "The package's site": "软件包的网站",
+  "{site} did not answer.": "{site} 没有响应。",
+  "{site} no longer has the download.": "{site} 上已没有此下载。",
+  "{site} refused the download (error {status}).": "{site} 拒绝了下载（错误 {status}）。",
+  "There is not enough free space on the disk.": "磁盘可用空间不足。",
+  "A file it needs is in use by another program.": "所需的文件正被其他程序使用。",
+  "A file of the project could not be changed: another program uses it, or this computer does not allow it.": "无法更改项目中的某个文件：其他程序正在使用它，或此电脑不允许更改。",
+  "The download is not the one its repository announced.": "下载的文件与其软件源公布的不一致。",
+  "It tries again within the hour.": "将在一小时内重试。",
+  "It tries again tomorrow, or as soon as another update is out.": "将在明天，或有其他更新时重试。"
 }

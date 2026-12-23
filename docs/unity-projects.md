@@ -304,7 +304,9 @@ project at the head of its Packages card. The tray service looks every half hour
 - What Update all would install, less what a person decides (`updates::check_for_keeping`): a new major version, also one an
   update would bring along, the VRChat SDK, a pre-release, a package taken away, a package that is a git checkout.
 - `Change::Plan`: every folder it changes is kept until the whole plan went through and put back when it does not. A failure is
-  said with its reason, and the same updates are tried again after a day, not at every round.
+  said with what stopped it in plain words (`keep_why::Why`: no connection, a site that does not answer or refuses, no space, a file
+  in use, …; the error's own words when it is none of them, and always in the log) and when it is tried again: at the next round for
+  what passes by itself, else after a day, or at once with another update. The same failure twice is notified once.
 - What was done is said in the open window, else by a notification of the system, and stays under the project's switch.
 - Files: `kept-projects.json` (the switches), `kept-projects-done.json` (each project's last round). Test:
   `kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_puts_everything_back`.

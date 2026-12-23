@@ -60,6 +60,8 @@ impl State {
                     at: 1_766_500_000,
                     moved: vec![moved("Modular Avatar", "1.13.0", "1.13.2"), moved("Orbiters Toolkit", "0.4.9", "0.4.10")], // i18n: not shown (sample packages)
                     failed: failed.then(|| orbiters_i18n::tr("Nothing was changed: the project's packages are as they were").to_string()),
+                    reason: failed.then(|| orbiters_projects::keep_why::Why::NoAnswer { site: Some("github.com".into()) }), // i18n: not shown (a sample site)
+                    again: false,
                 },
             );
         }

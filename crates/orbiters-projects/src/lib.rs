@@ -16,6 +16,7 @@ pub mod hidden;
 pub mod icons;
 mod installs;
 pub mod keep;
+pub mod keep_why;
 pub mod listings;
 #[cfg(target_os = "macos")]
 mod mac;

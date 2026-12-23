@@ -12,6 +12,8 @@ pub(crate) struct Service {
     pub ready: AtomicBool,
     #[cfg(test)]
     pub served: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub staged: std::sync::atomic::AtomicU64,
     watches: Mutex<watch::Watches>,
     revisions: Mutex<BTreeMap<String, Id>>,
     until: Mutex<Instant>,
@@ -79,6 +81,8 @@ impl Exchange {
             ready: AtomicBool::new(false),
             #[cfg(test)]
             served: Default::default(),
+            #[cfg(test)]
+            staged: Default::default(),
             commands: Mutex::default(),
             stop: AtomicBool::new(false),
             worker: Mutex::default(),
@@ -234,6 +238,21 @@ impl Service {
                 continue;
             }
             let cache = self.store.sources(folder).unwrap_or_default();
+            // The common case on a polling volume is an unchanged tree. A
+            // single complete metadata walk confirms the previous stable scan.
+            if !cache.is_empty()
+                && folder.card.error.is_none()
+                && scan::closed(&path).is_ok()
+                && scan::verify(&path, &cache, &|| !self.active()).is_ok()
+                && scan::closed(&path).is_ok()
+            {
+                card.count = folder.card.count;
+                card.revision = folder.card.revision;
+                card.bytes = folder.card.bytes;
+                card.modified = folder.card.modified;
+                folder.card = card;
+                continue;
+            }
             let result = scan::read_named(&path, Some(&cache), &|| !self.active(), &mut card.item);
             match result {
                 Ok(set) => {

@@ -79,7 +79,7 @@ fn stamp(path: &Path) -> Result<Stamp> {
 }
 
 pub fn name(s: &str) -> bool {
-    valid_rel(s) && s.nfc().eq(s.chars()) && s.split('/').all(|c| c.len() <= 255 && !c.eq_ignore_ascii_case(templates::INCOMPLETE))
+    valid_rel(s) && (s.is_ascii() || s.nfc().eq(s.chars())) && s.split('/').all(|c| c.len() <= 255 && !c.eq_ignore_ascii_case(templates::INCOMPLETE))
 }
 pub fn validate<'a>(entries: impl Iterator<Item = &'a Entry>, dest: Option<&Path>) -> Result<size::Need> {
     let mut seen = HashSet::new();
@@ -136,6 +136,10 @@ pub fn validate<'a>(entries: impl Iterator<Item = &'a Entry>, dest: Option<&Path
 }
 
 fn rel(p: &Path) -> Result<String> {
+    #[cfg(unix)]
+    if let Some(raw) = p.to_str().filter(|s| s.is_ascii() && !s.contains('\\')) {
+        return Ok(raw.to_owned());
+    }
     let mut parts = Vec::new();
     for part in p {
         let part = part.to_str().ok_or(Reason::Name)?;
@@ -145,6 +149,27 @@ fn rel(p: &Path) -> Result<String> {
         parts.push(part);
     }
     Ok(parts.join("/").nfc().collect())
+}
+
+/// A stored local spelling may be decomposed. Windows can distinguish it
+/// from the NFC wire spelling. Only use a cached path inside this project
+/// whose normalized relative path is the requested path. Out-of-tree source
+/// paths are never used as destinations.
+pub fn disk_path(root: &Path, name: &str, cache: &[Source]) -> PathBuf {
+    if !name.is_ascii() {
+        let mut parent = name;
+        loop {
+            if let Ok(i) = cache.binary_search_by(|s| s.entry.file.rel.as_str().cmp(parent)) {
+                let path = &cache[i].path;
+                if path.strip_prefix(root).ok().and_then(|p| rel(p).ok()).as_deref() == Some(parent) {
+                    return if name == parent { path.clone() } else { path.join(&name[parent.len() + 1..]) };
+                }
+            }
+            let Some((up, _)) = parent.rsplit_once('/') else { break };
+            parent = up;
+        }
+    }
+    root.join(name)
 }
 
 /// Duplicate's canonical payload is also the wire view. Only the generated package
@@ -186,7 +211,7 @@ pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: 
         }
         let mut entry = Entry { file: FileRef { rel: r, size: 0, hash: [0; 32] }, dir: matches!(what, Dir), exec: false, readonly: false };
         let (path, st, made) = match what {
-            Dir => (PathBuf::new(), None, None),
+            Dir => (root.join(p), None, None),
             Made(b) => {
                 entry.file.size = b.len() as u64;
                 entry.file.hash = *blake3::hash(b).as_bytes();
@@ -262,11 +287,54 @@ pub fn verify(root: &Path, cache: &[Source], stop: Stop<'_>) -> Result<()> {
         }
         let s = by_name.remove(rel(p)?.as_str()).ok_or(Reason::Changed)?;
         match item {
-            Dir if s.entry.dir => (),
+            Dir if s.entry.dir && s.path == root.join(p) => (),
             File(o) if s.stamp.is_some() && s.path == payload.source(o) => s.check()?,
             Made(b) if s.made.as_ref() == Some(b) && s.local.as_deref() == Some(fs::read(root.join(p))?.as_slice()) => (),
             _ => return Err(Reason::Changed),
         }
     }
     Ok(())
+}
+
+/// Reuse the just-verified entries for files outside a committed change.
+/// The replacement files have already been hashed in staging and at rename.
+/// Re-read those files against their final names before publishing them.
+pub fn applied(root: &Path, cache: Vec<Source>, entries: Vec<Entry>, diff: &journal::Difference, stop: Stop<'_>) -> Result<Vec<Source>> {
+    let mut before = cache.into_iter().enumerate().peekable();
+    let mut removed = diff.removed.iter().copied().peekable();
+    let mut incoming = diff.incoming.iter().copied().peekable();
+    let mut result = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.into_iter().enumerate() {
+        if stop() {
+            return Err(Reason::Paused);
+        }
+        if incoming.next_if_eq(&i).is_some() {
+            let (path, st) = if entry.dir {
+                (root.join(&entry.file.rel), None)
+            } else {
+                let path = root.join(&entry.file.rel);
+                let st = stamp(&path)?;
+                if st.len != entry.file.size
+                    || st.readonly != entry.readonly
+                    || cfg!(unix) && st.exec != entry.exec
+                    || fsx::hash_file_stop(&path, stop)?.ok_or(Reason::Paused)? != entry.file.hash
+                    || stamp(&path)? != st
+                {
+                    return Err(Reason::Changed);
+                }
+                (path, Some(st))
+            };
+            result.push(Source { entry, path, stamp: st, made: None, local: None });
+        } else {
+            while before.peek().is_some_and(|(n, _)| removed.next_if_eq(n).is_some()) {
+                before.next();
+            }
+            let (_, s) = before.next().ok_or(Reason::Changed)?;
+            if s.entry != entry {
+                return Err(Reason::Changed);
+            }
+            result.push(s);
+        }
+    }
+    Ok(result)
 }

@@ -59,6 +59,14 @@ impl Rules {
         None
     }
 
+    pub fn package_changed(&self, package: &str, old: &[Entry], entries: &[Entry]) -> bool {
+        self.0.iter().filter(|r| r.package == package).any(|r| {
+            let at = format!("Packages/{}", &r.travelling[5..]);
+            let inside = |e: &&Entry| e.file.rel == at || e.file.rel.strip_prefix(&at).is_some_and(|s| s.starts_with('/'));
+            old.iter().filter(inside).ne(entries.iter().filter(inside))
+        })
+    }
+
     /// The peer is never allowed to supply a new outside path. Only a value
     /// already on this device can replace an unchanged portable reference.
     pub fn translate(&self, rel: &str, bytes: &[u8]) -> Result<std::result::Result<Option<Vec<u8>>, String>> {

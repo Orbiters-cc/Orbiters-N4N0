@@ -10,6 +10,7 @@ pub enum Ask {
     List { generation: Option<Id>, offset: u32 },
     Manifest(String, Id, u32),
     Bytes(String, Id, Vec<(u32, u64, u32)>),
+    Unchanged(String, Id, Id),
 }
 #[derive(Serialize, Deserialize)]
 pub struct Listing {
@@ -81,13 +82,24 @@ impl Exchange {
                 }
                 encode(&Listing { generation: current, cards: cards[start..end].to_vec(), more: end < cards.len() })?
             }
-            Ask::Manifest(ref id, rev, _) | Ask::Bytes(ref id, rev, _) => {
+            Ask::Manifest(ref id, rev, _) | Ask::Bytes(ref id, rev, _) | Ask::Unchanged(ref id, rev, _) => {
                 let folder = data.published.locked().local.get(id).cloned().ok_or(Reason::Missing)?;
                 if !folder.registered || folder.card.error.is_some() || folder.card.revision != rev || !owned::is_same(&folder.path, folder.identity) {
                     return Err(Reason::Changed);
                 }
                 scan::closed(&folder.path)?;
                 let result = match ask {
+                    Ask::Unchanged(_, _, base) => {
+                        // Only compare with this project's acknowledged state for this peer.
+                        let common = data.published.locked().pairs.get(&format!("{device}.{id}")).and_then(|p| p.common);
+                        if common != Some(base) {
+                            Vec::new()
+                        } else {
+                            let old: Vec<String> = data.store.read(&orbiters_pictures::hex(&base))?;
+                            let new: Vec<String> = data.store.read(&orbiters_pictures::hex(&rev))?;
+                            new.iter().enumerate().map(|(i, page)| u8::from(old.get(i) == Some(page))).collect()
+                        }
+                    }
                     Ask::Manifest(_, _, page) => {
                         let entries: Vec<_> = data.store.page(&folder, page as usize)?.into_iter().map(|s| s.entry).collect();
                         encode(&entries)?

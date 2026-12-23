@@ -84,7 +84,7 @@ fn host(root: PathBuf, list: Arc<Mutex<Vec<PathBuf>>>, fail: Arc<AtomicBool>) ->
         }),
         restore: Arc::new(move |path, _| {
             assert!(orbiters_projects::gallery::lists(&before, path), "listed before restore");
-            !fail.load(Ordering::Acquire) && templates::installed_dependencies_complete(path).unwrap()
+            !fail.load(Ordering::Acquire) && templates::shared_dependencies_complete(path).unwrap()
         }),
         room: Arc::new(size::room),
         current: Arc::new(|| true),
@@ -219,7 +219,9 @@ fn direct_project_lifecycle() {
     assert!(bb.pairs[&tag].stopped && bb.pairs[&tag].conflict.is_none());
     b.command(Command::BringBack(k.clone()));
     two.round(&b, &mut bb, true).unwrap();
-    assert!(local.locked().iter().any(|p| fs::read(p.join("Assets/scene")).unwrap() == b"hello"));
+    let recovered = local.locked().iter().find(|p| fs::read(p.join("Assets/scene")).unwrap() == b"hello").cloned().unwrap();
+    let restored: Vec<_> = scan::read(&recovered, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
+    assert_eq!(digest(&restored), card.revision);
     available.locked().retain(|p| *p != original);
     one.round(&a, &mut aa, true).unwrap();
     two.round(&b, &mut bb, true).unwrap();
@@ -536,6 +538,18 @@ fn large_loopback() {
     eprintln!("get {:?}, file bytes {old}", start.elapsed());
     let identities = || {
         let mut files = Vec::new();
+        for rel in [
+            "Packages/manifest.json",
+            "Packages/vpm-manifest.json",
+            "Packages/embedded/package.json",
+            "Packages/embedded/data",
+            "ProjectSettings/ProjectVersion.txt",
+            "ProjectSettings/ProjectSettings.asset",
+            "Assets/scene",
+        ] {
+            let path = copy.join(rel);
+            files.push((owned::id_of(&path).unwrap(), fsx::mtime_ns(&path.metadata().unwrap())));
+        }
         for n in 0..100 {
             for m in 0..1000 {
                 if n == 0 && m == 0 {
@@ -548,17 +562,22 @@ fn large_loopback() {
         files
     };
     let unchanged = identities();
+    assert_eq!(unchanged.len(), 100_006);
     let writes = || one.store.written.load(Ordering::Acquire) + two.store.written.load(Ordering::Acquire);
     let initial = writes();
+    let staged = two.staged.load(Ordering::Acquire);
     let start = Instant::now();
     fs::write(original.join("Assets/0/0"), b"changed").unwrap();
     one.round(&a, &mut aa, true).unwrap();
+    eprintln!("follow sender {:?}", start.elapsed());
     two.round(&b, &mut bb, true).unwrap();
     assert_eq!(bb.pairs[&key.tag()].issue, None);
     assert_eq!(fs::read(copy.join("Assets/0/0")).unwrap(), b"changed");
     let delta = one.served.load(Ordering::Acquire) - old;
     assert_eq!(delta, 7);
-    eprintln!("follow {:?}, file bytes {delta}, metadata bytes {}", start.elapsed(), writes() - initial);
+    let written = two.staged.load(Ordering::Acquire) - staged;
+    assert_eq!(written, 7);
+    eprintln!("follow {:?}, file bytes {delta}, staged {written}, metadata bytes {}", start.elapsed(), writes() - initial);
     assert_eq!(bb.pairs[&key.tag()].backups.last().unwrap().bytes, 7);
     assert!(identities() == unchanged, "a file changed identity or time");
 
@@ -670,4 +689,247 @@ fn ten_quiet_projects() {
     assert!(turns >= 9);
     a.stop();
     b.stop();
+}
+
+#[test]
+fn three_rounds_preserve_local_references_case_and_replaced_directories() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let original = root.join("Sample");
+    fixture(&original);
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("package.json"), br#"{"name":"extra","version":"2.0.0"}"#).unwrap();
+    fs::write(outside.join("source"), b"original").unwrap();
+    fs::write(original.join("Packages/manifest.json"), br#"{"dependencies":{"extra":"file:../../outside"}}"#).unwrap();
+    fs::write(original.join("Packages/packages-lock.json"), br#"{"dependencies":{"extra":{"version":"file:../../outside","source":"local"}}}"#).unwrap();
+    fs::write(
+        original.join("Packages/vpm-manifest.json"),
+        br#"{"dependencies":{"extra":{"version":"file:../../outside"}},"locked":{"extra":{"version":"2.0.0"}}}"#,
+    )
+    .unwrap();
+    fs::write(original.join("Assets/A.png"), "image").unwrap();
+    fs::write(original.join("Assets/A.png.meta"), "meta").unwrap();
+    fs::write(original.join("Assets/e\u{301}.png"), "decomposed").unwrap();
+    fs::write(original.join("Assets/independent"), vec![2; 2 << 20]).unwrap();
+    let (a, b) = (Exchange::default(), Exchange::default());
+    let board = MemoryBoard::new();
+    let sender = start(&board, &root, 1, 2, Some(&a));
+    let receiver = start(&board, &root, 2, 1, Some(&b));
+    connect(&sender, &receiver);
+    let lease = Some(Instant::now() + Duration::from_secs(120));
+    let one = a.attach(&sender, vec![receiver.id()], lease, host(root.join("a"), Arc::new(Mutex::new(vec![original.clone()])), Default::default()));
+    let limited = Arc::new(AtomicBool::new(false));
+    let limit = limited.clone();
+    let mut machine = host(root.join("b"), Default::default(), Default::default());
+    machine.room =
+        Arc::new(move |p| if limit.load(Ordering::Acquire) { Some(size::Room { unit: 4096, free: (1 << 30) + (128 << 10) }) } else { size::room(p) });
+    let two = b.attach(&receiver, vec![sender.id()], lease, machine);
+    let (mut aa, mut bb) = (Book::default(), Book::default());
+    one.round(&a, &mut aa, true).unwrap();
+    two.round(&b, &mut bb, true).unwrap();
+    let k = b.snapshot().unwrap().projects[0].key.clone();
+    let tag = k.tag();
+    let back = Key { device: peer(receiver.id()), id: k.id.clone() }.tag();
+    b.command(Command::Get(k.clone()));
+    two.round(&b, &mut bb, true).unwrap();
+    let copy = bb.pairs[&tag].destination.clone().unwrap();
+    assert_eq!(bb.pairs[&tag].issue, None);
+    one.round(&a, &mut aa, true).unwrap();
+    assert_eq!(fs::read(copy.join("Assets/é.png")).unwrap(), b"decomposed");
+    let documents = ["manifest.json", "packages-lock.json", "vpm-manifest.json"];
+    for name in documents {
+        let contents = fs::read_to_string(copy.join("Packages").join(name)).unwrap();
+        assert!(contents.contains("file:extra") && !contents.contains("outside"));
+    }
+    let file = copy.join("Assets/independent");
+    let identity = owned::id_of(&file).unwrap();
+    limited.store(true, Ordering::Release);
+    for round in 0..3 {
+        let version = format!("outside-{round}");
+        fs::write(outside.join("source"), &version).unwrap();
+        fs::write(original.join("Assets/scene"), &version).unwrap();
+        fs::write(original.join("Assets/e\u{301}.png"), &version).unwrap();
+        if round == 0 {
+            for suffix in [".png", ".png.meta"] {
+                let tmp = original.join("Assets/moving");
+                fs::rename(original.join(format!("Assets/A{suffix}")), &tmp).unwrap();
+                fs::rename(&tmp, original.join(format!("Assets/a{suffix}"))).unwrap();
+            }
+        }
+        let shape = original.join("Assets/shape");
+        if round == 1 {
+            fs::remove_file(&shape).unwrap();
+            fs::create_dir(&shape).unwrap();
+            fs::write(shape.join("inside"), "child").unwrap();
+        } else {
+            if round == 2 {
+                fs::remove_dir_all(&shape).unwrap()
+            }
+            fs::write(&shape, "file").unwrap();
+        }
+        one.round(&a, &mut aa, true).unwrap();
+        two.round(&b, &mut bb, true).unwrap();
+        assert_eq!(bb.pairs[&tag].issue, None, "forward {round}");
+        assert_eq!(fs::read_to_string(copy.join("Packages/extra/source")).unwrap(), version);
+        assert_eq!(fs::read_to_string(copy.join("Assets/scene")).unwrap(), version);
+        assert_eq!(fs::read_to_string(copy.join("Assets/é.png")).unwrap(), version);
+        if round == 1 {
+            assert_eq!(fs::read(copy.join("Assets/shape/inside")).unwrap(), b"child")
+        } else {
+            assert_eq!(fs::read(copy.join("Assets/shape")).unwrap(), b"file")
+        }
+        let names = fs::read_dir(copy.join("Assets")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<HashSet<_>>();
+        assert!(names.contains("a.png") && names.contains("a.png.meta") && !names.contains("A.png"));
+        assert_eq!(identity, owned::id_of(&file).unwrap());
+        assert!(bb.pairs[&tag].backups.last().unwrap().bytes < 256);
+        one.round(&a, &mut aa, true).unwrap();
+        let reply = format!("reply-{round}");
+        fs::write(copy.join("Assets/scene"), &reply).unwrap();
+        fs::write(copy.join("Assets/é.png"), &reply).unwrap();
+        for name in documents {
+            let at = copy.join("Packages").join(name);
+            let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+            json["testRound"] = round.into();
+            fs::write(at, serde_json::to_vec_pretty(&json).unwrap()).unwrap();
+        }
+        two.round(&b, &mut bb, true).unwrap();
+        one.round(&a, &mut aa, true).unwrap();
+        assert_eq!(aa.pairs[&back].issue, None, "back {round}");
+        assert_eq!(fs::read_to_string(original.join("Assets/scene")).unwrap(), reply);
+        assert_eq!(fs::read_to_string(original.join("Assets/e\u{301}.png")).unwrap(), reply);
+        assert!(!original.join("Packages/extra").exists());
+        for name in documents {
+            let text = fs::read_to_string(original.join("Packages").join(name)).unwrap();
+            assert!(text.contains("file:../../outside"));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["testRound"], round);
+        }
+        assert_eq!(fs::read_to_string(outside.join("source")).unwrap(), version);
+        two.round(&b, &mut bb, true).unwrap();
+        assert_eq!(aa.pairs[&back].common, bb.pairs[&tag].common);
+    }
+    fs::write(copy.join("Packages/extra/source"), "remote edit").unwrap();
+    two.round(&b, &mut bb, true).unwrap();
+    one.round(&a, &mut aa, true).unwrap();
+    assert_eq!(aa.pairs[&back].package_conflict.as_deref(), Some("extra"));
+    let sibling = aa.pairs[&back].conflict.as_ref().unwrap();
+    assert_eq!(fs::read(sibling.join("Packages/extra/source")).unwrap(), b"remote edit");
+    assert_eq!(fs::read(outside.join("source")).unwrap(), b"outside-2");
+    assert!(!original.join("Packages/extra").exists());
+    assert!(fs::read_to_string(original.join("Packages/manifest.json")).unwrap().contains("file:../../outside"));
+    two.round(&b, &mut bb, true).unwrap();
+    let peer = b.snapshot().unwrap().projects.into_iter().find(|p| p.key == k).unwrap();
+    assert_eq!(peer.state, State::Error(Reason::PackageConflict));
+    assert_eq!(peer.item.as_deref(), Some("extra"));
+    assert!(!peer.following);
+    limited.store(false, Ordering::Release);
+    fs::remove_file(file).unwrap();
+    assert_eq!(two.bring_back(&mut bb, &k), Err(Reason::Changed));
+    assert!(bb.pairs[&tag].backups.last().unwrap().path.exists());
+    a.stop();
+    b.stop();
+}
+
+#[test]
+fn late_edit_rolls_back_even_after_a_kill_during_undo() {
+    if let Some(path) = std::env::var_os("ORBITERS_PROJECT_UNDO_FIXTURE") {
+        let step = std::env::var("ORBITERS_PROJECT_EXIT_STEP").unwrap().parse::<usize>().unwrap();
+        let host = host(path.into(), Default::default(), Default::default());
+        let store = Store::new(&host);
+        let mut book = store.load().unwrap();
+        let job = book.journal.clone().unwrap();
+        let before = scan::read(&job.dest, None, &|| false).unwrap();
+        let edited = job.dest.join("Assets/scene");
+        let time = edited.metadata().unwrap().modified().unwrap();
+        let _ = job.apply(
+            |at| {
+                if at == 0 {
+                    scan::verify(&job.dest, &before, &|| false)?
+                }
+                if at == 2 {
+                    // In-place write with the original length, identity and mtime.
+                    fs::write(&edited, b"local")?;
+                    fs::OpenOptions::new().write(true).open(&edited)?.set_modified(time)?;
+                }
+                if step != 0 && at == step {
+                    std::process::exit(19)
+                }
+                Ok(())
+            },
+            || {
+                book.journal.as_mut().unwrap().rollback = true;
+                store.save(&book)?;
+                if step == 0 {
+                    std::process::exit(19)
+                }
+                Ok(())
+            },
+        );
+        panic!("no collision detected or skipped a rollback step");
+    }
+    for cut in 0..=2 {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let host = host(root.clone(), Default::default(), Default::default());
+        let store = Store::new(&host);
+        let dest = root.join("Sample");
+        let stage = journal::private_dir(&root).unwrap();
+        fixture(&stage);
+        fixture(&dest);
+        fs::write(dest.join("Assets/scene.meta"), b"before").unwrap();
+        for path in ["Assets/scene", "Assets/scene.meta", "Packages/embedded/data"] {
+            fs::write(stage.join(path), b"after").unwrap();
+        }
+        let card = mock_card();
+        let key = Key { id: card.id.clone(), device: "peer".into() };
+        let folder =
+            Folder { path: dest.clone(), identity: owned::id_of(&dest).unwrap(), card, cache: String::new(), count: 0, outside: false, registered: true };
+        let before = scan::read(&dest, None, &|| false).unwrap();
+        let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
+        let diff = journal::Difference::between(&before, &after);
+        let partial = Partial { base: Some(folder.card.revision), revision: digest(&after), folder: owned::id_of(&stage).unwrap(), path: stage };
+        let job = journal::Job::update(key, &folder, &partial, &before, &after, &diff).unwrap();
+        let step = if cut == 0 { 0 } else { job.steps() * 2 - 2 + cut };
+        store.save(&Book { journal: Some(job), ..Default::default() }).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::late_edit_rolls_back_even_after_a_kill_during_undo"])
+            .env("ORBITERS_PROJECT_UNDO_FIXTURE", &root)
+            .env("ORBITERS_PROJECT_EXIT_STEP", step.to_string())
+            .output()
+            .unwrap();
+        assert_eq!(child.status.code(), Some(19), "cut {cut}: {}", String::from_utf8_lossy(&child.stdout));
+        let job = store.load().unwrap().journal.unwrap();
+        assert!(job.rollback);
+        assert_eq!(job.apply(|_| Ok(()), || unreachable!()), Err(Reason::Changed));
+        let actual = scan::read(&dest, None, &|| false).unwrap();
+        assert_eq!(actual.len(), before.len());
+        for (now, old) in actual.iter().zip(&before) {
+            if old.entry.file.rel == "Assets/scene" {
+                assert_eq!(fs::read(&now.path).unwrap(), b"local")
+            } else {
+                assert_eq!(now, old)
+            }
+        }
+    }
+}
+
+#[test]
+fn an_outside_package_declared_only_in_the_lock_stays_transitive() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("Sample");
+    fixture(&root);
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("package.json"), br#"{"name":"extra","version":"2.0.0"}"#).unwrap();
+    for lock in ["packages-lock.json", "vpm-manifest.json"] {
+        let path = root.join("Packages").join(lock);
+        fs::write(&path, br#"{"dependencies":{"extra":{"version":"file:../../outside"}}}"#).unwrap();
+        let data = scan::read(&root, None, &|| false).unwrap();
+        assert!(data.iter().any(|s| s.entry.file.rel == "Packages/extra/package.json"));
+        let source = data.iter().find(|s| s.entry.file.rel == format!("Packages/{lock}")).unwrap();
+        assert!(std::str::from_utf8(source.made.as_ref().unwrap()).unwrap().contains("file:extra"));
+        assert!(data.iter().find(|s| s.entry.file.rel == "Packages/manifest.json").unwrap().made.is_none());
+        assert_eq!(source.local.as_ref().unwrap(), &fs::read(&path).unwrap());
+        fs::remove_file(&path).unwrap();
+    }
 }

@@ -1323,6 +1323,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let copy = temp.path().join("Received");
         project(&copy, serde_json::json!({}));
+        std::fs::write(copy.join("ProjectSettings/ProjectSettings.asset"), "PlayerSettings:\n").unwrap();
         let manifest = copy.join("Packages/vpm-manifest.json");
         crate::write_json(&manifest, &serde_json::json!({"dependencies":{"extra":{"version":"1.0.0"}},"locked":{"extra":{"version":"1.0.0","dependencies":{}}}})).unwrap();
         let before = std::fs::read(&manifest).unwrap();
@@ -1568,17 +1569,27 @@ pub fn shared_payload(project: &Path, stop: &(dyn Fn() -> bool + Sync)) -> anyho
     payload::scan(project, how, &AtomicBool::new(false))
 }
 
+/// A project on the machine developing a local package can satisfy a lock
+/// without an embedded folder. Check the same portable view as the sender.
+pub fn shared_dependencies_complete(path: &Path) -> anyhow::Result<bool> {
+    if installed_dependencies_complete(path)? { return Ok(true); }
+    let payload = shared_payload(path, &|| false)?;
+    anyhow::ensure!(payload.nowhere.is_empty() && payload.missing.is_empty() && payload.problems.is_empty() && payload.absent.is_empty());
+    dependencies_complete(|rel| payload.read(Path::new(rel)))
+}
+
 /// Like Duplicate, resolve in an isolated folder. Only *missing* directories at the
 /// exact locked version may come back. Never replace a manifest or an installed package.
 pub async fn restore_shared(root: &Path, app: &Path, path: &Path, folder: crate::owned::FileId) -> anyhow::Result<()> {
-    if installed_dependencies_complete(path)? {
+    if shared_dependencies_complete(path)? {
         return Ok(());
     }
     let never = AtomicBool::new(false);
     let held = gate::WriteRoot::for_restore(path, folder)?;
-    let payload = payload::scan(path, Making { sharing: Some(&|| false), ..Default::default() }, &never)?;
-    anyhow::ensure!(payload.nowhere.is_empty() && payload.outside.is_empty() && payload.missing.is_empty());
+    let payload = shared_payload(path, &|| false)?;
+    anyhow::ensure!(payload.nowhere.is_empty() && payload.missing.is_empty() && payload.problems.is_empty() && payload.absent.is_empty());
     let stage = Stage::restore(root, app, path, &payload, &budget::Disks).await?;
+    anyhow::ensure!(stage.names.iter().all(|n| !payload.items.contains_key(&Path::new("Packages").join(n))));
     let mut restored = Payload::restored(&stage.path, &stage.names, &never)?;
     restored.items.retain(|at, _| stage.names.iter().any(|name| at.starts_with(Path::new("Packages").join(name))));
     anyhow::ensure!(dependencies_complete(|rel| {
@@ -1589,7 +1600,7 @@ pub async fn restore_shared(root: &Path, app: &Path, path: &Path, folder: crate:
         restored.read(at)
     })?);
     copying::put(&restored, &held, &mut Made::default(), &never, &SharedProgress::default())?;
-    anyhow::ensure!(installed_dependencies_complete(path)?);
+    anyhow::ensure!(shared_dependencies_complete(path)?);
     Ok(())
 }
 

@@ -405,7 +405,8 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
             return Ok(());
         }
     };
-    let dependencies = match manifest.get("dependencies") {
+    let mut dependencies = match manifest.get("dependencies") {
+        None if scan.how.sharing.is_some() => serde_json::Map::new(),
         None => return Ok(()),
         Some(serde_json::Value::Object(d)) => d.clone(),
         Some(_) => {
@@ -413,6 +414,31 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
             return Ok(());
         }
     };
+    // A transitive file dependency may occur only in a lock. Travel with
+    // the same embedded package without adding a direct Unity dependency.
+    let mut extra = BTreeSet::new();
+    if scan.how.sharing.is_some() {
+        for at in ["Packages/packages-lock.json", VPM_MANIFEST] {
+            let Some(bytes) = scan.read(Path::new(at))? else { continue };
+            let Ok(lock) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            for section in ["dependencies", "locked"] {
+                for (name, value) in lock[section].as_object().into_iter().flatten() {
+                    let Some(uri) = value.as_str().or_else(|| value["version"].as_str()).filter(|s| s.starts_with("file:")) else { continue };
+                    if let Some(known) = dependencies.get(name) {
+                        if known.as_str() != Some(uri) {
+                            let resolve = |s: &str| s.strip_prefix("file:").and_then(|p| original.join("Packages").join(p).canonicalize().ok());
+                            if !resolve(uri).is_some_and(|p| Some(p) == known.as_str().and_then(resolve)) {
+                                scan.out.problems.push(name.clone());
+                            }
+                        }
+                    } else {
+                        dependencies.insert(name.clone(), uri.into());
+                        extra.insert(name.clone());
+                    }
+                }
+            }
+        }
+    }
     let strict = scan.how.strict;
     let mut changed = false;
     for (name, value) in dependencies {
@@ -535,17 +561,20 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
         // A direct copy cannot use an absolute sender path in the lock either.
         // Leave registry versions, hashes, depths and dependency lists intact.
         if scan.how.sharing.is_some() {
-            for at in [Path::new("Packages/packages-lock.json"),Path::new(VPM_MANIFEST)] {
-            if let Some(bytes) = scan.read(at)? {
+            for at in [Path::new("Packages/packages-lock.json"), Path::new(VPM_MANIFEST)] {
+                let Some(bytes) = scan.read(at)? else { continue };
                 let mut lock: serde_json::Value = serde_json::from_slice(&bytes)?;
                 let mut edited = false;
                 for name in &scan.out.localized {
-                    for section in ["dependencies","locked"] {
-                        let Some(value) = lock.get_mut(section).and_then(|d| d.get_mut(name)) else {continue};
-                        let version=if value.is_string(){value}else{let Some(v)=value.get_mut("version") else {continue};v};
+                    for section in ["dependencies", "locked"] {
+                        let Some(value) = lock.get_mut(section).and_then(|d| d.get_mut(name)) else { continue };
+                        let version = if value.is_string() { value } else {
+                            let Some(v) = value.get_mut("version") else { continue };
+                            v
+                        };
                         if version.as_str().is_some_and(|s| s.starts_with("file:")) {
-                            *version=manifest["dependencies"][name].clone();
-                            edited=true;
+                            *version = manifest["dependencies"][name].clone();
+                            edited = true;
                         }
                     }
                 }
@@ -553,6 +582,11 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
                     scan.out.items.insert(at.to_path_buf(), Item::Made(serde_json::to_vec_pretty(&lock)?));
                 }
             }
+            if scan.out.localized.iter().all(|n| extra.contains(n)) {
+                return Ok(());
+            }
+            for name in extra {
+                if let Some(d) = manifest["dependencies"].as_object_mut() { d.remove(&name); }
             }
         }
         scan.out.items.insert(PathBuf::from(MANIFEST), Item::Made(serde_json::to_vec_pretty(&manifest)?));

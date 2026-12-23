@@ -11,7 +11,7 @@ pub struct Backup {
     pub time: u64,
     pub bytes: u64,
     pub revision: Id,
-    pub portable: BTreeMap<String, Vec<u8>>,
+    pub portable: BTreeMap<String, String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Move {
@@ -57,7 +57,7 @@ impl Difference {
             }
             if let Some(old) = previous.filter(|e| next.is_none_or(|v| e.file.rel <= v.file.rel)) {
                 removed.push(i);
-                retained += old.file.size;
+                retained += old.file.size + cache[i].local.as_ref().map_or(0, |b| b.len() as u64);
                 i += 1;
             }
             if next.is_some_and(|e| previous.is_none_or(|v| e.file.rel <= v.file.rel)) {
@@ -122,12 +122,16 @@ impl Job {
             let src = &cache[i];
             let entry = &src.entry;
             let rel = &entry.file.rel;
-            let from = dest.join(rel);
+            let from = scan::disk_path(dest, rel, cache);
             let to = if entry.dir { old.path.join(fresh()) } else { old.path.join(rel) };
             if !entry.dir {
                 fs::create_dir_all(to.parent().ok_or(Reason::Name)?)?;
                 if let Some(bytes) = &src.made {
-                    old.portable.insert(rel.clone(), bytes.clone());
+                    // Preserve the portable bytes separately for a future independent
+                    // recovery. The retained original keeps its local references.
+                    let version = fresh();
+                    fsx::write_atomic(&old.path.join(&version), bytes)?;
+                    old.portable.insert(rel.clone(), version);
                 }
             }
             let hash = if entry.dir { None } else { Some(src.disk_hash()) };
@@ -144,7 +148,7 @@ impl Job {
                 part.path.join(rel)
             };
             let hash = if entry.dir { None } else { Some(entry.file.hash) };
-            moves.push(Move { id: owned::id_of(&from)?, from, to: dest.join(rel), hash });
+            moves.push(Move { id: owned::id_of(&from)?, from, to: scan::disk_path(dest, rel, cache), hash });
         }
         sync_dir(&old.path)?;
         Ok(Self {
@@ -163,8 +167,19 @@ impl Job {
         })
     }
 
+    pub fn use_local(&mut self, portable: &Path, local: PathBuf, hash: Id) -> Result<()> {
+        let movement = self.moves.iter_mut().find(|m| m.from == portable).ok_or(Reason::Recovery)?;
+        movement.id = owned::id_of(&local)?;
+        movement.hash = Some(hash);
+        movement.from = local;
+        Ok(())
+    }
+
     pub fn untouched(&self) -> bool {
-        self.old.is_some() && self.moves.first().is_none_or(|m| !owned::is_same(&m.to, m.id))
+        self.old.as_ref().is_some_and(|old| owned::is_same(&old.path, old.identity))
+            && owned::is_same(&self.dest, self.root)
+            && owned::is_same(&self.stage, self.staged)
+            && self.moves.iter().all(|m| !owned::is_same(&m.to, m.id))
     }
 
     pub fn apply(&self, between: impl Fn(usize) -> Result<()>, mark_rollback: impl FnOnce() -> Result<()>) -> Result<()> {
@@ -227,7 +242,12 @@ impl Job {
     fn undo(&self, between: &impl Fn(usize) -> Result<()>) -> Result<()> {
         for (i, m) in self.moves.iter().rev().enumerate() {
             if owned::is_same(&m.to, m.id) {
-                rename(&m.to, &m.from)?;
+                // A file already installed may have been edited in the meantime.
+                // Never put such an edit into disposable staging.
+                if m.to.starts_with(&self.dest) {
+                    m.check(&m.to).map_err(|_| Reason::Recovery)?;
+                }
+                rename(&m.to, &m.from).map_err(|_| Reason::Recovery)?;
                 between(self.moves.len() + i + 1)?;
             }
         }
@@ -262,6 +282,7 @@ impl Job {
         let id = if self.conflict || self.restore_copy { fresh() } else { self.key.id.clone() };
         let mut card = b.remote.get(&self.key.device).and_then(|v| v.iter().find(|c| c.id == self.key.id)).ok_or(Reason::Recovery)?.clone();
         card.id = id.clone();
+        card.revision = self.revision;
         card.common = None;
         card.stopped = false;
         card.error = Some(Reason::Restore);
@@ -279,10 +300,11 @@ impl Job {
 
 impl Move {
     fn check(&self, path: &Path) -> Result<()> {
+        self.check_hash(path)?;
         if self.hash.is_none() && fs::read_dir(path)?.next().is_some() {
             return Err(Reason::Changed);
         }
-        self.check_hash(path)
+        Ok(())
     }
     fn check_hash(&self, path: &Path) -> Result<()> {
         if path.ancestors().any(fsx::is_link) {

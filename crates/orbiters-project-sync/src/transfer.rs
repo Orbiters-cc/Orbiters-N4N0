@@ -101,8 +101,17 @@ fn attributes(path: &Path, e: &Entry) -> Result<()> {
     Ok(())
 }
 
+struct Prepared {
+    cache: Vec<scan::Source>,
+    entries: Vec<Entry>,
+    diff: Difference,
+}
+
 impl Service {
     pub fn recover(&self, b: &mut Book) -> Result<()> {
+        self.apply(b, None)
+    }
+    fn apply(&self, b: &mut Book, prepared: Option<Prepared>) -> Result<()> {
         if let Some(job) = b.journal.clone() {
             let folder = b.local.get(&job.key.id).cloned();
             let common = b.pairs.get(&job.key.tag()).and_then(|p| p.common);
@@ -111,12 +120,19 @@ impl Service {
                     if step != 0 || !job.untouched() {
                         return Ok(());
                     }
-                    let cached = folder.as_ref().map(|f| self.store.sources(f)).transpose()?.unwrap_or_default();
+                    let saved;
+                    let cached = if let Some(p) = &prepared {
+                        &p.cache
+                    } else {
+                        saved = folder.as_ref().map(|f| self.store.sources(f)).transpose()?.unwrap_or_default();
+                        &saved
+                    };
                     let stop = || !self.active() || self.cancelled(&job.key);
-                    scan::verify(&job.dest, &cached, &stop)?;
+                    scan::verify(&job.dest, cached, &stop)?;
 
-                    let found = digest(&cached.into_iter().map(|s| s.entry).collect::<Vec<_>>());
-                    if stop() || Some(found) != common {
+                    // The cache index and all its pages were authenticated under this
+                    // device key. The sealed card records the digest of that exact set.
+                    if stop() || folder.as_ref().map(|f| f.card.revision) != common || common.is_none() {
                         return Err(Reason::Changed);
                     }
                     Ok(())
@@ -147,11 +163,14 @@ impl Service {
             if let Some(old) = restored {
                 let _ = journal::discard(&old.path, old.identity);
             }
-            self.register(b, &job.key, &job.dest)?;
+            self.register_with(b, &job.key, &job.dest, prepared)?;
         }
         Ok(())
     }
     pub fn register(&self, b: &mut Book, key: &Key, path: &Path) -> Result<()> {
+        self.register_with(b, key, path, None)
+    }
+    fn register_with(&self, b: &mut Book, key: &Key, path: &Path, prepared: Option<Prepared>) -> Result<()> {
         let pair = b.pairs.get_mut(&key.tag()).ok_or(Reason::Recovery)?;
         let folder = b.local.values_mut().find(|f| f.path == path).ok_or(Reason::Recovery)?;
         if !owned::is_same(path, folder.identity) {
@@ -163,12 +182,19 @@ impl Service {
         }
         self.progress(key, State::Restoring);
         scan::closed(path)?;
+        let prepared = prepared.filter(|_| templates::installed_dependencies_complete(path).unwrap_or(false));
         if !(self.host.restore)(path, folder.identity) {
             return Err(Reason::Restore);
         }
         // Advertise the actual post-restore state and prime the new file identities.
-        let cache = self.store.sources(folder).unwrap_or_default();
-        let mut sources = scan::read(path, Some(&cache), &|| !self.active())?;
+        scan::closed(path)?;
+        let mut sources = if let Some(p) = prepared {
+            scan::applied(path, p.cache, p.entries, &p.diff, &|| !self.active())?
+        } else {
+            let cache = self.store.sources(folder).unwrap_or_default();
+            scan::read(path, Some(&cache), &|| !self.active())?
+        };
+        scan::closed(path)?;
         if cfg!(windows) {
             if let Ok(manifest) = self.store.manifest(folder.card.revision) {
                 for s in &mut sources {
@@ -212,8 +238,8 @@ impl Service {
                     fs::create_dir(&path)?;
                     continue;
                 }
-                let saved = backup.path.join(&f.rel);
-                let mut generated = backup.portable.get(&f.rel);
+                let saved = backup.path.join(backup.portable.get(&f.rel).unwrap_or(&f.rel));
+                let mut generated = None;
                 let src = if saved.is_file() {
                     saved
                 } else {
@@ -259,9 +285,21 @@ impl Service {
         let bytes = card.bytes.ok_or(Reason::SizeUnknown)?;
         let mut entries = Vec::new();
         let mut budget = 128usize << 20;
-        for n in 0..(card.count as usize).div_ceil(PAGE) {
+        let pages = (card.count as usize).div_ceil(PAGE);
+        let same = if pages > 1 && local.as_ref().is_some_and(|f| Some(f.card.revision) == card.common) {
+            ex.call(to, Ask::Unchanged(card.id.clone(), card.revision, card.common.unwrap())).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for n in 0..pages {
             if stop() {
                 return Err(Reason::Paused);
+            }
+            if same.get(n) == Some(&1) {
+                let end = ((n + 1) * PAGE).min(card.count as usize);
+                let reuse = cache.get(n * PAGE..end).ok_or(Reason::Invalid)?;
+                entries.extend(reuse.iter().map(|s| s.entry.clone()));
+                continue;
             }
             let data = ex.call(to, Ask::Manifest(card.id.clone(), card.revision, n as u32))?;
             budget = budget.checked_sub(data.len()).ok_or(Reason::TooLarge)?;
@@ -275,10 +313,17 @@ impl Service {
             entries.extend(page);
         }
 
+        if digest(&entries) != card.revision {
+            return Err(Reason::Invalid);
+        }
         let diff = Difference::between(&cache, &entries);
         let pair = b.pairs.entry(tag.clone()).or_default();
         if let Some(package) = rules.conflict(&cache, &entries, &diff) {
-            pair.package_conflict = Some(package)
+            // In a two-sided conflict our own outside edits are not peer edits.
+            let common = pair.common.filter(|_| conflict).map(|id| self.store.manifest(id)).transpose()?;
+            if common.as_ref().is_none_or(|old| rules.package_changed(&package, old, &entries)) {
+                pair.package_conflict = Some(package)
+            }
         }
         let conflict = conflict || pair.package_conflict.is_some();
         let base = local.as_ref().filter(|_| !conflict).map(|f| f.card.revision);
@@ -300,7 +345,7 @@ impl Service {
         if entries.iter().any(|e| staging_name.join(&e.file.rel).to_string_lossy().encode_utf16().count() >= 260) {
             return Err(Reason::Name);
         }
-        if digest(&entries) != card.revision || need.bytes != bytes {
+        if need.bytes != bytes {
             return Err(Reason::Invalid);
         }
         let selected: Vec<usize> = if base.is_some() { diff.incoming.clone() } else { (0..entries.len()).collect() };
@@ -321,6 +366,10 @@ impl Service {
             if entry.dir {
                 required.folder();
                 continue;
+            }
+            if base.is_some() && rules.translates(&entry.file.rel) {
+                let prior = cache.binary_search_by(|s| s.entry.file.rel.cmp(&entry.file.rel)).map_err(|_| Reason::Package)?;
+                required.file(entry.file.size.saturating_add(cache[prior].local.as_ref().map_or(0, |v| v.len() as u64)));
             }
             let credit = if let Some(p) = &partial {
                 let path = p.path.join(&entry.file.rel);
@@ -387,6 +436,8 @@ impl Service {
                     } else if !fsx::copy_new_staged(&src.path, &path, &stop)? {
                         return Err(Reason::Paused);
                     }
+                    #[cfg(test)]
+                    self.staged.fetch_add(f.size, std::sync::atomic::Ordering::Relaxed);
                 } else {
                     fs::File::create_new(&path)?;
                 }
@@ -435,12 +486,15 @@ impl Service {
                     return Err(Reason::Changed);
                 }
                 out.write_all(&data[start..start + n as usize])?;
+                #[cfg(test)]
+                self.staged.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
                 start += n as usize;
                 progress(n as u64);
             }
         }
         audit_files(stage, &entries)?;
         self.store.keep(card.revision, &entries)?;
+        let mut localized = Vec::new();
         for &i in &selected {
             let e = &mut entries[i];
             let path = stage.join(&e.file.rel);
@@ -459,8 +513,13 @@ impl Service {
             if base.is_some() && rules.translates(&e.file.rel) {
                 match rules.translate(&e.file.rel, &fs::read(&path)?)? {
                     Ok(Some(bytes)) => {
-                        fsx::write_atomic(&path, &bytes)?;
-                        e.file.hash = *blake3::hash(&bytes).as_bytes();
+                        // Keep the verified portable files resumable until the
+                        // journal commits. Only this local variant enters Unity.
+                        let local = stage.join(fresh());
+                        fsx::write_atomic(&local, &bytes)?;
+                        finish_file(&local, e)?;
+                        localized.push((path, local, *blake3::hash(&bytes).as_bytes()));
+                        continue;
                     }
                     Ok(None) => (),
                     Err(package) => {
@@ -480,15 +539,24 @@ impl Service {
         } else {
             Job::plan(key.clone(), dest, &part, conflict, false)?
         };
+        for (portable, local, hash) in localized {
+            job.use_local(&portable, local, hash)?;
+        }
         job.package_conflict = b.pairs[&tag].package_conflict.clone();
-        drop(entries);
-        drop(cache);
+        let prepared = if base.is_some()
+            && !diff.removed.iter().any(|&i| cache[i].entry.file.rel.starts_with("Packages/"))
+            && !diff.incoming.iter().any(|&i| entries[i].file.rel.starts_with("Packages/") || !entries[i].file.rel.is_ascii())
+        {
+            Some(Prepared { cache, entries, diff })
+        } else {
+            None
+        };
         if stop() {
             return Err(Reason::Paused);
         }
         b.journal = Some(job);
         self.store.save(b)?;
-        self.recover(b)
+        self.apply(b, prepared)
     }
 }
 fn finish_file(path: &Path, e: &Entry) -> Result<()> {

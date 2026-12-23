@@ -89,6 +89,13 @@ impl Book {
                 if let Some(p) = self.pairs.get(&format!("{device}.{}", c.id)) {
                     c.common = p.common;
                     c.stopped = p.stopped;
+                    // The owner kept the outside checkout and received a sibling.
+                    // Tell only the paired device why following has paused.
+                    if p.conflict.is_some() && p.package_conflict.is_some() {
+                        c.stopped = true;
+                        c.error = Some(Reason::PackageConflict);
+                        c.item = p.package_conflict.clone();
+                    }
                 }
                 c
             })

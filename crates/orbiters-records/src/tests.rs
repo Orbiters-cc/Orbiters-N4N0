@@ -614,3 +614,80 @@ fn one_turn_crosses_the_old_64_page_limit_over_a_direct_link() -> anyhow::Result
     assert!(matches!(state, HistoryState::Synced(_)));
     Ok(())
 }
+
+/// A real history, by hand: `N4N0_HISTORY_COPY` names a COPY of a history database. Its setup and a first copy to an empty
+/// computer and back, with their times and sizes; every row there before is there after, on both. Prints counts only.
+#[test]
+#[ignore = "needs a copy of a real history"]
+fn a_real_history_is_set_up_and_copied_whole() -> anyhow::Result<()> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::time::Instant;
+    let path = std::path::PathBuf::from(std::env::var("N4N0_HISTORY_COPY")?);
+    anyhow::ensure!(path.to_string_lossy().contains("history-trial"), "only a copy in a history-trial folder");
+    let mb = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len() >> 20);
+    let wal = |p: &std::path::Path| std::path::PathBuf::from(format!("{}-wal", p.display()));
+    // Every person's row number is this computer's own: compared by their VRChat id.
+    const TABLES: [(&str, &str); 10] = [
+        ("users", "vrc_id"), ("sessions", "user_idx"), ("observed", ""), ("members", "user_idx"), ("unknown", "user_idx"),
+        ("stays", ""), ("met", "user_idx"), ("watched", ""), ("worn", ""), ("places", "user_idx"),
+    ];
+    // Rows of a table as an order-free sum of hashes, with how many.
+    let print = |db: &Connection, table: &str, person: &str| -> anyhow::Result<(u64, u64)> {
+        let cols: Vec<String> = db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let list = cols.iter().filter(|c| !(table == "users" && *c == "id"))
+            .map(|c| if c == person && person == "user_idx" { "(SELECT vrc_id FROM users u WHERE u.id=t.user_idx)".into() } else { format!("t.{c}") })
+            .collect::<Vec<_>>();
+        let mut q = db.prepare(&format!("SELECT {} FROM {table} t", list.join(",")))?;
+        let mut rows = q.query([])?;
+        let (mut sum, mut n) = (0u64, 0u64);
+        while let Some(r) = rows.next()? {
+            let mut h = DefaultHasher::new();
+            for i in 0..list.len() {
+                format!("{:?}", r.get_ref(i)?).hash(&mut h);
+            }
+            sum = sum.wrapping_add(h.finish());
+            n += 1;
+        }
+        Ok((n, sum))
+    };
+    let all = |db: &Connection| -> anyhow::Result<Vec<(u64, u64)>> { TABLES.iter().map(|(t, p)| print(db, t, p)).collect() };
+    let mut a = history_store::open(&path)?;
+    let before = all(&a)?;
+    let size = mb(&path);
+    let t = Instant::now();
+    setup(&mut a)?;
+    println!("setup {:.1} s; {size} -> {} MB, log {} MB", t.elapsed().as_secs_f32(), mb(&path), mb(&wal(&path)));
+    let after = all(&a)?;
+    for (i, (table, _)) in TABLES.iter().enumerate() {
+        println!("{table}: {} rows before, {} after the setup, same content: {}", before[i].0, after[i].0, before[i] == after[i]);
+    }
+    let other = path.with_file_name("second.sqlite3");
+    let mut b = history_store::open(&other)?;
+    setup(&mut b)?;
+    let copy = |from: &Connection, to: &mut Connection, peer: &str| -> anyhow::Result<(u32, u64, f32)> {
+        let (t, mut pages, mut bytes) = (Instant::now(), 0, 0u64);
+        loop {
+            let q = cursor(to, peer, "usr_trial")?;
+            let data = serde_json::to_vec(&page(from, &q)?)?;
+            bytes += data.len() as u64;
+            pages += 1;
+            let p: Page = serde_json::from_slice(&data)?;
+            let more = p.more;
+            apply(to, peer, &q, p)?;
+            if !more {
+                return Ok((pages, bytes >> 20, t.elapsed().as_secs_f32()));
+            }
+        }
+    };
+    println!("to an empty computer (pages, MB, s): {:?}; {} MB there", copy(&a, &mut b, "a")?, mb(&other));
+    println!("back (pages, MB, s): {:?}", copy(&b, &mut a, "b")?);
+    let (here, there) = (all(&a)?, all(&b)?);
+    for (i, (table, _)) in TABLES.iter().enumerate() {
+        println!("{table}: here {} ({}), there {} ({})", here[i].0, here[i] == before[i], there[i].0, there[i] == before[i]);
+    }
+    println!("quick_check: {}", a.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))?);
+    let lost: Vec<_> = TABLES.iter().enumerate().filter(|(i, _)| here[*i].0 < before[*i].0 || there[*i].0 < before[*i].0).map(|(_, t)| t.0).collect();
+    anyhow::ensure!(before == after && lost.is_empty(), "rows lost: {lost:?}");
+    Ok(())
+}

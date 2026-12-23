@@ -128,7 +128,7 @@ fn friends(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
         };
         let nowhere = ("", "", "");
         // Someone at "ask me" or "busy" hides where they are: VRCNext ends the place too.
-        if matches!(e.kind, Kind::Moved | Kind::Offline) || (e.kind == Kind::Status && matches!(e.a.as_str(), "ask me" | "busy") && e.a != e.was_a) {
+        if matches!(e.kind, Kind::Moved | Kind::Offline) || (e.kind == Kind::Status && matches!(e.a.as_str(), "ask me" | "busy") && e.a != e.was_a) { // i18n: not shown (VRChat's own values)
             let ours: bool = job
                 .db
                 .prepare_cached("SELECT EXISTS(SELECT 1 FROM friend_events WHERE type = 'friend_gps' AND friend_id = ?1 AND tracked = 1 AND left_at IS NULL AND id GLOB 'n4n0_*')")? // i18n: not shown (SQL)
@@ -196,7 +196,7 @@ fn notices(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
     let logged: Arc<str> = "INSERT OR IGNORE INTO logged_notifs (notif_id) VALUES (?)".into(); // i18n: not shown (SQL)
     for e in events {
         // Its own chat: VRCNext sends these as invites and keeps them elsewhere.
-        if e.was_b.starts_with("msg ") {
+        if e.was_b.starts_with("msg ") { // i18n: not shown (the tool's own mark)
             continue;
         }
         let known: bool = job

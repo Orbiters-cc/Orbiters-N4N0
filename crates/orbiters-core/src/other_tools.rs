@@ -115,8 +115,21 @@ pub struct World<'a> {
     pub backups: PathBuf,
     /// VRChat's logs on this computer: when each began and was last written (Unix seconds).
     pub logs: Vec<(i64, i64)>,
+    /// VRChat runs: a copy goes slowly, a megabyte at a time.
+    pub gentle: bool,
     /// Unix milliseconds.
     pub now: i64,
+}
+
+/// When each of VRChat's log files began and was last written (Unix seconds); one whose beginning the disk does not say covers all before.
+pub fn log_times(files: impl IntoIterator<Item = PathBuf>) -> Vec<(i64, i64)> {
+    let unix = |t: std::io::Result<std::time::SystemTime>| t.ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64);
+    files.into_iter().filter_map(|p| std::fs::metadata(p).ok()).filter_map(|m| Some((unix(m.created()).unwrap_or(0), unix(m.modified())?))).collect()
+}
+
+/// VRChat's log files in its folder.
+pub fn logs_in(dir: &Path) -> Vec<PathBuf> {
+    crate::history_live::logs(dir).into_iter().map(|(_, path, _)| path).collect()
 }
 
 /// A tool found on this computer and its database.

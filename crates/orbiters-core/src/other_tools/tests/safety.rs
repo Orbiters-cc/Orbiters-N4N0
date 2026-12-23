@@ -300,7 +300,7 @@ fn a_copy_put_back_is_the_database_as_it_was() {
         assert!(b.wrote() > 0);
         let dir = b.dir().join("backups");
         let copy = backup::list(&dir, tool, &b.found.path).remove(0);
-        let world = |runs: Option<bool>| World { runs: Box::leak(Box::new(move |_: Tool| runs)), free: &|_| Some(100 << 30), backups: dir.clone(), logs: Vec::new(), now: T + HOUR };
+        let world = |runs: Option<bool>| World { runs: Box::leak(Box::new(move |_: Tool| runs)), free: &|_| Some(100 << 30), backups: dir.clone(), logs: Vec::new(), gentle: true, now: T + HOUR };
         let before = bytes(&b);
         assert_eq!(restore(&b.found, &copy.path, &world(Some(true))), Err(Why::Started));
         assert_eq!(bytes(&b), before);
@@ -386,7 +386,14 @@ fn killed_in_the_middle_the_file_is_as_it_was() {
     let schema = b.rows("SELECT name FROM sqlite_schema");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", "other_tools::tests::safety::killed_in_the_middle_the_file_is_as_it_was", "--nocapture", "--test-threads=1"]).env(VAR, &b.found.path);
-    let out = child.output().unwrap();
+    let child = child.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let id = child.id();
+    let out = child.wait_with_output();
+    // It died before it could clear its own folder: taken away here, before anything is looked at.
+    for left in std::fs::read_dir(std::env::temp_dir()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("orbiters-other-tools-{id}-"))) {
+        let _ = std::fs::remove_dir_all(left.path());
+    }
+    let out = out.unwrap();
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stderr).contains("panicked"), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(std::fs::metadata(backup::wal_of(&b.found.path)).unwrap().len() > 1 << 20, "it had begun to write");

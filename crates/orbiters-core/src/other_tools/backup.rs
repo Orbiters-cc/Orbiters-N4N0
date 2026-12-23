@@ -16,6 +16,8 @@ pub const LEAVE: u64 = 2 << 30;
 /// Pages copied in one go, and the rest given to the disk after it.
 const PAGES: i32 = 1024;
 const REST: Duration = Duration::from_millis(5);
+/// The same while VRChat runs: some 60 MB a second at most.
+const GENTLE: (i32, Duration) = (256, Duration::from_millis(15));
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Backup {
@@ -123,11 +125,12 @@ fn make(tool: Tool, path: &Path, db: &Connection, to: &Path, world: &World) -> R
 /// Copies `from` into `to`, left at once when the tool starts: a copy not finished is taken back by SQLite.
 fn run(from: &Connection, to: &mut Connection, tool: Tool, world: &World) -> Result<(), Why> {
     let copy = Copy::new(from, to).map_err(|_| Why::NoBackup)?;
+    let (pages, rest) = if world.gentle { GENTLE } else { (PAGES, REST) };
     let (mut looked, mut waited) = (Instant::now(), Duration::ZERO);
     loop {
-        match copy.step(PAGES).map_err(|e| super::failed(&e))? {
+        match copy.step(pages).map_err(|e| super::failed(&e))? {
             StepResult::Done => return Ok(()),
-            StepResult::More => std::thread::sleep(REST),
+            StepResult::More => std::thread::sleep(rest),
             _ if waited < Duration::from_secs(1) => {
                 waited += Duration::from_millis(50);
                 std::thread::sleep(Duration::from_millis(50));

@@ -93,7 +93,7 @@ impl Bench {
 
     pub fn pass_with(&mut self, on: bool, runs: &dyn Fn(Tool) -> Option<bool>) -> Done {
         let free = self.free.get();
-        let world = World { runs, free: &|_| free, backups: self.dir.join("backups"), logs: self.logs.clone(), now: self.now };
+        let world = World { runs, free: &|_| free, backups: self.dir.join("backups"), logs: self.logs.clone(), gentle: false, now: self.now };
         self.keeper.pass(&mut self.store, ME, "Me", &self.found, on, &world)
     }
 

@@ -45,6 +45,41 @@ pub struct QuickCleanChoice {
     pub age_days: u32,
 }
 
+/// One switch for each of the other VRChat tools ([`crate::other_tools`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OtherToolsSettings {
+    pub vrcx: bool,
+    pub vrcx0: bool,
+    pub vrcnext: bool,
+}
+
+impl OtherToolsSettings {
+    pub fn of(&self, tool: crate::other_tools::Tool) -> bool {
+        use crate::other_tools::Tool;
+        match tool {
+            Tool::Vrcx => self.vrcx,
+            Tool::Vrcx0 => self.vrcx0,
+            Tool::Vrcnext => self.vrcnext,
+            Tool::N4n0 => false,
+        }
+    }
+
+    pub fn set(&mut self, tool: crate::other_tools::Tool, on: bool) {
+        use crate::other_tools::Tool;
+        match tool {
+            Tool::Vrcx => self.vrcx = on,
+            Tool::Vrcx0 => self.vrcx0 = on,
+            Tool::Vrcnext => self.vrcnext = on,
+            Tool::N4n0 => {}
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        crate::other_tools::TOOLS.iter().any(|t| self.of(*t))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -176,6 +211,10 @@ pub struct Settings {
     pub groups_graph_3d: bool,
     /// Where Settings' database backups go; `None`: Documents › Orbiters › Database backups (batch 1215).
     pub db_backup_dir: Option<PathBuf>,
+    /// The other VRChat tools whose databases N4N0 keeps up to date while they are closed (batch 1235). Off until turned on: they are
+    /// other programs' files.
+    #[serde(default)]
+    pub other_tools: OtherToolsSettings,
     /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
     /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
     pub flight_recorder: bool,
@@ -1351,6 +1390,7 @@ impl Default for Settings {
             photos_card_size: 1.0,
             groups_graph_3d: false,
             db_backup_dir: None,
+            other_tools: OtherToolsSettings::default(),
             picture_folders: Vec::new(),
             status_details_open: false,
             sounds: SoundSettings::default(),

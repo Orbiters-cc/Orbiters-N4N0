@@ -967,6 +967,9 @@ impl Controller {
             log_warn!("stopping the capture: {e:#}", e = e);
         }
         self.quitting.store(true, Ordering::Relaxed);
+        // Stopped by us, as for a capture: left to end by itself, it was ended with the last processes and reported twice as
+        // a failure (production 12-18 and 12-19). How far it got is kept.
+        crate::upload_prep::pause();
         self.checkpoint_places();
         self.vrchat_login.locked().qr_bell.ring();
         self.rests.wake_all();

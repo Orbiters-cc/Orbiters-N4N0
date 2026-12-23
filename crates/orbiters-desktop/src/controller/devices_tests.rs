@@ -1164,3 +1164,13 @@ fn the_join_wait_uses_the_stream_instead_of_polling_every_three_seconds() {
     let wait=source.split("let waiting = actor.engine.st.pairings").nth(1).unwrap().split("let mut view_only").next().unwrap();
     assert!(wait.contains("from_secs(45)") || wait.contains("from_secs(30)") || wait.contains("from_secs(60)"));
 }
+
+/// 2026-12-23: every refusal was "server::Fail" in the log and in the reports.
+#[test]
+fn a_refusal_is_named_in_the_log_by_its_code_alone() {
+    use orbiters_core::app_log::Plain as _;
+    let said = |f: Fail| super::Cause::of(&f).plain();
+    assert_eq!(said(Fail::Refused("rate_limited".into())), "refused: rate limited");
+    assert_eq!(said(Fail::Refused("Somebody's own words".into())), "refused");
+    assert_eq!(said(Fail::Unreachable), "unreachable");
+}

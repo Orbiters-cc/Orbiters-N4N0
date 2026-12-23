@@ -1,0 +1,4 @@
+{
+  "Orbiters - N4N0 could not save everything: {disk} is full or nearly full. Free some space on it.": "Orbiters - N4N0 は一部を保存できませんでした：{disk} の空き容量がないか、ほとんどありません。空き容量を増やしてください。",
+  "Version {version} could not be downloaded: it needs {need} free on {disk}, and {free} is left. Free some space, then check for updates again.": "バージョン {version} をダウンロードできませんでした：{disk} に {need} の空きが必要ですが、残りは {free} です。空き容量を増やしてから、もう一度更新を確認してください。"
+}

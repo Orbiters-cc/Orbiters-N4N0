@@ -281,6 +281,22 @@ fn orbiters_refusal_says_its_status_and_code_and_never_its_message() {
     assert_eq!(kept!("shared view presence: {e:#}", e = e), "controller::shares:12 shared view presence: HTTP 403");
 }
 
+/// Production 12-17 and 12-21: "avatar favorites: not read: an error of words alone". VRChat's refusals say their kind and
+/// status, never VRChat's words.
+#[test]
+fn vrchats_refusal_says_its_kind_and_never_its_words() {
+    use crate::vrchat_api::Error;
+    for (error, said) in [
+        (Error::Unavailable, "VRChat: unavailable"),
+        (Error::InvalidResponse, "VRChat: invalid response"),
+        (Error::Refused(403, "Mira Vale may not".into()), "VRChat: HTTP 403"),
+        (Error::RateLimited(std::time::Duration::from_secs(60)), "VRChat: rate limited, again in 60 s"),
+    ] {
+        let e = anyhow::Error::from(error);
+        assert_eq!(kept!("avatar favorites: not read: {e:#}", e = e), format!("controller::shares:12 avatar favorites: not read: {said}"));
+    }
+}
+
 /// Production 12-14 (issues cycle 3, item 2): "history: friends' places not kept: …". A value written inside the text
 /// (`{e}`) is not one the macros were given, so the line keeps `…` in its place: the cause was lost. (A `macro_rules!` macro
 /// cannot read the names out of its text, so the macros cannot take them by themselves.) Every value of every log line of

@@ -1,0 +1,4 @@
+{
+  "Orbiters - N4N0 could not save everything: {disk} is full or nearly full. Free some space on it.": "Orbiters - N4N0이 일부를 저장하지 못했어요: {disk}의 공간이 없거나 거의 없어요. 공간을 확보해 주세요.",
+  "Version {version} could not be downloaded: it needs {need} free on {disk}, and {free} is left. Free some space, then check for updates again.": "{version} 버전을 다운로드하지 못했어요: {disk}에 {need}의 여유 공간이 필요한데 {free}만 남아 있어요. 공간을 확보한 뒤 업데이트를 다시 확인해 주세요."
+}

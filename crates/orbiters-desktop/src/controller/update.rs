@@ -425,6 +425,18 @@ static FOLDER: Mutex<Folder> = Mutex::new(Folder { writers: Vec::new() });
 /// The release feeds' reads, failing for a while ([`super::streak::Quiet::warns`]).
 static UPDATES_FEED: super::streak::Quiet = super::streak::Quiet::new("updates"); // i18n: not shown (the log)
 
+/// The channel policy's reads, likewise.
+static UPDATES_POLICY: super::streak::Quiet = super::streak::Quiet::new("updates policy"); // i18n: not shown (the log)
+
+/// What stopped the downloads of this run, by version: the log is told each once (production 12-18..12-21: 39 reports of one
+/// connection that froze the same way at every try).
+static DOWNLOADS_SAID: Mutex<std::collections::BTreeSet<(String, String)>> = Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether the log is to be told that `version`'s download stopped at `step` for `cause`: the first time this run.
+fn download_failure_is_new(said: &mut std::collections::BTreeSet<(String, String)>, version: &str, step: &str, cause: &str) -> bool {
+    said.insert((version.to_string(), format!("{step}: {cause}")))
+}
+
 /// The one writer of a version's setup, while it lives.
 struct Writer(String);
 
@@ -821,7 +833,18 @@ impl Controller {
         let feed = orbiters_update::feed();
         let fetched = orbiters_update::net::fetch_policy(key);
         match &fetched {
-            channels::Fetched::Failed(phase, _) => log_warn!("updates: the channel policy: {why}", why = orbiters_core::app_log::Word(phase.reason())),
+            // An answer that is none of the feed's (a network's filter: production 12-18 and 12-19, from two people whose
+            // other connections were cut too) passes with the network, and says its status; one that does not check out is
+            // said at once.
+            channels::Fetched::Failed(phase, _) => {
+                let answered_for = matches!(phase, channels::PolicyFailure::Status(_) | channels::PolicyFailure::Headers | channels::PolicyFailure::Body);
+                let (why, status) = (orbiters_core::app_log::Word(phase.reason()), phase.status().unwrap_or(0));
+                if UPDATES_POLICY.warns_at(Instant::now(), false, answered_for) {
+                    log_warn!("updates: the channel policy: {why}, HTTP {status}", why = why, status = status);
+                } else {
+                    log_info!("updates: the channel policy: {why}, HTTP {status}", why = why, status = status);
+                }
+            }
             // No answer (offline, a timeout, a restart: production 12-12..12-14 as warnings): the release feeds asked next
             // say whether that lasts.
             channels::Fetched::Unreached(why) => log_info!("updates: the channel policy not reached: {why}", why = why),
@@ -1025,6 +1048,22 @@ impl Controller {
             return;
         };
         if !verified(&setup, &ready) {
+            // A disk without room for it: said before a byte is asked for, with what is missing.
+            let part = setup.with_file_name(format!("{}.part", setup.file_name().unwrap_or_default().to_string_lossy())).metadata().map_or(0, |m| m.len());
+            let folder = orbiters_update::updates_dir();
+            let there = folder.ancestors().find(|d| d.is_dir()).unwrap_or(&folder);
+            if let Some(message) = crate::disk_full::no_room_for_update(&version, there, release.installer.size.saturating_sub(part)) {
+                log_info!("updates: no room on the disk for {version}", version = version); // i18n: not shown (a log's line)
+                orbiters_core::disk::found_full();
+                self.update_if(|s| {
+                    let mine = !another_ready(&s.update.state, &version);
+                    if mine {
+                        s.update.state = UpdateState::Failed { message };
+                    }
+                    mine
+                });
+                return;
+            }
             self.update(|s| s.update.state = UpdateState::Downloading { version: version.clone(), fraction: 0.0 });
             let mut shown = 0.0f32;
             let mut step = orbiters_update::net::Step("starting"); // i18n: not shown (the log)
@@ -1055,9 +1094,14 @@ impl Controller {
                     return;
                 }
                 // Where it failed, and what (production 574: "updates: NotFound (os 2)" said no step).
-                log_warn!("updates: {step}, HTTP {status}, {have}/{size} bytes, partial {partial}, resumed {resumed}, {ms} ms: {e:#}",
-                    step = orbiters_core::app_log::Word(step.0), status = transfer.status.unwrap_or(0), have = transfer.received, size = release.installer.size,
-                    partial = transfer.partial, resumed = transfer.resumed, ms = started.elapsed().as_millis(), e = e);
+                if download_failure_is_new(&mut DOWNLOADS_SAID.locked(), &version, step.0, &orbiters_core::app_log::Plain::plain(&e)) {
+                    log_warn!("updates: {step}, HTTP {status}, {have}/{size} bytes, partial {partial}, resumed {resumed}, {ms} ms: {e:#}",
+                        step = orbiters_core::app_log::Word(step.0), status = transfer.status.unwrap_or(0), have = transfer.received, size = release.installer.size,
+                        partial = transfer.partial, resumed = transfer.resumed, ms = started.elapsed().as_millis(), e = e);
+                } else {
+                    log_info!("updates: {step} again, HTTP {status}, {have}/{size} bytes, {ms} ms", // i18n: not shown (a log's line)
+                        step = orbiters_core::app_log::Word(step.0), status = transfer.status.unwrap_or(0), have = transfer.received, size = release.installer.size, ms = started.elapsed().as_millis());
+                }
                 orbiters_core::diagnostics::event("update: the download failed", &[orbiters_core::diagnostics::Fact::version("version", &version)]); // i18n: not shown (a diagnostics event)
                 let message = tr!("Version {version} could not be downloaded: {error}", version = version, error = e);
                 self.update_if(|s| {
@@ -1297,6 +1341,16 @@ pub(crate) fn stayed(failed: Option<String>) -> UpdateState {
 
 #[cfg(test)]
 mod tests {
+    /// Production 12-18..12-21: one connection that froze at every try sent 39 reports.
+    #[test]
+    fn a_download_that_stops_the_same_way_is_said_once() {
+        let mut said = std::collections::BTreeSet::new();
+        assert!(super::download_failure_is_new(&mut said, "1.2.3", "receiving", "timed out"));
+        assert!((0..38).all(|_| !super::download_failure_is_new(&mut said, "1.2.3", "receiving", "timed out")));
+        assert!(super::download_failure_is_new(&mut said, "1.2.3", "receiving", "ConnectionReset"));
+        assert!(super::download_failure_is_new(&mut said, "1.2.4", "receiving", "timed out"));
+    }
+
     /// Every way the app reaches an update (the one ready at start, the updates loop, a person's Check, Restart and Install
     /// Stable) stops first in a sandboxed service: none of them may read the person's updates folder or start a setup.
     /// Production 574: two downloads at once ("Install Stable now" and the update check); the first one ready tidied the

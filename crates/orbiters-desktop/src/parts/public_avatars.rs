@@ -194,6 +194,26 @@ pub enum Why {
     Failed(String),
 }
 
+impl Why {
+    /// What the log says of it: its kind, never [`Why::Failed`]'s words (VRChat's, or made while running).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Why::Gated => "not offered to this account", // i18n: not shown (the log)
+            Why::SignIn => "not signed in", // i18n: not shown (the log)
+            Why::NotRunning => "VRChat not running", // i18n: not shown (the log)
+            Why::NotLoaded => "VRChat still loading", // i18n: not shown (the log)
+            Why::OtherAccount => "another account plays", // i18n: not shown (the log)
+            Why::Capturing => "a 3D picture under way", // i18n: not shown (the log)
+            Why::NotPublic => "not public", // i18n: not shown (the log)
+            Why::DidNotFollow => "VRChat did not switch", // i18n: not shown (the log)
+            Why::RateLimited { .. } => "rate limited", // i18n: not shown (the log)
+            Why::NotAllowed => "not allowed", // i18n: not shown (the log)
+            Why::NoPcBuild => "no PC build", // i18n: not shown (the log)
+            Why::Failed(_) => "another failure, on the line before", // i18n: not shown (the log)
+        }
+    }
+}
+
 pub const SIGN_IN: &str = mark("Sign in to VRChat in Orbiters - N4N0 to equip avatars: Settings, VRChat account.");
 
 pub const GATED: &str = mark("VRChat sign-in isn't available for your Orbiters account right now, and equipping needs it.");

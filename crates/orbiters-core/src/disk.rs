@@ -1,5 +1,40 @@
 //! A disk's free space, and what it is.
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// How often this process could not write because a disk was full.
+static FULL: AtomicU64 = AtomicU64::new(0);
+
+/// Less than this left, and a disk is as good as full: what the app writes at once (its files, a download) no longer fits.
+pub const NEARLY_FULL: u64 = 200 << 20;
+
+/// Whether a line of the log ([`crate::app_log`]) says a disk was full: the kind and the systems' codes of a write that
+/// found no room (Windows 112 and 39; 28 elsewhere).
+fn says_full(line: &str) -> bool {
+    line.contains("StorageFull") || line.contains("(os 112)") || (cfg!(windows) && line.contains("(os 39)")) || (cfg!(not(windows)) && line.contains("(os 28)")) // i18n: not shown
+}
+
+/// Counts a line that says a disk was full; true when this process had said so before. Production 12-18..12-22: one full
+/// disk sent a report for each file it kept from being written, 13 from three people.
+pub(crate) fn said_again(line: &str) -> bool {
+    says_full(line) && FULL.fetch_add(1, Ordering::Relaxed) > 0
+}
+
+/// A disk has no room for what is about to be written, found before anything failed.
+pub fn found_full() {
+    FULL.fetch_add(1, Ordering::Relaxed);
+}
+
+/// How often this process found a disk full: what tells the person looks whether it grew.
+pub fn times_full() -> u64 {
+    FULL.load(Ordering::Relaxed)
+}
+
+/// Of the folders the app writes to, the one on the disk with the least room, when that is [`NEARLY_FULL`].
+pub fn fullest(folders: &[PathBuf], free: impl Fn(&Path) -> Option<u64>) -> Option<PathBuf> {
+    let (left, folder) = folders.iter().filter_map(|f| Some((free(f)?, f))).min_by_key(|(left, _)| *left)?;
+    (left < NEARLY_FULL).then(|| folder.clone())
+}
 
 /// Free bytes, for this person, on the disk holding `dir` (which must exist); `None` when the system would not say. One question
 /// for that folder, not a list of every volume.
@@ -129,6 +164,29 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
+    /// Production 12-18..12-22: a full disk was reported for every file it kept from being written. Once a run now.
+    #[test]
+    fn a_full_disk_is_reported_once_a_run() {
+        use crate::app_log::Plain as _;
+        let full = std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 }).plain();
+        let line = format!("social: <settings>/….json could not be written ({full})");
+        assert!(!super::said_again("social: <settings>/….json could not be written (PermissionDenied (os 5))"));
+        let before = super::times_full();
+        assert!(!super::said_again(&line), "the first is said");
+        assert!(super::said_again(&line) && super::said_again(&format!("a file could not be written: {full}")));
+        assert_eq!(super::times_full(), before + 3);
+        assert!(!super::said_again("a file could not be written: PermissionDenied (os 5)"));
+    }
+
+    #[test]
+    fn the_fullest_disk_is_the_one_named() {
+        use std::path::{Path, PathBuf};
+        let free = |f: &Path| match f.to_str()? { "a" => Some(5u64 << 30), "b" => Some(3 << 20), "c" => Some(90 << 20), _ => None };
+        let of = |names: &[&str]| super::fullest(&names.iter().map(PathBuf::from).collect::<Vec<_>>(), free);
+        assert_eq!(of(&["a", "c", "b", "gone"]), Some("b".into()));
+        assert_eq!(of(&["a", "gone"]), None, "there is room everywhere");
+    }
+
     #[test]
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     fn a_disk_says_how_much_room_it_has() {

@@ -57,6 +57,7 @@ pub fn account_named(snap: &crate::state::Snapshot) -> Option<String> {
 /// Why, from what VRChat answered.
 fn why_of(e: &anyhow::Error) -> Why {
     use orbiters_core::vrchat_api::Error;
+    log_info!("public avatars: {e:#}", e = e); // i18n: not shown (a log's line)
     match e.downcast_ref::<Error>() {
         Some(Error::RateLimited(wait)) => Why::RateLimited { seconds: wait.as_secs().max(1) },
         Some(Error::Unauthorized | Error::Disabled) => Why::SignIn,
@@ -215,7 +216,14 @@ impl Controller {
                     Route::Closed => ctl.public_avatar_choose(&id, serial, account, undo_of.is_some()),
                 };
                 if let EquipState::Failed(why) = &state {
-                    log_warn!("public avatars: {id} not equipped: {why:?}", id = id, why = why); // i18n: not shown (a log's line)
+                    // What VRChat does not allow or did not do is said to the person with what to do; only a failure of no known
+                    // kind is a report (production 12-18 and 12-21: "… not equipped: …", both words hidden).
+                    let kind = orbiters_core::app_log::Word(why.kind());
+                    if matches!(why, Why::Failed(_)) {
+                        log_warn!("public avatars: not equipped: {why}", why = kind); // i18n: not shown (a log's line)
+                    } else {
+                        log_info!("public avatars: not equipped: {why}", why = kind); // i18n: not shown (a log's line)
+                    }
                 }
                 ctl.update_if(|s| {
                     let Some(e) = s.public_avatars.equip.as_mut().filter(|e| e.serial == serial) else { return false };

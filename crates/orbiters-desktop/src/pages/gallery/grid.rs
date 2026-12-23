@@ -322,7 +322,8 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
     } else {
         resp
     };
-    if let Some(item) = e.remote.as_ref().filter(|i| i.mine) {
+    // (Where it lives and who sees it are in one pill when another device has it.)
+    if let Some(item) = e.remote.as_ref().filter(|i| i.mine && look.elsewhere.as_ref().is_none_or(|c| c.badge.is_none())) {
         if item.public {
             crate::pages::sessions::badge(&p, ui, pos2(thumb.right() - 12.0, thumb.top() + 12.0), tr("Public"), theme::alpha(theme::OK, 0.22), theme::OK, true);
         } else if !item.grants.is_empty() {

@@ -247,18 +247,30 @@ impl Store {
     pub fn publish(&self, set: &[scan::Source], folder: &mut Folder) -> Result<()> {
         let pages = set.chunks(PAGE).map(|p| self.immutable(p)).collect::<Result<Vec<_>>>()?;
         let cache = self.immutable(&pages)?;
+        let revision = digest_entries(set.iter().map(|s| &s.entry));
+        if !self.known(revision) {
+            let pages = set
+                .chunks(PAGE)
+                .map(|p| {
+                    let entries: Vec<_> = p.iter().map(|s| &s.entry).collect();
+                    self.immutable(&entries)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            self.write(&hex(&revision), &pages)?;
+        }
+        // No changes to the advertised header until both sets of immutable
+        // pages and both indices are durable.
         folder.outside = set.iter().any(|s| s.made.is_some() || !s.entry.dir && !s.path.starts_with(&folder.path));
         folder.cache = cache;
         folder.count = set.len() as u32;
-        let entries: Vec<_> = set.iter().map(|s| s.entry.clone()).collect();
         let card = &mut folder.card;
-        card.revision = digest(&entries);
+        card.revision = revision;
         card.count = folder.count;
         card.modified = set.iter().map(|s| s.modified()).max().unwrap_or_default();
-        card.bytes = Some(entries.iter().map(|e| e.file.size).sum());
+        card.bytes = Some(set.iter().map(|s| s.entry.file.size).sum());
         card.error = None;
         card.item = None;
-        self.keep(card.revision, &entries)
+        Ok(())
     }
     pub fn keep(&self, id: Id, entries: &[Entry]) -> Result<()> {
         if self.known(id) {

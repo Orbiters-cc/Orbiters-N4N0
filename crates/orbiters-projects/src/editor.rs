@@ -28,10 +28,12 @@ fn worker_or_batch(args: &[String]) -> bool {
 /// The project an interactive editor started with these arguments has open; none for import workers, batch mode
 /// and other Unity programs.
 pub fn editor_project(args: &[String]) -> Option<PathBuf> {
+    if worker_or_batch(args) { return None; }
+    process_project(args)
+}
+
+fn process_project(args: &[String]) -> Option<PathBuf> {
     let is = |a: &str, flag: &str| a.trim().eq_ignore_ascii_case(flag);
-    if worker_or_batch(args) {
-        return None;
-    }
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         let a = a.trim();
@@ -237,6 +239,15 @@ fn unity_processes(system: &mut sysinfo::System) -> Vec<Process> {
 
 /// The Unity editors open now.
 pub fn running() -> Vec<Editor> {
+    editors(false)
+}
+
+/// Batch-mode Unity is not a window to close but also edits the project.
+pub(crate) fn using_project(path: &Path) -> bool {
+    of(&editors(true), path, false).is_some()
+}
+
+fn editors(include_batch: bool) -> Vec<Editor> {
     let mut system = sysinfo::System::new();
     let processes = unity_processes(&mut system);
     #[cfg(windows)]
@@ -247,7 +258,8 @@ pub fn running() -> Vec<Editor> {
         .into_iter()
         .filter_map(|(pid, _, args, _folder)| {
             let window = windows.iter().find(|(p, _, _)| *p == pid);
-            let project = match editor_project(&args) {
+            let picked = if include_batch { process_project(&args) } else { editor_project(&args) };
+            let project = match picked {
                 #[cfg(target_os = "macos")]
                 Some(p) => real_folder(p, _folder.as_deref()),
                 #[cfg(not(target_os = "macos"))]
@@ -257,13 +269,13 @@ pub fn running() -> Vec<Editor> {
                 // Started without a project on its command line (from the Dock, by a .unity file): Unity works from the
                 // folder of the project it has open. Before one is open, or for anything else, that is no project.
                 #[cfg(target_os = "macos")]
-                None if !args.is_empty() && !worker_or_batch(&args) => _folder.filter(|f| crate::discovery::is_project(f))?,
+                None if !args.is_empty() && (include_batch || !worker_or_batch(&args)) => _folder.filter(|f| crate::discovery::is_project(f))?,
                 None => return None,
             };
             #[cfg(windows)]
             let asking = window.is_some_and(|(_, h, _)| win::waits(*h));
             #[cfg(target_os = "macos")]
-            let asking = crate::mac::asking_before_quit(pid);
+            let asking = !include_batch && crate::mac::asking_before_quit(pid);
             #[cfg(not(any(windows, target_os = "macos")))]
             let asking = false;
             Some(Editor { pid, project, title: window.map(|(_, _, t)| t.clone()), asking })
@@ -504,6 +516,7 @@ mod tests {
         let worker = args(&[unity, "-adb2", "-batchMode", "-noUpm", "-name", "AssetImportWorker0", "-projectPath", r"H:\Unity projects\N4N0 sample avatar"]);
         assert_eq!(editor_project(&worker), None);
         assert_eq!(worker_of(&worker), Some(PathBuf::from(r"H:\Unity projects\N4N0 sample avatar")));
+        assert_eq!(process_project(&args(&[unity, "-batchmode", "-quit", "-projectPath", "E:/World"])), Some(PathBuf::from("E:/World")));
         assert_eq!(editor_project(&args(&[unity, "-batchmode", "-quit", "-projectPath", "E:/World"])), None);
         assert_eq!(editor_project(&args(&[unity])), None);
     }

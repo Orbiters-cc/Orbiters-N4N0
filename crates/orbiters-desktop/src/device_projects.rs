@@ -64,6 +64,34 @@ fn list() -> Vec<Local> {
         .collect()
 }
 fn cover(path: &Path) -> Option<String> {
+    use orbiters_project_sync::{file_stamp, FileStamp};
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    thread_local! {
+        static CACHE:RefCell<BTreeMap<PathBuf,(FileStamp,Option<String>)>>=const { RefCell::new(BTreeMap::new()) };
+    }
+    if path.ancestors().any(orbiters_pictures::fsx::is_link) {
+        return None;
+    }
+    let stamp = file_stamp(path).ok()?;
+    CACHE.with_borrow_mut(|cache| {
+        if let Some((old, value)) = cache.get(path) {
+            if *old == stamp {
+                return value.clone();
+            }
+        }
+        let value = decode_cover(path);
+        if file_stamp(path).ok()? != stamp {
+            return None;
+        }
+        if cache.len() >= 512 {
+            cache.pop_first();
+        }
+        cache.insert(path.into(), (stamp, value.clone()));
+        value
+    })
+}
+fn decode_cover(path: &Path) -> Option<String> {
     if path.ancestors().any(orbiters_pictures::fsx::is_link) || path.metadata().ok()?.len() > 8 << 20 {
         return None;
     }
@@ -83,7 +111,8 @@ pub fn recover() {
     for entry in folders.flatten() {
         if entry.file_type().is_ok_and(|t| t.is_dir()) {
             if let Err(cause) = orbiters_project_sync::recover_at_start(&entry.path().join("projects")) {
-                orbiters_core::log_warn!("devices: project recovery pending ({cause})", cause = cause); // i18n: not shown (diagnostic)
+                orbiters_core::log_warn!("devices: project recovery pending ({cause})", cause = cause);
+                // i18n: not shown (diagnostic)
             }
         }
     }

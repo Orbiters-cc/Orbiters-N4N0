@@ -916,3 +916,8 @@ mod write_tests {
         assert!(!super::as_it_was(&at, id, &stamp), "another folder");
     }
 }
+
+/// Device publication and apply must also wait for unattended Unity jobs.
+pub fn project_in_use(path: &Path) -> bool {
+    lock_held(&path.join("Temp/UnityLockfile")) || editor::using_project(path)
+}

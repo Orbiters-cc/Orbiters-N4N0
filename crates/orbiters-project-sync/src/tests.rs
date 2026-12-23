@@ -957,3 +957,45 @@ fn an_outside_package_declared_only_in_the_lock_stays_transitive() {
         fs::remove_file(&path).unwrap();
     }
 }
+
+#[test]
+#[ignore = "measure publication at the 500,000 entry limit"]
+fn maximum_project() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("Sample");
+    fixture(&path);
+    let initial = scan::read(&path, None, &|| false).unwrap().len();
+    let mut remaining = MAX_FILES - initial - 500;
+    for n in 0..500 {
+        if n % 50 == 0 {
+            assert!(size::free_space(&root).unwrap() > 8 << 30);
+        }
+        let folder = path.join("Assets").join(n.to_string());
+        fs::create_dir(&folder).unwrap();
+        for m in 0..remaining.min(1000) {
+            fs::File::create_new(folder.join(m.to_string())).unwrap();
+            remaining -= 1;
+        }
+    }
+    let ex = Exchange::default();
+    let bg = start(&MemoryBoard::new(), &root, 1, 2, Some(&ex));
+    let sv = ex.attach(
+        &bg,
+        vec![],
+        Some(Instant::now() + Duration::from_secs(1800)),
+        host(root.join("a"), Arc::new(Mutex::new(vec![path.clone()])), Default::default()),
+    );
+    let mut b = Book::default();
+    for edit in [false, true] {
+        let start = Instant::now();
+        if edit {
+            fs::write(path.join("Assets/0/0"), b"x").unwrap();
+        }
+        sv.collect(&mut b).unwrap();
+        let card = &b.local.values().next().unwrap().card;
+        assert_eq!(card.error, None);
+        assert_eq!(card.count as usize, MAX_FILES);
+        eprintln!("{} entries, edit {edit}, elapsed {:?}", card.count, start.elapsed());
+    }
+}

@@ -20,7 +20,7 @@ def interrupted(signum, frame):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("case", nargs="?", choices=["hundred_thousand", "large_loopback", "ten_quiet_projects"])
+    parser.add_argument("case", nargs="?", choices=["maximum_project", "hundred_thousand", "large_loopback", "ten_quiet_projects"])
     args = parser.parse_args()
     if args.case == "ten_quiet_projects" and sys.platform != "darwin":
         parser.error("The idle sampler needs macOS")

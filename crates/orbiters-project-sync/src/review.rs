@@ -723,3 +723,25 @@ fn volume_uuid_and_product_guard_the_folder_id() {
     t.n[0].round().unwrap();
     assert!(!t.n[0].b.local[&t.id].registered);
 }
+
+#[test]
+fn failed_publish_keeps_last_card_and_retries() {
+    let mut t = two(|_| ());
+    let card = t.n[0].b.local[&t.id].card.clone();
+    set(&t.src, "changed");
+    let entries = scan::read(&t.src, None, &|| false).unwrap();
+    let rev = digest_entries(entries.iter().map(|s| &s.entry));
+    let blocked = t.n[0].sv.host.data.join(orbiters_pictures::hex(&rev));
+    fs::create_dir(&blocked).unwrap();
+    t.n[0].round().unwrap();
+    let rejected = &t.n[0].b.local[&t.id].card;
+    assert_eq!(rejected.revision, card.revision);
+    assert_eq!(rejected.version, card.version);
+    assert!(rejected.error.is_some());
+    fs::remove_dir(blocked).unwrap();
+    t.n[0].round().unwrap();
+    assert_eq!(t.n[0].b.local[&t.id].card.revision, rev);
+    let mut zero = card;
+    zero.revision = [0; 32];
+    assert!(!zero.valid());
+}

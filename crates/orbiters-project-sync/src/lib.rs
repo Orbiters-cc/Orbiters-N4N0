@@ -159,6 +159,9 @@ struct Entry {
     readonly: bool,
 }
 fn digest(entries: &[Entry]) -> Id {
+    digest_entries(entries.iter())
+}
+fn digest_entries<'a>(entries: impl Iterator<Item = &'a Entry>) -> Id {
     let mut h = blake3::Hasher::new_derive_key("Orbiters project revision v1");
     for e in entries {
         h.update(&postcard::to_stdvec(e).expect("entry"));
@@ -189,5 +192,6 @@ fn fresh() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+pub use scan::{stamp as file_stamp, Stamp as FileStamp};
 #[cfg(not(test))]
 pub use store::recover_at_start;

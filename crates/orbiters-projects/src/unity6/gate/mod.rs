@@ -834,3 +834,8 @@ fn empty(dir: &File) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests;
+
+/// Apply the same protected-folder policy to a device copy as a local one.
+pub(crate) fn shared_place(path: &Path) -> bool {
+    crate::disk::tree(path).is_ok()
+}

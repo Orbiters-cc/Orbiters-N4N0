@@ -4,7 +4,7 @@ use std::fs;
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Stamp {
+pub struct Stamp {
     id: (u64, u64, u64),
     len: u64,
     time: u128,
@@ -48,16 +48,12 @@ pub fn closed(path: &Path) -> Result<()> {
     if fsx::is_link(path) {
         return Err(Reason::Link);
     }
-    if orbiters_projects::unity_open(path) {
-        return Err(Reason::UnityOpen);
-    }
-    #[cfg(windows)]
-    if orbiters_projects::editor::of(&orbiters_projects::editor::running(), path, false).is_some() {
+    if orbiters_projects::project_in_use(path) {
         return Err(Reason::UnityOpen);
     }
     Ok(())
 }
-fn stamp(path: &Path) -> Result<Stamp> {
+pub fn stamp(path: &Path) -> Result<Stamp> {
     let m = fs::symlink_metadata(path)?;
     if !m.is_file() || owned::is_link(&m) {
         return Err(Reason::Link);
@@ -201,16 +197,17 @@ pub fn read(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>) -> Result<Vec
 }
 pub fn read_named(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
     closed(root)?;
-    let sources = read_locked(root, cache, stop, item)?;
+    let old: HashMap<_, _> = cache.unwrap_or_default().iter().map(|s| (s.entry.file.rel.as_str(), s)).collect();
+    let sources = read_locked(root, |path| old.get(path).map(|s| (s.stamp.clone(), s.entry.file.hash, s.entry.exec)), stop, item)?;
     closed(root)?;
     Ok(sources)
 }
 
 /// The receiver already owns the project's Unity lock. Probing that same lock
 /// on Windows would report the receiver itself as an editor.
-pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
+fn read_locked(root: &Path, mut get: impl FnMut(&str) -> Option<(Option<Stamp>, Id, bool)>, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
     let walk = || templates::shared_payload(root, stop).map_err(|_| if stop() { Reason::Paused } else { Reason::Disk });
-    let payload = walk()?;
+    let mut payload = walk()?;
     if let Some(p) = payload.nowhere.first() {
         *item = rel(p).ok();
         return Err(Reason::Link);
@@ -219,10 +216,10 @@ pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: 
         *item = Some(p.clone());
         return Err(Reason::Package);
     }
-    let old: HashMap<_, _> = cache.unwrap_or_default().iter().map(|s| (s.entry.file.rel.as_str(), s)).collect();
     let mut set = Vec::with_capacity(payload.items.len());
     use templates::SharedItem::*;
-    for (p, what) in &payload.items {
+    while let Some((path, what)) = payload.items.pop_first() {
+        let (p, what) = (&path, &what);
         if stop() {
             return Err(Reason::Paused);
         }
@@ -242,9 +239,9 @@ pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: 
             File(origin) => {
                 let path = payload.source(origin);
                 let st = stamp(&path)?;
-                let was = old.get(entry.file.rel.as_str());
-                entry.file.hash = if let Some(c) = was.filter(|c| st.time != 0 && c.stamp.as_ref() == Some(&st)) {
-                    c.entry.file.hash
+                let was = get(&entry.file.rel);
+                entry.file.hash = if let Some(c) = was.as_ref().filter(|c| st.time != 0 && c.0.as_ref() == Some(&st)) {
+                    c.1
                 } else {
                     let file = payload.open(origin)?;
                     let id = file.id()?;
@@ -255,14 +252,14 @@ pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: 
                 };
                 entry.file.size = st.len;
                 entry.readonly = st.readonly;
-                entry.exec = if cfg!(windows) { was.is_some_and(|s| s.entry.exec) } else { st.exec };
+                entry.exec = if cfg!(windows) { was.is_some_and(|s| s.2) } else { st.exec };
                 (path, Some(st), None)
             }
         };
         let local = if made.is_some() { Some(fs::read(root.join(p))?) } else { None };
         set.push(Source { entry, path, stamp: st, made, local });
     }
-    drop(old);
+    drop(get);
     drop(payload);
     let after = walk()?;
     if !after.absent.is_empty() || !after.nowhere.is_empty() || !after.missing.is_empty() || !after.problems.is_empty() || after.items.len() != set.len() {
@@ -406,4 +403,45 @@ fn volume(path: &Path) -> Option<String> {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn volume(path: &Path) -> Option<String> {
     Some(owned::id_of(path).ok()?.volume.to_string())
+}
+
+/// Keep a single authenticated cache page during a large scan. The path
+/// ordering of the portable manifest differs from the native folder order
+/// around punctuation and decomposed names, so seek by page boundaries.
+pub fn paged(root: &Path, store: &Store, folder: &Folder, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
+    closed(root)?;
+    let names = store.read::<Vec<String>>(&folder.cache).unwrap_or_default();
+    let mut first = Vec::with_capacity(names.len());
+    for name in &names {
+        if stop() {
+            return Err(Reason::Paused);
+        }
+        let Ok(page) = store.read::<Vec<Source>>(name) else {
+            first.clear();
+            break;
+        };
+        let Some(s) = page.first() else {
+            first.clear();
+            break;
+        };
+        first.push(s.entry.file.rel.clone());
+    }
+    let mut current = None;
+    let mut page = Vec::<Source>::new();
+    let sources = read_locked(
+        root,
+        |rel| {
+            let n = first.partition_point(|p| p.as_str() <= rel).checked_sub(1)?;
+            if current != Some(n) {
+                page = store.read(&names[n]).ok()?;
+                current = Some(n);
+            }
+            let s = &page[page.binary_search_by(|s| s.entry.file.rel.as_str().cmp(rel)).ok()?];
+            Some((s.stamp.clone(), s.entry.file.hash, s.entry.exec))
+        },
+        stop,
+        item,
+    )?;
+    closed(root)?;
+    Ok(sources)
 }

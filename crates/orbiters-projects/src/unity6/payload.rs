@@ -141,14 +141,14 @@ impl Scan<'_> {
         let start = self.out.items.len();
         let mut nonempty = false;
         for e in entries {
-            if self.how.sharing.is_some() && crate::templates::device_metadata(&e.name.to_string_lossy()) {
+            if self.how.sharing.is_some() && device_metadata(&e.name.to_string_lossy()) {
                 continue;
             }
             nonempty = true;
             let (from, to) = (rel.join(&e.name), at.join(&e.name));
             let out = left_out(&e, depth, self.how.keep, project);
             if let Some(stop) = self.how.sharing {
-                if stop() || self.out.items.len() >= 500_000 {
+                if stop() || (!out && self.out.items.len() >= 500_000) {
                     anyhow::bail!("{}", tr("Stopped."));
                 }
                 if let Kind::Link { .. } = e.kind {
@@ -345,7 +345,7 @@ fn installed(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     if names.is_empty() {
         return Ok(());
     }
-    let lock = scan.read(Path::new("Packages/packages-lock.json"))?.and_then(|b| serde_json::from_slice(crate::templates::without_bom(&b)).ok()).unwrap_or_default();
+    let lock = scan.read(Path::new("Packages/packages-lock.json"))?.and_then(|b| serde_json::from_slice(without_bom(&b)).ok()).unwrap_or_default();
     for name in names {
         let target = PathBuf::from("Packages").join(&name);
         // (The Library may be a link to another disk: it is opened as what it is.)
@@ -404,7 +404,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     if scan.how.strict {
         for lock in ["Packages/packages-lock.json", VPM_MANIFEST] {
             if let Some(bytes) = scan.read(Path::new(lock))? {
-                match serde_json::from_slice::<serde_json::Value>(crate::templates::without_bom(&bytes)) {
+                match serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)) {
                     Ok(v) if v.is_object() => {}
                     _ => scan.out.problems.push(lock.to_string()),
                 }
@@ -413,7 +413,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     }
     let Some(bytes) = scan.read(Path::new(MANIFEST))? else { return Ok(()) };
     let unreadable = || tr!("{path} cannot be read: {error}", path = MANIFEST, error = tr("it is not a package list"));
-    let mut manifest: serde_json::Value = match serde_json::from_slice(crate::templates::without_bom(&bytes)) {
+    let mut manifest: serde_json::Value = match serde_json::from_slice(without_bom(&bytes)) {
         Ok(v @ serde_json::Value::Object(_)) => v,
         _ => {
             scan.fault(MANIFEST, unreadable);
@@ -435,7 +435,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     if scan.how.sharing.is_some() {
         for at in ["Packages/packages-lock.json", VPM_MANIFEST] {
             let Some(bytes) = scan.read(Path::new(at))? else { continue };
-            let Ok(lock) = serde_json::from_slice::<serde_json::Value>(crate::templates::without_bom(&bytes)) else { continue };
+            let Ok(lock) = serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)) else { continue };
             for section in ["dependencies", "locked"] {
                 for (name, value) in lock[section].as_object().into_iter().flatten() {
                     let Some(uri) = value.as_str().or_else(|| value["version"].as_str()).filter(|s| s.starts_with("file:")) else { continue };
@@ -582,7 +582,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
         if scan.how.sharing.is_some() {
             for at in [Path::new("Packages/packages-lock.json"), Path::new(VPM_MANIFEST)] {
                 let Some(bytes) = scan.read(at)? else { continue };
-                let mut lock: serde_json::Value = serde_json::from_slice(crate::templates::without_bom(&bytes))?;
+                let mut lock: serde_json::Value = serde_json::from_slice(without_bom(&bytes))?;
                 let mut edited = false;
                 for name in &scan.out.localized {
                     for section in ["dependencies", "locked"] {
@@ -616,7 +616,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
 /// Whether the folder at `at` of the copy says it is the package `name`.
 fn names(scan: &Scan, at: &Path, name: &str) -> bool {
     let package = scan.read(&at.join("package.json")).ok().flatten();
-    package.and_then(|p| serde_json::from_slice::<serde_json::Value>(crate::templates::without_bom(&p)).ok()).is_some_and(|p| p["name"].as_str() == Some(name))
+    package.and_then(|p| serde_json::from_slice::<serde_json::Value>(without_bom(&p)).ok()).is_some_and(|p| p["name"].as_str() == Some(name))
 }
 
 /// Whether the package at `at` of the copy is one Unity takes as `name`: its `package.json` an object that says that name and
@@ -627,7 +627,7 @@ fn package_whole(scan: &Scan, at: &Path, name: &str) -> anyhow::Result<bool> {
         Some(Item::File(o)) => archive_manifest(scan.out.open(o)?),
         _ => None,
     };
-    let package = manifest.and_then(|m| serde_json::from_slice::<serde_json::Value>(crate::templates::without_bom(&m)).ok());
+    let package = manifest.and_then(|m| serde_json::from_slice::<serde_json::Value>(without_bom(&m)).ok());
     let Some(serde_json::Value::Object(package)) = package else { return Ok(false) };
     let version = package.get("version").and_then(|v| v.as_str()).is_some_and(|v| v.parse::<vrc_get_vpm::version::Version>().is_ok());
     let dependencies = match package.get("dependencies") {
@@ -984,7 +984,7 @@ mod tests;
 fn portable_lock(scan: &mut Scan) -> anyhow::Result<()> {
     let path=Path::new("Packages/packages-lock.json");
     let Some(bytes)=scan.read(path)? else {return Ok(())};
-    let mut lock:serde_json::Value=serde_json::from_slice(crate::templates::without_bom(&bytes))?;
+    let mut lock:serde_json::Value=serde_json::from_slice(without_bom(&bytes))?;
     let mut changed=false;
     for (name,dep) in lock["dependencies"].as_object_mut().into_iter().flatten() {
         if !matches!(dep["source"].as_str(),Some("git"|"registry"|"embedded")) {continue;}
@@ -1000,4 +1000,16 @@ fn portable_lock(scan: &mut Scan) -> anyhow::Result<()> {
     }
     if changed {scan.out.items.insert(path.to_owned(),Item::Made(serde_json::to_vec_pretty(&lock)?));}
     Ok(())
+}
+
+pub fn without_bom(bytes:&[u8])->&[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+/// Local filesystem metadata is neither project content nor an edit.
+pub fn device_metadata(name: &str) -> bool {
+    name.starts_with("._") || matches!(name.to_ascii_lowercase().as_str(),
+        ".ds_store" | "thumbs.db" | "ehthumbs.db" | "desktop.ini" |
+        ".spotlight-v100" | ".fseventsd" | ".trashes" | ".temporaryitems" |
+        ".documentrevisions-v100" | "$recycle.bin" | "system volume information")
 }

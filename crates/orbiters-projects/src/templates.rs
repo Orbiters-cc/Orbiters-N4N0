@@ -610,10 +610,6 @@ pub fn duplication_bytes(source: &Path, keep: Keep) -> anyhow::Result<u64> {
 /// The Unity packages of `project` that only its Library holds (PROJECTS-22): those `Packages/packages-lock.json` takes
 /// from Git or from a registry other than Unity's, and that are not in `Packages/` itself. A copy made without Library
 /// has them only after Unity downloads them again from their source, so it is not "ready" while that is unsure.
-pub fn without_bom(bytes:&[u8])->&[u8] {
-    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
-}
-
 pub fn packages_only_in_library(project: &Path) -> Vec<String> {
     let Ok(bytes) = std::fs::read(project.join("Packages/packages-lock.json")) else { return vec![] };
     let Ok(lock) = serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)) else { return vec![] };
@@ -1610,13 +1606,7 @@ pub async fn restore_shared(root: &Path, app: &Path, path: &Path, folder: crate:
 
 /// Transfers must stay outside the folders managed by Creator Companion and ALCOM.
 pub fn shared_place(path: &Path) -> bool {
-    crate::disk::tree(path).is_ok()
+    crate::unity6::gate::shared_place(path)
 }
 
-/// Local filesystem metadata is neither project content nor an edit.
-pub fn device_metadata(name: &str) -> bool {
-    name.starts_with("._") || matches!(name.to_ascii_lowercase().as_str(),
-        ".ds_store" | "thumbs.db" | "ehthumbs.db" | "desktop.ini" |
-        ".spotlight-v100" | ".fseventsd" | ".trashes" | ".temporaryitems" |
-        ".documentrevisions-v100" | "$recycle.bin" | "system volume information")
-}
+pub use crate::unity6::payload::{device_metadata, without_bom};

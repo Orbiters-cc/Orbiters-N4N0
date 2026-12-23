@@ -299,7 +299,8 @@ impl Service {
                 folder.card = card;
                 continue;
             }
-            let cache = self.store.sources(folder).unwrap_or_default();
+            let large = folder.count > 175_000;
+            let cache = if large { Vec::new() } else { self.store.sources(folder).unwrap_or_default() };
             // The common case on a polling volume is an unchanged tree. A
             // single complete metadata walk confirms the previous stable scan.
             if !cache.is_empty()
@@ -316,7 +317,11 @@ impl Service {
                 folder.card = card;
                 continue;
             }
-            let result = scan::read_named(&path, Some(&cache), &|| !self.active(), &mut card.item);
+            let result = if large {
+                scan::paged(&path, &self.store, folder, &|| !self.active(), &mut card.item)
+            } else {
+                scan::read_named(&path, Some(&cache), &|| !self.active(), &mut card.item)
+            };
             match result {
                 Ok(set) => {
                     if set != cache || folder.card.error.is_some() || folder.card.version.0.is_empty() {

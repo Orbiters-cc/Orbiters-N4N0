@@ -216,6 +216,8 @@ pub struct DevicesSettings {
     /// Keep a local copy of all media, even when it has never been opened.
     #[serde(default)]
     pub keep_copies: bool,
+    /// Allow direct Unity catalogue and project transfers.
+    pub share_projects: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
@@ -224,7 +226,7 @@ pub struct DevicesSettings {
 
 impl Default for DevicesSettings {
     fn default() -> Self {
-        Self { sync: true, name: String::new(), keep_copies: false, hide_at_vrchat: false }
+        Self { sync: true, name: String::new(), keep_copies: false, share_projects: true, hide_at_vrchat: false }
     }
 }
 

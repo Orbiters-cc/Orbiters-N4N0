@@ -1,0 +1,77 @@
+//! The device worker owns no global folders. Supply only this actor's locations
+//! and the gallery and package operations already used by the projects page.
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use orbiters_project_sync::{Check, Host, Local};
+use orbiters_projects::{discovery, gallery, hidden, templates};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub fn host(data: PathBuf, key: [u8; 32], current: Check, playing: Check, wake: Arc<dyn Fn() + Send + Sync>) -> Host {
+    Host {
+        destination: orbiters_core::paths::documents_root().join("Unity"),
+        data,
+        key,
+        current,
+        playing,
+        wake,
+        list: Arc::new(list),
+        room: Arc::new(orbiters_projects::size::room),
+        register: Arc::new(|path| gallery::add(&orbiters_projects::vcc_dir(), path).is_ok()),
+        restore: Arc::new(|path, id| {
+            if templates::installed_dependencies_complete(path).unwrap_or(false) {
+                return true;
+            }
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return false };
+            runtime.block_on(templates::restore_shared(&orbiters_projects::vcc_dir(), &orbiters_projects::data_dir(), path, id)).is_ok()
+        }),
+    }
+}
+
+fn list() -> Vec<Local> {
+    use orbiters_projects::unity6::authority::{allow, Action};
+    let hidden = hidden::load();
+    let data = orbiters_projects::data_dir();
+    let listed = gallery::listed(&orbiters_projects::vcc_dir());
+    let scan = discovery::cached();
+    let mut paths = listed.projects;
+    for p in &scan.projects {
+        if !p.registered && !p.missing && !paths.contains(&p.path) {
+            paths.push(p.path.clone())
+        }
+    }
+    let thumbs: Vec<_> = std::fs::read_dir(data.join("project-pictures")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    paths
+        .into_iter()
+        .filter(|p| allow(&data, p, Action::Duplicate).is_ok())
+        .map(|path| {
+            let cover_jpeg = scan
+                .projects
+                .iter()
+                .find(|p| p.path == path)
+                .and_then(|p| {
+                    p.avatars.iter().chain(&p.worlds).find_map(|a| {
+                        thumbs
+                            .iter()
+                            .find(|f| f.file_name().and_then(|s| s.to_str()).and_then(|s| s.split_once('.')).is_some_and(|(id, _)| id == a.id))
+                            .and_then(|f| cover(f))
+                            .or_else(|| a.thumbnail.as_ref().filter(|f| f.starts_with(&path)).and_then(|f| cover(f)))
+                    })
+                })
+                .unwrap_or_default();
+            Local { hidden: hidden::contains(&hidden, &path), path, cover_jpeg }
+        })
+        .collect()
+}
+fn cover(path: &Path) -> Option<String> {
+    if path.ancestors().any(orbiters_pictures::fsx::is_link) || path.metadata().ok()?.len() > 8 << 20 {
+        return None;
+    }
+    let mut image = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(32 << 20);
+    image.limits(limits);
+    let rgb = image.decode().ok()?.thumbnail(96, 96).to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 75).encode_image(&rgb).ok()?;
+    (jpeg.len() <= 12288).then(|| STANDARD.encode(jpeg))
+}

@@ -25,6 +25,7 @@ qrcode = { version = "0.14", default-features = false }
 orbiters-version = { workspace = true }
 orbiters-i18n = { workspace = true }
 orbiters-projects = { workspace = true }
+orbiters-project-sync.workspace = true
 orbiters-core = { workspace = true }
 orbiters-addon = { workspace = true, features = ["package"] }
 orbiters-booster = { workspace = true }

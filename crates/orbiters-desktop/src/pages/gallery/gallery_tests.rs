@@ -1114,10 +1114,14 @@ fn a_note_under_the_cards_going_moves_none_of_them() {
     state.error = Some("Sign in first".into());
     g.frames(&mut state, 8);
     g.wheel(&mut state, -100_000.0);
+    // (The places of the cards drawn now: those scrolled out of view are remembered too.)
+    state.cards.clear();
+    g.frame(&mut state, Vec::new());
     let (end, cards) = (state.scroll_offset, state.cards.clone());
     let (key, at) = cards.iter().find(|(_, r)| r.top() >= 180.0 && r.bottom() <= 680.0).map(|(k, r)| (k.clone(), r.center())).expect("a card in view");
     for error in [None, Some("Sign in first".to_string()), None] {
         state.error = error;
+        state.cards.clear();
         g.frames(&mut state, 6);
         assert!((state.scroll_offset - end).abs() < 0.5, "at {} of {end}", state.scroll_offset);
         assert!((state.cards[&key].center() - at).length() < 0.5, "{:?} was at {at:?}", state.cards[&key]);

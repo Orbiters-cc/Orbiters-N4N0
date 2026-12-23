@@ -128,7 +128,7 @@ pub struct Keep {
 /// called Library or Temp) is copied.
 /// What a copy leaves out: [`excluded`] for a project (`project`), only Git's and Node's folders for a package folder
 /// (PROJECTS-37: a package's own Library, Logs or Temp folder is part of it), and never a copy's marker at the top.
-pub(crate) fn left_out(name: &str, depth: usize, dir: bool, keep: Keep, project: bool) -> bool {
+pub fn left_out(name: &str, depth: usize, dir: bool, keep: Keep, project: bool) -> bool {
     if depth == 1 && !dir && name == INCOMPLETE {
         return true;
     }
@@ -632,7 +632,7 @@ pub fn packages_only_in_library(project: &Path) -> Vec<String> {
 }
 
 /// Check every locked dependency, including transitive dependencies, against the copied package metadata.
-pub(crate) fn installed_dependencies_complete(project: &Path) -> anyhow::Result<bool> {
+pub fn installed_dependencies_complete(project: &Path) -> anyhow::Result<bool> {
     dependencies_complete(|rel| match std::fs::read(project.join(rel)) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
@@ -1531,4 +1531,42 @@ mod tests {
         assert!(retarget(custom, "Copy", Some("Studio's base")).contains("productName: \"Copy\"\n"));
         assert!(retarget(custom, "New", None).contains("productName: \"New\"\n"));
     }
+}
+
+/// Reuse Duplicate's read-only walk, file-package localization and installed packages.
+pub use crate::unity6::payload::Item as SharedItem;
+
+pub fn shared_payload(project: &Path, stop: &(dyn Fn() -> bool + Sync)) -> anyhow::Result<Payload> {
+    let how = Making { strict: true, installed: true, sharing: Some(stop), ..Default::default() };
+    payload::scan(project, how, &AtomicBool::new(false))
+}
+
+/// Like Duplicate, resolve in an isolated folder. Only *missing* directories at the
+/// exact locked version may come back. Never replace a manifest or an installed package.
+pub async fn restore_shared(root: &Path, app: &Path, path: &Path, folder: crate::owned::FileId) -> anyhow::Result<()> {
+    if installed_dependencies_complete(path)? {
+        return Ok(());
+    }
+    let never = AtomicBool::new(false);
+    let held = gate::WriteRoot::for_restore(path, folder)?;
+    let payload = payload::scan(path, Making { sharing: Some(&|| false), ..Default::default() }, &never)?;
+    anyhow::ensure!(payload.nowhere.is_empty() && payload.outside.is_empty() && payload.missing.is_empty());
+    let stage = Stage::restore(root, app, path, &payload, &budget::Disks).await?;
+    let mut restored = Payload::restored(&stage.path, &stage.names, &never)?;
+    restored.items.retain(|at, _| stage.names.iter().any(|name| at.starts_with(Path::new("Packages").join(name))));
+    anyhow::ensure!(dependencies_complete(|rel| {
+        let at = Path::new(rel);
+        if let Some(bytes) = payload.read(at)? {
+            return Ok(Some(bytes));
+        }
+        restored.read(at)
+    })?);
+    copying::put(&restored, &held, &mut Made::default(), &never, &SharedProgress::default())?;
+    anyhow::ensure!(installed_dependencies_complete(path)?);
+    Ok(())
+}
+
+/// Transfers must stay outside the folders managed by Creator Companion and ALCOM.
+pub fn shared_place(path: &Path) -> bool {
+    crate::disk::tree(path).is_ok()
 }

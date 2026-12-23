@@ -64,6 +64,8 @@ pub struct Making<'a> {
     /// Packages only its Library holds (from Git, another registry) become packages of the copy's own, as they are installed: a
     /// copy without the Library has them without the place they came from.
     pub installed: bool,
+    /// Device copies localize packages but preserve product identity. Never walk a redirect.
+    pub sharing: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
 /// A copy's own settings.
@@ -132,13 +134,24 @@ struct Scan<'a> {
 impl Scan<'_> {
     /// Takes in the folder `rel` of root `root`, which is `at` in the trial.
     fn folder(&mut self, root: usize, rel: &Path, at: &Path, depth: usize, project: bool) -> anyhow::Result<()> {
-        if self.cancel.load(Ordering::Relaxed) {
+        if self.cancel.load(Ordering::Relaxed) || self.how.sharing.is_some_and(|stop| stop()) {
             anyhow::bail!("{}", tr("Stopped."));
         }
         let entries = self.out.roots[root].entries(rel).map_err(|e| anyhow::anyhow!("{}", tr!("{path} cannot be read: {error}", path = at.display(), error = e)))?;
         for e in entries {
             let (from, to) = (rel.join(&e.name), at.join(&e.name));
             let out = left_out(&e, depth, self.how.keep, project);
+            if let Some(stop) = self.how.sharing {
+                if stop() || self.out.items.len() >= 500_000 {
+                    anyhow::bail!("{}", tr("Stopped."));
+                }
+                if let Kind::Link { .. } = e.kind {
+                    if !out {
+                        self.out.nowhere.push(to);
+                    }
+                    continue;
+                }
+            }
             if let Kind::Link { .. } = e.kind {
                 // What it leads to is never a trial's place, copied or not (a Library kept on another disk is one).
                 let place = self.out.roots[root].protected_at(&from).map_err(|e| anyhow::anyhow!("{}", tr!("The link {path} leads nowhere that can be read: {error}", path = to.display(), error = e)));
@@ -259,11 +272,16 @@ pub fn scan(original: &Path, how: Making, cancel: &AtomicBool) -> anyhow::Result
             }
         }
     }
-    if let Some(own) = how.own {
+    if how.sharing.is_some() && !scan.out.nowhere.is_empty() {
+        return Ok(scan.out);
+    }
+    if how.own.is_some() || how.sharing.is_some() {
         local_packages(&mut scan, original)?;
+    }
+    if let Some(own) = how.own {
         settings(&mut scan, own)?;
     }
-    if how.installed {
+    if how.installed && (how.sharing.is_none() || std::fs::symlink_metadata(original.join("Library")).is_ok_and(|m| m.is_dir() && !crate::owned::is_link(&m))) {
         installed(&mut scan, original)?;
     }
     if let (Some(unity), false) = (how.unity, scan.out.items.contains_key(Path::new(VERSION_FILE))) {
@@ -691,6 +709,10 @@ impl Payload {
             }
         }
         Ok(scan.out)
+    }
+
+    pub fn source(&self, origin: &Origin) -> PathBuf {
+        self.roots[origin.root].shown.join(&origin.rel)
     }
 
     pub fn open(&self, origin: &Origin) -> std::io::Result<ReadFile> {

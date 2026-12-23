@@ -2597,13 +2597,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let camera_carried = t.orbit.as_ref().is_some_and(|o| o.camera_carried());
             let pace = if camera_carried { vr_pacer.every_refresh(Instant::now()) } else { vr_pacer.step(orbit_animating, false, Instant::now()) };
             let base_turn = turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
-            let target_turn = if pace.high_res {
-                base_turn.min(pace.interval)
-            } else if orbit::ground::optimized() {
-                base_turn.max(pace.interval)
-            } else {
-                base_turn
-            };
+            // The same in every mode: with a menu up the parts follow the hand and the laser at each turn, whether or not a page moves.
+            let target_turn = if pace.high_res { base_turn.min(pace.interval) } else { base_turn };
             // Nothing of ours shown, held, timed or moving for a moment: the loop waits for what opens something of
             // ours (the menu-input thread's reads, the watch's wrist, the service's news) and turns only as a heartbeat.
             let calm = quiet_gate.step(

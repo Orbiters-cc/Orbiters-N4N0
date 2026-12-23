@@ -123,12 +123,6 @@ pub const HOVER_TURN: Duration = Duration::from_millis(16);
 /// Loop cadence when panels are visible, stationary, and idle (low CPU cost at rest).
 pub const IDLE_TURN: Duration = Duration::from_millis(33);
 
-/// Optimized mode cadences: caps active scroll/hover to ~30 Hz (no high-res timer) and slows stationary idle checks.
-pub const OPT_ACTIVE_TURN: Duration = Duration::from_millis(33);
-pub const OPT_HOVER_TURN: Duration = Duration::from_millis(33);
-pub const OPT_IDLE_TURN: Duration = Duration::from_millis(100);
-pub const OPT_SETTLE_GRACE: Duration = Duration::from_millis(33);
-
 /// Lower/upper bounds for an active display-rate turn interval.
 const MIN_ACTIVE_TURN: Duration = Duration::from_micros(4_000);
 const MAX_ACTIVE_TURN: Duration = Duration::from_millis(16);
@@ -186,45 +180,33 @@ impl ScrollPacer {
         self.state
     }
 
-    /// Target interval while scrolling/animating at the display's refresh rate (or ~30 Hz in Optimized mode).
+    /// Target interval while scrolling/animating at the display's refresh rate, in every mode: Optimized saves on what is drawn, never on
+    /// how often (batch 1235: its 30 a second while something moved, and ten a second with a menu up, were what Enzo called atrocious).
     pub fn active_interval(&self) -> Duration {
-        if super::ground::optimized() {
-            return OPT_ACTIVE_TURN;
-        }
         let period = Duration::from_secs_f64(1.0 / f64::from(self.refresh_hz));
         period.saturating_sub(VSYNC_LEAD).clamp(MIN_ACTIVE_TURN, MAX_ACTIVE_TURN)
     }
 
-    /// A turn each refresh whatever the mode (the held camera's tools: [`super::vr::OrbitVr::camera_carried`]); Optimized mode's
-    /// ~30 Hz cap is for what can wait, and they cannot.
+    /// A turn each refresh, whatever moves or not (the held camera's tools: [`super::vr::OrbitVr::camera_carried`]).
     pub fn every_refresh(&mut self, now: Instant) -> PaceDecision {
         self.state = PaceState::Animating;
         self.last_active = Some(now);
-        let period = Duration::from_secs_f64(1.0 / f64::from(self.refresh_hz));
-        PaceDecision { state: PaceState::Animating, interval: period.saturating_sub(VSYNC_LEAD).clamp(MIN_ACTIVE_TURN, MAX_ACTIVE_TURN), high_res: true }
+        PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: true }
     }
 
     /// Computes the next sleep decision for this turn.
     pub fn step(&mut self, animating: bool, pointer_moved: bool, now: Instant) -> PaceDecision {
-        let opt = super::ground::optimized();
-        let settle = if opt { OPT_SETTLE_GRACE } else { self.settle };
         if animating {
             self.state = PaceState::Animating;
             self.last_active = Some(now);
-            return PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: !opt };
+            return PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: true };
         }
-        if self.last_active.is_some_and(|at| now.saturating_duration_since(at) < settle) {
+        if self.last_active.is_some_and(|at| now.saturating_duration_since(at) < self.settle) {
             self.state = PaceState::Animating;
-            return PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: !opt };
+            return PaceDecision { state: PaceState::Animating, interval: self.active_interval(), high_res: true };
         }
         self.state = PaceState::Idle;
-        let interval = if opt {
-            if pointer_moved { OPT_HOVER_TURN } else { OPT_IDLE_TURN }
-        } else if pointer_moved {
-            self.hover_turn
-        } else {
-            self.idle_turn
-        };
+        let interval = if pointer_moved { self.hover_turn } else { self.idle_turn };
         PaceDecision { state: PaceState::Idle, interval, high_res: false }
     }
 
@@ -451,14 +433,30 @@ mod tests {
         assert_eq!(pacer.refresh_hz(), 60.0);
     }
 
-    /// The held camera's tools turn each refresh, Optimized mode or not (batch 1227 B): never its 33 ms.
+    /// The held camera's tools turn each refresh, Optimized mode or not (batch 1227 B).
     #[test]
     fn the_held_camera_turns_each_refresh_in_every_mode() {
         let mut pacer = ScrollPacer::new(90.0);
         let d = pacer.every_refresh(Instant::now());
         assert!(d.high_res && d.state == PaceState::Animating);
         assert!(d.interval >= Duration::from_micros(10_500) && d.interval <= Duration::from_micros(10_700), "{:?}", d.interval);
-        assert!(d.interval < OPT_ACTIVE_TURN);
+    }
+
+    /// Batch 1235, Enzo: Optimized was "super low frame rate". What moves moves as often as in Normal, on the precise timer.
+    #[test]
+    fn optimized_turns_as_often_as_normal() {
+        let paces = |optimized: bool| {
+            super::super::ground::set_optimized(optimized);
+            let t0 = Instant::now();
+            let mut pacer = ScrollPacer::new(90.0);
+            let moving = pacer.step(true, false, t0);
+            let settling = pacer.step(false, false, t0 + Duration::from_millis(60));
+            let hovering = pacer.step(false, true, t0 + Duration::from_millis(400));
+            let still = pacer.step(false, false, t0 + Duration::from_millis(800));
+            super::super::ground::set_optimized(false);
+            [moving, settling, hovering, still]
+        };
+        assert_eq!(paces(true), paces(false));
     }
 
     #[test]

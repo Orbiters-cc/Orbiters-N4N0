@@ -367,7 +367,6 @@ impl App {
             settings: &mut self.settings,
             gun_pictures: &mut self.gun_pictures,
             gun_active,
-            wallpaper: &mut self.wallpaper,
         };
         self.cache_tracker.tick(ctx, now, win, &mut pages, self.gpu.as_ref())
     }
@@ -654,7 +653,7 @@ impl App {
             // production included (else Unity's switch would decide).
             crate::controller::follow_environment(settings_arc.development);
             let pic_cap_mb = if settings_arc.orbit.rendering.is_optimized() {
-                settings_arc.vrchat_pictures_mb.clamp(4, 8)
+                settings_arc.vrchat_pictures_mb.clamp(16, 24)
             } else {
                 settings_arc.vrchat_pictures_mb.max(16)
             };
@@ -705,7 +704,7 @@ impl App {
             )
         });
         let visible_now = crate::win_cover::is_shown(&ctx) && vp_visible && !minimized;
-        anim::set_live(&ctx, focused && visible_now && !snap.settings.reduce_motion && !optimized);
+        anim::set_live(&ctx, focused && visible_now && !snap.settings.reduce_motion);
 
         let full = ui.max_rect();
         // Too small to lay out. (Not how a minimized window is known: no frame is drawn for one at all, only the logic
@@ -714,7 +713,7 @@ impl App {
             return;
         }
         if optimized {
-            // Optimized mode: clean tinted solid background with zero animated shader passes, glow callbacks, or offscreen VRAM.
+            // Optimized: a plain background, no shader passes, no glow, no picture.
             ui.painter().rect_filled(full, 0.0, theme::ink_950());
         } else {
             let mood = match snap.capture.state {

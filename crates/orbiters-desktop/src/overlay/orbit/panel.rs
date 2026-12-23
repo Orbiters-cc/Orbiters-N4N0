@@ -331,22 +331,18 @@ pub(super) struct Rested {
     pub(super) since: Instant,
 }
 
-/// How long a part of a menu that closed is kept, with Optimized: released right away so idle RAM drops immediately.
-pub(super) const RESTS_FOR_OPT: Duration = Duration::ZERO;
-/// How long a part of a menu that closed is kept, with Normal: past this, the memory goes back and the next opening makes its parts as a first one does.
+/// How long a part of a menu that closed is kept: past this, the memory goes back and the next opening makes its parts as a first one does.
 pub(super) const RESTS_FOR: Duration = Duration::from_secs(20);
 /// The same with Best look, which spends memory on looks.
 pub(super) const RESTS_FOR_BEST: Duration = Duration::from_secs(60);
 
-/// [`RESTS_FOR_OPT`], [`RESTS_FOR`], or [`RESTS_FOR_BEST`], or for the ram study alone (`--features ram-study`) what `ORBITERS_STUDY_RESTS_FOR_S` says, to measure other keep-times.
+/// [`RESTS_FOR`] or [`RESTS_FOR_BEST`], or for the ram study alone (`--features ram-study`) what `ORBITERS_STUDY_RESTS_FOR_S` says, to measure other keep-times.
 pub(super) fn rests_for() -> Duration {
     #[cfg(feature = "ram-study")]
     if let Some(s) = std::env::var("ORBITERS_STUDY_RESTS_FOR_S").ok().and_then(|v| v.parse::<f64>().ok()) {
         return Duration::from_secs_f64(s.max(0.0));
     }
-    if ground::optimized() {
-        RESTS_FOR_OPT
-    } else if ground::best() {
+    if ground::best() {
         RESTS_FOR_BEST
     } else {
         RESTS_FOR
@@ -357,19 +353,17 @@ pub(super) const INVITE_SAID_FOR: Duration = Duration::from_secs(12);
 /// How much the pictures of pages lately seen may hold together, in bytes, kept for Back and for a tab pressed again to show at once: about nine pages in a headset, each one
 /// picture of 5 MB. One further back is painted again, a frame or two later (the owner's answer, review 1124).
 pub(super) const PAGES_HOLD: usize = 48 << 20;
-/// Optimized mode page cache budget: keeps only the active page (4 MB, 12× smaller than Normal).
-pub(super) const PAGES_HOLD_OPT: usize = 4 << 20;
+/// The same with Optimized: the page shown and the two before it.
+pub(super) const PAGES_HOLD_OPT: usize = 16 << 20;
 /// How much the parts kept may hold together, in bytes ([`Panel::bytes`]): past it the ones kept longest go first.
 pub(super) const RESTS_HOLD: usize = 32 << 20;
-/// Optimized mode rested-parts budget: closed menus drop their panel buffers immediately.
-pub(super) const RESTS_HOLD_OPT: usize = 0;
 
 pub(super) fn pages_hold() -> usize {
     if ground::optimized() { PAGES_HOLD_OPT } else { PAGES_HOLD }
 }
 
 pub(super) fn rests_hold() -> usize {
-    if ground::optimized() { RESTS_HOLD_OPT } else { RESTS_HOLD }
+    RESTS_HOLD
 }
 
 /// How often a colour held on the bar shows: every part is painted for it.

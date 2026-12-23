@@ -600,7 +600,6 @@ impl OrbitVr {
     /// D3D11 textures, and GPU sheet texture banks so idle VR RAM/VRAM drops near zero.
     fn maybe_evict_idle(&mut self, cx: &mut Cx<'_, '_>, now: Instant) {
         const IDLE_EVICT: Duration = Duration::from_secs(20);
-        const IDLE_EVICT_OPT: Duration = Duration::from_secs(2);
         // The look at VRChat's menus holds SteamVR's mirror of an eye (some 44 MB of graphics memory on a Quest Pro): started again by
         // the next look. Not while one is under way, whose end its thread's join would wait for.
         const SIGHT_KEPT: Duration = Duration::from_secs(20);
@@ -611,8 +610,7 @@ impl OrbitVr {
             return;
         }
         let since = *self.menus_closed_since.get_or_insert(now);
-        let idle_evict = if super::ground::optimized() { IDLE_EVICT_OPT } else { IDLE_EVICT };
-        if now.saturating_duration_since(since) < idle_evict {
+        if now.saturating_duration_since(since) < IDLE_EVICT {
             return;
         }
         self.idle_evicted = true;

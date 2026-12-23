@@ -168,7 +168,7 @@ impl Panels {
         // A second ring blooms from its cell.
         let was = self.bloom.open();
         let group = self.bloom.step(on_zone, Instant::now());
-        let live = (!self.facts.desktop || group.is_some()) && !ground::optimized();
+        let live = !self.facts.desktop || group.is_some();
         let self_peek = self.peek;
         for panel in &mut self.list {
             if let Some(of) = panel.zone.group() {

@@ -22,6 +22,8 @@ pub struct SpaceMend {
     lately: VecDeque<(Instant, Matrix34)>,
     /// What everyone saw before the correction, what it made of it, and the move between.
     done: Option<[Matrix34; 3]>,
+    /// The last undo left an earlier correction shown.
+    under: bool,
 }
 
 pub fn matrix(r: &Rigid) -> Matrix34 {
@@ -49,6 +51,11 @@ impl SpaceMend {
     /// A correction is up.
     pub fn active(&self) -> bool {
         self.done.is_some()
+    }
+
+    /// Something of it is shown: a correction, or an earlier one that undoing the last brought back.
+    pub fn shows(&self) -> bool {
+        self.done.is_some() || self.under
     }
 
     /// Time for another [`SpaceMend::look`].
@@ -98,6 +105,7 @@ impl SpaceMend {
         let live = play.live_standing()?;
         let [was, ours, by] = self.done.take()?;
         self.lately.clear();
+        self.under = own.is_some_and(|own| !same_place(&own, &was));
         if !same_place(&live, &ours) {
             dragged.filter(|at| same_place(at, &live))?;
             play.revert();
@@ -108,7 +116,7 @@ impl SpaceMend {
             return Some(by);
         }
         // From one preview to the other: hidden in between, SteamVR would show neither.
-        if own.is_some_and(|own| !same_place(&own, &was)) {
+        if self.under {
             play.revert();
             let from = setup(play, &live).at_live(&live);
             let back = inverse(&by);
@@ -136,6 +144,7 @@ impl SpaceMend {
     /// The room is someone else's again (a room setup, another room, a drag put back).
     pub fn forget(&mut self) {
         self.done = None;
+        self.under = false;
         self.lately.clear();
     }
 }

@@ -151,7 +151,7 @@ pub struct SpaceDrag {
     pub mend: SpaceMend,
     /// The play space before any drag, while one is in effect.
     home: Option<Setup>,
-    /// Where everyone had it before anything of ours, a drag or a jump put right, was shown.
+    /// Where everyone had it before anything of ours, a drag or a jump put right, was shown; none while nothing of ours is.
     own: Option<Matrix34>,
     /// The play space as last shown.
     at: Option<Setup>,
@@ -303,9 +303,7 @@ impl SpaceDrag {
             return true;
         }
         let next = grab.from.at_live(&target);
-        if self.home.is_none() && !self.mend.active() {
-            self.own = Some(grab.from.standing);
-        }
+        self.own.get_or_insert(grab.from.standing);
         let home = self.home.get_or_insert_with(|| grab.from.clone());
         if !next.standing.m.as_flattened().iter().all(|x| x.is_finite()) {
             return false;
@@ -433,7 +431,7 @@ impl SpaceDrag {
     /// The headset's own space jumped by `by` and the room was moved along ([`SpaceMend::jumped`]): whether it had to be. Where the
     /// drag is to put it back to goes along too.
     pub fn jumped(&mut self, play: &mut dyn PlaySpace, by: &Rigid, now: Instant) -> bool {
-        let own = if self.home.is_none() && !self.mend.active() { play.live_standing() } else { self.own };
+        let own = self.own.or_else(|| play.live_standing());
         let mended = self.mend.jumped(play, by, now);
         if mended {
             self.own = own;
@@ -444,8 +442,13 @@ impl SpaceDrag {
 
     /// The last of those corrections taken back.
     pub fn undo_jump(&mut self, play: &mut dyn PlaySpace) {
-        if let Some(by) = self.mend.undo(play, self.at.as_ref().map(|at| at.standing), self.own) {
-            self.carry(&inverse(&by));
+        match self.mend.undo(play, self.at.as_ref().map(|at| at.standing), self.own) {
+            Some(by) => self.carry(&inverse(&by)),
+            // Not read (the headset is asleep), or someone else's by now.
+            None => return,
+        }
+        if self.home.is_none() && !self.mend.shows() {
+            self.own = None;
         }
     }
 
@@ -464,11 +467,13 @@ impl SpaceDrag {
         self.pull = None;
         self.stuck = None;
         let Some(home) = self.home.take() else { return };
+        let own = self.own;
         self.forget();
         self.mend.put_back(&home.standing);
         // With a jump put right under it that stays shown: SteamVR keeps a preview hidden that is shown again in the same moment
         // (sandbox turn of 2026-12-23), so it goes from one to the other.
-        if self.own.is_some_and(|own| !same_place(&own, &home.standing)) {
+        if own.is_some_and(|own| !same_place(&own, &home.standing)) {
+            self.own = own;
             play.write(&home);
             play.show();
             return;
@@ -485,6 +490,7 @@ impl SpaceDrag {
 
     fn forget(&mut self) {
         self.home = None;
+        self.own = None;
         self.at = None;
         self.moved = None;
         self.shown.clear();
@@ -500,7 +506,7 @@ impl SpaceDrag {
         if theirs {
             self.stuck = None;
         }
-        if theirs && (self.home.is_some() || self.mend.active()) {
+        if theirs && (self.home.is_some() || self.mend.active() || self.own.is_some()) {
             self.forget();
             self.drop_grab();
             play.hide();
@@ -513,7 +519,7 @@ impl SpaceDrag {
     /// The overlay goes: nothing of the drag stays.
     pub fn end(&mut self, play: &mut dyn PlaySpace) {
         self.put_back(play);
-        if self.mend.active() {
+        if self.mend.active() || self.own.take().is_some() {
             self.mend.forget();
             play.hide();
         }

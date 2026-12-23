@@ -479,7 +479,11 @@ impl<T: Send + 'static> Job<T> {
         // Counted as work of the window from now until its work ended (`crate::window_rest`: the window never closes to
         // the tray in the middle of it, whatever it is: a project copy, a Library move, a package update, a save).
         let working = Working::begin();
-        std::thread::spawn(move || {
+        // The pictures a job finds are news of the pages of who started it (a test's own: `crate::worlds::news`).
+        let scope = crate::worlds::news::listener();
+        // A thread Windows refuses: nothing comes, and the job reads as one that died.
+        orbiters_core::threads::start("page-job", move || {
+            crate::worlds::news::enter(scope);
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
             drop(working);
             match result {

@@ -40,12 +40,14 @@ impl WidgetCtx {
 pub(crate) struct Corner {
     pub(super) window: Option<PanelWindow>,
     /// Where it was last laid: for the window's size and what it keeps off ([`Corner::place`]), its place and zoom.
-    laid: Option<(Vec2, Vec<egui::Rect>, egui::Rect, f32)>,
+    laid: Option<(Vec2, Vec<egui::Rect>, bool, egui::Rect, f32)>,
+    /// Folded into its handle ([`crate::mismatch::folded`]).
+    pub(super) folded: bool,
     canvas: Option<crate::overlay::Canvas>,
     px: [u32; 2],
     zoom: f32,
-    /// What its picture shows: the row that says Noted, and the language.
-    drawn: Option<(Option<crate::mismatch::Kind>, orbiters_i18n::Language)>,
+    /// What its picture shows: the row that says Noted, folded or not, and the language.
+    drawn: Option<(Option<crate::mismatch::Kind>, bool, orbiters_i18n::Language)>,
     noted: Option<(crate::mismatch::Kind, Instant)>,
     keys: [bool; 4],
 }
@@ -57,9 +59,16 @@ impl Corner {
     pub(in crate::overlay::orbit) const MARGIN: f32 = 14.0;
     const TOP: f32 = 30.0;
     const CLOSE_R: f32 = 12.0;
+    /// Its size folded: the handle alone.
+    pub(crate) const HANDLE: Vec2 = vec2(54.0, 26.0);
 
     pub(crate) fn close_middle() -> Pos2 {
-        pos2(Self::SIZE.x / 2.0, Self::CLOSE_R)
+        pos2(Self::SIZE.x / 2.0 + Self::CLOSE_R + 4.0, Self::CLOSE_R)
+    }
+
+    /// The middle of the arrow that folds it, left of the X.
+    pub(crate) fn fold_middle() -> Pos2 {
+        pos2(Self::SIZE.x / 2.0 - Self::CLOSE_R - 4.0, Self::CLOSE_R)
     }
 
     #[cfg(test)]
@@ -72,6 +81,11 @@ impl Corner {
     }
 
     pub(crate) fn place(client: Vec2, keep_off: &[egui::Rect]) -> (egui::Rect, f32) {
+        Self::place_of(Self::SIZE, client, keep_off)
+    }
+
+    /// Where it lies at `size` (whole, or its handle).
+    pub(crate) fn place_of(size: Vec2, client: Vec2, keep_off: &[egui::Rect]) -> (egui::Rect, f32) {
         let zoom = (client.y / 720.0).min(client.x / 1050.0).clamp(0.75, 2.0);
         let parts: Vec<egui::Rect> = if keep_off.is_empty() {
             [zones::layout_as(Around::QuickMenu, client, true), zones::layout(Around::QuickMenu, client), zones::layout(Around::Wheel, client)]
@@ -85,7 +99,7 @@ impl Corner {
         };
         let mut z = zoom;
         loop {
-            if let Some(r) = Self::free_at(client, &parts, z) {
+            if let Some(r) = Self::free_at(size, client, &parts, z) {
                 return (r, z);
             }
             if z <= 0.75 {
@@ -93,7 +107,7 @@ impl Corner {
             }
             z = (z - 0.05).max(0.75);
         }
-        let (first, places) = Self::places(client, zoom);
+        let (first, places) = Self::places(size, client, zoom);
         let covered = Self::covered(&parts, zoom);
         let r = places.fold((first, covered(&first)), |best, r| {
             let c = covered(&r);
@@ -106,8 +120,8 @@ impl Corner {
         move |r| parts.iter().map(|p| p.intersect(r.expand(4.0 * zoom))).filter(|i| i.is_positive()).map(|i| i.area()).sum::<f32>()
     }
 
-    fn places(client: Vec2, zoom: f32) -> (egui::Rect, impl Iterator<Item = egui::Rect>) {
-        let size = Self::SIZE * zoom;
+    fn places(size: Vec2, client: Vec2, zoom: f32) -> (egui::Rect, impl Iterator<Item = egui::Rect>) {
+        let size = size * zoom;
         let (left, right) = (Self::MARGIN * zoom, (client.x - Self::MARGIN * zoom - size.x).max(Self::MARGIN * zoom));
         let first = egui::Rect::from_min_size(pos2(left, client.y - Self::MARGIN * zoom - size.y), size);
         let step = 4.0 * zoom;
@@ -119,24 +133,24 @@ impl Corner {
         (first, places)
     }
 
-    fn free_at(client: Vec2, parts: &[egui::Rect], zoom: f32) -> Option<egui::Rect> {
+    fn free_at(size: Vec2, client: Vec2, parts: &[egui::Rect], zoom: f32) -> Option<egui::Rect> {
         let covered = Self::covered(parts, zoom);
-        Self::places(client, zoom).1.find(|r| covered(r) == 0.0)
+        Self::places(size, client, zoom).1.find(|r| covered(r) == 0.0)
     }
 
     fn laid(&mut self, client: Vec2, keep_off: &[egui::Rect]) -> (egui::Rect, f32) {
         match &self.laid {
-            Some((c, k, rect, zoom)) if *c == client && k.as_slice() == keep_off => (*rect, *zoom),
+            Some((c, k, folded, rect, zoom)) if *c == client && *folded == self.folded && k.as_slice() == keep_off => (*rect, *zoom),
             _ => {
-                let (rect, zoom) = Self::place(client, keep_off);
-                self.laid = Some((client, keep_off.to_vec(), rect, zoom));
+                let (rect, zoom) = Self::place_of(if self.folded { Self::HANDLE } else { Self::SIZE }, client, keep_off);
+                self.laid = Some((client, keep_off.to_vec(), self.folded, rect, zoom));
                 (rect, zoom)
             }
         }
     }
 
     pub(super) fn shown_at(&self) -> Option<egui::Rect> {
-        self.window.as_ref().filter(|w| w.shown).and(self.laid.as_ref()).map(|l| l.2)
+        self.window.as_ref().filter(|w| w.shown).and(self.laid.as_ref()).map(|l| l.3)
     }
 
     pub(super) fn showing(&self) -> bool {
@@ -155,6 +169,11 @@ impl Corner {
 
     pub(in crate::overlay::orbit) fn close_at(p: Pos2) -> bool {
         p.distance(Self::close_middle()) <= Self::CLOSE_R + 3.0
+    }
+
+    /// The arrow that folds it; `folded`, its handle.
+    pub(in crate::overlay::orbit) fn fold_at(p: Pos2, folded: bool) -> bool {
+        if folded { egui::Rect::from_min_size(pos2(0.0, 0.0), Self::HANDLE).contains(p) } else { p.distance(Self::fold_middle()) <= Self::CLOSE_R + 3.0 }
     }
 
     pub(super) fn owns(&self, hwnd: HWND) -> bool {
@@ -192,10 +211,11 @@ impl Corner {
         }
         let (Some(window), Some(canvas)) = (self.window.as_mut(), self.canvas.as_mut()) else { return };
         let noted = self.noted.filter(|(_, at)| now.duration_since(*at) < Duration::from_millis(1600)).map(|(k, _)| k);
-        let look = (noted, orbiters_i18n::language());
+        let folded = self.folded;
+        let look = (noted, folded, orbiters_i18n::language());
         if self.drawn != Some(look) {
             for _ in 0..if self.drawn.is_none() { 2 } else { 1 } {
-                canvas.paint(0.0, |p| paint_corner(p, noted));
+                canvas.paint(0.0, |p| paint_corner(p, noted, folded));
             }
             window.picture(canvas.pixels(), [0, 0, px[0], px[1]]);
             self.drawn = Some(look);
@@ -213,14 +233,21 @@ impl Corner {
     }
 
     pub(super) fn clicked(&self, screen: (i32, i32)) -> Option<crate::mismatch::Kind> {
-        let w = self.window.as_ref().filter(|w| w.shown)?;
+        let w = self.window.as_ref().filter(|w| w.shown && !self.folded)?;
         Self::row_at(pos2((screen.0 - w.at.x) as f32 / self.zoom, (screen.1 - w.at.y) as f32 / self.zoom))
+    }
+
+    pub(super) fn fold_clicked(&self, screen: (i32, i32)) -> bool {
+        self.window
+            .as_ref()
+            .filter(|w| w.shown)
+            .is_some_and(|w| Self::fold_at(pos2((screen.0 - w.at.x) as f32 / self.zoom, (screen.1 - w.at.y) as f32 / self.zoom), self.folded))
     }
 
     pub(super) fn close_clicked(&self, screen: (i32, i32)) -> bool {
         self.window
             .as_ref()
-            .filter(|w| w.shown)
+            .filter(|w| w.shown && !self.folded)
             .is_some_and(|w| Self::close_at(pos2((screen.0 - w.at.x) as f32 / self.zoom, (screen.1 - w.at.y) as f32 / self.zoom)))
     }
 
@@ -271,8 +298,13 @@ pub(in crate::overlay::orbit) fn feedback(
     }
 }
 
-pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kind>) {
+pub(crate) fn paint_corner(p: &egui::Painter, noted: Option<crate::mismatch::Kind>, folded: bool) {
     use orbiters_ui::theme::{self, weight, Txt};
+    if folded {
+        crate::overlay::floating::strip::handle_mark(p, egui::Rect::from_min_size(pos2(0.0, 0.0), Corner::HANDLE), false, 0.4);
+        return;
+    }
+    crate::overlay::floating::strip::fold_mark(p, Corner::fold_middle(), Corner::CLOSE_R, false, 0.4);
     crate::overlay::floating::strip::close_mark(p, Corner::close_middle(), Corner::CLOSE_R, false, 0.4);
     for (i, kind) in crate::mismatch::Kind::ALL.into_iter().enumerate() {
         let r = egui::Rect::from_min_size(pos2(0.0, Corner::TOP + i as f32 * (Corner::ROW + Corner::GAP)), vec2(Corner::SIZE.x, Corner::ROW));

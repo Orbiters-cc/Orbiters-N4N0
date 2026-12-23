@@ -459,12 +459,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             (Some(Around::Camera), Some(panel)) => camera_keep_off(panel, size, |z| panels.all().any(|p| p.zone == z && p.shown)),
             _ => Vec::new(),
         };
+        corner.folded = crate::mismatch::folded(&snap.settings);
         corner.show(corner_on, origin, size, &keep_off, turn, &mut widget_ctx);
         let mut asked = corner.keyed().filter(|_| corner_on && keyboard && !panels.typing());
         let mut close = false;
         for down in corner_clicks {
             if down && asked.is_none() && !close {
                 let at = cursor_at();
+                if corner.fold_clicked(at) {
+                    corner.folded = !corner.folded;
+                    backend.patch_settings(crate::mismatch::fold(corner.folded));
+                    corner.show(corner_on, origin, size, &keep_off, turn, &mut widget_ctx);
+                    clicks.play();
+                    continue;
+                }
                 close = corner.close_clicked(at);
                 if !close {
                     asked = corner.clicked(at);

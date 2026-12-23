@@ -939,8 +939,9 @@ pub(super) fn mismatch_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::desktop::{paint_corner, Corner};
     let facts = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("The Weeknd - Moth to a Flame".into(), true)), ..Default::default() };
     let strip_facts = Facts { orbit: orbiters_core::settings::OrbitSettings { layout: orbiters_core::settings::OrbitLayout::Strip, ..facts.orbit }, ..facts.clone() };
-    let shots: [(&str, Vec2, Around, &Facts, Option<panels::Sheet>, Option<Kind>); 6] = [
+    let shots: [(&str, Vec2, Around, &Facts, Option<panels::Sheet>, Option<Kind>); 7] = [
         ("mismatch-desk-qm", vec2(1280.0, 720.0), Around::QuickMenu, &facts, None, None),
+        ("mismatch-desk-qm-folded", vec2(1280.0, 720.0), Around::QuickMenu, &facts, None, None),
         ("mismatch-desk-qm-page", vec2(1280.0, 720.0), Around::QuickMenu, &facts, Some(panels::Sheet::Menu), Some(Kind::QuickMenuShouldBeOn)),
         ("mismatch-desk-qm-strip-square", vec2(1000.0, 900.0), Around::QuickMenu, &strip_facts, None, None),
         ("mismatch-desk-wheel", vec2(1280.0, 720.0), Around::Wheel, &facts, None, Some(Kind::WheelShouldBeOn)),
@@ -965,27 +966,33 @@ pub(super) fn mismatch_shots(out: &Path) -> anyhow::Result<()> {
             let pixels = sheet_picture(sheet, facts, [page.rect.width() as u32, page.rect.height() as u32]);
             blit(&mut image, w, &pixels, [page.rect.width() as u32, page.rect.height() as u32], page.rect.min);
         }
-        let (rect, zoom) = Corner::rect(client);
+        // Batch 1235: folded into its handle.
+        let folded = name.ends_with("-folded");
+        let (rect, zoom) = Corner::place_of(if folded { Corner::HANDLE } else { Corner::SIZE }, client, &[]);
         let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
         let mut corner = Canvas::zoomed(px[0], px[1], zoom);
         for _ in 0..2 {
-            corner.paint(0.0, |p| paint_corner(p, noted));
+            corner.paint(0.0, |p| paint_corner(p, noted, folded));
         }
         blit(&mut image, w, corner.pixels(), px, rect.min);
         let path = out.join(format!("{name}.png"));
         save_png(&path, &over_ground(&image, w, h))?;
         println!("{}", path.display());
     }
-    for (name, hover, noted) in [
-        ("mismatch-vr-strip", None, None),
-        ("mismatch-vr-strip-laser", Some(Kind::WheelShouldBeOn), None),
-        ("mismatch-vr-strip-noted", None, Some(Kind::MenuShouldBeOff)),
-        ("mismatch-vr-strip-wrong-laser", Some(Kind::WrongMenu), None),
-        ("mismatch-vr-strip-wrong-noted", None, Some(Kind::WrongMenu)),
+    use strip::Hit::{Fold, Row};
+    for (name, hover, noted, folded) in [
+        ("mismatch-vr-strip", None, None, false),
+        ("mismatch-vr-strip-laser", Some(Row(Kind::WheelShouldBeOn)), None, false),
+        ("mismatch-vr-strip-fold-laser", Some(Fold), None, false),
+        ("mismatch-vr-strip-folded", None, None, true),
+        ("mismatch-vr-strip-folded-laser", Some(Fold), None, true),
+        ("mismatch-vr-strip-noted", None, Some(Kind::MenuShouldBeOff), false),
+        ("mismatch-vr-strip-wrong-laser", Some(Row(Kind::WrongMenu)), None, false),
+        ("mismatch-vr-strip-wrong-noted", None, Some(Kind::WrongMenu), false),
     ] {
         let mut canvas = Canvas::new(strip::PX[0], strip::PX[1]);
         for _ in 0..2 {
-            canvas.paint(0.0, |p| strip::paint(p, hover.map(strip::Hit::Row), noted));
+            canvas.paint(0.0, |p| strip::paint(p, hover, noted, folded));
         }
         let path = out.join(format!("{name}.png"));
         save_png(&path, &over_ground(canvas.pixels(), strip::PX[0], strip::PX[1]))?;
@@ -5289,7 +5296,7 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
         for (name, hover) in [("b1216-vr-strip", None), ("b1216-vr-strip-x-laser", Some(strip::Hit::Close)), ("b1216-vr-strip-row-laser", Some(strip::Hit::Row(Kind::WheelShouldBeOn)))] {
             let mut canvas = Canvas::new(strip::PX[0], strip::PX[1]);
             for _ in 0..2 {
-                canvas.paint(0.0, |p| strip::paint(p, hover, None));
+                canvas.paint(0.0, |p| strip::paint(p, hover, None, false));
             }
             let path = dir.join(format!("{name}.png"));
             save_png(&path, &over_ground(canvas.pixels(), strip::PX[0], strip::PX[1]))?;
@@ -5315,7 +5322,7 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
             let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
             let mut corner = Canvas::zoomed(px[0], px[1], zoom);
             for _ in 0..2 {
-                corner.paint(0.0, |p| paint_corner(p, None));
+                corner.paint(0.0, |p| paint_corner(p, None, false));
             }
             blit(image, w, corner.pixels(), px, rect.min);
         };

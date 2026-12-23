@@ -82,5 +82,18 @@
   "Shake your first tracker": "Secoue ton premier tracker",
   "Shake each tracker": "Secouer chaque tracker",
   "Take each one in the hand with a controller and shake it for a second": "Prends chacun dans la main avec une manette et secoue-le une seconde",
-  "Your space goes back to where the jump left it": "Ton espace revient là où le saut l'avait laissé"
+  "Your space goes back to where the jump left it": "Ton espace revient là où le saut l'avait laissé",
+  "Disable Space Calibrator": "Désactiver Space Calibrator",
+  "Turn Space Calibrator on again": "Réactiver Space Calibrator",
+  "Space Calibrator is running": "Space Calibrator est actif",
+  "N4N0 couldn't turn it off. Turn Space Calibrator off in SteamVR's add-ons, or try N4N0's calibration beside it.": "N4N0 n'a pas pu le désactiver. Désactive Space Calibrator dans les modules de SteamVR, ou essaie la calibration de N4N0 à côté.",
+  "You can calibrate here too: its correction is set aside while you try N4N0's, and Undo brings it back.": "Tu peux aussi calibrer ici : sa correction est mise de côté pendant que tu essaies celle de N4N0, et Annuler la remet.",
+  "Stand still for a moment": "Reste immobile un instant",
+  "Setting Space Calibrator's correction aside…": "Mise de côté de la correction de Space Calibrator…",
+  "Trying N4N0's calibration": "Essai de la calibration de N4N0",
+  "Space Calibrator keeps moving your trackers. Disable it to keep them lined up.": "Space Calibrator déplace sans cesse tes trackers. Désactive-le pour les garder alignés.",
+  "To keep it after SteamVR restarts, disable Space Calibrator.": "Pour la garder après un redémarrage de SteamVR, désactive Space Calibrator.",
+  "Space Calibrator is back when SteamVR next starts.": "Space Calibrator reviendra au prochain démarrage de SteamVR.",
+  "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "Le ferme, retire sa correction maintenant et le garde désactivé au démarrage de SteamVR",
+  "Everything about it is as it was before you disabled it": "Tout redevient comme avant la désactivation"
 }

@@ -104,11 +104,11 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
                 out.push(Item { action: pick(SpacePick::Ask(ask)), rect, look: Look::SpaceButton { icon, label, main } });
             }
         }
-        if let Some((ask, icon, label)) = view.second {
-            out.push(Item { action: pick(SpacePick::Ask(ask)), rect: row(card, 1, &[1.0])[0], look: Look::SpaceButton { icon, label, main: false } });
+        for (i, (ask, icon, label)) in view.second.into_iter().chain(view.tool).enumerate() {
+            out.push(Item { action: pick(SpacePick::Ask(ask)), rect: row(card, i + 1, &[1.0])[0], look: Look::SpaceButton { icon, label, main: false } });
         }
         if view.follow {
-            out.push(Item { action: pick(SpacePick::Follow(!space.settings.follow)), rect: follow_rect(card, view.second.is_some()), look: Look::SpaceSwitch(space.settings.follow) });
+            out.push(Item { action: pick(SpacePick::Follow(!space.settings.follow)), rect: follow_rect(card, rows(&view)), look: Look::SpaceSwitch(space.settings.follow) });
         }
     }
     if let Some((on, ..)) = &facts.tracking {
@@ -141,9 +141,14 @@ fn switch_rect(card: Rect) -> Rect {
     r(card.right() - 104.0, card.top() + 8.0, 96.0, 58.0)
 }
 
-/// Over the card's buttons, one row of them or two.
-fn follow_rect(card: Rect, two: bool) -> Rect {
-    r(card.right() - 104.0, card.bottom() - PAD - HIGH - 78.0 - if two { HIGH + 10.0 } else { 0.0 }, 96.0, 58.0)
+/// Rows of buttons over the first one.
+fn rows(view: &vr_space::View) -> usize {
+    usize::from(view.second.is_some()) + usize::from(view.tool.is_some())
+}
+
+/// Over the card's buttons.
+fn follow_rect(card: Rect, rows: usize) -> Rect {
+    r(card.right() - 104.0, card.bottom() - PAD - HIGH - 74.0 - rows as f32 * (HIGH + 10.0), 96.0, 58.0)
 }
 
 pub(super) fn inks() -> Inks {
@@ -180,7 +185,7 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
     }
     if let (Some(card), Some(view)) = (places.calibration, facts.space.status.view()) {
         let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
-        let size = if view.second.is_some() { 138.0 } else { 204.0 };
+        let size = [204.0, 138.0, 96.0][rows(&view)] + if rows(&view) == 2 && !view.follow { 42.0 } else { 0.0 };
         let art = Rect::from_center_size(pos2(card.center().x, card.top() + 18.0 + size * 0.5), vec2(size, size));
         // Pictures here are made as things change: the pair goes along with what has been measured.
         let t = match view.art {
@@ -189,9 +194,9 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
         };
         vr_space::paint_art(p, art, view.art, t, inks());
         let y = lines(p, pos2(x, art.bottom() + 14.0), view.title, 25.0, weight::BOLD, look::label(), width, 2);
-        lines(p, pos2(x, y + 6.0), &view.line, 17.0, weight::MEDIUM, look::muted(), width, 4);
+        lines(p, pos2(x, y + 6.0), &view.line, 17.0, weight::MEDIUM, look::muted(), width, if view.follow { 4 } else { 6 });
         if view.follow {
-            let at = follow_rect(card, view.second.is_some());
+            let at = follow_rect(card, rows(&view));
             let (name, what) = vr_space::follow_words();
             let room = at.left() - 8.0 - x;
             let (name, font) = fitted(p, name, 19.0, weight::SEMIBOLD, room, 14.0);
@@ -317,6 +322,8 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
         SpacePick::Ask(Ask::PutBack) => (tr("Put my space back"), tr("Everything returns to where it was before you moved it")),
         SpacePick::Ask(Ask::Shake) => (tr("Shake each tracker"), tr("Take each one in the hand with a controller and shake it for a second")),
         SpacePick::Ask(Ask::UndoJump) => (tr("Undo"), tr("Your space goes back to where the jump left it")),
+        SpacePick::Ask(Ask::DisableOther) => (tr("Disable Space Calibrator"), tr("Closes it, takes its correction off now, and keeps it off when SteamVR starts")),
+        SpacePick::Ask(Ask::EnableOther) => (tr("Turn Space Calibrator on again"), tr("Everything about it is as it was before you disabled it")),
         SpacePick::Ask(Ask::Undo) => (tr("Undo"), tr("Takes the last line-up off at once")),
         other => return space_buttons::caption(other).map(|(a, b)| (a.to_string(), b.to_string())),
     };
@@ -326,7 +333,7 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vr_space::{Advice, Calibration, Follow};
+    use crate::vr_space::{Advice, Calibration, Follow, Other};
 
     fn all() -> Vec<Facts> {
         let states = [
@@ -336,6 +343,9 @@ mod tests {
             Calibration::Looking,
             Calibration::Measuring { done: 0.5, within_mm: Some(4), advice: Advice::TurnMore },
             Calibration::Failed,
+            Calibration::OtherCalibrator,
+            Calibration::Settling,
+            Calibration::Trying { within_mm: 3, changing: false },
             Calibration::Lined { within_mm: 3 },
             Calibration::Following(Follow::Slipped),
             Calibration::Following(Follow::NoneFixed),
@@ -344,9 +354,13 @@ mod tests {
         states
             .into_iter()
             .flat_map(|calibration| [None, Some((1.4, 30.0))].map(|moved| (calibration.clone(), moved)))
-            .map(|(calibration, moved)| Facts {
+            .flat_map(|(calibration, moved)| {
+                let on = matches!(calibration, Calibration::OtherCalibrator | Calibration::Settling | Calibration::Trying { .. });
+                (if on { vec![Other::On] } else { vec![Other::None, Other::Off] }).into_iter().map(move |other| (calibration.clone(), moved, other)).collect::<Vec<_>>()
+            })
+            .map(|(calibration, moved, other)| Facts {
                 tracking: Some((true, [0, 35, 78], String::new())),
-                space: SpaceFacts { status: SpaceStatus { calibration, undo: true, moved, ..Default::default() }, ..Default::default() },
+                space: SpaceFacts { status: SpaceStatus { calibration, undo: true, moved, other, ..Default::default() }, ..Default::default() },
                 ..Facts::default()
             })
             .collect()

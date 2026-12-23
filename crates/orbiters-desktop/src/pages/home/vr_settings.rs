@@ -58,7 +58,7 @@ fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
         let main = view.main.map(|m| (m, if view.calls() { Variant::Primary } else { Variant::Secondary }));
         let made: Vec<_> = main
             .into_iter()
-            .chain([view.second, view.other].into_iter().flatten().map(|o| (o, Variant::Secondary)))
+            .chain([view.second, view.other, view.tool].into_iter().flatten().map(|o| (o, Variant::Secondary)))
             .map(|((ask, glyph, label), variant)| (ask, Button::new(label).icon(glyph).variant(variant).id_salt(("home-vr-space", label))))
             .collect();
         // On as many rows as they need.

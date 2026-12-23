@@ -4,7 +4,7 @@ use super::{orbit, HomeShot, MenuPage, Page, Scenario};
 use crate::overlay::orbit::panels::{Facts, Sheet, SpaceFacts, SpacePage};
 use crate::vr_space::buttons::{Pads, Preset, Which};
 use crate::vr_space::shaking::{Jumped, Shaken, Shaking};
-use crate::vr_space::{Calibration, SpaceStatus};
+use crate::vr_space::{Calibration, Other, SpaceStatus};
 use orbiters_core::settings::{SpaceButton, SpaceHand, SpacePress, VrSpaceSettings};
 use std::path::Path;
 
@@ -47,7 +47,14 @@ fn shakes() -> Vec<(&'static str, VrSpaceSettings, SpaceStatus)> {
         ("b1235-shake-lost", settings.clone(), shaking(Shaking { trackers: trackers(false), last: Some(Shaken::Lost), quick: true, ..Default::default() })),
         ("b1235-shake-lined", settings.clone(), lined.clone()),
         ("b1235-jumped", settings.clone(), SpaceStatus { moved: Some((1.4, 30.0)), ..jumped(Some(63)) }),
-        ("b1235-adrift", settings, jumped(None)),
+        ("b1235-adrift", settings.clone(), jumped(None)),
+        ("b1235-other", settings.clone(), SpaceStatus { calibration: Calibration::OtherCalibrator, other: Other::On, ..Default::default() }),
+        ("b1235-other-refused", settings.clone(), SpaceStatus { calibration: Calibration::OtherCalibrator, other: Other::Refused, ..Default::default() }),
+        ("b1235-other-settling", settings.clone(), SpaceStatus { calibration: Calibration::Settling, other: Other::On, undo: true, ..Default::default() }),
+        ("b1235-other-trying", settings.clone(), SpaceStatus { calibration: Calibration::Trying { within_mm: 6, changing: false }, other: Other::On, undo: true, ..Default::default() }),
+        ("b1235-other-changing", settings.clone(), SpaceStatus { calibration: Calibration::Trying { within_mm: 6, changing: true }, other: Other::On, undo: true, ..Default::default() }),
+        ("b1235-other-off", settings.clone(), SpaceStatus { other: Other::Off, ..lined.clone() }),
+        ("b1235-other-waits", settings, SpaceStatus { other: Other::Waits, ..lined.clone() }),
     ]
 }
 

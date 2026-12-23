@@ -82,5 +82,18 @@
   "Shake your first tracker": "첫 번째 트래커를 흔드세요",
   "Shake each tracker": "트래커 하나씩 흔들기",
   "Take each one in the hand with a controller and shake it for a second": "하나씩 컨트롤러와 함께 쥐고 1초 동안 흔들어요",
-  "Your space goes back to where the jump left it": "공간이 어긋난 위치로 돌아가요"
+  "Your space goes back to where the jump left it": "공간이 어긋난 위치로 돌아가요",
+  "Disable Space Calibrator": "Space Calibrator 끄기",
+  "Turn Space Calibrator on again": "Space Calibrator 다시 켜기",
+  "Space Calibrator is running": "Space Calibrator가 실행 중이에요",
+  "N4N0 couldn't turn it off. Turn Space Calibrator off in SteamVR's add-ons, or try N4N0's calibration beside it.": "N4N0가 끄지 못했어요. SteamVR 추가 기능에서 Space Calibrator를 끄거나, 그대로 두고 N4N0의 보정을 시험해 보세요.",
+  "You can calibrate here too: its correction is set aside while you try N4N0's, and Undo brings it back.": "여기서도 보정할 수 있어요. N4N0를 시험하는 동안 그 보정은 잠시 빠지고, 실행 취소하면 돌아와요.",
+  "Stand still for a moment": "잠시 가만히 서 있으세요",
+  "Setting Space Calibrator's correction aside…": "Space Calibrator의 보정을 빼는 중…",
+  "Trying N4N0's calibration": "N4N0의 보정을 시험하는 중",
+  "Space Calibrator keeps moving your trackers. Disable it to keep them lined up.": "Space Calibrator가 트래커를 계속 움직이고 있어요. 맞춘 상태를 유지하려면 끄세요.",
+  "To keep it after SteamVR restarts, disable Space Calibrator.": "SteamVR를 다시 시작한 뒤에도 쓰려면 Space Calibrator를 끄세요.",
+  "Space Calibrator is back when SteamVR next starts.": "Space Calibrator는 다음에 SteamVR를 시작할 때 돌아와요.",
+  "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "종료하고 보정을 바로 없애며, SteamVR를 시작해도 꺼진 채로 둬요",
+  "Everything about it is as it was before you disabled it": "끄기 전 상태 그대로 돌아가요"
 }

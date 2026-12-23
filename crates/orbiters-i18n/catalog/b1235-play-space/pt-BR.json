@@ -82,5 +82,18 @@
   "Shake your first tracker": "Agite seu primeiro tracker",
   "Shake each tracker": "Agitar cada tracker",
   "Take each one in the hand with a controller and shake it for a second": "Pegue cada um na mão com um controle e agite por um segundo",
-  "Your space goes back to where the jump left it": "Seu espaço volta para onde o salto o deixou"
+  "Your space goes back to where the jump left it": "Seu espaço volta para onde o salto o deixou",
+  "Disable Space Calibrator": "Desativar o Space Calibrator",
+  "Turn Space Calibrator on again": "Reativar o Space Calibrator",
+  "Space Calibrator is running": "O Space Calibrator está ativo",
+  "N4N0 couldn't turn it off. Turn Space Calibrator off in SteamVR's add-ons, or try N4N0's calibration beside it.": "O N4N0 não conseguiu desativá-lo. Desative o Space Calibrator nos complementos do SteamVR ou teste a calibração do N4N0 junto com ele.",
+  "You can calibrate here too: its correction is set aside while you try N4N0's, and Undo brings it back.": "Você também pode calibrar aqui: a correção dele fica de lado enquanto você testa a do N4N0, e Desfazer a traz de volta.",
+  "Stand still for a moment": "Fique parado um instante",
+  "Setting Space Calibrator's correction aside…": "Deixando de lado a correção do Space Calibrator…",
+  "Trying N4N0's calibration": "Testando a calibração do N4N0",
+  "Space Calibrator keeps moving your trackers. Disable it to keep them lined up.": "O Space Calibrator continua movendo seus trackers. Desative-o para mantê-los alinhados.",
+  "To keep it after SteamVR restarts, disable Space Calibrator.": "Para mantê-la depois de reiniciar o SteamVR, desative o Space Calibrator.",
+  "Space Calibrator is back when SteamVR next starts.": "O Space Calibrator volta na próxima vez que o SteamVR iniciar.",
+  "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "Fecha-o, remove a correção agora e o mantém desativado quando o SteamVR inicia",
+  "Everything about it is as it was before you disabled it": "Tudo volta a ser como antes de você desativá-lo"
 }

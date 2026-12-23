@@ -82,5 +82,18 @@
   "Shake your first tracker": "最初のトラッカーを振ってください",
   "Shake each tracker": "各トラッカーを振る",
   "Take each one in the hand with a controller and shake it for a second": "1つずつコントローラーと一緒に持って1秒振ります",
-  "Your space goes back to where the jump left it": "ずれた後の位置に戻します"
+  "Your space goes back to where the jump left it": "ずれた後の位置に戻します",
+  "Disable Space Calibrator": "Space Calibratorを無効にする",
+  "Turn Space Calibrator on again": "Space Calibratorを再び有効にする",
+  "Space Calibrator is running": "Space Calibratorが動作中です",
+  "N4N0 couldn't turn it off. Turn Space Calibrator off in SteamVR's add-ons, or try N4N0's calibration beside it.": "N4N0では無効にできませんでした。SteamVRのアドオンでSpace Calibratorをオフにするか、このままN4N0のキャリブレーションを試してください。",
+  "You can calibrate here too: its correction is set aside while you try N4N0's, and Undo brings it back.": "ここでもキャリブレーションできます。N4N0を試す間はその補正を外し、「元に戻す」で復帰します。",
+  "Stand still for a moment": "少しの間、動かないでください",
+  "Setting Space Calibrator's correction aside…": "Space Calibratorの補正を外しています…",
+  "Trying N4N0's calibration": "N4N0のキャリブレーションを試用中",
+  "Space Calibrator keeps moving your trackers. Disable it to keep them lined up.": "Space Calibratorがトラッカーを動かし続けています。合わせたままにするには無効にしてください。",
+  "To keep it after SteamVR restarts, disable Space Calibrator.": "SteamVRの再起動後も使うには、Space Calibratorを無効にしてください。",
+  "Space Calibrator is back when SteamVR next starts.": "Space Calibratorは次回のSteamVR起動時に戻ります。",
+  "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "終了して補正をすぐに外し、SteamVRの起動時もオフのままにします",
+  "Everything about it is as it was before you disabled it": "無効にする前の状態に戻ります"
 }

@@ -113,7 +113,7 @@ impl Shaking {
         // Enough is for the person to say.
         let main = (!self.quick && self.taken() > 0).then(|| (Ask::ShakesDone, icons::CHECK, tr("Done")));
         let done = if self.held.is_some() { self.done } else if good { 1.0 } else { 0.0 };
-        View { title, line, main, second: None, other: Some((Ask::Cancel, icons::X, tr("Cancel"))), art: Art::Shaking { done, warn: self.loose || !good && self.last.is_some() && self.held.is_none(), held: self.held.is_some() }, follow: false }
+        View { title, line, main, second: None, tool: None, other: Some((Ask::Cancel, icons::X, tr("Cancel"))), art: Art::Shaking { done, warn: self.loose || !good && self.last.is_some() && self.held.is_none(), held: self.held.is_some() }, follow: false }
     }
 }
 

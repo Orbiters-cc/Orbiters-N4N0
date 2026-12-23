@@ -29,6 +29,22 @@ pub fn matrix(r: &Rigid) -> Matrix34 {
     Matrix34 { m: std::array::from_fn(|row| [axes[0][row] as f32, axes[1][row] as f32, axes[2][row] as f32, r.t[row] as f32]) }
 }
 
+/// The other way; none where SteamVR's matrix turns nothing.
+pub fn rigid(m: &Matrix34) -> Option<Rigid> {
+    let r = |i: usize, k: usize| f64::from(m.m[i][k]);
+    // The largest of the four parts first: the others are divided by it.
+    let w = 1.0 + r(0, 0) + r(1, 1) + r(2, 2);
+    let x = 1.0 + r(0, 0) - r(1, 1) - r(2, 2);
+    let y = 1.0 - r(0, 0) + r(1, 1) - r(2, 2);
+    let z = 1.0 - r(0, 0) - r(1, 1) + r(2, 2);
+    let (a, b, c) = (r(2, 1) - r(1, 2), r(0, 2) - r(2, 0), r(1, 0) - r(0, 1));
+    let (d, e, f) = (r(0, 1) + r(1, 0), r(0, 2) + r(2, 0), r(1, 2) + r(2, 1));
+    let q = [[w, a, b, c], [a, x, d, e], [b, d, y, f], [c, e, f, z]].into_iter().enumerate().max_by(|p, q| p.1[p.0].total_cmp(&q.1[q.0]))?.1;
+    let long = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let is = Rigid { q: q.map(|v| v / long), t: std::array::from_fn(|k| r(k, 3)) };
+    is.finite().then_some(is)
+}
+
 impl SpaceMend {
     /// A correction is up.
     pub fn active(&self) -> bool {
@@ -163,6 +179,16 @@ mod tests {
     }
 
     /// A headset held still while its space jumps: where it is in the world everyone sees, before and after.
+    #[test]
+    fn a_matrix_and_back() {
+        for v in [[0.0, 0.0, 0.0], [0.3, -1.2, 0.4], [3.1, 0.1, 0.0], [0.0, 3.1, 0.2], [0.1, 0.0, -3.1], [0.0, 1.6, 0.0]] {
+            let is = Rigid { q: orbiters_smooth::calibrate::exp(v), t: [1.0, -2.0, 0.5] };
+            let back = rigid(&matrix(&is)).unwrap();
+            assert!(orbiters_smooth::calibrate::angle(is.q, back.q) < 1e-3 && orbiters_smooth::calibrate::length(std::array::from_fn(|k| is.t[k] - back.t[k])) < 1e-6, "{v:?} {back:?}");
+        }
+        assert!(rigid(&Matrix34 { m: [[f32::NAN; 4]; 3] }).is_none());
+    }
+
     #[test]
     fn the_world_stays_around_the_person_and_undo_gives_the_recentre_back() {
         let (mut room, mut mend, now) = room();

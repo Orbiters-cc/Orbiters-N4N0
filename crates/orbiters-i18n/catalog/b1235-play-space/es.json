@@ -82,5 +82,18 @@
   "Shake your first tracker": "Agita tu primer tracker",
   "Shake each tracker": "Agitar cada tracker",
   "Take each one in the hand with a controller and shake it for a second": "Coge cada uno en la mano con un mando y agítalo un segundo",
-  "Your space goes back to where the jump left it": "Tu espacio vuelve a donde lo dejó el salto"
+  "Your space goes back to where the jump left it": "Tu espacio vuelve a donde lo dejó el salto",
+  "Disable Space Calibrator": "Desactivar Space Calibrator",
+  "Turn Space Calibrator on again": "Volver a activar Space Calibrator",
+  "Space Calibrator is running": "Space Calibrator está en marcha",
+  "N4N0 couldn't turn it off. Turn Space Calibrator off in SteamVR's add-ons, or try N4N0's calibration beside it.": "N4N0 no pudo desactivarlo. Desactiva Space Calibrator en los complementos de SteamVR, o prueba la calibración de N4N0 junto a él.",
+  "You can calibrate here too: its correction is set aside while you try N4N0's, and Undo brings it back.": "También puedes calibrar aquí: su corrección se aparta mientras pruebas la de N4N0, y Deshacer la recupera.",
+  "Stand still for a moment": "Quédate quieto un momento",
+  "Setting Space Calibrator's correction aside…": "Apartando la corrección de Space Calibrator…",
+  "Trying N4N0's calibration": "Probando la calibración de N4N0",
+  "Space Calibrator keeps moving your trackers. Disable it to keep them lined up.": "Space Calibrator sigue moviendo tus trackers. Desactívalo para mantenerlos alineados.",
+  "To keep it after SteamVR restarts, disable Space Calibrator.": "Para conservarla tras reiniciar SteamVR, desactiva Space Calibrator.",
+  "Space Calibrator is back when SteamVR next starts.": "Space Calibrator volverá cuando SteamVR se inicie de nuevo.",
+  "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "Lo cierra, quita su corrección ahora y lo mantiene desactivado al iniciar SteamVR",
+  "Everything about it is as it was before you disabled it": "Todo queda como estaba antes de desactivarlo"
 }

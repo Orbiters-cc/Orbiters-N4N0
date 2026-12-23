@@ -88,13 +88,14 @@ pub(super) struct SpaceTurn {
     /// The last jump put right, while it can still be taken back.
     jumped: Option<(Jumped, Instant)>,
     jumps: u64,
+    other: space_other::OtherSpace,
 }
 
 impl SpaceTurn {
     /// What was asked before this overlay is not done again.
     pub fn new(backend: &Ctl) -> Self {
         backend.vr_space_status(SpaceStatus::default());
-        Self { asked: backend.view().steamvr.space_ask.map_or(0, |(n, _)| n), said: SpaceStatus::default(), bindings: BindingsAsked::default(), listening: None, pads: Default::default(), jumped: None, jumps: 0 }
+        Self { asked: backend.view().steamvr.space_ask.map_or(0, |(n, _)| n), said: SpaceStatus::default(), bindings: BindingsAsked::default(), listening: None, pads: Default::default(), jumped: None, jumps: 0, other: space_other::OtherSpace::new(Some(orbiters_core::paths::config_dir().join("vr-space-other.json"))) }
     }
 
     /// One turn. Whether the room moved, which wants the next frame at once.
@@ -154,7 +155,16 @@ impl SpaceTurn {
                 moved |= drag.update(&mut play, &space_drag::Moment { on, blocked, buttons, hands, head }, at);
             }
         }
-        lines.turn(steamvr, settings.follow, settings.mend, ask, at);
+        let off = match ask {
+            Some(Ask::DisableOther) => Some(true),
+            Some(Ask::EnableOther) => Some(false),
+            _ => None,
+        };
+        let other = self.other.turn(&mut space_other::Real(steamvr), off, at);
+        if other != self.said.other {
+            vr_log::line(&format!("space calibrator: {other:?}")); // i18n: not shown (a log's line)
+        }
+        lines.turn(steamvr, other, settings.follow, settings.mend, ask, at);
         // Taken back, mended by a line-up since, or long ago: nothing to take back any more.
         if undone || matches!(self.said.calibration, Calibration::Shaking(_)) || matches!(ask, Some(Ask::Undo | Ask::Calibrate)) {
             self.jumped = None;
@@ -172,6 +182,7 @@ impl SpaceTurn {
         now.buttons = opened;
         now.listening = self.listening.map(|(which, _)| which);
         now.pads = self.pads.1;
+        now.other = other;
         now.jumped = self.jumped.map(|(jump, _)| jump);
         lines.say(&mut now);
         if now != self.said {

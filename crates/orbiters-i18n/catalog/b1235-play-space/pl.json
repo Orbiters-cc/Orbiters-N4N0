@@ -82,5 +82,18 @@
   "Shake your first tracker": "Potrząśnij pierwszym trackerem",
   "Shake each tracker": "Potrząśnij każdym trackerem",
   "Take each one in the hand with a controller and shake it for a second": "Weź każdy do dłoni z kontrolerem i potrząsaj przez sekundę",
-  "Your space goes back to where the jump left it": "Przestrzeń wróci tam, gdzie zostawił ją skok"
+  "Your space goes back to where the jump left it": "Przestrzeń wróci tam, gdzie zostawił ją skok",
+  "Disable Space Calibrator": "Wyłącz Space Calibrator",
+  "Turn Space Calibrator on again": "Włącz ponownie Space Calibrator",
+  "Space Calibrator is running": "Space Calibrator działa",
+  "N4N0 couldn't turn it off. Turn Space Calibrator off in SteamVR's add-ons, or try N4N0's calibration beside it.": "N4N0 nie zdołał go wyłączyć. Wyłącz Space Calibrator w dodatkach SteamVR albo wypróbuj obok niego kalibrację N4N0.",
+  "You can calibrate here too: its correction is set aside while you try N4N0's, and Undo brings it back.": "Możesz kalibrować też tutaj: jego korekta jest odkładana na czas próby N4N0, a Cofnij ją przywraca.",
+  "Stand still for a moment": "Przez chwilę stój nieruchomo",
+  "Setting Space Calibrator's correction aside…": "Odkładanie korekty Space Calibrator…",
+  "Trying N4N0's calibration": "Próba kalibracji N4N0",
+  "Space Calibrator keeps moving your trackers. Disable it to keep them lined up.": "Space Calibrator wciąż przesuwa trackery. Wyłącz go, aby pozostały dopasowane.",
+  "To keep it after SteamVR restarts, disable Space Calibrator.": "Aby zachować ją po ponownym uruchomieniu SteamVR, wyłącz Space Calibrator.",
+  "Space Calibrator is back when SteamVR next starts.": "Space Calibrator wróci przy następnym uruchomieniu SteamVR.",
+  "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "Zamyka go, od razu usuwa jego korektę i nie pozwala mu startować ze SteamVR",
+  "Everything about it is as it was before you disabled it": "Wszystko będzie jak przed wyłączeniem"
 }

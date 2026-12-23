@@ -82,5 +82,18 @@
   "Shake your first tracker": "摇晃你的第一个追踪器",
   "Shake each tracker": "逐个摇晃追踪器",
   "Take each one in the hand with a controller and shake it for a second": "把每个追踪器和手柄一起握在手里，摇晃一秒",
-  "Your space goes back to where the jump left it": "你的空间会回到偏移后的位置"
+  "Your space goes back to where the jump left it": "你的空间会回到偏移后的位置",
+  "Disable Space Calibrator": "停用 Space Calibrator",
+  "Turn Space Calibrator on again": "重新启用 Space Calibrator",
+  "Space Calibrator is running": "Space Calibrator 正在运行",
+  "N4N0 couldn't turn it off. Turn Space Calibrator off in SteamVR's add-ons, or try N4N0's calibration beside it.": "N4N0 未能将其关闭。请在 SteamVR 的插件中关闭 Space Calibrator，或在它运行时试用 N4N0 的校准。",
+  "You can calibrate here too: its correction is set aside while you try N4N0's, and Undo brings it back.": "你也可以在这里校准：试用 N4N0 时会暂时搁置它的校正，撤销即可恢复。",
+  "Stand still for a moment": "请静止片刻",
+  "Setting Space Calibrator's correction aside…": "正在搁置 Space Calibrator 的校正…",
+  "Trying N4N0's calibration": "正在试用 N4N0 的校准",
+  "Space Calibrator keeps moving your trackers. Disable it to keep them lined up.": "Space Calibrator 一直在移动你的追踪器。停用它才能保持对齐。",
+  "To keep it after SteamVR restarts, disable Space Calibrator.": "若要在 SteamVR 重启后继续使用，请停用 Space Calibrator。",
+  "Space Calibrator is back when SteamVR next starts.": "Space Calibrator 将在下次启动 SteamVR 时恢复。",
+  "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "关闭它，立即移除其校正，并在 SteamVR 启动时保持停用",
+  "Everything about it is as it was before you disabled it": "一切恢复到停用之前的状态"
 }

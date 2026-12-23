@@ -1280,8 +1280,8 @@ impl Share {
 
     /// This device stops following `host` and reads VRChat itself again (its list read again from VRChat: nothing stays
     /// missing), and does not follow that host again for a while.
-    fn abandon(self: &Self, host: DeviceId, ctl: &Shared, why: &str) {
-        orbiters_core::log_info!("VRChat events: following ended ({why}); this device reads VRChat itself again", why = why); // i18n: not shown (the log)
+    fn abandon(self: &Self, host: DeviceId, ctl: &Shared, why: &'static str) {
+        orbiters_core::log_info!("VRChat events: following ended ({why}); this device reads VRChat itself again", why = orbiters_core::app_log::Word(why)); // i18n: not shown (the log)
         *self.abandoned.locked() = Some((host, Instant::now()));
         if let Some(me) = self.weak_self.locked().upgrade() {
             me.set_role(ctl, Role::Alone);
@@ -1779,11 +1779,11 @@ impl Share {
         self.turns.locked().clear();
         *self.position.locked() = None;
         *self.role.locked() = role.clone();
-        orbiters_core::log_info!("VRChat events: {what}", what = match &role { // i18n: not shown (the log)
+        orbiters_core::log_info!("VRChat events: {what}", what = orbiters_core::app_log::Word(match &role { // i18n: not shown (the log)
             Role::Alone => "this device's own pipeline",          // i18n: not shown (the log)
             Role::Host { .. } => "this device holds them for your devices", // i18n: not shown (the log)
             Role::Follow { .. } => "from another of your devices",    // i18n: not shown (the log)
-        });
+        }));
         if let Role::Host { user, term } = &role {
             let queue = HostQueue::new(user, *term);
             *self.host_queue.locked() = Some(queue.clone());

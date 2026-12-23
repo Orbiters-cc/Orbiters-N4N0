@@ -15,6 +15,7 @@ use crate::device_link_view::LinkLine;
 use orbiters_core::locks::*;
 use orbiters_link::{Background, Bind, BlobSource, Config, Handlers, Inbound, LinkStatus, NetworkCost, PeerPath, Peers, RelayPolicy, Signalling};
 use orbiters_sync::engine::Engine;
+use orbiters_sync::server::Fail;
 use orbiters_sync::DeviceId;
 use serde_json::json;
 use std::collections::HashMap;
@@ -429,7 +430,7 @@ impl AccountLink {
         match message {
             ToActor::Publish(payload) => {
                 if let Err(f) = orbiters_sync::link::publish(engine, &payload, now) {
-                    orbiters_core::log_warn!("devices: the link's address could not be queued ({f})", f = f); // i18n: not shown (the log)
+                    orbiters_core::log_warn!("devices: the link's address could not be queued ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                 }
             }
             ToActor::AskDial(to, code) => {
@@ -437,7 +438,7 @@ impl AccountLink {
                 // Who asks whom is inside the encrypted item (its id is a keyed hash); the operation id is random (B6).
                 let source = format!("{me}>{}", DeviceId::from_bytes(to));
                 if let Err(f) = engine.write(&Engine::op_id(), "dial", &source, json!({ "alpn": code, "n": Engine::op_id() }), false, DIAL_TTL_MS, now) {
-                    orbiters_core::log_warn!("devices: a call back could not be asked ({f})", f = f); // i18n: not shown (the log)
+                    orbiters_core::log_warn!("devices: a call back could not be asked ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                 }
             }
             ToActor::Show => {}
@@ -448,7 +449,7 @@ impl AccountLink {
                     return;
                 }
                 if let Err(f) = engine.write(&Engine::op_id(), orbiters_pictures::wire::POINTER_KIND, &me, body, false, crate::device_pictures::POINTER_TTL_MS, now) {
-                    orbiters_core::log_warn!("devices: the pictures' pointer could not be queued ({f})", f = f); // i18n: not shown (the log)
+                    orbiters_core::log_warn!("devices: the pictures' pointer could not be queued ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                 }
             }
         }
@@ -481,6 +482,34 @@ impl AccountLink {
             Some(PeerPath::Offline) | None if calls_out => Some(LinkLine::CallsOutOnly),
             Some(PeerPath::Offline) | None => None,
         }
+    }
+}
+
+/// What stopped a step, for the log: a [`Fail`] and the server's code (2026-12-23: the lines said "server::Fail" alone, which
+/// told nothing). A code is a word of the contract's; anything else is not repeated.
+pub(crate) struct Cause(String);
+
+impl Cause {
+    pub(crate) fn of(f: &Fail) -> Self {
+        Self(match f {
+            Fail::Refused(code) if !code.is_empty() && code.len() <= 40 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
+                format!("refused: {}", code.replace('_', " ")) // i18n: not shown (the log)
+            }
+            Fail::Refused(_) => "refused".into(), // i18n: not shown (the log)
+            other => other.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl orbiters_core::app_log::Plain for Cause {
+    fn plain(&self) -> String {
+        self.0.clone()
     }
 }
 

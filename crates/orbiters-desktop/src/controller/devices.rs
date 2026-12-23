@@ -21,6 +21,7 @@
 //! at once; nothing kept here is removed (B5).
 
 use super::{Controller, NoticeKind, Shared};
+use crate::device_link::Cause;
 use crate::state::Snapshot;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::launcher::{Invite, Source};
@@ -1414,7 +1415,7 @@ impl Actor {
             if self.withdrawn_by(&f) {
                 return;
             }
-            orbiters_core::log_warn!("devices: {action}: {f}", action = label(&action), f = Cause::of(&f)); // i18n: not shown (the log)
+            orbiters_core::log_warn!("devices: {action}: {f}", action = orbiters_core::app_log::Word(label(&action)), f = Cause::of(&f)); // i18n: not shown (the log)
             if self.current() {
                 self.ctl.notify(NoticeKind::Error, fail_text(&f));
             }
@@ -1665,34 +1666,6 @@ fn journal(account: String, key: DeviceKey, intents: Arc<Mutex<Vec<Intent>>>, un
                 Err(Fail::Stopped)
             }
         }
-    }
-}
-
-/// What stopped a step, for the log: a [`Fail`] and the server's code (2026-12-23: the lines said "server::Fail" alone, which
-/// told nothing). A code is a word of the contract's; anything else is not repeated.
-struct Cause(String);
-
-impl Cause {
-    fn of(f: &Fail) -> Self {
-        Self(match f {
-            Fail::Refused(code) if !code.is_empty() && code.len() <= 40 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
-                format!("refused: {}", code.replace('_', " ")) // i18n: not shown (the log)
-            }
-            Fail::Refused(_) => "refused".into(), // i18n: not shown (the log)
-            other => other.to_string(),
-        })
-    }
-}
-
-impl std::fmt::Display for Cause {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl orbiters_core::app_log::Plain for Cause {
-    fn plain(&self) -> String {
-        self.0.clone()
     }
 }
 

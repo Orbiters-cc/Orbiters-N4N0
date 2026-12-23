@@ -81,26 +81,57 @@ fn failure(error: &anyhow::Error) -> HistoryState {
     error.downcast_ref::<Problem>().map_or(HistoryState::Local, |p| p.0)
 }
 
-// Don't print any peer-supplied values, SQL arguments, paths or record contents.
-fn cause(error: &anyhow::Error) -> String {
-    if let Some(e) = error.downcast_ref::<rusqlite::Error>() {
-        return format!("SQLite {:?}", e.sqlite_error_code()); // i18n: not shown (diagnostic)
+/// The other computer went away (its app closed, asleep, off the network): the next turn goes on from the same place. A
+/// line of the log, not a fault to report (issue 58883). What it answered wrongly still is one.
+fn went_away(error: &anyhow::Error) -> bool {
+    use orbiters_link::LinkError as E;
+    match error.downcast_ref::<E>() {
+        Some(e) => matches!(e, E::Unreachable | E::OutboundOnly | E::BothOutboundOnly | E::Timeout | E::Closed(_) | E::Stopped | E::NotDirect),
+        None => failure(error) == HistoryState::Link,
     }
-    if let Some(e) = error.downcast_ref::<std::io::Error>() {
-        return format!("I/O {:?}", e.kind()); // i18n: not shown (diagnostic)
+}
+
+/// What stopped a step, as the log may say it: words of this source, kinds and codes. A plain `String` would be masked there
+/// (issue 58883 said only "…"). Never a peer's values, SQL arguments, paths or a record's contents.
+struct Cause(String);
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
-    if let Some(e) = error.downcast_ref::<serde_json::Error>() {
-        return format!("JSON {:?}", e.classify()); // i18n: not shown (diagnostic)
+}
+
+impl orbiters_core::app_log::Plain for Cause {
+    fn plain(&self) -> String {
+        self.0.clone()
     }
-    if let Some(e) = error.downcast_ref::<orbiters_link::LinkError>() {
-        return match e {
-            orbiters_link::LinkError::Protocol(_) => "link protocol error".into(), // i18n: not shown (diagnostic)
-            orbiters_link::LinkError::Closed(_) => "connection closed".into(),     // i18n: not shown (diagnostic)
-            orbiters_link::LinkError::Start(_) => "link start failed".into(),      // i18n: not shown (diagnostic)
-            _ => e.to_string(),
-        };
-    }
-    error.to_string()
+}
+
+fn cause(error: &anyhow::Error) -> Cause {
+    use orbiters_core::app_log::Plain as _;
+    use orbiters_link::LinkError as E;
+    Cause(if let Some(e) = error.downcast_ref::<rusqlite::Error>() {
+        format!("SQLite {:?}", e.sqlite_error_code()) // i18n: not shown (diagnostic)
+    } else if let Some(e) = error.downcast_ref::<std::io::Error>() {
+        format!("I/O {:?}", e.kind()) // i18n: not shown (diagnostic)
+    } else if let Some(e) = error.downcast_ref::<serde_json::Error>() {
+        format!("JSON {:?}", e.classify()) // i18n: not shown (diagnostic)
+    } else if let Some(e) = error.downcast_ref::<E>() {
+        match e {
+            E::Protocol(_) => "link protocol error".into(), // i18n: not shown (diagnostic)
+            E::Closed(_) => "connection closed".into(),     // i18n: not shown (diagnostic)
+            E::Start(_) => "link start failed".into(),      // i18n: not shown (diagnostic)
+            // Each named: a kind added later with a text in it cannot slip through.
+            E::NotApproved | E::Unreachable | E::OutboundOnly | E::BothOutboundOnly | E::Timeout | E::TooLarge | E::Stopped | E::NotDirect => e.to_string(),
+        }
+    } else if error.is::<tokio::time::error::Elapsed>() {
+        "no answer in time".into() // i18n: not shown (diagnostic)
+    } else if let Some(p) = error.downcast_ref::<Problem>() {
+        p.1.into()
+    } else {
+        // Its words may hold anything: the kinds and codes of what is known in it, or that it has none.
+        error.plain()
+    })
 }
 
 #[derive(Clone, Default)]
@@ -254,7 +285,11 @@ impl Exchange {
                 let state = match sync() {
                     Ok(state) => state,
                     Err(e) => {
-                        orbiters_core::log_warn!("devices: history pull interrupted ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
+                        if went_away(&e) || !scope.valid() {
+                            orbiters_core::log_info!("devices: history pull paused ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
+                        } else {
+                            orbiters_core::log_warn!("devices: history pull interrupted ({cause})", cause = cause(&e)); // i18n: not shown (diagnostic)
+                        }
                         failure(&e)
                     }
                 };

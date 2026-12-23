@@ -274,7 +274,7 @@ fn refused_pages_are_never_success_and_status_resets_with_the_account() {
     ] {
         let e = reply_data(reply).unwrap_err();
         assert_eq!(failure(&e), expected);
-        assert!(!cause(&e).contains("private details"));
+        assert!(!cause(&e).0.contains("private details"));
     }
     let service = Exchange::default();
     *service.scope.lock().unwrap() = Some(Scope {
@@ -691,4 +691,39 @@ fn a_real_history_is_set_up_and_copied_whole() -> anyhow::Result<()> {
     let lost: Vec<_> = TABLES.iter().enumerate().filter(|(i, _)| here[*i].0 < before[*i].0 || there[*i].0 < before[*i].0).map(|(_, t)| t.0).collect();
     anyhow::ensure!(before == after && lost.is_empty(), "rows lost: {lost:?}");
     Ok(())
+}
+
+/// Issue 58883: the Mac's app closed while the PC read its history, and the PC reported a fault.
+#[test]
+fn a_computer_that_goes_away_is_no_fault_to_report() {
+    use super::{went_away, HistoryState, Problem};
+    use orbiters_link::LinkError as E;
+    for gone in [E::Closed("x".into()), E::Unreachable, E::Timeout, E::Stopped, E::NotDirect, E::OutboundOnly, E::BothOutboundOnly] {
+        assert!(went_away(&gone.into()));
+    }
+    assert!(went_away(&Problem(HistoryState::Link, "history disconnected").into()));
+    for fault in [E::Protocol("x".into()), E::TooLarge, E::NotApproved] {
+        assert!(!went_away(&fault.into()));
+    }
+    assert!(!went_away(&Problem(HistoryState::Remote, "x").into()));
+    assert!(!went_away(&rusqlite::Error::InvalidQuery.into()));
+}
+
+/// The same report said only "history pull interrupted (…)": the log masks a cause that is a text.
+#[test]
+fn the_log_says_the_cause_and_never_a_free_text() {
+    use super::{cause, HistoryState, Problem};
+    use orbiters_core::app_log::Plain as _;
+    use orbiters_link::LinkError as E;
+    for (e, said) in [
+        (E::Closed("10.0.0.7 secret".into()).into(), "connection closed"),
+        (E::Protocol("secret".into()).into(), "link protocol error"),
+        (E::Unreachable.into(), "the device could not be reached"),
+        (Problem(HistoryState::Link, "history disconnected").into(), "history disconnected"),
+        (std::io::Error::new(std::io::ErrorKind::NotFound, "/Users/secret").into(), "I/O NotFound"),
+        (anyhow::anyhow!("/Users/secret"), "an error of words alone"),
+    ] as [(anyhow::Error, &str); 6]
+    {
+        assert_eq!(cause(&e).plain(), said);
+    }
 }

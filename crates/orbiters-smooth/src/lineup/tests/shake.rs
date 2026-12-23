@@ -133,7 +133,7 @@ fn a_bad_shake_says_why_and_changes_nothing() {
     let mut l = LineUp::default();
     l.start_shakes(0.0, false);
     let (mut last, mut gone) = (Vec::new(), false);
-    let (a, b) = shaken(Play { seconds: 4.0, noise: (0.004, 0.012), ..Default::default() }, 5, &mut dice(4));
+    let (a, b) = shaken(Play { seconds: 4.0, noise: (0.006, 0.02), ..Default::default() }, 5, &mut dice(4));
     for (i, s) in a.iter().enumerate() {
         l.feed(1, *s);
         gone |= now_is(&l).held.is_some();
@@ -151,4 +151,45 @@ fn a_bad_shake_says_why_and_changes_nothing() {
     shakes(&mut l, 0.0, 5, Play { seconds: 0.5, ..Default::default() }, &mut dice(5), |_, _| {});
     l.turn(70.0, &room());
     assert_eq!(l.step(), Step::Failed);
+}
+
+/// Readings that jitter by several millimetres, of a hand seen in steps of about `hold` seconds, each system at its own moments.
+fn stepped(hold: f64, noise: (f64, f64), dice: &mut Dice) -> (Vec<Seen>, Vec<Seen>) {
+    let (smooth, _) = shaken(Play { seconds: 6.0, hz: 1000.0, noise: (0.0, 0.0), ..Default::default() }, 0, dice);
+    let mut steps = vec![0.0];
+    while steps[steps.len() - 1] < 6.0 {
+        steps.push(steps[steps.len() - 1] + hold * (0.6 + 0.8 * dice.next()));
+    }
+    let hand = |t: f64| smooth[((steps[steps.partition_point(|x| *x <= t.max(0.0)) - 1] * 1000.0) as usize).min(smooth.len() - 1)].pose;
+    let mut rough = |r: Rigid| Rigid { q: quat_mul(r.q, exp([0; 3].map(|_: i32| dice.bell() * noise.1))), t: r.t.map(|x| x + dice.bell() * noise.0) };
+    let far = |t: f64| truth().0.inverse().then(&hand(t - 0.015)).then(&crate::shake::tests::sits(0).inverse());
+    let a = (0..420).map(|i| f64::from(i) / 72.0).map(|at| Seen { at, pose: rough(hand(at)) }).collect();
+    let b = (0..700).map(|i| f64::from(i) / 120.0 + 0.002).map(|at| Seen { at, pose: rough(far(at)) }).collect();
+    (a, b)
+}
+
+/// Each reading missing its own way says less, not nothing: with nothing to go on it once shook in vain for eight seconds.
+#[test]
+fn rough_readings_take_a_little_longer_and_are_no_worse() {
+    for seed in 1..=4 {
+        let (a, b) = stepped(0.008, (0.004, 0.01), &mut dice(seed));
+        let mut l = LineUp::default();
+        l.start_shakes(0.0, false);
+        let (mut next, mut good) = (0, None);
+        for s in &a {
+            while next < b.len() && b[next].at <= s.at {
+                l.feed(5, b[next]);
+                next += 1;
+            }
+            l.feed(1, *s);
+            l.turn(s.at, &room());
+            assert!(matches!(now_is(&l).last, None | Some(Shaken::Good)), "seed {seed}: {:?}", now_is(&l).last);
+            if now_is(&l).last.is_some() {
+                good = Some(s.at);
+                break;
+            }
+        }
+        println!("seed {seed}: after {good:?}, off {:.1} mm", off(&l, &truth().0) * 1e3);
+        assert!(good.is_some_and(|t| t < 3.5) && off(&l, &truth().0) < 0.02, "seed {seed}: {good:?}");
+    }
 }

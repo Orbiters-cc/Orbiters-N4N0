@@ -1,6 +1,9 @@
 {
   "SteamVR controls are unavailable. Orbiters will retry automatically.": "SteamVR 控制不可用。Orbiters 会自动重试。",
   "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "缺少部分菜单控制。请在 SteamVR 中检查 Orbiters 的手柄按键绑定。",
-  "Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.": "双击左手拇指托或触控板，或双击 X。在 Steam Frame 上双击左侧 View。可在 SteamVR 中更改，或使用手腕上的手表。",
-  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "快速行走已暂停，因为无法验证游玩空间。请检查追踪，然后关闭再开启快速行走。"
+  "No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.": "在 SteamVR 中选择按键之前，没有按键会打开它：在 Orbiters 的手柄绑定中设置“Open N4N0's menu”（打开 N4N0 的菜单）。手腕上的手表无需按键即可打开。",
+  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "快速行走已暂停，因为无法验证游玩空间。请检查追踪，然后关闭再开启快速行走。",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen.": "N4N0 自己的菜单可用手腕上的手表或你在 SteamVR 中选择的按键打开，它会悬浮在你面前，即使虚拟形象带有 N4N0 屏幕也是如此。",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "N4N0 自己的菜单可用手腕上的手表或你在 SteamVR 中选择的按键打开，虚拟形象带有 N4N0 屏幕时显示在该屏幕上，否则悬浮在你面前。",
+  "Opens the menu (or closes it) as the watch and N4N0 do.": "像手表和 N4N0 一样打开（或关闭）菜单。"
 }

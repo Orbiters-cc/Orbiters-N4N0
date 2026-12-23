@@ -1,6 +1,9 @@
 {
   "SteamVR controls are unavailable. Orbiters will retry automatically.": "SteamVR 컨트롤을 사용할 수 없어요. Orbiters가 자동으로 다시 시도해요.",
   "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "일부 메뉴 컨트롤이 없어요. SteamVR에서 Orbiters 컨트롤러 바인딩을 확인하세요.",
-  "Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.": "왼쪽 썸레스트나 트랙패드를 두 번 탭하거나 X를 두 번 누르세요. Steam Frame에서는 왼쪽의 View를 두 번 누르세요. SteamVR에서 바꾸거나 손목의 시계를 쓸 수 있어요.",
-  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "플레이 공간을 확인할 수 없어 빠른 걷기를 일시 중지했어요. 트래킹을 확인한 다음 빠른 걷기를 껐다 켜세요."
+  "No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.": "SteamVR에서 버튼을 고르기 전에는 메뉴를 여는 버튼이 없습니다. Orbiters 컨트롤러 바인딩의 Open N4N0's menu(N4N0 메뉴 열기)에서 고를 수 있습니다. 손목 시계는 버튼 없이도 메뉴를 엽니다.",
+  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "플레이 공간을 확인할 수 없어 빠른 걷기를 일시 중지했어요. 트래킹을 확인한 다음 빠른 걷기를 껐다 켜세요.",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen.": "N4N0 자체 메뉴는 손목 시계나 SteamVR에서 고른 버튼으로 열리며, N4N0 화면이 있는 아바타에서도 눈앞에 떠 있습니다.",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "N4N0 자체 메뉴는 손목 시계나 SteamVR에서 고른 버튼으로 열리며, 아바타에 N4N0 화면이 있으면 그 화면에 나타나고 없으면 눈앞에 떠 있습니다.",
+  "Opens the menu (or closes it) as the watch and N4N0 do.": "시계와 N4N0처럼 메뉴를 열거나 닫습니다."
 }

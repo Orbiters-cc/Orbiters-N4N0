@@ -56,7 +56,7 @@ impl Actions {
             right: get("/actions/walk/in/move_right")?,
         }))();
         if let Some(set) = always(get("/actions/menu")) {
-            out.menu = (|| Some((set, get("/actions/menu/in/open")?, get("/actions/menu/in/open_tap")?)))();
+            out.menu = (|| Some((set, get("/actions/menu/in/open")?, get("/actions/menu/in/open_two_taps")?)))();
             out.presses = (|| Some([get("/actions/menu/in/press_left")?, get("/actions/menu/in/press_right")?]))();
             out.shutter = (|| Some([get("/actions/menu/in/pull_left")?, get("/actions/menu/in/pull_right")?]))();
         }

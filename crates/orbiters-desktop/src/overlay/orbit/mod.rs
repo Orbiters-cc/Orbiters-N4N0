@@ -423,6 +423,8 @@ pub struct Panels {
     /// Last `(first, last, loaded.len())` gallery window asked/retained in `follow()` so pure scroll ticks
     /// within the same visible tile span skip rebuilding the 72-entry path `HashSet`.
     pictures_window: Option<(usize, usize, usize)>,
+    /// The page whose pictures the large panel holds: another one coming up lets go of them, once.
+    pictures_sheet: Option<Sheet>,
     /// Incremented whenever non-scroll fields of `self.facts` change, allowing `tessellate_takeover_gpu`
     /// to recycle its `Arc<Facts>` in place on pure scroll frames without cloning `Facts`.
     facts_gen: u64,
@@ -802,6 +804,7 @@ impl Panels {
             pressed_facts: None,
             earned: std::collections::VecDeque::new(),
             pictures_window: None,
+            pictures_sheet: None,
             facts_gen: 1,
             last_gpu_scroll: None,
             faces_gen: 1,

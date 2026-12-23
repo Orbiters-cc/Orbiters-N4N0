@@ -43,6 +43,11 @@ pub enum LogEvent {
     /// One of VRChat's menu pages appearing or going (`VP MainMenuWorlds OnPageShown()`, `VP MainMenuWorlds OnPageHidden()`),
     /// with the line's time (Unix seconds). Only the page's name is kept: what may follow it (`?id=usr_…`) is not.
     MenuPage { page: String, shown: bool, at: Option<u64> },
+    /// `[VRCVrIkController] [IK Debug Log] Immobile status changed to: <True|False>`, with the line's time (Unix seconds): in a headset VRChat
+    /// holds the player still while its Main Menu is up, whatever its page, and while its camera flies ([`HeldStill`]).
+    HeldStill { still: bool, at: Option<u64> },
+    /// `[VRC_Camera]Toggle: Flying`, with the line's time (Unix seconds): VRChat's camera was set flying, or not any more.
+    CameraFlying { at: Option<u64> },
     /// `[VRCTrackingManager] [IK Debug Log] Changed player height... tracking scale:<s> eye height:<h>`, written at each avatar
     /// load and height change: VRChat's world metres a room metre for the local player, in millionths (batch 1206: N4N0's world
     /// anchor reads the room with it; measured in the VR sandbox, a head move of 8 cm read 8.5 world cm with 1.063 said).
@@ -64,6 +69,7 @@ pub enum LogEvent {
 /// own) as its log says: VRChat says nothing over OSC of its menus, but its log names each page of the Main Menu as it shows
 /// and as it goes (`VP MainMenuSocial OnPageShown()`, measured on Enzo's logs of 2026-11-22 to 11-29). The Quick Menu's own
 /// pages are not named there, so this says when the Quick Menu is NOT what shows, never that it is.
+/// Not every page is named (Avatars is not): [`HeldStill`] tells of those.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MainMenu {
     /// Its pages showing now: more than one while one slides in over another.
@@ -101,6 +107,37 @@ impl MainMenu {
             self.at = at;
             self.changes += 1;
         }
+    }
+}
+
+/// VRChat holding the player still in a headset, as its log says ([`LogEvent::HeldStill`]). It does for as long as its Main Menu is up, on every page of
+/// it, and for as long as its camera flies: of 68 such lines in 17 of the owner's logs (2026-12-20 to 12-23) 42 came with a named page of the Main Menu,
+/// 17 with the camera set flying in the same second, and 9 with neither, the ones that could be read being its Avatars page. A world can do it too. So it
+/// is no proof of the Main Menu alone: what follows the menus takes it with a press that opens it (batch 1235).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeldStill {
+    /// Held now, by anything but its camera.
+    pub still: bool,
+    /// Held now by its camera, set flying in that second: whether its Main Menu is up too, the log does not say.
+    pub flying: bool,
+    /// When it last changed, as its line says (Unix seconds).
+    pub at: Option<u64>,
+    /// How many lines of it this log has.
+    pub changes: u64,
+    /// When its camera was last set flying, or not any more.
+    camera: Option<u64>,
+}
+
+impl HeldStill {
+    fn say(&mut self, still: bool, at: Option<u64>) {
+        let camera = still && at.zip(self.camera).is_some_and(|(at, camera)| at.saturating_sub(camera) <= 1);
+        (self.still, self.flying, self.at) = (still && !camera, camera, at);
+        self.changes += 1;
+    }
+
+    /// The world was left: nobody is held in the next.
+    fn gone(&mut self) {
+        (self.still, self.flying) = (false, false);
     }
 }
 
@@ -333,6 +370,9 @@ pub struct WorldState {
     /// VRChat's Main Menu, as the log last said ([`MainMenu`]).
     #[serde(default)]
     pub main_menu: MainMenu,
+    /// Whether VRChat holds the player still, which it does while its Main Menu is up ([`HeldStill`]).
+    #[serde(default)]
+    pub held_still: HeldStill,
     /// VRChat moved the local player by itself ([`PlayerMove`]): a room left or joined (its menus closed for the load), or the player placed
     /// anew (its seated play mode line: a Respawn, a spawn or a seat; its Quick Menu closed at a Respawn).
     #[serde(default)]
@@ -373,11 +413,14 @@ impl WorldState {
                 self.avatars.clear();
                 // VRChat closes its menus for the load (its pages' "hidden" come just before, not always all of them).
                 self.main_menu.gone(None);
+                self.held_still.gone();
                 self.moves.happened(true, *at);
             }
             LogEvent::SpawningPlayers => self.spawn_started = true,
             LogEvent::Placed { at } => self.moves.happened(false, *at),
             LogEvent::PictureTaken => self.pictures_taken += 1,
+            LogEvent::HeldStill { still, at } => self.held_still.say(*still, *at),
+            LogEvent::CameraFlying { at } => self.held_still.camera = *at,
             LogEvent::LocalPlayer { name } => {
                 self.local_player = Some(name.clone());
                 // Said for each instance joined: the local player is in this one now.
@@ -520,6 +563,9 @@ const WORLD_LINE: &[u8] = orbiters_contracts::world_feedback::MARKER.as_bytes();
 const MENU_PAGE: &[u8] = b"VP ";
 const TRACKING_SCALE: &[u8] = b"[VRCTrackingManager] [IK Debug Log] Changed player height";
 const PLACED: &[u8] = b"[VRCTrackingManager] [IK Debug Log] Setting seated play mode: ";
+/// [`LogEvent::CameraFlying`], the whole line.
+const FLYING: &[u8] = b"[VRC_Camera]Toggle: Flying"; // i18n: not shown (the words of VRChat's log line)
+const HELD_STILL: &[u8] = b"[VRCVrIkController] [IK Debug Log] Immobile status changed to: ";
 /// [`LogEvent::PictureTaken`]; a file follows.
 const PICTURE_TAKEN: &[u8] = b"[VRC Camera] Took screenshot to: "; // i18n: not shown (the words of VRChat's log line)
 /// [`LogEvent::TrackingScale`] from its line's message.
@@ -570,6 +616,19 @@ pub(crate) fn parse_bytes(line: &[u8]) -> Option<LogEvent> {
     }
     if message.starts_with(PICTURE_TAKEN) {
         return Some(LogEvent::PictureTaken);
+    }
+    if message.trim_ascii_end() == FLYING {
+        let stamp = std::str::from_utf8(line.get(..19)?).ok()?;
+        return Some(LogEvent::CameraFlying { at: crate::visited::log_time(stamp) });
+    }
+    if let Some(still) = message.strip_prefix(HELD_STILL) {
+        let still = match still.trim_ascii_end() {
+            b"True" => true,
+            b"False" => false,
+            _ => return None,
+        };
+        let stamp = std::str::from_utf8(line.get(..19)?).ok()?;
+        return Some(LogEvent::HeldStill { still, at: crate::visited::log_time(stamp) });
     }
     if let Some(mode) = message.strip_prefix(PLACED) {
         let said = matches!(mode.trim_ascii_end(), b"True" | b"False");
@@ -1215,6 +1274,31 @@ mod tests {
         assert_eq!(parse_line("VP MainMenuWorlds OnPageShown()"), None);
         assert_eq!(parse_line(&line("VP MainMenuWorlds Start()")), None);
         assert_eq!(parse_line(&line("VP Main Menu OnPageShown()")), None);
+    }
+
+    /// VRChat holding the player still (batch 1235): said for its Main Menu, on a page its log does not name, and for its camera set flying, which is told
+    /// apart by its own line in the same second. The lines are the owner's logs' own.
+    #[test]
+    fn the_player_held_still_is_told_and_not_when_the_camera_flies() {
+        const HELD: &str = "Debug      -  [VRCVrIkController] [IK Debug Log] Immobile status changed to:";
+        const FLIES: &str = "Debug      -  [VRC_Camera]Toggle: Flying";
+        let mut world = WorldState::default();
+        let mut say = |l: &str| {
+            world.apply(&parse_line(&format!("2026.12.23 {l}")).expect(l));
+            (world.held_still.still, world.held_still.flying, world.held_still.changes)
+        };
+        assert_eq!(say(&format!("12:49:12 {HELD} True")), (true, false, 1));
+        assert_eq!(say(&format!("12:49:40 {HELD} False")), (false, false, 2));
+        say(&format!("20:10:55 {FLIES}"));
+        assert_eq!(say(&format!("20:10:56 {HELD} True")), (false, true, 3), "its camera");
+        say(&format!("20:25:26 {FLIES}"));
+        assert_eq!(say(&format!("20:25:26 {HELD} False")), (false, false, 4));
+        assert_eq!(say(&format!("20:25:40 {HELD} True")), (true, false, 5), "long after the camera");
+        world.apply(&LogEvent::LeftRoom { at: None });
+        assert!(!world.held_still.still && !world.main_menu.up());
+        assert_eq!(parse_line(&line("[VRCVrIkController] [IK Debug Log] Immobile status changed to: maybe")), None);
+        assert_eq!(parse_line("[VRCVrIkController] [IK Debug Log] Immobile status changed to: True"), None, "not VRChat's shape");
+        assert_eq!(parse_line(&line("[VRC_Camera]Toggle: FlyingX")), None);
     }
 
     /// Each picture VRChat's camera takes is one more (batch 1233: its shutter is over); the file's name is not kept, and what a world writes

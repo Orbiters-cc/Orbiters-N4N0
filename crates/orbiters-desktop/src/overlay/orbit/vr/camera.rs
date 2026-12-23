@@ -337,11 +337,24 @@ impl OrbitVr {
 
     /// A feedback button of the menu mismatch strip was pressed (batch 1130 L): after its report is taken, it helps at once. "Menu should be off" puts
     /// away everything of ours around VRChat's menus (the parts, a page, the camera's tools) and takes VRChat's state anew ([`MenuButtons::person_said_off`]);
-    /// "Wrong menu showing" shows the other of the two menus' parts ([`MenuButtons::person_said_wrong`]). The others only report. Says what it did, for the log.
+    /// "Wrong menu showing" shows the other of the two menus' parts ([`MenuButtons::person_said_wrong`]). N4N0's own menu, when it is up, is what either
+    /// button means, and goes with its page ([`own_menu_said_off`]). The others only report. Says what it did, for the log.
     pub fn feedback(&mut self, kind: crate::mismatch::Kind, snap: &Snapshot) -> String {
         use crate::mismatch::Kind;
-        let main_menu_up = snap.vrchat.world.main_menu.up();
         let was = self.buttons.open();
+        // Held still by no camera while the person says the Quick Menu's parts do not belong here: that is VRChat's Main Menu, on a page its log does not name.
+        if snap.vrchat.world.held_still.still && !self.standalone.is_open() && matches!(kind, Kind::MenuShouldBeOff | Kind::WrongMenu) && matches!(was, Open::QuickMenu(_)) {
+            self.buttons.held_still_by_word();
+        }
+        let main_menu_up = snap.vrchat.world.main_menu.up() || self.buttons.held_for_menu();
+        // Its page too, or it would go on over VRChat's Quick Menu when that is up.
+        if own_menu_said_off(kind, &mut self.standalone) {
+            (self.standalone_ask, self.standalone_page) = (None, None);
+            self.panels.close_sheet();
+            if kind == Kind::WrongMenu {
+                return format!("wrong menu showing: N4N0's own menu closed, {was:?} as it was"); // i18n: not shown (a log's line)
+            }
+        }
         match kind {
             Kind::MenuShouldBeOff => {
                 if self.panels.camera_tools_up() {

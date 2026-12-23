@@ -1161,6 +1161,16 @@ pub(super) fn parts_to_give_back(handles: &HashMap<Zone, vr::OverlayHandle>, up:
     back
 }
 
+/// "Menu should be off" and "Wrong menu showing" with N4N0's own menu up mean that one: it goes (batch 1235: in nine reports of 2026-12-23 it was what
+/// showed unasked, and stayed after the press; "Wrong menu showing" turned the Quick Menu's parts into a ring over nothing instead). True when it went.
+pub(super) fn own_menu_said_off(kind: crate::mismatch::Kind, own: &mut crate::overlay::orbit::standalone::Standalone) -> bool {
+    let off = matches!(kind, crate::mismatch::Kind::MenuShouldBeOff | crate::mismatch::Kind::WrongMenu) && own.is_open();
+    if off {
+        own.close();
+    }
+    off
+}
+
 /// Which of our menus shows this turn, from what VRChat is taken to show (`open`). Settings' Left/Right hand ring (batch 1210) only
 /// hide our ring on that hand: VRChat's Action Menu, and how its menu button is read and followed ([`MenuButtons`]), stay exactly as they were,
 /// so the other hand's ring and the Quick Menu's parts are decided as before.

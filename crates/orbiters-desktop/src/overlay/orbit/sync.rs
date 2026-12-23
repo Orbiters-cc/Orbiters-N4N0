@@ -286,6 +286,7 @@ impl Panels {
                 panel.dirty = true;
             }
         }
+        let turned = std::mem::replace(&mut self.pictures_sheet, self.facts.sheet) != self.facts.sheet;
         if self.facts.sheet == Some(Sheet::All) {
             self.pictures_window = None;
             self.recents.keep_the_newest();
@@ -294,9 +295,16 @@ impl Panels {
             // Its pictures do not stay in memory once it is left, but those it opens with.
             if !self.recents.asked.is_empty() {
                 self.recents.rest();
+            }
+            // The page left lets go of its pictures' textures once, as the next one comes. Never at each turn: what the page now
+            // up shows (faces, a video's still) is drawn by the same textures, and a page drawn again for the pointer alone kept
+            // the numbers of those let go, so every face went blank under the laser (batch 1235, row 14).
+            if turned {
                 let art = self.art.as_ref().map(|a| a.0.clone());
                 if let Some(panel) = self.takeover.as_mut() {
+                    let before = panel.pictures.len();
                     panel.pictures.retain(|k, _| art.as_ref() == Some(k));
+                    panel.dirty |= panel.pictures.len() != before;
                 }
             }
         } else if let Some(panel) = self.takeover.as_mut() {

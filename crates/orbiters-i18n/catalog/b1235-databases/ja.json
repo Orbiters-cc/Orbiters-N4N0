@@ -11,6 +11,7 @@
   "Not written: its database is on a network drive": "未書き込み：データベースがネットワークドライブにあります",
   "Not written: its database is in a folder that a cloud app syncs": "未書き込み：データベースがクラウドアプリの同期フォルダーにあります",
   "Not written: N4N0 does not know this version of {app} yet": "未書き込み：この{app}のバージョンにN4N0はまだ対応していません",
+  "Not written: the drive its database is on is full": "未書き込み：データベースのあるドライブがいっぱいです",
   "Not written: its database is damaged": "未書き込み：データベースが壊れています",
   "Not written: {app} was never signed in to this VRChat account": "未書き込み：{app}はこのVRChatアカウントでサインインしたことがありません",
   "Not written yet: another program is using its database": "まだ書き込んでいません：別のプログラムがデータベースを使用中です",

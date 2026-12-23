@@ -11,6 +11,7 @@
   "Not written: its database is on a network drive": "未写入：它的数据库在网络驱动器上",
   "Not written: its database is in a folder that a cloud app syncs": "未写入：它的数据库在云同步应用的文件夹里",
   "Not written: N4N0 does not know this version of {app} yet": "未写入：N4N0 还不认识这个版本的 {app}",
+  "Not written: the drive its database is on is full": "未写入：它的数据库所在磁盘已满",
   "Not written: its database is damaged": "未写入：它的数据库已损坏",
   "Not written: {app} was never signed in to this VRChat account": "未写入：{app} 从未登录过这个 VRChat 账号",
   "Not written yet: another program is using its database": "尚未写入：其他程序正在使用它的数据库",

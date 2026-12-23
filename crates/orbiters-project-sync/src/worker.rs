@@ -188,7 +188,20 @@ impl Service {
                 continue;
             }
             let Ok(identity) = owned::id_of(&path) else { continue };
-            let id = b.local.iter().find(|(_, l)| l.identity == identity).map(|(k, _)| k.clone()).unwrap_or_else(fresh);
+            let anchor = scan::anchor(&path);
+            let id = b
+                .local
+                .iter()
+                .find(|(_, l)| {
+                    l.identity.index == identity.index
+                        && l.identity.born == identity.born
+                        && match (&l.anchor, &anchor) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => l.identity == identity && l.path == path,
+                        }
+                })
+                .map(|(k, _)| k.clone())
+                .unwrap_or_else(fresh);
             if !found.insert(id.clone()) {
                 continue;
             }
@@ -222,6 +235,7 @@ impl Service {
                 card.unity.clear()
             }
             let folder = b.local.entry(id.clone()).or_insert_with(|| Folder {
+                anchor: None,
                 identity,
                 path: path.clone(),
                 card: card.clone(),
@@ -239,6 +253,10 @@ impl Service {
                 && !folder.card.version.0.is_empty();
             card.version = folder.card.version.clone();
             card.revision = folder.card.revision;
+            folder.identity = identity;
+            if anchor.is_some() {
+                folder.anchor = anchor;
+            }
             folder.registered = true;
             folder.path = path.clone();
 

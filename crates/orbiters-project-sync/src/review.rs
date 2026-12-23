@@ -176,7 +176,16 @@ fn r05_ide_save_during_apply() {
         version: Default::default(),
     };
     let key = Key { id: card.id.clone(), device: "peer".into() };
-    let folder = Folder { path: dest.clone(), identity: owned::id_of(&dest).unwrap(), card, cache: String::new(), count: 0, outside: false, registered: true };
+    let folder = Folder {
+        anchor: None,
+        path: dest.clone(),
+        identity: owned::id_of(&dest).unwrap(),
+        card,
+        cache: String::new(),
+        count: 0,
+        outside: false,
+        registered: true,
+    };
     let before = scan::read(&dest, None, &|| false).unwrap();
     let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
     let diff = journal::Difference::between(&before, &after);
@@ -680,4 +689,14 @@ fn switching_branch_back_counts_as_an_edit() {
     t.n[1].round().unwrap();
     assert_eq!(scene(&copy), "hello");
     assert_eq!(scene(&t.pair(1).backups.last().unwrap().path), "64");
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn volume_uuid_and_product_guard_the_folder_id() {
+    let mut t = two(|p| fs::write(p.join("ProjectSettings/ProjectSettings.asset"), "productGUID: 0123").unwrap());
+    assert!(t.n[0].b.local[&t.id].anchor.is_some());
+    fs::write(t.src.join("ProjectSettings/ProjectSettings.asset"), "productGUID: 4567").unwrap();
+    t.n[0].round().unwrap();
+    assert!(!t.n[0].b.local[&t.id].registered);
 }

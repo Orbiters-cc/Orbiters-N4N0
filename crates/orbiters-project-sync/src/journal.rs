@@ -419,7 +419,16 @@ impl Job {
         card.common = None;
         card.stopped = false;
         card.error = Some(Reason::Restore);
-        let mut f = Folder { path: self.dest.clone(), identity: self.root, card, cache: String::new(), count: 0, outside: false, registered: true };
+        let mut f = Folder {
+            anchor: scan::anchor(&self.dest),
+            path: self.dest.clone(),
+            identity: self.root,
+            card,
+            cache: String::new(),
+            count: 0,
+            outside: false,
+            registered: true,
+        };
         if let Some(prev) = b.local.get(&id) {
             f.cache = prev.cache.clone();
             f.count = prev.count

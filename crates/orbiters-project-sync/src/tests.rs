@@ -374,6 +374,7 @@ fn interrupted_journal_recovers_after_each_rename() {
         let card = mock_card();
         let key = Key { id: card.id.clone(), device: "peer".into() };
         let folder = Folder {
+            anchor: None,
             path: dest.clone(),
             identity: owned::id_of(&dest).unwrap(),
             card: card.clone(),
@@ -895,8 +896,16 @@ fn late_edit_rolls_back_even_after_a_kill_during_undo() {
         }
         let card = mock_card();
         let key = Key { id: card.id.clone(), device: "peer".into() };
-        let folder =
-            Folder { path: dest.clone(), identity: owned::id_of(&dest).unwrap(), card, cache: String::new(), count: 0, outside: false, registered: true };
+        let folder = Folder {
+            anchor: None,
+            path: dest.clone(),
+            identity: owned::id_of(&dest).unwrap(),
+            card,
+            cache: String::new(),
+            count: 0,
+            outside: false,
+            registered: true,
+        };
         let before = scan::read(&dest, None, &|| false).unwrap();
         let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
         let diff = journal::Difference::between(&before, &after);

@@ -8,6 +8,7 @@ pub(crate) struct Stamp {
     id: (u64, u64, u64),
     len: u64,
     time: u128,
+    change: i64,
     exec: bool,
     readonly: bool,
 }
@@ -75,7 +76,26 @@ fn stamp(path: &Path) -> Result<Stamp> {
     };
     #[cfg(not(unix))]
     let exec = false;
-    Ok(Stamp { id: (id.volume, id.index, id.born), len: m.len(), time: fsx::mtime_ns(&m), exec, readonly: m.permissions().readonly() })
+    #[cfg(unix)]
+    let change = {
+        use std::os::unix::fs::MetadataExt;
+        m.ctime().wrapping_mul(1_000_000_000).wrapping_add(m.ctime_nsec())
+    };
+    #[cfg(windows)]
+    let change = {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let f = fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).share_mode(7).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+        let mut info = std::mem::MaybeUninit::<FILE_BASIC_INFO>::uninit();
+        // SAFETY: an open file and storage for the requested basic information.
+        unsafe {
+            if GetFileInformationByHandleEx(f.as_raw_handle(), FileBasicInfo, info.as_mut_ptr().cast(), std::mem::size_of::<FILE_BASIC_INFO>() as u32) == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            info.assume_init().ChangeTime
+        }
+    };
+    Ok(Stamp { change, id: (id.volume, id.index, id.born), len: m.len(), time: fsx::mtime_ns(&m), exec, readonly: m.permissions().readonly() })
 }
 
 pub fn name(s: &str) -> bool {
@@ -337,4 +357,51 @@ pub fn applied(root: &Path, cache: Vec<Source>, entries: Vec<Entry>, diff: &jour
         }
     }
     Ok(result)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Anchor {
+    volume: String,
+    created: Option<u128>,
+    product: Option<String>,
+}
+pub fn anchor(path: &Path) -> Option<Anchor> {
+    use std::io::Read;
+    let settings = path.join("ProjectSettings/ProjectSettings.asset");
+    if settings.ancestors().any(fsx::is_link) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(settings).ok()?.take(65536).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let product = text.lines().find_map(|s| s.trim().strip_prefix("productGUID:")).map(|v| v.trim().to_owned());
+    let created = path.metadata().ok()?.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(Anchor { volume: volume(path)?, created: Some(created), product })
+}
+#[cfg(target_os = "macos")]
+fn volume(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: attrlist has integer fields, zero means no attributes.
+    let mut attrs: libc::attrlist = unsafe { std::mem::zeroed() };
+    attrs.bitmapcount = libc::ATTR_BIT_MAP_COUNT as _;
+    attrs.volattr = libc::ATTR_VOL_INFO | libc::ATTR_VOL_UUID;
+    let mut buf = [0u32; 5];
+    // SAFETY: packed 32-bit length followed by a 16-byte volume UUID.
+    if unsafe { libc::getattrlist(path.as_ptr(), std::ptr::addr_of_mut!(attrs).cast(), buf.as_mut_ptr().cast(), 20, 0) } != 0
+        || buf[0] != 20
+        || buf[1..] == [0; 4]
+    {
+        return None;
+    }
+    Some(format!("{:x?}", &buf[1..]))
+}
+#[cfg(windows)]
+fn volume(path: &Path) -> Option<String> {
+    use orbiters_projects::unity6::budget::{Disks, Room};
+    Disks.of(path).map(|(key, _)| key)
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn volume(path: &Path) -> Option<String> {
+    Some(owned::id_of(path).ok()?.volume.to_string())
 }

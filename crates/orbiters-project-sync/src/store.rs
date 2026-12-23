@@ -44,6 +44,8 @@ impl Card {
 pub struct Folder {
     pub path: PathBuf,
     pub identity: owned::FileId,
+    #[serde(default)]
+    pub anchor: Option<scan::Anchor>,
     pub card: Card,
     pub cache: String,
     pub count: u32,

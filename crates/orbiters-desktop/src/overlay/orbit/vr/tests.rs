@@ -2190,6 +2190,32 @@ fn a_laser_from_below_reads_each_part_where_it_is_drawn() {
     }
 }
 
+/// Batch 1235, the sandbox: a hand no higher than the camera points VRChat's laser flat over it. A button rises 8 mm to meet the laser: read where it
+/// had risen to, a small one lost the laser again at once, and a large one before it, once lit, kept a laser that had gone on to the small one. Read
+/// where it lies unraised, a button is hit where it was aimed at, whichever way the laser came.
+#[test]
+fn a_button_that_rises_keeps_the_laser_and_covers_no_other() {
+    let at = |p: V3| space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], p);
+    let raised = |q: &Quad| Quad { transform: space::offset(&q.transform, [0.0, 0.0, LIFT_M]), ..*q };
+    let small = Quad { transform: at([0.0, 1.3, -0.4]), width: 0.022, height: 0.022 };
+    let large = Quad { transform: at([0.0, 1.27, -0.4]), width: 0.030, height: 0.030 };
+    for degrees in [60.0_f32, 70.0, 80.0, 84.0] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let aim = [0.0, s, -c];
+        let from = space::sub(space::position(&small.transform), space::scale(aim, 0.3));
+        assert!(small.hit(from, aim, 0.0).is_some() && large.hit(from, aim, 0.0).is_none(), "{degrees}: at rest");
+        assert!(raised(&small).hit(from, aim, 0.0).is_none(), "{degrees}: where it rose to, the laser misses it");
+        let read = unraised(raised(&small), &small).hit(from, aim, 0.0).expect("taken");
+        assert!((read.uv[0] - 0.5).abs() < 1e-3 && (read.uv[1] - 0.5).abs() < 1e-3, "{degrees}: {:?}", read.uv);
+        assert!(unraised(raised(&large), &large).hit(from, aim, 0.0).is_none(), "{degrees}: the large one is still lit from before");
+    }
+    // Followed with a lag, only what it rose by is taken back: what else it is off by stays, and one behind its place is not brought forward.
+    let lags = Quad { transform: space::offset(&small.transform, [0.01, 0.0, 0.003]), ..small };
+    assert_eq!(space::position(&unraised(lags, &small).transform), [0.01, 1.3, -0.4]);
+    let behind = Quad { transform: space::offset(&small.transform, [0.0, 0.0, -0.004]), ..small };
+    assert_eq!(unraised(behind, &small), behind);
+}
+
 /// Batch 1207: a frame whose pose read is inactive keeps the hand's last good laser for LASER_HOLD, with its age, so a press made then is
 /// pressed where the laser was and not left to VRChat; past that the hand has no laser; a read that failed whole keeps both as they were.
 #[test]

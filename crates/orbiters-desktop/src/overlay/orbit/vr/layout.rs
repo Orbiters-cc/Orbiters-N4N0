@@ -1235,6 +1235,19 @@ pub(super) fn seen_at(quad: Quad, place: &Placing, shown: bool) -> Quad {
     }
 }
 
+/// The cluster's button that came up to meet the laser, as a laser finds it: where it lies unraised (batch 1235, the sandbox). A laser that
+/// comes flat over the camera (VRChat's Touch laser from a hand no higher than it) meets a button 8 mm higher up to 8 cm further back: a small one
+/// lost the laser as soon as it rose, and a large one, once raised, took it from the small one behind it. So a button is hit where it was aimed at.
+pub(super) fn unraised(seen: Quad, laid: &Quad) -> Quad {
+    let Some(out) = space::unit(space::axis(&laid.transform, 2)) else { return seen };
+    let raised = space::dot(space::sub(space::position(&seen.transform), space::position(&laid.transform)), out).clamp(0.0, LIFT_M);
+    let mut quad = seen;
+    for (row, v) in quad.transform.m.iter_mut().zip(space::scale(out, raised)) {
+        row[3] -= v;
+    }
+    quad
+}
+
 /// Hits nearer than this to each other are on one plane.
 pub(super) const SAME_PLANE_M: f32 = 0.0005;
 

@@ -1764,7 +1764,8 @@ impl OrbitVr {
         let where_seen: Vec<_> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| {
             let available = p.shown && has_overlay(&self.handles, p.zone) && !self.camera_flights.contains_key(&p.zone);
             let seen = if Zone::CAMERA.contains(&p.zone) {
-                camera_input_quad(cx.overlay, q.0, place, self.sent.0.get_mut(&p.zone), available)
+                let seen = camera_input_quad(cx.overlay, q.0, place, self.sent.0.get_mut(&p.zone), available);
+                if p.zone.in_camera_cluster() && self.camera_aimed.lifted == Some(p.zone) { unraised(seen, &q.0) } else { seen }
             } else { seen_at(q.0, place, available && self.sent.accepts_input(p.zone)) };
             (seen, q.1)
         }).collect();

@@ -239,6 +239,31 @@ pub struct Reading {
     pub ms: [f32; 2],
 }
 
+/// How many threads read the eyes' pictures for an opening now.
+static READING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The eyes' pictures are being read for VRChat's panel: what of ours may lie over it, and needs not be there, keeps away for that moment (batch
+/// 1235: the mismatch strip on the watch covered the panel's X in the sandbox, and the panel was never found).
+pub fn reading() -> bool {
+    READING.load(std::sync::atomic::Ordering::Relaxed) > 0
+}
+
+/// Counted in [`READING`] while it lives.
+struct Counted;
+
+impl Counted {
+    fn new() -> Self {
+        READING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        READING.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Reads the eyes' pictures for an opening on a thread of its own, one reading a compositor frame, until told to stop or [`Ask::until`]. The pictures
 /// go no further than the reading of them.
 pub struct Spotter {
@@ -252,9 +277,13 @@ impl Spotter {
         let out = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (o, s) = (out.clone(), stop.clone());
+        let counted = Counted::new();
         let thread = std::thread::Builder::new()
             .name("camera opening".into()) // i18n: not shown (thread name)
-            .spawn(move || read(source, adapter, ask, &o, &s))
+            .spawn(move || {
+                let _counted = counted;
+                read(source, adapter, ask, &o, &s)
+            })
             .ok();
         Self { out, stop, thread }
     }

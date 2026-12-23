@@ -18,6 +18,8 @@ const SAME: [f32; 2] = [0.004, 1.0];
 const APART: [Duration; 2] = [Duration::from_millis(25), Duration::from_millis(70)];
 /// One older than this says nothing about now.
 const HOLDS: Duration = Duration::from_millis(1200);
+/// With no place known, one that can be off by more than this is not one to start from.
+const SURE: f32 = 0.05;
 
 #[derive(Default)]
 pub(super) struct Against {
@@ -54,10 +56,10 @@ impl Anchor {
             return false;
         }
         self.against.last = Some(at);
-        let Some(rest) = self.rest.filter(|r| r.same_kind(&seen)) else {
+        if self.rest.is_some_and(|r| !r.same_kind(&seen)) {
             self.against.clear();
             return false;
-        };
+        }
         let mut doubt = doubt;
         if let (Rest::Room(_), Some(then), Some(&(_, latest))) = (seen, self.tracking_at(at), self.history.back()) {
             // Walked or turned since: by as much as that is not known to the millisecond.
@@ -66,7 +68,11 @@ impl Anchor {
             doubt.deg += deg * 0.5;
         }
         let seen = self.current(seen, at);
-        let (m, deg) = apart(rest.local(), seen.local());
+        // Looked for again ([`Anchor::search`]) with the hand or the head moving: nothing says where it is but what is seen.
+        if self.rest.is_none() && doubt.m > SURE {
+            return false;
+        }
+        let (m, deg) = self.rest.map_or((f32::INFINITY, 0.0), |rest| apart(rest.local(), seen.local()));
         if m <= OFF[0] + 1.5 * doubt.m && deg <= OFF[1] + 1.5 * doubt.deg {
             // (One that could be off by more than the others say nothing against them.)
             if doubt.m <= OFF[0] {
@@ -181,6 +187,37 @@ mod tests {
         let doubt = Doubt { m: 0.03, deg: 3.0 };
         assert_eq!(until_right(0.04, 25.0, true, false, doubt, 0.0), None);
         assert!(until_right(0.35, 25.0, true, false, doubt, 0.0).unwrap() < 700);
+    }
+
+    /// Looked for again while the hand that carries it swings (batch 1235, the sandbox: asked then, it was never found, though the window and the mirror
+    /// saw it sixteen times): two sightings that agree say where it is; ones that do not, or that movement makes unsure, do not.
+    #[test]
+    fn what_is_looked_for_in_movement_is_found() {
+        let start = Instant::now();
+        let ms = |n: u64| start + Duration::from_millis(n);
+        let moving = Doubt { m: 0.012, deg: 1.5 };
+        let sought = || {
+            let mut a = Anchor::default();
+            a.update(start, Some(1), false, 0, [None, Some(pose(0.3))], None);
+            a.rest = Some(Rest::Hand(1, pose(0.4)));
+            a.search(ms(10));
+            a
+        };
+        let mut a = sought();
+        assert!(!a.insist(ms(5), ms(5), Rest::Hand(1, pose(0.4)), moving), "taken before it was asked");
+        assert!(!a.insist(ms(100), ms(60), Rest::Hand(1, pose(0.10)), moving), "one says nothing yet");
+        assert!(a.insist(ms(150), ms(110), Rest::Hand(1, pose(0.12)), moving));
+        let found = *a.rest.expect("found").local();
+        assert!(apart(&found, &pose(0.11)).0 < 0.002, "{found:?}");
+        let mut a = sought();
+        for (i, x) in [0.1, 0.4, -0.2, 0.7].into_iter().enumerate() {
+            assert!(!a.insist(ms(100 + 50 * i as u64), ms(60 + 50 * i as u64), Rest::Hand(1, pose(x)), moving), "{x}");
+        }
+        let mut a = sought();
+        for i in 0..4 {
+            assert!(!a.insist(ms(100 + 50 * i), ms(60 + 50 * i), Rest::Hand(1, pose(0.1)), Doubt { m: 0.2, deg: 9.0 }));
+        }
+        assert!(a.rest.is_none());
     }
 
     /// One wrong sighting among right ones, and wrong ones that do not agree with each other, move nothing.

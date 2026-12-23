@@ -1,6 +1,6 @@
 //! The overlay's SteamVR actions (`IVRInput`): one action manifest, as SteamVR takes one per process, with the walk
-//! boost's sticks, what opens N4N0's menu (a press of whatever the person binds, or two taps on a touch sensor: the
-//! defaults, [`MENU_OPEN`]), each hand's trigger (it presses where that index finger points
+//! boost's sticks, what opens N4N0's menu (nothing by default, [`OLD_OPENERS`] says why; whatever the person binds, two taps
+//! on a touch sensor included), each hand's trigger (it presses where that index finger points
 //! on N4N0's screen, and where its laser points on the floating panel), each hand's touchpad and stick for the avatar
 //! (contracts `Docs/n4n0-input.md`), each hand's laser (its controller's tip) and grip for the floating panel, and their
 //! default bindings for each kind of controller (people change them in SteamVR's controller settings, under Orbiters).
@@ -41,8 +41,8 @@ const ACTIONS: &str = r#"{
   "actions": [
     { "name": "/actions/walk/in/move_left", "type": "vector2" },
     { "name": "/actions/walk/in/move_right", "type": "vector2" },
-    { "name": "/actions/menu/in/open", "type": "boolean" },
-    { "name": "/actions/menu/in/open_tap", "type": "boolean" },
+    { "name": "/actions/menu/in/open", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/menu/in/open_two_taps", "type": "boolean", "requirement": "optional" },
     { "name": "/actions/menu/in/pull_left", "type": "vector1" },
     { "name": "/actions/menu/in/pull_right", "type": "vector1" },
     { "name": "/actions/menu/in/press_left", "type": "boolean" },
@@ -91,7 +91,7 @@ const ACTIONS: &str = r#"{
   "localization": [ { "language_tag": "en_US", "/actions/walk": "Walk boost",
     "/actions/walk/in/move_left": "Walking stick (left hand)", "/actions/walk/in/move_right": "Walking stick (right hand)",
     "/actions/menu": "N4N0's menu", "/actions/menu/in/open": "Open N4N0's menu (a press)",
-    "/actions/menu/in/open_tap": "Open N4N0's menu (two quick taps on a touch sensor)",
+    "/actions/menu/in/open_two_taps": "Open N4N0's menu (two quick taps on a touch sensor; a thumb passing over it can open it)",
     "/actions/menu/in/pull_left": "Camera shutter pull (left hand)", "/actions/menu/in/pull_right": "Camera shutter pull (right hand)",
     "/actions/menu/in/press_left": "Press on N4N0's screen (left hand)", "/actions/menu/in/press_right": "Press on N4N0's screen (right hand)",
     "/actions/avatar": "Avatar input",
@@ -123,46 +123,34 @@ const ACTIONS: &str = r#"{
     "/actions/space/in/turn_left": "Turn your space: hold (left hand)", "/actions/space/in/turn_right": "Turn your space: hold (right hand)" } ]
 }"#;
 
-/// How each controller opens N4N0's menu by default (its left hand), never with a stick's click: clicking a stick
-/// wears its mechanism and makes it drift. Two quick taps on a touch sensor that is no stick (an Index's or a WMR
-/// controller's trackpad, a Touch thumbrest) cost nothing and are not made by resting a thumb there;
-/// SteamVR's "double" press of the X button on controllers with neither (X is little used by VRChat); a Vive wand's
-/// trackpad, its only pad, pressed twice, as before (a touchpad has no stick to drift). People bind whatever they like
-/// in SteamVR's settings: one press of anything bound to `open` opens it, and a touch sensor bound to `open_tap` opens
-/// it with two taps. (A Touch thumbrest has no click in SteamVR: its profile says `"click": false`.)
-pub const MENU_OPEN: [(&str, &str, MenuOpen); 9] = [
-    ("knuckles", "trackpad", MenuOpen::Taps),
-    ("oculus_touch", "thumbrest", MenuOpen::Taps),
-    ("vive_controller", "trackpad", MenuOpen::Double),
-    ("holographic_controller", "trackpad", MenuOpen::Taps),
-    ("hpmotioncontroller", "x", MenuOpen::Double),
-    ("vive_cosmos_controller", "x", MenuOpen::Double),
-    ("vive_focus3_controller", "x", MenuOpen::Double),
-    ("pico_controller", "x", MenuOpen::Double),
-    // The Frame thumbrest is SteamVRInternal. View is a public left button.
-    ("frame_controller", "view", MenuOpen::Double),
+/// What opened N4N0's menu by default in versions before batch 1235, by controller (its left hand; SteamVR's "double" press to `open`). **Nothing does now,
+/// on any controller**: the watch on the wrist, the wake word, a hand on N4N0 and what a person binds do.
+///
+/// Two quick taps on the left thumbrest (Touch) or trackpad (Index, WMR) were the default of most, [`OLD_TAPS`]. In Enzo's session of 2026-12-23 they opened
+/// the menu 18 times in 25 minutes, none of them asked for ("just grabbing the controllers or putting them on my legs triggers it [...] It's extremely
+/// annoying and must absolutely be fixed"), with touches 45 to 396 ms apart as a thumb moves about a controller: no timing tells them from a wanted
+/// double tap. A button is no better: X and A are VRChat's microphone, which people press twice (muted? unmuted?), and a trackpad pressed twice is walking.
+///
+/// People bind whatever they like in SteamVR's settings: one press of anything bound to `open` opens it, and a touch sensor bound to `open_two_taps` opens it
+/// with two taps ([`Taps`]). SteamVR keeps copies of these defaults as saved bindings: [`without_old_openers`].
+const OLD_OPENERS: [(&str, &[&str]); 9] = [
+    ("knuckles", &["thumbstick"]),
+    ("oculus_touch", &["joystick"]),
+    ("vive_controller", &["trackpad"]),
+    ("holographic_controller", &["joystick"]),
+    ("hpmotioncontroller", &["joystick", "x"]),
+    ("vive_cosmos_controller", &["joystick", "x"]),
+    ("vive_focus3_controller", &["joystick", "x"]),
+    ("pico_controller", &["joystick", "x"]),
+    ("frame_controller", &["thumbstick", "view"]),
 ];
+/// The touch sensors that opened it by default, through an action since gone.
+const OLD_TAPS: [&str; 2] = ["/user/hand/left/input/thumbrest", "/user/hand/left/input/trackpad"];
+const OLD_TAP_ACTION: &str = "/actions/menu/in/open_tap";
+const TWO_TAPS_ACTION: &str = "/actions/menu/in/open_two_taps";
+const OPEN_ACTION: &str = "/actions/menu/in/open";
 
-/// How a default binding opens N4N0's menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuOpen {
-    /// Two quick taps on the input's touch sensor (`open_tap`, [`Taps`]).
-    Taps,
-    /// SteamVR's double press of the input's click (`open`).
-    Double,
-}
-
-/// The binding source that opens N4N0's menu on `controller`.
-fn menu_source(controller: &str) -> String {
-    let (input, how) = MENU_OPEN.iter().find(|(c, _, _)| *c == controller).map_or(("joystick", MenuOpen::Double), |&(_, i, h)| (i, h));
-    let (from, action) = match how {
-        MenuOpen::Taps => ("touch", "open_tap"),
-        MenuOpen::Double => ("double", "open"),
-    };
-    format!(r#"{{ "path": "/user/hand/left/input/{input}", "mode": "button", "inputs": {{ "{from}": {{ "output": "/actions/menu/in/{action}" }} }} }}"#)
-}
-
-/// Default bindings: each hand's stick (a Vive wand's trackpad) to its move action, [`MENU_OPEN`] to N4N0's menu, each
+/// Default bindings: each hand's stick (a Vive wand's trackpad) to its move action, each
 /// hand's trigger click to its press, each hand's touchpad and stick, where the controller has them, to the avatar's
 /// input, and each hand's tip and grip to the floating panel's laser and grab.
 fn bindings(controller: &str, input: &str, mode: &str) -> String {
@@ -170,12 +158,6 @@ fn bindings(controller: &str, input: &str, mode: &str) -> String {
         format!(
             r#"{{ "path": "/user/hand/{hand}/input/{input}", "mode": "{mode}", "inputs": {{ "position": {{ "output": "/actions/walk/in/move_{hand}" }} }} }}"#
         )
-    };
-    let menu = menu_source(controller);
-    let opens = match MENU_OPEN.iter().find(|(c, _, _)| *c == controller) {
-        Some((_, input, MenuOpen::Taps)) => format!("two quick taps on the left {input} open"), // i18n: not shown (a line of the bindings file SteamVR reads)
-        Some((_, input, MenuOpen::Double)) => format!("a double press of the left {} opens", if *input == "x" { "X button" } else { input }), // i18n: not shown (the bindings file)
-        None => "a double press of the left stick opens".to_string(), // i18n: not shown (the bindings file)
     };
     let press = |hand: &str| {
         format!(r#"{{ "path": "/user/hand/{hand}/input/trigger", "mode": "trigger", "inputs": {{ "click": {{ "output": "/actions/menu/in/press_{hand}" }}, "pull": {{ "output": "/actions/menu/in/pull_{hand}" }} }} }}"#)
@@ -189,8 +171,8 @@ fn bindings(controller: &str, input: &str, mode: &str) -> String {
     let orbit_hold = orbit_hold_bindings(controller);
     let space = space_bindings(controller);
     format!(
-        r#"{{ "controller_type": "{controller}", "name": "Orbiters", "description": "Walk boost's sticks; {opens} N4N0's menu; the triggers press on N4N0's screen and the Orbiters panel; the touchpads and sticks reach the avatar; the grips move the Orbiters panel",
-  "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {menu}, {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view}, "/actions/orbit_hold": {orbit_hold}, "/actions/space": {space} }} }}"#,
+        r#"{{ "controller_type": "{controller}", "name": "Orbiters", "description": "Walk boost's sticks; the triggers press on N4N0's screen and the Orbiters panel; the touchpads and sticks reach the avatar; the grips move the Orbiters panel",
+  "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view}, "/actions/orbit_hold": {orbit_hold}, "/actions/space": {space} }} }}"#,
         source("left"),
         source("right"),
         press("left"),
@@ -383,7 +365,12 @@ fn keep_saved_bindings_whole(steamvr: &vr::Client, dir: &Path) {
     let other = if section == APP_KEY_SECTION { String::new() } else { format!("{}_", section.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "_")) };
     for (controller, _, _) in CONTROLLERS {
         let key = |what: &str| CString::new(format!("{controller}_250820_{what}_steamvrinput")).expect("no NUL in these");
-        let Some(url) = steamvr.setting_string(section, &key("CurrentURL")) else { continue };
+        // The old default presses are taken out of a saved binding once: one bound again after that is the person's. With none saved, all to come are.
+        let done = dir.join(format!("old_openers_gone_{other}{controller}"));
+        let Some(url) = steamvr.setting_string(section, &key("CurrentURL")) else {
+            let _ = std::fs::write(&done, "");
+            continue;
+        };
         let saved = saved_binding_file(&url, runtime.as_deref()).and_then(|file| std::fs::read_to_string(file).ok());
         let Ok(ours) = std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))) else { continue };
         let Some(saved) = saved else {
@@ -402,7 +389,10 @@ fn keep_saved_bindings_whole(steamvr: &vr::Client, dir: &Path) {
             }
             continue;
         };
-        let Some(merged) = merged_binding(&saved, &ours) else { continue };
+        let Some(merged) = merged_binding(&saved, &ours, !done.exists()) else {
+            let _ = std::fs::write(&done, "");
+            continue;
+        };
         let file = dir.join(format!("merged_bindings_{other}{controller}.json"));
         let Ok(()) = std::fs::write(&file, merged) else { continue };
         let url = format!("file:///{}", file.to_string_lossy().replace('\\', "/"));
@@ -410,6 +400,7 @@ fn keep_saved_bindings_whole(steamvr: &vr::Client, dir: &Path) {
         if let Ok(url) = CString::new(url) {
             steamvr.set_setting_string(section, &key("CurrentURL"), &url);
             steamvr.set_setting_string(section, &key("AutosaveURL"), &url);
+            let _ = std::fs::write(&done, "");
         }
     }
     }
@@ -474,16 +465,54 @@ pub(super) fn saved_binding_file(url: &str, runtime: Option<&Path>) -> Option<Pa
     local_file_path(url).map(PathBuf::from)
 }
 
-/// `saved` with the action sets of `ours` that it lacks, the rest as it is: `None` when it lacks none, or when either is not a binding.
-fn merged_binding(saved: &str, ours: &str) -> Option<String> {
+/// A saved binding's menu set (`menu`) for `controller` without what opened N4N0's menu by default before batch 1235 ([`OLD_OPENERS`], [`OLD_TAPS`]): SteamVR's
+/// autosave copied those defaults into bindings nobody chose, where they would go on opening it unasked. Nothing comes in their place. The same taps bound
+/// anywhere else were chosen, and go on through the action's new name; a press bound anywhere else, or with anything of its own, is left as it is.
+/// `presses`: the double presses go too, once for each saved binding, as one bound again after that is chosen (the taps' old action cannot be bound any
+/// more). True when it changed.
+fn without_old_openers(menu: &mut serde_json::Value, controller: &str, presses: bool) -> bool {
+    let Some(sources) = menu.get_mut("sources").and_then(|s| s.as_array_mut()) else { return false };
+    let old = OLD_OPENERS.iter().find(|(c, _)| *c == controller).map_or(&[][..], |(_, inputs)| inputs);
+    let double = serde_json::json!({ "double": { "output": OPEN_ACTION } });
+    let was = sources.len();
+    sources.retain(|source| {
+        let ours = source["path"].as_str().and_then(|path| path.strip_prefix("/user/hand/left/input/")).is_some_and(|input| old.contains(&input));
+        !(presses && ours && source["mode"] == "button" && source["inputs"] == double && source.get("parameters").is_none())
+    });
+    let mut changed = sources.len() != was;
+    for source in sources.iter_mut() {
+        let default = source["path"].as_str().is_some_and(|path| OLD_TAPS.contains(&path));
+        let Some(inputs) = source.get_mut("inputs").and_then(|i| i.as_object_mut()) else { continue };
+        let before = inputs.len();
+        if default {
+            inputs.retain(|_, input| input["output"] != OLD_TAP_ACTION);
+        }
+        changed |= inputs.len() != before;
+        for input in inputs.values_mut().filter(|input| input["output"] == OLD_TAP_ACTION) {
+            input["output"] = TWO_TAPS_ACTION.into();
+            changed = true;
+        }
+    }
+    if changed {
+        sources.retain(|source| source["inputs"].as_object().is_none_or(|inputs| !inputs.is_empty()));
+    }
+    changed
+}
+
+/// `saved` with the action sets of `ours` that it lacks and without what once opened the menu by default ([`without_old_openers`]), the
+/// rest as it is: `None` when nothing changes, or when either is not a binding.
+fn merged_binding(saved: &str, ours: &str, presses: bool) -> Option<String> {
     let mut saved: serde_json::Value = serde_json::from_str(saved).ok()?;
     let ours: serde_json::Value = serde_json::from_str(ours).ok()?;
+    let controller = ours["controller_type"].as_str().unwrap_or_default();
     let theirs = saved.get_mut("bindings")?.as_object_mut()?;
     let mut added = false;
     for (set, binding) in ours.get("bindings")?.as_object()? {
         if !theirs.contains_key(set) {
             theirs.insert(set.clone(), binding.clone());
             added = true;
+        } else if set == "/actions/menu" {
+            added |= theirs.get_mut(set).is_some_and(|menu| without_old_openers(menu, controller, presses));
         }
     }
     added.then(|| serde_json::to_string_pretty(&saved).ok()).flatten()
@@ -543,7 +572,7 @@ pub struct Actions {
     pub(super) reset_buttons: bool,
     sampler: sampler::Sampler,
     pub walk: Option<Walk>,
-    /// The menu's set, its press (`open`) and its taps (`open_tap`).
+    /// The menu's set, its press (`open`) and its taps (`open_two_taps`).
     menu: Option<(ActionSetHandle, ActionHandle, ActionHandle)>,
     taps: Taps,
     /// Each hand's trigger (left, right) and how it was at the last read.
@@ -894,7 +923,7 @@ impl Actions {
     }
 
     /// What opens N4N0's menu was done since the last read: `open` pressed (its rising edge; `changed` also catches a
-    /// press that went up and down again between two reads), or two quick taps on what `open_tap` is bound to.
+    /// press that went up and down again between two reads), or two quick taps on what `open_two_taps` is bound to.
     pub fn menu_pressed(&mut self, steamvr: &vr::Client) -> bool {
         let Some((_, open, tap)) = self.menu else { return false };
         let tap_handle = tap;
@@ -1127,8 +1156,8 @@ impl StickTake {
     }
 }
 
-/// Two quick taps on a touch sensor (a thumbrest, a trackpad touched without pressing it): what opens N4N0's menu
-/// by default. A tap is a touch from [`TAP_SHORTEST`] to [`TAP_LONGEST`] long; the second must start within
+/// Two quick taps on a touch sensor (a thumbrest, a trackpad touched without pressing it): what opens N4N0's menu for
+/// those who bind it so in SteamVR (the default until batch 1235, [`OLD_OPENERS`] says why no more). A tap is a touch from [`TAP_SHORTEST`] to [`TAP_LONGEST`] long; the second must start within
 /// [`TAP_GAP`] of the first's end, and opens the menu as it starts. A thumb resting on the sensor (a longer touch)
 /// is no tap, and a sensor flickering at the edge of a touch (off for less than [`TAP_FLICKER`]) is one touch.
 ///
@@ -1306,15 +1335,15 @@ mod tests {
         let saved = r#"{ "app_key": "cc.orbiters.n4n0", "name": "mine", "controller_type": "oculus_touch",
             "bindings": { "/actions/menu": { "sources": ["chosen"] } } }"#;
         let ours = r#"{ "bindings": { "/actions/menu": { "sources": ["default"] }, "/actions/orbit": { "sources": ["new"] }, "/actions/orbit_block": { "sources": [] } } }"#;
-        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, ours).expect("two sets lacking")).unwrap();
+        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, ours, true).expect("two sets lacking")).unwrap();
         assert_eq!(merged["bindings"]["/actions/menu"]["sources"][0], "chosen", "what was chosen stays");
         assert_eq!(merged["bindings"]["/actions/orbit"]["sources"][0], "new");
         assert!(merged["bindings"]["/actions/orbit_block"].is_object());
         assert_eq!((&merged["name"], &merged["app_key"]), (&serde_json::json!("mine"), &serde_json::json!("cc.orbiters.n4n0")));
         // Complete: left alone, and so nothing is written. Not a binding: left alone too.
-        assert_eq!(merged_binding(ours, ours), None);
-        assert_eq!(merged_binding("not json", ours), None);
-        assert_eq!(merged_binding("{}", ours), None);
+        assert_eq!(merged_binding(ours, ours, true), None);
+        assert_eq!(merged_binding("not json", ours, true), None);
+        assert_eq!(merged_binding("{}", ours, true), None);
     }
 
     #[test]
@@ -1362,7 +1391,7 @@ mod tests {
         write_manifest(&dir).unwrap();
         let ours = std::fs::read_to_string(dir.join("bindings_oculus_touch.json")).unwrap();
         let saved = r#"{ "app_key": "cc.orbiters.n4n0", "bindings": { "/actions/avatar": {}, "/actions/menu": {}, "/actions/panel": {}, "/actions/walk": {} } }"#;
-        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, &ours).unwrap()).unwrap();
+        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, &ours, true).unwrap()).unwrap();
         let sources = merged["bindings"]["/actions/orbit"]["sources"].as_array().unwrap();
         assert!(sources.iter().any(|s| s["inputs"]["click"]["output"] == "/actions/orbit/in/menu_left"));
         assert!(sources.iter().any(|s| s["inputs"]["click"]["output"] == "/actions/orbit/in/menu_right"));
@@ -1381,7 +1410,7 @@ mod tests {
             "/actions/avatar": { "sources": [ { "path": "/user/hand/left/input/joystick", "mode": "joystick", "inputs": { "position": { "output": "/actions/avatar/in/stick_left" } } } ] },
             "/actions/menu": { "sources": [] }, "/actions/panel": { "sources": [] }, "/actions/walk": { "sources": [] }, "/actions/orbit": { "sources": [] },
             "/actions/orbit_block": { "sources": [] }, "/actions/grip": { "sources": [] } } }"#;
-        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, &ours).expect("the new set lacks")).unwrap();
+        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, &ours, true).expect("the new set lacks")).unwrap();
         let sources = merged["bindings"]["/actions/small_view"]["sources"].as_array().unwrap();
         for hand in ["left", "right"] {
             let source = sources.iter().find(|s| s["path"] == format!("/user/hand/{hand}/input/joystick")).expect("each hand's joystick");
@@ -1437,7 +1466,7 @@ mod tests {
             "/actions/avatar": { "sources": [ { "path": "/user/hand/left/input/joystick", "mode": "joystick", "inputs": { "position": { "output": "/actions/avatar/in/stick_left" } } } ] },
             "/actions/menu": { "sources": [] }, "/actions/panel": { "sources": [] }, "/actions/walk": { "sources": [] }, "/actions/orbit": { "sources": [] },
             "/actions/orbit_block": { "sources": [] }, "/actions/grip": { "sources": [] }, "/actions/small_view": { "sources": [] } } }"#;
-        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, &ours).expect("the new set lacks")).unwrap();
+        let merged: serde_json::Value = serde_json::from_str(&merged_binding(saved, &ours, true).expect("the new set lacks")).unwrap();
         assert_eq!(merged["bindings"]["/actions/orbit_hold"]["sources"].as_array().map(Vec::len), Some(2));
         assert_eq!(merged["bindings"]["/actions/avatar"]["sources"].as_array().map(Vec::len), Some(1), "what was saved stays as it was");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1466,7 +1495,7 @@ mod tests {
             let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
             let value: serde_json::Value = serde_json::from_str(&text).unwrap();
             if let Some(bindings) = value.get("bindings") {
-                assert!(bindings.get("/actions/menu").is_some(), "every controller opens the menu");
+                assert!(bindings.get("/actions/menu").is_some(), "every controller has the menu's set");
             }
         }
         let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -1543,61 +1572,110 @@ mod tests {
             assert_eq!(bound.contains(*action), !optional, "{action}: a default binding on some controller, or said to be optional");
         }
         let optional = declared.iter().filter(|a| a["requirement"] == "optional").count();
-        assert_eq!(optional, 4, "only the space's holds and turns");
+        assert_eq!(optional, 6, "only the space's holds and turns, and what opens N4N0's menu: nothing does until the person binds it");
         for hand in ["left", "right"] {
             assert!(!bound.contains(&format!("/actions/space/in/drag_{hand}")) && !bound.contains(&format!("/actions/space/in/turn_{hand}")));
         }
         std::fs::remove_dir_all(dir).ok();
     }
 
-    /// Each controller's menu input as its SteamVR input profile describes it (`drivers/*/resources/input/*_profile.json`:
-    /// the Index, Touch, wand, Focus 3, Pico and Steam Frame ones read from SteamVR here; the WMR, HP Reverb G2 and
-    /// Cosmos ones as their drivers publish them): (its touch sensor, its click).
-    const PROFILES: [(&str, &str, bool, bool); 9] = [
-        ("knuckles", "trackpad", true, false),
-        ("oculus_touch", "thumbrest", true, false),
-        ("vive_controller", "trackpad", true, true),
-        ("holographic_controller", "trackpad", true, true),
-        ("hpmotioncontroller", "x", false, true),
-        ("vive_cosmos_controller", "x", false, true),
-        ("vive_focus3_controller", "x", true, true),
-        ("pico_controller", "x", true, true),
-        ("frame_controller", "view", true, true),
-    ];
+    /// Batch 1235: the touches that opened N4N0's menu unasked in Enzo's session of 2026-12-23 (his "Menu should be off" and "Wrong menu showing"
+    /// reports; each: the time from the first touch's end to the second's start, in ms).
+    const UNASKED: [u64; 8] = [45, 396, 135, 101, 194, 56, 147, 200];
 
+    /// Whether N4N0's menu opens under `binding` when each of `inputs` (its path and what it feels, "touch" or a press) is touched twice, `gap` ms apart.
+    fn opens(binding: &serde_json::Value, inputs: &[(String, &str)], gap: u64) -> bool {
+        let t0 = Instant::now();
+        binding["bindings"]["/actions/menu"]["sources"].as_array().into_iter().flatten().any(|source| {
+            inputs.iter().filter(|(path, _)| source["path"] == *path).any(|(_, felt)| {
+                let output = source["inputs"][felt]["output"].as_str().unwrap_or_default();
+                let mut taps = Taps::default();
+                match output {
+                    "/actions/menu/in/open" => true,
+                    "/actions/menu/in/open_tap" | "/actions/menu/in/open_two_taps" => (0..1000u64)
+                        .any(|ms| taps.step(ms < 100 || (100 + gap..200 + gap).contains(&ms), t0 + Duration::from_millis(ms), None)),
+                    _ => false,
+                }
+            })
+        })
+    }
+
+    /// With the bindings N4N0 ships, nothing on any controller opens its menu: no touch, press, hold or double press of either hand.
     #[test]
-    fn every_controller_opens_the_menu_without_clicking_a_stick() {
-        let dir = std::env::temp_dir().join(format!("orbiters-actions-menu-{}", std::process::id()));
-        write_manifest(&dir).unwrap();
-        assert_eq!(MENU_OPEN.map(|(c, _, _)| c), CONTROLLERS.map(|(c, _, _)| c));
-        for ((controller, input, how), (profile, component, touch, click)) in MENU_OPEN.into_iter().zip(PROFILES) {
-            assert_eq!((controller, input), (profile, component));
-            let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();
-            let opens: Vec<&serde_json::Value> = value["bindings"]["/actions/menu"]["sources"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|s| s.to_string().contains("/actions/menu/in/open"))
+    fn nothing_on_a_controller_opens_the_menu_by_default() {
+        for (controller, input, mode) in CONTROLLERS {
+            let text = bindings(controller, input, mode);
+            let binding: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let felt: Vec<(String, &str)> = ["left", "right"].iter()
+                .flat_map(|hand| ["thumbrest", "trackpad", "x", "y", "a", "b", "joystick", "thumbstick", "trigger", "grip", "view", "application_menu"].map(|i| format!("/user/hand/{hand}/input/{i}")))
+                .flat_map(|path| ["touch", "click", "double", "long", "held"].map(|felt| (path.clone(), felt)))
                 .collect();
-            assert_eq!(opens.len(), 1, "{controller}: one way to open the menu");
-            let source = opens[0];
-            let path = source["path"].as_str().unwrap();
-            assert_eq!(path, format!("/user/hand/left/input/{input}"), "{controller}");
-            assert!(!path.ends_with("joystick") && !path.ends_with("thumbstick"), "{controller}: never a stick's click");
-            assert_eq!(source["mode"], "button");
-            match how {
-                MenuOpen::Taps => {
-                    assert!(touch, "{controller}: {input} has a touch sensor");
-                    assert_eq!(source["inputs"]["touch"]["output"], "/actions/menu/in/open_tap");
-                }
-                MenuOpen::Double => {
-                    assert!(click, "{controller}: {input} has a click");
-                    assert_eq!(source["inputs"]["double"]["output"], "/actions/menu/in/open");
-                }
+            for gap in UNASKED {
+                assert!(!opens(&binding, &felt, gap), "{controller}: two touches {gap} ms apart, or a press, open the menu");
             }
-            assert!(value["description"].as_str().unwrap().contains(&format!("left {}", if input == "x" { "X button" } else { input })), "{controller}");
+            assert!(!text.contains("/actions/menu/in/open"), "{controller}: bound nowhere, whatever feels it");
+            assert!(!text.contains("N4N0's menu"), "{controller}: its description promises none");
         }
-        std::fs::remove_dir_all(dir).ok();
+        // Not missing to SteamVR's settings, which show what must be bound.
+        let manifest: serde_json::Value = serde_json::from_str(ACTIONS).unwrap();
+        for open in [OPEN_ACTION, TWO_TAPS_ACTION] {
+            let action = manifest["actions"].as_array().unwrap().iter().find(|a| a["name"] == open).unwrap();
+            assert_eq!(action["requirement"], "optional");
+        }
+    }
+
+    /// SteamVR's saved copies of the old defaults stop opening the menu, and get nothing in their place; what someone bound elsewhere, or in another way,
+    /// stays theirs.
+    #[test]
+    fn a_saved_copy_of_an_old_default_no_longer_opens_the_menu() {
+        let source = |path: &str, felt: &str, output: &str| serde_json::json!({ "path": path, "mode": "button", "inputs": { felt: { "output": output } } });
+        let trigger = || serde_json::json!({ "path": "/user/hand/left/input/trigger", "mode": "trigger", "inputs": { "click": { "output": "/actions/menu/in/press_left" } } });
+        let ours_of = |controller: &str| {
+            let (c, input, mode) = CONTROLLERS.into_iter().find(|(c, _, _)| *c == controller).unwrap();
+            bindings(c, input, mode)
+        };
+        let saved = |ours: &str, menu: serde_json::Value| {
+            let mut all: serde_json::Value = serde_json::from_str(ours).unwrap();
+            all["bindings"]["/actions/menu"]["sources"] = menu;
+            all.to_string()
+        };
+        let read = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+        let (thumb, left_x, right_a) = ("/user/hand/left/input/thumbrest", "/user/hand/left/input/x", "/user/hand/right/input/a");
+
+        // The taps, on the sensors they were on.
+        for (controller, path) in [("oculus_touch", thumb), ("knuckles", OLD_TAPS[1]), ("holographic_controller", OLD_TAPS[1])] {
+            let ours = ours_of(controller);
+            let copy = saved(&ours, serde_json::json!([source(path, "touch", OLD_TAP_ACTION), trigger()]));
+            assert!(opens(&read(&copy), &[(path.to_string(), "touch")], 100), "what it did");
+            let merged = merged_binding(&copy, &ours, true).expect("the old default goes");
+            assert!(!merged.contains("/actions/menu/in/open"), "{controller}: and nothing comes in its place");
+            assert!(merged.contains("/actions/menu/in/press_left"), "the rest stays");
+            assert_eq!(merged_binding(&merged, &ours, true), None, "nothing more to do");
+        }
+        // The double presses, on the inputs they were on for that controller.
+        for (controller, inputs) in OLD_OPENERS {
+            let ours = ours_of(controller);
+            for input in inputs {
+                let copy = saved(&ours, serde_json::json!([source(&format!("/user/hand/left/input/{input}"), "double", OPEN_ACTION), trigger()]));
+                let merged = merged_binding(&copy, &ours, true).expect("the old default goes");
+                assert!(!merged.contains("/actions/menu/in/open") && merged.contains("/actions/menu/in/press_left"), "{controller} {input}");
+                assert_eq!(merged_binding(&copy, &ours, false), None, "{controller} {input}: bound again after that, it is chosen");
+            }
+        }
+
+        // What a person chose stays: another input, another hand, another way to press, one of their own timing.
+        let ours = ours_of("oculus_touch");
+        let mut timed = source("/user/hand/left/input/joystick", "double", OPEN_ACTION);
+        timed["parameters"] = serde_json::json!({ "double_tap_timing": "0.2" });
+        for theirs in [source(left_x, "double", OPEN_ACTION), source("/user/hand/right/input/joystick", "double", OPEN_ACTION), source("/user/hand/left/input/joystick", "long", OPEN_ACTION),
+            source(thumb, "touch", TWO_TAPS_ACTION), timed] {
+            assert_eq!(merged_binding(&saved(&ours, serde_json::json!([theirs, trigger()])), &ours, true), None, "{theirs}");
+        }
+        let merged = merged_binding(&saved(&ours, serde_json::json!([source(right_a, "touch", OLD_TAP_ACTION)])), &ours, true).unwrap();
+        assert!(opens(&read(&merged), &[(right_a.to_string(), "touch")], 100) && !merged.contains("open_tap\""), "taps bound elsewhere were chosen: they go on");
+        let both = saved(&ours, serde_json::json!([source(thumb, "touch", OLD_TAP_ACTION), source("/user/hand/right/input/b", "long", OPEN_ACTION)]));
+        let merged = read(&merged_binding(&both, &ours, true).unwrap());
+        assert_eq!(merged["bindings"]["/actions/menu"]["sources"].as_array().unwrap().len(), 1, "their own way to open it stays the only one");
     }
 
     #[test]
@@ -1613,9 +1691,6 @@ mod tests {
     fn frame_uses_public_buttons_and_follows_the_touch_remap_on_both_hands() {
         let binding: serde_json::Value = serde_json::from_str(&bindings("frame_controller", "thumbstick", "joystick")).unwrap();
         let sets = &binding["bindings"];
-        let open = &sets["/actions/menu"]["sources"][0];
-        assert_eq!(open["path"], "/user/hand/left/input/view");
-        assert_eq!(open["inputs"]["double"]["output"], "/actions/menu/in/open");
         let follows = sets["/actions/orbit"]["sources"].as_array().unwrap();
         for (hand, buttons) in [("left", ["dpad_left", "dpad_up", "dpad_right"]), ("right", ["x", "y", "b"])] {
             for button in buttons {
@@ -1676,7 +1751,7 @@ mod tests {
     }
 
     /// Batch 1228, a user: "holding down the button for the action wheel, then clicking the same button regularly to exit it will pull up the
-    /// floating orbiters menu". On Touch controllers the default opener is two taps of the left thumbrest, beside Y (VRChat's left menu button):
+    /// floating orbiters menu". On Touch controllers the default opener then was two taps of the left thumbrest, beside Y (VRChat's left menu button):
     /// the thumb lands on the thumbrest after the hold, leaves it for Y, and lands again: two taps to the old rule.
     #[test]
     fn a_thumb_going_to_the_menu_button_and_back_opens_nothing() {

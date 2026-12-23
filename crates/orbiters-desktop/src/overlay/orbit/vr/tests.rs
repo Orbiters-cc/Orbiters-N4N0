@@ -988,6 +988,98 @@ fn the_main_menu_in_vrchats_log_takes_the_quick_menus_parts_away() {
     assert_eq!(b.step([false, false], at(t0, 3100)), Open::QuickMenu(1));
 }
 
+/// Two of the owner's reports of 2026-12-23, one after the other (batch 1235). The Quick Menu, a click on its Avatars: VRChat's Main Menu came up on a
+/// page its log does not name, and the Quick Menu's parts stayed over it for 13 s, until the person said "Menu should be off". Then a short press closed
+/// that Main Menu, was taken as opening the Quick Menu, and its parts stood over nothing for 14 s ("Quick menu should be on"). The lines are VRChat's own,
+/// with their seconds; the presses are as read.
+#[test]
+fn the_main_menu_on_avatars_takes_the_parts_away_and_the_press_that_closes_it_opens_nothing() {
+    const HELD: &str = "Debug      -  [VRCVrIkController] [IK Debug Log] Immobile status changed to:";
+    let t0 = Instant::now();
+    let mut world = orbiters_core::vrchat_log::WorldState::default();
+    let mut still = |line: String| {
+        if let Some(event) = orbiters_core::vrchat_log::parse_line(&line) {
+            world.apply(&event);
+        }
+        world.held_still.still
+    };
+    let mut b = fresh(t0);
+    // 48:25: the Quick Menu. 49:12: the click on Avatars, and the line, read a second after its own second.
+    assert_eq!(run(&mut b, t0, &[(0, 100, 230)], 400), Open::QuickMenu(0));
+    b.vrchat_got_a_click(at(t0, 47_400));
+    let held = still(format!("2026.12.23 12:49:12 {HELD} True"));
+    assert!(b.held_still_said(held, at(t0, 48_000), false));
+    assert_eq!(b.open(), Open::Closed, "the Main Menu is what shows, whatever its page");
+    // 49:40: a short press closes it. VRChat opens nothing.
+    assert_eq!(run_span(&mut b, t0, &[(0, 76_000, 76_120)], 75_000, 76_400), Open::Closed, "it closed the Main Menu");
+    let held = still(format!("2026.12.23 12:49:40 {HELD} False"));
+    b.held_still_said(held, at(t0, 77_000), false);
+    // The next one does.
+    assert_eq!(run_span(&mut b, t0, &[(0, 97_000, 97_120)], 96_000, 97_400), Open::QuickMenu(0));
+}
+
+/// VRChat holds the player still for more than its Main Menu (batch 1235: its camera flying, for a quarter of an hour in the owner's logs, and what a
+/// world does): with nothing seen that opens the Main Menu, the Quick Menu's parts stay.
+#[test]
+fn a_player_held_still_with_no_click_on_the_quick_menu_takes_nothing_away() {
+    let t0 = Instant::now();
+    let mut b = fresh(t0);
+    assert_eq!(run(&mut b, t0, &[(0, 100, 230)], 400), Open::QuickMenu(0));
+    assert!(!b.held_still_said(true, at(t0, 6000), false), "nothing pressed");
+    assert_eq!(b.open(), Open::QuickMenu(0));
+    b.held_still_said(false, at(t0, 8000), false);
+    b.vrchat_got_a_click(at(t0, 9000));
+    assert!(!b.held_still_said(true, at(t0, 12_000), false), "a click two seconds before");
+    assert_eq!((b.open(), b.main_menu()), (Open::QuickMenu(0), false));
+    // A page its log names is VRChat's word, and it stays through the pages it does not name.
+    assert!(b.held_still_said(true, at(t0, 14_000), true));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true));
+    b.held_still_said(false, at(t0, 20_000), false);
+    assert!(!b.main_menu());
+}
+
+/// The click may come in the very second of the press that opened the Quick Menu: the line's second cannot say which was last, the click can.
+#[test]
+fn a_click_after_the_press_makes_the_line_of_that_second_newer_than_the_press() {
+    let t0 = Instant::now();
+    let mut b = fresh(t0);
+    assert_eq!(run(&mut b, t0, &[(0, 200, 300)], 500), Open::QuickMenu(0));
+    b.vrchat_got_a_click(at(t0, 700));
+    assert!(b.held_still_said(true, at(t0, 1000), false));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true));
+    // A press after the click is the newer: it closed the Main Menu, and what it opened next stands.
+    let mut b = fresh(t0);
+    run(&mut b, t0, &[(0, 200, 300)], 500);
+    b.vrchat_got_a_click(at(t0, 600));
+    run_span(&mut b, t0, &[(0, 700, 760)], 511, 900);
+    assert!(!b.held_still_said(true, at(t0, 1000), false));
+}
+
+/// The click that opens the Main Menu in the very second of the press that opened the Quick Menu: the line's second cannot say which came last, so it is
+/// passed over then; with nothing pressed since, and the log not taking it back, it stands.
+#[test]
+fn a_main_menu_its_log_still_says_is_up_is_believed_once_no_press_is_newer() {
+    let t0 = Instant::now();
+    let mut b = fresh(t0);
+    assert_eq!(run(&mut b, t0, &[(0, 100, 200)], 900), Open::QuickMenu(0));
+    b.main_menu_said(true, at(t0, 1000));
+    assert_eq!(b.open(), Open::QuickMenu(0), "the press may be the newer");
+    for ms in (1100..2500).step_by(100) {
+        b.main_menu_still(true, at(t0, ms));
+        assert_eq!(b.open(), Open::QuickMenu(0), "{ms}");
+    }
+    b.main_menu_still(true, at(t0, 2700));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true));
+    // Said once: nothing is written down again each turn.
+    let kept = b.journal.len();
+    b.main_menu_still(true, at(t0, 2800));
+    assert_eq!(b.journal.len(), kept);
+    // A press closes it; what the log said before that press is not believed again before it had the time to say otherwise.
+    assert_eq!(run_span(&mut b, t0, &[(0, 5000, 5100), (0, 5600, 5700)], 4900, 5800), Open::QuickMenu(0));
+    b.main_menu_still(true, at(t0, 6500));
+    assert_eq!(b.open(), Open::QuickMenu(0));
+}
+
 /// A click on VRChat's Quick Menu's panel at `ms` (hand 1 pointing at hand 0's menu unless said).
 fn click(b: &mut MenuButtons, t0: Instant, ms: u64) {
     b.quick_menu_activated(at(t0, ms), 0);
@@ -1475,6 +1567,21 @@ fn menu_should_be_off_closes_ours_and_takes_vrchats_state_anew() {
     b.person_said_off(false);
     assert_eq!(b.step([false, false], at(t0, 1200)), Open::Closed);
     assert_eq!(run(&mut b, t0, &[(1, 1400, 1500)], 1600), Open::QuickMenu(1));
+}
+
+/// Batch 1235: N4N0's own menu, up unasked, goes at the press of either button, as VRChat's menus are left as they were taken; the two "should be on" leave it.
+#[test]
+fn a_feedback_button_puts_n4n0_s_own_menu_away() {
+    use crate::mismatch::Kind;
+    use crate::overlay::orbit::standalone::{Ask, Standalone};
+    let head = crate::overlay::floating::space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+    for (kind, goes) in [(Kind::MenuShouldBeOff, true), (Kind::WrongMenu, true), (Kind::WheelShouldBeOn, false), (Kind::QuickMenuShouldBeOn, false)] {
+        let mut own = Standalone::default();
+        assert!(!own_menu_said_off(kind, &mut own), "{kind:?}: not up, nothing of it to close");
+        assert!(own.ask(Ask::Toggle, &head));
+        assert_eq!(own_menu_said_off(kind, &mut own), goes, "{kind:?}");
+        assert_eq!(own.is_open(), !goes, "{kind:?}");
+    }
 }
 
 /// Batch 1130 L, item 3: "Wrong menu showing" shows the other of the two menus' parts on the same hand, and the next presses go on from there as VRChat's do;

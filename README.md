@@ -111,8 +111,8 @@ to its assistant, which runs on Orbiters and has a free daily quota. It answers 
 itself, and can take a picture, set a friend alert, put back a saved avatar state or keep your GoGoLoco pose when you
 change avatar. The N4N0 page can turn the assistant off and keep the rest.
 
-**N4N0's menu** opens in VR from two quick taps on the left thumbrest (a SteamVR binding you can change), from a
-button on your wrist, or from the wake word. It holds fast walk, YouTube, a 3D picture with a timer, the music that
+**N4N0's menu** opens in VR from a button on your wrist, from the wake word, or from a controller button you choose
+in SteamVR's bindings for Orbiters (none by default). It holds fast walk, YouTube, a 3D picture with a timer, the music that
 plays, saved avatar states, tracking, previous instances and the QR code scanner.
 
 ### In VR

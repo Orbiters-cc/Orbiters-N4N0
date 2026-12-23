@@ -157,6 +157,14 @@ pub(super) const LOG_SLACK: Duration = Duration::from_millis(150);
 /// (VRChat respawns in the frame of the click, or a few frames after).
 pub const CLICK_TO_LINE: Duration = Duration::from_millis(100);
 
+/// From a click on VRChat's Quick Menu to the line that says it holds the player still for the Main Menu that click opened: the same second in the one
+/// report that has both (batch 1235); the rest is room for a slow frame at the 17 to 38 frames a second he plays at.
+pub(super) const CLICK_TO_HELD: Duration = Duration::from_millis(500);
+
+/// This long after the last press, what VRChat's log says of its Main Menu is from after that press: its lines say whole seconds, and the log is read
+/// about once a second.
+pub(super) const LOG_SETTLED: Duration = Duration::from_millis(2500);
+
 /// One frame of VRChat's at the emulated headset's 72 Hz, where it was measured: two presses that begin within it are one to VRChat.
 pub const FRAME_72: Duration = Duration::from_micros(13_889);
 
@@ -210,6 +218,10 @@ pub struct MenuButtons {
     pub(super) last_turn: Option<Instant>,
     /// Clicks VRChat got with its laser on its Quick Menu's panel, as it would lie on that hand, in order ([`MenuButtons::quick_menu_activated`]).
     pub(super) activations: Vec<(Instant, usize)>,
+    /// The last click VRChat got with its Quick Menu taken as open, wherever on it ([`MenuButtons::vrchat_got_a_click`]).
+    pub(super) clicked: Option<Instant>,
+    /// VRChat holds the player still for its Main Menu: from the line that says so to the one that lets go ([`MenuButtons::held_still_said`]).
+    pub(super) held_for_menu: bool,
 }
 
 impl Default for MenuButtons {
@@ -235,6 +247,8 @@ impl Default for MenuButtons {
             base: None,
             last_turn: None,
             activations: Vec::new(),
+            clicked: None,
+            held_for_menu: false,
         }
     }
 }
@@ -369,9 +383,10 @@ impl MenuButtons {
     }
 
     /// A look at the eye's picture for the wheel on `hand`, asked at `at`, answered `found` ([`WheelCheck::gone`]): the wheel is taken as gone only
-    /// when a look able to see it says so, and never over what the person said with a feedback button. True when it was taken as gone.
+    /// when a look able to see it says so, also when the person said it was up with a feedback button (batch 1235: a ring put there by "Wrong menu
+    /// showing" stayed over nothing for two and a half minutes; a look may always take ours away). True when it was taken as gone.
     pub(in crate::overlay::orbit) fn wheel_looked(&mut self, check: &mut crate::overlay::orbit::qm_buttons::WheelCheck, hand: usize, now: Instant, at: Instant, found: Option<bool>) -> bool {
-        let gone = check.gone(now, at, found) && !self.said_by_person;
+        let gone = check.gone(now, at, found);
         if gone {
             self.wheel_gone(hand);
         }
@@ -407,6 +422,56 @@ impl MenuButtons {
     /// last tap had opened). Gone, nothing of it is left to close: the next short press opens the Quick Menu.
     pub fn main_menu_said(&mut self, up: bool, until: Instant) {
         self.record(self.said_at(), Event::MainMenuSaid(up, until));
+    }
+
+    /// VRChat's log says it holds the player still (`still`), in the second ending at `until`, by something other than its camera flying: its Main Menu,
+    /// when what opens it was just seen. That is a click VRChat got with its Quick Menu up, before the line and at most [`CLICK_TO_HELD`] before its
+    /// second; a second tap; a page its log names; or the person saying nothing of ours should show. With none of those it may be a world's doing, and
+    /// nothing is decided. Let go, that Main Menu closed. (Batch 1235: opened from the Quick Menu on Avatars, a page the log does not name, ours stayed over
+    /// it for 13 s; and the press that closed it was taken as opening the Quick Menu, whose parts stood over nothing for 14 s.)
+    ///
+    /// Says whether its Main Menu is up by this.
+    pub fn held_still_said(&mut self, still: bool, until: Instant, named: bool) -> bool {
+        if !still {
+            if std::mem::take(&mut self.held_for_menu) && !named {
+                self.main_menu_said(false, until);
+            }
+            return false;
+        }
+        let from = until.checked_sub(Duration::from_secs(1)).unwrap_or(until);
+        let click = self.clicked.filter(|&c| c + CLICK_TO_HELD >= from && c <= until + LOG_SLACK && self.began.is_none_or(|began| began <= c));
+        self.held_for_menu = named || click.is_some() || self.main_menu();
+        if self.held_for_menu {
+            // A click after the last press: the line is of that click, and newer than the press, in whatever second.
+            self.main_menu_said(true, click.map_or(until, |c| until.max(c + Duration::from_secs(1))));
+        }
+        self.held_for_menu
+    }
+
+    /// Whether VRChat holds the player still for its Main Menu, as last taken.
+    pub fn held_for_menu(&self) -> bool {
+        self.held_for_menu
+    }
+
+    /// VRChat holds the player still by something other than its camera, and its Main Menu is known to be up: by a page its log names, or by the person
+    /// saying that the Quick Menu's parts do not belong there.
+    pub fn held_still_by_word(&mut self) {
+        self.held_for_menu = true;
+    }
+
+    /// VRChat got a click at `at` with its Quick Menu taken as open: one of its buttons may have opened its Main Menu.
+    pub fn vrchat_got_a_click(&mut self, at: Instant) {
+        self.clicked = Some(at);
+    }
+
+    /// What VRChat's log has said of its Main Menu and has not taken back (`up`), each turn: its word at the moment it came may have been passed over
+    /// for a press in the same second, and with nothing pressed for [`LOG_SETTLED`] it is newer than all that was pressed. Up, the Quick Menu is not
+    /// what shows, and the next short press closes it and opens nothing.
+    pub fn main_menu_still(&mut self, up: bool, now: Instant) {
+        let settled = self.began.is_none_or(|began| now.saturating_duration_since(began) >= LOG_SETTLED);
+        if up && settled && self.main_menu != Some(MainMenu::Confirmed) && !self.pressing() && !matches!(self.open, Open::Wheel(_)) {
+            self.record(self.said_at(), Event::MainMenuSaid(true, now + Duration::from_secs(1)));
+        }
     }
 
     /// A native Quick Menu and any dialog on it are still in the game when
@@ -611,7 +676,7 @@ impl MenuButtons {
                 }
             }
             Event::WheelGone(hand) => {
-                if self.open == Open::Wheel(hand) && !self.said_by_person {
+                if self.open == Open::Wheel(hand) {
                     self.close_wheel(hand);
                     self.why = "VRChat's wheel went away in the eye picture"; // i18n: not shown (diagnostics)
                 }

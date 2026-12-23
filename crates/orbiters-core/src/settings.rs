@@ -480,7 +480,7 @@ pub enum CoverageOverlay {
     RightHand,
 }
 
-/// Where N4N0's own menu shows, the one opened by its dedicated button or the watch. It has nothing to do with the panels around VRChat's menus ([`OrbitSettings::wheel`],
+/// Where N4N0's own menu shows, the one opened by the watch or a button the person binds. It has nothing to do with the panels around VRChat's menus ([`OrbitSettings::wheel`],
 /// [`OrbitSettings::quick_menu`]), which go on or off whatever this says (Enzo, 2026-11-07: "completely independent").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1080,8 +1080,8 @@ impl N4n0Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MenuSettings {
-    /// The SteamVR controller binding "Open N4N0's menu" (by default two quick taps on the left thumbrest or trackpad,
-    /// or a double press of X on controllers with neither; changed in SteamVR's controller settings for Orbiters).
+    /// The SteamVR controller binding "Open N4N0's menu" (bound to nothing by default: a button is chosen in SteamVR's
+    /// controller settings for Orbiters).
     pub button: bool,
     /// Saying the wake word on its own ("Nano!", N4N0 said aloud) while the wake word is on.
     pub wake_word: bool,

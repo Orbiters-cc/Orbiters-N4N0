@@ -216,9 +216,13 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             TalkNow::Listening(_) if facts.talk_auto => (tr("Listening").into(), tr("It stops by itself when you do.").into()),
             TalkNow::Listening(_) => (tr("Listening").into(), tr("Press when you are done.").into()),
             TalkNow::Waiting => (tr("Listening for you").into(), tr("Just talk. Press to talk with the button instead.").into()),
+            TalkNow::GettingReady(why) => (tr("Getting ready").into(), tr(why).into()),
+            TalkNow::Silent => (tr("N4N0 hears nothing").into(), tr!("From {microphone}. Speak, or choose another.", microphone = facts.talk_mic)),
+            TalkNow::Unheard => (tr("Nothing was heard").into(), tr("Press to talk again, or choose another microphone.").into()),
             TalkNow::SignIn => (tr("Sign in to Orbiters").into(), tr("Your browser opens on your computer.").into()),
             TalkNow::Failed => (tr("Try again").into(), tr("The microphone stopped: press to listen again.").into()),
             TalkNow::AssistantOff => (tr("Turn the assistant on").into(), tr("N4N0 listens and answers again.").into()),
+            TalkNow::Loading => (tr("Heard you").into(), tr("Its speech recognition is loading: your words are kept.").into()),
             _ => (tr("Talk to N4N0").into(), tr("Press, speak, and press again.").into()),
         },
         Action::NewConversation => (tr("New conversation").into(), tr("N4N0 starts over.").into()),
@@ -343,6 +347,16 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::RecordView if facts.desktop => (tr("Record 1st person video").into(), tr("What you see in VRChat, as a video. Press again to stop.").into()),
         Action::RecordView => (tr("Record 1st person video").into(), tr("What you see in the headset, as a video. Press again to stop.").into()),
+        Action::Problem
+        | Action::ProblemWhat(_)
+        | Action::ProblemField
+        | Action::ProblemMic
+        | Action::ProblemPicture
+        | Action::ProblemSend
+        | Action::ProblemAgain
+        | Action::ProblemType(_)
+        | Action::ProblemBackspace
+        | Action::ProblemKeysAway => return problem_sheet::caption(action, facts),
         Action::FreeSpace
         | Action::FreeSpaceTab(_)
         | Action::FreeSpaceSelectAll
@@ -364,7 +378,16 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::ShareOpened => (tr("Share").into(), tr("Choose friends who see this 3D picture.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
         Action::Back => (tr("Back").into(), tr("To the last screen.").into()),
-        Action::MicDefault(_) => (tr("Your microphones").into(), tr("Press one to make it Windows' default.").into()),
+        Action::MicFor(_) => (tr("Your microphones").into(), tr("What the one you press is for.").into()),
+        Action::MicPick(_) => (tr("Your microphones").into(), match facts.mic_use {
+            MicUse::N4n0 => tr("Press the one N4N0 listens to.").into(),
+            MicUse::Recordings => tr("Press the one your recordings use.").into(),
+            MicUse::Windows => tr("Press one to make it Windows' default.").into(),
+        }),
+        Action::TalkMic => match &facts.talk_hears {
+            Some((_, name)) => (tr!("Use {microphone}", microphone = name), tr("Sound comes in there. N4N0 listens to it from now on.").into()),
+            None => (tr("Choose a microphone").into(), tr("Every one, and how much each hears.").into()),
+        },
         Action::PlayingLink(Target::DropPlaying) if facts.can_drop_playing => (tr("Drop link").into(), DropWhy::Can.says().into()),
         // Not known yet: as it is, saying what it waits for (batch 1129 D).
         Action::PlayingLink(Target::DropPlaying) if facts.drop_why == DropWhy::NoAvatarYet => (tr("Drop link").into(), DropWhy::NoAvatarYet.says().into()),

@@ -123,7 +123,7 @@ mod optimized_tests {
     use super::*;
 
     #[test]
-    fn optimized_mode_snaps_springs_and_simplifies_squircles() {
+    fn optimized_mode_moves_and_is_shaped_as_normal() {
         let ctx = egui::Context::default();
         // Normal mode: spring moves gradually from initial value toward target.
         with_optimized(false, || {
@@ -140,24 +140,30 @@ mod optimized_tests {
             assert!(value < 1.0, "Normal mode animates smoothly: {value}");
         });
 
-        // Optimized mode: spring snaps immediately to target and clock returns 0 without repainting.
+        // Optimized (batch 1235, as smooth and as sharp as Normal): springs move, corners are squircles; no shadow, no looping decoration, and
+        // what is in progress still turns.
         with_optimized(true, || {
             let mut value = 0.0;
-            let mut clk = -1.0;
+            let mut clk = [-1.0; 2];
+            ctx.run_ui(egui::RawInput { time: Some(0.016), ..Default::default() }, |ui| {
+                anim::set_live(ui.ctx(), true);
+                anim::spring(ui.ctx(), egui::Id::unique("opt-test-spring-fast"), [0.0], anim::Spring::SNAPPY);
+                anim::working(ui.ctx());
+            }).textures_delta.clear();
             let mut out = ctx.run_ui(egui::RawInput { time: Some(0.032), ..Default::default() }, |ui| {
                 anim::set_live(ui.ctx(), true);
-                assert!(!anim::is_live(ui.ctx()));
+                assert!(anim::is_live(ui.ctx()));
                 value = anim::spring(ui.ctx(), egui::Id::unique("opt-test-spring-fast"), [1.0], anim::Spring::SNAPPY)[0];
-                clk = anim::clock(ui.ctx(), 60.0);
+                clk = [anim::clock(ui.ctx(), 60.0), anim::working(ui.ctx())];
                 let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(120.0, 60.0));
                 paint::fill_squircle(ui.painter(), rect, 16.0, egui::Color32::WHITE);
                 paint::shadow(ui.painter(), rect, 16.0, egui::Vec2::ZERO, 8.0, 0.0, egui::Color32::BLACK);
             });
             out.textures_delta.clear();
-            assert_eq!(value, 1.0, "Optimized mode snaps springs instantly");
-            assert_eq!(clk, 0.0, "Optimized mode freezes animated clock");
-            assert!(out.shapes.len() == 1, "Optimized mode emits 1 simple rect and no shadow: {}", out.shapes.len());
-            assert!(matches!(out.shapes[0].shape, egui::Shape::Rect(_)), "Optimized squircle uses fast Rect shape");
+            assert!(value > 0.0 && value < 1.0, "Optimized animates as Normal: {value}");
+            assert!(clk[0] == 0.0 && clk[1] > 0.0, "decorations stand, work in progress turns: {clk:?}");
+            assert!(out.shapes.len() == 1, "one squircle and no shadow: {}", out.shapes.len());
+            assert!(matches!(out.shapes[0].shape, egui::Shape::Mesh(_)), "Normal's squircle");
         });
     }
 }

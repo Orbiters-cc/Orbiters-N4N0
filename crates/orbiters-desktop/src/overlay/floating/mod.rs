@@ -563,8 +563,9 @@ impl Floating {
                 s.place(cx.overlay, false, None, 0.0, live);
             }
         }
-        // The mismatch strip: a report, nothing else; its X closes it for this VRChat session (it goes next turn).
-        match outcome.strip_press.and_then(strip::hit_at) {
+        // The mismatch strip: a report, nothing else; its X closes it for this VRChat session (it goes next turn), its arrow folds it and its handle unfolds it.
+        let folded = crate::mismatch::folded(&cx.snap.settings);
+        match outcome.strip_press.and_then(|uv| strip::hit_at(uv, folded)) {
             Some(strip::Hit::Row(kind)) => {
                 clicked = true;
                 turn.mismatch = Some(kind);
@@ -575,6 +576,10 @@ impl Floating {
             Some(strip::Hit::Close) => {
                 clicked = true;
                 crate::mismatch::close(cx.snap.vrchat.pid);
+            }
+            Some(strip::Hit::Fold) => {
+                clicked = true;
+                cx.backend.patch_settings(crate::mismatch::fold(!folded));
             }
             None => {}
         }
@@ -761,7 +766,7 @@ impl Floating {
             }
         }
         if let Some(s) = self.strip.as_mut() {
-            s.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.strip_hover.and_then(strip::hit_at), now);
+            s.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.strip_hover.and_then(|uv| strip::hit_at(uv, crate::mismatch::folded(&cx.snap.settings))), crate::mismatch::folded(&cx.snap.settings), now);
         }
         if let (Some(p), Some(offer)) = (self.prompt.as_mut(), offer) {
             p.paint(cx.overlay, cx.presenter, &mut self.shared, prompt::Face::Talk, outcome.prompt_hover, offer.left(now_ms));

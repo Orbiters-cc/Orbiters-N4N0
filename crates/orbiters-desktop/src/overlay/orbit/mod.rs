@@ -165,6 +165,7 @@ mod sheets;
 mod sync;
 mod actions;
 mod erase;
+mod problem;
 mod paint;
 
 /// What the sheet's page is drawn on: its canvas, and what draws there, as their textures are that canvas's own. Made anew when the window's size changes the canvas's.
@@ -406,6 +407,8 @@ pub struct Panels {
     avatars: crate::public_avatars::Gallery,
     avatar_pictures: Option<crate::worlds::Pictures>,
     avatars_typing: bool,
+    /// "Report a problem" as it is being written.
+    problem: problem::Draft,
     avatar_favorites_asked: Option<(String, Instant)>,
     avatar_favorite_page: Option<(String, usize)>,
     avatar_favorite_said: u64,
@@ -457,6 +460,11 @@ pub struct Panels {
     /// The page of microphones: what reads them while it shows, and the one asked to be Windows' default until Windows says so.
     mic_meters: Option<crate::audio_devices::Meters>,
     mic_asked: Option<String>,
+    /// N4N0 hears nothing from its microphone: since when, how often each other one was heard, and the one offered
+    /// ([`Self::follow_unheard`]).
+    unheard_since: Option<Instant>,
+    sound_on: std::collections::HashMap<String, u32>,
+    talk_hears: Option<(String, String)>,
     /// The Instances sheet's worlds' pictures so far.
     visit_pictures: HashMap<String, egui::TextureId>,
     /// The last outcome of a world's star already said (batch 1129 D): a newer one is said on the Instances sheet.
@@ -746,6 +754,7 @@ impl Panels {
             avatars: crate::public_avatars::Gallery::default(),
             avatar_pictures: None,
             avatars_typing: false,
+            problem: Default::default(),
             avatar_favorites_asked: None,
             avatar_favorite_page: None,
             avatar_favorite_said: 0,
@@ -822,6 +831,9 @@ impl Panels {
             stick_paged: None,
             mic_meters: None,
             mic_asked: None,
+            unheard_since: None,
+            sound_on: Default::default(),
+            talk_hears: None,
             visit_pictures: HashMap::new(),
             favorite_said: None,
             favorite_choice: None,
@@ -941,6 +953,7 @@ impl Panels {
             Some(Sheet::Worlds) => self.stage.worlds.as_ref().is_some_and(|w| w.typing()),
             Some(Sheet::Social) => self.social.typing,
             Some(Sheet::PublicAvatars) => self.avatars_typing,
+            Some(Sheet::Problem) => self.problem.typing,
             _ => false,
         }
     }
@@ -1039,7 +1052,6 @@ impl Panels {
 
     /// The mouse points at the parts rather than at VRChat's wheel: the veil comes over the wheel. Nothing changes for what is not on the wheel.
     pub fn set_pointing(&mut self, pointing: bool, live: bool) {
-        let live = live && !ground::optimized();
         let show = pointing && !self.hidden && !self.peek;
         for panel in self.list.iter_mut().filter(|p| p.zone == Zone::WheelVeil) {
             if panel.shown != show {
@@ -1051,9 +1063,37 @@ impl Panels {
         }
     }
 
+    /// A microphone chosen on their page, for what the page chooses it for.
+    fn mic_pick(&mut self, which: Option<usize>) {
+        let facts = self.action_facts();
+        let (on, Some(id)) = (facts.mic_use, panels::mic_picked(&facts.mics, which)) else { return };
+        match on {
+            panels::MicUse::N4n0 => self.backend.patch_settings(serde_json::json!({ "n4n0": { "mic_device": id } })),
+            panels::MicUse::Recordings => self.backend.patch_settings(serde_json::json!({ "performance": { "mic_device": id } })),
+            panels::MicUse::Windows if id.is_empty() => {}
+            panels::MicUse::Windows => self.mic_default(id),
+        }
+    }
+
+    /// "N4N0 hears nothing": it listens to the microphone sound comes in on, at once, or every one shows to choose from.
+    fn talk_mic(&mut self, snap: &Snapshot) {
+        match self.action_facts().talk_hears.clone() {
+            Some((id, _)) => {
+                self.backend.patch_settings(serde_json::json!({ "n4n0": { "mic_device": id } }));
+                self.unheard_since = None;
+                if !snap.n4n0.listening {
+                    self.backend.n4n0(N4n0Command::AskRetry);
+                }
+            }
+            None => {
+                self.facts.mic_use = panels::MicUse::N4n0;
+                self.open_page(Target::Microphones, snap);
+            }
+        }
+    }
+
     /// A microphone made Windows' default, off this thread: it is COM, and may take a moment. It shows chosen at once, and Windows' next reading says if it took.
-    fn mic_default(&mut self, i: usize) {
-        let Some(id) = self.action_facts().mics.get(i).map(|m| m.id.clone()) else { return };
+    fn mic_default(&mut self, id: String) {
         self.mic_asked = Some(id.clone());
         if let Some(panel) = self.takeover.as_mut() {
             panel.dirty = true;
@@ -1069,8 +1109,7 @@ impl Panels {
     /// The page of microphones, each turn it shows: what they hear now.
     fn follow_mics(&mut self, snap: &Snapshot, seconds: f32) {
         if self.facts.sheet != Some(Sheet::Mics) {
-            // Nothing keeps them open with the page gone, and nothing they hear is kept.
-            self.mic_meters = None;
+            self.follow_unheard(snap);
             return;
         }
         let Some(meters) = self.mic_meters.as_ref() else { return };
@@ -1080,26 +1119,62 @@ impl Panels {
             self.mic_asked = None;
         }
         let chosen = self.mic_asked.clone().or_else(|| levels.default_id.clone());
+        // VRChat's: by the name its log gives, else Windows' default as it is.
+        let vrchat = snap.vrchat.world.microphone.as_deref().and_then(|name| levels.mics.iter().find(|m| m.endpoint.name == name)).map(|m| m.endpoint.id.clone()).or_else(|| levels.default_id.clone());
         let tiles: Vec<panels::MicTile> = levels
             .mics
             .iter()
             .map(|mic| {
                 let was = self.facts.mics.iter().find(|m| m.id == mic.endpoint.id).map_or(0.0, |m| m.level);
                 let level = mic.peak.map(|peak| crate::pages::mic_grid::settled(was, crate::pages::mic_grid::fill_of(peak), seconds));
-                panels::MicTile { id: mic.endpoint.id.clone(), name: mic.endpoint.name.clone(), level: level.unwrap_or(0.0), can_hear: level.is_some(), default: chosen.as_deref() == Some(mic.endpoint.id.as_str()) }
+                panels::MicTile { id: mic.endpoint.id.clone(), name: mic.endpoint.name.clone(), level: level.unwrap_or(0.0), can_hear: level.is_some(), opening: mic.opening, default: chosen.as_deref() == Some(mic.endpoint.id.as_str()), vrchat: vrchat.as_deref() == Some(mic.endpoint.id.as_str()) }
             })
             .collect();
-        let changed = tiles.len() != self.facts.mics.len() || tiles.iter().zip(&self.facts.mics).any(|(a, b)| a.default != b.default || (a.level - b.level).abs() > 0.01 || a.name != b.name);
+        let changed = levels.read != self.facts.mics_read
+            || tiles.len() != self.facts.mics.len()
+            || tiles.iter().zip(&self.facts.mics).any(|(a, b)| (a.level - b.level).abs() > 0.01 || (&a.id, &a.name, a.default, a.vrchat, a.opening, a.can_hear) != (&b.id, &b.name, b.default, b.vrchat, b.opening, b.can_hear));
         let voice = (snap.settings.performance.record_mic, snap.settings.performance.mic_device.clone(), snap.settings.n4n0.mic_device.clone());
-        let choices: Vec<(String, String)> = snap.mics.iter().map(|m| (m.id.clone(), m.name.clone())).collect();
-        let settings_changed = voice != (self.facts.voice_on, self.facts.voice_mic.clone(), self.facts.n4n0_mic.clone()) || choices != self.facts.mic_choices;
+        let settings_changed = voice != (self.facts.voice_on, self.facts.voice_mic.clone(), self.facts.n4n0_mic.clone());
         if changed || settings_changed {
             self.facts.mics = tiles;
+            self.facts.mics_read = levels.read;
             (self.facts.voice_on, self.facts.voice_mic, self.facts.n4n0_mic) = voice;
-            self.facts.mic_choices = choices;
             if let Some(panel) = self.takeover.as_mut() {
                 panel.dirty = true;
             }
+        }
+    }
+
+    /// While N4N0's conversation says that nothing is heard from its microphone, the others are listened to as well, for one sound
+    /// comes in on: offered in one press ([`panels::Facts::talk_hears`]). For a minute; nothing they hear is kept, only that one did.
+    fn follow_unheard(&mut self, snap: &Snapshot) {
+        const LOOKED_FOR: Duration = Duration::from_secs(60);
+        /// A peak a voice reaches, and how many readings of it make sure of one.
+        const HEARD: f32 = 0.03;
+        const SURE: u32 = 6;
+        let unheard = self.n4n0_open() && matches!(self.facts.talk, panels::TalkNow::Silent | panels::TalkNow::Unheard);
+        if !unheard {
+            // Nothing keeps them open with the page gone, and nothing they hear is kept.
+            (self.mic_meters, self.unheard_since, self.talk_hears) = (None, None, None);
+            self.sound_on.clear();
+            return;
+        }
+        if self.unheard_since.get_or_insert_with(Instant::now).elapsed() > LOOKED_FOR {
+            self.mic_meters = None;
+            return;
+        }
+        let meters = self.mic_meters.get_or_insert_with(crate::audio_devices::Meters::start);
+        meters.looked_at();
+        let levels = meters.levels();
+        for mic in &levels.mics {
+            if mic.peak.is_some_and(|peak| peak >= HEARD) && Some(&mic.endpoint.name) != snap.n4n0.voice.silent.as_ref() && !panels::loops_back(&mic.endpoint.name) {
+                *self.sound_on.entry(mic.endpoint.id.clone()).or_default() += 1;
+            }
+        }
+        // The one that hears most, kept once offered: a button does not change under the laser.
+        if self.talk_hears.as_ref().is_none_or(|(id, _)| !levels.mics.iter().any(|m| m.endpoint.id == *id)) {
+            let most = levels.mics.iter().filter_map(|m| Some((*self.sound_on.get(&m.endpoint.id)?, m))).filter(|(n, _)| *n >= SURE).max_by_key(|(n, _)| *n);
+            self.talk_hears = most.map(|(_, m)| (m.endpoint.id.clone(), m.endpoint.name.clone()));
         }
     }
 
@@ -1225,14 +1300,10 @@ impl Panels {
         self.hidden
     }
 
-    /// Effective pixel density for panel canvases and the stage: halves VR supersampling (`2.0 -> 1.0`,
-    /// 4× fewer pixels) in Optimized mode while keeping desktop windows at 1:1 native screen size (`1.0`).
+    /// Pixel density of the panels' canvases and the stage, the same in every mode: text drawn for half of it was blurred in a headset
+    /// (batch 1235, what Optimized did until then).
     pub(super) fn effective_sharp(&self) -> f32 {
-        if ground::optimized() && self.sharp > 1.0 {
-            (self.sharp * 0.5).max(1.0)
-        } else {
-            self.sharp
-        }
+        self.sharp
     }
 
     /// Keeps a part that leaves the menu, for the next opening. One for a zone: the platform has one overlay or window for a zone, which holds the picture of the part last
@@ -1455,6 +1526,7 @@ impl Panels {
             self.menu_typing = false;
             self.avatars_typing = false;
             self.social.typing = false;
+            self.problem.leave();
         }
         if self.some_went || !self.rested.is_empty() {
             self.let_go(Instant::now());
@@ -1473,7 +1545,7 @@ impl Panels {
                 p.rect = panels::quit_expand::grown(p.rect, p.unit, snap.virtual_desktop_active);
             }
         }
-        let live = !snap.settings.reduce_motion && !snap.settings.orbit.rendering.is_optimized();
+        let live = !snap.settings.reduce_motion;
         // OWNER DECISION, DO NOT REMOVE: the Quick Menu's side tiles (the wing, or the strip in that layout, its caption and Stop) STAY while a page is open, on either
         // hand, to see and to point at. Enzo asked for this repeatedly (2026-11-09; again 2026-11-13: "I asked multiple time to make the side tiles on the quick menu stay
         // even when a page is open"); 2026-11-11's F8 had them go and is overruled. They stand off the page (`vr::clear_of_sheet`), and pressing the open tool's tile
@@ -1973,7 +2045,7 @@ fn talk_log_rows(log: &[orbiters_n4n0_core::intents::LogEntry], now_ms: u64) -> 
 }
 
 fn talk_now(snap: &Snapshot) -> panels::TalkNow {
-    use orbiters_n4n0::status::VoiceReadiness;
+    use orbiters_n4n0::status::{Hearing, VoiceReadiness};
     let voice = &snap.n4n0.voice;
     // What stops it is said first, before a word (F23): the runtime checks the same before it opens the microphone.
     match voice.readiness {
@@ -1987,11 +2059,18 @@ fn talk_now(snap: &Snapshot) -> panels::TalkNow {
     }
     let level = (voice.level * 20.0).round() / 20.0;
     if snap.n4n0.listening {
-        // Hands-free and nobody talking yet: waiting for the person; else it hears them.
-        return if voice.automatic && !voice.speech { panels::TalkNow::Waiting } else { panels::TalkNow::Listening(level) };
+        return match voice.hearing() {
+            // Asked to listen is not listening yet (batch 1235).
+            Hearing::Starting => panels::TalkNow::GettingReady(STARTING_TO_HEAR),
+            Hearing::Opening => panels::TalkNow::GettingReady(OPENING_MICROPHONE),
+            Hearing::Silent => panels::TalkNow::Silent,
+            // Hands-free and nobody talking yet: waiting for the person; else it hears them.
+            Hearing::Open if voice.automatic && !voice.speech => panels::TalkNow::Waiting,
+            Hearing::Open => panels::TalkNow::Listening(level),
+        };
     }
     if voice.finalizing {
-        return panels::TalkNow::Finalizing;
+        return if voice.recognizer_loaded { panels::TalkNow::Finalizing } else { panels::TalkNow::Loading };
     }
     if snap.n4n0.thinking {
         return panels::TalkNow::Thinking;
@@ -2001,9 +2080,26 @@ fn talk_now(snap: &Snapshot) -> panels::TalkNow {
         if voice.output_playing || !snap.n4n0.confirmations.is_empty() {
             return panels::TalkNow::Paused;
         }
-        return panels::TalkNow::Waiting;
+        return panels::TalkNow::GettingReady(if voice.running { OPENING_MICROPHONE } else { STARTING_TO_HEAR });
+    }
+    if voice.silent.is_some() {
+        return panels::TalkNow::Unheard;
     }
     panels::TalkNow::Ready
+}
+
+/// What N4N0 waits for before it hears.
+pub(crate) const STARTING_TO_HEAR: &str = mark("Its hearing is starting");
+pub(crate) const OPENING_MICROPHONE: &str = mark("Opening the microphone");
+
+/// What N4N0 does while it is asked to listen, in a few words: never "Listening" before it hears.
+pub(crate) fn hearing_words(voice: &orbiters_n4n0::status::VoiceStatus) -> String {
+    use orbiters_n4n0::status::Hearing;
+    match voice.hearing() {
+        Hearing::Starting | Hearing::Opening => tr("Getting ready").to_string(),
+        Hearing::Silent => tr!("N4N0 hears nothing from {microphone}", microphone = voice.silent.as_deref().unwrap_or_default()),
+        Hearing::Open => tr("Listening").to_string(),
+    }
 }
 
 /// What must be said with no menu up: a 3D picture under way or waiting, or what stopped one. With VRChat's camera open on the desktop no menu can be.
@@ -2017,7 +2113,7 @@ fn away_words(snap: &Snapshot, note: &Option<(String, String)>, mode: Option<orb
     // N4N0 listening or thinking, at a glance (batch 1228 N3).
     if snap.settings.n4n0.enabled && snap.settings.n4n0.assistant {
         if snap.n4n0.listening {
-            return Some(("N4N0".to_string(), tr("Listening").to_string()));
+            return Some(("N4N0".to_string(), hearing_words(&snap.n4n0.voice)));
         }
         if snap.n4n0.voice.finalizing || (snap.n4n0.thinking && snap.n4n0.panel.is_none()) {
             return Some(("N4N0".to_string(), tr("Thinking").to_string()));

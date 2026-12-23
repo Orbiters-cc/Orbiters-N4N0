@@ -17,7 +17,7 @@ impl Panels {
                 !panels::states_sheet::on_states(menu) && layout::shown(menu).elements.get(hover).is_some_and(|e| e.target == Target::Backspace)
             }
             Some(Sheet::Worlds) => false,
-            _ => page.items.get(hover).is_some_and(|i| matches!(i.action, Action::PublicAvatarBackspace | Action::SocialBackspace)),
+            _ => page.items.get(hover).is_some_and(|i| matches!(i.action, Action::PublicAvatarBackspace | Action::SocialBackspace | Action::ProblemBackspace)),
         }
     }
 
@@ -32,13 +32,16 @@ impl Panels {
             Some(Sheet::Menu) => self.stage.host.menu.can_erase(),
             Some(Sheet::Social) if self.social.finding => self.social.search_cursor.can_erase(&self.social.search),
             Some(Sheet::Social) => self.social.draft_cursor.can_erase(&self.social.draft),
+            Some(Sheet::Problem) => self.problem.typing && self.problem.cursor.can_erase(&self.problem.words),
             _ => self.avatars_typing && self.avatars_cursor.can_erase(self.avatars.query()),
         }
     }
 
     /// `key` (Backspace, or a held one's word) in Social's field, or in Public Avatars'.
     pub(super) fn erase_typed(&mut self, key: &KeyInput) {
-        if self.facts.sheet == Some(Sheet::Social) {
+        if self.facts.sheet == Some(Sheet::Problem) {
+            self.problem_erase(key);
+        } else if self.facts.sheet == Some(Sheet::Social) {
             if self.social.finding {
                 let _ = self.social.search_cursor.apply(&mut self.social.search, panels::social_sheet::MESSAGE_MOST, true, key, || None, |_| {});
                 self.social_list_to_top();

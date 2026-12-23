@@ -355,6 +355,11 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         let w = update_all_button(ui, state, title, right, &updatable);
         right -= w + 8.0;
     }
+    if registered_n > 0 {
+        // The words of every other thing on the row first: the title, its count, and the hidden filter.
+        let taken = 190.0 + if hidden_n > 0 || state.show_hidden { 110.0 } else { 0.0 };
+        right -= super::kept::all_chip(ui, state, title, right, right - title.left() - taken) + 8.0;
+    }
     if hidden_n > 0 || state.show_hidden {
         hidden_filter(ui, state, title, right, hidden_n);
     }

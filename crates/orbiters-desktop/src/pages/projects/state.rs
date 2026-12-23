@@ -315,6 +315,8 @@ pub struct State {
     pub(super) hidden_changes: u64,
     pub(super) hidden_saved: Arc<std::sync::atomic::AtomicU64>,
     pub(super) show_hidden: bool,
+    /// Projects kept up to date by themselves (`kept`).
+    pub(super) kept: super::kept::Kept,
     /// Projects' sizes on disk as last measured ([`size`]), the projects looked up since the page opened, the lookup
     /// and the walk running (one project at a time) and its cancel.
     pub(super) sizes: HashMap<PathBuf, size::Size>,
@@ -542,6 +544,7 @@ impl Default for State {
             hidden_changes: 0,
             hidden_saved: Arc::default(),
             show_hidden: false,
+            kept: Default::default(),
             sizes: HashMap::new(),
             sizes_asked: HashSet::new(),
             size_lookup: Job::default(),
@@ -1083,6 +1086,7 @@ impl State {
                 self.load_links(ctx);
             }
         }
+        self.poll_kept(ctx);
         self.poll_listings(ctx, cx);
         if let Some(result) = self.view_job.take() {
             match result {

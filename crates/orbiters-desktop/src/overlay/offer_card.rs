@@ -46,18 +46,23 @@ pub enum Part {
     Public,
     /// The cross: put away.
     Close,
+    /// "Don't ask again" (batch 1235): its own row, at the foot.
+    Off,
     /// The question's two buttons.
     No,
     Yes,
 }
 
 /// Its size in its units (points on a screen, scaled in a headset and over VRChat's window).
-pub const CARD: Vec2 = vec2(340.0, 126.0);
+pub const CARD: Vec2 = vec2(340.0, 166.0);
 const RADIUS: f32 = 16.0;
 const PAD: f32 = 14.0;
 const CLOSE_W: f32 = 48.0;
 const ROW_TOP: f32 = 46.0;
 const ROW_H: f32 = 50.0;
+/// "Don't ask again"'s row, a laser's height, and its pill in it.
+const OFF_TOP: f32 = 122.0;
+const OFF_W: f32 = 230.0;
 const GAP: f32 = 8.0;
 
 /// What a press asks.
@@ -108,6 +113,13 @@ pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>, up: Option
     if camera_row_up(snap) || ex::loading(snap) {
         return None;
     }
+    // "Don't ask again" (batch 1235): it says for a moment where to turn it back on; then no card for any picture.
+    if offer.off_until_ms > 0 {
+        return (offer.off_until_ms > ex::now_ms()).then_some(OfferCard { confirming: false, asks_first: false, offer });
+    }
+    if !snap.settings.explorer.capture_offers {
+        return None;
+    }
     if decided(&offer) && up != Some(offer.id) {
         return None;
     }
@@ -122,6 +134,14 @@ pub fn parts(card: &OfferCard) -> Vec<(Part, Rect)> {
     let left = Rect::from_min_size(pos2(PAD, ROW_TOP), vec2(half, ROW_H));
     let right = Rect::from_min_size(pos2(PAD + half + GAP, ROW_TOP), vec2(half, ROW_H));
     let mut out = Vec::new();
+    // Turned off: a press anywhere closes it.
+    if card.offer.off_until_ms > 0 {
+        return vec![(Part::Close, Rect::from_min_size(Pos2::ZERO, CARD))];
+    }
+    // Not beside the question: there it would read as "share without asking".
+    if !card.confirming {
+        out.push((Part::Off, Rect::from_min_size(pos2(0.0, OFF_TOP), vec2(OFF_W, CARD.y - OFF_TOP))));
+    }
     if card.confirming {
         let no = Rect::from_min_size(pos2(PAD, ROW_TOP), vec2(110.0, ROW_H));
         out.push((Part::No, no));
@@ -162,6 +182,7 @@ pub fn press(card: &OfferCard, part: Part) -> Option<Press> {
     let o = &card.offer;
     Some(match part {
         Part::Close => Press::Explorer(Command::OfferDismiss { offer: o.id }),
+        Part::Off => Press::Explorer(Command::OfferOff { offer: o.id }),
         Part::Friends => match o.people {
             Step::Busy { making: true, .. } => Press::Explorer(Command::ShareCancel { offer: o.id, public: false }),
             _ => Press::Friends(o.key.clone()),
@@ -203,6 +224,9 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
     let ur = |r: Rect| Rect::from_min_max(u(r.min.x, r.min.y), u(r.max.x, r.max.y));
     let whole = Rect::from_min_size(at, CARD * s);
     p.rect_filled(whole, RADIUS * s, theme::alpha(theme::ink_950(), if hover.is_some() { (ground + 0.14).min(0.96) } else { ground }));
+    if card.offer.off_until_ms > 0 {
+        return paint_said(p, at, s, hover);
+    }
     let placed = parts(card);
     let rect_of = |part: Part| placed.iter().find(|(p, _)| *p == part).map(|(_, r)| ur(*r));
     // Its first line: where the picture stands, or the first time's question.
@@ -302,17 +326,45 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
         let size = sized(p, &words, &[11.5 * s, 11.0 * s, 10.5 * s, 10.0 * s], room);
         widgets::text_truncated(p, u(PAD, ROW_TOP + ROW_H + 15.0), Align2::LEFT_CENTER, &Txt::new(words, size).color(theme::fg_2()), room);
     }
+    // At its foot, quiet: no more of these cards.
+    if card.confirming {
+        return;
+    }
+    let lit = hover == Some(Part::Off);
+    let words = tr(ex::DONT_ASK);
+    let room = (OFF_W - PAD - 34.0) * s;
+    let size = sized(p, words, &[12.0 * s, 11.5 * s, 11.0 * s, 10.5 * s], room);
+    let ink = if lit { theme::fg() } else { theme::fg_2() };
+    let wide = p.layout_no_wrap(words.to_string(), egui::FontId::proportional(size), ink).size().x.min(room);
+    let pill = Rect::from_min_size(u(PAD - 3.0, OFF_TOP + 8.0), vec2(wide + 40.0 * s, 26.0 * s));
+    p.rect_filled(pill, pill.height() / 2.0, theme::white(if lit { 0.16 } else { 0.07 }));
+    widgets::icon(p, pos2(pill.left() + 17.0 * s, pill.center().y), icons::EYE_SLASH, 13.0 * s, ink);
+    widgets::text_truncated(p, pos2(pill.left() + 29.0 * s, pill.center().y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::MEDIUM).color(ink), room + 2.0 * s);
+}
+
+/// The card once "Don't ask again" was pressed: that it is off, and where to turn it back on. A press anywhere on it closes it.
+fn paint_said(p: &Painter, at: Pos2, s: f32, hover: Option<Part>) {
+    let u = |x: f32, y: f32| at + vec2(x, y) * s;
+    widgets::icon(p, u(PAD + 8.0, 24.0), icons::EYE_SLASH, 16.0 * s, theme::accent());
+    let room = (CARD.x - CLOSE_W - PAD - 24.0) * s;
+    let title = tr(ex::OFFER_OFF_DONE);
+    let size = sized(p, title, &[15.0 * s, 14.0 * s, 13.0 * s, 12.0 * s], room);
+    widgets::text_truncated(p, u(PAD + 22.0, 24.0), Align2::LEFT_CENTER, &Txt::new(title, size).weight(weight::SEMIBOLD).color(theme::fg()), room);
+    let mut job = Txt::new(tr(ex::OFFER_OFF_WHERE), 13.0 * s).color(theme::fg_2()).line_height(18.0 * s).job((CARD.x - PAD * 2.0) * s);
+    job.wrap.max_rows = 6;
+    p.galley(u(PAD, 48.0), p.layout_job(job), theme::fg_2());
+    widgets::icon(p, u(CARD.x - CLOSE_W / 2.0, 22.0), icons::X, 15.0 * s, if hover.is_some() { theme::fg() } else { theme::fg_2() });
 }
 
 /// A digest of what its picture shows besides the part under the pointer and the language.
 pub fn look(card: &OfferCard) -> u64 {
-    crate::overlay::floating::prompt::look_of((card.offer.id, format!("{:?}{:?}{:?}{:?}", card.offer.public, card.offer.people, card.offer.stage, card.offer.would_earn), card.confirming, card.asks_first))
+    crate::overlay::floating::prompt::look_of((card.offer.id, format!("{:?}{:?}{:?}{:?}", card.offer.public, card.offer.people, card.offer.stage, card.offer.would_earn), card.confirming, card.asks_first, card.offer.off_until_ms > 0))
 }
 
 /// In a headset: pixels a unit, its picture, its width in the play space (a button 4 cm high there), where it goes: the world
-/// notice's place, low and to the right of where the eyes look.
+/// notice's place, under where the eyes rest and to the right ([`crate::world_notice::VR_ARRIVAL_SPOT`]).
 pub const VR_S: f32 = 2.2;
-pub const VR_PX: [u32; 2] = [748, 278];
+pub const VR_PX: [u32; 2] = [748, 365];
 pub const VR_WIDTH_M: f32 = 0.27;
 
 #[cfg(test)]
@@ -322,7 +374,7 @@ mod tests {
 
     fn card(public: Step, people: Step, asks_first: bool, confirming: bool) -> OfferCard {
         OfferCard {
-            offer: Offer { id: 7, key: "C:/Sessions/2026-12-02_10-00-00".into(), world_id: "wrld_x".into(), would_earn: Some(1.0), until_ms: u64::MAX, public, people, stage: OfferStage::Saved, fresh: true },
+            offer: Offer { id: 7, key: "C:/Sessions/2026-12-02_10-00-00".into(), world_id: "wrld_x".into(), would_earn: Some(1.0), until_ms: u64::MAX, public, people, stage: OfferStage::Saved, fresh: true, off_until_ms: 0 },
             asks_first,
             confirming,
         }
@@ -372,16 +424,43 @@ mod tests {
     fn its_presses_share_only_when_asked_and_ask_first_the_first_time() {
         let fresh = card(Step::Idle, Step::Idle, true, false);
         let found: Vec<Part> = parts(&fresh).into_iter().map(|(p, _)| p).collect();
-        assert_eq!(found, [Part::Friends, Part::Public, Part::Close]);
+        assert_eq!(found, [Part::Off, Part::Friends, Part::Public, Part::Close]);
         assert_eq!(press(&fresh, Part::Public), Some(Press::Ask(true)), "the first time: the question, nothing shared");
         assert_eq!(press(&fresh, Part::Friends), Some(Press::Friends(fresh.offer.key.clone())));
         assert_eq!(press(&fresh, Part::Close), Some(Press::Explorer(Command::OfferDismiss { offer: 7 })));
         let asking = card(Step::Idle, Step::Idle, true, true);
-        assert_eq!(parts(&asking).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), [Part::No, Part::Yes, Part::Close]);
+        assert_eq!(parts(&asking).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), [Part::No, Part::Yes, Part::Close], "no \"Don't ask again\" beside the question");
         assert_eq!(press(&asking, Part::Yes), Some(Press::Explorer(Command::SharePublic { offer: 7, confirmed: true })));
         assert_eq!(press(&asking, Part::No), Some(Press::Ask(false)));
         let confirmed = card(Step::Idle, Step::Idle, false, false);
         assert_eq!(press(&confirmed, Part::Public), Some(Press::Explorer(Command::SharePublic { offer: 7, confirmed: false })));
+    }
+
+    /// Batch 1235 (Enzo: 'add a "don't ask again" button'): its press turns the cards off, the card says where they come back and then
+    /// goes, no later picture brings one up, and the settings' switch does again.
+    #[test]
+    fn dont_ask_again_ends_the_cards_and_says_where_they_come_back() {
+        let shown = card(Step::Idle, Step::Idle, true, false);
+        assert_eq!(press(&shown, Part::Off), Some(Press::Explorer(Command::OfferOff { offer: 7 })));
+        let mut snap = crate::state::Snapshot::new(Default::default());
+        assert!(snap.settings.explorer.capture_offers, "on by default");
+        snap.explorer.offer = Some(shown.offer.clone());
+        assert!(wanted(&snap, None, None).is_some());
+        // Pressed: off, and said for a moment; a press anywhere closes it, nothing on it shares.
+        let mut settings = (*snap.settings).clone();
+        settings.explorer.capture_offers = false;
+        snap.settings.set(settings.clone());
+        snap.explorer.offer.as_mut().unwrap().off_until_ms = ex::now_ms() + 60_000;
+        let said = wanted(&snap, None, Some(7)).expect("it says where they come back");
+        assert_eq!(parts(&said), [(Part::Close, Rect::from_min_size(Pos2::ZERO, CARD))]);
+        snap.explorer.offer.as_mut().unwrap().off_until_ms = 1;
+        assert_eq!(wanted(&snap, None, Some(7)), None, "then it goes");
+        // The next picture: nothing. Turned on again in the settings: its card.
+        snap.explorer.offer = Some(shown.offer.clone());
+        assert_eq!(wanted(&snap, None, None), None);
+        settings.explorer.capture_offers = true;
+        snap.settings.set(settings);
+        assert!(wanted(&snap, None, None).is_some());
     }
 
     /// A share waiting for the 3D view says so on its own button, which calls it off; one on its way takes no press and keeps the card
@@ -394,7 +473,7 @@ mod tests {
         assert!(parts(&waiting).iter().any(|(p, _)| *p == Part::Close), "waiting is no upload: it may be put away");
         let sending = card(Step::Busy { making: false, sent: Some(0.3) }, Step::Idle, false, false);
         let found: Vec<Part> = parts(&sending).into_iter().map(|(p, _)| p).collect();
-        assert_eq!(found, [Part::Friends], "nothing to press on the share on its way, and no cross");
+        assert_eq!(found, [Part::Off, Part::Friends], "nothing to press on the share on its way, and no cross");
         let failed = card(Step::Failed("No network".into()), Step::Idle, false, false);
         assert_eq!(press(&failed, Part::Public), Some(Press::Explorer(Command::SharePublic { offer: 7, confirmed: false })));
     }
@@ -419,7 +498,7 @@ mod tests {
         for language in orbiters_i18n::Language::TRANSLATED {
             orbiters_i18n::in_language(language, || {
                 for c in [card(Step::Idle, Step::Idle, true, false), card(Step::Idle, Step::Idle, true, true), card(Step::Busy { making: true, sent: None }, Step::Done(ex::Done { people: 2, earned: None, nothing: None, after: None, reached: None }), false, false)] {
-                    for word in [SHARE_WITH_FRIENDS, WHEN_READY, NOT_SHARED, SHARED_PUBLICLY] {
+                    for word in [SHARE_WITH_FRIENDS, WHEN_READY, NOT_SHARED, SHARED_PUBLICLY, ex::DONT_ASK, ex::OFFER_OFF_DONE, ex::OFFER_OFF_WHERE, ex::OFFERS_SWITCH, ex::OFFERS_SWITCH_WHY] {
                         assert_ne!(tr(word), word, "{language:?}");
                     }
                     let mut canvas = crate::overlay::Canvas::new(VR_PX[0], VR_PX[1]);

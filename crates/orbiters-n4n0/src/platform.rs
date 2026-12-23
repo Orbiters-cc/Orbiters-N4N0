@@ -118,6 +118,12 @@ pub trait Host: Send + Sync + 'static {
     fn world(&self) -> WorldState {
         WorldState::default()
     }
+    /// The microphone N4N0 listens to, as the voice worker opens it (its id): the one chosen for it (`chosen`) while it is
+    /// there, else the one VRChat has of its own. `None`: the computer's default, which the worker follows as it changes (and
+    /// VRChat too, when it has none of its own).
+    fn microphone(&self, chosen: &str) -> Option<String> {
+        (!chosen.is_empty()).then(|| chosen.to_string())
+    }
     /// A recording uses VRChat's camera now (a picture would stop it).
     fn capturing(&self) -> bool {
         false

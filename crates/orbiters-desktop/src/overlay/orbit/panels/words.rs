@@ -472,12 +472,11 @@ pub(in crate::overlay::orbit) fn talk_hint(facts: &Facts) -> String {
         TalkNow::Off(_) => return facts.wake_word.as_ref().map(|word| tr!("You can also say \u{201c}{word}\u{201d}", word = word)).unwrap_or_default(),
         _ => {}
     }
-    let word = facts.wake_word.as_deref();
-    match (facts.talk_auto, facts.talk == TalkNow::Waiting, word) {
-        (true, true, _) => tr("Hands-free, or press the button to talk").to_string(),
-        (true, false, Some(word)) => tr!("Hands-free. You can also say \u{201c}{word}\u{201d}", word = word),
-        (true, false, None) => tr("Hands-free").to_string(),
-        (false, _, Some(word)) => tr!("Press the button or say \u{201c}{word}\u{201d} to talk", word = word),
-        (false, _, None) => tr("Talk by pressing the button").to_string(),
+    // The two ways to talk, each said whole: who starts, and who stops (batch 1235: "the auto listening and press to talk feature is
+    // very confusing").
+    match (facts.talk_auto, facts.wake_word.as_deref()) {
+        (true, _) => tr("Hands-free: just talk, N4N0 hears when you start and stop").to_string(),
+        (false, Some(word)) => tr!("By the button: press, talk, press again. Or say \u{201c}{word}\u{201d}", word = word),
+        (false, None) => tr("By the button: press, talk, press again").to_string(),
     }
 }

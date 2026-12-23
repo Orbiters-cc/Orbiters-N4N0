@@ -833,13 +833,23 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     qm_scene("orbit-invite-connect", out, hd, &Facts { invite_chip: pressed(panels::InviteChip::Failed), invite_said: Some(connect), invite_vrchat: true, ..instances.clone() }, None, Some(Sheet::Instances))?;
     let expired = orbiters_core::vrchat_api::Error::Unauthorized.to_string();
     qm_scene("orbit-invite-expired", out, hd, &Facts { invite_chip: pressed(panels::InviteChip::Failed), invite_said: Some(expired), invite_vrchat: true, ..instances.clone() }, None, Some(Sheet::Instances))?;
-    let mics = vec![
-        panels::MicTile { id: "a".into(), name: "Quest Pro microphone".into(), level: 0.72, can_hear: true, default: true },
-        panels::MicTile { id: "b".into(), name: "Headset (Virtual Desktop Audio)".into(), level: 0.08, can_hear: true, default: false },
-        panels::MicTile { id: "c".into(), name: "Webcam C920".into(), level: 0.3, can_hear: true, default: false },
-        panels::MicTile { id: "d".into(), name: "Line in".into(), level: 0.0, can_hear: false, default: false },
-    ];
-    qm_scene("orbit-sheet-mics", out, hd, &Facts { desktop: false, mics, voice_on: true, sheet: Some(Sheet::Mics), sheet_title: "Your microphones".into(), ..idle.clone() }, None, Some(Sheet::Mics))?;
+    // Fourteen, as many as a computer with virtual cables has (batch 1235): the one VRChat uses, one silent, one held by another app, one
+    // whose driver has not answered yet.
+    let mics: Vec<panels::MicTile> = [
+        ("Quest Pro microphone", 0.72), ("Headset (Virtual Desktop Audio)", 0.08), ("Webcam C920", 0.3), ("Line in", 0.0), ("Desk microphone (USB Audio Device)", 0.44), ("Studio microphone", 0.0),
+        ("Virtual line (Sample Audio)", 0.0), ("Mixer output 1", 0.02), ("Mixer output 2", 0.0), ("Mixer output 3", 0.0), ("Headset (Wireless Controller)", 0.12), ("Broadcast microphone", 0.61),
+        ("Capture card audio", 0.05), ("Stereo Mix (Realtek(R) Audio)", 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (name, level))| panels::MicTile { id: format!("mic{i}"), name: name.into(), level, can_hear: i != 3 && i != 9, opening: i == 9, default: i == 10, vrchat: i == 10 })
+    .collect();
+    let hearing = Facts { desktop: false, mics: mics.clone(), mics_read: true, voice_on: true, sheet: Some(Sheet::Mics), sheet_title: "Your microphones".into(), ..idle.clone() };
+    qm_scene("orbit-sheet-mics-chosen", out, hd, &Facts { n4n0_mic: "mic0".into(), ..hearing.clone() }, None, Some(Sheet::Mics))?;
+    qm_scene("orbit-sheet-mics-recordings", out, hd, &Facts { mic_use: panels::MicUse::Recordings, ..hearing.clone() }, None, Some(Sheet::Mics))?;
+    qm_scene("orbit-sheet-mics-windows", out, hd, &Facts { mic_use: panels::MicUse::Windows, ..hearing.clone() }, None, Some(Sheet::Mics))?;
+    qm_scene("orbit-sheet-mics-four", out, hd, &Facts { mics: mics[..4].iter().enumerate().map(|(i, m)| panels::MicTile { default: i == 0, vrchat: i == 0, ..m.clone() }).collect(), ..hearing.clone() }, None, Some(Sheet::Mics))?;
+    qm_scene("orbit-sheet-mics", out, hd, &hearing, None, Some(Sheet::Mics))?;
     qm_scene("orbit-sheet-pictures", out, hd, &Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), ..idle.clone() }, None, Some(Sheet::Pictures))?;
     tile_scenes(out, &Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), desktop: false, ..idle.clone() })?;
     let lines = vec![(true, "What's the weather like in Paris?".to_string()), (false, "It is 14 degrees and raining in Paris, with clear skies expected by this evening.".to_string()), (true, "Find a world with rain".to_string()), (false, "After The Rain has a 3D capture you can walk in. Open Worlds in 3D to see it.".to_string())];
@@ -939,8 +949,9 @@ pub(super) fn mismatch_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::orbit::desktop::{paint_corner, Corner};
     let facts = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, music: Some(("The Weeknd - Moth to a Flame".into(), true)), ..Default::default() };
     let strip_facts = Facts { orbit: orbiters_core::settings::OrbitSettings { layout: orbiters_core::settings::OrbitLayout::Strip, ..facts.orbit }, ..facts.clone() };
-    let shots: [(&str, Vec2, Around, &Facts, Option<panels::Sheet>, Option<Kind>); 6] = [
+    let shots: [(&str, Vec2, Around, &Facts, Option<panels::Sheet>, Option<Kind>); 7] = [
         ("mismatch-desk-qm", vec2(1280.0, 720.0), Around::QuickMenu, &facts, None, None),
+        ("mismatch-desk-qm-folded", vec2(1280.0, 720.0), Around::QuickMenu, &facts, None, None),
         ("mismatch-desk-qm-page", vec2(1280.0, 720.0), Around::QuickMenu, &facts, Some(panels::Sheet::Menu), Some(Kind::QuickMenuShouldBeOn)),
         ("mismatch-desk-qm-strip-square", vec2(1000.0, 900.0), Around::QuickMenu, &strip_facts, None, None),
         ("mismatch-desk-wheel", vec2(1280.0, 720.0), Around::Wheel, &facts, None, Some(Kind::WheelShouldBeOn)),
@@ -965,27 +976,33 @@ pub(super) fn mismatch_shots(out: &Path) -> anyhow::Result<()> {
             let pixels = sheet_picture(sheet, facts, [page.rect.width() as u32, page.rect.height() as u32]);
             blit(&mut image, w, &pixels, [page.rect.width() as u32, page.rect.height() as u32], page.rect.min);
         }
-        let (rect, zoom) = Corner::rect(client);
+        // Batch 1235: folded into its handle.
+        let folded = name.ends_with("-folded");
+        let (rect, zoom) = Corner::place_of(if folded { Corner::HANDLE } else { Corner::SIZE }, client, &[]);
         let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
         let mut corner = Canvas::zoomed(px[0], px[1], zoom);
         for _ in 0..2 {
-            corner.paint(0.0, |p| paint_corner(p, noted));
+            corner.paint(0.0, |p| paint_corner(p, noted, folded));
         }
         blit(&mut image, w, corner.pixels(), px, rect.min);
         let path = out.join(format!("{name}.png"));
         save_png(&path, &over_ground(&image, w, h))?;
         println!("{}", path.display());
     }
-    for (name, hover, noted) in [
-        ("mismatch-vr-strip", None, None),
-        ("mismatch-vr-strip-laser", Some(Kind::WheelShouldBeOn), None),
-        ("mismatch-vr-strip-noted", None, Some(Kind::MenuShouldBeOff)),
-        ("mismatch-vr-strip-wrong-laser", Some(Kind::WrongMenu), None),
-        ("mismatch-vr-strip-wrong-noted", None, Some(Kind::WrongMenu)),
+    use strip::Hit::{Fold, Row};
+    for (name, hover, noted, folded) in [
+        ("mismatch-vr-strip", None, None, false),
+        ("mismatch-vr-strip-laser", Some(Row(Kind::WheelShouldBeOn)), None, false),
+        ("mismatch-vr-strip-fold-laser", Some(Fold), None, false),
+        ("mismatch-vr-strip-folded", None, None, true),
+        ("mismatch-vr-strip-folded-laser", Some(Fold), None, true),
+        ("mismatch-vr-strip-noted", None, Some(Kind::MenuShouldBeOff), false),
+        ("mismatch-vr-strip-wrong-laser", Some(Row(Kind::WrongMenu)), None, false),
+        ("mismatch-vr-strip-wrong-noted", None, Some(Kind::WrongMenu), false),
     ] {
         let mut canvas = Canvas::new(strip::PX[0], strip::PX[1]);
         for _ in 0..2 {
-            canvas.paint(0.0, |p| strip::paint(p, hover.map(strip::Hit::Row), noted));
+            canvas.paint(0.0, |p| strip::paint(p, hover, noted, folded));
         }
         let path = out.join(format!("{name}.png"));
         save_png(&path, &over_ground(canvas.pixels(), strip::PX[0], strip::PX[1]))?;
@@ -2170,6 +2187,10 @@ fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], poin
     for (n, video) in facts.videos.iter_mut().enumerate() {
         video.picture = Some(textures[n % textures.len()].id());
     }
+    if let Some((_, size)) = facts.problem.shot.as_mut() {
+        facts.problem.picture = Some(textures[1].id());
+        *size = textures[1].size();
+    }
     for _ in 0..2 {
         canvas.paint(0.0, |p| panels::paint_sheet(p, sheet, &facts, pointed, None));
     }
@@ -2758,7 +2779,7 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     let title = |key: &str, points: f64| Title { key: key.into(), points, name: key.into() };
     let next = |key: &str, points: f64, now: f64| Next { key: key.into(), points, name: key.into(), remaining: points - now };
     let at = |points: f64, t: Option<Title>, n: Option<Next>| Explorer { points, half_points: Some((points * 2.0) as i64), title: t, next: n, titles: Vec::new() };
-    let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people, stage: Default::default(), fresh: false };
+    let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people, stage: Default::default(), fresh: false, off_until_ms: 0 };
     let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser };
     let done = |earned: Option<f64>, nothing: Option<Nothing>, after: Option<Explorer>, reached: Option<Title>| Step::Done(Done { people: 0, earned, nothing, after, reached });
     let names = ["Nova Fox", "Pixel Moth", "Sora Lantern", "Kite Runner", "Juniper", "Echo Vale", "Mika Drift", "Orbit Cat"];
@@ -2862,6 +2883,8 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
             ("waiting", card(fresh(waiting.clone(), Step::Idle, OfferStage::Reconstructing(None)), false, false), Some(Part::Public)),
             ("sending", card(fresh(Step::Busy { making: false, sent: Some(0.6) }, Step::Idle, OfferStage::Ready), false, false), None),
             ("shared", card(fresh(done(Some(1.0), None, None, None), Step::Idle, OfferStage::Ready), false, false), Some(Part::Close)),
+            ("off-pointed", card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(None)), false, false), Some(Part::Off)),
+            ("off-said", card(Offer { off_until_ms: u64::MAX, ..fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(None)) }, false, false), None),
         ];
         let [cw, ch] = crate::overlay::offer_card::VR_PX;
         for (state, c, hover) in cases {
@@ -3987,6 +4010,61 @@ pub(super) fn b1202_overlay_shots(out: &Path) -> anyhow::Result<()> {
     let base = social_facts(&many, &SocialState::default(), false, &idle);
     qm_scene("social-n4n0-listening-headset", out, hd, &n4n0(Facts { talk: panels::TalkNow::Listening(0.6), talk_heard: Some("is anyone at the rooftop".into()), ..base.clone() }), None, Some(Sheet::Social))?;
     qm_scene("social-n4n0-question-headset", out, hd, &n4n0(Facts { talk_question: Some("N4N0 will do this if you say yes: Boop \"Nova Sample\". Say yes to do it.".into()), talk_question_id: Some(1), ..base.clone() }), None, Some(Sheet::Social))?;
+    // Batch 1235: every state of the talk button told apart, and nothing heard, with the way out.
+    {
+        use panels::TalkNow;
+        let mic = "Headset (Virtual Desktop Audio)".to_string();
+        let hears = Some(("mic0".to_string(), "Quest Pro microphone".to_string()));
+        for (name, talk, auto, hears) in [
+            ("ready-auto", TalkNow::GettingReady(crate::overlay::orbit::OPENING_MICROPHONE), true, None),
+            ("ready-button", TalkNow::GettingReady(crate::overlay::orbit::STARTING_TO_HEAR), false, None),
+            ("waiting-auto", TalkNow::Waiting, true, None),
+            ("hearing-auto", TalkNow::Listening(0.7), true, None),
+            ("hearing-button", TalkNow::Listening(0.35), false, None),
+            ("silent-auto", TalkNow::Silent, true, None),
+            ("silent-another-hears", TalkNow::Silent, false, hears.clone()),
+            ("unheard", TalkNow::Unheard, false, None),
+            ("finalizing", TalkNow::Finalizing, true, None),
+            ("loading", TalkNow::Loading, false, None),
+            ("thinking", TalkNow::Thinking, true, None),
+            ("button", TalkNow::Ready, false, None),
+        ] {
+            qm_scene(&format!("social-n4n0-talk-{name}"), out, hd, &n4n0(Facts { talk, talk_auto: auto, talk_mic: mic.clone(), talk_hears: hears, ..base.clone() }), None, Some(Sheet::Social))?;
+        }
+        // And over the page's keys: the words end above them, a question and what is being done too.
+        let typing = SocialState { draft: "Where is Nova".into(), typing: true, ..Default::default() };
+        let keys = social_facts(&many, &typing, false, &idle);
+        let long: Vec<(bool, String)> = (0..8).map(|i| (i % 2 == 0, if i % 2 == 0 { "What is on tonight?".to_string() } else { format!("Answer {i}: three rooms are open tonight, the Rooftop Lounge with twelve people, the Rain Cabin with four, and the Night Cinema, which starts its film at nine.") })).collect();
+        qm_scene("social-n4n0-keys-long", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long.clone(), ..keys.clone() }), None, Some(Sheet::Social))?;
+        qm_scene("social-n4n0-keys-question", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long.clone(), talk_question: Some("Boop \"Nova Sample\"?".into()), talk_question_id: Some(1), ..keys.clone() }), None, Some(Sheet::Social))?;
+        qm_scene("social-n4n0-keys-silent", out, hd, &n4n0(Facts { talk_refs: vec![Vec::new(); long.len()], talk_lines: long, talk: TalkNow::Silent, talk_mic: mic, talk_hears: hears, ..keys.clone() }), None, Some(Sheet::Social))?;
+        use panels::say::Say;
+        // "Report a problem" (row 34): as it opens, with the keys, with no picture, not reached, sent; on a screen too.
+        {
+            use panels::problem_sheet::ProblemFacts;
+            use crate::problem_report::{Sending, What};
+            let of = |from: &Facts, problem: ProblemFacts| Facts { sheet: Some(Sheet::Problem), sheet_title: orbiters_i18n::tr(panels::problem_sheet::TITLE).into(), problem, ..from.clone() };
+            let new = ProblemFacts { can_dictate: true, with_picture: true, shot: Some((1, [400, 400])), signed_in: true, ..Default::default() };
+            let told = ProblemFacts { what: Some(What::HearsNot), words: "It worked before I changed worlds".into(), ..new.clone() };
+            let desk = Facts { desktop: true, ..base.clone() };
+            for (name, from, problem) in [
+                ("problem-new", &base, new.clone()),
+                ("problem-told", &base, told.clone()),
+                ("problem-keys", &base, ProblemFacts { typing: true, keys: true, ..told.clone() }),
+                ("problem-no-picture", &base, ProblemFacts { shot: None, signed_in: false, ..told.clone() }),
+                ("problem-unreached", &base, ProblemFacts { sending: Sending::Unreached, with_picture: false, ..told.clone() }),
+                ("problem-sending", &base, ProblemFacts { sending: Sending::Sending, ..told.clone() }),
+                ("problem-sent", &base, ProblemFacts { sending: Sending::Sent { picture: Some(true) }, ..told.clone() }),
+                ("problem-sent-no-picture", &base, ProblemFacts { sending: Sending::Sent { picture: Some(false) }, ..told.clone() }),
+                ("problem-desk", &desk, ProblemFacts { typing: true, ..told.clone() }),
+            ] {
+                qm_scene(name, out, hd, &of(from, problem), None, Some(Sheet::Problem))?;
+            }
+        }
+        qm_scene("social-n4n0-keys-empty", out, hd, &n4n0(Facts { sayable: vec![Say::PauseMusic, Say::Picture, Say::LightOn, Say::BackSoon], talk_lines: Vec::new(), talk_refs: Vec::new(), ..keys }), None, Some(Sheet::Social))?;
+        qm_scene("social-n4n0-empty-bare", out, hd, &n4n0(Facts { sayable: vec![Say::WorldsLike, Say::Youtube, Say::OpenPictures, Say::OpenMicrophones], talk_lines: Vec::new(), talk_refs: Vec::new(), ..base.clone() }), None, Some(Sheet::Social))?;
+        qm_scene("social-n4n0-empty", out, hd, &n4n0(Facts { sayable: vec![Say::PauseMusic, Say::Picture, Say::LightOn, Say::BackSoon], talk_lines: Vec::new(), talk_refs: Vec::new(), ..base.clone() }), None, Some(Sheet::Social))?;
+    }
     let card = orbiters_n4n0::cited::Cited::Instance { location: "wrld_0b120200-1:222~region(eu)".into(), world: "Rooftop Lounge".into() };
     let mut with_card = base.clone();
     with_card.talk_lines.push((false, "Nova is at Rooftop Lounge.".into()));
@@ -5289,7 +5367,7 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
         for (name, hover) in [("b1216-vr-strip", None), ("b1216-vr-strip-x-laser", Some(strip::Hit::Close)), ("b1216-vr-strip-row-laser", Some(strip::Hit::Row(Kind::WheelShouldBeOn)))] {
             let mut canvas = Canvas::new(strip::PX[0], strip::PX[1]);
             for _ in 0..2 {
-                canvas.paint(0.0, |p| strip::paint(p, hover, None));
+                canvas.paint(0.0, |p| strip::paint(p, hover, None, false));
             }
             let path = dir.join(format!("{name}.png"));
             save_png(&path, &over_ground(canvas.pixels(), strip::PX[0], strip::PX[1]))?;
@@ -5315,7 +5393,7 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
             let px = [rect.width().ceil() as u32, rect.height().ceil() as u32];
             let mut corner = Canvas::zoomed(px[0], px[1], zoom);
             for _ in 0..2 {
-                corner.paint(0.0, |p| paint_corner(p, None));
+                corner.paint(0.0, |p| paint_corner(p, None, false));
             }
             blit(image, w, corner.pixels(), px, rect.min);
         };
@@ -6046,7 +6124,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
             Ok(pixels)
         })?;
     }
-    let offer = |stage: OfferStage| Offer { id: 7, key: "a capture".into(), world_id: "wrld_sample".into(), would_earn: Some(1.0), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage, fresh: false };
+    let offer = |stage: OfferStage| Offer { id: 7, key: "a capture".into(), world_id: "wrld_sample".into(), would_earn: Some(1.0), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage, fresh: false, off_until_ms: 0 };
     let beside = |stage: OfferStage| Facts { camera: CameraNow { share: Some(ShareView { offer: offer(stage), confirming: false, asks_first: true, chooser: None }), ..camera.camera.clone() }, ..camera.clone() };
     desk_camera_states(
         out,

@@ -461,6 +461,19 @@ struct MismatchNoted {
     ours: Option<usize>,
 }
 
+/// A small picture of what the left eye shows now, for a report the person makes.
+fn eye_picture(steamvr: &vr::Client) -> Option<crate::mismatch::Picture> {
+    let read = orbiters_openvr::mirror::EyeReader::new(steamvr.dxgi_adapter_index())
+        .and_then(|reader| reader.read(&steamvr.compositor().map_err(|e| e.to_string())?, orbiters_openvr::compositor::Eye::Left));
+    match read {
+        Ok(p) => crate::mismatch::Picture::small(p.width, p.height, &p.rgba),
+        Err(e) => {
+            log_warn!("a report's picture: the eye could not be read: {e}", e = e); // i18n: not shown (a log's line)
+            None
+        }
+    }
+}
+
 /// A row of the menu mismatch strip was pressed in VR: the report of what led to it ([`crate::mismatch`]), with the controllers, their
 /// binding, the menus' state and, when asked for, a small picture of the left eye.
 #[allow(clippy::too_many_arguments)]
@@ -478,19 +491,7 @@ fn mismatch_report(kind: crate::mismatch::Kind, steamvr: &vr::Client, snap: &cra
     state.push(("SteamVR's dashboard up".into(), dashboard.to_string())); // i18n: not shown (a menu mismatch report's line)
     state.push(("VRChat shows a scene".into(), scene.to_string())); // i18n: not shown (a menu mismatch report's line)
     state.push(("VRChat's camera open (OSC)".into(), format!("{:?}", snap.camera_open_said))); // i18n: not shown (a menu mismatch report's line)
-    let picture = if crate::mismatch::switches(&snap.settings).picture {
-        let read = orbiters_openvr::mirror::EyeReader::new(steamvr.dxgi_adapter_index())
-            .and_then(|reader| reader.read(&steamvr.compositor().map_err(|e| e.to_string())?, orbiters_openvr::compositor::Eye::Left));
-        match read {
-            Ok(p) => crate::mismatch::Picture::small(p.width, p.height, &p.rgba),
-            Err(e) => {
-                log_warn!("menu mismatch: the eye's picture could not be read: {e}", e = e); // i18n: not shown (a log's line)
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let picture = crate::mismatch::switches(&snap.settings).picture.then(|| eye_picture(steamvr)).flatten();
     let context = crate::mismatch::Context { surface: "vr".into(), controllers, bindings, state };
     crate::mismatch::press(kind, context, &snap.settings, snap.vrchat.world.log_file.clone(), picture);
 }
@@ -2424,6 +2425,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         if pane_taking || pane_stuck.is_some() {
             pane_stuck.get_or_insert_with(orbit::block::Stuck::start).beat(pane_taking);
         }
+        // The bug was pressed: what this eye shows, for its report ([`crate::problem_report`]).
+        if crate::problem_report::board().wanted() {
+            crate::problem_report::board().taken(eye_picture(&steamvr));
+        }
         if let Some(kind) = mismatch_pressed {
             mismatch_report(kind, &steamvr, &snap, t.orbit.as_ref(), menus_up, dashboard, vrchat_scene, t.menu.host.menu.open);
             // Then the button helps, as what it says asks (batch 1130 L): the report above has what showed before.
@@ -2597,13 +2602,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let camera_carried = t.orbit.as_ref().is_some_and(|o| o.camera_carried());
             let pace = if camera_carried { vr_pacer.every_refresh(Instant::now()) } else { vr_pacer.step(orbit_animating, false, Instant::now()) };
             let base_turn = turn_length(Calm { in_world: vrchat_scene, worn, dashboard, ours });
-            let target_turn = if pace.high_res {
-                base_turn.min(pace.interval)
-            } else if orbit::ground::optimized() {
-                base_turn.max(pace.interval)
-            } else {
-                base_turn
-            };
+            // The same in every mode: with a menu up the parts follow the hand and the laser at each turn, whether or not a page moves.
+            let target_turn = if pace.high_res { base_turn.min(pace.interval) } else { base_turn };
             // Nothing of ours shown, held, timed or moving for a moment: the loop waits for what opens something of
             // ours (the menu-input thread's reads, the watch's wrist, the service's news) and turns only as a heartbeat.
             let calm = quiet_gate.step(

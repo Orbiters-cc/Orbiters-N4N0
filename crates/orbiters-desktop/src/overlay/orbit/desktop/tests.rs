@@ -452,7 +452,7 @@ fn the_mismatch_corner_takes_only_its_rows_and_never_the_wheel_s_centre() {
                 // A row's edge is smoothed over a pixel or so.
                 let q = ((p - rect.min) / zoom).to_pos2();
                 let on_row = [0.0, -2.0, 2.0].iter().any(|dy| {
-                    [q + vec2(0.0, dy / zoom), q + vec2(dy / zoom, 0.0)].into_iter().any(|q| Corner::row_at(q).is_some() || Corner::close_at(q))
+                    [q + vec2(0.0, dy / zoom), q + vec2(dy / zoom, 0.0)].into_iter().any(|q| Corner::row_at(q).is_some() || Corner::close_at(q) || Corner::fold_at(q, false))
                 });
                 assert!(rect.expand(2.0).contains(p) && on_row, "{open:?} {client:?}: {p:?} goes to the corner off its rows and its X"); // i18n: not shown (a menu mismatch report's line)
             } else if got != stand_in.0 {
@@ -479,6 +479,23 @@ fn the_mismatch_corner_takes_only_its_rows_and_never_the_wheel_s_centre() {
         let screen = (origin.x as i32 + x.x as i32, origin.y as i32 + x.y as i32);
         assert_eq!(under(POINT { x: screen.0, y: screen.1 }), hwnd, "{open:?} {client:?}: the X is the corner's"); // i18n: not shown (a menu mismatch report's line)
         assert!(corner.close_clicked(screen) && corner.clicked(screen).is_none(), "{open:?} {client:?}: a click there closes it"); // i18n: not shown (a menu mismatch report's line)
+        // Batch 1235: the arrow beside it folds it; folded, its handle alone takes the mouse, in the same corner of the window.
+        let on = |at: Pos2, rect: egui::Rect| ((origin.x + rect.min.x) as i32 + (at.x * zoom) as i32, (origin.y + rect.min.y) as i32 + (at.y * zoom) as i32);
+        let arrow = on(Corner::fold_middle(), rect);
+        assert_eq!(under(POINT { x: arrow.0, y: arrow.1 }), hwnd);
+        assert!(corner.fold_clicked(arrow) && !corner.close_clicked(arrow) && corner.clicked(arrow).is_none());
+        corner.folded = true;
+        corner.show(true, origin, client, &[], Instant::now(), &mut WidgetCtx::default());
+        corner.raise();
+        pump();
+        let hwnd = corner.window.as_ref().expect("its window").hwnd; // i18n: not shown (a menu mismatch report's line)
+        let small = corner.shown_at().expect("shown");
+        assert!(small.width() < rect.width() / 4.0 && small.height() < rect.height() / 4.0, "{small:?}");
+        assert!((small.left() - rect.left()).abs() < 1.0 && small.bottom() <= client.y, "{small:?} {rect:?}");
+        let handle = on((Corner::HANDLE / 2.0).to_pos2(), small);
+        assert_eq!(under(POINT { x: handle.0, y: handle.1 }), hwnd);
+        assert!(corner.fold_clicked(handle) && corner.clicked(handle).is_none() && !corner.close_clicked(handle));
+        assert_ne!(under(POINT { x: arrow.0, y: arrow.1 }), hwnd, "what it covered is VRChat's again");
     }
 }
 

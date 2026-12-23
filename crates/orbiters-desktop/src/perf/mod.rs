@@ -883,7 +883,8 @@ impl Keeper {
         append(&self.log, &line);
         if line.mode != "idle" && self.memory_at.is_none_or(|at| now.duration_since(at) >= MEMORY_EVERY) {
             self.memory_at = Some(now);
-            let memory = MemoryLine::of(&line, std::process::id(), &self.roles);
+            let mut memory = MemoryLine::of(&line, std::process::id(), &self.roles);
+            memory.service_heap = own::heap().map(|(used, committed)| (megabytes(used), megabytes(committed)));
             append_to(&self.memory_log(), &memory, MEMORY_LOG_MAX);
         }
         Some(line)
@@ -917,6 +918,9 @@ pub struct MemoryLine {
     pub ours: Vec<MemoryUse>,
     /// What the overlay's caches hold, each by its name, in megabytes: what of its memory is whose (DOV-1). Empty while no overlay runs.
     pub holds: Vec<(String, f32)>,
+    /// The service's heap, in megabytes: allocated, and committed. Far apart, what grows is room between what is kept, not what is kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_heap: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -927,6 +931,8 @@ pub struct MemoryUse {
     pub pid: u32,
     pub private_mb: f32,
     pub working_mb: f32,
+    /// What Task Manager shows.
+    pub private_working_mb: f32,
     pub threads: u32,
 }
 
@@ -943,8 +949,9 @@ impl MemoryLine {
             at: line.at.clone(),
             mode: line.mode.clone(),
             ram_free_mb: line.ram_free_mb,
-            ours: line.ours.iter().map(|p| MemoryUse { role: role(p), pid: p.pid, private_mb: p.private_mb, working_mb: p.working_mb, threads: p.threads }).collect(),
+            ours: line.ours.iter().map(|p| MemoryUse { role: role(p), pid: p.pid, private_mb: p.private_mb, working_mb: p.working_mb, private_working_mb: p.private_working_mb, threads: p.threads }).collect(),
             holds: line.turns.iter().flat_map(|t| t.holds.iter().cloned()).collect(),
+            service_heap: None,
         }
     }
 }

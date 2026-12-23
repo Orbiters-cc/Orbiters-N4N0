@@ -347,7 +347,7 @@ impl Entry {
 }
 
 use super::appearance;
-use crate::controller::explorer::{EXPLORER_POINTS, NOTICES_SWITCH, NOTICES_SWITCH_WHY};
+use crate::controller::explorer::{EXPLORER_POINTS, NOTICES_SWITCH, NOTICES_SWITCH_WHY, OFFERS_SWITCH, OFFERS_SWITCH_WHY};
 use orbiters_n4n0_core::menu::CALLS_SOON;
 use Group::*;
 
@@ -379,6 +379,7 @@ pub static ENTRIES: &[Entry] = &[
             (!matches!(s.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) })).then_some(mark("Shown once you are signed in to Orbiters"))
         }),
     e("account.world-notices", Account, mark("Orbiters account"), NOTICES_SWITCH, NOTICES_SWITCH_WHY, mark("notice prompt reminder world 3D picture")).controls(&["explorer-world-notices"]),
+    e("account.capture-offers", Account, mark("Orbiters account"), OFFERS_SWITCH, OFFERS_SWITCH_WHY, mark("share card popup 3D picture ask again")).controls(&["explorer-capture-offers"]),
     e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password qr code two-factor 2FA code connect friends instances"))
         .rows(&[mark("QR code"), mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)
@@ -410,6 +411,9 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.picture", Appearance, appearance::BACKGROUND, mark("Your picture"), mark("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need."), mark("photo image wallpaper own custom file"))
         .needs("appearance.background", appearance::needs_picture)
         .controls(&[mark("Change"), mark("Remove")]),
+    e("appearance.speed", Appearance, appearance::BACKGROUND, appearance::SPEED, appearance::SPEED_ABOUT, mark("slow motion fast faster slower rate wallpaper video background"))
+        .needs("appearance.background", appearance::needs_video)
+        .controls(&["appearance-speed"]),
     e("appearance.filter", Appearance, appearance::BACKGROUND, mark("Filter color"), appearance::FILTER_ABOUT, mark("dim darken overlay tint color shade wallpaper picture video"))
         .needs("appearance.background", appearance::needs_picture)
         .controls(&["appearance-filter-color"]),
@@ -1106,7 +1110,7 @@ pub const PAGE_SIZE_VR_WHY: &str = mark("All tools and the other pages beside VR
 pub const PAGE_SIZE_DESKTOP: &str = mark("Size of All tools on the desktop");
 /// How the window and the pages around VRChat's menus are drawn: Optimized, Normal, or Best look.
 pub const RENDERING: &str = mark("Rendering of these pages");
-pub const RENDERING_WHY: &str = mark("Optimized cuts memory and frame cost to the minimum by simplifying effects and animations while keeping every feature. Normal keeps the standard look. Best look plays the background as menus open and frosts their bars.");
+pub const RENDERING_WHY: &str = mark("Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.");
 pub const PAGE_SIZE_DESKTOP_WHY: &str = mark("Over VRChat's window: smaller leaves more of the game in view. It never covers the Quick Menu's side tiles.");
 
 #[cfg(all(test, target_os = "macos"))]

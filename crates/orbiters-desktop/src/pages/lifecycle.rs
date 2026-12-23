@@ -9,7 +9,7 @@
 //! 2. **Hidden / In-VR background shedding ([`HIDDEN_SHED_FOR`] / [`BACKGROUND_SHED_FOR`])**: when
 //!    the window is minimized, occluded (`!window_shown`), or unfocused while VRChat/SteamVR is
 //!    running (and no modal/editor/studio/video is held), release *all* decoded page textures
-//!    (including the active page), global `worlds::at_once` textures, custom wallpaper textures,
+//!    (including the active page), global `worlds::at_once` textures,
 //!    and `orbiters_ui` blur/background offscreen render targets — then destroy freed `wgpu`
 //!    textures immediately and compact the process heap on Windows.
 
@@ -68,7 +68,6 @@ pub struct Pages<'a> {
     pub settings: &'a mut super::settings::State,
     pub gun_pictures: &'a mut Option<crate::worlds::Pictures>,
     pub gun_active: bool,
-    pub wallpaper: &'a mut crate::appearance::Wallpaper,
 }
 
 /// Summary of what a single [`CacheTracker::tick`] reclaimed (used for diagnostics and tests).
@@ -203,9 +202,6 @@ impl CacheTracker {
                 if away >= limit {
                     snapshot_before(&mut before_tex);
                     out.pages_shed += shed_all_pages(ctx, pages);
-                    if pages.wallpaper.release_picture_texture() {
-                        out.pages_shed += 1;
-                    }
                     out.background_shed = true;
                     self.background_shed_done = true;
                     self.unseen_since = [None; 8];

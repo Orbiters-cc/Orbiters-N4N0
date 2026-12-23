@@ -271,6 +271,8 @@ pub struct MismatchSettings {
     pub buttons: bool,
     /// A small, blurred picture of the game at the press goes with the report.
     pub picture: bool,
+    /// The buttons are folded into one small handle, as the person last left them.
+    pub folded: bool,
 }
 
 /// The beta's usage statistics (`orbiters-desktop`'s `usage`): the names of the pages and controls used and performance figures, never what
@@ -767,13 +769,16 @@ impl Default for OrbitSettings {
 pub struct ExplorerSettings {
     /// "No 3D picture of this world yet" on arriving in such a world (on by default).
     pub world_notices: bool,
+    /// The card offering a 3D picture just taken for sharing, where VRChat's camera does not show its buttons (on by default; its
+    /// "Don't ask again" turns it off, batch 1235).
+    pub capture_offers: bool,
     /// "Share publicly" beside VRChat's camera was confirmed once: it asks no more.
     pub public_confirmed: bool,
 }
 
 impl Default for ExplorerSettings {
     fn default() -> Self {
-        Self { world_notices: true, public_confirmed: false }
+        Self { world_notices: true, capture_offers: true, public_confirmed: false }
     }
 }
 

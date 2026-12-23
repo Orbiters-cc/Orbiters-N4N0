@@ -793,6 +793,28 @@ mod tests {
         assert!(matches!(card, Some(CardUpdate::Offer { .. })), "{card:?}");
     }
 
+    /// Batch 1235 "Keep up to date": the gallery's switch keeps every project, a project's own takes it out again, and turning
+    /// the gallery's off and on makes the projects follow it.
+    #[test]
+    fn keep_up_to_date_is_one_switch_for_all_and_one_per_project() {
+        let mut h = Harness::new("projects-updates");
+        let first = h.state.selected.clone().expect("a project shown");
+        let other = h.state.scan.projects.iter().find(|p| p.registered && p.path != first).unwrap().path.clone();
+        assert!(!h.state.keeps(&first) && !h.state.keeps(&other), "off until asked for");
+        let (all, update) = (h.state.anchors["projects-keep-all"], h.state.anchors.get("projects-update-all").copied());
+        assert!(update.is_none_or(|u| all.right() < u.left() && (all.center().y - u.center().y).abs() < 1.0), "beside Update all, never under it");
+        h.press("projects-keep-all");
+        assert!(h.state.keeps(&first) && h.state.keeps(&other));
+        h.press("project-keep");
+        assert!(!h.state.keeps(&first) && h.state.keeps(&other), "this one alone is taken out");
+        h.press("projects-keep-all");
+        assert!(!h.state.keeps(&other));
+        h.press("project-keep");
+        assert!(h.state.keeps(&first) && !h.state.keeps(&other), "this one alone is kept");
+        h.press("projects-keep-all");
+        assert!(h.state.keeps(&first) && h.state.keeps(&other));
+    }
+
     #[test]
     fn update_all_button_shows_for_updatable_projects_and_disables_while_running() {
         // Hidden when no project has package updates ready.

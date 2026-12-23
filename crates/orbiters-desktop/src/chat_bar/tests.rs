@@ -437,6 +437,18 @@ impl Window {
         }
     }
 
+    /// Settled, and what a thread was asked is there: on a loaded computer it starts later than these frames take.
+    fn settle_until(&mut self, there: impl Fn(&Self) -> bool) {
+        self.settle();
+        let asked = std::time::Instant::now();
+        while !there(self) && asked.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        // What came of it, drawn.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        self.settle();
+    }
+
     fn press(&mut self, p: Pos2) {
         self.frame(vec![Event::PointerMoved(p), Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
         self.frame(vec![Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
@@ -1611,14 +1623,14 @@ fn a_world_s_card_lists_its_instances_and_invite_me_asks_for_that_one() {
     let mut w = opened(cited());
     // Instances, as its menu's row does it (the rows of a menu are not noted for a test to find).
     w.app.chat_mut().expand_for_test(2, WORLD);
-    w.settle();
+    w.settle_until(|w| w.backend.asked.lock().unwrap().iter().any(|r| matches!(r, Request::WorldInstances { .. })));
     let asked = w.backend.asked.lock().unwrap().clone();
     assert!(asked.iter().any(|r| matches!(r, Request::WorldInstances { world } if world == WORLD)), "{asked:?}");
     // The busiest first: Invite me on it asks VRChat for that very instance.
     let (invite, enabled) = orbiters_ui::widgets::control(&w.ctx, "Invite me").expect("the instances' rows");
     assert!(enabled);
     w.press(invite.center());
-    w.settle();
+    w.settle_until(|w| w.backend.asked.lock().unwrap().iter().any(|r| matches!(r, Request::InviteSelf { .. })));
     let asked = w.backend.asked.lock().unwrap().clone();
     assert!(asked.iter().any(|r| matches!(r, Request::InviteSelf { world, instance } if world == WORLD && instance == "111~region(eu)")), "the last row drawn is the last instance listed: {asked:?}");
     assert!(w.chat().is_open(), "the list stays in the chat, the row says Invite sent");

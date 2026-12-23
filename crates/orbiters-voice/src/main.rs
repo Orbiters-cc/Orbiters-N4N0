@@ -25,8 +25,13 @@ use std::time::{Duration, Instant};
 const RATE: usize = voice::SAMPLE_RATE as usize;
 /// Silero VAD's window at 16 kHz.
 const WINDOW: usize = 512;
-/// A sentence for N4N0 that never starts is given up after this.
+/// A sentence for N4N0 that never starts is given up after this, counted from when the microphone opened.
 const NO_SPEECH: Duration = Duration::from_secs(8);
+/// A microphone that gave no sound at all for this long since it opened for a listen: the person is told
+/// ([`VoiceEvent::Silent`]), and may choose another (batch 1235: he spoke to a page that said it was listening and heard nothing).
+const SILENT_AFTER: Duration = Duration::from_secs(2);
+/// A sample louder than this is sound: a voice anywhere near a microphone is well over it, a muted one's hiss under it.
+const SOUND: f32 = 0.01;
 /// The longest sentence (held or not).
 const LONGEST: Duration = Duration::from_secs(30);
 /// Sound kept from before N4N0 starts listening, while the microphone is already open (the wake word).
@@ -61,8 +66,12 @@ const STALL: Duration = Duration::from_secs(60);
 const SILENT: Duration = Duration::from_secs(20);
 /// The share of the progress bar the downloads take; unpacking (15 to 30 s) the rest.
 const DOWNLOAD_SHARE: f32 = 0.9;
-/// Microphone packets the capture thread may have waiting for the loop (one every 10 ms or so): more are dropped.
-const AUDIO_QUEUE: usize = 8;
+/// Microphone packets the capture thread may have waiting for the loop (one every 10 ms or so): more are dropped. Ten seconds (640 KB at
+/// most, only while the loop is behind): with 80 ms, a computer whose processor was taken whole (VRChat, a compile) had most of what was
+/// said dropped between two turns of the loop, and N4N0 heard nothing while VRChat did (batch 1235).
+const AUDIO_QUEUE: usize = 1000;
+/// Sound the device itself holds for a capture thread that is late.
+const DEVICE_BUFFER: Duration = Duration::from_secs(1);
 /// Packets one pass of the loop takes at most before it looks at the commands and its deadlines again: far more than
 /// come between two passes, so the queue is emptied each time and a burst after a slow pass catches up at once.
 const AUDIO_PER_PASS: usize = 64;
@@ -165,6 +174,8 @@ enum Input {
     /// The recogniser of load `n` loaded (or not), in this long.
     Loaded(u64, Result<OfflineRecognizer, String>, Duration),
     Installed(Result<(), (String, Vec<InstallCause>)>),
+    /// A sentence for N4N0 was transcribed: the loop looks at its priority again.
+    Transcribed,
     StdinClosed,
 }
 
@@ -253,6 +264,23 @@ impl Drop for Mic {
     }
 }
 
+/// A sentence for N4N0 on its way through the recogniser: counted while it is ([`Worker::follow_priority`]).
+struct Final(Arc<AtomicU64>, mpsc::Sender<Input>);
+
+impl Final {
+    fn new(finals: &Arc<AtomicU64>, tx: &mpsc::Sender<Input>) -> Self {
+        finals.fetch_add(1, Ordering::SeqCst);
+        Self(finals.clone(), tx.clone())
+    }
+}
+
+impl Drop for Final {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+        let _ = self.1.send(Input::Transcribed);
+    }
+}
+
 struct Listen {
     hold: bool,
     since: Instant,
@@ -260,6 +288,16 @@ struct Listen {
     id: u64,
     /// What it heard so far is shown as it comes ([`Worker::partial`]).
     live: bool,
+    /// The microphone gave a sound since it started.
+    sound: bool,
+    /// The service was told that nothing is heard ([`VoiceEvent::Silent`]).
+    silent: bool,
+}
+
+impl Listen {
+    fn new(hold: bool, id: u64, live: bool) -> Self {
+        Self { hold, since: Instant::now(), id, live, sound: false, silent: false }
+    }
 }
 
 // i18n: not shown (inference scheduler and transcript internals)
@@ -341,8 +379,13 @@ struct Worker {
     waiting: VecDeque<Sentence>,
     mic_id: Option<String>,
     mic: Option<Mic>,
+    /// When the current microphone opened (none while it is still opening).
+    mic_open_at: Option<Instant>,
     /// The last capture thread started.
     mic_generation: u64,
+    /// Sentences for N4N0 being transcribed now, and whether this process runs at normal priority ([`Worker::follow_priority`]).
+    finals: Arc<AtomicU64>,
+    awake: bool,
     /// After a microphone went away or failed: not before this, and how many times in a row.
     reopen_at: Option<Instant>,
     mic_failures: u32,
@@ -382,7 +425,10 @@ impl Worker {
             waiting: VecDeque::new(),
             mic_id: None,
             mic: None,
+            mic_open_at: None,
             mic_generation: 0,
+            finals: Arc::new(AtomicU64::new(0)),
+            awake: false,
             reopen_at: None,
             mic_failures: 0,
             wake_word: false,
@@ -418,7 +464,8 @@ impl Worker {
                 let (ready, mut gaps) = (tx.clone(), Gaps::default());
                 // The default microphone is followed: a headset put on (Virtual Desktop, SteamVR, the app's own "When
                 // SteamVR starts") is heard from then on. A microphone chosen by name stays that one.
-                let options = orbiters_audio::Options { rate: Some(voice::SAMPLE_RATE), follow_default: true, ..Default::default() };
+                // In the system's audio class: on time whatever the processor is doing.
+                let options = orbiters_audio::Options { rate: Some(voice::SAMPLE_RATE), follow_default: true, buffer: DEVICE_BUFFER, pro_audio: true };
                 let result = orbiters_audio::capture_packets(
                     &AudioSource::Mic(id),
                     &options,
@@ -445,8 +492,11 @@ impl Worker {
                 });
             });
             self.mic = Some(Mic { stop, generation });
+            self.mic_open_at = None;
         } else if !self.wants_mic() && self.mic.is_some() {
             self.mic = None;
+            self.mic_open_at = None;
+            emit(&VoiceEvent::Mic { name: None });
             self.forget_sound();
         }
     }
@@ -468,6 +518,7 @@ impl Worker {
         if self.mic.as_ref().is_some_and(|m| m.generation == generation) {
             self.mic_failures = 0;
             self.reopen_at = None;
+            self.mic_open_at = Some(Instant::now());
             emit(&VoiceEvent::Mic { name: Some(name) });
         }
     }
@@ -480,6 +531,7 @@ impl Worker {
             return;
         }
         self.mic = None;
+        self.mic_open_at = None;
         // A sentence held over this microphone ends with what it heard: the next microphone's sound never joins it
         // (verify-n4n0 8; the same as for a new default microphone).
         if error.is_none() && self.listen.as_ref().is_some_and(|l| l.hold || self.speaking) && !self.held.is_empty() {
@@ -511,6 +563,7 @@ impl Worker {
             return;
         }
         self.mic = None;
+        self.mic_open_at = None;
         if self.listen.as_ref().is_some_and(|l| l.hold || self.speaking) && !self.held.is_empty() {
             let listen = self.listen.take().expect("checked above");
             let held = std::mem::take(&mut self.held);
@@ -551,7 +604,15 @@ impl Worker {
                     self.mic_id = mic;
                     // The old microphone's thread stops; the new one opens below, the models untouched.
                     if self.mic.take().is_some() {
+                        self.mic_open_at = None;
+                        emit(&VoiceEvent::Mic { name: None });
                         self.forget_sound();
+                    }
+                    // Another one was chosen because this one heard nothing: it has its own two seconds.
+                    if let Some(listen) = self.listen.as_mut() {
+                        listen.silent = false;
+                        listen.sound = false;
+                        listen.since = Instant::now();
                     }
                     self.mic_failures = 0;
                     self.reopen_at = None;
@@ -570,7 +631,7 @@ impl Worker {
                 self.held = if hold { self.preroll.iter().copied().collect() } else { Vec::new() };
                 self.partial_id.store(id, Ordering::Relaxed);
                 self.partial_at = Instant::now();
-                self.listen = Some(Listen { hold, since: Instant::now(), id, live });
+                self.listen = Some(Listen::new(hold, id, live));
                 // Someone speaks now: a microphone that failed a moment ago is tried again at once, and the
                 // recogniser loads while they speak.
                 self.reopen_at = None;
@@ -678,7 +739,13 @@ impl Worker {
         if self.vad.is_none() {
             return;
         }
-        if self.listen.is_some() {
+        if let Some(listen) = self.listen.as_mut() {
+            if !listen.sound && samples.iter().any(|s| s.abs() > SOUND) {
+                listen.sound = true;
+                if std::mem::take(&mut listen.silent) {
+                    emit(&VoiceEvent::Silent { listen: listen.id, silent: false });
+                }
+            }
             let (sum, n, at) = &mut self.level;
             *sum += samples.iter().map(|s| s * s).sum::<f32>();
             *n += samples.len();
@@ -775,7 +842,10 @@ impl Worker {
         let wake_generation = self.wake_generation.clone();
         let wake_expected = wake_generation.load(Ordering::SeqCst);
         let stale = move || generation.load(Ordering::SeqCst) != expected || (!s.for_n4n0 && wake_generation.load(Ordering::SeqCst) != wake_expected);
+        // Counted until its job is done, or let go of undone.
+        let counted = s.for_n4n0.then(|| Final::new(&self.finals, &self.tx));
         self.decoder.submit(s.for_n4n0, Box::new(move || {
+            let _counted = counted;
             if stale() { return; }
             let recognizer = recognizer.lock().unwrap();
             let seconds = s.samples.len() as f32 / RATE as f32;
@@ -846,8 +916,30 @@ impl Worker {
         }
         let reopen = (self.wants_mic() && self.mic.is_none()).then(|| self.reopen_at.unwrap_or_else(Instant::now));
         let unload = self.idle().then(|| (self.used_at + IDLE_UNLOAD).min((self.used_at + TIGHT_IDLE).max(self.memory_seen + MEMORY_EVERY)));
-        let listen = self.listen.as_ref().map(|l| l.since + if l.hold || self.speaking { LONGEST } else { NO_SPEECH });
-        [reopen, unload, listen].into_iter().flatten().min()
+        let listen = self.listen.as_ref().map(|l| if l.hold || self.speaking { l.since + LONGEST } else { self.hears_since(l) + NO_SPEECH });
+        [reopen, unload, listen, self.silent_at()].into_iter().flatten().min()
+    }
+
+    /// When `listen` could first hear: its start, or the microphone's opening after it.
+    fn hears_since(&self, listen: &Listen) -> Instant {
+        self.mic_open_at.map_or(listen.since, |open| open.max(listen.since))
+    }
+
+    /// When the person is told that nothing is heard, unless something is before.
+    fn silent_at(&self) -> Option<Instant> {
+        let listen = self.listen.as_ref().filter(|l| !l.sound && !l.silent)?;
+        self.mic_open_at.map(|_| self.hears_since(listen) + SILENT_AFTER)
+    }
+
+    /// While someone talks to N4N0 (a sentence listened to, waited for or being transcribed) this process runs as any other does; the rest
+    /// of the time below: VRChat comes first. Below normal all along, other programs taking the whole processor left it nothing (batch 1235:
+    /// 27 s to load the recogniser, 2.7 s otherwise).
+    fn follow_priority(&mut self) {
+        let awake = self.listen.is_some() || self.waiting.iter().any(|s| s.for_n4n0) || self.finals.load(Ordering::SeqCst) > 0;
+        if awake != self.awake {
+            self.awake = awake;
+            normal_priority(awake);
+        }
     }
 
     /// The recogniser is there for nothing.
@@ -884,11 +976,14 @@ impl Worker {
                 return false;
             }
             Ok(Input::StdinClosed) => return false,
+            Ok(Input::Transcribed) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return false,
         }
         self.take_audio(most);
-        self.tick()
+        let on = self.tick();
+        self.follow_priority();
+        on
     }
 
     /// Says in the log, at most once a minute, how much sound the loop's queue dropped since it last said.
@@ -934,8 +1029,13 @@ impl Worker {
                 eprintln!("voice: speech recogniser let go after {} s idle{}", idle.as_secs(), if tight { ", memory tight" } else { "" });
             }
         }
+        if self.silent_at().is_some_and(|at| Instant::now() >= at) {
+            let listen = self.listen.as_mut().expect("silent_at has one");
+            listen.silent = true;
+            emit(&VoiceEvent::Silent { listen: listen.id, silent: true });
+        }
         let Some(listen) = &self.listen else { return true };
-        let waited = listen.since.elapsed();
+        let waited = if listen.hold || self.speaking { listen.since } else { self.hears_since(listen) }.elapsed();
         if listen.hold {
             if waited > LONGEST {
                 let id = listen.id;
@@ -1580,16 +1680,16 @@ mod tests {
         // N4N0-5: the loop took one packet a pass; a full queue is emptied by one pass now.
         let (mut worker, rx) = listening_worker();
         let drops = worker.sound.drops.clone();
-        for _ in 0..AUDIO_QUEUE {
+        for _ in 0..AUDIO_PER_PASS {
             assert!(worker.sound.offer(1, vec![0.0; 160], 160).unwrap());
         }
         assert!(worker.pass(&rx, AUDIO_PER_PASS));
-        assert_eq!(worker.taken, AUDIO_QUEUE as u64, "the whole queue in one pass");
+        assert_eq!(worker.taken, AUDIO_PER_PASS as u64, "all that waits in one pass");
         // A packet of the capture being replaced is taken off the queue, not heard.
         worker.sound.offer(0, vec![0.0; 160], 160).unwrap();
         worker.sound.offer(1, vec![0.0; 160], 160).unwrap();
         assert!(worker.pass(&rx, AUDIO_PER_PASS));
-        assert_eq!(worker.taken, AUDIO_QUEUE as u64 + 1);
+        assert_eq!(worker.taken, AUDIO_PER_PASS as u64 + 1);
         // A full queue drops, and counts what it dropped.
         for i in 0..AUDIO_QUEUE + 3 {
             assert_eq!(worker.sound.offer(1, vec![0.0; 160], 160).unwrap(), i < AUDIO_QUEUE);
@@ -1654,7 +1754,7 @@ mod tests {
             assert_eq!(worker.taken, taken);
         }
         // A listen nobody speaks to ends by itself.
-        worker.listen = Some(Listen { hold: false, since: Instant::now().checked_sub(NO_SPEECH - Duration::from_millis(50)).unwrap(), id: 3, live: false });
+        worker.listen = Some(Listen { since: Instant::now().checked_sub(NO_SPEECH - Duration::from_millis(50)).unwrap(), ..Listen::new(false, 3, false) });
         let start = Instant::now();
         while worker.listen.is_some() {
             assert!(worker.pass(&rx, AUDIO_PER_PASS) && start.elapsed() < Duration::from_secs(5));
@@ -1702,9 +1802,9 @@ mod tests {
         for _ in 0..AUDIO_QUEUE {
             assert_eq!(heard(), (0, 160));
         }
-        offer(packet(61_400, false, false));
+        offer(packet(71_400, false, false));
         assert_eq!(heard(), (480, 160));
-        offer(packet(61_410, false, false));
+        offer(packet(71_410, false, false));
         assert_eq!(heard(), (0, 160));
     }
 
@@ -1713,7 +1813,7 @@ mod tests {
         // N4N0-14: with the wake word on, the microphone stays open; a new default ends that capture.
         let (mut worker, _rx) = listening_worker();
         worker.mic_failures = 2;
-        worker.listen = Some(Listen { hold: true, since: Instant::now(), id: 7, live: true });
+        worker.listen = Some(Listen::new(true, 7, true));
         worker.held = vec![0.1; RATE];
         // A late word from a capture already replaced changes nothing.
         worker.mic_default_changed(0);
@@ -1729,7 +1829,7 @@ mod tests {
         assert!(worker.waiting.is_empty() && worker.reopen_at.is_none());
         // A listen that heard nothing yet goes on.
         let (mut worker, _rx) = listening_worker();
-        worker.listen = Some(Listen { hold: false, since: Instant::now(), id: 8, live: true });
+        worker.listen = Some(Listen::new(false, 8, true));
         worker.mic_default_changed(1);
         assert_eq!(worker.listen.as_ref().map(|l| l.id), Some(8));
     }
@@ -1739,11 +1839,66 @@ mod tests {
         // verify-n4n0 (8): an endpoint lost (not a default change) kept the held sentence, and the reopened microphone's
         // sound was appended to it.
         let (mut worker, _rx) = listening_worker();
-        worker.listen = Some(Listen { hold: true, since: Instant::now(), id: 9, live: false });
+        worker.listen = Some(Listen::new(true, 9, false));
         worker.held = vec![0.1; RATE];
         worker.mic_closed(1, None);
         assert!(worker.listen.is_none() && worker.held.is_empty(), "ended");
         assert_eq!(worker.waiting.iter().map(|s| (s.listen, s.samples.len())).collect::<Vec<_>>(), vec![(9, RATE)]);
+    }
+
+    /// Batch 1235 (the owner: "it couldn't hear me even though VRChat could"): with every core taken by other programs the loop got its turn
+    /// a few times a second at best, and the queue held 80 ms: what was said between two turns was dropped. Three seconds behind, nothing is.
+    #[test]
+    fn a_loop_held_back_for_seconds_loses_no_word() {
+        let (mut worker, _rx) = listening_worker();
+        for i in 0..300 {
+            assert!(worker.sound.offer(1, vec![0.2; 160], 160).unwrap(), "packet {i} dropped");
+        }
+        while worker.take_audio(AUDIO_PER_PASS) > 0 {}
+        assert_eq!((worker.taken, worker.sound.drops.packets.load(Ordering::Relaxed)), (300, 0));
+    }
+
+    /// A microphone that gives nothing is said two seconds after it opened, not before it is open, and never once it gave a sound.
+    #[test]
+    fn a_microphone_that_gives_nothing_is_said() {
+        let past = |ms: u64| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap();
+        let (mut worker, _rx) = listening_worker();
+        // Asked for a while ago, still opening: getting ready is not hearing nothing.
+        worker.listen = Some(Listen { since: past(6000), ..Listen::new(true, 4, true) });
+        assert!(worker.silent_at().is_none());
+        assert!(worker.tick() && !worker.listen.as_ref().unwrap().silent);
+        // It opened: two seconds from then.
+        worker.mic_open_at = Some(past(1000));
+        assert!(worker.tick() && !worker.listen.as_ref().unwrap().silent);
+        assert!(worker.due().unwrap() <= Instant::now() + Duration::from_millis(1100), "the loop wakes to say so with no sound coming at all");
+        worker.mic_open_at = Some(past(2100));
+        assert!(worker.tick() && worker.listen.as_ref().unwrap().silent);
+        assert!(worker.silent_at().is_none(), "said once");
+        // One that gave a sound says nothing, however quiet it is after.
+        worker.listen = Some(Listen { since: past(2100), sound: true, ..Listen::new(true, 5, true) });
+        assert!(worker.tick() && !worker.listen.as_ref().unwrap().silent);
+        // Hands-free waits for a voice from when the microphone opened, not from the press.
+        worker.listen = Some(Listen { since: past(9000), sound: true, ..Listen::new(false, 6, true) });
+        worker.mic_open_at = Some(past(500));
+        assert!(worker.tick() && worker.listen.is_some(), "a microphone slow to open still has its eight seconds");
+    }
+
+    /// Someone talks to N4N0: this process runs as any other; otherwise below.
+    #[test]
+    fn it_runs_at_normal_priority_only_while_someone_talks_to_it() {
+        let (mut worker, _rx) = listening_worker();
+        worker.follow_priority();
+        assert!(!worker.awake);
+        worker.listen = Some(Listen::new(true, 1, false));
+        worker.follow_priority();
+        assert!(worker.awake);
+        worker.listen = None;
+        let counted = Final::new(&worker.finals, &worker.tx);
+        worker.follow_priority();
+        assert!(worker.awake, "its sentence is being transcribed");
+        drop(counted);
+        worker.follow_priority();
+        assert!(!worker.awake);
     }
 
     #[test]
@@ -2267,7 +2422,7 @@ mod fixture_tests {
         let models = orbiters_core::paths::models_dir();
         worker.vad = Some(load_vad(&models).unwrap());
         worker.recognizer = Recognizer::Ready(Arc::new(Mutex::new(load_recognizer(&models).unwrap())));
-        worker.listen = Some(Listen { hold: true, since: Instant::now(), id: 41, live: true });
+        worker.listen = Some(Listen::new(true, 41, true));
         worker.partial_id.store(41, Ordering::Relaxed);
         let began = Instant::now();
         let mut previous = String::new();
@@ -2298,7 +2453,7 @@ mod fixture_tests {
     #[test]
     fn review_long_sentence_never_clears_live_identity() {
         let (tx, _) = mpsc::channel(); let mut worker = Worker::new(tx);
-        worker.listen = Some(Listen { hold: true, since: Instant::now(), id: 41, live: true });
+        worker.listen = Some(Listen::new(true, 41, true));
         worker.partial_id.store(41, Ordering::Relaxed);
         for seconds in [8, 9, 12, 20, 30] {
             worker.held = vec![0.0; RATE * seconds]; worker.partial();
@@ -2378,7 +2533,7 @@ mod fixture_tests {
         let (tx, _) = mpsc::channel();
         let mut worker = Worker::new(tx);
         worker.vad = Some(load_vad(&orbiters_core::paths::models_dir()).unwrap());
-        worker.listen = Some(Listen { hold: false, since: Instant::now(), id: 41, live: true });
+        worker.listen = Some(Listen::new(false, 41, true));
         for chunk in wave.samples().chunks(WINDOW) { worker.audio(chunk.to_vec()); }
         for _ in 0..40 { worker.audio(vec![0.0; WINDOW]); }
         assert!(worker.listen.is_none(), "Silero ended the sentence");
@@ -2421,6 +2576,22 @@ fn free_memory() -> Option<(u64, u64)> {
 fn free_memory() -> Option<(u64, u64)> {
     None
 }
+
+/// This process at normal priority, or below it.
+#[cfg(windows)]
+fn normal_priority(normal: bool) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn SetPriorityClass(process: isize, class: u32) -> i32;
+    }
+    // SAFETY: this process, one of Windows' own classes (NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS).
+    unsafe { SetPriorityClass(GetCurrentProcess(), if normal { 0x20 } else { 0x4000 }) };
+}
+
+/// macOS and Linux start it at the usual priority.
+#[cfg(not(windows))]
+fn normal_priority(_normal: bool) {}
 
 /// Free memory (`(available, total)`) is tight: under the larger of [`TIGHT_FREE`] and an eighth of the computer's.
 fn memory_tight(memory: Option<(u64, u64)>) -> bool {

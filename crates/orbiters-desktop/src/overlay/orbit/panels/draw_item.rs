@@ -230,8 +230,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 }
             }
         }
-        Look::MicTile(i) => mic_sheet::draw_tile(p, rect, facts.mics.get(i), hovered, pressed),
-        Look::MicName(voice) => draw_stepper_name(p, rect, icons::MICROPHONE, mic_sheet::chosen_name(facts, voice)),
+        Look::MicTile(which) => mic_sheet::draw_tile(p, rect, facts, which, hovered, pressed),
         Look::MicsOpen => {
             p.tile_filled(rect, look::radius(14.0), if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, pos2(rect.left() + 30.0, rect.center().y), icons::MICROPHONE, 24.0, look::label());
@@ -942,6 +941,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::AvatarGunTile(_) | Look::AvatarGunRetry | Look::AvatarGunConnect => avatar_gun_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::StatusButton(_) => status_sheet::draw_item(p, item, hovered, pressed),
         Look::FootprintOff(_) => footprint_sheet::draw_item(p, item, hovered, pressed),
+        Look::ProblemWhat(_) | Look::ProblemField | Look::ProblemMic | Look::ProblemPicture | Look::ProblemSend | Look::ProblemAgain | Look::ProblemKey(_) => problem_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::PublicAvatarTile(_) | Look::PublicAvatarField | Look::PublicAvatarChip | Look::PublicAvatarKey | Look::PublicAvatarButton => public_avatars_sheet::draw_item(p, item, facts, hovered, pressed),
         Look::SocialRow(_) | Look::SocialWorld | Look::SocialPerson(_) | Look::SocialButton(_) | Look::SocialWith(_) | Look::SocialField | Look::SocialFind | Look::SocialFindClear | Look::SocialMic | Look::SocialSend | Look::SocialAttach | Look::SocialAttached | Look::SocialKeyCap(_) | Look::SocialBubble(_) | Look::SocialAct(_) | Look::SocialReasonPill(_) | Look::SocialIncludeToggle | Look::SocialReportButton(_) | Look::SocialHeatmapStrip | Look::SocialHeatmapCollapse | Look::SocialHeatmapPeriod(_) | Look::SocialWithN4n0 | Look::SocialPlayButton | Look::SocialPlayStop | Look::SocialPlayTile(_) | Look::SocialPlayDismiss(_) => {
             social_sheet::draw_item(p, item, facts, hovered, pressed)
@@ -1036,16 +1036,31 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             widgets::icon(p, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);
             p.text(pos2(left + 26.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
         }
+        Look::TalkMic => {
+            // The way out of the line it stands on ([`super::talk_silent_rect`]): in the accent, for a laser.
+            let fill = if pressed { theme::mix(look::accent(), Color32::BLACK, 0.2) } else { look::accent() };
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
+            if hovered && !pressed {
+                p.tile_stroke(rect, look::radius(rect.height() / 2.0), Stroke::new(2.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
+            }
+            let words = if facts.talk_hears.is_some() { tr("Use that one") } else { tr("Choose a microphone") };
+            let (words, font) = fitted(p, words, 16.0, weight::SEMIBOLD, rect.width() - 24.0, 12.0);
+            p.text(rect.center(), Align2::CENTER_CENTER, words, font, look::on_accent());
+        }
         Look::TalkButton => {
             // Ask N4N0's page's large microphone (batch 1202: the composer's prominent control on N4N0's conversation in Social): its
             // state in words beside it, green while it hears you, a press or a hold as before ([`Action::TalkToggle`]).
             let rest = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
             let (fill, ink, first, second): (Color32, Color32, &str, &str) = match facts.talk {
                 TalkNow::Ready => (theme::mix(rest, look::accent(), 0.16), look::label(), tr("Press to talk"), tr("Press again when you are done")),
+                TalkNow::GettingReady(why) => (rest, look::label(), tr("Getting ready"), tr(why)),
                 TalkNow::Waiting => (rest, look::accent(), tr("Listening for you"), tr("Just start talking")),
+                TalkNow::Silent => (rest, theme::WARN, tr("Nothing heard yet"), if facts.talk_auto { tr("It listens all the same") } else { tr("Press when you are done") }),
+                TalkNow::Unheard => (rest, theme::WARN, tr("Nothing was heard"), tr("Press to talk again")),
                 TalkNow::Listening(_) if facts.talk_auto => (look::accent(), look::on_accent(), tr("I hear you"), tr("It stops when you do")),
                 TalkNow::Listening(_) => (look::accent(), look::on_accent(), tr("Listening"), tr("Press when you are done")),
                 TalkNow::Finalizing => (theme::mix(look::tile(), look::accent(), 0.35), look::label(), tr("Heard you"), tr("Reading what you said")),
+                TalkNow::Loading => (theme::mix(look::tile(), look::accent(), 0.35), look::label(), tr("Heard you"), tr("Loading its speech recognition")),
                 TalkNow::Thinking => (look::tile(), look::label(), tr("Thinking"), tr("N4N0 answers on the right")),
                 TalkNow::Paused => (look::tile(), look::label(), tr("N4N0 is answering"), tr("Then it listens again")),
                 TalkNow::SignIn => (rest, look::label(), tr("Sign in to Orbiters"), tr("N4N0 answers as your account")),
@@ -1059,15 +1074,20 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             }
             p.tile_filled(rect, radius, fill);
             match facts.talk {
-                TalkNow::Ready | TalkNow::SignIn | TalkNow::Failed | TalkNow::AssistantOff => {
+                TalkNow::Ready | TalkNow::SignIn | TalkNow::Failed | TalkNow::AssistantOff | TalkNow::Unheard => {
                     p.tile_stroke(rect, radius, Stroke::new(2.0, Color32::from_white_alpha(if hovered { 110 } else { 54 })), egui::StrokeKind::Inside);
                 }
                 TalkNow::Waiting => {
                     p.tile_stroke(rect, radius, Stroke::new(2.5, look::accent()), egui::StrokeKind::Inside);
                 }
+                TalkNow::Silent => {
+                    p.tile_stroke(rect, radius, Stroke::new(2.5, theme::WARN), egui::StrokeKind::Inside);
+                }
                 _ => {}
             }
             let glyph = match facts.talk {
+                TalkNow::GettingReady(_) => icons::HOURGLASS_MEDIUM,
+                TalkNow::Silent | TalkNow::Unheard => icons::MICROPHONE_SLASH,
                 TalkNow::Thinking | TalkNow::Paused => icons::CHAT_TEARDROP_TEXT,
                 TalkNow::SignIn => icons::SIGN_IN,
                 TalkNow::Failed => icons::WARNING,
@@ -1079,12 +1099,26 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.line_segment([c + vec2(-9.0, -9.0), c + vec2(9.0, 9.0)], Stroke::new(2.5, ink));
             }
             let x = rect.left() + rect.height() + 6.0;
-            let room = rect.right() - x - 12.0;
-            let big = look::font(15.5, weight::BOLD);
-            p.text(pos2(x, rect.center().y - 8.0), Align2::LEFT_CENTER, fit(p, first, &big, room), big, ink);
-            let small = look::font(12.0, weight::MEDIUM);
+            let mut room = rect.right() - x - 12.0;
+            // Open, its level moves with the voice: five bars at the end, flat dots while nothing comes.
+            let level = match facts.talk {
+                TalkNow::Listening(level) => Some(level.clamp(0.0, 1.0)),
+                TalkNow::Waiting | TalkNow::Silent => Some(0.0),
+                _ => None,
+            };
+            if let Some(level) = level {
+                for (i, part) in [0.5f32, 0.8, 1.0, 0.7, 0.45].into_iter().enumerate() {
+                    let high = 5.0 + (rect.height() - 22.0) * (level * part * 1.25).min(1.0);
+                    let at = pos2(rect.right() - 16.0 - (4 - i) as f32 * 7.0, rect.center().y);
+                    p.tile_filled(Rect::from_center_size(at, vec2(4.5, high)), look::radius(2.25), ink);
+                }
+                room -= 38.0;
+            }
+            let (first, big) = fitted(p, first, 15.5, weight::BOLD, room, 11.5);
+            p.text(pos2(x, rect.center().y - 8.0), Align2::LEFT_CENTER, first, big, ink);
+            let (second, small) = fitted(p, second, 12.0, weight::MEDIUM, room, 9.5);
             let quiet = if matches!(facts.talk, TalkNow::Listening(_)) { ink } else { look::muted() };
-            p.text(pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, fit(p, second, &small, room), small, quiet);
+            p.text(pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, second, small, quiet);
         }
         Look::Heading(name) => {
             text(p, pos2(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, name, 16.0, weight::BOLD, look::label());
@@ -1406,6 +1440,17 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.circle_filled(rect.center(), rect.height() * 0.17, red);
             }
         }
+        Look::ProblemPill => {
+            let radius = look::radius(rect.height() / 2.0);
+            let ink = if facts.sheet == Some(Sheet::Problem) {
+                p.tile_filled(rect, radius, look::solid(look::accent(), look::tone(hovered, pressed)));
+                look::on(look::accent())
+            } else {
+                p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+                look::label()
+            };
+            widgets::icon(p, rect.center(), icons::BUG, 16.0, ink);
+        }
         Look::FreeSpacePill { compact } => {
             let active = facts.sheet == Some(Sheet::FreeSpace);
             let radius = look::radius(rect.height() / 2.0);
@@ -1457,13 +1502,15 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         }
         Look::Talk => {
             // Placed and sized as its neighbours' (Look::Tile): its icon and name in the middle, the switch on its corner never moves them (Enzo, 2026-11-16).
-            let listening = matches!(facts.talk, TalkNow::Listening(_));
+            let listening = matches!(facts.talk, TalkNow::Listening(_) | TalkNow::Waiting);
+            // Never lit while it only gets ready, nor while nothing comes from the microphone (batch 1235).
+            let unheard = matches!(facts.talk, TalkNow::Silent | TalkNow::Unheard);
             // Switched off by the person: still a tile of the row, its microphone grey and struck through, said in words.
             let off = facts.n4n0 && facts.assistant_off;
             let ink = if listening { look::accent() } else if !facts.n4n0 || off { theme::fg_4() } else { part_ink(Action::Talk) };
             // As its neighbours ([`Look::Tile`]): in its colour at rest, the colour itself while it listens, plain while the assistant is off.
             let lit = listening && !look::retro();
-            let ink = if lit { look::on(look::accent()) } else { ink };
+            let ink = if lit { look::on(look::accent()) } else if unheard && facts.n4n0 && !off { theme::WARN } else { ink };
             if look::retro() {
                 tile_back(p, rect, hovered, pressed, listening);
             } else {
@@ -1477,7 +1524,12 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             let size = (rect.height() * 0.42).clamp(18.0, 32.0);
             let top = rect.center().y - (size + 3.0 + 11.0) / 2.0;
             let at = pos2(rect.center().x, top + size / 2.0);
-            widgets::icon(p, at, icons::MICROPHONE, size, ink);
+            let glyph = match facts.talk {
+                TalkNow::GettingReady(_) => icons::HOURGLASS_MEDIUM,
+                TalkNow::Silent | TalkNow::Unheard => icons::MICROPHONE_SLASH,
+                _ => icons::MICROPHONE,
+            };
+            widgets::icon(p, at, glyph, size, ink);
             if off {
                 // Struck through as the icon's own strokes are drawn, with a gap of the tile's colour on each side so that it reads as one mark.
                 let arm = size * 0.34;
@@ -1486,12 +1538,14 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.line_segment(line, Stroke::new(size * 0.075, ink));
             }
             // Its name as the neighbours' are: the same size, smaller only as far as a language needs; "Assistant off" whole wherever it fits at the least size.
-            let label = if listening {
-                tr("Listening")
-            } else if off {
-                tr_ctx("tile", "Assistant off")
-            } else {
-                tr_ctx("tile", "Ask N4N0")
+            let label = match facts.talk {
+                _ if off => tr_ctx("tile", "Assistant off"),
+                _ if !facts.n4n0 => tr_ctx("tile", "Ask N4N0"),
+                TalkNow::Listening(_) | TalkNow::Waiting => tr("Listening"),
+                TalkNow::GettingReady(_) => tr("Getting ready"),
+                TalkNow::Silent | TalkNow::Unheard => tr_ctx("tile", "Hears nothing"),
+                TalkNow::Finalizing | TalkNow::Loading | TalkNow::Thinking => tr("Thinking"),
+                _ => tr_ctx("tile", "Ask N4N0"),
             };
             let fits = |s: f32, l: &str| p.layout_no_wrap(l.to_string(), look::font(s, weight::BOLD), Color32::WHITE).size().x <= rect.width() - 6.0;
             let label = if off && !fits(8.5, label) { tr_ctx("assistant", "Off") } else { label };

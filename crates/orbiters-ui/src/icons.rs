@@ -23,6 +23,7 @@ pub const BOOKMARK_SIMPLE: &str = "\u{E0EA}";
 pub const BOOKMARKS_SIMPLE: &str = "\u{E5F0}";
 pub const BROADCAST: &str = "\u{E0F2}";
 pub const BROOM: &str = "\u{EC54}";
+pub const BUG: &str = "\u{E5F4}";
 pub const CALENDAR_BLANK: &str = "\u{E10A}";
 pub const CALENDAR_DOTS: &str = "\u{E7B4}";
 pub const CAMERA: &str = "\u{E10E}";

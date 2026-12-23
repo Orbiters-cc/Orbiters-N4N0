@@ -189,11 +189,6 @@ fn clip_convex(pts: &[Pos2], inside: impl Fn(Pos2) -> bool, cross: impl Fn(Pos2,
 
 /// A rectangle with squircle corners, filled.
 pub fn fill_squircle(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
-    if crate::is_optimized() {
-        let cr = egui::CornerRadius::same((radius * 0.5).round().clamp(0.0, 255.0) as u8);
-        painter.rect_filled(rect, cr, color);
-        return;
-    }
     painter.add(Shape::mesh(squircle_mesh(rect, radius, color, feather(painter))));
 }
 
@@ -218,9 +213,6 @@ pub fn fill_nested_squircle(painter: &Painter, frame: Rect, frame_radius: f32, i
 /// what is outside the frame's shape nested in it ([`nested_radius`]), in `color`, which has to be the frame's fill. Call
 /// it after the content, before anything meant to float over it.
 pub fn round_clipped_corners(painter: &Painter, frame: Rect, frame_radius: f32, inner: Rect, color: Color32) {
-    if crate::is_optimized() {
-        return;
-    }
     painter.add(Shape::mesh(clipped_corners_mesh(inner, nested_radius(frame, frame_radius, inner), color, feather(painter) * 0.5)));
 }
 
@@ -294,33 +286,17 @@ pub fn squircle_mesh(rect: Rect, radius: f32, color: Color32, feather: f32) -> M
 
 /// A squircle outline drawn inside `rect`.
 pub fn stroke_squircle(painter: &Painter, rect: Rect, radius: f32, stroke: egui::Stroke) {
-    if crate::is_optimized() {
-        let cr = egui::CornerRadius::same((radius * 0.5).round().clamp(0.0, 255.0) as u8);
-        painter.rect_stroke(rect, cr, stroke, egui::StrokeKind::Inside);
-        return;
-    }
     let inner = rect.shrink(stroke.width * 0.5);
     painter.add(Shape::closed_line(squircle_points(inner, (radius - stroke.width * 0.5).max(0.0)), stroke));
 }
 
 /// A texture (its `uv` part) in a rectangle with squircle corners, anti-aliased at the edge.
 pub fn squircle_texture(painter: &Painter, rect: Rect, radii: [f32; 4], texture: egui::TextureId, uv: Rect, tint: Color32) {
-    if crate::is_optimized() {
-        let to_u8 = |r: f32| (r * 0.5).round().clamp(0.0, 255.0) as u8;
-        let cr = egui::CornerRadius { nw: to_u8(radii[0]), ne: to_u8(radii[1]), se: to_u8(radii[2]), sw: to_u8(radii[3]) };
-        painter.add(egui::epaint::RectShape::filled(rect, cr, tint).with_texture(texture, uv));
-        return;
-    }
     texture_in(painter, &squircle_points_corners(rect, radii), rect, texture, uv, tint);
 }
 
 /// A texture (its `uv` part) in the circle inscribed in `rect` (people's pictures), anti-aliased at the edge.
 pub fn circle_texture(painter: &Painter, rect: Rect, texture: egui::TextureId, uv: Rect, tint: Color32) {
-    if crate::is_optimized() {
-        let r = (rect.width().min(rect.height()) * 0.5).round().clamp(0.0, 255.0) as u8;
-        painter.add(egui::epaint::RectShape::filled(rect, egui::CornerRadius::same(r), tint).with_texture(texture, uv));
-        return;
-    }
     let (c, r) = (rect.center(), rect.width().min(rect.height()) * 0.5);
     let steps = ((r * 1.2).ceil() as usize).clamp(16, 64);
     let points: Vec<Pos2> = (0..steps).map(|i| c + Vec2::angled(std::f32::consts::TAU * i as f32 / steps as f32) * r).collect();

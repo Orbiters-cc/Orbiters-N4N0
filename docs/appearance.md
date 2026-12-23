@@ -68,6 +68,15 @@ The contract on cost (`crate::appearance::Motion`, `Wallpaper`; tests beside the
   (`Motion::moves`): the window beats at each frame it draws; without a beat for 400 ms the video pauses and its last
   picture stays. Its first picture shows before it plays. Tests: `a_video_background_plays_while_the_window_moves_and_stops_at_rest`,
   `a_video_plays_only_while_the_window_moves_and_pauses_when_it_rests`.
+- Batch 1235: the last picture shown is kept on every pause (`wallpaper_picture::keep_last`), so the window shows the same place
+  of the same video while VRChat runs, behind another window or after a restart, and goes on from there. Five seconds into a
+  pause the decoder is closed: a video at rest costs its one picture and no decoder memory. Its card in Settings shows the first
+  picture with something to see, not a black opening frame. Tests: `a_paused_video_keeps_its_last_picture_gives_its_decoder_back_and_goes_on_from_there`,
+  `a_video_that_begins_on_black_is_shown_by_a_picture_that_shows_something`.
+- **Video speed** (`CustomLook::speed`, 0.25 to 2): the player's clock, changed as it plays. Slowed under 20 pictures a second,
+  neighbouring pictures are blended, so slow is not jerky.
+- With **Best look** it also plays behind the pages around VRChat's menus (`appearance::Opening`), painted by the ground helper
+  as the moving backgrounds are. Normal and Optimized show its still picture or a plain one.
 - The filter (`CustomLook`): a colour (the page's own dark unless another is chosen) over the picture at 0 to 95 %. Its
   default, the page's dark at 30 %, is the picture's look of before. Readable by design: the veil is worked out over what
   the filter leaves (`background::under_filtered`), and a video's brightest only ever goes up.

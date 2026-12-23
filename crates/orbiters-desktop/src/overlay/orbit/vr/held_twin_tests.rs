@@ -739,25 +739,25 @@ fn whether_vrchats_next_frame_is_up_is_told_per_regime() {
     assert!(worse.is_empty(), "the twin's choice does worse than the share on {worse:?}");
 }
 
-/// Optimized mode paces the overlay's turns at 33 ms, held camera included: carried by the controller the tools keep to the panel
+/// A loop held up to 33 ms a turn (a heavy page, a busy computer; Optimized's pace until batch 1235), held camera included: carried by the controller the tools keep to the panel
 /// between our turns (SteamVR moves them every vsync), placed in the room they stand still for two or three vsyncs. The table the
 /// notes quote; run with `--nocapture`.
 #[test]
-fn in_optimized_mode_the_controller_carries_the_tools_between_turns() {
+fn with_slow_turns_the_controller_carries_the_tools_between_them() {
     let mut worst = [0.0_f32; 3];
     for frames_ms in [FRAME_TIMES[2], FRAME_TIMES[5]] {
         for display_hz in [72.0, 90.0] {
             let setup = Setup { display_hz, frames_ms, change_s: 0.6, turn_every_s: Some(0.033), ..BASE };
             for m in motions() {
                 let s = [Carry::Turn, Carry::Frame, Carry::Device].map(|c| play(&m, setup, c, false));
-                println!("{:16} {:5.2} {} optimized -> p95 turn {:6.2} frame {:6.2} device {:6.2}, calls/s {:4.0} {:4.0} {:4.0}", m.name, m.speed, label(&setup), s[0].p95, s[1].p95, s[2].p95, s[0].calls, s[1].calls, s[2].calls);
+                println!("{:16} {:5.2} {} slow turns -> p95 turn {:6.2} frame {:6.2} device {:6.2}, calls/s {:4.0} {:4.0} {:4.0}", m.name, m.speed, label(&setup), s[0].p95, s[1].p95, s[2].p95, s[0].calls, s[1].calls, s[2].calls);
                 for c in 0..3 {
                     worst[c] = worst[c].max(s[c].p95);
                 }
             }
         }
     }
-    println!("optimized, worst p95: turn {:.2} frame {:.2} device {:.2}", worst[0], worst[1], worst[2]);
+    println!("slow turns, worst p95: turn {:.2} frame {:.2} device {:.2}", worst[0], worst[1], worst[2]);
     assert!(worst[2] < worst[1] && worst[2] < worst[0], "{worst:?}");
 }
 

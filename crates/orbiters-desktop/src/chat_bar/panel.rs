@@ -69,8 +69,8 @@ pub enum Item<'a> {
     Error { text: &'a str, failure: Option<&'a orbiters_n4n0::TurnFailure> },
     /// Before the first words of an answer.
     Thinking,
-    /// N4N0 hears the person (the microphone's level).
-    Listening(f32),
+    /// N4N0 listens: where that stands, the microphone's level, and the one nothing comes from.
+    Listening(orbiters_n4n0::status::Hearing, f32, Option<&'a str>),
     /// What N4N0 does right now ("Doing: …").
     Doing(&'a str),
     /// A question waiting for the person's yes (here, or on Orbiters).
@@ -104,7 +104,7 @@ pub fn items(n4n0: &N4n0Status) -> Vec<Item<'_>> {
     }
     let arriving = n4n0.lines.last().is_some_and(|l| l.streaming);
     if n4n0.listening {
-        out.push(Item::Listening(n4n0.voice.level));
+        out.push(Item::Listening(n4n0.voice.hearing(), n4n0.voice.level, n4n0.voice.silent.as_deref()));
     } else if n4n0.thinking && !arriving {
         out.push(Item::Thinking);
     }
@@ -136,7 +136,7 @@ pub fn status_line(snap: &Snapshot) -> String {
     match &n4n0.quota {
         Some(q) if q.own_key => tr("Answers on your own key").into(),
         Some(q) if q.limit > 0 => tr!("{left} of {limit} free answers left today", left = q.limit.saturating_sub(q.used), limit = q.limit),
-        _ => tr("Ask anything, or hold Talk and speak").into(),
+        _ => tr("Ask by voice or by typing").into(),
     }
 }
 
@@ -371,15 +371,24 @@ fn item_ui(bar: &mut ChatBar, ui: &mut Ui, ctl: &Ctl, snap: &Snapshot, item: &It
                 retry_button(bar, ui, ctl, f, pos2(r.left() + 38.0, r.bottom() - 10.0 - 32.0), now_ms);
             }
         }
-        Item::Thinking | Item::Listening(_) => {
+        Item::Thinking | Item::Listening(..) => {
             let (r, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
             n4n0_face(ui.painter(), pos2(r.left() + 9.0, r.center().y), 9.0);
             let t = anim::time(ui.ctx());
-            if let Item::Listening(level) = item {
+            if let Item::Listening(hearing, level, silent) = item {
+                use orbiters_n4n0::status::Hearing;
+                // Its level only once it hears (batch 1235).
+                let level = if *hearing == Hearing::Open { *level } else { 0.0 };
+                let words = match hearing {
+                    Hearing::Starting | Hearing::Opening => tr("Getting ready to listen…").to_string(),
+                    Hearing::Silent => orbiters_i18n::tr!("N4N0 hears nothing from {microphone}", microphone = silent.unwrap_or_default()),
+                    Hearing::Open => tr("Listening…").to_string(),
+                };
+                let ink = if *hearing == Hearing::Silent { theme::WARN } else { theme::fg_3() };
                 let track = Rect::from_min_size(pos2(r.left() + 28.0, r.center().y - 3.0), vec2(120.0, 6.0));
                 ui.painter().rect_filled(track, theme::radius(3.0), theme::white(0.08));
                 ui.painter().rect_filled(Rect::from_min_size(track.min, vec2((track.width() * level.clamp(0.0, 1.0)).max(6.0), 6.0)), theme::radius(3.0), theme::accent());
-                widgets::text(ui.painter(), pos2(track.right() + 12.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Listening…"), 12.5).color(theme::fg_3()));
+                widgets::text_truncated(ui.painter(), pos2(track.right() + 12.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(words, 12.5).color(ink), r.right() - track.right() - 12.0);
             } else {
                 for i in 0..3 {
                     let phase = ((t * 2.2 - i as f64 * 0.22).sin() * 0.5 + 0.5) as f32;

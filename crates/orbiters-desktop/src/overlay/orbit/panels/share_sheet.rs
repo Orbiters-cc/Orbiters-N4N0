@@ -501,7 +501,7 @@ mod tests {
     use super::*;
 
     fn offer() -> Offer {
-        Offer { id: 7, key: "C:/S/a".into(), world_id: "wrld_x".into(), would_earn: Some(0.5), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage: Default::default(), fresh: false }
+        Offer { id: 7, key: "C:/S/a".into(), world_id: "wrld_x".into(), would_earn: Some(0.5), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage: Default::default(), fresh: false, off_until_ms: 0 }
     }
 
     fn view() -> ShareView {

@@ -52,6 +52,10 @@ pub struct OtherToolsSettings {
     pub vrcx: bool,
     pub vrcx0: bool,
     pub vrcnext: bool,
+    /// When each was turned on (Unix milliseconds): one moment for every VRChat account.
+    pub vrcx_since: i64,
+    pub vrcx0_since: i64,
+    pub vrcnext_since: i64,
 }
 
 impl OtherToolsSettings {
@@ -65,13 +69,30 @@ impl OtherToolsSettings {
         }
     }
 
-    pub fn set(&mut self, tool: crate::other_tools::Tool, on: bool) {
+    /// Turns `tool` on or off at `now` (Unix milliseconds); one that is on already stays on since when it was.
+    pub fn set(&mut self, tool: crate::other_tools::Tool, on: bool, now: i64) {
+        use crate::other_tools::Tool;
+        let (switch, since) = match tool {
+            Tool::Vrcx => (&mut self.vrcx, &mut self.vrcx_since),
+            Tool::Vrcx0 => (&mut self.vrcx0, &mut self.vrcx0_since),
+            Tool::Vrcnext => (&mut self.vrcnext, &mut self.vrcnext_since),
+            Tool::N4n0 => return,
+        };
+        if !on || !*switch || *since <= 0 {
+            *since = if on { now } else { 0 };
+        }
+        *switch = on;
+    }
+
+    /// Since when `tool` is on (0: it is off, or nobody said when).
+    pub fn since(&self, tool: crate::other_tools::Tool) -> i64 {
         use crate::other_tools::Tool;
         match tool {
-            Tool::Vrcx => self.vrcx = on,
-            Tool::Vrcx0 => self.vrcx0 = on,
-            Tool::Vrcnext => self.vrcnext = on,
-            Tool::N4n0 => {}
+            _ if !self.of(tool) => 0,
+            Tool::Vrcx => self.vrcx_since,
+            Tool::Vrcx0 => self.vrcx0_since,
+            Tool::Vrcnext => self.vrcnext_since,
+            Tool::N4n0 => 0,
         }
     }
 

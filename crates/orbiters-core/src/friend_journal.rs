@@ -292,31 +292,43 @@ pub fn last(conn: &Connection) -> i64 {
     conn.query_row("SELECT coalesce(max(seq), 0) FROM friend_events", [], |r| r.get(0)).unwrap_or(0) // i18n: not shown (SQL)
 }
 
+/// The number before the first row that happened at `since` or later.
+pub fn before(conn: &Connection, since: i64) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT coalesce((SELECT min(seq) - 1 FROM friend_events WHERE at >= ?1), (SELECT max(seq) FROM friend_events), 0)", [since], |r| r.get(0)) // i18n: not shown (SQL)
+}
+
 /// The rows after `seq`, in the order they came, `most` at most. A kind of a later version is left out (its number still counts).
 pub fn after(conn: &Connection, seq: i64, most: usize) -> rusqlite::Result<Vec<(i64, Option<Event>)>> {
-    conn.prepare_cached("SELECT e.seq, u.vrc_id, e.name, e.at, e.kind, e.seconds, e.a, e.b, e.was_a, e.was_b, e.more FROM friend_events e JOIN users u ON u.id = e.user_idx WHERE e.seq > ?1 ORDER BY e.seq LIMIT ?2")? // i18n: not shown (SQL)
-        .query_map(params![seq, most as i64], |r| {
-            let kind = Kind::from_number(r.get(4)?);
-            Ok((
-                r.get(0)?,
-                match kind {
-                    None => None,
-                    Some(kind) => Some(Event {
-                        user_id: r.get(1)?,
-                        name: r.get(2)?,
-                        at: r.get(3)?,
-                        kind,
-                        seconds: r.get(5)?,
-                        a: r.get(6)?,
-                        b: r.get(7)?,
-                        was_a: r.get(8)?,
-                        was_b: r.get(9)?,
-                        more: r.get(10)?,
-                    }),
-                },
-            ))
-        })?
+    conn.prepare_cached(&format!("{ROW} WHERE e.seq > ?1 ORDER BY e.seq LIMIT ?2"))?.query_map(params![seq, most as i64], event)?.collect() // i18n: not shown (SQL)
+}
+
+/// The next rows of `user_id` after `at` (`later`), or the last ones before it, the nearest first.
+pub fn beside(conn: &Connection, user_id: &str, at: i64, later: bool) -> rusqlite::Result<Vec<Event>> {
+    let Some(user) = hs::find_user(conn, user_id) else { return Ok(Vec::new()) };
+    let (than, order) = if later { (">", "ASC") } else { ("<", "DESC") };
+    conn.prepare_cached(&format!("{ROW} WHERE e.user_idx = ?1 AND e.at {than} ?2 ORDER BY e.at {order} LIMIT 60"))? // i18n: not shown (SQL)
+        .query_map(params![user, at], event)?
+        .filter_map(|r| r.map(|(_, e)| e).transpose())
         .collect()
+}
+
+const ROW: &str = "SELECT e.seq, u.vrc_id, e.name, e.at, e.kind, e.seconds, e.a, e.b, e.was_a, e.was_b, e.more FROM friend_events e JOIN users u ON u.id = e.user_idx"; // i18n: not shown (SQL)
+
+fn event(r: &rusqlite::Row) -> rusqlite::Result<(i64, Option<Event>)> {
+    let Some(kind) = Kind::from_number(r.get(4)?) else { return Ok((r.get(0)?, None)) };
+    let event = Event {
+        user_id: r.get(1)?,
+        name: r.get(2)?,
+        at: r.get(3)?,
+        kind,
+        seconds: r.get(5)?,
+        a: r.get(6)?,
+        b: r.get(7)?,
+        was_a: r.get(8)?,
+        was_b: r.get(9)?,
+        more: r.get(10)?,
+    };
+    Ok((r.get(0)?, Some(event)))
 }
 
 /// Whether `user_id` has a row of `kind` between `from` and `to` (both included).

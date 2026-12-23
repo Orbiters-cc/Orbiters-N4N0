@@ -7,8 +7,8 @@
 //! Its rows have an id. Ours is made of what the row is (`n4n0_…`), so the same thing written again is the same row; the totals it keeps
 //! beside them (`world_tracking`, `user_tracking`, `user_year_tracking`) are added to only with a row that is new, in the same transaction.
 
-use super::{around, text, Job, Near, Plan, Stay};
-use crate::friend_journal::Kind;
+use super::{around, text, Job, Near, Plan, Stay, Wait, SETTLES_MS};
+use crate::friend_journal::{self as journal, Event, Kind};
 use rusqlite::{params, types::Value, OptionalExtension};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -55,7 +55,7 @@ pub(super) fn plan(job: &Job) -> rusqlite::Result<Plan> {
         events: "events".into(), // i18n: not shown (SQL)
         friend_events: "friend_events".into(), // i18n: not shown (SQL)
         event: format!("INSERT OR IGNORE INTO events (id, type, timestamp, world_id, world_name, world_thumb, location, user_id, user_name, user_image, notif_id, notif_type, sender_name, sender_id, sender_image, message, left_at, tracked) VALUES (?, ?, ?, ?, ?, {WORLD_THUMB}, ?, ?, ?, {USER_IMAGE}, ?, ?, ?, ?, {USER_IMAGE}, ?, ?, ?)").into(), // i18n: not shown (SQL)
-        friend: format!("INSERT OR IGNORE INTO friend_events (id, type, timestamp, friend_id, friend_name, friend_image, world_id, world_name, world_thumb, location, old_value, new_value, left_at, tracked) VALUES (?, ?, ?, ?, ?, {USER_IMAGE}, ?, ?, {WORLD_THUMB}, ?, ?, ?, NULL, ?)").into(), // i18n: not shown (SQL)
+        friend: format!("INSERT OR IGNORE INTO friend_events (id, type, timestamp, friend_id, friend_name, friend_image, world_id, world_name, world_thumb, location, old_value, new_value, left_at, tracked) VALUES (?, ?, ?, ?, ?, {USER_IMAGE}, ?, ?, {WORLD_THUMB}, ?, ?, ?, ?, ?)").into(), // i18n: not shown (SQL)
     };
     let mut plan = Plan::default();
     friends(job, &sql, &mut plan)?;
@@ -94,9 +94,65 @@ fn there(job: &Job, table: &str, id: &str) -> rusqlite::Result<bool> {
     job.db.prepare_cached(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id = ?1)"))?.query_row([id], |r| r.get(0)) // i18n: not shown (SQL)
 }
 
+/// The first and the last row VRCNext itself wrote of the friends between `from` and `to` (Unix milliseconds).
+pub(super) fn wrote(db: &rusqlite::Connection, from: i64, to: i64) -> rusqlite::Result<Option<(i64, i64)>> {
+    let row: (Option<String>, Option<String>) = db.query_row("SELECT min(timestamp), max(timestamp) FROM friend_events WHERE timestamp BETWEEN ?1 AND ?2 AND id NOT GLOB 'n4n0_*'", [o(from), o(to)], |r| Ok((r.get(0)?, r.get(1)?)))?; // i18n: not shown (SQL)
+    Ok(row.0.as_deref().and_then(super::parse).zip(row.1.as_deref().and_then(super::parse)))
+}
+
+const GPS: &str = "friend_gps"; // i18n: not shown (the tool's own value)
+
+fn world_of(place: &str) -> &str {
+    place.split(':').next().unwrap_or_default()
+}
+
+/// The world `e` brings its friend to that VRCNext writes a place for: one VRChat names, and another than before. Coming online in one it only
+/// writes as coming online.
+fn arrives(e: &Event) -> Option<&str> {
+    (e.kind == Kind::Moved && e.a.starts_with("wrld_") && world_of(&e.a) != world_of(&e.was_a)).then(|| world_of(&e.a))
+}
+
+/// Whether the place a friend was at is over with `e`: elsewhere (another instance of the same world is the same place to VRCNext), offline, or
+/// at a status that hides where they are.
+fn leaves(e: &Event) -> bool {
+    match e.kind {
+        Kind::Moved => world_of(&e.a) != world_of(&e.was_a),
+        Kind::Offline => true,
+        Kind::Status => matches!(e.a.as_str(), "ask me" | "busy") && e.a != e.was_a, // i18n: not shown (VRChat's own values)
+        _ => false,
+    }
+}
+
+/// The id of the place `e` begins.
+fn place_id(e: &Event) -> String {
+    id(&[GPS, &e.user_id, &o(e.at), &e.a, ""])
+}
+
+/// When the place `e` begins was left, as the journal tells it, whatever order its rows came in (none: not that is sure yet).
+fn left_at(job: &Job, e: &Event) -> rusqlite::Result<Option<i64>> {
+    for next in journal::beside(job.store, &e.user_id, e.at, true)? {
+        if leaves(&next) && !job.flapped(&next, FLAP_MS)? {
+            return Ok((next.at <= job.now - SETTLES_MS).then_some(next.at));
+        }
+    }
+    Ok(None)
+}
+
+/// The place `e` ends, when the journal has its beginning.
+fn place_before(job: &Job, e: &Event) -> rusqlite::Result<Option<String>> {
+    for was in journal::beside(job.store, &e.user_id, e.at, false)? {
+        if arrives(&was).is_some() {
+            return Ok(Some(place_id(&was)));
+        }
+        if leaves(&was) && !job.flapped(&was, FLAP_MS)? {
+            break;
+        }
+    }
+    Ok(None)
+}
+
 fn friends(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
-    let (events, reach) = job.friend_events(FLAP_MS)?;
-    plan.friends = reach;
+    let events = job.friend_events(FLAP_MS, plan)?;
     let Some((from, to)) = around(&events) else { return Ok(()) };
     const TYPES: [&str; 7] = ["friend_online", "friend_offline", "friend_gps", "friend_status", "friend_statusdesc", "friend_added", "friend_removed"]; // i18n: not shown (the tool's own values)
     let (online, offline, gps, status, desc, added, removed) = (0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8);
@@ -116,72 +172,61 @@ fn friends(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
         }
     }
     near.sort();
-    // A place of ours still open when the friend is seen elsewhere ends there, also when VRCNext wrote where they went.
-    let ends: Arc<str> = "UPDATE friend_events SET left_at = ?1 WHERE type = 'friend_gps' AND friend_id = ?2 AND tracked = 1 AND left_at IS NULL AND id GLOB 'n4n0_*' AND timestamp < ?1".into(); // i18n: not shown (SQL)
+    // A place of ours ends when the friend is seen to leave it, also when VRCNext wrote where they went, or when it was thought to end later. Ours
+    // alone: the id says so.
+    let ends: Arc<str> = "UPDATE friend_events SET left_at = ?1 WHERE id = ?2 AND (left_at IS NULL OR left_at > ?1)".into(); // i18n: not shown (SQL)
     let last_status: Arc<str> = "INSERT INTO user_tracking (user_id, last_status, last_status_at) VALUES (?1, ?2, ?3) ON CONFLICT (user_id) DO UPDATE SET last_status = excluded.last_status, last_status_at = excluded.last_status_at WHERE excluded.last_status_at > last_status_at".into(); // i18n: not shown (SQL)
     for e in &events {
         let at = o(e.at);
-        let put = |plan: &mut Plan, kind: u8, place: (&str, &str, &str), values: (&str, &str), tracked: i64| {
+        let put = |plan: &mut Plan, kind: u8, place: (&str, &str, &str), values: (&str, &str), left: Option<Option<i64>>| {
             let id = id(&[TYPES[kind as usize], &e.user_id, &at, place.2, values.1]);
-            let row = vec![text(id), text(TYPES[kind as usize]), text(at.as_str()), text(&*e.user_id), text(&*e.name), text(&*e.user_id), text(place.0), text(place.1), text(place.0), text(place.2), text(values.0), text(values.1), Value::Integer(tracked)];
+            let left_at = left.flatten().map_or(Value::Null, |t| text(o(t)));
+            let row = vec![text(id), text(TYPES[kind as usize]), text(at.as_str()), text(&*e.user_id), text(&*e.name), text(&*e.user_id), text(place.0), text(place.1), text(place.0), text(place.2), text(values.0), text(values.1), left_at, Value::Integer(left.is_some().into())];
             plan.entry(&sql.friend, &sql.friend_events, &at, row);
+            plan.remember((kind == status).then(|| (e.user_id.clone(), at.clone())));
         };
         let nowhere = ("", "", "");
-        // Someone at "ask me" or "busy" hides where they are: VRCNext ends the place too.
-        if matches!(e.kind, Kind::Moved | Kind::Offline) || (e.kind == Kind::Status && matches!(e.a.as_str(), "ask me" | "busy") && e.a != e.was_a) { // i18n: not shown (VRChat's own values)
-            let ours: bool = job
-                .db
-                .prepare_cached("SELECT EXISTS(SELECT 1 FROM friend_events WHERE type = 'friend_gps' AND friend_id = ?1 AND tracked = 1 AND left_at IS NULL AND id GLOB 'n4n0_*')")? // i18n: not shown (SQL)
-                .query_row([&e.user_id], |r| r.get(0))?;
-            // Or one of this very plan.
-            if ours || plan.ops.iter().any(|op| op.entry.is_some() && op.values.get(1) == Some(&text(TYPES[gps as usize])) && op.values.get(3) == Some(&text(&*e.user_id))) {
-                plan.put(&ends, vec![text(at.as_str()), text(&*e.user_id)]);
+        if leaves(e) {
+            if let Some(place) = place_before(job, e)? {
+                plan.put(&ends, vec![text(at.as_str()), text(place)]);
             }
         }
-        // Where they are now, when it is a world VRChat names and another than before.
-        let place = |e: &crate::friend_journal::Event| {
-            let world = e.a.split(':').next().unwrap_or_default().to_string();
-            (e.a.starts_with("wrld_") && world != e.was_a.split(':').next().unwrap_or_default()).then_some(world)
-        };
         match e.kind {
             Kind::Online => {
                 if near.take(online, &e.user_id, e.at, TYPES[online as usize], false) {
-                    put(plan, online, nowhere, ("", ""), 0);
-                }
-                if let Some(world) = place(e).filter(|_| near.take(gps, &e.user_id, e.at, &e.a, false)) {
-                    put(plan, gps, (&world, &job.world_name(&e.b, &e.a), &e.a), ("", ""), 1);
+                    put(plan, online, nowhere, ("", ""), None);
                 }
             }
             Kind::Offline => {
                 if near.take(online, &e.user_id, e.at, TYPES[offline as usize], true) {
-                    put(plan, offline, nowhere, ("", ""), 0);
+                    put(plan, offline, nowhere, ("", ""), None);
                 }
             }
             Kind::Moved => {
-                if let Some(world) = place(e).filter(|_| near.take(gps, &e.user_id, e.at, &e.a, false)) {
-                    put(plan, gps, (&world, &job.world_name(&e.b, &e.a), &e.a), ("", ""), 1);
+                if let Some(world) = arrives(e).filter(|_| near.take(gps, &e.user_id, e.at, &e.a, false)) {
+                    put(plan, gps, (world, &job.world_name(&e.b, &e.a), &e.a), ("", ""), Some(left_at(job, e)?));
                 }
             }
             Kind::Status => {
                 if e.a != e.was_a {
                     if near.take(status, &e.user_id, e.at, &e.a, false) {
-                        put(plan, status, nowhere, (&e.was_a, &e.a), 0);
+                        put(plan, status, nowhere, (&e.was_a, &e.a), None);
                     }
                     plan.put(&last_status, vec![text(&*e.user_id), text(&*e.a), text(at.as_str())]);
                 }
                 let (was, is) = (e.was_b.trim(), e.b.trim());
                 if was != is && !was.is_empty() && near.take(desc, &e.user_id, e.at, is, false) {
-                    put(plan, desc, nowhere, (was, is), 0);
+                    put(plan, desc, nowhere, (was, is), None);
                 }
             }
             Kind::Added => {
                 if near.take(added, &e.user_id, e.at, "", false) {
-                    put(plan, added, nowhere, ("", ""), 0);
+                    put(plan, added, nowhere, ("", ""), None);
                 }
             }
             Kind::Removed => {
                 if near.take(removed, &e.user_id, e.at, "", false) {
-                    put(plan, removed, nowhere, ("", ""), 0);
+                    put(plan, removed, nowhere, ("", ""), None);
                 }
             }
             _ => {}
@@ -191,8 +236,7 @@ fn friends(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
 }
 
 fn notices(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
-    let (events, reach) = job.notice_events(NOTICE_WAITS_MS)?;
-    plan.notices = reach;
+    let events = job.notice_events(NOTICE_WAITS_MS, plan)?;
     let logged: Arc<str> = "INSERT OR IGNORE INTO logged_notifs (notif_id) VALUES (?)".into(); // i18n: not shown (SQL)
     for e in events {
         // Its own chat: VRCNext sends these as invites and keeps them elsewhere.
@@ -272,7 +316,12 @@ fn visits(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
     let first_date: Arc<str> = "UPDATE user_tracking SET first_meet_date = ?2 WHERE user_id = ?1 AND first_meet_date = ''".into(); // i18n: not shown (SQL)
     let met_again: Arc<str> = "UPDATE user_tracking SET meet_again_count = meet_again_count + 1 WHERE user_id = ?1".into(); // i18n: not shown (SQL)
     for (stay, over) in &stays {
+        if plan.ops.len() >= job.most {
+            plan.more = true;
+            break;
+        }
         if !*over {
+            plan.wait(Wait::Visit);
             continue;
         }
         let visit = id(&["instance_join", &stay.start.to_string(), &stay.location]); // i18n: not shown (the tool's own value)
@@ -282,11 +331,13 @@ fn visits(job: &Job, sql: &Sql, plan: &mut Plan) -> rusqlite::Result<()> {
         }
         // VRCNext started in the world one is in looks for a visit of that very instance, and takes a finished one for this one.
         if open.as_ref().is_some_and(|(_, at)| *at == stay.location) {
+            plan.wait(Wait::Visit);
             continue;
         }
         let name = job.world_name(&stay.name, &stay.location);
         let (start, end) = (stay.start * 1000, stay.end * 1000);
         event(sql, plan, &visit, Row { kind: "instance_join", at: start, world: &stay.world, world_name: &name, location: &stay.location, left_at: Some(end), tracked: 1, ..Default::default() }); // i18n: not shown (the tool's own value)
+        plan.remember(Some((stay.world.clone(), o(end))));
         let seconds = |s: i64| if (1..=LONGEST_S).contains(&s) { s } else { 0 };
         plan.put(&world_total, vec![text(&*stay.world), Value::Integer(seconds(stay.end - stay.start)), text(o(end)), text(&*name)]);
         // Everyone there, with each time they came and went.

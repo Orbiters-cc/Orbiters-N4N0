@@ -145,6 +145,10 @@ pub(super) fn known(tool: Tool, db: &Connection, account: &str) -> Result<(), Wh
             return Err(Why::NoAccount);
         }
     }
+    let mode: String = db.query_row("PRAGMA journal_mode", [], |r| r.get(0)).map_err(|e| super::failed(&e))?; // i18n: not shown (SQL)
+    if mode != "wal" {
+        return Err(Why::Mode);
+    }
     let odd = differs(tool, db, account).map_err(|e| super::failed(&e))?;
     if odd.is_empty() { Ok(()) } else { Err(Why::Layout) }
 }

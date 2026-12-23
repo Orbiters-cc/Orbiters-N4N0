@@ -54,8 +54,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut keeper = Keeper::default();
     let pass = |keeper: &mut Keeper, store: &mut Connection, now: i64| {
         // Which copy is open is this check's own doing; whether the tool itself runs on this computer does not matter to it.
-        let world = World { runs: &|_| Some(false), free: &orbiters_core::disk::free_space, backups: folder.join("backups"), logs: Vec::new(), gentle: false, now };
-        keeper.pass(store, account, "N4N0 trial", &found, true, &world)
+        let world = World { runs: &|_| Some(false), free: &orbiters_core::disk::free_space, backups: folder.join("backups"), logs: Vec::new(), vrchat: &|| false, now };
+        keeper.pass(store, account, "N4N0 trial", &found, then, &world)
     };
     println!("switched on: {:?}", pass(&mut keeper, &mut store, then).standing);
     let (a, b) = ("wrld_00000000-0000-4000-8000-00000000000a:12345~region(eu)", "wrld_00000000-0000-4000-8000-00000000000b:54321~region(eu)");
@@ -76,7 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     store.execute("INSERT INTO watched (at, url, source) VALUES (?1, 'https://example.com/trial', 0)", [start + 120])?;
     for name in ["first write", "again"] {
         let d = pass(&mut keeper, &mut store, now);
-        println!("{name}: {:?}, {} entries, {} ms, the database held {} ms, backup made: {}", d.standing, d.wrote, d.took_ms, d.held_ms, d.backed_up);
+        println!("{name}: {:?}, {} entries, {} ms, the database held {} ms, its log taken in in {} ms, backup made: {}", d.standing, d.wrote, d.took_ms, d.held_ms, d.log_ms, d.backed_up);
         keeper.look_again();
     }
     let db = Connection::open(&path)?;

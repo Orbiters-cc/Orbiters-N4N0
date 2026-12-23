@@ -76,10 +76,12 @@ fn what_just_happened_waits_until_it_is_sure() {
     b.journal(&[offline(1, T + MIN, A, 60)]);
     b.now = T + 2 * MIN;
     assert_eq!(b.wrote(), 0);
+    assert_eq!(b.pass().standing, Standing::Waits(Wait::Soon), "and says so");
+    b.now = T + 4 * MIN;
+    assert_eq!(b.wrote(), 0);
     b.now = T + 6 * MIN;
-    assert_eq!(b.wrote(), 0, "looked at again every ten minutes while nothing is new");
-    b.now = T + 13 * MIN;
-    assert_eq!(b.wrote(), 1);
+    let done = b.pass();
+    assert_eq!((done.wrote, done.standing), (1, Standing::UpToDate), "looked at again when it is due");
 }
 
 #[test]
@@ -258,6 +260,8 @@ fn a_visit_that_goes_on_holds_back_what_vrcx_would_step_over() {
     b.stay(Tool::N4n0, T + 10 * MIN, 1200, "a", &[]);
     b.stay(Tool::N4n0, T + 31 * MIN, 600, "b", &[]);
     b.read_log(T, T + 45 * MIN, Some((T + 31 * MIN, "b")));
+    b.checked();
+    b.vrchat.set(true);
     b.logs = vec![(T / 1000, (T + 45 * MIN) / 1000)];
     b.now = T + 46 * MIN;
     assert_eq!(b.wrote(), 1);

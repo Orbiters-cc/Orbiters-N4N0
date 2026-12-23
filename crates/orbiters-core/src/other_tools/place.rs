@@ -103,30 +103,77 @@ pub fn is_of(tool: Tool, program: &str) -> bool {
     }
 }
 
+/// A program that runs.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Program {
+    pub pid: u32,
+    pub name: String,
+    /// What follows the program in its command line (none: the system would not say).
+    pub args: Option<String>,
+}
+
+/// Whether one of `programs` is the tool. VRCNext starts itself a second time to watch over the first (`--watchdog <its number> …`), which ends
+/// right after it: with the first gone, what is left writes nothing. One whose command line cannot be read counts as the tool.
+pub(super) fn runs_in(tool: Tool, programs: &[Program]) -> bool {
+    let of = |p: &&Program| is_of(tool, &p.name);
+    programs.iter().filter(of).any(|p| {
+        let watches = p.args.as_deref().and_then(|a| a.trim_start().strip_prefix("--watchdog ")?.split_whitespace().next()?.trim_matches('"').parse::<u32>().ok()); // i18n: not shown (the tool's own word)
+        watches.is_none_or(|pid| programs.iter().filter(of).any(|main| main.pid == pid && main.pid != p.pid))
+    })
+}
+
 /// Whether the tool runs, for anyone on this computer (none: the system would not say).
 pub fn runs(tool: Tool) -> Option<bool> {
-    let names = programs()?;
-    Some(names.iter().any(|n| is_of(tool, n)))
+    let mut programs = programs()?;
+    for p in programs.iter_mut().filter(|p| tool == Tool::Vrcnext && p.args.is_none() && is_of(tool, &p.name)) {
+        p.args = arguments(p.pid);
+    }
+    Some(runs_in(tool, &programs))
 }
 
 #[cfg(windows)]
-fn programs() -> Option<Vec<String>> {
-    crate::launcher_seen::programs()
+fn programs() -> Option<Vec<Program>> {
+    Some(crate::launcher_seen::programs()?.into_iter().map(|(pid, name)| Program { pid, name, args: None }).collect())
+}
+
+/// The command line of `pid` after its program.
+#[cfg(windows)]
+fn arguments(pid: u32) -> Option<String> {
+    let line = crate::launcher_seen::command_line(pid)?;
+    let line = line.trim_start();
+    let rest = match line.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?.1,
+        None => line.split_once(' ').map_or("", |(_, rest)| rest),
+    };
+    Some(rest.to_string())
+}
+
+#[cfg(not(windows))]
+fn arguments(_: u32) -> Option<String> {
+    None
 }
 
 #[cfg(target_os = "macos")]
-fn programs() -> Option<Vec<String>> {
-    crate::mac_process::programs()
+fn programs() -> Option<Vec<Program>> {
+    Some(crate::mac_process::programs()?.into_iter().map(|name| Program { pid: 0, name, args: None }).collect())
 }
 
 #[cfg(target_os = "linux")]
-fn programs() -> Option<Vec<String>> {
+fn programs() -> Option<Vec<Program>> {
     let all = crate::processes::all();
     // An app image runs under a name of its own; its file says what it is.
-    (!all.is_empty()).then(|| all.into_iter().flat_map(|p| [Some(p.name), p.exe.and_then(|e| Some(e.file_name()?.to_string_lossy().into_owned()))]).flatten().collect())
+    (!all.is_empty()).then(|| {
+        all.into_iter()
+            .flat_map(|p| {
+                let args = p.args.get(1..).map(|a| a.join(" "));
+                let file = p.exe.and_then(|e| Some(e.file_name()?.to_string_lossy().into_owned()));
+                [Some(p.name), file].into_iter().flatten().map(move |name| Program { pid: p.pid, name, args: args.clone() })
+            })
+            .collect()
+    })
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn programs() -> Option<Vec<String>> {
+fn programs() -> Option<Vec<Program>> {
     None
 }

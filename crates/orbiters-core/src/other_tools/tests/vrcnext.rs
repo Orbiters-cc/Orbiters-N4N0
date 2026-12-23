@@ -17,10 +17,10 @@ fn a_friends_day_is_written_as_vrcnext_writes_it() {
         offline(1, T + 20 * MIN, B, 600),
     ]);
     b.now = T + 30 * MIN;
-    assert_eq!(b.wrote(), 8);
+    assert_eq!(b.wrote(), 7);
     let w = |n| format!("'{}'", who(n));
     assert_eq!(events(&b), [
-        format!("'friend_gps', '2026-12-23T12:01:00.0000000Z', {}, 'wrld_a', '{A}', '', '', '2026-12-23T12:10:00.0000000Z', 1", w(1)),
+        // Coming online in a world is one row, as VRCNext writes it: where they are begins with the next world.
         format!("'friend_online', '2026-12-23T12:01:00.0000000Z', {}, '', '', '', '', NULL, 0", w(1)),
         // "Busy" hides where they are.
         format!("'friend_gps', '2026-12-23T12:10:00.0000000Z', {}, 'wrld_b', '{B}', '', '', '2026-12-23T12:11:00.0000000Z', 1", w(1)),
@@ -51,7 +51,7 @@ fn a_status_older_than_vrcnexts_own_does_not_replace_it() {
 fn a_place_still_open_is_closed_by_a_later_pass_and_only_ours() {
     let mut b = Bench::new(Tool::Vrcnext);
     b.db().execute("INSERT INTO friend_events (id, type, timestamp, friend_id, location, tracked) VALUES ('theirs', 'friend_gps', '2026-12-20T12:00:00.0000000Z', ?1, 'wrld_z:1', 1)", [who(1)]).unwrap();
-    b.journal(&[online(1, T + MIN, A)]);
+    b.journal(&[online(1, T, B), moved(1, T + MIN, B, A, 60)]);
     b.now = T + 10 * MIN;
     assert_eq!(b.wrote(), 2);
     b.journal(&[offline(1, T + 20 * MIN, A, 1140)]);
@@ -68,6 +68,7 @@ fn a_visit_adds_to_the_totals_once() {
     b.stay(Tool::N4n0, T + 10 * MIN, 1200, "a", &[(1, 60, 100), (1, 300, 200), (2, 60, 600)]);
     b.video(Tool::N4n0, T + 15 * MIN, "https://example.com/v");
     b.video(Tool::N4n0, T + 15 * MIN + 10_000, "https://example.com/v");
+    b.read_log(T, T + 45 * MIN, None);
     b.now = T + 2 * HOUR;
     assert_eq!(b.wrote(), 4, "the visit, two people, one video");
     let check = |b: &Bench| {
@@ -104,9 +105,11 @@ fn a_visit_to_the_instance_one_is_in_waits() {
     let mut b = Bench::new(Tool::Vrcnext);
     b.stay(Tool::N4n0, T + 10 * MIN, 600, "a", &[]);
     b.read_log(T, T + 60 * MIN, Some((T + 25 * MIN, "a")));
+    b.vrchat.set(true);
     b.now = T + 61 * MIN;
     assert_eq!(b.wrote(), 0);
     b.read_log(T, T + 70 * MIN, None);
+    b.vrchat.set(false);
     b.now = T + 75 * MIN;
     assert_eq!(b.wrote(), 1);
 }
@@ -115,6 +118,7 @@ fn a_visit_to_the_instance_one_is_in_waits() {
 fn people_are_only_listed_until_vrcnext_knows_whom_one_has_met() {
     let mut b = Bench::new(Tool::Vrcnext);
     b.stay(Tool::N4n0, T + 10 * MIN, 600, "a", &[(1, 0, 60)]);
+    b.read_log(T, T + 45 * MIN, None);
     b.now = T + 2 * HOUR;
     assert_eq!(b.wrote(), 1);
     assert_eq!(b.rows("SELECT meet_again_count, first_meet_date FROM user_tracking"), ["0, ''"]);

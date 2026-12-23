@@ -5,25 +5,54 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod review;
 mod safety;
 mod vrcnext;
 mod vrcx;
 
 thread_local! {
-    static HOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    static HOOK: RefCell<Option<(At, Box<dyn FnMut()>)>> = const { RefCell::new(None) };
 }
 
-/// Called by [`super::write`] with everything written and nothing committed.
-pub(super) fn before_commit() {
+/// The moments a test can step in.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    /// Everything written, nothing committed.
+    Commit,
+    /// Committed, and all of it still in the write-ahead log.
+    Committed,
+    /// The log is about to be emptied.
+    Log,
+}
+
+fn reached(at: At) {
     HOOK.with_borrow_mut(|h| {
-        if let Some(h) = h {
-            h()
+        if let Some((when, h)) = h {
+            if *when == at {
+                h()
+            }
         }
     });
 }
 
+pub(super) fn before_commit() {
+    reached(At::Commit);
+}
+
+pub(super) fn after_commit() {
+    reached(At::Committed);
+}
+
+pub(super) fn before_log() {
+    reached(At::Log);
+}
+
+fn at(when: At, f: impl FnMut() + 'static) {
+    HOOK.with_borrow_mut(|h| *h = Some((when, Box::new(f))));
+}
+
 fn at_commit(f: impl FnMut() + 'static) {
-    HOOK.with_borrow_mut(|h| *h = Some(Box::new(f)));
+    at(At::Commit, f);
 }
 
 pub(super) const ME: &str = "usr_00000000-0000-4000-8000-0000000000ff";
@@ -46,6 +75,9 @@ pub(super) struct Bench {
     pub runs: Cell<Option<bool>>,
     pub free: Cell<Option<u64>>,
     pub logs: Vec<(i64, i64)>,
+    pub vrchat: Cell<bool>,
+    /// When the switch was turned on (0: off).
+    pub since: i64,
 }
 
 impl Drop for Bench {
@@ -82,9 +114,15 @@ impl Bench {
         let path = dir.join("tool.sqlite3");
         make(tool, &path);
         let store = hs::open(&dir.join("own.sqlite3")).unwrap();
-        let mut b = Bench { dir, store, found: Found { tool, path }, keeper: Keeper::default(), now: T, runs: Cell::new(Some(false)), free: Cell::new(Some(100 << 30)), logs: Vec::new() };
+        let mut b = Bench { dir, store, found: Found { tool, path }, keeper: Keeper::default(), now: T, runs: Cell::new(Some(false)), free: Cell::new(Some(100 << 30)), logs: Vec::new(), vrchat: Cell::new(false), since: 0 };
         assert_eq!(b.pass().standing, Standing::UpToDate);
         b
+    }
+
+    /// The first check of the file is behind it (it waits while VRChat runs).
+    pub fn checked(&mut self) {
+        let state = State { checked: true, ..State::load(&self.store, self.found.tool) };
+        state.save(&self.store, self.found.tool).unwrap();
     }
 
     pub fn dir(&self) -> &Path {
@@ -92,9 +130,10 @@ impl Bench {
     }
 
     pub fn pass_with(&mut self, on: bool, runs: &dyn Fn(Tool) -> Option<bool>) -> Done {
-        let free = self.free.get();
-        let world = World { runs, free: &|_| free, backups: self.dir.join("backups"), logs: self.logs.clone(), gentle: false, now: self.now };
-        self.keeper.pass(&mut self.store, ME, "Me", &self.found, on, &world)
+        let (free, vrchat) = (self.free.get(), self.vrchat.get());
+        self.since = if !on { 0 } else if self.since > 0 { self.since } else { self.now };
+        let world = World { runs, free: &|_| free, backups: self.dir.join("backups"), logs: self.logs.clone(), vrchat: &|| vrchat, now: self.now };
+        self.keeper.pass(&mut self.store, ME, "Me", &self.found, self.since, &world)
     }
 
     pub fn pass(&mut self) -> Done {
@@ -105,8 +144,67 @@ impl Bench {
     /// A pass that wrote: how many entries.
     pub fn wrote(&mut self) -> u64 {
         let d = self.pass();
-        assert_eq!(d.standing, Standing::UpToDate);
+        assert!(matches!(d.standing, Standing::UpToDate | Standing::Waits(_)), "{:?}", d.standing);
         d.wrote
+    }
+
+    /// Orbiters ends right after a write was committed.
+    pub fn ends_after_commit(&mut self) {
+        at(At::Committed, || std::panic::resume_unwind(Box::new(())));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.pass()));
+        HOOK.with_borrow_mut(|h| *h = None);
+        assert!(ended.is_err(), "it wrote");
+        self.keeper = Keeper::default();
+    }
+
+    /// The tool was ended by force and left `mb` megabytes in its log (a table `filler`, a row each).
+    pub fn leave_a_log(&self, mb: usize) {
+        let db = self.db();
+        db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true).unwrap();
+        db.execute_batch("PRAGMA wal_autocheckpoint = 0; CREATE TABLE filler (x)").unwrap();
+        for _ in 0..mb {
+            db.execute("INSERT INTO filler VALUES (zeroblob(1048576))", []).unwrap();
+        }
+    }
+
+    fn copies(&self) -> backup::Copies {
+        backup::copies(&self.dir.join("backups"), self.found.tool, &self.found.path)
+    }
+
+    /// "Restore", with the copy from before N4N0 first wrote.
+    pub fn restore_first(&mut self) {
+        let copy = self.copies().first.expect("the first copy").path;
+        let world = World { runs: &|_| Some(false), free: &|_| Some(100 << 30), backups: self.dir.join("backups"), logs: Vec::new(), vrchat: &|| false, now: self.now };
+        restore(&self.store, &self.found, &copy, &world).unwrap();
+        self.keeper.look_again();
+    }
+
+    /// The copies that have a table `name`.
+    pub fn copies_with(&self, name: &str) -> usize {
+        std::fs::read_dir(self.dir.join("backups"))
+            .unwrap()
+            .flatten()
+            .filter(|e| Connection::open(e.path()).unwrap().query_row("SELECT 1 FROM sqlite_schema WHERE name = ?1", [name], |_| Ok(())).is_ok())
+            .count()
+    }
+
+    pub fn replaced(&self) -> usize {
+        self.copies().replaced.len()
+    }
+
+    /// Another VRChat account of the same person, with a history of its own.
+    pub fn another_account(&self) -> (Connection, Keeper) {
+        (hs::open(&self.dir.join("own-2.sqlite3")).unwrap(), Keeper::default())
+    }
+
+    pub fn swap(&mut self, other: &mut (Connection, Keeper)) {
+        std::mem::swap(&mut self.store, &mut other.0);
+        std::mem::swap(&mut self.keeper, &mut other.1);
+    }
+
+    /// N4N0 read on in the log: the visit has this length by now.
+    pub fn stays_on(&mut self, world: &str, start_ms: i64, seconds: i64) {
+        self.store.execute("UPDATE stays SET seconds = ?1 WHERE start_at = ?2 AND world = ?3", params![seconds, start_ms / 1000, format!("wrld_{world}")]).unwrap();
     }
 
     pub fn db(&self) -> Connection {
@@ -165,6 +263,10 @@ impl Bench {
         let v = serde_json::json!({ "offset": 1, "made": made_ms / 1000, "last_at": last_ms / 1000, "me": ME, "stay": stay });
         hs::set_meta(&self.store, "log:a", &v.to_string()).unwrap();
     }
+}
+
+fn vrcx_database(config: &Path, usual: &Path) -> Option<PathBuf> {
+    super::vrcx::database(config, usual.to_path_buf())
 }
 
 pub(super) fn online(n: u8, at: i64, place: &str) -> Event {

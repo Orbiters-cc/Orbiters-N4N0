@@ -29,8 +29,8 @@ unicode-normalization = "0.1.26"
 socket2 = { version = "0.6", features = ["all"] }
 sha2 = "0.10"
 base64 = "0.22"
-# `backup`: the copies of other tools' databases and their restoring (`other_tools`).
-rusqlite = { version = "0.40", features = ["bundled", "backup"] }
+# `backup`: the copies of other tools' databases and their restoring (`other_tools`); `hooks`: their check at half speed.
+rusqlite = { version = "0.40", features = ["bundled", "backup", "hooks"] }
 ureq = { version = "3", default-features = false, features = ["json", "gzip", "multipart"] }
 # Diagnostics reports (`diagnostics`): the masking rules, and the graphics crates' errors through the `log` facade.
 regex = "1.13"

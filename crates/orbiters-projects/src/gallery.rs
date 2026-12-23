@@ -170,6 +170,17 @@ pub fn listed(root: &Path) -> Listed {
     Listed { projects, shared, companion: !nothing, warning }
 }
 
+/// A cached discovery must never put a deliberately removed project back
+/// into a device catalogue. Include removals whose save is pending.
+pub fn removed(root: &Path) -> impl Fn(&Path) -> bool {
+    let file = list_file(root);
+    let mut list = kept(root, &file);
+    for (_, path, add) in UNSAVED.locked().iter().filter(|(f, ..)| *f == file) {
+        list.set(path, *add);
+    }
+    move |path| list.removes(path)
+}
+
 /// Whether the project at `path` is on the page.
 pub fn lists(root: &Path, path: &Path) -> bool {
     listed(root).projects.iter().any(|p| same(p, path))

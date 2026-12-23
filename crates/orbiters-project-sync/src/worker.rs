@@ -10,6 +10,9 @@ pub(crate) struct Service {
     pub store: Store,
     pub published: Mutex<Book>,
     pub ready: AtomicBool,
+    #[cfg(test)]
+    pub served: std::sync::atomic::AtomicU64,
+    watches: Mutex<watch::Watches>,
     revisions: Mutex<BTreeMap<String, Id>>,
     until: Mutex<Instant>,
     roster: Mutex<Vec<DeviceId>>,
@@ -67,12 +70,15 @@ impl Exchange {
             store: Store::new(&host),
             bg: Arc::downgrade(bg),
             host,
+            watches: Mutex::default(),
             revisions: Mutex::default(),
             until: Mutex::new(verified_until.unwrap_or_else(Instant::now)),
             roster: Mutex::new(peers),
             view: Mutex::default(),
             published: Mutex::default(),
             ready: AtomicBool::new(false),
+            #[cfg(test)]
+            served: Default::default(),
             commands: Mutex::default(),
             stop: AtomicBool::new(false),
             worker: Mutex::default(),
@@ -158,6 +164,7 @@ impl Service {
     }
     pub(crate) fn collect(&self, b: &mut Book) -> Result<()> {
         let list = (self.host.list)();
+        let quiet = if self.worker.locked().is_some() { self.watches.locked().quiet(list.iter().map(|v| v.path.clone()).collect()) } else { HashSet::new() };
         let mut found = HashSet::new();
         let mut remaining_cover = 512 * 1024;
         for local in list {
@@ -204,16 +211,28 @@ impl Service {
                 card: card.clone(),
                 cache: String::new(),
                 count: 0,
+                outside: false,
                 registered: true,
             });
+            let unchanged =
+                folder.registered && folder.path == path && quiet.contains(&path) && !folder.outside && folder.card.error.is_none() && folder.count > 0;
             folder.registered = true;
             folder.path = path.clone();
-            let cache = self.store.sources(folder).unwrap_or_default();
+
             if b.pairs.values().any(|p| p.restore.as_ref() == Some(&path)) {
                 card.error = Some(Reason::Restore);
                 folder.card = card;
                 continue;
             }
+            if unchanged && scan::closed(&path).is_ok() {
+                card.count = folder.card.count;
+                card.revision = folder.card.revision;
+                card.bytes = folder.card.bytes;
+                card.modified = folder.card.modified;
+                folder.card = card;
+                continue;
+            }
+            let cache = self.store.sources(folder).unwrap_or_default();
             let result = scan::read_named(&path, Some(&cache), &|| !self.active(), &mut card.item);
             match result {
                 Ok(set) => {
@@ -228,7 +247,10 @@ impl Service {
                         folder.card = card;
                     }
                 }
-                Err(Reason::Paused) => return Err(Reason::Paused),
+                Err(Reason::Paused) => {
+                    *self.watches.locked() = Default::default();
+                    return Err(Reason::Paused);
+                }
                 Err(e) => {
                     card.error = Some(e);
                     card.cover.clear();

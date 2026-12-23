@@ -32,10 +32,11 @@ fn list() -> Vec<Local> {
     let hidden = hidden::load();
     let data = orbiters_projects::data_dir();
     let listed = gallery::listed(&orbiters_projects::vcc_dir());
+    let removed = gallery::removed(&orbiters_projects::vcc_dir());
     let scan = discovery::cached();
     let mut paths = listed.projects;
     for p in &scan.projects {
-        if !p.registered && !p.missing && !paths.contains(&p.path) {
+        if !p.registered && !p.missing && !removed(&p.path) && !paths.contains(&p.path) {
             paths.push(p.path.clone())
         }
     }

@@ -43,6 +43,8 @@ pub struct Folder {
     pub cache: String,
     pub count: u32,
     pub registered: bool,
+    #[serde(default)]
+    pub outside: bool,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Pair {
@@ -158,6 +160,7 @@ impl Store {
         for (i, page) in set.chunks(PAGE).enumerate() {
             self.write(&format!("{cache}-{i}"), page)?;
         }
+        folder.outside = set.iter().any(|s| s.made.is_some() || !s.entry.dir && !s.path.starts_with(&folder.path));
         folder.cache = cache;
         folder.count = set.len() as u32;
         let entries: Vec<_> = set.iter().map(|s| s.entry.clone()).collect();

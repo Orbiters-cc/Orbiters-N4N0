@@ -153,6 +153,7 @@ fn digest(entries: &[Entry]) -> Id {
 mod journal;
 mod store;
 mod transfer;
+mod watch;
 mod wire;
 mod worker;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};

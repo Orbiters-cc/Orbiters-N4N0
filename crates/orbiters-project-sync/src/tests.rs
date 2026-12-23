@@ -349,8 +349,15 @@ fn interrupted_journal_recovers_after_each_rename() {
         fs::write(stage.join("Packages/embedded/data"), b"updated").unwrap();
         let card = mock_card();
         let key = Key { id: card.id.clone(), device: "peer".into() };
-        let folder =
-            Folder { path: dest.clone(), identity: owned::id_of(&dest).unwrap(), card: card.clone(), cache: String::new(), count: 0, registered: true };
+        let folder = Folder {
+            path: dest.clone(),
+            identity: owned::id_of(&dest).unwrap(),
+            card: card.clone(),
+            cache: String::new(),
+            count: 0,
+            outside: false,
+            registered: true,
+        };
         let partial = Partial { revision: card.revision, folder: owned::id_of(&stage).unwrap(), path: stage };
         let job = journal::Job::plan(key.clone(), dest.clone(), &partial, Some((&folder, 0)), false, false).unwrap();
         let mut book = Book::default();
@@ -402,7 +409,9 @@ fn no_space_stop_resume_and_unplugged_disk() {
     let stop = Arc::new(AtomicBool::new(true));
     let event = b.clone();
     machine.wake = Arc::new(move || {
-        if let Some(p) = event.snapshot().and_then(|v| v.projects.into_iter().find(|p| matches!(p.state, State::Copying { .. }))) {
+        if let Some(p) =
+            event.snapshot().and_then(|v| v.projects.into_iter().find(|p| matches!(p.state, State::Copying { bytes,total } if bytes>0 && bytes<total)))
+        {
             if stop.swap(false, Ordering::AcqRel) {
                 event.command(Command::Stop(p.key));
             }
@@ -421,6 +430,8 @@ fn no_space_stop_resume_and_unplugged_disk() {
     two.round(&b, &mut bb, false).unwrap();
     let partial = bb.pairs[&k.tag()].partial.clone().unwrap();
     assert!(partial.path.is_dir());
+    let received = partial.path.join("Assets/0").metadata().unwrap().len();
+    assert!(received > 0 && received < bytes.len() as u64);
     two.round(&b, &mut bb, false).unwrap();
     assert!(bb.pairs[&k.tag()].stopped);
     assert!(!two.host.destination.join("Source").exists());
@@ -436,6 +447,56 @@ fn no_space_stop_resume_and_unplugged_disk() {
     assert!(bb.pairs[&k.tag()].stopped);
     assert_eq!(bb.pairs[&k.tag()].issue, Some(Reason::Missing));
     assert!(dest.join("Assets/0").exists());
+    a.stop();
+    b.stop();
+}
+
+#[test]
+#[ignore = "full loopback copy and change of 100,000 small files"]
+fn large_loopback() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let original = root.join("Sample");
+    fixture(&original);
+    for n in 0..100 {
+        let folder = original.join("Assets").join(n.to_string());
+        fs::create_dir(&folder).unwrap();
+        for m in 0..1000 {
+            fs::write(folder.join(m.to_string()), b"fixture").unwrap();
+        }
+    }
+    let (a, b) = (Exchange::default(), Exchange::default());
+    let board = MemoryBoard::new();
+    let sender = start(&board, &root, 1, 2, Some(&a));
+    let receiver = start(&board, &root, 2, 1, Some(&b));
+    connect(&sender, &receiver);
+    let lease = Some(Instant::now() + Duration::from_secs(360));
+    let one = a.attach(&sender, vec![receiver.id()], lease, host(root.join("a"), Arc::new(Mutex::new(vec![original.clone()])), Default::default()));
+    let two = b.attach(&receiver, vec![sender.id()], lease, host(root.join("b"), Default::default(), Default::default()));
+    let (mut aa, mut bb) = (Book::default(), Book::default());
+    let start = Instant::now();
+    one.round(&a, &mut aa, true).unwrap();
+    two.round(&b, &mut bb, true).unwrap();
+    eprintln!("scan and publish {:?}", start.elapsed());
+    let key = b.snapshot().unwrap().projects[0].key.clone();
+    b.command(Command::Get(key.clone()));
+    let start = Instant::now();
+    two.round(&b, &mut bb, false).unwrap();
+    assert_eq!(bb.pairs[&key.tag()].issue, None);
+    let copy = bb.pairs[&key.tag()].destination.clone().unwrap();
+    assert_eq!(fs::read(copy.join("Assets/99/999")).unwrap(), b"fixture");
+    let old = one.served.load(Ordering::Acquire);
+    assert!(old >= 700000);
+    eprintln!("get {:?}, file bytes {old}", start.elapsed());
+    let start = Instant::now();
+    fs::write(original.join("Assets/0/0"), b"changed").unwrap();
+    one.round(&a, &mut aa, true).unwrap();
+    two.round(&b, &mut bb, true).unwrap();
+    assert_eq!(bb.pairs[&key.tag()].issue, None);
+    assert_eq!(fs::read(copy.join("Assets/0/0")).unwrap(), b"changed");
+    let delta = one.served.load(Ordering::Acquire) - old;
+    assert_eq!(delta, 7);
+    eprintln!("follow {:?}, file bytes {delta}", start.elapsed());
     a.stop();
     b.stop();
 }

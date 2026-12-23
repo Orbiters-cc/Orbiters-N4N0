@@ -31,6 +31,7 @@ pub fn room(need: &size::Need, free: Option<size::Room>) -> Result<()> {
 /// A peer must not be able to turn the next local scan into an export of
 /// arbitrary folders via a file: URI. Only already materialized packages qualify.
 fn audit(stage: &Path) -> Result<()> {
+    let canonical = stage.canonicalize()?;
     let packages = stage.join("Packages");
     for e in fs::read_dir(&packages)? {
         let e = e?;
@@ -56,7 +57,7 @@ fn audit(stage: &Path) -> Result<()> {
                     let base = if embedded { file.parent().unwrap() } else { &packages };
                     if Path::new(local).is_absolute()
                         || local.contains([':', '\\'])
-                        || base.join(local).canonicalize().ok().is_none_or(|p| !p.starts_with(stage))
+                        || base.join(local).canonicalize().ok().is_none_or(|p| !p.starts_with(&canonical))
                     {
                         return Err(Reason::Package);
                     }
@@ -73,7 +74,12 @@ fn attributes(path: &Path, e: &Entry) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         perm.set_mode(if e.exec { 0o755 } else { 0o644 });
     }
+    #[cfg(windows)]
     perm.set_readonly(e.readonly);
+    #[cfg(unix)]
+    if e.readonly {
+        perm.set_readonly(true)
+    }
     fs::set_permissions(path, perm)?;
     Ok(())
 }
@@ -81,7 +87,39 @@ fn attributes(path: &Path, e: &Entry) -> Result<()> {
 impl Service {
     pub fn recover(&self, b: &mut Book) -> Result<()> {
         if let Some(job) = b.journal.clone() {
-            job.apply(|_| Ok(()))?;
+            let result = job.apply(|step| {
+                if step != 0 || !job.untouched() {
+                    return Ok(());
+                }
+                let tag = job.key.tag();
+                let cached = b.local.get(&job.key.id).map(|f| self.store.sources(f)).transpose()?.unwrap_or_default();
+                let stop = || !self.active() || self.cancelled(&job.key);
+                let mut check = scan::read_locked(&job.dest, None, &stop, &mut None)?;
+                if cfg!(windows) {
+                    for (s, was) in check.iter_mut().zip(&cached) {
+                        if s.entry.file.rel == was.entry.file.rel {
+                            s.entry.exec = was.entry.exec
+                        }
+                    }
+                }
+                let found = digest(&check.into_iter().map(|s| s.entry).collect::<Vec<_>>());
+                if stop() || Some(found) != b.pairs.get(&tag).and_then(|p| p.common) {
+                    return Err(Reason::Changed);
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                // With no rename committed the original is intact. Leave staging
+                // for resume or reevaluate a conflict against the next scan.
+                if job.untouched() {
+                    b.journal = None;
+                    self.store.save(b)?;
+                    if let Some(old) = &job.old {
+                        let _ = fs::remove_dir(&old.path);
+                    }
+                }
+                return Err(e);
+            }
             job.finish(b)?;
             self.store.save(b)?;
             if job.old.is_some() {
@@ -148,18 +186,28 @@ impl Service {
         }
         let bytes = card.bytes.ok_or(Reason::SizeUnknown)?;
         let mut entries = Vec::new();
+        let mut budget = 128usize << 20;
         for n in 0..(card.count as usize).div_ceil(PAGE) {
             if stop() {
                 return Err(Reason::Paused);
             }
             let data = ex.call(to, Ask::Manifest(card.id.clone(), card.revision, n as u32))?;
+            budget = budget.checked_sub(data.len()).ok_or(Reason::TooLarge)?;
             let page: Vec<Entry> = postcard::from_bytes(&data)?;
             if page.len() != (card.count as usize - entries.len()).min(PAGE) {
                 return Err(Reason::Invalid);
             }
+            if page.iter().any(|entry| !scan::name(&entry.file.rel)) {
+                return Err(Reason::Name);
+            }
             entries.extend(page);
         }
         let need = scan::validate(entries.iter(), Some(&dest))?;
+        // Both the staged copy and a retained version must be addressable.
+        let staging_name = parent.join(format!(".orbiters-{}", fresh()));
+        if entries.iter().any(|e| staging_name.join(&e.file.rel).to_string_lossy().encode_utf16().count() >= 260) {
+            return Err(Reason::Name);
+        }
         if digest(&entries) != card.revision || need.bytes != bytes {
             return Err(Reason::Invalid);
         }
@@ -205,8 +253,9 @@ impl Service {
         let mut done = 0;
         let mut last = Instant::now() - Duration::from_secs(2);
         let mut progress = |n: u64| {
+            let first_bytes = done == 0 && n > 0;
             done += n;
-            if last.elapsed() >= Duration::from_millis(250) || done == bytes {
+            if first_bytes || last.elapsed() >= Duration::from_millis(250) || done == bytes {
                 self.progress(&key, State::Copying { bytes: done, total: bytes });
                 last = Instant::now();
             }
@@ -232,7 +281,7 @@ impl Service {
                     src.check()?;
                     if let Some(bytes) = &src.made {
                         fsx::write_atomic(&path, bytes)?
-                    } else if !fsx::copy_new_stop(&src.path, &path, &stop)? {
+                    } else if !fsx::copy_new_staged(&src.path, &path, &stop)? {
                         return Err(Reason::Paused);
                     }
                 } else {
@@ -248,6 +297,8 @@ impl Service {
             }
             progress(len);
         }
+        drop(by_hash);
+        drop(cache);
         let mut at = 0;
         while at < todo.len() {
             let mut parts = Vec::new();
@@ -299,8 +350,12 @@ impl Service {
                 b.pairs.get_mut(&tag).unwrap().partial = None;
                 return Err(Reason::Invalid);
             }
+            // A Windows read handle cannot flush. Read-only partials already
+            // completed this step on the previous attempt.
+            if !path.metadata()?.permissions().readonly() {
+                fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
+            }
             attributes(&path, e)?;
-            fs::File::open(&path)?.sync_all()?;
         }
         audit(stage)?;
         sync_dir(stage)?;
@@ -308,14 +363,6 @@ impl Service {
         drop(entries);
         let used = b.pairs.values().flat_map(|p| p.backups.iter()).map(|v| v.bytes).sum();
         let update = local.as_ref().filter(|_| !conflict).map(|f| (f, used));
-        if let Some((folder, _)) = update {
-            // No cached digest is sufficient to authorize replacing somebody's work.
-            let check = scan::read(&folder.path, None, &stop)?;
-            let found = digest(&check.into_iter().map(|s| s.entry).collect::<Vec<_>>());
-            if Some(found) != b.pairs[&tag].common {
-                return Err(Reason::Changed);
-            }
-        }
         if stop() {
             return Err(Reason::Paused);
         }

@@ -80,6 +80,10 @@ impl Job {
         Ok(Self { key, dest, stage: stage.clone(), revision: part.revision, conflict, restore_copy, old, root, staged: part.folder, moves })
     }
 
+    pub fn untouched(&self) -> bool {
+        self.old.is_some() && self.moves.first().is_some_and(|m| owned::is_same(&m.from, m.id) && !m.to.exists())
+    }
+
     pub fn apply(&self, between: impl Fn(usize) -> Result<()>) -> Result<()> {
         let _lock = if let Some(old) = &self.old {
             if !owned::is_same(&old.path, old.identity) || !owned::is_same(&self.dest, self.root) || !owned::is_same(&self.stage, self.staged) {
@@ -147,7 +151,7 @@ impl Job {
         card.common = None;
         card.stopped = false;
         card.error = Some(Reason::Restore);
-        let mut f = Folder { path: self.dest.clone(), identity: self.root, card, cache: String::new(), count: 0, registered: true };
+        let mut f = Folder { path: self.dest.clone(), identity: self.root, card, cache: String::new(), count: 0, outside: false, registered: true };
         if let Some(prev) = b.local.get(&id) {
             f.cache = prev.cache.clone();
             f.count = prev.count

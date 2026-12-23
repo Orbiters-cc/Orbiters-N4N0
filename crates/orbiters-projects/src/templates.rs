@@ -1318,6 +1318,33 @@ mod tests {
         junction::delete(external.join("Shared")).unwrap();
     }
 
+    #[test]
+    fn device_restore_keeps_the_lock_and_only_takes_the_exact_missing_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let copy = temp.path().join("Received");
+        project(&copy, serde_json::json!({}));
+        let manifest = copy.join("Packages/vpm-manifest.json");
+        crate::write_json(&manifest, &serde_json::json!({"dependencies":{"extra":{"version":"1.0.0"}},"locked":{"extra":{"version":"1.0.0","dependencies":{}}}})).unwrap();
+        let before = std::fs::read(&manifest).unwrap();
+        let root = temp.path().join("vcc");
+        let rt = crate::runtime().unwrap();
+        let id = crate::owned::id_of(&copy).unwrap();
+        crate::gallery::add(&root, &copy).unwrap();
+        let restore = |version: &str| {
+            RESTORES.with(|r| *r.borrow_mut() = Some(("extra".into(), version.into())));
+            let result = rt.block_on(restore_shared(&root, &crate::data_dir(), &copy, id));
+            RESTORES.with(|r| *r.borrow_mut() = None);
+            result
+        };
+        assert!(restore("2.0.0").is_err());
+        assert!(!copy.join("Packages/extra").exists());
+        assert!(crate::gallery::lists(&root, &copy));
+        restore("1.0.0").unwrap();
+        assert!(installed_dependencies_complete(&copy).unwrap());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        assert!(copy.join("Packages/extra/Runtime/new.txt").is_file());
+    }
+
     /// A copy whose missing packages cannot be restored is listed all the same, and named; what they were restored in goes.
     #[test]
     fn a_copy_whose_packages_cannot_be_restored_is_listed_and_named() {

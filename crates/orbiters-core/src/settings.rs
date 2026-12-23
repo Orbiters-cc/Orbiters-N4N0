@@ -1813,6 +1813,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn project_sharing_defaults_on_and_an_explicit_off_survives_reload() {
+        let mut settings: DevicesSettings = serde_json::from_str(r#"{"keep_copies":true}"#).unwrap();
+        assert!(settings.share_projects);
+        settings.share_projects = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        let reloaded: DevicesSettings = serde_json::from_str(&saved).unwrap();
+        assert!(!reloaded.share_projects);
+        assert!(reloaded.sync && reloaded.keep_copies);
+    }
+
     /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`
     /// is the file each family writes, made by that version's own code (its tag's `Settings`, serialized as its save does):
     /// all of it is read, nothing left at its default, and every value it wrote is still there once saved again, but for what

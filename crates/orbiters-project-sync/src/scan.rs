@@ -74,6 +74,7 @@ pub fn validate<'a>(entries: impl Iterator<Item = &'a Entry>, dest: Option<&Path
     let mut seen = HashSet::new();
     let mut dirs = HashSet::new();
     let mut last = None;
+    let mut required = HashSet::new();
     let mut need = size::Need::default();
     for e in entries {
         let f = &e.file;
@@ -106,6 +107,9 @@ pub fn validate<'a>(entries: impl Iterator<Item = &'a Entry>, dest: Option<&Path
             dirs.insert(f.rel.as_str());
             need.folder();
         } else {
+            if matches!(f.rel.as_str(), "Packages/manifest.json" | "ProjectSettings/ProjectVersion.txt" | "ProjectSettings/ProjectSettings.asset") {
+                required.insert(&f.rel);
+            }
             need.file(f.size)
         }
     }
@@ -114,10 +118,8 @@ pub fn validate<'a>(entries: impl Iterator<Item = &'a Entry>, dest: Option<&Path
             return Err(Reason::Invalid);
         }
     }
-    for required in ["PACKAGES/MANIFEST.JSON", "PROJECTSETTINGS/PROJECTVERSION.TXT", "PROJECTSETTINGS/PROJECTSETTINGS.ASSET"] {
-        if !seen.contains(required) {
-            return Err(Reason::Invalid);
-        }
+    if required.len() != 3 {
+        return Err(Reason::Invalid);
     }
     Ok(need)
 }
@@ -141,6 +143,14 @@ pub fn read(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>) -> Result<Vec
 }
 pub fn read_named(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
     closed(root)?;
+    let sources = read_locked(root, cache, stop, item)?;
+    closed(root)?;
+    Ok(sources)
+}
+
+/// The receiver already owns the project's Unity lock. Probing that same lock
+/// on Windows would report the receiver itself as an editor.
+pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
     let walk = || templates::shared_payload(root, stop).map_err(|_| if stop() { Reason::Paused } else { Reason::Disk });
     let payload = walk()?;
     if let Some(p) = payload.nowhere.first() {
@@ -217,6 +227,5 @@ pub fn read_named(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &
     drop(after);
     set.sort_unstable_by(|a, b| a.entry.file.rel.cmp(&b.entry.file.rel));
     validate(set.iter().map(|s| &s.entry), None)?;
-    closed(root)?;
     Ok(set)
 }

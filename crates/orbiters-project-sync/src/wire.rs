@@ -126,6 +126,8 @@ impl Exchange {
                                 s.check()?;
                             }
                         }
+                        #[cfg(test)]
+                        data.served.fetch_add(out.len() as u64, std::sync::atomic::Ordering::Relaxed);
                         out
                     }
                     _ => unreachable!(),

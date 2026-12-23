@@ -54,6 +54,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             state.refresh(&ctx, false);
         }
     }
+    // A project received by the service is listed even if its package
+    // restore failed. Refresh after any scan already on its way.
+    if let Some(sync) = &cx.snap.devices.projects {
+        if state.device_gallery != sync.gallery_generation && state.scan_rx.is_none() {
+            state.device_gallery = sync.gallery_generation;
+            state.refresh(&ctx, false);
+        }
+    }
     state.poll(&ctx, cx);
     let page = ui.max_rect();
 

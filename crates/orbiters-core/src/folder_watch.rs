@@ -8,6 +8,8 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 pub use macos_watch::{local_folder, subscribe_tree, Subscription};
+#[cfg(windows)]
+pub use windows_watch::{subscribe_tree, Subscription};
 
 /// Calls `changed` whenever a file or folder is made, written, renamed or removed in one of `folders`, for as long as the
 /// process runs; a folder that is not there yet is waited for, and followed once it is, and one moved away, removed or
@@ -142,6 +144,23 @@ mod windows_watch {
     }
 
     pub fn watch(name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> bool {
+        start(name, folders, tree, changed, None)
+    }
+
+    /// The account can retire or change its roots without leaving a permanent
+    /// watcher behind. Existing process-lifetime callers still wait indefinitely.
+    pub struct Subscription {
+        _lifetime: std::sync::Arc<()>,
+    }
+
+    pub fn subscribe_tree(folders: Vec<PathBuf>, changed: impl Fn() + Send + 'static) -> Option<Subscription> {
+        let lifetime = std::sync::Arc::new(());
+        start("folder-subscription", folders, true, changed, Some(std::sync::Arc::downgrade(&lifetime))).then_some(Subscription { _lifetime: lifetime })
+    }
+
+    fn start(name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static, lifetime: Option<std::sync::Weak<()>>) -> bool {
+        let wait = if lifetime.is_some() { 5000 } else { INFINITE };
+        let retired = move || lifetime.as_ref().is_some_and(|w| w.strong_count() == 0);
         let opened: Option<Vec<Watched>> = folders.iter().map(|f| open(f, tree)).collect();
         // (Two notices each at most: what one wait can hold.)
         let Some(mut watched) = opened.filter(|w| !w.is_empty() && w.len() <= 32) else { return false };
@@ -153,7 +172,13 @@ mod windows_watch {
                     watched.iter().enumerate().flat_map(|(i, w)| std::iter::once((i, false, w.handle)).chain(w.above.as_ref().map(|(n, _)| (i, true, n.0)))).collect();
                 let only: Vec<HANDLE> = handles.iter().map(|h| h.2).collect();
                 // SAFETY: handles that stay open for the wait.
-                let woken = unsafe { WaitForMultipleObjects(&only, false, INFINITE) };
+                let woken = unsafe { WaitForMultipleObjects(&only, false, wait) };
+                if retired() {
+                    return;
+                }
+                if woken == windows::Win32::Foundation::WAIT_TIMEOUT {
+                    continue;
+                }
                 let k = woken.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
                 let signalled = (woken != WAIT_FAILED).then(|| handles.get(k).copied()).flatten();
                 let followed = match signalled {
@@ -177,6 +202,7 @@ mod windows_watch {
                     let wanted: Vec<PathBuf> = watched.iter().map(|w| w.wanted.clone()).collect();
                     watched.clear();
                     loop {
+                        if retired() { return; }
                         match wanted.iter().map(|f| open(f, tree)).collect::<Option<Vec<Watched>>>() {
                             Some(opened) => {
                                 watched = opened;

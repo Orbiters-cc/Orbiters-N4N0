@@ -644,7 +644,9 @@ impl Panels {
                 let mut facts_arc = recycled.unwrap_or_else(|| std::sync::Arc::new(self.facts.clone()));
                 let facts = std::sync::Arc::get_mut(&mut facts_arc).expect("unique facts arc");
                 if matches!(sheet, Sheet::Social | Sheet::All) {
-                    let reuse_social_faces = sheet == Sheet::Social && was_recycled && self.social_faces_gen == self.faces_gen;
+                    // The last frame's faces, as long as their textures are all still there.
+                    let there = |id: &TextureId| panel.pictures.values().any(|t| t.id() == *id);
+                    let reuse_social_faces = sheet == Sheet::Social && was_recycled && self.social_faces_gen == self.faces_gen && facts.social.pictures.iter().all(|(_, id, _)| there(id));
                     if !reuse_social_faces {
                         let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);

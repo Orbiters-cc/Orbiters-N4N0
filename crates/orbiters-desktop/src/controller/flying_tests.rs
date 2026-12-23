@@ -1,6 +1,7 @@
 use super::super::burst::POSE;
 use super::*;
 use crate::state::CaptureState;
+use orbiters_core::osc::OscEvent;
 use orbiters_core::settings::{Photo3dLength, PictureMode, Settings};
 use std::io::{Read, Write};
 use std::net::UdpSocket;
@@ -211,4 +212,27 @@ fn a_3d_picture_leaves_the_camera_as_it_found_it() {
         assert!(sent.len() > 5 && sent.iter().all(|(address, _)| address == POSE), "stopped {stopped}: it flew, {}", sent.len());
         ctl.shutdown();
     }
+}
+
+/// Batch 1235, row 22: the pose VRChat sends during a flight of ours is told to the overlay as the lens's, not the panel's, also before
+/// VRChat says Flying; and one after it as the panel's again.
+#[test]
+fn a_pose_during_a_flight_is_said_to_be_the_lens_s() {
+    let (ctl, _socket) = vrchat(Some(false));
+    // As the receiver hands it over: the overlay's copy of the panel is told there.
+    let pose = |x: f32| {
+        let values = [x, 1.6, 2.0, 0.0, 90.0, 0.0].map(OscValue::Float).to_vec();
+        ctl.on_osc_events(&mut vec![OscEvent::Values { address: POSE.into(), values }], orbiters_core::clock::now_ns(), "");
+    };
+    pose(1.1);
+    assert!(!ctl.view().vrchat_camera_flying, "in the hand");
+    let flown = ctl.flight_begins(7);
+    pose(1.2);
+    assert!(ctl.view().vrchat_camera_flying, "N4N0 flies it");
+    drop(flown);
+    pose(1.3);
+    assert!(!ctl.view().vrchat_camera_flying, "landed");
+    said(&ctl, FLYING, vec![OscValue::Bool(true)]);
+    pose(1.4);
+    assert!(ctl.view().vrchat_camera_flying, "the person flies it");
 }

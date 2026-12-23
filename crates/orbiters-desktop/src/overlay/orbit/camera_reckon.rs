@@ -164,6 +164,10 @@ pub fn camera_pose_said(pose: Option<[f32; 6]>, at_ns: u64, options: PoseOptions
     }
 }
 
+/// VRChat's lens is taken as back on its panel this long after its flight was last said: Flying goes off 250 ms after the flight's last pose
+/// (`controller::flying`), and VRChat's own word of it comes a few of its frames later at 17 fps.
+pub const LENS_LANDS: std::time::Duration = std::time::Duration::from_millis(700);
+
 /// VRChat's camera pose, if one newer than `seen_ns` came.
 pub fn camera_pose_since(seen_ns: u64) -> Option<(u64, [f32; 6], PoseOptions)> {
     CAMERA_POSE.locked().filter(|(at, _, _)| *at > seen_ns)
@@ -700,7 +704,8 @@ impl Reckon {
         if dot(nudge, nudge).sqrt() > crate::camera_fits::FIT_MOST_NUDGE_M {
             return Err(LineUpResult::NotSavedOverLimit);
         }
-        if fit.is_some_and(|f| !f.sound()) {
+        // The person's own: how far it may be is said above, not by where a picture could have measured it.
+        if fit.is_some_and(|f| !Fit { by_person: true, ..f }.sound()) {
             return Err(LineUpResult::NotSavedInvalid);
         }
         Ok(fit)
@@ -779,6 +784,22 @@ impl Reckon {
         let (laid, by) = (self.laid?, self.laid_by?);
         let fit = by.moved_to(&laid, seen, width_m);
         (dot(fit.nudge_m, fit.nudge_m).sqrt() <= crate::camera_fits::FIT_MOST_NUDGE_M && fit.sound()).then_some(fit)
+    }
+
+    /// The picture showed VRChat's panel at `room` while it still lies where it opened (`panel_spot`, batch 1235): the copy is put there, and the
+    /// opening counts as laid there from now on. Where it was, and the fit that lays this avatar's next openings there (none when VRChat's wrist
+    /// did not lay it, or for one no VRChat panel could have). None once a hand took it.
+    pub fn found_where_opened(&mut self, room: &Matrix34) -> Option<(Matrix34, Option<Fit>)> {
+        if self.taken_since_open || self.held.is_some() {
+            return None;
+        }
+        let before = self.at?;
+        let fit = self.laid.zip(self.laid_by).map(|(laid, by)| by.moved_to(&laid, room, by.width_m));
+        self.put(None, *room, None);
+        self.laid = Some(*room);
+        self.laid_by = fit.or(self.laid_by);
+        self.shifted = [0.0; 3];
+        Some((before, fit.filter(Fit::sound)))
     }
 
     /// Whether a hand took it since it opened.
@@ -1656,6 +1677,8 @@ pub struct Resync {
     kept_offset: [f32; 3],
     /// Until when VRChat's world may be moving under the room ([`Resync::world_moving`]): its poses then say where the world went.
     moving_until: Option<std::time::Instant>,
+    /// Until when VRChat's camera pose is its lens, flying apart from its panel ([`Resync::lens_away`]).
+    lens_away_until: Option<std::time::Instant>,
     /// Until when controller-stick locomotion or an eye-height rescale is moving VRChat's playspace origin
     /// in world space ([`Resync::locomotion_moving`]). Room-scale head turns / body leans (`AngularY`, gentle
     /// `VelocityX/Z`) do not move the playspace origin, so they must not blind OSC grab confirmation.
@@ -1905,6 +1928,23 @@ impl Resync {
         self.bad = 0;
         self.pairs.clear();
         self.refine_clear();
+    }
+
+    /// VRChat's lens flies on its own until `until` (N4N0's flight for a 3D capture, or VRChat's Flying): its camera pose is the lens, no word of
+    /// where the panel is. Nothing is learnt, put or taken as silence from it meanwhile; what was learnt of VRChat's world stays.
+    pub fn lens_away(&mut self, until: std::time::Instant) {
+        self.lens_away_until = Some(self.lens_away_until.map_or(until, |u| u.max(until)));
+        self.waiting.clear();
+        self.pending = None;
+        self.still_candidate = None;
+        self.last_truth = None;
+        self.last_pose = None;
+        self.heard_at = None;
+    }
+
+    /// Whether a pose that came at `at` is the lens in flight ([`Resync::lens_away`]).
+    pub fn lens_is_away(&self, at: std::time::Instant) -> bool {
+        self.lens_away_until.is_some_and(|u| at < u)
     }
 
     fn refine_clear(&mut self) {
@@ -2196,6 +2236,9 @@ impl Resync {
     /// A pose that comes ~30 ms late is still exact for its moment: it is compared with the copy for that moment, while the hands turn too,
     /// rather than refused. VRChat's switches it never said (Auto Level, Smooth Movement) are read from its poses.
     pub fn heard_dated(&mut self, received: std::time::Instant, made: Option<std::time::Instant>, pose: [f32; 6], options: PoseOptions, reckon: &mut Reckon) -> Option<Resynced> {
+        if self.lens_is_away(received) {
+            return None;
+        }
         if let Some(gap) = self.heard_at.map(|h| received.saturating_duration_since(h).as_secs_f32()).filter(|g| *g < 0.15) {
             self.pose_gap_s = if self.pose_gap_s > 0.0 { self.pose_gap_s * 0.9 + gap * 0.1 } else { gap };
         }
@@ -2249,6 +2292,9 @@ impl Resync {
 
     /// Each turn: a pose that waited and settled is used; and VRChat's silence while the copy moved puts the copy down.
     pub fn settle(&mut self, now: std::time::Instant, reckon: &mut Reckon) -> Option<Resynced> {
+        if self.lens_is_away(now) {
+            return None;
+        }
         // Dated poses whose moment a turn now covers, oldest first; what changed the copy most is said.
         let newest = self.turns.back().map(|t| t.for_at);
         let mut said: Option<Resynced> = None;
@@ -3711,6 +3757,82 @@ mod tests {
         [w.m[0][3], w.m[1][3], -w.m[2][3], x.to_degrees(), y.to_degrees(), z.to_degrees()]
     }
 
+    /// Batch 1235, row 22: while a 3D capture flies VRChat's lens round the person, VRChat sends the lens's pose, and the camera's tools went after
+    /// it (the owner's session: 158 puts in 15 s, 8 to 115 cm each). They stay on the panel, lying or carried in the hand, and VRChat's word of
+    /// its panel is taken again once the lens landed.
+    #[test]
+    fn a_flying_lens_takes_the_tools_nowhere() {
+        let world = World { yaw: 0.4, scale: 1.0, at: [2.0, 0.0, -1.0] };
+        let panel = facing([0.0, 1.34, -0.35], [0.0, 1.65, 0.0]);
+        let hand = |x: f32| Some(Matrix34 { m: [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 1.32], [0.0, 0.0, 1.0, -0.31]] });
+        // As it was, the flight told to nobody: the tools go after the lens.
+        let clock = std::time::Instant::now();
+        let (mut reckon, mut resync, mut furthest) = (Reckon::lying_at(panel), Resync::with_world(world), 0f32);
+        for i in 0..270u64 {
+            let t = clock + std::time::Duration::from_millis(i * 11);
+            let (f, h) = reckon.step_at(t, [None, hand(0.0)], [false; 2], [false; 2]);
+            resync.turn(t, f, [None, hand(0.0)], [false; 2], &h);
+            if i % 3 == 0 {
+                let a = i as f32 * 11.0 / 1500.0;
+                resync.heard(t, osc_of(&world, &facing([1.5 * a.sin(), 1.6, 1.5 * a.cos() - 0.5], [0.0, 1.2, 0.0])), PLAIN, &mut reckon);
+            }
+            resync.settle(t, &mut reckon);
+            furthest = furthest.max(reckon.where_now([None, hand(0.0)]).map_or(0.0, |p| apart(&p, &panel)));
+        }
+        println!("without word of the flight: {} puts, the tools up to {:.0} mm from the panel", resync.puts, furthest * 1000.0);
+        assert!(resync.puts > 3 && furthest > 0.5, "the case is the owner's: {} puts, {furthest} m", resync.puts);
+        for fps in [17u64, 38] {
+            for carried in [false, true] {
+                let clock = std::time::Instant::now();
+                let ms = |v: u64| clock + std::time::Duration::from_millis(v);
+                let mut reckon = Reckon::lying_at(panel);
+                let mut resync = Resync::with_world(world);
+                let (mut t, mut sent) = (0u64, 0u64);
+                let mut turn = |t: u64, x: f32, reckon: &mut Reckon, resync: &mut Resync| {
+                    let grips = [false, carried && t > 20];
+                    let (f, h) = reckon.step_at(ms(t), [None, hand(x)], grips, [false; 2]);
+                    resync.turn(ms(t), f, [None, hand(x)], grips, &h);
+                };
+                while t < 6000 {
+                    // The hand moves from the grip on.
+                    let x = if carried { 0.1 * (t.saturating_sub(33) as f32 / 900.0).sin() } else { 0.0 };
+                    turn(t, x, &mut reckon, &mut resync);
+                    resync.lens_away(ms(t) + LENS_LANDS);
+                    if t >= sent + 1000 / fps {
+                        sent = t;
+                        let a = t as f32 / 1500.0;
+                        let lens = facing([1.5 * a.sin(), 1.6, 1.5 * a.cos() - 0.5], [0.0, 1.2, 0.0]);
+                        assert_eq!(resync.heard(ms(t), osc_of(&world, &lens), PLAIN, &mut reckon), None);
+                    }
+                    assert_eq!(resync.settle(ms(t), &mut reckon), None, "{fps} fps, carried {carried}, {t} ms");
+                    t += 11;
+                }
+                let x = if carried { 0.1 * ((t - 11).saturating_sub(33) as f32 / 900.0).sin() } else { 0.0 };
+                let mut want = panel;
+                want.m[0][3] += x;
+                let now = reckon.where_now([None, hand(x)]).unwrap();
+                assert!(apart(&now, &want) < 0.001, "{fps} fps, carried {carried}: {:.0} mm off the panel", apart(&now, &want) * 1000.0);
+                assert_eq!(resync.puts, 0);
+                // Landed: VRChat's word of its panel, 3 cm from the copy, is taken again.
+                let landed = t + 800;
+                let mut moved = want;
+                moved.m[1][3] += 0.03;
+                let mut put = false;
+                while t < landed + 1500 {
+                    turn(t, x, &mut reckon, &mut resync);
+                    if t >= landed && t >= sent + 1000 / fps {
+                        sent = t;
+                        moved.m[1][3] += 0.0001;
+                        put |= matches!(resync.heard(ms(t), osc_of(&world, &moved), PLAIN, &mut reckon), Some(Resynced::Put { .. }));
+                    }
+                    put |= matches!(resync.settle(ms(t), &mut reckon), Some(Resynced::Put { .. } | Resynced::Settled { .. }));
+                    t += 11;
+                }
+                assert!(put, "{fps} fps, carried {carried}: back on VRChat's word");
+            }
+        }
+    }
+
     const PLAIN: PoseOptions = PoseOptions { smooth: Some(false), level: Some(false) };
 
     /// The sandbox, 2026-12-07: VRChat sends its camera's pose only when the camera moves. A still-held camera whose copy a correction moved
@@ -4137,8 +4259,8 @@ mod tests {
             reckon.open_fitted(&at([0., 1.65, 0.]), &wrist, Some(&wrist), &Fit::SANDBOX);
             let previous = reckon.adjustment();
             reckon.drag_to([0.; 2], [mm / 1000. / reckon.unit(), 0.]);
-            let fit = reckon.fit_now().expect("a tracked wrist gives a candidate to validate on Done");
-            assert_eq!(fit.sound(), mm < 100.);
+            assert!(reckon.fit_now().is_some(), "a tracked wrist gives a candidate to validate on Done");
+            assert_eq!(reckon.line_up_candidate().is_ok(), mm < 100., "{mm} mm");
             if mm > 100. {
                 assert_eq!(reckon.line_up_candidate(), Err(super::super::panels::LineUpResult::NotSavedOverLimit));
                 reckon.restore_adjustment(previous);

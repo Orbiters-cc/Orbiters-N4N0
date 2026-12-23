@@ -663,6 +663,10 @@ pub(super) fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> Strin
     }
     // Whole sentences for each kind: the word order of "3D picture, waiting" is not the same everywhere.
     if let Some(job) = snap.reconstruction.as_ref().filter(|j| j.session_dir == r.key) {
+        // Put off to the end of VR (batch 1235).
+        if job.paused && snap.made_after_vr(&r.key) {
+            return tr!("3D at {percent}%, goes on after VR", percent = format!("{:.0}", crate::state::overall_progress(job).clamp(0.0, 0.99) * 100.0));
+        }
         // Its first picture shows in 3D already, and sharpens by itself (batch 1231).
         if job.first && !job.paused {
             // The same share as the window's badge says.
@@ -671,6 +675,9 @@ pub(super) fn recent_state(r: &LoadedRecent, snap: &Snapshot, now: u64) -> Strin
         return tr!("Making 3D {percent}%", percent = format!("{:.0}", job.progress.clamp(0.0, 1.0) * 100.0));
     }
     if snap.reconstruct_queue.contains(&r.key) {
+        if snap.chosen_when(&r.key) == Some(crate::state::MakeWhen::AfterVr) {
+            return tr("3D once you leave VR").to_string();
+        }
         return if r.picture { tr("3D picture, waiting") } else { tr("Recording, waiting") }.to_string();
     }
     // Its badge says what it is now (3D, Recording); this, how it was made and when, in the same words everywhere (round 10's judges found a 3D tile called a Recording).

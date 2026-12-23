@@ -450,6 +450,12 @@ impl Controller {
                     }
                 }
                 if !restarting {
+                    // A recording made in VR by hand: the same row under the camera as a 3D picture's, which is where its 3D is asked for
+                    // (batch 1235). Nothing is made of it until then.
+                    let by_hand = picture.is_none() && !was_scan && !nothing && manifest.stats.keyframes > 0;
+                    if let Some(dir) = session.as_ref().filter(|_| by_hand && self.in_vr() && self.view().vrchat.runs_here()) {
+                        self.explorer_offer(dir);
+                    }
                     self.world_import_saved(session.clone());
                     self.burst_saved(session.clone(), picture.filter(|_| !nothing));
                     self.scan_saved(session.filter(|_| was_scan && !nothing));

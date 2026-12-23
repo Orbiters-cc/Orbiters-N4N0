@@ -364,7 +364,8 @@ impl Service {
                 entries.extend(reuse.iter().map(|s| s.entry.clone()));
                 continue;
             }
-            let data = ex.call(to, Ask::Manifest(card.id.clone(), card.revision, n as u32))?;
+            let request = if local.is_none() { Ask::Get } else { Ask::Manifest };
+            let data = ex.call(to, request(card.id.clone(), card.revision, n as u32))?;
             budget = budget.checked_sub(data.len()).ok_or(Reason::TooLarge)?;
             let page: Vec<Entry> = postcard::from_bytes(&data)?;
             if page.len() != (card.count as usize - entries.len()).min(PAGE) {

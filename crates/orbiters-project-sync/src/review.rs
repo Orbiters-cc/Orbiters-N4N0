@@ -765,3 +765,12 @@ fn exclusions_are_shown_before_get() {
     }
     assert_eq!(t.n[0].ex.snapshot().unwrap().holders[&t.id].len(), 2);
 }
+
+#[test]
+fn manifest_read_is_not_a_get() {
+    let t = two(|_| ());
+    let card = &t.n[0].b.local[&t.id].card;
+    let ask = |request| t.n[1].ex.call(t.n[0].bg.id(), request);
+    ask(wire::Ask::Manifest(t.id.clone(), card.revision, 0)).unwrap();
+    assert!(ask(wire::Ask::Got(t.id.clone(), card.revision)).is_err());
+}

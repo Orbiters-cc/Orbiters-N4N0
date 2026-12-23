@@ -15,7 +15,7 @@ pub(crate) struct Service {
     #[cfg(test)]
     pub staged: std::sync::atomic::AtomicU64,
     pub receipts: Mutex<()>,
-    pub serving: Mutex<BTreeMap<String, Id>>,
+    pub serving: Mutex<BTreeMap<String, (Id, usize)>>,
     watches: Mutex<watch::Watches>,
     revisions: Mutex<BTreeMap<String, Id>>,
     observed: Mutex<Instant>,

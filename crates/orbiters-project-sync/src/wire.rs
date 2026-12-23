@@ -12,6 +12,7 @@ pub enum Ask {
     Bytes(String, Id, Vec<(u32, u64, u32)>),
     Unchanged(String, Id, Id),
     Got(String, Id),
+    Get(String, Id, u32),
 }
 #[derive(Serialize, Deserialize)]
 pub struct Listing {
@@ -83,12 +84,13 @@ impl Exchange {
                 }
                 encode(&Listing { generation: current, cards: cards[start..end].to_vec(), more: end < cards.len() })?
             }
-            Ask::Got(ref id, rev) | Ask::Manifest(ref id, rev, _) | Ask::Bytes(ref id, rev, _) | Ask::Unchanged(ref id, rev, _) => {
+            Ask::Get(ref id, rev, _) | Ask::Got(ref id, rev) | Ask::Manifest(ref id, rev, _) | Ask::Bytes(ref id, rev, _) | Ask::Unchanged(ref id, rev, _) => {
                 let folder = data.published.locked().local.get(id).cloned().ok_or(Reason::Missing)?;
                 if !folder.registered || folder.card.error.is_some() || folder.card.revision != rev || !owned::is_same(&folder.path, folder.identity) {
                     return Err(Reason::Changed);
                 }
                 scan::closed(&folder.path)?;
+                let get = matches!(ask, Ask::Get(..));
                 let result = match ask {
                     Ask::Unchanged(_, _, base) => {
                         // Only compare with this project's acknowledged state for this peer.
@@ -103,7 +105,7 @@ impl Exchange {
                     }
                     Ask::Got(_, _) => {
                         let tag = format!("{device}.{id}");
-                        if data.serving.locked().get(&tag) != Some(&rev) || !self.valid(Some(from)) {
+                        if data.serving.locked().get(&tag) != Some(&(rev, (folder.count as usize).div_ceil(PAGE))) || !self.valid(Some(from)) {
                             return Err(Reason::Invalid);
                         }
                         let _guard = data.receipts.locked();
@@ -120,10 +122,15 @@ impl Exchange {
                         data.serving.locked().remove(&tag);
                         Vec::new()
                     }
-                    Ask::Manifest(_, _, page) => {
+                    Ask::Get(_, _, page) | Ask::Manifest(_, _, page) => {
                         let entries: Vec<_> = data.store.page(&folder, page as usize)?.into_iter().map(|s| s.entry).collect();
-                        if page == 0 {
-                            data.serving.locked().insert(format!("{device}.{id}"), rev);
+                        if get {
+                            let tag = format!("{device}.{id}");
+                            let mut serving = data.serving.locked();
+                            if page > 0 && serving.get(&tag) != Some(&(rev, page as usize)) {
+                                return Err(Reason::Invalid);
+                            }
+                            serving.insert(tag, (rev, page as usize + 1));
                         }
                         encode(&entries)?
                     }

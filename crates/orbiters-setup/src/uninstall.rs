@@ -201,6 +201,8 @@ const SETTINGS_NAMES: &[&str] = &[
     "avatars-worn.json",
     "avatars-worn-history.json",
     "vrchat-link-asked.json",
+    // Copies of other tools' databases from before N4N0 wrote to them: they cannot be made again, and may be the person's only way back.
+    "other-tools-backups",
 ];
 
 /// Lists of [`install::OWN_LISTS`] that hold the person's choices.

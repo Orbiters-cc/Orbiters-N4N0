@@ -1,0 +1,460 @@
+use super::*;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Default, Clone)]
+pub struct Exchange(Arc<Mutex<Option<Arc<Service>>>>);
+pub(crate) struct Service {
+    pub bg: Weak<Background>,
+    pub host: Host,
+    pub store: Store,
+    pub published: Mutex<Book>,
+    pub ready: AtomicBool,
+    revisions: Mutex<BTreeMap<String, Id>>,
+    until: Mutex<Instant>,
+    roster: Mutex<Vec<DeviceId>>,
+    view: Mutex<Snapshot>,
+    commands: Mutex<VecDeque<Command>>,
+    stop: AtomicBool,
+    worker: Mutex<Option<std::thread::Thread>>,
+}
+impl Exchange {
+    pub(crate) fn service(&self) -> Option<Arc<Service>> {
+        self.0.locked().clone()
+    }
+    pub fn stop(&self) {
+        if let Some(s) = self.0.locked().take() {
+            s.stop.store(true, Ordering::Release);
+            s.wake()
+        }
+    }
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        self.service().map(|s| s.view.locked().clone())
+    }
+    pub fn command(&self, cmd: Command) {
+        if let Some(s) = self.service() {
+            s.commands.locked().push_back(cmd);
+            s.wake();
+        }
+    }
+    pub fn turn(&self, bg: &Arc<Background>, peers: Vec<DeviceId>, verified_until: Option<Instant>, host: impl FnOnce() -> Host) {
+        if let Some(s) = self.service() {
+            if let Some(t) = verified_until {
+                *s.until.locked() = t
+            }
+            *s.roster.locked() = peers;
+            return;
+        }
+        let host = host();
+        let data = self.attach(bg, peers, verified_until, host);
+        let ex = self.clone();
+        let result = std::thread::Builder::new().name("device-projects".into()).spawn(move || {
+            discovery::low_priority();
+            *data.worker.locked() = Some(std::thread::current());
+            if let Err(e) = data.run(&ex) {
+                data.view.locked().error = Some(e);
+                (data.host.wake)();
+                orbiters_core::log_warn!("devices: project worker stopped ({cause})", cause = e);
+                // i18n: not shown (diagnostic)
+            }
+        });
+        if result.is_err() {
+            self.stop()
+        }
+    }
+    pub(crate) fn attach(&self, bg: &Arc<Background>, peers: Vec<DeviceId>, verified_until: Option<Instant>, host: Host) -> Arc<Service> {
+        let data = Arc::new(Service {
+            store: Store::new(&host),
+            bg: Arc::downgrade(bg),
+            host,
+            revisions: Mutex::default(),
+            until: Mutex::new(verified_until.unwrap_or_else(Instant::now)),
+            roster: Mutex::new(peers),
+            view: Mutex::default(),
+            published: Mutex::default(),
+            ready: AtomicBool::new(false),
+            commands: Mutex::default(),
+            stop: AtomicBool::new(false),
+            worker: Mutex::default(),
+        });
+        *self.0.locked() = Some(data.clone());
+        data
+    }
+    pub(crate) fn valid(&self, device: Option<DeviceId>) -> bool {
+        self.service().is_some_and(|s| s.active() && device.is_none_or(|d| s.roster.locked().contains(&d) && s.direct(d)))
+    }
+}
+impl Service {
+    pub(crate) fn active(&self) -> bool {
+        !self.stop.load(Ordering::Acquire) && Instant::now() < *self.until.locked() && (self.host.current)() && !(self.host.playing)()
+    }
+    pub(crate) fn head(&self, device: &str) -> Result<Id> {
+        Ok(*blake3::hash(&postcard::to_stdvec(&self.published.locked().cards(device))?).as_bytes())
+    }
+    fn direct(&self, d: DeviceId) -> bool {
+        self.bg.upgrade().is_some_and(|bg| matches!(bg.status().borrow().peers.get(&d), Some(PeerPath::Direct { .. })))
+    }
+    fn wake(&self) {
+        if let Some(worker) = self.worker.locked().as_ref() {
+            worker.unpark()
+        }
+    }
+    pub fn cancelled(&self, key: &Key) -> bool {
+        self.stop.load(Ordering::Acquire) || self.commands.locked().iter().any(|c| matches!(c,Command::Stop(k)|Command::Follow(k,false) if k==key))
+    }
+    pub fn progress(&self, key: &Key, state: State) {
+        if let Some(p) = self.view.locked().projects.iter_mut().find(|p| p.key == *key) {
+            p.state = state
+        }
+        (self.host.wake)()
+    }
+    fn show(&self, b: &Book, error: Option<Reason>) {
+        let peers = self.roster.locked().clone();
+        let mut v = Snapshot { error, gallery_generation: b.generation, ..Default::default() };
+        for d in peers {
+            let device = peer(d);
+            let online = self.direct(d) && self.active();
+            for c in b.remote.get(&device).into_iter().flatten() {
+                let key = Key { device: device.clone(), id: c.id.clone() };
+                let p = b.pairs.get(&key.tag()).cloned().unwrap_or_default();
+                let state = if let Some(e) = p.issue.or(c.error) {
+                    State::Error(e)
+                } else if p.conflict.is_some() {
+                    State::Conflict
+                } else if p.stopped || c.stopped {
+                    State::Stopped
+                } else if p.requested {
+                    State::Waiting
+                } else if p.common.is_some() {
+                    State::Following
+                } else {
+                    State::Available
+                };
+                v.projects.push(Project {
+                    key,
+                    name: c.name.clone(),
+                    unity: c.unity.clone(),
+                    kind: c.kind,
+                    hidden: c.hidden,
+                    modified: c.modified,
+                    bytes: c.bytes,
+                    cover_jpeg: c.cover.clone(),
+                    online,
+                    following: p.common.is_some() && !p.stopped && !c.stopped && p.conflict.is_none(),
+                    state,
+                    destination: p.destination,
+                    conflict: p.conflict,
+                    can_bring_back: !p.backups.is_empty(),
+                    item: c.item.clone(),
+                });
+            }
+        }
+        let mut current = self.view.locked();
+        if *current != v {
+            *current = v;
+            drop(current);
+            (self.host.wake)()
+        }
+    }
+    pub(crate) fn collect(&self, b: &mut Book) -> Result<()> {
+        let list = (self.host.list)();
+        let mut found = HashSet::new();
+        let mut remaining_cover = 512 * 1024;
+        for local in list {
+            if !self.active() {
+                return Err(Reason::Paused);
+            }
+            let path = local.path;
+            if !path.is_absolute() || path.ancestors().any(|p| p.file_name().is_some_and(|s| s.to_string_lossy().starts_with(".orbiters-"))) {
+                continue;
+            }
+            let Ok(identity) = owned::id_of(&path) else { continue };
+            let id = b.local.iter().find(|(_, l)| l.identity == identity).map(|(k, _)| k.clone()).unwrap_or_else(fresh);
+            if !found.insert(id.clone()) {
+                continue;
+            }
+            let meta = discovery::describe(path.clone(), true, &mut Default::default());
+            let mut card = Card {
+                id: id.clone(),
+                name: meta.name,
+                unity: meta.unity,
+                kind: meta.kind,
+                hidden: local.hidden,
+                cover: local.cover_jpeg,
+                modified: meta.modified,
+                revision: [0; 32],
+                count: 0,
+                bytes: None,
+                error: None,
+                item: None,
+                common: None,
+                stopped: false,
+            };
+            if card.cover.len() > remaining_cover {
+                card.cover.clear()
+            } else {
+                remaining_cover -= card.cover.len()
+            }
+            if card.unity.len() > 80 {
+                card.unity.clear()
+            }
+            let folder = b.local.entry(id.clone()).or_insert_with(|| Folder {
+                identity,
+                path: path.clone(),
+                card: card.clone(),
+                cache: String::new(),
+                count: 0,
+                registered: true,
+            });
+            folder.registered = true;
+            folder.path = path.clone();
+            let cache = self.store.sources(folder).unwrap_or_default();
+            if b.pairs.values().any(|p| p.restore.as_ref() == Some(&path)) {
+                card.error = Some(Reason::Restore);
+                folder.card = card;
+                continue;
+            }
+            let result = scan::read_named(&path, Some(&cache), &|| !self.active(), &mut card.item);
+            match result {
+                Ok(set) => {
+                    if set != cache || folder.card.error.is_some() {
+                        folder.card = card;
+                        self.store.publish(&set, folder)?;
+                    } else {
+                        card.count = folder.card.count;
+                        card.revision = folder.card.revision;
+                        card.bytes = folder.card.bytes;
+                        card.modified = folder.card.modified;
+                        folder.card = card;
+                    }
+                }
+                Err(Reason::Paused) => return Err(Reason::Paused),
+                Err(e) => {
+                    card.error = Some(e);
+                    card.cover.clear();
+                    folder.card = card;
+                }
+            }
+        }
+        for (id, folder) in &mut b.local {
+            if !found.contains(id) {
+                folder.registered = false;
+                for (tag, p) in &mut b.pairs {
+                    if tag.ends_with(id) && p.common.is_some() {
+                        p.issue = Some(Reason::Missing);
+                        p.stopped = true
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn commands(&self, b: &mut Book) -> Result<()> {
+        let queue = std::mem::take(&mut *self.commands.locked());
+        for cmd in queue {
+            let k = match &cmd {
+                Command::Get(k) | Command::Stop(k) | Command::Follow(k, _) | Command::KeepBoth(k) | Command::BringBack(k) => k,
+            };
+            if !b.remote.get(&k.device).is_some_and(|v| v.iter().any(|c| c.id == k.id)) {
+                continue;
+            }
+            let p = b.pairs.entry(k.tag()).or_default();
+            match cmd {
+                Command::Get(_) | Command::Follow(_, true) => {
+                    if let Some(path) = p.restore.clone() {
+                        if let Err(e) = self.register(b, k, &path) {
+                            b.pairs.get_mut(&k.tag()).unwrap().issue = Some(e)
+                        }
+                    } else if p.conflict.is_none() {
+                        p.requested = true;
+                        p.stopped = false;
+                        p.issue = None;
+                    }
+                }
+                Command::Stop(_) | Command::Follow(_, false) => {
+                    p.stopped = true;
+                    p.requested = false;
+                    p.issue = None;
+                }
+                Command::KeepBoth(_) => {
+                    if p.conflict.take().is_some() {
+                        p.stopped = true;
+                        p.requested = false;
+                        p.issue = None;
+                    }
+                }
+                Command::BringBack(_) => self.bring_back(b, k)?,
+            }
+        }
+        self.store.save(b)
+    }
+    fn sync_card(&self, ex: &Exchange, b: &mut Book, to: DeviceId, c: &Card) -> Result<()> {
+        let k = Key { device: peer(to), id: c.id.clone() };
+        let tag = k.tag();
+        let local = b.local.get(&c.id);
+        let pair = b.pairs.entry(tag).or_default();
+        if pair.stopped || pair.restore.is_some() || pair.conflict.is_some() || c.stopped {
+            return Ok(());
+        }
+        if let Some(e) = c.error {
+            return Err(e);
+        }
+        pair.issue = None;
+        if let Some(f) = local {
+            if !f.registered {
+                pair.stopped = true;
+                return Err(Reason::Missing);
+            }
+            if let Some(e) = f.card.error {
+                return Err(e);
+            }
+            let here = f.card.revision;
+            if pair.common.is_none() && c.common.is_none() && here != c.revision && !pair.requested {
+                return Ok(());
+            }
+            pair.destination = Some(f.path.clone());
+            if here == c.revision {
+                pair.common = Some(here);
+                pair.issue = None;
+                pair.requested = false;
+                return Ok(());
+            }
+            // A receipt can acknowledge a revision this device already knows.
+            // It can never authorize replacement of a newly edited local tree.
+            if let Some(ack) = c.common.filter(|h| self.store.known(*h)) {
+                if pair.common.is_none() || ack == here {
+                    pair.common = Some(ack)
+                }
+            }
+            if pair.common == Some(c.revision) {
+                pair.issue = None;
+                return Ok(());
+            }
+            let conflict = pair.common != Some(here);
+            return self.receive(ex, b, to, c, conflict);
+        }
+        if pair.requested && pair.common.is_none() {
+            self.receive(ex, b, to, c, false)?
+        }
+        Ok(())
+    }
+    pub(crate) fn round(&self, ex: &Exchange, b: &mut Book, scan: bool) -> Result<()> {
+        self.recover(b)?;
+        let pending: Vec<_> = b
+            .pairs
+            .iter()
+            .filter(|(_, p)| p.issue.is_none())
+            .filter_map(|(tag, p)| {
+                let (device, id) = tag.split_once('.')?;
+                Some((Key { device: device.into(), id: id.into() }, p.restore.clone()?))
+            })
+            .collect();
+        for (k, path) in pending {
+            if let Err(e) = self.register(b, &k, &path) {
+                b.pairs.get_mut(&k.tag()).unwrap().issue = Some(e);
+            }
+        }
+        if !self.commands.locked().is_empty() {
+            self.commands(b)?
+        }
+        let peers = self.roster.locked().clone();
+        let direct: Vec<_> = peers.iter().copied().filter(|d| self.direct(*d)).collect();
+        if (scan || !self.ready.load(Ordering::Acquire)) && !direct.is_empty() {
+            self.collect(b)?;
+            journal::expire(b);
+            self.store.sweep(b);
+            self.store.save(b)?;
+            *self.published.locked() = b.clone();
+            self.ready.store(true, Ordering::Release);
+        }
+        for to in direct {
+            if !ex.valid(Some(to)) {
+                continue;
+            }
+            let device = peer(to);
+            let head = match ex.call(to, wire::Ask::Head) {
+                Ok(bytes) => Id::try_from(bytes).map_err(|_| Reason::Invalid)?,
+                Err(Reason::Update | Reason::Offline) => continue,
+                Err(e) => return Err(e),
+            };
+            let mut cards = if !scan && self.revisions.locked().get(&device) == Some(&head) {
+                b.remote.get(&device).cloned().unwrap_or_default()
+            } else {
+                let list = match ex.list(to) {
+                    Ok(v) => v,
+                    Err(Reason::Update | Reason::Offline) => continue,
+                    Err(e) => return Err(e),
+                };
+                self.revisions.locked().insert(device.clone(), head);
+                list
+            };
+            // Keep a missing project as a stopped row. A removal never becomes an empty revision.
+            for prev in b.remote.get(&device).into_iter().flatten() {
+                if !cards.iter().any(|v| v.id == prev.id) {
+                    let mut gone = prev.clone();
+                    gone.error = Some(Reason::Missing);
+                    gone.bytes = None;
+                    if let Some(p) = b.pairs.get_mut(&format!("{device}.{}", prev.id)) {
+                        if p.common.is_some() {
+                            p.stopped = true;
+                            p.issue = Some(Reason::Missing);
+                        }
+                    }
+                    if cards.len() < 4096 {
+                        cards.push(gone);
+                    }
+                }
+            }
+            b.remote.insert(device.clone(), cards.clone());
+            self.show(b, None);
+            for c in cards {
+                if !ex.valid(Some(to)) {
+                    break;
+                }
+                let tag = format!("{device}.{}", c.id);
+                if let Err(e) = self.sync_card(ex, b, to, &c) {
+                    if b.journal.is_some() {
+                        return Err(e);
+                    }
+                    let p = b.pairs.entry(tag).or_default();
+                    if p.issue != Some(e) && !matches!(e, Reason::Missing | Reason::UnityOpen | Reason::Paused | Reason::Offline) {
+                        orbiters_core::log_warn!("devices: project copy paused ({cause})", cause = e);
+                        // i18n: not shown (diagnostic)
+                    }
+                    p.issue = Some(e);
+                }
+            }
+        }
+        if self.ready.load(Ordering::Acquire) {
+            self.store.save(b)?;
+            *self.published.locked() = b.clone();
+        }
+        Ok(())
+    }
+    fn run(&self, ex: &Exchange) -> Result<()> {
+        fs::create_dir_all(&self.host.data)?;
+        // A retiring account worker may be finishing a committed rename.
+        let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.host.data.join("worker.lock"))?;
+        lock.lock()?;
+        let mut b = self.store.load()?;
+        self.show(&b, None);
+        let mut last = None;
+        while !self.stop.load(Ordering::Acquire) && self.bg.strong_count() > 0 {
+            if self.active() {
+                let scan = last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(60));
+                let error = self.round(ex, &mut b, scan).err();
+                if scan && error.is_none() && self.ready.load(Ordering::Acquire) {
+                    last = Some(Instant::now())
+                }
+                self.show(&b, error);
+            } else {
+                self.show(&b, Some(Reason::Paused))
+            }
+            if self.commands.locked().is_empty() || !self.active() || b.journal.is_some() {
+                std::thread::park_timeout(Duration::from_secs(12));
+            }
+        }
+        Ok(())
+    }
+}

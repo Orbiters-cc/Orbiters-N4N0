@@ -1,0 +1,202 @@
+//! Sealed records under the device's key. Only headers stay resident. The current
+//! manifest doubles as the size, mtime and file identity hash cache.
+use super::*;
+use orbiters_pictures::{db::Db, hex};
+use serde::de::DeserializeOwned;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Card {
+    pub id: String,
+    pub name: String,
+    pub unity: String,
+    pub kind: discovery::Kind,
+    pub hidden: bool,
+    pub modified: u64,
+    pub bytes: Option<u64>,
+    pub cover: String,
+    pub revision: Id,
+    pub count: u32,
+    pub error: Option<Reason>,
+    pub item: Option<String>,
+    /// Pair-specific receipt, never published to a third device.
+    pub common: Option<Id>,
+    pub stopped: bool,
+}
+impl Card {
+    pub fn valid(&self) -> bool {
+        self.id.len() == 32
+            && self.id.bytes().all(|b| b.is_ascii_hexdigit())
+            && self.name.len() <= 255
+            && !self.name.contains(['/', '\\'])
+            && self.unity.len() <= 80
+            && self.cover.len() <= 16384
+            && self.item.as_ref().is_none_or(|s| s.len() <= 512)
+            && self.count as usize <= MAX_FILES
+            && (self.error.is_some() || self.bytes.is_some_and(|s| s <= MAX_BYTES) && self.count > 0)
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Folder {
+    pub path: PathBuf,
+    pub identity: owned::FileId,
+    pub card: Card,
+    pub cache: String,
+    pub count: u32,
+    pub registered: bool,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Pair {
+    pub common: Option<Id>,
+    pub requested: bool,
+    pub stopped: bool,
+    pub conflict: Option<PathBuf>,
+    pub issue: Option<Reason>,
+    pub destination: Option<PathBuf>,
+    pub restore: Option<PathBuf>,
+    pub partial: Option<Partial>,
+    pub backups: Vec<journal::Backup>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Partial {
+    pub revision: Id,
+    pub path: PathBuf,
+    pub folder: owned::FileId,
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Book {
+    pub local: BTreeMap<String, Folder>,
+    pub remote: BTreeMap<String, Vec<Card>>,
+    pub pairs: BTreeMap<String, Pair>,
+    pub journal: Option<journal::Job>,
+    pub generation: u64,
+}
+impl Key {
+    pub(crate) fn tag(&self) -> String {
+        format!("{}.{}", self.device, self.id)
+    }
+}
+impl Book {
+    pub fn cards(&self, device: &str) -> Vec<Card> {
+        self.local
+            .values()
+            .filter(|l| l.registered)
+            .map(|l| {
+                let mut c = l.card.clone();
+                if let Some(p) = self.pairs.get(&format!("{device}.{}", c.id)) {
+                    c.common = p.common;
+                    c.stopped = p.stopped;
+                }
+                c
+            })
+            .collect()
+    }
+}
+pub struct Store {
+    root: PathBuf,
+    db: std::sync::OnceLock<Db>,
+    key: Id,
+    last: Mutex<Option<Id>>,
+}
+impl Store {
+    pub fn new(host: &Host) -> Self {
+        Self { root: host.data.clone(), db: Default::default(), key: host.key, last: Mutex::default() }
+    }
+    fn db(&self) -> &Db {
+        self.db.get_or_init(|| Db::in_memory(&self.key))
+    }
+    pub fn write<T: Serialize + ?Sized>(&self, name: &str, value: &T) -> Result<()> {
+        let bytes = postcard::to_stdvec(value)?;
+        self.raw(name, &bytes)
+    }
+    fn raw(&self, name: &str, b: &[u8]) -> Result<()> {
+        let data = self.db().seal("projects", name.as_bytes(), b);
+        if data.is_empty() {
+            return Err(Reason::Disk);
+        }
+        fsx::write_atomic(&self.root.join(name), &data)?;
+        sync_dir(&self.root)
+    }
+    fn bytes(&self, name: &str) -> Result<Vec<u8>> {
+        let bytes = fs::read(self.root.join(name))?;
+        self.db().unseal("projects", name.as_bytes(), &bytes).ok_or(Reason::Recovery)
+    }
+    pub fn read<T: DeserializeOwned>(&self, name: &str) -> Result<T> {
+        Ok(postcard::from_bytes(&self.bytes(name)?)?)
+    }
+    pub fn load(&self) -> Result<Book> {
+        if !self.root.join("book").try_exists()? {
+            return Ok(Book::default());
+        }
+        // FileId omits a zero birth stamp in serde. Use a self-describing format here.
+        serde_json::from_slice(&self.bytes("book")?).map_err(|_| Reason::Recovery)
+    }
+    pub fn save(&self, b: &Book) -> Result<()> {
+        let bytes = serde_json::to_vec(b).map_err(|_| Reason::Disk)?;
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let mut last = self.last.locked();
+        if *last != Some(hash) {
+            self.raw("book", &bytes)?;
+            *last = Some(hash);
+        }
+        Ok(())
+    }
+    pub fn page(&self, folder: &Folder, page: usize) -> Result<Vec<scan::Source>> {
+        if page >= (folder.count as usize).div_ceil(PAGE) {
+            return Err(Reason::Invalid);
+        }
+        self.read(&format!("{}-{page}", folder.cache))
+    }
+    pub fn sources(&self, folder: &Folder) -> Result<Vec<scan::Source>> {
+        let mut v = Vec::with_capacity(folder.count as usize);
+        for n in 0..(folder.count as usize).div_ceil(PAGE) {
+            v.extend(self.page(folder, n)?)
+        }
+        Ok(v)
+    }
+    pub fn publish(&self, set: &[scan::Source], folder: &mut Folder) -> Result<()> {
+        let cache = fresh();
+        for (i, page) in set.chunks(PAGE).enumerate() {
+            self.write(&format!("{cache}-{i}"), page)?;
+        }
+        folder.cache = cache;
+        folder.count = set.len() as u32;
+        let entries: Vec<_> = set.iter().map(|s| s.entry.clone()).collect();
+        let card = &mut folder.card;
+        card.revision = digest(&entries);
+        card.count = folder.count;
+        card.modified = set.iter().map(|s| s.modified()).max().unwrap_or_default();
+        card.bytes = Some(entries.iter().map(|e| e.file.size).sum());
+        card.error = None;
+        card.item = None;
+        self.keep(card.revision, &entries)
+    }
+    pub fn keep(&self, id: Id, entries: &[Entry]) -> Result<()> {
+        self.write(&hex(&id), entries)
+    }
+    pub fn known(&self, id: Id) -> bool {
+        self.root.join(hex(&id)).is_file()
+    }
+    pub fn sweep(&self, b: &Book) {
+        let mut keep: HashSet<_> = b.local.values().map(|l| hex(&l.card.revision)).collect();
+        keep.extend(b.pairs.values().filter_map(|p| p.common.as_ref().map(hex)));
+        keep.extend(b.local.values().map(|l| l.cache.clone()));
+        if let Ok(files) = fs::read_dir(&self.root) {
+            for f in files.flatten() {
+                let name = f.file_name().to_string_lossy().into_owned();
+                let prefix = name.split('-').next().unwrap_or_default();
+                if (prefix.len() == 32 || prefix.len() == 64)
+                    && prefix.bytes().all(|c| c.is_ascii_hexdigit())
+                    && !keep.contains(prefix)
+                    && f.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age.as_secs() > 86400)
+                {
+                    let _ = fs::remove_file(f.path());
+                }
+            }
+        }
+    }
+}
+pub fn sync_dir(_path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(_path)?.sync_all()?;
+    Ok(())
+}

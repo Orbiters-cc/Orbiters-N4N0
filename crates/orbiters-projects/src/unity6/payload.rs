@@ -281,14 +281,18 @@ pub fn scan(original: &Path, how: Making, cancel: &AtomicBool) -> anyhow::Result
     if let Some(own) = how.own {
         settings(&mut scan, own)?;
     }
-    if how.installed && (how.sharing.is_none() || std::fs::symlink_metadata(original.join("Library")).is_ok_and(|m| m.is_dir() && !crate::owned::is_link(&m))) {
-        installed(&mut scan, original)?;
+    if how.installed {
+        if how.sharing.is_some() && std::fs::symlink_metadata(original.join("Library")).is_ok_and(|m| crate::owned::is_link(&m)) {
+            scan.out.absent.extend(crate::templates::packages_only_in_library(original));
+        } else {
+            installed(&mut scan, original)?;
+        }
     }
     if let (Some(unity), false) = (how.unity, scan.out.items.contains_key(Path::new(VERSION_FILE))) {
         scan.out.items.entry(PathBuf::from("ProjectSettings")).or_insert(Item::Dir); // i18n: not shown (a folder's name)
         scan.out.items.insert(PathBuf::from(VERSION_FILE), Item::Made(format!("m_EditorVersion: {unity}\n").into_bytes()));
     }
-    if how.strict {
+    if how.strict && how.sharing.is_none() {
         // Two names the copy's disk would take for one (a package of the project's own in the place of a local one).
         let mut seen = BTreeSet::new();
         let twice: Vec<String> = scan.out.items.keys().filter(|k| !seen.insert(k.to_string_lossy().to_lowercase())).map(|k| k.display().to_string()).collect();
@@ -528,6 +532,24 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
         scan.out.localized.push(name);
     }
     if changed {
+        // A direct copy cannot use an absolute sender path in the lock either.
+        // Leave registry versions, hashes, depths and dependency lists intact.
+        if scan.how.sharing.is_some() {
+            let at = Path::new("Packages/packages-lock.json");
+            if let Some(bytes) = scan.read(at)? {
+                let mut lock: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let mut edited = false;
+                for name in &scan.out.localized {
+                    if lock["dependencies"][name]["version"].as_str().is_some_and(|s| s.starts_with("file:")) {
+                        lock["dependencies"][name]["version"] = manifest["dependencies"][name].clone();
+                        edited = true;
+                    }
+                }
+                if edited {
+                    scan.out.items.insert(at.to_path_buf(), Item::Made(serde_json::to_vec_pretty(&lock)?));
+                }
+            }
+        }
         scan.out.items.insert(PathBuf::from(MANIFEST), Item::Made(serde_json::to_vec_pretty(&manifest)?));
     }
     Ok(())

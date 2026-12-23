@@ -1,0 +1,172 @@
+//! Account-scoped direct project exchange. Only the host knows application paths.
+use orbiters_pictures::{
+    capture::{valid_rel, FileRef},
+    fsx, Id,
+};
+use orbiters_projects::{discovery, owned, size, templates};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+mod scan;
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key {
+    pub device: String,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Command {
+    Get(Key),
+    Stop(Key),
+    Follow(Key, bool),
+    KeepBoth(Key),
+    BringBack(Key),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reason {
+    Missing,
+    UnityOpen,
+    Changed,
+    Name,
+    Collision,
+    Link,
+    Package,
+    Restore,
+    Registration,
+    SizeUnknown,
+    SpaceUnknown,
+    NoSpace,
+    TooLarge,
+    Invalid,
+    Disk,
+    Offline,
+    Paused,
+    Recovery,
+    BackupFull,
+    Update,
+}
+type Result<T> = std::result::Result<T, Reason>;
+impl From<std::io::Error> for Reason {
+    fn from(e: std::io::Error) -> Self {
+        if e.kind() == std::io::ErrorKind::StorageFull {
+            Self::NoSpace
+        } else {
+            Self::Disk
+        }
+    }
+}
+impl From<postcard::Error> for Reason {
+    fn from(_: postcard::Error) -> Self {
+        Self::Invalid
+    }
+}
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl orbiters_core::app_log::Plain for Reason {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Available,
+    Waiting,
+    Copying { bytes: u64, total: u64 },
+    Restoring,
+    Following,
+    Stopped,
+    Conflict,
+    Error(Reason),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub key: Key,
+    pub name: String,
+    pub unity: String,
+    pub kind: discovery::Kind,
+    pub hidden: bool,
+    pub modified: u64,
+    pub bytes: Option<u64>,
+    pub cover_jpeg: String,
+    pub online: bool,
+    pub following: bool,
+    pub state: State,
+    pub destination: Option<PathBuf>,
+    pub conflict: Option<PathBuf>,
+    pub can_bring_back: bool,
+    /// A relative file or package identifier for the person, never for a log.
+    pub item: Option<String>,
+}
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub projects: Vec<Project>,
+    pub error: Option<Reason>,
+    pub gallery_generation: u64,
+}
+
+pub struct Local {
+    pub path: PathBuf,
+    pub hidden: bool,
+    pub cover_jpeg: String,
+}
+pub type Check = Arc<dyn Fn() -> bool + Send + Sync>;
+pub struct Host {
+    pub data: PathBuf,
+    pub destination: PathBuf,
+    pub key: [u8; 32],
+    pub list: Arc<dyn Fn() -> Vec<Local> + Send + Sync>,
+    pub register: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+    pub restore: Arc<dyn Fn(&Path, owned::FileId) -> bool + Send + Sync>,
+    pub room: Arc<dyn Fn(&Path) -> Option<size::Room> + Send + Sync>,
+    pub current: Check,
+    pub playing: Check,
+    pub wake: Arc<dyn Fn() + Send + Sync>,
+}
+const MAX_FILES: usize = 500_000;
+const MAX_BYTES: u64 = 1 << 40;
+const PAGE: usize = 256;
+const CHUNK: u64 = 768 * 1024;
+type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    file: FileRef,
+    dir: bool,
+    exec: bool,
+    readonly: bool,
+}
+fn digest(entries: &[Entry]) -> Id {
+    let mut h = blake3::Hasher::new_derive_key("Orbiters project revision v1");
+    for e in entries {
+        h.update(&postcard::to_stdvec(e).expect("entry"));
+    }
+    *h.finalize().as_bytes()
+}
+
+mod journal;
+mod store;
+mod transfer;
+mod wire;
+mod worker;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use orbiters_core::locks::*;
+use orbiters_link::{wire::PROJECTS, Background, DeviceId, Handlers, PeerPath, Reply};
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::sync::{Mutex, Weak};
+use std::time::{Duration, Instant};
+use store::*;
+pub use worker::Exchange;
+fn peer(id: DeviceId) -> String {
+    URL_SAFE_NO_PAD.encode(id.as_bytes())
+}
+fn fresh() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}

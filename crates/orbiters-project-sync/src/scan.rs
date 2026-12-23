@@ -1,0 +1,222 @@
+use super::*;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use unicode_normalization::UnicodeNormalization;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Stamp {
+    id: (u64, u64, u64),
+    len: u64,
+    time: u128,
+    exec: bool,
+    readonly: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Source {
+    pub entry: Entry,
+    pub path: PathBuf,
+    pub stamp: Option<Stamp>,
+    pub made: Option<Vec<u8>>,
+}
+impl Source {
+    pub fn modified(&self) -> u64 {
+        self.stamp.as_ref().map_or(0, |s| (s.time / 1_000_000_000) as u64)
+    }
+    pub fn same_file(&self, f: &fs::File) -> Result<bool> {
+        let id = owned::id_of_file(f)?;
+        Ok(self.stamp.as_ref().is_some_and(|s| s.id == (id.volume, id.index, id.born)))
+    }
+    pub fn check(&self) -> Result<()> {
+        if let Some(expected) = &self.stamp {
+            if &stamp(&self.path)? != expected {
+                return Err(Reason::Changed);
+            }
+        }
+        Ok(())
+    }
+}
+pub fn closed(path: &Path) -> Result<()> {
+    if !path.is_dir() {
+        return Err(Reason::Missing);
+    }
+    if fsx::is_link(path) {
+        return Err(Reason::Link);
+    }
+    if orbiters_projects::unity_open(path) {
+        return Err(Reason::UnityOpen);
+    }
+    #[cfg(windows)]
+    if orbiters_projects::editor::of(&orbiters_projects::editor::running(), path, false).is_some() {
+        return Err(Reason::UnityOpen);
+    }
+    Ok(())
+}
+fn stamp(path: &Path) -> Result<Stamp> {
+    let m = fs::symlink_metadata(path)?;
+    if !m.is_file() || owned::is_link(&m) {
+        return Err(Reason::Link);
+    }
+    let id = owned::id_of(path)?;
+    #[cfg(unix)]
+    let exec = {
+        use std::os::unix::fs::PermissionsExt;
+        m.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let exec = false;
+    Ok(Stamp { id: (id.volume, id.index, id.born), len: m.len(), time: fsx::mtime_ns(&m), exec, readonly: m.permissions().readonly() })
+}
+
+pub fn name(s: &str) -> bool {
+    valid_rel(s) && s.nfc().eq(s.chars()) && s.split('/').all(|c| c.len() <= 255 && !c.eq_ignore_ascii_case(templates::INCOMPLETE))
+}
+pub fn validate<'a>(entries: impl Iterator<Item = &'a Entry>, dest: Option<&Path>) -> Result<size::Need> {
+    let mut seen = HashSet::new();
+    let mut dirs = HashSet::new();
+    let mut last = None;
+    let mut need = size::Need::default();
+    for e in entries {
+        let f = &e.file;
+        if seen.len() >= MAX_FILES || f.size > MAX_BYTES || need.bytes > MAX_BYTES - f.size {
+            return Err(Reason::TooLarge);
+        }
+        if !name(&f.rel) || dest.is_some_and(|p| p.join(&f.rel).to_string_lossy().encode_utf16().count() >= 260) {
+            return Err(Reason::Name);
+        }
+        if !seen.insert(f.rel.to_uppercase()) {
+            return Err(Reason::Collision);
+        }
+        if last.is_some_and(|v: &str| v >= f.rel.as_str()) {
+            return Err(Reason::Invalid);
+        }
+        last = Some(&f.rel);
+        if let Some((parent, _)) = f.rel.rsplit_once('/') {
+            if !dirs.contains(parent) {
+                return Err(Reason::Invalid);
+            }
+        }
+        let depth = f.rel.split('/').count();
+        if templates::left_out(f.rel.rsplit('/').next().unwrap(), depth, e.dir, Default::default(), true) {
+            return Err(Reason::Invalid);
+        }
+        if e.dir {
+            if f.size != 0 || f.hash != [0; 32] || e.exec || e.readonly {
+                return Err(Reason::Invalid);
+            }
+            dirs.insert(f.rel.as_str());
+            need.folder();
+        } else {
+            need.file(f.size)
+        }
+    }
+    for required in ["Assets", "Packages", "ProjectSettings"] {
+        if !dirs.contains(required) {
+            return Err(Reason::Invalid);
+        }
+    }
+    for required in ["PACKAGES/MANIFEST.JSON", "PROJECTSETTINGS/PROJECTVERSION.TXT", "PROJECTSETTINGS/PROJECTSETTINGS.ASSET"] {
+        if !seen.contains(required) {
+            return Err(Reason::Invalid);
+        }
+    }
+    Ok(need)
+}
+
+fn rel(p: &Path) -> Result<String> {
+    let mut parts = Vec::new();
+    for part in p {
+        let part = part.to_str().ok_or(Reason::Name)?;
+        if part.contains('\\') {
+            return Err(Reason::Name);
+        }
+        parts.push(part);
+    }
+    Ok(parts.join("/").nfc().collect())
+}
+
+/// Duplicate's canonical payload is also the wire view. Only the generated package
+/// manifest has synthetic bytes. A second walk catches additions and removals too.
+pub fn read(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>) -> Result<Vec<Source>> {
+    read_named(root, cache, stop, &mut None)
+}
+pub fn read_named(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
+    closed(root)?;
+    let walk = || templates::shared_payload(root, stop).map_err(|_| if stop() { Reason::Paused } else { Reason::Disk });
+    let payload = walk()?;
+    if let Some(p) = payload.nowhere.first() {
+        *item = rel(p).ok();
+        return Err(Reason::Link);
+    }
+    if let Some(p) = payload.missing.first().map(|p| &p.0).or(payload.problems.first()).or(payload.absent.first()) {
+        *item = Some(p.clone());
+        return Err(Reason::Package);
+    }
+    let old: HashMap<_, _> = cache.unwrap_or_default().iter().map(|s| (s.entry.file.rel.as_str(), s)).collect();
+    let mut set = Vec::with_capacity(payload.items.len());
+    use templates::SharedItem::*;
+    for (p, what) in &payload.items {
+        if stop() {
+            return Err(Reason::Paused);
+        }
+        let r = rel(p)?;
+        if !name(&r) {
+            *item = Some(r);
+            return Err(Reason::Name);
+        }
+        let mut entry = Entry { file: FileRef { rel: r, size: 0, hash: [0; 32] }, dir: matches!(what, Dir), exec: false, readonly: false };
+        let (path, st, made) = match what {
+            Dir => (PathBuf::new(), None, None),
+            Made(b) => {
+                entry.file.size = b.len() as u64;
+                entry.file.hash = *blake3::hash(b).as_bytes();
+                (PathBuf::new(), None, Some(b.clone()))
+            }
+            File(origin) => {
+                let path = payload.source(origin);
+                let st = stamp(&path)?;
+                let was = old.get(entry.file.rel.as_str());
+                entry.file.hash = if let Some(c) = was.filter(|c| st.time != 0 && c.stamp.as_ref() == Some(&st)) {
+                    c.entry.file.hash
+                } else {
+                    let file = payload.open(origin)?;
+                    let id = file.id()?;
+                    if (id.volume, id.index, id.born) != st.id {
+                        return Err(Reason::Changed);
+                    }
+                    fsx::hash_reader_stop(file, stop)?.ok_or(Reason::Paused)?
+                };
+                entry.file.size = st.len;
+                entry.readonly = st.readonly;
+                entry.exec = if cfg!(windows) { was.is_some_and(|s| s.entry.exec) } else { st.exec };
+                (path, Some(st), None)
+            }
+        };
+        set.push(Source { entry, path, stamp: st, made });
+    }
+    drop(old);
+    drop(payload);
+    let after = walk()?;
+    if !after.absent.is_empty() || !after.nowhere.is_empty() || !after.missing.is_empty() || !after.problems.is_empty() || after.items.len() != set.len() {
+        return Err(Reason::Changed);
+    }
+    for ((p, what), s) in after.items.iter().zip(&set) {
+        if stop() {
+            return Err(Reason::Paused);
+        }
+        if rel(p)? != s.entry.file.rel
+            || !match what {
+                File(o) => s.path == after.source(o) && s.stamp.is_some(),
+                Dir => s.entry.dir,
+                Made(b) => Some(b) == s.made.as_ref(),
+            }
+        {
+            return Err(Reason::Changed);
+        }
+        s.check()?;
+    }
+    drop(after);
+    set.sort_unstable_by(|a, b| a.entry.file.rel.cmp(&b.entry.file.rel));
+    validate(set.iter().map(|s| &s.entry), None)?;
+    closed(root)?;
+    Ok(set)
+}

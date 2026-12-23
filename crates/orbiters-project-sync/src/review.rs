@@ -344,9 +344,7 @@ fn r10b_original_lost() {
     t.n[0].round().unwrap();
     t.n[1].round().unwrap();
     let k = Key { device: peer(t.n[1].bg.id()), id: t.id.clone() };
-    let kb = Key { device: peer(t.n[0].bg.id()), id: t.id.clone() };
-    t.n[1].ex.command(Command::Follow(kb, true));
-    t.n[1].round().unwrap();
+    // No action is needed on the computer that still has the copy.
     t.n[0].ex.command(Command::Get(k));
     t.n[0].round().unwrap();
     assert!(t.pair(0).destination.as_ref().is_some_and(|p| scene(p) == "hello"));

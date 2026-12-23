@@ -337,6 +337,14 @@ impl Service {
             let p = b.pairs.entry(k.tag()).or_default();
             match cmd {
                 Command::Get(_) | Command::Follow(_, true) => {
+                    if matches!(cmd, Command::Get(_))
+                        && !b.pending.contains_key(&k.id)
+                        && b.local.get(&k.id).is_some_and(|f| !f.registered || !owned::is_same(&f.path, f.identity))
+                    {
+                        b.local.remove(&k.id);
+                        let backups = std::mem::take(&mut p.backups);
+                        *p = Pair { backups, ..Default::default() };
+                    }
                     if let Some(path) = p.restore.clone() {
                         if let Err(e) = self.register(b, k, &path) {
                             b.pairs.get_mut(&k.tag()).unwrap().issue = Some(e)
@@ -394,7 +402,7 @@ impl Service {
         }
         let local = b.local.get(&c.id);
         let pair = b.pairs.entry(tag).or_default();
-        if pair.stopped || pair.restore.is_some() || pair.conflict.is_some() || c.stopped {
+        if pair.stopped || pair.restore.is_some() || pair.conflict.is_some() || (c.stopped && !pair.requested) {
             return Ok(());
         }
         if let Some(e) = c.error {

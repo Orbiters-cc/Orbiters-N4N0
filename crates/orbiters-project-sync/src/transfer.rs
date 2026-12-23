@@ -411,6 +411,14 @@ impl Service {
         let selected: Vec<usize> = if base.is_some() { diff.incoming.clone() } else { (0..entries.len()).collect() };
         let bytes = selected.iter().map(|&i| entries[i].file.size).sum::<u64>();
         let mut partial = b.pairs.entry(tag.clone()).or_default().partial.clone();
+        if let Some(p) = &partial {
+            // A missing private staging directory is not a changed identity.
+            // Never remove or resume in a replacement at that name.
+            if !p.path.try_exists()? {
+                partial = None;
+                b.pairs.get_mut(&tag).unwrap().partial = None;
+            }
+        }
         if partial.as_ref().is_some_and(|p| p.revision != card.revision || p.base != base || p.path.parent() != Some(parent)) {
             if let Some(p) = partial.take() {
                 journal::discard(&p.path, p.folder)?;

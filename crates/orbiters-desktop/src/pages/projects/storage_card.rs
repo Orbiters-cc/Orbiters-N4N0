@@ -14,6 +14,7 @@ use orbiters_projects::discovery::{self, Project};
 use orbiters_projects::storage::{self, Health, Notice, Phase, Plan, Progress, RepairEnd, SharedProgress, Verdict};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
+use crate::disk_full::drive_of;
 use orbiters_ui::{anim::{self, Spring}, feedback, format, icons, toast};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,22 +55,6 @@ pub(crate) struct Storage {
     /// Unity had the project open at the last look: its Library changes under a measurement.
     was_open: bool,
     fixture: Option<Fixture>,
-}
-
-#[cfg(not(target_os = "macos"))]
-fn drive_of(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_string();
-    Path::new(&text).components().next().map_or(text.clone(), |c| c.as_os_str().to_string_lossy().into_owned())
-}
-
-/// A disk as the Mac's Finder names it: an external one by its name, the one the system starts from by what it is.
-#[cfg(target_os = "macos")]
-fn drive_of(path: &Path) -> String {
-    match path.strip_prefix("/Volumes").ok().and_then(|p| p.components().next()) {
-        Some(name) => name.as_os_str().to_string_lossy().into_owned(),
-        None => tr("the startup disk").to_string(),
-    }
 }
 
 /// The button that moves a Library to `cache_root`: "Move to C:", by the disk it goes to.

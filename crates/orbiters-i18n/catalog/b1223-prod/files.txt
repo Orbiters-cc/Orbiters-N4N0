@@ -1,0 +1,2 @@
+# A full disk, said once with its name, and an update that does not fit on it (production issues of 2026-12-23).
+crates/orbiters-desktop/src/disk_full.rs

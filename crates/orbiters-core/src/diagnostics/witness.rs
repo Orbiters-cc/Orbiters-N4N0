@@ -67,7 +67,15 @@ pub(super) fn read(dir: &Path, mark: &Running) -> Option<u32> {
     (session == mark.session && generation == mark.generation).then_some(code)
 }
 
-pub(super) fn annotate(mut raw: Raw, status: Option<u32>) -> Raw {
+/// What the capture worker saw and what Windows wrote (`logged`), added to the report. A run nothing else is known of is
+/// grouped by its exit code (production 2026-12: crashes, kills and power cuts were one group, "the cause is unknown").
+pub(super) fn annotate(mut raw: Raw, status: Option<u32>, logged: Option<&super::crash_log::Entry>) -> Raw {
+    if let Some(logged) = logged {
+        raw.stack.push_str(&logged.said());
+    }
+    if let Some(code) = status.filter(|_| raw.message == super::ended::UNKNOWN) {
+        raw.message = format!("The previous run of the app ended without quitting, with exit code 0x{code:08X}: no error, crash or panic of it was recorded."); // i18n: not shown (a report)
+    }
     match status {
         Some(code) => raw.stack.push_str(&format!("; capture worker observed service exit 0x{code:08x} before clean quit")),
         None => raw.stack.push_str("; no matching service exit witness"),

@@ -37,8 +37,10 @@ pub(super) struct Frame {
 
 #[derive(Default)]
 struct State {
-    asked: Option<Request>,
-    frame: Option<Frame>,
+    /// The view asked for last and how many were before it, until the thread takes it.
+    asked: Option<(Request, u64)>,
+    /// The newest frame, and which view asked for it is of.
+    frame: Option<(Frame, u64)>,
     error: Option<String>,
     /// The auto focus's distance under its probe, as last read back.
     focus: Option<f32>,
@@ -62,6 +64,8 @@ struct Shown {
     bind_group: wgpu::BindGroup,
     /// Frames shown in it.
     frames: u64,
+    /// Which of the views asked for the last one is of ([`Worker::asked`]).
+    of: u64,
 }
 
 /// The texture showing the last frame, for what draws over it (Edit in 3D's layers, `splats/edit3d.rs`).
@@ -80,12 +84,19 @@ impl Latest {
         let s = self.0.locked();
         s.as_ref().filter(|s| s.frames > 0).map(|s| (s.texture.create_view(&Default::default()), s.serial))
     }
+
+    /// Which of the views asked for it shows ([`Worker::asked`]).
+    pub fn of(&self) -> u64 {
+        self.0.locked().as_ref().map_or(0, |s| s.of)
+    }
 }
 
 pub struct Worker {
     shared: Arc<Shared>,
     shown: Arc<Mutex<Option<Shown>>>,
     last: Option<Request>,
+    /// Views asked for so far.
+    count: u64,
     /// The version of the marks handed over last (those `gpu` was started with: `marks`).
     marks: u64,
 }
@@ -97,16 +108,22 @@ impl Worker {
         let shared = Arc::new(Shared::default());
         let (s, ctx) = (shared.clone(), ctx.clone());
         std::thread::Builder::new().name("splats on the integrated GPU".into()).spawn(move || run(&s, &ctx, gpu, &device, &queue)).expect("thread"); // i18n: not shown
-        Self { shared, shown: Arc::default(), last: None, marks }
+        Self { shared, shown: Arc::default(), last: None, count: 0, marks }
     }
 
     /// Asks for this view, unless it is the one asked last.
     pub fn ask(&mut self, request: Request) {
         if self.last != Some(request) {
             self.last = Some(request);
-            self.shared.state.locked().asked = Some(request);
+            self.count += 1;
+            self.shared.state.locked().asked = Some((request, self.count));
             self.shared.wake.notify_one();
         }
+    }
+
+    /// Which view was asked for last: the frames of it and of later ones come with this number or a higher one ([`Latest::of`]).
+    pub fn asked(&self) -> u64 {
+        self.count
     }
 
     /// Draws the splats with `marks` (one byte each: orbiters_reconstruct::gpu::Gpu::set_marks) from the next frame on;
@@ -156,7 +173,7 @@ impl Drop for Worker {
 /// tile count comes back later, [`Gpu::needs_redraw`]) and draws it again if so.
 fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device, queue: &wgpu::Queue) {
     let mut readback: Option<Readback> = None;
-    let mut last: Option<Request> = None;
+    let mut last: Option<(Request, u64)> = None;
     let mut checks = 0u8;
     loop {
         let (asked, marks) = {
@@ -182,7 +199,7 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
         if let Some(m) = marks {
             gpu.set_marks(&m);
         }
-        let request = match (asked, last) {
+        let (request, of) = match (asked, last) {
             (Some(r), _) => r,
             (None, Some(r)) => {
                 checks -= 1;
@@ -221,14 +238,14 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
             match drawn {
                 Ok(frame) => {
                     DRAWN.fetch_add(1, Ordering::Relaxed);
-                    s.frame = Some(frame);
+                    s.frame = Some((frame, of));
                     s.error = None;
                     checks = REDRAW_CHECKS;
                 }
                 Err(e) => s.error = Some(format!("{e:#}")),
             }
         }
-        last = Some(request);
+        last = Some((request, of));
         orbiters_ui::anim::wake(&ctx);
     }
 }
@@ -315,7 +332,7 @@ impl egui_wgpu::CallbackTrait for FrameCallback {
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(blit) = Blit::of(device, resources) else { return Vec::new() };
-        let Some(frame) = self.shared.state.locked().frame.take() else { return Vec::new() };
+        let Some((frame, of)) = self.shared.state.locked().frame.take() else { return Vec::new() };
         let mut shown = self.shown.locked();
         let (w, h) = frame.size;
         if shown.as_ref().is_none_or(|s| s.size != frame.size) {
@@ -330,10 +347,11 @@ impl egui_wgpu::CallbackTrait for FrameCallback {
                 view_formats: &[],
             });
             let bind_group = blit.bind_group(device, &texture.create_view(&Default::default()));
-            *shown = Some(Shown { serial: super::splats::next_target(), size: frame.size, texture, bind_group, frames: 0 });
+            *shown = Some(Shown { serial: super::splats::next_target(), size: frame.size, texture, bind_group, frames: 0, of });
         }
         let s = shown.as_mut().expect("made above");
         s.frames += 1;
+        s.of = of;
         queue.write_texture(
             s.texture.as_image_copy(),
             &frame.pixels,
@@ -405,8 +423,8 @@ mod tests {
             }
         };
         worker.ask(request);
-        let frame = next(&mut worker);
-        assert_eq!(frame.size, (150, 90));
+        let (frame, of) = next(&mut worker);
+        assert_eq!((frame.size, of, worker.asked()), ((150, 90), 1, 1));
         assert_eq!(frame.pixels.len(), want.pixels.len());
         assert!(want.pixels.chunks(4).any(|p| p[0] > 40), "the wall shows");
         let worst = |a: &Frame, b: &Frame| a.pixels.iter().zip(&b.pixels).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
@@ -419,7 +437,8 @@ mod tests {
         assert!(worst(&want_marked, &want) > 40, "the marks change the picture");
         worker.set_marks(1, Arc::new(marks));
         worker.ask(Request { marks: 1, ..request });
-        let marked = next(&mut worker);
+        let (marked, of) = next(&mut worker);
+        assert_eq!((of, worker.asked()), (2, 2), "a frame says which view asked for it is of");
         assert!(worst(&marked, &want_marked) <= 2, "{}", worst(&marked, &want_marked));
     }
 }

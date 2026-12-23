@@ -1,5 +1,8 @@
 use super::*;
 
+/// The margin under the page's last line.
+const UNDER: f32 = 40.0;
+
 pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pages::capture::State, projects: &mut crate::pages::projects::State) -> bool {
     let ctx = ui.ctx().clone();
     state.requests.poll(&ctx, cx);
@@ -227,7 +230,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         .show(&mut gu, |ui| {
             // The grid's empty space starts a rubber band (cards and buttons drawn later are on top of it).
             background = Some(ui.interact(ui.clip_rect(), Id::unique("photos-captures-band"), Sense::drag()));
-            egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 0, bottom: 40 }).show(ui, |ui| {
+            egui::Frame::NONE.inner_margin(egui::Margin { left: 32, right: 32, top: 0, bottom: UNDER as i8 }).show(ui, |ui| {
                 ui.add_space(top - page.top());
                 // The capture element: the Capture tab's content, a bar until it is needed (REQUEST21 5).
                 {
@@ -471,6 +474,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                 if !at.groups.is_empty() {
                     ui.add_space(at.height);
                 }
+                let under = ui.cursor().top();
                 let more_feed = state.filter.own() && state.feed.next.is_some() && state.error.is_none();
                 let more_community = state.filter.communities() && state.community.has_more() && state.community.error().is_none();
                 if (more_feed || more_community) && !entries.is_empty() {
@@ -533,9 +537,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                     }
                 }
                 // The selection's bar floats over the bottom: the last row can scroll above it.
-                if selecting {
-                    ui.add_space(64.0);
-                }
+                let bar = if selecting { 64.0 } else { 0.0 };
+                // One of those going leaves the cards where they are on the screen.
+                let (end, high) = (ui.cursor().top(), ui.cursor().top() - under);
+                let held = held_under(state.scroll_offset, page.bottom() - UNDER - bar - end, state.under_cards - high);
+                state.under_cards = high + held;
+                ui.add_space(held + bar);
             });
         });
     state.scroll_offset = output.state.clamped_offset().y;

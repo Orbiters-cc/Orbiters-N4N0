@@ -67,6 +67,27 @@ fn wheel(by: f32) -> Event {
 fn film(run: &mut Run<'_>, out: &Path) -> anyhow::Result<()> {
     let mut film = Film::default();
     run.stepped = Some(run.time());
+    let went = act(run, &mut film);
+    // (As far as it came: what went wrong shows in it.)
+    for (n, image) in film.kept.drain(..) {
+        save_png(&out.join(format!("film-{n:04}.png")), &image)?;
+    }
+    run.stepped = None;
+    went?;
+    anyhow::ensure!(film.largest.to_degrees() < 3.0, "a card's view jumped");
+    let count = cards(run).count;
+    film.rest(run, 90)?;
+    anyhow::ensure!(cards(run).count == count, "at rest nothing is drawn");
+    Ok(())
+}
+
+/// Where the lowest live card is now.
+fn lowest(run: &mut Run<'_>) -> anyhow::Result<Rect> {
+    run.app.sessions_mut().gallery_mut().live_poses().into_iter().map(|c| c.1).max_by(|a, b| a.center().y.total_cmp(&b.center().y)).context("a card")
+}
+
+/// What the film shows.
+fn act(run: &mut Run<'_>, film: &mut Film) -> anyhow::Result<()> {
     run.frame(vec![Event::PointerMoved(pos2(5.0, 700.0))], false)?;
     run.frame(vec![Event::PointerMoved(pos2(300.0, 5.0))], false)?;
     for _ in 0..90 {
@@ -94,6 +115,9 @@ fn film(run: &mut Run<'_>, out: &Path) -> anyhow::Result<()> {
     for _ in 0..30 {
         film.frame(run, vec![Event::PointerMoved(on)])?;
     }
+    // (Where the card is now: the page moves up when the note under its last card goes.)
+    let on = lowest(run)?.center();
+    film.frame(run, vec![Event::PointerMoved(on)])?;
     film.frame(run, vec![press(on, true)])?;
     film.frame(run, vec![press(on, false)])?;
     for _ in 1..60 {
@@ -123,16 +147,43 @@ fn film(run: &mut Run<'_>, out: &Path) -> anyhow::Result<()> {
     }
     film.all = false;
     film.rest(run, 60)?;
+    // Opened again, turned away, and pressed on its way back: it opens again from where it is, and closes from there.
+    let on = lowest(run)?.center();
+    film.frame(run, vec![Event::PointerMoved(on)])?;
+    film.frame(run, vec![press(on, true)])?;
+    film.frame(run, vec![press(on, false)])?;
+    film.rest(run, 60)?;
+    let since = run.time();
+    while !run.app.sessions_mut().gallery_mut().window().and_then(|d| d.view_mut()).is_some_and(|v| v.shows_inside()) {
+        let waited = run.time() - since;
+        let window = run.app.sessions_mut().gallery_mut().window();
+        anyhow::ensure!(waited < 8.0, "the splats never came in the window again: window {}, view {}", window.is_some(), window.and_then(|d| d.view_mut()).map_or_else(|| "none".into(), |v| v.looks()));
+        film.frame(run, Vec::new())?;
+    }
+    film.rest(run, 90)?;
+    super::capture_actions::drag(run, pos2(run.size.x * 0.4, 300.0), pos2(run.size.x * 0.4 - 220.0, 360.0))?;
+    film.rest(run, 40)?;
+    film.all = true;
+    for (what, again) in [("closing, pressed on its way", true), ("closing once more", false)] {
+        println!("[frame {}] {what}", film.count + 1);
+        for i in 0..50 {
+            let events = match i {
+                0 => vec![Event::PointerMoved(on), key(true)],
+                1 => vec![key(false)],
+                4 if again => vec![press(on, true)],
+                5 if again => vec![press(on, false)],
+                _ => Vec::new(),
+            };
+            film.frame(run, events)?;
+            if let Some(v) = run.app.sessions_mut().gallery_mut().window().and_then(|d| d.view_mut()).filter(|_| i < 24) {
+                println!("[frame {}] {}", film.count, v.looks());
+            }
+        }
+    }
+    film.all = false;
+    film.rest(run, 60)?;
     film.frame(run, Vec::new())?;
     println!("[frame {}] opened and closed: {:.2} degrees at most from a frame to the next", film.count, film.largest.to_degrees());
-    for (n, image) in film.kept.drain(..) {
-        save_png(&out.join(format!("film-{n:04}.png")), &image)?;
-    }
-    run.stepped = None;
-    anyhow::ensure!(film.largest.to_degrees() < 3.0, "a card's view jumped");
-    let count = cards(run).count;
-    film.rest(run, 90)?;
-    anyhow::ensure!(cards(run).count == count, "at rest nothing is drawn");
     Ok(())
 }
 

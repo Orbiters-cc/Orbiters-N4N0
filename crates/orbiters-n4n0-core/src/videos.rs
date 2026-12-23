@@ -152,7 +152,7 @@ pub fn youtube_title(url: &str) -> Option<String> {
 }
 
 /// A YouTube video's title and channel through YouTube's oEmbed endpoint (no key): `Ok(None)` when YouTube has no such
-/// public video to show (private, removed, not embeddable) or the link is not YouTube's, an error when YouTube could
+/// public video to show (private, removed, not embeddable) or says no title for it (an ended livestream), or the link is not YouTube's, an error when YouTube could
 /// not be asked (no network). Blocking, 5 s at most.
 pub fn youtube_oembed(url: &str) -> anyhow::Result<Option<(String, String)>> {
     let Some(id) = youtube_id(url) else { return Ok(None) };
@@ -165,9 +165,15 @@ pub fn youtube_oembed(url: &str) -> anyhow::Result<Option<(String, String)>> {
 
 fn answer(status: u16, text: impl FnOnce() -> anyhow::Result<String>) -> anyhow::Result<Option<(String, String)>> {
     match status {
-        200 => parse_oembed(&text()?).map(Some).ok_or_else(|| {
-            orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), tr!("YouTube answered {status}", status = status)) // i18n: not shown (diagnostics only)
-        }),
+        200 => {
+            let text = text()?;
+            match parse_oembed(&text) {
+                Some(found) => Ok(Some(found)),
+                // A livestream that ended without a recording: a whole answer with everything but a title.
+                None if serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).is_ok() => Ok(None),
+                None => Err(orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), tr!("YouTube answered {status}", status = status))), // i18n: not shown (diagnostics only)
+            }
+        }
         400 | 401 | 403 | 404 | 410 => Ok(None),
         _ => Err(orbiters_core::app_log::fault("oEmbed HTTP", Some(status.into()), tr!("YouTube answered {status}", status = status))), // i18n: not shown (diagnostics only)
     }
@@ -181,6 +187,14 @@ fn unavailable_titles_do_not_hide_limit_or_decode_errors() {
         assert_eq!(orbiters_core::app_log::fault_of(&err).unwrap().code, Some(status.into()));
     }
     assert_eq!(answer(200, || Ok(r#"{"title":"Music"}"#.into())).unwrap().unwrap().0, "Music");
+}
+
+/// Production 12-17..12-22 (384 reports): YouTube's whole answer for a livestream whose recording is not available has no
+/// title. That is an answer, so the video is not asked for again.
+#[test]
+fn an_ended_livestream_has_no_title_and_is_no_error() {
+    let text = r#"{"type":"video","height":113,"width":200,"version":"1.0","provider_name":"YouTube","provider_url":"https://www.youtube.com/","html":"<iframe></iframe>"}"#;
+    assert_eq!(answer(200, || Ok(text.into())).unwrap(), None);
 }
 
 /// The title and channel (`author_name`) of an oEmbed answer.

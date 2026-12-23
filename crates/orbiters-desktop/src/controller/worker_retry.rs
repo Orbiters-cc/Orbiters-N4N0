@@ -25,6 +25,13 @@ pub(crate) fn cause_of(e: &anyhow::Error) -> String {
     if blocked { BLOCKED.into() } else { e.plain() }
 }
 
+/// Whether a start that failed is worth a report: not a program that is missing beside a copy of the app outside an
+/// installation (`installed` false: a test copy, a folder copied by hand), which never had it (production 12-19..12-22: 33
+/// from one computer that runs such copies).
+pub(crate) fn is_a_report(cause: &str, installed: Option<bool>) -> bool {
+    cause != MISSING || installed != Some(false)
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct WorkerRetry {
     /// Failed starts in a row, of the cause [`Self::last`].
@@ -154,6 +161,13 @@ mod tests {
         }
         assert_eq!(said, 0);
         assert!(tries < 60, "{tries} tries in a day");
+    }
+
+    #[test]
+    fn a_copy_outside_an_installation_reports_no_missing_worker() {
+        assert!(!is_a_report(MISSING, Some(false)));
+        assert!(is_a_report(MISSING, Some(true)) && is_a_report(MISSING, None));
+        assert!(is_a_report("PermissionDenied (os 5)", Some(false)));
     }
 
     /// The report says the cause: production's 138 said "an error of words alone".

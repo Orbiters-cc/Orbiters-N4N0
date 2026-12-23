@@ -16,6 +16,17 @@ const DOWNLOAD_ATTEMPTS: usize = 3;
 /// Short stop-aware backoffs between in-attempt Range resume retries.
 const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
+/// How long one request of a download may take for its bytes. A connection that froze ends there, and one that is only slow
+/// goes on from what it has with the next request (a `Range`). Production 12-18..12-21: one install's downloads each brought
+/// 24 KB and froze, and every try waited half an hour, three times over: 90 minutes for a failure.
+const DOWNLOAD_SLICE: Duration = Duration::from_secs(120);
+/// The same for a server that sends the file whole whatever is asked: it is never cut to start over.
+const DOWNLOAD_WHOLE: Duration = Duration::from_secs(30 * 60);
+/// A request that brought this much got somewhere: it does not count among [`DOWNLOAD_ATTEMPTS`].
+const GOT_SOMEWHERE: u64 = 256 * 1024;
+/// Requests of one download in all, however far each one got (four hours of [`DOWNLOAD_SLICE`]).
+const DOWNLOAD_REQUESTS: usize = 120;
+
 /// The largest release file read: a few kilobytes are expected.
 const MAX_RELEASE: u64 = 256 * 1024;
 
@@ -71,6 +82,9 @@ fn unreached(e: &ureq::Error) -> bool {
     match e {
         ureq::Error::StatusCode(status) => *status >= 500,
         ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::BodyStalled => true,
+        // A handshake cut on the way, or answered by something in front of this network.
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        ureq::Error::NativeTls(_) => true,
         _ => false,
     }
 }
@@ -90,6 +104,7 @@ pub fn fetch_policy(key: &[u8; 32]) -> crate::channels::Fetched {
         Ok(response) => response,
         Err(ureq::Error::StatusCode(404)) => return Fetched::Missing,
         Err(e) if unreached(&e) => return Fetched::Unreached(format!("{url}: {e}")),
+        Err(ureq::Error::StatusCode(status)) => return Fetched::Failed(PolicyFailure::Status(status), format!("{url}: HTTP {status}")),
         Err(e) => return Fetched::Failed(PolicyFailure::Headers, format!("{url}: {e}")),
     };
     let bytes = match response.into_body().with_config().limit(MAX_RELEASE).read_to_vec() {
@@ -247,7 +262,7 @@ fn wait_retry(delay: Duration, stop: &AtomicBool) -> bool {
 }
 
 fn download_with(client: ureq::Agent, artifact: &Artifact, to: &Path, progress: impl FnMut(u64, u64), stop: &AtomicBool, step: &mut Step, transfer: &mut Transfer) -> anyhow::Result<()> {
-    download_with_policy(client, artifact, to, progress, stop, step, transfer, DOWNLOAD_ATTEMPTS, &RETRY_BACKOFF)
+    download_with_policy(client, artifact, to, progress, stop, step, transfer, DOWNLOAD_ATTEMPTS, &RETRY_BACKOFF, DOWNLOAD_SLICE)
 }
 
 fn download_with_policy(
@@ -260,6 +275,7 @@ fn download_with_policy(
     transfer: &mut Transfer,
     attempts: usize,
     backoff: &[Duration],
+    slice: Duration,
 ) -> anyhow::Result<()> {
     *transfer = Transfer::default();
     let url = artifact.resolve(&feed());
@@ -303,14 +319,22 @@ fn download_with_policy(
     progress(have, artifact.size);
     going(step)?;
     let max_attempts = attempts.max(1);
-    'attempts: for attempt in 0..max_attempts {
-        if have >= artifact.size {
+    // Requests in a row that got nowhere, and whether the server only ever sends the file whole.
+    let (mut attempt, mut whole_only) = (0, false);
+    let mut asked_at = have;
+    let got_somewhere = |have: u64, asked_at: u64, whole_only: bool| !whole_only && have >= asked_at.saturating_add(GOT_SOMEWHERE);
+    'attempts: for nth in 0..DOWNLOAD_REQUESTS {
+        if nth > 0 {
+            attempt = if got_somewhere(have, asked_at, whole_only) { 0 } else { attempt + 1 };
+        }
+        if have >= artifact.size || attempt >= max_attempts {
             break;
         }
+        asked_at = have;
         let delay = backoff.get(attempt).copied().unwrap_or(Duration::from_secs(1));
         *step = Step("asking for the file"); // i18n: not shown (the log)
-        let mut request = client.get(&url);
-        if have > 0 {
+        let mut request = client.get(&url).config().timeout_recv_body(Some(if whole_only { DOWNLOAD_WHOLE } else { slice })).build();
+        if have > 0 && !whole_only {
             request = request.header("Range", &format!("bytes={have}-"));
         }
         let response = match request.call() {
@@ -335,7 +359,8 @@ fn download_with_policy(
         let resumed = have > 0 && status == 206;
         transfer.resumed = resumed;
         if have > 0 && !resumed {
-            // The server sends it whole: from the start.
+            // The server sends it whole: from the start, and the next time in the time a whole file takes.
+            whole_only = true;
             hasher = Sha256::new();
             have = 0;
             transfer.received = 0;
@@ -357,7 +382,7 @@ fn download_with_policy(
                     // Flush & sync `.part` so any bytes already hashed are durable before a Range retry.
                     let synced = file.flush().and_then(|()| file.get_ref().sync_all());
                     drop(file);
-                    if retryable && synced.is_ok() && attempt + 1 < max_attempts {
+                    if retryable && synced.is_ok() && (attempt + 1 < max_attempts || got_somewhere(have, asked_at, whole_only)) {
                         going(step)?;
                         if !wait_retry(delay, stop) {
                             *step = STOPPED;
@@ -385,7 +410,7 @@ fn download_with_policy(
         }
         *step = Step("saving the part"); // i18n: not shown (the log)
         file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        if have < artifact.size && attempt + 1 < max_attempts {
+        if have < artifact.size && (attempt + 1 < max_attempts || got_somewhere(have, asked_at, whole_only)) {
             going(step)?;
             if !wait_retry(delay, stop) {
                 *step = STOPPED;
@@ -552,9 +577,8 @@ mod tests {
         let mut transfer = Transfer::default();
         let stalled = Artifact { url: "stall".into(), ..release.installer.clone() };
         let mut step = Step("");
-        let client = ureq::Agent::config_builder().timeout_recv_body(Some(Duration::from_millis(300))).build().new_agent();
         let stopped = dir.join("stalled");
-        assert!(download_with_policy(client, &stalled, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer, 1, &[]).is_err());
+        assert!(download_with_policy(agent(), &stalled, &stopped, |_, _| {}, &AtomicBool::new(false), &mut step, &mut transfer, 1, &[], Duration::from_millis(300)).is_err());
         assert_eq!((step, transfer.status, transfer.received), (Step("receiving"), Some(200), 16));
         assert!(!stopped.exists());
         assert_eq!(std::fs::read(dir.join("stalled.part")).unwrap(), setup[..16]);
@@ -752,6 +776,7 @@ mod tests {
             &mut transfer,
             DOWNLOAD_ATTEMPTS,
             &[Duration::from_millis(10), Duration::from_millis(20)],
+            DOWNLOAD_SLICE,
         );
         assert!(res.is_err());
         assert_eq!(requests.load(Ordering::SeqCst), DOWNLOAD_ATTEMPTS, "retries must be bounded to DOWNLOAD_ATTEMPTS");
@@ -779,11 +804,65 @@ mod tests {
             &mut transfer,
             DOWNLOAD_ATTEMPTS,
             &[Duration::from_secs(5), Duration::from_secs(5)],
+            DOWNLOAD_SLICE,
         );
         assert!(res.is_err());
         assert_eq!(step, STOPPED, "stop during backoff must end as STOPPED");
         assert_eq!(requests.load(Ordering::SeqCst), 1, "no second attempt after stop during backoff");
         assert!(started.elapsed() < Duration::from_secs(2), "stop must interrupt retry backoff promptly");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Production 12-18..12-21 (39 reports, 5,405 s each): a network whose every connection brings 24 KB and freezes. Each
+    /// request ends after its slice, three that got nowhere end the download, and a connection that freezes later but
+    /// brings something every time goes on to the end, however many requests it takes.
+    #[test]
+    fn a_frozen_connection_ends_and_a_slow_one_goes_on() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        // A server that sends `each` bytes of what is asked, then holds the connection open and sends nothing more.
+        fn freezing(file: Vec<u8>, each: usize, requests: Arc<AtomicUsize>) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let (file, requests) = (file.clone(), requests.clone());
+                    std::thread::spawn(move || {
+                        let mut from = None;
+                        for line in BufReader::new(stream.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()) {
+                            if let Some(range) = line.to_ascii_lowercase().strip_prefix("range: bytes=") {
+                                from = range.trim_end_matches('-').parse::<usize>().ok();
+                            }
+                        }
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let status = if from.is_some() { "206 Partial Content" } else { "200 OK" };
+                        let rest = &file[from.unwrap_or(0)..];
+                        let _ = stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n", rest.len()).as_bytes());
+                        let _ = stream.write_all(&rest[..each.min(rest.len())]);
+                        std::thread::sleep(Duration::from_secs(60));
+                    });
+                }
+            });
+            format!("http://{address}/setup.exe")
+        }
+        let file: Vec<u8> = (0..1_500_000u32).map(|i| (i % 251) as u8).collect();
+        let dir = std::env::temp_dir().join(format!("orbiters-update-frozen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let get = |each: usize, name: &str| {
+            let requests = Arc::new(AtomicUsize::new(0));
+            let artifact = Artifact { url: freezing(file.clone(), each, requests.clone()), sha256: hex(&Sha256::digest(&file)), size: file.len() as u64 };
+            let (to, (done, ended)) = (dir.join(name), std::sync::mpsc::channel());
+            std::thread::spawn(move || {
+                let mut transfer = Transfer::default();
+                let got = download_with_policy(agent(), &artifact, &to, |_, _| {}, &AtomicBool::new(false), &mut Step(""), &mut transfer, DOWNLOAD_ATTEMPTS, &[Duration::from_millis(5); 2], Duration::from_millis(700));
+                let _ = done.send((got.is_ok(), transfer.received));
+            });
+            let (ok, received) = ended.recv_timeout(Duration::from_secs(40)).expect("the download ends");
+            (ok, received, requests.load(Ordering::SeqCst))
+        };
+        assert_eq!(get(24 * 1024, "frozen"), (false, 3 * 24 * 1024, DOWNLOAD_ATTEMPTS));
+        let (ok, received, requests) = get(300_000, "slow");
+        assert!(ok && received == file.len() as u64 && requests == 5, "{ok} {received} {requests}");
+        assert_eq!(std::fs::read(dir.join("slow")).unwrap(), file);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

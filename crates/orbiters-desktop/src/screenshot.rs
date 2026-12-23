@@ -88,6 +88,7 @@ mod b1215_issues;
 mod b1216_headset;
 mod b1216_shell;
 mod b1216_issues;
+mod b1223_prod;
 mod b1216_changelog;
 mod b1217_player_light;
 mod b1227_truth;
@@ -3461,6 +3462,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1234_rows::append(&mut scenarios);
     // Batch 1233, row 26: Explore groups in 3D.
     b1233_groups_3d::append(&mut scenarios);
+    // Production issues of 2026-12-23: a full disk, said once, and an update that does not fit on it.
+    b1223_prod::append(&mut scenarios);
     // Batch 1214: Settings' N4N0 card says what N4N0 takes of the avatar's 256 synced bits, and what an update of N4N0 frees.
     if let Some(base) = scenarios.iter().find(|s| s.name == "n4n0-bot-hidden").map(|s| s.snapshot.clone()) {
         for (name, bits) in [("n4n0-synced-bits-older", (121u16, Some(87u16))), ("n4n0-synced-bits", (87, None))] {
@@ -3908,7 +3911,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         if (sc.name.starts_with("b1214-updates-") || sc.name.starts_with("b1215-update-")) && f == 10 {
             app.open_settings("app.updates", t);
         }
-        if sc.name == "b1216-blocked-settings" && f == 10 {
+        if matches!(sc.name, "b1216-blocked-settings" | "b1223-disk-full") && f == 10 {
             app.open_settings("app.updates", t);
         }
         if sc.name == "b1215-settings-db-backup" && f == 10 {

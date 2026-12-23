@@ -854,7 +854,24 @@ impl Controller {
                     if fresh.closed { return Err(WorldError::Closed); }
                     if !fresh.can_join { return Err(WorldError::NotJoinable); }
                     if scope != Scope::of(&self.view()) { return Err(WorldError::AccountChanged); }
-                    let detour = if direct {
+                    let mac = self.launcher_machine_now();
+                    let detour = if direct && mac.by_hand() {
+                        // A Mac has no link pipe, and its VRChat is not a process of that name: what Home sees of it says whether it
+                        // runs. In the game the invite to oneself goes, never a second start (docs/launch-rules.md, rule 2); with
+                        // none, Home's own start, in the instance (rule 1).
+                        if self.view().vrchat.remote {
+                            super::travel::Detour::Remote
+                        } else if mac.running().is_empty() {
+                            return match self.launcher_start_there(&world, &instance, bound, user) {
+                                Ok(()) => Ok(Response::Went(super::travel::Went::Started)),
+                                Err(words) => Err(WorldError::NotStarted(words)),
+                            };
+                        } else if self.launcher_game_is_anothers(mac.as_ref(), Some(user)) {
+                            super::travel::Detour::OtherAccount
+                        } else {
+                            super::travel::Detour::InGame
+                        }
+                    } else if direct {
                         let travel: std::sync::Arc<dyn super::travel::Travel> = self.travel.locked().clone().unwrap_or_else(|| std::sync::Arc::new(super::travel::Real));
                         let machine = self.launcher_machine_now();
                         let agents = self.launcher_agents(machine.as_ref());
@@ -1814,6 +1831,83 @@ mod tests {
         fn start(&self, args: &[String]) -> std::result::Result<(), String> {
             self.0.lock().unwrap().push(args.to_vec());
             Ok(())
+        }
+    }
+
+    /// A Mac's machine: Obelisk runs the game, whose starts are kept.
+    struct OnMac {
+        running: Vec<u32>,
+        account: Option<&'static str>,
+        starts: std::sync::Mutex<Vec<Vec<String>>>,
+    }
+    impl crate::controller::launcher::Machine for OnMac {
+        fn running(&self) -> Vec<(u32, bool)> {
+            self.running.iter().map(|pid| (*pid, true)).collect()
+        }
+        fn installed(&self) -> bool {
+            true
+        }
+        fn by_hand(&self) -> bool {
+            true
+        }
+        fn direct(&self) -> bool {
+            true
+        }
+        fn roster(&self) -> Option<Vec<crate::state::VrchatRunShown>> {
+            Some(self.running.iter().map(|pid| crate::state::VrchatRunShown { pid: *pid, profile_known: true, account_id: self.account.map(str::to_owned), ..Default::default() }).collect())
+        }
+        fn start(&self, args: &[String]) -> std::result::Result<(), String> {
+            self.starts.lock().unwrap().push(args.to_vec());
+            Ok(())
+        }
+    }
+
+    /// The Mac's test session of 2026-12-23: making an instance from the overlay failed with "VRChat is started this way on Windows".
+    /// In the game it is the invite to oneself and never a second start (docs/launch-rules.md, rule 2); with none running, Home's own
+    /// start, in the instance (rule 1). No link pipe is there, and none is looked for.
+    #[test]
+    fn go_there_on_a_mac_invites_in_the_game_and_starts_only_without_one() {
+        use crate::controller::travel::{tests::Fake, Detour, Went};
+        for (running, account, several, access, id) in [
+            (vec![10], Some("usr_test"), false, orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID),
+            (vec![10], Some("usr_test"), true, orbiters_core::vrchat_api::CreateAccess::Public, "46657~region(eu)"),
+            (vec![10], None, true, orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID),
+            (vec![10], Some("usr_other"), true, orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID),
+            (vec![], None, false, orbiters_core::vrchat_api::CreateAccess::FriendsPlus, MADE_ID),
+            (vec![], None, true, orbiters_core::vrchat_api::CreateAccess::Public, "46657~region(eu)"),
+        ] {
+            let what = format!("running {running:?} as {account:?}, several: {several}, {id}");
+            let ctl = Controller::new(orbiters_core::settings::Settings::default());
+            let mut made = made_answer(MADE_WORLD);
+            made["instanceId"] = id.into();
+            if access == orbiters_core::vrchat_api::CreateAccess::Public {
+                made["accessType"] = "public".into();
+            }
+            let (_, calls) = ctl.test_vrchat(vec![(200, made.clone()), (200, made), (200, serde_json::json!({}))]);
+            // (what Windows' way sees on a Mac: no process of VRChat's name)
+            let pc = fake_pc(&ctl, Fake::default());
+            let mac = std::sync::Arc::new(OnMac { running: running.clone(), account, starts: Default::default() });
+            ctl.launcher_machine(mac.clone());
+            ctl.update(|s| s.launcher.possible.play = true);
+            if several {
+                ctl.update_settings(|s| drop(s.launch.profiles.insert(1, "Sample Alt".into())));
+            }
+            let scope = Scope::of(&ctl.view());
+            ctl.vrchat_data(scope.clone(), Request::CreateInstance { world: MADE_WORLD.into(), access, region: orbiters_core::vrchat_api::InstanceRegion::Eu }).unwrap();
+            let reply = ctl.vrchat_data(scope, Request::GoThere { world: MADE_WORLD.into(), instance: id.into() }).unwrap();
+            assert!(pc.started.lock().unwrap().is_empty() && pc.written.lock().unwrap().is_empty(), "{what}: Windows' way is not taken");
+            let starts = mac.starts.lock().unwrap().clone();
+            let invited = calls.lock().unwrap().iter().any(|(_, url)| url.contains("/invite/myself/to/"));
+            if running.is_empty() {
+                assert!(matches!(reply, Response::Went(Went::Started)), "{what}: {reply:?}");
+                assert_eq!(starts.len(), 1, "{what}");
+                assert!(starts[0].iter().any(|a| a.contains(id)), "{what}: the start carries the place: {starts:?}");
+                assert!(!invited, "{what}");
+            } else {
+                let because = if account == Some("usr_other") { Detour::OtherAccount } else { Detour::InGame };
+                assert!(matches!(reply, Response::Went(Went::Invited(why)) if why == because), "{what}: {reply:?}");
+                assert!(starts.is_empty() && invited, "{what}: never a second start");
+            }
         }
     }
 

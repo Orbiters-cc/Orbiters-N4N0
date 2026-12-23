@@ -83,7 +83,7 @@ impl Controller {
 
     /// Whether the game that runs on this Mac is positively another account's than `account` (each one's own log says so), where
     /// there are several profiles: the account's own invite to itself would reach no game here.
-    pub(super) fn launcher_game_is_anothers(&self, machine: &dyn Machine, account: Option<&str>) -> bool {
+    pub(in crate::controller) fn launcher_game_is_anothers(&self, machine: &dyn Machine, account: Option<&str>) -> bool {
         let Some(account) = account.filter(|_| machine.by_hand() && self.launcher_several(machine, None)) else { return false };
         let roster = machine.roster_now().unwrap_or_default();
         let runs = machine.running();

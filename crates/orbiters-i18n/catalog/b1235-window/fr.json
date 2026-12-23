@@ -18,5 +18,17 @@
   "Shown with a video of your own as the background": "Affiché quand une vidéo à toi est le fond",
   "slow motion fast faster slower rate wallpaper video background": "ralenti rapide accéléré lent vitesse fond d’écran vidéo arrière-plan",
   "A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound while this window is in front and in use, and stands still at its last picture otherwise. With Best look it plays behind the pages around VRChat's menus too.": "Une copie est gardée dans le dossier d’Orbiters, elle reste donc si le fichier est déplacé. La vidéo joue sans son quand cette fenêtre est devant et utilisée, et reste sinon sur sa dernière image. Avec Plus beau, elle joue aussi derrière les pages autour des menus de VRChat.",
-  "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "Optimisé est aussi net et aussi fluide que Normal, et prend le moins de mémoire et de puissance graphique : un fond uni, sans flou ni ombres. Normal garde l’aspect habituel. Plus beau joue l’arrière-plan, une vidéo à toi aussi, et dépolit les barres."
+  "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "Optimisé est aussi net et aussi fluide que Normal, et prend le moins de mémoire et de puissance graphique : un fond uni, sans flou ni ombres. Normal garde l’aspect habituel. Plus beau joue l’arrière-plan, une vidéo à toi aussi, et dépolit les barres.",
+  "There was no internet connection, or {site} could not be found.": "Il n’y avait pas de connexion internet, ou {site} est introuvable.",
+  "There was no internet connection.": "Il n’y avait pas de connexion internet.",
+  "The package's site": "Le site du paquet",
+  "{site} did not answer.": "{site} n’a pas répondu.",
+  "{site} no longer has the download.": "{site} n’a plus le téléchargement.",
+  "{site} refused the download (error {status}).": "{site} a refusé le téléchargement (erreur {status}).",
+  "There is not enough free space on the disk.": "Il n’y a pas assez d’espace libre sur le disque.",
+  "A file it needs is in use by another program.": "Un fichier nécessaire est utilisé par un autre programme.",
+  "A file of the project could not be changed: another program uses it, or this computer does not allow it.": "Un fichier du projet n’a pas pu être modifié : un autre programme l’utilise, ou cet ordinateur ne le permet pas.",
+  "The download is not the one its repository announced.": "Le téléchargement n’est pas celui annoncé par son dépôt.",
+  "It tries again within the hour.": "Nouvel essai dans l’heure.",
+  "It tries again tomorrow, or as soon as another update is out.": "Nouvel essai demain, ou dès qu’une autre mise à jour sort."
 }

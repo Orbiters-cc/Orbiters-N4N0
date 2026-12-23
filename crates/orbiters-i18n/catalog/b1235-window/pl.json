@@ -19,5 +19,17 @@
   "slow motion fast faster slower rate wallpaper video background": "zwolnione tempo szybciej wolniej prędkość tapeta film tło",
   "A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound while this window is in front and in use, and stands still at its last picture otherwise. With Best look it plays behind the pages around VRChat's menus too.": "Kopia zostaje w folderze Orbiters, więc nie zniknie po przeniesieniu pliku. Film odtwarza się bez dźwięku, gdy to okno jest z przodu i używane, a poza tym stoi na ostatnim obrazie. W trybie Najładniejszy odtwarza się też za stronami wokół menu VRChata.",
   "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "Zoptymalizowany jest równie ostry i płynny jak Normalny, a zużywa najmniej pamięci i mocy grafiki: gładkie tło, bez rozmycia i cieni. Normalny zachowuje standardowy wygląd. Najładniejszy odtwarza tło, także twój własny film, i szroni paski.",
+  "There was no internet connection, or {site} could not be found.": "Nie było połączenia z internetem albo nie znaleziono {site}.",
+  "There was no internet connection.": "Nie było połączenia z internetem.",
+  "The package's site": "Strona pakietu",
+  "{site} did not answer.": "Brak odpowiedzi: {site}.",
+  "{site} no longer has the download.": "Plik do pobrania nie jest już dostępny: {site}.",
+  "{site} refused the download (error {status}).": "Pobieranie odrzucone przez {site} (błąd {status}).",
+  "There is not enough free space on the disk.": "Na dysku jest za mało wolnego miejsca.",
+  "A file it needs is in use by another program.": "Potrzebny plik jest używany przez inny program.",
+  "A file of the project could not be changed: another program uses it, or this computer does not allow it.": "Nie udało się zmienić pliku projektu: używa go inny program albo ten komputer na to nie pozwala.",
+  "The download is not the one its repository announced.": "Pobrany plik nie jest tym, który zapowiada jego repozytorium.",
+  "It tries again within the hour.": "Kolejna próba w ciągu godziny.",
+  "It tries again tomorrow, or as soon as another update is out.": "Kolejna próba jutro albo gdy tylko wyjdzie inna aktualizacja.",
   "few\u0004and {count} more projects": "i jeszcze {count} projekty"
 }

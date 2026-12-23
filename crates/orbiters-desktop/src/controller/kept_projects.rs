@@ -41,8 +41,11 @@ pub(crate) fn says(done: &[Done]) -> Vec<(bool, String)> {
     if !names.is_empty() {
         out.push((true, tr!("Updated by itself. {projects}", projects = names.join(" · "))));
     }
-    for d in done.iter().filter(|d| d.failed.is_some()) {
-        out.push((false, tr!("{project} could not be updated by itself: {why}", project = d.name, why = d.failed.as_deref().unwrap_or_default())));
+    // One that fails again for the same reason was said the first time; its page still says it.
+    for d in done.iter().filter(|d| !d.again) {
+        if let Some(why) = d.why() {
+            out.push((false, tr!("{project} could not be updated by itself: {why}", project = d.name, why = why)));
+        }
     }
     out
 }
@@ -133,7 +136,7 @@ mod tests {
 
     fn done(name: &str, failed: Option<&str>) -> Done {
         let moved = vec![Moved { name: "Toolkit".into(), from: "0.5.1".into(), to: "0.5.2".into() }]; // i18n: not shown (test data)
-        Done { name: name.into(), path: name.into(), at: 1, moved, failed: failed.map(Into::into) }
+        Done { name: name.into(), path: name.into(), at: 1, moved, failed: failed.map(Into::into), ..Default::default() }
     }
 
     #[test]
@@ -143,6 +146,7 @@ mod tests {
         let said = says(&all);
         assert_eq!(said.len(), 2);
         assert!(said[0].0 && said[0].1.contains("A: Toolkit 0.5.1 → 0.5.2") && said[0].1.contains("and 2 more projects"), "{said:?}");
+        assert!(says(&[Done { again: true, ..done("F", Some("no room")) }]).is_empty(), "said the first time");
         assert!(!said[1].0 && said[1].1.contains('F') && said[1].1.contains("no room"), "{said:?}");
     }
 

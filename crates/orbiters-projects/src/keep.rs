@@ -7,13 +7,17 @@
 //! version, the VRChat SDK, a pre-release, a change that takes a package away, a package that is a git checkout of its own. It
 //! goes through [`vpm::change_while_closed`] with [`vpm::Change::Plan`]: every folder it changes is kept until the whole plan went
 //! through, and put back when it does not. A project open in Unity is left for a later round.
+use crate::keep_why::Why;
 use crate::{discovery, own, updates, vpm};
+use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The same updates that failed are tried again after this, not at every round.
 pub const TRY_AGAIN: u64 = 24 * 3600;
+/// And at the next round ([`EVERY`]) when what stopped them may be over by then ([`Why::passes`]).
+const TRY_SOON: u64 = EVERY / 2;
 /// Package repositories are asked again at most this often, as the page does.
 pub const EVERY: u64 = 30 * 60;
 
@@ -64,9 +68,48 @@ pub struct Done {
     pub at: u64,
     /// What it installed, or, with `failed`, what it tried to.
     pub moved: Vec<Moved>,
-    /// Why nothing was changed.
+    /// How the project was left when they could not be installed. [`Done::why`] is the whole of it.
     #[serde(default)]
     pub failed: Option<String>,
+    /// What stopped it, when it is one of those known.
+    #[serde(default)]
+    pub reason: Option<Why>,
+    /// The same updates failed for the same reason the time before: said already.
+    #[serde(default)]
+    pub again: bool,
+}
+
+impl Done {
+    fn fail(&mut self, e: &anyhow::Error) {
+        self.reason = Why::of(e);
+        // With a known reason the error's own words are left out, but not what this app says of how the project was left.
+        let ours = e.is::<&'static str>() || e.is::<String>();
+        self.failed = Some(match &self.reason {
+            Some(_) if ours => e.to_string(),
+            Some(_) => tr("Nothing was changed: the project's packages are as they were").to_string(),
+            None => format!("{e:#}").split_whitespace().collect::<Vec<_>>().join(" "),
+        });
+    }
+
+    fn try_again(&self) -> u64 {
+        if self.reason.as_ref().is_some_and(Why::passes) {
+            TRY_SOON
+        } else {
+            TRY_AGAIN
+        }
+    }
+
+    /// Why its updates were not installed: what stopped them, how the project was left, and when they are tried again.
+    pub fn why(&self) -> Option<String> {
+        let left = self.failed.as_deref()?.trim_end_matches('.');
+        let next = if self.try_again() == TRY_SOON {
+            tr("It tries again within the hour.")
+        } else {
+            tr("It tries again tomorrow, or as soon as another update is out.")
+        };
+        let stopped = self.reason.as_ref().map(|r| r.words() + " ").unwrap_or_default();
+        Some(format!("{stopped}{left}. {next}"))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,17 +187,22 @@ pub async fn round(root: &Path, projects: &[(PathBuf, String)], journal: &Path, 
             .collect();
         let before = journal_from(journal);
         let now = discovery::now();
-        if before.of(path).is_some_and(|d| d.failed.is_some() && d.moved == moved && now.saturating_sub(d.at) < TRY_AGAIN) {
+        let same = before.of(path).filter(|d| d.failed.is_some() && d.moved == moved);
+        if same.is_some_and(|d| now.saturating_sub(d.at) < d.try_again()) {
             continue;
         }
         let change = vpm::Change::Plan { install: plan.targets, remove: vec![], prerelease: false };
-        let failed = match vpm::change_while_closed(root, path, change, open).await {
-            Ok(()) => None,
+        let mut done = Done { path: path.clone(), name: name.clone(), at: now, moved, ..Default::default() };
+        match vpm::change_while_closed(root, path, change, open).await {
+            Ok(()) => {}
             // Unity was opened on it meanwhile: nothing was changed, and a later round does it.
             Err(e) if e.is::<vpm::OpenInUnity>() => continue,
-            Err(e) => Some(format!("{e:#}")),
-        };
-        let done = Done { path: path.clone(), name: name.clone(), at: now, moved, failed };
+            Err(e) => {
+                orbiters_core::log_warn!("kept projects: one was not updated: {e:#}", e = e); // i18n: not shown (the log)
+                done.fail(&e);
+                done.again = same.is_some_and(|d| d.reason == done.reason);
+            }
+        }
         if let Err(e) = own::change(journal, Journal::default, |j: &mut Journal| {
             j.projects.insert(discovery::key(path), done.clone());
         }) {
@@ -211,6 +259,32 @@ mod tests {
         assert!(choices_from(&file).keeps(a, false), "but its own switch keeps it");
         change_in(&file, |c| c.set_all(false)).unwrap();
         assert!(!choices_from(&file).any());
+    }
+
+    #[test]
+    fn a_failure_says_why_how_it_was_left_and_when_it_is_tried_again() {
+        let left = "Nothing was changed: the project's packages are as they were";
+        let said = |e: anyhow::Error| {
+            let mut done = Done::default();
+            done.fail(&e);
+            done.why().unwrap()
+        };
+        let offline = std::io::Error::other("error sending request for url (https://github.com/a.zip): client error (Connect): dns error: x (os error 11001)");
+        let soon = "It tries again within the hour.";
+        assert_eq!(said(anyhow::Error::from(offline).context(left)), format!("There was no internet connection, or github.com could not be found. {left}. {soon}"));
+        // Its own words when the reason is not a known one, on one line.
+        let tomorrow = "It tries again tomorrow, or as soon as another update is out.";
+        assert_eq!(said(anyhow::anyhow!("odd\nthing").context(left)), format!("{left}: odd thing. {tomorrow}"));
+        // Never "nothing was changed" when this app says otherwise.
+        let kept = "Not everything could be put back: x.".to_string();
+        let full = std::io::Error::other("write (os error 112)");
+        #[cfg(windows)]
+        assert_eq!(said(anyhow::Error::from(full).context(kept)), format!("There is not enough free space on the disk. Not everything could be put back: x. {tomorrow}"));
+        #[cfg(not(windows))]
+        let _ = (kept, full);
+        // A list written before the reasons.
+        let old: Done = serde_json::from_str(r#"{"path":"A","name":"A","at":1,"moved":[],"failed":"x"}"#).unwrap();
+        assert_eq!(old.why().unwrap(), format!("x. {tomorrow}"));
     }
 
     #[test]

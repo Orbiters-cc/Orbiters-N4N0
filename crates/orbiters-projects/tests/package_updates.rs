@@ -670,6 +670,10 @@ fn kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_
 
         let done = orbiters_projects::keep::round(root.path(), &kept, &journal, &in_unity).await;
         assert_eq!(done.iter().map(|d| (d.name.as_str(), d.failed.is_some())).collect::<Vec<_>>(), [("Broken", true), ("Alpha", false)], "{done:?}");
+        // Why is said from the server's own answer.
+        assert_eq!(done[0].reason, Some(orbiters_projects::keep_why::Why::Refused { site: Some("127.0.0.1".into()), status: 404 }), "{done:?}");
+        let why = done[0].why().unwrap();
+        assert!(why.starts_with("127.0.0.1 no longer has the download. Nothing was changed: ") && why.contains("tomorrow"), "{why}");
         // The one that failed is as it was, to the byte, and the others went on.
         assert_eq!(std::fs::read(broken.join("Packages/vpm-manifest.json")).unwrap(), manifest);
         assert_eq!(installed(&broken, "test.toolkit").as_deref(), Some("0.4.10"));
@@ -700,5 +704,22 @@ fn kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_
         let e = vpm::change_while_closed(root.path(), &broken, vpm::Change::Plan { install: vec![("test.toolkit".into(), "0.4.11".into())], remove: vec![], prerelease: false }, &unity).await.unwrap_err();
         assert!(e.is::<vpm::OpenInUnity>(), "{e:#}");
         assert_eq!(installed(&broken, "test.toolkit").as_deref(), Some("0.4.10"));
+
+        // A site that does not answer: said once, tried again at a later round and not at the very next look.
+        drop(server);
+        let journal = dir.path().join("silent.json");
+        let kept = &kept[..1];
+        let no_answer = Some(orbiters_projects::keep_why::Why::NoAnswer { site: Some("127.0.0.1".into()) });
+        let closed = |_: &Path| false;
+        let done = orbiters_projects::keep::round(root.path(), kept, &journal, &closed).await;
+        assert_eq!((done[0].reason.clone(), done[0].again), (no_answer.clone(), false), "{done:?}");
+        assert!(done[0].why().unwrap().contains("Nothing was changed") && done[0].why().unwrap().contains("within the hour"), "{done:?}");
+        assert_eq!(installed(&broken, "test.toolkit").as_deref(), Some("0.4.10"));
+        assert!(orbiters_projects::keep::round(root.path(), kept, &journal, &closed).await.is_empty());
+        let mut earlier = orbiters_projects::keep::journal_from(&journal);
+        earlier.projects.values_mut().for_each(|d| d.at -= 20 * 60);
+        std::fs::write(&journal, serde_json::to_vec(&earlier).unwrap()).unwrap();
+        let done = orbiters_projects::keep::round(root.path(), kept, &journal, &closed).await;
+        assert_eq!((done[0].reason.clone(), done[0].again), (no_answer, true), "{done:?}");
     });
 }

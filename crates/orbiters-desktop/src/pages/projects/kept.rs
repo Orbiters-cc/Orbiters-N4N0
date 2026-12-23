@@ -128,7 +128,7 @@ pub(super) fn row(ui: &mut Ui, state: &mut State, path: &Path) {
         let when = ago(ui.ctx(), done.at, if state.fixture { done.at + 240 } else { discovery::now() });
         let moved = crate::controller::kept_projects::moved(done);
         about.push('\n');
-        about.push_str(&match &done.failed {
+        about.push_str(&match done.why() {
             None => tr!("Updated {when}: {packages}", when = when, packages = moved),
             Some(why) => tr!("Not updated {when} ({packages}): {why}", when = when, packages = moved, why = why),
         });

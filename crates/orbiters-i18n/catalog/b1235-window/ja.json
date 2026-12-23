@@ -18,5 +18,17 @@
   "Shown with a video of your own as the background": "自分の動画を背景にしているときに表示",
   "slow motion fast faster slower rate wallpaper video background": "スロー 早送り 速い 遅い 速度 壁紙 動画 背景",
   "A copy is kept in Orbiters' own folder, so it stays when the file is moved. It plays without sound while this window is in front and in use, and stands still at its last picture otherwise. With Best look it plays behind the pages around VRChat's menus too.": "コピーをOrbitersのフォルダーに保存するので、元のファイルを移動しても残ります。このウィンドウが手前で使われている間は音なしで再生し、それ以外は最後の画像で止まります。最高の見た目では、VRChatのメニューの周りのページの後ろでも再生します。",
-  "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "最適化は標準と同じくらい鮮明でなめらかなまま、メモリとグラフィックスの負荷を最小にします。無地の背景で、ぼかしと影はありません。標準は通常の見た目を保ちます。最高の見た目は背景を（自分の動画も）再生し、バーをすりガラスにします。"
+  "Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.": "最適化は標準と同じくらい鮮明でなめらかなまま、メモリとグラフィックスの負荷を最小にします。無地の背景で、ぼかしと影はありません。標準は通常の見た目を保ちます。最高の見た目は背景を（自分の動画も）再生し、バーをすりガラスにします。",
+  "There was no internet connection, or {site} could not be found.": "インターネットに接続されていなかったか、{site} が見つかりませんでした。",
+  "There was no internet connection.": "インターネットに接続されていませんでした。",
+  "The package's site": "パッケージのサイト",
+  "{site} did not answer.": "{site} から応答がありませんでした。",
+  "{site} no longer has the download.": "{site} にはもうダウンロードがありません。",
+  "{site} refused the download (error {status}).": "{site} がダウンロードを拒否しました（エラー {status}）。",
+  "There is not enough free space on the disk.": "ディスクの空き容量が足りません。",
+  "A file it needs is in use by another program.": "必要なファイルを別のプログラムが使用しています。",
+  "A file of the project could not be changed: another program uses it, or this computer does not allow it.": "プロジェクトのファイルを変更できませんでした。別のプログラムが使用しているか、このコンピューターで許可されていません。",
+  "The download is not the one its repository announced.": "ダウンロードがリポジトリの公開しているものと一致しません。",
+  "It tries again within the hour.": "1時間以内にもう一度試します。",
+  "It tries again tomorrow, or as soon as another update is out.": "明日、または次の更新が出たときにもう一度試します。"
 }

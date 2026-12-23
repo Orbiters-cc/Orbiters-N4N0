@@ -190,10 +190,13 @@ pub struct Wallpaper {
     worked_out: Option<(AppearanceSettings, (Backdrop, f32, Color32))>,
     /// The person's own picture, while it is chosen or fading out.
     picture: Option<Picture>,
+    /// The person's own picture shows as soon as it is read, over nothing else first (the menus', which go on from what they showed last).
+    at_once: bool,
 }
 
 /// A picture or a video of the person's own, read on a thread of its own, then on the screen ([`crate::wallpaper_picture`]):
-/// a video's first picture first, then the video itself while the window may move ([`crate::wallpaper_video`]).
+/// a video's last picture shown first (or the one that stands for it), then the video itself from there while the window may
+/// move ([`crate::wallpaper_video`]). Whatever pauses it, the picture on the screen stays.
 struct Picture {
     name: String,
     /// The blur it was read with (the filter is drawn over it each frame and needs no reading).
@@ -201,6 +204,8 @@ struct Picture {
     coming: Option<std::sync::mpsc::Receiver<Option<crate::wallpaper_picture::Shown>>>,
     texture: Option<egui::TextureHandle>,
     peak: Color32,
+    /// Where in a video the picture shown is, in seconds, once there is one.
+    at: Option<f64>,
     /// How much of it shows (it comes over what was there, and goes the same way).
     shown: f32,
     live: Option<crate::wallpaper_video::LiveVideo>,
@@ -265,12 +270,13 @@ impl Wallpaper {
         running
     }
 
-    /// Releases the custom wallpaper GPU texture while the window is minimized/occluded/in-VR; it reloads seamlessly
-    /// from disk without a fade-in glitch when the window is shown again.
+    /// Gives the person's own picture back: Optimized draws none. Never for a window merely hidden, or left while VRChat runs (batch 1235:
+    /// another background showed in its place until it was read again, and then the video's first picture): a video's decoder goes by itself.
     pub fn release_picture_texture(&mut self) -> bool {
         let Some(p) = self.picture.as_mut() else { return false };
-        // A video stops: it starts again from its kept copy when the window shows.
-        p.live = None;
+        if let Some(live) = p.live.take() {
+            p.at = Some(live.at());
+        }
         if p.texture.is_none() {
             return false;
         }
@@ -297,14 +303,16 @@ impl Wallpaper {
             let _ = std::thread::Builder::new().name("background picture".into()).spawn(work); // i18n: not shown (a thread's name)
             // The same picture read again (another blur): what shows stays until the new one is there.
             let prev = self.picture.take().filter(|p| p.name == name);
-            let (peak, shown, texture) = prev.map_or((Color32::BLACK, 0.0, None), |p| (p.peak, p.shown, p.texture));
-            self.picture = Some(Picture { name: name.to_string(), look: custom, coming: Some(from), texture, peak, shown, live: None });
+            let (peak, shown, texture, at) = prev.map_or((Color32::BLACK, 0.0, None, None), |p| (p.peak, p.shown, p.texture, p.live.as_ref().map(|l| l.at()).or(p.at)));
+            self.picture = Some(Picture { name: name.to_string(), look: custom, coming: Some(from), texture, peak, at, shown, live: None });
         }
+        let at_once = self.at_once;
         let Some(p) = self.picture.as_mut() else { return };
         if let Some(Ok(read)) = p.coming.as_ref().map(|c| c.try_recv()) {
             p.coming = None;
             if let Some(read) = read {
                 p.peak = read.peak;
+                p.at.get_or_insert(read.at);
                 match p.texture.as_mut() {
                     Some(t) => t.set(read.image, egui::TextureOptions::LINEAR),
                     None => p.texture = Some(ctx.load_texture("orbiters-wallpaper-picture", read.image, egui::TextureOptions::LINEAR)), // i18n: not shown (a texture's name)
@@ -313,7 +321,7 @@ impl Wallpaper {
         }
         let goal = if wanted == Some(p.name.as_str()) && p.texture.is_some() { 1.0 } else { 0.0 };
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
-        p.shown = if motion.reduced { goal } else if goal > p.shown { (p.shown + dt / CROSSFADE as f32).min(1.0) } else { (p.shown - dt / CROSSFADE as f32).max(0.0) };
+        p.shown = if motion.reduced || at_once { goal } else if goal > p.shown { (p.shown + dt / CROSSFADE as f32).min(1.0) } else { (p.shown - dt / CROSSFADE as f32).max(0.0) };
         if p.shown <= 0.0 && goal == 0.0 {
             // Gone (another chosen, or none): what it held is given back. One that could not be read stays unread.
             if wanted != Some(p.name.as_str()) {
@@ -321,21 +329,28 @@ impl Wallpaper {
             }
             return;
         }
-        // A video plays while the window may move, from its first picture on; it pauses otherwise and its last picture stays.
+        // A video plays while the window may move, from the picture shown on; it pauses otherwise and its last picture stays.
         if orbiters_core::appearance::is_video_name(&p.name) && p.texture.is_some() && p.coming.is_none() && goal > 0.0 {
             let moves = motion.moves();
             if moves && p.live.as_ref().is_none_or(|l| l.name != p.name || !blurs_alike(&l.look, &custom)) {
                 let woken = ctx.clone();
-                p.live = crate::wallpaper_video::LiveVideo::start(&p.name, custom, p.peak, move || woken.request_repaint());
+                let at = p.live.take().map(|l| l.at()).or(p.at).unwrap_or(0.0);
+                p.live = crate::wallpaper_video::LiveVideo::start(&p.name, custom, p.peak, at, move || woken.request_repaint());
             }
             if let Some(live) = p.live.as_ref() {
+                live.set_speed(custom.speed);
                 live.beat(moves);
+                if moves {
+                    // One with few pictures a second (a slow one, slowed down) goes on although none asked for a frame meanwhile.
+                    ctx.request_repaint_after(crate::wallpaper_video::HEARTBEAT / 2);
+                }
                 if let Some(image) = live.take() {
                     if let Some(t) = p.texture.as_mut() {
                         t.set(image, egui::TextureOptions::LINEAR);
                     }
                 }
                 p.peak = live.peak();
+                p.at = Some(live.at());
             }
         } else {
             p.live = None;
@@ -444,10 +459,21 @@ pub struct Opening {
     ppp: f32,
     /// The time of its frames, from its first, in seconds; and from when it eases to rest.
     t: f64,
+    /// The time its frames are counted from (a video's go on over several openings).
+    from: f64,
     resting_from: Option<f64>,
     /// It never eases to rest: the scene goes on moving as in the window, for as long as frames are asked (the menus' Best look while a menu is up:
     /// the owner, 2026-12-13, "the background is not animated, it was moving a bit at first and then stopped").
     moving: bool,
+}
+
+/// Whether the background of `a` is a video of the person's own.
+fn plays_video(a: &AppearanceSettings) -> bool {
+    a.shown_picture().is_some_and(orbiters_core::appearance::is_video_name)
+}
+
+fn opening_wallpaper(a: &AppearanceSettings) -> Wallpaper {
+    Wallpaper { at_once: plays_video(a), ..Default::default() }
 }
 
 /// How long a frame of the opening lasts: as the window's scenes run (most at 30 a second).
@@ -465,15 +491,20 @@ impl Opening {
         let gpu = orbiters_ui::offscreen::Offscreen::for_one_picture()?;
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        Ok(Opening { gpu, ctx, wallpaper: Wallpaper::default(), look: a.clone(), mood, px, ppp, t: 0.0, resting_from: None, moving: false })
+        Ok(Opening { gpu, ctx, wallpaper: opening_wallpaper(a), look: a.clone(), mood, px, ppp, t: 0.0, from: 0.0, resting_from: None, moving: false })
     }
 
-    /// From its first frame again, for this look and this size.
+    /// From its first frame again, for this look and this size. A video of the person's own goes on from where it was.
     pub fn restart(&mut self, a: &AppearanceSettings, px: [u32; 2], ppp: f32) {
+        if plays_video(a) && self.look == *a {
+            (self.px, self.ppp, self.from) = (px, ppp, self.t);
+            return;
+        }
+        self.from = 0.0;
         // A new interface too: the scene's textures are of the size it was drawn at, and its time starts again from 0.
         self.ctx = egui::Context::default();
         orbiters_ui::install(&self.ctx);
-        (self.wallpaper, self.look, self.px, self.ppp, self.t, self.resting_from) = (Wallpaper::default(), a.clone(), px, ppp, 0.0, None);
+        (self.wallpaper, self.look, self.px, self.ppp, self.t, self.resting_from) = (opening_wallpaper(a), a.clone(), px, ppp, 0.0, None);
     }
 
     /// From now on it never eases to rest ([`Opening::next`] then says when its coming in is over, and goes on moving), or it does.
@@ -481,9 +512,14 @@ impl Opening {
         self.moving = on;
     }
 
-    /// Whether frames after its coming in still move: it is kept moving and has a scene (a picture of one's own only fades in).
+    /// Whether frames after its coming in still move: it is kept moving and has a scene, or a video of the person's own (a picture only fades in).
     pub fn still_moves(&self) -> bool {
-        self.moving && scene(self.look.background) != Scene::None
+        self.moving && (scene(self.look.background) != Scene::None || plays_video(&self.look))
+    }
+
+    /// Whether the person's own picture is being read.
+    fn reading(&self) -> bool {
+        self.wallpaper.picture.as_ref().is_none_or(|p| p.coming.is_some())
     }
 
     /// One frame of it at its time, drawn by the window's own [`Wallpaper`].
@@ -518,7 +554,7 @@ impl Opening {
     /// Its frame `t` seconds after its first (later than the frame before), and whether it is the last (the scene at rest). Kept moving
     /// ([`Opening::keep_moving`]): whether its coming in is over, the scene going on moving.
     pub fn next(&mut self, t: f64) -> anyhow::Result<(Still, bool)> {
-        self.t = t.max(self.t);
+        self.t = (self.from + t).max(self.t);
         let a = self.look.clone();
         let moves_for = opening_moves_for(&a);
         let moved = self.wallpaper.stage.moved().unwrap_or(0.0);
@@ -530,8 +566,17 @@ impl Opening {
         let motion = Motion { animate: true, while_playing: true, reduced: false, focused: true, playing: false, resting };
         // Its very first frame is drawn twice: the scene's textures are made on the first, which shows the glow alone, and the frame after would
         // jump from that glow to the scene's ground.
-        if self.wallpaper.stage.moved().is_none() {
+        if self.wallpaper.stage.moved().is_none() && scene(a.background) != Scene::None {
             self.frame(&a, motion)?;
+        }
+        // A video is there from the first frame on: what the menus showed before stays until then.
+        let since = std::time::Instant::now();
+        while plays_video(&a) && !self.wallpaper.covers(&a) && since.elapsed() < PICTURE_WAIT {
+            self.frame(&a, motion)?;
+            if !self.reading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let image = self.frame(&a, motion)?;
         let (b, _, ground) = self.wallpaper.wanted(&a);
@@ -544,7 +589,7 @@ impl Opening {
         } else {
             at_rest
         };
-        let done = if self.still_moves() { moved >= moves_for - 0.15 || self.t >= OPENING_MOST } else { done || self.t >= OPENING_MOST };
+        let done = if self.still_moves() && scene(a.background) == Scene::None { true } else if self.still_moves() { moved >= moves_for - 0.15 || self.t >= OPENING_MOST } else { done || self.t >= OPENING_MOST };
         Ok((Still { rgba, px: [image.width() as u32, image.height() as u32], ground }, done))
     }
 }
@@ -746,6 +791,86 @@ mod tests {
         let mut out = ctx.run_ui(input, |ui| running = f(ui.painter()));
         out.textures_delta.clear();
         (running, out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay))
+    }
+
+    /// Batch 1235, row 8 and row 10: while VRChat runs, or in a window drawn for the first time then, what shows is the last picture of the video, with no
+    /// decoder; and behind the menus' pages with Best look the video plays, going on from one opening to the next.
+    #[cfg(windows)]
+    #[test]
+    fn a_video_keeps_its_last_picture_while_vrchat_runs_and_plays_behind_the_menus() {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        let own = orbiters_core::paths::stand_ins().join("wallpaper-in-vr.mp4");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        let mut bytes = std::fs::read(&dusk).unwrap();
+        bytes.extend_from_slice(&[0, 0, 0, 12, b'f', b'r', b'e', b'e', 1, 2, 3, 6]);
+        std::fs::write(&own, bytes).unwrap();
+        let name = crate::wallpaper_picture::keep_any(&own).unwrap();
+        let a = AppearanceSettings { background: Background::Picture, picture: name.clone(), ..Default::default() };
+        let playing = Motion { playing: true, ..MOVING };
+        let started = std::time::Instant::now();
+        let at = move |w: &mut Wallpaper, motion: Motion| {
+            frame(&ctx, started.elapsed().as_secs_f64(), true, |p| w.paint(p, rect, &a, motion));
+            std::thread::sleep(Duration::from_millis(16));
+            w.covers(&a)
+        };
+        let mut wallpaper = Wallpaper::default();
+        let until = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < until {
+            at(&mut wallpaper, MOVING);
+        }
+        assert!(wallpaper.picture.as_ref().unwrap().live.as_ref().is_some_and(|l| l.is_open()));
+        // VRChat starts: the picture stays, whatever time passes, and the decoder goes.
+        let until = std::time::Instant::now() + crate::wallpaper_video::CLOSED_AFTER + Duration::from_secs(1);
+        while std::time::Instant::now() < until {
+            assert!(at(&mut wallpaper, playing), "its picture never leaves the screen");
+        }
+        let p = wallpaper.picture.as_ref().unwrap();
+        assert!(!p.live.as_ref().unwrap().is_open());
+        let stood_at = p.at.unwrap();
+        assert!(stood_at > 0.0);
+        // A window opened meanwhile.
+        let mut other = Wallpaper::default();
+        let until = std::time::Instant::now() + Duration::from_secs(4);
+        while !at(&mut other, playing) && std::time::Instant::now() < until {}
+        assert_eq!(other.picture.as_ref().unwrap().at, Some(stood_at), "the last picture shown, not the video's first");
+        crate::wallpaper_picture::forget(&name, "");
+    }
+
+    /// Row 10: the menus' Best look plays a video of the person's own for as long as a menu is up, and the next opening goes on from there.
+    #[cfg(windows)]
+    #[test]
+    fn best_look_plays_a_video_of_one_s_own_behind_the_menus() {
+        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        let name = crate::wallpaper_picture::keep_any(&dusk).unwrap();
+        let a = AppearanceSettings { background: Background::Picture, picture: name, ..Default::default() };
+        let Ok(mut opening) = Opening::new(&a, orbiters_ui::glow::Mood::Idle, [352, 222], 1.0) else { return };
+        opening.keep_moving(true);
+        assert!(opening.still_moves());
+        let play = |opening: &mut Opening, seconds: f64| {
+            let began = std::time::Instant::now();
+            let mut pictures = std::collections::HashSet::new();
+            while began.elapsed().as_secs_f64() < seconds {
+                let (still, came_in) = opening.next(began.elapsed().as_secs_f64()).unwrap();
+                assert!(came_in, "there from the first frame on");
+                pictures.insert({
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::hash::DefaultHasher::new();
+                    still.rgba.hash(&mut h);
+                    h.finish()
+                });
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            pictures.len()
+        };
+        let shown = play(&mut opening, 2.0);
+        assert!(shown >= 12, "it plays: {shown} different pictures in two seconds");
+        let at = opening.wallpaper.picture.as_ref().unwrap().at;
+        opening.restart(&a, [352, 222], 1.0);
+        assert!(opening.wallpaper.picture.is_some() && opening.wallpaper.picture.as_ref().unwrap().at == at, "the next page's goes on from there");
+        assert!(play(&mut opening, 1.0) >= 6);
     }
 
     /// Batch 1232: a video of one's own plays behind the pages while the window moves (its pictures reach the screen), and

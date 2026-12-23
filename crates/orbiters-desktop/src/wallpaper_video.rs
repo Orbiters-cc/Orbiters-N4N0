@@ -6,24 +6,33 @@
 //!
 //! It plays only while the window may move ([`crate::appearance::Motion::moves`]): the window says so at each frame it draws;
 //! when it stops drawing (hidden, minimised, at rest) the thread pauses the video within [`HEARTBEAT`], and the window keeps
-//! the last picture it had.
+//! the last picture it had. That picture is kept on the disk too ([`wallpaper_picture::keep_last`]), for a window or a menu
+//! opened while nothing plays; and a video paused for [`CLOSED_AFTER`] gives its decoder back (some 100 MB for a 720p one),
+//! to go on from the same picture when it plays again.
+//!
+//! It plays at the speed asked ([`CustomLook::speed`]), changed as it plays. Slowed down to fewer than [`SMOOTH_FPS`] pictures a second, each
+//! turns into the next instead of standing until it.
 
 use crate::wallpaper_picture;
 use egui::{Color32, ColorImage};
 use orbiters_core::appearance::CustomLook;
-use orbiters_video::player::VideoPlayer;
+use orbiters_video::player::{DecodedFrame, VideoPlayer};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The most pictures a second the background shows: a video at more is shown at this rate (the window draws itself whole for
 /// each).
 pub const MOST_FPS: f64 = 30.0;
+/// Slowed down to fewer pictures a second than this, the video's pictures turn into each other.
+pub const SMOOTH_FPS: f64 = 20.0;
 /// The longest the long side of an unblurred picture handed to the window: a 1440p screen's.
 pub const LONGEST: u32 = 2560;
 /// How long without a frame of the window before the video pauses.
 pub const HEARTBEAT: Duration = Duration::from_millis(400);
+/// How long it stays paused before its decoder is given back.
+pub const CLOSED_AFTER: Duration = Duration::from_secs(5);
 
 /// What the thread and the window share.
 struct Shared {
@@ -36,6 +45,12 @@ struct Shared {
     stop: AtomicBool,
     /// Pictures the window took.
     taken: AtomicU64,
+    /// How fast it plays (an `f32`'s bits).
+    speed: AtomicU32,
+    /// Where in the video its newest picture is, in seconds (an `f64`'s bits).
+    at: AtomicU64,
+    /// Whether a decoder is open.
+    open: AtomicBool,
 }
 
 /// A video playing behind the pages, while it lives.
@@ -52,18 +67,40 @@ fn now_ms() -> u64 {
 }
 
 impl LiveVideo {
-    /// Starts it for the kept video `name`, blurred as `look` asks; `peak` the poster's; `woken` for each picture.
-    pub fn start(name: &str, look: CustomLook, peak: Color32, woken: impl Fn() + Send + Sync + 'static) -> Option<Self> {
+    /// Starts it for the kept video `name` from `at` seconds in, blurred as `look` asks; `peak` that of the picture shown until then;
+    /// `woken` for each picture.
+    pub fn start(name: &str, look: CustomLook, peak: Color32, at: f64, woken: impl Fn() + Send + Sync + 'static) -> Option<Self> {
         let path = wallpaper_picture::path_of(name)?;
-        let shared = Arc::new(Shared { moving_at: AtomicU64::new(0), next: Mutex::new(None), peak: Mutex::new(peak), stop: AtomicBool::new(false), taken: AtomicU64::new(0) });
+        let shared = Arc::new(Shared {
+            moving_at: AtomicU64::new(0),
+            next: Mutex::new(None),
+            peak: Mutex::new(peak),
+            stop: AtomicBool::new(false),
+            taken: AtomicU64::new(0),
+            speed: AtomicU32::new(look.speed.to_bits()),
+            at: AtomicU64::new(at.to_bits()),
+            open: AtomicBool::new(false),
+        });
         let (to, l) = (shared.clone(), look);
-        let thread = std::thread::Builder::new().name("background video".into()).spawn(move || run(path, l, to, woken)).ok()?; // i18n: not shown (a thread's name)
+        let kept = name.to_string();
+        let thread = std::thread::Builder::new().name("background video".into()).spawn(move || run(path, l, kept, to, woken)).ok()?; // i18n: not shown (a thread's name)
         Some(Self { name: name.to_string(), look, shared, thread: Some(thread) })
     }
 
     /// The window drew a frame in which it may move (or not): it plays, or pauses within [`HEARTBEAT`].
     pub fn beat(&self, moves: bool) {
-        self.shared.moving_at.store(if moves { now_ms() } else { 0 }, Ordering::Relaxed);
+        let before = self.shared.moving_at.swap(if moves { now_ms() } else { 0 }, Ordering::Relaxed);
+        // Its thread sleeps for good once the decoder is closed.
+        if moves && now_ms().saturating_sub(before) > HEARTBEAT.as_millis() as u64 / 2 {
+            if let Some(t) = &self.thread {
+                t.thread().unpark();
+            }
+        }
+    }
+
+    /// How fast it plays from now on.
+    pub fn set_speed(&self, speed: f32) {
+        self.shared.speed.store(speed.to_bits(), Ordering::Relaxed);
     }
 
     /// The newest picture since the last call.
@@ -80,6 +117,16 @@ impl LiveVideo {
         self.shared.taken.load(Ordering::Relaxed)
     }
 
+    /// Where in the video its newest picture is, in seconds.
+    pub fn at(&self) -> f64 {
+        f64::from_bits(self.shared.at.load(Ordering::Relaxed))
+    }
+
+    /// Whether it holds a decoder now.
+    pub fn is_open(&self) -> bool {
+        self.shared.open.load(Ordering::Relaxed)
+    }
+
     pub fn peak(&self) -> Color32 {
         self.shared.peak.lock().map_or(Color32::WHITE, |p| *p)
     }
@@ -89,66 +136,155 @@ impl Drop for LiveVideo {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         // Its thread closes the decoder within a few hundred milliseconds; nothing waits for it here.
-        drop(self.thread.take());
+        if let Some(t) = self.thread.take() {
+            t.thread().unpark();
+        }
     }
 }
 
-fn run(path: PathBuf, look: CustomLook, shared: Arc<Shared>, woken: impl Fn()) {
-    let Ok(mut player) = VideoPlayer::open(path, false, None, Arc::new(|| {})) else { return };
-    player.set_loop(true);
-    player.set_muted(true);
+/// A picture of the video, ready for the window.
+struct Ready {
+    picture: image::RgbaImage,
+    pts_s: f64,
+}
+
+fn ready(frame: &DecodedFrame, look: &CustomLook) -> Option<Ready> {
+    let whole = || image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone());
+    let picture = if look.blurs() {
+        wallpaper_picture::treated(whole()?, look, 720)
+    } else if frame.width.max(frame.height) > LONGEST {
+        let k = LONGEST as f64 / frame.width.max(frame.height) as f64;
+        let (w, h) = (((frame.width as f64 * k).round() as u32).max(1), ((frame.height as f64 * k).round() as u32).max(1));
+        let seen = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(frame.width, frame.height, &frame.rgba)?;
+        image::imageops::resize(&seen, w, h, image::imageops::FilterType::Triangle)
+    } else {
+        whole()?
+    };
+    Some(Ready { picture, pts_s: frame.pts_s })
+}
+
+/// `a` turned into `b` by `k` (0 to 1), two pictures of one size.
+fn between(a: &image::RgbaImage, b: &image::RgbaImage, k: f32) -> image::RgbaImage {
+    if a.dimensions() != b.dimensions() {
+        return b.clone();
+    }
+    let k = (k.clamp(0.0, 1.0) * 256.0) as i32;
+    let bytes = a.as_raw().iter().zip(b.as_raw()).map(|(a, b)| (i32::from(*a) + (((i32::from(*b) - i32::from(*a)) * k) >> 8)) as u8).collect();
+    image::RgbaImage::from_raw(a.width(), a.height(), bytes).unwrap_or_default()
+}
+
+fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken: impl Fn()) {
+    let mut player: Option<VideoPlayer> = None;
     let mut playing = false;
+    let mut paused_at = Instant::now();
+    // What the player opened last was asked to go to: pictures of before are of the start, not of where it was.
+    let mut sought = 0;
     let mut last_serial = 0;
-    let mut last_peak = Instant::now();
+    let mut last: Option<Arc<DecodedFrame>> = None;
+    let mut unkept = false;
+    let mut speed = f32::NAN;
+    // The two pictures it is between while slowed down, and since when.
+    let mut pair: (Option<Ready>, Option<Ready>) = (None, None);
+    let mut turned = Instant::now();
+    let mut turning = false;
+    let mut last_peak: Option<Instant> = None;
     let period = Duration::from_secs_f64(1.0 / MOST_FPS);
+    let keep = |last: &Option<Arc<DecodedFrame>>, unkept: &mut bool| {
+        if let (Some(frame), true) = (last, std::mem::take(unkept)) {
+            wallpaper_picture::keep_last(&kept, frame.width, frame.height, &frame.rgba, frame.pts_s);
+        }
+    };
+    let show = |picture: &image::RgbaImage| {
+        let size = [picture.width() as usize, picture.height() as usize];
+        if let Ok(mut next) = shared.next.lock() {
+            *next = Some(ColorImage::from_rgba_unmultiplied(size, picture.as_raw()));
+        }
+        woken();
+    };
     while !shared.stop.load(Ordering::Relaxed) {
         let at = shared.moving_at.load(Ordering::Relaxed);
         let moves = at != 0 && now_ms().saturating_sub(at) <= HEARTBEAT.as_millis() as u64;
-        if moves != playing {
-            if moves {
-                player.play();
-            } else {
-                player.pause();
+        if !moves {
+            let Some(open) = player.as_mut() else {
+                // Nothing held: until the window moves again.
+                std::thread::park_timeout(Duration::from_secs(60));
+                continue;
+            };
+            if playing {
+                open.pause();
+                playing = false;
+                paused_at = Instant::now();
+                keep(&last, &mut unkept);
+            } else if paused_at.elapsed() >= CLOSED_AFTER {
+                open.close_with_timeout(Duration::from_secs(2));
+                player = None;
+                last = None;
+                pair = (None, None);
+                shared.open.store(false, Ordering::Relaxed);
             }
-            playing = moves;
-        }
-        if !playing {
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
+        if player.is_none() {
+            let Ok(opened) = VideoPlayer::open(path.clone(), false, None, Arc::new(|| {})) else { return };
+            opened.set_loop(true);
+            opened.set_muted(true);
+            let from = f64::from_bits(shared.at.load(Ordering::Relaxed));
+            sought = if from > 0.0 { opened.seek_tagged(from) } else { 0 };
+            (last_serial, speed) = (0, f32::NAN);
+            player = Some(opened);
+            shared.open.store(true, Ordering::Relaxed);
+        }
+        let Some(open) = player.as_mut() else { continue };
+        let asked = f32::from_bits(shared.speed.load(Ordering::Relaxed));
+        if asked.to_bits() != speed.to_bits() {
+            speed = asked;
+            open.set_rate(f64::from(speed));
+        }
+        if !playing {
+            open.play();
+            playing = true;
+        }
         let started = Instant::now();
-        if let Some(frame) = player.take_latest_frame(last_serial) {
+        if let Some(frame) = open.take_latest_frame(last_serial).filter(|f| f.seek >= sought) {
             last_serial = frame.serial;
-            if let Some(picture) = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone()) {
-                let picture = if look.blurs() {
-                    wallpaper_picture::treated(picture, &look, 720)
-                } else if picture.width().max(picture.height()) > LONGEST {
-                    let k = LONGEST as f64 / picture.width().max(picture.height()) as f64;
-                    let (w, h) = (((picture.width() as f64 * k).round() as u32).max(1), ((picture.height() as f64 * k).round() as u32).max(1));
-                    image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle)
-                } else {
-                    picture
-                };
+            shared.at.store(frame.pts_s.to_bits(), Ordering::Relaxed);
+            if let Some(ready) = ready(&frame, &look) {
                 // The brightest, once a second: it only ever goes up.
-                if last_peak.elapsed() >= Duration::from_secs(1) {
-                    last_peak = Instant::now();
-                    let p = wallpaper_picture::peak_of(&picture);
+                if last_peak.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                    last_peak = Some(Instant::now());
+                    let p = wallpaper_picture::peak_of(&ready.picture);
                     if let Ok(mut peak) = shared.peak.lock() {
                         if orbiters_ui::look::luminance(p) > orbiters_ui::look::luminance(*peak) {
                             *peak = p;
                         }
                     }
                 }
-                let size = [picture.width() as usize, picture.height() as usize];
-                if let Ok(mut next) = shared.next.lock() {
-                    *next = Some(ColorImage::from_rgba_unmultiplied(size, picture.as_raw()));
+                // How long this picture is after the one before, at the speed asked: past what looks smooth, one turns into the other.
+                let gap = pair.1.as_ref().map(|before| (ready.pts_s - before.pts_s) / f64::from(speed.max(0.1)));
+                turning = gap.is_some_and(|g| g > 1.0 / SMOOTH_FPS && g < 2.0);
+                if !turning {
+                    show(&ready.picture);
                 }
-                woken();
+                turned = Instant::now();
+                pair = (pair.1.take(), Some(ready));
+            }
+            (last, unkept) = (Some(frame), true);
+        }
+        if turning {
+            if let (Some(from), Some(to)) = &pair {
+                let gap = (to.pts_s - from.pts_s) / f64::from(speed.max(0.1));
+                let k = (turned.elapsed().as_secs_f64() / gap.max(0.001)) as f32;
+                show(&between(&from.picture, &to.picture, k));
+                turning = k < 1.0;
             }
         }
         std::thread::sleep(period.saturating_sub(started.elapsed()).max(Duration::from_millis(2)));
     }
-    player.close_with_timeout(Duration::from_secs(2));
+    keep(&last, &mut unkept);
+    if let Some(mut open) = player {
+        open.close_with_timeout(Duration::from_secs(2));
+    }
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -164,7 +300,7 @@ mod tests {
         let name = wallpaper_picture::keep_any(&dusk).unwrap();
         let count = Arc::new(AtomicUsize::new(0));
         let c = count.clone();
-        let live = LiveVideo::start(&name, CustomLook::default(), Color32::BLACK, move || {
+        let live = LiveVideo::start(&name, CustomLook::default(), Color32::BLACK, 0.0, move || {
             c.fetch_add(1, Ordering::Relaxed);
         })
         .unwrap();
@@ -185,5 +321,72 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(count.load(Ordering::Relaxed), rested, "no picture while the window rests");
         drop(live);
+    }
+
+    /// Runs it for `ms`, the window drawing.
+    fn moving(live: &LiveVideo, ms: u64) {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            live.beat(true);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Batch 1235, row 8: whatever pauses it, the last picture shown is the one kept for the next window, and it goes on from there, its decoder
+    /// given back meanwhile.
+    #[test]
+    fn a_paused_video_keeps_its_last_picture_gives_its_decoder_back_and_goes_on_from_there() {
+        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        let dir = orbiters_core::paths::stand_ins().join("wallpaper-paused");
+        std::fs::create_dir_all(&dir).unwrap();
+        // Its own file, so that no other test's stills are this one's: a few bytes more at the end, which a player passes over.
+        let mut bytes = std::fs::read(&dusk).unwrap();
+        bytes.extend_from_slice(&[0, 0, 0, 12, b'f', b'r', b'e', b'e', 1, 2, 3, 5]);
+        let own = dir.join("own.mp4");
+        std::fs::write(&own, bytes).unwrap();
+        let name = wallpaper_picture::keep_any(&own).unwrap();
+        let live = LiveVideo::start(&name, CustomLook::default(), Color32::BLACK, 0.0, || {}).unwrap();
+        moving(&live, 1500);
+        assert!(live.is_open() && live.at() > 0.3, "it plays: {}", live.at());
+        live.beat(false);
+        std::thread::sleep(Duration::from_millis(400));
+        let at = live.at();
+        let last = wallpaper_picture::last(&name).expect("its last picture is kept");
+        assert!((last.at - at).abs() < 0.001, "{} for {at}", last.at);
+        std::thread::sleep(CLOSED_AFTER + Duration::from_millis(500));
+        assert!(!live.is_open(), "a paused video's decoder is given back");
+        assert_eq!(live.at(), at);
+        let _ = live.take();
+        moving(&live, 900);
+        assert!(live.is_open() && live.take().is_some(), "it plays again");
+        wallpaper_picture::forget(&name, "");
+        assert!(wallpaper_picture::last(&name).is_none(), "its stills go with it");
+    }
+
+    /// Row 9: slowed down to a quarter, its pictures turn into each other rather than stepping six times a second.
+    #[test]
+    fn slowed_down_its_pictures_turn_into_each_other() {
+        let (a, b) = (image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 100, 200, 255])), image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 100, 0, 255])));
+        assert_eq!(between(&a, &b, 0.5).get_pixel(1, 1).0, [100, 100, 100, 255]);
+        assert_eq!((between(&a, &b, 0.0), between(&a, &b, 1.0)), (a.clone(), b.clone()));
+        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        let name = wallpaper_picture::keep_any(&dusk).unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        let live = LiveVideo::start(&name, CustomLook { speed: 0.25, ..Default::default() }, Color32::BLACK, 0.0, move || {
+            c.fetch_add(1, Ordering::Relaxed);
+        })
+        .unwrap();
+        moving(&live, 700);
+        let (from, before) = (live.at(), count.load(Ordering::Relaxed));
+        moving(&live, 2000);
+        let (shown, went) = (count.load(Ordering::Relaxed) - before, live.at() - from);
+        assert!((0.3..0.7).contains(&went), "a quarter of the video's time: {went}");
+        assert!(shown >= 30, "{shown} pictures in two seconds");
+        live.set_speed(2.0);
+        moving(&live, 300);
+        let from = live.at();
+        moving(&live, 300);
+        assert!(live.at() != from, "changed as it plays");
     }
 }

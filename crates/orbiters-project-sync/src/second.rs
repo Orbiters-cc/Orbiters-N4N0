@@ -820,6 +820,10 @@ fn embedded_choice_preserves_checkout() {
     swap(&mut t, 5);
     assert_eq!(t.n[0].list.locked().len(), 2);
     let embedded = t.pair(0).conflict.clone().unwrap();
+    let waiting = t.n[1].ex.snapshot().unwrap().projects.into_iter().find(|row| row.key == key(&t, 0)).unwrap();
+    assert_eq!(waiting.state, State::Error(Reason::PackageConflict));
+    assert_eq!(waiting.waiting_for.as_ref(), Some(&waiting.key.device));
+    assert!(waiting.paused_by.is_empty());
     t.n[0].ex.command(Command::UseRemote(key(&t, 1)));
     swap(&mut t, 3);
     assert_eq!(t.n[0].b.local[&t.id].path, embedded);

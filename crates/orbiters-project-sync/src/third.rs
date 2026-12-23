@@ -274,6 +274,11 @@ fn t06_take_then_device_removed() {
         }
     }
     assert!(t.n[0].b.pairs.values().all(|p| p.take.is_none()));
+    let row = t.n[0].ex.snapshot().unwrap().projects.into_iter().find(|row| row.key.id == t.id).unwrap();
+    assert_eq!(row.choice_ended, Some(peer(t.n[1].bg.id())));
+    t.n[0].ex.command(Command::Dismiss(row.key));
+    t.n[0].round().unwrap();
+    assert!(!t.n[0].b.choice_ended.contains_key(&t.id));
     assert!(scene(&t.src) == "c works on" || t.n[0].ex.snapshot().unwrap().projects.iter().any(|p| !matches!(p.state, State::Following | State::Available)));
 }
 // 7: one scene saved again and again in a small project
@@ -754,4 +759,23 @@ fn ending_a_restore_choice_cannot_turn_a_later_save_into_a_predecessor() {
     assert_eq!(scene(&t.src), "important");
     assert_eq!(scene(&copy), "later");
     assert!(t.pair(0).conflict.is_some());
+}
+
+#[test]
+fn stop_waiting_for_a_busy_or_changing_source() {
+    let mut t = two(|_| ());
+    let key = Key { device: peer(t.n[0].bg.id()), id: t.id.clone() };
+    for reason in [Reason::Busy, Reason::Changed] {
+        t.n[0].sv.published.locked().local.get_mut(&t.id).unwrap().card.error = Some(reason);
+        t.n[1].ex.command(Command::Get(key.clone()));
+        t.n[1].round().unwrap();
+        let row = t.n[1].ex.snapshot().unwrap().projects.remove(0);
+        assert!(row.requested && row.destination.is_none());
+        assert_eq!(row.state, State::Error(reason));
+        t.n[1].ex.command(Command::Stop(key.clone()));
+        t.n[1].round().unwrap();
+        let row = t.n[1].ex.snapshot().unwrap().projects.remove(0);
+        assert!(!row.requested);
+        assert_eq!(row.state, State::Stopped);
+    }
 }

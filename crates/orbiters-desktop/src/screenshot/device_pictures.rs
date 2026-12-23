@@ -13,7 +13,7 @@ use orbiters_pictures::{hex, Entry, Kind};
 use std::collections::HashSet;
 use std::path::Path;
 
-const NAMES: [&str; 4] = ["gallery-devices", "gallery-devices-grid", "gallery-devices-share", "gallery-devices-videos"];
+const NAMES: [&str; 6] = ["gallery-devices", "gallery-devices-grid", "gallery-devices-share", "gallery-devices-videos", "gallery-devices-open", "gallery-devices-movie"];
 
 fn devices() -> Vec<PictureDevice> {
     vec![
@@ -82,6 +82,7 @@ fn tile(n: u8, holder: u8, name: &str, taken: u64, here: Option<&Path>, kept: bo
             people: vec!["Alex".into(), "Mika".into(), "Robin".into()],
             bytes: 6_100_000,
             dims: Some(dims),
+            duration_s: if n == 12 { 123 } else if name.ends_with(".mp4") { 2 } else { 0 },
             thumb: None,
         },
         holders: vec![[holder; 32]],
@@ -93,6 +94,14 @@ fn tile(n: u8, holder: u8, name: &str, taken: u64, here: Option<&Path>, kept: bo
 /// What each gallery scenario does on frame `f`: this computer's made-up pictures, the other devices' tiles, the layout.
 pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::State, name: &str, f: u32) {
     if !NAMES.contains(&name) {
+        return;
+    }
+    if f == 80 && name == "gallery-devices-open" {
+        gallery.open_key(ctx, &format!("device:{}", hex(&[15; 32])));
+        return;
+    }
+    if f == 80 && name == "gallery-devices-movie" {
+        gallery.open_key(ctx, &format!("device:{}:video", hex(&[16; 32])));
         return;
     }
     // Share to … on a picture of another device, once fetched here: the existing sharing window, where the person chooses.
@@ -128,7 +137,7 @@ pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::St
         tile(14, 3, "VRChat_2026-10-29_19-35-07.006_1920x1080.png", base - 290, None, false, [800, 600]),
         tile(15, 1, "VRChat_2026-10-29_19-33-44.730_1920x1080.png", base - 380, kept_copy.as_deref(), true, [900, 600]),
     ];
-    if name == "gallery-devices-videos" {
+    if matches!(name, "gallery-devices-videos" | "gallery-devices-movie") {
         let path = thumbs_dir.join("sample.mp4");
         let _ = std::fs::write(&path, include_bytes!("../controller/testdata/dusk-320x180-2s.mp4"));
         tiles[0] = tile(16, 1, "View.mp4", base, Some(&path), false, [320, 180]);

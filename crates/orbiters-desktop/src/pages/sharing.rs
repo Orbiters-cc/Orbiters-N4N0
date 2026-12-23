@@ -203,6 +203,7 @@ pub struct Dialog {
     previous: Option<egui::TextureHandle>,
     /// Whether the window has items before and after this one (the gallery's arrows), and which one was asked.
     pub neighbours: (bool, bool),
+    pub(super) device_location: Option<String>,
     pub step: Option<i64>,
     /// A multi-layer picture's layers: which one the window is about, how they are shown ([`super::gallery_layers`]).
     pub layers: super::gallery_layers::LayerView,
@@ -289,6 +290,7 @@ impl Dialog {
             last_picture: None,
             previous: None,
             neighbours: (false, false),
+            device_location: None,
             step: None,
             layers: Default::default(),
             drag_out: false,
@@ -1770,12 +1772,13 @@ impl Dialog {
         let date = super::local_time(&controller::iso(self.entry.taken));
         let full = Txt::new(format!("{kind} · {date}"), 12.5).color(theme::fg_3());
         // "Only on this computer" whole after it: where a language's words leave no room, the date goes without the kind, which the window's title says.
-        let local = widgets::text_size(ui, &Txt::new(tr("Only on this computer"), 12.5).weight(weight::MEDIUM)).x + 28.0;
+        let location = self.device_location.as_deref().unwrap_or_else(|| tr("Only on this computer"));
+        let local = widgets::text_size(ui, &Txt::new(location, 12.5).weight(weight::MEDIUM)).x + 28.0;
         let line = if item.is_none() && widgets::text_size(ui, &full).x + local > max_w { Txt::new(date.clone(), 12.5).color(theme::fg_3()) } else { full };
         let r = widgets::text_truncated(&p, at, Align2::LEFT_CENTER, &line, max_w);
         let x = r.right() + 10.0;
         let (glyph, label, color) = match item {
-            None => (icons::HARD_DRIVE, tr("Only on this computer").to_string(), theme::fg_3()),
+            None => (if self.device_location.is_some() { icons::DESKTOP } else { icons::HARD_DRIVE }, location.to_owned(), theme::fg_3()),
             Some(i) if !mine => {
                 if let Some(from) = &i.from {
                     let ar = Rect::from_center_size(pos2(x + 9.0, at.y), vec2(18.0, 18.0));

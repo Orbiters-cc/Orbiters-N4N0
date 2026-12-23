@@ -723,11 +723,16 @@ impl State {
 
     /// The viewer of a video of this page, as every way to it opens it (its card, its menu, N4N0's ask, the copy just saved, a neighbour).
     fn open_video(&self, ctx: &egui::Context, entry: Entry, edit_open: bool) -> super::video_viewer::VideoViewer {
-        if self.silent_videos {
+        let name = self.devices.video_name(&entry.key);
+        let mut viewer = if self.silent_videos {
             super::video_viewer::VideoViewer::open_silent(ctx, entry, edit_open)
         } else {
             super::video_viewer::VideoViewer::open(ctx, entry, edit_open)
+        };
+        if let Some(name) = name {
+            viewer.device_title(name);
         }
+        viewer
     }
 
     /// Screenshots of real videos: they play without sound from now on (the real player, no output device).
@@ -741,7 +746,12 @@ impl State {
         if e.is_video() {
             self.dialog = None;
             self.video_viewer = Some(if self.fixture {
-                super::video_viewer::VideoViewer::staged(ctx, e, false, orbiters_core::video::FramingGuide::None)
+                let name = self.devices.video_name(&e.key);
+                let mut viewer = super::video_viewer::VideoViewer::staged(ctx, e, false, orbiters_core::video::FramingGuide::None);
+                if let Some(name) = name {
+                    viewer.device_title(name);
+                }
+                viewer
             } else {
                 self.open_video(ctx, e, false)
             });

@@ -623,25 +623,31 @@ fn random() {
     let (seed, count, dev) = (get("RT_SEED", "1").parse::<u64>().unwrap(), get("RT_N", "1").parse::<u64>().unwrap(), get("RT_DEV", "3").parse().unwrap());
     let (serial, hard) = (get("RT_MODE", "serial") == "serial", get("RT_HARD", "0") == "1");
     let out = std::env::temp_dir();
-    let jobs = get("RT_JOBS", "1").parse::<u64>().unwrap().max(1);
+    let jobs = get("RT_JOBS", "1").parse::<u64>().unwrap().clamp(1, 8);
+    let queue: Mutex<Vec<u64>> = Mutex::new(if let Ok(seeds) = std::env::var("RT_SEEDS") {
+        seeds.split(',').map(|s| s.parse().unwrap()).collect()
+    } else {
+        (seed..seed + count).rev().collect()
+    });
+    let count = queue.locked().len();
     let failed = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for worker in 0..jobs {
+        for _ in 0..jobs {
+            let queue = &queue;
             let out = &out;
             let failed = &failed;
-            scope.spawn(move || {
-                for s in (seed + worker..seed + count).step_by(jobs as usize) {
-                    let (dev, serial) = if dev == 0 { (2 + (s % 3) as usize, s % 2 == 0) } else { (dev, serial) };
-                    assert!(size::free_space(&out).unwrap() > 8 << 30);
-                    println!("starting seed {s} devices {dev}");
-                    let at = Instant::now();
-                    match run(s, dev, serial, hard) {
-                        Ok(l) => println!("seed {s} ok {l} {:.1?}", at.elapsed()),
-                        Err(e) => {
-                            failed.fetch_add(1, SeqCst);
-                            println!("seed {s} FAIL {} {:.1?}", e.lines().take(3).collect::<Vec<_>>().join(" | "), at.elapsed());
-                            println!("{e}")
-                        }
+            scope.spawn(move || loop {
+                let Some(s) = queue.locked().pop() else { break };
+                let (dev, serial) = if dev == 0 { (2 + (s % 3) as usize, s % 2 == 0) } else { (dev, serial) };
+                assert!(size::free_space(&out).unwrap() > 8 << 30);
+                println!("starting seed {s} devices {dev}");
+                let at = Instant::now();
+                match run(s, dev, serial, hard) {
+                    Ok(l) => println!("seed {s} ok {l} {:.1?}", at.elapsed()),
+                    Err(e) => {
+                        failed.fetch_add(1, SeqCst);
+                        println!("seed {s} FAIL {} {:.1?}", e.lines().take(3).collect::<Vec<_>>().join(" | "), at.elapsed());
+                        println!("{e}")
                     }
                 }
             });

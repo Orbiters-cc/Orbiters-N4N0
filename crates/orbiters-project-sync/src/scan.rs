@@ -52,9 +52,9 @@ impl Source {
     }
 }
 static EDITORS: Mutex<Option<Vec<orbiters_projects::editor::Editor>>> = Mutex::new(None);
-pub fn sample() {
+pub fn sample(worker: bool) {
     let mut list = EDITORS.locked();
-    if !cfg!(test) || list.is_none() {
+    if worker || !cfg!(test) || list.is_none() {
         *list = Some(orbiters_projects::editor::sync_editors());
     }
 }

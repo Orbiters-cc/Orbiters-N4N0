@@ -194,10 +194,10 @@ impl Service {
         }
         // Advertise the actual post-restore state and prime the new file identities.
         scan::closed(path)?;
-        drop(guard);
         let mut sources = if let Some(p) = prepared {
             scan::applied(path, p.cache, p.entries, &p.diff, &|| !self.active())?
         } else {
+            drop(guard);
             let cache = self.store.sources(folder).unwrap_or_default();
             scan::read(path, Some(&cache), &|| !self.active())?
         };
@@ -411,6 +411,7 @@ impl Service {
             let work = |e: &Entry| e.file.rel.starts_with("Assets/") || e.file.rel.starts_with("ProjectSettings/");
             let files = cache.iter().filter(|s| !s.entry.dir).count();
             let mine = cache.iter().filter(|s| !s.entry.dir && work(&s.entry)).count();
+            let packages = cache.iter().filter(|s| !s.entry.dir && s.entry.file.rel.starts_with("Packages/")).count();
             let mut delta = b.changes.get(&card.id).cloned().unwrap_or_default();
             let mut removed = 0;
             let mut replaced = 0;
@@ -419,6 +420,7 @@ impl Service {
                 if e.dir {
                     continue;
                 }
+                delta.packages += usize::from(e.file.rel.starts_with("Packages/"));
                 if entries.binary_search_by(|v| v.file.rel.cmp(&e.file.rel)).is_ok() {
                     replaced += 1;
                     delta.work_replaced += usize::from(work(e));
@@ -434,7 +436,11 @@ impl Service {
             let replaced = delta.replaced;
             if pair.approved == Some((here, card.revision)) {
                 delta = Changes::default();
-            } else if removed > 200 || large(removed + replaced, files) || large(delta.work_removed + delta.work_replaced, mine) {
+            } else if removed > 200
+                || large(removed + replaced, files)
+                || large(delta.work_removed + delta.work_replaced, mine)
+                || large(delta.packages, packages)
+            {
                 pair.confirm = Some(State::Confirm { revision: card.revision, files: files as u32, removed: removed as u32, replaced: replaced as u32 });
                 return Ok(());
             }
@@ -507,7 +513,9 @@ impl Service {
             required.file(entry.file.size.saturating_sub(credit));
         }
         let free = (self.host.room)(parent);
-        b.pairs.entry(tag.clone()).or_default().required = free.as_ref().map(|r| required.room(r.unit));
+        let pair = b.pairs.entry(tag.clone()).or_default();
+        pair.required = free.as_ref().map(|r| required.room(r.unit));
+        pair.free = free.as_ref().map(|r| r.free);
         room(&required, free)?;
         let part = if let Some(part) = partial {
             part
@@ -666,7 +674,7 @@ impl Service {
             Job::plan(key.clone(), dest, &part, conflict, false)?
         };
         for (portable, local, hash) in localized {
-            job.use_local(&portable, local, hash)?;
+            job.use_local(&portable, local, hash).inspect_err(|_| job.discard_unused())?;
         }
         job.changes = changes;
         job.version = if conflict { Some(card.version.clone()) } else { Some(b.pairs[&tag].resolve.clone().unwrap_or_else(|| card.version.clone())) };
@@ -681,6 +689,7 @@ impl Service {
             None
         };
         if stop() {
+            job.discard_unused();
             return Err(Reason::Paused);
         }
         if local.is_none() {

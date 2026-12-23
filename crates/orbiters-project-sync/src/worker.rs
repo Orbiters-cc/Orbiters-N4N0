@@ -10,10 +10,12 @@ pub(crate) struct Service {
     pub store: Store,
     pub published: Mutex<Book>,
     pub ready: AtomicBool,
+    loaded: AtomicBool,
     #[cfg(test)]
     pub served: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub staged: std::sync::atomic::AtomicU64,
+    receiving: Mutex<HashSet<String>>,
     pub receipts: Mutex<()>,
     pub received: Mutex<HashSet<String>>,
     pub serving: Mutex<BTreeMap<String, (Id, usize)>>,
@@ -44,14 +46,14 @@ impl Exchange {
     /// the package lock directly.
     pub fn may_update_packages(&self, path: &Path) -> bool {
         let Some(s) = self.service() else { return true };
-        if !s.ready.load(Ordering::Acquire) {
-            return false;
+        if !s.ready.load(Ordering::Acquire) && !s.loaded.load(Ordering::Acquire) {
+            return s.roster.locked().is_empty();
         }
         let Some(bg) = s.bg.upgrade() else { return false };
         let me = peer(bg.id());
         let b = s.published.locked();
         let Some((id, f)) = b.local.iter().find(|(_, f)| f.path == path && f.registered) else { return true };
-        if b.pending.contains_key(id) || f.card.error.is_some() {
+        if s.receiving.locked().contains(id) || b.pending.contains_key(id) || f.card.error.is_some() {
             return false;
         }
         let peers = s.roster.locked().clone();
@@ -108,6 +110,7 @@ impl Exchange {
             store: Store::new(&host),
             bg: Arc::downgrade(bg),
             host,
+            receiving: Mutex::default(),
             receipts: Mutex::default(),
             received: Mutex::default(),
             serving: Mutex::default(),
@@ -119,6 +122,7 @@ impl Exchange {
             view: Mutex::default(),
             published: Mutex::default(),
             ready: AtomicBool::new(false),
+            loaded: AtomicBool::new(false),
             #[cfg(test)]
             served: Default::default(),
             #[cfg(test)]
@@ -180,7 +184,8 @@ impl Service {
             }
         }
         let me = self.bg.upgrade().map(|bg| peer(bg.id())).unwrap_or_default();
-        let unit = (self.host.room)(&self.host.destination).map(|r| r.unit);
+        let available = if error == Some(Reason::Paused) { None } else { (self.host.room)(&self.host.destination) };
+        let unit = available.as_ref().map(|r| r.unit);
         for (id, f) in &b.local {
             if let Some(winner) = v.holders[id]
                 .iter()
@@ -230,7 +235,7 @@ impl Service {
                     cover_jpeg: c.cover.clone(),
                     online,
                     excluded: c.excluded,
-                    following: p.common.is_some() && !p.stopped && !c.stopped && p.conflict.is_none(),
+                    following: matches!(state, State::Following),
                     state,
                     destination: v.local.get(&c.id).cloned(),
                     matching: b.matches(c),
@@ -241,6 +246,7 @@ impl Service {
                         p.issue.map(|_| me.clone())
                     },
                     files: c.files,
+                    free_bytes: p.free.or_else(|| available.as_ref().map(|r| r.free)),
                     required_bytes: p
                         .required
                         .or_else(|| unit.and_then(|u| c.allocation.get(u.div_ceil(512).next_power_of_two().trailing_zeros().min(12) as usize).copied())),
@@ -406,9 +412,8 @@ impl Service {
                         // A rollback may have saved an editor's new file beside
                         // the old one. Carry only these additions through retry.
                         let mut saved_only = false;
-                        if let Some((_, pair)) =
-                            b.pairs.iter_mut().find(|(t, p)| t.ends_with(&id) && p.recovery_error == Some(Reason::SavedBeside) && p.saved.is_empty())
-                        {
+                        if let Some((_, pair)) = b.pairs.iter_mut().find(|(t, p)| t.ends_with(&id) && p.saved_pending) {
+                            pair.saved_pending = false;
                             let fresh: Vec<_> = set.iter().filter(|s| cache.binary_search_by(|v| v.entry.file.rel.cmp(&s.entry.file.rel)).is_err()).collect();
                             if !fresh.is_empty()
                                 && fresh.iter().all(|s| !s.entry.dir && s.entry.file.rel.contains(" (saved "))
@@ -499,7 +504,7 @@ impl Service {
                     {
                         b.local.remove(&k.id);
                         let backups = std::mem::take(&mut p.backups);
-                        *p = Pair { backups, ..Default::default() };
+                        *p = Pair { backups, partial: p.partial.take(), ..Default::default() };
                     }
                     if let Some(path) = p.restore.clone() {
                         if let Err(e) = self.register(b, k, &path) {
@@ -521,6 +526,9 @@ impl Service {
                     }
                 }
                 Command::Stop(_) | Command::Follow(_, false) => {
+                    p.take = None;
+                    p.resolve = None;
+                    p.reconnect = None;
                     p.approved = None;
                     p.confirm = None;
                     p.stopped_for_loss = false;
@@ -598,6 +606,7 @@ impl Service {
                         b.generation = b.generation.wrapping_add(1);
                     } else if remote {
                         let p = b.pairs.get_mut(&k.tag()).unwrap();
+                        p.resolving_base = Some(b.local[&k.id].card.revision);
                         p.take = Some(c.version.clone());
                         p.resolve = Some(version);
                     } else {
@@ -677,7 +686,7 @@ impl Service {
             pair.destination = Some(f.path.clone());
             let current = &f.card.version;
             let me = peer(self.bg.upgrade().ok_or(Reason::Offline)?.id());
-            let take = pair.take.as_ref() == Some(&c.version);
+            let take = pair.take.as_ref() == Some(&c.version) && pair.resolving_base.is_none_or(|rev| rev == here);
             let high = b.highest.entry(c.id.clone()).or_default();
             *high = (*high).max(current.at(&me));
             if !take && c.version.at(&me) > *high && here != c.revision {
@@ -741,7 +750,10 @@ impl Service {
             if !conflict {
                 pair.common = Some(here);
             }
-            return self.receive(ex, b, to, c, conflict);
+            self.receiving.locked().insert(c.id.clone());
+            let result = self.receive(ex, b, to, c, conflict);
+            self.receiving.locked().remove(&c.id);
+            return result;
         }
         if let Some(path) = pair.reconnect.clone() {
             if !b.matches(c).contains(&path) {
@@ -785,7 +797,7 @@ impl Service {
         Ok(())
     }
     pub(crate) fn round(&self, ex: &Exchange, b: &mut Book, scan: bool) -> Result<()> {
-        scan::sample();
+        scan::sample(self.worker.locked().is_some());
         if b.journal.is_some() || !b.pending.is_empty() {
             self.store.save(b)?;
             let _ = self.store.recover_pending();
@@ -903,6 +915,7 @@ impl Service {
                             .or_else(|| Some(if e == Reason::Name { c.name.clone() } else { "Packages/manifest.json".into() }));
                     }
                     if e == Reason::SavedBeside {
+                        p.saved_pending = true;
                         p.recovery_error = Some(e);
                     }
                     p.issue = Some(e);
@@ -923,6 +936,8 @@ impl Service {
         let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.host.data.join("worker.lock"))?;
         lock.lock()?;
         let mut b = self.store.load()?;
+        *self.published.locked() = b.clone();
+        self.loaded.store(true, Ordering::Release);
         self.show(&b, None);
         let mut last = None;
         while !self.stop.load(Ordering::Acquire) && self.bg.strong_count() > 0 {

@@ -45,7 +45,7 @@ impl Card {
             && self.unity.len() <= 80
             && self.cover.len() <= 16384
             && self.item.as_ref().is_none_or(|s| s.len() <= 512)
-            && self.allocation.len() <= 13
+            && (self.allocation.is_empty() || self.allocation.len() == 13 && self.allocation.iter().all(|n| *n <= 3 * MAX_BYTES))
             && (self.error.is_some() || self.files <= self.count)
             && self.holders.len() <= 256
             && self.holders.iter().all(|id| URL_SAFE_NO_PAD.decode(id).is_ok_and(|v| v.len() == 32))
@@ -88,7 +88,13 @@ pub struct Pair {
     #[serde(default)]
     pub required: Option<u64>,
     #[serde(default)]
+    pub free: Option<u64>,
+    #[serde(default)]
+    pub resolving_base: Option<Id>,
+    #[serde(default)]
     pub saved: Vec<String>,
+    #[serde(default)]
+    pub saved_pending: bool,
     #[serde(default)]
     pub reconnect: Option<PathBuf>,
     #[serde(default)]
@@ -151,6 +157,8 @@ pub struct Changes {
     pub replaced: usize,
     pub work_removed: usize,
     pub work_replaced: usize,
+    #[serde(default)]
+    pub packages: usize,
 }
 impl Key {
     pub(crate) fn tag(&self) -> String {
@@ -451,9 +459,8 @@ impl Store {
             b.pending.insert(id.clone(), job.clone());
             if job.old.is_some() && job.untouched() {
                 b.pending.remove(&id);
-                if let Some(old) = &job.old {
-                    let _ = journal::discard(&old.path, old.identity);
-                }
+                self.save(&b)?;
+                job.discard_unused();
                 continue;
             }
             let result = job.apply(
@@ -476,10 +483,13 @@ impl Store {
                     let pair = b.pairs.entry(job.key.tag()).or_default();
                     pair.issue = Some(e);
                     if e == Reason::SavedBeside {
+                        pair.saved_pending = true;
                         pair.recovery_error = Some(e);
                     }
                     if job.untouched() {
                         b.pending.remove(&id);
+                        self.save(&b)?;
+                        job.discard_unused();
                     }
                 }
             }

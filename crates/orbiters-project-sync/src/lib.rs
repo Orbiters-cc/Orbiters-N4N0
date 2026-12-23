@@ -124,6 +124,7 @@ pub struct Project {
     pub error_device: Option<String>,
     pub files: u32,
     pub required_bytes: Option<u64>,
+    pub free_bytes: Option<u64>,
     pub conflict: Option<PathBuf>,
     pub conflict_reason: Option<Reason>,
     pub can_bring_back: bool,

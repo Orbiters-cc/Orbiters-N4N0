@@ -485,13 +485,15 @@ fn q05b_restored_computer_while_unity_is_open_on_the_other() {
     t.n[0].b = old;
     t.n[0].round().unwrap(); // the restored computer notices
     assert!(t.pair(0).restored);
+    let version = t.n[0].b.local[&t.id].card.version.clone();
     let unity = orbiters_projects::storage::project_lock(&copy).unwrap();
     for i in 0..8 {
         fs::write(t.src.join("Assets/other"), format!("save {i}")).unwrap();
         swap(&mut t, 1);
     }
     drop(unity);
-
+    assert_eq!(version, t.n[0].b.local[&t.id].card.version);
+    assert!(t.n[1].b.remote[&peer(t.n[0].bg.id())].iter().any(|card| card.id == t.id && card.restored));
     swap(&mut t, 2);
 
     assert_eq!(scene(&copy), "week of work 4");
@@ -859,4 +861,48 @@ fn rescue_after_project_went_away() {
     let rescued = t.pair(1).recovered.as_ref().unwrap();
     assert_eq!(scene(&rescued.join("Previous")), "hello");
     assert_eq!(scene(&rescued.join("Incoming")), "next");
+}
+
+#[test]
+fn replacing_after_the_last_move_is_not_an_undo() {
+    let mut t = two(|_| ());
+    let copy = t.get();
+    set(&t.src, "sent");
+    t.n[0].round().unwrap();
+    journal::KILL.set(2);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.n[1].round())).is_err());
+    let path = copy.join("Assets/scene");
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "later save").unwrap();
+    t.n[1].sv.store.recover_pending().unwrap();
+    t.n[1].b = t.n[1].sv.store.load().unwrap();
+    assert_eq!(scene(&copy), "later save");
+    assert_eq!(scene(&t.pair(1).backups.last().unwrap().path), "hello");
+    swap(&mut t, 3);
+    assert_eq!(scene(&t.src), "later save");
+}
+
+#[test]
+fn equal_package_documents_keep_each_spelling() {
+    let mut t = two(packages);
+    let copy = t.get();
+    let mut originals = Vec::new();
+    for path in ["Packages/vpm-manifest.json", "Packages/manifest.json"] {
+        let local = copy.join(path);
+        let original = fs::read(t.src.join(path)).unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        let formatted = serde_json::to_string_pretty(&value).unwrap().replace('\n', "\r\n");
+        fs::write(&local, &formatted).unwrap();
+        originals.push((path, original, formatted));
+    }
+    swap(&mut t, 3);
+    set(&t.src, "changed");
+    swap(&mut t, 2);
+    for (path, original, formatted) in originals {
+        assert_eq!(fs::read(t.src.join(path)).unwrap(), original);
+        assert_eq!(fs::read_to_string(copy.join(path)).unwrap(), formatted);
+    }
+    assert_eq!(t.pair(1).backups.len(), 1);
+    assert_eq!(t.pair(1).backups[0].bytes, 5);
+    assert!(t.pair(0).backups.is_empty());
 }

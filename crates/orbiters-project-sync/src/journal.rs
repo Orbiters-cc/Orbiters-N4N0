@@ -335,6 +335,14 @@ impl Job {
         Ok(dest)
     }
 
+    pub fn discard_unused(&self) {
+        if let Some(old) = &self.old {
+            if old.empty_except_generated(&old.path) {
+                let _ = discard(&old.path, old.identity);
+            }
+        }
+    }
+
     pub fn untouched(&self) -> bool {
         self.old.as_ref().is_some_and(|old| owned::is_same(&old.path, old.identity) && old.empty_except_generated(&old.path))
             && owned::is_same(&self.dest, self.root)
@@ -524,6 +532,8 @@ impl Job {
             }
             p.saved.clear();
             p.required = None;
+            p.free = None;
+            p.resolving_base = None;
             p.approved = None;
             p.confirm = None;
             p.common = Some(self.revision);

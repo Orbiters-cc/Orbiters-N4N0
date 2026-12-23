@@ -25,3 +25,22 @@ pub fn keeps(project: &Path, shown: bool) -> bool {
     let Some(choices) = crate::own::read::<serde_json::Value>(&path) else { return false };
     choices["projects"].get(crate::discovery::key(project)).and_then(|v| v.as_bool()).unwrap_or_else(|| shown && choices["all"].as_bool() == Some(true))
 }
+
+/// The automatic keeper election never decides whether a manual plan may
+/// run. Wait for a competing scan using the package request's own deadline.
+pub(crate) async fn for_change(project: &Path, request: &crate::starting::Request) -> anyhow::Result<File> {
+    loop {
+        request.go_on(crate::starting::Waiting::ForUnity)?;
+        match acquire(project) {
+            Ok(held) => return Ok(held),
+            Err(e)
+                if std::time::Instant::now() < request.deadline
+                    && (matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::AlreadyExists)
+                        || cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))) =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}

@@ -65,6 +65,8 @@ pub struct Pair {
     pub conflict: Option<PathBuf>,
     pub package_conflict: Option<String>,
     pub issue: Option<Reason>,
+    #[serde(default)]
+    pub item: Option<String>,
     pub destination: Option<PathBuf>,
     pub restore: Option<PathBuf>,
     pub partial: Option<Partial>,

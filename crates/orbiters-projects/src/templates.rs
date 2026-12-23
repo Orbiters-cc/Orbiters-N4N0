@@ -610,9 +610,13 @@ pub fn duplication_bytes(source: &Path, keep: Keep) -> anyhow::Result<u64> {
 /// The Unity packages of `project` that only its Library holds (PROJECTS-22): those `Packages/packages-lock.json` takes
 /// from Git or from a registry other than Unity's, and that are not in `Packages/` itself. A copy made without Library
 /// has them only after Unity downloads them again from their source, so it is not "ready" while that is unsure.
+pub fn without_bom(bytes:&[u8])->&[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
 pub fn packages_only_in_library(project: &Path) -> Vec<String> {
     let Ok(bytes) = std::fs::read(project.join("Packages/packages-lock.json")) else { return vec![] };
-    let Ok(lock) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return vec![] };
+    let Ok(lock) = serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)) else { return vec![] };
     let mut names: Vec<String> = lock["dependencies"]
         .as_object()
         .into_iter()
@@ -643,7 +647,7 @@ pub fn installed_dependencies_complete(project: &Path) -> anyhow::Result<bool> {
 /// [`installed_dependencies_complete`] of the project whose files `read` gives.
 pub(crate) fn dependencies_complete(read: impl Fn(&str) -> anyhow::Result<Option<Vec<u8>>>) -> anyhow::Result<bool> {
     let Some(manifest) = read("Packages/vpm-manifest.json")? else { return Ok(true) };
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest)?;
+    let manifest: serde_json::Value = serde_json::from_slice(without_bom(&manifest))?;
     let locked = manifest["locked"].as_object();
     if let Some(dependencies) = manifest["dependencies"].as_object() {
         if dependencies.keys().any(|name| !locked.is_some_and(|l| l.contains_key(name))) { return Ok(false); }
@@ -651,7 +655,7 @@ pub(crate) fn dependencies_complete(read: impl Fn(&str) -> anyhow::Result<Option
     for (name, package) in locked.into_iter().flatten() {
         anyhow::ensure!(!name.contains(['/', '\\']) && name != "..", "{}", tr!("Invalid package name: {name}", name = name));
         let Ok(Some(bytes)) = read(&format!("Packages/{name}/package.json")) else { return Ok(false) };
-        let installed: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let installed: serde_json::Value = serde_json::from_slice(without_bom(&bytes))?;
         if installed["name"].as_str() != Some(name) || installed["version"] != package["version"] { return Ok(false); }
     }
     Ok(true)

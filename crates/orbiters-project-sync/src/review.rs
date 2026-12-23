@@ -394,6 +394,14 @@ fn r12_git_package_and_unitys_lock() {
         t.n[0].round().unwrap();
     }
     assert!(t.n[1].b.local[&t.id].card.error.is_none());
+    set(&copy, "after opening");
+    let path = copy.join("Packages/packages-lock.json");
+    let mut lock: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    lock["testRound"] = 2.into();
+    fs::write(&path, serde_json::to_vec(&lock).unwrap()).unwrap();
+    t.n[1].round().unwrap();
+    t.n[0].round().unwrap();
+    assert_eq!(scene(&t.src), "after opening");
     assert!(fs::read_to_string(t.src.join("Packages/packages-lock.json")).unwrap().contains("abc123"));
 }
 #[test]

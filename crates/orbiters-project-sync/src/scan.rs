@@ -224,7 +224,7 @@ pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: 
         if stop() {
             return Err(Reason::Paused);
         }
-        let r = rel(p)?;
+        let r = rel(p).inspect_err(|_| *item = Some(p.to_string_lossy().into_owned()))?;
         if !name(&r) {
             *item = Some(r);
             return Err(Reason::Name);

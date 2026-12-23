@@ -32,9 +32,9 @@ pub fn room(need: &size::Need, free: Option<size::Room>) -> Result<()> {
 /// arbitrary folders via a file: URI. Only already materialized packages qualify.
 #[cfg(test)]
 pub(crate) fn audit(stage: &Path) -> Result<()> {
-    audit_files(stage, &[])
+    audit_files(stage, &[], &mut None)
 }
-fn audit_files(stage: &Path, entries: &[Entry]) -> Result<()> {
+fn audit_files(stage: &Path, entries: &[Entry], item: &mut Option<String>) -> Result<()> {
     let packages = stage.join("Packages");
     if !packages.exists() {
         return Ok(());
@@ -52,9 +52,11 @@ fn audit_files(stage: &Path, entries: &[Entry]) -> Result<()> {
         if file.metadata()?.len() > 16 << 20 || fsx::is_link(&file) {
             return Err(Reason::Invalid);
         }
-        let v: serde_json::Value = serde_json::from_slice(&fs::read(&file)?).map_err(|_| Reason::Package)?;
+        *item = file.strip_prefix(stage).ok().map(|p| p.to_string_lossy().into_owned());
+        let v: serde_json::Value = serde_json::from_slice(templates::without_bom(&fs::read(&file)?)).map_err(|_| Reason::Package)?;
         for section in ["dependencies", "locked", "vpmDependencies"] {
             for (name, dep) in v[section].as_object().into_iter().flatten() {
+                *item = Some(name.clone());
                 if !scan::name(name) || name.contains('/') {
                     return Err(Reason::Package);
                 }
@@ -82,6 +84,7 @@ fn audit_files(stage: &Path, entries: &[Entry]) -> Result<()> {
             }
         }
     }
+    *item = None;
     Ok(())
 }
 fn attributes(path: &Path, e: &Entry) -> Result<()> {
@@ -318,7 +321,7 @@ impl Service {
                 finish_file(&path, entry)?;
             }
             if !files_only {
-                audit_files(&stage, &entries)?;
+                audit_files(&stage, &entries, &mut None)?;
             }
             flush_tree(&stage, &entries.iter().collect::<Vec<_>>())?;
             if current {
@@ -341,7 +344,7 @@ impl Service {
         let stop = || !ex.valid(Some(to)) || self.cancelled(&key);
         let local = b.local.get(&card.id).cloned();
         let cache = local.as_ref().map(|l| self.store.sources(l)).transpose()?.unwrap_or_default();
-        let rules = local::Rules::from(&cache)?;
+        let rules = local::Rules::from(local.as_ref().map(|f| f.path.as_path()), &cache)?;
         let bytes = card.bytes.ok_or(Reason::SizeUnknown)?;
         let mut entries = Vec::new();
         let mut budget = 128usize << 20;
@@ -367,7 +370,8 @@ impl Service {
             if page.len() != (card.count as usize - entries.len()).min(PAGE) {
                 return Err(Reason::Invalid);
             }
-            if page.iter().any(|entry| !scan::name(&entry.file.rel)) {
+            if let Some(bad) = page.iter().find(|entry| !scan::name(&entry.file.rel)) {
+                b.pairs.entry(tag.clone()).or_default().item = Some(bad.file.rel.chars().take(260).collect());
                 return Err(Reason::Name);
             }
             entries.extend(page);
@@ -399,12 +403,13 @@ impl Service {
         if !templates::shared_place(&dest) || parent.ancestors().any(fsx::is_link) {
             return Err(Reason::Link);
         }
-        let need = scan::validate(entries.iter(), Some(&dest))?;
         // Both the staged copy and a retained version must be addressable.
         let staging_name = parent.join(format!(".orbiters-{}", fresh()));
-        if entries.iter().any(|e| staging_name.join(&e.file.rel).to_string_lossy().encode_utf16().count() >= 260) {
+        if let Some(bad) = entries.iter().find(|e| [&staging_name, &dest].iter().any(|p| p.join(&e.file.rel).to_string_lossy().encode_utf16().count() >= 260)) {
+            b.pairs.entry(tag.clone()).or_default().item = Some(bad.file.rel.clone());
             return Err(Reason::Name);
         }
+        let need = scan::validate(entries.iter(), None)?;
         if need.bytes != bytes {
             return Err(Reason::Invalid);
         }
@@ -560,7 +565,7 @@ impl Service {
                 progress(n as u64);
             }
         }
-        audit_files(stage, &entries)?;
+        audit_files(stage, &entries, &mut b.pairs.get_mut(&tag).unwrap().item)?;
         self.store.keep(card.revision, &entries)?;
         let mut localized = Vec::new();
         for &i in &selected {

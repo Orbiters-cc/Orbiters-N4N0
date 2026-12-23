@@ -163,7 +163,7 @@ impl Service {
                     recovered: p.recovered,
                     retained_files_only: p.retained_files_only,
                     recovery_error: p.recovery_error,
-                    item: p.package_conflict.or_else(|| c.item.clone()),
+                    item: p.package_conflict.or(p.item).or_else(|| c.item.clone()).or_else(|| b.local.get(&c.id).and_then(|f| f.card.item.clone())),
                 });
             }
         }
@@ -427,6 +427,7 @@ impl Service {
             return Err(e);
         }
         pair.issue = None;
+        pair.item = None;
         if let Some(f) = local {
             if !f.registered {
                 pair.stopped = true;
@@ -558,6 +559,13 @@ impl Service {
                     if p.issue != Some(e) && !matches!(e, Reason::Missing | Reason::UnityOpen | Reason::Paused | Reason::Offline) {
                         orbiters_core::log_warn!("devices: project copy paused ({cause})", cause = e);
                         // i18n: not shown (diagnostic)
+                    }
+                    if matches!(e, Reason::Name | Reason::Package) && p.item.is_none() {
+                        p.item = c
+                            .item
+                            .clone()
+                            .or_else(|| b.local.get(&c.id).and_then(|f| f.card.item.clone()))
+                            .or_else(|| Some(if e == Reason::Name { c.name.clone() } else { "Packages/manifest.json".into() }));
                     }
                     p.issue = Some(e);
                 }

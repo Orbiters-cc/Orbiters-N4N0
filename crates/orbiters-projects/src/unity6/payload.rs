@@ -296,6 +296,9 @@ pub fn scan(original: &Path, how: Making, cancel: &AtomicBool) -> anyhow::Result
             installed(&mut scan, original)?;
         }
     }
+    if how.sharing.is_some() && scan.out.problems.is_empty() {
+        portable_lock(&mut scan)?;
+    }
     if let (Some(unity), false) = (how.unity, scan.out.items.contains_key(Path::new(VERSION_FILE))) {
         scan.out.items.entry(PathBuf::from("ProjectSettings")).or_insert(Item::Dir); // i18n: not shown (a folder's name)
         scan.out.items.insert(PathBuf::from(VERSION_FILE), Item::Made(format!("m_EditorVersion: {unity}\n").into_bytes()));
@@ -338,7 +341,7 @@ fn installed(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     if names.is_empty() {
         return Ok(());
     }
-    let lock = scan.read(Path::new("Packages/packages-lock.json"))?.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let lock = scan.read(Path::new("Packages/packages-lock.json"))?.and_then(|b| serde_json::from_slice(crate::templates::without_bom(&b)).ok()).unwrap_or_default();
     for name in names {
         let target = PathBuf::from("Packages").join(&name);
         // (The Library may be a link to another disk: it is opened as what it is.)
@@ -397,7 +400,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     if scan.how.strict {
         for lock in ["Packages/packages-lock.json", VPM_MANIFEST] {
             if let Some(bytes) = scan.read(Path::new(lock))? {
-                match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                match serde_json::from_slice::<serde_json::Value>(crate::templates::without_bom(&bytes)) {
                     Ok(v) if v.is_object() => {}
                     _ => scan.out.problems.push(lock.to_string()),
                 }
@@ -406,7 +409,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     }
     let Some(bytes) = scan.read(Path::new(MANIFEST))? else { return Ok(()) };
     let unreadable = || tr!("{path} cannot be read: {error}", path = MANIFEST, error = tr("it is not a package list"));
-    let mut manifest: serde_json::Value = match serde_json::from_slice(&bytes) {
+    let mut manifest: serde_json::Value = match serde_json::from_slice(crate::templates::without_bom(&bytes)) {
         Ok(v @ serde_json::Value::Object(_)) => v,
         _ => {
             scan.fault(MANIFEST, unreadable);
@@ -428,10 +431,14 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     if scan.how.sharing.is_some() {
         for at in ["Packages/packages-lock.json", VPM_MANIFEST] {
             let Some(bytes) = scan.read(Path::new(at))? else { continue };
-            let Ok(lock) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+            let Ok(lock) = serde_json::from_slice::<serde_json::Value>(crate::templates::without_bom(&bytes)) else { continue };
             for section in ["dependencies", "locked"] {
                 for (name, value) in lock[section].as_object().into_iter().flatten() {
                     let Some(uri) = value.as_str().or_else(|| value["version"].as_str()).filter(|s| s.starts_with("file:")) else { continue };
+                    if value["source"] == "embedded" && uri.strip_prefix("file:")==Some(name.as_str())
+                        && !name.contains(['/', '\\', ':']) && names(scan, &Path::new("Packages").join(name), name) {
+                        continue;
+                    }
                     if let Some(known) = dependencies.get(name) {
                         if known.as_str() != Some(uri) {
                             let resolve = |s: &str| s.strip_prefix("file:").and_then(|p| original.join("Packages").join(p).canonicalize().ok());
@@ -571,7 +578,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
         if scan.how.sharing.is_some() {
             for at in [Path::new("Packages/packages-lock.json"), Path::new(VPM_MANIFEST)] {
                 let Some(bytes) = scan.read(at)? else { continue };
-                let mut lock: serde_json::Value = serde_json::from_slice(&bytes)?;
+                let mut lock: serde_json::Value = serde_json::from_slice(crate::templates::without_bom(&bytes))?;
                 let mut edited = false;
                 for name in &scan.out.localized {
                     for section in ["dependencies", "locked"] {
@@ -605,7 +612,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
 /// Whether the folder at `at` of the copy says it is the package `name`.
 fn names(scan: &Scan, at: &Path, name: &str) -> bool {
     let package = scan.read(&at.join("package.json")).ok().flatten();
-    package.and_then(|p| serde_json::from_slice::<serde_json::Value>(&p).ok()).is_some_and(|p| p["name"].as_str() == Some(name))
+    package.and_then(|p| serde_json::from_slice::<serde_json::Value>(crate::templates::without_bom(&p)).ok()).is_some_and(|p| p["name"].as_str() == Some(name))
 }
 
 /// Whether the package at `at` of the copy is one Unity takes as `name`: its `package.json` an object that says that name and
@@ -616,7 +623,7 @@ fn package_whole(scan: &Scan, at: &Path, name: &str) -> anyhow::Result<bool> {
         Some(Item::File(o)) => archive_manifest(scan.out.open(o)?),
         _ => None,
     };
-    let package = manifest.and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok());
+    let package = manifest.and_then(|m| serde_json::from_slice::<serde_json::Value>(crate::templates::without_bom(&m)).ok());
     let Some(serde_json::Value::Object(package)) = package else { return Ok(false) };
     let version = package.get("version").and_then(|v| v.as_str()).is_some_and(|v| v.parse::<vrc_get_vpm::version::Version>().is_ok());
     let dependencies = match package.get("dependencies") {
@@ -966,3 +973,27 @@ pub fn content_of(project: &Path, cancel: &AtomicBool) -> anyhow::Result<Content
 
 #[cfg(test)]
 mod tests;
+
+/// Unity writes an embedded entry after opening a copy with the package
+/// already installed. Use that representation on the wire and retain the
+/// complete original Git or registry record in the local sealed cache.
+fn portable_lock(scan: &mut Scan) -> anyhow::Result<()> {
+    let path=Path::new("Packages/packages-lock.json");
+    let Some(bytes)=scan.read(path)? else {return Ok(())};
+    let mut lock:serde_json::Value=serde_json::from_slice(crate::templates::without_bom(&bytes))?;
+    let mut changed=false;
+    for (name,dep) in lock["dependencies"].as_object_mut().into_iter().flatten() {
+        if !matches!(dep["source"].as_str(),Some("git"|"registry"|"embedded")) {continue;}
+        let folder=Path::new("Packages").join(name);
+        if !scan.out.items.contains_key(&folder) {continue}
+        if name.contains(['/', '\\', ':']) || !names(scan,&folder,name) {
+            scan.out.problems.push(name.clone());
+            continue;
+        }
+        *dep=serde_json::json!({"source":"embedded","version":entry_for(&folder),"depth":0,
+            "dependencies":dep.get("dependencies").cloned().unwrap_or_else(||serde_json::json!({}))});
+        changed=true;
+    }
+    if changed {scan.out.items.insert(path.to_owned(),Item::Made(serde_json::to_vec_pretty(&lock)?));}
+    Ok(())
+}

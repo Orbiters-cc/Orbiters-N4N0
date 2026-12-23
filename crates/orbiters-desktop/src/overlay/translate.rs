@@ -1600,6 +1600,32 @@ pub(crate) fn look_state(translator_state: &Option<TranslateState>, model: &Mode
     }
 }
 
+/// The built-in translator's download: bytes so far, in all, and how it ended. `None`: not begun.
+pub(crate) type Fetch = Option<(u64, u64, Option<Result<(), String>>)>;
+
+/// What is said of a translator that is not there: with no AI app on this computer the built-in one is being downloaded, from the first moment and whether anything is read
+/// meanwhile or not (a menu up), until it is there or could not come. (2026-12-23, the first time on a Mac: "No translator on this computer. Start LM Studio or Ollama"
+/// for as long as it came, because its menu was up.)
+pub(crate) fn missing_translator(translator_state: &Option<TranslateState>, fetch: &Fetch) -> Option<TranslateState> {
+    if *translator_state != Some(TranslateState::NoLocalTranslator) {
+        return translator_state.clone();
+    }
+    Some(match fetch {
+        Some((_, _, Some(Err(why)))) => TranslateState::Problem { key: orbiters_i18n::mark("The built-in translator could not be downloaded.").into(), detail: Some(why.clone()) },
+        Some((done, total, _)) => TranslateState::DownloadingTranslator { done: *done, total: *total },
+        None => TranslateState::DownloadingTranslator { done: 0, total: 0 },
+    })
+}
+
+/// What is said while a menu covers the view: that it is paused, unless something is missing or still on its way (`missing`, [`missing_translator`]).
+pub(crate) fn paused_state(now: &TranslateState, missing: &Option<TranslateState>) -> TranslateState {
+    match (missing, now) {
+        (Some(missing), _) => missing.clone(),
+        (None, TranslateState::Problem { .. }) => now.clone(),
+        (None, _) => TranslateState::Paused,
+    }
+}
+
 /// How the overlay reaches Orbiters' translation service (through the desktop service, which holds the account's
 /// credential): set once the overlay connected.
 pub type RemoteFn = Arc<dyn Fn(&provider::Batch) -> Result<Vec<String>, Failure> + Send + Sync>;
@@ -1675,7 +1701,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool, from: (Option<vr::compositor::
         let mut s = shared.locked();
         s.model.watch = lan.builtin.clone();
         // Reading starts now, the built-in model loading meanwhile on the translator's thread.
-        s.status.state = look_state(&translator_state, &s.model, false, &Activity::Looking);
+        s.status.state = look_state(&missing_translator(&translator_state, &None), &s.model, false, &Activity::Looking);
     }
     let started = Instant::now();
     core.clock = started;
@@ -1941,7 +1967,9 @@ fn reading(
     let mut translator_checked = Instant::now();
     // The built-in translator's download, on a thread of its own while reading goes on: bytes so far, in all, and
     // whether it ended (and how).
-    let fetching: Arc<Mutex<Option<(u64, u64, Option<Result<(), String>>)>>> = Arc::default();
+    let fetching: Arc<Mutex<Fetch>> = Arc::default();
+    // (under a menu nothing begins here: what is not there is said once its download runs)
+    let on_its_way = |t: &Option<TranslateState>| { let fetch = fetching.locked().clone(); missing_translator(t, &fetch).filter(|_| fetch.is_some()) };
     let mut pictures: [EyePicture; 2] = Default::default();
     let mut cost = Duration::from_millis(250);
     let mut last_look: Option<Instant> = None;
@@ -1984,9 +2012,7 @@ fn reading(
             }
             {
                 let mut s = shared.locked();
-                if !matches!(s.status.state, TranslateState::Problem { .. }) {
-                    s.status.state = TranslateState::Paused;
-                }
+                s.status.state = paused_state(&s.status.state, &on_its_way(&translator_state));
             }
             std::thread::sleep(Duration::from_millis(120));
             continue;
@@ -2111,14 +2137,13 @@ fn reading(
             }
             if paused {
                 let mut s = shared.locked();
-                if !matches!(s.status.state, TranslateState::Problem { .. }) {
-                    s.status.state = TranslateState::Paused;
-                }
+                s.status.state = paused_state(&s.status.state, &on_its_way(&translator_state));
                 drop(s);
                 std::thread::sleep(Duration::from_millis(120));
                 continue;
             }
-            let cx = FlatCx { shared, core, base: flat_base, stop, started, translator_state: &translator_state, lan, busy: game_busy };
+            let missing = missing_translator(&translator_state, &fetching.locked());
+            let cx = FlatCx { shared, core, base: flat_base, stop, started, translator_state: &missing, lan, busy: game_busy };
             match through_now {
                 Through::Camera => flat.camera(&cx),
                 Through::Screen => flat.screen(&cx, reader, source, eyes, &heads_standing, pane_now.filter(|_| steady_now), &mut whole_size),
@@ -2169,9 +2194,7 @@ fn reading(
         if paused || turning || !due {
             if paused {
                 let mut s = shared.locked();
-                if !matches!(s.status.state, TranslateState::Problem { .. }) {
-                    s.status.state = TranslateState::Paused;
-                }
+                s.status.state = paused_state(&s.status.state, &on_its_way(&translator_state));
             }
             std::thread::sleep(Duration::from_millis(if paused { 120 } else { 40 }));
             continue;
@@ -2189,7 +2212,7 @@ fn reading(
         };
         let Some(areas) = areas else {
             let mut s = shared.locked();
-            if !matches!(s.status.state, TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator) {
+            if !matches!(s.status.state, TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator | TranslateState::DownloadingTranslator { .. }) {
                 s.status.state = TranslateState::Aim { camera: through == Through::Camera };
             }
             drop(s);
@@ -2441,18 +2464,7 @@ fn reading(
                 for (p, v) in parts.iter_mut().zip([pictures_ms, t.detect, t.read, t.place]) {
                     *p += v;
                 }
-                let fetch = fetching.locked().clone();
-                s.status.state = match (&translator_state, &activity) {
-                    (Some(TranslateState::NoLocalTranslator), _) if matches!(fetch, Some((_, _, None))) => {
-                        let (done, total, _) = fetch.unwrap_or_default();
-                        TranslateState::DownloadingTranslator { done, total }
-                    }
-                    (Some(TranslateState::NoLocalTranslator), _) if matches!(fetch, Some((_, _, Some(Err(_))))) => TranslateState::Problem {
-                        key: orbiters_i18n::mark("The built-in translator could not be downloaded.").into(),
-                        detail: fetch.and_then(|f| f.2).and_then(|r| r.err()),
-                    },
-                    _ => look_state(&translator_state, &s.model, warm, &activity),
-                };
+                s.status.state = look_state(&missing_translator(&translator_state, &fetching.locked()), &s.model, warm, &activity);
                 s.status.lines = lines as u32;
                 s.status.look_ms = Some((costs.iter().sum::<f32>() / costs.len() as f32).round() as u32);
                 s.status.server = lan.found.as_ref().map(|f| f.0.clone());
@@ -2509,7 +2521,7 @@ struct FlatCx<'a> {
 #[cfg(windows)]
 fn waiting(shared: &Mutex<Shared>, state: TranslateState) {
     let mut s = shared.locked();
-    if !matches!(s.status.state, TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator | TranslateState::NoMemory { .. } | TranslateState::Downloading { .. } | TranslateState::Starting) {
+    if !matches!(s.status.state, TranslateState::Problem { .. } | TranslateState::NeedsAgreement | TranslateState::NeedsAddress | TranslateState::NoLocalTranslator | TranslateState::NoMemory { .. } | TranslateState::Downloading { .. } | TranslateState::DownloadingTranslator { .. } | TranslateState::Starting) {
         s.status.state = state;
     }
 }
@@ -3271,6 +3283,27 @@ mod tests {
         assert_eq!(track.now("overlay").map(|m| (m.held, m.before_mb)), Some((crate::state::ModelHeld::Loading, Some(200.0))));
         assert_eq!(look_state(&Some(TranslateState::NoLocalTranslator), &none, false, &Activity::Looking), TranslateState::NoLocalTranslator);
         assert!(matches!(look_state(&None, &none, true, &Activity::Failed(Failure::Busy)), TranslateState::Problem { .. }));
+    }
+
+    /// 2026-12-23, the first time on a Mac: translation turned on from its sheet, whose menu pauses the reading. It said "No translator on this computer" for the whole of
+    /// the download, and still did once that was complete.
+    #[test]
+    fn a_translator_on_its_way_is_said_so_with_a_menu_up_too() {
+        let missing = Some(TranslateState::NoLocalTranslator);
+        let after = |now: &TranslateState, translator: &Option<TranslateState>, fetch: Fetch| paused_state(now, &missing_translator(translator, &fetch));
+        let on = |fetch: &Fetch| look_state(&missing_translator(&missing, fetch), &ModelTrack::default(), false, &Activity::Looking);
+        assert_eq!(on(&None), TranslateState::DownloadingTranslator { done: 0, total: 0 }, "turned on: its download begins at once");
+        let mut now = on(&None);
+        for done in [0, 200, 630] {
+            now = after(&now, &missing, Some((done, 632, None)));
+            assert_eq!(now, TranslateState::DownloadingTranslator { done, total: 632 }, "a menu up: how far it is");
+        }
+        assert_eq!(on(&Some((630, 632, None))), now, "and the same in between looks");
+        assert_eq!(after(&now, &None, Some((632, 632, Some(Ok(()))))), TranslateState::Paused, "there: it waits for the menu alone");
+        assert_eq!(after(&TranslateState::NoLocalTranslator, &None, None), TranslateState::Paused);
+        assert!(matches!(after(&now, &missing, Some((300, 632, Some(Err("no network".into()))))), TranslateState::Problem { detail: Some(_), .. }), "why it did not come");
+        assert_eq!(after(&TranslateState::Looking, &Some(TranslateState::NeedsAgreement), None), TranslateState::NeedsAgreement);
+        assert_eq!(after(&TranslateState::Looking, &None, None), TranslateState::Paused);
     }
 
     #[test]

@@ -353,6 +353,10 @@ impl Cache {
                         None if Self::needs_corrected_ids(&target, &source) => continue,
                         None => target.as_str(),
                     };
+                    // (kept before such answers were refused: asked again)
+                    if !crate::builtin::sensible(&source, &translation) {
+                        continue;
+                    }
                     if let Some(now) = crate::roundtrip::kept_from_before(language, &source, &translation) {
                         cache.put(&now, &source, translation);
                     }

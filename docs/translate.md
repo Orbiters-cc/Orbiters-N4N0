@@ -23,6 +23,15 @@ Text in VRChat's window is translated over the game (`orbiters-desktop/src/overl
 reads looks, another follows the view and each line on every frame, the overlay's loop lays the windows. What is Windows' own
 is in `desk_translate/win.rs`, what is a Mac's in `desk_translate/mac.rs`, with the same names; everything else is shared.
 
+A translation on a flat picture (the desktop, and what a headset shows flat) stays in the room its line has (`paint.rs`
+`Room`, `pipeline.rs` `clear_room`, `core.rs` `flat_room`): its own box, then what is bare round it, up to half way to the
+letters of the next line. It is lengthened, then wrapped, then made smaller, never laid on another line's words. Boxes that
+lie on each other (lines seen from the side) give way down to their own letters.
+
+An answer that goes round in circles, names a token (`<unk>`) or is far longer than its source is refused
+(`builtin.rs` `sensible`), and one that spoils an address or a name too (`Cache::put`): the sign keeps its own words, and the
+line is not asked for again (`Core::refused`; until 2026-12-23 it was asked for without a pause while in view).
+
 ### On a Mac's desktop
 
 - **The picture** is ScreenCaptureKit's of the game's window alone, so our own translations are never in it, at most 1080 of
@@ -53,9 +62,14 @@ is in `desk_translate/win.rs`, what is a Mac's in `desk_translate/mac.rs`, with 
   (`cargo run -p orbiters-translate --example translate_memory`).
 - **Threads**: the follower is a person's own work (`USER_INTERACTIVE`), looks are below ordinary work but not "utility",
   which a busy Mac keeps to its slow cores (a look then took 8 to 11 s).
+- **At rest** (`desk_rest.rs`): in the game no two frames are alike (stars, a mirror, a video), so "nothing changed" is asked
+  of each line's own pixels. While the view stands still and every line's part is as it was read, nothing is read again but
+  for a check now and then, and the follower looks for the lines only when their own rows of the picture change.
 - **Looked at without the game**: `python3 tools/mac-overlay/check.py --only translate --films FOLDER --fps 17,30,60`
   over a room of signs that turns and walks (`game.c`), filmed as a person sees it and measured frame by frame by
-  `cargo build -p orbiters-translate --example translate_film`.
+  `cargo build -p orbiters-translate --example translate_film`. `game.c`'s `sky on` adds twinkling stars and a moving picture
+  beside the signs (what rest costs in a world); `translate_board --log` draws a crowded log of updates, from the front and
+  from the side, with the real translator.
 
 ## Translators
 

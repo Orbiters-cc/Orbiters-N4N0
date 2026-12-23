@@ -8,6 +8,8 @@
 //! `vr-angled`), seen by two eyes 64 mm apart, read as the overlay reads the world (`read_known_rows`, the lines shown kept
 //! as settled rows), and each translation's quad is drawn where SteamVR puts it: its picture on its plane in the room, seen
 //! from the left eye.
+//! `--log` (2026-12-23): instead of that board, one like the log of updates of "JP Tutorial", the world the Mac's translation first ran in: lines close to each other in a
+//! purple frame, seen well from the side, with a poster beside it; translated by the translator built in. Its translations stay on the sign, off each other's words.
 //! Reads the models where `ORBITERS_TRANSLATE_MODELS` says (read only); needs `ORBITERS_ONNXRUNTIME`. Prints one table a
 //! scenario and saves `<scenario>-before.png` and `<scenario>-after.png`.
 
@@ -91,6 +93,33 @@ fn board(only: Option<usize>, mask: bool) -> Picture {
         .map(|(_, (t, at, size, _))| Text { text: t.to_string(), at: *at, size: *size, colour: if mask { [255; 3] } else { INK } })
         .collect();
     draw_text(1660, 940, if mask { [0; 3] } else { BOARD }, &texts)
+}
+
+/// The log's lines (`--log`): text, where, letter size, colour.
+const LOG: &[(&str, [f32; 2], f32, [u8; 3])] = &[
+    ("ーーー更新ログーーー", [70.0, 40.0], 40.0, [70, 210, 220]),
+    ("〇●2026/11/25●〇", [70.0, 100.0], 40.0, [120, 250, 60]),
+    ("〇HUDの更新に伴い、以下の二点を更新しました。", [70.0, 160.0], 40.0, [250; 3]),
+    ("・ワールド：新規インスタンスの形状を変更可能に", [80.0, 215.0], 40.0, [250; 3]),
+    ("お気に入り登録", [240.0, 270.0], 40.0, [250; 3]),
+    ("・上記に伴う全体の画像の差し替え", [80.0, 335.0], 40.0, [250; 3]),
+    ("必要な箇所のみの修正", [240.0, 390.0], 32.0, [250; 3]),
+    ("※まだワールド製作者のX(@tamsco274)が凍結し", [70.0, 480.0], 40.0, [250; 3]),
+    ("ているため、連絡はDiscord（tamsco274）に", [70.0, 540.0], 40.0, [250; 3]),
+    ("お願いします。", [70.0, 595.0], 32.0, [250; 3]),
+];
+
+fn log_board() -> Picture {
+    let texts: Vec<Text> = LOG.iter().map(|(t, at, size, colour)| Text { text: t.to_string(), at: *at, size: *size, colour: *colour }).collect();
+    let mut p = draw_text(1000, 940, [4, 4, 6], &texts);
+    for y in 0..940u32 {
+        for x in 0..1000u32 {
+            if x < 10 || y < 10 || x >= 990 || y >= 930 {
+                p.rgba[((y * 1000 + x) * 4) as usize..][..3].copy_from_slice(&[150, 30, 240]);
+            }
+        }
+    }
+    p
 }
 
 struct Scenario {
@@ -201,6 +230,52 @@ fn similar(a: &str, b: &str) -> f32 {
     dp[a.len()][b.len()] as f32 / a.len().max(b.len()) as f32
 }
 
+/// The scenario's own picture read the desktop's way with the translator built in, before and after.
+fn real(s: &Scenario, view: &EyeView, out: &std::path::Path, looks: usize) -> anyhow::Result<()> {
+    let sign = s.sign.clone().expect("a sign");
+    let before = render_eye(view, s.size, &|_| [4, 4, 6], &[sign]);
+    before.save_png(&out.join(format!("{}-before.png", s.name)))?;
+    let watch = orbiters_translate::builtin::ModelWatch::default();
+    let mut core = Core::new(Some(Engine::load(2)?), Box::new(orbiters_translate::builtin::Lazy::new(4, watch)), Reader { target: "en".into(), reads: vec![] });
+    (core.tracker.snap, core.sized_as_read, core.log_text) = (true, true, true);
+    core.know_labels();
+    let clock = std::time::Instant::now();
+    let gaze: (V3, V3) = ([0.0; 3], [0.0, 0.0, -1.0]);
+    let mut scene = None;
+    for k in 0..looks.max(4) {
+        let rgba = before.view();
+        let look = Look { pair: Pair { pictures: [rgba, rgba], from: [[0, 0]; 2], views: [*view, *view] }, area: [0, 0, s.size[0], s.size[1]], shown: &[], zoom: None };
+        let (read, timings) = core.engine.as_mut().unwrap().read(&look)?;
+        scene = Some(core.follow(clock.elapsed().as_secs_f64(), &look, read, timings, gaze));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(if k == 1 { 25 } else { 1 });
+        while std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if let Some(polled) = core.poll(clock.elapsed().as_secs_f64(), gaze) {
+                scene = Some(polled);
+            }
+        }
+    }
+    let scene = scene.unwrap();
+    let mut after = before.clone();
+    let mut alpha = vec![0f32; (s.size[0] * s.size[1]) as usize];
+    for q in &scene.quads {
+        draw_quad(&mut after, q, view, &mut alpha);
+    }
+    after.save_png(&out.join(format!("{}-after.png", s.name)))?;
+    println!("== {}: {} lines followed, {} translated", s.name, scene.lines, scene.quads.len());
+    for t in &core.tracker.tracks {
+        let at = |corners: [V3; 4]| corners.iter().filter_map(|c| view.project(*c)).map(|c| format!("{:.0},{:.0}", c[0], c[1])).collect::<Vec<_>>().join(" ");
+        println!("  {:?}: {} clear {:?}", t.text, at(t.placed.corners()), t.clear[0]);
+        if let Some(q) = scene.quads.iter().find(|q| q.track == t.id) {
+            println!("      its translation: {}", at(orbiters_translate::place::Placed { pose: q.pose, width: q.width, height: q.height, measured: false, distance: 0.0 }.corners()));
+        }
+    }
+    for l in core.log.iter().filter(|l| l.starts_with("into ")) {
+        println!("  {l}");
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let out = PathBuf::from(args.first().expect("an output folder"));
@@ -233,6 +308,14 @@ fn main() -> anyhow::Result<()> {
         v.eye[0][3] += x;
         v
     });
+    if args.iter().any(|a| a == "--log") {
+        let side = |yaw: f32, at: V3| Sign { picture: log_board(), pose: geometry::rotation([0.0, 1.0, 0.0], yaw.to_radians(), at), width: 2.2 };
+        for (name, sign) in [("log-front", side(0.0, [0.0, 0.0, -2.0])), ("log-side", side(-48.0, [0.55, 0.1, -2.3]))] {
+            let s = Scenario { name, size, sign: Some(sign) };
+            real(&s, &view, &out, looks)?;
+        }
+        return Ok(());
+    }
     let texture = board(None, false);
     let masks: Vec<Picture> = (0..LINES.len()).map(|i| board(Some(i), true)).collect();
     let mut engine = Some(Engine::load(2)?);

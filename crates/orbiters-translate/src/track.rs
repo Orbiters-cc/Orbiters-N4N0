@@ -12,7 +12,20 @@
 //! Missing OCR and disproving the source are distinct observations.
 
 use crate::geometry::{self, add, normalized, scale, sub, V3};
+use crate::paint::Room;
 use crate::place::Placed;
+
+/// What a flat picture shows round a line and in its box ([`crate::pipeline::clear_room`]), in the box's heights.
+#[derive(Clone, Copy, Debug)]
+pub struct Clear {
+    /// Free straight above and below it; and along it with what is then free above and below all of that.
+    pub near: Room,
+    pub wide: Room,
+    /// Free within its box before its letters begin, from the top and from the bottom.
+    pub letters: [f32; 2],
+    /// How much of its box something else takes, from the top and from the bottom (0: nothing).
+    pub others: [f32; 2],
+}
 
 /// Looks in a row a line may be missed where it should be seen before it can go.
 pub const MISSES: u32 = 2;
@@ -116,6 +129,8 @@ pub struct Sighting {
     /// Clear space measured immediately before the word, in metres. Only its background cover can use it.
     pub leading_room: f32,
     pub letter_body: Option<LetterBody>,
+    /// On a flat picture: the rectangles round its box with nothing else on them ([`crate::pipeline::clear_room`]).
+    pub clear: Option<Clear>,
     /// Grey samples of a ring around the line, to tell later whether its surroundings changed.
     pub context: Vec<f32>,
     /// Its middle in the eye's own space (where it is before the eye, whichever way the head looks).
@@ -211,6 +226,8 @@ pub struct Track {
     /// Clear space measured immediately before the word, in metres. Only its background cover can use it.
     pub leading_room: f32,
     pub letter_body: Option<LetterBody>,
+    /// [`Sighting::clear`] as its last two reads had it: what passes before a sign once (a star, a hand) takes no room from it.
+    pub clear: [Option<Clear>; 2],
     /// A fast capture confirmed the words but needs a quiet look for their pose.
     pub needs_still: bool,
     /// Its middle when first read: in the room (moved with the anchors since), and in the eye's space.
@@ -708,6 +725,7 @@ impl Tracker {
                     t.confidence = t.confidence.max(s.confidence);
                     if !routine_check { t.colours = s.colours; }
                     t.context = s.context;
+                    t.clear = [s.clear, t.clear[0]];
                     t.in_eye = s.in_eye;
                     t.on_world |= t.world_source && s.placed.measured && stands_in_the_room(t.first_view, (s.placed.centre(), s.in_eye));
                     if t.world_source && t.settled() && now >= t.last_seen + t.check_interval {
@@ -766,6 +784,7 @@ impl Tracker {
                     ink_bounded: s.ink_bounded,
                     leading_room: s.leading_room,
                     letter_body: s.letter_body,
+                    clear: [s.clear, None],
                     needs_still: self.world_reads && uncertain(&s.placed),
                     returned: false,
                     pending_source: None,
@@ -968,7 +987,7 @@ mod tests {
         Placed { pose, width: 0.5, height: 0.08, measured: true, distance: 2.0 }
     }
     fn seen(text: &str, x: f32) -> Sighting {
-        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, leading_room: 0.0, letter_body: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
+        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
     }
 
     #[test]
@@ -1395,7 +1414,7 @@ mod tests {
             pose[i][3] = p[i];
         }
         let distance = geometry::norm(p);
-        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
     }
 
     #[test]

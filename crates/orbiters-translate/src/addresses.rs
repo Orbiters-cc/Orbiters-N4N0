@@ -192,13 +192,23 @@ pub(crate) fn translate_each(provider: &mut dyn Translator, batch: &Batch, each:
         }
         remaining[id] -= 1;
         if remaining[id] == 0 {
-            let out = parts[id]
-                .iter()
-                .map(|p| match p {
-                    Part::Copy(s) => *s,
-                    Part::Translate(j) => answers[*j].as_deref().unwrap(),
-                })
-                .collect::<String>();
+            let mut out = String::new();
+            let mut after_prose = false;
+            for part in &parts[id] {
+                let (s, prose) = match part {
+                    Part::Copy("") => continue,
+                    Part::Copy(s) => (*s, false),
+                    Part::Translate(j) => (answers[*j].as_deref().unwrap(), true),
+                };
+                // (a name a sentence was written straight on from, in a language with no spaces: kept whole)
+                if let (Some(a), Some(b)) = (out.chars().last(), s.chars().next()) {
+                    if (prose || after_prose) && (a.is_alphanumeric() || a == '@') && (b.is_alphanumeric() || b == '@') {
+                        out.push(' ');
+                    }
+                }
+                out.push_str(s);
+                after_prose = prose;
+            }
             each(id, out);
         }
     })
@@ -278,6 +288,23 @@ mod tests {
         }
         for plain in ["Wait, come here", "Meet . Then leave", "Take this / that"] {
             assert!(ranges(plain).is_empty(), "{plain}");
+        }
+    }
+
+    /// Japanese writes a name straight on into the sentence; English does not ("(@tamsco274It is frozen" was refused, its name no longer whole).
+    #[test]
+    fn a_name_in_the_middle_of_a_sentence_stays_whole_in_its_translation() {
+        struct Says;
+        impl Translator for Says {
+            fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+                Ok(batch.lines.iter().map(|i| if i.text.contains('連') { "Write to".into() } else { "if it is closed".into() }).collect())
+            }
+        }
+        let source = "連絡先: @tamsco274 が凍結";
+        for source in [source, "連絡先@tamsco274", "連絡は(@tamsco274)が凍結し"] {
+            let mut said = Vec::new();
+            translate_each(&mut Says, &Batch { target: "en".into(), lines: vec![Item { text: source.into(), source: None }] }, &mut |_, t| said.push(t)).unwrap();
+            assert!(valid_answer(source, &said[0]), "{source}: {:?} {said:?}", ranges(source).into_iter().map(|r| &source[r]).collect::<Vec<_>>());
         }
     }
 

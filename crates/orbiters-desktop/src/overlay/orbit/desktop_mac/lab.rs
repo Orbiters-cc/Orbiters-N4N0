@@ -229,7 +229,7 @@ impl Backend for Stub {
         self.say(format!("status {:?} {:?}", status.needs, status.note)); // i18n: not shown
     }
     fn translate_status(&self, status: crate::state::TranslateStatus) {
-        self.say(format!("translate {:?} shown {} lines {} look {:?} first {:?}", status.state, status.shown, status.lines, status.look_ms, status.first_line)); // i18n: not shown
+        self.say(format!("translate {:?} shown {} lines {} look {:?} first {:?} looks {}", status.state, status.shown, status.lines, status.look_ms, status.first_line, status.looks)); // i18n: not shown
         // (as the service has it for the tile and the sheet)
         Arc::make_mut(&mut self.view.locked()).translate.set(status);
     }

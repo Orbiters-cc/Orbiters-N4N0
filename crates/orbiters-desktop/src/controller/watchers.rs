@@ -491,7 +491,8 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                         }
                     }
                     // A minute into a break from the headset, what waited for VRChat to close starts.
-                    if running && ctl.headset_on_break() {
+                    // And what the person left for the end of VR, once it is over.
+                    if (running && ctl.headset_on_break()) || ctl.after_vr_due() {
                         ctl.next_reconstruction();
                     }
                     // Microphones come and go (headsets): ask the worker only while it is running or an interface/game needs them.

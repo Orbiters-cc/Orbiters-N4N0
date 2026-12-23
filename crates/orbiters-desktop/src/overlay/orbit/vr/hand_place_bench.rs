@@ -9,7 +9,7 @@
 
 use super::super::hand_anchor::Anchor;
 use super::super::hand_screen::Rest;
-use super::{Settle, GLIDE_MAX_M};
+use super::Settle;
 use crate::hand_player::screen_watch::apart;
 use orbiters_openvr::Matrix34;
 use std::time::{Duration, Instant};
@@ -83,7 +83,7 @@ pub(super) fn run(kept: Option<Matrix34>, off: f32, search: Duration, seed: u64)
         anchor.environment(t, Some(1.6), 0, false);
         if let (Some(local), true) = (kept, anchor.rest.is_none()) {
             anchor.seed(t, Rest::Hand(1, local));
-            settle.seeded(Rest::Hand(1, local));
+            settle.seeded();
         }
         let mut agree = false;
         if t >= next_sighting {
@@ -92,12 +92,17 @@ pub(super) fn run(kept: Option<Matrix34>, off: f32, search: Duration, seed: u64)
             for row in 0..3 { seen.m[row][3] += 0.0015 * rng.normal(); }
             let seen = Rest::Hand(1, seen);
             let counted = anchor.seen_at();
+            let before = anchor.placement();
             anchor.correct_from(t, t - age.min(t - t0), seen, true, false, false);
+            anchor.insist(t, t - age.min(t - t0), seen, Default::default());
+            if let Some((before, after)) = before.zip(anchor.placement()) {
+                settle.corrected(&before, &after);
+            }
             agree = anchor.seen_at() != counted && anchor.rest.is_some_and(|r| super::agrees(&r, &seen));
             next_sighting = t + Duration::from_millis(44 + (rng.next() * 30.) as u64);
         }
-        let (at, alpha) = if kept.is_some() { settle.draw(t, anchor.placement(), agree) } else { (anchor.placement(), 1.) };
-        let alpha = alpha * anchor.opacity(t);
+        let at = settle.draw(t, anchor.placement(), agree);
+        let alpha = anchor.opacity(t);
         let drawn = at.and_then(|r| r.pose(draw));
         if let Some(p) = drawn.filter(|_| alpha > 0.5) {
             out.shown_ms.get_or_insert(ms);
@@ -164,12 +169,12 @@ fn a_kept_place_shows_at_once_and_a_wrong_one_comes_right_without_a_jump() {
             let branch = run(Some(kept), off, Duration::from_millis(search), seed);
             assert_eq!(branch.shown_ms, Some(0), "off {off}: shown at the first turn");
             assert!(main.shown_ms.unwrap() >= search, "main waits for its search");
-            // Right once the eye has seen it, as main is: never later than main by more than the glide and the fade.
+            // Right once the eye has seen it, as main is: never later than main by more than the glide.
             let (b, m) = (branch.right_ms.unwrap(), main.right_ms.unwrap());
             if off <= 0.006 { assert_eq!(b, 0, "off {off}: right from the start"); }
             assert!(b <= m + 400, "off {off} seed {seed}: right at {b} ms, main at {m}");
-            // No jump: within the glide a picture moves a few millimetres at most; a far one fades out and in.
-            assert!(branch.step_mm < if off <= GLIDE_MAX_M { 6. } else { 12. }, "off {off}: a {} mm step", branch.step_mm);
+            // No jump: a picture moves by a tenth of the way at most.
+            assert!(branch.step_mm < 4. + off * 110., "off {off}: a {} mm step", branch.step_mm);
             assert!(branch.end_mm < 6., "off {off}: ends {} mm off", branch.end_mm);
         }
     }

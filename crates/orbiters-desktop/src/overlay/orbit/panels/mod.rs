@@ -42,7 +42,7 @@ pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialList, SocialS
 pub use avatar_gun_sheet::GunFacts;
 pub mod public_avatars_sheet;
 pub use history_sheet::HistoryFacts;
-pub use share_sheet::{ChooserRow, ChooserView, ShareView};
+pub use share_sheet::{ChooserRow, ChooserView, MakeView, ShareView};
 pub use booster_sheet::{booster_level_at, BoosterFacts, BoosterPick};
 use booster_sheet::{booster_caption, booster_items, draw_booster, draw_booster_cell};
 mod settings_sheet;

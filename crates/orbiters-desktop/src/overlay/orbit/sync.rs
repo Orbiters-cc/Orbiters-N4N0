@@ -680,6 +680,13 @@ impl Panels {
             } else {
                 Vec::new()
             },
+            recent_later: if self.facts.sheet == Some(Sheet::Pictures) {
+                let mut later: Vec<usize> = snap.reconstruction.iter().map(|j| &j.session_dir).chain(snap.reconstruct_queue.iter()).filter(|dir| snap.made_after_vr(dir)).filter_map(|dir| self.recents.loaded.iter().find(|r| r.session && r.key == **dir)?.at).collect();
+                later.sort_unstable();
+                later
+            } else {
+                Vec::new()
+            },
             clip: self.clip.as_ref().map(|c| c.info.clone()),
             world_video_picture: if self.facts.sheet == Some(Sheet::All) { menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)).and_then(|id| self.stage.host.picture(&id, false)) } else { None },
             strip_caption: self.list.iter().any(|p| p.zone == Zone::QmStrip),

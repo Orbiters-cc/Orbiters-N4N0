@@ -57,7 +57,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::Blank => {}
         Look::FavoriteVeil | Look::FavoriteCard | Look::FavoriteList(_) | Look::FavoriteRemove => paint_favorite(p, item.look, rect, facts, hovered, pressed),
         // Drawn above ([`share_sheet::draw`]).
-        Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareSee | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
+        Look::ShareSlot(_) | Look::ShareDismiss | Look::ShareSee | Look::ShareMake(_) | Look::ShareQuestion | Look::ShareCancel | Look::ShareYes | Look::ShareHere | Look::ShareHereAsk | Look::ShareHereNo | Look::ShareHereYes | Look::ShareHereClose | Look::ChooserBack | Look::ChooserRow(_) | Look::ChooserArrow(_) | Look::ChooserSend => {}
         Look::Cell { icon, label, badge: has_badge } => {
             let (ring, center) = shape.ring.expect("a cell is on a ring");
             let waiting = zone == Zone::WheelPictures && facts.picture_wait.is_some();

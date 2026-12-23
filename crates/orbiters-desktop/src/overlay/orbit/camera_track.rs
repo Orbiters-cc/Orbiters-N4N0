@@ -144,6 +144,19 @@ impl Light {
         Self { width: w, height: h, px }
     }
 
+    /// Half as large, each pixel the mean of four.
+    fn halved(&self) -> Self {
+        let (w, h) = (self.width / 2, self.height / 2);
+        let mut px = vec![0u8; w * h];
+        for y in 0..h {
+            let (a, b) = (&self.px[2 * y * self.width..], &self.px[(2 * y + 1) * self.width..]);
+            for (x, out) in px[y * w..(y + 1) * w].iter_mut().enumerate() {
+                *out = ((a[2 * x] as u32 + a[2 * x + 1] as u32 + b[2 * x] as u32 + b[2 * x + 1] as u32) / 4) as u8;
+            }
+        }
+        Self { width: w, height: h, px }
+    }
+
     /// Between pixels, whose middles lie at .5.
     fn sample(&self, x: f32, y: f32) -> f32 {
         let (fx, fy) = (x - 0.5, y - 0.5);
@@ -1009,6 +1022,75 @@ pub fn find_in(pixels: &[u8], width: usize, height: usize, stride: usize, area: 
     let light = Light::of(pixels, width, height, stride, area);
     let by = [area[0].min(width) as f32, area[1].min(height) as f32];
     look(&light, SUPPORT).map(|f| f.moved(by, 1.0)).or_else(|| twice.then(|| look(&light.doubled(), SUPPORT_SMALL).map(|f| f.moved(by, 2.0))).flatten())
+}
+
+/// VRChat's X and chevron as one eye shows them, in pixels of what was given: how like an X the one is, and how much of what else is always on the
+/// panel lies where the two say (as [`look`] counts it, four at most).
+#[derive(Clone, Copy, Debug)]
+pub struct GlyphPair {
+    pub x: [f32; 2],
+    pub chevron: [f32; 2],
+    pub looks: f32,
+    pub support: usize,
+}
+
+/// How far the chevron may be from where it is expected from the X, as a share of how far apart they are.
+const PAIR_OFF_AT_MOST: f32 = 0.35;
+const PAIRS_AT_MOST: usize = 12;
+
+/// Every X and chevron that lie about `along` from one another: glyphs alone, no outline looked for, so a few milliseconds (`panel_spot`, at an
+/// opening). `halve`: read at half the size, for an eye with so many pixels that its glyphs are 20 across.
+pub fn glyph_pairs(pixels: &[u8], width: usize, height: usize, stride: usize, halve: bool, along: [f32; 2]) -> Vec<GlyphPair> {
+    let mut light = Light::of(pixels, width, height, stride, [0, 0, width, height]);
+    let by = if halve { 0.5 } else { 1.0 };
+    if halve {
+        light = light.halved();
+    }
+    if light.width < 16 || light.height < 16 {
+        return Vec::new();
+    }
+    let along = along.map(|v| v * by);
+    let far = along[0].hypot(along[1]);
+    if far < 20.0 {
+        return Vec::new();
+    }
+    let panel = [PANEL_CHEVRON[0] - PANEL_X[0], PANEL_CHEVRON[1] - PANEL_X[1]];
+    let lean = along[1].atan2(along[0]) - panel[1].atan2(panel[0]);
+    let mut all = Vec::new();
+    for level in BRIGHT {
+        blobs(&light, level, &mut all);
+    }
+    let share = |b: &Blob, of: (f32, f32)| (of.0..=of.1).contains(&(b.size() as f32 / far));
+    let xs: Vec<(&Blob, f32)> = all.iter().filter(|b| b.may_be_x() && share(b, X_SHARE)).map(|b| (b, x_looks(&light, b.middle, b.size() as f32 * 0.625, lean))).filter(|x| x.1 >= X_LOOKS).collect();
+    let chevrons: Vec<&Blob> = all.iter().filter(|b| b.may_be_chevron() && share(b, CHEVRON_SHARE)).collect();
+    let mut out: Vec<GlyphPair> = Vec::new();
+    for &(x, looks) in &xs {
+        for c in &chevrons {
+            let v = [c.middle[0] - x.middle[0], c.middle[1] - x.middle[1]];
+            if (v[0] - along[0]).hypot(v[1] - along[1]) > PAIR_OFF_AT_MOST * far {
+                continue;
+            }
+            let lean = v[1].atan2(v[0]) - panel[1].atan2(panel[0]);
+            let ((s, co), per_unit) = (lean.sin_cos(), v[0].hypot(v[1]) / panel[0].hypot(panel[1]));
+            let (right, down) = ([co, s], [-s, co]);
+            if (c.along[0] * right[0] + c.along[1] * right[1]).abs() < 35f32.to_radians().cos() {
+                continue;
+            }
+            let middle = [0, 1].map(|i| x.middle[i] - (right[i] * PANEL_X[0] + down[i] * PANEL_X[1]) * per_unit);
+            let support = Reading { right, down, across: per_unit, tall: per_unit, middle }.support(&all).0;
+            let pair = GlyphPair { x: x.middle.map(|v| v / by), chevron: c.middle.map(|v| v / by), looks, support };
+            // The same glyph at the other brightness: the better read of the two.
+            let same = |p: &GlyphPair| [(p.x, pair.x), (p.chevron, pair.chevron)].iter().all(|(a, b)| (a[0] - b[0]).hypot(a[1] - b[1]) < 3.0 / by);
+            match out.iter_mut().find(|p| same(p)) {
+                Some(p) if (pair.support, pair.looks) > (p.support, p.looks) => *p = pair,
+                Some(_) => {}
+                None => out.push(pair),
+            }
+        }
+    }
+    out.sort_by(|a, b| (b.support, b.looks).partial_cmp(&(a.support, a.looks)).unwrap_or(std::cmp::Ordering::Equal));
+    out.truncate(PAIRS_AT_MOST);
+    out
 }
 
 /// Around a panel found, with room for how far it goes between two looks: what the next look reads.

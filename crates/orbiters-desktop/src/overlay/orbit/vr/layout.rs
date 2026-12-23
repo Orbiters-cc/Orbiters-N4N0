@@ -571,7 +571,8 @@ pub fn camera_places(right: bool, on: orbiters_core::settings::CameraToolsOn) ->
     let hand = on.hand();
     let mut out: Vec<Placed> = Zone::CAMERA
         .iter()
-        .filter(|z| hand.is_none() || !(on_the_hand(**z) || **z == Zone::CameraCount))
+        // Not what is for a screen alone: in a headset it is never up, and takes none of SteamVR's slots.
+        .filter(|z| **z != Zone::CameraShareDesk && (hand.is_none() || !(on_the_hand(**z) || **z == Zone::CameraCount)))
         .map(|z| {
             let placed = zones::in_units(*z);
             if right && !z.in_camera_cluster() { placed.mirrored() } else { placed }
@@ -587,6 +588,21 @@ pub fn camera_places(right: bool, on: orbiters_core::settings::CameraToolsOn) ->
 /// What floats above a hand with the cluster: its parts and what they say.
 pub(super) fn on_the_hand(zone: Zone) -> bool {
     zone.in_camera_cluster() || zone == Zone::CameraCaption
+}
+
+/// What lies on VRChat's picture itself, and is never dragged with the tools: its corners, the framing guide, the markers.
+pub(super) fn on_the_picture(zone: Zone) -> bool {
+    matches!(zone, Zone::CameraScan | Zone::CameraGuide | Zone::CameraLineUp | Zone::CameraPattern)
+}
+
+/// Which plane one of the camera's parts lies on (batch 1235): the markers and the corners lined up by hand where the panel is `believed`; what
+/// marks the picture where the `picture` is best known; everything else with the `tools`, wherever the person dragged them.
+pub(super) fn camera_plane_for(zone: Zone, believed: Option<Plane>, picture: Option<Plane>, tools: Option<Plane>) -> Option<Plane> {
+    match zone {
+        Zone::CameraLineUp | Zone::CameraPattern => believed,
+        _ if on_the_picture(zone) => picture,
+        _ => tools,
+    }
 }
 
 /// How high over the controller the cluster's foot floats when it rides a hand (batch 1206): clear of the hand and of what it holds.
@@ -1238,6 +1254,19 @@ pub(super) fn seen_at(quad: Quad, place: &Placing, shown: bool) -> Quad {
     } else {
         Quad { transform, width: 0.0, height: 0.0 }
     }
+}
+
+/// The cluster's button that came up to meet the laser, as a laser finds it: where it lies unraised (batch 1235, the sandbox). A laser that
+/// comes flat over the camera (VRChat's Touch laser from a hand no higher than it) meets a button 8 mm higher up to 8 cm further back: a small one
+/// lost the laser as soon as it rose, and a large one, once raised, took it from the small one behind it. So a button is hit where it was aimed at.
+pub(super) fn unraised(seen: Quad, laid: &Quad) -> Quad {
+    let Some(out) = space::unit(space::axis(&laid.transform, 2)) else { return seen };
+    let raised = space::dot(space::sub(space::position(&seen.transform), space::position(&laid.transform)), out).clamp(0.0, LIFT_M);
+    let mut quad = seen;
+    for (row, v) in quad.transform.m.iter_mut().zip(space::scale(out, raised)) {
+        row[3] -= v;
+    }
+    quad
 }
 
 /// Hits nearer than this to each other are on one plane.

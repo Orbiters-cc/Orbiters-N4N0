@@ -34,7 +34,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
     let camera = &facts.camera;
     match zone {
         // The headset's (batch 1206); Record is the desktop's column's alone, behind the timer's "…" in a headset.
-        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand | Zone::CameraDrag => !facts.desktop,
         Zone::CameraClose => !facts.desktop || (cfg!(target_os = "macos") && facts.mac),
         Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
@@ -455,6 +455,7 @@ pub enum Look {
     ShareDismiss,
     /// The picture just taken, in 3D on the sheet.
     ShareSee,
+    ShareMake(Make),
     ShareQuestion,
     /// "Share 3D capture" ([`share_here`]): the tile, its question, its two answers.
     ShareHere,
@@ -575,7 +576,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
         Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
         // A headset's alone (batch 1206, `camera_cluster::items`).
-        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand | Zone::CameraDrag => Vec::new(),
         Zone::CameraCount => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraCount }],
         // All of it is what a laser drags (`vr.rs`): the press is not a button's.
         Zone::CameraLineUp => vec![Item { action: Action::Idle, rect: whole, look: Look::LineUp }],

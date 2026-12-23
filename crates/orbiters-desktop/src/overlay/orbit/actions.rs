@@ -1096,6 +1096,11 @@ impl Panels {
             }
             // A 3D picture's buttons on its tile (batch 1201 B): around the person or small, as the 3D worlds' page asks (the way first,
             // then the capture); Share to … on N4N0's History on the sheet; Hide.
+            Action::Tile(n, panels::TileAct::Make(make)) => {
+                let Some(recent) = self.recents.tile(n).filter(|r| r.session && !self.facts.desktop) else { return };
+                let dir = recent.key.clone();
+                self.make_3d(dir, make, snap);
+            }
             Action::Tile(n, act) => {
                 let Some(recent) = self.recents.tile(n).filter(|r| r.kind() == panels::RecentKind::Capture && self.worlds_here && !self.facts.desktop) else { return };
                 let (key, name, changed) = (recent.key.clone(), shown_title(&recent.title), recent.modified);
@@ -1114,7 +1119,8 @@ impl Panels {
                             worlds.hide_view();
                         }
                     }
-                    panels::TileAct::Hide => out.clicked = false,
+                    // (A recording's own, above.)
+                    panels::TileAct::Hide | panels::TileAct::Make(_) => out.clicked = false,
                 }
             }
             Action::Filter(filter) => {
@@ -1250,6 +1256,8 @@ impl Panels {
                 }
             }
             // Measured by `vr.rs` on its next turn; a press while it measures does nothing.
+            // The hand that pressed it takes the tools (`vr.rs`): nothing to do here.
+            Action::CameraDrag => {}
             Action::CameraDismiss => self.dismiss_camera = true,
             Action::CameraReposition => {
                 // Greyed until the avatar's pattern lands ([`camera_reposition::MEASURES`]): a press does nothing; pointed, it says why.
@@ -2138,7 +2146,7 @@ impl Panels {
                 self.cancel();
             }
             // Asked for, never by itself: it waits for VRChat to have put it on and for the kit to be seen (camera-core).
-            Action::ShareTo(id) | Action::SharePublic(id) | Action::ShareConfirm(id) | Action::ShareDismiss(id) | Action::ShareSee(id) | Action::ChooserSend(id) | Action::ShareWaitCancel(id, _)
+            Action::ShareTo(id) | Action::SharePublic(id) | Action::ShareConfirm(id) | Action::ShareDismiss(id) | Action::ShareSee(id) | Action::ShareMake(id, _) | Action::ChooserSend(id) | Action::ShareWaitCancel(id, _)
                 if snap.explorer.offer.as_ref().is_none_or(|o| o.id != id) => {}
             Action::ShareTo(id) => {
                 if self.facts.desktop {
@@ -2155,6 +2163,11 @@ impl Panels {
                 self.camera_dirty();
             }
             // The picture just taken, on the sheet: in 3D, or how far that is.
+            Action::ShareMake(_, make) => {
+                if let Some(offer) = snap.explorer.offer.as_ref() {
+                    self.make_3d(PathBuf::from(&offer.key), make, snap);
+                }
+            }
             Action::ShareSee(_) => {
                 if let Some(offer) = snap.explorer.offer.as_ref() {
                     self.show_capture(PathBuf::from(&offer.key), snap);

@@ -869,7 +869,7 @@ impl Actor {
                 match note_into(e, &op, note, now) {
                     Ok(()) => e.mark_consumed(&op),
                     Err(f) => {
-                        orbiters_core::log_warn!("devices: a change could not be queued ({f})", f = f); // i18n: not shown (the log)
+                        orbiters_core::log_warn!("devices: a change could not be queued ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                         let waits = matches!(&f, Fail::Stopped) || matches!(&f, Fail::Refused(c) if c == "outbox_full");
                         said = Some(f);
                         if waits {
@@ -907,7 +907,7 @@ impl Actor {
         values.extend(inventory.invites.into_iter().map(|(invite, account)| ("invite", invite.id.clone(), json!({ "account": account, "invite": invite }), INVITE_TTL)));
         for (kind, source, body, ttl) in values {
             if let Err(f) = self.engine.seed(&Engine::op_id(), kind, &source, body, ttl, now) {
-                orbiters_core::log_warn!("devices: a start-up value could not be queued ({f})", f = f); // i18n: not shown (the log)
+                orbiters_core::log_warn!("devices: a start-up value could not be queued ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
             }
         }
     }
@@ -1043,7 +1043,13 @@ impl Actor {
                     self.show();
                     return;
                 }
-                orbiters_core::log_warn!("devices: {f}", f = f); // i18n: not shown (the log)
+                // Too many requests in a burst (the first set-up's own writes, each heard back): it waits and goes on by itself.
+                if matches!(&f, Fail::Refused(code) if code == "rate_limited") {
+                    self.failures += 1;
+                    orbiters_core::log_info!("devices: Orbiters asks to wait a moment"); // i18n: not shown (the log)
+                } else {
+                    orbiters_core::log_warn!("devices: {f}", f = Cause::of(&f)); // i18n: not shown (the log)
+                }
             }
         }
         self.drain_notes();
@@ -1111,7 +1117,7 @@ impl Actor {
         };
         self.held_back = effects.len() - applied;
         if let Err(f) = self.engine.ack_effects(applied) {
-            orbiters_core::log_warn!("devices: the applied changes could not be kept ({f})", f = f); // i18n: not shown (the log)
+            orbiters_core::log_warn!("devices: the applied changes could not be kept ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
         }
     }
 
@@ -1124,7 +1130,7 @@ impl Actor {
             return;
         }
         if let Err(f) = self.engine.write(&Engine::op_id(), "device", &me, body, false, LONG_TTL, now) {
-            orbiters_core::log_warn!("devices: the device's name could not be queued ({f})", f = f); // i18n: not shown (the log)
+            orbiters_core::log_warn!("devices: the device's name could not be queued ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
         }
     }
 
@@ -1319,7 +1325,7 @@ impl Actor {
             let sent = self.granted() && self.ctl.launcher_hide_at_vrchat_if(&intent.invite, Some(&intent.vrchat), &admit);
             if sent {
                 if let Err(f) = self.note(&Engine::op_id(), Note::InviteHidden { id: intent.invite.clone(), at_vrchat: true, account: Some(intent.vrchat.clone()) }) {
-                    orbiters_core::log_warn!("devices: a hide done at VRChat could not be queued ({f})", f = f); // i18n: not shown (the log)
+                    orbiters_core::log_warn!("devices: a hide done at VRChat could not be queued ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                 }
             }
         }
@@ -1403,7 +1409,7 @@ impl Actor {
             if self.withdrawn_by(&f) {
                 return;
             }
-            orbiters_core::log_warn!("devices: {action}: {f}", action = label(&action), f = f); // i18n: not shown (the log)
+            orbiters_core::log_warn!("devices: {action}: {f}", action = label(&action), f = Cause::of(&f)); // i18n: not shown (the log)
             if self.current() {
                 self.ctl.notify(NoticeKind::Error, fail_text(&f));
             }
@@ -1654,6 +1660,34 @@ fn journal(account: String, key: DeviceKey, intents: Arc<Mutex<Vec<Intent>>>, un
                 Err(Fail::Stopped)
             }
         }
+    }
+}
+
+/// What stopped a step, for the log: a [`Fail`] and the server's code (2026-12-23: the lines said "server::Fail" alone, which
+/// told nothing). A code is a word of the contract's; anything else is not repeated.
+struct Cause(String);
+
+impl Cause {
+    fn of(f: &Fail) -> Self {
+        Self(match f {
+            Fail::Refused(code) if !code.is_empty() && code.len() <= 40 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') => {
+                format!("refused: {}", code.replace('_', " ")) // i18n: not shown (the log)
+            }
+            Fail::Refused(_) => "refused".into(), // i18n: not shown (the log)
+            other => other.to_string(),
+        })
+    }
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl orbiters_core::app_log::Plain for Cause {
+    fn plain(&self) -> String {
+        self.0.clone()
     }
 }
 
@@ -2122,7 +2156,7 @@ impl Controller {
                 true
             }
             Err(f) => {
-                orbiters_core::log_warn!("devices: a change could not be kept ({f})", f = f); // i18n: not shown (the log)
+                orbiters_core::log_warn!("devices: a change could not be kept ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
                 self.devices.locked().unkept.push((account, op, note));
                 self.notify(NoticeKind::Error, fail_text(&f));
                 false
@@ -2273,7 +2307,7 @@ impl Controller {
             }
         };
         if let Err(f) = self.devices_write_notes(account, notes, seen) {
-            orbiters_core::log_warn!("devices: the notes file could not be trimmed ({f})", f = f); // i18n: not shown (the log)
+            orbiters_core::log_warn!("devices: the notes file could not be trimmed ({f})", f = Cause::of(&f)); // i18n: not shown (the log)
         }
     }
 

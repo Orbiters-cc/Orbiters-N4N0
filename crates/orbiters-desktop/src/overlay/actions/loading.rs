@@ -178,7 +178,7 @@ impl Actions {
 
     pub(super) fn lost(&mut self, e: Unavailable) -> bool {
         static LOST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-        if lost_again(&mut LOST.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Instant::now()) {
+        if lost_again(&mut LOST.locked(), Instant::now()) {
             log_warn!("SteamVR action update failed again: {e}", e = e); // i18n: not shown (diagnostics)
         } else {
             log_info!("SteamVR action update failed: {e}", e = e); // i18n: not shown (diagnostics)

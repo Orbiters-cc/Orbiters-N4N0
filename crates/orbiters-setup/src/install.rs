@@ -780,6 +780,9 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     // The hand player's picture quality and where it was held, and the app's own copy of VRCVideoCacher.
     ("hand-player-quality.txt", Kind::File),
     ("hand-player-places.json", Kind::File),
+    // Batch 1235: its width as stretched, and which part of its window is the picture.
+    ("hand-player-width.json", Kind::File),
+    ("hand-player-window.json", Kind::File),
     ("VRCVideoCacher", Kind::Folder),
 ];
 
@@ -1500,6 +1503,7 @@ pub(crate) mod tests {
             ("logs", "by name (OWN_LOGS)"),
             ("group-kills", "a test's"),
             ("hand-place-tests", "a test's"),
+            ("window-crop-tests", "a test's"),
             ("vr-idle-bench", "a measurement's, never the app's"),
             ("link-e2e-served", "a test's"),
             ("notice-switch-tests", "a test's"),

@@ -36,6 +36,16 @@ pub enum TileAct {
     Share,
     /// It goes (only on the one showing).
     Hide,
+    /// A recording with no 3D yet: made now, once they leave VR, or not (batch 1235).
+    Make(Make),
+}
+
+/// What is asked for the 3D of a capture from VR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Make {
+    Now,
+    AfterVr,
+    Stop,
 }
 
 /// What pressing something does.
@@ -128,6 +138,8 @@ pub enum Action {
     /// Reposition: markers on the camera for under a second, and the tools put exactly on VRChat's camera by what the eye sees of both
     /// (`camera_reposition`). A workaround to the drift, pressed when the tools sit off it.
     CameraReposition,
+    /// "Grab to drag" (batch 1235): held by the trigger or the grip, all the camera's tools go with that hand (`vr.rs`, `tools_drag`).
+    CameraDrag,
     CameraDismiss,
     /// The page a code opened: to the computer's browser, away, or the pointer on it.
     WebOpen,
@@ -201,6 +213,8 @@ pub enum Action {
     ShareOpened,
     /// The 3D picture just taken, on the sheet in 3D: from its share buttons beside VRChat's camera, on a screen (batch 1222).
     ShareSee(u64),
+    /// Its 3D: now, once they leave VR, or not.
+    ShareMake(u64, Make),
     /// No capture kit on this avatar: the Orbiters window to the front on Unity projects, its dialog that adds N4N0 open on the avatar worn
     /// when a listed project holds it, else asking which (batch 1209, [`crate::backend::add_n4n0_page`]).
     AddKit,
@@ -821,6 +835,8 @@ pub struct Facts {
     pub opened_view: Option<OpenedView>,
     /// The gallery's tiles whose 3D is being made (how far) or waits to be (none): on a screen a press opens one, and it turns there once it is made (batch 1222).
     pub recent_making: Vec<(usize, Option<f32>)>,
+    /// Those of them that wait for the end of VR.
+    pub recent_later: Vec<usize>,
     /// The world's player's video's own picture.
     pub world_video_picture: Option<TextureId>,
     pub recent_words: std::sync::Arc<Vec<(usize, String, Option<f32>)>>,
@@ -1122,6 +1138,8 @@ pub struct CameraNow {
     pub more: bool,
     /// Reposition, where it can be done (in a headset, the eye's picture readable), and what it shows.
     pub reposition: Option<crate::overlay::orbit::camera_reposition::Shown>,
+    /// A hand holds the tools by "Grab to drag".
+    pub dragging: bool,
     /// Quick video recording state (.mp4) and elapsed seconds.
     pub video_session: u64,
     pub video_state: crate::state::VideoRecState,

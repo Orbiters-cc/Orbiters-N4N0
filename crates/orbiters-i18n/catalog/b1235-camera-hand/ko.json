@@ -1,0 +1,22 @@
+{
+  "Grab to drag": "잡고 끌기",
+  "Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.": "트리거나 그립을 누른 채 손을 움직이면 도구 전체가 따라옵니다. 이 아바타에 저장됩니다.",
+  "Make its 3D now": "지금 3D 만들기",
+  "Your game may lose some FPS": "게임 FPS가 조금 떨어질 수 있어요",
+  "It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.": "게임이 쓰지 않는 그래픽 카드 성능과 그래픽 메모리 몇 GB를 사용해요. 1분 동안 여유가 전혀 없으면 VR을 끝낼 때까지 기다려요.",
+  "When I leave VR": "VR을 끝내면",
+  "Costs your game nothing": "게임에 영향 없음",
+  "It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.": "VR을 끝내거나 헤드셋을 벗은 지 1분이 지나면 시작해요. 그때까지 게임에 영향이 없어요.",
+  "Stop making its 3D": "3D 만들기 중지",
+  "Its 3D is not made. The recording stays: you can start again.": "3D를 만들지 않아요. 녹화는 남아 있어 다시 시작할 수 있어요.",
+  "Make 3D": "3D 만들기",
+  "After VR": "VR 후",
+  "Its 3D is being made. The buttons on it change when, or stop it.": "3D를 만드는 중이에요. 위의 버튼으로 시점을 바꾸거나 중지할 수 있어요.",
+  "It has no 3D yet. The buttons on it make it.": "아직 3D가 없어요. 위의 버튼으로 만들 수 있어요.",
+  "3D at {percent}%, goes on after VR": "3D {percent}%, VR 후 계속",
+  "3D once you leave VR": "VR을 끝내면 3D",
+  "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "이 3D 보기는 VR을 끝내면 만들어요. 그때 또는 헤드셋을 벗은 지 1분이 지나면 이어서 진행해요.",
+  "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "VR을 끝내면 만들도록 선택했어요. 그때 또는 헤드셋을 벗은 지 1분이 지나면 계속해요.",
+  "continues once you leave VR": "VR을 끝내면 계속",
+  "Back to the video": "동영상으로 돌아가기"
+}

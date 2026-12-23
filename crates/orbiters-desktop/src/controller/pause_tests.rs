@@ -424,3 +424,70 @@ fn a_first_picture_lives_as_long_as_its_run() {
     assert!(ctl.view().reconstruction.is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Batch 1235, row 23: from VR, the 3D of one capture is put off to the end of VR or asked for now, whatever the setting says of the others. Put off, a
+/// run under way leaves the card, says when it goes on, and is still in line after N4N0 is closed.
+#[test]
+fn a_3d_put_off_to_the_end_of_vr_waits_for_it_and_one_asked_for_now_does_not() {
+    use crate::state::MakeWhen;
+    let root = std::env::temp_dir().join(format!("orbiters-make-when-{}", uuid::Uuid::new_v4()));
+    let made = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), b"{}").unwrap();
+        dir
+    };
+    let (dir, other) = (made("one"), made("two"));
+    std::fs::write(dir.join(orbiters_core::reconstruction::CHECKPOINT_FILE), b"kept").unwrap();
+    let list = root.join("make-3d-after-vr.json");
+    let with = |w: WhilePlaying| Settings { reconstruct_while_playing: w, sessions_dir: root.clone(), ..Settings::default() };
+    let in_vr = |ctl: &Shared| ctl.update(|s| {
+        s.vrchat.running = true;
+        s.steamvr.running = true;
+    });
+
+    let ctl = Controller::new(with(WhilePlaying::GraphicsCard));
+    in_vr(&ctl);
+    running(&ctl, &dir, false, PAUSED);
+    ctl.reconstruct_when(dir.clone(), MakeWhen::AfterVr).unwrap();
+    assert!(ctl.view().reconstruction.clone().unwrap().paused, "it leaves the card at once");
+    assert!(toast(&ctl, "once you leave VR"));
+    gone(&ctl);
+    assert!(ctl.running_reconstruction().is_none(), "held");
+    assert_eq!(ctl.view().reconstruct_queue, vec![dir.clone()], "in line, with what it did");
+    assert!(orbiters_reconstruct::checkpoint::exists(&dir));
+    assert!(crate::pages::sessions::pause_why(&ctl.view()).contains("once you leave VR"));
+    assert!(!ctl.held(&other), "the others go by the setting");
+    assert!(list.is_file());
+
+    // The headset off a minute, or SteamVR closed: it is over.
+    assert!(!ctl.after_vr_due());
+    *ctl.headset_off_since.lock().unwrap() = Some(Instant::now() - HEADSET_BREAK * 2);
+    assert!(ctl.after_vr_due() && !ctl.held(&dir));
+    *ctl.headset_off_since.lock().unwrap() = None;
+    assert!(ctl.held(&dir));
+
+    // N4N0 closed meanwhile: the next one has it in line, for then.
+    let next = Controller::new(with(WhilePlaying::GraphicsCard));
+    in_vr(&next);
+    next.go_on_after_vr();
+    assert_eq!(next.view().reconstruct_queue, vec![dir.clone()]);
+    assert!(next.held(&dir) && next.view().made_after_vr(&dir));
+
+    // Asked for now where the setting waits for VRChat: first in line, and nothing holds it (a capture under way keeps the stand-in's place free).
+    let ctl = Controller::new(with(WhilePlaying::AfterVrchat));
+    in_vr(&ctl);
+    capturing(&ctl, true);
+    ctl.queue_reconstruction(other.clone()).unwrap();
+    ctl.queue_reconstruction(dir.clone()).unwrap();
+    assert!(ctl.held(&dir) && ctl.view().made_after_vr(&dir));
+    ctl.vr_stall_held.store(true, Ordering::Relaxed);
+    ctl.reconstruct_when(dir.clone(), MakeWhen::Now).unwrap();
+    assert_eq!(ctl.view().reconstruct_queue, vec![dir.clone(), other.clone()]);
+    assert!(!ctl.held(&dir) && !ctl.view().made_after_vr(&dir) && ctl.held(&other));
+    // Taken off the list: nothing is remembered of it, here or on the disk.
+    ctl.reconstruct_when(dir.clone(), MakeWhen::AfterVr).unwrap();
+    ctl.unqueue_reconstruction(&dir);
+    assert!(ctl.view().reconstruct_when.is_empty() && !list.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}

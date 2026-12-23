@@ -204,3 +204,5 @@ crates/orbiters-project-sync
 # Batch 1235: tests of what is written into other tools' databases.
 crates/orbiters-core/src/friend_journal_tests.rs
 crates/orbiters-core/src/other_tools/tests.rs
+# The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
+crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs

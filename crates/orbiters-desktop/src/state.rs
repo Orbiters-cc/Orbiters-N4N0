@@ -709,6 +709,15 @@ pub struct CalibrationInfo {
     pub utc_ms: u64,
 }
 
+/// When the 3D of a capture is made, where the person chose it for that one (batch 1235).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MakeWhen {
+    /// Beside the game, whatever the setting says.
+    Now,
+    /// Once they leave VR, or the headset has been off a minute.
+    AfterVr,
+}
+
 /// The running reconstruction (one at a time).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReconstructionJob {
@@ -1001,6 +1010,9 @@ pub struct Snapshot {
     pub reconstruction: Option<ReconstructionJob>,
     /// Sessions waiting to be reconstructed, next first.
     pub reconstruct_queue: Slice<Vec<PathBuf>>,
+    /// The moment chosen for some of them, the one under way included; the others go by the setting.
+    #[serde(default)]
+    pub reconstruct_when: Slice<Vec<(PathBuf, MakeWhen)>>,
     #[serde(default)]
     pub account: Slice<AccountStatus>,
     /// A plain value for now, though it can hold a picture: the screenshots' scenarios assign it whole.
@@ -1059,6 +1071,9 @@ pub struct Snapshot {
     pub vrchat_camera_pose: Option<[f32; 6]>,
     #[serde(default)]
     pub vrchat_camera_pose_ns: u64,
+    /// That pose is VRChat's lens flying apart from its panel (its Flying, or a flight of N4N0's for a 3D capture): no word of where the panel is.
+    #[serde(default)]
+    pub vrchat_camera_flying: bool,
     #[serde(default)]
     pub vrchat_camera_smooth: Option<bool>,
     /// VRChat's camera Auto Level (`/usercamera/AutoLevelRoll` or `AutoLevelPitch`; None: not said): its pose then stays level, its place does not.
@@ -1366,13 +1381,26 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
-    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
 });
 
 impl Snapshot {
+    /// The moment chosen for the 3D of the session in `dir`, where one was.
+    pub fn chosen_when(&self, dir: &std::path::Path) -> Option<MakeWhen> {
+        self.reconstruct_when.iter().find(|(d, _)| d == dir || d.file_name().is_some() && d.file_name() == dir.file_name()).map(|(_, when)| *when)
+    }
+
+    /// Whether the 3D of the session in `dir` waits for the end of VR: by the choice made for it, else by the setting.
+    pub fn made_after_vr(&self, dir: &std::path::Path) -> bool {
+        match self.chosen_when(dir) {
+            Some(when) => when == MakeWhen::AfterVr,
+            None => self.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat,
+        }
+    }
+
     pub fn camera_column(&self) -> bool {
         self.settings.orbit.camera_tiles && (self.launcher.camera || self.settings.orbit.mac_mouse_and_camera && self.launcher.home_features.is_some())
     }
@@ -1428,6 +1456,7 @@ impl Snapshot {
             vrchat_wrists_ns: [0; 2],
             vrchat_camera_pose: None,
             vrchat_camera_pose_ns: 0,
+            vrchat_camera_flying: false,
             vrchat_camera_smooth: None,
             vrchat_camera_level: None,
             vrchat_world_moved_ns: 0,
@@ -1500,6 +1529,7 @@ impl Snapshot {
             steamvr: Default::default(),
             reconstruction: None,
             reconstruct_queue: Default::default(),
+            reconstruct_when: Default::default(),
             account: Default::default(),
             vrchat_login: Default::default(),
             uploads: Default::default(),

@@ -1187,8 +1187,14 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
 /// lost but them: `g` stays as it was until they are done.
 fn finish(data: &Dataset, gpu: &mut Gpu, g: &mut Gaussians, settings: &Settings, train_views: &[usize], filter_cams: &[Camera]) -> anyhow::Result<f32> {
     // What the keyframes saw of each, which the PLY keeps for viewers (crate::gaussians::Seen).
-    let mut seen = gpu.seen(filter_cams, settings.background)?;
-    let beyond = crate::cleanup::beyond(g, &data.depth_views);
+    // How far each lies beyond the measured depth is the processor's work alone: beside the device's.
+    let of = &*g;
+    let (seen, beyond) = std::thread::scope(|scope| {
+        let beyond = scope.spawn(|| crate::cleanup::beyond(of, &data.depth_views));
+        (gpu.seen(filter_cams, settings.background), beyond.join())
+    });
+    let mut seen = seen?;
+    let beyond = beyond.map_err(|_| anyhow::anyhow!("the measured depth's reach panicked"))?; // i18n: not shown (worker log)
     for (s, b) in seen.iter_mut().zip(beyond) {
         s.beyond = b;
     }

@@ -246,6 +246,7 @@ mod tests {
             people: Default::default(),
             stage: Default::default(),
             fresh: false,
+            off_until_ms: 0,
         };
         snap.explorer.offer = Some(offer(1));
         let mut s = CameraShare { confirming: Some(1), chooser: Some(Chooser::with(1, Vec::new())) };

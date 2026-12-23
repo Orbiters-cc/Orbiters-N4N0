@@ -30,7 +30,7 @@ impl PartialEq for Shown {
         a.read == b.read
             && a.default_id == b.default_id
             && a.mics.len() == b.mics.len()
-            && a.mics.iter().zip(&b.mics).all(|(a, b)| a.endpoint == b.endpoint && step(a.peak) == step(b.peak))
+            && a.mics.iter().zip(&b.mics).all(|(a, b)| a.endpoint == b.endpoint && a.opening == b.opening && step(a.peak) == step(b.peak))
     }
 }
 
@@ -187,6 +187,8 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, state: &mut State) {
                         p.rect_filled(lit, theme::radius(4.0), if hearing { theme::accent() } else { theme::alpha(theme::accent(), 0.55) });
                     }
                 }
+                // Its driver has not answered yet: its bar is there, empty.
+                None if mic.opening => drop(p.rect_filled(track, theme::radius(4.0), theme::white(0.08))),
                 // Held by another app for itself, say: it can still be chosen.
                 None => {
                     p.text(track.left_center(), Align2::LEFT_CENTER, tr("Its level cannot be read now"), theme::font(12.0, weight::MEDIUM), theme::fg_3());
@@ -264,7 +266,7 @@ mod tests {
     /// again when a bar would move, or the microphones or the default changed.
     #[test]
     fn a_reading_is_new_only_when_a_bar_would_move() {
-        let mic = |id: &str, peak| audio_devices::MicLevel { endpoint: orbiters_core::settings::AudioEndpoint { id: id.into(), name: id.into() }, peak };
+        let mic = |id: &str, peak| audio_devices::MicLevel { endpoint: orbiters_core::settings::AudioEndpoint { id: id.into(), name: id.into() }, peak, opening: false };
         let levels = |peak| Shown(MicLevels { mics: vec![mic("a", peak), mic("b", Some(0.0))], default_id: Some("a".into()), read: true });
         // A room's hiss wandering under -60 dB, and a level moving by less than a step of the bar: nothing to draw.
         assert!(levels(Some(0.0002)) == levels(Some(0.0009)));

@@ -125,6 +125,14 @@ pub const DONT_SHOW_WHY: &str = mark("No more of these cards, in any world. Sett
 /// What the card says, for a moment, once "Don't show again" was pressed.
 pub const OFF_DONE: &str = mark("You won't see these cards again");
 pub const OFF_WHERE: &str = mark("Turn them back on in Settings › Orbiters account › Worlds without a 3D picture.");
+/// Batch 1235 (Enzo: 'make this popup appear lower on the view so it's less annoying and add a "don't ask again" button'): the row of
+/// the card of a 3D picture just taken that turns those cards off, the settings' switch that is the way back, and what the card says once
+/// pressed.
+pub const DONT_ASK: &str = mark("Don't ask again");
+pub const OFFER_OFF_DONE: &str = mark("You won't be asked again");
+pub const OFFER_OFF_WHERE: &str = mark("Beside VRChat's camera the same buttons stay. Settings › Orbiters account › Share a 3D picture just taken turns this back on.");
+pub const OFFERS_SWITCH: &str = mark("Share a 3D picture just taken");
+pub const OFFERS_SWITCH_WHY: &str = mark("After a 3D picture, a small card low in the view offers to share it. Beside VRChat's camera the same buttons always show.");
 /// How long the card says so before it goes.
 pub const OFF_SAID_MS: u64 = 5_000;
 
@@ -278,6 +286,10 @@ pub struct Offer {
     /// VRChat's window, says it when VRChat's camera and its buttons are not there to.
     #[serde(default)]
     pub fresh: bool,
+    /// "Don't ask again" was pressed on its card (batch 1235): until then the card says where to turn it back on; 0: it was not. The
+    /// picture itself stays offered beside VRChat's camera.
+    #[serde(default)]
+    pub off_until_ms: u64,
 }
 
 /// Where a picture offered for sharing stands.
@@ -398,6 +410,8 @@ pub enum Command {
     ShareTo { offer: u64, recipients: Vec<(String, String)> },
     /// The buttons put away.
     OfferDismiss { offer: u64 },
+    /// "Don't ask again" on its card (batch 1235): no more of these cards, for any picture (the settings' switch turned off).
+    OfferOff { offer: u64 },
     /// "Share 3D capture" under the Quick Menu put away by its cross, for the capture `key` (batch 1201 B round 2): not offered again
     /// in this run (another capture may be).
     ShareHereDismiss { key: String },
@@ -802,7 +816,7 @@ impl super::Controller {
             s.lookups.get(&world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).and_then(|(l, _)| l.and_then(|l| l.next_earns))
         };
         let stage = offer_stage(&key, &snap);
-        let offer = Offer { id: offer_id(&key), key, world_id: world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage, fresh: true };
+        let offer = Offer { id: offer_id(&key), key, world_id: world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage, fresh: true, off_until_ms: 0 };
         self.update(|st| st.explorer.offer = Some(offer.clone()));
         if would_earn.is_none() && ex::is_world_id(&world_id) {
             self.explorer_look_up(server, world_id, false);
@@ -900,6 +914,29 @@ impl super::Controller {
                     None => false,
                 });
             }
+            Command::OfferOff { offer } => {
+                let mut pressed = false;
+                self.update_if(|st| match st.explorer.offer.as_mut().filter(|o| o.id == offer && o.off_until_ms == 0) {
+                    Some(o) => {
+                        o.off_until_ms = now_ms() + OFF_SAID_MS;
+                        pressed = true;
+                        true
+                    }
+                    None => false,
+                });
+                if pressed {
+                    self.update_settings(|s| s.explorer.capture_offers = false);
+                    log_info!("the card of a 3D picture just taken turned off by its Don't ask again"); // i18n: not shown (a log's line)
+                }
+            }
+            // Its card said that it is off: only the card goes, the picture stays offered beside VRChat's camera.
+            Command::OfferDismiss { offer } if status.offer.as_ref().is_some_and(|o| o.id == offer && o.off_until_ms > 0) => {
+                self.update(|st| {
+                    if let Some(o) = st.explorer.offer.as_mut() {
+                        o.off_until_ms = 1;
+                    }
+                });
+            }
             Command::OfferDismiss { offer } => {
                 if status.offer.as_ref().is_some_and(|o| o.id == offer && !o.busy()) {
                     self.update(|st| st.explorer.offer = None);
@@ -928,7 +965,7 @@ impl super::Controller {
                     s.people = None;
                     s.lookups.get(&here.world_id).filter(|(_, at)| at.elapsed() < LOOKUP_KEPT).and_then(|(l, _)| l.and_then(|l| l.next_earns))
                 };
-                let offer = Offer { id, key: here.key.clone(), world_id: here.world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage: offer_stage(&here.key, &self.view()), fresh: false };
+                let offer = Offer { id, key: here.key.clone(), world_id: here.world_id.clone(), would_earn, until_ms: now_ms() + OFFER_MS, public: Step::Idle, people: Step::Idle, stage: offer_stage(&here.key, &self.view()), fresh: false, off_until_ms: 0 };
                 self.update(|st| st.explorer.offer = Some(offer.clone()));
             }
         }

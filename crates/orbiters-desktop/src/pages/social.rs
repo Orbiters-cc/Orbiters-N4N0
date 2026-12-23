@@ -517,7 +517,14 @@ fn n4n0(ui: &mut Ui, cx: &mut Cx, state: &mut State, main: Rect) {
                 Item::Note(text) | Item::Doing(text) => system_line(ui, text, theme::fg_3()),
                 Item::Error { text, .. } => system_line(ui, text, theme::WARN),
                 Item::Thinking => system_line(ui, tr("N4N0 is thinking…"), theme::fg_3()),
-                Item::Listening(_) => system_line(ui, tr("N4N0 is listening…"), theme::accent()),
+                Item::Listening(hearing, _, silent) => {
+                    use orbiters_n4n0::status::Hearing;
+                    match hearing {
+                        Hearing::Starting | Hearing::Opening => system_line(ui, tr("Getting ready to listen…"), theme::fg_3()),
+                        Hearing::Silent => system_line(ui, &tr!("N4N0 hears nothing from {microphone}", microphone = silent.unwrap_or_default()), theme::WARN),
+                        Hearing::Open => system_line(ui, tr("N4N0 is listening…"), theme::accent()),
+                    }
+                }
                 Item::Confirm(c) => {
                     system_line(ui, &tr!("N4N0 asks: {question}", question = c.summary), theme::accent());
                     let b = Button::new(tr("Answer in the chat")).icon(icons::CHAT_CIRCLE_TEXT).size(Size::Sm).id_salt(("social-confirm", &c.id));

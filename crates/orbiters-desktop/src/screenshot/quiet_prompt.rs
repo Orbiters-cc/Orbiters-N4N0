@@ -253,6 +253,7 @@ pub(super) fn notice_desk_shots(out: &Path) -> anyhow::Result<()> {
             people: Default::default(),
             stage: crate::controller::explorer::OfferStage::Saved,
             fresh: true,
+            off_until_ms: 0,
         },
         asks_first: false,
         confirming: false,

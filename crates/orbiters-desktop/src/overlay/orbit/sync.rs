@@ -382,7 +382,7 @@ impl Panels {
             // updates only Takeover-exclusive fields. `Zone::SheetCorner` repaints only when its own chips change.
             let (old_facts, scroll_only, list_dirty, corner_dirty) = {
                 let mut old = std::mem::replace(&mut self.facts, facts);
-                let corner_dirty = (old.sheet == Some(Sheet::FreeSpace)) != (self.facts.sheet == Some(Sheet::FreeSpace))
+                let corner_dirty = [Sheet::FreeSpace, Sheet::Problem].into_iter().any(|s| (old.sheet == Some(s)) != (self.facts.sheet == Some(s)))
                     || old.corner.service != self.facts.corner.service
                     || old.corner.cpu_percent != self.facts.corner.cpu_percent
                     || old.corner.gpu_percent != self.facts.corner.gpu_percent
@@ -774,7 +774,8 @@ impl Panels {
             can_call: menu.calls_ready,
             calls_soon: menu.calls_soon,
             mics: self.facts.mics.clone(),
-            mic_choices: self.facts.mic_choices.clone(),
+            mics_read: self.facts.mics_read,
+            mic_use: self.facts.mic_use,
             voice_on: self.facts.voice_on,
             voice_mic: self.facts.voice_mic.clone(),
             n4n0_mic: self.facts.n4n0_mic.clone(),
@@ -856,6 +857,10 @@ impl Panels {
                 {
                     s.play_phase = ((orbiters_n4n0::unix_ms() / 125) % (crate::play_intent_ui::OVERLAY_PHASE_STEPS as u64)) as u8;
                 }
+                // A question that is not read whole over the keys takes their place until it is answered (what is typed stays).
+                if s.keys && talk_question.as_deref().is_some_and(|q| !panels::talk_question_fits_over_keys(q)) {
+                    s.keys = false;
+                }
                 s
             },
             avatar_gun: if self.facts.sheet == Some(Sheet::AvatarGun) { panels::avatar_gun_sheet::facts(&self.gun_store, snap, self.gun_picked.as_ref().map(|(id, _)| id.as_str())) } else { Default::default() },
@@ -874,6 +879,7 @@ impl Panels {
                 Default::default()
             },
             booster: if self.facts.sheet == Some(Sheet::Booster) { panels::BoosterFacts::of(snap, self.booster_details, self.booster_asking, self.booster_held) } else { Default::default() },
+            problem: if self.facts.sheet == Some(Sheet::Problem) { self.problem_facts(snap) } else { Default::default() },
             free_space: if self.facts.sheet == Some(Sheet::FreeSpace) {
                 let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
                 let choice = self.free_space_choice_now(snap);
@@ -940,6 +946,13 @@ impl Panels {
                 (f.id, f.label(now), f.waits(now) == 0)
             }),
             talk_doing: snap.n4n0.assistant.doing.clone().filter(|_| self.n4n0_open()),
+            sayable: if self.n4n0_open() && snap.n4n0.lines.is_empty() {
+                panels::say::now(&panels::say::Now::of(snap, menu.media.as_ref().map(|m| m.playing), !menu.instances.is_empty()))
+            } else {
+                Vec::new()
+            },
+            talk_mic: snap.n4n0.voice.silent.clone().or_else(|| snap.n4n0.voice.mic.clone()).unwrap_or_default(),
+            talk_hears: self.talk_hears.clone(),
             talk_log: if self.n4n0_open() { talk_log_rows(&snap.n4n0.assistant.log, orbiters_n4n0::unix_ms()) } else { Vec::new() },
             talk_actions: self.facts.talk_actions,
             // On its own page it is all there already.
@@ -1013,6 +1026,7 @@ impl Panels {
             worlds.keys(&snap.n4n0.keys);
         }
         self.avatars_turn(snap);
+        self.problem_turn(snap);
         let desktop = self.facts.desktop;
         let mut left_menu_field = false;
         let menu_focused = on_sheet && (!desktop || self.menu_typing);
@@ -1625,7 +1639,7 @@ impl Panels {
     pub(super) fn report_menu(&mut self) {
         let social = self.facts.sheet == Some(Sheet::Social) && self.open.is_some();
         let keyboard = self.field_focused();
-        let dictation = social && self.social.dictating.is_some();
+        let dictation = social && self.social.dictating.is_some() || self.facts.sheet == Some(Sheet::Problem) && self.open.is_some() && self.problem.dictating.is_some();
         let state = (keyboard || self.serving || dictation, dictation, keyboard);
         if self.reported.unwrap_or((false, false, false)) != state {
             self.reported = Some(state);

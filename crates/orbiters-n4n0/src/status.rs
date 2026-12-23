@@ -125,6 +125,13 @@ pub struct VoiceStatus {
     pub recognizer_loaded: bool,
     /// The microphone's level while N4N0 listens (0 to 1).
     pub level: f32,
+    /// The microphone open now, by its name: none while it is being opened (asked to listen, N4N0 does not hear yet).
+    #[serde(default)]
+    pub mic: Option<String>,
+    /// The microphone nothing at all is heard from, by its name: said while N4N0 listens, and after a listen that ended so,
+    /// until something is heard, another listen begins or another microphone is chosen.
+    #[serde(default)]
+    pub silent: Option<String>,
     pub error: Option<String>,
     /// The models stopped loading (the worker stopped twice while loading them): installing again repairs them.
     #[serde(default)]
@@ -135,6 +142,34 @@ pub struct VoiceStatus {
     /// The press the sentence being held is of (its stamp's number): what letting go names.
     #[serde(default)]
     pub press: Option<u64>,
+}
+
+/// Where a listen stands, as the worker says it: what a talk button shows is this, never that N4N0 was asked to listen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hearing {
+    /// The voice worker starts.
+    Starting,
+    /// The microphone is being opened.
+    Opening,
+    /// It is open, and nothing at all comes from it.
+    Silent,
+    /// It is open: what is said is heard.
+    Open,
+}
+
+impl VoiceStatus {
+    /// Where the listen under way stands.
+    pub fn hearing(&self) -> Hearing {
+        if !self.running {
+            Hearing::Starting
+        } else if self.mic.is_none() {
+            Hearing::Opening
+        } else if self.silent.is_some() {
+            Hearing::Silent
+        } else {
+            Hearing::Open
+        }
+    }
 }
 
 /// "Talk with N4N0?", up for a few seconds after the wake word was heard during a call (the call's voices reach the

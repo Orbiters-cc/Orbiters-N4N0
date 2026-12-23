@@ -462,7 +462,7 @@ mod tests {
         let key = dir.to_string_lossy().into_owned();
         let ask = ShareAsk { key: key.clone(), public: true, ..Default::default() };
         let waiting = Step::Busy { making: true, sent: None };
-        let offer = Offer { id: offer_id(&key), key: key.clone(), world_id: "wrld_x".into(), would_earn: None, until_ms: u64::MAX, public: waiting.clone(), people: Step::Idle, stage: Default::default(), fresh: true };
+        let offer = Offer { id: offer_id(&key), key: key.clone(), world_id: "wrld_x".into(), would_earn: None, until_ms: u64::MAX, public: waiting.clone(), people: Step::Idle, stage: Default::default(), fresh: true, off_until_ms: 0 };
         ctl.menu_shares.locked().asked.insert(folder(&dir), Asked::Waiting { entry: Box::new(entry(&dir, false)), ask: ask.clone(), since: Instant::now(), epoch: 0 });
         ctl.update(|st| st.explorer.offer = Some(offer.clone()));
         // Another picture's, or the friends' slot that waits for nothing: nothing.

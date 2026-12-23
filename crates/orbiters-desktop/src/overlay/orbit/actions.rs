@@ -645,8 +645,6 @@ impl Panels {
             // Pressed and dragged: see `press`, `hover` and `release`.
             panels::Pick::Hue | panels::Pick::SmoothingBar(_) | panels::Pick::Booster(panels::BoosterPick::Level(_)) => return,
             panels::Pick::VoiceOn(on) => serde_json::json!({ "performance": { "record_mic": on } }),
-            panels::Pick::VoiceMic(after) => serde_json::json!({ "performance": { "mic_device": panels::mic_after(&self.facts.mic_choices, &snap.settings.performance.mic_device, after) } }),
-            panels::Pick::N4n0Mic(after) => serde_json::json!({ "n4n0": { "mic_device": panels::mic_after(&self.facts.mic_choices, &snap.settings.n4n0.mic_device, after) } }),
             panels::Pick::Booster(pick) => {
                 self.booster_pick(pick, snap);
                 return;
@@ -753,6 +751,7 @@ impl Panels {
             Sheet::ServiceStatus => Action::ServiceStatus,
             Sheet::Footprint => Action::Footprint,
             Sheet::FreeSpace => Action::FreeSpace,
+            Sheet::Problem => Action::Problem,
         })
     }
 
@@ -846,7 +845,12 @@ impl Panels {
                     self.drop_said(tr("No card came out"), tr("Nothing from YouTube plays now."));
                 }
             }
-            Action::MicDefault(i) => self.mic_default(i),
+            Action::MicFor(on) => {
+                self.facts.mic_use = on;
+                self.dirty_takeover();
+            }
+            Action::MicPick(which) => self.mic_pick(which),
+            Action::TalkMic => self.talk_mic(snap),
             Action::Worlds => {
                 if self.worlds_here {
                     let kept = self.worlds_opened;
@@ -912,6 +916,15 @@ impl Panels {
                 crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording => self.backend.stop_video(snap.video_rec.session),
                 crate::state::VideoRecState::Stopping => out.clicked = false,
             },
+            Action::Problem
+            | Action::ProblemWhat(_)
+            | Action::ProblemField
+            | Action::ProblemMic
+            | Action::ProblemPicture
+            | Action::ProblemSend
+            | Action::ProblemAgain
+            | Action::ProblemType(_)
+            | Action::ProblemKeysAway => self.problem_act(action, snap, out),
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
@@ -1762,7 +1775,7 @@ impl Panels {
                 self.avatars_cursor.to_end();
                 self.dirty_takeover();
             }
-            Action::PublicAvatarBackspace | Action::SocialBackspace => self.erase_typed(&orbiters_n4n0_core::menu::KeyInput::Backspace),
+            Action::PublicAvatarBackspace | Action::SocialBackspace | Action::ProblemBackspace => self.erase_typed(&orbiters_n4n0_core::menu::KeyInput::Backspace),
             Action::PublicAvatarDone => {
                 self.avatars_typing = false;
                 self.avatars.search_now();

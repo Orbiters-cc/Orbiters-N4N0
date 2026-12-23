@@ -190,10 +190,10 @@ pub enum Look {
     CameraChip(camera_cluster::Chip),
     /// A 3D picture's button on its tile ([`TileAct`]).
     TileAct(usize, TileAct),
-    /// A microphone and how much it hears.
-    MicTile(usize),
-    /// The microphone chosen for your voice, or for N4N0.
-    MicName(bool),
+    /// A microphone and how much it hears; `None`: the one that follows VRChat's, or Windows' default.
+    MicTile(Option<usize>),
+    /// Under "N4N0 hears nothing": the microphone that does, or the way to choose one.
+    TalkMic,
     /// Opens the page of microphones, from Settings.
     MicsOpen,
     /// Settings' way to the FPS booster's page (batch 1202: out of All tools).
@@ -340,6 +340,15 @@ pub enum Look {
     /// Free space shortcut pill floating above the page's top-right edge beside the status chip (`Zone::SheetCorner`).
     /// `compact` draws the broom icon alone (when nothing is freeable or the line is narrow).
     FreeSpacePill { compact: bool },
+    /// The bug, leftmost over every page: "Report a problem", and its page's controls ([`super::problem_sheet`]).
+    ProblemPill,
+    ProblemWhat(crate::problem_report::What),
+    ProblemField,
+    ProblemMic,
+    ProblemPicture,
+    ProblemSend,
+    ProblemAgain,
+    ProblemKey(char),
     /// The first-person video's button left of Free space ([`RecordPill`]).
     RecordPill,
     /// Controls inside [`Sheet::FreeSpace`].
@@ -742,14 +751,17 @@ pub(super) fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, 
         };
         out.push((Action::FreeSpace, Look::FreeSpacePill { compact }, wide));
     }
-    // Leftmost (Enzo's place for it, batch 1214 img 02): round at rest, as wide as its time while a video records.
+    // Left of Free space (Enzo's place for it, batch 1214 img 02): round at rest, as wide as its time while a video records.
     if let Some(pill) = facts.corner.record {
         let wide = if pill.recording { (measure(&clock(88 * 60 + 88), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil() } else { h };
         let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
-        if used + wide <= max_width + 0.5 {
+        // (And the bug's, which is always there.)
+        if used + wide + CORNER_GAP + h <= max_width + 0.5 {
             out.push((Action::RecordView, Look::RecordPill, wide));
         }
     }
+    // The bug, leftmost and always there: a page whose bug is gone is the one that cannot be told of.
+    out.push((Action::Problem, Look::ProblemPill, h));
     out
 }
 
@@ -1122,7 +1134,7 @@ pub fn tab_lit(facts: &Facts, action: Action) -> bool {
     if tool_is_open(facts, action) {
         return true;
     }
-    if facts.sheet == Some(Sheet::FreeSpace) {
+    if matches!(facts.sheet, Some(Sheet::FreeSpace | Sheet::Problem)) {
         return false;
     }
     let a_tools_page = facts.sheet.is_some() && !HEAD_TOOLS.iter().any(|t| tool_is_open(facts, t.0));
@@ -1510,6 +1522,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::ServiceStatus => status_sheet::items(facts),
         Sheet::FreeSpace => free_space_sheet::items(facts),
         Sheet::Footprint => footprint_sheet::items(facts),
+        Sheet::Problem => problem_sheet::items(facts),
         Sheet::Menu | Sheet::Worlds => Vec::new(),
     }
 }

@@ -76,6 +76,7 @@ mod media;
 mod member;
 mod menu_host;
 mod mismatch;
+mod problem_report;
 mod mixer_inbox;
 #[cfg(windows)]
 mod overlay_soak;

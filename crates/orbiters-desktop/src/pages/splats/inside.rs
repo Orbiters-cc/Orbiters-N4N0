@@ -49,6 +49,10 @@ pub(super) struct State {
     leaving: Option<(Orbit, [f32; 3], f32)>,
     /// How far it has given way to the card's view under it, closing on frames that come too late to follow the window ([`Viewer::show_in`]).
     gone: f32,
+    /// Opened again on its way back: which view asked of the integrated GPU has to be there before it takes the card's place again, and whether
+    /// it does by now ([`coming_back`]).
+    awaited: Option<u64>,
+    back: bool,
     /// Moved by the person: the hint has done its work.
     touched: bool,
     /// How the far and the poorly seen show is open.
@@ -119,6 +123,13 @@ fn homeward((from, from_up, open): (Orbit, [f32; 3], f32), (to, to_up): (Orbit, 
     (between(from, to, k), normalize(std::array::from_fn(|i| from_up[i] + (to_up[i] - from_up[i]) * k)))
 }
 
+/// How far a view opened again on its way back has given way to its card's, `dt` seconds on, and whether it is coming back: whole behind the
+/// card's until a frame of where it is now is `there`, as the one from before it closed would show again, then jump.
+fn coming_back(gone: f32, back: bool, there: bool, dt: f32) -> (f32, bool) {
+    let back = back || there && gone > 0.97;
+    (if back { (gone - 6.0 * dt).max(0.0) } else { (gone + 12.0 * dt).min(1.0) }, back)
+}
+
 /// The camera's up at `k` (0 to 1) of the way from the picture's to upright.
 fn upright(up: [f32; 3], k: f32) -> [f32; 3] {
     let k = k.clamp(0.0, 1.0);
@@ -170,7 +181,10 @@ impl Viewer {
     /// Where it looks, how many frames were drawn and why one could not be (screenshots follow a closing window's).
     pub(crate) fn looks(&self) -> String {
         let (drawn, error) = match self.loaded.as_ref().map(|l| &l.source) {
-            Some(Source::Window(r)) => (r.locked().drawn, r.locked().error.clone()),
+            Some(Source::Window(r)) => {
+                let r = r.locked();
+                (r.drawn, r.error.clone())
+            }
             _ => (super::super::splat_worker::DRAWN.load(std::sync::atomic::Ordering::Relaxed), self.error.clone()),
         };
         let at = self.orbit.map(|o| (o.yaw.to_degrees(), o.pitch.to_degrees(), o.distance, o.fov_y.to_degrees()));
@@ -230,6 +244,10 @@ impl Viewer {
         if w.live {
             // Opened again on its way back: it goes on from where it is.
             if self.inside.leaving.take().is_some() {
+                self.inside.awaited = self.loaded.as_ref().and_then(|l| match &l.source {
+                    Source::Integrated(worker) => Some(worker.asked()),
+                    Source::Window(_) => None,
+                });
                 self.moved = now;
             }
             let mut steered = false;
@@ -280,6 +298,7 @@ impl Viewer {
                 // The integrated GPU's frames come a few of the window's later, the window lands within as many: it turns into the card's own view
                 // on its way back instead of holding the old one until it lands.
                 if self.loaded.as_ref().is_some_and(|l| l.source.integrated()) {
+                    self.inside.back = false;
                     self.inside.gone = self.inside.gone.max(orbiters_ui::viewer::smoothstep(0.0, 1.0, handed(from.2, w.way)));
                 }
                 self.orbit = Some(orbit);
@@ -312,8 +331,12 @@ impl Viewer {
             self.inside_problem(ui, &p, w.picture, &tr!("The splats could not be shown: {e}", e = e));
         }
         if w.live && self.inside.gone > 0.0 {
-            // Opened again on its way back: it comes back as it went.
-            self.inside.gone = (self.inside.gone - 8.0 * ctx.input(|i| i.stable_dt).min(0.05)).max(0.0);
+            // Opened again on its way back: the card's view goes on until a frame of where it is now is there.
+            let there = match (self.inside.awaited, self.loaded.as_ref().map(|l| &l.source)) {
+                (Some(n), Some(Source::Integrated(worker))) => worker.shown().of() >= n,
+                _ => true,
+            };
+            (self.inside.gone, self.inside.back) = coming_back(self.inside.gone, self.inside.back, there, ctx.input(|i| i.stable_dt).min(0.05));
             ctx.request_repaint();
         }
         let alpha = seen * w.open * (1.0 - self.inside.gone);
@@ -481,6 +504,23 @@ mod tests {
         assert!((between(a, b, 1.0).forward()[0] - b.forward()[0]).abs() < 1e-4);
         assert_eq!((handed(1.0, 1.0), handed(1.0, HANDED), handed(1.0, 0.0)), (0.0, 1.0, 1.0));
         assert_eq!(handed(HANDED + 0.05, 0.2), 1.0, "closed as it opens");
+    }
+
+    /// Opened again while it closes on the integrated GPU's late frames, however far it was and whenever the first new one comes: the old frame
+    /// only goes, the new one takes its place while next to nothing of it shows, and then comes in with no step.
+    #[test]
+    fn a_view_opened_again_waits_for_its_own_frame() {
+        for (from, late) in [(0.1f32, 9), (0.4, 7), (0.7, 6), (0.95, 3), (1.0, 40)] {
+            let (mut gone, mut back) = (from, false);
+            for i in 0..80 {
+                let was = gone;
+                (gone, back) = coming_back(gone, back, i >= late, 1.0 / 60.0);
+                assert!((gone - was).abs() < 0.21, "from {from}, frame {i}: {was} to {gone}");
+                assert!(i >= late || gone >= was, "the old frame came back: from {from}, frame {i}");
+                assert!(i != late || was > 0.97, "from {from}: {was} as the new frame came");
+            }
+            assert_eq!((gone, back), (0.0, true), "from {from}");
+        }
     }
 
     /// From far away in the window, over the frames its window takes to close at 60 a second: the view never turns by more of its way than the

@@ -30,7 +30,7 @@ pub struct Clear {
 /// A line of the room no look read more surely than this, in both eyes, is as often another line: it is not shown yet.
 const WORLD_SURE: f32 = 0.78;
 /// Read at least this surely, one look at a row is enough beside a settled row of its sign.
-const VOUCHED_SURE: f32 = 0.9;
+const VOUCHED_SURE: f32 = 0.85;
 
 /// Looks in a row a line may be missed where it should be seen before it can go.
 pub const MISSES: u32 = 2;

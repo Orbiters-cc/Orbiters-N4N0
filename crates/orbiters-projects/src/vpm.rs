@@ -447,7 +447,6 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
     change_with(root, path, action, &crate::starting::Request::new(), &crate::starting::Here, crate::starting::here()).await
 }
 
-/// [`change`] whose waits end when `cancel` is set (a job of the bridge: `unity_cancel_job`).
 /// Unity has the project open, and the change was only for a closed one ([`change_while_closed`]): nothing was changed.
 #[derive(Debug)]
 pub struct OpenInUnity;
@@ -463,6 +462,7 @@ impl std::error::Error for OpenInUnity {}
 pub async fn change_while_closed(root: &Path, path: &Path, action: Change, open: &(dyn Fn(&Path) -> bool + Sync)) -> anyhow::Result<()> {
     change_when(root, path, action, &crate::starting::Request::new(), &crate::starting::Here, crate::starting::here(), Some(open)).await
 }
+/// [`change`] whose waits end when `cancel` is set (a job of the bridge: `unity_cancel_job`).
 pub async fn change_cancellable(root: &Path, path: &Path, action: Change, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> anyhow::Result<()> {
     change_with(root, path, action, &crate::starting::Request::with_cancel(cancel), &crate::starting::Here, crate::starting::here()).await
 }

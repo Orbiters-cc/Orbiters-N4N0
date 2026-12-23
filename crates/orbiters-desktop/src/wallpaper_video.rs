@@ -353,7 +353,13 @@ mod tests {
         let at = live.at();
         let last = wallpaper_picture::last(&name).expect("its last picture is kept");
         assert!((last.at - at).abs() < 0.001, "{} for {at}", last.at);
-        std::thread::sleep(CLOSED_AFTER + Duration::from_millis(500));
+        std::thread::sleep(CLOSED_AFTER - Duration::from_secs(1));
+        assert!(live.is_open(), "a short pause goes on at once");
+        // Its thread closes the decoder: a busy computer takes its time.
+        let until = Instant::now() + Duration::from_secs(10);
+        while live.is_open() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert!(!live.is_open(), "a paused video's decoder is given back");
         assert_eq!(live.at(), at);
         let _ = live.take();

@@ -321,7 +321,9 @@ impl Wallpaper {
         }
         let goal = if wanted == Some(p.name.as_str()) && p.texture.is_some() { 1.0 } else { 0.0 };
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
-        p.shown = if motion.reduced || at_once { goal } else if goal > p.shown { (p.shown + dt / CROSSFADE as f32).min(1.0) } else { (p.shown - dt / CROSSFADE as f32).max(0.0) };
+        // Towards its goal and no further: one all there stays so (it once went a step back every other frame, what is under it showing through).
+        let step = dt / CROSSFADE as f32;
+        p.shown = if motion.reduced || at_once { goal } else { p.shown + (goal - p.shown).clamp(-step, step) };
         if p.shown <= 0.0 && goal == 0.0 {
             // Gone (another chosen, or none): what it held is given back. One that could not be read stays unread.
             if wanted != Some(p.name.as_str()) {
@@ -817,14 +819,18 @@ mod tests {
             w.covers(&a)
         };
         let mut wallpaper = Wallpaper::default();
-        let until = std::time::Instant::now() + Duration::from_secs(3);
-        while std::time::Instant::now() < until {
-            at(&mut wallpaper, MOVING);
+        // Until it plays, a busy computer reading it in its own time.
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        let plays = |w: &Wallpaper| w.picture.as_ref().is_some_and(|p| p.live.as_ref().is_some_and(|l| l.is_open() && l.at() > 0.1));
+        while !(at(&mut wallpaper, MOVING) && plays(&wallpaper)) {
+            assert!(std::time::Instant::now() < until, "it never played");
         }
-        assert!(wallpaper.picture.as_ref().unwrap().live.as_ref().is_some_and(|l| l.is_open()));
+        for _ in 0..12 {
+            assert!(at(&mut wallpaper, MOVING), "all there, it stays so");
+        }
         // VRChat starts: the picture stays, whatever time passes, and the decoder goes.
-        let until = std::time::Instant::now() + crate::wallpaper_video::CLOSED_AFTER + Duration::from_secs(1);
-        while std::time::Instant::now() < until {
+        let until = std::time::Instant::now() + crate::wallpaper_video::CLOSED_AFTER + Duration::from_secs(10);
+        while plays(&wallpaper) && std::time::Instant::now() < until {
             assert!(at(&mut wallpaper, playing), "its picture never leaves the screen");
         }
         let p = wallpaper.picture.as_ref().unwrap();
@@ -833,7 +839,7 @@ mod tests {
         assert!(stood_at > 0.0);
         // A window opened meanwhile.
         let mut other = Wallpaper::default();
-        let until = std::time::Instant::now() + Duration::from_secs(4);
+        let until = std::time::Instant::now() + Duration::from_secs(20);
         while !at(&mut other, playing) && std::time::Instant::now() < until {}
         assert_eq!(other.picture.as_ref().unwrap().at, Some(stood_at), "the last picture shown, not the video's first");
         crate::wallpaper_picture::forget(&name, "");

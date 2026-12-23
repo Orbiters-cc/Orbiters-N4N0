@@ -128,7 +128,8 @@ pub fn kept(choices: &Choices, projects: &[discovery::Project], hidden: &std::co
 pub async fn round(root: &Path, projects: &[(PathBuf, String)], journal: &Path, open: &(dyn Fn(&Path) -> bool + Sync)) -> Vec<Done> {
     let mut out = vec![];
     for (path, name) in projects {
-        if open(path) {
+        // Open in Unity, or waiting for Creator Companion's migration: for a later round.
+        if open(path) || vpm::may_change(path).is_err() {
             continue;
         }
         let Ok(checked) = updates::check_for_keeping(root, path).await else { continue };

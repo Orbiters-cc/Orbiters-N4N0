@@ -279,6 +279,15 @@ The third review used temporary projects on direct loopback links. On `1bea1e063
 
 The first run of the 910001 range exposed two further failures at seeds 910073 and 910151. Two peers referred to a single folder and a refresh changed the revision under the other question. `shared_conflict_splits_when_one_of_two_peers_keeps_editing` and `shared_copies_can_join_and_split_repeatedly_without_piling_up` reproduced the problem and repeated convergence. Additional failing cases covered a rescued folder with changed settings, editing a third sibling before answering, an outdated restore answer and cancelling a restore while work was still happening.
 
+The final sandbox campaigns used the same debug test executable from `7f85e735e` with `RT_DEV=0 RT_JOBS=8 RT_FINDER=1 RT_HARD=1 RT_N=240`. Each range contained every seed exactly once, with 80 runs each on two, three and four computers. All 480 runs passed. The oracle reported no lost edits and no untracked private directories. The table counts generated write and creation values, simulated interruptions at a move and conflict choices. The first run overlapped other tests. The peak covers all eight concurrent workers in the test process.
+
+| Seeds | Values | Interrupted moves | Conflict choices | Elapsed | Peak resident bytes |
+|---|---:|---:|---:|---:|---:|
+| 910001–910240 | 8,929 | 462 | 120 | 819.77 s | 68,108,288 |
+| 950001–950240 | 8,975 | 521 | 118 | 460.56 s | 69,402,624 |
+
+The ordinary suite passed all 115 tests including the 1,000-file timing assertion. Five tests are opt-in. The randomized test ran separately above. The large-project and idle numbers earlier in this document predate this review.
+
 ## Security
 
 - A stolen Orbiters sign-in for an allowed account can enroll a fresh device without a second check.

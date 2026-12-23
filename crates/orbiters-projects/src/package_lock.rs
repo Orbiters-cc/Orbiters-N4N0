@@ -11,11 +11,16 @@ pub fn acquire(project: &Path) -> io::Result<File> {
 
 #[cfg(windows)]
 pub fn acquire(project: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use windows::Win32::Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT};
     let id = crate::owned::id_of(project)?;
     let path = std::env::temp_dir().join(format!("orbiters-packages-{}-{}.lock", id.volume, id.index));
-    File::options().write(true).create_new(true).share_mode(0).custom_flags((FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).0).open(path)
+    acquire_file(&path)
+}
+
+#[cfg(windows)]
+fn acquire_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT};
+    File::options().write(true).create(true).truncate(false).share_mode(0).custom_flags((FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).0).open(path)
 }
 
 /// Whether "Keep up to date" is on for this project on this computer ([`crate::keep`]). Manual updates ignore this.
@@ -40,4 +45,22 @@ pub(crate) async fn for_change(project: &Path, request: &crate::starting::Reques
             Err(e) => return Err(e.into()),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_closed_lock_is_reusable_and_a_live_one_is_exclusive() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let path = dir.path().join("interrupted.lock");
+    #[cfg(windows)]
+    std::fs::write(&path, b"").unwrap();
+    #[cfg(windows)]
+    let lock = || acquire_file(&path);
+    #[cfg(unix)]
+    let lock = || acquire(dir.path());
+    let held = lock().unwrap();
+    assert!(lock().is_err());
+    drop(held);
+    drop(lock().unwrap());
 }

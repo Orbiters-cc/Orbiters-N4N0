@@ -33,6 +33,7 @@ pub enum Command {
     Approve(Key, Id),
     Rescue(Key),
     Reconnect(Key, PathBuf),
+    Dismiss(Key),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,15 +96,40 @@ impl orbiters_core::app_log::Plain for Reason {
 pub enum State {
     Available,
     Waiting,
-    Copying { bytes: u64, total: u64 },
+    Copying {
+        bytes: u64,
+        total: u64,
+    },
     Restoring,
+    BringingBack {
+        bytes: u64,
+        total: u64,
+    },
     Following,
     Stopped,
     Conflict,
     RestoreChoice,
-    Confirm { revision: Id, removed: u32, replaced: u32, files: u32 },
+    Confirm {
+        revision: Id,
+        removed: u32,
+        replaced: u32,
+        files: u32,
+        #[serde(default)]
+        assets: Counts,
+        #[serde(default)]
+        settings: Counts,
+        #[serde(default)]
+        packages: Counts,
+    },
     Error(Reason),
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    pub removed: u32,
+    pub replaced: u32,
+    pub files: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
     pub key: Key,
@@ -121,6 +147,11 @@ pub struct Project {
     pub destination: Option<PathBuf>,
     pub matching: Vec<PathBuf>,
     pub paused_by: Vec<String>,
+    pub requested: bool,
+    pub waiting_for: Option<String>,
+    pub restore_on: Option<String>,
+    pub choice_ended: Option<String>,
+    pub question_revision: Option<Id>,
     pub error_device: Option<String>,
     pub files: u32,
     pub required_bytes: Option<u64>,

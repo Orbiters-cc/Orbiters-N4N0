@@ -90,7 +90,7 @@ impl Exchange {
             Ask::Get(ref id, rev, _) | Ask::Got(ref id, rev) | Ask::Manifest(ref id, rev, _) | Ask::Bytes(ref id, rev, _) | Ask::Unchanged(ref id, rev, _) => {
                 let folder = {
                     let book = data.published.locked();
-                    if book.pending.contains_key(id) || book.pairs.iter().any(|(t, p)| t.ends_with(id) && p.restored) {
+                    if book.rescued.contains(id) || book.recovering(id) || book.pairs.iter().any(|(t, p)| t.ends_with(id) && p.restored) {
                         return Err(Reason::Recovery);
                     }
                     book.local.get(id).cloned().ok_or(Reason::Missing)?

@@ -31,6 +31,8 @@ const ANSWER: f64 = 5.0;
 
 /// The page is being read this long after it was opened, in seconds.
 const SETTLED: f64 = 1.0;
+/// A panel is being read this long after it was opened.
+const OPENED: f64 = 0.5;
 
 /// A project that is on other computers and not on this one.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +109,15 @@ pub(super) struct State {
     asked: Option<(Key, RowState, f64)>,
     /// A switch pressed, until its row agrees.
     switched: Option<(Key, bool, f64)>,
+    /// The big changes put off with "Not now", as long as they wait.
+    later: HashSet<(String, String)>,
+    /// The project panel as it was opened, and since when; and the other computers that had a line in it then.
+    opening: Option<(PathBuf, u64, u64, f64)>,
+    lines: HashSet<(String, String)>,
+}
+
+fn tag(key: &Key) -> (String, String) {
+    (key.device.clone(), key.id.clone())
 }
 
 impl State {
@@ -157,6 +168,20 @@ impl State {
         let texture = ctx.load_texture("project-elsewhere", image, egui::TextureOptions::LINEAR);
         self.textures.insert(key, texture.clone());
         Some(texture)
+    }
+    /// The lines of an ordinary panel. One that comes while the panel is being read would push down what is under it: it is
+    /// there at the next opening (the project's card says it meanwhile).
+    fn lines(&mut self, project: &Path, switches: u64, visit: u64, now: f64) -> Vec<Link> {
+        let same = self.opening.as_ref().is_some_and(|(p, s, v, _)| p == project && *s == switches && *v == visit);
+        if !same {
+            self.opening = Some((project.to_path_buf(), switches, visit, now));
+            self.lines.clear();
+        }
+        let links = self.links(project).to_vec();
+        if self.opening.as_ref().is_some_and(|(.., at)| now - at < OPENED) {
+            self.lines.extend(links.iter().map(|l| tag(&l.row.key)));
+        }
+        links.into_iter().filter(|l| self.lines.contains(&tag(&l.row.key))).collect()
     }
     /// The service has not answered this row's last press yet.
     fn answering(&self, row: &Row, now: f64) -> bool {
@@ -266,6 +291,7 @@ fn take(e: &mut State, made: Made, reading: bool) {
         e.late.extend(now.into_iter().filter(|id| !before.contains(id)));
     }
     e.known = true;
+    e.later.retain(|key| made.lists.links.values().flatten().any(|l| tag(&l.row.key) == *key && matches!(l.row.state, RowState::Confirm { .. })));
     e.lists = made.lists;
     e.images = made.images;
     e.folder = made.folder;
@@ -292,15 +318,18 @@ fn newest(a: &Arc<Remote>, b: &Arc<Remote>) -> std::cmp::Ordering {
     b.row.modified.cmp(&a.row.modified).then_with(|| a.row.name.cmp(&b.row.name)).then_with(|| a.id.cmp(&b.id))
 }
 
-/// The computer to name for a project that several have: the one it already comes from, else one that is on, else the
-/// one with the newest files.
-fn preferred(row: &Row) -> (u8, bool, std::cmp::Reverse<u64>) {
-    let asked = match row.state {
-        RowState::Available => 2,
-        RowState::Stopped | RowState::Following | RowState::Error(_) => 1,
+/// The computer to name for a project that several have: the one it already comes from, else one that is on (one that
+/// was stopped or failed after the others), else the one with the newest files.
+fn preferred(row: &Row) -> (u8, std::cmp::Reverse<u64>) {
+    use Reason::{Busy, Changed, Offline, Paused, SizeUnknown, UnityOpen};
+    let rank = match row.state {
+        RowState::Available | RowState::Following => 1,
+        // Asked for, and it goes on by itself.
+        RowState::Error(UnityOpen | Busy | Changed | Offline | Paused | SizeUnknown) if row.requested => 0,
+        RowState::Stopped | RowState::Error(_) => 2,
         _ => 0,
     };
-    (asked, !row.online, std::cmp::Reverse(row.modified))
+    (if rank > 0 && !row.online { rank + 2 } else { rank }, std::cmp::Reverse(row.modified))
 }
 
 /// The page's lists: each project once. `order`: the cards of other computers as they are on screen, which keep their
@@ -330,7 +359,7 @@ fn merge(rows: &Snapshot, scan: &[Project], this: &str, order: &[String]) -> Lis
             continue;
         }
         // The same files are here, not known as the same project: that folder's card says so, and offers to join the two.
-        if matches!(row.state, RowState::Available | RowState::Waiting) {
+        if matches!(row.state, RowState::Available | RowState::Waiting) || row.requested && matches!(row.state, RowState::Error(_)) {
             let twins: Vec<PathBuf> = row.matching.iter().filter_map(|path| find(Some(path))).collect();
             if !twins.is_empty() {
                 let row = Arc::new(Row { cover_jpeg: String::new(), ..row.clone() });

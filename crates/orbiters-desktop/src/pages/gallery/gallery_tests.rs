@@ -1043,7 +1043,7 @@ impl Tall {
             entries.push(Entry {
                 key,
                 world_id: format!("wrld_00000000-0000-4000-8000-{i:012}"),
-                world_name: format!("World {i}"),
+                world_name: format!("World {i}"), // i18n: not shown (a test)
                 taken: 1_765_300_000 - i as u64 * 1000,
                 instance: Some(format!("{i}000~hidden(usr_test)~region(eu)")),
                 source_key: None,
@@ -1111,7 +1111,7 @@ impl Tall {
 #[test]
 fn a_note_under_the_cards_going_moves_none_of_them() {
     let (mut g, mut state) = Tall::new();
-    state.error = Some("Sign in first".into()); // i18n: not shown (a test)
+    state.error = Some("Sign in first".into());
     g.frames(&mut state, 8);
     g.wheel(&mut state, -100_000.0);
     // (The places of the cards drawn now: those scrolled out of view are remembered too.)

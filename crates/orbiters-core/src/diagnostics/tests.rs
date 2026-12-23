@@ -665,7 +665,7 @@ fn a_crash_record_is_masked_and_queued_by_the_sender() {
 /// Item 9: a run of another sign-in (a Windows sign-out without a restart) did not end badly; one of this sign-in did.
 #[test]
 fn a_sign_out_is_no_crash() {
-    let before = Running { session: "old".into(), version: "1".into(), started: 1000, boot: 500, logon: Some("00000000000a1b2c".into()), alive: 0, memory_mb: None, installed: None, generation: 1, error: None };
+    let before = Running { session: "old".into(), version: "1".into(), started: 1000, boot: 500, logon: Some("00000000000a1b2c".into()), alive: 0, memory_mb: None, installed: None, generation: 1, error: None, pid: 0 };
     assert!(ended_badly(&before, "new", Some(510), Some("00000000000a1b2c")));
     assert!(!ended_badly(&before, "new", Some(510), Some("00000000000ffff0")), "another sign-in");
     assert!(!ended_badly(&before, "new", Some(9000), Some("00000000000a1b2c")), "another start of the computer");
@@ -1087,6 +1087,7 @@ fn a_clock_set_back_brings_no_line_of_while_it_was_off() {
         installed: None,
         generation: CONSENT,
         error: None,
+        pid: 0,
     };
     let lines = trail_after_marker(&log, &before, TRAIL_MAX);
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();

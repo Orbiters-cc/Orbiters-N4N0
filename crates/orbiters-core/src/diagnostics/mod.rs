@@ -28,6 +28,7 @@
 //! the developer's commands (`--screenshot`, benches): only the app's own processes ([`ROLES`]).
 
 mod ended;
+pub use ended::installed;
 
 /// For diagnostic breadcrumbs only. No folder or program name leaves this process.
 pub fn installation() -> crate::app_log::Word {
@@ -1028,6 +1029,9 @@ pub(crate) struct Running {
     /// The error the service stopped on, its kinds and codes ([`ended_on_error`]).
     #[serde(default)]
     pub error: Option<String>,
+    /// Its process id (0: a build before this field), for Windows' own entry of its crash ([`crash_log`]).
+    #[serde(default)]
+    pub pid: u32,
 }
 
 /// Whether a mark left by `before` says its run ended without quitting, seen from a start at `boot` in sign-in `logon`.
@@ -1056,6 +1060,8 @@ pub(crate) struct Run {
 }
 
 const RUNNING: &str = "service-running.json";
+#[cfg(any(windows, test))]
+mod crash_log;
 #[cfg(windows)]
 pub mod witness;
 
@@ -1072,6 +1078,7 @@ impl Run {
             installed: None,
             generation: 0,
             error: None,
+            pid: std::process::id(),
         };
         Self { dir, mark, marked: false, closed: false, arms: false }
     }
@@ -1243,9 +1250,17 @@ pub fn service_started(logs: &Path) {
             let panic = ended::panic_of(&p.dir, &before.session, before.generation);
             #[cfg(windows)]
             let witnessed = witness::read(&p.dir, &before);
+            #[cfg(windows)]
+            // Windows' log is asked beside the start: it may take its time, and the report waits for nobody.
+            let _ = std::thread::Builder::new().name("unclean-exit".into()).spawn(move || {
+                let logged = record.is_none().then(|| crash_log::of(&before, now)).flatten();
+                let record = record.or_else(|| logged.as_ref().and_then(|l| l.record(&before)));
+                if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
+                    p.note(Note::Report(Box::new(witness::annotate(raw, witnessed, logged.as_ref()))));
+                }
+            });
+            #[cfg(not(windows))]
             if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
-                #[cfg(windows)]
-                let raw = witness::annotate(raw, witnessed);
                 p.note(Note::Report(Box::new(raw)));
             }
         }

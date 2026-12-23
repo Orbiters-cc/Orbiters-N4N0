@@ -91,39 +91,28 @@ that menu); everyone else's view of the avatar's screen never names them, as bef
 
 ## Opening N4N0's menu with the controllers
 
-**By default a button of the left controller pressed twice, and never anything that only feels a finger** (batch 1235). Until
-0.3.17-nightly.52 the default was two quick taps on the left thumbrest (Touch) or trackpad (Index, WMR). In the owner's session of
-2026-12-23 those opened the menu 18 times in 25 minutes with nobody asking: the thumb moving about the controller, the controllers picked
-up, or lying on the legs. The touches were 45 to 396 ms apart, as a wanted double tap's are, so no timing tells them apart. (It had not
-happened to him before: his saved SteamVR binding had nothing that opened the menu, and SteamVR went back to N4N0's default that day.)
+**By default none does, on any controller** (batch 1235). The Orbiters watch on a wrist, the wake word and a hand on N4N0 open it, and whatever a person binds
+in SteamVR's controller settings for Orbiters. Until 0.3.17-nightly.52 the default was two quick taps on the left thumbrest (Touch) or trackpad (Index,
+WMR), a double press of the Vive wand's trackpad, of X (HP Reverb G2, Vive Cosmos, Focus 3, Pico) or of View (Steam Frame), and before that a double press of the
+left stick. In the owner's session of 2026-12-23 the taps opened the menu 18 times in 25 minutes with nobody asking: the thumb moving about the
+controller, the controllers picked up, or lying on the legs. They were 45 to 396 ms apart, as a wanted double tap's are, so no timing tells them apart. (It
+had not happened to him before: his saved SteamVR binding had nothing that opened the menu, and SteamVR went back to N4N0's default that day.) A button is no
+better: X and A are VRChat's microphone, which people press twice, and a trackpad pressed twice is walking.
 
-The action manifest has two actions for it: `/actions/menu/in/open` (one press of whatever is bound opens or closes
-the menu) and `/actions/menu/in/open_two_taps` (bound to nothing, for those who want it: two quick taps on a touch sensor do: each touch 25 to 350 ms, the second
-starting within 400 ms of the first's end; a sensor off for under 40 ms is one touch, so a thumb resting there, or
-flickering at the sensor's edge, never opens it). The defaults (`actions::MENU_OPEN`) never click a stick, which wears
-its mechanism and makes it drift:
+The action manifest has two actions for it, both optional: `/actions/menu/in/open` (one press of whatever is bound opens or closes the menu) and
+`/actions/menu/in/open_two_taps` (two quick taps on a touch sensor do: each touch 25 to 350 ms, the second starting within 400 ms of the first's end; a sensor
+off for under 40 ms is one touch, so a thumb resting there, or flickering at the sensor's edge, never opens it).
 
-| Controller | Default |
-|---|---|
-| Index (`knuckles`) | double press of the left A button |
-| Quest and Rift Touch (`oculus_touch`) | double press of the left X button |
-| Steam Frame (`frame_controller`) | double press of the left View button |
-| WMR (`holographic_controller`) | double press of the left trackpad (its click) |
-| Vive wand | double press of the left trackpad (its only pad; a trackpad has no stick to drift) |
-| HP Reverb G2, Vive Cosmos, Vive Focus 3, Pico | double press of the left X button |
-
-VRChat has its microphone on that button (X, A, the WMR trackpad): pressed twice, the microphone is as it was. SteamVR's saved copies of
-the old default (its autosave makes them) are moved to the button when the overlay starts (`actions::without_old_taps`); taps bound to
-another sensor were chosen, and go on under the action's new name.
+SteamVR's saved copies of those old defaults (its autosave makes them) lose them when the overlay starts (`actions::without_old_openers`), and get nothing in
+their place. The double presses go once for each saved binding (`old_openers_gone_*` beside the manifest), so that one bound again is kept. Taps bound to another
+sensor were chosen, and go on under the action's new name; any other press stays.
 
 **Why a thumbrest "click" never worked.** Enzo's own binding (SteamVR's copy of it, in Steam's
 `userdata/<id>/250820/remote/binding_config.json`) bound the left thumbrest's click and touch to "Open N4N0's menu".
 His controllers are Quest Pro Touch on SteamVR's `oculus` driver, whose input profile
 (`drivers/oculus/resources/input/touch_profile.json`) gives `/input/thumbrest` `"click": false, "touch": true`: there is
 no click for SteamVR to send, whatever is bound (the Steam Frame's thumbrest is the same). The overlay reads `open` once
-every turn (11 ms; 33 ms while VRChat shows no world, the headset is off or SteamVR's dashboard is up, and nothing of ours shows) on its rising edge, so a click or a double press from any input that has one does open it. People
-who changed Orbiters' bindings before keep theirs: SteamVR's controller settings, Orbiters, choose the default
-binding again to get these.
+every turn (11 ms; 33 ms while VRChat shows no world, the headset is off or SteamVR's dashboard is up, and nothing of ours shows) on its rising edge, so a click or a double press from any input that has one does open it.
 
 ## Using the panel
 
@@ -203,4 +192,4 @@ binds an input its SteamVR profile has, never a stick), `cargo test -p orbiters-
 - N4N0's menu on the lasers: that VRChat keeps its input while it shows (none of its overlays has SteamVR's input once
   the 3D worlds pill and bar drop theirs), presses and the music's drag on it, the keyboard page, grabbing it (from
   afar, at hand) and where it reopens; its 0.8 m and 0.9 m against "in the face" and readability.
-- The double press on each kind of controller, and that SteamVR loads the new defaults for people on Orbiters' default binding.
+- That SteamVR loads the new defaults, which open nothing, for people on Orbiters' default binding.

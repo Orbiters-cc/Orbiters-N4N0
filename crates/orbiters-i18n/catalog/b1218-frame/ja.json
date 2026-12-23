@@ -1,6 +1,9 @@
 {
   "SteamVR controls are unavailable. Orbiters will retry automatically.": "SteamVR の操作が利用できません。Orbiters が自動的に再試行します。",
   "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "一部のメニュー操作が使えません。SteamVR で Orbiters のコントローラ割り当てを確認してください。",
-  "Press X on the left controller twice (A on Index, the trackpad on Vive and Windows Mixed Reality, View on Steam Frame). You can change this in SteamVR or use the watch on your wrist.": "左コントローラーの X を2回押します（Index は A、Vive と Windows Mixed Reality はトラックパッド、Steam Frame は View）。SteamVR で変更したり、腕時計から開いたりできます。",
-  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "プレイエリアを確認できないため、高速歩行を一時停止しました。トラッキングを確認し、高速歩行をオフにしてから再度オンにしてください。"
+  "No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.": "SteamVRで選ぶまで、メニューを開くボタンはありません。Orbitersのコントローラー割り当てにある「Open N4N0's menu」（N4N0のメニューを開く）で選べます。手首のウォッチならボタンなしで開けます。",
+  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "プレイエリアを確認できないため、高速歩行を一時停止しました。トラッキングを確認し、高速歩行をオフにしてから再度オンにしてください。",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen.": "N4N0専用のメニューは、手首のウォッチか、SteamVRで選んだボタンで開きます。N4N0の画面があるアバターでも、目の前に浮かびます。",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "N4N0専用のメニューは、手首のウォッチか、SteamVRで選んだボタンで開きます。アバターにN4N0の画面があればそこに表示され、なければ目の前に浮かびます。",
+  "Opens the menu (or closes it) as the watch and N4N0 do.": "ウォッチやN4N0と同じように、メニューを開きます（または閉じます）。"
 }

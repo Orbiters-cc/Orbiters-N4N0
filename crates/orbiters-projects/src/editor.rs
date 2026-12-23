@@ -648,10 +648,13 @@ mod tests {
         assert_eq!(of(&editors, &world, false).map(|e| e.pid), Some(dock.id()));
         assert_eq!(worker.try_wait().unwrap(), None);
         assert!(!crate::unity_open(&avatar));
+        let blocked = crate::project_in_use(&avatar);
         for mut process in [worker, dock, empty] {
             let _ = process.kill();
             let _ = process.wait();
         }
+        assert!(blocked, "batch Unity still uses the project after the editor exits");
+        assert!(!crate::project_in_use(&avatar));
     }
 
     #[test]

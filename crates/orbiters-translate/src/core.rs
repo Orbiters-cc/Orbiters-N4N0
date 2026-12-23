@@ -652,7 +652,7 @@ impl Core {
             // A line whole in the part an ordinary look reads is as good here: this look replaced one. Left out before
             // 0.3.17-nightly.34, every look for a cut line cost the whole sign a reading (8 of 24 looks in the owner's
             // minute at a panel, 6 of them for nothing at all).
-            let ordinary = pipeline::world_read_areas([0, 1].map(|k: usize| look.pair.views[k].size.map(|x| x as u32)), None);
+            let ordinary = pipeline::world_read_areas(&look.pair.views, None);
             let cut = sightings.iter().filter(|s| self.crop_retries.wanted(&s.placed)).count();
             sightings.retain(|s| self.crop_retries.wanted(&s.placed) || pipeline::whole_source(&s.placed, &look.pair.views, ordinary) || uncovered.iter().any(|t|
                 geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
@@ -705,7 +705,7 @@ impl Core {
         let followed = self.tracker.update_with_other_words(now, wanted, &other, &seen);
         for t in self.tracker.tracks.iter_mut().filter(|t| t.world_source && t.settled() && t.last_seen == now
             && (t.source_strokes.is_none() || timings.verified_rows.contains(&t.id))) {
-            if let Some((_,placed)) = confirmed.iter().filter(|(k,p)| *k == t.key && crate::track::occupies_row(&t.placed,p))
+            if let Some((_,placed)) = confirmed.iter().filter(|(k,p)| crate::track::occupies_row(&t.placed,p) && crate::spelling::same_line(k, &t.key))
                 .min_by(|(_,a),(_,b)| geometry::norm(geometry::sub(a.centre(),t.placed.centre()))
                     .total_cmp(&geometry::norm(geometry::sub(b.centre(),t.placed.centre())))) {
                 if let Some(reference) = pipeline::SourceStrokes::read(look,placed) {
@@ -1215,7 +1215,7 @@ mod tests {
         pose[0][3] = 3.0 * a.sin();
         pose[1][3] = 1.6;
         pose[2][3] = -3.0 * a.cos();
-        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
+        Sighting { text: text.into(), letters: vec![], confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
     }
 
     fn gaze(degrees: f32) -> (V3, V3) {

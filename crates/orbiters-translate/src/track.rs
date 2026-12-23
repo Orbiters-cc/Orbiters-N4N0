@@ -122,6 +122,8 @@ pub struct LetterBody {
 pub struct Sighting {
     pub text: String,
     pub confidence: f32,
+    /// Its letters and how sure each is; empty: all as sure as the line.
+    pub letters: Vec<crate::spelling::Letter>,
     pub placed: Placed,
     pub colours: Colours,
     /// The stereo source already includes the whole visible word and its edge feather.
@@ -178,6 +180,8 @@ pub struct Track {
     pub inconclusive_opening: Option<(f64, f64, V3)>,
     pub source_strokes: Option<Box<crate::pipeline::SourceStrokes>>,
     pub id: u64,
+    /// What its looks read, joined (a world row).
+    pub spelling: crate::spelling::Spelling,
     /// The text as read (the best read so far), and its key for the translation cache.
     pub text: String,
     pub key: String,
@@ -378,6 +382,8 @@ pub fn alike(a: &str, b: &str) -> f32 {
     2.0 * row[b.len()] as f32 / (a.len() + b.len()) as f32
 }
 
+use crate::spelling::same_line;
+
 /// Whether two keys are one line's: the same, or read a little differently.
 fn one_line(a: &str, b: &str) -> bool {
     a == b || alike(a, b) >= 0.75
@@ -474,7 +480,7 @@ impl Tracker {
     pub(crate) fn same_uncovered_row(&self, t: &Track, sight: &Sighting) -> bool {
         let p = &sight.placed;
         let delta = sub(p.centre(), t.placed.centre());
-        sight.placed.measured && t.key == key(&sight.text)
+        sight.placed.measured && same_line(&t.key, &key(&sight.text))
             && geometry::norm(delta) < tolerance(&t.placed, p, self.anchor_error)
             && geometry::dot(delta, geometry::axis(&t.placed.pose, 1)).abs() < 0.45 * p.height.min(t.placed.height)
             && geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() + 0.5 * p.height.min(t.placed.height) < 0.5 * (p.width + t.placed.width)
@@ -499,7 +505,7 @@ impl Tracker {
             if !t.world_source { return true; }
             let mut changed = false;
             for s in sightings.iter().chain(other).filter(|s| occupies_row(&t.placed, &s.placed)) {
-                if key(&s.text) == t.key { return true; }
+                if same_line(&t.key, &key(&s.text)) { return true; }
                 changed = true;
             }
             !changed || seen(t) != Seen::Open
@@ -566,8 +572,8 @@ impl Tracker {
             let radius = 0.03 + 0.02 * s.placed.distance;
             // A second sign can be centred in the eye just like the first. A matching world position is
             // positive evidence for that sign. Diagnose a HUD only across three distinct world positions.
-            let same_eye = |t: &&Track| t.key == k && geometry::norm(sub(t.in_eye, s.in_eye)) < radius;
-            let world_hit = self.tracks.iter().any(|t| t.key == k && geometry::norm(sub(t.placed.centre(), s.placed.centre())) < tolerance(&t.placed, &s.placed, self.anchor_error));
+            let same_eye = |t: &&Track| geometry::norm(sub(t.in_eye, s.in_eye)) < radius && same_line(&t.key, &k);
+            let world_hit = self.tracks.iter().any(|t| geometry::norm(sub(t.placed.centre(), s.placed.centre())) < tolerance(&t.placed, &s.placed, self.anchor_error) && same_line(&t.key, &k));
             if !world_hit {
                 let apart = 0.04 + 0.03 * s.placed.distance;
                 let mut previous = self.tracks.iter().filter(same_eye).filter(|t| across(t.placed.centre(), s.placed.centre()) > apart);
@@ -594,12 +600,12 @@ impl Tracker {
                 // Coalesce only when both the independently corrected track and today's measurement agree.
                 let resolved: Vec<_> = sightings.iter().filter_map(|s| {
                     let key = key(&s.text);
-                    self.tracks.iter().any(|t| t.settled() && t.key == key &&
-                        geometry::norm(sub(geometry::apply(&correction, t.placed.centre()), s.placed.centre())) < tolerance(&t.placed, &s.placed, self.anchor_error))
+                    self.tracks.iter().any(|t| t.settled() &&
+                        geometry::norm(sub(geometry::apply(&correction, t.placed.centre()), s.placed.centre())) < tolerance(&t.placed, &s.placed, self.anchor_error) && same_line(&t.key, &key))
                         .then_some((key, s.placed))
                 }).collect();
                 self.tracks.retain(|t| !t.born_moving || t.settled() || !resolved.iter().any(|(k, p)| {
-                    *k == t.key && geometry::norm(sub(t.placed.centre(), p.centre())) < tolerance(&t.placed, p, self.anchor_error)
+                    geometry::norm(sub(t.placed.centre(), p.centre())) < tolerance(&t.placed, p, self.anchor_error) && same_line(k, &t.key)
                 }));
                 for t in &mut self.tracks {
                     t.placed.pose = geometry::compose(&correction, &t.placed.pose);
@@ -620,7 +626,7 @@ impl Tracker {
         if self.world_reads { self.discard_disproved(&sightings, other_words, seen); }
         for s in &sightings {
             let k = key(&s.text);
-            let hit = |t: &Track| t.key == k && occupies_row(&t.placed, &s.placed);
+            let hit = |t: &Track| occupies_row(&t.placed, &s.placed) && same_line(&t.key, &k);
             if self.tracks.iter().any(hit) { continue; }
             if let Some(i) = self.dormant.iter().position(|t| hit(t) && seen(t) == Seen::Open
                 && geometry::norm(sub(t.placed.centre(), s.placed.centre())) < tolerance(&t.placed, &s.placed, self.anchor_error)) {
@@ -653,16 +659,16 @@ impl Tracker {
                         let across = geometry::dot(delta, geometry::axis(&t.placed.pose, 1)).abs();
                         let along = geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs();
                         if across > 0.45 * h || along >= 0.5 * (t.placed.width + s.placed.width)
-                            || t.key != k {
+                            || !same_line(&t.key, &k) {
                             return None;
                         }
-                        if !t.settled() && (t.key != k || now <= t.last_seen
+                        if !t.settled() && (now <= t.last_seen
                             || geometry::dot(delta, geometry::axis(&t.placed.pose, 0)).abs() > 0.3 * w
                             || geometry::dot(geometry::axis(&t.placed.pose, 0), geometry::axis(&s.placed.pose, 0)) < 15_f32.to_radians().cos()
-                            || t.placed.height.max(s.placed.height) > 1.5 * h || t.placed.width.max(s.placed.width) > 1.5 * w) { return None; }
+                            || t.placed.height.max(s.placed.height) > 2.0 * h || t.placed.width.max(s.placed.width) > 1.5 * w) { return None; }
                     }
                     let same_spot = t.returned && d <= 0.5 * t.placed.height.max(s.placed.height) && seen(t) == Seen::Open;
-                    (d < tolerance(&t.placed, &s.placed, self.anchor_error) && (same_spot || one_line(&t.key, &k))).then_some((i, d))
+                    (d < tolerance(&t.placed, &s.placed, self.anchor_error) && (same_spot || t.world_source || one_line(&t.key, &k))).then_some((i, d))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .or_else(|| {
@@ -678,7 +684,7 @@ impl Tracker {
                         t.in_view = now;
                         continue;
                     }
-                    if (t.returned || (t.world_source && t.settled())) && k != t.key {
+                    if (t.returned || (t.world_source && t.settled())) && k != t.key && !(t.world_source && same_line(&t.key, &k)) {
                         if t.pending_source.as_ref() != Some(&k) {
                             t.pending_source = Some(k);
                             t.in_view = now;
@@ -693,7 +699,21 @@ impl Tracker {
                         t.confidence = s.confidence;
                         if t.world_source { t.sightings = 1; }
                     }
-                    t.pending_source = None;
+                    if t.world_source {
+                        let letters = if s.letters.is_empty() { crate::spelling::letters_of(&s.text, s.confidence) } else { s.letters.clone() };
+                        if !t.spelling.join(&letters) { t.spelling = crate::spelling::Spelling::new(&letters); }
+                        let text = t.spelling.text();
+                        let k = key(&text);
+                        // A line already translated changes its words once two looks in a row have them so.
+                        if k == t.key || !t.settled() || t.pending_source.as_ref() == Some(&k) {
+                            t.pending_source = None;
+                            (t.text, t.key) = (text, k);
+                        } else {
+                            t.pending_source = Some(k);
+                        }
+                    } else {
+                        t.pending_source = None;
+                    }
                     // A measured stereo depth replaces a guess outright.
                     // So does a measured read of its words with its label hidden (a verified peek): under a label at rest no
                     // other sighting comes, and blending kept most of a wrong place (near17g: "Pickups" read 6 cm right
@@ -717,7 +737,7 @@ impl Tracker {
                         t.letter_body = s.letter_body;
                     }
                     t.needs_still = moving_read;
-                    if s.confidence > t.confidence && t.key != k {
+                    if !t.world_source && s.confidence > t.confidence && t.key != k {
                         // A clearer read of the same line: its translation is asked for anew.
                         t.text = s.text;
                         t.key = k;
@@ -761,6 +781,7 @@ impl Tracker {
                         self.next
                     },
                     key: k,
+                    spelling: crate::spelling::Spelling::new(&if s.letters.is_empty() { crate::spelling::letters_of(&s.text, s.confidence) } else { s.letters }),
                     text: s.text,
                     confidence: s.confidence,
                     placed: s.placed,
@@ -880,8 +901,8 @@ impl Tracker {
             keep.retain(|t| t.last_seen == now || !confirmed.iter().any(|(key, p)| {
                 let h = p.height.min(t.placed.height);
                 let d = sub(t.placed.centre(), p.centre());
-                *key == t.key && geometry::norm(d) < (0.45 * h).min(tolerance(&t.placed, p, self.anchor_error))
-                    && geometry::dot(d, geometry::axis(&p.pose, 0)).abs() < 0.3 * p.width.min(t.placed.width)
+                geometry::norm(d) < (0.45 * h).min(tolerance(&t.placed, p, self.anchor_error))
+                    && geometry::dot(d, geometry::axis(&p.pose, 0)).abs() < 0.3 * p.width.min(t.placed.width) && same_line(key, &t.key)
             }));
         }
         keep.extend(fresh);
@@ -918,7 +939,7 @@ impl Tracker {
             // As far as the sticks' motion since a line was confirmed can have been misjudged: half of what was walked,
             // and half of what was turned at that distance.
             let reach = |t: &Track| 0.25 + 0.5 * (since(t)[0] + since(t)[1] * s.placed.distance);
-            let near: Vec<&Track> = self.tracks.iter().filter(|t| t.placed.measured && geometry::norm(sub(t.placed.centre(), s.placed.centre())) < reach(t) && t.key == *k && t.settled()).collect();
+            let near: Vec<&Track> = self.tracks.iter().filter(|t| t.placed.measured && geometry::norm(sub(t.placed.centre(), s.placed.centre())) < reach(t) && t.settled() && same_line(&t.key, k)).collect();
             // Alone of its text in the look.
             let alone = || !keys.iter().enumerate().any(|(m, o)| m != n && one_line(o, k));
             if let Some(t) = near.first().filter(|_| near.len() == 1 && alone()) {
@@ -987,7 +1008,7 @@ mod tests {
         Placed { pose, width: 0.5, height: 0.08, measured: true, distance: 2.0 }
     }
     fn seen(text: &str, x: f32) -> Sighting {
-        Sighting { text: text.into(), confidence: 0.9, placed: placed(x), ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
+        Sighting { text: text.into(), letters: vec![], confidence: 0.9, placed: placed(x), ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: [x, 0.0, -2.0] }
     }
 
     #[test]
@@ -1414,7 +1435,7 @@ mod tests {
             pose[i][3] = p[i];
         }
         let distance = geometry::norm(p);
-        Sighting { text: text.into(), confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
+        Sighting { text: text.into(), letters: vec![], confidence: 0.9, placed: Placed { pose, width: 0.5, height: 0.08, measured: true, distance }, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [255; 3], text: [0; 3] }, context: vec![], in_eye: p }
     }
 
     #[test]

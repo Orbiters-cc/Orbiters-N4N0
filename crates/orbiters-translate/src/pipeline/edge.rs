@@ -30,11 +30,10 @@ pub(super) fn inside(area: [u32; 4], p: [f32; 2]) -> bool {
 /// A detector pass ends at an internal crop or at the eye itself. At an internal
 /// edge the missing pixels can be captured. Extend to the eye edge on each touched
 /// axis. On the first pass, shift a small detection across the edge at the same detail.
-pub(super) fn retry_at_crop(b: &TextBox, pass: [u32; 4], from: [u32; 2], eye: [u32; 2], zoom: bool) -> Option<[u32; 4]> {
+pub(super) fn retry_at_crop(b: &TextBox, pass: [u32; 4], from: [u32; 2], eye: [u32; 2], ordinary: [u32; 4], zoom: bool) -> Option<[u32; 4]> {
     let bounds = b.bounds();
     let mut area = pass;
     let mut wider = false;
-    let ordinary = super::world_read_areas([eye; 2], None)[0];
     let can_shift = zoom || ordinary == [pass[0] + from[0], pass[1] + from[1], pass[2], pass[3]];
     for i in 0..2 {
         let start = from[i] + pass[i];
@@ -186,22 +185,47 @@ mod tests {
     #[test]
     fn a_cut_in_the_captured_middle_requests_the_missing_pixels_on_the_next_look() {
         let sizes = [[1000, 800], [1050, 810]];
-        let [left, right] = crate::pipeline::world_read_areas(sizes, None);
+        let views = sizes.map(|s: [u32; 2]| EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: s.map(|v| v as f32) });
+        let [left, right] = crate::pipeline::world_read_areas(&views, None);
         assert_eq!(left, [150, 120, 700, 560]);
         assert_eq!(right, [31, 121, 861, 567]);
         // The detector uses crop-local coordinates. One word spans both sides of
         // the centre, another just the right side. Both are whole inside the eye.
         for (word, next) in [(rect(-2.0, 40.0, 702.0, 70.0), [0, 120, 1000, 560]), (rect(640.0, 40.0, 704.0, 70.0), [300, 120, 700, 560])] {
-            let retry = retry_at_crop(&word, [0, 0, 700, 560], [150, 120], sizes[0], false);
+            let retry = retry_at_crop(&word, [0, 0, 700, 560], [150, 120], sizes[0], left, false);
             assert_eq!(retry, Some(next));
-            assert_eq!(crate::pipeline::world_read_areas(sizes, retry), [next, [0, 0, 1050, 810]]);
+            assert_eq!(crate::pipeline::world_read_areas(&views, retry), [next, [0, 0, 1050, 810]]);
         }
         let pass = [0, 0, 1000, 560];
         let from = [0, 120];
-        assert_eq!(retry_at_crop(&rect(30.0, 40.0, 980.0, 70.0), pass, from, sizes[0], false), None);
-        assert_eq!(retry_at_crop(&rect(-2.0, 40.0, 1002.0, 70.0), pass, from, sizes[0], false), None, "already at the physical eye edges");
+        assert_eq!(retry_at_crop(&rect(30.0, 40.0, 980.0, 70.0), pass, from, sizes[0], left, false), None);
+        assert_eq!(retry_at_crop(&rect(-2.0, 40.0, 1002.0, 70.0), pass, from, sizes[0], left, false), None, "already at the physical eye edges");
         // A diagonal line can reveal a cut on the other axis. One more look covers both.
-        assert_eq!(retry_at_crop(&rect(30.0, 40.0, 980.0, 561.0), pass, from, sizes[0], false), Some([0, 0, 1000, 800]));
+        assert_eq!(retry_at_crop(&rect(30.0, 40.0, 980.0, 561.0), pass, from, sizes[0], left, false), Some([0, 0, 1000, 800]));
+    }
+
+    #[test]
+    fn the_part_read_is_the_middle_of_what_both_eyes_see() {
+        // A Quest Pro's eyes over Virtual Desktop: each sees 54 degrees outward and 40 inward.
+        let raw = [[-1.376, 0.839, -1.376, 0.900], [-0.839, 1.376, -1.376, 0.900]];
+        let mut views = raw.map(|r| EyeView { eye: IDENTITY, mirror: Mirror::whole_eye(r), size: [3168.0, 3456.0] });
+        views[0].eye[0][3] = -0.032;
+        views[1].eye[0][3] = 0.032;
+        let [left, right] = crate::pipeline::world_read_areas(&views, None);
+        let degrees = |k: usize, x: u32| { let (_, r) = views[k].ray([x as f32, 1500.0]); r[0].atan2(-r[2]).to_degrees() };
+        // As far to the right as to the left of straight ahead, and all of it in the other eye's part, a sign half a metre away too.
+        assert!((degrees(0, left[0]) + degrees(0, left[0] + left[2])).abs() < 0.5, "{left:?}");
+        assert!(degrees(0, left[0] + left[2]) > 36.0);
+        for x in [left[0] + 60, left[0] + left[2] - 60] {
+            for metres in [0.5, 3.0, 40.0] {
+                let (o, r) = views[0].ray([x as f32, 1500.0]);
+                let there = views[1].project(add(o, scale(r, metres / -r[2]))).unwrap()[0];
+                // (The furthest left at half a metre is out of the right eye itself.)
+                assert!(there < 0.0 || there >= right[0] as f32 && there <= (right[0] + right[2]) as f32, "{x} at {metres} m: {there} in {right:?}");
+            }
+        }
+        // No larger than before: a look costs the game no more.
+        assert!(left[2] * left[3] <= 2218 * 2420 && right[2] <= 3168 * 82 / 100 + 1);
     }
 
     #[test]
@@ -210,7 +234,7 @@ mod tests {
         let from = [450, 510];
         let pass = [540, 600, 960, 960];
         let b = rect(1420.0, 850.0, 1508.0, 880.0);
-        let retry = retry_at_crop(&b, pass, from, size, true);
+        let retry = retry_at_crop(&b, pass, from, size, [450, 510, 2100, 2380], true);
         assert_eq!(retry, Some([1470, 1110, 960, 960]));
     }
 

@@ -17,19 +17,34 @@ pub use edge::whole_source;
 pub(crate) use retry::CropRetries;
 pub use retry::CropRequest;
 
-/// Usually read the middle 70% of the left eye, with extra disparity room on the right.
+/// Usually read a part 70% of the left eye wide and high, in the middle of what both eyes see, with extra disparity room in the right.
 /// A crop-boundary retry replaces that pass and takes the right eye whole for stereo placement.
-pub fn world_read_areas(sizes: [[u32; 2]; 2], retry: Option<[u32; 4]>) -> [[u32; 4]; 2] {
+///
+/// A headset's eye sees much further outward than inward (a Quest Pro's left eye 54 degrees to the left, 40 to the right), and what
+/// only one eye sees can never pass the reader's two-eye check. Until batch 1235 the part lay in the middle of the eye's own picture:
+/// from 46 degrees left, where the right eye sees nothing, to only 27 degrees right.
+pub fn world_read_areas(views: &[EyeView; 2], retry: Option<[u32; 4]>) -> [[u32; 4]; 2] {
+    let sizes = views.map(|v| v.size.map(|x| x as u32));
     let eyes = sizes.map(|[w, h]| [0, 0, w, h]);
     if let Some(area) = retry {
         return [edge::intersect(area, eyes[0]), eyes[1]];
     }
-    [0, 1].map(|k| {
-        let [w, h] = sizes[k];
-        if w >= u32::MAX / 4 { return eyes[k]; } // First capture, before SteamVR supplied the dimensions.
-        let (x, width) = if k == 0 { (15, 70) } else { (3, 82) };
-        [w * x / 100, h * 15 / 100, w * width / 100, h * 70 / 100]
-    })
+    if sizes.iter().any(|[w, _]| *w >= u32::MAX / 4) { return eyes; } // First capture, before SteamVR supplied the dimensions.
+    // Where a far point at `x` of eye `k`'s picture is in the other's.
+    let across = |k: usize, x: f32| {
+        let (o, ray) = views[k].ray([x, 0.5 * views[k].size[1]]);
+        views[1 - k].project(geometry::add(o, geometry::scale(ray, 1.0e4))).map(|p| p[0])
+    };
+    let [w, right] = [views[0].size[0], views[1].size[0]];
+    let (from, to) = (across(1, 0.0).unwrap_or(0.0).clamp(0.0, w), across(1, right).unwrap_or(w).clamp(0.0, w));
+    // (Eyes that share less than that much of their pictures: the part stays within the picture.)
+    let (from, to) = if to - from >= 0.3 * w { (from, to) } else { (0.0, w) };
+    let wide = 0.7 * w;
+    let x = (0.5 * (from + to - wide)).clamp(0.0, w - wide);
+    let shifted = across(0, x).unwrap_or(0.15 * right).clamp(0.0, 0.3 * right);
+    let near = (shifted - 0.12 * right).max(0.0);
+    let part = |x: f32, wide: f32, k: usize| [x.round() as u32, sizes[k][1] * 15 / 100, wide.round() as u32, sizes[k][1] * 70 / 100];
+    [part(x, wide, 0), part(near, shifted + 0.7 * right - near, 1)]
 }
 
 /// One of our own overlays as it was when the pictures were taken: what to mask out of them.
@@ -120,7 +135,7 @@ fn native_patch(bounds: [f32;4]) -> [f32;4] {
 /// Keep both the source and its paint inside the normal reading region of both eyes,
 /// even on a widened crop retry. The extra space in the right eye is for disparity.
 pub fn source_checkable(source: &Placed, face: &Shown, views: &[EyeView; 2], areas: [[u32;4];2]) -> bool {
-    let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
+    let ordinary = world_read_areas(views, None);
     let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
     let patch_fits = (0..2).all(|k| {
         let [Some(a),Some(b),Some(c),Some(d)] = source.corners().map(|p| views[k].project(p)) else { return false };
@@ -138,7 +153,7 @@ pub fn source_checkable(source: &Placed, face: &Shown, views: &[EyeView; 2], are
 pub fn source_checks(
     tracks: &[Track], shown: &[Shown], views: &[EyeView; 2], areas: [[u32; 4]; 2], now: f64,
 ) -> (Vec<u64>, Option<PendingSource>) {
-    let ordinary = world_read_areas(views.map(|v| v.size.map(|x| x as u32)), None);
+    let ordinary = world_read_areas(views, None);
     let safe = [0,1].map(|k| edge::intersect(areas[k], ordinary[k]));
     // An urgent row is looked at wherever the whole of it was captured ([`urgent_area`]).
     let anywhere = [0,1].map(|k| edge::intersect(areas[k], [0, 0, views[k].size[0] as u32, views[k].size[1] as u32]));
@@ -160,7 +175,7 @@ pub fn source_checks(
 /// it is whole in both eyes but outside the part an ordinary look reads: that part, moved over it. The nearest to it first.
 pub fn urgent_area(tracks: &[Track], shown: impl Fn(u64) -> bool, views: &[EyeView; 2], next_look: f64) -> Option<[u32; 4]> {
     let sizes = views.map(|v| v.size.map(|x| x as u32));
-    let ordinary = world_read_areas(sizes, None);
+    let ordinary = world_read_areas(views, None);
     let eyes = sizes.map(|[w, h]| [0, 0, w, h]);
     tracks.iter().filter(|t| shown(t.id) && t.urgent(next_look) && !whole_source(&t.placed, views, ordinary) && whole_source(&t.placed, views, eyes)).filter_map(|t| {
         let corners: Option<Vec<_>> = t.placed.corners().iter().map(|&c| views[0].project(c)).collect();
@@ -316,9 +331,14 @@ impl Engine {
 
     /// The world reader can recapture outside a detector pass on its next scheduled look.
     pub fn read_world(&mut self, look: &Look) -> anyhow::Result<(ReadLines, Timings)> {
-        let (mut read, mut timings) = self.read_look(look, Some(look.pair.views[0].size.map(|v| v as u32)))?;
+        let (mut read, mut timings) = self.read_look(look, Some((look.pair.views[0].size.map(|v| v as u32), world_read_areas(&look.pair.views, None)[0])))?;
         let start = Instant::now();
         let placed = placements(look, &read.complete, &mut read.clipped, &mut read.crop_requests);
+        if let Some(record) = self.record_stereo.as_mut() {
+            for l in read.complete.iter().filter(|l| !placed.iter().any(|(p, _)| std::ptr::eq(*p, *l))) {
+                record.push((l.boxed.bounds(), l.text.clone(), l.confidence, String::new(), 0.0, "cut in the other eye"));
+            }
+        }
         read.world = Some(source::verify(self, look, placed)?);
         timings.place += start.elapsed().as_secs_f32() * 1000.0;
         Ok((read, timings))
@@ -354,7 +374,7 @@ impl Engine {
         let world = read.world.as_mut().unwrap();
         for (old,key) in settled.iter().chain(exposed) {
             let pieces: Vec<_> = world.iter().filter(|s| crate::track::occupies_row(old,&s.placed)).collect();
-            if pieces.is_empty() || pieces.iter().any(|s| crate::track::key(&s.text) == *key) { continue; }
+            if pieces.is_empty() || pieces.iter().any(|s| crate::spelling::same_line(key, &crate::track::key(&s.text))) { continue; }
             // A detector can split a line at punctuation and verify only its suffix on
             // the old plane. Check shortened candidates across the original extent.
             let shortened = pieces.iter().any(|s| s.placed.width + old.height < old.width);
@@ -431,7 +451,7 @@ impl Engine {
         Ok(())
     }
 
-    fn read_look(&mut self, look: &Look, whole: Option<[u32; 2]>) -> anyhow::Result<(ReadLines, Timings)> {
+    fn read_look(&mut self, look: &Look, whole: Option<([u32; 2], [u32; 4])>) -> anyhow::Result<(ReadLines, Timings)> {
         let from = look.pair.from[0];
         // In the picture's own pixels (it may be a part of the eye).
         let hidden: Vec<Polygon> = look
@@ -449,7 +469,7 @@ impl Engine {
         self.read_passes(left, from, None, area, zoom, hidden)
     }
 
-    fn read_passes(&mut self, left: Rgba, from: [u32; 2], whole: Option<[u32; 2]>, area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
+    fn read_passes(&mut self, left: Rgba, from: [u32; 2], whole: Option<([u32; 2], [u32; 4])>, area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
         let mut timings = Timings::default();
         let captured = [from[0], from[1], left.width, left.height];
         let local = |r| {
@@ -498,7 +518,7 @@ impl Engine {
                 clipped.push(b.clone());
                 return false;
             }
-            if let Some(area) = whole.and_then(|size| edge::retry_at_crop(b, pass, from, size, zoom)) {
+            if let Some(area) = whole.and_then(|(size, ordinary)| edge::retry_at_crop(b, pass, from, size, ordinary, zoom)).filter(|_| !zoom) {
                 crop_requests.push(CropRequest::new(b, from, area));
                 clipped.push(b.clone());
                 false
@@ -707,7 +727,7 @@ fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, re
         let whole = l.boxed.corners.iter().all(|&p| edge::inside(area, p));
         if !whole {
             clipped.push(l.boxed.clone());
-            if let Some(next) = edge::retry_at_crop(&l.boxed, area, [0; 2], look.pair.views[0].size.map(|v| v as u32), false) {
+            if let Some(next) = edge::retry_at_crop(&l.boxed, area, [0; 2], look.pair.views[0].size.map(|v| v as u32), world_read_areas(&look.pair.views, None)[0], false) {
                 requests.push(CropRequest::new(&l.boxed, [0; 2], next));
             }
         }
@@ -736,6 +756,7 @@ fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, re
 fn sighting(look: &Look, l: &Line, p: Placed, colours: Colours) -> Sighting {
     Sighting {
         text: l.text.clone(),
+        letters: l.letters(),
         confidence: l.confidence,
         ink_bounded: false, leading_room: 0.0, letter_body: None,
         clear: (look.pair.pictures[0].pixels.as_ptr() == look.pair.pictures[1].pixels.as_ptr()).then(|| clear_room(&look.pair, &l.boxed, colours, &l.text)),

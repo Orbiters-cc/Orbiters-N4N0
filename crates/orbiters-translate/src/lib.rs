@@ -45,5 +45,6 @@ pub mod provider;
 pub mod replay;
 pub mod runs;
 pub mod scene_sim;
+pub mod spelling;
 pub mod track;
 pub mod view_track;

@@ -2206,7 +2206,11 @@ fn reading(
         let through = shared.locked().through;
         let sizes = [whole_size, if pictures[1].whole.contains(&0) { whole_size } else { pictures[1].whole }];
         let areas = match through {
-            Through::World => Some(orbiters_translate::pipeline::world_read_areas(sizes, world_looks.retry_area)),
+            Through::World => {
+                // (Where the eyes are in the head decides it, not where the head is.)
+                let views = [0, 1].map(|k| EyeView { eye: eye_to_head[k], mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
+                Some(orbiters_translate::pipeline::world_read_areas(&views, world_looks.retry_area))
+            }
             // Read flat above (the held screen, VRChat's camera).
             Through::Screen | Through::Camera => None,
         };
@@ -2223,8 +2227,6 @@ fn reading(
         held_back = false;
         last_look = Some(Instant::now());
         looks += 1;
-        // The middle of each eye, where things are looked at: 70 % of it each way, in the left eye that is read; the
-        // right eye's part is wider, as what is near shows further to the left there.
         let now = started.elapsed().as_secs_f64();
         let (targets, focus) = heads.back().map(|(_, head)| {
             let views = [0, 1].map(|k| EyeView { eye: compose(head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: sizes[k].map(|v| v as f32) });
@@ -2346,8 +2348,7 @@ fn reading(
         let pictures_ms = began.elapsed().as_secs_f32() * 1000.0;
         let views = [0, 1].map(|k| EyeView { eye: compose(&head, &eye_to_head[k]), mirror: Mirror::whole_eye(raw[k]), size: pictures[k].whole.map(|v| v as f32) });
         whole_size = pictures[0].whole;
-        let sizes = [whole_size, pictures[1].whole];
-        let area = orbiters_translate::pipeline::world_read_areas(sizes, world_looks.retry_area)[0];
+        let area = orbiters_translate::pipeline::world_read_areas(&views, world_looks.retry_area)[0];
         let pair = Pair {
             pictures: [0, 1].map(|k| orbiters_translate::ocr::Rgba { width: pictures[k].width, height: pictures[k].height, pixels: &pictures[k].rgba }),
             from: [pictures[0].from, pictures[1].from],
@@ -3177,7 +3178,7 @@ mod tests {
         let mut looks = WorldLooks::default();
         let mut zoomed = Vec::new();
         for n in 1..=12 {
-            let area = world_read_areas([size; 2], looks.retry_area)[0];
+            let area = world_read_areas(&[view; 2], looks.retry_area)[0];
             let ordinary = looks.retry_area.is_none();
             if looks.zoom(false, area[2]) { zoomed.push(n); }
             if n > 4 {

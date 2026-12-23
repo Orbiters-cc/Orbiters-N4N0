@@ -847,3 +847,29 @@ fn equal_vectors_cannot_silently_replace_different_bytes() {
     assert_eq!(scene(&t.src), "hello");
     assert_eq!(scene(t.pair(0).conflict.as_ref().unwrap()), "different");
 }
+
+#[test]
+fn bring_back_error_keeps_later_commands_and_ages_only_older_sets() {
+    let mut t = two(|_| ());
+    t.get();
+    let k = Key { device: peer(t.n[0].bg.id()), id: t.id.clone() };
+    t.n[1].ex.command(Command::BringBack(k.clone()));
+    t.n[1].ex.command(Command::Stop(k.clone()));
+    t.n[1].round().unwrap();
+    assert!(t.pair(1).stopped);
+    assert_eq!(t.pair(1).recovery_error, Some(Reason::Missing));
+    t.n[1].ex.command(Command::Follow(k, true));
+    t.n[1].round().unwrap();
+    for change in ["one", "two"] {
+        set(&t.src, change);
+        t.n[0].round().unwrap();
+        t.n[1].round().unwrap();
+    }
+    let old = t.pair(1).backups.clone();
+    assert_eq!(old.len(), 2);
+    journal::expire(&mut t.n[1].b, Duration::from_secs(6 * 86400));
+    assert!(old.iter().all(|v| v.path.exists()));
+    journal::expire(&mut t.n[1].b, Duration::from_secs(86400));
+    assert!(!old[0].path.exists());
+    assert!(old[1].path.exists());
+}

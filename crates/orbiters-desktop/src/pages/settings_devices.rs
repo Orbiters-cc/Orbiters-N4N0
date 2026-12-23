@@ -401,3 +401,13 @@ mod tests {
     }
 
 }
+
+#[test]
+fn recent_history_uses_the_same_relative_time_as_other_pages() {
+    let now = orbiters_core::diagnostics::now_ms();
+    for age in [0, 300] {
+        let then = now / 1000 - age;
+        let text = history_line(orbiters_records::HistoryState::Synced(then * 1000));
+        assert!(text.contains(&orbiters_ui::format::relative_time(then, now / 1000)), "{text}");
+    }
+}

@@ -1,6 +1,7 @@
 //! A timeout, an offline computer and a firewall are not a privacy decision.
 //! Ask Network.framework for the path to a verified peer's private address.
 //! No application bytes are sent and no probe runs in loopback mode.
+//! While macOS' question is unanswered that path says nothing, but sends already fail: `local_network_held` tells.
 
 use super::*;
 use std::ffi::{c_char, c_void, CString};
@@ -25,8 +26,14 @@ fn candidate(status: &LinkStatus, records: &[Record]) -> Option<SocketAddr> {
     })
 }
 
+/// How long until the permission is asked about again: soon while it is missing, so that the answer connects at once.
+fn recheck(blocked: bool) -> Duration {
+    Duration::from_secs(if blocked { 2 } else { 30 })
+}
+
 pub(super) fn watch(link: &Background, records: Arc<Mutex<Vec<Record>>>, denied: Arc<AtomicBool>, wake: Wake) {
     let mut status = link.status();
+    let redial = link.redial();
     link.spawn(async move {
         let mut last = None;
         let mut next = Instant::now();
@@ -34,14 +41,18 @@ pub(super) fn watch(link: &Background, records: Arc<Mutex<Vec<Record>>>, denied:
             let addr = candidate(&status.borrow_and_update(), &records.locked());
             if addr != last || Instant::now() >= next {
                 let blocked = match addr {
-                    Some(a) => tokio::task::spawn_blocking(move || probe(a)).await.unwrap_or(false),
+                    Some(a) => tokio::task::spawn_blocking(move || orbiters_core::osc::local_network_held() || probe(a)).await.unwrap_or(false),
                     None => false,
                 };
                 if denied.swap(blocked, Ordering::Relaxed) != blocked {
                     wake(ToActor::Show);
+                    if !blocked {
+                        // Allowed: the dials that failed meanwhile wait up to five minutes otherwise.
+                        redial();
+                    }
                 }
                 last = addr;
-                next = Instant::now() + Duration::from_secs(30);
+                next = Instant::now() + recheck(blocked);
             }
             // A new address can arrive while status stays Unreachable.
             // Recheck the permission too, without probing on every RTT update.
@@ -130,5 +141,6 @@ mod tests {
         status.peers.insert(id, PeerPath::Direct { lan: true, rtt_ms: 2 });
         assert!(candidate(&status, &records).is_none());
         assert!(!probe("127.0.0.1:1234".parse().unwrap()));
+        assert!(recheck(true) <= Duration::from_secs(2) && recheck(false) >= Duration::from_secs(30));
     }
 }

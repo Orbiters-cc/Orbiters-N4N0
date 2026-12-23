@@ -234,7 +234,7 @@ async fn ten_thousand_pictures_index_survives_a_crash_and_a_lost_connection() {
                 people: (0..(n % 12)).map(|p| format!("Invented Person {p}")).collect(),
                 bytes: 4_000_000,
                 dims: Some([2560, 1440]),
-                thumb: None,
+                duration_s: 0, thumb: None,
             };
             (e, PathBuf::from(format!("C:/made-up/{n}.png")))
         })
@@ -460,7 +460,7 @@ async fn a_hostile_peer_s_oversized_everything_is_refused_before_it_is_kept() {
             Ok(bytes::Bytes::from(wire::encode(&reply)))
         })
         .on_request(orbiters_link::wire::PICTURE_INDEX, |_, _| async {
-            let mut e = Entry { id: [1; 32], kind: Kind::Picture, name: "x".into(), taken: 1, world_id: "w".into(), world_name: "n".repeat(50_000), instance: None, people: vec![], bytes: 1, dims: None, thumb: None };
+            let mut e = Entry { id: [1; 32], kind: Kind::Picture, name: "x".into(), taken: 1, world_id: "w".into(), world_name: "n".repeat(50_000), instance: None, people: vec![], bytes: 1, dims: None, duration_s: 0, thumb: None };
             e.people = vec!["p".repeat(40); 10];
             let page = IndexPage { v: wire::VERSION, generation: 9, reset: true, from: 0, start: 1, next: 1, head: 1, more: false, entries: vec![e], removed: vec![] };
             Ok(bytes::Bytes::from(wire::encode(&page)))
@@ -472,7 +472,7 @@ async fn a_hostile_peer_s_oversized_everything_is_refused_before_it_is_kept() {
     assert!(matches!(client::read_index(&a.link, b.id(), &store, 10).await, Err(ClientError::Malformed(_))));
     assert!(store.lock().unwrap().tiles(&|_| false).is_empty(), "nothing of the oversized page kept");
     let holders = [*b.id().as_bytes()];
-    let entry = Entry { id: [5; 32], kind: Kind::Picture, name: "p.png".into(), taken: 1, world_id: String::new(), world_name: String::new(), instance: None, people: vec![], bytes: 10, dims: None, thumb: None };
+    let entry = Entry { id: [5; 32], kind: Kind::Picture, name: "p.png".into(), taken: 1, world_id: String::new(), world_name: String::new(), instance: None, people: vec![], bytes: 10, dims: None, duration_s: 0, thumb: None };
     assert!(matches!(client::thumbnail(&a.link, &holders, &entry).await, Err(ClientError::Malformed(_))));
     assert!(a.link.counters().blob_bytes_received.load(Ordering::Relaxed) < 64 * 1024, "refused at its announced size");
     assert!(!a.blobs().join(orbiters_pictures::hex(&big_hash)).exists());
@@ -495,6 +495,7 @@ async fn a_holder_whose_authorization_ran_out_serves_nothing() {
     let fresh = tempfile::tempdir().unwrap();
     let again = store_of(fresh.path(), &[&b]);
     assert_eq!(client::read_index(&a.link, b.id(), &again, 10).await, Err(ClientError::NotYet));
+    assert_eq!(client::read_index_detailed(&a.link, b.id(), &again, 10).await, Err((ClientError::NotYet, "holder not ready")));
     let pic = on_b.iter().find(|e| e.kind == Kind::Picture).unwrap().clone();
     let holders = [*b.id().as_bytes()];
     assert!(client::thumbnail(&a.link, &holders, &pic).await.is_err());
@@ -503,4 +504,33 @@ async fn a_holder_whose_authorization_ran_out_serves_nothing() {
     assert_eq!(b.link.counters().blob_bytes_sent.load(Ordering::Relaxed), before, "not one byte");
     b.slot.authorize_for(Duration::from_secs(60));
     assert!(client::read_index(&a.link, b.id(), &again, 10).await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unready_holder_never_reports_a_missing_file() {
+    use orbiters_link::{BlobError, FetchReason};
+    let (a, b) = pair(&MemoryBoard::new()).await;
+    let id = fill(&b, 1, 60_000).into_iter().find(|e| e.kind == Kind::Picture).unwrap().id;
+    b.slot.revoke();
+    let result = a.link.fetch_blob(b.id(), id, FetchReason::Asked).await;
+    assert!(matches!(result, Err(BlobError::Busy)), "{result:?}");
+    b.slot.authorize_for(Duration::from_secs(30));
+    assert!(a.link.fetch_blob(b.id(), id, FetchReason::Asked).await.is_ok());
+    assert!(matches!(a.link.fetch_blob(b.id(), [88; 32], FetchReason::Asked).await, Err(BlobError::NotFound)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn known_video_length_reaches_the_tile_without_downloading_the_recording() {
+    let (a, b) = pair(&MemoryBoard::new()).await;
+    let path = picture(b.dir.path(), "Evening.mp4", 10_000, 32);
+    let mut batch = Hashes::new(b.db.clone()).scan(&[found(path, Kind::Video, 5)]);
+    batch.entries[0].0.duration_s = 123;
+    b.holder().update(batch).unwrap();
+    let local = tempfile::tempdir().unwrap();
+    let store = store_of(local.path(), &[&b]);
+    assert!(client::read_index(&a.link, b.id(), &store, 10).await.unwrap());
+    let tiles = store.lock().unwrap().tiles(&|_| false);
+    assert_eq!(tiles[0].entry.name, "Evening.mp4");
+    assert_eq!(tiles[0].entry.duration_s, 123);
+    assert_eq!(b.link.counters().blob_bytes_sent.load(Ordering::Relaxed), 0);
 }

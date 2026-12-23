@@ -116,11 +116,27 @@ pub fn by_reach(link: &Link, holders: &[DeviceKey]) -> Vec<DeviceId> {
 
 /// Reads `peer`'s index into `store` from where it stopped, at most `max_pages` pages. Whether it reached the head.
 pub async fn read_index(link: &Link, peer: DeviceId, store: &Mutex<RemoteStore>, max_pages: usize) -> Result<bool, ClientError> {
+    read_index_detailed(link, peer, store, max_pages).await.map_err(|(error, _)| error)
+}
+
+/// A fixed diagnostic alongside the UI error. Never log peer-supplied strings or paths.
+pub async fn read_index_detailed(link: &Link, peer: DeviceId, store: &Mutex<RemoteStore>, max_pages: usize) -> Result<bool, (ClientError, &'static str)> {
     let key = *peer.as_bytes();
     let mut busy = 0;
     for _ in 0..max_pages.max(1) {
         let ask = store.lock().unwrap_or_else(|p| p.into_inner()).ask_for(&key);
-        let reply = link.call(peer, orbiters_link::wire::PICTURE_INDEX, &wire::encode(&ask)).await.map_err(link_error)?;
+        let reply = link.call(peer, orbiters_link::wire::PICTURE_INDEX, &wire::encode(&ask)).await.map_err(|e| {
+            let why = match &e {
+                LinkError::Closed(_) => "connection closed",
+                LinkError::Timeout => "request timed out",
+                LinkError::NotDirect => "lost direct path",
+                LinkError::NotApproved => "peer no longer approved",
+                LinkError::Protocol(_) | LinkError::TooLarge => "invalid RPC frame",
+                LinkError::Stopped | LinkError::Start(_) => "link unavailable",
+                _ => "could not reach peer",
+            };
+            (link_error(e), why)
+        })?;
         let body = match reply {
             Reply::Ok(b) => b,
             Reply::Busy if busy < 5 => {
@@ -128,18 +144,18 @@ pub async fn read_index(link: &Link, peer: DeviceId, store: &Mutex<RemoteStore>,
                 tokio::time::sleep(Duration::from_millis(200 * busy)).await;
                 continue;
             }
-            Reply::Busy => return Err(ClientError::Busy),
-            Reply::Ignored | Reply::Version(_) => return Err(ClientError::Older),
-            Reply::NotApproved => return Err(ClientError::Offline),
-            Reply::Failed(why) if why == "not ready" => return Err(ClientError::NotYet),
-            Reply::Failed(why) => return Err(ClientError::Malformed(why)),
+            Reply::Busy => return Err((ClientError::Busy, "index busy")),
+            Reply::Ignored | Reply::Version(_) => return Err((ClientError::Older, "unsupported index version")),
+            Reply::NotApproved => return Err((ClientError::Offline, "roster lease or membership refused")),
+            Reply::Failed(why) if why == "not ready" => return Err((ClientError::NotYet, "holder not ready")),
+            Reply::Failed(why) => return Err((ClientError::Malformed(why), "request rejected")),
         };
-        let page = wire::decode_page(&body).ok_or_else(|| ClientError::Malformed("not an index page".into()))?;
+        let page = wire::decode_page(&body).ok_or_else(|| (ClientError::Malformed("not an index page".into()), "invalid page encoding"))?;
         match store.lock().unwrap_or_else(|p| p.into_inner()).apply(&key, page) {
             Ok(true) => {}
             Ok(false) => return Ok(true),
             Err(Refused::Stale) => {}
-            Err(Refused::Malformed) => return Err(ClientError::Malformed("an index page out of its bounds".into())),
+            Err(Refused::Malformed) => return Err((ClientError::Malformed("an index page out of its bounds".into()), "page validation failed")),
         }
     }
     Ok(false)

@@ -130,9 +130,21 @@ pub(crate) async fn serve(inner: Arc<Inner>, conn: Connection, mut send: SendStr
     let hash: [u8; 32] = req[1..33].try_into().unwrap_or([0; 32]);
     let offset = u64::from_be_bytes(req[33..41].try_into().unwrap_or([0; 8]));
     let Ok(_permit) = inner.uploads.try_acquire() else { return answer(&mut send, BlobStatus::Busy, 0).await };
-    let Some(path) = inner.source.path_of(&hash) else { return answer(&mut send, BlobStatus::NotFound, 0).await };
-    let Ok(mut file) = tokio::fs::File::open(&path).await else { return answer(&mut send, BlobStatus::NotFound, 0).await };
-    let Ok(size) = file.metadata().await.map(|m| m.len()) else { return answer(&mut send, BlobStatus::NotFound, 0).await };
+    // A holder may be between roster verification and installation, or
+    // retiring as its computer sleeps. Neither is evidence of deletion.
+    if !inner.source.still(&hash) {
+        return answer(&mut send, BlobStatus::Busy, 0).await;
+    }
+    let Some(path) = inner.source.path_of(&hash) else {
+        let status = if inner.source.still(&hash) { BlobStatus::NotFound } else { BlobStatus::Busy };
+        return answer(&mut send, status, 0).await;
+    };
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && inner.source.still(&hash) => return answer(&mut send, BlobStatus::NotFound, 0).await,
+        Err(_) => return answer(&mut send, BlobStatus::Busy, 0).await,
+    };
+    let Ok(size) = file.metadata().await.map(|m| m.len()) else { return answer(&mut send, BlobStatus::Busy, 0).await };
     if offset > size {
         return answer(&mut send, BlobStatus::BadOffset, size).await;
     }

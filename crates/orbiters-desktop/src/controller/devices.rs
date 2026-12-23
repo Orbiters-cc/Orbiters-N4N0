@@ -41,7 +41,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const DAY_MS: u64 = 24 * 3600 * 1000;
 /// How long an invite stays in the mailbox (VRChat's own expire sooner); the rest is refreshed by its writer.
@@ -1019,8 +1019,9 @@ impl Actor {
                 let name = name_of(&self.ctl.view().settings.devices.name);
                 self.engine.automatic(&mut *self.link, &name, platform(), now)?;
             }
-            self.engine.flush(&mut *self.link, now)
+            self.engine.flush_batch(&mut *self.link, now, 3)
         })();
+        let limited = matches!(&result, Err(Fail::Refused(c)) if c == "rate_limited");
         match result {
             Ok(()) => {
                 self.failures = 0;
@@ -1054,7 +1055,7 @@ impl Actor {
         }
         self.drain_notes();
         self.seed_inventory(now);
-        if self.engine.ready() {
+        if self.engine.ready() && !limited {
             self.publish_self(now);
             self.offers = match self.engine.offers(&mut *self.link) {
                 Ok(offers) => offers,
@@ -1065,7 +1066,11 @@ impl Actor {
                     Vec::new()
                 }
             };
-            if let Err(f) = self.engine.flush(&mut *self.link, now) {
+            if let Err(f) = self.engine.flush_batch(&mut *self.link, now, 3) {
+                if matches!(&f, Fail::Refused(c) if c == "rate_limited") {
+                    self.failures += 1;
+                    orbiters_core::log_info!("devices: Orbiters asked to wait while publishing"); // i18n: not shown (the log)
+                }
                 if self.withdrawn_by(&f) {
                     return;
                 }
@@ -1701,35 +1706,55 @@ fn grant(op: CodeOp) -> GrantOp {
 /// The actor's thread: messages in order, a turn after each batch and at least every [`TICK`] (longer after failures).
 fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
     actor.turn();
+    let mut last_turn = Instant::now();
+    let mut pending = false;
     loop {
-        let wait = if actor.failures > 0 { TICK.saturating_mul(1 << actor.failures.min(3)).min(RETRY_MOST) } else { TICK };
         let waiting = actor.engine.st.pairings.iter().any(|p| !p.done && !p.broken);
-        let wait = if waiting && actor.failures == 0 { Duration::from_secs(45) } else { wait };
-        // A change of the link's status asks for the view only, not a turn (no request to Orbiters).
-        let mut view_only = true;
-        match rx.recv_timeout(wait) {
-            Ok(msg) => {
-                view_only &= matches!(msg, Msg::Link(crate::device_link::ToActor::Show));
-                if !actor.handle(msg) {
-                    return;
-                }
-                while let Ok(msg) = rx.try_recv() {
-                    view_only &= matches!(msg, Msg::Link(crate::device_link::ToActor::Show));
+        let poll = if actor.failures > 0 {
+            TICK.saturating_mul(1 << actor.failures.min(3)).min(RETRY_MOST)
+        } else if waiting {
+            Duration::from_secs(45)
+        } else {
+            TICK
+        };
+        // One turn can read log, envelopes and pairing state several times.
+        // Combine the events echoed for our own writes. Six journal entries
+        // per five seconds leaves room under the 120/minute write quota.
+        let interval = if actor.failures > 0 {
+            Duration::from_secs(60)
+        } else if waiting || !actor.engine.ready() {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(5)
+        };
+        let backlog = actor.engine.ready() && !actor.engine.st.outbox.is_empty() && actor.failures == 0;
+        let wait = if pending || backlog { interval } else { poll };
+        let mut immediate = false;
+        match rx.recv_timeout(wait.saturating_sub(last_turn.elapsed())) {
+            Ok(first) => {
+                for msg in std::iter::once(first).chain(rx.try_iter().take(255)) {
+                    match &msg {
+                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_)) => {}
+                        Msg::Sync | Msg::Notes | Msg::Inventory(_) | Msg::Link(_) => pending = true,
+                        Msg::Stop | Msg::Resync | Msg::Act(_) => immediate = true,
+                    }
                     if !actor.handle(msg) {
                         return;
                     }
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => view_only = false,
+            Err(mpsc::RecvTimeoutError::Timeout) => immediate = true,
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         if !actor.current() {
             return;
         }
-        if view_only {
-            actor.show();
-        } else {
+        if immediate || last_turn.elapsed() >= poll || ((pending || backlog) && last_turn.elapsed() >= interval) {
             actor.turn();
+            last_turn = Instant::now();
+            pending = false;
+        } else {
+            actor.show();
         }
     }
 }

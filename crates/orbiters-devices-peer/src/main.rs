@@ -8,7 +8,7 @@
 //! ```text
 //! n4n0-devices-peer keystore --dir D [--store auto|file|memory|keychain|secret-service|dpapi] [--keychain F --keychain-password-file P]
 //! n4n0-devices-peer run --dir D --server http://127.0.0.1:PORT --token-file T --env development --member N --name NAME
-//!                       [--store ...] [--link] [--bind network|loopback] [--inbound unknown|allowed|blocked] [--pictures FOLDER]
+//!                       [--store ...] [--link] [--bind network|loopback|loopback4] [--inbound unknown|allowed|blocked] [--pictures FOLDER]
 //! n4n0-devices-peer ctl --dir D [--wait SECONDS] <command words>
 //! ```
 //!
@@ -340,7 +340,6 @@ struct LinkSide {
     slot: Slot,
     epoch: Option<u32>,
     dials_done: HashMap<String, u64>,
-    reached_at: Option<Instant>,
     shown: String,
 }
 
@@ -724,19 +723,16 @@ impl Peer {
         let me = engine.id();
         let ids: Vec<orbiters_link::DeviceId> = engine.roster().iter().filter(|d| **d != me).filter_map(link_id).collect();
         let epoch = engine.ring().epoch();
-        let mut changed = false;
         if *link.roster.ids.read().unwrap() != ids || link.epoch != epoch {
             *link.roster.ids.write().unwrap() = ids;
             *link.roster.lan_key.write().unwrap() = epoch.and_then(|e| engine.ring().get(e)).map(|k| orbiters_link::lan_key_from(k.bytes()));
             link.epoch = epoch;
             link.bg.peers_changed();
-            changed = true;
         }
         let records: Vec<_> = orbiters_sync::link::read_all(engine).into_iter().filter_map(|(d, p, at)| Some((link_id(&d)?, p, at))).collect();
-        if *link.records.lock().unwrap() != records {
-            *link.records.lock().unwrap() = records;
+        let old = std::mem::replace(&mut *link.records.lock().unwrap(), records.clone());
+        if old != records {
             link.bg.signalling_changed();
-            changed = true;
         }
         // Calls back asked of this device.
         let t = engine.time(now);
@@ -755,10 +751,7 @@ impl Peer {
                 link.bg.dial_back(peer, alpn);
             }
         }
-        if changed || link.reached_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
-            link.reached_at = Some(Instant::now());
-            link.bg.reach_all(Duration::from_secs(60));
-        }
+        link.bg.maintain_peers(&old, &records);
         if let Some(v) = self.verified {
             link.slot.authorize_from(v, SERVE_GRACE);
             if let Some(account) = self.opts.get("history") {
@@ -794,7 +787,11 @@ impl Peer {
         let key = self.engine.key().to_bytes();
         let mut config = Config::new(*key, self.dir.join("link").join("blobs"));
         config.app_version = format!("{} test peer", orbiters_version::get());
-        config.bind = if self.opts.get("bind").map(String::as_str) == Some("loopback") { Bind::Loopback } else { Bind::Network };
+        config.bind = match self.opts.get("bind").map(String::as_str) {
+            Some("loopback4") => Bind::LoopbackV4ForTests,
+            Some("loopback") => Bind::Loopback,
+            _ => Bind::Network,
+        };
         config.free_space = Arc::new(orbiters_core::disk::free_space);
         let inbound = match self.opts.get("inbound").map(String::as_str) {
             Some("blocked") => Inbound::Blocked,
@@ -819,7 +816,7 @@ impl Peer {
         let history = orbiters_records::Exchange::default();
         let handlers = history.handlers(slot.handlers(Handlers::new()));
         let bg = Background::start(config, roster.clone(), mail, source, Arc::new(Unmetered), handlers).map_err(|e| anyhow::anyhow!("{e}"))?;
-        Ok(LinkSide { history, bg: Arc::new(bg), roster, records, asks, slot, epoch: None, dials_done: HashMap::new(), reached_at: None, shown: String::new() })
+        Ok(LinkSide { history, bg: Arc::new(bg), roster, records, asks, slot, epoch: None, dials_done: HashMap::new(), shown: String::new() })
     }
 
     fn start_pictures(&self, folder: &Path, key: &[u8; 32]) -> anyhow::Result<PicturesSide> {

@@ -296,10 +296,19 @@ fn member(ui: &mut Ui, cx: &Cx, status: &Status, ui_state: &mut DevicesUi, send:
     note(ui, tr("Removing a device makes new keys for the others: the removed one keeps what it already had and cannot read what they send next."), theme::fg_3());
 }
 
-fn history_line(state: orbiters_records::HistoryState) -> String {
+fn history_line(ctx: &egui::Context, state: orbiters_records::HistoryState) -> String {
     use orbiters_records::HistoryState;
     match state {
-        HistoryState::Synced(ms) => return fill(&tr("History last synced {time}"), &[("time", &when(ms))]),
+        HistoryState::Synced(ms) => {
+            let at = ms / 1000;
+            let now = orbiters_core::diagnostics::now_ms() / 1000;
+            let time = if orbiters_ui::format::relative_time_changes_in(at, now).is_some() {
+                super::ago(ctx, at, now)
+            } else {
+                super::local_time_unix(at)
+            };
+            return fill(&tr("History last synced {time}"), &[("time", &time)]);
+        }
         HistoryState::Connecting => tr("Waiting for a direct connection to sync history."),
         HistoryState::Account => tr("Sign in to the same VRChat account on both computers to sync history."),
         HistoryState::More => tr("Syncing history…"),
@@ -333,7 +342,7 @@ fn device_row(ui: &mut Ui, status: &Status, device: &Shown, ui_state: &mut Devic
     let mut desc = desc;
     if let Some(state) = device.history {
         desc.push('\n');
-        desc.push_str(&history_line(state));
+        desc.push_str(&history_line(ui.ctx(), state));
     }
     let confirming = ui_state.confirm_remove.as_deref() == Some(device.id.as_str());
     if confirming {
@@ -400,4 +409,17 @@ mod tests {
         assert!(source.contains("history") && source.contains("another device"));
     }
 
+}
+
+#[test]
+fn recent_history_uses_the_same_relative_time_as_other_pages() {
+    let now = orbiters_core::diagnostics::now_ms();
+    let old = now / 1000 - 8 * 86400;
+    let text = history_line(&egui::Context::default(), orbiters_records::HistoryState::Synced(old * 1000));
+    assert!(text.contains(&super::local_time_unix(old)));
+    for age in [0, 300] {
+        let then = now / 1000 - age;
+        let text = history_line(&egui::Context::default(), orbiters_records::HistoryState::Synced(then * 1000));
+        assert!(text.contains(&orbiters_ui::format::relative_time(then, now / 1000)), "{text}");
+    }
 }

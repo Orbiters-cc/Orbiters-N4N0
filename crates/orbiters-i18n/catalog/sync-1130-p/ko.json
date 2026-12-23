@@ -23,5 +23,7 @@
   "Photos, 3D captures and videos from your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "다른 장치의 사진, 3D 캡처, 동영상이 여기 문서 › Orbiters › From my devices로 와요. 그 장치에서 바로 오고 Orbiters를 거치지 않아요. 거기서 삭제해도 여기서는 삭제되지 않아요. 전부 이 컴퓨터에 들어갈 때만 시작해요.",
   "Temporary video in the N4N0 cache": "N4N0 캐시의 임시 동영상",
   "Saved in Documents › Orbiters › From my devices": "문서 › Orbiters › From my devices에 저장됨",
-  "History from {apps}": "{apps}의 기록"
+  "History from {apps}": "{apps}의 기록",
+  "{count} on other devices": "다른 기기에 {count}개",
+  "To connect on this network, allow Orbiters - N4N0 in System Settings › Privacy & Security › Local Network.": "이 네트워크에서 연결하려면 시스템 설정 › 개인정보 보호 및 보안 › 로컬 네트워크에서 Orbiters - N4N0을 허용하세요."
 }

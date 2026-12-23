@@ -594,7 +594,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
             tr("Gathering your pictures and captures…").to_string()
         } else {
             // Each part says all it says, so each language puts its own words around its number.
-            let mut parts = vec![tr!("{count} on this computer", count = mine), tr!("{count} shared with you", count = shared)];
+            let mut parts = vec![tr!("{count} on this computer", count = mine)];
+            let others = state.devices.remote_count();
+            if others > 0 {
+                parts.push(tr!("{count} on other devices", count = others));
+            }
+            parts.push(tr!("{count} shared with you", count = shared));
             if communities > 0 {
                 parts.push(tr!("{count} from your communities", count = communities));
             }
@@ -735,6 +740,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
         // Nor through another device's picture not here yet: it opens only once fetched, from its card (review S05).
         let own = |e: &&Entry| !crate::pages::community::owns(&e.key) && !assets::owns(&e.key) && !(devices::owns(&e.key) && e.local.is_none());
         let card = d.layers.card_key(&d.entry);
+        d.device_location = state.devices.location(cx, card);
         if entries.get(state.dialog_at).is_none_or(|e| e.key != card) {
             state.dialog_at = entries.iter().position(|e| e.key == card && own(&e)).unwrap_or(usize::MAX);
         }

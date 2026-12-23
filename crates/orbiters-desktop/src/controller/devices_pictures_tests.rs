@@ -378,13 +378,15 @@ fn the_holder_going_offline_mid_transfer_then_back_resumes_it() {
     // b's link goes (the computer asleep, the app quit): a's transfer ends, says so, and places nothing.
     b.ctl.update(|s| s.settings.devices.sync = false);
     b.pump();
-    until(&mut a, &mut b, "a says the holder is offline", 60, |a, _| view(a).unwrap().fetching.iter().any(|f| f.failed.is_some()));
+    until(&mut a, &mut b, "a says the holder is offline", 60, |a, _| view(a).unwrap().fetching.iter().any(|f| {
+        assert_ne!(f.failed, Some(crate::devices::FetchFail::Gone));
+        f.failed == Some(crate::devices::FetchFail::Offline)
+    }));
     assert!(empty(&copies_of(&name)));
-    // Back: asked again, it resumes (what arrived is kept), and is placed whole.
+    // Back: without another press it resumes (what arrived is kept), and is placed whole.
     b.ctl.devices.locked().start_network = true;
     b.ctl.update(|s| s.settings.devices.sync = true);
     until(&mut a, &mut b, "b reachable again", 60, |a, _| view(a).unwrap().devices.iter().any(|d| d.reach == crate::devices::Reach::Direct));
-    act(&mut a, PictureAction::Keep(hex(&tile.entry.id)));
     until(&mut a, &mut b, "kept", 120, |a, _| tiles(a).iter().any(|t| t.kept));
     let path = tiles(&a)[0].here.clone().unwrap();
     assert_eq!(orbiters_pictures::fsx::hash_file(&path).unwrap(), tile.entry.id);

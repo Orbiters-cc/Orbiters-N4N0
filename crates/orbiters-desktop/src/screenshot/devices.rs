@@ -68,6 +68,10 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         Shown { history: Some(orbiters_records::HistoryState::Link), ..linked("cabin", "Cabin PC", "windows", LinkLine::NotPossible) },
         linked("office", "Office PC", "windows", LinkLine::CallsOutOnly),
     ];
+    scenarios.push(scene("devices-network", true, Status {
+        devices: vec![Shown { history: Some(orbiters_records::HistoryState::Synced(orbiters_core::diagnostics::now_ms().saturating_sub(300_000))), ..laptop() }],
+        this_link: Some(LinkLine::LocalDenied), ..status(State::Member)
+    }));
     scenarios.push(scene("devices-links", true, Status { devices, vrchat_borrowed: true, this_link: Some(LinkLine::CallsOutOnly), ..status(State::Member) }));
     // Sync 1130 S: a device asks to use this one's VRChat sign-in (Always, This time, No); another may without asking (Ask each
     // time takes that back).

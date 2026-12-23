@@ -59,6 +59,10 @@ pub struct Entry {
     pub dims: Option<[u32; 2]>,
     /// Its thumbnail's hash, when its device made one already (else asked with [`crate::wire::PrepareAsk`]).
     pub thumb: Option<Id>,
+    /// Rounded video length. Zero means unknown. Encoded after the v1
+    /// container so an older reader can still decode every entry in it.
+    #[serde(skip)]
+    pub duration_s: u32,
 }
 
 fn cut(s: &mut String, max: usize) {
@@ -101,7 +105,7 @@ impl Entry {
     }
 
     pub(crate) fn size(&self) -> usize {
-        postcard::to_stdvec(self).map_or(8 * 1024, |b| b.len())
+        postcard::to_stdvec(self).map_or(8 * 1024, |b| b.len()) + if self.kind == Kind::Video { 4 } else { 0 }
     }
 }
 
@@ -109,6 +113,14 @@ impl Entry {
 struct Row {
     entry: Entry,
     path: String,
+}
+
+impl Row {
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let (mut row, tail) = postcard::take_from_bytes::<Row>(bytes).ok()?;
+        crate::wire::read_lengths(tail, [&mut row.entry])?;
+        Some(row)
+    }
 }
 
 /// This device's index. The paths never leave the device: a page carries entries, and the blob source serves by hash.
@@ -162,7 +174,7 @@ impl LocalIndex {
 
     fn row(&self, id: &Id) -> Option<Row> {
         let data: Vec<u8> = self.db.lock().query_row("SELECT data FROM local WHERE id=?1", [id.as_slice()], |r| r.get(0)).ok()?;
-        postcard::from_bytes(&self.db.unseal("local", id, &data)?).ok()
+        Row::decode(&self.db.unseal("local", id, &data)?)
     }
 
     pub fn get(&self, id: &Id) -> Option<Entry> {
@@ -231,7 +243,7 @@ impl LocalIndex {
                         gone.push(id);
                         continue;
                     }
-                    Some((e, p)) => db.unseal("local", &id, &data).and_then(|b| postcard::from_bytes::<Row>(&b).ok()).is_some_and(|row| row.entry == *e && row.path == *p),
+                    Some((e, p)) => db.unseal("local", &id, &data).and_then(|b| Row::decode(&b)).is_some_and(|row| row.entry == *e && row.path == *p),
                 };
                 if same {
                     seen.remove(&id);
@@ -250,7 +262,10 @@ impl LocalIndex {
             self.seq += 1;
             let id = entry.id;
             let kind = entry.kind as i64;
-            let data = db.seal("local", &id, &postcard::to_stdvec(&Row { entry, path }).map_err(std::io::Error::other)?);
+            let row = Row { entry, path };
+            let mut plain = postcard::to_stdvec(&row).map_err(std::io::Error::other)?;
+            crate::wire::write_lengths(&mut plain, [&row.entry]);
+            let data = db.seal("local", &id, &plain);
             tx.execute("DELETE FROM tomb WHERE id=?1", [id.as_slice()]).map_err(err)?;
             tx.execute("INSERT OR REPLACE INTO local(id, seq, kind, data) VALUES(?1, ?2, ?3, ?4)", params![id.as_slice(), self.seq as i64, kind, data]).map_err(err)?;
         }
@@ -301,7 +316,7 @@ impl LocalIndex {
                 any = true;
                 after = seq as u64;
                 let Ok(id) = <Id>::try_from(id.as_slice()) else { continue };
-                let entry = data.and_then(|d| self.db.unseal("local", &id, &d)).and_then(|b| postcard::from_bytes::<Row>(&b).ok()).map(|r| r.entry);
+                let entry = data.and_then(|d| self.db.unseal("local", &id, &d)).and_then(|b| Row::decode(&b)).map(|r| r.entry);
                 let cost = entry.as_ref().map_or(33, Entry::size);
                 if used + cost > budget && (!page.entries.is_empty() || !page.removed.is_empty()) {
                     page.more = true;
@@ -345,7 +360,7 @@ pub(crate) fn entry(n: u32) -> Entry {
         people: vec!["Alex Example".into(), "Sam Sample".into()],
         bytes: 3_000_000,
         dims: Some([1920, 1080]),
-        thumb: None,
+        duration_s: 0, thumb: None,
     }
 }
 

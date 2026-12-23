@@ -360,8 +360,9 @@ impl Slot {
     /// monotonic clock, review B10): work done after it (a slow turn) never extends the lease, and a renewal that has
     /// already run out changes nothing.
     pub fn authorize_from(&self, obtained: Instant, grace: Duration) {
-        let Some(at) = obtained.checked_duration_since(self.base) else { return };
-        let until = (at + grace).as_millis() as u64;
+        // The first roster read starts before the actor creates this slot.
+        let Some(left) = obtained.checked_add(grace).and_then(|end| end.checked_duration_since(self.base)) else { return };
+        let until = left.as_millis() as u64;
         if until > self.base.elapsed().as_millis() as u64 {
             self.until.fetch_max(until, Ordering::SeqCst);
         }
@@ -391,7 +392,7 @@ impl Slot {
                 async move {
                     let h = h.ok_or("not ready")?;
                     let ask = crate::wire::decode_ask(&body).ok_or("bad request")?;
-                    Ok(bytes::Bytes::from(crate::wire::encode(&h.page(&ask))))
+                    Ok(bytes::Bytes::from(crate::wire::encode_page(&h.page(&ask))))
                 }
             })
             .on_request(orbiters_link::wire::PICTURE_PREPARE, move |_from, body| {
@@ -418,6 +419,17 @@ impl orbiters_link::BlobSource for Slot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_roster_verified_before_the_holder_started_authorizes_only_the_remainder() {
+        let obtained = Instant::now() - Duration::from_secs(2);
+        let slot = Slot::default();
+        slot.authorize_from(obtained, Duration::from_secs(1));
+        assert!(!slot.authorized());
+        slot.authorize_from(obtained, Duration::from_secs(5));
+        assert!(slot.authorized());
+        assert!(slot.until.load(Ordering::SeqCst) <= 3000);
+    }
 
     /// B10: the lease runs from when the roster was obtained, not from when it was recorded: a slow turn cannot extend it,
     /// and one obtained longer ago than the grace authorizes nothing.

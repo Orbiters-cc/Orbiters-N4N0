@@ -45,6 +45,7 @@ pub struct Caption {
     pub glyph: &'static str,
     pub color: Color32,
     pub progress: Option<f32>,
+    pub duration_s: u32,
 }
 
 /// What a list was made from: the actor's generation, the file, its revision and its thumbnails' revision.
@@ -53,6 +54,7 @@ type From = (u64, String, u64, u64);
 /// A list made on the worker: the tiles by key, the entries, and what it was made from.
 struct Loaded {
     from: From,
+    remote: usize,
     tiles: HashMap<String, TileOut>,
     entries: Vec<Entry>,
 }
@@ -66,6 +68,7 @@ pub struct State {
     job: Job<Loaded>,
     tiles: HashMap<String, TileOut>,
     entries: Vec<Entry>,
+    remote: usize,
     /// Keys drawn this frame, and what was last said seen (asked again every second while it changes).
     visible: Vec<String>,
     said: (f64, Vec<String>),
@@ -88,7 +91,7 @@ fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
     let local = t.here.as_ref().map(|p| match t.entry.kind {
         Kind::Picture => Local::Picture(p.clone()),
         Kind::Capture => Local::Session(p.clone()),
-        Kind::Video => Local::Video { path: p.clone(), duration_s: 0.0, notes: String::new(), favorite: false },
+        Kind::Video => Local::Video { path: p.clone(), duration_s: t.entry.duration_s.into(), notes: String::new(), favorite: false },
     });
     let picture = match (&t.here, t.entry.kind) {
         (Some(p), Kind::Picture) => Some(crate::worlds::Picture::Shot { path: p.clone(), size: t.entry.bytes, width: crate::worlds::THUMB_WIDTH }),
@@ -146,7 +149,8 @@ fn make(from: From, tiles: Vec<TileOut>, thumbs_dir: &Path, thumbs: Option<&Hash
     let have = |id: &str| thumbs.map_or_else(|| thumbs_dir.join(id).is_file(), |t| t.contains(id));
     let thumbs: HashSet<String> = tiles.iter().map(|t| hex(&t.entry.id)).filter(|id| have(id)).collect();
     let entries = tiles.iter().map(|t| entry_of(t, thumbs_dir, &thumbs)).collect();
-    Loaded { from, tiles: tiles.into_iter().map(|t| (key_of(&t), t)).collect(), entries }
+    let remote = tiles.iter().filter(|t| !t.holders.is_empty()).count();
+    Loaded { from, remote, tiles: tiles.into_iter().map(|t| (key_of(&t), t)).collect(), entries }
 }
 
 impl State {
@@ -159,6 +163,7 @@ impl State {
                 let made = make(from.clone(), tiles, Path::new(&view.thumbs_dir), Some(&thumbs));
                 self.loaded = Some(from);
                 self.entries = made.entries;
+                self.remote = made.remote;
                 self.tiles = made.tiles;
                 return true;
             }
@@ -188,6 +193,7 @@ impl State {
             if (made.from.0, &made.from.1) == (want.0, &want.1) {
                 self.loaded = Some(made.from);
                 self.entries = made.entries;
+                self.remote = made.remote;
                 self.tiles = made.tiles;
                 return true;
             }
@@ -211,6 +217,27 @@ impl State {
         self.tiles.get(key)
     }
 
+    pub(super) fn remote_count(&self) -> usize {
+        self.remote
+    }
+
+    pub(super) fn video_name(&self, key: &str) -> Option<&str> {
+        let t = self.tile(key)?;
+        (t.entry.kind == Kind::Video).then_some(t.entry.name.as_str())
+    }
+
+    fn holder(&self, cx: &Cx, key: &str) -> Option<String> {
+        let t = self.tile(key)?;
+        let v = view(self, cx)?;
+        let mut devices = t.holders.iter().filter_map(|h| v.devices.iter().find(|d| d.key == hex(h)));
+        let best = devices.clone().find(|d| d.reach == Reach::Direct).or_else(|| devices.next())?;
+        Some(best.name.clone())
+    }
+
+    pub(super) fn location(&self, cx: &Cx, key: &str) -> Option<String> {
+        self.holder(cx, key).map(|name| tr!("On {device}", device = name))
+    }
+
     /// Whether the copy here of this tile was kept ("Keep on this device"); `None` for what is not another device's.
     pub fn kept(&self, key: &str) -> Option<bool> {
         self.tile(key).map(|t| t.kept)
@@ -219,7 +246,7 @@ impl State {
     /// Whether it is being fetched now.
     pub fn fetching(&self, cx: &Cx, key: &str) -> bool {
         let id = id_of(key).unwrap_or_default();
-        view(self, cx).is_some_and(|v| v.fetching.iter().any(|f| f.id == id && f.failed.is_none()))
+        view(self, cx).is_some_and(|v| v.fetching.iter().any(|f| f.id == id && matches!(f.failed, None | Some(FetchFail::Offline | FetchFail::NotDirect))))
     }
 
     /// How the best of its holders is reached now.
@@ -255,7 +282,7 @@ impl State {
             };
             // Rows have no text below the picture. Keep the destination visible there too.
             let badge = (t.entry.kind == Kind::Video).then(|| line.clone());
-            return Some(Caption { badge, line, glyph: icons::HARD_DRIVE, color: theme::fg_2(), progress: None });
+            return Some(Caption { duration_s: t.entry.duration_s, badge, line, glyph: icons::HARD_DRIVE, color: theme::fg_2(), progress: None });
         }
         if let Some(f) = fetch {
             if let Some(why) = f.failed {
@@ -267,11 +294,11 @@ impl State {
                     FetchFail::Gone => tr("No device has it any more").to_string(),
                     FetchFail::Failed => tr!("Couldn't get it from {device}", device = name),
                 };
-                return Some(Caption { badge: Some(text.clone()), line: text, glyph: icons::WARNING, color: theme::WARN, progress: None });
+                return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::WARNING, color: theme::WARN, progress: None });
             }
             let fraction = if f.total > 0 { (f.done as f64 / f.total as f64).clamp(0.0, 1.0) as f32 } else { 0.0 };
             let text = tr!("Getting it from {device}… {percent}%", device = name, percent = format!("{:.0}", fraction * 100.0));
-            return Some(Caption { badge: Some(text.clone()), line: text, glyph: icons::DOWNLOAD_SIMPLE, color: theme::accent(), progress: Some(fraction) });
+            return Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::DOWNLOAD_SIMPLE, color: theme::accent(), progress: Some(fraction) });
         }
         let reach = best.map_or(Reach::Offline, |d| d.reach);
         let (text, color) = match reach {
@@ -279,7 +306,7 @@ impl State {
             Reach::NotDirect => (tr("Direct connection not possible right now").to_string(), theme::WARN),
             Reach::Offline => (tr!("On {device} — offline", device = name), theme::fg_3()),
         };
-        Some(Caption { badge: Some(text.clone()), line: text, glyph: icons::DESKTOP, color, progress: None })
+        Some(Caption { duration_s: t.entry.duration_s, badge: Some(text.clone()), line: text, glyph: icons::DESKTOP, color, progress: None })
     }
 
     fn send(cx: &Cx, action: PictureAction) {
@@ -433,7 +460,7 @@ mod tests {
         let mut snap = (*ctl.view()).clone();
         let holder = [4u8; 32];
         snap.devices.pictures = Some(PicturesView { devices: vec![PictureDevice { key: hex(&holder), name: "Desk PC".into(), reach: Reach::Direct }], ..Default::default() });
-        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Picture, name: "p.png".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, thumb: None };
+        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Picture, name: "p.png".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, duration_s: 0, thumb: None };
         let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
         let mut state = State::default();
         let made = make((0, String::new(), 1, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
@@ -449,6 +476,9 @@ mod tests {
         let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("C:/made-up/p.png".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
         let (opened, share) = state.take_open(&here.entries).unwrap();
         assert!(share && opened.local.is_some());
+        state.remote = made.remote;
+        assert_eq!(state.remote_count(), 1);
+        assert!(state.location(&cx, &opened.key).unwrap().contains("Desk PC"));
         assert!(cx.snap.capture_shares.is_empty(), "nothing shared before the person's press");
         // A menu offers Share only for what can come.
         let rows = menu_rows(&state, &cx, &e.key);
@@ -461,7 +491,7 @@ mod tests {
         let mut snap = (*ctl.view()).clone();
         let holder = [4u8; 32];
         snap.devices.pictures = Some(PicturesView { devices: vec![PictureDevice { key: hex(&holder), name: "Desk PC".into(), reach: Reach::Direct }], ..Default::default() });
-        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Video, name: "video.mp4".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, thumb: None };
+        let entry = orbiters_pictures::Entry { id: [8; 32], kind: Kind::Video, name: "Evening.mp4".into(), taken: 1, world_id: String::new(), world_name: "Made-up".into(), instance: None, people: vec![], bytes: 10, dims: None, duration_s: 123, thumb: None };
         let tile = TileOut { entry, holders: vec![holder], here: None, kept: false };
         let mut state = State::default();
         let made = make((0, String::new(), 1, 0), vec![tile.clone()], Path::new("."), Some(&HashSet::new()));
@@ -480,6 +510,9 @@ mod tests {
         assert!(state.clicked(&cx, &e));
         let here = make((0, String::new(), 2, 0), vec![TileOut { here: Some("video.mp4".into()), ..tile }], Path::new("."), Some(&HashSet::new()));
         let (opened, share) = state.take_open(&here.entries).unwrap();
+        assert_eq!(state.video_name(&e.key), Some("Evening.mp4"));
+        assert_eq!(state.caption(&cx, &e.key).unwrap().duration_s, 123);
+        assert_eq!(opened.video_duration_s(), Some(123.0));
         assert!(!share && matches!(opened.local, Some(Local::Video { .. })));
         state.tiles = here.tiles;
         for kept in [false, true] {

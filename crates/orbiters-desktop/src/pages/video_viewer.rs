@@ -128,6 +128,11 @@ pub struct VideoViewer {
 }
 
 impl VideoViewer {
+    /// Display only. The content-addressed cache path must keep its name.
+    pub(super) fn device_title(&mut self, name: &str) {
+        self.name_draft = name.chars().filter(|c| !c.is_control()).collect();
+    }
+
     /// Opens a real `.mp4` video for playback (and optionally opens the Trim & Crop drawer immediately).
     pub fn open(ctx: &egui::Context, entry: Entry, edit_open: bool) -> Self {
         Self::opened(ctx, entry, edit_open, false)
@@ -1179,7 +1184,7 @@ impl VideoViewer {
                     if IconButton::new(icons::CHECK, mark("Save name")).size(34.0, 16.0).backdrop(theme::alpha(theme::accent(), 0.22)).show(ui).clicked() {
                         self.commit_rename(&ctx, outcome);
                     }
-                } else if IconButton::new(icons::PENCIL_SIMPLE, mark("Rename video")).size(34.0, 16.0).show(ui).clicked() {
+                } else if !self.entry.key.starts_with("device:") && IconButton::new(icons::PENCIL_SIMPLE, mark("Rename video")).size(34.0, 16.0).show(ui).clicked() {
                     self.renaming = true;
                 }
             });
@@ -1214,7 +1219,7 @@ impl VideoViewer {
                     let galley = ui.painter().layout_job(job);
                     let (tr_rect, tr_resp) = ui.allocate_exact_size(vec2(w, galley.size().y.max(22.0)), Sense::click());
                     ui.painter().galley(tr_rect.min, galley, theme::fg());
-                    if tr_resp.double_clicked() {
+                    if tr_resp.double_clicked() && !self.entry.key.starts_with("device:") {
                         self.renaming = true;
                     }
                 }

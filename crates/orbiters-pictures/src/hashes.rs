@@ -182,7 +182,7 @@ impl Hashes {
             people: f.people.clone(),
             bytes,
             dims: f.dims,
-            thumb: None,
+            duration_s: 0, thumb: None,
         }
         .bounded();
         out.entries.push((entry, f.path.clone()));

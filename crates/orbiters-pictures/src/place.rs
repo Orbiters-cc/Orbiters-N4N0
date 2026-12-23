@@ -474,7 +474,10 @@ impl Copies {
 
     fn read(&self, id: &Id) -> Option<Copy> {
         let data: Vec<u8> = self.db.lock().query_row("SELECT data FROM copies WHERE id=?1", [id.as_slice()], |r| r.get(0)).optional().ok().flatten()?;
-        postcard::from_bytes(&self.db.unseal("copies", id, &data)?).ok()
+        let plain = self.db.unseal("copies", id, &data)?;
+        let (mut copy, tail) = postcard::take_from_bytes::<Copy>(&plain).ok()?;
+        crate::wire::read_lengths(tail, [&mut copy.entry])?;
+        Some(copy)
     }
 
     /// The copy of `id` here, if it is still there (one the person deleted or moved is forgotten).
@@ -490,7 +493,9 @@ impl Copies {
     pub fn add(&self, entry: &Entry, path: PathBuf, place: Place) -> io::Result<()> {
         let id = entry.id;
         let c = Copy { path, place, entry: entry.clone() };
-        let data = self.db.seal("copies", &id, &postcard::to_stdvec(&c).map_err(io::Error::other)?);
+        let mut plain = postcard::to_stdvec(&c).map_err(io::Error::other)?;
+        crate::wire::write_lengths(&mut plain, [entry]);
+        let data = self.db.seal("copies", &id, &plain);
         let seen = self.clock();
         self.db
             .lock()

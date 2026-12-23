@@ -1174,3 +1174,19 @@ fn a_refusal_is_named_in_the_log_by_its_code_alone() {
     assert_eq!(said(Fail::Refused("Somebody's own words".into())), "refused");
     assert_eq!(said(Fail::Unreachable), "unreachable");
 }
+
+#[test]
+fn first_inventory_is_sent_in_bounded_turns_without_losing_writes() {
+    let mut a = first(&MemServer::default());
+    let now = a.actor.now();
+    for i in 0..21 {
+        a.actor.engine.seed(&Engine::op_id(), "alert", &format!("watch-{i}"), json!({"i": i}), LONG_TTL, now).unwrap();
+    }
+    a.pump();
+    assert!(a.actor.engine.st.outbox.len() >= 15, "more than six writes in the first turn");
+    for _ in 0..5 {
+        a.pump();
+    }
+    assert!(a.actor.engine.st.outbox.is_empty());
+    assert_eq!(a.actor.engine.records("alert").len(), 21);
+}

@@ -8,6 +8,9 @@
 //! encrypted `link` items (`orbiters_sync::link`), and a device that can only call out is asked to call back through a
 //! `dial` item addressed to it.
 
+#[cfg(target_os = "macos")]
+mod local_network;
+
 use crate::device_link_view::LinkLine;
 use orbiters_core::locks::*;
 use orbiters_link::{Background, Bind, BlobSource, Config, Handlers, Inbound, LinkStatus, NetworkCost, PeerPath, Peers, RelayPolicy, Signalling};
@@ -24,8 +27,6 @@ pub const SERVE_GRACE: Duration = Duration::from_secs(360);
 
 /// A request to call back lives this long in the mailbox (and is acted on only while this fresh).
 const DIAL_TTL_MS: u64 = 10 * 60 * 1000;
-/// A device that could not be reached is tried again at most this often (besides every change of the roster or addresses).
-const REACH_AGAIN: Duration = Duration::from_secs(300);
 
 /// What the link asks of the actor (which alone owns the engine).
 pub enum ToActor {
@@ -109,7 +110,6 @@ pub struct AccountLink {
     epoch: Option<u32>,
     /// `dial` items acted on (source → the server's change counter of the version acted on: a new request is a new version).
     dials_done: HashMap<String, u64>,
-    reached_at: Option<Instant>,
     pub history: orbiters_records::Exchange,
     /// The other devices' picture and video indexes.
     pictures: Option<crate::device_pictures::Pictures>,
@@ -119,6 +119,8 @@ pub struct AccountLink {
     mirror_sent: Option<bool>,
     /// Its endpoint has no relay at all: every connection is a direct path, for as long as it lives (sync 1130 S, S15).
     relays_off: bool,
+    #[cfg(target_os = "macos")]
+    local_denied: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Drop for AccountLink {
@@ -183,7 +185,16 @@ impl AccountLink {
             }
         });
         orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
-        let mut link = AccountLink { running, history, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data, mirror_sent: None, relays_off };
+        #[cfg(target_os = "macos")]
+        let local_denied = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(target_os = "macos")]
+        if bind == Bind::Network {
+            local_network::watch(&running, records.clone(), local_denied.clone(), wake.clone());
+        }
+        let mut link = AccountLink {
+            #[cfg(target_os = "macos")]
+            local_denied,
+            running, history, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
     }
@@ -372,7 +383,7 @@ impl AccountLink {
         let me = engine.id();
         let ids: Vec<orbiters_link::DeviceId> = engine.roster().iter().filter(|d| **d != me).filter_map(link_id).collect();
         let epoch = engine.ring().epoch();
-        let mut changed = false;
+
         if *self.roster.ids.read_locked() != ids || self.epoch != epoch {
             *self.roster.ids.write_locked() = ids;
             let key = epoch.and_then(|e| engine.ring().get(e)).map(|k| orbiters_link::lan_key_from(k.bytes()));
@@ -380,19 +391,14 @@ impl AccountLink {
             self.epoch = epoch;
             // A device removed loses every connection now; the LAN tags follow the key.
             self.running.peers_changed();
-            changed = true;
         }
         let records: Vec<_> = orbiters_sync::link::read_all(engine).into_iter().filter_map(|(d, p, at)| Some((link_id(&d)?, p, at))).collect();
-        if *self.records.locked() != records {
-            *self.records.locked() = records;
+        let old = std::mem::replace(&mut *self.records.locked(), records.clone());
+        if old != records {
             self.running.signalling_changed();
-            changed = true;
         }
         self.calls_back(engine, now);
-        if changed || self.reached_at.is_none_or(|t| t.elapsed() >= REACH_AGAIN) {
-            self.reached_at = Some(Instant::now());
-            self.running.reach_all(REACH_AGAIN);
-        }
+        self.running.maintain_peers(&old, &records);
     }
 
     /// The `dial` items addressed to this device by a member (its writer, verified by the log) and still alive. Freshness is the
@@ -452,8 +458,12 @@ impl AccountLink {
         self.running.status().borrow().clone()
     }
 
-    /// This device's own line: only when it can only call out.
+    /// Platform restrictions on this computer.
     pub fn this_line(&self) -> Option<LinkLine> {
+        #[cfg(target_os = "macos")]
+        if self.local_denied.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some(LinkLine::LocalDenied);
+        }
         (self.status().inbound == Inbound::Blocked).then_some(LinkLine::CallsOutOnly)
     }
 

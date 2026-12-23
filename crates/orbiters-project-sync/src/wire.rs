@@ -120,6 +120,7 @@ impl Exchange {
                             data.store.write("issued", &issued)?;
                         }
                         data.serving.locked().remove(&tag);
+                        data.received.locked().insert(tag);
                         Vec::new()
                     }
                     Ask::Get(_, _, page) | Ask::Manifest(_, _, page) => {

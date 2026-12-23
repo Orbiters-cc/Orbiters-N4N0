@@ -15,6 +15,7 @@ pub(crate) struct Service {
     #[cfg(test)]
     pub staged: std::sync::atomic::AtomicU64,
     pub receipts: Mutex<()>,
+    pub received: Mutex<HashSet<String>>,
     pub serving: Mutex<BTreeMap<String, (Id, usize)>>,
     watches: Mutex<watch::Watches>,
     revisions: Mutex<BTreeMap<String, Id>>,
@@ -76,6 +77,7 @@ impl Exchange {
             bg: Arc::downgrade(bg),
             host,
             receipts: Mutex::default(),
+            received: Mutex::default(),
             serving: Mutex::default(),
             watches: Mutex::default(),
             revisions: Mutex::default(),
@@ -404,6 +406,7 @@ impl Service {
                         }
                     } else if p.conflict.is_none() {
                         p.requested = true;
+                        p.stopped_for_loss = false;
                         p.stopped = false;
                         p.issue = None;
                     }
@@ -419,6 +422,7 @@ impl Service {
                 Command::Stop(_) | Command::Follow(_, false) => {
                     p.approved = None;
                     p.confirm = None;
+                    p.stopped_for_loss = false;
                     p.stopped = true;
                     p.requested = false;
                     p.issue = None;
@@ -426,6 +430,7 @@ impl Service {
                 Command::KeepBoth(_) => {
                     if p.conflict.take().is_some() {
                         p.package_conflict = None;
+                        p.stopped_for_loss = false;
                         p.stopped = true;
                         p.requested = false;
                         p.issue = None;
@@ -561,6 +566,15 @@ impl Service {
             if self.host.data.join("issued").try_exists()? {
                 b.issued = self.store.read("issued")?;
             }
+            // Only a new explicit Get clears a stop caused by loss. A manual
+            // Stop stays in force even if the other member downloads again.
+            for tag in self.received.locked().drain() {
+                if let Some(p) = b.pairs.get_mut(&tag).filter(|p| p.stopped_for_loss && p.issue == Some(Reason::Missing)) {
+                    p.stopped_for_loss = false;
+                    p.stopped = false;
+                    p.issue = None;
+                }
+            }
         }
         let direct: Vec<_> = peers.iter().copied().filter(|d| self.direct(*d)).collect();
         if (scan || !self.ready.load(Ordering::Acquire)) && !direct.is_empty() {
@@ -601,6 +615,9 @@ impl Service {
                     gone.bytes = None;
                     if let Some(p) = b.pairs.get_mut(&format!("{device}.{}", prev.id)) {
                         if p.common.is_some() {
+                            if !p.stopped {
+                                p.stopped_for_loss = true;
+                            }
                             p.stopped = true;
                             p.issue = Some(Reason::Missing);
                         }
@@ -657,6 +674,7 @@ impl Service {
                 queue.retain(|c| {
                     if let Command::Stop(k) | Command::Follow(k, false) = c {
                         let p = b.pairs.entry(k.tag()).or_default();
+                        p.stopped_for_loss = false;
                         p.stopped = true;
                         p.requested = false;
                         false

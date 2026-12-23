@@ -364,6 +364,12 @@ fn r10b_original_lost() {
     t.n[0].ex.command(Command::Get(k));
     t.n[0].round().unwrap();
     assert!(t.pair(0).destination.as_ref().is_some_and(|p| scene(p) == "hello"));
+    let recovered = t.pair(0).destination.clone().unwrap();
+    t.n[1].round().unwrap();
+    set(&recovered, "edited after recovery");
+    t.n[0].round().unwrap();
+    t.n[1].round().unwrap();
+    assert_eq!(scene(t.pair(1).destination.as_ref().unwrap()), "edited after recovery");
 }
 #[test]
 fn r11_partial_removed() {

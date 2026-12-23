@@ -64,6 +64,8 @@ pub struct Pair {
     pub common: Option<Id>,
     pub requested: bool,
     #[serde(default)]
+    pub stopped_for_loss: bool,
+    #[serde(default)]
     pub restored: bool,
     #[serde(default)]
     pub take: Option<Version>,

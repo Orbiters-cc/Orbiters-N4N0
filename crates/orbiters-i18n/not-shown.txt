@@ -197,3 +197,5 @@ crates/orbiters-desktop/src/overlay/worlds/live_timings.rs
 crates/orbiters-desktop/src/lists_bench.rs
 # The hand player's place bench (batch 1230, ignored test): simulated sightings, case names and numbers in the console.
 crates/orbiters-desktop/src/overlay/orbit/vr/hand_place_bench.rs
+# The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
+crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs

@@ -45,7 +45,7 @@ fn entry(n: u32) -> Entry {
         people: (0..6).map(|p| format!("Invented Person {p}")).collect(),
         bytes: 4_000_000,
         dims: Some([2560, 1440]),
-        thumb: None,
+        duration_s: 0, thumb: None,
     }
 }
 

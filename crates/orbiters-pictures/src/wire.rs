@@ -94,11 +94,43 @@ pub fn decode_ask(b: &[u8]) -> Option<IndexAsk> {
     (a.v == VERSION).then_some(a)
 }
 
+// Postcard v1 readers stop after the container. Append exactly one little
+// endian u32 per video, in entry order. Never allocate from a supplied count.
+// Existing databases and pages with no trailer mean unknown lengths.
+pub(crate) fn write_lengths<'a>(out: &mut Vec<u8>, entries: impl IntoIterator<Item = &'a Entry>) {
+    for entry in entries {
+        if entry.kind == crate::Kind::Video {
+            out.extend_from_slice(&entry.duration_s.to_le_bytes());
+        }
+    }
+}
+
+pub(crate) fn read_lengths<'a>(mut tail: &[u8], entries: impl IntoIterator<Item = &'a mut Entry>) -> Option<()> {
+    if tail.is_empty() {
+        return Some(());
+    }
+    for entry in entries {
+        if entry.kind == crate::Kind::Video {
+            let (len, rest) = tail.split_at_checked(4)?;
+            entry.duration_s = u32::from_le_bytes(len.try_into().ok()?);
+            tail = rest;
+        }
+    }
+    tail.is_empty().then_some(())
+}
+
+pub fn encode_page(page: &IndexPage) -> Vec<u8> {
+    let mut bytes = encode(page);
+    write_lengths(&mut bytes, &page.entries);
+    bytes
+}
+
 pub fn decode_page(b: &[u8]) -> Option<IndexPage> {
     if b.len() > 512 * 1024 {
         return None;
     }
-    let p: IndexPage = postcard::from_bytes(b).ok()?;
+    let (mut p, tail) = postcard::take_from_bytes::<IndexPage>(b).ok()?;
+    read_lengths(tail, &mut p.entries)?;
     (p.v == VERSION).then_some(p)
 }
 
@@ -125,6 +157,21 @@ mod tests {
         let ask = IndexAsk { v: VERSION, generation: u64::MAX, after: u64::MAX, max_bytes: u32::MAX, fresh: true, start: u64::MAX };
         assert!(encode(&ask).len() as u32 <= orbiters_link::wire::PICTURE_INDEX.max_request);
         assert!(MAX_PAGE + 1024 <= orbiters_link::wire::PICTURE_INDEX.max_reply);
+    }
+
+    #[test]
+    fn video_lengths_preserve_v1_pages_in_both_directions() {
+        let mut video = crate::index::entry(3);
+        video.kind = crate::Kind::Video;
+        video.duration_s = 4021;
+        let page = IndexPage { v: VERSION, entries: vec![crate::index::entry(2), video], ..Default::default() };
+        let mut bytes = encode_page(&page);
+        assert_eq!(decode_page(&bytes).unwrap(), page);
+        let old: IndexPage = postcard::from_bytes(&bytes).unwrap();
+        assert_eq!(old.entries[1].duration_s, 0);
+        assert_eq!(decode_page(&encode(&old)).unwrap(), old);
+        bytes.pop();
+        assert!(decode_page(&bytes).is_none());
     }
 
     #[test]

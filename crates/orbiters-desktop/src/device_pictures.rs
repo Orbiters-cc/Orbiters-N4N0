@@ -72,6 +72,8 @@ pub enum Cmd {
     /// "Keep on this device": a copy here is kept (fetched first if it is not here).
     Keep(Id),
     Cancel(Id),
+    /// An interrupted explicit request keeps its original intent and partial.
+    Retry(Id, u32),
     /// "Keep a copy of everything from my other devices here" switched on or off.
     Mirror(bool),
     /// Pause or resume it.
@@ -137,6 +139,8 @@ struct Shared {
     #[cfg(test)]
     waiting_for_game: AtomicBool,
     cancels: Mutex<HashSet<Id>>,
+    /// The incomplete blob can be a file inside the capture, not its tile id.
+    partials: Mutex<HashMap<Id, Id>>,
     view: Mutex<PicturesView>,
     db: Arc<Db>,
     store: Mutex<RemoteStore>,
@@ -174,6 +178,11 @@ struct Shared {
 impl Shared {
     fn stopped(&self) -> bool {
         self.stop.load(Ordering::SeqCst) || !(self.current)()
+    }
+
+    fn abandon(&self, id: &Id) {
+        let hash = self.partials.locked().remove(id).unwrap_or(*id);
+        self.link.discard_partial(&hash, Duration::ZERO);
     }
 
     fn cancelled(&self, id: &Id) -> bool {
@@ -285,6 +294,7 @@ impl Pictures {
             #[cfg(test)]
             waiting_for_game: AtomicBool::new(false),
             cancels: Mutex::default(),
+            partials: Mutex::default(),
             view: Mutex::new(PicturesView {
                 tiles_file: dirs.tiles().to_string_lossy().into(),
                 tiles_key: hex(&tiles_key),
@@ -315,6 +325,7 @@ impl Pictures {
             link_news: Arc::new(AtomicBool::new(false)),
         });
         let (tx, rx) = mpsc::channel();
+        let retry = tx.clone();
         // A device reached or lost wakes the worker: a peer offline, relayed or waiting for its retry is never polled (batch 1215:
         // one such peer turned the worker every 50 ms for ever). Ends with the link, or with the worker.
         {
@@ -379,7 +390,7 @@ impl Pictures {
         std::thread::Builder::new().name("pictures-scan".into()).spawn(move || {
             scan_files(weak, db, scan, playing, requested, tx);
         })?;
-        std::thread::Builder::new().name("pictures".into()).spawn(move || work(shared, rx, request, pointer))?;
+        std::thread::Builder::new().name("pictures".into()).spawn(move || work(shared, rx, request, pointer, retry))?;
         Ok(pictures)
     }
 
@@ -457,11 +468,16 @@ fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Curr
     'scan: while (restart || requested.recv().is_ok()) && !stopped() {
         restart = false;
         let (mut first, pending) = hashes.first(&scan(), &stopped);
+        // The metadata index is small. A path lookup gives previously
+        // indexed videos their length without sampling any recording.
+        #[cfg(not(test))]
+        let lengths: HashMap<_, _> = crate::controller::video_rec::load_index().into_iter()
+            .map(|m| (m.path, m.duration_s.round() as u32)).collect();
         // Cached videos already have checked metadata. Reuse it without
         // fingerprinting every recording just to publish a new photo.
         if let Some(shared) = s.upgrade() {
             let index = shared.holder.index();
-            for (entry, _) in &mut first.entries {
+            for (entry, _path) in &mut first.entries {
                 if entry.kind == Kind::Video {
                     if let Some(old) = index.get(&entry.id).filter(|old| old.kind == Kind::Video) {
                         entry.world_id = old.world_id;
@@ -470,6 +486,11 @@ fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Curr
                         entry.taken = old.taken;
                         entry.dims = old.dims;
                         entry.people = old.people;
+                        entry.duration_s = old.duration_s;
+                    }
+                    #[cfg(not(test))]
+                    if let Some(len) = lengths.get(_path.as_path()) {
+                        entry.duration_s = *len;
                     }
                 }
             }
@@ -521,6 +542,8 @@ fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Curr
             #[cfg(not(test))]
             let mut enriched;
             #[cfg(not(test))]
+            let mut duration_s = 0;
+            #[cfg(not(test))]
             let items = if items[0].kind == Kind::Video && !orbiters_pictures::fsx::is_link(&items[0].path) {
                 enriched = items[0].clone();
                 let video = &mut enriched;
@@ -529,6 +552,7 @@ fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Curr
                         video.world_name = meta.world_name;
                     }
                     video.taken = meta.taken;
+                    duration_s = meta.duration_s.round() as u32;
                     video.world_id = meta.world_id;
                     video.instance = meta.instance.or_else(|| {
                         if video.world_id.is_empty() {
@@ -543,6 +567,16 @@ fn scan_files(s: std::sync::Weak<Shared>, db: Arc<Db>, scan: Scan, playing: Curr
                 std::slice::from_ref(&enriched)
             } else { items };
             let batch = hashes.batch(items, &stop);
+            #[cfg(not(test))]
+            let batch = {
+                let mut batch = batch;
+                if duration_s > 0 {
+                    for (entry, _) in &mut batch.entries {
+                        entry.duration_s = duration_s;
+                    }
+                }
+                batch
+            };
             if stopped() {
                 return;
             }
@@ -594,6 +628,7 @@ struct Worker {
     people_asked: usize,
     pointer: Arc<dyn Fn(Pointer) + Send + Sync>,
     sent: Option<(Pointer, Instant)>,
+    pending: Option<(Pointer, Instant)>,
     read_at: HashMap<DeviceKey, Instant>,
     want: HashSet<DeviceKey>,
     /// When a device's index is read again after a failed read, and how many failed in a row: 5 s after the first, doubling
@@ -605,7 +640,9 @@ struct Worker {
     peers: Vec<(DeviceKey, String, Option<Pointer>)>,
     seen: Vec<Id>,
     fetchers: Vec<std::thread::JoinHandle<()>>,
-    queued: Vec<Id>,
+    queued: Vec<(Id, u32)>,
+    retry: mpsc::Sender<Cmd>,
+    deferred: HashMap<Id, (Instant, u32)>,
     mirror: Option<std::thread::JoinHandle<()>>,
     written: (u64, u64),
     rescan: bool,
@@ -622,8 +659,8 @@ fn read_again_in(e: &ClientError, failed: u32) -> u64 {
     }
 }
 
-fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, pointer: Arc<dyn Fn(Pointer) + Send + Sync>) {
-    let mut w = Worker { s, people: HashMap::new(), people_asked: 0, pointer, sent: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
+fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, pointer: Arc<dyn Fn(Pointer) + Send + Sync>, retry: mpsc::Sender<Cmd>) {
+    let mut w = Worker { s, people: HashMap::new(), people_asked: 0, pointer, sent: None, pending: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), retry, deferred: HashMap::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
     let mut next_scan = Instant::now();
     loop {
         if w.s.stopped() {
@@ -646,6 +683,13 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, 
             let _ = request.try_send(());
             next_scan = Instant::now() + SCAN_EVERY;
         }
+        if let Some((head, at)) = w.pending {
+            if Instant::now() >= at {
+                (w.pointer)(head);
+                w.sent = Some((head, Instant::now()));
+                w.pending = None;
+            }
+        }
         w.read_others();
         w.thumbnails();
         w.fetch_queued();
@@ -660,6 +704,9 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, 
     }
     if let Some(t) = w.mirror.take() {
         let _ = t.join();
+    }
+    for (_, hash) in w.s.partials.locked().drain() {
+        w.s.link.discard_partial(&hash, Duration::ZERO);
     }
 }
 
@@ -708,15 +755,24 @@ impl Worker {
                 }
             }
             Cmd::Keep(id) => self.queue(id, Intent::Keep),
+            Cmd::Retry(id, attempts) => {
+                if self.s.cancelled(&id) {
+                    self.s.in_flight.locked().remove(&id);
+                    self.s.abandon(&id);
+                } else {
+                    self.deferred.insert(id, (Instant::now() + Duration::from_secs((2 << attempts.min(4)).min(30)), attempts + 1));
+                }
+            }
             Cmd::Cancel(id) => {
                 // Queued, not started: its record goes with it, so that a later request is never swallowed (S02). One under
                 // way sees the cancel within 100 ms and its thread removes its record.
-                if self.queued.contains(&id) {
-                    self.queued.retain(|q| *q != id);
+                if self.queued.iter().any(|q| q.0 == id) || self.deferred.contains_key(&id) {
+                    self.queued.retain(|q| q.0 != id);
                     self.s.in_flight.locked().remove(&id);
                 }
+                self.deferred.remove(&id);
                 if !self.s.in_flight.locked().contains_key(&id) {
-                    self.s.link.discard_partial(&id, Duration::ZERO);
+                    self.s.abandon(&id);
                 }
                 self.s.view.locked().fetching.retain(|f| f.id != hex(&id));
                 self.s.shown(true);
@@ -741,7 +797,10 @@ impl Worker {
                     let _ = published.send(());
                 }
             }
-            Cmd::Link => self.s.link_news.store(false, Ordering::SeqCst),
+            Cmd::Link => {
+                self.s.link_news.store(false, Ordering::SeqCst);
+                self.update_devices();
+            }
         }
     }
 
@@ -754,7 +813,12 @@ impl Worker {
         if !self.queued.is_empty() {
             return SHORT;
         }
-        let mut until = next_scan;
+        let mut until = self.pending.map_or(next_scan, |(_, at)| at.min(next_scan));
+        for (id, (at, _)) in &self.deferred {
+            if self.can_resume(id) {
+                until = until.min(*at);
+            }
+        }
         if !self.seen.is_empty() {
             until = until.min(self.seen_retry.unwrap_or(now));
         }
@@ -833,8 +897,15 @@ impl Worker {
             Pointer { g: index.generation(), n: index.head() }
         };
         if !self.s.stopped() && self.sent.as_ref().is_none_or(|(sent, at)| *sent != p || at.elapsed() >= Duration::from_secs(24 * 3600)) {
-            (self.pointer)(p);
-            self.sent = Some((p, Instant::now()));
+            // The local index is readable immediately. Only its server hint
+            // is paced, with a trailing publication even if scanning stops.
+            let now = Instant::now();
+            let at = match self.sent {
+                Some((_, sent)) => sent + Duration::from_secs(10),
+                None if p.n == 0 => now + Duration::from_secs(2),
+                None => now,
+            };
+            self.pending = Some((p, at));
         }
     }
 
@@ -851,7 +922,7 @@ impl Worker {
                 continue;
             }
             let s = self.s.clone();
-            let read = self.s.link.block_on(|l| async move { stoppable(&s, None, client::read_index(l, id, &s.store, 20)).await });
+            let read = self.s.link.block_on(|l| async move { stoppable(&s, None, client::read_index_detailed(l, id, &s.store, 20)).await });
             match read {
                 Some(Ok(true)) => {
                     self.want.remove(&key);
@@ -859,10 +930,10 @@ impl Worker {
                     self.retry_at.remove(&key);
                 }
                 Some(Ok(false)) => {} // more pages: at the next round, after the commands waiting
-                Some(Err(e)) => {
+                Some(Err((e, cause))) => {
                     let failed = self.retry_at.get(&key).map_or(0, |r| r.1).saturating_add(1);
                     let again = read_again_in(&e, failed);
-                    orbiters_core::log_warn!("pictures: a device's index could not be read ({e}), again in {again} s", e = e, again = again); // i18n: not shown (the log)
+                    orbiters_core::log_warn!("pictures: a device's index could not be read ({cause}, attempt {failed}), again in {again} s", cause = orbiters_core::app_log::Word(cause), failed = failed, again = again); // i18n: not shown (the log)
                     self.retry_at.insert(key, (Instant::now() + Duration::from_secs(again), failed));
                 }
                 None => return,
@@ -943,20 +1014,43 @@ impl Worker {
         view.fetching.retain(|f| f.id != hex(&id));
         view.fetching.push(Fetching { id: hex(&id), done: 0, total, failed: None, keep: intent.keeps() });
         drop(view);
-        self.queued.push(id);
+        self.queued.push((id, 0));
         self.s.shown(true);
     }
 
+    fn can_resume(&self, id: &Id) -> bool {
+        let Some((_, holders)) = self.s.store.locked().entry(id) else { return true };
+        let status = self.s.link.status();
+        let status = status.borrow();
+        holders.iter().filter_map(client::device_id).any(|p| matches!(status.peers.get(&p), Some(PeerPath::Direct { .. })))
+    }
+
     fn fetch_queued(&mut self) {
+        let ready: Vec<_> = self.deferred.iter().filter_map(|(id, (at, _))| {
+            (Instant::now() >= *at && self.can_resume(id)).then_some(*id)
+        }).collect();
+        for id in ready {
+            let Some((_, attempts)) = self.deferred.remove(&id) else { continue };
+            if let Some(f) = self.s.view.locked().fetching.iter_mut().find(|f| f.id == hex(&id)) {
+                f.failed = None;
+            }
+            self.queued.push((id, attempts));
+        }
         self.fetchers.retain(|f| !f.is_finished());
         while self.fetchers.len() < FETCHERS && !self.queued.is_empty() {
-            let id = self.queued.remove(0);
+            let (id, attempts) = self.queued.remove(0);
             let s = self.s.clone();
+            let retry = self.retry.clone();
             let spawned = std::thread::Builder::new().name("pictures-fetch".into()).spawn(move || {
                 // A Keep that arrived after the operation last looked at its intent is never lost (review S02): the record goes
                 // only once what it asks for is done; else the operation runs again, from the copy now here (a promotion).
                 for _ in 0..3 {
-                    let done = fetch_one(&s, id).is_ok();
+                    let result = fetch_one(&s, id);
+                    if matches!(result, Err(ClientError::Busy | ClientError::Offline | ClientError::NotYet | ClientError::NotDirect))
+                        && !s.cancelled(&id) && retry.send(Cmd::Retry(id, attempts)).is_ok() {
+                        return;
+                    }
+                    let done = result.is_ok();
                     let kept = s.copies.here(&id).is_some_and(|c| c.place == Place::Kept);
                     let mut ops = s.in_flight.locked();
                     if done && !kept && ops.get(&id) == Some(&Intent::Keep) && !s.cancelled(&id) {
@@ -1210,6 +1304,11 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     // a retired account or turning the mirror off abandons this transfer.
     if s.cancelled(&id) || (intent() == Intent::Mirror && !s.mirror_on.load(Ordering::SeqCst)) {
         s.link.discard_partial(&part.locked(), Duration::ZERO);
+        s.abandon(&id);
+    } else if matches!(&got, Some(Err(ClientError::Busy | ClientError::Offline | ClientError::NotYet | ClientError::NotDirect))) {
+        s.partials.locked().insert(id, *part.locked());
+    } else {
+        s.partials.locked().remove(&id);
     }
     let arrived = got.ok_or(ClientError::Offline)?;
     let reclaim = |hashes: Vec<Id>| {
@@ -1592,7 +1691,7 @@ mod tests {
             people: Vec::new(),
             bytes: 1000,
             dims: None,
-            thumb: None,
+            duration_s: 0, thumb: None,
         };
         let scan = || (0..2400u64).map(|n| (entry(n), PathBuf::from(format!("C:/p/{n}.png")))).collect::<Vec<_>>();
         // A third of the instants had no one recorded (confirmed empty).

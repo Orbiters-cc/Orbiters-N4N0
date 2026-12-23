@@ -832,7 +832,14 @@ impl Engine {
                     (self.st.outbox, self.st.parked) = before;
                     return Err(Fail::Refused("outbox_full".into()));
                 }
-                self.st.outbox.push(op);
+                // A long initial inventory must not strand the address needed to
+                // start a connection. Only pass unsequenced start-up values.
+                if matches!(kind, "link" | "dial" | "pictures" | "device") {
+                    let pos = self.st.outbox.iter().rposition(|p| !p.seed || p.seq.is_some() || p.doubtful).map_or(0, |i| i + 1);
+                    self.st.outbox.insert(pos, op);
+                } else {
+                    self.st.outbox.push(op);
+                }
             }
         }
         if let Err(e) = self.persist() {
@@ -845,6 +852,11 @@ impl Engine {
     /// Sends what waits, in order; an op leaves the outbox once the server took it (or it changed nothing). A refusal for good
     /// parks that op and goes on with the others (F05, F13: no head of line blocking).
     pub fn flush(&mut self, srv: &mut dyn Server, now: u64) -> Result<(), Fail> {
+        self.flush_batch(srv, now, usize::MAX)
+    }
+
+    /// Leave the remaining writes in the durable outbox, in sequence order.
+    pub fn flush_batch(&mut self, srv: &mut dyn Server, now: u64, mut budget: usize) -> Result<(), Fail> {
         // Never before this file was compared with the server's floor (A26).
         if !self.ready() || !self.floor_checked {
             return Ok(());
@@ -903,6 +915,10 @@ impl Engine {
         }
         let mut retried = false;
         while let Some(mut op) = self.st.outbox.first().cloned() {
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
             // A sequence is kept before it is sent; not kept, it is taken back and nothing is sent (A26).
             if op.seq.is_none() && !op.doubtful {
                 self.st.next_seq += 1;

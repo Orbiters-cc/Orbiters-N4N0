@@ -36,7 +36,9 @@ pub fn new_key() -> [u8; 32] {
 }
 
 pub fn write(file: &Path, key: &[u8; 32], tiles: Vec<TileOut>) -> std::io::Result<()> {
-    let plain = postcard::to_stdvec(&TilesFile { v: 1, tiles }).map_err(std::io::Error::other)?;
+    let list = TilesFile { v: 1, tiles };
+    let mut plain = postcard::to_stdvec(&list).map_err(std::io::Error::other)?;
+    crate::wire::write_lengths(&mut plain, list.tiles.iter().map(|t| &t.entry));
     let mut nonce = [0u8; 24];
     rand_core::OsRng.fill_bytes(&mut nonce);
     let ct = XChaCha20Poly1305::new(key.into()).encrypt(XNonce::from_slice(&nonce), Payload { msg: &plain, aad: AAD }).map_err(|_| std::io::Error::other("seal"))?;
@@ -52,7 +54,11 @@ pub fn read(file: &Path, key: &[u8; 32]) -> Vec<TileOut> {
         return Vec::new();
     }
     let Ok(plain) = XChaCha20Poly1305::new(key.into()).decrypt(XNonce::from_slice(&b[..24]), Payload { msg: &b[24..], aad: AAD }) else { return Vec::new() };
-    postcard::from_bytes::<TilesFile>(&plain).ok().filter(|t| t.v == 1).map(|t| t.tiles).unwrap_or_default()
+    let Ok((mut list, tail)) = postcard::take_from_bytes::<TilesFile>(&plain) else { return Vec::new() };
+    if list.v != 1 || crate::wire::read_lengths(tail, list.tiles.iter_mut().map(|t| &mut t.entry)).is_none() {
+        return Vec::new();
+    }
+    list.tiles
 }
 
 /// Runs `fut` until it ends, or until `stop()` says so (looked at every 100 ms): `None` then. Dropping a blob's fetch keeps

@@ -183,7 +183,8 @@ impl RemoteStore {
         for e in page.entries {
             let id = e.id;
             let old: Option<i64> = tx.query_row("SELECT LENGTH(data) FROM remote WHERE dev=?1 AND staged=?2 AND id=?3", params![peer.as_slice(), staged, id.as_slice()], |r| r.get(0)).optional().map_err(fail)?;
-            let Ok(plain) = postcard::to_stdvec(&e) else { continue };
+            let Ok(mut plain) = postcard::to_stdvec(&e) else { continue };
+            crate::wire::write_lengths(&mut plain, [&e]);
             let data = db.seal("remote", &[peer.as_slice(), id.as_slice()].concat(), &plain);
             // A replacement counts its net bytes (B08).
             let after = bytes.saturating_sub(old.unwrap_or(0).max(0) as u64).saturating_add(data.len() as u64);
@@ -232,7 +233,10 @@ impl RemoteStore {
     }
 
     fn unseal(&self, dev: &[u8], id: &[u8], data: &[u8]) -> Option<Entry> {
-        postcard::from_bytes(&self.db.unseal("remote", &[dev, id].concat(), data)?).ok()
+        let plain = self.db.unseal("remote", &[dev, id].concat(), data)?;
+        let (mut entry, tail) = postcard::take_from_bytes::<Entry>(&plain).ok()?;
+        crate::wire::read_lengths(tail, [&mut entry])?;
+        Some(entry)
     }
 
     /// Every other device's picture, one tile per picture (a picture on two devices names both), without those `here`,

@@ -360,8 +360,9 @@ impl Slot {
     /// monotonic clock, review B10): work done after it (a slow turn) never extends the lease, and a renewal that has
     /// already run out changes nothing.
     pub fn authorize_from(&self, obtained: Instant, grace: Duration) {
-        let Some(at) = obtained.checked_duration_since(self.base) else { return };
-        let until = (at + grace).as_millis() as u64;
+        // The first roster read starts before the actor creates this slot.
+        let Some(left) = obtained.checked_add(grace).and_then(|end| end.checked_duration_since(self.base)) else { return };
+        let until = left.as_millis() as u64;
         if until > self.base.elapsed().as_millis() as u64 {
             self.until.fetch_max(until, Ordering::SeqCst);
         }
@@ -391,7 +392,7 @@ impl Slot {
                 async move {
                     let h = h.ok_or("not ready")?;
                     let ask = crate::wire::decode_ask(&body).ok_or("bad request")?;
-                    Ok(bytes::Bytes::from(crate::wire::encode(&h.page(&ask))))
+                    Ok(bytes::Bytes::from(crate::wire::encode_page(&h.page(&ask))))
                 }
             })
             .on_request(orbiters_link::wire::PICTURE_PREPARE, move |_from, body| {

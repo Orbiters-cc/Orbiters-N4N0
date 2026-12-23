@@ -1122,22 +1122,6 @@ async fn stoppable<T>(s: &Shared, id: Option<Id>, fut: impl std::future::Future<
     orbiters_pictures::tiles::until(&|| s.stopped() || id.is_some_and(|id| s.cancelled(&id)), fut).await
 }
 
-/// What stopped a read, for the log: its kind alone, never what a device answered (2026-12-23: the line said the type's name).
-fn cause_of(e: &ClientError) -> &'static str {
-    match e {
-        ClientError::NotDirect => "no direct path", // i18n: not shown (the log)
-        ClientError::Offline => "offline", // i18n: not shown (the log)
-        ClientError::NotYet => "not ready yet", // i18n: not shown (the log)
-        ClientError::Gone => "gone", // i18n: not shown (the log)
-        ClientError::Metered => "metered network", // i18n: not shown (the log)
-        ClientError::NoSpace { .. } => "no space", // i18n: not shown (the log)
-        ClientError::Busy => "busy", // i18n: not shown (the log)
-        ClientError::Older => "an older app", // i18n: not shown (the log)
-        ClientError::Malformed(_) => "a malformed answer", // i18n: not shown (the log)
-        ClientError::Io(_) => "a connection or file error", // i18n: not shown (the log)
-    }
-}
-
 fn fail_of(e: &ClientError) -> FetchFail {
     match e {
         ClientError::NotDirect => FetchFail::NotDirect,

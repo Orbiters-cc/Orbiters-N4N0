@@ -994,6 +994,10 @@ impl Profiler {
         if n == 0 {
             return;
         }
+        // The passes end before their stamps are read: Metal orders nothing between a pass and the copy of its stamps, and a
+        // step's last pass still running gave those an earlier step had left in its place (a depth step's Adam read as the
+        // backward pass of the colour step before it).
+        let _ = wait_for_gpu(device, "the profiler's passes"); // i18n: not shown (a detail of a GPU error)
         let mut enc = device.create_command_encoder(&Default::default());
         enc.resolve_query_set(&self.set, 0..n, &self.resolve, 0);
         enc.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, n as u64 * 8);

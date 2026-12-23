@@ -176,7 +176,7 @@ class Check:
         self.size = (int(size.group(1)), int(size.group(2)))
         self.note("the game draws", f"{self.size[0]} x {self.size[1]}")
         subprocess.run([self.a.app, "--orbit-lab", "frames", str(TESTDATA), str(frames), str(self.size[0]), str(self.size[1])], check=True, stdout=subprocess.DEVNULL)
-        if self.a.only == "translate":
+        if self.a.only in ("translate", "together"):
             subprocess.run([self.a.app, "--orbit-lab", "camera-signs", str(frames), str(self.size[0]), str(self.size[1])], check=True)
         self.game.say("ready")
         # If another window has focus, leave it alone. We cannot yet verify a click target.

@@ -14,6 +14,8 @@ pub(crate) struct Service {
     pub served: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pub staged: std::sync::atomic::AtomicU64,
+    pub receipts: Mutex<()>,
+    pub serving: Mutex<BTreeMap<String, Id>>,
     watches: Mutex<watch::Watches>,
     revisions: Mutex<BTreeMap<String, Id>>,
     observed: Mutex<Instant>,
@@ -73,6 +75,8 @@ impl Exchange {
             store: Store::new(&host),
             bg: Arc::downgrade(bg),
             host,
+            receipts: Mutex::default(),
+            serving: Mutex::default(),
             watches: Mutex::default(),
             revisions: Mutex::default(),
             observed: Mutex::new(Instant::now()),
@@ -123,14 +127,35 @@ impl Service {
     fn show(&self, b: &Book, error: Option<Reason>) {
         let peers = self.roster.locked().clone();
         let mut v = Snapshot { error, gallery_generation: b.generation, ..Default::default() };
+        for (id, f) in &b.local {
+            let holders = v.holders.entry(id.clone()).or_default();
+            if f.registered {
+                if let Some(bg) = self.bg.upgrade() {
+                    holders.push(peer(bg.id()));
+                }
+            }
+            for d in &peers {
+                let device = peer(*d);
+                let key = Key { id: id.clone(), device: device.clone() };
+                if b.allows(&key) && !b.remote.get(&device).is_some_and(|list| list.iter().any(|c| &c.id == id && c.error == Some(Reason::Missing))) {
+                    holders.push(device);
+                }
+            }
+        }
         for d in peers {
             let device = peer(d);
             let online = self.direct(d) && self.active();
             for c in b.remote.get(&device).into_iter().flatten() {
                 let key = Key { device: device.clone(), id: c.id.clone() };
+                let holders = v.holders.entry(c.id.clone()).or_default();
+                if c.error != Some(Reason::Missing) && !holders.contains(&device) {
+                    holders.push(device.clone());
+                }
                 let p = b.pairs.get(&key.tag()).cloned().unwrap_or_default();
                 let state = if let Some(e) = p.issue.or(c.error) {
                     State::Error(e)
+                } else if p.confirm.is_some() && !p.stopped {
+                    p.confirm.clone().unwrap()
                 } else if p.restored {
                     State::RestoreChoice
                 } else if p.conflict.is_some() {
@@ -225,6 +250,7 @@ impl Service {
                 common: None,
                 stopped: false,
                 version: Default::default(),
+                holders: vec![],
             };
             if card.cover.len() > remaining_cover {
                 card.cover.clear()
@@ -347,6 +373,7 @@ impl Service {
                 | Command::KeepBoth(k)
                 | Command::BringBack(k)
                 | Command::TakeCurrent(k)
+                | Command::Approve(k, _)
                 | Command::PublishRestored(k) => k,
             };
             if !b.remote.get(&k.device).is_some_and(|v| v.iter().any(|c| c.id == k.id)) {
@@ -373,7 +400,17 @@ impl Service {
                         p.issue = None;
                     }
                 }
+                Command::Approve(_, rev) => {
+                    if matches!(p.confirm,Some(State::Confirm{revision,..}) if revision==rev) {
+                        if let Some(f) = b.local.get(&k.id) {
+                            p.approved = Some((f.card.revision, rev));
+                            p.confirm = None;
+                        }
+                    }
+                }
                 Command::Stop(_) | Command::Follow(_, false) => {
+                    p.approved = None;
+                    p.confirm = None;
                     p.stopped = true;
                     p.requested = false;
                     p.issue = None;
@@ -419,7 +456,17 @@ impl Service {
             return Err(Reason::Recovery);
         }
         let local = b.local.get(&c.id);
+        if local.is_some() && !b.allows(&k) {
+            return Ok(());
+        }
         let pair = b.pairs.entry(tag).or_default();
+        if let Some(State::Confirm { revision, .. }) = pair.confirm {
+            if revision == c.revision && local.is_some_and(|f| Some(f.card.revision) == pair.common) {
+                return Ok(());
+            }
+            pair.confirm = None;
+            pair.approved = None;
+        }
         if pair.stopped || pair.restore.is_some() || pair.conflict.is_some() || (c.stopped && !pair.requested) {
             return Ok(());
         }
@@ -496,6 +543,12 @@ impl Service {
             self.commands(b)?
         }
         let peers = self.roster.locked().clone();
+        {
+            let _guard = self.receipts.locked();
+            if self.host.data.join("issued").try_exists()? {
+                b.issued = self.store.read("issued")?;
+            }
+        }
         let direct: Vec<_> = peers.iter().copied().filter(|d| self.direct(*d)).collect();
         if (scan || !self.ready.load(Ordering::Acquire)) && !direct.is_empty() {
             self.collect(b)?;

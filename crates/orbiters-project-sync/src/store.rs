@@ -23,6 +23,8 @@ pub struct Card {
     pub stopped: bool,
     #[serde(default)]
     pub version: Version,
+    #[serde(default)]
+    pub holders: Vec<String>,
 }
 impl Card {
     pub fn valid(&self) -> bool {
@@ -33,6 +35,8 @@ impl Card {
             && self.unity.len() <= 80
             && self.cover.len() <= 16384
             && self.item.as_ref().is_none_or(|s| s.len() <= 512)
+            && self.holders.len() <= 256
+            && self.holders.iter().all(|id| URL_SAFE_NO_PAD.decode(id).is_ok_and(|v| v.len() == 32))
             && self.version.0.len() <= 256
             && self.version.0.iter().all(|(id, v)| *v > 0 && *v < u64::MAX && URL_SAFE_NO_PAD.decode(id).is_ok_and(|v| v.len() == 32))
             && (self.error.is_some() || self.revision != [0; 32] && !self.version.0.is_empty())
@@ -61,6 +65,10 @@ pub struct Pair {
     pub restored: bool,
     #[serde(default)]
     pub take: Option<Version>,
+    #[serde(default)]
+    pub confirm: Option<State>,
+    #[serde(default)]
+    pub approved: Option<(Id, Id)>,
     pub stopped: bool,
     pub conflict: Option<PathBuf>,
     pub package_conflict: Option<String>,
@@ -94,6 +102,10 @@ pub struct Book {
     #[serde(default)]
     pub pending: BTreeMap<String, journal::Job>,
     pub generation: u64,
+    #[serde(default)]
+    pub parent: BTreeMap<String, String>,
+    #[serde(default)]
+    pub issued: BTreeMap<String, Vec<String>>,
 }
 impl Key {
     pub(crate) fn tag(&self) -> String {
@@ -107,6 +119,7 @@ impl Book {
             .filter(|l| l.registered && !self.pending.contains_key(&l.card.id))
             .map(|l| {
                 let mut c = l.card.clone();
+                c.holders = self.issued.get(&c.id).cloned().unwrap_or_default();
                 if let Some(p) = self.pairs.get(&format!("{device}.{}", c.id)) {
                     c.common = p.common;
                     c.stopped = p.stopped;
@@ -394,5 +407,18 @@ impl Version {
 impl Pair {
     pub fn previous(&self) -> Option<&journal::Backup> {
         self.backups.iter().rev().find(|v| !v.brought).or_else(|| self.backups.last())
+    }
+}
+
+impl Book {
+    /// An owner uses only receipts written by its own serving handler.
+    /// Copies can also meet sibling copies named by their direct source.
+    pub fn allows(&self, k: &Key) -> bool {
+        if self.issued.get(&k.id).is_some_and(|v| v.contains(&k.device)) {
+            return true;
+        }
+        self.parent.get(&k.id).is_some_and(|owner| {
+            owner == &k.device || self.remote.get(owner).is_some_and(|list| list.iter().any(|c| c.id == k.id && c.holders.contains(&k.device)))
+        })
     }
 }

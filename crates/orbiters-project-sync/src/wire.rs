@@ -11,6 +11,7 @@ pub enum Ask {
     Manifest(String, Id, u32),
     Bytes(String, Id, Vec<(u32, u64, u32)>),
     Unchanged(String, Id, Id),
+    Got(String, Id),
 }
 #[derive(Serialize, Deserialize)]
 pub struct Listing {
@@ -82,7 +83,7 @@ impl Exchange {
                 }
                 encode(&Listing { generation: current, cards: cards[start..end].to_vec(), more: end < cards.len() })?
             }
-            Ask::Manifest(ref id, rev, _) | Ask::Bytes(ref id, rev, _) | Ask::Unchanged(ref id, rev, _) => {
+            Ask::Got(ref id, rev) | Ask::Manifest(ref id, rev, _) | Ask::Bytes(ref id, rev, _) | Ask::Unchanged(ref id, rev, _) => {
                 let folder = data.published.locked().local.get(id).cloned().ok_or(Reason::Missing)?;
                 if !folder.registered || folder.card.error.is_some() || folder.card.revision != rev || !owned::is_same(&folder.path, folder.identity) {
                     return Err(Reason::Changed);
@@ -100,8 +101,30 @@ impl Exchange {
                             new.iter().enumerate().map(|(i, page)| u8::from(old.get(i) == Some(page))).collect()
                         }
                     }
+                    Ask::Got(_, _) => {
+                        let tag = format!("{device}.{id}");
+                        if data.serving.locked().get(&tag) != Some(&rev) || !self.valid(Some(from)) {
+                            return Err(Reason::Invalid);
+                        }
+                        let _guard = data.receipts.locked();
+                        let mut issued: BTreeMap<String, Vec<String>> =
+                            if data.host.data.join("issued").try_exists()? { data.store.read("issued")? } else { BTreeMap::new() };
+                        let list = issued.entry(id.clone()).or_default();
+                        if !list.contains(&device) {
+                            if list.len() >= 256 {
+                                return Err(Reason::TooLarge);
+                            }
+                            list.push(device.clone());
+                            data.store.write("issued", &issued)?;
+                        }
+                        data.serving.locked().remove(&tag);
+                        Vec::new()
+                    }
                     Ask::Manifest(_, _, page) => {
                         let entries: Vec<_> = data.store.page(&folder, page as usize)?.into_iter().map(|s| s.entry).collect();
+                        if page == 0 {
+                            data.serving.locked().insert(format!("{device}.{id}"), rev);
+                        }
                         encode(&entries)?
                     }
                     Ask::Bytes(_, _, parts) => {

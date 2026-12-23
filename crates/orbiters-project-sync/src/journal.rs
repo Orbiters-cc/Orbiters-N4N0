@@ -380,6 +380,11 @@ impl Job {
             p.conflict = Some(self.dest.clone());
             p.package_conflict = self.package_conflict.clone();
         } else if !self.restore_copy {
+            if self.old.is_none() {
+                b.parent.insert(self.key.id.clone(), self.key.device.clone());
+            }
+            p.approved = None;
+            p.confirm = None;
             p.common = Some(self.revision);
             p.take = None;
             p.restored = false;

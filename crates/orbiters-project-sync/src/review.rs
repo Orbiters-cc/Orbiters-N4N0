@@ -174,6 +174,7 @@ fn r05_ide_save_during_apply() {
         common: None,
         stopped: false,
         version: Default::default(),
+        holders: vec![],
     };
     let key = Key { id: card.id.clone(), device: "peer".into() };
     let folder = Folder {
@@ -450,6 +451,9 @@ fn r14_peer_replaces_a_project_never_shared() {
     let old = t.n[1].b.local.keys().next().unwrap().clone();
     let mut f = t.n[1].b.local.remove(&old).unwrap();
     f.card.id = t.id.clone();
+    f.card.version = t.n[0].b.local[&t.id].card.version.clone();
+    f.card.version.edit(peer(t.n[1].bg.id())).unwrap();
+    f.card.holders = vec![peer(t.n[0].bg.id())];
     t.n[1].b.local.insert(t.id.clone(), f);
     let tag = t.n[1].tag(&t.n[0], &t.id);
     t.n[1].b.pairs.entry(tag).or_default().common = Some(t.n[0].b.local[&t.id].card.revision);
@@ -457,6 +461,7 @@ fn r14_peer_replaces_a_project_never_shared() {
     let r = t.n[0].round();
     r.unwrap();
     assert_eq!(scene(&t.src), "hello");
+    assert!(t.pair(0).conflict.is_none() && t.pair(0).common.is_none());
 }
 #[test]
 fn r16_apply_time() {
@@ -472,6 +477,11 @@ fn r16_apply_time() {
     }
     t.n[0].round().unwrap();
     let copy = t.pair(1).destination.clone().unwrap();
+    t.n[1].round().unwrap();
+    let Some(State::Confirm { revision, removed: 0, replaced: 1000, files: 1007 }) = t.pair(1).confirm else { panic!("large change must wait") };
+    assert_eq!(fs::read(copy.join("Assets/m/0")).unwrap(), b"a");
+    let key = Key { device: peer(t.n[0].bg.id()), id: t.id.clone() };
+    t.n[1].ex.command(Command::Approve(key, revision));
     journal::GAPS.with_borrow_mut(Vec::clear);
     let s = Instant::now();
     t.n[1].round().unwrap();

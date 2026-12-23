@@ -391,7 +391,25 @@ impl Service {
         }
         let conflict = conflict || pair.package_conflict.is_some();
         let base = local.as_ref().filter(|_| !conflict).map(|f| f.card.revision);
-        if base.is_some() {
+        if let Some(here) = base {
+            let files = cache.iter().filter(|s| !s.entry.dir).count();
+            let mut removed = 0;
+            let mut replaced = 0;
+            for &i in &diff.removed {
+                let e = &cache[i].entry;
+                if e.dir {
+                    continue;
+                }
+                if entries.binary_search_by(|v| v.file.rel.cmp(&e.file.rel)).is_ok() {
+                    replaced += 1;
+                } else {
+                    removed += 1;
+                }
+            }
+            if removed + replaced > 20 && 3 * (removed + replaced) > files && pair.approved != Some((here, card.revision)) {
+                pair.confirm = Some(State::Confirm { revision: card.revision, files: files as u32, removed: removed as u32, replaced: replaced as u32 });
+                return Ok(());
+            }
             diff.check_budget(b)?
         }
         let dest = match &local {
@@ -626,6 +644,12 @@ impl Service {
         };
         if stop() {
             return Err(Reason::Paused);
+        }
+        if local.is_none() {
+            ex.call(to, Ask::Got(card.id.clone(), card.revision))?;
+            if stop() {
+                return Err(Reason::Paused);
+            }
         }
         b.journal = Some(job);
         self.store.save(b)?;

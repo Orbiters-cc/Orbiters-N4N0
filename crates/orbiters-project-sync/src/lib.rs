@@ -28,6 +28,7 @@ pub enum Command {
     BringBack(Key),
     TakeCurrent(Key),
     PublishRestored(Key),
+    Approve(Key, Id),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +93,7 @@ pub enum State {
     Stopped,
     Conflict,
     RestoreChoice,
+    Confirm { revision: Id, removed: u32, replaced: u32, files: u32 },
     Error(Reason),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +124,8 @@ pub struct Snapshot {
     pub projects: Vec<Project>,
     pub error: Option<Reason>,
     pub gallery_generation: u64,
+    /// Project id to device ids known to hold a copy, including this device.
+    pub holders: BTreeMap<String, Vec<String>>,
 }
 
 pub struct Local {

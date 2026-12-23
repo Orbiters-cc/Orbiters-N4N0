@@ -77,8 +77,18 @@ pub struct Own<'a> {
     pub guid: &'a str,
 }
 
+/// Local-only items encountered by the ordinary project walk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Exclusions {
+    pub git: bool,
+    pub user_settings: bool,
+    pub logs: bool,
+    pub node_modules: bool,
+}
+
 /// Everything a copy of one project holds.
 pub struct Payload {
+    pub excluded: Exclusions,
     roots: Vec<ReadRoot>,
     /// By its path in the copy, folders before what is in them.
     pub items: BTreeMap<PathBuf, Item>,
@@ -148,6 +158,15 @@ impl Scan<'_> {
             let (from, to) = (rel.join(&e.name), at.join(&e.name));
             let out = left_out(&e, depth, self.how.keep, project);
             if let Some(stop) = self.how.sharing {
+                if out {
+                    match e.name.to_string_lossy().to_ascii_lowercase().as_str() {
+                        ".git" => self.out.excluded.git = true,
+                        "usersettings" => self.out.excluded.user_settings = true,
+                        "logs" => self.out.excluded.logs = true,
+                        "node_modules" => self.out.excluded.node_modules = true,
+                        _ => (),
+                    }
+                }
                 if stop() || (!out && self.out.items.len() >= 500_000) {
                     anyhow::bail!("{}", tr("Stopped."));
                 }
@@ -706,6 +725,7 @@ fn digest(mut file: impl Read, buffer: &mut [u8], cancel: &AtomicBool, mut each:
 impl Payload {
     fn of(root: ReadRoot, protected: Protected) -> Self {
         Payload {
+            excluded: Exclusions::default(),
             roots: vec![root],
             items: BTreeMap::new(),
             bytes: 0,

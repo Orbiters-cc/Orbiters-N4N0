@@ -107,6 +107,7 @@ pub struct Project {
     pub bytes: Option<u64>,
     pub cover_jpeg: String,
     pub online: bool,
+    pub excluded: Exclusions,
     pub following: bool,
     pub state: State,
     pub destination: Option<PathBuf>,
@@ -195,3 +196,5 @@ fn fresh() -> String {
 pub use scan::{stamp as file_stamp, Stamp as FileStamp};
 #[cfg(not(test))]
 pub use store::recover_at_start;
+
+pub use templates::Exclusions;

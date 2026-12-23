@@ -266,6 +266,7 @@ fn mock_card() -> Card {
         stopped: false,
         version: Default::default(),
         holders: vec![],
+        excluded: Default::default(),
     }
 }
 #[test]

@@ -148,7 +148,7 @@ impl Service {
             for c in b.remote.get(&device).into_iter().flatten() {
                 let key = Key { device: device.clone(), id: c.id.clone() };
                 let holders = v.holders.entry(c.id.clone()).or_default();
-                if c.error != Some(Reason::Missing) && !holders.contains(&device) {
+                if !b.local.contains_key(&c.id) && c.error != Some(Reason::Missing) && !holders.contains(&device) {
                     holders.push(device.clone());
                 }
                 let p = b.pairs.get(&key.tag()).cloned().unwrap_or_default();
@@ -179,6 +179,7 @@ impl Service {
                     bytes: c.bytes,
                     cover_jpeg: c.cover.clone(),
                     online,
+                    excluded: c.excluded,
                     following: p.common.is_some() && !p.stopped && !c.stopped && p.conflict.is_none(),
                     state,
                     destination: p.destination,
@@ -251,6 +252,7 @@ impl Service {
                 stopped: false,
                 version: Default::default(),
                 holders: vec![],
+                excluded: Default::default(),
             };
             if card.cover.len() > remaining_cover {
                 card.cover.clear()
@@ -278,6 +280,7 @@ impl Service {
                 && folder.count > 0
                 && !folder.card.version.0.is_empty();
             card.version = folder.card.version.clone();
+            card.excluded = folder.card.excluded;
             card.revision = folder.card.revision;
             folder.identity = identity;
             if anchor.is_some() {
@@ -307,7 +310,7 @@ impl Service {
                 && !folder.card.version.0.is_empty()
                 && folder.card.error.is_none()
                 && scan::closed(&path).is_ok()
-                && scan::verify(&path, &cache, &|| !self.active()).is_ok()
+                && scan::verify_named(&path, &cache, &|| !self.active(), &mut card.excluded).is_ok()
                 && scan::closed(&path).is_ok()
             {
                 card.count = folder.card.count;
@@ -318,9 +321,9 @@ impl Service {
                 continue;
             }
             let result = if large {
-                scan::paged(&path, &self.store, folder, &|| !self.active(), &mut card.item)
+                scan::paged(&path, &self.store, folder, &|| !self.active(), &mut card.item, &mut card.excluded)
             } else {
-                scan::read_named(&path, Some(&cache), &|| !self.active(), &mut card.item)
+                scan::read_named(&path, Some(&cache), &|| !self.active(), &mut card.item, &mut card.excluded)
             };
             match result {
                 Ok(set) => {
@@ -509,6 +512,11 @@ impl Service {
                 return Ok(());
             }
             if !take && current != &c.version && current.includes(&c.version) {
+                // A local edit may have arrived before the first receipt.
+                // Reuse the known predecessor for page comparison only.
+                if self.store.known(c.revision) {
+                    pair.common = Some(c.revision);
+                }
                 return Ok(());
             }
             let conflict = !take && (current == &c.version || !c.version.includes(current));

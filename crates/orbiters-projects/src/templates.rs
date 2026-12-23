@@ -1609,4 +1609,4 @@ pub fn shared_place(path: &Path) -> bool {
     crate::unity6::gate::shared_place(path)
 }
 
-pub use crate::unity6::payload::{device_metadata, without_bom};
+pub use crate::unity6::payload::{device_metadata, without_bom, Exclusions};

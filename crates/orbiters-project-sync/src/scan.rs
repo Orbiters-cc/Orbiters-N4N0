@@ -193,21 +193,28 @@ pub fn disk_path(root: &Path, name: &str, cache: &[Source]) -> PathBuf {
 /// Duplicate's canonical payload is also the wire view. Only the generated package
 /// manifest has synthetic bytes. A second walk catches additions and removals too.
 pub fn read(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>) -> Result<Vec<Source>> {
-    read_named(root, cache, stop, &mut None)
+    read_named(root, cache, stop, &mut None, &mut Exclusions::default())
 }
-pub fn read_named(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
+pub fn read_named(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &mut Option<String>, excluded: &mut Exclusions) -> Result<Vec<Source>> {
     closed(root)?;
     let old: HashMap<_, _> = cache.unwrap_or_default().iter().map(|s| (s.entry.file.rel.as_str(), s)).collect();
-    let sources = read_locked(root, |path| old.get(path).map(|s| (s.stamp.clone(), s.entry.file.hash, s.entry.exec)), stop, item)?;
+    let sources = read_locked(root, |path| old.get(path).map(|s| (s.stamp.clone(), s.entry.file.hash, s.entry.exec)), stop, item, excluded)?;
     closed(root)?;
     Ok(sources)
 }
 
 /// The receiver already owns the project's Unity lock. Probing that same lock
 /// on Windows would report the receiver itself as an editor.
-fn read_locked(root: &Path, mut get: impl FnMut(&str) -> Option<(Option<Stamp>, Id, bool)>, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
+fn read_locked(
+    root: &Path,
+    mut get: impl FnMut(&str) -> Option<(Option<Stamp>, Id, bool)>,
+    stop: Stop<'_>,
+    item: &mut Option<String>,
+    excluded: &mut Exclusions,
+) -> Result<Vec<Source>> {
     let walk = || templates::shared_payload(root, stop).map_err(|_| if stop() { Reason::Paused } else { Reason::Disk });
     let mut payload = walk()?;
+    *excluded = payload.excluded;
     if let Some(p) = payload.nowhere.first() {
         *item = rel(p).ok();
         return Err(Reason::Link);
@@ -289,7 +296,11 @@ fn read_locked(root: &Path, mut get: impl FnMut(&str) -> Option<(Option<Stamp>, 
 /// Re-walk Duplicate's view under the lock, including all directory names.
 /// Every removed/replaced file is also hashed at its journal move.
 pub fn verify(root: &Path, cache: &[Source], stop: Stop<'_>) -> Result<()> {
+    verify_named(root, cache, stop, &mut Exclusions::default())
+}
+pub fn verify_named(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mut Exclusions) -> Result<()> {
     let payload = templates::shared_payload(root, stop).map_err(|_| Reason::Changed)?;
+    *excluded = payload.excluded;
     if payload.items.len() != cache.len()
         || !payload.nowhere.is_empty()
         || !payload.problems.is_empty()
@@ -408,7 +419,7 @@ fn volume(path: &Path) -> Option<String> {
 /// Keep a single authenticated cache page during a large scan. The path
 /// ordering of the portable manifest differs from the native folder order
 /// around punctuation and decomposed names, so seek by page boundaries.
-pub fn paged(root: &Path, store: &Store, folder: &Folder, stop: Stop<'_>, item: &mut Option<String>) -> Result<Vec<Source>> {
+pub fn paged(root: &Path, store: &Store, folder: &Folder, stop: Stop<'_>, item: &mut Option<String>, excluded: &mut Exclusions) -> Result<Vec<Source>> {
     closed(root)?;
     let names = store.read::<Vec<String>>(&folder.cache).unwrap_or_default();
     let mut first = Vec::with_capacity(names.len());
@@ -441,6 +452,7 @@ pub fn paged(root: &Path, store: &Store, folder: &Folder, stop: Stop<'_>, item: 
         },
         stop,
         item,
+        excluded,
     )?;
     closed(root)?;
     Ok(sources)

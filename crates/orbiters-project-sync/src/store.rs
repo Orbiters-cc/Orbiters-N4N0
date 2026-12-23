@@ -25,6 +25,8 @@ pub struct Card {
     pub version: Version,
     #[serde(default)]
     pub holders: Vec<String>,
+    #[serde(default)]
+    pub excluded: Exclusions,
 }
 impl Card {
     pub fn valid(&self) -> bool {

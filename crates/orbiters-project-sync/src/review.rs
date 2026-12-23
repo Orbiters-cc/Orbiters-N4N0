@@ -175,6 +175,7 @@ fn r05_ide_save_during_apply() {
         stopped: false,
         version: Default::default(),
         holders: vec![],
+        excluded: Default::default(),
     };
     let key = Key { id: card.id.clone(), device: "peer".into() };
     let folder = Folder {
@@ -461,7 +462,9 @@ fn r14_peer_replaces_a_project_never_shared() {
     let r = t.n[0].round();
     r.unwrap();
     assert_eq!(scene(&t.src), "hello");
-    assert!(t.pair(0).conflict.is_none() && t.pair(0).common.is_none());
+    let tag = t.n[0].tag(&t.n[1], &t.id);
+    assert!(!t.n[0].b.pairs.contains_key(&tag));
+    assert_eq!(t.n[0].ex.snapshot().unwrap().holders[&t.id], vec![peer(t.n[0].bg.id())]);
 }
 #[test]
 fn r16_apply_time() {
@@ -630,7 +633,7 @@ fn r18_overridden_registry_package() {
     )
     .unwrap();
     let mut item = None;
-    assert!(scan::read_named(&p, None, &|| false, &mut item).is_ok());
+    assert!(scan::read_named(&p, None, &|| false, &mut item, &mut Exclusions::default()).is_ok());
 }
 #[test]
 fn r19_same_stamp() {
@@ -744,4 +747,21 @@ fn failed_publish_keeps_last_card_and_retries() {
     let mut zero = card;
     zero.revision = [0; 32];
     assert!(!zero.valid());
+}
+
+#[test]
+fn exclusions_are_shown_before_get() {
+    let mut t = two(|p| {
+        for name in [".git", "UserSettings", "Logs", "Assets/node_modules"] {
+            fs::create_dir(p.join(name)).unwrap();
+        }
+    });
+    let row = t.n[1].ex.snapshot().unwrap().projects.remove(0);
+    assert_eq!(row.state, State::Available);
+    assert_eq!(row.excluded, Exclusions { git: true, user_settings: true, logs: true, node_modules: true });
+    let copy = t.get();
+    for name in [".git", "UserSettings", "Logs", "Assets/node_modules"] {
+        assert!(!copy.join(name).exists());
+    }
+    assert_eq!(t.n[0].ex.snapshot().unwrap().holders[&t.id].len(), 2);
 }

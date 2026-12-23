@@ -3402,6 +3402,7 @@ impl Gpu {
         enc = self.pace(enc, 0)?;
         if let Some(seen) = seen {
             // A visibility round walks the entries as the forward pass would, recording what each Gaussian shows.
+            self.section("visibility");
             let t = self.training()?;
             let mask = mask.as_ref().expect("checked above");
             if self.visibility_sum {

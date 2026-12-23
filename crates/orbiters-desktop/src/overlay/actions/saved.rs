@@ -196,12 +196,37 @@ fn named_yours(binding: String) -> String {
 /// Actions added to a set after people's bindings were saved: each set is only ever added whole, so these were in none of them.
 const LATER: [&str; 4] = ["/actions/menu/in/pull_left", "/actions/menu/in/pull_right", "/actions/orbit_block/in/pull_left", "/actions/orbit_block/in/pull_right"];
 
+/// The space was dragged by two presses of an action of its own (batch 1233) bound to each grip. The press is a setting now: the
+/// grip's goes, and one bound to anything else still drags, held. True when it changed.
+fn without_old_drags(binding: &mut Value) -> bool {
+    let Some(sources) = binding["bindings"].get_mut("/actions/space").and_then(|s| s["sources"].as_array_mut()) else { return false };
+    let mut changed = false;
+    for source in sources.iter_mut() {
+        let grip = source["path"].as_str().is_some_and(|p| p.ends_with("/input/grip"));
+        let Some(inputs) = source["inputs"].as_object_mut() else { continue };
+        let was = |to: &Value| to["output"].as_str().and_then(|o| o.strip_prefix("/actions/space/in/drag_twice_")).map(str::to_owned);
+        let before = inputs.len();
+        inputs.retain(|_, to| !grip || was(to).is_none());
+        changed |= inputs.len() != before;
+        for to in inputs.values_mut() {
+            if let Some(hand) = was(to) {
+                to["output"] = format!("/actions/space/in/drag_{hand}").into();
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        sources.retain(|source| source["inputs"].as_object().is_none_or(|i| !i.is_empty()));
+    }
+    changed
+}
+
 /// `saved` with everything of `ours` it cannot have known ([`merged_binding`], [`LATER`]): `None` when nothing changes.
 fn whole_binding(saved: &str, ours: &str, presses: bool) -> Option<String> {
     let merged = merged_binding(saved, ours, presses);
     let mut value: Value = serde_json::from_str(merged.as_deref().unwrap_or(saved)).ok()?;
     let ours: Value = serde_json::from_str(ours).ok()?;
-    let mut added = false;
+    let mut added = without_old_drags(&mut value);
     for output in LATER {
         let set = output.split("/in/").next()?;
         let Some(theirs) = value["bindings"].get_mut(set).and_then(|s| s["sources"].as_array_mut()) else { continue };

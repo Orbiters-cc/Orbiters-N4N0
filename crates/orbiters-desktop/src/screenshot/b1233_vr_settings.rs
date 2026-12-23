@@ -2,7 +2,7 @@
 //! In the headset: the same on its sheet (`--only b1233-vr-sheet`). Made-up states only.
 
 use super::{orbit, HomeShot, MenuPage, Page, Scenario};
-use crate::overlay::orbit::panels::{Facts, Sheet, SpaceFacts};
+use crate::overlay::orbit::panels::{Facts, Sheet, SpaceFacts, SpacePage};
 use crate::vr_space::{Advice, Buttons, Calibration, Follow, SpaceStatus, Stuck};
 use std::path::Path;
 
@@ -33,7 +33,7 @@ const STATES: [(&str, Calibration, bool, bool); 18] = [
 ];
 
 fn status(name: &str, calibration: &Calibration, undo: bool, moved: bool) -> SpaceStatus {
-    SpaceStatus { calibration: calibration.clone(), undo, moved: moved.then_some((1.4, 30.0)), stuck: (name == STUCK).then_some(Stuck::Refused), buttons: (name == BUTTONS).then_some(Buttons::OnDesktop) }
+    SpaceStatus { calibration: calibration.clone(), undo, moved: moved.then_some((1.4, 30.0)), stuck: (name == STUCK).then_some(Stuck::Refused), buttons: (name == BUTTONS).then_some(Buttons::OnDesktop), ..Default::default() }
 }
 
 /// On, not used yet, in one state: what is said of the grip then.
@@ -65,20 +65,21 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
 pub(super) fn sheets(out: &Path) -> anyhow::Result<()> {
     for (language, tag) in orbiters_i18n::Language::ALL.map(|l| (l, l.tag())) {
         orbiters_i18n::set_language(language);
-        let page = |strengths, space| Facts {
+        let page = |page, space| Facts {
             sheet: Some(Sheet::Tracking),
             sheet_title: crate::vr_space::TITLE.into(),
             tracking: Some((true, [0, 35, 78], String::new())),
             beside_wing: true,
-            space: SpaceFacts { strengths, ..space },
+            space: SpaceFacts { page, ..space },
             ..Default::default()
         };
         let hd = egui::vec2(1920.0, 1080.0);
         for (name, calibration, undo, moved) in &STATES {
-            let space = SpaceFacts { status: status(name, calibration, *undo, *moved), drag: drags(calibration, *moved), follow: follows(calibration), strengths: false };
-            orbit::qm_scene(&format!("{name}-sheet-{tag}"), out, hd, &page(false, space), None, Some(Sheet::Tracking))?;
+            let settings = orbiters_core::settings::VrSpaceSettings { drag: drags(calibration, *moved), follow: follows(calibration), ..Default::default() };
+            let space = SpaceFacts { status: status(name, calibration, *undo, *moved), settings, ..Default::default() };
+            orbit::qm_scene(&format!("{name}-sheet-{tag}"), out, hd, &page(SpacePage::Cards, space), None, Some(Sheet::Tracking))?;
         }
-        orbit::qm_scene(&format!("b1233-vr-strengths-sheet-{tag}"), out, hd, &page(true, SpaceFacts::default()), None, Some(Sheet::Tracking))?;
+        orbit::qm_scene(&format!("b1233-vr-strengths-sheet-{tag}"), out, hd, &page(SpacePage::Strengths, SpaceFacts::default()), None, Some(Sheet::Tracking))?;
         let all = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), can_light: true, can_states: true, beside_wing: true, ..Default::default() };
         orbit::qm_scene(&format!("b1233-vr-all-sheet-{tag}"), out, hd, &all, None, Some(Sheet::All))?;
     }

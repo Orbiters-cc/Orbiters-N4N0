@@ -41,6 +41,8 @@ pub struct State {
     picker: Option<(Folder, Job<Option<PathBuf>>)>,
     /// The database backup card (batch 1215).
     db_backup: super::db_backup_card::State,
+    /// The other VRChat tools kept up to date (batch 1235).
+    other_tools: super::other_tools_card::State,
     mic: MicTest,
     /// The microphone N4N0 listens to, tested.
     ears_mic: MicTest,
@@ -228,6 +230,11 @@ impl State {
     /// Screenshots: arm Unlink or Report confirmation on the Linked VRChat accounts card.
     pub(crate) fn stage_vrchat_link_confirm(&mut self, confirm: Option<super::vrchat_link_card::Confirm>) {
         self.vrchat_link_confirm = confirm;
+    }
+
+    /// Screenshots: a tool's "Restore" pressed once.
+    pub(crate) fn stand_in_restore(&mut self, tool: crate::parts::other_tools::Tool) {
+        self.other_tools.confirm = Some(tool);
     }
 
     /// Screenshots of the scenes made before the sub-tabs: the setting they show comes into view, unlit.
@@ -524,6 +531,8 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         avatar_gun: snap.settings.avatar_gun.changed_once,
         // Only after a positive capability response for this account.
         devices: super::settings_devices::offered(&snap.devices),
+        other_tools: orbiters_core::other_tools::TOOLS.map(|t| snap.other_tools.rows.iter().any(|r| r.tool == t)),
+        tool_backup: snap.other_tools.rows.iter().any(|r| r.backup.is_some()),
     }
 }
 
@@ -1037,6 +1046,10 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             }
             apply |= place(&mut m, c, 5, mark("Storage"), |ui| storage_card(ui, cx, 5, &ctx, draft, state, asked));
             apply |= place(&mut m, c, 6, mark("Database backup"), |ui| super::db_backup_card::card(ui, cx, 6, &mut state.db_backup, draft));
+            super::other_tools_card::look(cx, &mut state.other_tools);
+            if !snap.other_tools.rows.is_empty() {
+                apply |= place(&mut m, c, 7, super::other_tools_card::CARD, |ui| super::other_tools_card::card(ui, cx, 7, &mut state.other_tools, draft));
+            }
         }
         Group::Vrchat => {
             if here.steam_vr {

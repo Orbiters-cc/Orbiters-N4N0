@@ -62,6 +62,9 @@ pub(super) struct Runtime {
     /// The recorders' passes into the history, and the account they were last asked for.
     history_mirror: Option<HistoryMirror>,
     mirror_asked: Option<String>,
+    /// What changed in the friends list, for the other tools' databases (`friend_journal`), and the list looked at last.
+    journal: orbiters_core::friend_journal::Observer,
+    journal_saw: Option<(orbiters_core::slice::Slice<orbiters_core::launcher::LauncherState>, Instant)>,
     /// Monotonic id for presence heatmap requests across all surfaces (bumped on every request, hit or miss).
     presence_asked: u64,
     /// Independent active subscription per surface (Desktop modal vs Overlay Social sheet).
@@ -367,6 +370,8 @@ enum MirrorAsk {
     Pass(String, bool),
     /// Friends' places N4N0 saw for the account (the new ones).
     Places,
+    /// What changed among the account's friends, and whether a tool here takes it.
+    Friends(String, Vec<orbiters_core::friend_journal::Event>, bool),
 }
 
 /// The account's history held open by the mirror's thread.
@@ -531,6 +536,42 @@ fn put_places(held: &mut Held) -> impl FnMut(&str, &[(String, social::Visit)]) -
     }
 }
 
+/// The friends' changes on their way into the account's history: what a busy database refused is written with the next ones.
+#[derive(Default)]
+struct Journal {
+    account: String,
+    waiting: Vec<orbiters_core::friend_journal::Event>,
+    failing: bool,
+}
+
+impl Journal {
+    fn keep(&mut self, held: &mut Held, account: String, mut events: Vec<orbiters_core::friend_journal::Event>, tool_on: bool) {
+        use orbiters_core::friend_journal as journal;
+        if self.account != account {
+            *self = Journal { account, ..Default::default() };
+        }
+        self.waiting.append(&mut events);
+        let over = self.waiting.len().saturating_sub(PLACES_WAITING_MOST);
+        self.waiting.drain(..over);
+        let Some(conn) = hold_history(held, &self.account) else { return };
+        if !journal::wanted(conn, tool_on) {
+            self.waiting.clear();
+            return;
+        }
+        match journal::keep(conn, &self.waiting, super::unix_ms() as i64) {
+            Ok(_) => {
+                self.waiting.clear();
+                self.failing = false;
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut self.failing, true) {
+                    orbiters_core::log_warn!("history: friends' changes not kept yet: {e}", e = e); // i18n: not shown (the log)
+                }
+            }
+        }
+    }
+}
+
 struct HistoryMirror {
     pending: std::sync::Arc<std::sync::Mutex<Places>>,
     tx: std::sync::mpsc::Sender<MirrorAsk>,
@@ -550,6 +591,7 @@ impl HistoryMirror {
             let dir = orbiters_core::paths::config_dir();
             // Avatar changes of logs that named no account yet, kept for a later read.
             let mut waiting: Vec<orbiters_core::history_live::Worn> = Vec::new();
+            let mut journal = Journal::default();
             let stop = std::sync::atomic::AtomicBool::new(false);
             loop {
                 match rx.recv_timeout(due.min(logs_due).saturating_duration_since(Instant::now())) {
@@ -563,6 +605,7 @@ impl HistoryMirror {
                         }
                     }
                     Ok(MirrorAsk::Places) => Places::flush(&places, &dir, &mut held),
+                    Ok(MirrorAsk::Friends(a, events, tool_on)) => journal.keep(&mut held, a, events, tool_on),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 }
@@ -607,6 +650,7 @@ impl HistoryMirror {
                     match ask {
                         MirrorAsk::Pass(b, _) => account = Some(b),
                         MirrorAsk::Places => Places::flush(&places, &dir, &mut held),
+                        MirrorAsk::Friends(a, events, tool_on) => journal.keep(&mut held, a, events, tool_on),
                     }
                 }
                 due = Instant::now() + MIRROR_EVERY;
@@ -708,6 +752,15 @@ pub fn account_of(s: &Snapshot) -> Option<&str> {
     match &s.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
         Source::Database { following: true, account, .. } if !account.is_empty() => Some(account),
+        _ => None,
+    }
+}
+
+/// Whose friends' changes are N4N0's own to record: the account signed in here, while its list follows VRChat. Never a tool's copy, whose
+/// rows would go back into that tool's database, or another's.
+fn journal_account(s: &Snapshot) -> Option<&str> {
+    match &s.launcher.source {
+        Source::SignedIn { user_id, .. } if !user_id.is_empty() && is_live_roster(s) => Some(user_id),
         _ => None,
     }
 }
@@ -840,6 +893,7 @@ impl Controller {
     /// Looks at what was published (the friends list, the room, an alert): see [`observe`]. The account's file is read the
     /// first time, written when a conversation changed, and at most once a minute for places alone.
     pub(super) fn social_observe(&self, published: &Snapshot) {
+        self.journal_observe(published);
         let Some(account) = account_of(published).map(str::to_string) else {
             self.presence_terminate(now());
             // A tool's copy that no longer follows VRChat still says whose history this is: its recorders' pass and the
@@ -901,6 +955,30 @@ impl Controller {
                 let history = s.social.history.clone().filter(|_| s.social.account.as_deref() == Some(log.account.as_str()));
                 s.social.set(keep_reports(status_of(&log, history), &s.social));
             });
+        }
+    }
+
+    /// What changed among the friends since the last list, into the account's history for the other tools' databases
+    /// ([`orbiters_core::friend_journal`]). Only from the list of the account signed in here while it follows VRChat: a tool's copy is
+    /// that tool's own.
+    fn journal_observe(&self, published: &Snapshot) {
+        let Some(account) = journal_account(published) else {
+            let mut rt = self.social.locked();
+            if rt.journal_saw.take().is_some() {
+                rt.journal.reset();
+            }
+            return;
+        };
+        let mut rt = self.social.locked();
+        // The same list again: looked at once a minute, for a friend whose leaving is sure by now.
+        if rt.journal_saw.as_ref().is_some_and(|(l, at)| orbiters_core::slice::Slice::same(l, &published.launcher) && at.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        rt.journal_saw = Some((published.launcher.clone(), Instant::now()));
+        let events = rt.journal.observe(account, &published.launcher, super::unix_ms() as i64);
+        if !events.is_empty() && !cfg!(test) {
+            let mirror = rt.history_mirror.get_or_insert_with(HistoryMirror::start);
+            let _ = mirror.tx.send(MirrorAsk::Friends(account.to_string(), events, published.settings.other_tools.any()));
         }
     }
 
@@ -2009,5 +2087,24 @@ mod tests {
         assert_eq!(raw.earliest_known, Some(t0));
         assert_eq!(raw.friend_sessions, vec![Interval::new(t0, t0 + 60)]);
         assert_eq!(raw.friend_observed, vec![Interval::new(t0, t0 + 60), Interval::new(t0 + 3600, t0 + 3600)].into_iter().filter(|iv| iv.len() > 0).collect::<Vec<_>>());
+    }
+
+    /// Batch 1235: what goes into the other tools' databases never came from one: a list read from a tool, or one that does not follow
+    /// VRChat, is not taken down.
+    #[test]
+    fn only_the_signed_in_live_list_is_taken_down_for_the_other_tools() {
+        use orbiters_core::launcher::DatabaseApp;
+        const ME: &str = "usr_00000000-0000-4000-8000-0000000000ff";
+        let mut s = Snapshot::new(orbiters_core::settings::Settings::default());
+        s.launcher.source = Source::SignedIn { user_id: ME.into(), name: "Me".into() };
+        assert_eq!(journal_account(&s), Some(ME));
+        s.launcher.kept = Some(1);
+        assert_eq!(journal_account(&s), None, "a kept list");
+        s.launcher.kept = None;
+        for app in [DatabaseApp::Vrcx, DatabaseApp::Vrcx0, DatabaseApp::VrcNext] {
+            s.launcher.source = Source::Database { app, read_at: 1, following: true, account: ME.into() };
+            assert_eq!(account_of(&s), Some(ME), "on show, live");
+            assert_eq!(journal_account(&s), None, "but a tool's own");
+        }
     }
 }

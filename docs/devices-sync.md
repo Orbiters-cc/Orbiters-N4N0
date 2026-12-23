@@ -159,20 +159,20 @@ Run `cargo test -p orbiters-project-sync --lib` for direct transfers in both dir
 
 Debug runs of `large_loopback` used actual direct links on one Mac, 100,000 seven-byte files and the same small Unity fixture. The time to follow includes the sender scan and publication, manifest check, staging, local verification, install and registration. It excludes waiting for the scheduled poll. These numbers characterize these sandbox runs only. Other disk activity overlapped the original run.
 
-| Measurement | Whole project at `927f67c7b` | Per-file journal at `35bd2f4fb` | Review fixes |
-|---|---:|---:|---:|
-| Initial scan and publication | 20.77 s | 11.84 s | 11.84 s |
-| Get, 700,242 content bytes | 73.44 s | 43.98 s | 52.09 s |
-| Follow one seven-byte edit | 64.46 s | 7.89 s | 7.92 s |
-| Follow file bytes over link | 7 | 7 | 7 |
-| Follow staged project bytes | 700,242 | 7 | 7 |
-| Follow retained project bytes | 700,242 | 7 | 7 |
-| Sealed metadata bytes written during follow, both devices | Unmeasured | 242,434 | 251,170 |
-| Process time including setup and cleanup | 245.57 s | 83.86 s | 88.74 s |
-| Maximum resident size, bytes | 174,407,680 | 191,004,672 | 190,529,536 |
-| Peak memory footprint, bytes | 147,063,576 | 110,723,912 | 96,518,936 |
+| Measurement | Whole project at `927f67c7b` | Per-file journal at `35bd2f4fb` | Review fixes | Second review at `76c9a63d3` |
+|---|---:|---:|---:|---:|
+| Initial scan and publication | 20.77 s | 11.84 s | 11.84 s | 11.53 s |
+| Get, 700,242 content bytes | 73.44 s | 43.98 s | 52.09 s | 38.70 s |
+| Follow one seven-byte edit | 64.46 s | 7.89 s | 7.92 s | 8.65 s |
+| Follow file bytes over link | 7 | 7 | 7 | 7 |
+| Follow staged project bytes | 700,242 | 7 | 7 | 7 |
+| Follow retained project bytes | 700,242 | 7 | 7 | 7 |
+| Sealed metadata bytes written during follow, both devices | Unmeasured | 242,434 | 251,170 | 251,402 |
+| Process time including setup and cleanup | 245.57 s | 83.86 s | 88.74 s | 73.77 s |
+| Maximum resident size, bytes | 174,407,680 | 191,004,672 | 190,529,536 | 161,136,640 |
+| Peak memory footprint, bytes | 147,063,576 | 110,723,912 | 96,518,936 | Unmeasured |
 
-The sender accounted for 3.43 seconds at `35bd2f4fb` and 3.45 seconds after review. An intermediate run took 13.14 seconds because a local edit before the first receipt prevented page reuse. The worker now remembers the verified predecessor even in that order. All 100,006 unchanged files, including fixture files, kept their IDs and nanosecond modification times. The staged-byte counter counts payload writes. The metadata counter includes the sealed journal, book, cache and manifest pages at both endpoints. These counters exclude protocol traffic and filesystem overhead. Adding or removing entries can shift more pages than the single in-place edit measured here.
+The sender accounted for 3.43 seconds at `35bd2f4fb`, 3.45 seconds after the first review and 4.24 seconds after the second review. An intermediate run took 13.14 seconds because a local edit before the first receipt prevented page reuse. The worker now remembers the verified predecessor even in that order. All 100,006 unchanged files, including fixture files, kept their IDs and nanosecond modification times. The staged-byte counter counts payload writes. The metadata counter includes the sealed journal, book, cache and manifest pages at both endpoints. These counters exclude protocol traffic and filesystem overhead. Adding or removing entries can shift more pages than the single in-place edit measured here.
 
 The idle run at `6bab59745` used two active device workers on loopback. One listed ten temporary projects with 100,000 distinct empty files each plus the fixture contents. Measurement began after both workers were connected and the initial scan had finished. Over 600.019 seconds the process used 1.4098 seconds of CPU (0.2350% of one core). Resident memory sampled every ten seconds ranged from 19,776 to 60,832 KiB. Nine scheduled list refreshes ran. The measurement includes both link endpoints, a synthetic gallery list and the samplers. It excludes project creation, initial hashing, cleanup, the desktop window and the half-hour safety scan. A previous run stopped at the disk guard after two minutes and was discarded.
 
@@ -231,6 +231,20 @@ The second review fixtures ran on the pre-fix tree (now `5eb006bbc`) with test-o
 | Packages | k_plan_folder_travels | Plan staging never travels |
 
 The ignored `review::second::random::random` test prints each seed. Run `RT_SEED=70101 RT_N=300 RT_DEV=0 RT_JOBS=6 RT_FINDER=1 RT_HARD=1 python3 scripts/project-sync-bench.py <binary> random` with the test executable above. Device count cycles through two, three and four. Even seeds use serial edits, odd seeds allow concurrent edits. Each case makes 160 random choices before checking the edit history, choosing a conflict winner if needed, restoring a backup, answering the restore question, deleting a copy and getting it again. The kill hook unwinds at a journal move and reopens the persisted state. Separate child-process tests exit at each move. Neither test simulates a hardware power cut.
+
+Two sandbox runs of seeds 70101 through 70400 each passed all 300 rounds, with the same counts below. The second run at `e526515e5` took 962.57 s and peaked at 58,490,880 resident bytes. The counts cover 48,000 choices per run. A new value is a distinct token generated for a write or creation. The oracle checks surviving edits, convergence after decisions, completion of recovery and resumed following. No edits were lost or copies left waiting without a question in these runs.
+
+| Devices | Seeds | New values | Interrupted moves | Conflict choices |
+|---|---:|---:|---:|---:|
+| 2 | 100 | 3,473 | 116 | 50 |
+| 3 | 100 | 3,536 | 155 | 50 |
+| 4 | 100 | 3,843 | 220 | 50 |
+
+The first run also counted 14 untracked private directories in 13 temporary fixtures before cleanup. Three directories remained on the second run, on seeds 70219 and 70397. A stale plan could create an empty retention folder before discovering that an old file had disappeared. `stale_plan_removes_only_the_empty_retention_folder` failed with two folders where only staging should remain. The planner now removes unused slots and generated manifests on error, retaining anything else. Each of the 13 affected seeds and 70013 passed again with zero untracked directories. The random test now fails on an untracked directory. These were targeted reruns after the cleanup fix.
+
+`deferred_replay_after_play_without_a_verification_lease` initially left a scene missing when startup recovery found the worker lock held and that worker lacked a current lease. The worker now also performs local replay after play ends with an expired lease. This test, the stale plan regression and all 79 other ordinary tests outside the timing run passed. The project lock, stand-in editor and Unity gate tests passed. Desktop checks passed on macOS and for Windows GNU. The separate package updater process and window were outside this test.
+
+An earlier run during concurrent tests missed the 50 ms target for the longest gap in 1,000 replacements. It took 11.58 s, with median 0.670 ms, 99th percentile 15.91 ms and maximum 53.41 ms. The separate run at `76c9a63d3` passed in 0.987 s with median 0.082 ms, 99th percentile 0.125 ms and maximum 0.144 ms. These measurements include scheduler pauses. The idle and 500,000-entry measurements above predate this review.
 
 ## Security
 

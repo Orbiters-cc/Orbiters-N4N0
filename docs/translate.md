@@ -30,7 +30,7 @@ is in `desk_translate/win.rs`, what is a Mac's in `desk_translate/mac.rs`, with 
   which the overlay already has; nothing asks for another one.
 - **The frames alone tell the view's turn** (`MOUSE_TELLS` false): the mouse's movement would need Input Monitoring. A
   translation goes where its own line was found (`Labels::by_lines`), and is taken away after 0.2 s of looking for it without
-  finding it. A look is read half a second or more after it was
+  finding it (`LineNow::missed`; one not looked for stays where the turn has it, unless whoever plays walked). A look is read half a second or more after it was
   taken, and whoever walks is elsewhere by then: its lines are looked for in much of the picture and at other sizes
   (`DeskFollower::walks`), and what the frames call a turn may be a step, so a line is tried both as turned past and as walked
   past. Its translation grows with it (`Shown::grown`: the panel's picture is stretched, nothing is painted anew), and is as

@@ -66,6 +66,8 @@ pub struct LineNow {
     /// Its middle is in the picture, and all of its picture too (`!clipped`: else it cannot be looked for).
     pub in_view: bool,
     pub clipped: bool,
+    /// Looked for so often since it was last found, and not found (0: found, or not looked for: others' turn, a fast turn, or the look's picture ends too close to it).
+    pub missed: u32,
     pub score: f32,
     /// How many pixels its size's width is now, walked up to and turned ([`DeskFollower::walks`]; else as the look had it).
     pub wide: f32,
@@ -559,6 +561,7 @@ impl DeskFollower {
                     seen_at: l.seen_at,
                     in_view: l.in_view,
                     clipped: l.clipped,
+                    missed: l.missed,
                     score: l.score,
                     wide: if self.walks { wide(l) } else { l.size[0] },
                 })

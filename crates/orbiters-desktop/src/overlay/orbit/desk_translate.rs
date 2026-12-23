@@ -1373,7 +1373,7 @@ impl<W: Surface> Labels<W> {
                             if (0.4..2.5).contains(&grown) && (grown - s.grown).abs() > 0.012 {
                                 s.grown = grown;
                             }
-                        } else if l.in_view && !l.clipped && (age <= LINE_FRESH_S || v.ncc_ran > 0) {
+                        } else if l.in_view && !l.clipped && (age <= LINE_FRESH_S || v.ncc_ran > 0 && (l.missed > 0 || s.strayed)) {
                             // Not found, or found far from here: gone in a moment, then where it is found.
                             // (a look alone does not bring it back: whoever walks is elsewhere by the time it is read)
                             s.lost += dt;
@@ -2741,7 +2741,7 @@ mod tests {
             ncc_ran: 0,
             ncc_hit: 0,
             walked: false,
-            lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, score: 0.9, wide: 0.0 }).collect(),
+            lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, missed: 1, score: 0.9, wide: 0.0 }).collect(),
         }
     }
 
@@ -3471,7 +3471,7 @@ mod tests {
                 ncc_ran: 0,
                 ncc_hit: 0,
                 walked: false,
-                lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, score: 0.0, wide: 0.0 }],
+                lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, missed: 1, score: 0.0, wide: 0.0 }],
             };
             let c = labels.animate_fused(0.016, false, false, true, Some((pose, lens, Some(&missed))), Some(&look_view), Some(Pos2::ZERO), size);
             assert_eq!(c.shown, 1, "frame {k}: cover must survive without NCC hits");
@@ -3558,6 +3558,33 @@ mod tests {
             }
         }
         assert!((20..46).contains(&last), "last shown at frame {last}");
+    }
+
+    /// By lines: other lines looked for and this one not (its picture cannot be cut from its look, or it is not its turn) says nothing of it: it stays where the turn has it. Two
+    /// signs were without their translation for the two seconds of a turn that had slowed for a moment. Not once whoever plays walked: the turn alone is wrong then.
+    #[test]
+    fn by_lines_a_line_not_looked_for_is_not_lost() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let still = Pose::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let dir = lens.direction(&still.rows(), [rect.center().x, rect.center().y]);
+        let mut labels: Labels<Canvas> = Labels { by_lines: true, ..Labels::default() };
+        labels.place(&[quad_over(21, rect, size)], &lens.view(still));
+        labels.confirm_read(&[21]);
+        let frame = |labels: &mut Labels<Canvas>, t: f64, seen: f64, walked: bool| {
+            let mut v = seen_at(size, t, still, [0.0; 2], &[(21, dir, Some(seen))]);
+            (v.ncc_ran, v.lines[0].missed, v.walked) = (3, 0, walked);
+            labels.animate_fused(0.033, false, false, false, Some((still, lens, Some(&v))), None, Some(Pos2::ZERO), size).shown
+        };
+        for k in 0..10 {
+            frame(&mut labels, 1.0 + k as f64 * 0.033, 1.0 + k as f64 * 0.033, false);
+        }
+        for k in 0..60 {
+            assert_eq!(frame(&mut labels, 1.33 + k as f64 * 0.033, 1.3, false), 1, "never looked for, frame {k}");
+        }
+        let shown: u32 = (0..30).map(|k| frame(&mut labels, 3.4 + k as f64 * 0.033, 1.3, true)).sum();
+        assert!(shown <= 8, "walked: gone after {shown} frames");
     }
 
     /// By lines, a newer look read a line elsewhere than the frames have it by now (whoever plays walked on): its picture is cut from that look where that look read it, and its

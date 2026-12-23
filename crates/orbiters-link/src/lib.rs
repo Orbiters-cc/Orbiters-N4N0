@@ -5,9 +5,9 @@
 //!
 //! Nothing here knows a window, the app's folders or the Orbiters server: the device list is [`Peers`], the
 //! mailbox's `link/<device_id>` items are [`Signalling`], the files a device serves are [`BlobSource`], and whether the
-//! network costs money is [`NetworkCost`]. The desktop app implements them over `orbiters-sync`; a phone will too. No
-//! global state: two [`Link`]s run side by side in one process (the tests do). The one thing a link leaves in its process
-//! is Windows' own: COM's multithreaded apartment, held from the first link's start ([`hold_the_apartment`]).
+//! network costs money is [`NetworkCost`]. The desktop app implements them over `orbiters-sync`; a phone will too.
+//! Links run side by side independently, sharing only download locks when given the same blob folder. On Windows,
+//! COM's multithreaded apartment is held from the first link's start ([`hold_the_apartment`]).
 
 mod admission;
 mod background;
@@ -365,7 +365,7 @@ pub(crate) struct Inner {
     pub(crate) downloads: Semaphore,
     pub(crate) bucket: Option<Mutex<blobs::Bucket>>,
     pub(crate) blob_dir: PathBuf,
-    pub(crate) fetching: Mutex<HashMap<[u8; 32], Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) fetching: Arc<FetchLocks>,
     pub(crate) counters: Arc<Counters>,
     pub(crate) app_version: String,
     pub(crate) free_space: FreeSpace,
@@ -398,6 +398,23 @@ impl Drop for Admitted {
             }
         }
     }
+}
+
+type FetchLocks = Mutex<HashMap<[u8; 32], Arc<tokio::sync::Mutex<()>>>>;
+
+/// Turning sync back on can open the same folder before the previous worker finishes cancelling.
+/// Its final discard must see the new fetch, and two receivers must never append to the same partial.
+fn fetch_locks(dir: &std::path::Path) -> Arc<FetchLocks> {
+    use std::sync::{LazyLock, Weak};
+    static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Weak<FetchLocks>>>> = LazyLock::new(Mutex::default);
+    let mut folders = locked(&FOLDERS);
+    folders.retain(|_, locks| locks.strong_count() > 0);
+    if let Some(locks) = folders.get(dir).and_then(Weak::upgrade) {
+        return locks;
+    }
+    let locks = Arc::new(FetchLocks::default());
+    folders.insert(dir.to_owned(), Arc::downgrade(&locks));
+    locks
 }
 
 pub(crate) fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -516,8 +533,8 @@ impl Link {
             downloads: Semaphore::new(config.limits.downloads.max(1)),
             bucket: config.limits.upload_bytes_per_sec.map(|r| Mutex::new(blobs::Bucket::new(r))),
             limits: config.limits,
+            fetching: fetch_locks(&config.blob_dir),
             blob_dir: config.blob_dir,
-            fetching: Mutex::default(),
             counters,
             app_version: config.app_version,
             free_space: config.free_space,

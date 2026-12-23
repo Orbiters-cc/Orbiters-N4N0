@@ -326,7 +326,12 @@ fn switched_off_or_an_account_switch_mid_transfer_place_nothing() {
     a.ctl.update(|s| s.settings.devices.sync = true);
     until(&mut a, &mut b, "listed again", 30, |a, _| tiles(a).len() == 1);
     act(&mut a, PictureAction::Keep(hex(&id)));
-    until(&mut a, &mut b, "under way again", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
+    until(&mut a, &mut b, "under way again", 30, |a, _| {
+        view(a).unwrap().fetching.iter().any(|f| {
+            assert_ne!(f.failed, Some(crate::devices::FetchFail::Failed), "terminal failure after restart: {f:?}");
+            f.done > 0
+        })
+    });
     a.ctl.devices.locked().actor.as_ref().unwrap().fence.store(true, Ordering::SeqCst);
     let t = Instant::now();
     std::thread::sleep(Duration::from_millis(1500));
@@ -720,4 +725,40 @@ fn cancel_discards_the_partial_of_a_running_download() {
     });
     assert!(!part.exists(), "cancel left partial bytes on disk");
     assert!(tiles(&a)[0].here.is_none());
+}
+
+#[test]
+fn a_retiring_link_cannot_discard_the_next_download_and_a_lost_partial_retries() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    named(&b, "restart");
+    let dir = Scratch::new();
+    big(dir.path(), "big.png", 32);
+    scans(&a, &b, None, dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    let id = tiles(&a)[0].entry.id;
+    let blobs = orbiters_core::paths::local_data_root().join("link").join(a.actor.engine.id().to_string()).join("blobs");
+    let part = orbiters_pictures::client::partial_of(&blobs, &id);
+    let old = a.actor.direct.as_ref().unwrap().background().upgrade().unwrap();
+    a.ctl.update(|s| s.settings.devices.sync = false);
+    a.pump();
+    on(&a);
+    until(&mut a, &mut b, "listed again", 30, |a, _| tiles(a).len() == 1);
+    act(&mut a, PictureAction::Keep(hex(&id)));
+    until(&mut a, &mut b, "partial on disk", 30, |_, _| part.metadata().is_ok_and(|m| m.len() > 0));
+    // The first worker is finishing its cancellation after the new worker started.
+    old.discard_partial(&id, Duration::ZERO);
+    assert!(part.exists(), "old link removed the new download");
+    // Losing the partial for another reason should still recover without another press.
+    std::fs::remove_file(&part).unwrap();
+    let interrupted = Instant::now();
+    drop(old);
+    until(&mut a, &mut b, "retried from scratch", 30, |a, _| {
+        assert!(!view(a).unwrap().fetching.iter().any(|f| f.failed == Some(crate::devices::FetchFail::Failed)));
+        tiles(a).iter().any(|t| t.kept)
+    });
+    assert!(interrupted.elapsed() >= Duration::from_secs(2));
+    assert_eq!(orbiters_pictures::fsx::hash_file(&tiles(&a)[0].here.clone().unwrap()).unwrap(), id);
 }

@@ -8,6 +8,7 @@ use orbiters_ui::icons;
 use serde::{Deserialize, Serialize};
 
 pub mod buttons;
+pub mod shaking;
 
 /// The tile, the page and the sheet's name.
 pub const TITLE: &str = orbiters_i18n::mark("VR settings");
@@ -32,6 +33,8 @@ pub enum Calibration {
     /// Started: the two devices held together are not told apart from the others yet.
     Looking,
     Measuring { done: f32, within_mm: Option<u16>, advice: Advice },
+    /// Each tracker shaken in the hand with a controller.
+    Shaking(shaking::Shaking),
     /// The two held did not stay together, or never moved enough.
     Failed,
     Lined { within_mm: u16 },
@@ -107,6 +110,8 @@ pub struct SpaceStatus {
     pub calibration: Calibration,
     /// There is a line-up to take off.
     pub undo: bool,
+    /// The play space jumped lately, and was put right.
+    pub jumped: Option<shaking::Jumped>,
     /// How far the space was dragged (metres) and turned (degrees), while it is.
     pub moved: Option<(f32, f32)>,
     /// The last pull moved nothing.
@@ -124,7 +129,15 @@ pub struct SpaceStatus {
 #[serde(rename_all = "snake_case")]
 pub enum Ask {
     Calibrate,
+    /// The other way: each tracker shaken with a controller.
+    Shake,
+    /// One of them, to mend what a jump left.
+    QuickShake,
+    /// Enough were shaken.
+    ShakesDone,
     Cancel,
+    /// What was put right after a jump, as it was.
+    UndoJump,
     Undo,
     /// The dragged space back where it was.
     PutBack,
@@ -140,6 +153,8 @@ pub struct View {
     pub line: String,
     /// The one press this state is for.
     pub main: Option<(Ask, &'static str, &'static str)>,
+    /// The other way to do the same.
+    pub second: Option<(Ask, &'static str, &'static str)>,
     pub other: Option<(Ask, &'static str, &'static str)>,
     pub art: Art,
     /// Shows "Keep them lined up".
@@ -168,7 +183,8 @@ impl SpaceStatus {
         // Lined up, or on the way to it by following: calibrating is there without taking anything off first.
         let again = if self.undo { Some((Ask::Calibrate, icons::ARROW_CLOCKWISE, tr("Calibrate again"))) } else { start(tr("Start calibrating")) };
         let cancel = Some((Ask::Cancel, icons::X, tr("Cancel")));
-        let plain = |title, line: &str, art| View { title, line: line.to_string(), main: None, other: None, art, follow: false };
+        let shake = Some((Ask::Shake, icons::HAND_WAVING, tr("Shake each tracker instead")));
+        let plain = |title, line: &str, art| View { title, line: line.to_string(), main: None, second: None, other: None, art, follow: false };
         let view = match &self.calibration {
             Calibration::Absent => return None,
             Calibration::SteamVrOff => plain(tr("Start SteamVR first"), tr("Then turn on your headset and trackers."), Art::Resting),
@@ -178,6 +194,7 @@ impl SpaceStatus {
             Calibration::Restart => plain(tr("Restart SteamVR once"), tr("Lining your trackers up starts with SteamVR. If you see this again, turn Orbiters on in SteamVR's add-ons."), Art::Resting),
             Calibration::Ready => View {
                 main: start(tr("Start calibrating")),
+                second: shake,
                 other: undo,
                 follow: true,
                 ..plain(tr("Line your trackers up"), tr("Hold a controller and a tracker together in one hand, then draw slow figure eights in the air."), Art::Resting)
@@ -195,14 +212,16 @@ impl SpaceStatus {
                     Some(mm) => orbiters_i18n::tr!("{percent} % done, within {mm} mm so far", percent = percent, mm = mm),
                     None => orbiters_i18n::tr!("{percent} % done", percent = percent),
                 };
-                View { title, line, main: None, other: cancel, art: Art::Moving { done: *done, warn: *advice != Advice::GoOn }, follow: false }
+                View { title, line, main: None, second: None, other: cancel, art: Art::Moving { done: *done, warn: *advice != Advice::GoOn }, follow: false }
             }
+            Calibration::Shaking(shaking) => shaking.view(),
             Calibration::Failed => View {
                 main: start(tr("Try again")),
+                second: shake,
                 other: undo,
                 ..plain(tr("That didn't line up"), tr("The controller and the tracker moved apart. Hold them firmly together and try again."), Art::Resting)
             },
-            Calibration::Lined { within_mm } => View { main: again, other: undo, follow: true, ..plain(tr("Lined up"), &within(*within_mm), Art::Lined) },
+            Calibration::Lined { within_mm } => View { main: again, second: shake, other: undo, follow: true, ..plain(tr("Lined up"), &within(*within_mm), Art::Lined) },
             Calibration::Following(follow) => {
                 let (title, line, art) = match follow {
                     Follow::Looking => (tr("Look around slowly"), tr("Finding the tracker fixed to your headset…").to_string(), Art::Headset { busy: true }),
@@ -210,15 +229,20 @@ impl SpaceStatus {
                     Follow::Steady { within_mm } => (tr("Kept lined up"), within(*within_mm), Art::Headset { busy: false }),
                     Follow::Slipped => (tr("The tracker on your headset moved"), tr("Look around slowly: N4N0 is measuring it again.").to_string(), Art::Headset { busy: true }),
                 };
-                View { main: again, other: undo, follow: true, ..plain(title, &line, art) }
+                View { main: again, second: shake, other: undo, follow: true, ..plain(title, &line, art) }
             }
         };
         Some(view)
     }
 
+    /// A tracker can be shaken now.
+    pub fn can_shake(&self) -> bool {
+        matches!(self.calibration, Calibration::Ready | Calibration::Failed | Calibration::Lined { .. } | Calibration::Following(_))
+    }
+
     /// Something is being measured: the picture moves.
     pub fn busy(&self) -> bool {
-        matches!(self.calibration, Calibration::Looking | Calibration::Measuring { .. } | Calibration::Following(Follow::Looking | Follow::Slipped))
+        matches!(self.calibration, Calibration::Looking | Calibration::Measuring { .. } | Calibration::Shaking(_) | Calibration::Following(Follow::Looking | Follow::Slipped))
     }
 
     /// How far the space is from where it was, in words.
@@ -259,6 +283,11 @@ pub fn follow_words() -> (&'static str, &'static str) {
     (tr("Keep them lined up"), tr("With one tracker fixed to your headset, small shifts are corrected while you play."))
 }
 
+/// "Put my space back when it jumps" and what it is.
+pub fn mend_words() -> (&'static str, &'static str) {
+    (tr("Correct sudden jumps"), tr("When your headset or trackers suddenly shift, your space is put back, and you can undo it."))
+}
+
 /// What the double press cannot tell by itself: one hold keeps an object and never drags, two quick presses on it do.
 pub fn grip_words() -> &'static str {
     tr("Let go of what you're holding first: grip also grabs in VRChat.")
@@ -277,6 +306,10 @@ pub enum Art {
     Missing,
     /// Held together along a figure eight, the ring around filled as far as the measure is.
     Moving { done: f32, warn: bool },
+    /// The same shaken; not held yet, the two lie side by side.
+    Shaking { done: f32, warn: bool, held: bool },
+    /// The room beside where it was, or `back` there.
+    Jumped { back: bool },
     Lined,
     /// A tracker on a headset.
     Headset { busy: bool },
@@ -367,6 +400,39 @@ pub fn paint_art(p: &Painter, rect: Rect, art: Art, t: f64, inks: Inks) {
             let (here, a) = (eight(c, wide, at), (at * 1.0).cos() * 0.6);
             controller(p, here + turned(vec2(-0.2 * s, 0.0), a), s * 0.74, a, inks.ink);
             puck(p, here + turned(vec2(0.17 * s, -0.02 * s), a), s * 0.66, a, ink, inks.ground, false);
+        }
+        Art::Shaking { done, warn, held } => {
+            let ink = if warn { inks.warn } else { inks.accent };
+            ring(done, inks.accent);
+            // Quick, short and never the same twice, as a hand shakes; at rest where nothing is held.
+            let t = t as f32;
+            let by = if held { vec2((t * 23.0).sin() + 0.4 * (t * 37.0).sin(), 0.8 * (t * 29.0 + 1.0).sin()) * r * 0.07 } else { Vec2::ZERO };
+            let a = if held { 0.22 * (t * 19.0).sin() } else { 0.0 };
+            let here = c + by;
+            for (side, high) in [(-1.0f32, 0.0f32), (1.0, 0.0)] {
+                for k in 0..2 {
+                    let out = r * (0.6 + 0.1 * k as f32);
+                    let points: Vec<Pos2> = (0..=8).map(|i| { let a = (i as f32 / 8.0 - 0.5) * 0.9; c + vec2(side * a.cos() * out, a.sin() * out + high) }).collect();
+                    p.add(Shape::line(points, Stroke::new((r * 0.03).max(1.5), ink.gamma_multiply(if held { 0.75 - 0.3 * k as f32 } else { 0.35 - 0.1 * k as f32 }))));
+                }
+            }
+            controller(p, here + turned(vec2(-0.2 * s, 0.02 * s), a), s * 0.82, a, inks.ink);
+            puck(p, here + turned(vec2(0.2 * s, -0.02 * s), a), s * 0.72, a, ink, inks.ground, false);
+        }
+        Art::Jumped { back } => {
+            let room = |at: Pos2| Rect::from_center_size(at, vec2(r * 0.98, r * 0.98));
+            let (was, is) = (c + vec2(-r * 0.2, r * 0.2), c + vec2(r * 0.3, -r * 0.3));
+            // Where it jumped to, in dashes; where it belongs, whole.
+            let away = room(is);
+            let corners = [away.left_top(), away.right_top(), away.right_bottom(), away.left_bottom(), away.left_top()];
+            p.extend(Shape::dashed_line(&corners, Stroke::new((r * 0.035).max(1.5), inks.quiet), r * 0.1, r * 0.08));
+            p.rect_filled(room(was), r * 0.2, if back { inks.accent } else { inks.quiet.gamma_multiply(0.6) });
+            // A person seen from above, in the room they are in.
+            let at = if back { was } else { is };
+            p.circle_filled(at, r * 0.17, if back { inks.ground } else { inks.ink });
+            if back {
+                tick(p, c + vec2(r * 0.3, r * 0.68), r * 0.2, inks);
+            }
         }
         Art::Lined => {
             ring(1.0, inks.accent);

@@ -41,21 +41,39 @@ fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
         let picture = if beside { vec2(210.0, 210.0) } else { vec2(width, 180.0) };
         let id = Id::unique("home-vr-calibration");
         let done = match view.art {
-            Art::Moving { done, .. } => anim::value(ui.ctx(), id.with("done"), done, Spring::SOFT),
+            Art::Moving { done, .. } | Art::Shaking { done, .. } => anim::value(ui.ctx(), id.with("done"), done, Spring::SOFT),
             _ => 0.0,
         };
         let art = match view.art {
             Art::Moving { warn, .. } => Art::Moving { done, warn },
+            Art::Shaking { warn, held, .. } => Art::Shaking { done, warn, held },
             other => other,
         };
-        let moving = matches!(art, Art::Moving { .. } | Art::Headset { busy: true });
+        let moving = matches!(art, Art::Moving { .. } | Art::Shaking { held: true, .. } | Art::Headset { busy: true });
         let t = if moving { anim::clock(ui.ctx(), 60.0) } else { 0.0 };
         let words = |ui: &Ui, w: f32| ui.painter().layout_job(Txt::new(&view.line, 14.0).color(theme::fg_2()).line_height(21.0).job(w));
         let text_w = if beside { width - picture.x - 32.0 } else { width };
         let title = ui.painter().layout_job(Txt::new(view.title, 22.0).weight(weight::SEMIBOLD).line_height(28.0).job(text_w));
         let line = words(ui, text_w);
-        let buttons = view.main.is_some() || view.other.is_some();
-        let text_h = title.size().y + 8.0 + line.size().y + if buttons { 20.0 + 40.0 } else { 0.0 };
+        let main = view.main.map(|m| (m, if view.calls() { Variant::Primary } else { Variant::Secondary }));
+        let made: Vec<_> = main
+            .into_iter()
+            .chain([view.second, view.other].into_iter().flatten().map(|o| (o, Variant::Secondary)))
+            .map(|((ask, glyph, label), variant)| (ask, Button::new(label).icon(glyph).variant(variant).id_salt(("home-vr-space", label))))
+            .collect();
+        // On as many rows as they need.
+        let mut places = Vec::new();
+        let (mut x, mut row) = (0.0, 0);
+        for (_, button) in &made {
+            let w = button.desired_width(ui).min(text_w);
+            if x > 0.0 && x + w > text_w {
+                (x, row) = (0.0, row + 1);
+            }
+            places.push((vec2(x, row as f32 * 48.0), w));
+            x += w + 8.0;
+        }
+        let buttons_h = if made.is_empty() { 0.0 } else { 20.0 + 40.0 + row as f32 * 48.0 };
+        let text_h = title.size().y + 8.0 + line.size().y + buttons_h;
         let height = if beside { picture.y.max(text_h) } else { picture.y + 16.0 + text_h };
         ui.add_space(12.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -69,15 +87,10 @@ fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
         y += title_h + 8.0;
         ui.painter().galley(pos2(left, y), line, theme::fg_2());
         y += line_h + 20.0;
-        let mut x = left;
-        let main = view.main.map(|m| (m, if view.calls() { Variant::Primary } else { Variant::Secondary }));
-        for ((ask, glyph, label), variant) in main.into_iter().chain(view.other.map(|o| (o, Variant::Secondary))) {
-            let button = Button::new(label).icon(glyph).variant(variant).id_salt(("home-vr-space", label));
-            let w = button.desired_width(ui);
-            if button.show_at(ui, Rect::from_min_size(pos2(x, y), vec2(w, 40.0))).clicked() {
+        for ((ask, button), (at, w)) in made.into_iter().zip(places) {
+            if button.show_at(ui, Rect::from_min_size(pos2(left, y) + at, vec2(w, 40.0))).clicked() {
                 cx.ctl.vr_space(ask);
             }
-            x += w + 8.0;
         }
         ui.add_space(12.0);
         if view.follow {
@@ -87,6 +100,14 @@ fn calibration(ui: &mut Ui, cx: &Cx, view: vr_space::View) {
                 let mut on = cx.snap.settings.vr_space.follow;
                 if widgets::toggle(ui, "home-vr-follow", &mut on) {
                     cx.ctl.patch_settings(serde_json::json!({ "vr_space": { "follow": on } }));
+                }
+            });
+            widgets::separator(ui);
+            let (name, what) = vr_space::mend_words();
+            widgets::field(ui, name, Some(what), 48.0, |ui| {
+                let mut on = cx.snap.settings.vr_space.mend;
+                if widgets::toggle(ui, "home-vr-mend", &mut on) {
+                    cx.ctl.patch_settings(serde_json::json!({ "vr_space": { "mend": on } }));
                 }
             });
         }
@@ -145,7 +166,12 @@ fn drag(ui: &mut Ui, cx: &Cx) {
                 note(what, theme::WARN, weight::SEMIBOLD);
                 note(how, theme::fg_2(), weight::MEDIUM);
             }
-            (None, None) => {}
+            (None, None) => {
+                if let Some((what, how)) = space.jumped.map(|j| j.words()) {
+                    note(what, theme::fg(), weight::SEMIBOLD);
+                    note(&how, theme::fg_2(), weight::MEDIUM);
+                }
+            }
         }
         ui.add_space(8.0);
         presets(ui, cx, &settings);
@@ -157,6 +183,9 @@ fn drag(ui: &mut Ui, cx: &Cx) {
         let mut buttons = vec![(Ask::Bindings { desktop: true }, icons::SLIDERS_HORIZONTAL, tr("Advanced"), ready, if ready { tr("Opens N4N0's buttons in SteamVR") } else { tr("Start SteamVR first") })];
         if space.moved.is_some() {
             buttons.push((Ask::PutBack, icons::ARROW_COUNTER_CLOCKWISE, tr("Put my space back"), true, ""));
+        }
+        if space.jumped.is_some_and(|j| j.can_undo()) {
+            buttons.push((Ask::UndoJump, icons::ARROW_COUNTER_CLOCKWISE, tr("Undo"), true, tr("Your space goes back to where the jump left it")));
         }
         // Side by side, or under each other where their words are long.
         let made: Vec<_> = buttons.iter().map(|(_, glyph, label, enabled, hint)| Button::new(label).icon(glyph).variant(Variant::Secondary).enabled(*enabled).hint(hint).id_salt(("home-vr-drag", *label))).collect();

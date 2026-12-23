@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::vr_space::buttons::{self, Pads, Which};
-use crate::vr_space::{Ask, SpaceStatus};
+use crate::vr_space::shaking::Jumped;
+use crate::vr_space::{Ask, Calibration, SpaceStatus};
 
 /// N4N0's bindings asked for: shown in the headset, or else on the computer's screen, and the person is told where. SteamVR says
 /// yes to showing them in the headset whether its dashboard opens or not.
@@ -73,6 +74,8 @@ mod bindings_tests {
 
 /// A press of the buttons to choose from is waited for this long.
 const LISTENS: Duration = Duration::from_secs(12);
+/// A jump put right can be taken back this long, from the page.
+const JUMP_KEPT: Duration = Duration::from_secs(15 * 60);
 
 pub(super) struct SpaceTurn {
     /// The last ask that was done.
@@ -82,13 +85,16 @@ pub(super) struct SpaceTurn {
     listening: Option<(Which, Instant)>,
     /// The controllers' kind, by the devices it was read of.
     pads: ([Option<u32>; 2], Pads),
+    /// The last jump put right, while it can still be taken back.
+    jumped: Option<(Jumped, Instant)>,
+    jumps: u64,
 }
 
 impl SpaceTurn {
     /// What was asked before this overlay is not done again.
     pub fn new(backend: &Ctl) -> Self {
         backend.vr_space_status(SpaceStatus::default());
-        Self { asked: backend.view().steamvr.space_ask.map_or(0, |(n, _)| n), said: SpaceStatus::default(), bindings: BindingsAsked::default(), listening: None, pads: Default::default() }
+        Self { asked: backend.view().steamvr.space_ask.map_or(0, |(n, _)| n), said: SpaceStatus::default(), bindings: BindingsAsked::default(), listening: None, pads: Default::default(), jumped: None, jumps: 0 }
     }
 
     /// One turn. Whether the room moved, which wants the next frame at once.
@@ -109,8 +115,26 @@ impl SpaceTurn {
         let settings = &snap.settings.vr_space;
         let on = settings.drag;
         let mut moved = false;
-        if on || drag.active() {
+        let jumps = lines.jumps();
+        let undone = ask == Some(Ask::UndoJump);
+        let look = lines.watching() && drag.mend.due(at);
+        if on || drag.active() || drag.mend.active() || look || undone || !jumps.is_empty() {
             if let Ok(mut play) = steamvr.chaperone_setup() {
+                if look {
+                    drag.mend.look(&mut play, at);
+                }
+                for jump in jumps {
+                    let mended = jump.home.is_some_and(|by| drag.jumped(&mut play, &by, at));
+                    vr_log::line(&format!("play space jump: {jump}, room moved along {mended}")); // i18n: not shown (a log's line)
+                    if mended || jump.carried {
+                        self.jumps += 1;
+                        self.jumped = Some((Jumped { n: self.jumps, cm: jump.cm }, at));
+                        moved = true;
+                    }
+                }
+                if undone {
+                    drag.undo_jump(&mut play);
+                }
                 if ask == Some(Ask::PutBack) {
                     drag.put_back(&mut play);
                 }
@@ -127,10 +151,15 @@ impl SpaceTurn {
                 }
                 // A press that is being chosen moves nothing.
                 let blocked = blocked.map(|b| b || self.listening.is_some());
-                moved = drag.update(&mut play, &space_drag::Moment { on, blocked, buttons, hands, head }, at);
+                moved |= drag.update(&mut play, &space_drag::Moment { on, blocked, buttons, hands, head }, at);
             }
         }
-        lines.turn(steamvr, settings.follow, ask, at);
+        lines.turn(steamvr, settings.follow, settings.mend, ask, at);
+        // Taken back, mended by a line-up since, or long ago: nothing to take back any more.
+        if undone || matches!(self.said.calibration, Calibration::Shaking(_)) || matches!(ask, Some(Ask::Undo | Ask::Calibrate)) {
+            self.jumped = None;
+        }
+        self.jumped = self.jumped.filter(|(_, t)| at.saturating_duration_since(*t) < JUMP_KEPT);
         if self.pads.0 != controllers && controllers.iter().any(Option::is_some) {
             let of = controllers.iter().flatten().find_map(|&i| steamvr.string_property(i, vr::prop::CONTROLLER_TYPE).filter(|s| !s.is_empty()));
             self.pads = (controllers, of.map_or(self.pads.1, |of| Pads::of(&of)));
@@ -143,6 +172,7 @@ impl SpaceTurn {
         now.buttons = opened;
         now.listening = self.listening.map(|(which, _)| which);
         now.pads = self.pads.1;
+        now.jumped = self.jumped.map(|(jump, _)| jump);
         lines.say(&mut now);
         if now != self.said {
             backend.vr_space_status(now.clone());

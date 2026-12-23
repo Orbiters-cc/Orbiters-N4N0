@@ -3,6 +3,7 @@
 use super::{orbit, HomeShot, MenuPage, Page, Scenario};
 use crate::overlay::orbit::panels::{Facts, Sheet, SpaceFacts, SpacePage};
 use crate::vr_space::buttons::{Pads, Preset, Which};
+use crate::vr_space::shaking::{Jumped, Shaken, Shaking};
 use crate::vr_space::{Calibration, SpaceStatus};
 use orbiters_core::settings::{SpaceButton, SpaceHand, SpacePress, VrSpaceSettings};
 use std::path::Path;
@@ -30,9 +31,29 @@ fn buttons() -> Vec<(&'static str, VrSpaceSettings, SpaceStatus)> {
     ]
 }
 
+/// The calibration by shaking, and a jump put right.
+fn shakes() -> Vec<(&'static str, VrSpaceSettings, SpaceStatus)> {
+    let settings = VrSpaceSettings { drag: true, ..Default::default() };
+    let trackers = |waist| vec![("waist".to_string(), waist), ("left_foot".to_string(), false), ("right_foot".to_string(), false)];
+    let shaking = |s| SpaceStatus { calibration: Calibration::Shaking(s), ..Default::default() };
+    let lined = SpaceStatus { calibration: Calibration::Lined { within_mm: 4 }, undo: true, ..Default::default() };
+    let jumped = |cm| SpaceStatus { jumped: Some(Jumped { n: 1, cm }), ..lined.clone() };
+    vec![
+        ("b1235-shake-start", settings.clone(), SpaceStatus { calibration: Calibration::Ready, ..Default::default() }),
+        ("b1235-shake-first", settings.clone(), shaking(Shaking { trackers: trackers(false), ..Default::default() })),
+        ("b1235-shake-held", settings.clone(), shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.6, ..Default::default() })),
+        ("b1235-shake-loose", settings.clone(), shaking(Shaking { trackers: trackers(false), held: Some("waist".into()), done: 0.3, loose: true, ..Default::default() })),
+        ("b1235-shake-next", settings.clone(), shaking(Shaking { trackers: trackers(true), last: Some(Shaken::Good), within_mm: Some(9), ..Default::default() })),
+        ("b1235-shake-lost", settings.clone(), shaking(Shaking { trackers: trackers(false), last: Some(Shaken::Lost), quick: true, ..Default::default() })),
+        ("b1235-shake-lined", settings.clone(), lined.clone()),
+        ("b1235-jumped", settings.clone(), SpaceStatus { moved: Some((1.4, 30.0)), ..jumped(Some(63)) }),
+        ("b1235-adrift", settings, jumped(None)),
+    ]
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let Some(base) = scenarios.iter().find(|s| s.name == "home-tracking").map(|s| s.snapshot.clone()) else { return };
-    for (name, settings, status) in buttons() {
+    for (name, settings, status) in buttons().into_iter().chain(shakes()) {
         let mut snapshot = base.clone();
         (snapshot.steamvr.running, snapshot.steamvr.overlay) = (true, true);
         snapshot.steamvr.space = status;
@@ -59,6 +80,9 @@ pub(super) fn sheets(out: &Path) -> anyhow::Result<()> {
             if name != "b1235-buttons-listening" {
                 orbit::qm_scene(&format!("{name}-cards-{tag}"), out, hd, &page(SpacePage::Cards, &settings, &status), None, Some(Sheet::Tracking))?;
             }
+        }
+        for (name, settings, status) in shakes() {
+            orbit::qm_scene(&format!("{name}-sheet-{tag}"), out, hd, &page(SpacePage::Cards, &settings, &status), None, Some(Sheet::Tracking))?;
         }
     }
     Ok(())

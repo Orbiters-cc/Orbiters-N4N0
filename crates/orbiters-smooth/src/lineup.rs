@@ -156,6 +156,8 @@ struct Shakes {
     active: f64,
     system: Option<String>,
     taken: Vec<Vec<Pair>>,
+    /// The line-up is another since it began.
+    changed: bool,
     is: Shaking,
 }
 
@@ -250,6 +252,14 @@ impl LineUp {
     pub fn needs_poses(&self) -> bool {
         self.measuring() || self.following
     }
+    /// Something is being measured now.
+    pub fn measures(&self) -> bool {
+        self.measuring()
+    }
+    /// The shake under way is the quick one.
+    pub fn quick(&self) -> bool {
+        self.shakes.as_ref().is_some_and(|s| s.quick)
+    }
     fn measuring(&self) -> bool {
         matches!(self.step, Step::Looking | Step::Measuring { .. } | Step::Shaking(_))
     }
@@ -269,7 +279,7 @@ impl LineUp {
         self.tracks.clear();
         self.found = None;
         let prior = self.kept.as_ref().filter(|_| quick && !self.adrift).map(|k| k.space);
-        self.shakes = Some(Shakes { quick, prior, found: None, since: now, from: now, active: now, system: None, taken: Vec::new(), is: Shaking::default() });
+        self.shakes = Some(Shakes { quick, prior, found: None, since: now, from: now, active: now, system: None, taken: Vec::new(), changed: false, is: Shaking::default() });
         self.step = Step::Shaking(Shaking::default());
     }
 
@@ -308,7 +318,11 @@ impl LineUp {
     /// Back to what it was before it was started.
     pub fn cancel(&mut self) {
         self.found = None;
-        self.shakes = None;
+        if self.shakes.take().is_some_and(|s| s.changed) {
+            if let Some(before) = self.before.take() {
+                self.kept = before;
+            }
+        }
         self.step = self.rest();
     }
 
@@ -503,7 +517,8 @@ impl LineUp {
             return Shaken::WasRight;
         }
         let on_head = old.and_then(|k| k.on_head.clone());
-        if self.before.is_none() || s.taken.len() == 1 {
+        if !s.changed {
+            s.changed = true;
             self.before = Some(self.kept.clone());
         }
         self.kept = Some(Kept { systems, space: all.space, within: all.room, on_head });

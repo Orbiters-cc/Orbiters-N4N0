@@ -45,6 +45,7 @@ pub(crate) mod translate_glass;
 pub(crate) mod translate_screen;
 pub mod space_drag;
 pub mod space_lines;
+mod space_mend;
 mod space_turn;
 pub mod walk;
 pub mod world_motion;
@@ -1620,7 +1621,7 @@ impl Drop for Teardown<'_> {
         if let Some(f) = &self.floating {
             f.destroy(self.overlay);
         }
-        if let Some(o) = &self.orbit {
+        if let Some(o) = &mut self.orbit {
             o.destroy(self.overlay);
         }
         let _ = self.overlay.destroy(self.main);
@@ -2473,6 +2474,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 || t.floating.as_ref().is_some_and(|f| !f.quiet())
                 || t.translate.running() && vrchat_scene
                 || snap.capture.state != crate::state::CaptureState::Idle
+                || t.orbit.as_ref().is_some_and(|o| o.space_card_up())
                 || actions.timing_taps(Instant::now());
             let orbit_animating = t.orbit.as_ref().is_some_and(|o| o.animating());
             if let Some(hz) = refresh_hz {

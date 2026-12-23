@@ -551,6 +551,8 @@ pub struct Actions {
     screen_blocked: [bool; 2],
     /// The hands whose trigger the hand player's controls take from VRChat (batch 1214), said anew every turn.
     player_blocked: [bool; 2],
+    /// Those the play space's card takes, and whether it said so this turn.
+    card_blocked: ([bool; 2], bool),
     // These surfaces can leave the loop entirely. Never let a skipped update renew their override.
     player_reported: bool,
     screen_reported: bool,
@@ -768,6 +770,11 @@ impl Actions {
         self.player_blocked = blocked;
     }
 
+    /// The same for the play space's card (batch 1235).
+    pub fn set_card_block(&mut self, blocked: [bool; 2]) {
+        self.card_blocked = (blocked, true);
+    }
+
     pub fn player_hidden(&mut self, reason: &str) {
         if self.player_blocked.contains(&true) {
             super::vr_log::line(&format!("trigger release: {reason}, player hands {:?}", self.player_blocked)); // i18n: not shown (diagnostics)
@@ -776,7 +783,7 @@ impl Actions {
     }
 
     fn trigger_requests(&self) -> [bool; 2] {
-        std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h])
+        std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h] || self.card_blocked.0[h])
     }
 
     /// Called after all potential owners, before waiting for another frame. Each owner gives up
@@ -786,6 +793,7 @@ impl Actions {
             self.player_hidden(if scene { "player controls no longer drawing" } else { "dashboard or scene change" }); // i18n: not shown (diagnostics)
         }
         self.player_reported = false;
+        self.card_blocked = (if scene && self.card_blocked.1 { self.card_blocked.0 } else { [false; 2] }, false);
         if !scene || !self.screen_reported {
             if self.screen_blocked.contains(&true) || self.screen_grips.contains(&true) {
                 super::vr_log::line(&format!("trigger release: translation screen not visible, hands {:?}", self.screen_blocked)); // i18n: not shown (diagnostics)

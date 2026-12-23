@@ -104,8 +104,11 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
                 out.push(Item { action: pick(SpacePick::Ask(ask)), rect, look: Look::SpaceButton { icon, label, main } });
             }
         }
+        if let Some((ask, icon, label)) = view.second {
+            out.push(Item { action: pick(SpacePick::Ask(ask)), rect: row(card, 1, &[1.0])[0], look: Look::SpaceButton { icon, label, main: false } });
+        }
         if view.follow {
-            out.push(Item { action: pick(SpacePick::Follow(!space.settings.follow)), rect: follow_rect(card), look: Look::SpaceSwitch(space.settings.follow) });
+            out.push(Item { action: pick(SpacePick::Follow(!space.settings.follow)), rect: follow_rect(card, view.second.is_some()), look: Look::SpaceSwitch(space.settings.follow) });
         }
     }
     if let Some((on, ..)) = &facts.tracking {
@@ -116,10 +119,19 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Strengths)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
     out.push(Item { action: pick(SpacePick::Drag(!space.settings.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.settings.drag) });
     let moved = space.status.moved.is_some();
-    let foot = row(places.drag, 0, if moved { &[1.0, 1.0] } else { &[1.0] });
+    let jumped = space.status.jumped.is_some_and(|j| j.can_undo());
+    let foot = row(places.drag, 0, match (moved, jumped) {
+        (true, true) => &[1.0, 1.0, 0.7],
+        (true, false) => &[1.0, 1.0],
+        (false, true) => &[1.0, 0.7],
+        (false, false) => &[1.0],
+    });
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Buttons)), rect: foot[0], look: Look::SpaceButton { icon: icons::GAME_CONTROLLER, label: tr("Change the buttons"), main: false } });
     if moved {
         out.push(Item { action: pick(SpacePick::Ask(Ask::PutBack)), rect: foot[1], look: Look::SpaceButton { icon: icons::ARROW_COUNTER_CLOCKWISE, label: tr("Put my space back"), main: false } });
+    }
+    if jumped {
+        out.push(Item { action: pick(SpacePick::Ask(Ask::UndoJump)), rect: foot[foot.len() - 1], look: Look::SpaceButton { icon: icons::ARROW_COUNTER_CLOCKWISE, label: tr("Undo"), main: false } });
     }
     out
 }
@@ -129,8 +141,9 @@ fn switch_rect(card: Rect) -> Rect {
     r(card.right() - 104.0, card.top() + 8.0, 96.0, 58.0)
 }
 
-fn follow_rect(card: Rect) -> Rect {
-    r(card.right() - 104.0, card.bottom() - PAD - HIGH - 78.0, 96.0, 58.0)
+/// Over the card's buttons, one row of them or two.
+fn follow_rect(card: Rect, two: bool) -> Rect {
+    r(card.right() - 104.0, card.bottom() - PAD - HIGH - 78.0 - if two { HIGH + 10.0 } else { 0.0 }, 96.0, 58.0)
 }
 
 pub(super) fn inks() -> Inks {
@@ -167,17 +180,18 @@ pub(super) fn draw_page(p: &Painter, facts: &Facts) {
     }
     if let (Some(card), Some(view)) = (places.calibration, facts.space.status.view()) {
         let (x, width) = (card.left() + PAD, card.width() - 2.0 * PAD);
-        let art = Rect::from_center_size(pos2(card.center().x, card.top() + 120.0), vec2(204.0, 204.0));
+        let size = if view.second.is_some() { 138.0 } else { 204.0 };
+        let art = Rect::from_center_size(pos2(card.center().x, card.top() + 18.0 + size * 0.5), vec2(size, size));
         // Pictures here are made as things change: the pair goes along with what has been measured.
         let t = match view.art {
-            Art::Moving { done, .. } => done as f64 * 14.0 + 0.6,
+            Art::Moving { done, .. } | Art::Shaking { done, .. } => done as f64 * 14.0 + 0.6,
             _ => 0.0,
         };
         vr_space::paint_art(p, art, view.art, t, inks());
         let y = lines(p, pos2(x, art.bottom() + 14.0), view.title, 25.0, weight::BOLD, look::label(), width, 2);
         lines(p, pos2(x, y + 6.0), &view.line, 17.0, weight::MEDIUM, look::muted(), width, 4);
         if view.follow {
-            let at = follow_rect(card);
+            let at = follow_rect(card, view.second.is_some());
             let (name, what) = vr_space::follow_words();
             let room = at.left() - 8.0 - x;
             let (name, font) = fitted(p, name, 19.0, weight::SEMIBOLD, room, 14.0);
@@ -237,7 +251,11 @@ fn drag(p: &Painter, card: Rect, facts: &Facts) {
             let y = lines(p, pos2(x, y), what, 17.0, weight::SEMIBOLD, theme::WARN, width, 2);
             lines(p, pos2(x, y), how, 17.0, weight::MEDIUM, look::muted(), width, 2)
         }
-        (None, None) => lines(p, pos2(x, y), moved.as_deref().unwrap_or(note(facts)), 17.0, weight::MEDIUM, if moved.is_some() { look::label() } else { look::muted() }, width, 2),
+        (None, None) => {
+            let jumped = status.jumped.map(|j| j.words()).map(|(what, how)| format!("{what}. {how}"));
+            let said = jumped.or(moved);
+            lines(p, pos2(x, y), said.as_deref().unwrap_or(note(facts)), 17.0, weight::MEDIUM, if said.is_some() { look::label() } else { look::muted() }, width, 2)
+        }
     };
     let foot = row(card, 0, &[1.0])[0].top();
     let half = (width - 12.0) / 2.0;
@@ -297,6 +315,8 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
         SpacePick::Page(SpacePage::Cards) => (tr(vr_space::TITLE), tr("Trackers, headset and space")),
         SpacePick::Page(SpacePage::Buttons) => (tr("Change the buttons"), tr("Which button drags your space, and which one turns it")),
         SpacePick::Ask(Ask::PutBack) => (tr("Put my space back"), tr("Everything returns to where it was before you moved it")),
+        SpacePick::Ask(Ask::Shake) => (tr("Shake each tracker"), tr("Take each one in the hand with a controller and shake it for a second")),
+        SpacePick::Ask(Ask::UndoJump) => (tr("Undo"), tr("Your space goes back to where the jump left it")),
         SpacePick::Ask(Ask::Undo) => (tr("Undo"), tr("Takes the last line-up off at once")),
         other => return space_buttons::caption(other).map(|(a, b)| (a.to_string(), b.to_string())),
     };

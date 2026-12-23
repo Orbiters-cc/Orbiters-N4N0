@@ -15,11 +15,13 @@
 
 use super::floating::space::{compose, inverse};
 use super::orbit::vr::ButtonRead;
+use super::space_mend::SpaceMend;
 use super::walk::{same_place, PlaySpace, PlaySpaceEvent, Setup};
 use crate::vr_space::Stuck;
 use orbiters_core::settings::SpacePress;
 use orbiters_openvr::input::DigitalData;
 use orbiters_openvr::Matrix34;
+use orbiters_smooth::calibrate::Rigid;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -145,6 +147,8 @@ pub struct SpaceDrag {
     grab: Option<Grab>,
     /// The hands must let go before they grab again.
     let_go: bool,
+    /// The room moved along when the headset's own space jumps.
+    pub mend: SpaceMend,
     /// The play space before any drag, while one is in effect.
     home: Option<Setup>,
     /// The play space as last shown.
@@ -162,7 +166,7 @@ pub struct SpaceDrag {
 
 impl Default for SpaceDrag {
     fn default() -> Self {
-        Self { grab: None, let_go: false, home: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
+        Self { grab: None, let_go: false, mend: SpaceMend::default(), home: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
     }
 }
 
@@ -421,6 +425,32 @@ impl SpaceDrag {
         self.moved = Some((apart(here, there), turn.m[0][2].atan2(turn.m[0][0]).to_degrees()));
     }
 
+    /// The headset's own space jumped by `by` and the room was moved along ([`SpaceMend::jumped`]): whether it had to be. Where the
+    /// drag is to put it back to goes along too.
+    pub fn jumped(&mut self, play: &mut dyn PlaySpace, by: &Rigid, now: Instant) -> bool {
+        let mended = self.mend.jumped(play, by, now);
+        if mended {
+            self.carry(&super::space_mend::matrix(by));
+        }
+        mended
+    }
+
+    /// The last of those corrections taken back.
+    pub fn undo_jump(&mut self, play: &mut dyn PlaySpace) {
+        if let Some(by) = self.mend.undo(play, self.at.as_ref().map(|at| at.standing)) {
+            self.carry(&inverse(&by));
+        }
+    }
+
+    fn carry(&mut self, by: &Matrix34) {
+        self.drop_grab();
+        self.shown.clear();
+        for setup in [&mut self.home, &mut self.at].into_iter().flatten() {
+            setup.standing = compose(by, &setup.standing);
+            setup.seated = setup.seated.map(|seated| compose(by, &seated));
+        }
+    }
+
     /// The room where it was before any drag, at once.
     pub fn put_back(&mut self, play: &mut dyn PlaySpace) {
         self.drop_grab();
@@ -455,16 +485,20 @@ impl SpaceDrag {
         if theirs {
             self.stuck = None;
         }
-        if theirs && self.home.is_some() {
+        if theirs && (self.home.is_some() || self.mend.active()) {
             self.forget();
             self.drop_grab();
             play.hide();
+        }
+        if theirs {
+            self.mend.forget();
         }
     }
 
     /// The overlay goes: nothing of the drag stays.
     pub fn end(&mut self, play: &mut dyn PlaySpace) {
         self.put_back(play);
+        self.mend.undo(play, None);
     }
 
     /// How far the room is from where it was, when that changed enough to be said again.
@@ -569,7 +603,9 @@ mod tests {
             self.drag.update(&mut self.room, &m, self.now)
         }
         fn turns(&mut self, n: usize) {
-            (0..n).for_each(|_| drop(self.turn()));
+            (0..n).for_each(|_| {
+                self.turn();
+            });
         }
         fn twice(&mut self, h: usize) {
             for down in [true, false, true] {
@@ -856,6 +892,30 @@ mod tests {
             p.pull(0, [0.4, 0.0, 0.0]);
             assert_eq!(p.drag.stuck(), None);
         }
+    }
+
+    /// A jump while the room is dragged: the drag stays, and putting it back still ends where the person belongs.
+    #[test]
+    fn a_dragged_room_survives_a_jump_and_its_undo() {
+        let mut p = Person::new();
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.grips = [false; 2];
+        for _ in 0..200 {
+            p.turn();
+            p.drag.mend.look(&mut p.room, p.now);
+        }
+        let head = p.m.head.unwrap();
+        let seen = |p: &Person, head: &Matrix34| apply(&inverse(&p.room.live().standing), at(head));
+        let (dragged, own) = (seen(&p, &head), apply(&inverse(&p.room.saved.standing), at(&head)));
+        let by = Rigid { q: orbiters_smooth::calibrate::exp([0.0, 0.9, 0.0]), t: [1.0, 0.0, -0.4] };
+        let jumped = compose(&super::super::space_mend::matrix(&by), &head);
+        assert!(p.drag.jumped(&mut p.room, &by, p.now));
+        assert!(apart(dragged, seen(&p, &jumped)) < 0.01);
+        p.drag.put_back(&mut p.room);
+        assert!(apart(own, seen(&p, &jumped)) < 0.01, "{own:?} {:?}", seen(&p, &jumped));
+        p.drag.undo_jump(&mut p.room);
+        assert!(p.room.preview.is_none(), "and nothing of ours is left");
     }
 
     #[test]

@@ -54,6 +54,7 @@ mod hand_screen;
 mod hand_anchor;
 mod hand_place;
 mod hand_watch;
+mod space_card;
 use flight_path::PicturePath;
 /// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
 #[cfg(all(test, windows))]
@@ -271,6 +272,9 @@ pub struct OrbitVr {
     /// The hand player was open, or one around followed, at the last turn (one more turn after puts their lasers and their
     /// trigger block away).
     hand_beams: bool,
+    /// What the play space has to say while no menu is up.
+    space_card: space_card::SpaceCard,
+    card_lasers_on: bool,
     /// A laser was drawn on one of them at the last turn (the next one without puts it away).
     hand_lasers_on: bool,
     camera_lab_stall: Option<[u32; 2]>,
@@ -511,6 +515,8 @@ impl OrbitVr {
             hand_watch: hand_watch::HandWatch::new(),
             hand_eyes: hand_eyes::Eyes::new(),
             hand_beams: false,
+            space_card: Default::default(),
+            card_lasers_on: false,
             hand_lasers_on: false,
             camera_lab_stall: None,
             camera_history_said: None,
@@ -628,7 +634,8 @@ impl OrbitVr {
         cx.presenter.trim();
     }
 
-    pub fn destroy(&self, overlay: &vr::Overlay) {
+    pub fn destroy(&mut self, overlay: &vr::Overlay) {
+        self.space_card.destroy(overlay);
         for handle in self.handles.values() {
             let _ = overlay.destroy(*handle);
         }
@@ -839,6 +846,26 @@ impl OrbitVr {
         turn
     }
 
+    pub(in crate::overlay) fn space_card_up(&self) -> bool {
+        self.space_card.active()
+    }
+
+    /// The play space's card, where no menu is in the way.
+    fn play_space_card(&mut self, cx: &mut Cx<'_, '_>, menus: bool) {
+        let clear = hand_screen::View::current(self.headset_worn, &self.buttons, menus, cx.dashboard).clear();
+        let key = self.key.clone();
+        let beams = self.space_card.turn(cx, &key, clear);
+        let any = beams.iter().any(Option::is_some);
+        if clear && (any || self.card_lasers_on) {
+            for (hand, beam) in beams.into_iter().enumerate() {
+                if beam.is_some() || !self.hand_lasers_on {
+                    self.lasers.update(cx.overlay, cx.presenter, hand, beam);
+                }
+            }
+        }
+        self.card_lasers_on = any && clear;
+    }
+
     // Run once per turn after resolving the menus. The session, including its
     // end notification, still advances behind a dialog or while unworn.
     fn hand_players(&mut self, cx: &mut Cx<'_, '_>, menus: bool) {
@@ -941,6 +968,7 @@ impl OrbitVr {
         }
         if !self.headset_worn || !wanted || !cx.in_game || cx.dashboard {
             self.hand_players(&mut cx, self.last_shown);
+            self.play_space_card(&mut cx, self.last_shown);
             self.standalone.close();
             let suspended = wanted && cx.in_game && (!self.headset_worn || cx.dashboard);
             if !suspended { self.qm_check.stop(); }
@@ -1331,6 +1359,7 @@ impl OrbitVr {
         // where that picture never shows the wheel, the ring never came). A look able to see the wheel takes it away when it goes.
         let menu = menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
         self.hand_players(&mut cx, menu.is_some() || self.last_shown);
+        self.play_space_card(&mut cx, menu.is_some() || self.last_shown);
         // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
         // the camera's tools join the Quick Menu's parts, each on its own plane. The wheel still shows alone, as VRChat closes it for its camera.
         let camera_too = menu == Some(Around::QuickMenu) && camera_plane.is_some() && self.camera_said_off.is_none();

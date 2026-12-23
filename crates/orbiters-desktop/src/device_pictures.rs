@@ -862,7 +862,13 @@ impl Worker {
                 Some(Err(e)) => {
                     let failed = self.retry_at.get(&key).map_or(0, |r| r.1).saturating_add(1);
                     let again = read_again_in(&e, failed);
-                    orbiters_core::log_warn!("pictures: a device's index could not be read ({e}), again in {again} s", e = e, again = again); // i18n: not shown (the log)
+                    let why = orbiters_core::app_log::Word(cause_of(&e));
+                    // A device that is away or has no direct path now is no fault: only a broken answer is a report.
+                    if matches!(e, ClientError::Malformed(_) | ClientError::Io(_)) {
+                        orbiters_core::log_warn!("pictures: a device's index could not be read ({why}), again in {again} s", why = why, again = again); // i18n: not shown (the log)
+                    } else {
+                        orbiters_core::log_info!("pictures: a device's index not read now ({why}), again in {again} s", why = why, again = again); // i18n: not shown (the log)
+                    }
                     self.retry_at.insert(key, (Instant::now() + Duration::from_secs(again), failed));
                 }
                 None => return,
@@ -1020,6 +1026,22 @@ impl Worker {
 /// a blob stays in its partial file for the next try).
 async fn stoppable<T>(s: &Shared, id: Option<Id>, fut: impl std::future::Future<Output = T>) -> Option<T> {
     orbiters_pictures::tiles::until(&|| s.stopped() || id.is_some_and(|id| s.cancelled(&id)), fut).await
+}
+
+/// What stopped a read, for the log: its kind alone, never what a device answered (2026-12-23: the line said the type's name).
+fn cause_of(e: &ClientError) -> &'static str {
+    match e {
+        ClientError::NotDirect => "no direct path", // i18n: not shown (the log)
+        ClientError::Offline => "offline", // i18n: not shown (the log)
+        ClientError::NotYet => "not ready yet", // i18n: not shown (the log)
+        ClientError::Gone => "gone", // i18n: not shown (the log)
+        ClientError::Metered => "metered network", // i18n: not shown (the log)
+        ClientError::NoSpace { .. } => "no space", // i18n: not shown (the log)
+        ClientError::Busy => "busy", // i18n: not shown (the log)
+        ClientError::Older => "an older app", // i18n: not shown (the log)
+        ClientError::Malformed(_) => "a malformed answer", // i18n: not shown (the log)
+        ClientError::Io(_) => "a connection or file error", // i18n: not shown (the log)
+    }
 }
 
 fn fail_of(e: &ClientError) -> FetchFail {

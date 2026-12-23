@@ -478,12 +478,10 @@ pub fn evaluate(gpu: &mut Gpu, data: &Dataset, views: &[usize], background: [f32
     if views.is_empty() {
         return Ok(None);
     }
-    let mut sum = 0.0;
-    for &i in views {
-        // Over the scene pixels the wearer does not show in (crate::gpu::Target::Color).
-        sum += gpu.score(&data.views[i].camera, background, &data.views[i].image)?;
-    }
-    Ok(Some(sum / views.len() as f32))
+    // Over the scene pixels the wearer does not show in (crate::gpu::Target::Color).
+    let views: Vec<(Camera, &[u32])> = views.iter().map(|&i| (data.views[i].camera, data.views[i].image.as_slice())).collect();
+    let scores = gpu.scores(&views, background)?;
+    Ok(Some(scores.iter().sum::<f32>() / views.len() as f32))
 }
 
 /// Renders each of `views` once from what the device holds, hands each render to `each` (previews), and returns their

@@ -116,8 +116,8 @@ impl Service {
     }
     fn apply(&self, b: &mut Book, prepared: Option<Prepared>) -> Result<()> {
         if let Some(job) = b.journal.clone() {
-            let folder = b.local.get(&job.key.id).cloned();
-            let common = b.pairs.get(&job.key.tag()).and_then(|p| p.common);
+            let folder = b.local.get(job.refresh.as_ref().unwrap_or(&job.key.id)).cloned();
+            let common = b.pairs.get(&job.key.tag()).and_then(|p| if job.refresh.is_some() { p.shown_revision } else { p.common });
             let result = job.apply(
                 |step| {
                     if step != 0 || !job.untouched() {
@@ -230,6 +230,7 @@ impl Service {
     }
     pub fn bring_back(&self, b: &mut Book, k: &Key) -> Result<()> {
         let backup = b.pairs.get(&k.tag()).and_then(Pair::previous).ok_or(Reason::Missing)?;
+        self.progress(k, State::BringingBack { bytes: 0, total: 0 });
         let folder = b.local.get(&k.id).ok_or(Reason::Missing)?;
         let dest = place(backup.path.parent().ok_or(Reason::Disk)?, &folder.card.name, " (recovered)")?;
         if journal::mounted(&backup.path, &backup.uuid, backup.identity).is_err() {
@@ -286,6 +287,9 @@ impl Service {
         let stage = journal::private_dir(parent)?;
         let part = Partial { uuid: scan::volume(&stage), revision: backup.revision, path: stage.clone(), folder: owned::id_of(&stage)?, base: None };
         let stop = || !self.active() || self.cancelled(k);
+        let mut done = 0;
+        let mut last = Instant::now();
+        self.progress(k, State::BringingBack { bytes: 0, total: need.bytes });
         let build = (|| {
             for entry in &entries {
                 if stop() {
@@ -326,6 +330,11 @@ impl Service {
                     return Err(Reason::Changed);
                 }
                 finish_file(&path, entry)?;
+                done += f.size;
+                if last.elapsed() >= Duration::from_millis(250) || done == need.bytes {
+                    self.progress(k, State::BringingBack { bytes: done, total: need.bytes });
+                    last = Instant::now();
+                }
             }
             if !files_only {
                 audit_files(&stage, &entries, &mut None)?;
@@ -349,7 +358,13 @@ impl Service {
         let key = Key { device: peer(to), id: card.id.clone() };
         let tag = key.tag();
         let stop = || !ex.valid(Some(to)) || self.cancelled(&key);
-        let local = b.local.get(&card.id).cloned();
+        let refresh = if conflict {
+            let path = b.pairs[&tag].conflict.as_ref();
+            path.and_then(|path| b.local.iter().find(|(_, f)| &f.path == path).map(|(id, _)| id.clone()))
+        } else {
+            None
+        };
+        let local = b.local.get(refresh.as_ref().unwrap_or(&card.id)).cloned();
         let cache = local.as_ref().map(|l| self.store.sources(l)).transpose()?.unwrap_or_default();
         let rules = local::Rules::from(local.as_ref().map(|f| f.path.as_path()), &cache)?;
         let bytes = card.bytes.ok_or(Reason::SizeUnknown)?;
@@ -406,50 +421,62 @@ impl Service {
             }
         }
         let conflict = conflict || pair.package_conflict.is_some();
-        let base = local.as_ref().filter(|_| !conflict).map(|f| f.card.revision);
+        let base = local.as_ref().filter(|_| !conflict || refresh.is_some()).map(|f| f.card.revision);
         let mut changes = None;
-        if let Some(here) = base {
-            let work = |e: &Entry| e.file.rel.starts_with("Assets/") || e.file.rel.starts_with("ProjectSettings/");
-            let files = cache.iter().filter(|s| !s.entry.dir).count();
-            let mine = cache.iter().filter(|s| !s.entry.dir && work(&s.entry)).count();
-            let packages = cache.iter().filter(|s| !s.entry.dir && s.entry.file.rel.starts_with("Packages/")).count();
+        if refresh.is_some() {
+            diff.check_budget(b)?;
+        } else if let Some(here) = base {
             let mut delta = b.changes.get(&card.id).cloned().unwrap_or_default();
-            let mut removed = 0;
-            let mut replaced = 0;
             for &i in &diff.removed {
                 let e = &cache[i].entry;
-                if e.dir {
-                    continue;
-                }
-                delta.packages += usize::from(e.file.rel.starts_with("Packages/"));
-                if entries.binary_search_by(|v| v.file.rel.cmp(&e.file.rel)).is_ok() {
-                    replaced += 1;
-                    delta.work_replaced += usize::from(work(e));
-                } else {
-                    removed += 1;
-                    delta.work_removed += usize::from(work(e));
+                if !e.dir {
+                    let removed = entries.binary_search_by(|v| v.file.rel.cmp(&e.file.rel)).is_err();
+                    delta.paths.insert(e.file.rel.clone(), removed);
                 }
             }
-            delta.removed += removed;
-            delta.replaced += replaced;
-            let large = |n: usize, total: usize| n > 20 && 3 * n > total;
-            let removed = delta.removed;
-            let replaced = delta.replaced;
+            let mut total = Counts::default();
+            let mut assets = Counts::default();
+            let mut settings = Counts::default();
+            let mut packages = Counts::default();
+            let mut count = |path: &str, change: Option<bool>| {
+                let add = |c: &mut Counts| match change {
+                    None => c.files += 1,
+                    Some(true) => c.removed += 1,
+                    Some(false) => c.replaced += 1,
+                };
+                add(&mut total);
+                match path.split('/').next() {
+                    Some("Assets") => add(&mut assets),
+                    Some("ProjectSettings") => add(&mut settings),
+                    Some("Packages") => add(&mut packages),
+                    _ => (),
+                }
+            };
+            for s in cache.iter().filter(|s| !s.entry.dir) {
+                count(&s.entry.file.rel, None);
+            }
+            for (name, removed) in &delta.paths {
+                count(name, Some(*removed));
+            }
+            let Counts { removed, replaced, files } = total;
+            delta.removed = removed as usize;
+            delta.replaced = replaced as usize;
+            let large = |n: u32, total: u32| n > 20 && 3 * n > total;
             if pair.approved == Some((here, card.revision)) {
                 delta = Changes::default();
             } else if removed > 200
                 || large(removed + replaced, files)
-                || large(delta.work_removed + delta.work_replaced, mine)
-                || large(delta.packages, packages)
+                || large(assets.removed + assets.replaced + settings.removed + settings.replaced, assets.files + settings.files)
+                || large(packages.removed + packages.replaced, packages.files)
             {
-                pair.confirm = Some(State::Confirm { revision: card.revision, files: files as u32, removed: removed as u32, replaced: replaced as u32 });
+                pair.confirm = Some(State::Confirm { revision: card.revision, files, removed, replaced, assets, settings, packages });
                 return Ok(());
             }
             changes = Some(delta);
             diff.check_budget(b)?
         }
         let dest = match &local {
-            Some(f) if !conflict => f.path.clone(),
+            Some(f) if !conflict || refresh.is_some() => f.path.clone(),
             Some(f) => place(f.path.parent().ok_or(Reason::Disk)?, &card.name, " (conflict)")?,
             None => place(&self.host.destination, &card.name, "")?,
         };
@@ -669,7 +696,7 @@ impl Service {
         if stop() {
             return Err(Reason::Paused);
         }
-        let mut job = if let Some(folder) = local.as_ref().filter(|_| !conflict) {
+        let mut job = if let Some(folder) = local.as_ref().filter(|_| base.is_some()) {
             Job::update(key.clone(), folder, &part, &cache, &entries, &diff)?
         } else {
             Job::plan(key.clone(), dest, &part, conflict, false)?
@@ -677,8 +704,13 @@ impl Service {
         for (portable, local, hash) in localized {
             job.use_local(&portable, local, hash).inspect_err(|_| job.discard_unused())?;
         }
+        job.conflict = conflict;
+        job.refresh = refresh;
         job.changes = changes;
         job.version = if conflict { Some(card.version.clone()) } else { Some(b.pairs[&tag].resolve.clone().unwrap_or_else(|| card.version.clone())) };
+        if let (Some(old), Some(version), Some(folder)) = (&mut job.old, &job.version, &local) {
+            old.decision = version.new_decision(&folder.card.version);
+        }
         job.package_conflict = b.pairs[&tag].package_conflict.clone();
         let prepared = if b.pairs[&tag].saved.is_empty()
             && base.is_some()

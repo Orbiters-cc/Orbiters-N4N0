@@ -498,7 +498,7 @@ fn r16_apply_time() {
     t.n[0].round().unwrap();
     let copy = t.pair(1).destination.clone().unwrap();
     t.n[1].round().unwrap();
-    let Some(State::Confirm { revision, removed: 0, replaced: 1000, files: 1007 }) = t.pair(1).confirm else { panic!("large change must wait") };
+    let Some(State::Confirm { revision, removed: 0, replaced: 1000, files: 1007, .. }) = t.pair(1).confirm else { panic!("large change must wait") };
     assert_eq!(fs::read(copy.join("Assets/m/0")).unwrap(), b"a");
     let key = Key { device: peer(t.n[0].bg.id()), id: t.id.clone() };
     t.n[1].ex.command(Command::Approve(key, revision));

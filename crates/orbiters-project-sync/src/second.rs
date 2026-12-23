@@ -920,7 +920,7 @@ fn absolute_removal_limit_and_running_time() {
         fs::remove_file(t.src.join(format!("Assets/{i}"))).unwrap();
     }
     swap(&mut t, 2);
-    let Some(State::Confirm { revision, removed: 201, replaced: 0, files: 807 }) = t.pair(1).confirm else { panic!("expected a removal question") };
+    let Some(State::Confirm { revision, removed: 201, replaced: 0, files: 807, .. }) = t.pair(1).confirm else { panic!("expected a removal question") };
     assert!(copy.join("Assets/0").exists());
     t.n[1].ex.command(Command::Approve(key(&t, 0), revision));
     swap(&mut t, 2);

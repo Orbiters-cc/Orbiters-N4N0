@@ -304,7 +304,14 @@ pub(crate) async fn fetch(inner: &Arc<Inner>, from: DeviceId, hash: [u8; 32], wh
         }
     }
     let check = part.clone();
-    if blocking(move || store::hash_file(&check)).await? != hash {
+    // A partial unlinked while its file was open can still receive every byte. Only that
+    // missing file is resumable. Wrong bytes and other disk errors stay terminal.
+    let actual = blocking(move || match store::hash_file(&check) {
+        Ok(hash) => Ok(Some(hash)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }).await?.ok_or(BlobError::Interrupted)?;
+    if actual != hash {
         let _ = tokio::fs::remove_file(&part).await;
         return Err(BlobError::Corrupt);
     }
@@ -409,7 +416,12 @@ async fn receive(inner: &Arc<Inner>, conn: &Connection, hash: &[u8; 32], part: &
         }
     };
     let p = part.to_path_buf();
-    let mut file = tokio::fs::File::from_std(blocking(move || store::open_part(&p)).await?);
+    // A cancelled write can finish between measuring the partial and opening it.
+    let file = blocking(move || {
+        let file = store::open_part(&p)?;
+        Ok((file.metadata()?.len() == offset).then_some(file))
+    }).await?.ok_or(BlobError::Interrupted)?;
+    let mut file = tokio::fs::File::from_std(file);
     let mut have = offset;
     let mut buf = vec![0u8; 64 * 1024];
     while have < size {

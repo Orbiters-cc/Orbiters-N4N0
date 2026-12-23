@@ -1309,8 +1309,8 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
     // Pausing or losing the connection is resumable. An explicit cancel,
     // a retired account or turning the mirror off abandons this transfer.
     if s.cancelled(&id) || (intent() == Intent::Mirror && !s.mirror_on.load(Ordering::SeqCst)) {
+        s.partials.locked().remove(&id);
         s.link.discard_partial(&part.locked(), Duration::ZERO);
-        s.abandon(&id);
     } else if matches!(&got, Some(Err(ClientError::Busy | ClientError::Offline | ClientError::NotYet | ClientError::NotDirect))) {
         s.partials.locked().insert(id, *part.locked());
     } else {

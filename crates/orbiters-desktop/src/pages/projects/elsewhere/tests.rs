@@ -19,7 +19,8 @@ fn local(name: &str) -> Project {
 }
 
 fn snapshot(projects: Vec<Row>, holders: &[(&str, &[&str])]) -> Snapshot {
-    Snapshot { projects, holders: holders.iter().map(|(id, who)| (id.to_string(), who.iter().map(|w| w.to_string()).collect())).collect(), ..Default::default() }
+    let local = projects.iter().filter_map(|r| Some((r.key.id.clone(), r.destination.clone()?))).collect();
+    Snapshot { projects, local, holders: holders.iter().map(|(id, who)| (id.to_string(), who.iter().map(|w| w.to_string()).collect())).collect(), ..Default::default() }
 }
 
 fn ids(lists: &Lists) -> Vec<&str> {
@@ -55,7 +56,7 @@ fn what_is_here_is_never_offered_twice() {
     let lists = merge(&made, &[local("After")], "this", &[]);
     assert_eq!(ids(&lists), ["lost"]);
     let said = words::said(&lists.remote[0].row, &around("Desk PC", false));
-    assert_eq!(said.acts.iter().map(|a| a.2.clone()).collect::<Vec<_>>(), [Act::Get]);
+    assert_eq!(said.acts.iter().map(|a| a.act.clone()).collect::<Vec<_>>(), [Act::Get]);
 }
 
 /// The two versions of a project changed on both computers are two cards of this computer, each saying which it is.
@@ -67,12 +68,12 @@ fn both_versions_say_which_is_which() {
     assert!(lists.remote.is_empty());
     let own = &lists.links[Path::new("/P/Mine")][0];
     let other = &lists.links[Path::new("/P/Mine (conflict)")][0];
-    assert!(!own.sibling && other.sibling);
-    let say = |l: &Link| words::said(&l.row, &Around { sibling: l.sibling, ..around("Desk PC", true) });
+    assert_eq!((own.kind, other.kind), (LinkKind::Same, LinkKind::Sibling));
+    let say = |l: &Link| words::said(&l.row, &Around { sibling: l.kind == LinkKind::Sibling, ..around("Desk PC", true) });
     assert!(say(own).words.contains("Mine (conflict)") && say(own).words.starts_with("This one is yours"));
     assert!(say(other).words.contains("“Mine”"));
-    assert!(say(own).acts.iter().any(|a| a.2 == Act::Show("/P/Mine (conflict)".into())));
-    assert!(say(other).acts.iter().any(|a| a.2 == Act::Show("/P/Mine".into())));
+    assert!(say(own).acts.iter().any(|a| a.act == Act::Show("/P/Mine (conflict)".into())));
+    assert!(say(other).acts.iter().any(|a| a.act == Act::Show("/P/Mine".into())));
 }
 
 /// Cards that are on screen keep their places when newer ones arrive: those come after them.
@@ -87,7 +88,7 @@ fn what_arrives_comes_after_what_is_there() {
 }
 
 fn around(device: &str, here: bool) -> Around<'_> {
-    Around { device, here, sibling: false, playing: false, unity: false, paused: false }
+    Around { device, this: "this", here, twin: None, sibling: false, playing: false, unity: false, paused: false }
 }
 
 fn every_state() -> Vec<RowState> {
@@ -106,7 +107,7 @@ fn every_state() -> Vec<RowState> {
     states.extend(
         [
             Missing, UnityOpen, Changed, Name, Collision, Link, Package, Restore, Registration, SizeUnknown, SpaceUnknown, NoSpace, TooLarge, Invalid, Disk, Offline, Paused, Recovery, BackupFull,
-            Update, PackageConflict, Busy, SavedBeside,
+            Update, PackageConflict, Busy, SavedBeside, UnsupportedVolume,
         ]
         .map(RowState::Error),
     );
@@ -121,7 +122,9 @@ fn every_state_has_a_way_on() {
         for state in every_state() {
             let row = Row { state: state.clone(), destination: here.then(|| "/P/Mine".into()), conflict: here.then(|| "/P/Two".into()), ..row("p", "desk", "Mine") };
             let said: Said = words::said(&row, &around("Desk PC", here));
-            assert!(!said.title.is_empty() && said.acts.len() <= 2, "{state:?} {said:?}");
+            // Two versions of one project: three decisions, and a look at the other one.
+            let most = if state == RowState::Conflict { 4 } else { 2 };
+            assert!(!said.title.is_empty() && said.acts.len() <= most, "{state:?} {said:?}");
             assert!(!said.title.contains('{') && !said.words.contains('{'), "{said:?}");
             if said.tone == Tone::Asks {
                 assert!(!said.acts.is_empty(), "{state:?} asks and offers nothing");
@@ -142,26 +145,67 @@ fn every_state_has_a_way_on() {
 fn the_answers_are_the_right_commands() {
     let acts = |state: RowState| {
         let row = Row { state, destination: Some("/P/Mine".into()), conflict: Some("/P/Two".into()), ..row("p", "desk", "Mine") };
-        words::said(&row, &around("Desk PC", true)).acts.into_iter().filter_map(|a| a.2.command(row.key.clone())).collect::<Vec<_>>()
+        words::said(&row, &around("Desk PC", true)).acts.into_iter().filter_map(|a| a.act.command(row.key.clone())).collect::<Vec<_>>()
     };
     let key = || Key { device: "desk".into(), id: "p".into() };
-    assert_eq!(acts(RowState::Conflict), [Command::KeepBoth(key())]);
+    assert_eq!(acts(RowState::Conflict), [Command::UseLocal(key()), Command::UseRemote(key()), Command::KeepBoth(key())]);
     assert_eq!(acts(RowState::RestoreChoice), [Command::TakeCurrent(key()), Command::PublishRestored(key())]);
     assert_eq!(acts(RowState::Confirm { revision: [3; 32], removed: 1, replaced: 1, files: 2 }), [Command::Approve(key(), [3; 32]), Command::Stop(key())]);
-    assert_eq!(acts(RowState::Error(Reason::SavedBeside)), [Command::Follow(key(), true)]);
+    assert_eq!(acts(RowState::Error(Reason::Recovery)), [Command::Rescue(key())]);
     assert_eq!(acts(RowState::Error(Reason::Restore)), [Command::Get(key())]);
 }
 
 /// Get it here is off, with why, without a known size, a known free space, or enough of it.
 #[test]
 fn no_copy_starts_without_its_size_and_its_room() {
-    let gb = 1024 * 1024 * 1024;
-    let sized = Row { bytes: Some(4 * gb), ..row("p", "desk", "Mine") };
-    assert_eq!(words::refused(&sized, Some(Some(5 * gb))), None);
-    assert!(words::refused(&sized, Some(Some(5 * gb - 1))).unwrap().contains("Not enough space"));
-    assert!(words::refused(&sized, Some(None)).is_some());
-    assert!(words::refused(&sized, None).is_some());
-    assert!(words::refused(&Row { bytes: None, ..sized }, Some(Some(900 * gb))).is_some());
+    let sized = Row { bytes: Some(4_000), required_bytes: Some(5_000), free_bytes: Some(5_000), ..row("p", "desk", "Mine") };
+    assert_eq!(words::refused(&sized, false), None);
+    assert!(words::refused(&Row { free_bytes: Some(4_999), ..sized.clone() }, false).unwrap().contains("Not enough space"));
+    assert!(words::refused(&Row { free_bytes: None, ..sized.clone() }, false).is_some());
+    assert!(words::refused(&Row { free_bytes: None, ..sized.clone() }, true).is_none(), "nothing is read while VRChat runs: the service looks before it starts");
+    assert!(words::refused(&Row { required_bytes: None, ..sized.clone() }, false).is_some());
+    assert!(words::refused(&Row { bytes: None, ..sized }, true).is_some());
+}
+
+/// A project that several computers changed is one question: one of the versions for all of them, the computers that have the
+/// same version named together, or all of them apart.
+#[test]
+fn one_decision_for_every_computer() {
+    let there = |device: &str, beside: &str| Row { destination: Some("/P/Mine".into()), conflict: Some(beside.into()), state: RowState::Conflict, ..row("p", device, "Mine") };
+    let (desk, laptop, cabin) = (there("desk", "/P/Two"), there("laptop", "/P/Two"), there("cabin", "/P/Three"));
+    let said = words::conflict(&[(&desk, "Desk PC"), (&laptop, "Travel laptop"), (&cabin, "Cabin PC")], &around("Desk PC", true));
+    let sent = |c: &words::Choice| c.keys.iter().filter_map(|k| c.act.command(k.clone())).collect::<Vec<_>>();
+    assert_eq!(said.acts.iter().filter(|c| c.act == Act::UseRemote).count(), 2, "two other versions");
+    assert_eq!(sent(&said.acts[0]), [Command::UseLocal(desk.key.clone())]);
+    assert_eq!(sent(&said.acts[1]), [Command::UseRemote(desk.key.clone())]);
+    assert!(said.acts[1].label.contains("Desk PC, Travel laptop"), "{}", said.acts[1].label);
+    assert_eq!(sent(&said.acts[2]), [Command::UseRemote(cabin.key.clone())]);
+    assert_eq!(sent(&said.acts[3]), [Command::KeepBoth(desk.key.clone()), Command::KeepBoth(laptop.key.clone()), Command::KeepBoth(cabin.key.clone())]);
+    assert!(said.acts[..4].iter().all(|c| !c.why.is_empty()), "each says what becomes of the others");
+}
+
+/// A folder with the same files as a project of another computer is that project's one card, and joining the two is one press.
+#[test]
+fn the_same_files_are_joined_not_copied() {
+    let twin = Row { matching: vec!["/P/Mine".into()], ..row("p", "desk", "Mine") };
+    let lists = merge(&snapshot(vec![twin.clone()], &[("p", &["desk"])]), &[local("Mine")], "this", &[]);
+    assert!(lists.remote.is_empty());
+    let link = &lists.links[Path::new("/P/Mine")][0];
+    assert_eq!(link.kind, LinkKind::Twin);
+    let path = Path::new("/P/Mine");
+    let said = words::said(&link.row, &Around { twin: Some(path), ..around("Desk PC", true) });
+    assert_eq!(said.acts.iter().map(|c| c.act.clone()).collect::<Vec<_>>(), [Act::Reconnect(path.into())]);
+    // Where it is not found here, it is a card to get.
+    assert_eq!(ids(&merge(&snapshot(vec![twin], &[("p", &["desk"])]), &[], "this", &[])), ["p"]);
+}
+
+/// Turned off there, the switch here would do nothing: it says where to turn it on.
+#[test]
+fn what_the_other_computer_turned_off_is_turned_on_there() {
+    let off = |who: &[&str]| words::said(&Row { state: RowState::Stopped, paused_by: who.iter().map(|w| w.to_string()).collect(), ..row("p", "desk", "Mine") }, &around("Desk PC", true));
+    assert!(off(&["this"]).switch && !off(&["this"]).words.contains("Desk PC"));
+    assert!(off(&["this", "desk"]).switch && off(&["this", "desk"]).words.contains("Desk PC"));
+    assert!(!off(&["desk"]).switch && off(&["desk"]).title.contains("Desk PC"));
 }
 
 /// What stays behind names only what the project has.
@@ -180,6 +224,7 @@ struct Harness {
     snap: AppState,
     frame: u32,
     size: egui::Vec2,
+    visit: u64,
 }
 
 impl Harness {
@@ -192,7 +237,7 @@ impl Harness {
         snap.devices.devices = DEVICES.iter().map(|(id, name)| crate::devices::Shown { id: id.to_string(), name: name.to_string(), ..Default::default() }).collect();
         snap.devices.this_id = "this".into();
         snap.devices.projects = Some(rows(name));
-        let mut h = Self { ctx, state, toasts: Default::default(), ctl: Arc::new(crate::screenshot::Still), snap, frame: 0, size: vec2(1280.0, 800.0) };
+        let mut h = Self { ctx, state, toasts: Default::default(), ctl: Arc::new(crate::screenshot::Still), snap, frame: 0, size: vec2(1280.0, 800.0), visit: 1 };
         sent();
         h.frames(90);
         h
@@ -200,9 +245,9 @@ impl Harness {
     fn run(&mut self, events: Vec<Event>) {
         let input = RawInput { time: Some(f64::from(self.frame) / 60.0), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), events, ..Default::default() };
         self.frame += 1;
-        let (state, toasts, ctl, snap) = (&mut self.state, &mut self.toasts, &self.ctl, &self.snap);
+        let (state, toasts, ctl, snap, visit) = (&mut self.state, &mut self.toasts, &self.ctl, &self.snap, self.visit);
         let mut output = self.ctx.run_ui(input, |ui| {
-            let mut cx = Cx { ctl, snap, toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            let mut cx = Cx { ctl, snap, toasts, entered: 0.0, visit, windowed: true, gpu: None, top: 0.0, go: None };
             crate::pages::projects::show(ui, &mut cx, state);
         });
         output.textures_delta.clear();
@@ -227,7 +272,7 @@ impl Harness {
 #[test]
 fn a_project_is_got_from_its_panel_and_stays_open() {
     let mut h = Harness::new("projects-elsewhere");
-    assert_eq!(h.state.elsewhere.shown("", false).len(), 2);
+    assert_eq!(h.state.elsewhere.shown("", false).0.len(), 2);
     h.press("elsewhere-card-0");
     assert_eq!(h.state.elsewhere.selected.as_deref(), Some("festival"));
     assert!(h.state.selected.is_none());
@@ -247,6 +292,7 @@ fn a_project_is_got_from_its_panel_and_stays_open() {
     let path = PathBuf::from("/P/Festival outfits");
     let row = h.snap.devices.projects.as_mut().unwrap().projects.iter_mut().find(|p| p.key == key).unwrap();
     (row.state, row.following, row.destination) = (RowState::Following, true, Some(path.clone()));
+    h.snap.devices.projects.as_mut().unwrap().local.insert("festival".into(), path.clone());
     h.state.scan.projects.push(Project { path: path.clone(), name: "Festival outfits".into(), registered: true, ..Default::default() });
     h.frames(30);
     assert_eq!(h.state.selected.as_ref(), Some(&path));
@@ -267,9 +313,35 @@ fn arriving_cards_move_nothing_of_this_computer() {
     h.frames(60);
     assert_eq!(cards(&h), before);
     assert_eq!(h.state.elsewhere.counts(), (2, 1));
-    assert_eq!(h.state.elsewhere.shown("", true).len(), 3);
-    assert_eq!(h.state.elsewhere.shown("winter", false).len(), 1);
-    assert_eq!(h.state.elsewhere.shown("experiments", false).len(), 0, "hidden there");
+    let found = |h: &Harness, query: &str, hidden| {
+        let (among, late) = h.state.elsewhere.shown(query, hidden);
+        among.len() + late.len()
+    };
+    assert_eq!(found(&h, "", true), 3);
+    assert_eq!(found(&h, "winter", false), 1);
+    assert_eq!(found(&h, "experiments", false), 0, "hidden there");
+}
+
+/// While the projects found on the computer are in view under the cards, what arrives goes under them; at the next visit it is
+/// among the cards.
+#[test]
+fn what_is_read_under_the_cards_does_not_move() {
+    let mut h = Harness::new("projects-elsewhere");
+    let all = h.snap.devices.projects.take();
+    h.size = vec2(1280.0, 1400.0);
+    // Past the first second, when nothing is being read yet.
+    h.frames(120);
+    assert!(h.state.found_in_view);
+    let places = |h: &Harness| h.state.row_places.iter().filter(|(p, _)| !p.starts_with("elsewhere:") && !p.to_string_lossy().starts_with("elsewhere:")).cloned().collect::<Vec<_>>();
+    let before = places(&h);
+    assert_eq!(before.len(), 7);
+    h.snap.devices.projects = all;
+    h.frames(60);
+    assert_eq!(places(&h), before);
+    assert_eq!(h.state.elsewhere.shown("", false).1.len(), 2);
+    h.visit += 1;
+    h.frames(60);
+    assert_eq!(h.state.elsewhere.shown("", false).0.len(), 2);
 }
 
 /// Scrolled down to what comes after them, the row in view stays where it is on screen while cards arrive above it.

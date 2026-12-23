@@ -192,10 +192,14 @@ nothing in the projects changes.
 
 `pages/projects/elsewhere.rs` puts the rows of `devices::Status.projects` (docs/devices-sync.md, "Unity projects") on the page. It shows nothing without another computer, with "Unity projects" off in Settings, My devices, or while the account has no device sync.
 
-- Each project is one card. A row whose `destination` is in this computer's scan becomes a mark on that project's card and a line in its panel. Any other row becomes a card after the person's own, one for each project id however many computers have it. A project that `holders` says is here, in a folder the scan does not name, is not offered again.
-- The lists and the cards' pictures are made on a worker when the rows, the scan or the computers' names change. Cards that arrive while the page is open go after those already there. The page's scroll anchor keeps the first row in view in place.
-- `elsewhere/words.rs` is the one table of what each state says and offers: a title, a sentence, at most two actions, and the switch for a project that is here.
-- Get it here is off while the size or the free space is unknown or too small. The page only knows the sender's byte count, so it adds the 1 GiB reserve and leaves the exact check to the service.
+- Each project is one card. A row whose project has a folder here (`local`) in this computer's scan becomes a mark on that project's card and a line in its panel. Any other row becomes a card after the person's own, one for each project id however many computers have it. A project held here in a folder the scan does not name is not offered again.
+- A project here whose files are the same as another computer's (`matching`), and that the service does not know as the same project, gets the row too: "Keep the two the same" sends `Reconnect`.
+- The lists and the cards' pictures are made on a worker when the rows, the scan or the computers' names change. Cards that arrive while the page is open go after those already there, and the page's scroll anchor keeps the first row in view in place. While "Found on this computer" is in view they go under it instead, in "On your other computers", until the next visit.
+- `elsewhere/words.rs` is the one table of what each state says and offers: a title, a sentence, its actions, and the switch for a project that is here. A question between versions has one button for each version and "Keep both", each with a line saying what happens to the other version; none is the main one, and Enter does not choose. Several computers that ask about the same project are one question.
+- `UseLocal`, `UseRemote`, `TakeCurrent` and `PublishRestored` are sent once: the service settles every computer of that project. `KeepBoth` is sent for each.
+- `paused_by` says who turned it off: only that computer has the switch. `error_device` says where the file or package of an error is.
+- Get it here is off while the size or the free space is unknown, or `free_bytes` is under `required_bytes`. While VRChat runs the service reads no space: it can be asked for and starts afterwards.
+- A project whose packages another computer keeps up to date (`keepers`) says so in its line.
 - When a copy arrives, its open panel becomes the project's ordinary panel.
 
 The scenes are `projects-elsewhere*` and `devices-projects` (`screenshot/projects_elsewhere.rs`).

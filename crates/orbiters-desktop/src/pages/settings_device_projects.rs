@@ -17,6 +17,8 @@ pub fn row(ui: &mut Ui, cx: &Cx, status: &Status) {
     if status.devices.is_empty() {
         return;
     }
+    // The note above ends without the space of a row.
+    ui.add_space(12.0);
     widgets::separator(ui);
     let mut on = cx.snap.settings.devices.share_projects;
     widgets::field(ui, tr(SWITCH), Some(tr(WHAT_IT_DOES)), 48.0, |ui| {

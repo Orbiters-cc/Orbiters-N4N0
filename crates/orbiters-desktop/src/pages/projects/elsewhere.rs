@@ -18,20 +18,19 @@ use crate::pages::{Cx, Job};
 use egui::{ColorImage, TextureHandle};
 use orbiters_project_sync::{Command, Key, Project as Row, Reason, Snapshot, State as RowState};
 use orbiters_projects::discovery::{self, Project, Scan};
-use orbiters_projects::size;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 pub(crate) use fixtures::{rows as stand_in_rows, DEVICES, SCENES};
 pub(super) use fixtures::stage;
-pub(super) use view::{cards, follow, mark, panel};
+pub(super) use view::{cards, follow, late, mark, panel};
 
 /// How long a press waits for the service's answer before the control may be pressed again.
 const ANSWER: f64 = 5.0;
-/// The room on the disk is read again after this long while a project of another computer is open.
-const ROOM_FOR: Duration = Duration::from_secs(15);
+
+/// The page is being read this long after it was opened, in seconds.
+const SETTLED: f64 = 1.0;
 
 /// A project that is on other computers and not on this one.
 #[derive(Clone, Debug, PartialEq)]
@@ -50,8 +49,17 @@ pub(super) struct Remote {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Link {
     pub row: Arc<Row>,
+    pub kind: LinkKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LinkKind {
+    /// The same project.
+    Same,
     /// This folder is the other computer's version, put beside the person's own.
-    pub sibling: bool,
+    Sibling,
+    /// The same files, in a folder that is not known as the same project (this computer joined again with nothing kept).
+    Twin,
 }
 
 /// The rows as the page shows them.
@@ -62,11 +70,15 @@ pub(super) struct Lists {
     pub links: HashMap<PathBuf, Vec<Link>>,
     /// The projects that are here: where.
     pub here: HashMap<String, PathBuf>,
+    /// The other computer that keeps the packages of a project that is here up to date.
+    pub keepers: HashMap<PathBuf, String>,
 }
 
 struct Made {
     lists: Lists,
     images: HashMap<u64, Arc<ColorImage>>,
+    /// Where a project got here goes.
+    folder: PathBuf,
 }
 
 #[derive(Default)]
@@ -87,10 +99,9 @@ pub(super) struct State {
     visit: u64,
     /// Cards came or went: the gallery keeps what is in view where it is.
     moved: bool,
-    room: Option<Option<u64>>,
-    room_at: Option<Instant>,
-    room_job: Job<Option<u64>>,
-    /// Where a project got here goes.
+    /// The cards that arrived while the projects found on the computer were in view: they are after those until the next visit,
+    /// so nothing that is being read moves.
+    late: HashSet<String>,
     folder: PathBuf,
     /// The last press on a project's action, until its state answers.
     asked: Option<(Key, RowState, f64)>,
@@ -103,12 +114,13 @@ impl State {
         self.lists.remote.iter().find(|r| r.id == id)
     }
     /// Those the gallery shows for this search, in their order.
-    pub fn shown(&self, query: &str, hidden: bool) -> Vec<Arc<Remote>> {
+    /// First those among the person's own, then those that came while what is under them was being read.
+    pub fn shown(&self, query: &str, hidden: bool) -> (Vec<Arc<Remote>>, Vec<Arc<Remote>>) {
         if self.lists.remote.is_empty() {
-            return Vec::new();
+            return Default::default();
         }
         let find = orbiters_core::search::Query::new(query);
-        self.lists.remote.iter().filter(|r| (hidden || !r.row.hidden) && find.matches(&r.row.name)).cloned().collect()
+        self.lists.remote.iter().filter(|r| (hidden || !r.row.hidden) && find.matches(&r.row.name)).cloned().partition(|r| !self.late.contains(&r.id))
     }
     /// How many are listed, and how many of the others are hidden.
     pub fn counts(&self) -> (usize, usize) {
@@ -152,12 +164,16 @@ impl State {
     }
     /// Whether the two are kept the same, as the switch shows it.
     fn follows(&self, row: &Row, now: f64) -> bool {
-        let is = row.following || matches!(row.state, RowState::Waiting | RowState::Copying { .. } | RowState::Restoring);
         match &self.switched {
             Some((key, on, at)) if *key == row.key && now - at < ANSWER => *on,
-            _ => is,
+            _ => follows(row),
         }
     }
+}
+
+/// Neither computer stopped it: it may wait, or have something in its way, and it is still kept the same.
+fn follows(row: &Row) -> bool {
+    row.paused_by.is_empty() && !matches!(row.state, RowState::Available | RowState::Stopped | RowState::Error(Reason::Missing))
 }
 
 /// Sends a press about a project to the service.
@@ -180,6 +196,8 @@ fn rows<'a>(cx: &Cx<'a>) -> Option<&'a Snapshot> {
 pub(super) fn poll(ctx: &egui::Context, cx: &Cx, page: &mut PageState) {
     let scan = page.scan.arc();
     let fixture = page.fixture;
+    // (not what the page still puts in place as it opens)
+    let reading = page.found_in_view && ctx.input(|i| i.time) - cx.entered > SETTLED;
     let e = &mut page.elsewhere;
     let Some(now) = rows(cx) else {
         if e.rows.is_some() || e.selected.is_some() {
@@ -187,14 +205,14 @@ pub(super) fn poll(ctx: &egui::Context, cx: &Cx, page: &mut PageState) {
         }
         return;
     };
-    let again = e.visit != cx.visit;
+    let again = e.known && e.visit != cx.visit;
     e.visit = cx.visit;
     let devices = &cx.snap.devices;
     if !e.names.iter().map(|(i, n)| (i, n)).eq(devices.devices.iter().map(|d| (&d.id, &d.name))) {
         e.names = devices.devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
     }
     if let Some(made) = e.job.take() {
-        take(e, made);
+        take(e, made, reading);
     }
     let same = e.rows.as_deref() == Some(now) && e.scan.as_ref().is_some_and(|s| Arc::ptr_eq(s, &scan)) && e.this == devices.this_id;
     if !same && !e.job.running() {
@@ -210,20 +228,22 @@ pub(super) fn poll(ctx: &egui::Context, cx: &Cx, page: &mut PageState) {
         let make = move || {
             let lists = merge(&rows, &scan.projects, &this, &order);
             let images = pictures(&lists, &rows, before);
-            Made { lists, images }
+            let folder = if fixture { PathBuf::from(super::state::STAND_IN_PROJECTS) } else { orbiters_core::paths::documents_root().join("Unity") };
+            Made { lists, images, folder }
         };
         if fixture {
-            take(e, make());
+            take(e, make(), reading);
         } else {
             e.job = Job::spawn(ctx, make);
         }
     }
     // A new look at the page: the newest first again.
     if again {
+        e.late.clear();
         e.lists.remote.sort_by(newest);
     }
     if let Some((key, on, _)) = &e.switched {
-        let agrees = e.rows.as_ref().is_some_and(|r| r.projects.iter().any(|p| p.key == *key && p.following == *on));
+        let agrees = e.rows.as_ref().is_some_and(|r| r.projects.iter().any(|p| p.key == *key && follows(p) == *on));
         if agrees {
             e.switched = None;
         }
@@ -235,35 +255,20 @@ pub(super) fn poll(ctx: &egui::Context, cx: &Cx, page: &mut PageState) {
             None => e.selected = None,
         }
     }
-    look_at_room(ctx, page);
 }
 
-/// Reads the room on the disk a project would go to, on a worker, while one is open.
-fn look_at_room(ctx: &egui::Context, page: &mut PageState) {
-    let fixture = page.fixture;
-    let e = &mut page.elsewhere;
-    if let Some(room) = e.room_job.take() {
-        e.room = Some(room);
-        e.room_at = Some(Instant::now());
-    }
-    if e.selected.is_none() || fixture {
-        return;
-    }
-    if e.folder.as_os_str().is_empty() {
-        e.folder = orbiters_core::paths::documents_root().join("Unity");
-    }
-    if !e.room_job.running() && e.room_at.is_none_or(|t| t.elapsed() > ROOM_FOR) {
-        let folder = e.folder.clone();
-        e.room_job = Job::spawn(ctx, move || size::room(&folder).map(|r| r.free));
-    }
-}
-
-fn take(e: &mut State, made: Made) {
+/// `reading`: what comes after the cards is in view, and must not move.
+fn take(e: &mut State, made: Made, reading: bool) {
     let ids = |l: &Lists| l.remote.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
-    e.moved |= ids(&e.lists) != ids(&made.lists);
+    let (before, now) = (ids(&e.lists), ids(&made.lists));
+    e.moved |= before != now;
+    if reading {
+        e.late.extend(now.into_iter().filter(|id| !before.contains(id)));
+    }
     e.known = true;
     e.lists = made.lists;
     e.images = made.images;
+    e.folder = made.folder;
     let images = &e.images;
     e.textures.retain(|key, _| images.contains_key(key));
 }
@@ -302,11 +307,14 @@ fn preferred(row: &Row) -> (u8, bool, std::cmp::Reverse<u64>) {
 /// places; the new ones come after them.
 fn merge(rows: &Snapshot, scan: &[Project], this: &str, order: &[String]) -> Lists {
     let paths: HashMap<String, &PathBuf> = scan.iter().map(|p| (discovery::key(&p.path), &p.path)).collect();
-    let find = |path: &Option<PathBuf>| path.as_ref().and_then(|p| paths.get(&discovery::key(p))).map(|p| (*p).clone());
+    let find = |path: Option<&PathBuf>| path.and_then(|p| paths.get(&discovery::key(p))).map(|p| (*p).clone());
     let mut lists = Lists::default();
-    for row in &rows.projects {
-        if let Some(path) = find(&row.destination) {
-            lists.here.entry(row.key.id.clone()).or_insert(path);
+    for (id, path) in &rows.local {
+        if let Some(path) = find(Some(path)) {
+            if let Some(keeper) = rows.keepers.get(id).filter(|k| *k != this) {
+                lists.keepers.insert(path.clone(), keeper.clone());
+            }
+            lists.here.insert(id.clone(), path);
         }
     }
     let mut groups: HashMap<&str, Vec<&Row>> = HashMap::new();
@@ -315,11 +323,22 @@ fn merge(rows: &Snapshot, scan: &[Project], this: &str, order: &[String]) -> Lis
         if let Some(path) = lists.here.get(id) {
             // Without its picture: this computer has its own.
             let row = Arc::new(Row { cover_jpeg: String::new(), ..row.clone() });
-            if let Some(beside) = find(&row.conflict).filter(|b| b != path) {
-                lists.links.entry(beside).or_default().push(Link { row: row.clone(), sibling: true });
+            if let Some(beside) = find(row.conflict.as_ref()).filter(|b| b != path) {
+                lists.links.entry(beside).or_default().push(Link { row: row.clone(), kind: LinkKind::Sibling });
             }
-            lists.links.entry(path.clone()).or_default().push(Link { row, sibling: false });
+            lists.links.entry(path.clone()).or_default().push(Link { row, kind: LinkKind::Same });
             continue;
+        }
+        // The same files are here, not known as the same project: that folder's card says so, and offers to join the two.
+        if matches!(row.state, RowState::Available | RowState::Waiting) {
+            let twins: Vec<PathBuf> = row.matching.iter().filter_map(|path| find(Some(path))).collect();
+            if !twins.is_empty() {
+                let row = Arc::new(Row { cover_jpeg: String::new(), ..row.clone() });
+                for path in twins {
+                    lists.links.entry(path).or_default().push(Link { row: row.clone(), kind: LinkKind::Twin });
+                }
+                continue;
+            }
         }
         let holders = rows.holders.get(id);
         // Here, in a folder this look at the disks has not named (being looked for, or renamed): its own card is it.

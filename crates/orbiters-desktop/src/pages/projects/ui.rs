@@ -223,7 +223,7 @@ pub(super) fn errors(ui: &mut Ui, state: &mut State, salt: &str) {
 }
 
 /// A section's title row (its count in a pill, a line under it); returns the row.
-fn section_title(ui: &mut Ui, title: &str, count: Option<usize>, sub: Option<&str>) -> Rect {
+pub(super) fn section_title(ui: &mut Ui, title: &str, count: Option<usize>, sub: Option<&str>) -> Rect {
     let h = if sub.is_some() { 54.0 } else { 36.0 };
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let p = ui.painter();
@@ -362,7 +362,7 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let (registered_n, proposals_n) = (counted(&registered), counted(&proposals));
     state.places = [registered_places, found_places];
     // Those only on the person's other computers, after their own.
-    let elsewhere = state.elsewhere.shown(&q, state.show_hidden);
+    let (elsewhere, late) = state.elsewhere.shown(&q, state.show_hidden);
     let registered_n = registered_n + elsewhere.iter().filter(|r| !r.row.hidden).count();
 
     let title = section_title(ui, tr("Your projects"), (registered_n > 0).then_some(registered_n), None);
@@ -391,6 +391,7 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     } else {
         grid(ui, cx, state, &registered, &elsewhere);
     }
+    let top = ui.cursor().top();
     if !proposals.is_empty() {
         ui.add_space(32.0);
         section_title(ui, tr("Found on this computer"), Some(proposals_n), Some(tr("Add one to manage its avatars and packages here.")));
@@ -401,6 +402,11 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // visible). Last in the gallery, so a row arriving later never moves the cards or rows above it (verification's major 6).
     super::unity6_card::job_rows(ui, state);
     super::unity6_card::copy_rows(ui, state);
+    // What comes after the cards is being looked at: cards that arrive now go under it (`elsewhere`).
+    let after = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+    state.found_in_view = after.height() > 1.0 && ui.is_rect_visible(after);
+    let (cols, w) = layout::columns(ui.available_width(), CARD_MIN, GAP);
+    super::elsewhere::late(ui, cx, state, &late, cols, vec2(w, (w * 0.5625).round() + CARD_BODY), elsewhere.len());
 }
 
 /// The person's projects, then those only on their other computers.
@@ -455,7 +461,7 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, projects: &[&Project], else
             picked = Some((p.clone(), act, r));
         }
     }
-    super::elsewhere::cards(ui, cx, state, elsewhere, area, cols, vec2(card_w, card_h), projects.len());
+    super::elsewhere::cards(ui, cx, state, elsewhere, area, cols, vec2(card_w, card_h), projects.len(), 0);
     if let Some(path) = opened {
         state.open(&ctx, path);
     }

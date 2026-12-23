@@ -155,6 +155,8 @@ pub struct State {
     pub(super) selected: Option<PathBuf>,
     /// The projects of the person's other computers.
     pub(super) elsewhere: super::elsewhere::State,
+    /// What the gallery has after the cards (projects found on the computer, trials being made) was in view last frame.
+    pub(super) found_in_view: bool,
     pub(super) panel_serial: u64,
     /// The panel scrolls to its packages, or to Mixer's card, on its next frame (screenshots).
     pub(super) scroll_to_packages: bool,
@@ -441,6 +443,7 @@ impl Default for State {
             cancel: Arc::new(AtomicBool::new(false)),
             selected: None,
             elsewhere: Default::default(),
+            found_in_view: false,
             panel_serial: 0,
             scroll_to_packages: false,
             scroll_to_mixer: false,

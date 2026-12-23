@@ -28,6 +28,7 @@ pub(crate) const SCENES: &[&str] = &[
     "projects-elsewhere-paused",
     "projects-elsewhere-changed",
     "projects-elsewhere-changed-other",
+    "projects-elsewhere-changed-three",
     "projects-elsewhere-package",
     "projects-elsewhere-big",
     "projects-elsewhere-restored",
@@ -37,6 +38,12 @@ pub(crate) const SCENES: &[&str] = &[
     "projects-elsewhere-name",
     "projects-elsewhere-packages",
     "projects-elsewhere-menu",
+    "projects-elsewhere-paused-there",
+    "projects-elsewhere-twin",
+    "projects-elsewhere-keeper",
+    "projects-elsewhere-stuck",
+    "projects-elsewhere-rescued",
+    "projects-elsewhere-late",
 ];
 
 /// The computers of the scenes: how the rows name them, and their names.
@@ -80,6 +87,12 @@ pub(super) fn row(id: &str, device: &str, name: &str) -> Row {
         following: false,
         state: State::Available,
         destination: None,
+        matching: vec![],
+        paused_by: vec![],
+        error_device: None,
+        files: 48_210,
+        required_bytes: Some(8_300_000_000),
+        free_bytes: Some(212 * GB),
         conflict: None,
         conflict_reason: None,
         can_bring_back: false,
@@ -97,6 +110,7 @@ pub(crate) fn rows(name: &str) -> Snapshot {
     let mut festival = Row {
         cover_jpeg: cover([240.0, 150.0, 90.0]),
         bytes: Some(12_400_000_000),
+        required_bytes: Some(13_600_000_000),
         excluded: Exclusions { git: true, user_settings: true, logs: true, node_modules: false },
         ..row("festival", "desk", "Festival outfits") // i18n: not shown (sample data of the screenshot scenes)
     };
@@ -111,9 +125,10 @@ pub(crate) fn rows(name: &str) -> Snapshot {
     let old = Row { hidden: true, modified: discovery::now() - 900 * 3600, ..row("old", "laptop", "Old experiments") }; // i18n: not shown (sample data of the screenshot scenes)
     let mut more = Vec::new();
     let copying = State::Copying { bytes: 5_300_000_000, total: 12_400_000_000 };
-    let failed = |reason, item: Option<&str>| (State::Error(reason), item.map(str::to_string));
+    let failed = |device: &str, reason, item: Option<&str>| (State::Error(reason), item.map(str::to_string), Some(device.to_string()));
     match scene {
         "offline" => festival.online = false,
+        "no-room" => festival.free_bytes = Some(6 * GB),
         "no-size" => festival.bytes = None,
         "copying" | "menu" => festival.state = copying,
         "waiting" => (festival.state, festival.online) = (State::Waiting, false),
@@ -124,7 +139,18 @@ pub(crate) fn rows(name: &str) -> Snapshot {
         "two" => more.push(Row { key: Key { device: "laptop".into(), id: "main".into() }, online: false, ..main.clone() }),
         "updating" => main.state = State::Copying { bytes: 48_000_000, total: 210_000_000 },
         "away" => main.online = false,
-        "paused" => (main.state, main.following) = (State::Stopped, false),
+        "paused" => (main.state, main.following, main.paused_by) = (State::Stopped, false, vec!["this".into()]),
+        "paused-there" => (main.state, main.following, main.paused_by) = (State::Stopped, false, vec!["desk".into()]),
+        "twin" => (main.state, main.following, main.destination, main.matching) = (State::Available, false, None, vec![at(MAIN)]),
+        "changed-three" => {
+            (main.state, main.following, main.conflict) = (State::Conflict, false, Some(at(BESIDE)));
+            more.push(Row { key: Key { device: "laptop".into(), id: "main".into() }, conflict: Some(at("My avatars (conflict) 2")), ..main.clone() });
+        }
+        "stuck" => (main.state, main.following, main.error_device) = (State::Error(Reason::Recovery), false, Some("this".into())),
+        "rescued" => {
+            (main.state, main.following, main.paused_by) = (State::Stopped, false, vec!["this".into()]);
+            (main.recovered, main.retained_files_only) = (Some(at("My avatars (recovered files)")), true);
+        }
         "changed" | "changed-other" => (main.state, main.following, main.conflict) = (State::Conflict, false, Some(at(BESIDE))),
         "package" => {
             (main.state, main.following, main.conflict) = (State::Conflict, false, Some(at(BESIDE)));
@@ -132,11 +158,11 @@ pub(crate) fn rows(name: &str) -> Snapshot {
         }
         "big" => main.state = State::Confirm { revision: [7; 32], removed: 214, replaced: 1_082, files: 3_120 },
         "restored" => (main.state, main.following) = (State::RestoreChoice, false),
-        "beside" => (main.state, main.following) = (State::Error(Reason::SavedBeside), false),
+        "beside" => main.recovery_error = Some(Reason::SavedBeside),
         "kept" => main.can_bring_back = true,
         "brought-back" => (main.can_bring_back, main.recovered) = (true, Some(at("My avatars (brought back)"))),
-        "name" => (main.state, main.item) = failed(Reason::Name, Some("Assets/Outfits/Winter?/Coat: red.mat")),
-        "packages" => (main.state, main.item) = failed(Reason::Restore, Some("com.vrchat.avatars")),
+        "name" => (main.state, main.item, main.error_device) = failed("desk", Reason::Name, Some("Assets/Outfits/Winter?/Coat: red.mat")),
+        "packages" => (main.state, main.item, main.error_device) = failed("this", Reason::Restore, Some("com.vrchat.avatars")),
         _ => {}
     }
     let mut projects = vec![main, festival, cabin, old];
@@ -152,7 +178,9 @@ pub(crate) fn rows(name: &str) -> Snapshot {
             (r.key.id.clone(), who)
         })
         .collect();
-    Snapshot { projects, error: (scene == "game").then_some(Reason::Paused), gallery_generation: 0, holders }
+    let local = projects.iter().filter_map(|r| Some((r.key.id.clone(), r.destination.clone()?))).collect();
+    let keepers = (scene == "keeper").then(|| ("main".to_string(), "desk".to_string())).into_iter().collect();
+    Snapshot { projects, error: (scene == "game").then_some(Reason::Paused), gallery_generation: 0, holders, local, keepers }
 }
 
 /// The page in the scene `name`: this computer's side of it, and what is open.
@@ -160,10 +188,8 @@ pub(in crate::pages::projects) fn stage(page: &mut PageState, name: &str) {
     if !SCENES.contains(&name) {
         return;
     }
-    page.elsewhere.room = Some(Some(if name.ends_with("no-room") { 6 * GB } else { 212 * GB }));
-    page.elsewhere.folder = PathBuf::from(STAND_IN_PROJECTS).join("Unity");
     let scene = name.trim_start_matches("projects-elsewhere").trim_start_matches('-');
-    if matches!(scene, "changed" | "changed-other" | "package") {
+    if matches!(scene, "changed" | "changed-other" | "changed-three" | "package") {
         if let Some(p) = page.scan.projects.get_mut(1) {
             (p.path, p.name) = (at(BESIDE), BESIDE.into());
         }
@@ -173,6 +199,8 @@ pub(in crate::pages::projects) fn stage(page: &mut PageState, name: &str) {
         "only" => page.scan.projects.clear(),
         "" | "menu" => {}
         "hidden" => page.show_hidden = true,
+        // As they stand when they came while what is under the cards was being read.
+        "late" => page.elsewhere.late = ["festival", "cabin"].map(String::from).into(),
         "open" | "offline" | "no-room" | "no-size" | "copying" | "waiting" | "game" | "stopped" | "gone" | "failed" => page.elsewhere.selected = Some("festival".into()),
         "changed-other" => page.selected = Some(at(BESIDE)),
         _ => page.selected = first,

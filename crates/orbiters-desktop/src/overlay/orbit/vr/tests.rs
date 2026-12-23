@@ -1018,6 +1018,60 @@ fn the_main_menu_on_avatars_takes_the_parts_away_and_the_press_that_closes_it_op
     assert_eq!(run_span(&mut b, t0, &[(0, 97_000, 97_120)], 96_000, 97_400), Open::QuickMenu(0));
 }
 
+/// Batch 1235, the ghost: a press on a tile of VRChat's Quick Menu that opens its Main Menu takes ours away on the next turn, before its log says a word; its
+/// log then confirms it, and the short press that closes the Main Menu opens nothing.
+#[test]
+fn a_press_on_a_tile_that_opens_the_main_menu_takes_the_parts_away_at_once() {
+    let t0 = Instant::now();
+    let mut b = fresh(t0);
+    assert_eq!(run(&mut b, t0, &[(0, 100, 230)], 1000), Open::QuickMenu(0));
+    b.vrchat_got_a_click(at(t0, 1000));
+    b.main_menu_pressed();
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true));
+    b.log_silent(true, at(t0, 1600));
+    assert!(b.main_menu(), "its log has had no time to say so");
+    assert!(b.held_still_said(true, at(t0, 1900), false));
+    b.log_silent(true, at(t0, 9000));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true), "said by its log: no silence takes it back");
+    assert_eq!(run_span(&mut b, t0, &[(0, 10_000, 10_120)], 9500, 10_400), Open::Closed, "it closed the Main Menu");
+    assert_eq!(run_span(&mut b, t0, &[(0, 12_000, 12_120)], 11_000, 12_400), Open::QuickMenu(0));
+}
+
+/// It pressed something else after all: VRChat's log, which tells of its Main Menu, says nothing, and the Quick Menu the person opened has its parts again.
+/// Where the log cannot tell, they stay away; with nothing up, a press opens nothing.
+#[test]
+fn a_press_taken_for_the_main_menu_is_taken_back_when_the_log_says_nothing() {
+    let t0 = Instant::now();
+    let mut b = fresh(t0);
+    run(&mut b, t0, &[(1, 100, 230)], 1000);
+    b.main_menu_pressed();
+    b.log_silent(false, at(t0, 8000));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true), "its log cannot tell: away is better than unasked");
+    b.log_silent(true, at(t0, 8000));
+    assert_eq!((b.open(), b.main_menu()), (Open::QuickMenu(1), false));
+    // The menu button pressed meanwhile closed that Quick Menu: nothing comes back.
+    let mut b = fresh(t0);
+    run(&mut b, t0, &[(1, 100, 230)], 1000);
+    b.main_menu_pressed();
+    assert_eq!(run_span(&mut b, t0, &[(1, 1500, 1600)], 1100, 1800), Open::Closed);
+    b.log_silent(true, at(t0, 8000));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, false));
+    let mut b = fresh(t0);
+    b.main_menu_pressed();
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, false), "no Quick Menu, no tile of it");
+}
+
+/// VRChat's log read five times a second: its line's whole second, narrowed by the read before it that did not have it.
+#[test]
+fn a_line_of_the_log_is_no_older_than_the_read_before_it() {
+    let now = Instant::now() + Duration::from_secs(10);
+    assert_eq!(log_line_end(None, None, now), log_second_end(None, now));
+    let after = now - Duration::from_millis(200);
+    let end = log_line_end(None, Some(after), now);
+    assert!(end >= log_second_end(None, now).min(now + Duration::from_secs(1)) && end <= now + Duration::from_secs(1));
+    assert!(end - Duration::from_secs(1) >= after - LOG_KEPT_BACK, "the second it is taken in begins no sooner than that read");
+}
+
 /// VRChat holds the player still for more than its Main Menu (batch 1235: its camera flying, for a quarter of an hour in the owner's logs, and what a
 /// world does): with nothing seen that opens the Main Menu, the Quick Menu's parts stay.
 #[test]

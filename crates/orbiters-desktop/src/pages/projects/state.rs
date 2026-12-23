@@ -1613,6 +1613,10 @@ impl State {
                 }
                 // Measuring is a nicety: a project it fails on shows no size (the folder went away, say).
                 Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::Interrupted) => {}
+                // It went away meanwhile (deleted, a disk taken out: production 58813).
+                Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {
+                    log_info!("project size walk: {e}", e = e) // i18n: not shown (the log)
+                }
                 Err(e) => log_warn!("project size walk: {e}", e = e),
             }
         }

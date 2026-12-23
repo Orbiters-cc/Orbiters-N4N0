@@ -951,3 +951,53 @@ fn change_readonly_then_follow_content() {
     assert!(!copy.join("Assets/scene").metadata().unwrap().permissions().readonly());
     assert!(t.pair(1).issue.is_none());
 }
+
+#[test]
+fn stale_plan_removes_only_the_empty_retention_folder() {
+    let t = two(|_| ());
+    let folder = &t.n[0].b.local[&t.id];
+    let stage = journal::private_dir(&t.root).unwrap();
+    fixture(&stage);
+    set(&stage, "edit");
+    let before = scan::read(&t.src, None, &|| false).unwrap();
+    let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
+    let diff = journal::Difference::between(&before, &after);
+    let part = Partial { uuid: scan::volume(&stage), base: None, revision: digest(&after), folder: owned::id_of(&stage).unwrap(), path: stage.clone() };
+    fs::remove_file(t.src.join("Assets/scene")).unwrap();
+    assert!(journal::Job::update(key(&t, 1), folder, &part, &before, &after, &diff).is_err());
+    let private: Vec<_> = fs::read_dir(&t.root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".orbiters-")).collect();
+    assert_eq!(private.len(), 1);
+    assert_eq!(scene(&stage), "edit");
+}
+
+#[test]
+fn deferred_replay_after_play_without_a_verification_lease() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    let mut t = two(|_| ());
+    let copy = t.get();
+    set(&t.src, "new");
+    t.n[0].round().unwrap();
+    journal::KILL.set(1);
+    let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.n[1].round()));
+    assert!(killed.is_err());
+    let d = &t.n[1];
+    d.ex.stop();
+    let mut h = host(t.root.join("b"), d.list.clone(), Default::default());
+    let playing = Arc::new(AtomicBool::new(true));
+    let game = playing.clone();
+    h.playing = Arc::new(move || game.load(SeqCst));
+    d.ex.turn(&d.bg, vec![], None, || h);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !d.ex.snapshot().is_some_and(|s| s.error == Some(Reason::Paused)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let paused = !copy.join("Assets/scene").exists();
+    playing.store(false, SeqCst);
+    d.ex.command(Command::Stop(key(&t, 0)));
+    while Instant::now() < deadline && d.sv.store.load().unwrap().journal.is_some() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    d.ex.stop();
+    assert!(paused);
+    assert_eq!(scene(&copy), "new");
+}

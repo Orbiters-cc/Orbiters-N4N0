@@ -145,6 +145,31 @@ impl Job {
             revision: folder.card.revision,
             portable: BTreeMap::new(),
         };
+        let moves = Self::plan_moves(dest, part, cache, entries, diff, &mut old).inspect_err(|_| old.discard_unused())?;
+        Ok(Self {
+            key,
+            dest: dest.clone(),
+            uuid: part.uuid.clone(),
+            stage: part.path.clone(),
+            revision: part.revision,
+            conflict: false,
+            restore_copy: false,
+            old: Some(old),
+            root: folder.identity,
+            staged: part.folder,
+            moves,
+            files_only: false,
+            version: None,
+            changes: None,
+            rollback: false,
+            package_conflict: None,
+        })
+    }
+
+    // Planning can fail if a local file disappears before the lock.
+    // No files have left the project yet. Only this plan's generated
+    // manifests and empty directory slots can be discarded.
+    fn plan_moves(dest: &Path, part: &Partial, cache: &[scan::Source], entries: &[Entry], diff: &Difference, old: &mut Backup) -> Result<Vec<Move>> {
         let mut moves = Vec::new();
         // Empty directories get individual slots, separate from the retained files.
         // Children leave before their parents. New parents arrive before children.
@@ -244,24 +269,7 @@ impl Job {
         moves.extend(removed.into_values().rev());
         moves.extend(tail);
         sync_dir(&old.path)?;
-        Ok(Self {
-            key,
-            dest: dest.clone(),
-            uuid: part.uuid.clone(),
-            stage: part.path.clone(),
-            revision: part.revision,
-            conflict: false,
-            restore_copy: false,
-            old: Some(old),
-            root: folder.identity,
-            staged: part.folder,
-            moves,
-            files_only: false,
-            version: None,
-            changes: None,
-            rollback: false,
-            package_conflict: None,
-        })
+        Ok(moves)
     }
 
     pub fn use_local(&mut self, portable: &Path, local: PathBuf, hash: Id) -> Result<()> {
@@ -337,9 +345,7 @@ impl Job {
 
     pub fn discard_unused(&self) {
         if let Some(old) = &self.old {
-            if old.empty_except_generated(&old.path) {
-                let _ = discard(&old.path, old.identity);
-            }
+            old.discard_unused();
         }
     }
 
@@ -603,6 +609,12 @@ impl Job {
 }
 
 impl Backup {
+    fn discard_unused(&self) {
+        if self.empty_except_generated(&self.path) {
+            let _ = discard(&self.path, self.identity);
+        }
+    }
+
     // Refuse to discard even an unrecognized file in a retained tree. The
     // portable manifest variants are the only files made before any moves.
     fn empty_except_generated(&self, dir: &Path) -> bool {

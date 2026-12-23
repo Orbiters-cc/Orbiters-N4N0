@@ -604,6 +604,9 @@ fn run(seed: u64, n: usize, serial: bool, hard: bool) -> std::result::Result<Str
                     .count()
             })
             .sum();
+    if leftover != 0 {
+        bad.push("untracked staging or retention folder".into());
+    }
     let line = format!("edits {token} kills {kills} conflict {conflicts} projects {copies} leftover folders {leftover}");
     let state = w.state();
     let log = w.log.join("\n");
@@ -655,5 +658,9 @@ fn random() {
     });
     let failed = failed.load(SeqCst);
     assert_eq!(failed, 0);
-    println!("rounds {count} failed {failed} devices {dev} serial {serial} hard {hard}");
+    if dev == 0 {
+        println!("rounds {count} failed {failed} devices 2-4 alternating serial and concurrent hard {hard}");
+    } else {
+        println!("rounds {count} failed {failed} devices {dev} serial {serial} hard {hard}");
+    }
 }

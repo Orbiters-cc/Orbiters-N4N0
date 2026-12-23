@@ -807,12 +807,18 @@ impl Service {
         }
         Ok(())
     }
+    fn replay(&self, b: &mut Book) -> Result<()> {
+        self.store.save(b)?;
+        let _ = self.store.recover_pending();
+        *b = self.store.load()?;
+        *self.published.locked() = b.clone();
+        Ok(())
+    }
+
     pub(crate) fn round(&self, ex: &Exchange, b: &mut Book, scan: bool) -> Result<()> {
         scan::sample(self.worker.locked().is_some());
         if b.journal.is_some() || !b.pending.is_empty() {
-            self.store.save(b)?;
-            let _ = self.store.recover_pending();
-            *b = self.store.load()?;
+            self.replay(b)?;
         }
         let pending: Vec<_> = b
             .pairs
@@ -979,6 +985,12 @@ impl Service {
                 }
                 self.show(&b, error);
             } else {
+                // A worker can already own worker.lock when deferred startup
+                // recovery wakes. Local replay needs no verification lease.
+                if (b.journal.is_some() || !b.pending.is_empty()) && !(self.host.playing)() {
+                    scan::sample(true);
+                    self.replay(&mut b)?;
+                }
                 self.show(&b, Some(Reason::Paused))
             }
             if self.commands.locked().is_empty() || !self.active() || b.journal.is_some() {

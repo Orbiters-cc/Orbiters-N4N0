@@ -152,6 +152,22 @@ pub struct Refusal {
     pub body: Box<Value>,
 }
 
+/// Whether a refusal is Orbiters' own: each of its 403s says why, in words or a code. One with neither is something in front
+/// of it (a network's filter), which passes with the network (production 12-18..12-21: five from one person whose
+/// connection to Orbiters was cut in other ways the same days).
+fn of_orbiters(r: &Refusal) -> bool {
+    r.status != 403 || !r.message.trim().is_empty() || r.code.as_deref().is_some_and(|code| !code.trim().is_empty())
+}
+
+#[test]
+fn a_403_that_says_nothing_is_not_orbiters() {
+    let refusal = |status, code: Option<&str>, message: &str| Refusal { status, code: code.map(str::to_string), message: message.into(), ..Default::default() };
+    assert!(!of_orbiters(&refusal(403, None, " ")));
+    for own in [refusal(403, Some("not_linked"), ""), refusal(403, None, "Access denied"), refusal(400, None, ""), refusal(500, None, "")] {
+        assert!(of_orbiters(&own), "{own:?}");
+    }
+}
+
 impl Refusal {
     fn is(&self, status: u16, code: &str) -> bool {
         self.status == status && self.code.as_deref() == Some(code)
@@ -849,7 +865,7 @@ impl super::Controller {
             Err(r) => {
                 // Tried again after a pause doubling at each failure in a row; said once per run of failures.
                 rt.report_failures = failures.saturating_add(1);
-                if MESSAGES_REPORT.warns_status(r.status) {
+                if MESSAGES_REPORT.warns_status(if of_orbiters(&r) { r.status } else { 0 }) {
                     orbiters_core::log_warn!("messages: the report did not go through ({status}); trying again with longer pauses", status = r.status); // i18n: not shown (the log)
                 } else if rt.report_failures == 1 {
                     orbiters_core::log_info!("messages: the report did not go through ({status}); trying again with longer pauses", status = r.status); // i18n: not shown (the log)

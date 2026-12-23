@@ -242,7 +242,12 @@ impl orbiters_reconstruct::tree_tune::Keep for PartialFile {
         let digest = Sha256::digest(&out[40..]);
         out[8..40].copy_from_slice(&digest);
         if let Err(e) = orbiters_core::write_atomic(&self.path, &out) {
-            log_warn!("could not keep how far the upload preparation got: {e}", e = e);
+            if self.path.parent().is_some_and(|dir| !dir.is_dir()) {
+                // Its recording was deleted or moved meanwhile (production 12-18): nothing to keep it for.
+                log_info!("the recording being prepared is gone: {e}", e = e); // i18n: not shown (the log)
+            } else {
+                log_warn!("could not keep how far the upload preparation got: {e}", e = e);
+            }
         }
     }
 }
@@ -505,7 +510,13 @@ pub fn forget(dir: &Path) {
     }
 }
 
-/// Stops the running preparation (a capture or a reconstruction needs the GPU); its session waits first in line.
+/// Whether a system's code says the disk had no room.
+fn no_room(code: i32) -> bool {
+    if cfg!(windows) { matches!(code, 112 | 39) } else { code == 28 }
+}
+
+/// Stops the running preparation (a capture or a reconstruction needs the GPU, or the app quits); its session waits first in
+/// line.
 pub fn pause() {
     let running = background(|b| {
         let r = b.running.as_ref()?;
@@ -606,7 +617,7 @@ pub fn start_next(integrated: bool, on_log: impl Fn(String) + Send + 'static, on
     if let Err(e) = fail_point(2) {
         return Err(abandon(e, &child, &done));
     }
-    let (child_w, done_w) = (child.clone(), done.clone());
+    let (child_w, done_w, prepared) = (child.clone(), done.clone(), dir.clone());
     let waiter = std::thread::Builder::new().name("upload-prep".into()).spawn(move || {
         let (child, done) = (child_w, done_w);
         // Polled rather than waited on: pause and claim kill it through the same handle.
@@ -622,7 +633,17 @@ pub fn start_next(integrated: bool, on_log: impl Fn(String) + Send + 'static, on
             // The log reader may still be draining the final line. Never wait for a stuck reader.
             let (stage, code) = cause.recv_timeout(Duration::from_secs(1)).unwrap_or((Stage::Unknown, None));
             let exit = status.and_then(|s| s.code()).unwrap_or(-1);
-            log_warn!("background upload preparation: {stage}, OS {code}, exit {exit}", stage = stage.name(), code = code.unwrap_or(0), exit = exit);
+            let full = code.is_some_and(no_room);
+            if full {
+                orbiters_core::disk::found_full();
+            }
+            // A recording deleted or moved while it was prepared is no failure (production 12-18 and 12-20: "read, OS 3"),
+            // and a full disk was reported by the preparation itself.
+            if full || !prepared.is_dir() {
+                log_info!("background upload preparation: {stage}, OS {code}, exit {exit}", stage = stage.name(), code = code.unwrap_or(0), exit = exit); // i18n: not shown (the log)
+            } else {
+                log_warn!("background upload preparation: {stage}, OS {code}, exit {exit}", stage = stage.name(), code = code.unwrap_or(0), exit = exit);
+            }
         }
         background(|b| b.running = None);
         let (flag, wake) = &*done;

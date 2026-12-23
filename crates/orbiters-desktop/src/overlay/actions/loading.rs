@@ -10,6 +10,15 @@ fn is_transient_ipc_error(e: &Unavailable) -> bool {
     matches!(e, Unavailable::Input(_, IPC_ERROR))
 }
 
+/// Whether a reading lost at `now` follows another within [`LOST_AGAIN`]: SteamVR loses one as it starts or changes its
+/// bindings, and the actions are taken again a second later (production 12-18: one, 0.8 s after SteamVR started).
+fn lost_again(last: &mut Option<Instant>, now: Instant) -> bool {
+    last.replace(now).is_some_and(|before| now.saturating_duration_since(before) < LOST_AGAIN)
+}
+
+/// Two readings lost within this are a failure that lasts.
+const LOST_AGAIN: Duration = Duration::from_secs(60);
+
 impl Actions {
     pub(super) fn keys(&self) -> sampler::Handles {
         sampler::Handles {
@@ -168,7 +177,12 @@ impl Actions {
     }
 
     pub(super) fn lost(&mut self, e: Unavailable) -> bool {
-        log_warn!("SteamVR action update failed: {e}", e = e);
+        static LOST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+        if lost_again(&mut LOST.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Instant::now()) {
+            log_warn!("SteamVR action update failed again: {e}", e = e); // i18n: not shown (diagnostics)
+        } else {
+            log_info!("SteamVR action update failed: {e}", e = e); // i18n: not shown (diagnostics)
+        }
         *self = Self { manifest_set: self.manifest_set, failed: Some(e), retry_at: Some(Instant::now() + Duration::from_secs(1)), reset_buttons: true, ..Self::default() };
         false
     }
@@ -178,6 +192,14 @@ impl Actions {
 mod tests {
     use super::*;
     use orbiters_core::app_log::Plain;
+
+    #[test]
+    fn one_reading_lost_is_not_a_failure_and_a_second_soon_after_is() {
+        let (mut last, start) = (None, Instant::now());
+        assert!(!lost_again(&mut last, start));
+        assert!(!lost_again(&mut last, start + Duration::from_secs(600)), "ten minutes later");
+        assert!(lost_again(&mut last, start + Duration::from_secs(603)));
+    }
 
     #[test]
     fn every_lookup_can_fail_without_losing_independent_controls() {

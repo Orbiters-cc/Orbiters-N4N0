@@ -1,0 +1,4 @@
+{
+  "Orbiters - N4N0 could not save everything: {disk} is full or nearly full. Free some space on it.": "O Orbiters - N4N0 não conseguiu salvar tudo: {disk} está cheio ou quase cheio. Libere espaço nele.",
+  "Version {version} could not be downloaded: it needs {need} free on {disk}, and {free} is left. Free some space, then check for updates again.": "Não foi possível baixar a versão {version}: ela precisa de {need} livres em {disk}, e restam {free}. Libere espaço e procure atualizações de novo."
+}

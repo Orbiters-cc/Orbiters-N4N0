@@ -224,8 +224,10 @@ impl Stuck {
             if stuck(watch.blocked.load(Ordering::Relaxed), silent) {
                 // Said where the overlay's other lines are, and written before the end (batch 1205: `exit` dropped the line, and the
                 // only mark left of Enzo's crash was the service's "ended (exit code 1)").
-                let line = stuck_line(silent, step_now());
-                log_warn!("ending the overlay: {line}", line = line);
+                let step = step_now();
+                let line = stuck_line(silent, step);
+                // (The step and the time by themselves: a line made while running is hidden in the log and the reports.)
+                log_warn!("ending the overlay: its loop stood still {ms} ms in \"{step}\"", ms = silent.as_millis(), step = orbiters_core::app_log::Word(step)); // i18n: not shown (a log's line)
                 crate::overlay::vr_log::append("vr-test.log", Some(crate::overlay::vr_log::ROTATE_AT), format!("{} {line}
 ", orbiters_core::now_utc_iso()));
                 crate::overlay::vr_log::flush_queued(Duration::from_millis(500));

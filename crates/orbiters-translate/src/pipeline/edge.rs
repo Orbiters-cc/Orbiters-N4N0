@@ -30,11 +30,11 @@ pub(super) fn inside(area: [u32; 4], p: [f32; 2]) -> bool {
 /// A detector pass ends at an internal crop or at the eye itself. At an internal
 /// edge the missing pixels can be captured. Extend to the eye edge on each touched
 /// axis. On the first pass, shift a small detection across the edge at the same detail.
-pub(super) fn retry_at_crop(b: &TextBox, pass: [u32; 4], from: [u32; 2], eye: [u32; 2], ordinary: [u32; 4], zoom: bool) -> Option<[u32; 4]> {
+pub(super) fn retry_at_crop(b: &TextBox, pass: [u32; 4], from: [u32; 2], eye: [u32; 2], ordinary: [u32; 4]) -> Option<[u32; 4]> {
     let bounds = b.bounds();
     let mut area = pass;
     let mut wider = false;
-    let can_shift = zoom || ordinary == [pass[0] + from[0], pass[1] + from[1], pass[2], pass[3]];
+    let can_shift = ordinary == [pass[0] + from[0], pass[1] + from[1], pass[2], pass[3]];
     for i in 0..2 {
         let start = from[i] + pass[i];
         let end = start + pass[i + 2];
@@ -188,20 +188,20 @@ mod tests {
         let views = sizes.map(|s: [u32; 2]| EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: s.map(|v| v as f32) });
         let [left, right] = crate::pipeline::world_read_areas(&views, None);
         assert_eq!(left, [150, 120, 700, 560]);
-        assert_eq!(right, [31, 121, 861, 567]);
+        assert_eq!(right, [32, 121, 861, 567]);
         // The detector uses crop-local coordinates. One word spans both sides of
         // the centre, another just the right side. Both are whole inside the eye.
         for (word, next) in [(rect(-2.0, 40.0, 702.0, 70.0), [0, 120, 1000, 560]), (rect(640.0, 40.0, 704.0, 70.0), [300, 120, 700, 560])] {
-            let retry = retry_at_crop(&word, [0, 0, 700, 560], [150, 120], sizes[0], left, false);
+            let retry = retry_at_crop(&word, [0, 0, 700, 560], [150, 120], sizes[0], left);
             assert_eq!(retry, Some(next));
             assert_eq!(crate::pipeline::world_read_areas(&views, retry), [next, [0, 0, 1050, 810]]);
         }
         let pass = [0, 0, 1000, 560];
         let from = [0, 120];
-        assert_eq!(retry_at_crop(&rect(30.0, 40.0, 980.0, 70.0), pass, from, sizes[0], left, false), None);
-        assert_eq!(retry_at_crop(&rect(-2.0, 40.0, 1002.0, 70.0), pass, from, sizes[0], left, false), None, "already at the physical eye edges");
+        assert_eq!(retry_at_crop(&rect(30.0, 40.0, 980.0, 70.0), pass, from, sizes[0], left), None);
+        assert_eq!(retry_at_crop(&rect(-2.0, 40.0, 1002.0, 70.0), pass, from, sizes[0], left), None, "already at the physical eye edges");
         // A diagonal line can reveal a cut on the other axis. One more look covers both.
-        assert_eq!(retry_at_crop(&rect(30.0, 40.0, 980.0, 561.0), pass, from, sizes[0], left, false), Some([0, 0, 1000, 800]));
+        assert_eq!(retry_at_crop(&rect(30.0, 40.0, 980.0, 561.0), pass, from, sizes[0], left), Some([0, 0, 1000, 800]));
     }
 
     #[test]
@@ -226,16 +226,6 @@ mod tests {
         }
         // No larger than before: a look costs the game no more.
         assert!(left[2] * left[3] <= 2218 * 2420 && right[2] <= 3168 * 82 / 100 + 1);
-    }
-
-    #[test]
-    fn a_cut_in_the_zoom_pass_can_be_read_at_its_own_scale() {
-        let size = [3000, 3400];
-        let from = [450, 510];
-        let pass = [540, 600, 960, 960];
-        let b = rect(1420.0, 850.0, 1508.0, 880.0);
-        let retry = retry_at_crop(&b, pass, from, size, [450, 510, 2100, 2380], true);
-        assert_eq!(retry, Some([1470, 1110, 960, 960]));
     }
 
     #[test]

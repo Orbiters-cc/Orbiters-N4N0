@@ -12,10 +12,12 @@ mod edge;
 mod retry;
 mod source;
 mod strokes;
+mod tiles;
 pub use strokes::SourceStrokes;
 pub use edge::whole_source;
 pub(crate) use retry::CropRetries;
 pub use retry::CropRequest;
+pub use tiles::{Part, Tiles};
 
 /// Usually read a part 70% of the left eye wide and high, in the middle of what both eyes see, with extra disparity room in the right.
 /// A crop-boundary retry replaces that pass and takes the right eye whole for stereo placement.
@@ -46,6 +48,14 @@ pub fn world_read_areas(views: &[EyeView; 2], retry: Option<[u32; 4]>) -> [[u32;
     let part = |x: f32, wide: f32, k: usize| [x.round() as u32, sizes[k][1] * 15 / 100, wide.round() as u32, sizes[k][1] * 70 / 100];
     [part(x, wide, 0), part(near, shifted + 0.7 * right - near, 1)]
 }
+
+/// Whether `area` is a part of the ordinary one, read at its own scale ([`Tiles`]).
+fn closer(area: [u32; 4], ordinary: [u32; 4]) -> bool {
+    area != ordinary && edge::intersect(area, ordinary) == area
+}
+
+/// The letters a pass over `area` can find: smaller ones, made as much smaller as that part is, are lost to the detector.
+const FINDABLE_PX: f32 = 7.0;
 
 /// One of our own overlays as it was when the pictures were taken: what to mask out of them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -229,6 +239,8 @@ pub struct Timings {
     pub focused_row: Option<u64>,
     /// Whole-eye coordinates to capture and read on the next look when a software crop cut a line.
     pub retry_area: Option<[u32; 4]>,
+    /// Lines found in the part read that are not followed yet ([`Tiles::read`]).
+    pub unread: Vec<TextBox>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -331,7 +343,9 @@ impl Engine {
 
     /// The world reader can recapture outside a detector pass on its next scheduled look.
     pub fn read_world(&mut self, look: &Look) -> anyhow::Result<(ReadLines, Timings)> {
-        let (mut read, mut timings) = self.read_look(look, Some((look.pair.views[0].size.map(|v| v as u32), world_read_areas(&look.pair.views, None)[0])))?;
+        // A line cut by the edge of a closer part is whole in the ordinary one: nothing is captured anew for it.
+        let ordinary = world_read_areas(&look.pair.views, None)[0];
+        let (mut read, mut timings) = self.read_look(look, Some((look.pair.views[0].size.map(|v| v as u32), ordinary, !closer(look.area, ordinary))))?;
         let start = Instant::now();
         let placed = placements(look, &read.complete, &mut read.clipped, &mut read.crop_requests);
         if let Some(record) = self.record_stereo.as_mut() {
@@ -451,7 +465,7 @@ impl Engine {
         Ok(())
     }
 
-    fn read_look(&mut self, look: &Look, whole: Option<([u32; 2], [u32; 4])>) -> anyhow::Result<(ReadLines, Timings)> {
+    fn read_look(&mut self, look: &Look, whole: Option<([u32; 2], [u32; 4], bool)>) -> anyhow::Result<(ReadLines, Timings)> {
         let from = look.pair.from[0];
         // In the picture's own pixels (it may be a part of the eye).
         let hidden: Vec<Polygon> = look
@@ -469,7 +483,7 @@ impl Engine {
         self.read_passes(left, from, None, area, zoom, hidden)
     }
 
-    fn read_passes(&mut self, left: Rgba, from: [u32; 2], whole: Option<([u32; 2], [u32; 4])>, area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
+    fn read_passes(&mut self, left: Rgba, from: [u32; 2], whole: Option<([u32; 2], [u32; 4], bool)>, area: [u32; 4], zoom: Option<[u32; 4]>, hidden: &[Polygon]) -> anyhow::Result<(ReadLines, Timings)> {
         let mut timings = Timings::default();
         let captured = [from[0], from[1], left.width, left.height];
         let local = |r| {
@@ -507,10 +521,10 @@ impl Engine {
             }
             _ => None,
         };
-        let known: Vec<_> = boxes.iter().map(|b| b.bounds()).collect();
+        let known: Vec<_> = boxes.iter().map(|b| (b.bounds(), b.length())).collect();
         let mut clipped = Vec::new();
         let mut crop_requests = Vec::new();
-        let mut complete = |b: &TextBox, pass, zoom| {
+        let mut complete = |b: &TextBox, pass, zoom: bool| {
             // Only its middle identifies our own overlay. The detector pads a word's
             // corners, which can run into a neighbouring overlay that was blanked.
             if hidden.iter().any(|h| h.contains(b.centre())) { return false; }
@@ -518,7 +532,7 @@ impl Engine {
                 clipped.push(b.clone());
                 return false;
             }
-            if let Some(area) = whole.and_then(|(size, ordinary)| edge::retry_at_crop(b, pass, from, size, ordinary, zoom)).filter(|_| !zoom) {
+            if let Some(area) = whole.filter(|w| !zoom && w.2).and_then(|(size, ordinary, _)| edge::retry_at_crop(b, pass, from, size, ordinary)) {
                 crop_requests.push(CropRequest::new(b, from, area));
                 clipped.push(b.clone());
                 false
@@ -529,11 +543,20 @@ impl Engine {
         };
         boxes.retain(|b| complete(b, area, false));
         if let Some((z, near)) = near {
-            // Lines the main pass found already are kept from it; what only the closer look found is added.
-            boxes.extend(near.into_iter().filter(|b| {
+            for b in near {
                 let c = b.centre();
-                !known.iter().any(|k| c[0] >= k[0] && c[0] <= k[2] && c[1] >= k[1] && c[1] <= k[3]) && complete(b, z, true)
-            }));
+                let mut found_far = false;
+                let longer = known.iter().any(|k| {
+                    let there = c[0] >= k.0[0] && c[0] <= k.0[2] && c[1] >= k.0[1] && c[1] <= k.0[3];
+                    found_far |= there;
+                    there && k.1 > 1.1 * b.length()
+                });
+                if longer || !complete(&b, z, true) { continue; }
+                // The same line at its own scale is read better, and the far pass may have found only a piece of it.
+                let own = b.bounds();
+                boxes.retain(|k| { let c = k.centre(); !(c[0] >= own[0] && c[0] <= own[2] && c[1] >= own[1] && c[1] <= own[3] && k.vertical == b.vertical && k.length() <= 1.1 * b.length()) });
+                boxes.push(b);
+            }
             timings.zoomed = true;
         }
         timings.detect = t.elapsed().as_secs_f32() * 1000.0;
@@ -723,11 +746,12 @@ pub(crate) fn place_lines(look: &Look, lines: &[Line], clipped: &mut Vec<TextBox
 
 fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, requests: &mut Vec<CropRequest>) -> Vec<(&'a Line, Placed)> {
     let area = edge::intersect(look.area, edge::capture(&look.pair, 0));
+    let ordinary = world_read_areas(&look.pair.views, None)[0];
     let lines: Vec<_> = lines.iter().filter(|l| {
         let whole = l.boxed.corners.iter().all(|&p| edge::inside(area, p));
         if !whole {
             clipped.push(l.boxed.clone());
-            if let Some(next) = edge::retry_at_crop(&l.boxed, area, [0; 2], look.pair.views[0].size.map(|v| v as u32), world_read_areas(&look.pair.views, None)[0], false) {
+            if let Some(next) = (!closer(look.area, ordinary)).then(|| edge::retry_at_crop(&l.boxed, area, [0; 2], look.pair.views[0].size.map(|v| v as u32), ordinary)).flatten() {
                 requests.push(CropRequest::new(&l.boxed, [0; 2], next));
             }
         }
@@ -1033,6 +1057,12 @@ pub fn seen(look: &Look, track: &Track, clipped: &[TextBox]) -> Seen {
             if clipped.iter().any(|b| overlaps(b.bounds())) { return partial; }
         }
         if !whole { return partial; }
+    }
+    // Too small for this look to find: that it did not says nothing. (A settled line under its label is told by its surroundings.)
+    if let (true, false, Some([_, high])) = (track.world_source, track.settled(), projected_size(track.placed.corners(), view)) {
+        let smaller = |part: [u32; 4]| part[2].max(part[3]) as f32 / 960.0;
+        let close = look.zoom.is_some_and(|z| edge::inside(z, c));
+        if !close && high / crate::runs::RUN_HEIGHT < FINDABLE_PX * smaller(a) { return Seen::Edge; }
     }
     for s in look.shown {
         if let Some(outline) = s.outline(view) {

@@ -641,12 +641,21 @@ impl Core {
         }
         let needed = |s: &str| language::needs_translating(s, &self.reader.target, &self.reader.reads);
         self.tracker.world_reads = world.is_some();
+        // What a closer look may read better: not what the reader surely understands, nor a stray letter.
+        let mut unread: Vec<_> = if world.is_some() {
+            lines.iter().filter(|l| l.text.chars().filter(|c| c.is_alphanumeric()).count() > 1 && (l.confidence < 0.85 || needed(&l.text))).map(|l| l.boxed.clone()).collect()
+        } else { Vec::new() };
         let mut sightings = if let Some(verified) = world {
             crate::addresses::exclude_fragments(&mut self.address_rows, now, look, &lines, verified)
         } else {
             let lines: Vec<_> = lines.into_iter().filter(|l| needed(&l.text)).collect();
             pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests)
         };
+        if self.tracker.world_reads {
+            // The rows known: those of this look, and those followed (a label must not cover the next row, whichever look found it).
+            let known: Vec<_> = sightings.iter().map(|s| s.placed).chain(self.tracker.tracks.iter().filter(|t| t.world_source).map(|t| t.placed)).collect();
+            for s in &mut sightings { crate::rows::in_room(&mut s.placed, &mut s.letter_body, known.iter()); }
+        }
         if timings.crop_retry {
             let uncovered: Vec<_> = timings.verified_rows.iter().copied().chain(timings.focused_row).filter_map(|id| self.tracker.get(id)).collect();
             // A line whole in the part an ordinary look reads is as good here: this look replaced one. Left out before
@@ -713,6 +722,10 @@ impl Core {
                 }
             }
         }
+        let followed_now: Vec<_> = self.tracker.tracks.iter().filter(|t| t.world_source && t.settled())
+            .filter_map(|t| { let c = t.placed.corners().map(|p| look.pair.views[0].project(p)); let [Some(a), Some(b), Some(c), Some(d)] = c else { return None }; Some(crate::ocr::Polygon(vec![a, b, c, d])) }).collect();
+        unread.retain(|b| !followed_now.iter().any(|t| t.contains(b.centre())));
+        timings.unread = unread;
         for id in &inconclusive {
             if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == *id) {
                 t.found_empty(now,geometry::origin(&look.pair.views[0].eye));

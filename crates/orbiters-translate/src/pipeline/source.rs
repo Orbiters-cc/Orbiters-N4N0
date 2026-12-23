@@ -374,12 +374,16 @@ pub(super) fn masked_row(b: &TextBox, hidden: &[crate::ocr::Polygon]) -> bool {
     hidden.iter().any(|h| overlaps(&ribbon, &h.0))
 }
 
+/// How much of the letters' height a neighbour's label may lie over, above or below.
+const GRAZE: f32 = 0.15;
+
 /// A mask can split a word even when its centre is beyond the cover.
 fn touches_cover(look: &Look, eye: usize, b: &TextBox) -> bool {
     let pad = (0.4 * b.thickness() / b.length().max(1.0)).min(0.5);
     // The letters' own band of the run's box: the row above can be translated already, and its label then reaches into the room
     // round these letters (batch 1235: such rows were never read again).
-    let edge = 0.5 * (1.0 - 1.0 / crate::runs::RUN_HEIGHT);
+    // A label that only grazes them, by less than a sixth of their height, hides nothing the reader needs.
+    let edge = 0.5 * (1.0 - 1.0 / crate::runs::RUN_HEIGHT) + GRAZE / crate::runs::RUN_HEIGHT;
     let run = [[-pad, edge], [1.0 + pad, edge], [1.0 + pad, 1.0 - edge], [-pad, 1.0 - edge]].map(|p| in_box(b, p));
     look.shown.iter().filter_map(|s| s.outline(&look.pair.views[eye])).any(|cover| overlaps(&run, &cover.0))
 }
@@ -499,9 +503,10 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
     let pair = &look.pair;
     let mut accepted = Vec::new();
     let mut candidates = Vec::new();
+    let rows: Vec<_> = placed.iter().map(|(l, _)| l.boxed.clone()).collect();
     for (line, placed) in placed {
         // Why a line is given up before the other eye is read (a lab's count).
-        let mut lost = |engine: &mut Engine, why| if let Some(record) = engine.record_stereo.as_mut() {
+        let lost = |engine: &mut Engine, why| if let Some(record) = engine.record_stereo.as_mut() {
             record.push((line.boxed.bounds(), line.text.clone(), line.confidence, String::new(), 0.0, why));
         };
         if touches_cover(look, 0, &line.boxed) { lost(engine, "beside a cover"); continue; }
@@ -585,6 +590,7 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
                 let colours = super::colours(pair, &line.boxed);
                 let mut body=None;
                 let cover = measure_ink(pair, &line.boxed, colours, false, &line.text, &mut body);
+                let cover = crate::rows::in_picture(cover, &line.boxed, &rows, &mut body);
                 if continuing_ink(pair.pictures[0], pair.from[0], &cover, colours) {
                     if let Some(other_cover) = other_eye(pair, &cover, placed) {
                         if continuing_ink(pair.pictures[1], pair.from[1], &other_cover, colours) { outcome("continuing ink"); continue; }
@@ -703,7 +709,7 @@ mod tests {
                 let look = Look { pair:Pair {pictures:[photo;2],views:[eye;2],from:[[0,0];2]},area:[0,0,photo.width,photo.height],zoom:None,shown:&[] };
                 let placed = Placed {pose:crate::motion::moved_by([0.,0.,-2.]),width:1.,height:0.2,distance:2.,measured:true};
                 let cover = ink_box(&look.pair,&area[0],super::super::colours(&look.pair,&area[0]));
-                let word = whole_word(&mut engine.main,&look,&raw,&raw,&placed,&cover).unwrap();
+                let word = whole_word(&mut engine.main,&look,&raw,&raw,&crate::spelling::Spelling::new(&raw.letters()),&placed,&cover).map(|w| (w.0.text(),w.1)).unwrap();
                 println!("{frame} margin {pad} raw {:?} {:.3} world {word:?}",raw.text,raw.confidence);
                 if word.0.trim() != if frame.starts_with("h10-") { "Il y a" } else { "Twilight" } { missed.push((frame,pad,word)); }
                 total += 1;

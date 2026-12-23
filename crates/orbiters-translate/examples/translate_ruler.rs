@@ -126,7 +126,7 @@ fn main() -> anyhow::Result<()> {
         let mut e = engine.take().unwrap();
         e.record_stereo = Some(Vec::new());
         let mut core = Core::new(Some(e), Box::new(Marks), Reader { target: target.clone(), reads: vec![] });
-        let mut plan = Plan::default();
+        let (mut tiles, mut retry) = (pipeline::Tiles::default(), None);
         let mut scene: Option<Scene> = None;
         let (mut now, mut spent) = (0.0f64, Vec::new());
         for k in 0..looks {
@@ -138,16 +138,16 @@ fn main() -> anyhow::Result<()> {
             let gaze: (V3, V3) = (geometry::origin(&head), geometry::scale(geometry::axis(&head, 2), -1.0));
             let shown: Vec<Shown> = scene.iter().flat_map(|s| &s.quads).map(|q| Shown { pose: q.pose, width: q.width, height: q.height, track: Some(q.track) }).collect();
             // Each eye captured only where the overlay captures it.
-            let areas = pipeline::world_read_areas(&views, plan.retry);
+            let areas = pipeline::world_read_areas(&views, retry);
             let part = [0, 1].map(|k| crop(&eyes[k], areas[k]));
-            let (area, zoom) = plan.next(&views, gaze);
+            let pipeline::Part { area, zoom } = if retry.is_some() { pipeline::Part { area: areas[0], zoom: None } } else { tiles.next(&views[0], areas[0], gaze.1, false) };
             let look = Look { pair: Pair { pictures: [part[0].view(), part[1].view()], from: areas.map(|a| [a[0], a[1]]), views }, area, shown: &shown, zoom };
             let mut engine = core.engine.take().unwrap();
             let exposed = pipeline::exposed_spellings(&core.tracker, &look, &[]);
             let began = std::time::Instant::now();
             let (read, mut timings) = engine.read_known_rows(&look, &[], None, &exposed)?;
             let ms = began.elapsed().as_secs_f32() * 1000.0;
-            timings.crop_retry = plan.retry.is_some();
+            timings.crop_retry = retry.is_some();
             for l in &mut labels {
                 l.found |= read.complete.iter().any(|r| l.at.is_some() && l.near(r.boxed.centre()) || l.is(&r.text, r.boxed.centre()))
                     || read.clipped.iter().any(|b| l.at.is_some() && l.near(b.centre()));
@@ -164,15 +164,17 @@ fn main() -> anyhow::Result<()> {
             }
             core.engine = Some(engine);
             if has("--trace") {
-                println!("LOOK {k} area {area:?} zoom {zoom:?} retry {} {ms:.0} ms: find {:.0} read {:.0} place {:.0}", plan.retry.is_some(), timings.detect, timings.read, timings.place);
+                println!("LOOK {k} area {area:?} zoom {zoom:?} retry {} {ms:.0} ms: find {:.0} read {:.0} place {:.0}", retry.is_some(), timings.detect, timings.read, timings.place);
                 for s in read.world.iter().flatten() { println!("    seen {:?} {:.2} at {:.3?} {:.3} x {:.3} measured {}", s.text, s.confidence, s.placed.centre(), s.placed.width, s.placed.height, s.placed.measured); }
             }
             // As the overlay paces its looks.
             let taken = now;
             now += f64::from((1.5 * (ms + 20.0)).clamp(300.0, 1500.0).max(ms + 20.0)) / 1000.0;
             spent.push(ms);
-            let retry = { let s = core.follow(taken, &look, read, timings, gaze); let r = s.timings.retry_area; scene = Some(s); r };
-            plan.done(retry);
+            let s = core.follow(taken, &look, read, timings, gaze);
+            retry = s.timings.retry_area;
+            tiles.read(&views[0], area, &s.timings.unread);
+            scene = Some(s);
             if has("--trace") {
                 for l in core.log.drain(..) { println!("    log {l}"); }
                 for t in &core.tracker.tracks { println!("    track {} {:?} x{} missed {} at {:.3?} {:.3} x {:.3}", t.id, t.text, t.sightings, t.misses, t.placed.centre(), t.placed.width, t.placed.height); }
@@ -232,29 +234,4 @@ fn main() -> anyhow::Result<()> {
     println!("ALL {:>14} {:>5} {:>4} {:>9} {:>8} {:>5} | {:>11} {:>5} | {:>5} {:>5} | shown: {:.0} % of the readable lines, median {:.1} s, p90 {:.1} s; look median {:.0} ms p90 {:.0} ms",
         t[0], t[1], t[2], t[3], t[4], t[5], h[0], h[5], t[6], h[6], 100.0 * t[5] as f64 / t[0].max(1) as f64, at(0.5), at(0.9), costs[costs.len() / 2], costs[costs.len() * 9 / 10]);
     Ok(())
-}
-
-/// Which part of the eye each look reads, as the overlay's own loop chooses it.
-#[derive(Default)]
-struct Plan {
-    retry: Option<[u32; 4]>,
-    zoom_next: bool,
-}
-
-impl Plan {
-    fn next(&mut self, views: &[EyeView; 2], gaze: (V3, V3)) -> ([u32; 4], Option<[u32; 4]>) {
-        let area = pipeline::world_read_areas(views, self.retry)[0];
-        if self.retry.is_some() || area[2] <= 1500 { return (area, None); }
-        self.zoom_next = !self.zoom_next;
-        if self.zoom_next { return (area, None); }
-        let zoom = views[0].project(geometry::add(gaze.0, geometry::scale(gaze.1, 2.0))).map(|c| {
-            let side = 960.min(area[2]).min(area[3]);
-            let at = |k: usize| (c[k] as i64 - i64::from(side / 2)).clamp(i64::from(area[k]), i64::from(area[k] + area[k + 2] - side)) as u32;
-            [at(0), at(1), side, side]
-        });
-        (area, zoom)
-    }
-    fn done(&mut self, retry: Option<[u32; 4]>) {
-        self.retry = retry;
-    }
 }

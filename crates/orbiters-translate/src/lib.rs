@@ -43,6 +43,7 @@ pub mod pipeline;
 pub mod place;
 pub mod provider;
 pub mod replay;
+mod rows;
 pub mod runs;
 pub mod scene_sim;
 pub mod spelling;

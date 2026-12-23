@@ -27,6 +27,11 @@ pub struct Clear {
     pub others: [f32; 2],
 }
 
+/// A line of the room no look read more surely than this, in both eyes, is as often another line: it is not shown yet.
+const WORLD_SURE: f32 = 0.78;
+/// Read at least this surely, one look at a row is enough beside a settled row of its sign.
+const VOUCHED_SURE: f32 = 0.9;
+
 /// Looks in a row a line may be missed where it should be seen before it can go.
 pub const MISSES: u32 = 2;
 /// And how long it must have gone unconfirmed then, seconds (two looks at the fastest pace are 0.7 s).
@@ -182,6 +187,9 @@ pub struct Track {
     pub id: u64,
     /// What its looks read, joined (a world row).
     pub spelling: crate::spelling::Spelling,
+    /// Read once, surely in both eyes, right by a settled row of the same sign: the sign stands still, so the row is settled
+    /// too. The neighbour's label can hide it from the next look on.
+    pub vouched: bool,
     /// The text as read (the best read so far), and its key for the translation cache.
     pub text: String,
     pub key: String,
@@ -354,7 +362,7 @@ impl Track {
     /// again by: batch 1206's near board kept such twins of "Chairs" and "Pickups" beside the board for minutes), nor for a
     /// single letter (the board's sliders read once as "三", shown as "3" for minutes): read twice, they are drawn.
     pub fn settled(&self) -> bool {
-        self.sightings >= 2 || (!self.world_source && self.placed.measured && !self.born_moving && self.key.chars().filter(|c| !c.is_whitespace()).count() > 1)
+        self.vouched || (self.sightings >= 2 && (!self.world_source || self.confidence >= WORLD_SURE)) || (!self.world_source && self.placed.measured && !self.born_moving && self.key.chars().filter(|c| !c.is_whitespace()).count() > 1)
     }
 }
 
@@ -781,6 +789,7 @@ impl Tracker {
                         self.next
                     },
                     key: k,
+                    vouched: false,
                     spelling: crate::spelling::Spelling::new(&if s.letters.is_empty() { crate::spelling::letters_of(&s.text, s.confidence) } else { s.letters }),
                     text: s.text,
                     confidence: s.confidence,
@@ -906,6 +915,14 @@ impl Tracker {
             }));
         }
         keep.extend(fresh);
+        if self.world_reads {
+            let stands = |t: &Track| t.world_source && t.placed.measured && !t.born_moving;
+            let settled: Vec<_> = keep.iter().filter(|t| stands(t) && t.sightings >= 2 && t.settled()).map(|t| (t.placed, t.first, t.last_seen)).collect();
+            for t in keep.iter_mut().filter(|t| stands(t) && !t.settled() && t.confidence >= VOUCHED_SURE) {
+                // (Read in one look with it: a look placed wrong shows the whole sign beside itself.)
+                t.vouched = settled.iter().any(|(p, first, last)| (*first == t.last_seen || *last == t.last_seen) && crate::rows::next_to(p, &t.placed));
+            }
+        }
         self.tracks = keep;
         self.mark_signs();
         followed
@@ -1300,8 +1317,8 @@ mod tests {
         let mut t = Tracker { world_reads: true, away_s: Some(60.0), ..Default::default() };
         t.update(0.0, vec![seen("Directory", 0.0)], &|_| Seen::Open);
         assert!(!t.tracks[0].settled(), "even a stereo reading can be a one-off");
-        t.update(1.0, vec![seen("Direct0ry", 0.0)], &|_| Seen::Open);
-        assert!(t.tracks.iter().all(|l| !l.settled()), "similar OCR spelling cannot confirm a guess");
+        t.update(1.0, vec![seen("Dictionary", 0.0)], &|_| Seen::Open);
+        assert!(t.tracks.iter().all(|l| !l.settled()), "another word cannot confirm a guess");
         let mut next_row = seen("Directory", 0.0);
         next_row.placed.pose[1][3] += next_row.placed.height;
         t.update(2.0, vec![next_row], &|_| Seen::Open);
@@ -1319,6 +1336,42 @@ mod tests {
         }
         assert_eq!(t.get(id).unwrap().placed.pose[1][3], 0.0, "an adjoining row must not drag a covered label off its words");
         assert_eq!(t.tracks.iter().filter(|l| l.settled()).count(),2);
+    }
+
+    #[test]
+    fn a_long_line_misread_by_a_letter_is_confirmed_and_keeps_the_surest_letters() {
+        let read = |text: &str, unsure: char| {
+            let mut s = seen(text, 0.0);
+            s.letters = text.chars().map(|c| (c, if c == unsure { 0.6 } else { 0.98 })).collect();
+            s
+        };
+        let mut t = Tracker { world_reads: true, ..Default::default() };
+        t.update(0.0, vec![read("アバターの表清は全機同時に変わります", '清')], &|_| Seen::Open);
+        t.update(1.0, vec![read("アバターの表情は全機同時に変わります", '-')], &|_| Seen::Open);
+        assert_eq!(t.tracks.len(), 1);
+        assert!(t.tracks[0].settled());
+        assert_eq!(t.tracks[0].key, "アバターの表情は全機同時に変わります");
+    }
+
+    #[test]
+    fn one_sure_look_is_enough_beside_a_settled_row_read_with_it() {
+        let row = |word: &str, y: f32, sure: f32| { let mut s = seen_at(word, [0.0, y, -2.5]); s.placed.height = 0.08; s.confidence = sure; s };
+        // The label of the first row hides the second from the second look on.
+        let after = |second: Sighting| {
+            let mut t = Tracker { world_reads: true, ..Default::default() };
+            t.update(0.0, vec![row("Semi-Auto", 0.0, 1.0), second], &|_| Seen::Open);
+            assert!(t.tracks.iter().all(|t| !t.settled()), "nothing is shown after one look");
+            t.update(1.0, vec![row("Semi-Auto", 0.0, 1.0)], &|_| Seen::Masked);
+            t.tracks.iter().any(|t| t.key == "Poker table" && t.settled())
+        };
+        assert!(after(row("Poker table", -0.08, 0.97)));
+        assert!(!after(row("Poker table", -0.08, 0.8)), "not surely read");
+        assert!(!after(row("Poker table", -0.6, 0.97)), "not beside it");
+        // A row read in another look than its neighbour: that look can have been placed wrong.
+        let mut t = Tracker { world_reads: true, ..Default::default() };
+        for at in [0.0, 1.0] { t.update(at, vec![row("Semi-Auto", 0.0, 1.0)], &|_| Seen::Open); }
+        t.update(2.0, vec![row("Poker table", -0.08, 0.97)], &|_| Seen::Masked);
+        assert!(t.tracks.iter().any(|t| t.key == "Poker table" && !t.settled()));
     }
 
     #[test]

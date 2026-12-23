@@ -504,3 +504,16 @@ async fn a_holder_whose_authorization_ran_out_serves_nothing() {
     b.slot.authorize_for(Duration::from_secs(60));
     assert!(client::read_index(&a.link, b.id(), &again, 10).await.unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unready_holder_never_reports_a_missing_file() {
+    use orbiters_link::{BlobError, FetchReason};
+    let (a, b) = pair(&MemoryBoard::new()).await;
+    let id = fill(&b, 1, 60_000)[0].id;
+    b.slot.revoke();
+    let result = a.link.fetch_blob(b.id(), id, FetchReason::Asked).await;
+    assert!(matches!(result, Err(BlobError::Busy)), "{result:?}");
+    b.slot.authorize_for(Duration::from_secs(30));
+    assert!(a.link.fetch_blob(b.id(), id, FetchReason::Asked).await.is_ok());
+    assert!(matches!(a.link.fetch_blob(b.id(), [88; 32], FetchReason::Asked).await, Err(BlobError::NotFound)));
+}

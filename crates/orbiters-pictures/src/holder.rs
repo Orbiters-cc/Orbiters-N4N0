@@ -419,6 +419,17 @@ impl orbiters_link::BlobSource for Slot {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_roster_verified_before_the_holder_started_authorizes_only_the_remainder() {
+        let obtained = Instant::now() - Duration::from_secs(2);
+        let slot = Slot::default();
+        slot.authorize_from(obtained, Duration::from_secs(1));
+        assert!(!slot.authorized());
+        slot.authorize_from(obtained, Duration::from_secs(5));
+        assert!(slot.authorized());
+        assert!(slot.until.load(Ordering::SeqCst) <= 3000);
+    }
+
     /// B10: the lease runs from when the roster was obtained, not from when it was recorded: a slow turn cannot extend it,
     /// and one obtained longer ago than the grace authorizes nothing.
     #[test]

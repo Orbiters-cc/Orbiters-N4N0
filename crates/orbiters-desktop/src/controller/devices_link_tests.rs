@@ -137,3 +137,26 @@ fn a_call_back_asked_by_a_device_whose_clock_is_hours_off_is_delivered_and_acted
     }
     until(&mut a, &mut b, "b acted on the call back", |_, b| b.actor.direct.as_ref().is_some_and(|l| l.dialed() > 0));
 }
+
+#[test]
+fn an_address_arriving_after_the_first_miss_needs_no_more_server_turns() {
+    let (mut a, mut b) = two(&MemServer::default());
+    link_on(&a);
+    a.pump();
+    let link = a.actor.direct.as_ref().unwrap().running();
+    let id = link_id(&b);
+    let start = Instant::now();
+    while !matches!(link.status().borrow().peers.get(&id), Some(orbiters_link::PeerPath::Unreachable)) {
+        assert!(start.elapsed() < Duration::from_secs(25));
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    link_on(&b);
+    b.pump();
+    let addr = b.actor.direct.as_ref().unwrap().running().block_on(|l| async move { l.addr() });
+    link.block_on(|l| async move { l.add_address(addr) });
+    let start = Instant::now();
+    while link.block_on(|l| async move { l.connections(id) }) == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "waited for the old five-minute timer");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}

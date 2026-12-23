@@ -373,7 +373,7 @@ fn run(args: Args) -> anyhow::Result<Ended> {
             // are dead.
             let few = budget / 10;
             if seeded.len() < few {
-                if seeded.is_empty() {
+                if seeded.is_empty() || data.loaded.depth_frames == 0 {
                     eprintln!("{}", prepared.nothing_to_seed());
                 }
                 let from_depth = seeded.len();
@@ -587,7 +587,8 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         keyframes_total: data.loaded.keyframes,
         keyframes_used: data.views.len(),
         depth_frames_total: data.loaded.depth_frames,
-        depth_frames_used: data.depth_views.len(),
+        // (Those made from the photos were not recorded.)
+        depth_frames_used: if prepared.photos.is_some_and(|p| p.made > 0) { 0 } else { data.depth_views.len() },
         chromatic_aberration: prepared.undo.as_ref().map(|u| u.intensity),
         depth_samples: prepared.depth.as_ref().map(|f| f.samples),
         depth_unknown: prepared.depth.as_ref().map(|f| f.unknown_samples),

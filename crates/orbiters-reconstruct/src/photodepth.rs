@@ -5,8 +5,8 @@
 //! surface's own depth it does. (A museum of posters, 2026-12-23: over half of its textured points had the recorded depth 20 to 37 %
 //! behind them; in four other captures 2 to 19 %.)
 //!
-//! For every sample that hit something, a small patch is looked up in the keyframes nearest to its frame's camera, through a
-//! plane at the recorded depth:
+//! For every sample, a small patch is looked up in the keyframes nearest to its frame's camera, through a
+//! plane at the recorded depth ("nothing there" is a depth too, [`FAR`]: a screen before the sky, a world drawn without depth):
 //! - it matches: the sample is right;
 //! - it has too little texture, or matches at no depth (moving things, screens): nothing is said, the sample stays;
 //! - it matches clearly better NEARER than recorded, and its neighbours say the same depth: the sample takes that depth.
@@ -18,6 +18,9 @@
 //! Then the frames are held against each other: a moved sample another frame looks through, at something the photos say is
 //! right, was moved by chance and becomes unknown.
 //! Held-out keyframes are never looked at: they score the result.
+//!
+//! A session without a single depth frame gets its depth from the photos alone ([`make`]): the same search from every place, with
+//! nothing recorded to start from. What no photo can place stays unknown.
 
 use crate::camera::{dot, Camera};
 use crate::dataset::{Dataset, DepthView, View};
@@ -36,10 +39,15 @@ pub struct Params {
     /// A nearer depth counts from this correlation on, this much above the recorded depth's.
     pub better: f32,
     pub gain: f32,
-    /// The nearest and farthest places tried, as recorded depth over tried depth, and the step between two.
+    /// The places tried: from this many times nearer than recorded, each this many times nearer than the last, to `most`
+    /// times, or `nearest`, metres.
     pub from: f32,
-    pub to: f32,
     pub step: f32,
+    pub most: f32,
+    pub nearest: f32,
+    /// Where nothing was recorded: from this far, metres, in steps of this.
+    pub farthest: f32,
+    pub open_step: f32,
     /// Moved neighbours (of the 24 around it) at about the same place that a moved sample needs.
     pub neighbours: usize,
     /// How far, in samples, a plain one looks for moved ones on both sides, and how many times wider its patches are.
@@ -49,13 +57,15 @@ pub struct Params {
 
 impl Default for Params {
     fn default() -> Self {
-        Self { height: 270, sources: 5, contrast: 4.0, right: 0.75, better: 0.8, gain: 0.25, from: 1.045, to: 2.6, step: 1.02, neighbours: 4, reach: 40, wide: 4.0 }
+        Self { height: 270, sources: 5, contrast: 4.0, right: 0.75, better: 0.8, gain: 0.25, from: 1.045, step: 1.02, most: 6.0, nearest: 0.4, farthest: 60.0, open_step: 1.03, neighbours: 4, reach: 40, wide: 4.0 }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Stats {
-    /// Samples that hit something, and of them those the photos could judge.
+    /// Depth frames made from the photos alone ([`make`]).
+    pub made: usize,
+    /// Samples that say something, and of them those the photos could judge.
     pub samples: usize,
     pub judged: usize,
     pub right: usize,
@@ -65,6 +75,8 @@ pub struct Stats {
     pub between: usize,
     /// Became unknown: among moved ones, but not placed themselves.
     pub dropped: usize,
+    /// Of them, those that matched where they were recorded.
+    pub right_dropped: usize,
     /// Became unknown: moved to a place another frame looks through.
     pub seen_through: usize,
     pub seconds: f32,
@@ -112,6 +124,9 @@ impl Small {
         (g[i] * (1.0 - fx) + g[i + 1] * fx) * (1.0 - fy) + (g[i + w] * (1.0 - fx) + g[i + w + 1] * fx) * fy
     }
 }
+
+/// Where "nothing there" is, metres: what depth frames hold is nearer.
+const FAR: f32 = 1000.0;
 
 /// Half a patch's side; its points across.
 const R: i32 = 2;
@@ -178,10 +193,13 @@ struct Match {
     contrast: f32,
 }
 
-/// The photos' match at inverse depth `w`.
-fn agreement(sources: &[Source], d: [f32; 2], w: f32, step: [f32; 2], slope: [f32; 2]) -> Option<Match> {
+/// The photos' match at inverse depth `w`; no further than the first one when it has less contrast than `least`.
+fn agreement(sources: &[Source], d: [f32; 2], w: f32, step: [f32; 2], slope: [f32; 2], least: f32) -> Option<Match> {
     let (first, others) = sources.split_first()?;
     let (a, contrast) = first.patch(d, w, step, slope)?;
+    if contrast < least {
+        return Some(Match { best: -1.0, share: 0.0, contrast });
+    }
     let (mut best, mut second, mut shown, mut matching) = (f32::NEG_INFINITY, f32::NEG_INFINITY, 0, 0);
     for s in others {
         let Some((b, _)) = s.patch(d, w, step, slope) else { continue };
@@ -229,12 +247,16 @@ enum Verdict {
     /// Seen, but it says nothing: plain, or matching at no depth.
     Silent,
     Right,
-    /// Nearer: how many times the recorded depth over it.
+    /// Nearer: at this depth.
     Nearer(f32),
 }
 
 /// Checks every depth frame's samples against the keyframes that are not `held_out`.
 pub fn check(data: &mut Dataset, held_out: &[usize], p: &Params) -> Stats {
+    check_all(data, held_out, p).0
+}
+
+fn check_all(data: &mut Dataset, held_out: &[usize], p: &Params) -> (Stats, Vec<Vec<Mark>>) {
     let start = std::time::Instant::now();
     let factor = ((data.height as f32 / p.height as f32).round() as usize).max(1);
     let mask = &data.mask;
@@ -251,6 +273,7 @@ pub fn check(data: &mut Dataset, held_out: &[usize], p: &Params) -> Stats {
         stats.moved += s.moved;
         stats.between += s.between;
         stats.dropped += s.dropped;
+        stats.right_dropped += s.right_dropped;
         marks.push(c.marks);
     }
     if stats.moved > 0 {
@@ -262,6 +285,44 @@ pub fn check(data: &mut Dataset, held_out: &[usize], p: &Params) -> Stats {
         stats.moved -= stats.seen_through;
     }
     stats.seconds = start.elapsed().as_secs_f32();
+    (stats, marks)
+}
+
+/// Depth frames for a session that has none, from its photos alone: one from each of up to `most` keyframes that are not
+/// `held_out`, spread over the session, a sample every `spacing` pixels. Samples the photos do not place are unknown.
+pub fn make(data: &mut Dataset, held_out: &[usize], most: usize, spacing: u32, p: &Params) -> Stats {
+    let from: Vec<usize> = (0..data.views.len()).filter(|i| held_out.binary_search(i).is_err()).collect();
+    let poses: Vec<_> = from.iter().map(|&i| (data.views[i].camera.position(), data.views[i].camera.r[2])).collect();
+    let (width, height) = (data.width / spacing.max(1), data.height / spacing.max(1));
+    if from.len() < 3 || width < 8 || height < 8 {
+        return Stats::default();
+    }
+    let middle = (spacing - 1) as f32 / 2.0;
+    let pixels = (0..width * height).map(|i| [((i % width) * spacing) as f32 + middle, ((i / width) * spacing) as f32 + middle]).collect();
+    let grid = std::sync::Arc::new(crate::dataset::DepthGrid { width, height, pixels, spacing: spacing as f32, ..Default::default() });
+    let made = crate::dataset::spread(&poses, most)
+        .into_iter()
+        .map(|k| {
+            let v = &data.views[from[k]];
+            DepthView { camera: v.camera, grid: grid.clone(), depth: vec![0.0; grid.len()], game_time: v.game_time, unknown: Default::default(), decoder_unknown: 0, zero_may_be_unread: false }
+        })
+        .collect();
+    let recorded = std::mem::replace(&mut data.depth_views, made);
+    let (mut stats, marks) = check_all(data, held_out, p);
+    for (d, marks) in data.depth_views.iter_mut().zip(marks) {
+        // (No marks: too few photos show what this one does.)
+        for i in 0..d.depth.len() {
+            if marks.get(i).is_none_or(|m| *m == Mark::Silent) {
+                d.unknown.insert(i);
+            }
+        }
+    }
+    if stats.moved == 0 {
+        // Nothing placed: the session stays as it came.
+        data.depth_views = recorded;
+        return Stats { seconds: stats.seconds, ..Default::default() };
+    }
+    stats.made = data.depth_views.len();
     stats
 }
 
@@ -272,14 +333,21 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
     if n != d.grid.len() || n != gw * gh {
         return Checked { stats, marks: Vec::new() };
     }
-    let known = |d: &DepthView, i: usize| d.depth[i] > 0.0 && !d.is_unknown(i);
-    let mut depths: Vec<f32> = (0..n).filter(|&i| known(d, i)).map(|i| d.depth[i]).collect();
-    stats.samples = depths.len();
-    if depths.is_empty() {
+    // In a file whose zeros may be samples nobody read, they are no statement to check.
+    let known = |d: &DepthView, i: usize| !d.is_unknown(i) && (d.depth[i] > 0.0 || !d.zero_may_be_unread);
+    let at_depth = |d: &DepthView, i: usize| if d.depth[i] > 0.0 { d.depth[i] } else { FAR };
+    stats.samples = (0..n).filter(|&i| known(d, i)).count();
+    if stats.samples == 0 {
         return Checked { stats, marks: Vec::new() };
     }
-    let half = depths.len() / 2;
-    let middle = *depths.select_nth_unstable_by(half, f32::total_cmp).1;
+    // The middle depth of what was hit; a room's when nothing was.
+    let mut depths: Vec<f32> = d.depth.iter().copied().filter(|z| *z > 0.0).collect();
+    let middle = if depths.len() * 20 < n {
+        3.0
+    } else {
+        let half = depths.len() / 2;
+        *depths.select_nth_unstable_by(half, f32::total_cmp).1
+    };
     let sources: Vec<Source> = choose(&d.camera, d.game_time, middle, views, p.sources).into_iter().filter_map(|i| smalls[i].as_ref()).map(|s| Source::new(s, &d.camera)).collect();
     if sources.len() < 3 {
         return Checked { stats, marks: Vec::new() };
@@ -290,8 +358,11 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
     // How the recorded inverse depth changes over one patch spacing, of itself: the surface's slant, from the neighbours on it.
     let slope = |i: usize| -> [f32; 2] {
         let (x, y, s, z) = (i % gw, i / gw, d.grid.step(i) as usize, d.depth[i]);
+        if z <= 0.0 {
+            return [0.0; 2];
+        }
         let along = |low: Option<usize>, high: Option<usize>, axis: usize| {
-            let on = |j: Option<usize>| j.filter(|&j| known(d, j) && (d.depth[j] - z).abs() < 0.15 * z);
+            let on = |j: Option<usize>| j.filter(|&j| known(d, j) && d.depth[j] > 0.0 && (d.depth[j] - z).abs() < 0.15 * z);
             let (a, b) = (on(low).unwrap_or(i), on(high).unwrap_or(i));
             let pixels = d.grid.pixels[b][axis] - d.grid.pixels[a][axis];
             if pixels > 0.0 { (z / d.depth[b] - z / d.depth[a]) / pixels * spacing } else { 0.0 }
@@ -302,35 +373,38 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
         if !known(d, i) {
             return Verdict::None;
         }
-        let (r, w, slope) = (ray(i), 1.0 / d.depth[i], slope(i));
-        let at = |over: f32| agreement(&sources, r, w * over, step, slope);
+        let (r, w, slope) = (ray(i), 1.0 / at_depth(d, i), slope(i));
+        let at = |over: f32| agreement(&sources, r, w * over, step, slope, p.contrast);
         let Some(Match { best: mut recorded, contrast, .. }) = at(1.0) else { return Verdict::None };
         if contrast < p.contrast {
             return Verdict::Silent;
         }
-        for over in [0.98, 1.02] {
-            recorded = recorded.max(at(over).map_or(-1.0, |m| m.best));
+        if recorded < p.right {
+            for over in [0.98, 1.02] {
+                recorded = recorded.max(at(over).map_or(-1.0, |m| m.best));
+            }
         }
         if recorded >= p.right {
             return Verdict::Right;
         }
-        let (mut best, mut place, mut over) = (recorded, 0.0, p.from);
-        while over <= p.to {
+        let (from, to, by) = if d.depth[i] > 0.0 { (p.from, p.most.min(d.depth[i] / p.nearest), p.step) } else { (FAR / p.farthest, FAR / p.nearest, p.open_step) };
+        let (mut best, mut place, mut over) = (recorded, 0.0, from);
+        while over <= to {
             // Most of the photos that show it, not two of many: nothing hides a surface this near from them.
             if let Some(m) = at(over).filter(|m| m.contrast >= p.contrast && m.share > 0.6 && m.best > best) {
                 (best, place) = (m.best, over);
             }
-            over *= p.step;
+            over *= by;
         }
         if place > 0.0 {
             // Between the steps: the top of the parabola through the three around the best.
-            let (a, b) = (at(place / p.step).map_or(-1.0, |m| m.best), at(place * p.step).map_or(-1.0, |m| m.best));
+            let (a, b) = (at(place / by).map_or(-1.0, |m| m.best), at(place * by).map_or(-1.0, |m| m.best));
             let bend = a - 2.0 * best + b;
             if bend < -1e-6 {
-                place *= p.step.powf((0.5 * (a - b) / bend).clamp(-0.5, 0.5));
+                place *= by.powf((0.5 * (a - b) / bend).clamp(-0.5, 0.5));
             }
         }
-        if place > 0.0 && best >= p.better && best >= recorded + p.gain { Verdict::Nearer(place) } else { Verdict::Silent }
+        if place > 0.0 && best >= p.better && best >= recorded + p.gain { Verdict::Nearer(at_depth(d, i) / place) } else { Verdict::Silent }
     };
     let verdicts: Vec<Verdict> = (0..n).map(judge).collect();
     let around = |i: usize, reach: i64| {
@@ -343,12 +417,11 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
     // A moved sample's own neighbours say so too, at one place: of the 24 around a corner of a poster, eight are on it.
     let moved: Vec<Option<f32>> = (0..n)
         .map(|i| {
-            let Verdict::Nearer(over) = verdicts[i] else { return None };
-            let z = d.depth[i] / over;
+            let Verdict::Nearer(z) = verdicts[i] else { return None };
             let (mut same, mut right) = (0, 0);
             for j in around(i, 2) {
                 match verdicts[j] {
-                    Verdict::Nearer(o) => same += usize::from((d.depth[j] / o - z).abs() < 0.08 * z),
+                    Verdict::Nearer(o) => same += usize::from((o - z).abs() < 0.08 * z),
                     Verdict::Right => right += 1,
                     _ => {}
                 }
@@ -373,7 +446,7 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
                     return Some(((d.grid.pixels[j][axis] - d.grid.pixels[i][axis]).abs(), 1.0 / z));
                 }
                 // One surface all the way in what was recorded, and none of it right.
-                if verdicts[j] == Verdict::Right || !known(d, j) || (d.depth[j] - d.depth[last]).abs() > 0.15 * d.depth[last] {
+                if verdicts[j] == Verdict::Right || !known(d, j) || (at_depth(d, j) - at_depth(d, last)).abs() > 0.15 * at_depth(d, last) {
                     return None;
                 }
                 last = j;
@@ -410,8 +483,8 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
         let plain = verdicts[i] != Verdict::Right;
         if let Some(z) = plain.then(|| between(i)).flatten() {
             let (r, slope) = (ray(i), slope(i).map(|s| s * p.wide));
-            let at = |z: f32| agreement(&sources, r, 1.0 / z, wide, slope).filter(|m| m.contrast >= p.contrast).map(|m| m.best);
-            match (at(z), at(d.depth[i])) {
+            let at = |z: f32| agreement(&sources, r, 1.0 / z, wide, slope, p.contrast).filter(|m| m.contrast >= p.contrast).map(|m| m.best);
+            match (at(z), at(at_depth(d, i))) {
                 (Some(there), here) if there >= p.better && there > here.unwrap_or(-1.0) + 0.05 => {
                     placed[i] = Some(z);
                     stats.between += 1;
@@ -429,6 +502,7 @@ fn check_frame(d: &mut DepthView, views: &[(usize, Camera, f32)], smalls: &[Opti
             right += usize::from(verdicts[j] == Verdict::Right);
         }
         if near >= p.neighbours && near > 2 * right {
+            stats.right_dropped += usize::from(!plain);
             drop.push(i);
         }
     }
@@ -495,7 +569,7 @@ fn seen_through(views: &[DepthView], marks: &[Vec<Mark>], frame: usize) -> Vec<u
                 if marks[k][j] == Mark::Silent || o.is_unknown(j) {
                     continue;
                 }
-                let z = o.depth[j];
+                let z = if o.depth[j] > 0.0 { o.depth[j] } else { FAR };
                 there += usize::from((z - q[2]).abs() < 0.05 * q[2]);
                 through += usize::from(z > 1.1 * q[2]);
             }
@@ -598,6 +672,43 @@ mod tests {
         let mut data = scene(WALL, false, true);
         let s = check(&mut data, &[], &Params::default());
         assert!(s.moved == 0, "{s:?}");
+    }
+
+    /// A screen that hangs before the sky, or in a world drawn without depth: recorded as "nothing there".
+    #[test]
+    fn what_was_recorded_as_nothing_there_is_placed_by_the_photos() {
+        let mut data = scene(0.0, false, false);
+        data.depth_views[0].depth.fill(0.0);
+        let s = check(&mut data, &[], &Params::default());
+        let d = &data.depth_views[0];
+        let (poster, wall) = inside(d);
+        let near = |i: &usize, z: f32| !d.is_unknown(*i) && (d.depth[*i] - z).abs() < 0.12;
+        let (a, b) = (poster.iter().filter(|i| near(i, POSTER)).count(), wall.iter().filter(|i| near(i, WALL)).count());
+        assert!(a * 10 >= poster.len() * 9 && b * 10 >= wall.len() * 8, "{a} of {}, {b} of {} ({s:?})", poster.len(), wall.len());
+        // Zeros nobody may have read are left alone.
+        let mut data = scene(0.0, false, false);
+        data.depth_views[0].depth.fill(0.0);
+        data.depth_views[0].zero_may_be_unread = true;
+        assert_eq!(check(&mut data, &[], &Params::default()).samples, 0);
+    }
+
+    #[test]
+    fn a_session_without_depth_gets_it_from_its_photos() {
+        let mut data = scene(WALL, false, false);
+        data.depth_views.clear();
+        let s = make(&mut data, &[2], 4, 8, &Params::default());
+        assert_eq!((s.made, data.depth_views.len()), (4, 4));
+        let (mut placed, mut wrong) = (0, 0);
+        for d in &data.depth_views {
+            for i in 0..d.depth.len() {
+                if !d.is_unknown(i) && d.depth[i] > 0.0 {
+                    let c = &d.camera;
+                    placed += 1;
+                    wrong += usize::from((d.depth[i] - seen(c, d.grid.pixels[i][0], d.grid.pixels[i][1], false, 0).0).abs() > 0.15);
+                }
+            }
+        }
+        assert!(placed > 4 * 1000 && wrong * 50 < placed, "{wrong} wrong of {placed} ({s:?})");
     }
 
     #[test]

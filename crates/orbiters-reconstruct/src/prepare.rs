@@ -8,6 +8,10 @@ use crate::depthfix::{self, FixParams, FixStats};
 use crate::photodepth;
 use std::path::Path;
 
+/// Depth frames made for a session without any (crate::photodepth::make), at most, and the pixels between their samples.
+const MADE_FRAMES: usize = 80;
+const MADE_SPACING: u32 = 8;
+
 #[derive(Clone, Debug)]
 pub struct Options {
     /// Training width at most (an integer fraction of the captured width).
@@ -76,7 +80,10 @@ pub fn prepare(dir: &Path, options: &Options, progress: impl FnMut(f32)) -> anyh
     // Last: on the photos as they are trained on, without the ones that score the result.
     let photos = options.photos.then(|| {
         let held_out = crate::train::held_out_views(&data, crate::train::Settings::default().hold_out_every);
-        crate::priority::on_loading_threads(|| photodepth::check(&mut data, &held_out, &photodepth::Params::default()))
+        let p = photodepth::Params::default();
+        // Without any depth, from the photos alone.
+        let none = data.depth_views.iter().all(|d| (0..d.depth.len()).all(|i| d.is_unknown(i)));
+        crate::priority::on_loading_threads(|| if none { photodepth::make(&mut data, &held_out, MADE_FRAMES, MADE_SPACING, &p) } else { photodepth::check(&mut data, &held_out, &p) })
     });
     Ok(Prepared { data, depth, undo, wearer, wearer_not_found, photos })
 }
@@ -141,9 +148,12 @@ impl Prepared {
             ));
         }
         if let Some(s) = self.photos.as_ref().filter(|s| s.samples > 0) {
+            if s.made > 0 {
+                out.push(format!("no depth recorded: {} depth frames made from the photos", s.made));
+            }
             out.push(format!(
-                "depth against the photos: {} of {} samples judged, {} right, {} moved nearer ({} of them plain), left out: {} among those, {} that other frames look through, {:.2} s",
-                s.judged, s.samples, s.right, s.moved, s.between, s.dropped, s.seen_through, s.seconds
+                "depth against the photos: {} of {} samples judged, {} right, {} moved nearer ({} of them plain), left out: {} among those ({} of them right), {} that other frames look through, {:.2} s",
+                s.judged, s.samples, s.right, s.moved, s.between, s.dropped, s.right_dropped, s.seen_through, s.seconds
             ));
         }
         if let Some((_, s)) = &self.wearer {

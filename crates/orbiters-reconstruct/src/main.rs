@@ -5,7 +5,7 @@
 //!     [--regularise-unseen] [--adam-restart] [--filter-3d S] [--cleanup]
 //!     [--sources opacity|gradient|error|confidence] [--sources-by-opacity] [--split footprint|long-axis|long-axis-on-depth]
 //!     [--noise λ | --no-noise] [--no-noise-gate] [--noise-visible] [--noise-dead-max share] [--depth-births share]
-//!     [--nested-forward | --flat-forward] [--gpu-profile] [--seed N] [--resume] [--pause-at step,…] [--pause-in loading|seeding|finish|saving]
+//!     [--nested-forward | --flat-forward] [--gpu-profile] [--stride-until share] [--stride N] [--seed N] [--resume] [--pause-at step,…] [--pause-in loading|seeding|finish|saving]
 //! ```
 //!
 //! Prints one [`Event`] per line on stdout for the app and writes the session's `reconstruction/` folder: the splats
@@ -86,6 +86,16 @@ fn args() -> anyhow::Result<Args> {
                     Some("remove") => orbiters_reconstruct::prepare::WearerOut::Remove,
                     _ => bail!("--wearer takes auto, keep or remove"),
                 }
+            }
+            // Lab: colour steps on every N-th pixel each way, from a phase drawn each step, for this share of the run
+            // (train::Settings::stride_until, stride: half of it at 2; a stride of 1 or a share of 0 is every pixel always).
+            "--stride-until" => {
+                settings.stride_until = it.next().context("--stride-until needs a value")?.parse().context("--stride-until takes a share (0–1)")?;
+                anyhow::ensure!((0.0..=1.0).contains(&settings.stride_until), "--stride-until takes a share (0–1)");
+            }
+            "--stride" => {
+                settings.stride = number("--stride")? as u32;
+                anyhow::ensure!((1..=4).contains(&settings.stride), "--stride takes 1 to 4");
             }
             // Lab: training's random numbers (the order of the views, relocation, and seeds along rays where depth gave too
             // few) from N instead of the usual 1. Which depth seeds are kept has a fixed seed of its own (crate::init) and

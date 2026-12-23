@@ -24,6 +24,7 @@ mod roundtrip;
 pub mod builtin;
 pub mod core;
 pub mod desk_follow;
+pub mod desk_rest;
 pub mod follow;
 pub mod fuse;
 pub mod geometry;

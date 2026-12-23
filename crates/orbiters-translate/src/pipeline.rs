@@ -4,6 +4,7 @@
 
 use crate::geometry::{self, add, scale, EyeView, M34, V3};
 use crate::ocr::{det_size, DetInput, Detector, Line, Polygon, Reader, Recogniser, Rgba, TextBox};
+use crate::paint::Room;
 use crate::place::{self, Pair, Placed};
 use crate::track::{Colours, Seen, Sighting, Track};
 use std::time::Instant;
@@ -737,6 +738,7 @@ fn sighting(look: &Look, l: &Line, p: Placed, colours: Colours) -> Sighting {
         text: l.text.clone(),
         confidence: l.confidence,
         ink_bounded: false, leading_room: 0.0, letter_body: None,
+        clear: (look.pair.pictures[0].pixels.as_ptr() == look.pair.pictures[1].pixels.as_ptr()).then(|| clear_room(&look.pair, &l.boxed, colours)),
         colours,
         context: context(look, &p).unwrap_or_default(),
         in_eye: geometry::apply(&geometry::inverse(&look.pair.views[0].eye), p.centre()),
@@ -779,6 +781,84 @@ pub fn colours(pair: &Pair, b: &crate::ocr::TextBox) -> Colours {
     let ink = top.iter().fold([0f32; 3], |a, (s, _)| [a[0] + s[0], a[1] + s[1], a[2] + s[2]]).map(|v| v / top.len() as f32);
     Colours { background: bg.map(|v| v.round().clamp(0.0, 255.0) as u8), text: ink.map(|v| v.round().clamp(0.0, 255.0) as u8) }
 }
+
+/// How far round a line's box the surface it is written on goes on, with nothing else written or drawn on it (a sign's frame, the wall behind it, the next line): first
+/// straight above and below it, then along it and above and below all of that, in the box's heights.
+pub(crate) fn clear_room(pair: &Pair, b: &crate::ocr::TextBox, colours: Colours) -> crate::track::Clear {
+    let (p, from) = (pair.pictures[0], pair.from[0]);
+    let [tl, tr, br, bl] = b.corners;
+    let apart = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let lerp2 = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let (long, high) = (0.5 * (apart(tl, tr) + apart(bl, br)), 0.5 * (apart(tl, bl) + apart(tr, br)));
+    if !(long > 1.0 && high > 1.0) {
+        let none = Room { left: 0.0, right: 0.0, above: 0.0, below: 0.0 };
+        return crate::track::Clear { near: none, wide: none, letters: [0.0; 2], others: [0.0; 2] };
+    }
+    let bg = colours.background.map(f32::from);
+    let contrast = (0..3).map(|k| (f32::from(colours.text[k]) - bg[k]).abs()).fold(0.0, f32::max);
+    // (what stands out from the surface about half as much as the letters do; its own grain does not)
+    let stands_out = (0.45 * contrast).clamp(24.0, 48.0);
+    // Whether the surface is seen at `along` of the box's length and `down` of its height.
+    let bare = |along: f32, down: f32| {
+        let q = lerp2(lerp2(tl, tr, along), lerp2(bl, br, along), down);
+        let (x, y) = (q[0] - from[0] as f32, q[1] - from[1] as f32);
+        x >= 0.0 && y >= 0.0 && x < p.width as f32 && y < p.height as f32 && p.sample(x, y).iter().zip(bg).all(|(v, b)| (v - b).abs() < stands_out)
+    };
+    // Outwards a step at a time, up to `most` heights; the letters' own edges may stand out of their box a little.
+    let step = (1.0 / high).max(0.08);
+    let clear = |most: f32, row: &dyn Fn(f32) -> bool| {
+        let (mut at, mut far, mut began) = (0.5 * step, 0.0, false);
+        while at <= most {
+            if row(at) {
+                (far, began) = (at, true);
+            } else if began || at > OWN_EDGE {
+                break;
+            }
+            at += step;
+        }
+        (far - ROOM_EDGE).max(0.0)
+    };
+    let across = |along: f32| (1..=12).all(|i| bare(along, i as f32 / 13.0));
+    let shape = high / long;
+    let sides = (crate::paint::LONGER - 1.0) * long / high;
+    let (left, right) = (clear(sides, &|by| across(-by * shape)), clear(sides, &|by| across(1.0 + by * shape)));
+    let beyond = |left: f32, right: f32| {
+        let (from, to) = (-left * shape, 1.0 + right * shape);
+        let samples = (((to - from) * long / (0.25 * high).max(2.0)) as usize).clamp(12, 200);
+        let row = |down: f32| (0..=samples).all(|i| bare(from + (to - from) * i as f32 / samples as f32, down));
+        Room { left, right, above: clear(ROWS_ROOM, &|by| row(-by)), below: clear(ROWS_ROOM, &|by| row(1.0 + by)) }
+    };
+    let (letters, others) = letters_band(&|along, down| !bare(along, down), long / high);
+    crate::track::Clear { near: beyond(0.0, 0.0), wide: beyond(left, right), letters, others }
+}
+
+/// Where the letters of a line begin and end down its box: outwards from its fullest row, up to one with next to nothing on it. What lies past that is the next line's, in a
+/// box fatter than its letters: the second pair, how much of the box that takes from its top and from its bottom (0: nothing there).
+fn letters_band(ink: &dyn Fn(f32, f32) -> bool, shape: f32) -> ([f32; 2], [f32; 2]) {
+    const ROWS: usize = 32;
+    let columns = ((shape * 10.0) as usize).clamp(24, 240);
+    let rows: Vec<usize> = (0..ROWS).map(|r| (0..columns).filter(|&c| ink((c as f32 + 0.5) / columns as f32, (r as f32 + 0.5) / ROWS as f32)).count()).collect();
+    let fullest = (ROWS / 4..ROWS - ROWS / 4).max_by_key(|&r| rows[r]).unwrap_or(ROWS / 2);
+    let little = rows[fullest] / 8;
+    let (mut first, mut last) = (fullest, fullest);
+    while first > 0 && rows[first - 1] > little {
+        first -= 1;
+    }
+    while last + 1 < ROWS && rows[last + 1] > little {
+        last += 1;
+    }
+    // (only where there is more past its letters than a box has: a dot or an accent of its own stands apart from them too)
+    let others = |past: usize, found: Option<usize>| if past * 5 > ROWS { found.map_or(0.0, |r| r as f32 / ROWS as f32) } else { 0.0 };
+    let above = others(first, (0..first).rev().find(|&r| rows[r] > little).map(|r| r + 1));
+    let below = others(ROWS - 1 - last, (last + 1..ROWS).find(|&r| rows[r] > little).map(|r| ROWS - r));
+    ([first as f32 / ROWS as f32, (ROWS - 1 - last) as f32 / ROWS as f32], [above, below])
+}
+
+/// [`clear_room`]: how far a line's own letters may stand out of its box, the edge left free before what stands there, and how far above and below is looked, all in
+/// the box's heights.
+const OWN_EDGE: f32 = 0.2;
+const ROOM_EDGE: f32 = 0.1;
+const ROWS_ROOM: f32 = 2.0;
 
 /// Grey samples of the left eye on a ring around a placed line, outside any translation drawn over it (which may be up
 /// to [`crate::paint`]'s longer and taller box). `None` when part of it is outside the picture.
@@ -1001,6 +1081,45 @@ impl SceneFingerprint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign's frame, the next line and a picture beside end a line's room; the surface's own grain does not. Seen level and slanted.
+    #[test]
+    fn a_lines_room_ends_where_its_sign_does() {
+        let colours = Colours { background: [30, 40, 60], text: [240, 240, 230] };
+        let (w, h) = (800u32, 400u32);
+        for slant in [0.0f32, 0.3] {
+            // A board from 100 to 700 and 60 to 340 in a purple frame, a line of 40 high from 300 to 460, another under it.
+            let mut pixels = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in 0..w {
+                    let (u, v) = (x as f32, y as f32 - slant * (x as f32 - 400.0));
+                    let on = |l: f32, r: f32, t: f32, b: f32| u >= l && u < r && v >= t && v < b;
+                    let grain = ((x * 7 + y * 13) % 17) as u8;
+                    let c = if on(300.0, 460.0, 160.0, 200.0) || on(300.0, 640.0, 230.0, 270.0) { if (x / 5) % 2 == 0 { [240, 240, 230] } else { [30, 40, 60] } }
+                        else if on(100.0, 700.0, 60.0, 340.0) { [30 + grain, 40 + grain, 60] }
+                        else if on(94.0, 706.0, 54.0, 346.0) { [150, 30, 240] } else { [30, 40, 60] };
+                    let i = ((y * w + x) * 4) as usize;
+                    pixels[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                }
+            }
+            let picture = Rgba { width: w, height: h, pixels: &pixels };
+            let v = crate::view_track::Lens::new([w, h], 60.0).view(crate::view_track::Pose::default());
+            let pair = Pair { pictures: [picture, picture], from: [[0, 0]; 2], views: [v, v] };
+            let at = |x: f32, y: f32| [x, y + slant * (x - 400.0)];
+            let boxed = TextBox { corners: [at(300.0, 160.0), at(460.0, 160.0), at(460.0, 200.0), at(300.0, 200.0)], score: 0.9, vertical: false };
+            let crate::track::Clear { near, wide, letters, .. } = clear_room(&pair, &boxed, colours);
+            assert!(letters.iter().all(|l| *l < 0.08), "{slant}: its letters fill it: {letters:?}");
+            // A box fatter than its letters, into the line below.
+            let fat = TextBox { corners: [at(300.0, 130.0), at(460.0, 130.0), at(460.0, 240.0), at(300.0, 240.0)], score: 0.9, vertical: false };
+            let crate::track::Clear { others, letters: of, .. } = clear_room(&pair, &fat, colours);
+            assert!((others[1] - 10.0 / 110.0).abs() < 0.05 && others[0] == 0.0, "{slant}: the line below: {others:?}");
+            assert!((of[0] - 30.0 / 110.0).abs() < 0.05 && (of[1] - 40.0 / 110.0).abs() < 0.05, "{slant}: {of:?}");
+            let about = |a: f32, b: f32| (a - b).abs() < 0.25;
+            assert!(near.left == 0.0 && near.right == 0.0 && about(near.above, 1.9) && about(near.below, 0.65), "{slant}: {near:?}");
+            // (at most as long as a translation may become)
+            assert!(about(wide.left, 4.7) && about(wide.right, 4.7) && about(wide.below, 0.65), "{slant}: {wide:?}");
+        }
+    }
 
     /// Batch 1209, Enzo's board at an angle: "ワールド設計・制作進行" read from its box (76 x 14, 96 %) and again from a band of a box
     /// over it and the lines below ("ワールド設计·制作進行", 76 x 11, 85 %) is one line, the surer read; the line under it, and a

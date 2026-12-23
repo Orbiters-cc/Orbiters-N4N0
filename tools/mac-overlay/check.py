@@ -471,6 +471,14 @@ class Check:
             marks.append(("translated", clock(), clock() + 1.4)); time.sleep(1.5)
             time.sleep(1.5)
             self.note(f"{fps} fps, on, at rest: processor, % of a core", round(self.answer("cpu", "cpu_percent") or -1, 1))
+            # The same with stars that twinkle and a picture that moves beside the signs: their own words have not changed, so that nothing of them is read again.
+            self.game.say("sky on"); time.sleep(6.0)
+            self.answer("cpu", "cpu_percent"); looks = self.looks(since)
+            time.sleep(10.0)
+            self.note(f"{fps} fps, on, at rest beside what moves: processor, % of a core", round(self.answer("cpu", "cpu_percent") or -1, 1))
+            self.note(f"{fps} fps, on, at rest beside what moves: looks read in ten seconds", self.looks(since) - looks)
+            marks.append(("beside", clock() - 1.0, clock()))
+            self.game.say("sky off"); time.sleep(1.0)
             self.answer("translate record", "record")
             for move in moves:
                 self.answer("cpu", "cpu_percent")
@@ -508,6 +516,10 @@ class Check:
             print(got.stdout + got.stderr[-2000:], flush=True)
             if not self.a.keep:
                 film.unlink()
+
+    def looks(self, since):
+        """How many looks the reader has read since translation was turned on, as it says itself (said a few times a second at most)."""
+        return int(([what.rsplit(" looks ")[-1] for _, what in self.said_of_translation(since)] or ["0"])[-1].strip('"') or 0)
 
     def memory(self):
         out = subprocess.run(["footprint", "-p", str(self.desk.p.pid)], capture_output=True, text=True).stdout

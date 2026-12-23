@@ -399,7 +399,11 @@ impl Builtin {
         let mut finished = vec![false; b];
         let mut feed: Vec<i64> = (0..b).flat_map(|_| [EOS, tgt]).collect();
         let mut width = 2;
-        let text_of = |out: &[i64], words: &HashMap<i64, String>| out.iter().filter_map(|i| words.get(i)).cloned().collect::<String>().replace('▁', " ").trim().to_string();
+        // (one that never came to its end, however short its line, went on for its own sake: [`sensible`])
+        let text_of = |r: usize, out: &[i64], ended: bool, words: &HashMap<i64, String>| {
+            let text = out.iter().filter_map(|i| words.get(i)).cloned().collect::<String>().replace('▁', " ").trim().to_string();
+            if (ended || limit[r] == MOST_TOKENS) && sensible(items[r].0, &text) { text } else { items[r].0.to_string() }
+        };
         for step in 0..MOST_TOKENS {
             if self.stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
                 anyhow::bail!("stopped: translation turned off"); // i18n: not shown (log detail)
@@ -446,7 +450,7 @@ impl Builtin {
                     feed.push(next[r]);
                 } else if next[r] == EOS || out[r].len() >= limit[r] {
                     finished[r] = true;
-                    done(r, text_of(&out[r], &self.words));
+                    done(r, text_of(r, &out[r], next[r] == EOS, &self.words));
                     feed.push(PAD);
                 } else {
                     out[r].push(next[r]);
@@ -459,10 +463,37 @@ impl Builtin {
             width = 1;
         }
         for r in (0..b).filter(|r| !finished[*r]) {
-            done(r, text_of(&out[r], &self.words));
+            done(r, text_of(r, &out[r], false, &self.words));
         }
         Ok(())
     }
+}
+
+/// Whether `answer` can be shown for `text`: not once the model wrote a token it has no letters for, went round in circles, or wrote far
+/// more than it was given (a small model does, on a line cut short or read wrong). The line keeps its own words then.
+pub(crate) fn sensible(text: &str, answer: &str) -> bool {
+    !["<unk>", "<pad>", "<s>", "</s>", "\u{2047}"].iter().any(|t| answer.contains(t))
+        && answer.chars().count() <= 20 + text.chars().map(|c| if crate::phrases::is_wide(c.encode_utf8(&mut [0; 4])) { 8 } else { 3 }).sum::<usize>()
+        && (!goes_round(answer, false) || goes_round(text, true))
+}
+
+/// Whether `text` says the same again and again: a word four times running, two or three words three times, four or more twice; letters where a language writes no spaces.
+/// `at_all`: it repeats something at all over a good part of it, as a line does that means to ("Stop! Stop! Stop!").
+fn goes_round(text: &str, at_all: bool) -> bool {
+    let words: Vec<String> = text.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()).filter(|w: &String| !w.is_empty()).collect();
+    let letters: Vec<String> = text.chars().filter(|c| c.is_alphanumeric()).map(|c| c.to_string()).collect();
+    let round = |of: &[String], times: &dyn Fn(usize) -> usize| {
+        (1..=of.len() / 2).any(|long| {
+            let mut run = 0;
+            (long..of.len()).any(|i| {
+                run = if of[i] == of[i - long] { run + 1 } else { 0 };
+                let times_over = if at_all { 2 } else { times(long) };
+                run + long >= times_over * long && (!at_all || 2 * (run + long) >= of.len())
+            })
+        })
+    };
+    let wide = crate::phrases::is_wide(text);
+    round(&words, &|long| match long { 1 => 4, 2 | 3 => 3, _ => 2 }) || (wide || at_all) && round(&letters, &|long| match long { 1 => 5, 2 | 3 => 4, _ => 3 })
 }
 
 impl Translator for Builtin {
@@ -705,6 +736,40 @@ mod tests {
         for row in rows.lines() {
             let (id, tag) = row.split_once('\t').unwrap();
             assert_eq!(language_token(128004,tag),Some(id.parse().unwrap()),"{tag}");
+        }
+    }
+
+    /// The first session in the real VRChat with this translator (2026-12-23): four lines of one sentence going round, and a token's own name.
+    #[test]
+    fn an_answer_that_goes_round_or_names_a_token_is_not_shown() {
+        // i18n: not shown (what the translator wrote)
+        let round = "This is the first and last thing that has been made to be the first and last thing that has been made to be the first and last thing that has";
+        for (text, answer) in [
+            ("これが最初で最後の作品", round),
+            ("連絡はDiscord（tamsco274）に", "Contact us with Discord<unk>tamsco274<unk>"),
+            ("お願いします", "Please, please, please, please, please"),
+            ("Bienvenue", "ようこそようこそようこそようこそ"),
+            ("飲み物", "drinks and drinks and drinks and drinks"),
+            ("出口", "The exit of the building is on the left side of the main hall, after the stairs"),
+            ("Sortie", "Exit from the building by the door that is at the end of the long corridor"),
+        ] {
+            assert!(!sensible(text, answer), "{text}: {answer}");
+        }
+        for (text, answer) in [
+            ("運営", "Management"),
+            ("出口はこちらです", "The exit is here"),
+            ("飲み物はカウンターで注文してください", "Please order your drinks at the counter"),
+            ("Merci de ne pas toucher aux tableaux", "Bitte berühren Sie die Bilder nicht"),
+            ("very very good", "très très bien"),
+            ("はははははは", "Ha ha ha ha ha ha"),
+            ("止まれ！止まれ！止まれ！", "Stop! Stop! Stop!"),
+            ("more and more", "どんどん"),
+            ("The more you give, the more you get", "Plus vous donnez, plus vous recevez"),
+            ("1 1 1 1 1", "1 1 1 1 1"),
+            ("ゆっくり、少しずつ", "Slowly, little by little"),
+            ("The door on the left and the door on the right", "La porte à gauche et la porte à droite"),
+        ] {
+            assert!(sensible(text, answer), "{text}: {answer}");
         }
     }
 

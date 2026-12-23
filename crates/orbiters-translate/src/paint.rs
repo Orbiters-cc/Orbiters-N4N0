@@ -28,12 +28,50 @@ const BOX_PIXELS: f32 = 72.0;
 const LETTERS_IN_BOX: f32 = 1.0 / crate::runs::RUN_HEIGHT;
 /// The smallest letters against the original's, before the box grows.
 const SMALLEST: f32 = 0.75;
+/// What a cover may give up above or below, in its box's heights, where the box of another line lies on its own: the letters stay covered.
+pub(crate) const OVER_LETTERS: f32 = 0.35;
 /// How much longer than the original the box may grow before the translation takes two lines.
-const LONGER: f32 = 2.2;
+pub(crate) const LONGER: f32 = 2.2;
 /// A wrapped translation can occupy two source rows at most.
 const WORLD_ROWS: f32 = 2.0;
 /// Widest texture.
 const MOST_PIXELS: f32 = 2048.0;
+
+/// How far round a line's box, in its own heights, its surface goes on with nothing else on it ([`crate::pipeline::clear_room`]), less what its neighbours need.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub left: f32,
+    pub right: f32,
+    pub above: f32,
+    pub below: f32,
+}
+
+impl Room {
+    /// As much as a translation may take ([`LONGER`]).
+    pub const ANY: Self = Self { left: f32::INFINITY, right: f32::INFINITY, above: f32::INFINITY, below: f32::INFINITY };
+
+    pub(crate) fn each(self, other: Self, of: fn(f32, f32) -> f32) -> Self {
+        Self { left: of(self.left, other.left), right: of(self.right, other.right), above: of(self.above, other.above), below: of(self.below, other.below) }
+    }
+
+    /// Whether `other` lies within it, give or take `by`.
+    pub(crate) fn holds(self, other: Self, by: f32) -> bool {
+        other.left <= self.left + by && other.right <= self.right + by && other.above <= self.above + by && other.below <= self.below + by
+    }
+
+    fn high(self) -> f32 {
+        1.0 + self.above + self.below
+    }
+}
+
+/// A flat picture's translation painted within the room round its line.
+pub struct Fitted {
+    pub picture: Painted,
+    /// What it takes of the room round its line.
+    pub taken: Room,
+    /// Its letters are as large as they would be with all the room there is.
+    pub full: bool,
+}
 
 pub struct Painter {
     ctx: egui::Context,
@@ -100,44 +138,123 @@ pub fn text_colour(c: Colours) -> [u8; 3] {
 }
 
 impl Painter {
-    /// `text` over a box of `width` x `height` metres coloured as `colours` say.
+    /// `text` over a box of `width` x `height` metres coloured as `colours` say, with all the room it asks for round it.
     pub fn paint(&mut self, text: &str, colours: Colours, width: f32, height: f32) -> Painted {
-        self.paint_with_letters(text, colours, width, height, None, width, 0.)
+        self.paint_within(text, colours, width, height, &[Room::ANY]).picture
+    }
+
+    /// The same within the room there is: `rooms` are the rectangles free round the box (one that is long, one that is high), and the translation goes where its letters
+    /// come out largest. In its own box first, its letters down to [`SMALLEST`]; then on into the room beside it; then on rows between words; then smaller, for as long as it
+    /// takes: it never leaves the room. (Less than none above or below: another line's box lies on this one's, which gives up as much there.)
+    pub fn paint_within(&mut self, text: &str, colours: Colours, width: f32, height: f32, rooms: &[Room]) -> Fitted {
+        let px_per_m = BOX_PIXELS / height.max(1e-4);
+        let box_w = (width * px_per_m).clamp(8.0, MOST_PIXELS);
+        let ink = text_colour(colours);
+        let ink = egui::Color32::from_rgb(ink[0], ink[1], ink[2]);
+        let family = orbiters_ui::fonts::family(500.0);
+        let ctx = self.ctx.clone();
+        let layout = |size: f32, wrap: f32| ctx.fonts_mut(|f| f.layout(text.to_string(), egui::FontId::new(size, family.clone()), ink, wrap));
+        // Letters as tall as the original's, never taller. A Latin capital takes only part of its font's em: the strokes painted match the original's (batch 1209:
+        // English over a Japanese line was set at the em of its letters, its capitals seven tenths of theirs, "a tiny size"). (Twice: letters of a script not drawn
+        // before open their font on the first layout.)
+        let letters = BOX_PIXELS * LETTERS_IN_BOX;
+        let first = layout(letters, f32::INFINITY).mesh_bounds.height();
+        let start = if first > 0.0 { letters * (letters / first).clamp(0.7, 1.7) } else { letters };
+        let margin = BOX_PIXELS * 0.18;
+        // Its own box, less what it gives up to its neighbours.
+        let least = |of: fn(&Room) -> f32| rooms.iter().map(of).fold(0.0, f32::min).max(-OVER_LETTERS);
+        let own = Room { left: 0.0, right: 0.0, above: least(|r| r.above), below: least(|r| r.below) };
+        let row_h = own.high() * BOX_PIXELS;
+        // (its edges fade, and lie under its neighbours' there)
+        let fading = if row_h < BOX_PIXELS { 0.1 * BOX_PIXELS } else { 0.0 };
+        let one_row = |size: f32, w: f32| {
+            let g = layout(size, f32::INFINITY);
+            (g.size().x <= w - margin && g.mesh_bounds.height() <= row_h - fading).then_some(g)
+        };
+        let smaller = |size: f32| (size * 0.94).max(1.0);
+        // In its own box.
+        let mut size = start;
+        let mut fit = one_row(size, box_w).map(|g| (g, size, own));
+        while fit.is_none() && size > start * SMALLEST {
+            size = smaller(size);
+            fit = one_row(size, box_w).map(|g| (g, size, own));
+        }
+        let most = size;
+        if fit.is_none() {
+            // Rows part between words, never inside one (batch 1209: "運営" on Enzo's board showed "Manageme" over "nt"): a word longer than a row makes the letters
+            // smaller until it fits on one. Japanese and Chinese write no spaces and part anywhere.
+            let unspaced = |w: &&str| w.chars().any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0xFF66..=0xFF9F));
+            let widest = |size: f32| {
+                text.split_whitespace().filter(|w| !unspaced(w)).map(|w| ctx.fonts_mut(|f| f.layout_no_wrap(w.to_string(), egui::FontId::new(size, family.clone()), ink)).size().x).fold(0.0, f32::max)
+            };
+            for room in rooms {
+                let room_w = ((room.left + room.right) * BOX_PIXELS + box_w).min(box_w * LONGER).min(MOST_PIXELS);
+                let room_h = room.high() * BOX_PIXELS;
+                let mut size = most;
+                let (g, size) = loop {
+                    if let Some(g) = one_row(size, room_w) {
+                        break (g, size);
+                    }
+                    let wrap = (room_w - margin).max(1.0);
+                    let g = layout(size, wrap);
+                    if widest(size) <= wrap && (wrapped(&g) && g.size().y + margin <= room_h || size <= 1.0) {
+                        break (g, size);
+                    }
+                    if size <= 1.0 {
+                        break (g, size);
+                    }
+                    size = smaller(size);
+                };
+                if fit.as_ref().is_none_or(|f| size > f.1 * 1.001) {
+                    fit = Some((g, size, *room));
+                }
+            }
+        }
+        let (galley, size, room) = fit.unwrap_or_else(|| (layout(size, f32::INFINITY), size, own));
+        let quad_w = (galley.size().x + margin).max(box_w).min(MOST_PIXELS);
+        let quad_h = if wrapped(&galley) { (galley.size().y + margin).max(row_h) } else { row_h };
+        // On both sides as far as there is room on both, the rest where there is more.
+        let share = |more: f32, before: f32, after: f32| {
+            let first = (0.5 * more).max(more - after).min(before).max(0.0);
+            (first, (more - first).max(0.0))
+        };
+        let (left, right) = share((quad_w - box_w).max(0.0) / BOX_PIXELS, room.left, room.right);
+        let (above, below) = share((quad_h - row_h).max(0.0) / BOX_PIXELS, room.above - own.above, room.below - own.below);
+        let (above, below) = (own.above + above, own.below + below);
+        let (w, h) = (quad_w.ceil() as u32, quad_h.ceil() as u32);
+        let rgba = self.draw(w, h, colours.background, &galley, ink, !wrapped(&galley), 0., None);
+        let picture = Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m };
+        Fitted { picture, taken: Room { left, right, above, below }, full: size >= most * 0.999 }
     }
 
     /// `room`: how long the label may be (metres from the source's start) before it covers the next line on its row.
     pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32, room: f32, leading: f32) -> Painted {
         // On a vertical run each source letter is at most one column wide.
         // Using the height of the whole column made a single Latin glyph fill it.
-        self.paint_with_letters(text, colours, width, height, Some((width / height.max(1e-4)).min(1.0)), room, leading)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn paint_with_letters(&mut self, text: &str, colours: Colours, width: f32, height: f32, world_letters: Option<f32>, room: f32, leading: f32) -> Painted {
-        let box_h = if world_letters.is_some() { world_box_pixels(width, height) } else { BOX_PIXELS };
+        let world_letters = (width / height.max(1e-4)).min(1.0);
+        let box_h = world_box_pixels(width, height);
         let px_per_m = box_h / height.max(1e-4);
         let box_w = (width * px_per_m).max(8.0);
         let ink = text_colour(colours);
         let ink32 = egui::Color32::from_rgb(ink[0], ink[1], ink[2]);
         // Letters as tall as the original's, never taller: a font's size is about its CJK letters' height, Latin
         // capitals are seven tenths of it.
-        let letter_height = (box_h * LETTERS_IN_BOX * world_letters.unwrap_or(1.0)).max(1.0);
+        let letter_height = (box_h * LETTERS_IN_BOX * world_letters).max(1.0);
         let family = orbiters_ui::fonts::family(500.0);
         let layout = |ctx: &egui::Context, size: f32, wrap: f32| ctx.fonts_mut(|f| f.layout(text.to_string(), egui::FontId::new(size, family.clone()), ink32, wrap));
         // Twice: letters of a script not drawn before open their font on the first layout.
         let first = layout(&self.ctx, letter_height, f32::INFINITY);
         // A Latin capital occupies only part of its font's em. Match the actual
-        // painted strokes to the measured source ink height (on flat pictures too since batch 1209: English over a Japanese
-        // line was set at the em of its letters, its capitals seven tenths of theirs, "a tiny size").
+        // painted strokes to the measured source ink height.
         let start = if first.mesh_bounds.height() > 0.0 {
             letter_height * (letter_height / first.mesh_bounds.height()).clamp(0.7, 1.7)
         } else { letter_height };
         let margin = box_h * 0.18;
         let (mut size, mut quad_w, mut quad_h) = (start, box_w, box_h);
         let mut wrap = f32::INFINITY;
-        let fits = |g: &egui::Galley, w: f32, h: f32| g.size().x <= w - margin && (if world_letters.is_some() || !wrapped(g) { g.mesh_bounds.height() } else { g.size().y }) <= h;
+        let fits = |g: &egui::Galley, w: f32, h: f32| g.size().x <= w - margin && g.mesh_bounds.height() <= h;
         let mut galley = layout(&self.ctx, size, wrap);
-        if world_letters.is_some() && width >= height {
+        if width >= height {
             // Reserve the entire source even for a short translation. A longer one
             // has the row to its right up to the next source or the texture limit.
             let room_w = (room * px_per_m).min(MOST_PIXELS).max(box_w);
@@ -152,7 +269,7 @@ impl Painter {
             let rgba = self.draw(w, h, colours.background, &galley, ink32, true, leading_px, None);
             return Painted { font_descent_px: 0., top_extra_px: 0, leading_px: leading_px as u32, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m };
         }
-        if world_letters.is_some() && !fits(&galley, quad_w, quad_h) {
+        if !fits(&galley, quad_w, quad_h) {
             // Text in the world keeps its words' height and runs on into the free room after them; its letters shrink
             // only where a longer label would cover the next line (orchestrator 2026-12-07: near17g's "Pens" and "Rain"
             // showed "Pensée" and "La pluie" at 60% of their words' height, fitted to the words' width).
@@ -171,32 +288,18 @@ impl Painter {
                 // Two lines (or more), the box as long as it may grow and taller.
                 quad_w = (box_w * LONGER).min(MOST_PIXELS);
                 wrap = (quad_w - margin).max(1.0);
-                // Rows part between words, never inside one (batch 1209: "運営" on Enzo's board showed "Manageme" over
-                // "nt"): a word longer than a row makes the letters smaller until it fits on one. Japanese and Chinese
-                // write no spaces and part anywhere. (Flat pictures only: a line in a headset keeps one row, its letters smaller
-                // to fit its room, and never wraps; a vertical column there is narrower than most English words.)
-                let unspaced = |w: &&str| w.chars().any(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x9FFF | 0xF900..=0xFAFF | 0xFF66..=0xFF9F));
-                let widest = |ctx: &egui::Context, size: f32| {
-                    text.split_whitespace().filter(|w| !unspaced(w)).map(|w| ctx.fonts_mut(|f| f.layout_no_wrap(w.to_string(), egui::FontId::new(size, family.clone()), ink32)).size().x).fold(0.0, f32::max)
-                };
-                while world_letters.is_none() && widest(&self.ctx, size) > wrap && size > 1.0 {
-                    size = (size * 0.94).max(1.0);
-                }
                 galley = layout(&self.ctx, size, wrap);
-                if world_letters.is_some() {
-                    // Fit long text inside the bounded world cover. Shrinking
-                    // the completed texture would reveal the word underneath.
-                    while galley.size().y + margin > WORLD_ROWS * box_h && size > 1.0 {
-                        size = (size * 0.88).max(1.0);
-                        galley = layout(&self.ctx, size, wrap);
-                    }
+                // Fit long text inside the bounded world cover. Shrinking
+                // the completed texture would reveal the word underneath.
+                while galley.size().y + margin > WORLD_ROWS * box_h && size > 1.0 {
+                    size = (size * 0.88).max(1.0);
+                    galley = layout(&self.ctx, size, wrap);
                 }
-                quad_h = quad_h.max(galley.size().y + margin);
-                if world_letters.is_some() { quad_h = quad_h.min(WORLD_ROWS * box_h); }
+                quad_h = quad_h.max(galley.size().y + margin).min(WORLD_ROWS * box_h);
             }
         }
         let (w, h) = (quad_w.min(MOST_PIXELS).ceil() as u32, quad_h.ceil() as u32);
-        let rgba = self.draw(w, h, colours.background, &galley, ink32, world_letters.is_some() || !wrapped(&galley), 0., None);
+        let rgba = self.draw(w, h, colours.background, &galley, ink32, true, 0., None);
         Painted { font_descent_px: 0., top_extra_px: 0, leading_px: 0, width: w, height: h, rgba, quad_width: w as f32 / px_per_m, quad_height: h as f32 / px_per_m }
     }
 
@@ -563,6 +666,27 @@ mod tests {
         assert!(short.rgba[mid + 3] < 200, "edges fade");
         let centre = ((short.height / 2 * short.width + short.width / 2) * 4 + 3) as usize;
         assert_eq!(short.rgba[centre], 255);
+    }
+
+    /// A flat picture's translation stays in the room round its line: letters as large as fit there, on one row or several, whichever side the room is on.
+    #[test]
+    fn a_translation_never_leaves_the_room_round_its_line() {
+        let mut p = Painter::default();
+        let c = Colours { background: [20; 3], text: [240; 3] };
+        let none = Room { left: 0.0, right: 0.0, above: 0.0, below: 0.0 };
+        for text in ["Management", "Follow the entire image change and implement.", "Contact us with Discord, since the author's account was suspended", "Exit"] {
+            for (w, h) in [(0.30, 0.05), (0.10, 0.05), (0.06, 0.05)] {
+                for rooms in [vec![none], vec![Room { right: 1.5, ..none }], vec![Room { below: 1.2, ..none }, Room { left: 0.4, right: 3.0, ..none }], vec![Room { left: 2.0, right: 0.2, above: 0.3, below: 0.3 }]] {
+                    let f = p.paint_within(text, c, w, h, &rooms);
+                    assert!(rooms.iter().any(|r| r.holds(f.taken, 0.03)), "{text:?} on {w} x {h} takes {:?} of {rooms:?}", f.taken);
+                    assert!((f.picture.quad_width - w - (f.taken.left + f.taken.right) * h).abs() < 0.03 * h && (f.picture.quad_height - f.taken.high() * h).abs() < 0.03 * h, "its cover is its box and what it takes");
+                }
+            }
+        }
+        // With more room its letters are larger: they go where they come out largest.
+        let tight = p.paint_within("Follow the entire image change", c, 0.1, 0.05, &[none]);
+        let roomy = p.paint_within("Follow the entire image change", c, 0.1, 0.05, &[none, Room { below: 3.0, ..none }]);
+        assert!(!tight.full && roomy.taken.below > 0.3, "{:?}", roomy.taken);
     }
 
     /// Batch 1209, Enzo's board: "運営" (two letters) translated "Management" showed "Manageme" over "nt". One word too long

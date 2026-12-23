@@ -6,7 +6,8 @@
  * Commands on its standard input: show wheel|qm|none|beside|camera|larger, lock (the pointer confined to one pixel, as while playing and in the wheel), free (to nothing: the whole window, as
  * in the Quick Menu), stop (no more frames), go, window X Y W H (in pixels of the server), quit.
  * scene FPS still|slow|turn|fast|walk|nod: a room's wall with signs on it (wall.bgra, and blank.bgra with nothing written, both WALL_W x WALL_H, read at the first one), seen by a
- * camera that turns or walks as named, at FPS frames a second; the movement before it is finished first. text on|off: the signs are written on, or not. Each frame has its number in
+ * camera that turns or walks as named, at FPS frames a second; the movement before it is finished first. text on|off: the signs are written on, or not. sky on|off: stars that
+ * twinkle and a picture that moves, where no sign is (what a world has going on beside its words). Each frame has its number in
  * the squares at its bottom left, and poses.txt in FOLDER says of each number where the camera was. What is filmed can so be told frame by frame.
  * It says what it hears: focus 0|1, deactivated, key CODE DOWN, button N DOWN, resize W H, and every half second "shown N zero M" (frames macOS showed, and did not).
  * Built with the header of the engine's sources: cc -I <voile-lkd>/wsd. Nothing of it is in this repository.
@@ -42,7 +43,7 @@ static uint64_t shown, zero, serial;
 #define SQUARE 8
 #define SCENE (-1)
 static uint8_t *walls[2];
-static int written = 1;
+static int written = 1, sky = 0;
 static uint64_t every = 16666667;
 static struct { char kind[8], next[8]; double phase, last; } moves = {"still", "still", 0, 0};
 static FILE *poses;
@@ -102,6 +103,17 @@ static void camera(float out[4]) {
   if (!strcmp(moves.kind, "walk")) { out[2] = (float)(0.7 * p); out[3] = (float)(0.4 * (1 - cos(moves.phase * 2 * M_PI))); }
 }
 
+/* What moves beside the signs, at a place of the wall's picture: stars, each twinkling at its own pace, and bands that slide in a picture above the signs; -1 where neither is. */
+static int beside(int x, int y, double t) {
+  if (!(y < 370 || (abs(y - WALL_H / 2) < 50 && x < 2950))) return -1;
+  if (y > 60 && y < 360 && x > 1100 && x < 1640) return ((x * 2 + y + (int)(t * 160)) % 120) * 2;
+  uint32_t h = (uint32_t)(x / 6) * 0x9e3779b1u ^ (uint32_t)(y / 6) * 0x85ebca77u;
+  h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+  h ^= h >> 13;
+  if (h % 150) return -1;
+  return 140 + (int)(115 * sin(t * (1 + (h >> 12) % 7) + (double)(h >> 20)));
+}
+
 /* The wall as the camera sees it (60 degrees high, as VRChat's), into a buffer. */
 static void draw_scene(uint8_t *to, uint64_t number) {
   const double t = (double)now_ns() / 1e9, dt = moves.last ? t - moves.last : 0, long_ = lasts(moves.kind);
@@ -126,7 +138,8 @@ static void draw_scene(uint8_t *to, uint64_t number) {
           const uint8_t *a = wall + ((size_t)iy * WALL_W + (size_t)ix) * 4, *b = a + WALL_W * 4;
           uint32_t out = 0xff000000u;
           for (int i = 0; i < 3; i++) out |= (uint32_t)(((a[i] * (256 - ax) + a[i + 4] * ax) * (256 - ay) + (b[i] * (256 - ax) + b[i + 4] * ax) * ay) >> 16) << (8 * i);
-          px = out;
+          const int lit = sky ? beside(ix, iy, t) : -1;
+          px = lit < 0 ? out : 0xff000000u | (uint32_t)lit * 0x010101u;
         }
       }
       ((uint32_t *)row)[x] = px;
@@ -216,6 +229,7 @@ static int command(char *line) {
     every = (uint64_t)(1e9 / fps);
     now_shown = SCENE;
   } else if (sscanf(line, "text %15s", name) == 1) written = !strcmp(name, "on");
+  else if (sscanf(line, "sky %15s", name) == 1) sky = !strcmp(name, "on");
   else if (sscanf(line, "show %15s", name) == 1) every = 16666667, now_shown = !strcmp(name, "wheel") ? 0 : !strcmp(name, "qm") ? 1 : !strcmp(name, "beside") ? 3 : !strcmp(name, "camera") ? 4 : !strcmp(name, "larger") ? 5 : 2;
   else if (!strncmp(line, "lock", 4)) clip(1);
   else if (!strncmp(line, "free", 4)) clip(0);

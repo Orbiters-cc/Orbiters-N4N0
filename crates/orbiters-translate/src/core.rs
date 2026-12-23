@@ -4,7 +4,7 @@
 
 use crate::geometry::{self, V3};
 use crate::language;
-use crate::paint::{Painted, Painter};
+use crate::paint::{Painted, Painter, Room};
 use crate::pipeline::{self, Engine, Look, Timings};
 use crate::provider::{Batch, Cache, Failure, Item, Translator};
 use crate::track::{Colours, Track, Tracker};
@@ -77,6 +77,122 @@ fn vertical_room(p: &crate::place::Placed, leading: f32, run: f32,
         if ymin+ymax < -p.height { room[1]=room[1].min(-ymax-p.height*0.5); }
     }
     room
+}
+
+/// How a flat picture's translation lies in the room round its line.
+struct Fit {
+    taken: Room,
+    /// The room there was when it was painted, and whether its letters are as large as with all there could be.
+    had: [Room; 2],
+    full: bool,
+    /// From its line's middle to its own, along the line and up it, metres.
+    beside: [f32; 2],
+}
+
+fn beside(p: &crate::place::Placed, by: [f32; 2]) -> V3 {
+    geometry::add(p.centre(), geometry::add(geometry::scale(geometry::axis(&p.pose, 0), by[0]), geometry::scale(geometry::axis(&p.pose, 1), by[1])))
+}
+
+/// Where a line's letters begin and end within its box, from its top and from its bottom, in its heights: as measured, else as a box is made about its letters.
+fn letters_in(t: &Track) -> [f32; 2] {
+    let made = 0.5 * (1.0 - 1.0 / crate::runs::RUN_HEIGHT);
+    t.clear[0].map_or([made; 2], |c| c.letters)
+}
+
+/// The room a flat picture's translation has round its line: what is clear round it in the picture, up to half way between its letters and those of each of the other lines
+/// there (`eye`: where the picture is seen from), so that two translations beside each other both fit and none lies on another line's words. Less than none where the boxes
+/// lie on each other: they are fatter than their letters, most of all where lines lean. `covered`: whether a line has a translation over it.
+fn flat_room(t: &Track, others: &[Track], eye: V3, covered: &dyn Fn(&Track) -> bool) -> [Room; 2] {
+    let p = &t.placed;
+    let letters = letters_in(t);
+    let mut rooms = match t.clear {
+        [Some(a), Some(b)] => [a.near.each(b.near, f32::max), a.wide.each(b.wide, f32::max)],
+        [Some(a), None] => [a.near, a.wide],
+        [None, _] => [Room::ANY; 2],
+    };
+    let (x, y, z) = (geometry::axis(&p.pose, 0), geometry::axis(&p.pose, 1), geometry::axis(&p.pose, 2));
+    let c = p.centre();
+    let far = geometry::dot(geometry::sub(c, eye), z);
+    let high = p.height.max(1e-4);
+    // What is in its box besides its letters: another line's, which that one's translation covers, or something that keeps showing (a date, a drawing).
+    let mut stays = t.clear[0].map_or([0.0; 2], |c| c.others);
+    for o in others.iter().filter(|o| o.id != t.id) {
+        // Where its corners are seen on this line's own plane, along it and up it (`None`: behind the eye, or as good as beside it, so not in this view).
+        let corners = o.placed.corners().map(|corner| {
+            let ray = geometry::sub(corner, eye);
+            let by = far / geometry::dot(ray, z);
+            let v = geometry::sub(geometry::add(eye, geometry::scale(ray, by)), c);
+            (by.is_finite() && (0.0..50.0).contains(&by)).then(|| [geometry::dot(v, x), geometry::dot(v, y)])
+        });
+        let [Some(tl), Some(tr), Some(br), Some(bl)] = corners else { continue };
+        let of = |k: usize, f: fn(f32, f32) -> f32| f(f(tl[k], tr[k]), f(bl[k], br[k]));
+        let (from, to) = (of(0, f32::min), of(0, f32::max));
+        let (half_w, half_h) = (0.5 * p.width, 0.5 * p.height);
+        // Above and below only where they are above and below each other: lines seen from the side lean, and the ends of one are far from its middle.
+        let ends = [from.max(-half_w), to.min(half_w)];
+        let height_at = |a: [f32; 2], b: [f32; 2], x: f32| a[1] + (b[1] - a[1]) * ((x - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
+        let level = ends[0] < ends[1] && tr[0] - tl[0] > 1e-4 && br[0] - bl[0] > 1e-4;
+        // (the nearest, and the mean along both: that where boxes that lean lie on each other, a little more at one end than at the other)
+        let along = |a: [f32; 2], b: [f32; 2], from: f32, to: fn(f32, f32) -> f32, off: fn(f32, f32) -> f32| {
+            let [one, two] = if level { ends.map(|x| off(height_at(a, b, x), from)) } else { [off(of(1, to), from); 2] };
+            let near = one.min(two);
+            (0.5 * (one + two)).min(near.max((near + 0.1 * high).min(0.0)))
+        };
+        let above = along(bl, br, half_h, f32::min, |y, h| y - h);
+        let below = along(tl, tr, -half_h, f32::max, |y, h| h - y);
+        let gaps = [-half_w - to, from - half_w, above, below].map(|g| g / high);
+        // Kept apart the way they are furthest apart, which is the same for both of them.
+        let side = (0..4).fold(0, |best, k| if gaps[k] > gaps[best] { k } else { best });
+        let gap = gaps[side];
+        let half = if side < 2 {
+            (0.5 * gap - 0.03).max(0.0)
+        } else {
+            // Half way between the letters of both, a little over it where nothing else would cover what lies there (a cover's edge fades), a little short of it where
+            // there is plenty between them, and off words that keep showing. (Its own letters are covered in any case.)
+            let (own, its) = (letters[side - 2], letters_in(o)[3 - side] * o.placed.height / high);
+            let half = 0.5 * (gap + own + its) - own;
+            if gap < 0.0 && covered(o) {
+                stays[side - 2] = 0.0;
+            }
+            let shared = 0.04 - 0.07 * (gap / 0.2).clamp(0.0, 1.0);
+            (if covered(o) { half + shared } else { half.min(gap + its) - 0.03 }).max(-own)
+        };
+        // Where they lean towards each other, on beside its line only as far as they stay apart (no further than the other's own translation can come).
+        let mut beside = [f32::INFINITY; 2];
+        if side >= 2 && level {
+            let (a, b) = if side == 2 { (bl, br) } else { (tl, tr) };
+            let slope = (b[1] - a[1]) / (b[0] - a[0]);
+            let gap_at = |x: f32| { let edge = a[1] + slope * (x - a[0]); if side == 2 { edge - half_h } else { -half_h - edge } };
+            let reach = (crate::paint::LONGER - 1.0) * (to - from);
+            for (room, end) in beside.iter_mut().zip([-half_w, half_w]) {
+                let out = end.signum();
+                let closer = -out * if side == 2 { slope } else { -slope };
+                let far = (gap_at(end) - (gap - 0.1) * high) / closer;
+                if closer > 1e-4 && out * end + far.max(0.0) < out * if out > 0.0 { to } else { from } + reach {
+                    *room = far.max(0.0) / high;
+                }
+            }
+        }
+        for room in &mut rooms {
+            let of = [&mut room.left, &mut room.right, &mut room.above, &mut room.below];
+            for (k, v) in of.into_iter().enumerate() {
+                if k == side {
+                    *v = v.min(half);
+                }
+                if let Some(most) = beside.get(k) {
+                    *v = v.min(*most);
+                }
+            }
+        }
+    }
+    for room in &mut rooms {
+        for (v, stays) in [&mut room.above, &mut room.below].into_iter().zip(stays) {
+            if stays > 0.0 {
+                *v = v.min(-stays);
+            }
+        }
+    }
+    rooms
 }
 
 /// Include the observed leading-edge error and the painter's feather in the cover.
@@ -316,8 +432,11 @@ pub struct Core {
     in_flight: HashSet<(String, String)>,
     /// Lines the translator failed on, and when: asked again after a while.
     failed: HashMap<(String, String), f64>,
+    /// Lines whose answer may not be shown ([`Cache::put`]): they keep their own words, and are not asked again.
+    refused: HashSet<(String, String)>,
     last_failure: Option<Failure>,
     /// Each line's painted translation: its text, colours, picture, and the source's aspect and room it was painted for.
+    fitted: HashMap<u64, Fit>,
     painted: HashMap<u64, (String, Colours, Arc<Painted>, (f32, f32, f32), Option<[f32;5]>)>,
     pub reader: Reader,
     /// The translator has warmed up.
@@ -391,8 +510,10 @@ impl Core {
             idle_unload,
             in_flight: HashSet::new(),
             failed: HashMap::new(),
+            refused: HashSet::new(),
             last_failure: None,
             painted: HashMap::new(),
+            fitted: HashMap::new(),
             reader,
             warm: false,
             asked_at: None,
@@ -453,6 +574,7 @@ impl Core {
         self.translator = TranslatorThread::start_with_idle(translator, self.idle_unload);
         self.in_flight.clear();
         self.failed.clear();
+        self.refused.clear();
         self.last_failure = None;
         self.warm = false;
         self.asked_at = None;
@@ -688,6 +810,7 @@ impl Core {
         self.ask(now);
         let live: HashSet<u64> = self.tracker.tracks.iter().map(|t| t.id).collect();
         self.painted.retain(|id, _| live.contains(id));
+        self.fitted.retain(|id, _| live.contains(id));
         self.born.retain(|id, _| live.contains(id));
         self.ever_shown.retain(|id| live.contains(id));
         self.no_room.retain(|id| live.contains(id));
@@ -768,6 +891,7 @@ impl Core {
             };
             let glyphs = layout.as_ref().map(|plan| plan.ink_placement(&placed));
             let signature=layout.as_ref().map(crate::paint::WordLayout::signature);
+            let rooms = if self.tracker.world_reads { None } else { self.tracker.get(id).map(|t| flat_room(t, &self.tracker.tracks, gaze.0, &|o| self.painted.contains_key(&o.id))) };
             let fresh = match self.painted.get(&id) {
                 Some((text, c, _, (was_aspect, was_room, was_leading), prev)) => *prev != signature || text != &translation || colours_far(*c, colours)
                     || self.tracker.world_reads && ((aspect - was_aspect).abs() > 0.04 * aspect
@@ -775,12 +899,19 @@ impl Core {
                     // (as large as it is read by its width, so painted anew only for a line of another shape)
                     || self.sized_as_read && !self.tracker.world_reads && (aspect - was_aspect).abs() > 0.2 * was_aspect,
                 None => true,
-            };
+            } || rooms.is_some_and(|now| self.fitted.get(&id).is_none_or(|Fit { taken, had, full, .. }| {
+                // Kept while it still lies in its room (a look measures that a little differently each time), and painted larger once there is plainly more.
+                let wide = |r: &[Room; 2]| r.map(|r| ((r.left + r.right + aspect).min(crate::paint::LONGER * aspect), r.above + r.below + 1.0));
+                !now.iter().any(|r| r.holds(*taken, 0.15)) || !full && wide(&now).iter().zip(wide(had)).any(|(n, h)| n.0 > 1.25 * h.0 || n.1 > 1.25 * h.1)
+            }));
             if fresh {
                 let painted = Arc::new(if let Some(layout)=layout { layout.paint(&mut self.painter,colours) } else if self.tracker.world_reads {
                     self.painter.paint_world(&translation, colours, placed.width, placed.height, room, leading)
                 } else {
-                    self.painter.paint(&translation, colours, placed.width, placed.height)
+                    let rooms = rooms.unwrap_or([Room::ANY; 2]);
+                    let fit = self.painter.paint_within(&translation, colours, placed.width, placed.height, &rooms);
+                    self.fitted.insert(id, Fit { taken: fit.taken, had: rooms, full: fit.full, beside: [0.0; 2] });
+                    fit.picture
                 });
                 self.painted.insert(id, (translation.clone(), colours, painted, (aspect, room, leading),signature));
             }
@@ -798,6 +929,13 @@ impl Core {
                 } else {0.};
                 let offset=geometry::add(along,geometry::scale(geometry::axis(&placed.pose,1),dy));
                 for i in 0..3 { placed.pose[i][3] += offset[i]; }
+            }
+            if let Some(fit) = self.fitted.get_mut(&id).filter(|_| !self.tracker.world_reads) {
+                // Where its room is: further on one side of its line than on the other.
+                let (taken, high) = (fit.taken, height / (1.0 + fit.taken.above + fit.taken.below));
+                fit.beside = [0.5 * (taken.right - taken.left) * high, 0.5 * (taken.above - taken.below) * high];
+                let to = beside(&placed, fit.beside);
+                for i in 0..3 { placed.pose[i][3] = to[i]; }
             }
             label_ink.push(glyphs.unwrap_or(crate::place::Placed { width, height, ..placed }));
             quads.push(Quad { track: id, world_source, pose: placed.pose, width, height, picture });
@@ -828,7 +966,7 @@ impl Core {
                 }
             }
         }
-        let untranslated = self.tracker.tracks.iter().any(|t| known(self.labels, &self.cache, &target, &t.key, t.world_source).is_none());
+        let untranslated = self.tracker.tracks.iter().any(|t| self.wanted(&target, t));
         let waiting = self.in_flight.len() + usize::from(untranslated);
         if self.first_seen.is_none() && untranslated {
             self.first_seen = Some(std::time::Instant::now());
@@ -875,7 +1013,12 @@ impl Core {
                     if target == self.reader.target {
                         self.arrived.insert(key.clone(), self.clock.elapsed().as_secs_f64());
                     }
-                    self.cache.put(&crate::roundtrip::cache_target(&target,&key,world), &key, text);
+                    let kept_at = crate::roundtrip::cache_target(&target, &key, world);
+                    self.cache.put(&kept_at, &key, text);
+                    if self.cache.get(&kept_at, &key).is_none() {
+                        if self.refused.len() >= FAILED_KEPT { self.refused.clear(); }
+                        self.refused.insert((target, key));
+                    }
                     self.cache_changed = true;
                     continue;
                 }
@@ -924,7 +1067,7 @@ impl Core {
             // A single character can be a whole word. Require two complete stereo
             // readings before spending a translation on it.
             .filter(|t| !t.world_source || t.settled() || t.key.chars().filter(|c| c.is_alphabetic()).take(2).count() == 2)
-            .filter(|t| !crate::addresses::only(&t.key) && known(self.labels, &self.cache, &target, &t.key, t.world_source).is_none())
+            .filter(|t| self.wanted(&target, t))
             .filter(|t| !self.failed.get(&(target.clone(), t.key.clone())).is_some_and(|at| now - at < FAILED_RETRY_S))
             .map(|t| (self.gaze.map_or(0.0, |g| gaze_priority(t, g)) + if t.settled() { 0.0 } else { 0.1 }, t))
             .collect();
@@ -954,6 +1097,16 @@ impl Core {
         if self.translator.send.send(Request { target, keys, batch, world, forward, asked: std::time::Instant::now() }).is_err() {
             self.in_flight.clear();
         }
+    }
+
+    /// Whether a line has a translation still to come: not known, not an address alone, and none refused.
+    fn wanted(&self, target: &str, t: &Track) -> bool {
+        !crate::addresses::only(&t.key) && known(self.labels, &self.cache, target, &t.key, t.world_source).is_none() && !self.refused.contains(&(target.to_string(), t.key.clone()))
+    }
+
+    /// The middle of what shows over a line: its translation's, which lies where its room is, not always about its line.
+    pub fn middle_shown(&self, t: &Track) -> V3 {
+        beside(&t.placed, self.fitted.get(&t.id).map_or([0.0; 2], |f| f.beside))
     }
 
     /// A translation already known.
@@ -1062,7 +1215,7 @@ mod tests {
         pose[0][3] = 3.0 * a.sin();
         pose[1][3] = 1.6;
         pose[2][3] = -3.0 * a.cos();
-        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
+        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
     }
 
     fn gaze(degrees: f32) -> (V3, V3) {
@@ -1974,6 +2127,97 @@ mod tests {
         }
     }
 
+    /// The first session in the real VRChat with this translator (2026-12-23, "JP Tutorial"'s log of updates): lines close to each other on one sign, each with a translation
+    /// several times its length. Each stays off the others' words and translations, and as near its own as that allows.
+    #[test]
+    fn a_flat_translation_never_lies_on_another_line_or_its_translation() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
+        core.tracker.snap = true;
+        core.sized_as_read = true;
+        let long = "The following two updates have been made so that the form of the pride can be changed and implemented";
+        // (texts, degrees to the right, metres up, widths)
+        let rows = [("更新ログ", 0.0, 0.16, 0.24), ("以下の二点を更新しました", 0.0, 0.08, 0.60), ("お気に入り登録", 1.0, 0.0, 0.40), ("フォルムを変更可能に", 9.0, 0.0, 0.30), ("画像全体の差し替え", 0.0, -0.08, 0.50)];
+        for (text, ..) in rows {
+            core.cache.put(&crate::roundtrip::cache_target("en", text, false), text, long.into());
+        }
+        let lines = || rows.iter().map(|&(text, right, up, width)| {
+            let mut l = line(text, right);
+            l.placed.pose[1][3] += up;
+            (l.placed.width, l.placed.height, l.placed.measured) = (width, 0.06, false);
+            l
+        }).collect::<Vec<_>>();
+        let mut quads = Vec::new();
+        for at in [0.0, 0.8, 1.6] {
+            core.tracker.update(at, lines(), &|_| Seen::Open);
+            quads = core.after_look(at, gaze(0.0), Default::default()).quads;
+        }
+        assert_eq!(quads.len(), rows.len());
+        // As the eye sees them: left, right, top, bottom, degrees off straight ahead.
+        let seen = |p: crate::place::Placed| p.corners().map(|c| [c[0] / -c[2], c[1] / -c[2]]).iter().fold([f32::MAX, f32::MIN, f32::MAX, f32::MIN], |s, c| [s[0].min(c[0]), s[1].max(c[0]), s[2].min(c[1]), s[3].max(c[1])]);
+        let shared = |a: [f32; 4], b: [f32; 4]| (a[1].min(b[1]) - a[0].max(b[0])).max(0.0) * (a[3].min(b[3]) - a[2].max(b[2])).max(0.0);
+        let quad = |q: &Quad| seen(crate::place::Placed { pose: q.pose, width: q.width, height: q.height, measured: false, distance: 0.0 });
+        for q in &quads {
+            let own = core.tracker.get(q.track).unwrap();
+            assert!(shared(quad(q), seen(own.placed)) > 0.97 * shared(seen(own.placed), seen(own.placed)), "{}: covers its own words", own.text);
+            for t in core.tracker.tracks.iter().filter(|t| t.id != q.track) {
+                assert!(shared(quad(q), seen(t.placed)) < 1e-6, "{}'s translation lies on {}", own.text, t.text);
+            }
+            for o in quads.iter().filter(|o| o.track != q.track) {
+                assert!(shared(quad(q), quad(o)) < 1e-6, "{}'s translation lies on another's", own.text);
+            }
+        }
+        // The same looks again: painted once, not anew at each.
+        let again = { core.tracker.update(2.4, lines(), &|_| Seen::Open); core.after_look(2.4, gaze(0.0), Default::default()).quads };
+        assert!(again.iter().all(|a| quads.iter().any(|q| Arc::ptr_eq(&q.picture, &a.picture))));
+    }
+
+    /// The same sign seen from the side: the boxes of its slanted lines are fatter than their letters, fan out, and lie on each other. Each translation gives way by half of that,
+    /// down to its own letters.
+    #[test]
+    fn translations_of_slanted_lines_that_lie_on_each_other_stay_apart() {
+        let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
+        core.tracker.snap = true;
+        core.sized_as_read = true;
+        // (texts, metres up, widths, degrees anticlockwise)
+        let rows = [("以下の二点を更新しました", 0.046, 0.70, 16.6), ("フォルムを変更可能に", 0.0, 0.70, 15.0), ("画像全体の差し替え", -0.046, 0.50, 13.6)];
+        for (text, ..) in rows {
+            core.cache.put(&crate::roundtrip::cache_target("en", text, false), text, "The following two updates have been made so that the form can be changed".into());
+        }
+        let lines = || rows.iter().map(|&(text, up, width, roll)| {
+            let mut l = line(text, 0.0);
+            l.placed.pose = geometry::compose(&l.placed.pose, &geometry::rotation([0.0, 0.0, 1.0], f32::to_radians(roll), [0.0; 3]));
+            l.placed.pose[1][3] += up;
+            (l.placed.width, l.placed.height, l.placed.measured) = (width, 0.06, false);
+            l
+        }).collect::<Vec<_>>();
+        let mut quads = Vec::new();
+        for at in [0.0, 0.8, 1.6] {
+            core.tracker.update(at, lines(), &|_| Seen::Open);
+            quads = core.after_look(at, gaze(0.0), Default::default()).quads;
+        }
+        assert_eq!(quads.len(), rows.len());
+        // Points all over `a`, in parts of `b`'s half width and height.
+        let on = |a: &crate::place::Placed, up: f32, b: &crate::place::Placed| {
+            let mut out = Vec::new();
+            for i in 0..=40 {
+                for j in 0..=10 {
+                    let v = geometry::sub(beside(a, [(i as f32 / 40.0 - 0.5) * a.width, (j as f32 / 10.0 - 0.5) * a.height * up]), b.centre());
+                    out.push([2.0 * geometry::dot(v, geometry::axis(&b.pose, 0)) / b.width, 2.0 * geometry::dot(v, geometry::axis(&b.pose, 1)) / b.height]);
+                }
+            }
+            out
+        };
+        let quad = |q: &Quad| crate::place::Placed { pose: q.pose, width: q.width, height: q.height, measured: false, distance: 0.0 };
+        for q in &quads {
+            let own = core.tracker.get(q.track).unwrap();
+            assert!(on(&own.placed, 0.5, &quad(q)).iter().all(|p| p[0].abs() < 1.02 && p[1].abs() < 1.05), "{}: its letters are covered", own.text);
+            for o in quads.iter().filter(|o| o.track != q.track) {
+                // (their fading edges lie on each other, so that nothing shows between them)
+                assert!(!on(&quad(q), 0.8, &quad(o)).iter().any(|p| p[0].abs() < 0.98 && p[1].abs() < 0.8), "{}'s translation lies on another's", own.text);
+            }
+        }
+    }
+
     #[test]
     fn a_labels_room_ends_at_the_next_line_on_its_row() {
         let at = |x: f32, y: f32, z: f32, width: f32| {
@@ -2013,6 +2257,45 @@ mod tests {
             assert!((edge + cover.width - (left + p.width)).abs() < 0.001);
             assert_eq!(cover.height, height);
         }
+    }
+
+    /// An answer that may not be shown (here one that spoils the account's name in its line) is not asked for again at once, for good: "JP Tutorial"'s log had such a line, and
+    /// the translator ran without a pause for as long as it was in view.
+    #[test]
+    fn a_line_whose_answer_is_refused_is_asked_once() {
+        struct Spoils(Arc<std::sync::atomic::AtomicUsize>);
+        impl Translator for Spoils {
+            fn translate(&mut self, batch: &Batch) -> Result<Vec<String>, Failure> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(batch.lines.iter().map(|_| "It goes to other@place.example now".into()).collect())
+            }
+        }
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut core = Core::new(None, Box::new(Spoils(asked.clone())), Reader { target: "en".into(), reads: vec![] });
+        core.tracker.snap = true;
+        let text = "まだワールド製作者のX(@tamsco274)が凍結し";
+        let mut activity = Activity::Waking;
+        for k in 0..40 {
+            let at = f64::from(k) * 0.1;
+            core.tracker.update(at, vec![line(text, 0.0)], &|_| Seen::Open);
+            activity = core.after_look(at, gaze(0.0), Default::default()).activity;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(matches!(activity, Activity::Looking), "nothing is awaited: {activity:?}");
+        // Asked anew in another language.
+        assert!(core.cached(text).is_none());
+    }
+
+    /// Bad answers kept by an earlier version are asked again, not shown for good.
+    #[test]
+    fn a_bad_answer_kept_from_before_is_forgotten() {
+        let file = std::env::temp_dir().join(format!("orbiters-translate-bad-{}.jsonl", std::process::id()));
+        std::fs::write(&file, "[\"en\",\"連絡はこちらに\",\"Contact us<unk>here\"]\n[\"en\",\"出口はこちらです\",\"The exit is here\"]\n").unwrap();
+        let cache = Cache::load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(cache.get("en", "連絡はこちらに"), None);
+        assert_eq!(cache.get("en", "出口はこちらです").map(String::as_str), Some("The exit is here"));
     }
 
     #[test]

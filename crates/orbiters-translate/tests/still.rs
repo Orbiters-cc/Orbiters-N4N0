@@ -153,7 +153,7 @@ fn translations_stay_put_while_the_head_moves() {
         let sightings = placed
             .into_iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         tracker.update(k as f64 * 0.5, sightings, &|_| Seen::Open);
         assert_eq!(tracker.tracks.len(), LINES.len(), "look {k}: one track a line, no duplicates");
@@ -209,7 +209,7 @@ fn our_own_translations_are_masked_and_known_as_covered() {
         pending_source: None,
         unverified_peeks: 0,
         world_source: false,
-        ink_bounded: false, leading_room: 0.0, letter_body: None,
+        ink_bounded: false, leading_room: 0.0, letter_body: None, clear: [None; 2],
         needs_still: false,
         first_view: ([0.0; 3], [0.0; 3]),
         on_world: false,
@@ -383,7 +383,7 @@ fn lines_are_asked_once_in_a_batch_and_painted_once_translated() {
         let sightings = placed
             .iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, ink_bounded: false, leading_room: 0.0, letter_body: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         core.tracker.update(k as f64 * 0.1, sightings, &|_| Seen::Open);
         let s = core.after_look(k as f64 * 0.1, gaze, Default::default());
@@ -1333,7 +1333,7 @@ fn registered_rows_cover_the_visible_blue_strokes_after_the_recorded_turn() {
             orbiters_translate::track::Sighting {
                 text: word.into(),
                 confidence: 1.,
-                ink_bounded: false, leading_room: 0.0, letter_body: None,
+                ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None,
                 colours: orbiters_translate::track::Colours { background: [3, 20, 45], text: [4, 55, 91] },
                 context: vec![],
                 in_eye: geometry::origin(&pose),
@@ -1789,7 +1789,7 @@ fn replay_rest_sources(turns: &[&str]) {
                 let pair = Pair { views:eyes,pictures:[photo;2],from:[[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
                 let look = Look { pair,area:[origin[0],origin[1],photo.width,photo.height],shown:&[],zoom:None };
                 let row = orbiters_translate::track::Sighting { text: "twitter.com/SumeruVRC".into(), confidence:1., placed:source,
-                    colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0., letter_body:None,
+                    colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0., letter_body:None, clear:None,
                     context:pipeline::context(&look,&source).unwrap_or_default(),in_eye:source.centre() };
                 for now in [0.,1.5,3.] {
                     scene = core.follow(now,&look,pipeline::ReadLines { world:Some(vec![row.clone()]), ..Default::default() }, Default::default(),gaze);

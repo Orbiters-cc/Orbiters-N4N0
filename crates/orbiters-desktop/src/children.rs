@@ -106,6 +106,12 @@ pub fn begin_quit() -> bool {
     APP.begin_quit()
 }
 
+/// Whether nothing of the app is started any more ([`begin_quit`]): a start refused for that is no failure (production
+/// 58775: "capture worker: could not start (Other)", the refusal's own error, as the app quit).
+pub fn quitting() -> bool {
+    APP.quitting()
+}
+
 /// Gives every program of the app still running until `grace` to leave by itself, then ends each that has not, by its own
 /// handle. Returns those it had to end.
 pub fn end_all(grace: Duration) -> Vec<(u32, &'static str)> {
@@ -186,6 +192,10 @@ impl Family {
 
     pub fn begin_quit(&self) -> bool {
         std::mem::replace(&mut self.0.locked().quitting, true)
+    }
+
+    pub fn quitting(&self) -> bool {
+        self.0.locked().quitting
     }
 
     /// The programs still running, by their process number and role.
@@ -425,7 +435,9 @@ mod tests {
         let mut hung = family.start(&mut sleeper(), "a test's sleeper", Tie::Own).unwrap();
         let pid = hung.id();
         assert_eq!(family.running(), vec![(pid, "a test's sleeper")]);
+        assert!(!family.quitting());
         assert!(!family.begin_quit());
+        assert!(family.quitting(), "a start refused from now on is no failure");
         let refused = family.start(&mut sleeper(), "a second one", Tie::Own);
         assert!(refused.is_err(), "nothing starts once Quit began");
         let begun = Instant::now();

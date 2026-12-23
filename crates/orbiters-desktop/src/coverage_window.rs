@@ -24,7 +24,8 @@ pub fn wanted_on_desktop(snap: &Snapshot) -> bool {
 
 /// Watches the service's state and shows the panel while [`wanted_on_desktop`].
 pub fn start(ctl: crate::controller::Shared) {
-    if orbiters_core::here::LINUX && !orbiters_core::here::HERE.desktop_panels {
+    // This panel is Windows' and Linux' alone: a Mac tried it every 5 s of a recording and warned (production 58807).
+    if cfg!(target_os = "macos") || orbiters_core::here::LINUX && !orbiters_core::here::HERE.desktop_panels {
         return;
     }
     let spawned = std::thread::Builder::new().name("coverage-window".into()).spawn(move || {

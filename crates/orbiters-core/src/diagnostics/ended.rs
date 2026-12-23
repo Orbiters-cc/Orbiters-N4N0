@@ -252,6 +252,9 @@ pub(crate) struct Panic<'a> {
     pub fatal: bool,
 }
 
+/// The message of a run nothing is known of.
+pub(crate) const UNKNOWN: &str = "The previous run of the app ended without quitting; the cause is unknown: no error, crash or panic of it was recorded."; // i18n: not shown (a report)
+
 /// The report of `before`, a run that ended without quitting, seen at `now` (seconds since 1970), with the crash record it
 /// left and its panic, if any (both already checked to be that run's).
 pub(crate) fn why(before: &super::Running, crash: Option<&Record>, panic: Option<Panic<'_>>, now: i64) -> Why {
@@ -261,7 +264,7 @@ pub(crate) fn why(before: &super::Running, crash: Option<&Record>, panic: Option
         (None, Some(crash), _) => format!("The previous run of the app crashed: {}.", crash.said()), // i18n: not shown (a report)
         (None, None, Some(panic)) => format!("The previous run of the app ended after a panic at {}: {}", panic.place, panic.message), // i18n: not shown (a report)
         // Nothing of its own: a kill, a hang, a fail-fast, a crash its filter did not see. Nothing tells them apart.
-        (None, None, None) => "The previous run of the app ended without quitting; the cause is unknown: no error, crash or panic of it was recorded.".into(), // i18n: not shown (a report)
+        (None, None, None) => UNKNOWN.into(),
     };
     let mut facts = vec!["service · the previous run's mark was still there at this start".to_string()]; // i18n: not shown (a report)
     if before.alive > 0 {
@@ -307,7 +310,7 @@ pub(crate) fn record_generation(generation: u128) -> u64 {
 }
 
 /// Whether this process is the installed app's (its folder has the installer's `install.json`), not a copy elsewhere.
-pub(crate) fn installed() -> Option<bool> {
+pub fn installed() -> Option<bool> {
     let exe = std::env::current_exe().ok()?;
     match exe.parent()?.join("install.json").metadata() {
         Ok(meta) => Some(meta.is_file()),
@@ -426,10 +429,20 @@ pub(crate) mod crash {
 
     type Filter = unsafe extern "system" fn(*mut ExceptionPointers) -> i32;
 
+    /// C's `abort` (a C or C++ library's: Rust's own does not come by here), and the code Windows ends the process with then.
+    const SIGABRT: i32 = 22;
+    const FAIL_FAST: u32 = 0xC000_0409;
+
+    // The C runtime's (ucrtbase.dll), the one the app's libraries share.
+    unsafe extern "C" {
+        fn signal(number: i32, handler: Option<unsafe extern "C" fn(i32)>) -> *mut c_void;
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn SetUnhandledExceptionFilter(filter: Option<Filter>) -> Option<Filter>;
         fn GetCurrentProcess() -> *mut c_void;
+        fn RtlCaptureStackBackTrace(skip: u32, count: u32, frames: *mut *mut c_void, hash: *mut u32) -> u16;
         fn K32EnumProcessModules(process: *mut c_void, modules: *mut *mut c_void, cb: u32, needed: *mut u32) -> i32;
         fn K32GetModuleInformation(process: *mut c_void, module: *mut c_void, info: *mut ModuleInfo, cb: u32) -> i32;
         fn K32GetModuleBaseNameW(process: *mut c_void, module: *mut c_void, name: *mut u16, size: u32) -> u32;
@@ -581,6 +594,8 @@ pub(crate) mod crash {
             // SAFETY: a function that lives as long as the process; the previous filter is kept and called after ours.
             let previous = unsafe { SetUnhandledExceptionFilter(Some(unhandled)) };
             PREVIOUS.store(previous.map_or(0, |f| f as usize), Ordering::SeqCst);
+            // SAFETY: a function that lives as long as the process; `abort` goes on to end the process after it.
+            unsafe { signal(SIGABRT, Some(aborting)) };
         });
         Ok(())
     }
@@ -625,16 +640,35 @@ pub(crate) mod crash {
         }
     }
 
-    unsafe extern "system" fn unhandled(info: *mut ExceptionPointers) -> i32 {
+    /// `write` with the view, once a run and only while armed.
+    fn once(write: impl FnOnce(*mut u8)) {
         BUSY.fetch_add(1, Ordering::SeqCst);
         if ARMED.load(Ordering::SeqCst) && !WRITTEN.swap(true, Ordering::SeqCst) {
             let view = VIEW.load(Ordering::SeqCst);
             if !view.is_null() {
-                // SAFETY: Windows hands the filter the exception's record; the view is mapped while armed and busy.
-                unsafe { note(info, view) };
+                write(view);
             }
         }
         BUSY.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// A library called `abort`: who, by the first caller outside the C runtime. Windows' own entry of it names only
+    /// ucrtbase.dll.
+    unsafe extern "C" fn aborting(_: i32) {
+        once(|view| {
+            let mut frames = [std::ptr::null_mut::<c_void>(); 16];
+            // SAFETY: a buffer of ours with its size; it reads this thread's stack.
+            let n = unsafe { RtlCaptureStackBackTrace(1, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) };
+            let runtime = [known_module("ucrtbase.dll"), known_module("vcruntime140.dll")];
+            let caller = frames[..usize::from(n)].iter().map(|f| *f as usize).find(|f| !runtime.contains(&Some(usize::from(module_at(*f).0))));
+            // SAFETY: the view is mapped while armed and busy.
+            unsafe { put(view, FAIL_FAST, caller.unwrap_or(0)) };
+        });
+    }
+
+    unsafe extern "system" fn unhandled(info: *mut ExceptionPointers) -> i32 {
+        // SAFETY: Windows hands the filter the exception's record; the view is mapped while armed and busy.
+        once(|view| unsafe { note(info, view) });
         match PREVIOUS.load(Ordering::SeqCst) {
             0 => CONTINUE_SEARCH,
             // SAFETY: the filter that was there before ours, a function of the process.
@@ -656,13 +690,18 @@ pub(crate) mod crash {
         (NO_MODULE, 0)
     }
 
-    /// The code, the module and the offset written in the view, then that it is whole.
     unsafe fn note(info: *mut ExceptionPointers, view: *mut u8) {
         // SAFETY: the pointers Windows gave, checked for null.
         let (code, address) = unsafe {
             let record = if info.is_null() { std::ptr::null_mut() } else { (*info).record };
             if record.is_null() { (0, 0) } else { ((*record).code, (*record).address as usize) }
         };
+        // SAFETY: the caller's view.
+        unsafe { put(view, code, address) };
+    }
+
+    /// The code, the module and the offset written in the view, then that it is whole.
+    unsafe fn put(view: *mut u8, code: u32, address: usize) {
         let (module, offset) = if address == 0 { (NO_MODULE, 0) } else { module_at(address) };
         // SAFETY: the view is RECORD_SIZE bytes, page-aligned: each field at its aligned place in it.
         unsafe {
@@ -721,6 +760,7 @@ mod tests {
             installed: Some(false),
             generation: 3,
             error: None,
+            pid: 0,
         }
     }
 
@@ -829,6 +869,17 @@ mod tests {
         }
     }
 
+    /// Production 2026-12 (0xC0000409, 17 runs, no cause): a library's `abort` goes past the exception filter; its caller is
+    /// recorded all the same.
+    #[cfg(windows)]
+    #[test]
+    fn an_abort_of_a_library_leaves_a_record() {
+        let (_, record) = crash_in_a_child("abort", "abort", false);
+        let record = record.expect("the crash record");
+        assert_eq!(record.code, 0xC000_0409);
+        assert_eq!(record.module, Module::External, "the test program called it, which is no module of the list");
+    }
+
     /// Astra 1214 #1: with diagnostics off, a crash leaves nothing.
     #[cfg(windows)]
     #[test]
@@ -868,6 +919,13 @@ mod tests {
         arm(&dir, session_bytes(CHILD_SESSION).unwrap(), 41).unwrap();
         if std::env::var("ORBITERS_TEST_CRASH_DISARMED").as_deref() == Ok("1") {
             disarm();
+        }
+        if std::env::var("ORBITERS_TEST_CRASH_MODULE").as_deref() == Ok("abort") {
+            unsafe extern "C" {
+                fn abort() -> !;
+            }
+            // SAFETY: the process ends there, as the test wants.
+            unsafe { abort() };
         }
         if target.is_null() {
             // SAFETY: an exception of the test's own; nothing handles it and the process ends.

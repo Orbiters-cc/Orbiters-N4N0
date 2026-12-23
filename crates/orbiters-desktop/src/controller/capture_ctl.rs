@@ -167,12 +167,15 @@ impl Controller {
                 return;
             }
             if let Err(e) = self.ensure_worker() {
-                if self.quitting.load(Ordering::Relaxed) {
+                // The programs are refused a moment before the controller itself quits.
+                if self.quitting.load(Ordering::Relaxed) || crate::children::quitting() {
                     return;
                 }
                 let (say, wait) = self.worker_retry.locked().failed(Instant::now(), worker_retry::cause_of(&e));
-                if say {
+                if say && worker_retry::is_a_report(&worker_retry::cause_of(&e), orbiters_core::diagnostics::installed()) {
                     log_warn!("capture worker: could not start ({e:#}), tried again in {wait:?}", e = e, wait = wait);
+                } else if say {
+                    log_info!("capture worker: not beside this copy of the app, which is not an installation; tried again in {wait:?}", wait = wait); // i18n: not shown (the log)
                 }
                 return;
             }

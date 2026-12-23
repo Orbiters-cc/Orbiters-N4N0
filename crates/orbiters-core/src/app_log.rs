@@ -327,6 +327,35 @@ impl Plain for crate::community::Refused {
     }
 }
 
+/// The beginning of the id Orbiters' server gave a request ([`crate::account`] checked its shape).
+#[derive(Clone, Debug)]
+pub(crate) struct RequestId(pub(crate) String);
+
+impl fmt::Display for RequestId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Plain for RequestId {
+    fn plain(&self) -> String {
+        self.0.clone()
+    }
+}
+
+/// VRChat's refusal: its kind and status, never VRChat's words (production: "avatar favorites: not read: an error of words
+/// alone").
+impl Plain for crate::vrchat_api::Error {
+    fn plain(&self) -> String {
+        use crate::vrchat_api::Error::*;
+        match self {
+            RateLimited(wait) => format!("VRChat: rate limited, again in {} s", wait.as_secs().max(1)), // i18n: not shown (the log)
+            Refused(status, _) => format!("VRChat: HTTP {status}"), // i18n: not shown (the log)
+            other => format!("VRChat: {}", other.class().replace('_', " ")),
+        }
+    }
+}
+
 impl Plain for crate::keystore::StoreError {
     fn plain(&self) -> String {
         use crate::keystore::StoreError::*;
@@ -408,7 +437,7 @@ fn of_error(e: &(dyn std::error::Error + 'static)) -> Option<String> {
     any_of!(std::io::Error, serde_json::Error, ureq::Error, rusqlite::Error, std::num::ParseIntError, std::num::ParseFloatError, std::str::Utf8Error, std::string::FromUtf8Error);
     any_of!(std::sync::mpsc::RecvTimeoutError, std::sync::mpsc::RecvError, crate::account::ApiError, Fault);
     any_of!(crate::shares::RateLimited, crate::shares::ExplorerDailyLimit, crate::shares::RevisionConflict, crate::shares::ExplicitAcknowledgement);
-    any_of!(crate::community::Refused, crate::keystore::StoreError);
+    any_of!(crate::community::Refused, crate::keystore::StoreError, crate::vrchat_api::Error);
     #[cfg(windows)]
     any_of!(windows::core::Error);
     None
@@ -568,8 +597,11 @@ pub fn line(site: &'static Site, level: Level, whole: fmt::Arguments<'_>, values
     if let Some(count) = site.often(hour) {
         let said = site.said(&values());
         // A warning or an error is a diagnostics report too (the lines before it its trail, `Sink::send`), without the count
-        // the log adds (it may span consents, second look H).
-        crate::diagnostics::logged(level, site.module, site.file, site.line, &said);
+        // the log adds (it may span consents, second look H). A full disk is one problem of the computer's: reported once a
+        // run, whatever could not be written.
+        if level == Level::Info || !crate::disk::said_again(&said) {
+            crate::diagnostics::logged(level, site.module, site.file, site.line, &said);
+        }
         sink.send(level, &site.placed(&format!("{said}{count}")));
     }
 }
@@ -588,7 +620,9 @@ fn failed(place: &'static std::panic::Location<'static>, what: &'static str, e: 
     let Some(count) = counted(n) else { return };
     let said = redacted(&format!("{} {what}: {reason}{count}", place.plain()));
     let _ = writeln!(std::io::stderr(), "{said}");
-    crate::diagnostics::or_logged(place.file(), place.line(), &redacted(&format!("{what}: {reason}")));
+    if !crate::disk::said_again(&reason) {
+        crate::diagnostics::or_logged(place.file(), place.line(), &redacted(&format!("{what}: {reason}")));
+    }
     if let Some(sink) = SINK.get() {
         sink.send(Level::Warn, &said);
     }

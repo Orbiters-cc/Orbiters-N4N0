@@ -637,7 +637,7 @@ impl Controller {
     /// preparation of a 970k-splat capture made 17 % of a stand-in game's 90 Hz frames late at low queue priority as at
     /// normal priority (docs/capture-detail-2026-10-29.md), so it waits for VRChat to close (a share prepares at once).
     pub(super) fn next_upload_prep(self: &Shared) {
-        if self.booster.holds_preparing() {
+        if self.booster.holds_preparing() || self.quitting.load(Ordering::Relaxed) {
             return;
         }
         let (vrchat, steamvr) = {

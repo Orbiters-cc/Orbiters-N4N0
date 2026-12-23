@@ -377,6 +377,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             #[cfg(not(target_os = "macos"))]
             let rest = ctl.rest("watchers", |s| s.capture.state);
             let mut storage_looked: Option<Instant> = None;
+            let mut disk_told = crate::disk_full::Told::default();
             // Last VRChat log `local_avatar_id` observed by the fallback check (reset when VRChat closes).
             let mut last_log_avatar: Option<String> = None;
             let mut step = 1;
@@ -767,6 +768,14 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     } else {
                         refresh_free_space(&ctl);
                     }
+                }
+                // A disk without room for what the app keeps: said once, with its name.
+                let told = disk_told.turn(|| {
+                    use orbiters_core::paths;
+                    vec![paths::config_dir(), paths::local_data_root(), paths::cache_dir(), orbiters_update::updates_dir(), ctl.with_settings(|s| s.sessions_dir.clone())]
+                });
+                if let Some(words) = told {
+                    ctl.notify(NoticeKind::Warning, words);
                 }
                 // How often the state was published, once a minute (this loop turns once a second, and a little more).
                 let readers = ctl.subscribers.locked().iter().filter(|m| m.shows_notices()).count();

@@ -340,6 +340,7 @@ struct SortTrain {
 struct Training {
     sums: GradientSums,
     sort_train: Option<SortTrain>,
+    masked: Option<apple_kernels::MaskedRaster>,
     /// One pixel a thread (16×16 reference and 8×8 specialised 2-warp kernels) and two pixels a thread on 16×16 tiles.
     backward: wgpu::ComputePipeline,
     backward_blocks: wgpu::ComputePipeline,
@@ -861,6 +862,7 @@ type BindKey = (wgpu::ComputePipeline, Vec<(u32, wgpu::Buffer)>);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackwardKind {
     Full,
+    MaskedColor,
     Color,
     Depth,
     DepthStats,
@@ -1298,7 +1300,7 @@ impl Gpu {
         let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12, sort8);
         gpu.errors = errors;
         if apple {
-            gpu.enable_apple_kernels();
+            gpu.enable_apple_kernels(options.sum_lanes);
         }
         gpu.integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
         gpu.wgpu_adapter = Some(adapter);
@@ -1589,6 +1591,7 @@ impl Gpu {
         let mut pipe = |module: &'static str, entry: &'static str| pipes.remove(&(module, entry)).expect("a kernel of kernel_sources");
         let training = sums.map(|sums| Training {
             sums,
+            masked: None,
             sort_train: sort8.then(|| SortTrain {
                 count: pipe("sort train", "count_blocks8"),
                 scan_hist_digits: pipe("sort train", "scan_hist_digits"),
@@ -3018,6 +3021,11 @@ impl Gpu {
         }
         self.section("project");
         let training_split = split && self.k.training.is_some();
+        // Both sorts finish in values[0]. The masked pair uses values[1] for 24-bit IDs
+        // plus four quadrant bits. Keep stats, small tiles and viewer work unchanged.
+        let masked = training_split && !tile8 && self.nested_forward && !self.reference_backward
+            && matches!(target, Target::Color { .. }) && frame.confidence[2] == 0.0 && n <= 1 << 24
+            && self.k.training.as_ref().is_some_and(|t| t.masked.is_some());
         let single_pass = pipelined.is_some()
             && training_split
             && self.governor.is_none()
@@ -3160,7 +3168,9 @@ impl Gpu {
                 let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
                 self.dispatch_indirect_in(&mut pass, &self.k.ranges, &bind, 8);
             }
-            {
+            if masked {
+                self.forward_masked(&mut pass, &proj, &values, &ranges, &out_color, &out_state, tiles);
+            } else {
                 let t = self.k.training.as_ref().expect("training");
                 let forward = match (tile8, self.nested_forward, depth_step) {
                     (true, true, true) => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
@@ -3208,12 +3218,13 @@ impl Gpu {
             }
             if train {
                 let kind = match (colour_step, frame.confidence[2] as u32) {
+                    (true, 0) if masked => BackwardKind::MaskedColor,
                     (true, 0) => BackwardKind::Color,
                     (false, 0) => BackwardKind::Depth,
                     (false, 2) => BackwardKind::DepthStats,
                     _ => BackwardKind::Full,
                 };
-                self.backward_in_pass(&mut pass, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
+                self.backward_in_pass(&mut pass, &proj, &values[usize::from(masked)], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
                 if lr.is_some() && colour_step {
                     self.sky_step_in_pass(&mut pass, &out_state, &d_pixel, (cam.width * cam.height) as usize);
                 }
@@ -3466,15 +3477,20 @@ impl Gpu {
         }
         let colour_step = matches!(target, Target::Color { .. });
         let depth_step = matches!(target, Target::Depth { .. });
-        let forward = match self.k.training.as_ref() {
-            Some(t) if tile8 && self.nested_forward && depth_step => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
-            Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
-            Some(t) if tile8 => &t.forward8,
-            Some(t) if self.nested_forward => &t.forward_nested,
-            _ => &self.k.forward,
-        };
-        let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-        self.dispatch(&mut enc, forward, &bind, tiles);
+        if masked {
+            let mut pass = self.pass(&mut enc);
+            self.forward_masked(&mut pass, &proj, &values, &ranges, &out_color, &out_state, tiles);
+        } else {
+            let forward = match self.k.training.as_ref() {
+                Some(t) if tile8 && self.nested_forward && depth_step => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
+                Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
+                Some(t) if tile8 => &t.forward8,
+                Some(t) if self.nested_forward => &t.forward_nested,
+                _ => &self.k.forward,
+            };
+            let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
+            self.dispatch(&mut enc, forward, &bind, tiles);
+        }
         if !depth_step {
             if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
                 self.section("sky composite");
@@ -3548,12 +3564,13 @@ impl Gpu {
         if train {
             enc = self.pace(enc, 1)?;
             let kind = match (colour_step, frame.confidence[2] as u32) {
+                (true, 0) if masked => BackwardKind::MaskedColor,
                 (true, 0) => BackwardKind::Color,
                 (false, 0) => BackwardKind::Depth,
                 (false, 2) => BackwardKind::DepthStats,
                 _ => BackwardKind::Full,
             };
-            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
+            self.backward_into(&mut enc, &proj, &values[usize::from(masked)], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
             if lr.is_some() && colour_step {
                 self.sky_step(&mut enc, &out_state, &d_pixel, (cam.width * cam.height) as usize);
             }
@@ -3718,6 +3735,7 @@ impl Gpu {
             (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
             (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
             (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (_, false, BackwardKind::MaskedColor) => (&t.masked.as_ref().expect("masked forward").backward, true),
             (true, false, BackwardKind::Full) => (&t.backward8, true),
             (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
             (false, false, _) => (&t.backward_blocks, true),
@@ -3801,6 +3819,7 @@ impl Gpu {
             (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
             (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
             (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (_, false, BackwardKind::MaskedColor) => (&t.masked.as_ref().expect("masked forward").backward, true),
             (true, false, BackwardKind::Full) => (&t.backward8, true),
             (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
             (false, false, _) => (&t.backward_blocks, true),
@@ -5450,6 +5469,38 @@ mod tests {
         }
         for k in sources.iter().filter(|k| k.name.starts_with("ranges")) {
             assert!(!signature(k, "main").contains("num_workgroups"), "{}", k.name);
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn apple_mask_matches_plain_colour_and_gradients() {
+        let mut gpu = Gpu::new().expect("Metal");
+        assert!(gpu.k.training.as_ref().unwrap().masked.is_some(), "Apple raster not selected");
+        gpu.nested_forward = true;
+        let (g, cam) = scene(5000, 723, 437, 57);
+        gpu.upload(&g);
+        let rgba = vec![0xffaabbcc; (cam.width * cam.height) as usize];
+        gpu.set_mask(cam.width, cam.height, &vec![1.0; rgba.len()]).unwrap();
+        let run = |gpu: &mut Gpu| {
+            let target = Target::Color { rgba: &rgba, scene_pixels: rgba.len() as f32, weight: 1.0, ssim: 0.2, robust: 0.0 };
+            gpu.step(&cam, [0.1; 3], target, None).unwrap();
+            let state = gpu.read::<[u32; 2]>(&gpu.image.as_ref().unwrap().out_state, rgba.len()).unwrap();
+            (gpu.read_image().unwrap(), state, gpu.read_grads().unwrap())
+        };
+        let first = run(&mut gpu);
+        let fast = run(&mut gpu);
+        let n = gpu.read::<u32>(&gpu.total_out, 2).unwrap()[1] as usize;
+        let sort = gpu.sort.as_ref().unwrap();
+        let packed = gpu.read::<u32>(&sort.values[1], n).unwrap();
+        assert!(packed.iter().any(|&v| (1..15).contains(&(v >> 24))), "no partial mask");
+        gpu.k.training.as_mut().unwrap().masked = None;
+        let plain = run(&mut gpu);
+        for (color, state, grads) in [first, fast] {
+            assert!(color == plain.0 && state == plain.1, "changed image, T or last entry");
+            for (i, (&a, &b)) in grads.iter().zip(&plain.2).enumerate() {
+                assert!((a - b).abs() <= 1e-6 + 1e-4 * b.abs(), "gradient {i}: {a} vs {b}");
+            }
         }
     }
 

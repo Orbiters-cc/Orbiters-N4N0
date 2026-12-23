@@ -75,7 +75,6 @@
   "Shake it again": "다시 흔드세요",
   "Tracking was lost on the way. Keep both in sight of your headset and base stations.": "도중에 트래킹이 끊겼어요. 둘 다 헤드셋과 베이스 스테이션에서 보이게 하세요.",
   "Shake a little longer, in more than one direction, and turn your wrist.": "조금 더 오래, 여러 방향으로, 손목도 돌리며 흔드세요.",
-  "Still to shake: {trackers}": "아직 남은 트래커: {trackers}",
   "Each further tracker makes it more exact.": "트래커를 더할수록 더 정확해져요.",
   "Now the next tracker": "이제 다음 트래커",
   "Shake one tracker": "트래커 하나를 흔드세요",
@@ -95,5 +94,7 @@
   "To keep it after SteamVR restarts, disable Space Calibrator.": "SteamVR를 다시 시작한 뒤에도 쓰려면 Space Calibrator를 끄세요.",
   "Space Calibrator is back when SteamVR next starts.": "Space Calibrator는 다음에 SteamVR를 시작할 때 돌아와요.",
   "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "종료하고 보정을 바로 없애며, SteamVR를 시작해도 꺼진 채로 둬요",
-  "Everything about it is as it was before you disabled it": "끄기 전 상태 그대로 돌아가요"
+  "Everything about it is as it was before you disabled it": "끄기 전 상태 그대로 돌아가요",
+  "Next: {tracker}.": "다음: {tracker}.",
+  "Next: {tracker}. Then: {trackers}.": "다음: {tracker}. 그다음: {trackers}."
 }

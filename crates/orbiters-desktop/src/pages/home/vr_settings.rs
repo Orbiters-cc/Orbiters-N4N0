@@ -166,12 +166,24 @@ fn drag(ui: &mut Ui, cx: &Cx) {
                 note(what, theme::WARN, weight::SEMIBOLD);
                 note(how, theme::fg_2(), weight::MEDIUM);
             }
-            (None, None) => {
-                if let Some((what, how)) = space.jumped.map(|j| j.words()) {
-                    note(what, theme::fg(), weight::SEMIBOLD);
-                    note(&how, theme::fg_2(), weight::MEDIUM);
+            (None, None) => {}
+        }
+        if let Some(jump) = space.jumped {
+            // What happened, and beside it what to do about it.
+            let (what, how) = jump.words();
+            let button = match jump.can_undo() {
+                true => Some((Ask::UndoJump, icons::ARROW_COUNTER_CLOCKWISE, tr("Undo"), tr("Your space goes back to where the jump left it"))),
+                false => space.can_shake().then(|| (Ask::QuickShake, icons::CROSSHAIR, tr("Quick calibration"), tr("Shake one tracker"))),
+            };
+            let made = button.map(|(ask, glyph, label, hint)| (ask, Button::new(label).icon(glyph).variant(Variant::Secondary).hint(hint).id_salt(("home-vr-jump", label))));
+            let wide = made.as_ref().map_or(0.0, |(_, b)| b.desired_width(ui).min(width * 0.5));
+            widgets::field(ui, what, Some(&how), wide, |ui| {
+                let Some((ask, button)) = made else { return };
+                let (rect, _) = ui.allocate_exact_size(vec2(wide, 40.0), Sense::hover());
+                if button.show_at(ui, rect).clicked() {
+                    cx.ctl.vr_space(ask);
                 }
-            }
+            });
         }
         ui.add_space(8.0);
         presets(ui, cx, &settings);
@@ -183,9 +195,6 @@ fn drag(ui: &mut Ui, cx: &Cx) {
         let mut buttons = vec![(Ask::Bindings { desktop: true }, icons::SLIDERS_HORIZONTAL, tr("Advanced"), ready, if ready { tr("Opens N4N0's buttons in SteamVR") } else { tr("Start SteamVR first") })];
         if space.moved.is_some() {
             buttons.push((Ask::PutBack, icons::ARROW_COUNTER_CLOCKWISE, tr("Put my space back"), true, ""));
-        }
-        if space.jumped.is_some_and(|j| j.can_undo()) {
-            buttons.push((Ask::UndoJump, icons::ARROW_COUNTER_CLOCKWISE, tr("Undo"), true, tr("Your space goes back to where the jump left it")));
         }
         // Side by side, or under each other where their words are long.
         let made: Vec<_> = buttons.iter().map(|(_, glyph, label, enabled, hint)| Button::new(label).icon(glyph).variant(Variant::Secondary).enabled(*enabled).hint(hint).id_salt(("home-vr-drag", *label))).collect();

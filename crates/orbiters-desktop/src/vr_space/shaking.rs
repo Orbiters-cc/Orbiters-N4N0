@@ -79,11 +79,15 @@ pub fn tracker_name(role: &str) -> &'static str {
 }
 
 impl Shaking {
-    /// Those still to shake, by name; none where they have no names to tell them apart by.
-    fn left(&self) -> Option<String> {
-        let left: Vec<&str> = self.trackers.iter().filter(|(_, done)| !done).map(|(role, _)| tracker_name(role)).collect();
+    /// Which to take now and which after it, by name; none where they have no names to tell them apart by.
+    fn next(&self) -> Option<String> {
         let named = self.trackers.iter().any(|(role, _)| tracker_name(role) != tr("Tracker"));
-        (named && !left.is_empty()).then(|| left.join(", "))
+        let left: Vec<&str> = self.trackers.iter().filter(|(_, done)| !done && named).map(|(role, _)| tracker_name(role)).collect();
+        let (tracker, then) = left.split_first()?;
+        Some(match then.is_empty() {
+            true => orbiters_i18n::tr!("Next: {tracker}.", tracker = tracker),
+            false => orbiters_i18n::tr!("Next: {tracker}. Then: {trackers}.", tracker = tracker, trackers = then.join(", ")),
+        })
     }
 
     fn taken(&self) -> usize {
@@ -101,14 +105,11 @@ impl Shaking {
             (None, Some(Shaken::Little)) => (tr("Shake it again"), tr("Shake a little longer, in more than one direction, and turn your wrist.").into()),
             (None, Some(Shaken::Good | Shaken::WasRight)) => {
                 let within = self.within_mm.map(super::within).unwrap_or_default();
-                let next = match self.left() {
-                    Some(left) => orbiters_i18n::tr!("Still to shake: {trackers}", trackers = left),
-                    None => tr("Each further tracker makes it more exact.").into(),
-                };
+                let next = self.next().unwrap_or_else(|| tr("Each further tracker makes it more exact.").into());
                 (tr("Now the next tracker"), format!("{within} {next}").trim().to_owned())
             }
             (None, None) if self.quick => (tr("Shake one tracker"), hold.into()),
-            (None, None) => (tr("Shake your first tracker"), hold.into()),
+            (None, None) => (tr("Shake your first tracker"), format!("{hold} {}", self.next().unwrap_or_default()).trim().to_owned()),
         };
         // Enough is for the person to say.
         let main = (!self.quick && self.taken() > 0).then(|| (Ask::ShakesDone, icons::CHECK, tr("Done")));
@@ -136,6 +137,10 @@ mod tests {
             assert_eq!(view.other.map(|o| o.0), Some(Ask::Cancel));
             assert_eq!(view.main.is_some(), shaking.trackers[0].1, "done is offered once there is something done");
             titles.insert(view.title);
+            if shaking.last.is_none() && shaking.held.is_none() {
+                let at = |role| view.line.find(tracker_name(role));
+                assert!(at("waist").is_some() && at("waist") < at("left_foot"), "which one to take is said before the first: {}", view.line);
+            }
             if shaking.last == Some(Shaken::Good) {
                 assert!(view.line.contains('9') && view.line.contains(tracker_name("left_foot")) && !view.line.contains(tracker_name("waist")), "{}", view.line);
             }

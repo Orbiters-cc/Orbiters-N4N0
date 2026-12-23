@@ -95,8 +95,8 @@ impl SpaceMend {
     /// The move that was taken back, if it was.
     /// `dragged`: where the space drag has the room since, if it has.
     pub fn undo(&mut self, play: &mut dyn PlaySpace, dragged: Option<Matrix34>) -> Option<Matrix34> {
-        let [was, ours, by] = self.done.take()?;
         let live = play.live_standing()?;
+        let [was, ours, by] = self.done.take()?;
         self.lately.clear();
         if !same_place(&live, &ours) {
             dragged.filter(|at| same_place(at, &live))?;
@@ -114,6 +114,13 @@ impl SpaceMend {
             play.show();
         }
         Some(by)
+    }
+
+    /// A drag put the room back to `home`, which has the correction in it: from here undoing it is that alone.
+    pub fn put_back(&mut self, home: &Matrix34) {
+        if let Some([was, ours, by]) = &mut self.done {
+            (*was, *ours) = (compose(&inverse(by), home), *home);
+        }
     }
 
     /// The room is someone else's again (a room setup, another room, a drag put back).

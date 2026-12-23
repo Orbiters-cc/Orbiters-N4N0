@@ -119,21 +119,26 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     out.push(Item { action: pick(SpacePick::Page(SpacePage::Strengths)), rect: strengths, look: Look::SpaceButton { icon: icons::SLIDERS_HORIZONTAL, label: tr("Strengths"), main: false } });
     out.push(Item { action: pick(SpacePick::Drag(!space.settings.drag)), rect: switch_rect(places.drag), look: Look::SpaceSwitch(space.settings.drag) });
     let moved = space.status.moved.is_some();
-    let jumped = space.status.jumped.is_some_and(|j| j.can_undo());
-    let foot = row(places.drag, 0, match (moved, jumped) {
-        (true, true) => &[1.0, 1.0, 0.7],
-        (true, false) => &[1.0, 1.0],
-        (false, true) => &[1.0, 0.7],
-        (false, false) => &[1.0],
-    });
-    out.push(Item { action: pick(SpacePick::Page(SpacePage::Buttons)), rect: foot[0], look: Look::SpaceButton { icon: icons::GAME_CONTROLLER, label: tr("Change the buttons"), main: false } });
+    let mut foot = vec![(SpacePick::Page(SpacePage::Buttons), icons::GAME_CONTROLLER, tr("Change the buttons"))];
     if moved {
-        out.push(Item { action: pick(SpacePick::Ask(Ask::PutBack)), rect: foot[1], look: Look::SpaceButton { icon: icons::ARROW_COUNTER_CLOCKWISE, label: tr("Put my space back"), main: false } });
+        foot.push((SpacePick::Ask(Ask::PutBack), icons::ARROW_COUNTER_CLOCKWISE, tr("Put my space back")));
     }
-    if jumped {
-        out.push(Item { action: pick(SpacePick::Ask(Ask::UndoJump)), rect: foot[foot.len() - 1], look: Look::SpaceButton { icon: icons::ARROW_COUNTER_CLOCKWISE, label: tr("Undo"), main: false } });
+    // What a jump asks for has a row of its own: three in one leave no room for their words.
+    let jump = jump_button(space);
+    for (up, buttons) in [foot, jump.into_iter().map(|(ask, icon, label)| (SpacePick::Ask(ask), icon, label)).collect()].into_iter().enumerate().filter(|(_, b)| !b.is_empty()) {
+        for (rect, (action, icon, label)) in row(places.drag, up, &vec![1.0; buttons.len()]).into_iter().zip(buttons) {
+            out.push(Item { action: pick(action), rect, look: Look::SpaceButton { icon, label, main: false } });
+        }
     }
     out
+}
+
+/// What there is to do about a play space that jumped.
+fn jump_button(space: &SpaceFacts) -> Option<(Ask, &'static str, &'static str)> {
+    match space.status.jumped?.can_undo() {
+        true => Some((Ask::UndoJump, icons::ARROW_COUNTER_CLOCKWISE, tr("Undo"))),
+        false => space.status.can_shake().then(|| (Ask::QuickShake, icons::CROSSHAIR, tr("Quick calibration"))),
+    }
 }
 
 /// A card's switch, at its top right: the whole corner takes the press.
@@ -256,12 +261,20 @@ fn drag(p: &Painter, card: Rect, facts: &Facts) {
             let y = lines(p, pos2(x, y), what, 17.0, weight::SEMIBOLD, theme::WARN, width, 2);
             lines(p, pos2(x, y), how, 17.0, weight::MEDIUM, look::muted(), width, 2)
         }
+        // A jump is told in full.
+        (None, None) if status.jumped.is_some() => {
+            let (what, how) = status.jumped.map(|j| j.words()).unwrap_or_default();
+            let y = lines(p, pos2(x, y + 4.0), what, 21.0, weight::BOLD, look::label(), width, 2);
+            lines(p, pos2(x, y + 6.0), &how, 17.0, weight::MEDIUM, look::muted(), width, 4)
+        }
         (None, None) => {
-            let jumped = status.jumped.map(|j| j.words()).map(|(what, how)| format!("{what}. {how}"));
-            let said = jumped.or(moved);
-            lines(p, pos2(x, y), said.as_deref().unwrap_or(note(facts)), 17.0, weight::MEDIUM, if said.is_some() { look::label() } else { look::muted() }, width, 2)
+            lines(p, pos2(x, y), moved.as_deref().unwrap_or(note(facts)), 17.0, weight::MEDIUM, if moved.is_some() { look::label() } else { look::muted() }, width, 2)
         }
     };
+    // Its button has the gestures' place.
+    if status.jumped.is_some() {
+        return;
+    }
     let foot = row(card, 0, &[1.0])[0].top();
     let half = (width - 12.0) / 2.0;
     let mut inks = inks();
@@ -322,6 +335,7 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
         SpacePick::Ask(Ask::PutBack) => (tr("Put my space back"), tr("Everything returns to where it was before you moved it")),
         SpacePick::Ask(Ask::Shake) => (tr("Shake each tracker"), tr("Take each one in the hand with a controller and shake it for a second")),
         SpacePick::Ask(Ask::UndoJump) => (tr("Undo"), tr("Your space goes back to where the jump left it")),
+        SpacePick::Ask(Ask::QuickShake) => (tr("Quick calibration"), tr("Shake one tracker")),
         SpacePick::Ask(Ask::DisableOther) => (tr("Disable Space Calibrator"), tr("Closes it, takes its correction off now, and keeps it off when SteamVR starts")),
         SpacePick::Ask(Ask::EnableOther) => (tr("Turn Space Calibrator on again"), tr("Everything about it is as it was before you disabled it")),
         SpacePick::Ask(Ask::Undo) => (tr("Undo"), tr("Takes the last line-up off at once")),
@@ -333,7 +347,7 @@ pub(super) fn caption(action: Action) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vr_space::{Advice, Calibration, Follow, Other};
+    use crate::vr_space::{shaking::Jumped, Advice, Calibration, Follow, Other};
 
     fn all() -> Vec<Facts> {
         let states = [
@@ -358,9 +372,10 @@ mod tests {
                 let on = matches!(calibration, Calibration::OtherCalibrator | Calibration::Settling | Calibration::Trying { .. });
                 (if on { vec![Other::On] } else { vec![Other::None, Other::Off] }).into_iter().map(move |other| (calibration.clone(), moved, other)).collect::<Vec<_>>()
             })
-            .map(|(calibration, moved, other)| Facts {
+            .flat_map(|(calibration, moved, other)| [None, Some(Some(63)), Some(None)].map(|jumped| (calibration.clone(), moved, other, jumped.map(|cm| Jumped { n: 1, cm }))))
+            .map(|(calibration, moved, other, jumped)| Facts {
                 tracking: Some((true, [0, 35, 78], String::new())),
-                space: SpaceFacts { status: SpaceStatus { calibration, undo: true, moved, other, ..Default::default() }, ..Default::default() },
+                space: SpaceFacts { status: SpaceStatus { calibration, undo: true, moved, other, jumped, ..Default::default() }, ..Default::default() },
                 ..Facts::default()
             })
             .collect()
@@ -385,6 +400,8 @@ mod tests {
             let has = |ask| items(&facts).iter().any(|i| i.action == pick(SpacePick::Ask(ask)));
             assert_eq!(has(Ask::Cancel), matches!(facts.space.status.calibration, Calibration::Looking | Calibration::Measuring { .. }));
             assert_eq!(has(Ask::PutBack), facts.space.status.moved.is_some());
+            assert_eq!(has(Ask::UndoJump), facts.space.status.jumped.is_some_and(|j| j.can_undo()));
+            assert_eq!(has(Ask::QuickShake), facts.space.status.jumped.is_some_and(|j| !j.can_undo()) && facts.space.status.can_shake());
             assert!(items(&facts).iter().any(|i| i.action == pick(SpacePick::Page(SpacePage::Buttons))));
         }
     }

@@ -75,7 +75,6 @@
   "Shake it again": "再摇晃一次",
   "Tracking was lost on the way. Keep both in sight of your headset and base stations.": "途中追踪丢失了。请让两者都处于头显和基站的视野内。",
   "Shake a little longer, in more than one direction, and turn your wrist.": "再摇久一点，朝不同方向摇，并转动手腕。",
-  "Still to shake: {trackers}": "还需摇晃：{trackers}",
   "Each further tracker makes it more exact.": "每多摇一个追踪器，结果就更精确。",
   "Now the next tracker": "现在换下一个追踪器",
   "Shake one tracker": "摇晃一个追踪器",
@@ -95,5 +94,7 @@
   "To keep it after SteamVR restarts, disable Space Calibrator.": "若要在 SteamVR 重启后继续使用，请停用 Space Calibrator。",
   "Space Calibrator is back when SteamVR next starts.": "Space Calibrator 将在下次启动 SteamVR 时恢复。",
   "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "关闭它，立即移除其校正，并在 SteamVR 启动时保持停用",
-  "Everything about it is as it was before you disabled it": "一切恢复到停用之前的状态"
+  "Everything about it is as it was before you disabled it": "一切恢复到停用之前的状态",
+  "Next: {tracker}.": "下一个：{tracker}。",
+  "Next: {tracker}. Then: {trackers}.": "下一个：{tracker}。然后：{trackers}。"
 }

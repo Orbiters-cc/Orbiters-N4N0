@@ -75,7 +75,6 @@
   "Shake it again": "もう一度振ってください",
   "Tracking was lost on the way. Keep both in sight of your headset and base stations.": "途中でトラッキングが途切れました。どちらもヘッドセットとベースステーションから見える位置で振ってください。",
   "Shake a little longer, in more than one direction, and turn your wrist.": "もう少し長く、いろいろな方向に、手首も回しながら振ってください。",
-  "Still to shake: {trackers}": "残り：{trackers}",
   "Each further tracker makes it more exact.": "トラッカーを増やすほど正確になります。",
   "Now the next tracker": "次のトラッカーへ",
   "Shake one tracker": "トラッカーを1つ振ってください",
@@ -95,5 +94,7 @@
   "To keep it after SteamVR restarts, disable Space Calibrator.": "SteamVRの再起動後も使うには、Space Calibratorを無効にしてください。",
   "Space Calibrator is back when SteamVR next starts.": "Space Calibratorは次回のSteamVR起動時に戻ります。",
   "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "終了して補正をすぐに外し、SteamVRの起動時もオフのままにします",
-  "Everything about it is as it was before you disabled it": "無効にする前の状態に戻ります"
+  "Everything about it is as it was before you disabled it": "無効にする前の状態に戻ります",
+  "Next: {tracker}.": "次：{tracker}。",
+  "Next: {tracker}. Then: {trackers}.": "次：{tracker}。その後：{trackers}。"
 }

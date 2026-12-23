@@ -75,7 +75,6 @@
   "Shake it again": "Agítalo de nuevo",
   "Tracking was lost on the way. Keep both in sight of your headset and base stations.": "Se perdió el seguimiento. Mantén ambos a la vista de tu visor y de las estaciones base.",
   "Shake a little longer, in more than one direction, and turn your wrist.": "Agita un poco más, en varias direcciones, y gira la muñeca.",
-  "Still to shake: {trackers}": "Falta agitar: {trackers}",
   "Each further tracker makes it more exact.": "Cada tracker más lo hace más preciso.",
   "Now the next tracker": "Ahora el siguiente tracker",
   "Shake one tracker": "Agita un tracker",
@@ -95,5 +94,7 @@
   "To keep it after SteamVR restarts, disable Space Calibrator.": "Para conservarla tras reiniciar SteamVR, desactiva Space Calibrator.",
   "Space Calibrator is back when SteamVR next starts.": "Space Calibrator volverá cuando SteamVR se inicie de nuevo.",
   "Closes it, takes its correction off now, and keeps it off when SteamVR starts": "Lo cierra, quita su corrección ahora y lo mantiene desactivado al iniciar SteamVR",
-  "Everything about it is as it was before you disabled it": "Todo queda como estaba antes de desactivarlo"
+  "Everything about it is as it was before you disabled it": "Todo queda como estaba antes de desactivarlo",
+  "Next: {tracker}.": "Siguiente: {tracker}.",
+  "Next: {tracker}. Then: {trackers}.": "Siguiente: {tracker}. Después: {trackers}."
 }

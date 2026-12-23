@@ -458,6 +458,7 @@ impl SpaceDrag {
         self.stuck = None;
         let Some(home) = self.home.take() else { return };
         self.forget();
+        self.mend.put_back(&home.standing);
         // SteamVR's own setup, as nothing here was ever saved; and what another application showed over it, if that is what was there.
         play.hide();
         play.revert();
@@ -499,6 +500,10 @@ impl SpaceDrag {
     pub fn end(&mut self, play: &mut dyn PlaySpace) {
         self.put_back(play);
         self.mend.undo(play, None);
+        // With the headset asleep there was no place to go by: what is shown goes all the same.
+        if self.mend.active() {
+            play.hide();
+        }
     }
 
     /// How far the room is from where it was, when that changed enough to be said again.

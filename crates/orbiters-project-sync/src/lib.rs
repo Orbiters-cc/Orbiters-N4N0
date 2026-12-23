@@ -48,6 +48,7 @@ pub enum Reason {
     Recovery,
     BackupFull,
     Update,
+    PackageConflict,
 }
 type Result<T> = std::result::Result<T, Reason>;
 impl From<std::io::Error> for Reason {
@@ -101,6 +102,7 @@ pub struct Project {
     pub state: State,
     pub destination: Option<PathBuf>,
     pub conflict: Option<PathBuf>,
+    pub conflict_reason: Option<Reason>,
     pub can_bring_back: bool,
     /// A relative file or package identifier for the person, never for a log.
     pub item: Option<String>,
@@ -151,6 +153,7 @@ fn digest(entries: &[Entry]) -> Id {
 }
 
 mod journal;
+mod local;
 mod store;
 mod transfer;
 mod watch;

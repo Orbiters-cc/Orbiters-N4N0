@@ -10,12 +10,15 @@ pub struct Backup {
     pub identity: FileId,
     pub time: u64,
     pub bytes: u64,
+    pub revision: Id,
+    pub portable: BTreeMap<String, Vec<u8>>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Move {
     from: PathBuf,
     to: PathBuf,
     id: FileId,
+    hash: Option<Id>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Job {
@@ -27,64 +30,144 @@ pub struct Job {
     pub restore_copy: bool,
     pub old: Option<Backup>,
     root: FileId,
-    staged: FileId,
+    pub staged: FileId,
     moves: Vec<Move>,
+    pub rollback: bool,
+    pub package_conflict: Option<String>,
 }
 const MAX_BACKUPS: u64 = 128 << 30;
+pub struct Difference {
+    pub removed: Vec<usize>,
+    pub incoming: Vec<usize>,
+    pub retained: u64,
+}
+impl Difference {
+    pub fn between(cache: &[scan::Source], entries: &[Entry]) -> Self {
+        let mut removed = Vec::new();
+        let mut incoming = Vec::new();
+        let mut retained = 0;
+        let (mut i, mut j) = (0, 0);
+        while i < cache.len() || j < entries.len() {
+            let previous = cache.get(i).map(|s| &s.entry);
+            let next = entries.get(j);
+            if previous == next {
+                i += 1;
+                j += 1;
+                continue;
+            }
+            if let Some(old) = previous.filter(|e| next.is_none_or(|v| e.file.rel <= v.file.rel)) {
+                removed.push(i);
+                retained += old.file.size;
+                i += 1;
+            }
+            if next.is_some_and(|e| previous.is_none_or(|v| e.file.rel <= v.file.rel)) {
+                incoming.push(j);
+                j += 1;
+            }
+        }
+        Self { removed, incoming, retained }
+    }
+    pub fn check_budget(&self, b: &Book) -> Result<()> {
+        let bytes = b.pairs.values().flat_map(|p| &p.backups).fold(self.retained, |n, old| n.saturating_add(old.bytes));
+        if bytes > MAX_BACKUPS {
+            return Err(Reason::BackupFull);
+        }
+        Ok(())
+    }
+}
+
 impl Job {
-    pub fn plan(key: Key, dest: PathBuf, part: &Partial, update: Option<(&Folder, u64)>, conflict: bool, restore_copy: bool) -> Result<Self> {
-        let stage = &part.path;
-        if !owned::is_same(stage, part.folder) {
+    pub fn plan(key: Key, dest: PathBuf, part: &Partial, conflict: bool, restore_copy: bool) -> Result<Self> {
+        if !owned::is_same(&part.path, part.folder) {
             return Err(Reason::Recovery);
         }
-        let mut moves = Vec::new();
-        let mut old = None;
-        let mut root = part.folder;
-        if let Some((folder, used)) = update {
-            let bytes = folder.card.bytes.ok_or(Reason::SizeUnknown)?;
-            if used.saturating_add(bytes) > MAX_BACKUPS {
-                return Err(Reason::BackupFull);
-            }
-            if !owned::is_same(&dest, folder.identity) {
-                return Err(Reason::Changed);
-            }
-            root = folder.identity;
-            let path = private_dir(dest.parent().ok_or(Reason::Disk)?)?;
-            let backup = Backup { identity: owned::id_of(&path)?, path, time: discovery::now(), bytes };
-            let mut hidden = Vec::new();
-            for entry in fs::read_dir(&dest)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                let path = entry.path();
-                if templates::left_out(name.to_str().ok_or(Reason::Name)?, 1, entry.file_type()?.is_dir(), Default::default(), true) {
-                    continue;
-                }
-                let saved = backup.path.join(&name);
-                moves.push(Move { from: path.clone(), to: saved.clone(), id: owned::id_of(&path)? });
-                if entry.file_type()?.is_dir() {
-                    preserve(&path, &saved, &stage.join(name), &mut hidden)?
-                }
-            }
-            moves.extend(hidden);
-            for entry in fs::read_dir(stage)? {
-                let entry = entry?;
-                moves.push(Move { from: entry.path(), to: dest.join(entry.file_name()), id: owned::id_of(&entry.path())? })
-            }
-            old = Some(backup);
-        } else {
-            if dest.try_exists()? {
-                return Err(Reason::Changed);
-            }
-            moves.push(Move { from: stage.clone(), to: dest.clone(), id: part.folder });
+        if dest.try_exists()? {
+            return Err(Reason::Changed);
         }
-        Ok(Self { key, dest, stage: stage.clone(), revision: part.revision, conflict, restore_copy, old, root, staged: part.folder, moves })
+        let moves = vec![Move { from: part.path.clone(), to: dest.clone(), id: part.folder, hash: None }];
+        Ok(Self {
+            key,
+            dest,
+            stage: part.path.clone(),
+            revision: part.revision,
+            conflict,
+            restore_copy,
+            old: None,
+            root: part.folder,
+            staged: part.folder,
+            moves,
+            rollback: false,
+            package_conflict: None,
+        })
+    }
+
+    pub fn update(key: Key, folder: &Folder, part: &Partial, cache: &[scan::Source], entries: &[Entry], diff: &Difference) -> Result<Self> {
+        let dest = &folder.path;
+        if !owned::is_same(dest, folder.identity) || !owned::is_same(&part.path, part.folder) {
+            return Err(Reason::Changed);
+        }
+        let path = private_dir(dest.parent().ok_or(Reason::Disk)?)?;
+        let mut old = Backup {
+            identity: owned::id_of(&path)?,
+            path,
+            time: discovery::now(),
+            bytes: diff.retained,
+            revision: folder.card.revision,
+            portable: BTreeMap::new(),
+        };
+        let mut moves = Vec::new();
+        // Empty directories get individual slots, separate from the retained files.
+        // Children leave before their parents. New parents arrive before children.
+        for &i in diff.removed.iter().rev() {
+            let src = &cache[i];
+            let entry = &src.entry;
+            let rel = &entry.file.rel;
+            let from = dest.join(rel);
+            let to = if entry.dir { old.path.join(fresh()) } else { old.path.join(rel) };
+            if !entry.dir {
+                fs::create_dir_all(to.parent().ok_or(Reason::Name)?)?;
+                if let Some(bytes) = &src.made {
+                    old.portable.insert(rel.clone(), bytes.clone());
+                }
+            }
+            let hash = if entry.dir { None } else { Some(src.disk_hash()) };
+            moves.push(Move { id: owned::id_of(&from)?, from, to, hash });
+        }
+        for &i in &diff.incoming {
+            let entry = &entries[i];
+            let rel = &entry.file.rel;
+            let from = if entry.dir {
+                let p = old.path.join(fresh());
+                fs::create_dir(&p)?;
+                p
+            } else {
+                part.path.join(rel)
+            };
+            let hash = if entry.dir { None } else { Some(entry.file.hash) };
+            moves.push(Move { id: owned::id_of(&from)?, from, to: dest.join(rel), hash });
+        }
+        sync_dir(&old.path)?;
+        Ok(Self {
+            key,
+            dest: dest.clone(),
+            stage: part.path.clone(),
+            revision: part.revision,
+            conflict: false,
+            restore_copy: false,
+            old: Some(old),
+            root: folder.identity,
+            staged: part.folder,
+            moves,
+            rollback: false,
+            package_conflict: None,
+        })
     }
 
     pub fn untouched(&self) -> bool {
-        self.old.is_some() && self.moves.first().is_some_and(|m| owned::is_same(&m.from, m.id) && !m.to.exists())
+        self.old.is_some() && self.moves.first().is_none_or(|m| !owned::is_same(&m.to, m.id))
     }
 
-    pub fn apply(&self, between: impl Fn(usize) -> Result<()>) -> Result<()> {
+    pub fn apply(&self, between: impl Fn(usize) -> Result<()>, mark_rollback: impl FnOnce() -> Result<()>) -> Result<()> {
         let _lock = if let Some(old) = &self.old {
             if !owned::is_same(&old.path, old.identity) || !owned::is_same(&self.dest, self.root) || !owned::is_same(&self.stage, self.staged) {
                 return Err(Reason::Recovery);
@@ -99,18 +182,33 @@ impl Job {
         } else {
             None
         };
+        if self.rollback {
+            return self.undo(&between);
+        }
         between(0)?;
         for (i, m) in self.moves.iter().enumerate() {
-            // An excluded subtree can already have made the second move with
-            // its enclosing directory. Never move it out of the live tree again.
-            let arrived = m.to.strip_prefix(&self.stage).is_ok_and(|rel| owned::is_same(&self.dest.join(rel), m.id));
-            if !arrived && !owned::is_same(&m.to, m.id) {
-                if !owned::is_same(&m.from, m.id) || m.from.ancestors().skip(1).chain(m.to.ancestors().skip(1)).any(fsx::is_link) {
-                    return Err(Reason::Recovery);
+            let result = (|| {
+                if !owned::is_same(&m.to, m.id) {
+                    if !owned::is_same(&m.from, m.id) {
+                        return Err(Reason::Changed);
+                    }
+                    if self.old.is_some() {
+                        m.check(&m.from)?
+                    }
+                    rename(&m.from, &m.to)?;
                 }
-                fsx::rename_new(&m.from, &m.to)?;
-                sync_dir(m.from.parent().ok_or(Reason::Disk)?)?;
-                sync_dir(m.to.parent().ok_or(Reason::Disk)?)?;
+                // A writer could have held this file open across the rename.
+                if self.old.is_some() {
+                    m.check_hash(&m.to)?
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                if self.old.is_some() && matches!(e, Reason::Changed | Reason::Link) {
+                    mark_rollback()?;
+                    return self.undo(&between);
+                }
+                return Err(e);
             }
             between(i + 1)?;
         }
@@ -126,10 +224,26 @@ impl Job {
         }
         Ok(())
     }
+    fn undo(&self, between: &impl Fn(usize) -> Result<()>) -> Result<()> {
+        for (i, m) in self.moves.iter().rev().enumerate() {
+            if owned::is_same(&m.to, m.id) {
+                rename(&m.to, &m.from)?;
+                between(self.moves.len() + i + 1)?;
+            }
+        }
+        Err(Reason::Changed)
+    }
+
+    #[cfg(test)]
+    pub fn steps(&self) -> usize {
+        self.moves.len()
+    }
+
     pub fn finish(&self, b: &mut Book) -> Result<()> {
         let p = b.pairs.entry(self.key.tag()).or_default();
         if self.conflict {
             p.conflict = Some(self.dest.clone());
+            p.package_conflict = self.package_conflict.clone();
         } else if !self.restore_copy {
             p.common = Some(self.revision);
             p.destination = Some(self.dest.clone());
@@ -139,7 +253,7 @@ impl Job {
             }
         }
         if self.restore_copy {
-            p.backups.retain(|v| v.identity != self.staged)
+            p.backups.pop();
         } else {
             p.partial = None;
         }
@@ -163,23 +277,35 @@ impl Job {
     }
 }
 
-fn preserve(now: &Path, saved: &Path, stage: &Path, moves: &mut Vec<Move>) -> Result<()> {
-    for e in fs::read_dir(now)? {
-        let e = e?;
-        let name = e.file_name();
-        let dir = e.file_type()?.is_dir();
-        if templates::left_out(name.to_str().ok_or(Reason::Name)?, 2, dir, Default::default(), true) {
-            if !stage.is_dir() || fsx::is_link(stage) {
+impl Move {
+    fn check(&self, path: &Path) -> Result<()> {
+        if self.hash.is_none() && fs::read_dir(path)?.next().is_some() {
+            return Err(Reason::Changed);
+        }
+        self.check_hash(path)
+    }
+    fn check_hash(&self, path: &Path) -> Result<()> {
+        if path.ancestors().any(fsx::is_link) {
+            return Err(Reason::Link);
+        }
+        if let Some(hash) = self.hash {
+            if fsx::hash_file(path)? != hash {
                 return Err(Reason::Changed);
             }
-            moves.push(Move { from: saved.join(&name), to: stage.join(name), id: owned::id_of(&e.path())? });
-        } else if fsx::is_link(&e.path()) {
-            return Err(Reason::Link);
-        } else if dir {
-            preserve(&e.path(), &saved.join(&name), &stage.join(name), moves)?
         }
+        Ok(())
     }
-    Ok(())
+}
+fn rename(from: &Path, to: &Path) -> Result<()> {
+    if from.ancestors().chain(to.ancestors()).any(fsx::is_link) {
+        return Err(Reason::Link);
+    }
+    if to.try_exists()? {
+        return Err(Reason::Changed);
+    }
+    fsx::rename_new(from, to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Reason::Changed } else { e.into() })?;
+    sync_dir(from.parent().ok_or(Reason::Disk)?)?;
+    sync_dir(to.parent().ok_or(Reason::Disk)?)
 }
 
 pub fn private_dir(parent: &Path) -> Result<PathBuf> {

@@ -535,19 +535,24 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
         // A direct copy cannot use an absolute sender path in the lock either.
         // Leave registry versions, hashes, depths and dependency lists intact.
         if scan.how.sharing.is_some() {
-            let at = Path::new("Packages/packages-lock.json");
+            for at in [Path::new("Packages/packages-lock.json"),Path::new(VPM_MANIFEST)] {
             if let Some(bytes) = scan.read(at)? {
                 let mut lock: serde_json::Value = serde_json::from_slice(&bytes)?;
                 let mut edited = false;
                 for name in &scan.out.localized {
-                    if lock["dependencies"][name]["version"].as_str().is_some_and(|s| s.starts_with("file:")) {
-                        lock["dependencies"][name]["version"] = manifest["dependencies"][name].clone();
-                        edited = true;
+                    for section in ["dependencies","locked"] {
+                        let Some(value) = lock.get_mut(section).and_then(|d| d.get_mut(name)) else {continue};
+                        let version=if value.is_string(){value}else{let Some(v)=value.get_mut("version") else {continue};v};
+                        if version.as_str().is_some_and(|s| s.starts_with("file:")) {
+                            *version=manifest["dependencies"][name].clone();
+                            edited=true;
+                        }
                     }
                 }
                 if edited {
                     scan.out.items.insert(at.to_path_buf(), Item::Made(serde_json::to_vec_pretty(&lock)?));
                 }
+            }
             }
         }
         scan.out.items.insert(PathBuf::from(MANIFEST), Item::Made(serde_json::to_vec_pretty(&manifest)?));

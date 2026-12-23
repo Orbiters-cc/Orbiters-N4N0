@@ -1,5 +1,5 @@
 use super::*;
-use journal::Job;
+use journal::{Difference, Job};
 use std::io::Write;
 use wire::Ask;
 use worker::{Exchange, Service};
@@ -30,9 +30,15 @@ pub fn room(need: &size::Need, free: Option<size::Room>) -> Result<()> {
 }
 /// A peer must not be able to turn the next local scan into an export of
 /// arbitrary folders via a file: URI. Only already materialized packages qualify.
+#[cfg(test)]
 pub(crate) fn audit(stage: &Path) -> Result<()> {
-    let canonical = stage.canonicalize()?;
+    audit_files(stage, &[])
+}
+fn audit_files(stage: &Path, entries: &[Entry]) -> Result<()> {
     let packages = stage.join("Packages");
+    if !packages.exists() {
+        return Ok(());
+    }
     for e in fs::read_dir(&packages)? {
         let e = e?;
         let embedded = e.file_type()?.is_dir();
@@ -55,10 +61,21 @@ pub(crate) fn audit(stage: &Path) -> Result<()> {
                 let Some(value) = dep.as_str().or_else(|| dep["version"].as_str()) else { continue };
                 if let Some(local) = value.strip_prefix("file:") {
                     let base = if embedded { file.parent().unwrap() } else { &packages };
-                    if Path::new(local).is_absolute()
-                        || local.contains([':', '\\'])
-                        || base.join(local).canonicalize().ok().is_none_or(|p| !p.starts_with(&canonical))
-                    {
+                    if Path::new(local).is_absolute() || local.contains([':', '\\']) {
+                        return Err(Reason::Package);
+                    }
+                    let mut rel = base.strip_prefix(stage).map_err(|_| Reason::Package)?.to_path_buf();
+                    for c in Path::new(local).components() {
+                        use std::path::Component::*;
+                        match c {
+                            Normal(n) => rel.push(n),
+                            CurDir => (),
+                            ParentDir if rel.pop() => (),
+                            _ => return Err(Reason::Package),
+                        }
+                    }
+                    let name = rel.to_string_lossy().replace('\\', "/");
+                    if entries.binary_search_by(|e| e.file.rel.cmp(&name)).is_err() {
                         return Err(Reason::Package);
                     }
                 }
@@ -87,43 +104,48 @@ fn attributes(path: &Path, e: &Entry) -> Result<()> {
 impl Service {
     pub fn recover(&self, b: &mut Book) -> Result<()> {
         if let Some(job) = b.journal.clone() {
-            let result = job.apply(|step| {
-                if step != 0 || !job.untouched() {
-                    return Ok(());
-                }
-                let tag = job.key.tag();
-                let cached = b.local.get(&job.key.id).map(|f| self.store.sources(f)).transpose()?.unwrap_or_default();
-                let stop = || !self.active() || self.cancelled(&job.key);
-                let mut check = scan::read_locked(&job.dest, None, &stop, &mut None)?;
-                if cfg!(windows) {
-                    for (s, was) in check.iter_mut().zip(&cached) {
-                        if s.entry.file.rel == was.entry.file.rel {
-                            s.entry.exec = was.entry.exec
-                        }
+            let folder = b.local.get(&job.key.id).cloned();
+            let common = b.pairs.get(&job.key.tag()).and_then(|p| p.common);
+            let result = job.apply(
+                |step| {
+                    if step != 0 || !job.untouched() {
+                        return Ok(());
                     }
-                }
-                let found = digest(&check.into_iter().map(|s| s.entry).collect::<Vec<_>>());
-                if stop() || Some(found) != b.pairs.get(&tag).and_then(|p| p.common) {
-                    return Err(Reason::Changed);
-                }
-                Ok(())
-            });
+                    let cached = folder.as_ref().map(|f| self.store.sources(f)).transpose()?.unwrap_or_default();
+                    let stop = || !self.active() || self.cancelled(&job.key);
+                    scan::verify(&job.dest, &cached, &stop)?;
+
+                    let found = digest(&cached.into_iter().map(|s| s.entry).collect::<Vec<_>>());
+                    if stop() || Some(found) != common {
+                        return Err(Reason::Changed);
+                    }
+                    Ok(())
+                },
+                || {
+                    b.journal.as_mut().ok_or(Reason::Recovery)?.rollback = true;
+                    self.store.save(b)
+                },
+            );
             if let Err(e) = result {
                 // With no rename committed the original is intact. Leave staging
                 // for resume or reevaluate a conflict against the next scan.
-                if job.untouched() {
+                if job.untouched() && (!b.journal.as_ref().is_some_and(|j| j.rollback) || e == Reason::Changed) {
                     b.journal = None;
                     self.store.save(b)?;
                     if let Some(old) = &job.old {
-                        let _ = fs::remove_dir(&old.path);
+                        let _ = journal::discard(&old.path, old.identity);
                     }
                 }
                 return Err(e);
             }
+            let restored = if job.restore_copy { b.pairs.get(&job.key.tag()).and_then(|p| p.backups.last()).cloned() } else { None };
             job.finish(b)?;
             self.store.save(b)?;
             if job.old.is_some() {
-                let _ = fs::remove_dir(&job.stage);
+                let _ = journal::discard(&job.stage, job.staged);
+            }
+            if let Some(old) = restored {
+                let _ = journal::discard(&old.path, old.identity);
             }
             self.register(b, &job.key, &job.dest)?;
         }
@@ -145,9 +167,10 @@ impl Service {
             return Err(Reason::Restore);
         }
         // Advertise the actual post-restore state and prime the new file identities.
-        let mut sources = scan::read(path, None, &|| !self.active())?;
+        let cache = self.store.sources(folder).unwrap_or_default();
+        let mut sources = scan::read(path, Some(&cache), &|| !self.active())?;
         if cfg!(windows) {
-            if let Ok(manifest) = self.store.read::<Vec<Entry>>(&orbiters_pictures::hex(&folder.card.revision)) {
+            if let Ok(manifest) = self.store.manifest(folder.card.revision) {
                 for s in &mut sources {
                     if let Ok(i) = manifest.binary_search_by(|e| e.file.rel.cmp(&s.entry.file.rel)) {
                         s.entry.exec = manifest[i].exec;
@@ -165,8 +188,64 @@ impl Service {
         let backup = b.pairs.get(&k.tag()).and_then(|p| p.backups.last()).ok_or(Reason::Missing)?;
         let folder = b.local.get(&k.id).ok_or(Reason::Missing)?;
         let dest = place(backup.path.parent().ok_or(Reason::Disk)?, &folder.card.name, " (recovered)")?;
-        let part = Partial { revision: [0; 32], path: backup.path.clone(), folder: backup.identity };
-        b.journal = Some(Job::plan(k.clone(), dest, &part, None, false, true)?);
+        if !owned::is_same(&backup.path, backup.identity) || !owned::is_same(&folder.path, folder.identity) {
+            return Err(Reason::Missing);
+        }
+        scan::closed(&folder.path)?;
+        let entries = self.store.manifest(backup.revision)?;
+        let need = scan::validate(entries.iter(), Some(&dest))?;
+        let parent = dest.parent().ok_or(Reason::Disk)?;
+        room(&need, (self.host.room)(parent))?;
+        let cache = self.store.sources(folder)?;
+        let by_hash: std::collections::HashMap<_, _> = cache.iter().filter(|s| !s.entry.dir).map(|s| (s.entry.file.hash, s)).collect();
+        let stage = journal::private_dir(parent)?;
+        let part = Partial { revision: backup.revision, path: stage.clone(), folder: owned::id_of(&stage)?, base: None };
+        let stop = || !self.active() || self.cancelled(k);
+        let build = (|| {
+            for entry in &entries {
+                if stop() {
+                    return Err(Reason::Paused);
+                }
+                let f = &entry.file;
+                let path = stage.join(&f.rel);
+                if entry.dir {
+                    fs::create_dir(&path)?;
+                    continue;
+                }
+                let saved = backup.path.join(&f.rel);
+                let mut generated = backup.portable.get(&f.rel);
+                let src = if saved.is_file() {
+                    saved
+                } else {
+                    let src = by_hash.get(&f.hash).ok_or(Reason::Changed)?;
+                    src.check().map_err(|_| Reason::Changed)?;
+                    generated = src.made.as_ref();
+                    src.path.clone()
+                };
+                if let Some(bytes) = generated {
+                    fsx::write_atomic(&path, bytes)?
+                } else {
+                    if src.ancestors().any(fsx::is_link) {
+                        return Err(Reason::Link);
+                    }
+                    if !fsx::copy_new_staged(&src, &path, &stop)? {
+                        return Err(Reason::Paused);
+                    }
+                }
+                if fsx::hash_file_stop(&path, &stop)?.ok_or(Reason::Paused)? != f.hash {
+                    return Err(Reason::Changed);
+                }
+                finish_file(&path, entry)?;
+            }
+            audit_files(&stage, &entries)?;
+            flush_tree(&stage, &entries.iter().collect::<Vec<_>>())?;
+            scan::closed(&folder.path)?;
+            Job::plan(k.clone(), dest, &part, false, true)
+        })();
+        let job = build.inspect_err(|_| {
+            let _ = journal::discard(&part.path, part.folder);
+        })?;
+        b.journal = Some(job);
         self.store.save(b)?;
         self.recover(b)
     }
@@ -175,15 +254,8 @@ impl Service {
         let tag = key.tag();
         let stop = || !ex.valid(Some(to)) || self.cancelled(&key);
         let local = b.local.get(&card.id).cloned();
-        let dest = match &local {
-            Some(f) if !conflict => f.path.clone(),
-            Some(f) => place(f.path.parent().ok_or(Reason::Disk)?, &card.name, " (conflict)")?,
-            None => place(&self.host.destination, &card.name, "")?,
-        };
-        let parent = dest.parent().ok_or(Reason::Disk)?;
-        if !templates::shared_place(&dest) || parent.ancestors().any(fsx::is_link) {
-            return Err(Reason::Link);
-        }
+        let cache = local.as_ref().map(|l| self.store.sources(l)).transpose()?.unwrap_or_default();
+        let rules = local::Rules::from(&cache)?;
         let bytes = card.bytes.ok_or(Reason::SizeUnknown)?;
         let mut entries = Vec::new();
         let mut budget = 128usize << 20;
@@ -202,6 +274,26 @@ impl Service {
             }
             entries.extend(page);
         }
+
+        let diff = Difference::between(&cache, &entries);
+        let pair = b.pairs.entry(tag.clone()).or_default();
+        if let Some(package) = rules.conflict(&cache, &entries, &diff) {
+            pair.package_conflict = Some(package)
+        }
+        let conflict = conflict || pair.package_conflict.is_some();
+        let base = local.as_ref().filter(|_| !conflict).map(|f| f.card.revision);
+        if base.is_some() {
+            diff.check_budget(b)?
+        }
+        let dest = match &local {
+            Some(f) if !conflict => f.path.clone(),
+            Some(f) => place(f.path.parent().ok_or(Reason::Disk)?, &card.name, " (conflict)")?,
+            None => place(&self.host.destination, &card.name, "")?,
+        };
+        let parent = dest.parent().ok_or(Reason::Disk)?;
+        if !templates::shared_place(&dest) || parent.ancestors().any(fsx::is_link) {
+            return Err(Reason::Link);
+        }
         let need = scan::validate(entries.iter(), Some(&dest))?;
         // Both the staged copy and a retained version must be addressable.
         let staging_name = parent.join(format!(".orbiters-{}", fresh()));
@@ -211,30 +303,35 @@ impl Service {
         if digest(&entries) != card.revision || need.bytes != bytes {
             return Err(Reason::Invalid);
         }
+        let selected: Vec<usize> = if base.is_some() { diff.incoming.clone() } else { (0..entries.len()).collect() };
+        let bytes = selected.iter().map(|&i| entries[i].file.size).sum::<u64>();
         let mut partial = b.pairs.entry(tag.clone()).or_default().partial.clone();
-        if partial.as_ref().is_some_and(|p| p.revision != card.revision || p.path.parent() != Some(parent)) {
+        if partial.as_ref().is_some_and(|p| p.revision != card.revision || p.base != base || p.path.parent() != Some(parent)) {
             if let Some(p) = partial.take() {
                 journal::discard(&p.path, p.folder)?;
             }
             b.pairs.get_mut(&tag).unwrap().partial = None;
         }
-        let mut required = need;
-        if let Some(p) = &partial {
-            if !owned::is_same(&p.path, p.folder) {
-                return Err(Reason::Recovery);
+        let mut required = size::Need::default();
+        if partial.as_ref().is_some_and(|p| !owned::is_same(&p.path, p.folder)) {
+            return Err(Reason::Recovery);
+        }
+        for &i in &selected {
+            let entry = &entries[i];
+            if entry.dir {
+                required.folder();
+                continue;
             }
-            required = size::Need::default();
-            for entry in &entries {
+            let credit = if let Some(p) = &partial {
                 let path = p.path.join(&entry.file.rel);
-                if fsx::is_link(&path) {
+                if path.ancestors().take_while(|a| *a != parent).any(fsx::is_link) {
                     return Err(Reason::Link);
                 }
-                if entry.dir {
-                    required.folder()
-                } else {
-                    required.file(entry.file.size.saturating_sub(fs::metadata(path).map_or(0, |m| m.len())))
-                }
-            }
+                fs::metadata(path).map_or(0, |m| m.len())
+            } else {
+                0
+            };
+            required.file(entry.file.size.saturating_sub(credit));
         }
         room(&required, (self.host.room)(parent))?;
         let part = if let Some(part) = partial {
@@ -242,12 +339,11 @@ impl Service {
         } else {
             fs::create_dir_all(parent)?;
             let stage = journal::private_dir(parent)?;
-            let p = Partial { revision: card.revision, path: stage.clone(), folder: owned::id_of(&stage)? };
+            let p = Partial { base, revision: card.revision, path: stage.clone(), folder: owned::id_of(&stage)? };
             b.pairs.get_mut(&tag).unwrap().partial = Some(p.clone());
             self.store.save(b)?;
             p
         };
-        let cache = local.as_ref().map(|l| self.store.sources(l)).transpose()?.unwrap_or_default();
         let by_hash: std::collections::HashMap<_, _> = cache.iter().filter(|s| !s.entry.dir).map(|s| (s.entry.file.hash, s)).collect();
         let stage = &part.path;
         let mut done = 0;
@@ -261,7 +357,8 @@ impl Service {
             }
         };
         let mut todo = Vec::new();
-        for (i, e) in entries.iter().enumerate() {
+        for &i in &selected {
+            let e = &entries[i];
             if stop() {
                 return Err(Reason::Paused);
             }
@@ -269,6 +366,12 @@ impl Service {
             let path = stage.join(&f.rel);
             if fsx::is_link(&path) {
                 return Err(Reason::Link);
+            }
+            if base.is_some() {
+                if path.ancestors().take_while(|a| *a != parent).any(fsx::is_link) {
+                    return Err(Reason::Link);
+                }
+                fs::create_dir_all(path.parent().ok_or(Reason::Name)?)?;
             }
             if e.dir {
                 if !path.is_dir() {
@@ -298,7 +401,7 @@ impl Service {
             progress(len);
         }
         drop(by_hash);
-        drop(cache);
+
         let mut at = 0;
         while at < todo.len() {
             let mut parts = Vec::new();
@@ -336,7 +439,10 @@ impl Service {
                 progress(n as u64);
             }
         }
-        for e in &entries {
+        audit_files(stage, &entries)?;
+        self.store.keep(card.revision, &entries)?;
+        for &i in &selected {
+            let e = &mut entries[i];
             let path = stage.join(&e.file.rel);
             if stop() {
                 return Err(Reason::Paused);
@@ -350,41 +456,33 @@ impl Service {
                 b.pairs.get_mut(&tag).unwrap().partial = None;
                 return Err(Reason::Invalid);
             }
-            // On macOS File::sync_all asks the *whole drive* to flush its
-            // hardware cache. Queue each file with fsync, then issue the drive
-            // barrier once below, before publishing the durable intent.
-            #[cfg(target_os = "macos")]
-            {
-                use std::os::fd::AsRawFd;
-                attributes(&path, e)?;
-                let file = fs::File::open(&path)?;
-                // SAFETY: the handle stays open throughout fsync.
-                if unsafe { libc::fsync(file.as_raw_fd()) } != 0 {
-                    return Err(std::io::Error::last_os_error().into());
+            if base.is_some() && rules.translates(&e.file.rel) {
+                match rules.translate(&e.file.rel, &fs::read(&path)?)? {
+                    Ok(Some(bytes)) => {
+                        fsx::write_atomic(&path, &bytes)?;
+                        e.file.hash = *blake3::hash(&bytes).as_bytes();
+                    }
+                    Ok(None) => (),
+                    Err(package) => {
+                        b.pairs.get_mut(&tag).unwrap().package_conflict = Some(package);
+                        return Err(Reason::PackageConflict);
+                    }
                 }
             }
-            #[cfg(not(target_os = "macos"))]
-            {
-                // A Windows read handle cannot flush. Read-only partials
-                // completed this step on the previous attempt.
-                if !path.metadata()?.permissions().readonly() {
-                    fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
-                }
-                attributes(&path, e)?;
-            }
+            finish_file(&path, e)?;
         }
-        audit(stage)?;
-        sync_dir(stage)?;
-        #[cfg(target_os = "macos")]
-        fs::File::open(stage.join("ProjectSettings/ProjectVersion.txt"))?.sync_all()?;
-        self.store.keep(card.revision, &entries)?;
-        drop(entries);
-        let used = b.pairs.values().flat_map(|p| p.backups.iter()).map(|v| v.bytes).sum();
-        let update = local.as_ref().filter(|_| !conflict).map(|f| (f, used));
+        flush_tree(stage, &selected.iter().map(|&i| &entries[i]).collect::<Vec<_>>())?;
         if stop() {
             return Err(Reason::Paused);
         }
-        let job = Job::plan(key.clone(), dest, &part, update, conflict, false)?;
+        let mut job = if let Some(folder) = local.as_ref().filter(|_| !conflict) {
+            Job::update(key.clone(), folder, &part, &cache, &entries, &diff)?
+        } else {
+            Job::plan(key.clone(), dest, &part, conflict, false)?
+        };
+        job.package_conflict = b.pairs[&tag].package_conflict.clone();
+        drop(entries);
+        drop(cache);
         if stop() {
             return Err(Reason::Paused);
         }
@@ -392,4 +490,50 @@ impl Service {
         self.store.save(b)?;
         self.recover(b)
     }
+}
+fn finish_file(path: &Path, e: &Entry) -> Result<()> {
+    // On macOS File::sync_all asks the *whole drive* to flush its
+    // hardware cache. Queue each file with fsync, then issue the drive
+    // barrier once below, before publishing the durable intent.
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        attributes(&path, e)?;
+        let file = fs::File::open(&path)?;
+        // SAFETY: the handle stays open throughout fsync.
+        if unsafe { libc::fsync(file.as_raw_fd()) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // A Windows read handle cannot flush. Read-only partials
+        // completed this step on the previous attempt.
+        if !path.metadata()?.permissions().readonly() {
+            fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
+        }
+        attributes(&path, e)?;
+    }
+
+    Ok(())
+}
+fn flush_tree(stage: &Path, entries: &[&Entry]) -> Result<()> {
+    let mut parents = HashSet::new();
+    for e in entries {
+        let path = stage.join(&e.file.rel);
+        for p in path.ancestors().skip(1).take_while(|a| *a != stage) {
+            if !parents.insert(p.to_path_buf()) {
+                break;
+            }
+        }
+    }
+    for p in parents {
+        sync_dir(&p)?
+    }
+    sync_dir(stage)?;
+    #[cfg(target_os = "macos")]
+    if let Some(file) = entries.iter().find(|e| !e.dir) {
+        fs::File::open(stage.join(&file.file.rel))?.sync_all()?
+    }
+    Ok(())
 }

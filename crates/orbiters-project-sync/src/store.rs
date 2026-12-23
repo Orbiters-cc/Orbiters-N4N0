@@ -52,6 +52,7 @@ pub struct Pair {
     pub requested: bool,
     pub stopped: bool,
     pub conflict: Option<PathBuf>,
+    pub package_conflict: Option<String>,
     pub issue: Option<Reason>,
     pub destination: Option<PathBuf>,
     pub restore: Option<PathBuf>,
@@ -63,6 +64,7 @@ pub struct Partial {
     pub revision: Id,
     pub path: PathBuf,
     pub folder: owned::FileId,
+    pub base: Option<Id>,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Book {
@@ -98,10 +100,21 @@ pub struct Store {
     db: std::sync::OnceLock<Db>,
     key: Id,
     last: Mutex<Option<Id>>,
+    swept: Mutex<Option<Instant>>,
+    #[cfg(test)]
+    pub written: std::sync::atomic::AtomicU64,
 }
 impl Store {
     pub fn new(host: &Host) -> Self {
-        Self { root: host.data.clone(), db: Default::default(), key: host.key, last: Mutex::default() }
+        Self {
+            root: host.data.clone(),
+            db: Default::default(),
+            key: host.key,
+            last: Mutex::default(),
+            swept: Mutex::default(),
+            #[cfg(test)]
+            written: Default::default(),
+        }
     }
     fn db(&self) -> &Db {
         self.db.get_or_init(|| Db::in_memory(&self.key))
@@ -115,6 +128,8 @@ impl Store {
         if data.is_empty() {
             return Err(Reason::Disk);
         }
+        #[cfg(test)]
+        self.written.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
         fsx::write_atomic(&self.root.join(name), &data)?;
         sync_dir(&self.root)
     }
@@ -146,20 +161,34 @@ impl Store {
         if page >= (folder.count as usize).div_ceil(PAGE) {
             return Err(Reason::Invalid);
         }
-        self.read(&format!("{}-{page}", folder.cache))
+        let pages: Vec<String> = self.read(&folder.cache)?;
+        self.read(pages.get(page).ok_or(Reason::Recovery)?)
     }
     pub fn sources(&self, folder: &Folder) -> Result<Vec<scan::Source>> {
         let mut v = Vec::with_capacity(folder.count as usize);
-        for n in 0..(folder.count as usize).div_ceil(PAGE) {
-            v.extend(self.page(folder, n)?)
+        if folder.count == 0 {
+            return Ok(v);
+        }
+        for id in self.read::<Vec<String>>(&folder.cache)? {
+            v.extend(self.read::<Vec<scan::Source>>(&id)?)
+        }
+        if v.len() != folder.count as usize {
+            return Err(Reason::Recovery);
         }
         Ok(v)
     }
-    pub fn publish(&self, set: &[scan::Source], folder: &mut Folder) -> Result<()> {
-        let cache = fresh();
-        for (i, page) in set.chunks(PAGE).enumerate() {
-            self.write(&format!("{cache}-{i}"), page)?;
+    // A changed file invalidates its page, never all the other sealed pages.
+    fn immutable<T: Serialize + ?Sized>(&self, value: &T) -> Result<String> {
+        let bytes = postcard::to_stdvec(value)?;
+        let name = hex(blake3::keyed_hash(&self.key, &bytes).as_bytes());
+        if !self.root.join(&name).is_file() {
+            self.raw(&name, &bytes)?;
         }
+        Ok(name)
+    }
+    pub fn publish(&self, set: &[scan::Source], folder: &mut Folder) -> Result<()> {
+        let pages = set.chunks(PAGE).map(|p| self.immutable(p)).collect::<Result<Vec<_>>>()?;
+        let cache = self.immutable(&pages)?;
         folder.outside = set.iter().any(|s| s.made.is_some() || !s.entry.dir && !s.path.starts_with(&folder.path));
         folder.cache = cache;
         folder.count = set.len() as u32;
@@ -174,15 +203,42 @@ impl Store {
         self.keep(card.revision, &entries)
     }
     pub fn keep(&self, id: Id, entries: &[Entry]) -> Result<()> {
-        self.write(&hex(&id), entries)
+        if self.known(id) {
+            return Ok(());
+        }
+        let pages = entries.chunks(PAGE).map(|p| self.immutable(p)).collect::<Result<Vec<_>>>()?;
+        self.write(&hex(&id), &pages)
+    }
+    pub fn manifest(&self, id: Id) -> Result<Vec<Entry>> {
+        let mut entries = Vec::new();
+        for name in self.read::<Vec<String>>(&hex(&id))? {
+            entries.extend(self.read::<Vec<Entry>>(&name)?);
+        }
+        if digest(&entries) != id {
+            return Err(Reason::Recovery);
+        }
+        Ok(entries)
     }
     pub fn known(&self, id: Id) -> bool {
         self.root.join(hex(&id)).is_file()
     }
     pub fn sweep(&self, b: &Book) {
+        let mut last = self.swept.locked();
+        if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1800)) {
+            return;
+        }
+        *last = Some(Instant::now());
         let mut keep: HashSet<_> = b.local.values().map(|l| hex(&l.card.revision)).collect();
         keep.extend(b.pairs.values().filter_map(|p| p.common.as_ref().map(hex)));
         keep.extend(b.local.values().map(|l| l.cache.clone()));
+        keep.extend(b.pairs.values().flat_map(|p| p.backups.iter().map(|old| hex(&old.revision))));
+        for name in keep.clone() {
+            if name.is_empty() || !self.root.join(&name).is_file() {
+                continue;
+            }
+            let Ok(pages) = self.read::<Vec<String>>(&name) else { return };
+            keep.extend(pages);
+        }
         if let Ok(files) = fs::read_dir(&self.root) {
             for f in files.flatten() {
                 let name = f.file_name().to_string_lossy().into_owned();

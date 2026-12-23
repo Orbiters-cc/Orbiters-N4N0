@@ -150,8 +150,9 @@ impl Service {
                     state,
                     destination: p.destination,
                     conflict: p.conflict,
+                    conflict_reason: p.package_conflict.as_ref().map(|_| Reason::PackageConflict),
                     can_bring_back: !p.backups.is_empty(),
-                    item: c.item.clone(),
+                    item: p.package_conflict.or_else(|| c.item.clone()),
                 });
             }
         }
@@ -301,6 +302,7 @@ impl Service {
                 }
                 Command::KeepBoth(_) => {
                     if p.conflict.take().is_some() {
+                        p.package_conflict = None;
                         p.stopped = true;
                         p.requested = false;
                         p.issue = None;

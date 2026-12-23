@@ -182,11 +182,14 @@ fn direct_project_lifecycle() {
     assert!(aa.pairs.values().any(|p| p.common == Some(card.revision)));
     fs::create_dir(copy.join(".git")).unwrap();
     fs::write(copy.join(".git/keep"), b"private").unwrap();
+    let untouched = owned::id_of(&copy.join("Packages/embedded/data")).unwrap();
     fs::write(original.join("Assets/scene"), "forward").unwrap();
     one.round(&a, &mut aa, true).unwrap();
     two.round(&b, &mut bb, true).unwrap();
     assert_eq!(fs::read(copy.join("Assets/scene")).unwrap(), b"forward", "issue {:?}", bb.pairs[&tag].issue);
     assert!(copy.join(".git/keep").exists());
+    assert_eq!(owned::id_of(&copy.join("Packages/embedded/data")).unwrap(), untouched);
+
     let backup = bb.pairs[&tag].backups.last().unwrap();
     assert_eq!(fs::read(backup.path.join("Assets/scene")).unwrap(), b"hello");
     two.round(&b, &mut bb, true).unwrap();
@@ -195,6 +198,10 @@ fn direct_project_lifecycle() {
     two.round(&b, &mut bb, true).unwrap();
     one.round(&a, &mut aa, true).unwrap();
     assert_eq!(fs::read(original.join("Assets/scene")).unwrap(), b"reverse");
+    assert!(!original.join("Packages/extra").exists());
+    for name in ["manifest.json", "packages-lock.json"] {
+        assert!(fs::read_to_string(original.join("Packages").join(name)).unwrap().contains("file:../../outside"));
+    }
     one.round(&a, &mut aa, true).unwrap();
     two.round(&b, &mut bb, true).unwrap();
     fs::write(original.join("Assets/scene"), "a edit").unwrap();
@@ -334,16 +341,19 @@ fn interrupted_journal_recovers_after_each_rename() {
         let b = Store::new(&host).load().unwrap();
         b.journal
             .unwrap()
-            .apply(|at| {
-                if at == step {
-                    std::process::exit(19)
-                }
-                Ok(())
-            })
+            .apply(
+                |at| {
+                    if at == step {
+                        std::process::exit(19)
+                    }
+                    Ok(())
+                },
+                || panic!("ordinary replay must finish"),
+            )
             .unwrap();
         return;
     }
-    for step in 0..32 {
+    for step in 0.. {
         let dir = tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let host = host(root.clone(), Default::default(), Default::default());
@@ -369,8 +379,24 @@ fn interrupted_journal_recovers_after_each_rename() {
             outside: false,
             registered: true,
         };
-        let partial = Partial { revision: card.revision, folder: owned::id_of(&stage).unwrap(), path: stage };
-        let job = journal::Job::plan(key.clone(), dest.clone(), &partial, Some((&folder, 0)), false, false).unwrap();
+        fs::write(dest.join("Assets/scene.meta"), "old meta").unwrap();
+        fs::write(stage.join("Assets/scene.meta"), "new meta").unwrap();
+        fs::create_dir(dest.join("Assets/was-folder")).unwrap();
+        fs::write(dest.join("Assets/was-folder/item"), "inside").unwrap();
+        fs::write(stage.join("Assets/was-folder"), "file").unwrap();
+        fs::write(dest.join("Assets/was-file"), "file").unwrap();
+        fs::create_dir(stage.join("Assets/was-file")).unwrap();
+        fs::write(stage.join("Assets/was-file/item"), "inside").unwrap();
+        let before = scan::read(&dest, None, &|| false).unwrap();
+        let after: Vec<_> = scan::read(&stage, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
+        let diff = journal::Difference::between(&before, &after);
+        let partial = Partial { base: Some(folder.card.revision), revision: digest(&after), folder: owned::id_of(&stage).unwrap(), path: stage };
+        let job = journal::Job::update(key.clone(), &folder, &partial, &before, &after, &diff).unwrap();
+        let steps = job.steps();
+        assert!(steps >= 10);
+        if step > steps {
+            return;
+        }
         let mut book = Book::default();
         book.remote.insert(key.device.clone(), vec![card]);
         book.journal = Some(job);
@@ -381,15 +407,24 @@ fn interrupted_journal_recovers_after_each_rename() {
             .env("ORBITERS_PROJECT_EXIT_STEP", step.to_string())
             .output()
             .unwrap();
-        if child.status.success() {
-            assert!(step >= 7);
-            return;
-        }
         assert_eq!(child.status.code(), Some(19), "step {step}: {}", String::from_utf8_lossy(&child.stdout));
         let job = store.load().unwrap().journal.unwrap();
-        job.apply(|_| Ok(())).unwrap_or_else(|e| panic!("step {step} {e:?}"));
+        if step == 0 {
+            assert_eq!(scan::read(&dest, None, &|| false).unwrap(), before);
+        }
+        job.apply(|_| Ok(()), || panic!("unexpected rollback")).unwrap_or_else(|e| panic!("step {step} {e:?}"));
+        let actual: Vec<_> = scan::read(&dest, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
+        assert_eq!(actual, after, "step {step}");
+        job.apply(|_| Ok(()), || panic!("replay rollback")).unwrap();
         let old = job.old.unwrap();
         assert_eq!(fs::read(old.path.join("Assets/scene")).unwrap(), b"hello");
+        for i in diff.removed {
+            let e = &before[i].entry;
+            if !e.dir {
+                assert_eq!(fsx::hash_file(&old.path.join(&e.file.rel)).unwrap(), e.file.hash);
+            }
+        }
+        assert!(!old.path.join("Packages/manifest.json").exists());
         assert_eq!(fs::read(dest.join("Assets/scene")).unwrap(), b"new");
         assert_eq!(fs::read(dest.join("Packages/embedded/data")).unwrap(), b"updated");
         assert_eq!(fs::read(dest.join("Assets/.git/history")).unwrap(), b"private");
@@ -499,6 +534,22 @@ fn large_loopback() {
     let old = one.served.load(Ordering::Acquire);
     assert!(old >= 700000);
     eprintln!("get {:?}, file bytes {old}", start.elapsed());
+    let identities = || {
+        let mut files = Vec::new();
+        for n in 0..100 {
+            for m in 0..1000 {
+                if n == 0 && m == 0 {
+                    continue;
+                }
+                let path = copy.join(format!("Assets/{n}/{m}"));
+                files.push((owned::id_of(&path).unwrap(), fsx::mtime_ns(&path.metadata().unwrap())));
+            }
+        }
+        files
+    };
+    let unchanged = identities();
+    let writes = || one.store.written.load(Ordering::Acquire) + two.store.written.load(Ordering::Acquire);
+    let initial = writes();
     let start = Instant::now();
     fs::write(original.join("Assets/0/0"), b"changed").unwrap();
     one.round(&a, &mut aa, true).unwrap();
@@ -507,7 +558,10 @@ fn large_loopback() {
     assert_eq!(fs::read(copy.join("Assets/0/0")).unwrap(), b"changed");
     let delta = one.served.load(Ordering::Acquire) - old;
     assert_eq!(delta, 7);
-    eprintln!("follow {:?}, file bytes {delta}", start.elapsed());
+    eprintln!("follow {:?}, file bytes {delta}, metadata bytes {}", start.elapsed(), writes() - initial);
+    assert_eq!(bb.pairs[&key.tag()].backups.last().unwrap().bytes, 7);
+    assert!(identities() == unchanged, "a file changed identity or time");
+
     a.stop();
     b.stop();
 }
@@ -520,4 +574,100 @@ fn a_received_reference_must_not_republish_a_local_folder() {
     fs::create_dir(dir.path().join("private")).unwrap();
     fs::write(root.join("Packages/manifest.json"), br#"{"dependencies":{"bad":"file:../../private"}}"#).unwrap();
     assert_eq!(transfer::audit(&root), Err(Reason::Package));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+#[ignore = "one million temporary files and ten minutes at idle, run this test alone"]
+fn ten_quiet_projects() {
+    fn cpu() -> f64 {
+        // SAFETY: getrusage fills a valid rusage for this process.
+        unsafe {
+            let mut r = std::mem::zeroed::<libc::rusage>();
+            assert_eq!(libc::getrusage(libc::RUSAGE_SELF, &mut r), 0);
+            let seconds = |v: libc::timeval| v.tv_sec as f64 + v.tv_usec as f64 / 1e6;
+            seconds(r.ru_utime) + seconds(r.ru_stime)
+        }
+    }
+    fn rss_kib() -> u64 {
+        let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().parse().unwrap()
+    }
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut list = Vec::new();
+    for n in 0..10 {
+        assert!(size::free_space(&root).unwrap() > 8 << 30);
+        let path = root.join(format!("Sample{n}"));
+        fixture(&path);
+        for i in 0..100 {
+            let folder = path.join("Assets").join(i.to_string());
+            fs::create_dir(&folder).unwrap();
+            for j in 0..1000 {
+                fs::File::create_new(folder.join(j.to_string())).unwrap();
+            }
+        }
+        list.push(path);
+    }
+    eprintln!("built 10 projects");
+    let (a, b) = (Exchange::default(), Exchange::default());
+    let board = MemoryBoard::new();
+    let sender = start(&board, &root, 1, 2, Some(&a));
+    let receiver = start(&board, &root, 2, 1, Some(&b));
+    connect(&sender, &receiver);
+    let lease = || Some(Instant::now() + Duration::from_secs(360));
+    let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = polls.clone();
+    a.turn(&sender, vec![receiver.id()], lease(), || {
+        let mut h = host(root.join("a"), Arc::new(Mutex::new(list)), Default::default());
+        let list = h.list;
+        h.list = Arc::new(move || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            list()
+        });
+        h
+    });
+    b.turn(&receiver, vec![sender.id()], lease(), || host(root.join("b"), Default::default(), Default::default()));
+    let refresh = || {
+        a.turn(&sender, vec![receiver.id()], lease(), || unreachable!());
+        b.turn(&receiver, vec![sender.id()], lease(), || unreachable!());
+    };
+    let wait = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(wait.elapsed().as_secs() < 1200 && size::free_space(&root).unwrap() > 8 << 30);
+        refresh();
+        let view = b.snapshot().unwrap();
+        if view.projects.len() == 10 && view.projects.iter().all(|p| p.online && p.state == State::Available) {
+            break;
+        }
+    }
+    let before = polls.load(Ordering::Relaxed);
+    let mut samples = vec![rss_kib()];
+    let start = Instant::now();
+    let initial = cpu();
+    eprintln!("starting idle measurement");
+    for i in 1..=60 {
+        std::thread::sleep((Duration::from_secs(i * 10)).saturating_sub(start.elapsed()));
+        refresh();
+        assert!(size::free_space(&root).unwrap() > 8 << 30);
+        assert!(b.snapshot().unwrap().projects.iter().all(|p| p.online && p.state == State::Available));
+        samples.push(rss_kib());
+        if i % 6 == 0 {
+            eprintln!("minute {} cpu {:.3}s rss {} KiB", i / 6, cpu() - initial, samples.last().unwrap());
+        }
+    }
+    let seconds = cpu() - initial;
+    let elapsed = start.elapsed().as_secs_f64();
+    let turns = polls.load(Ordering::Relaxed) - before;
+    eprintln!(
+        "idle {elapsed:.3}s, CPU {seconds:.4}s = {:.4}% one core, RSS {}..{} KiB, {} lists",
+        seconds * 100. / elapsed,
+        samples.iter().min().unwrap(),
+        samples.iter().max().unwrap(),
+        turns
+    );
+    assert!(turns >= 9);
+    a.stop();
+    b.stop();
 }

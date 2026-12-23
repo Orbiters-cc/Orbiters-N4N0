@@ -17,8 +17,13 @@ pub(crate) struct Source {
     pub path: PathBuf,
     pub stamp: Option<Stamp>,
     pub made: Option<Vec<u8>>,
+    /// Sealed only on this device. The travelling counterpart is in made.
+    pub local: Option<Vec<u8>>,
 }
 impl Source {
+    pub fn disk_hash(&self) -> Id {
+        self.local.as_ref().map_or(self.entry.file.hash, |v| *blake3::hash(v).as_bytes())
+    }
     pub fn modified(&self) -> u64 {
         self.stamp.as_ref().map_or(0, |s| (s.time / 1_000_000_000) as u64)
     }
@@ -56,6 +61,12 @@ fn stamp(path: &Path) -> Result<Stamp> {
     if !m.is_file() || owned::is_link(&m) {
         return Err(Reason::Link);
     }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        owned::FileId { volume: m.dev(), index: m.ino(), born: 0 }
+    };
+    #[cfg(any(not(unix), target_os = "linux"))]
     let id = owned::id_of(path)?;
     #[cfg(unix)]
     let exec = {
@@ -201,7 +212,8 @@ pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: 
                 (path, Some(st), None)
             }
         };
-        set.push(Source { entry, path, stamp: st, made });
+        let local = if made.is_some() { Some(fs::read(root.join(p))?) } else { None };
+        set.push(Source { entry, path, stamp: st, made, local });
     }
     drop(old);
     drop(payload);
@@ -217,7 +229,7 @@ pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: 
             || !match what {
                 File(o) => s.path == after.source(o) && s.stamp.is_some(),
                 Dir => s.entry.dir,
-                Made(b) => Some(b) == s.made.as_ref(),
+                Made(b) => Some(b) == s.made.as_ref() && s.local.as_deref() == Some(fs::read(root.join(p))?.as_slice()),
             }
         {
             return Err(Reason::Changed);
@@ -228,4 +240,33 @@ pub fn read_locked(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: 
     set.sort_unstable_by(|a, b| a.entry.file.rel.cmp(&b.entry.file.rel));
     validate(set.iter().map(|s| &s.entry), None)?;
     Ok(set)
+}
+
+/// Re-walk Duplicate's view under the lock, including all directory names.
+/// Every removed/replaced file is also hashed at its journal move.
+pub fn verify(root: &Path, cache: &[Source], stop: Stop<'_>) -> Result<()> {
+    let payload = templates::shared_payload(root, stop).map_err(|_| Reason::Changed)?;
+    if payload.items.len() != cache.len()
+        || !payload.nowhere.is_empty()
+        || !payload.problems.is_empty()
+        || !payload.missing.is_empty()
+        || !payload.absent.is_empty()
+    {
+        return Err(Reason::Changed);
+    }
+    let mut by_name: HashMap<_, _> = cache.iter().map(|s| (s.entry.file.rel.as_str(), s)).collect();
+    use templates::SharedItem::*;
+    for (p, item) in &payload.items {
+        if stop() {
+            return Err(Reason::Paused);
+        }
+        let s = by_name.remove(rel(p)?.as_str()).ok_or(Reason::Changed)?;
+        match item {
+            Dir if s.entry.dir => (),
+            File(o) if s.stamp.is_some() && s.path == payload.source(o) => s.check()?,
+            Made(b) if s.made.as_ref() == Some(b) && s.local.as_deref() == Some(fs::read(root.join(p))?.as_slice()) => (),
+            _ => return Err(Reason::Changed),
+        }
+    }
+    Ok(())
 }

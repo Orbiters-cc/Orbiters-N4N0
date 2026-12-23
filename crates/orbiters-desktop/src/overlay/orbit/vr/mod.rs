@@ -2241,7 +2241,7 @@ impl OrbitVr {
                     let [x, y] = press.at;
                     super::super::vr_log::line(&format!("quick menu: VRChat's laser pressed {} at {x:.0}, {y:.0} (hand {hand}), its Main Menu {:.0} %", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a log's line)
                     crate::mismatch::note("decide: VRChat's laser pressed", || format!("{} at {x:.0}, {y:.0}, its Main Menu {:.0} %", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a menu mismatch report's line)
-                    if press.opens_main_menu() {
+                    if ghost::ACTS && press.opens_main_menu() {
                         self.buttons.main_menu_pressed();
                     }
                 }

@@ -7,8 +7,9 @@
 //! It is one voice of several (`docs/orbit-overlays.md`, "What we believe of VRChat's menus"): a press where the Main Menu is the likelier takes ours away on
 //! the next turn, and VRChat's log and the looks at the eye's picture say within a second or so whether that was right.
 //!
-//! Where the menu stands ([`ON_HAND`]) comes from VRChat's own menu in a picture of the SteamVR sandbox, not from the eye as [`super::layout::QM_LEFT`] does:
-//! that one puts our tiles beside VRChat's as Enzo sees them and leaves its depth free, which is what sent a laser one or two tiles wrong (2026-11-13).
+//! Where the menu stands ([`ON_HAND`]) is measured in the SteamVR sandbox (2026-12-23): VRChat's own menu matched in both eyes' pictures, nine poses over the two
+//! hands within 0.3 mm of each other, so it is fixed to the controller. [`super::layout::QM_LEFT`], where Enzo laid our tiles on VRChat's in his headset, lies within
+//! 1 cm of that plane and is turned less than 1 degree from it, but it says where our parts go, not where VRChat's tiles are.
 //! VRChat has no setting for this menu's size or distance (its registry values read 2026-12-23), and keeps it the same to the person's eyes whatever the
 //! avatar's size. VRChat's laser is known on Touch controllers only (Quest, Rift, Quest Pro): on others nothing is told.
 
@@ -79,16 +80,19 @@ pub const TILES: [Tile; 26] = [
     tile("the safety shield", None, [174.0, 164.0, 205.0, 195.0], Does::Stays),
 ];
 
+/// Whether what it says is acted on. Off until a build with the measured [`ON_HAND`] has been pressed in VRChat itself: its presses were only replayed (the tests).
+/// Off, each press is still written to `vr-test.log` with the tile it is taken for, and VRChat's own word comes after it there: how often the two agree.
+pub const ACTS: bool = false;
+
 /// Metres to one unit of [`TILES`].
-pub const UNIT_M: f32 = 0.000_86;
-/// The plane of [`TILES`] on each controller (left, right: its mirror image). From the same picture, taken with the controllers at a known pose: its tilt within
-/// a degree or so, its depth from how far along the eye's ray VRChat's laser pressed Respawn there (0.52 m; at 0.536 m it missed), so within 2 cm.
+pub const UNIT_M: f32 = 0.000_962;
+/// The plane of [`TILES`] on each controller, left and right, each measured (they mirror each other within 1 cm).
 const ON_HAND: [Saved; 2] = [
-    [0.969_4, -0.245_6, -0.006_3, 0.200_4, -0.035_3, -0.164_5, 0.985_7, 0.003_7, -0.243_1, -0.955_3, -0.168_1, -0.074_5],
-    [0.969_4, 0.245_6, 0.006_3, -0.200_4, 0.035_3, -0.164_5, 0.985_7, 0.003_7, 0.243_1, -0.955_3, -0.168_1, -0.074_5],
+    [0.970_04, -0.242_77, -0.008_75, 0.199_8, -0.030_89, -0.158_99, 0.986_80, -0.017_4, -0.240_96, -0.956_97, -0.161_72, -0.098_7],
+    [0.970_21, 0.242_07, -0.010_00, -0.196_6, 0.048_93, -0.155_37, 0.986_64, -0.024_6, 0.237_28, -0.957_74, -0.162_59, -0.103_3],
 ];
 
-/// How sure the place of a press is, one standard deviation in units: the sandbox's own error, and room for a hand that moves as it presses.
+/// How sure the place of a press is, one standard deviation in units: mostly room for a hand that moves as it presses (the sandbox's own error is a unit or two).
 const SPREAD: f32 = 14.0;
 /// Between the trigger's press and its release the laser may wander this far (units): further is a drag, a scroll or a slider, and presses no tile.
 const WANDER: f32 = 60.0;
@@ -257,6 +261,51 @@ mod tests {
                     ghost.triggers([false; 2], |_| panic!("asked only as a trigger goes down"));
                     assert_eq!(ghost.pressed(1 - hand, Some(at)).unwrap().tile, Some(t.name));
                 }
+            }
+        }
+    }
+
+    /// The presses VRChat really got in the sandbox on 2026-12-23: the hand with the menu, its controller's and the pointing one's place and turn (w, x, y, z), the tile
+    /// VRChat took it for where its log or its picture says so, and whether its Main Menu came up. The first eight were aimed with a wrong plane, so none hit
+    /// the tile it was meant for: what VRChat opened tells the place.
+    #[test]
+    fn presses_vrchat_got_are_the_tiles_it_opened() {
+        type Held = ([f32; 3], [f32; 4]);
+        let grip = |(p, [w, x, y, z]): Held| Matrix34 {
+            m: [
+                [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y), p[0]],
+                [2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x), p[1]],
+                [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y), p[2]],
+            ],
+        };
+        #[rustfmt::skip]
+        let presses: &[(usize, [f32; 3], [f32; 4], [f32; 3], [f32; 4], Option<&str>, bool)] = &[
+            (0, [-0.1673, 1.1940, -0.3595], [0.9990, 0.0258, -0.0072, 0.0364], [0.2621, 1.1285, -0.1487], [0.8015, 0.4892, 0.2935, -0.1792], Some("Groups"), true),
+            (0, [-0.1712, 1.2235, -0.3645], [0.9902, 0.1225, 0.0203, 0.0639], [0.1929, 1.1034, -0.0733], [0.8017, 0.5570, 0.1780, -0.1236], Some("Groups"), true),
+            (0, [-0.1788, 1.1763, -0.3919], [0.9869, 0.1595, -0.0241, 0.0073], [0.2202, 1.0983, -0.1400], [0.8185, 0.5083, 0.2275, -0.1413], None, true),
+            (0, [-0.2067, 1.2122, -0.3975], [0.9975, 0.0235, -0.0141, 0.0653], [0.2568, 1.0861, -0.1518], [0.7799, 0.5607, 0.2258, -0.1623], Some("Shop"), true),
+            (0, [-0.1801, 1.1606, -0.3621], [0.9998, 0.0026, 0.0212, 0.0052], [0.2154, 1.0576, -0.0777], [0.8480, 0.5158, 0.1040, -0.0632], Some("Shop"), true),
+            (0, [-0.1881, 1.2300, -0.3988], [0.9860, 0.1639, -0.0317, 0.0029], [0.2659, 1.0909, -0.1599], [0.7718, 0.5794, 0.2096, -0.1573], Some("Shop"), true),
+            (0, [-0.1973, 1.2347, -0.3532], [0.9892, 0.1159, 0.0841, 0.0315], [0.2066, 1.1248, -0.1582], [0.7222, 0.4966, 0.3968, -0.2729], Some("Home"), false),
+            (0, [-0.2050, 1.2027, -0.3598], [0.9961, 0.0192, -0.0579, -0.0634], [0.2085, 1.0834, -0.1700], [0.7185, 0.4932, 0.4043, -0.2775], None, false),
+            (0, [-0.1673, 1.1940, -0.3595], [0.9990, 0.0258, -0.0072, 0.0364], [0.2621, 1.1285, -0.1487], [0.8447, 0.5006, 0.1628, -0.0965], Some("Avatars"), true),
+            (0, [-0.1712, 1.2235, -0.3645], [0.9902, 0.1225, 0.0203, 0.0639], [0.1929, 1.1034, -0.0733], [0.8249, 0.5585, 0.0719, -0.0487], Some("Avatars"), true),
+            (0, [-0.1788, 1.1763, -0.3919], [0.9869, 0.1595, -0.0241, 0.0073], [0.2202, 1.0983, -0.1400], [0.8501, 0.5131, 0.1018, -0.0614], None, true),
+            (0, [-0.2067, 1.2122, -0.3975], [0.9975, 0.0235, -0.0141, 0.0653], [0.2568, 1.0861, -0.1518], [0.8024, 0.5419, 0.2071, -0.1399], None, true),
+            (0, [-0.1673, 1.1940, -0.3595], [0.9990, 0.0258, -0.0072, 0.0364], [0.2621, 1.1285, -0.1487], [0.7685, 0.4350, 0.4083, -0.2311], Some("Social"), true),
+            (0, [-0.1712, 1.2235, -0.3645], [0.9902, 0.1225, 0.0203, 0.0639], [0.1929, 1.1034, -0.0733], [0.7904, 0.5142, 0.2791, -0.1815], Some("Social"), true),
+            (0, [-0.1788, 1.1763, -0.3919], [0.9869, 0.1595, -0.0241, 0.0073], [0.2202, 1.0983, -0.1400], [0.8013, 0.4542, 0.3388, -0.1921], Some("Social"), true),
+            (1, [0.2288, 1.2235, -0.3645], [0.9902, 0.1225, 0.0203, 0.0639], [-0.2871, 1.1034, -0.0733], [0.8031, 0.4246, -0.3696, 0.1954], Some("Avatars"), true),
+            (1, [0.2212, 1.1763, -0.3919], [0.9869, 0.1595, -0.0241, 0.0073], [-0.2598, 1.0983, -0.1400], [0.8425, 0.4702, -0.2296, 0.1282], Some("Social"), true),
+            (1, [0.1933, 1.2122, -0.3975], [0.9975, 0.0235, -0.0141, 0.0653], [-0.2232, 1.0861, -0.1518], [0.8574, 0.4937, -0.1258, 0.0725], Some("Social"), true),
+        ];
+        for &(hand, menu, menu_turn, pointer, pointer_turn, tile, main_menu) in presses {
+            let laser = space::vrchat_touch_laser(&grip((pointer, pointer_turn)));
+            let at = laser_at(&plane(&grip((menu, menu_turn)), hand), &laser).expect("it meets the menu");
+            let press = press_at(at, Page::LaunchPad);
+            assert_eq!(press.opens_main_menu(), main_menu, "{press:?}");
+            if tile.is_some() {
+                assert_eq!(press.tile, tile, "{press:?}");
             }
         }
     }

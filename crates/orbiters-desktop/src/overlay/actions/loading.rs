@@ -257,7 +257,7 @@ mod tests {
         }
         // Recovery on the next attempt clears failure and grace counter and loads all action sets.
         a.replace(None, Actions::resolve(Ok(()), |_| Ok(1)));
-        assert!(a.manifest_set && a.failed.is_none() && a.ipc_grace_attempts == 0 && a.sets.len() == 7);
+        assert!(a.manifest_set && a.failed.is_none() && a.ipc_grace_attempts == 0 && a.sets.len() == 8);
 
         // Persistent IPCError past the grace window transitions to WARN once grace is exhausted.
         let mut b = Actions::default();

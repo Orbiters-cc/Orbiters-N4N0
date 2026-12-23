@@ -1,7 +1,7 @@
 use super::*;
 use tempfile::tempdir;
 
-fn fixture(root: &Path) {
+pub(crate) fn fixture(root: &Path) {
     for sub in ["Assets", "Packages/embedded", "ProjectSettings", "Library", "Temp"] {
         fs::create_dir_all(root.join(sub)).unwrap();
     }
@@ -62,7 +62,7 @@ use orbiters_link::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn host(root: PathBuf, list: Arc<Mutex<Vec<PathBuf>>>, fail: Arc<AtomicBool>) -> Host {
+pub(crate) fn host(root: PathBuf, list: Arc<Mutex<Vec<PathBuf>>>, fail: Arc<AtomicBool>) -> Host {
     let vcc = root.join("vcc");
     let registered = list.clone();
     let before = vcc.clone();
@@ -92,7 +92,7 @@ fn host(root: PathBuf, list: Arc<Mutex<Vec<PathBuf>>>, fail: Arc<AtomicBool>) ->
         wake: Arc::new(|| {}),
     }
 }
-fn start(board: &Arc<MemoryBoard>, root: &Path, seed: u8, other: u8, ex: Option<&Exchange>) -> Arc<Background> {
+pub(crate) fn start(board: &Arc<MemoryBoard>, root: &Path, seed: u8, other: u8, ex: Option<&Exchange>) -> Arc<Background> {
     let mut cfg = Config::new([seed; 32], root.join(seed.to_string()));
     cfg.bind = Bind::Loopback;
     cfg.lan_discovery = false;
@@ -109,7 +109,7 @@ fn start(board: &Arc<MemoryBoard>, root: &Path, seed: u8, other: u8, ex: Option<
         .unwrap(),
     )
 }
-fn connect(a: &Background, b: &Background) {
+pub(crate) fn connect(a: &Background, b: &Background) {
     let until = Instant::now() + Duration::from_secs(30);
     while !matches!(a.status().borrow().peers.get(&b.id()), Some(PeerPath::Direct { .. }))
         || !matches!(b.status().borrow().peers.get(&a.id()), Some(PeerPath::Direct { .. }))

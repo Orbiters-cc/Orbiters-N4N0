@@ -10,6 +10,8 @@ use std::sync::Arc;
 mod scan;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod review;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {

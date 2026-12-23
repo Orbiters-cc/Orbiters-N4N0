@@ -117,8 +117,9 @@ pub(crate) fn connect(a: &Background, b: &Background) {
         assert!(Instant::now() < until);
         a.signalling_changed();
         b.signalling_changed();
-        a.reach_all(Duration::from_secs(1));
-        b.reach_all(Duration::from_secs(1));
+        // Open only the pair being set up. Dialling all three nodes from
+        // both ends simultaneously races the link's duplicate dial handling.
+        a.dial_back(b.id(), orbiters_link::wire::ALPN_RPC);
         std::thread::sleep(Duration::from_millis(100));
     }
 }

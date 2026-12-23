@@ -544,6 +544,7 @@ fn tri() -> Tri {
         let ex = Exchange::default();
         let mut cfg = Config::new([s; 32], root.join(s.to_string()));
         cfg.bind = Bind::Loopback;
+        cfg.publish_interval = Duration::from_millis(200);
         cfg.lan_discovery = false;
         cfg.port_mapping = false;
         let others: Vec<_> = ids.iter().copied().filter(|x| *x != ids[i]).collect();

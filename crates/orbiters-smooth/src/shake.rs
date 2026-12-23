@@ -17,8 +17,13 @@ const TURN: f64 = 0.015;
 const DOWN: f64 = 0.012;
 /// A tracker sits this far from the controller in the same hand, about.
 const REACH: f64 = 0.12;
-/// Moments closer than this in time miss the same way: they count as one.
+/// Moments closer than this in time miss the same way, until it is measured: they count as one.
 const ALONE: f64 = 0.08;
+/// However quiet the readings are, they are never taken for better than this part of what is expected: what is the same in every
+/// moment (a tracker that measures a little small, a system that leans) does not show in them.
+const QUIET: f64 = 0.6;
+/// A moment missing by more than this many times its noise weighs less.
+const SOFT: f64 = 3.0;
 /// A reading is laid between two of the other device no further apart: a shake goes its own way in a longer gap.
 const GAP: f64 = 0.032;
 
@@ -79,6 +84,51 @@ struct State {
     mounts: Vec<Rigid>,
 }
 
+/// How rough the readings of one shake are: metres and radians along each axis, how long they miss alike (seconds), and from how
+/// many times that a moment weighs less.
+#[derive(Clone, Copy, Debug)]
+struct Noise {
+    place: f64,
+    turn: f64,
+    alone: f64,
+    soft: f64,
+}
+
+/// Before anything is known of them.
+const EXPECTED: Noise = Noise { place: PLACE, turn: TURN, alone: ALONE, soft: f64::INFINITY };
+
+impl Noise {
+    /// Measured from what each moment misses at `space`. Rough readings that each miss their own way say as much together as few
+    /// good ones; a tracker that gives in the hand misses alike for long, and says little however long it is shaken.
+    fn of(pairs: &[Pair], space: &Rigid, mount: &Rigid) -> Self {
+        let (off, turned): (Vec<_>, Vec<_>) = pairs.iter().map(|p| missed(p, space, mount)).unzip();
+        // Two in three of the lengths of three equal noises are within 1.87 times one of them.
+        let typical = |v: &[[f64; 3]], least: f64| (quantile(v.iter().map(|x| length(*x)).collect(), 0.68) / 1.87).max(least * QUIET);
+        let (place, turn) = (typical(&off, PLACE), typical(&turned, TURN));
+        let gap = seconds(pairs) / pairs.len().max(2) as f64;
+        let quiet = (PLACE / place).max(TURN / turn) * QUIET;
+        let alone = gap * alike(&off, gap).max(alike(&turned, gap)) + ALONE * quiet * quiet;
+        Self { place, turn, alone, soft: SOFT }
+    }
+}
+
+/// How many neighbouring misses say the same: one, where each is its own.
+fn alike(v: &[[f64; 3]], gap: f64) -> f64 {
+    let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let all = v.iter().map(|x| dot(x, x)).sum::<f64>().max(1e-18);
+    let most = ((0.25 / gap.max(1e-3)) as usize).min(v.len() / 3);
+    1.0 + 2.0 * (1..=most).map(|k| v.iter().zip(&v[k..]).map(|(a, b)| dot(a, b)).sum::<f64>() / all).take_while(|r| *r > 0.05).sum::<f64>()
+}
+
+/// What a moment misses: metres, radians.
+fn missed(p: &Pair, space: &Rigid, mount: &Rigid) -> ([f64; 3], [f64; 3]) {
+    (sub(space.apply(p.b.apply(mount.t)), p.a.t), turn(p.a.q, quat_mul(quat_mul(space.q, p.b.q), mount.q)))
+}
+
+fn noises(groups: &[&[Pair]], s: &State) -> Vec<Noise> {
+    groups.iter().zip(&s.mounts).map(|(g, m)| Noise::of(g, &s.space, m)).collect()
+}
+
 struct Sums {
     m: Vec<Vec<f64>>,
     y: Vec<f64>,
@@ -100,22 +150,23 @@ impl Sums {
 const AXES: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 /// The sums at `s`. Unknowns: the space's turn and step (about where the hand is, `there`, so that the two hardly mix), then
-/// each tracker's place and turn on the controller. `soft`: moments that do not fit weigh less.
-fn sums(groups: &[&[Pair]], s: &State, prior: Option<&Prior>, there: [f64; 3], soft: bool) -> Sums {
+/// each tracker's place and turn on the controller. `noise`: of each group; expected, where there is none.
+fn sums(groups: &[&[Pair]], s: &State, prior: Option<&Prior>, there: [f64; 3], noise: &[Noise]) -> Sums {
     let n = 6 + 6 * groups.len();
     let mut out = Sums { m: vec![vec![0.0; n]; n], y: vec![0.0; n], cost: 0.0 };
     let here = s.space.apply(there);
     for (g, pairs) in groups.iter().enumerate() {
         let mount = &s.mounts[g];
         let at = 6 + 6 * g;
-        let alone = effective(pairs);
+        let noise = noise.get(g).unwrap_or(&EXPECTED);
+        let alone = effective(pairs, noise);
         for p in *pairs {
             let q = quat_mul(s.space.q, p.b.q);
             let is = s.space.apply(p.b.apply(mount.t));
-            let (off, turned) = (sub(is, p.a.t), turn(p.a.q, quat_mul(q, mount.q)));
-            let far = ((length(off) / PLACE).powi(2) + (length(turned) / TURN).powi(2)).sqrt();
-            let weight = alone * if soft && far > 2.0 { (2.0 / far).powi(2) } else { 1.0 };
-            out.cost += alone * if soft && far > 2.0 { 4.0 * (1.0 + (far / 2.0).powi(2).ln()) } else { far * far };
+            let (off, turned) = missed(p, &s.space, mount);
+            let far = ((length(off) / noise.place).powi(2) + (length(turned) / noise.turn).powi(2)).sqrt();
+            let weight = alone * if far > noise.soft { (noise.soft / far).powi(2) } else { 1.0 };
+            out.cost += alone * if far > noise.soft { noise.soft.powi(2) * (1.0 + (far / noise.soft).powi(2).ln()) } else { far * far };
             let arm = sub(is, here);
             let whole = quat_mul(q, mount.q);
             for k in 0..3 {
@@ -127,12 +178,12 @@ fn sums(groups: &[&[Pair]], s: &State, prior: Option<&Prior>, there: [f64; 3], s
                     by[3 + j] = (3 + j, f64::from(u8::from(j == k)));
                     by[6 + j] = (at + j, rotate(q, AXES[j])[k]);
                 }
-                out.add(off[k], &by, weight / (PLACE * PLACE));
+                out.add(off[k], &by, weight / (noise.place * noise.place));
                 for j in 0..3 {
                     by[j] = (j, f64::from(u8::from(j == k)));
                     by[3 + j] = (at + 3 + j, rotate(whole, AXES[j])[k]);
                 }
-                out.add(turned[k], &by[..6], weight / (TURN * TURN));
+                out.add(turned[k], &by[..6], weight / (noise.turn * noise.turn));
             }
         }
         for k in 0..3 {
@@ -159,9 +210,12 @@ fn sums(groups: &[&[Pair]], s: &State, prior: Option<&Prior>, there: [f64; 3], s
 }
 
 /// How much one moment of `pairs` counts, as neighbours miss alike.
-fn effective(pairs: &[Pair]) -> f64 {
-    let seconds = pairs.last().zip(pairs.first()).map_or(0.0, |(l, f)| l.at - f.at);
-    if pairs.len() < 2 { 1.0 } else { (seconds / ALONE / pairs.len() as f64).min(1.0) }
+fn effective(pairs: &[Pair], noise: &Noise) -> f64 {
+    if pairs.len() < 2 { 1.0 } else { (seconds(pairs) / noise.alone / pairs.len() as f64).min(1.0) }
+}
+
+fn seconds(pairs: &[Pair]) -> f64 {
+    pairs.last().zip(pairs.first()).map_or(0.0, |(l, f)| l.at - f.at)
 }
 
 fn step(s: &State, there: [f64; 3], d: &[f64]) -> State {
@@ -179,8 +233,8 @@ fn step(s: &State, there: [f64; 3], d: &[f64]) -> State {
     State { space, mounts }
 }
 
-fn improve(groups: &[&[Pair]], mut s: State, prior: Option<&Prior>, there: [f64; 3], turns: usize, soft: bool) -> Option<(State, f64)> {
-    let mut now = sums(groups, &s, prior, there, soft);
+fn improve(groups: &[&[Pair]], mut s: State, prior: Option<&Prior>, there: [f64; 3], turns: usize, noise: &[Noise]) -> Option<(State, f64)> {
+    let mut now = sums(groups, &s, prior, there, noise);
     for _ in 0..turns {
         let mut d = [now.y.clone()];
         solve(&now.m, &mut d)?;
@@ -188,7 +242,7 @@ fn improve(groups: &[&[Pair]], mut s: State, prior: Option<&Prior>, there: [f64;
         // Far from it, the sums are of another place: part of the way.
         let part = (0.6 / turned.max(1e-9)).min(1.0);
         let next = step(&s, there, &d[0].iter().map(|x| x * part).collect::<Vec<_>>());
-        let then = sums(groups, &next, prior, there, soft);
+        let then = sums(groups, &next, prior, there, noise);
         let done = (now.cost - then.cost).abs() < 1e-7 * now.cost.max(1e-9);
         (s, now) = (next, then);
         if done {
@@ -217,7 +271,7 @@ fn middle(groups: &[&[Pair]]) -> [f64; 3] {
     std::array::from_fn(|k| groups.iter().flat_map(|g| g.iter()).map(|p| p.b.t[k]).sum::<f64>() / n)
 }
 
-fn best(groups: &[&[Pair]], prior: Option<&Prior>) -> Option<(State, f64)> {
+fn best(groups: &[&[Pair]], prior: Option<&Prior>) -> Option<(State, Vec<Noise>)> {
     if groups.is_empty() || groups.iter().any(|g| g.len() < 12) {
         return None;
     }
@@ -226,12 +280,14 @@ fn best(groups: &[&[Pair]], prior: Option<&Prior>) -> Option<(State, f64)> {
         Some(p) => begin(groups, p.space.q),
         // Which way the other space faces is not known: from eight ways, the one that fits.
         None => (0..8)
-            .filter_map(|i| improve(groups, begin(groups, exp([0.0, f64::from(i) * std::f64::consts::FRAC_PI_4, 0.0])), None, there, 8, false))
+            .filter_map(|i| improve(groups, begin(groups, exp([0.0, f64::from(i) * std::f64::consts::FRAC_PI_4, 0.0])), None, there, 8, &[]))
             .min_by(|a, b| a.1.total_cmp(&b.1))?
             .0,
     };
-    let (rough, _) = improve(groups, start, prior, there, 8, false)?;
-    improve(groups, rough, prior, there, 12, true)
+    let (rough, _) = improve(groups, start, prior, there, 8, &[])?;
+    let (near, _) = improve(groups, rough.clone(), prior, there, 8, &noises(groups, &rough))?;
+    let noise = noises(groups, &near);
+    Some((improve(groups, near, prior, there, 12, &noise)?.0, noise))
 }
 
 fn misses(groups: &[&[Pair]], s: &State) -> Vec<f64> {
@@ -240,16 +296,13 @@ fn misses(groups: &[&[Pair]], s: &State) -> Vec<f64> {
 
 /// The space from the shakes of one or more trackers; `None` where there is too little to say anything.
 pub fn fit(groups: &[&[Pair]], prior: Option<&Prior>) -> Option<Shook> {
-    let (s, _) = best(groups, prior)?;
+    let (s, noise) = best(groups, prior)?;
     let there = middle(groups);
     let within = quantile(misses(groups, &s), 0.9);
     // What the sums leave open, seen in the room around the hand: from the feet to over the head, a step away.
-    let sums = sums(groups, &s, prior, there, true);
+    let sums = sums(groups, &s, prior, there, &noise);
     let mut open: Vec<Vec<f64>> = (0..6).map(|i| (0..sums.y.len()).map(|k| f64::from(u8::from(i == k))).collect()).collect();
     solve(&sums.m, &mut open)?;
-    // As sure as the moments are, not as they were expected to be.
-    let typical = quantile(misses(groups, &s), 0.68);
-    let scale = (typical / (PLACE * 1.7)).max(0.6);
     let room = [[0.9, -1.1, 0.0], [-0.9, -1.1, 0.0], [0.0, -1.1, 0.9], [0.0, -1.1, -0.9], [0.0, 0.7, 0.0]]
         .into_iter()
         .map(|arm: [f64; 3]| {
@@ -261,22 +314,21 @@ pub fn fit(groups: &[&[Pair]], prior: Option<&Prior>) -> Option<Shook> {
             }
             all.max(0.0).sqrt()
         })
-        .fold(0.0, f64::max)
-        * scale;
+        .fold(0.0, f64::max);
     (room.is_finite() && within.is_finite()).then_some(Shook { space: s.space, mounts: s.mounts, within, room })
 }
 
 /// One shake with how late `b` is told to a part of a millisecond: at two metres a second, three milliseconds are six millimetres.
 pub fn fit_late(a: &[Seen], b: &[Seen], late: f64, prior: Option<&Prior>) -> Option<(f64, Vec<Pair>, Shook)> {
     let first = pairs(a, b, late);
-    let (s, _) = best(&[&first], prior)?;
+    let (s, noise) = best(&[&first], prior)?;
     // The misses of the same number of moments: a pairing that loses some is no better for it.
     let miss = |late: f64| -> f64 {
         let pairs = pairs(a, b, late);
         if pairs.len() * 10 < first.len() * 9 {
             return f64::INFINITY;
         }
-        improve(&[&pairs], s.clone(), prior, middle(&[&pairs]), 4, true).map_or(f64::INFINITY, |(_, cost)| cost / (effective(&pairs) * pairs.len() as f64))
+        improve(&[&pairs], s.clone(), prior, middle(&[&pairs]), 4, &noise).map_or(f64::INFINITY, |(_, cost)| cost / (effective(&pairs, &noise[0]) * pairs.len() as f64))
     };
     let mut best = (late, miss(late));
     for step in [0.016, 0.008, 0.004, 0.002, 0.001, 0.0005] {

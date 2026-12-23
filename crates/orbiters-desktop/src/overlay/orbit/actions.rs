@@ -654,10 +654,12 @@ impl Panels {
                     self.backend.vr_space(ask);
                     return;
                 }
-                panels::SpacePick::Strengths(show) => {
-                    self.space_strengths = show;
+                panels::SpacePick::Page(page) => {
+                    self.space_page = page;
                     return;
                 }
+                panels::SpacePick::Preset(preset) => preset.patch(),
+                panels::SpacePick::Press(which, press) => crate::vr_space::buttons::choose(&snap.settings.vr_space, which, press),
                 panels::SpacePick::Drag(on) => serde_json::json!({ "vr_space": { "drag": on } }),
                 panels::SpacePick::Follow(on) => serde_json::json!({ "vr_space": { "follow": on } }),
             },

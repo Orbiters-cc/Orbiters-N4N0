@@ -22,6 +22,16 @@ pub(crate) struct Source {
     pub local: Option<Vec<u8>>,
 }
 impl Source {
+    #[cfg(test)]
+    pub fn same_after_rename(&self, before: &Self) -> bool {
+        // Renaming changes ctime/ChangeTime, but must preserve file id, mtime,
+        // attributes and every other field of the original source.
+        let mut copy = self.clone();
+        if let (Some(a), Some(b)) = (&mut copy.stamp, &before.stamp) {
+            a.change = b.change;
+        }
+        &copy == before
+    }
     pub fn disk_hash(&self) -> Id {
         self.local.as_ref().map_or(self.entry.file.hash, |v| *blake3::hash(v).as_bytes())
     }

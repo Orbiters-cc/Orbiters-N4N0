@@ -931,8 +931,7 @@ fn late_edit_rolls_back_even_after_a_kill_during_undo() {
             if old.entry.file.rel == "Assets/scene.meta" {
                 assert_eq!(fs::read(&now.path).unwrap(), b"local")
             } else {
-                assert_eq!(now.entry, old.entry);
-                assert_eq!(owned::id_of(&now.path).unwrap(), owned::id_of(&old.path).unwrap())
+                assert!(now.same_after_rename(old))
             }
         }
     }

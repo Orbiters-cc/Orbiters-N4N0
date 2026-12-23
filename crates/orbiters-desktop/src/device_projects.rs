@@ -76,3 +76,15 @@ fn cover(path: &Path) -> Option<String> {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 75).encode_image(&rgb).ok()?;
     (jpeg.len() <= 12288).then(|| STANDARD.encode(jpeg))
 }
+
+pub fn recover() {
+    let root = orbiters_core::paths::local_data_root().join("link");
+    let Ok(folders) = std::fs::read_dir(root) else { return };
+    for entry in folders.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if let Err(cause) = orbiters_project_sync::recover_at_start(&entry.path().join("projects")) {
+                orbiters_core::log_warn!("devices: project recovery pending ({cause})", cause = cause); // i18n: not shown (diagnostic)
+            }
+        }
+    }
+}

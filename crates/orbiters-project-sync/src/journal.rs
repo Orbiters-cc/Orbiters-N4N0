@@ -118,11 +118,27 @@ impl Job {
         let mut moves = Vec::new();
         // Empty directories get individual slots, separate from the retained files.
         // Children leave before their parents. New parents arrive before children.
+        let mut leaving = HashSet::new();
         for &i in diff.removed.iter().rev() {
             let src = &cache[i];
             let entry = &src.entry;
             let rel = &entry.file.rel;
             let from = scan::disk_path(dest, rel, cache);
+            if entry.dir {
+                // A directory containing an excluded child remains in place.
+                // A subsequent attempt to install a file here must fail closed.
+                let mut keep = false;
+                for child in fs::read_dir(&from)? {
+                    if !leaving.contains(&child?.path()) {
+                        keep = true;
+                        break;
+                    }
+                }
+                if keep {
+                    continue;
+                }
+            }
+            leaving.insert(from.clone());
             let to = if entry.dir { old.path.join(fresh()) } else { old.path.join(rel) };
             if !entry.dir {
                 fs::create_dir_all(to.parent().ok_or(Reason::Name)?)?;
@@ -150,6 +166,33 @@ impl Job {
             let hash = if entry.dir { None } else { Some(entry.file.hash) };
             moves.push(Move { id: owned::id_of(&from)?, from, to: scan::disk_path(dest, rel, cache), hash });
         }
+        // Pair replacements. Keep the original child-before-parent and
+        // parent-before-child order for structural changes.
+        let mut removed = BTreeMap::new();
+        let mut added = Vec::new();
+        for m in moves {
+            if m.from.starts_with(dest) {
+                removed.insert(m.from.clone(), m);
+            } else {
+                added.push(m);
+            }
+        }
+        let mut swaps = Vec::new();
+        let mut tail = Vec::new();
+        for m in added {
+            if m.hash.is_some() && removed.get(&m.to).is_some_and(|v| v.hash.is_some()) {
+                swaps.push((removed.remove(&m.to).unwrap(), m));
+            } else {
+                tail.push(m);
+            }
+        }
+        swaps.sort_by_cached_key(|(old, _)| {
+            let name = old.from.to_string_lossy();
+            (name.strip_suffix(".meta").unwrap_or(&name).to_owned(), name.ends_with(".meta"))
+        });
+        let mut moves: Vec<_> = swaps.into_iter().flat_map(|(a, b)| [a, b]).collect();
+        moves.extend(removed.into_values().rev());
+        moves.extend(tail);
         sync_dir(&old.path)?;
         Ok(Self {
             key,
@@ -183,49 +226,90 @@ impl Job {
     }
 
     pub fn apply(&self, between: impl Fn(usize) -> Result<()>, mark_rollback: impl FnOnce() -> Result<()>) -> Result<()> {
-        let _lock = if let Some(old) = &self.old {
-            if !owned::is_same(&old.path, old.identity) || !owned::is_same(&self.dest, self.root) || !owned::is_same(&self.stage, self.staged) {
-                return Err(Reason::Recovery);
-            }
+        // A temporary lock failure during rollback must not let Unity open
+        // a half-installed tree while this process retries the journal.
+        static HELD: Mutex<BTreeMap<PathBuf, fs::File>> = Mutex::new(BTreeMap::new());
+        let Some(old) = &self.old else { return self.install(between, mark_rollback) };
+        if !owned::is_same(&old.path, old.identity) || !owned::is_same(&self.dest, self.root) || !owned::is_same(&self.stage, self.staged) {
+            return Err(Reason::Recovery);
+        }
+        let held = HELD.locked().remove(&self.stage);
+        let lock = if let Some(file) = held {
+            file
+        } else {
             scan::closed(&self.dest)?;
             for rel in ["Temp", "Temp/UnityLockfile"] {
                 if fsx::is_link(&self.dest.join(rel)) {
                     return Err(Reason::Link);
                 }
             }
-            Some(orbiters_projects::storage::project_lock(&self.dest).map_err(|_| Reason::UnityOpen)?)
-        } else {
-            None
+            orbiters_projects::storage::project_lock(&self.dest).map_err(|_| Reason::UnityOpen)?
         };
+        let result = self.install(between, mark_rollback);
+        if result.is_err() && !self.untouched() {
+            HELD.locked().insert(self.stage.clone(), lock);
+        }
+        result
+    }
+    fn install(&self, between: impl Fn(usize) -> Result<()>, mark_rollback: impl FnOnce() -> Result<()>) -> Result<()> {
         if self.rollback {
             return self.undo(&between);
         }
         between(0)?;
-        for (i, m) in self.moves.iter().enumerate() {
-            let result = (|| {
+        let fresh = self.untouched();
+        if fresh {
+            let mut parents = HashSet::new();
+            for m in &self.moves {
+                if !owned::is_same(&m.from, m.id) {
+                    return Err(Reason::Changed);
+                }
+                for p in [&m.from, &m.to] {
+                    if p.ancestors().any(fsx::is_link) {
+                        return Err(Reason::Link);
+                    }
+                    let dir = p.ancestors().skip(1).find(|a| a.is_dir()).ok_or(Reason::Busy)?;
+                    if parents.insert(dir) {
+                        access(dir, true)?;
+                    }
+                }
+                access(&m.from, false)?;
+                m.check_hash(&m.from)?;
+            }
+        }
+        let install = || -> Result<()> {
+            for (i, m) in self.moves.iter().enumerate() {
                 if !owned::is_same(&m.to, m.id) {
                     if !owned::is_same(&m.from, m.id) {
                         return Err(Reason::Changed);
                     }
-                    if self.old.is_some() {
+                    // Verify staged bytes before taking the old name away.
+                    if self.old.is_some() && (!fresh || m.from.starts_with(&self.dest) || m.hash.is_none()) {
                         m.check(&m.from)?
                     }
                     rename(&m.from, &m.to)?;
+                    #[cfg(test)]
+                    record_gap(m, &self.dest);
                 }
-                // A writer could have held this file open across the rename.
-                if self.old.is_some() {
-                    m.check_hash(&m.to)?
+                between(i + 1)?;
+            }
+            if self.old.is_some() {
+                for m in &self.moves {
+                    if !owned::is_same(&m.to, m.id) {
+                        return Err(Reason::Changed);
+                    }
+                    m.check_hash(&m.to)?;
                 }
-                Ok(())
-            })();
-            if let Err(e) = result {
-                if self.old.is_some() && matches!(e, Reason::Changed | Reason::Link) {
-                    mark_rollback()?;
-                    return self.undo(&between);
-                }
+            }
+            self.flush()
+        };
+        if let Err(e) = install() {
+            if self.old.is_none() || self.untouched() {
                 return Err(e);
             }
-            between(i + 1)?;
+            let marked = mark_rollback();
+            let result = self.undo(&between);
+            marked?;
+            return if result == Err(Reason::Changed) { Err(e) } else { result };
         }
         #[cfg(windows)]
         if self.old.is_none() {
@@ -239,19 +323,37 @@ impl Job {
         }
         Ok(())
     }
-    fn undo(&self, between: &impl Fn(usize) -> Result<()>) -> Result<()> {
-        for (i, m) in self.moves.iter().rev().enumerate() {
-            if owned::is_same(&m.to, m.id) {
-                // A file already installed may have been edited in the meantime.
-                // Never put such an edit into disposable staging.
-                if m.to.starts_with(&self.dest) {
-                    m.check(&m.to).map_err(|_| Reason::Recovery)?;
+    fn flush(&self) -> Result<()> {
+        let mut dirs = HashSet::new();
+        for m in &self.moves {
+            for dir in [m.from.parent(), m.to.parent()].into_iter().flatten() {
+                if dirs.insert(dir) && dir.is_dir() {
+                    sync_dir(dir)?
                 }
-                rename(&m.to, &m.from).map_err(|_| Reason::Recovery)?;
-                between(self.moves.len() + i + 1)?;
             }
         }
-        Err(Reason::Changed)
+        Ok(())
+    }
+    fn undo(&self, between: &impl Fn(usize) -> Result<()>) -> Result<()> {
+        let mut saved = false;
+        for (i, m) in self.moves.iter().rev().enumerate() {
+            if !owned::is_same(&m.to, m.id) {
+                continue;
+            }
+            if m.to.starts_with(&self.dest) && m.check(&m.to).is_err() {
+                preserve(&m.to)?;
+                saved = true;
+            } else {
+                if m.from.try_exists()? {
+                    preserve(&m.from)?;
+                    saved = true;
+                }
+                rename(&m.to, &m.from).map_err(|_| Reason::Recovery)?;
+            }
+            between(self.moves.len() + i + 1)?;
+        }
+        self.flush()?;
+        Err(if saved { Reason::SavedBeside } else { Reason::Changed })
     }
 
     #[cfg(test)]
@@ -326,8 +428,7 @@ fn rename(from: &Path, to: &Path) -> Result<()> {
         return Err(Reason::Changed);
     }
     fsx::rename_new(from, to).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { Reason::Changed } else { e.into() })?;
-    sync_dir(from.parent().ok_or(Reason::Disk)?)?;
-    sync_dir(to.parent().ok_or(Reason::Disk)?)
+    Ok(())
 }
 
 pub fn private_dir(parent: &Path) -> Result<PathBuf> {
@@ -366,4 +467,57 @@ pub fn expire(b: &mut Book) {
     for pair in b.pairs.values_mut() {
         pair.backups.retain(|v| discovery::now().saturating_sub(v.time) < 7 * 86400 || discard(&v.path, v.identity).is_err());
     }
+}
+
+fn preserve(path: &Path) -> Result<()> {
+    let name = path.file_name().ok_or(Reason::Recovery)?.to_string_lossy();
+    let stem: String = name.chars().take(40).collect();
+    rename(path, &path.with_file_name(format!("{stem} (saved {})", &fresh()[..8])))?;
+    sync_dir(path.parent().ok_or(Reason::Recovery)?)
+}
+
+fn access(path: &Path, parent: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let rights = if parent { FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY } else { DELETE | FILE_READ_ATTRIBUTES };
+        fs::OpenOptions::new()
+            .access_mode(rights)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|_| Reason::Busy)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let f = fs::File::open(path).map_err(|_| Reason::Busy)?;
+        if parent {
+            let p = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| Reason::Name)?;
+            // SAFETY: NUL terminated path, alive for access().
+            if f.metadata()?.permissions().readonly() || unsafe { libc::access(p.as_ptr(), libc::W_OK | libc::X_OK) } != 0 {
+                return Err(Reason::Busy);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAST: std::cell::RefCell<Option<(PathBuf,Instant)>> = const {std::cell::RefCell::new(None)};
+    pub static GAPS: std::cell::RefCell<Vec<Duration>> = const {std::cell::RefCell::new(Vec::new())};
+}
+#[cfg(test)]
+fn record_gap(m: &Move, dest: &Path) {
+    LAST.with_borrow_mut(|last| {
+        if m.from.starts_with(dest) {
+            *last = Some((m.from.clone(), Instant::now()));
+        } else if let Some((path, time)) = last.take() {
+            if m.to == path {
+                GAPS.with_borrow_mut(|v| v.push(time.elapsed()));
+            }
+        }
+    });
 }

@@ -185,6 +185,9 @@ impl Service {
             if !found.insert(id.clone()) {
                 continue;
             }
+            if b.pending.contains_key(&id) {
+                continue;
+            }
             let meta = discovery::describe(path.clone(), true, &mut Default::default());
             let mut card = Card {
                 id: id.clone(),
@@ -327,7 +330,12 @@ impl Service {
                         p.issue = None;
                     }
                 }
-                Command::BringBack(_) => self.bring_back(b, k)?,
+                Command::BringBack(_) => {
+                    let result = if b.pending.contains_key(&k.id) { Err(Reason::Recovery) } else { self.bring_back(b, k) };
+                    if let Err(e) = result {
+                        b.pairs.entry(k.tag()).or_default().issue = Some(e);
+                    }
+                }
             }
         }
         self.store.save(b)
@@ -335,6 +343,9 @@ impl Service {
     fn sync_card(&self, ex: &Exchange, b: &mut Book, to: DeviceId, c: &Card) -> Result<()> {
         let k = Key { device: peer(to), id: c.id.clone() };
         let tag = k.tag();
+        if b.pending.contains_key(&c.id) {
+            return Err(Reason::Recovery);
+        }
         let local = b.local.get(&c.id);
         let pair = b.pairs.entry(tag).or_default();
         if pair.stopped || pair.restore.is_some() || pair.conflict.is_some() || c.stopped {
@@ -383,7 +394,11 @@ impl Service {
         Ok(())
     }
     pub(crate) fn round(&self, ex: &Exchange, b: &mut Book, scan: bool) -> Result<()> {
-        self.recover(b)?;
+        if b.journal.is_some() || !b.pending.is_empty() {
+            self.store.save(b)?;
+            let _ = self.store.recover_pending();
+            *b = self.store.load()?;
+        }
         let pending: Vec<_> = b
             .pairs
             .iter()
@@ -457,8 +472,8 @@ impl Service {
                 }
                 let tag = format!("{device}.{}", c.id);
                 if let Err(e) = self.sync_card(ex, b, to, &c) {
-                    if b.journal.is_some() {
-                        return Err(e);
+                    if let Some(job) = b.journal.take() {
+                        b.pending.insert(job.key.id.clone(), job);
                     }
                     let p = b.pairs.entry(tag).or_default();
                     if p.issue != Some(e) && !matches!(e, Reason::Missing | Reason::UnityOpen | Reason::Paused | Reason::Offline) {
@@ -484,6 +499,21 @@ impl Service {
         self.show(&b, None);
         let mut last = None;
         while !self.stop.load(Ordering::Acquire) && self.bg.strong_count() > 0 {
+            if !self.commands.locked().is_empty() && !self.active() {
+                let mut queue = self.commands.locked();
+                queue.retain(|c| {
+                    if let Command::Stop(k) | Command::Follow(k, false) = c {
+                        let p = b.pairs.entry(k.tag()).or_default();
+                        p.stopped = true;
+                        p.requested = false;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                drop(queue);
+                self.store.save(&b)?;
+            }
             if self.active() {
                 let scan = last.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(60));
                 let error = self.round(ex, &mut b, scan).err();

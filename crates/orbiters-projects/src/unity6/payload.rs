@@ -138,6 +138,8 @@ impl Scan<'_> {
             anyhow::bail!("{}", tr("Stopped."));
         }
         let entries = self.out.roots[root].entries(rel).map_err(|e| anyhow::anyhow!("{}", tr!("{path} cannot be read: {error}", path = at.display(), error = e)))?;
+        let start = self.out.items.len();
+        let nonempty = !entries.is_empty();
         for e in entries {
             let (from, to) = (rel.join(&e.name), at.join(&e.name));
             let out = left_out(&e, depth, self.how.keep, project);
@@ -209,6 +211,12 @@ impl Scan<'_> {
                 Kind::Other if !self.how.strict => {}
                 Kind::Other => anyhow::bail!("{}", tr!("{path} is not a file or a folder: a copy cannot keep it.", path = to.display())),
             }
+        }
+        // A directory kept solely for this machine's excluded children
+        // does not reappear as an empty directory on the next shared scan.
+        if self.how.sharing.is_some() && nonempty && start == self.out.items.len()
+            && depth > 1 && !matches!(at.to_str(), Some("Assets" | "Packages" | "ProjectSettings")) {
+            self.out.items.remove(at);
         }
         Ok(())
     }

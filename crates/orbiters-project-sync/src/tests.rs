@@ -414,6 +414,16 @@ fn interrupted_journal_recovers_after_each_rename() {
         if step == 0 {
             assert_eq!(scan::read(&dest, None, &|| false).unwrap(), before);
         }
+        if step > 0 {
+            // Real restart path, no Host callbacks, link, sign-in or settings.
+            Store::new(&host).recover_pending().unwrap();
+            let recovered = store.load().unwrap();
+            assert!(recovered.journal.is_none() && recovered.pending.is_empty());
+            let actual: Vec<_> = scan::read(&dest, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
+            assert_eq!(actual, after, "offline startup at step {step}");
+            assert_eq!(fs::read(job.old.unwrap().path.join("Assets/scene")).unwrap(), b"hello");
+            continue;
+        }
         job.apply(|_| Ok(()), || panic!("unexpected rollback")).unwrap_or_else(|e| panic!("step {step} {e:?}"));
         let actual: Vec<_> = scan::read(&dest, None, &|| false).unwrap().into_iter().map(|s| s.entry).collect();
         assert_eq!(actual, after, "step {step}");
@@ -839,7 +849,7 @@ fn late_edit_rolls_back_even_after_a_kill_during_undo() {
         let mut book = store.load().unwrap();
         let job = book.journal.clone().unwrap();
         let before = scan::read(&job.dest, None, &|| false).unwrap();
-        let edited = job.dest.join("Assets/scene");
+        let edited = job.dest.join("Assets/scene.meta");
         let time = edited.metadata().unwrap().modified().unwrap();
         let _ = job.apply(
             |at| {
@@ -876,7 +886,7 @@ fn late_edit_rolls_back_even_after_a_kill_during_undo() {
         let stage = journal::private_dir(&root).unwrap();
         fixture(&stage);
         fixture(&dest);
-        fs::write(dest.join("Assets/scene.meta"), b"before").unwrap();
+        fs::write(dest.join("Assets/scene.meta"), b"prior").unwrap();
         for path in ["Assets/scene", "Assets/scene.meta", "Packages/embedded/data"] {
             fs::write(stage.join(path), b"after").unwrap();
         }
@@ -904,10 +914,11 @@ fn late_edit_rolls_back_even_after_a_kill_during_undo() {
         let actual = scan::read(&dest, None, &|| false).unwrap();
         assert_eq!(actual.len(), before.len());
         for (now, old) in actual.iter().zip(&before) {
-            if old.entry.file.rel == "Assets/scene" {
+            if old.entry.file.rel == "Assets/scene.meta" {
                 assert_eq!(fs::read(&now.path).unwrap(), b"local")
             } else {
-                assert_eq!(now, old)
+                assert_eq!(now.entry, old.entry);
+                assert_eq!(owned::id_of(&now.path).unwrap(), owned::id_of(&old.path).unwrap())
             }
         }
     }

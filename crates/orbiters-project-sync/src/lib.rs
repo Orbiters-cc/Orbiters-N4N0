@@ -7,11 +7,11 @@ use orbiters_projects::{discovery, owned, size, templates};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(test)]
+mod review;
 mod scan;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod review;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Key {
@@ -51,6 +51,8 @@ pub enum Reason {
     BackupFull,
     Update,
     PackageConflict,
+    Busy,
+    SavedBeside,
 }
 type Result<T> = std::result::Result<T, Reason>;
 impl From<std::io::Error> for Reason {
@@ -176,3 +178,6 @@ fn peer(id: DeviceId) -> String {
 fn fresh() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
+
+#[cfg(not(test))]
+pub use store::recover_at_start;

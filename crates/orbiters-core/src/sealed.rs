@@ -33,6 +33,14 @@ pub fn read<T: DeserializeOwned>(path: &Path, entropy: &[u8]) -> anyhow::Result<
     HERE.read(path, entropy)
 }
 
+/// New recovery records have no legacy plaintext format. Require authentication
+/// before using such a record to change anything on disk.
+pub fn read_authenticated<T: DeserializeOwned>(path: &Path, entropy: &[u8]) -> anyhow::Result<T> {
+    let bytes = std::fs::read(path)?;
+    let sealed = bytes.strip_prefix(HERE.header).ok_or_else(|| anyhow::anyhow!("seal"))?;
+    Ok(serde_json::from_slice(&(HERE.crypt)(sealed, entropy, false)?)?)
+}
+
 /// Writes `value` sealed, whole or not at all.
 pub fn write<T: Serialize>(path: &Path, value: &T, entropy: &[u8]) -> anyhow::Result<()> {
     HERE.write(path, value, entropy)

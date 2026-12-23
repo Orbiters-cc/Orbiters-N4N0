@@ -1,7 +1,7 @@
 use super::tests::{connect, fixture, host, start};
 use super::*;
 use orbiters_link::{device_id_of, memory::MemoryBoard};
-use std::sync::atomic::{AtomicBool, Ordering};
+
 use tempfile::{tempdir, TempDir};
 type List = Arc<Mutex<Vec<PathBuf>>>;
 struct Node {
@@ -166,7 +166,7 @@ fn r05_ide_save_during_apply() {
     let diff = journal::Difference::between(&before, &after);
     let part = Partial { base: None, revision: digest(&after), folder: owned::id_of(&stage).unwrap(), path: stage };
     let mut job = journal::Job::update(key, &folder, &part, &before, &after, &diff).unwrap();
-    // moves out: z, b, a. After all left, an IDE saves b.cs (new file at the name)
+    // After a.cs is installed, an IDE saves b.cs just as its old name leaves.
     let d = dest.clone();
     let mut roll = false;
     let r = job.apply(
@@ -428,26 +428,17 @@ fn r16_apply_time() {
     }
     t.n[0].round().unwrap();
     let copy = t.pair(1).destination.clone().unwrap();
-    let done = Arc::new(AtomicBool::new(false));
-    let flag = done.clone();
-    let w = std::thread::spawn(move || {
-        let mut first = None;
-        let mut last = None;
-        while !flag.load(Ordering::Acquire) {
-            let n = fs::read_dir(copy.join("Assets/m")).map_or(0, |d| d.count());
-            if n < 1000 {
-                first.get_or_insert_with(Instant::now);
-                last = Some(Instant::now());
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        last.zip(first).map(|(l, f)| l - f)
-    });
+    journal::GAPS.with_borrow_mut(Vec::clear);
     let s = Instant::now();
     t.n[1].round().unwrap();
-    done.store(true, Ordering::Release);
-    let gap = w.join().unwrap().unwrap_or_default();
-    eprintln!("elapsed {:?} observed gap {:?}", s.elapsed(), gap);
+    let mut gaps = journal::GAPS.take();
+    assert_eq!(gaps.len(), 1000);
+    gaps.sort();
+    let gap = gaps[999];
+    eprintln!("elapsed {:?} median {:?} p99 {:?} maximum {:?}", s.elapsed(), gaps[500], gaps[990], gap);
+    for i in 0..1000 {
+        assert_eq!(fs::read(copy.join(format!("Assets/m/{i}"))).unwrap(), b"bb");
+    }
     assert!(gap < Duration::from_millis(50));
 }
 #[test]

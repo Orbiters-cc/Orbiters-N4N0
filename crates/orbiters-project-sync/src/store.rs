@@ -72,6 +72,8 @@ pub struct Book {
     pub remote: BTreeMap<String, Vec<Card>>,
     pub pairs: BTreeMap<String, Pair>,
     pub journal: Option<journal::Job>,
+    #[serde(default)]
+    pub pending: BTreeMap<String, journal::Job>,
     pub generation: u64,
 }
 impl Key {
@@ -83,7 +85,7 @@ impl Book {
     pub fn cards(&self, device: &str) -> Vec<Card> {
         self.local
             .values()
-            .filter(|l| l.registered)
+            .filter(|l| l.registered && !self.pending.contains_key(&l.card.id))
             .map(|l| {
                 let mut c = l.card.clone();
                 if let Some(p) = self.pairs.get(&format!("{device}.{}", c.id)) {
@@ -113,10 +115,13 @@ pub struct Store {
 }
 impl Store {
     pub fn new(host: &Host) -> Self {
+        Self::at(host.data.clone(), host.key)
+    }
+    pub fn at(root: PathBuf, key: Id) -> Self {
         Self {
-            root: host.data.clone(),
+            root,
             db: Default::default(),
-            key: host.key,
+            key,
             last: Mutex::default(),
             swept: Mutex::default(),
             #[cfg(test)]
@@ -159,7 +164,21 @@ impl Store {
         let hash = *blake3::hash(&bytes).as_bytes();
         let mut last = self.last.locked();
         if *last != Some(hash) {
+            // Only a pending rename needs local recovery without an account.
+            // Seal the opening key to this OS user before committing the intent.
+            #[cfg(not(test))]
+            let capsule = self.root.join("recovery");
+            #[cfg(not(test))]
+            let pending = b.journal.is_some() || !b.pending.is_empty();
+            #[cfg(not(test))]
+            if pending && !capsule.try_exists()? {
+                orbiters_core::sealed::write(&capsule, &self.key, RECOVERY).map_err(|_| Reason::Disk)?;
+            }
             self.raw("book", &bytes)?;
+            #[cfg(not(test))]
+            if !pending {
+                let _ = fs::remove_file(capsule);
+            }
             *last = Some(hash);
         }
         Ok(())
@@ -265,4 +284,73 @@ pub fn sync_dir(_path: &Path) -> Result<()> {
     #[cfg(unix)]
     fs::File::open(_path)?.sync_all()?;
     Ok(())
+}
+
+#[cfg(not(test))]
+const RECOVERY: &[u8] = b"Orbiters project recovery v1";
+
+/// No network, gallery, account, lease or device preference is involved.
+/// Registration of a newly placed project can wait for its account worker.
+#[cfg(not(test))]
+pub fn recover_at_start(root: &Path) -> Result<()> {
+    let capsule = root.join("recovery");
+    if !capsule.try_exists()? {
+        return Ok(());
+    }
+    if root.ancestors().any(fsx::is_link) || fsx::is_link(&capsule) {
+        return Err(Reason::Link);
+    }
+    let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("worker.lock"))?;
+    lock.lock()?;
+    if !capsule.try_exists()? {
+        return Ok(());
+    }
+    let key = orbiters_core::sealed::read_authenticated(&capsule, RECOVERY).map_err(|_| Reason::Recovery)?;
+    Store::at(root.into(), key).recover_pending()
+}
+impl Store {
+    pub fn recover_pending(&self) -> Result<()> {
+        let mut b = self.load()?;
+        if let Some(job) = b.journal.take() {
+            b.pending.insert(job.key.id.clone(), job);
+        }
+        for (id, job) in b.pending.clone() {
+            if job.old.is_some() && job.untouched() {
+                b.pending.remove(&id);
+                if let Some(old) = &job.old {
+                    let _ = journal::discard(&old.path, old.identity);
+                }
+                continue;
+            }
+            let result = job.apply(
+                |_| Ok(()),
+                || {
+                    b.pending.get_mut(&id).unwrap().rollback = true;
+                    self.save(&b)
+                },
+            );
+            match result {
+                Ok(()) => {
+                    job.finish(&mut b)?;
+                    b.pending.remove(&id);
+                    self.save(&b)?;
+                    if job.old.is_some() {
+                        let _ = journal::discard(&job.stage, job.staged);
+                    }
+                }
+                Err(e) => {
+                    b.pairs.entry(job.key.tag()).or_default().issue = Some(e);
+                    if job.untouched() {
+                        b.pending.remove(&id);
+                    }
+                }
+            }
+        }
+        self.save(&b)?;
+        if b.pending.is_empty() {
+            Ok(())
+        } else {
+            Err(Reason::Recovery)
+        }
+    }
 }

@@ -145,12 +145,15 @@ impl Service {
             if let Err(e) = result {
                 // With no rename committed the original is intact. Leave staging
                 // for resume or reevaluate a conflict against the next scan.
-                if job.untouched() && (!b.journal.as_ref().is_some_and(|j| j.rollback) || e == Reason::Changed) {
+                if job.untouched() {
                     b.journal = None;
                     self.store.save(b)?;
                     if let Some(old) = &job.old {
                         let _ = journal::discard(&old.path, old.identity);
                     }
+                } else if let Some(job) = b.journal.take() {
+                    b.pending.insert(job.key.id.clone(), job);
+                    self.store.save(b)?;
                 }
                 return Err(e);
             }

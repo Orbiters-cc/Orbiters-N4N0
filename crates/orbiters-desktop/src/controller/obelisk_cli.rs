@@ -114,7 +114,7 @@ pub fn run_for(program: &Path, args: &[&str], limit: Duration, mut each: impl Fn
     let out = child.stdout.take().expect("piped");
     // A bounded queue: a program that floods its output waits for this reader, never fills memory.
     let (sender, receiver) = std::sync::mpsc::sync_channel(64);
-    std::thread::spawn(move || {
+    orbiters_core::threads::start("program-output", move || {
         for line in crate::worker::records(out, "obelisk-cli") {
             if sender.send(line).is_err() {
                 break;

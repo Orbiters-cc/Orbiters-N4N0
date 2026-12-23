@@ -980,7 +980,7 @@ impl Controller {
                 drop(replaced);
                 self.update(|s| *s.osc = state::OscStatus { enabled: true, listening: true, advertising: adv, port: Some(port), ..Default::default() });
                 let ctl = self.clone();
-                std::thread::spawn(move || {
+                orbiters_core::threads::start("osc-camera-seen", move || {
                     for _ in 0..100 {
                         if ctl.osc_generation.load(Ordering::Acquire)!=generation || ctl.view().camera_open_said.is_some() { break; }
                         let route = ctl.camera_route.load(Ordering::Acquire);

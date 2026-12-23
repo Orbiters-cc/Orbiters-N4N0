@@ -932,7 +932,7 @@ impl Controller {
             st.error = None;
         });
         let ctl = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("vrchat-start", move || {
             let mut c = client.locked();
             let signing_in = matches!(command, Command::SignIn { .. });
             let signing_out = matches!(command, Command::SignOut | Command::SignOutHere { .. } | Command::SignOutEverywhere { .. });

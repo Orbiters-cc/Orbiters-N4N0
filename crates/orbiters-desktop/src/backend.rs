@@ -887,7 +887,7 @@ impl Backend for Local {
 
     fn sign_in(&self) {
         let ctl = self.ctl.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("sign-in", move || {
             if let Err(e) = ctl.sign_in() {
                 ctl.notify(crate::controller::NoticeKind::Error, tr!("Could not start the sign-in: {error}", error = e));
             }

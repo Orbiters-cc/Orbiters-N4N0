@@ -796,7 +796,7 @@ impl Controller {
         self.avatar_gun.locked().shots.push((shot.clone(), Instant::now()));
         let report = gun::ShotReport { instance: instance.to_string(), shot: shot.clone(), avatar };
         let (api, token) = (api.clone(), token.to_string());
-        std::thread::spawn(move || match post(&api, &token, gun::routes::SHOTS, &report) {
+        orbiters_core::threads::start("avatar-gun-shoot", move || match post(&api, &token, gun::routes::SHOTS, &report) {
             Ok(()) => log_info!("avatar gun: shot {shot} reported", shot = shot), // i18n: not shown (a log's line)
             Err(e) => log_warn!("avatar gun: shot {shot} not reported: {e:#}", shot = shot, e = e), // i18n: not shown (a log's line)
         });
@@ -806,7 +806,7 @@ impl Controller {
     fn avatar_gun_report_hit(&self, api: &Api, token: &str, instance: &str) {
         let report = gun::HitReport { instance: instance.to_string() };
         let (api, token) = (api.clone(), token.to_string());
-        std::thread::spawn(move || match post(&api, &token, gun::routes::HITS, &report) {
+        orbiters_core::threads::start("avatar-gun-report-hit", move || match post(&api, &token, gun::routes::HITS, &report) {
             Ok(()) => log_info!("avatar gun: hit reported"), // i18n: not shown (a log's line)
             Err(e) => log_warn!("avatar gun: hit not reported: {e:#}", e = e), // i18n: not shown (a log's line)
         });
@@ -820,7 +820,7 @@ impl Controller {
             return;
         }
         let (to, report) = (to.clone(), gun::AnswerReport { shot: shot.to_string(), result });
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("avatar-gun-answer", move || {
             if let Err(e) = post(&to.api, &to.token, gun::routes::ANSWERS, &report) {
                 log_warn!("avatar gun: answer {:?} for {} not sent: {e:#}", report.result, report.shot, e = e); // i18n: not shown (a log's line)
             }
@@ -861,7 +861,7 @@ impl Controller {
         let ctl = self.clone();
         let (to, instance) = (to.clone(), instance.to_string());
         // A friend's (a verified VRChat account) is looked up off the stream's thread.
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("avatar-gun-hit", move || {
             let friend = match (&hit.from.vrchat_id, ctl.view().settings.avatar_gun.allow) {
                 (Some(id), AvatarGunAllow::Friends) => ctl.vrchat_source().friends().map(|f| f.iter().any(|u| u.id == *id)).unwrap_or(false),
                 _ => false,
@@ -907,7 +907,7 @@ impl Controller {
     fn avatar_gun_change(self: &Shared, hit: Hit) {
         self.avatar_gun_card(&hit, CardKind::Changing, gun::CHANGE_WAIT_S * 2000 + 4000);
         let ctl = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("avatar-gun-change", move || {
             let source = ctl.vrchat_source();
             let signed_in = source.direct_available();
             // Public, as VRChat says it (with the sign-in); without it, Orbiters' fallback must know it.
@@ -970,7 +970,7 @@ impl Controller {
         };
         self.avatar_gun_card(&hit, CardKind::Undoing, gun::CHANGE_WAIT_S * 2000 + 4000);
         let ctl = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("avatar-gun-undo", move || {
             log_info!("avatar gun: Undo of {}: back to {before}", hit.shot, before = before); // i18n: not shown (a log's line)
             // The person's own, whatever the settings say.
             if ctl.avatar_gun_wear(&before, || true) {

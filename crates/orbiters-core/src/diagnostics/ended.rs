@@ -151,6 +151,9 @@ const AT_DONE: usize = 48;
 /// The module of a crash record: not one of [`KNOWN_MODULES`], or no module the run knew of at the address.
 const EXTERNAL: u16 = 0xFFFF;
 const NO_MODULE: u16 = 0xFFFE;
+/// The code of a record that says Windows refused the app memory (STATUS_NO_MEMORY): Rust ends the process then without an
+/// exception or a panic (0xC0000409, as any `abort`).
+const NO_MEMORY: u32 = 0xC000_0017;
 
 /// Where a crash happened, as a record says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +177,9 @@ impl Record {
     /// `exception 0xC0000005 in d3d11.dll at +0x1A2B3`: words of the app's own and numbers only.
     pub(crate) fn said(&self) -> String {
         let code = self.code;
+        if code == NO_MEMORY && self.module == Module::None {
+            return "Windows had no memory left to give it".into(); // i18n: not shown (a report)
+        }
         match self.module {
             Module::Known(i, offset) => format!("exception 0x{code:08X} in {} at +0x{offset:X}", KNOWN_MODULES[i]), // i18n: not shown (a report)
             Module::External => format!("exception 0x{code:08X} in a module not of the app's list"), // i18n: not shown (a report)
@@ -396,7 +402,7 @@ pub(crate) fn retry_cleanup() {}
 /// at once. The mapped view's bytes reach the file when the process is gone (the system writes a file's mapped pages back).
 #[cfg(windows)]
 pub(crate) mod crash {
-    use super::{header, known_module, AT_CODE, AT_DONE, AT_MODULE, AT_OFFSET, EXTERNAL, NO_MODULE, RECORD_SIZE};
+    use super::{header, known_module, AT_CODE, AT_DONE, AT_MODULE, AT_OFFSET, EXTERNAL, NO_MEMORY, NO_MODULE, RECORD_SIZE};
     use crate::locks::*;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle as _;
@@ -652,6 +658,49 @@ pub(crate) mod crash {
         BUSY.fetch_sub(1, Ordering::SeqCst);
     }
 
+    /// Windows' own allocator, a refusal written in the record: what asked usually ends the process next, and nothing else
+    /// would say why. What goes on without that memory and crashes later writes its own crash over it.
+    pub struct Memory;
+
+    // SAFETY: every call is `System`'s; [`no_memory`] allocates nothing.
+    unsafe impl std::alloc::GlobalAlloc for Memory {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            // SAFETY: the caller's layout.
+            told(unsafe { std::alloc::System.alloc(layout) })
+        }
+        unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+            // SAFETY: the caller's layout.
+            told(unsafe { std::alloc::System.alloc_zeroed(layout) })
+        }
+        unsafe fn dealloc(&self, block: *mut u8, layout: std::alloc::Layout) {
+            // SAFETY: a block of `System`'s, as the caller promises.
+            unsafe { std::alloc::System.dealloc(block, layout) }
+        }
+        unsafe fn realloc(&self, block: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+            // SAFETY: a block of `System`'s, as the caller promises.
+            told(unsafe { std::alloc::System.realloc(block, layout, size) })
+        }
+    }
+
+    #[inline(always)]
+    fn told(block: *mut u8) -> *mut u8 {
+        if block.is_null() {
+            no_memory();
+        }
+        block
+    }
+
+    #[cold]
+    pub(super) fn no_memory() {
+        BUSY.fetch_add(1, Ordering::SeqCst);
+        let view = VIEW.load(Ordering::SeqCst);
+        if ARMED.load(Ordering::SeqCst) && !WRITTEN.load(Ordering::SeqCst) && !view.is_null() {
+            // SAFETY: the view is mapped while armed and busy.
+            unsafe { put(view, NO_MEMORY, 0) };
+        }
+        BUSY.fetch_sub(1, Ordering::SeqCst);
+    }
+
     /// A library called `abort`: who, by the first caller outside the C runtime. Windows' own entry of it names only
     /// ucrtbase.dll.
     unsafe extern "C" fn aborting(_: i32) {
@@ -880,6 +929,17 @@ mod tests {
         assert_eq!(record.module, Module::External, "the test program called it, which is no module of the list");
     }
 
+    /// Production 12-17..12-23: 18 runs ended by an `abort` nothing explained. Rust's own, when memory is refused, now says so;
+    /// a crash after a refusal the app lived through is still the one recorded.
+    #[cfg(windows)]
+    #[test]
+    fn memory_refused_is_said_unless_something_else_crashed_after() {
+        let (_, record) = crash_in_a_child("memory", "memory", false);
+        assert_eq!(record.expect("the record").said(), "Windows had no memory left to give it");
+        let (_, record) = crash_in_a_child("memory-then", "memory-then", false);
+        assert_eq!(record.expect("the record").code, 0xE04F_5242);
+    }
+
     /// Astra 1214 #1: with diagnostics off, a crash leaves nothing.
     #[cfg(windows)]
     #[test]
@@ -919,6 +979,15 @@ mod tests {
         arm(&dir, session_bytes(CHILD_SESSION).unwrap(), 41).unwrap();
         if std::env::var("ORBITERS_TEST_CRASH_DISARMED").as_deref() == Ok("1") {
             disarm();
+        }
+        let how = std::env::var("ORBITERS_TEST_CRASH_MODULE").unwrap_or_default();
+        if how.starts_with("memory") {
+            use std::alloc::GlobalAlloc as _;
+            // SAFETY: 64 TB: refused, and nothing is done with it.
+            assert!(unsafe { crash::Memory.alloc(std::alloc::Layout::from_size_align(1 << 46, 8).unwrap()) }.is_null());
+            if how == "memory" {
+                std::process::abort();
+            }
         }
         if std::env::var("ORBITERS_TEST_CRASH_MODULE").as_deref() == Ok("abort") {
             unsafe extern "C" {

@@ -772,6 +772,10 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     // Which group photo posts were already announced, and how many times the translation screen opened.
     ("social-play-notified.json", Kind::File),
     ("translate-screen-openings.txt", Kind::File),
+    // The hand player's picture quality and where it was held, and the app's own copy of VRCVideoCacher.
+    ("hand-player-quality.txt", Kind::File),
+    ("hand-player-places.json", Kind::File),
+    ("VRCVideoCacher", Kind::Folder),
 ];
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged
@@ -1487,6 +1491,8 @@ pub(crate) mod tests {
             ("Models", "removed whole, by its own line"),
             ("logs", "by name (OWN_LOGS)"),
             ("group-kills", "a test's"),
+            ("hand-place-tests", "a test's"),
+            ("vr-idle-bench", "a measurement's, never the app's"),
             ("link-e2e-served", "a test's"),
             ("notice-switch-tests", "a test's"),
             ("u6-stand-ins", "the screenshot harness's, under the folders it gives itself"),

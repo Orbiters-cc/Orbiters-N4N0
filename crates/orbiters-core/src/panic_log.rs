@@ -32,7 +32,8 @@ pub fn install_in(dir: PathBuf) {
         // A crash record for Orbiters, at once (the process may be dying): sent by the service, now or at its next start. Its
         // words only when they are a text of the source; a message made while running may hold anything.
         let static_message = info.payload().downcast_ref::<&'static str>().copied();
-        crate::diagnostics::panicked(consent, thread.name().unwrap_or("unnamed"), static_message, &location, &backtrace_text);
+        let refused = crate::threads::refused(message);
+        crate::diagnostics::panicked(consent, thread.name().unwrap_or("unnamed"), static_message.or(refused.as_deref()), &location, &backtrace_text);
         crate::app_log::panicked(info.location());
         let who = match &role {
             Some(role) => format!("{process} {role}"),

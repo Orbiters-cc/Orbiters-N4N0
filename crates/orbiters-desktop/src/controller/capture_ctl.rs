@@ -262,7 +262,7 @@ impl Controller {
             Some((source, importing, from_osc, generation)) => {
                 // Starting reads VRChat's current values over HTTP: not on the thread that told us.
                 let ctl = self.clone();
-                std::thread::spawn(move || {
+                orbiters_core::threads::start("capture-ended", move || {
                     if let Err(e) = ctl.resume_pending((source, importing, from_osc, generation)) {
                         ctl.notify(NoticeKind::Error, e.to_string());
                     }
@@ -300,7 +300,7 @@ impl Controller {
                 });
                 // The microphones for the settings.
                 let ctl = self.clone();
-                std::thread::spawn(move || {
+                orbiters_core::threads::start("microphones", move || {
                     ctl.send(&WorkerCommand::ListSources).or_log("what a worker was asked did not reach it");
                 });
             }
@@ -970,7 +970,7 @@ impl Controller {
             let _ = self.with_osc(|o| o.send(CAMERA_STREAMING, vec![rosc::OscType::Bool(true)]));
         } else {
             let ctl = self.clone();
-            std::thread::spawn(move || {
+            orbiters_core::threads::start("camera-stream", move || {
                 std::thread::sleep(Duration::from_millis(400));
                 // Unless the camera was put back or replaced meanwhile.
                 ctl.assert_camera_streaming_for(Some(started));
@@ -1395,7 +1395,7 @@ impl Controller {
     pub fn request_capture_from(self: &Shared, origin: crate::ipc::RecordingOrigin) {
         let generation = self.stop_generation.load(Ordering::Acquire);
         let ctl = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("request-capture-from", move || {
             let r = if origin == crate::ipc::RecordingOrigin::CameraOverlay {
                 ctl.start_capture_generation(CapturePurpose::CameraOverlay,generation)
             } else { ctl.start_capture_from(origin) };

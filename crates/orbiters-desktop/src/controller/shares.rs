@@ -358,7 +358,7 @@ impl super::Controller {
         }
         let ctl = self.clone();
         let id = request.id.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("capture-share-with", move || {
             // Every change goes to every window: bytes at most every 100 ms, the other stages as they come.
             let last = Mutex::new(ago(std::time::Duration::from_secs(1)));
             let report = |stage: Stage| {
@@ -442,7 +442,7 @@ impl super::Controller {
         {
             return;
         }
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("prepare-share", move || {
             let started = Instant::now();
             let failed = super::maps::web_preview(&session).err().map(|e| format!(", failed: {e}")).unwrap_or_default(); // i18n: not shown
             share_log(&format!("3D capture {} prepared ahead of its share in {:.2} s{failed}", session.display(), started.elapsed().as_secs_f64())); // i18n: not shown

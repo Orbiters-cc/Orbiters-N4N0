@@ -153,6 +153,9 @@ pub(crate) mod ram_alloc;
 #[cfg(all(windows, feature = "ram-study", not(test)))]
 #[global_allocator]
 static RAM_ALLOC: ram_alloc::RamAlloc = ram_alloc::RamAlloc;
+#[cfg(all(windows, not(feature = "ram-study"), not(test)))]
+#[global_allocator]
+static MEMORY: orbiters_core::diagnostics::Memory = orbiters_core::diagnostics::Memory;
 #[cfg(test)]
 mod test_alloc;
 #[cfg(all(test, windows))]

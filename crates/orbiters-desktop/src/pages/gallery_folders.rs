@@ -612,7 +612,7 @@ mod tests {
         history.save(&history_file).unwrap();
         h.state.look_now();
         std::thread::sleep(std::time::Duration::from_millis(150));
-        assert!(!h.ctx.has_requested_repaint(), "the log read further is no change of the list");
+        assert!(!h.ctx.has_requested_repaint(), "the log read further is no change of the list: {:?}, revision {pictures} to {}", h.ctx.repaint_causes(), crate::worlds::picture_revision());
         assert_eq!(tick(&mut h).1, deleted);
         rest(&mut h);
 

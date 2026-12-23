@@ -29,6 +29,8 @@
 
 mod ended;
 pub use ended::installed;
+#[cfg(windows)]
+pub use ended::crash::Memory;
 
 /// For diagnostic breadcrumbs only. No folder or program name leaves this process.
 pub fn installation() -> crate::app_log::Word {
@@ -551,7 +553,7 @@ pub(crate) fn panic_consent() -> Option<u128> {
 /// nothing). It is written only while that very consent holds, under the queue's lock if it is free at once
 /// ([`spool::write_crash_under`]); the trail only if its lines were kept under that consent. `static_message`: the payload when
 /// it is a text of the source. One raised while reporting is not reported.
-pub(crate) fn panicked(consent: Option<u128>, thread: &str, static_message: Option<&'static str>, location: &str, backtrace: &str) {
+pub(crate) fn panicked(consent: Option<u128>, thread: &str, message: Option<&str>, location: &str, backtrace: &str) {
     if quiet() {
         return;
     }
@@ -571,7 +573,7 @@ pub(crate) fn panicked(consent: Option<u128>, thread: &str, static_message: Opti
             account: ACCOUNT.try_locked().and_then(|a| a.clone()),
             thread: keep(thread, 64),
             place: crate::app_log::source_file(location),
-            message: static_message.map_or_else(|| PANIC_TEXT_WITHHELD.to_string(), |m| keep(m, 500)),
+            message: message.map_or_else(|| PANIC_TEXT_WITHHELD.to_string(), |m| keep(m, 500)),
             frames: frames(backtrace),
             trail,
             generation: consent,

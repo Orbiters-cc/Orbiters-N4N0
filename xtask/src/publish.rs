@@ -707,10 +707,13 @@ pub fn github_expecting(version: &str, notes: &str, unsigned: bool, expected: Op
     let notes = orbiters_update::notes_in(notes, "en");
     let mut body = if notes.trim().is_empty() { format!("Orbiters - N4N0 {version}.") } else { notes.trim().to_string() };
     if cfg!(target_os = "macos") {
-        body.push_str(&format!(
-            "\n\nInstall on a Mac with Apple silicon: open `{}` below and drag the app to Applications. It is not notarized yet: the first time, macOS refuses to open it; then allow it in System Settings, Privacy & Security, Open Anyway.",
-            orbiters_update::mac_disk_image_name(version)
-        ));
+        let image = orbiters_update::mac_disk_image_name(version);
+        body.push_str(&format!("\n\nInstall on a Mac with Apple silicon: open `{image}` below and drag the app to Applications."));
+        // Said only of an image without Apple's ticket: they have had it since 2026-12.
+        let ticket = Command::new("xcrun").args(["stapler", "validate"]).arg(setup.with_file_name(&image)).output().is_ok_and(|o| o.status.success());
+        if !ticket {
+            body.push_str(" It is not notarized yet: the first time, macOS refuses to open it; then allow it in System Settings, Privacy & Security, Open Anyway.");
+        }
     } else {
         body.push_str(&format!("\n\nInstall: download `OrbitersSetup-{version}.exe` below and run it (for you only, no administrator rights)."));
         if unsigned {

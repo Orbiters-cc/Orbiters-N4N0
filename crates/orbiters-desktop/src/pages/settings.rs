@@ -1075,7 +1075,7 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
         Group::Language => {
             apply |= place(&mut m, c, 1, mark("Language"), |ui| super::language_card::card(ui, cx, 1, draft));
             if here.reads() {
-                apply |= place(&mut m, c, 2, mark("Translation in VR"), |ui| super::translate_card::card(ui, cx, 2, draft));
+                apply |= place(&mut m, c, 2, registry::CARD_TRANSLATION, |ui| super::translate_card::card(ui, cx, 2, draft));
             }
         }
         Group::Privacy => {
@@ -2793,7 +2793,7 @@ fn orbit_settings(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core:
 }
 
 /// What stands in the way of the panels around VRChat's menus now, in words, and what macOS must be asked for, if anything.
-fn orbit_now(snap: &Snapshot) -> (Option<String>, Option<crate::state::OrbitNeeds>) {
+pub(super) fn orbit_now(snap: &Snapshot) -> (Option<String>, Option<crate::state::OrbitNeeds>) {
     #[cfg(target_os = "macos")]
     {
         // The panels' own word while a game runs; with none, whether macOS would let them see one is asked here, at most every two seconds.

@@ -72,8 +72,13 @@ pub const LOOKED_AT_HIGH: f64 = 1080.0;
 
 impl Shot {
     pub fn of(game: &Game) -> Self {
+        Self::at_most(game, LOOKED_AT_HIGH)
+    }
+
+    /// The same with at most `rows` of the game's (text needs more of them than the menus do: [`crate::overlay::orbit::desk_translate`]).
+    pub fn at_most(game: &Game, rows: f64) -> Self {
         let content = (game.window.height - game.title).max(1.0);
-        let k = game.scale.min(LOOKED_AT_HIGH / content);
+        let k = game.scale.min(rows / content);
         let (width, height) = ((game.window.width * k).round().max(2.0) as u32, (game.window.height * k).round().max(2.0) as u32);
         Self { width, height, title: orbiters_core::mac_windows::title_rows(height, game.window.height, game.title) }
     }

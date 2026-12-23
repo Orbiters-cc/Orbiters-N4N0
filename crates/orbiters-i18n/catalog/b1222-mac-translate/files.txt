@@ -1,0 +1,1 @@
+# Translation on a Mac (branch mac/b1222-translate): VRChat's window read there, with no headset. The files are other areas'; only these texts are here.

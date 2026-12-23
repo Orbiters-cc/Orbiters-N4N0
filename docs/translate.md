@@ -17,6 +17,46 @@ Translation) or Settings (Translation in VR); off by default, and nothing of it 
 | Translate | `provider.rs`, `core.rs` | On a thread of its own, one batch at a time (up to 24 lines, strict JSON in and out), each text translated once (cache by text). |
 | Draw | `paint.rs`, overlay turn | Word Lens' way: the original's place filled with the colour around it (edges fading into the surface, no frame), the translation in the original's text colour, as large as the original letters, shrunk then lengthened then wrapped to fit. At most 20 pooled overlays (`cc.orbiters.desktop.translate.N`, sort order 6, under the menus), the most central and nearest lines first, fading in and out over 180 ms. |
 
+## On the desktop
+
+Text in VRChat's window is translated over the game (`orbiters-desktop/src/overlay/orbit/desk_translate.rs`): one thread
+reads looks, another follows the view and each line on every frame, the overlay's loop lays the windows. What is Windows' own
+is in `desk_translate/win.rs`, what is a Mac's in `desk_translate/mac.rs`, with the same names; everything else is shared.
+
+### On a Mac's desktop
+
+- **The picture** is ScreenCaptureKit's of the game's window alone, so our own translations are never in it, at most 1080 of
+  the game's rows (reading more took longer and read no better), without the title bar. Its permission is Screen Recording,
+  which the overlay already has; nothing asks for another one.
+- **The frames alone tell the view's turn** (`MOUSE_TELLS` false): the mouse's movement would need Input Monitoring. A
+  translation goes where its own line was found (`Labels::by_lines`), and is taken away after 0.2 s of looking for it without
+  finding it (`LineNow::missed`; one not looked for stays where the turn has it, unless whoever plays walked). A look is read half a second or more after it was
+  taken, and whoever walks is elsewhere by then: its lines are looked for in much of the picture and at other sizes
+  (`DeskFollower::walks`), and what the frames call a turn may be a step, so a line is tried both as turned past and as walked
+  past. Its translation grows with it (`Shown::grown`: the panel's picture is stretched, nothing is painted anew), and is as
+  large as its line was last read, not as when it was first painted (`Core::sized_as_read`; Windows' desktop keeps the first). Where none
+  is found, the game's own words show; one cut by the picture's edge cannot be looked for and goes a second after it was last
+  read or found, once whoever plays walked. A newer look's place is taken for a line at the
+  edge or out of the picture that was not found lately (the turn alone carried it there, wrongly for whoever walked), and the
+  size it was just read at is tried beside the one it was thought to have. Otherwise the look tells where to cut a
+  line's picture (`Shown::read_dir`), never where its
+  translation goes while the frames have it.
+- **When a picture of ours shows**: about two frames of the display after it is laid. The follower counts how many of the
+  game's frames that is (`frames_ahead`) and lays the translation where the view will be then. A turn at uneven frames is
+  what still shows as an error; a turn above 0.45 rad/s is followed by the view alone.
+- **Models and library** are Windows' pinned files (address, size, SHA-256). `libonnxruntime.dylib` 1.28.2 is Microsoft's
+  arm64 build, beside the app's programs and signed with them: library validation loads it with no entitlement. The processor
+  reads, not CoreML: a look takes 0.35 s against 0.3 to 5 s, starting 0.04 s against seconds, memory 0.15 GB against 0.5 to
+  2.7 GB (M3, the reader alone).
+- **Memory**: a model's memory is given back when translation stops only because the overlay's process starts with
+  `MallocLargeCache=0`; macOS's allocator keeps 340 to 550 MB of freed blocks otherwise
+  (`cargo run -p orbiters-translate --example translate_memory`).
+- **Threads**: the follower is a person's own work (`USER_INTERACTIVE`), looks are below ordinary work but not "utility",
+  which a busy Mac keeps to its slow cores (a look then took 8 to 11 s).
+- **Looked at without the game**: `python3 tools/mac-overlay/check.py --only translate --films FOLDER --fps 17,30,60`
+  over a room of signs that turns and walks (`game.c`), filmed as a person sees it and measured frame by frame by
+  `cargo build -p orbiters-translate --example translate_film`.
+
 ## Translators
 
 - **This computer** (default): an OpenAI-compatible server found on `127.0.0.1` at LM Studio's (1234), Ollama's (11434) or

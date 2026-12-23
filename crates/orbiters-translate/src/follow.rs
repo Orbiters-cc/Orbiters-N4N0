@@ -46,6 +46,55 @@ impl Gray {
         Self { w, h, px }
     }
 
+    /// A quarter of the size, each pixel the mean of sixteen, from BGRA rows of `stride` bytes, `w` by `h` (a Mac's capture, whose pixels are in memory the
+    /// processor reads: 1440 rows at 60 a second, where Windows' graphics card does this).
+    pub fn quarter_of_bgra(bytes: &[u8], stride: usize, w: usize, h: usize) -> Self {
+        let (tw, th) = (w / 4, h / 4);
+        let mut px = vec![0u8; tw * th];
+        if tw == 0 || stride < w * 4 || bytes.len() < stride * (th * 4 - usize::from(th > 0)) + w * 4 * usize::from(th > 0) {
+            return Self { w: tw as u32, h: th as u32, px };
+        }
+        for (y, out) in px.chunks_exact_mut(tw).enumerate() {
+            let rows: [&[u8]; 4] = std::array::from_fn(|k| &bytes[(y * 4 + k) * stride..][..tw * 16]);
+            let mut done = 0;
+            #[cfg(target_arch = "aarch64")]
+            {
+                use std::arch::aarch64::*;
+                while done + 4 <= tw {
+                    // SAFETY: NEON is always there on this processor; sixteen pixels (64 bytes) from `done * 16` lie inside each row, and four bytes inside `out`.
+                    unsafe {
+                        let mut sums = [vdupq_n_u16(0); 3];
+                        for row in rows {
+                            let p = vld4q_u8(row.as_ptr().add(done * 16));
+                            sums[0] = vpadalq_u8(sums[0], p.0);
+                            sums[1] = vpadalq_u8(sums[1], p.1);
+                            sums[2] = vpadalq_u8(sums[2], p.2);
+                        }
+                        // Sixteen pixels' sums of each colour, weighed as every grey here is.
+                        let [b, g, r] = sums.map(|s| vpaddlq_u16(s));
+                        let grey = vmlaq_n_u32(vmlaq_n_u32(vmulq_n_u32(g, 150), r, 77), b, 29);
+                        let four = vmovn_u32(vshrq_n_u32::<12>(grey));
+                        let four = vmovn_u16(vcombine_u16(four, four));
+                        vst1_lane_u32::<0>(out.as_mut_ptr().add(done).cast(), vreinterpret_u32_u8(four));
+                    }
+                    done += 4;
+                }
+            }
+            for (x, grey) in out.iter_mut().enumerate().skip(done) {
+                let mut sums = [0u32; 3];
+                for row in rows {
+                    for p in row[x * 16..][..16].chunks_exact(4) {
+                        for (s, v) in sums.iter_mut().zip(p) {
+                            *s += u32::from(*v);
+                        }
+                    }
+                }
+                *grey = ((29 * sums[0] + 150 * sums[1] + 77 * sums[2]) >> 12) as u8;
+            }
+        }
+        Self { w: tw as u32, h: th as u32, px }
+    }
+
     pub fn at(&self, x: u32, y: u32) -> u8 {
         self.px[(y * self.w + x) as usize]
     }
@@ -76,30 +125,39 @@ impl Gray {
     }
 }
 
-/// The normalised cross-correlation of `t` with `r` placed at `(x, y)` in it (both wholly inside); `None` for a flat template
-/// or region.
-fn ncc(t: &Gray, r: &Gray, x: u32, y: u32) -> Option<f32> {
-    let n = (t.w * t.h) as f32;
-    let (mut st, mut sr, mut stt, mut srr, mut str_) = (0f32, 0f32, 0f32, 0f32, 0f32);
+/// A template's own sums, the same wherever it is laid: of its pixels, and of their squares.
+fn sums(t: &Gray) -> [f64; 2] {
+    let (sum, squares) = t.px.iter().fold((0u64, 0u64), |(s, q), p| (s + u64::from(*p), q + u64::from(*p) * u64::from(*p)));
+    [sum as f64, squares as f64]
+}
+
+/// The normalised cross-correlation of `t` (its [`sums`]) with `r` placed at `(x, y)` in it (both wholly inside); `None` for a
+/// flat template or region. Summed in whole numbers a row at a time: exact, and many pixels at once.
+fn ncc(t: &Gray, of_t: [f64; 2], r: &Gray, x: u32, y: u32) -> Option<f32> {
+    let n = f64::from(t.w * t.h);
+    let [st, stt] = of_t;
+    let vt = stt - st * st / n;
+    if vt <= f64::from(FLAT * FLAT) * n {
+        return None;
+    }
+    let mut all = [0u64; 3];
     for ty in 0..t.h {
         let trow = (ty * t.w) as usize;
         let rrow = ((y + ty) * r.w + x) as usize;
-        for tx in 0..t.w as usize {
-            let a = t.px[trow + tx] as f32;
-            let b = r.px[rrow + tx] as f32;
-            st += a;
-            sr += b;
-            stt += a * a;
-            srr += b * b;
-            str_ += a * b;
+        let mut row = [0u32; 3];
+        for (a, b) in t.px[trow..trow + t.w as usize].iter().zip(&r.px[rrow..rrow + t.w as usize]) {
+            row[0] += u32::from(*b);
+            row[1] += u32::from(u16::from(*b) * u16::from(*b));
+            row[2] += u32::from(u16::from(*a) * u16::from(*b));
         }
+        all.iter_mut().zip(row).for_each(|(all, row)| *all += u64::from(row));
     }
-    let vt = stt - st * st / n;
+    let [sr, srr, str_] = all.map(|v| v as f64);
     let vr = srr - sr * sr / n;
-    if vt <= FLAT * FLAT * n || vr <= 1e-3 {
+    if vr <= 1e-3 {
         return None;
     }
-    Some((str_ - st * sr / n) / (vt * vr).sqrt())
+    Some(((str_ - st * sr / n) / (vt * vr).sqrt()) as f32)
 }
 
 /// The best placement of `t` in `r` with its corner within `[x0, x1] x [y0, y1]` (clipped to where it fits), and its score.
@@ -108,10 +166,11 @@ fn best(t: &Gray, r: &Gray, x0: i32, x1: i32, y0: i32, y1: i32) -> Option<(i32, 
         return None;
     }
     let (mx, my) = ((r.w - t.w) as i32, (r.h - t.h) as i32);
+    let own = sums(t);
     let mut out: Option<(i32, i32, f32)> = None;
     for y in y0.max(0)..=y1.min(my) {
         for x in x0.max(0)..=x1.min(mx) {
-            if let Some(s) = ncc(t, r, x as u32, y as u32) {
+            if let Some(s) = ncc(t, own, r, x as u32, y as u32) {
                 if out.is_none_or(|o| s > o.2) {
                     out = Some((x, y, s));
                 }
@@ -121,10 +180,38 @@ fn best(t: &Gray, r: &Gray, x0: i32, x1: i32, y0: i32, y1: i32) -> Option<(i32, 
     out
 }
 
+/// The `of` best placements of `t` in `r`, none beside another.
+fn best_of(t: &Gray, r: &Gray, of: usize) -> Vec<(i32, i32, f32)> {
+    let mut out: Vec<(i32, i32, f32)> = Vec::new();
+    if t.w > r.w || t.h > r.h {
+        return out;
+    }
+    let own = sums(t);
+    for y in 0..=(r.h - t.h) {
+        for x in 0..=(r.w - t.w) {
+            let Some(s) = ncc(t, own, r, x, y).filter(|s| out.len() < of || out.last().is_some_and(|l| *s > l.2)) else { continue };
+            let (x, y) = (x as i32, y as i32);
+            match out.iter().position(|o| (o.0 - x).abs() <= 2 && (o.1 - y).abs() <= 2) {
+                Some(i) if out[i].2 >= s => continue,
+                Some(i) => drop(out.remove(i)),
+                None if out.len() == of => drop(out.pop()),
+                None => {}
+            }
+            out.insert(out.partition_point(|o| o.2 > s), (x, y, s));
+        }
+    }
+    out
+}
+
 /// Where `template` lies in `region`: its corner's place in the region (pixels, to a fraction) and how well it matches
 /// (normalised cross-correlation). The whole region is searched at a quarter of the size, then the best refined at half and at
 /// full size, then to a fraction of a pixel from its neighbours. `None` when the template is flat or the region too small.
 pub fn locate(template: &Gray, region: &Gray) -> Option<([f32; 2], f32)> {
+    locate_of(template, region, 1)
+}
+
+/// [`locate`] where the region is large and other text in it may look as alike at a quarter of the size: the best `of` places there are each looked at closer.
+pub fn locate_of(template: &Gray, region: &Gray, of: usize) -> Option<([f32; 2], f32)> {
     if template.w < 8 || template.h < 8 || template.w > region.w || template.h > region.h {
         return None;
     }
@@ -132,8 +219,19 @@ pub fn locate(template: &Gray, region: &Gray) -> Option<([f32; 2], f32)> {
     let (t2, r2) = (t1.half(), r1.half());
     // Coarse: everywhere, when the template is still large enough at a quarter.
     let (mut x, mut y) = if t2.w >= 4 && t2.h >= 3 {
-        let (x, y, _) = best(&t2, &r2, 0, i32::MAX, 0, i32::MAX)?;
-        let (x, y, _) = best(&t1, &r1, 2 * x - 2, 2 * x + 2, 2 * y - 2, 2 * y + 2)?;
+        let places = if of > 1 && t2.w >= 16 && t2.h >= 8 {
+            // Large enough for an eighth, a sixteenth of the work: the best few of those go on.
+            let mut few: Vec<_> = best_of(&t2.half(), &r2.half(), of).into_iter().filter_map(|(x, y, _)| best(&t2, &r2, 2 * x - 2, 2 * x + 2, 2 * y - 2, 2 * y + 2)).collect();
+            few.sort_by(|a, b| b.2.total_cmp(&a.2));
+            few.truncate(of / 4);
+            few
+        } else if of > 1 {
+            best_of(&t2, &r2, of)
+        } else {
+            best(&t2, &r2, 0, i32::MAX, 0, i32::MAX).into_iter().collect()
+        };
+        let closer = places.into_iter().filter_map(|(x, y, _)| best(&t1, &r1, 2 * x - 2, 2 * x + 2, 2 * y - 2, 2 * y + 2));
+        let (x, y, _) = closer.reduce(|a, b| if b.2 > a.2 { b } else { a })?;
         (2 * x, 2 * y)
     } else {
         let (x, y, _) = best(&t1, &r1, 0, i32::MAX, 0, i32::MAX)?;
@@ -146,9 +244,10 @@ pub fn locate(template: &Gray, region: &Gray) -> Option<([f32; 2], f32)> {
         (Some(m), Some(p)) if m + p - 2.0 * c < -1e-6 => (0.5 * (m - p) / (m + p - 2.0 * c)).clamp(-0.5, 0.5),
         _ => 0.0,
     };
+    let own = sums(template);
     let at = |dx: i32, dy: i32| {
         let (px, py) = (x + dx, y + dy);
-        (px >= 0 && py >= 0 && px as u32 + template.w <= region.w && py as u32 + template.h <= region.h).then(|| ncc(template, region, px as u32, py as u32)).flatten()
+        (px >= 0 && py >= 0 && px as u32 + template.w <= region.w && py as u32 + template.h <= region.h).then(|| ncc(template, own, region, px as u32, py as u32)).flatten()
     };
     let fx = frac(at(-1, 0), score, at(1, 0));
     let fy = frac(at(0, -1), score, at(0, 1));
@@ -295,6 +394,35 @@ mod tests {
             }
         }
         Gray { w, h, px }
+    }
+
+    /// A Mac's capture made smaller in one go is the picture the rest of the follower was measured on: each quarter pixel within two greys of the halved halves'.
+    #[test]
+    fn a_quarter_of_a_capture_is_what_halving_it_twice_gives() {
+        for (w, h, more) in [(64u32, 32u32, 0u32), (87, 45, 28), (16, 4, 64), (3, 3, 0)] {
+            let stride = w * 4 + more;
+            let mut bgra = vec![0u8; (stride * h) as usize];
+            let mut seed = 7u32;
+            for (i, b) in bgra.iter_mut().enumerate() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *b = ((seed >> 24) as u8 / 2).wrapping_add((i % 97) as u8);
+            }
+            let quarter = Gray::quarter_of_bgra(&bgra, stride as usize, w as usize, h as usize);
+            assert_eq!((quarter.w, quarter.h), (w / 4, h / 4));
+            for y in 0..quarter.h {
+                for x in 0..quarter.w {
+                    let mut sum = 0.0;
+                    for (dx, dy) in (0..16).map(|k| (k % 4, k / 4)) {
+                        let at = ((y * 4 + dy) * stride + (x * 4 + dx) * 4) as usize;
+                        sum += 0.114 * f64::from(bgra[at]) + 0.587 * f64::from(bgra[at + 1]) + 0.299 * f64::from(bgra[at + 2]);
+                    }
+                    let got = f64::from(quarter.at(x, y));
+                    assert!((got - sum / 16.0).abs() <= 2.0, "{w}x{h} at {x},{y}: {got} for {}", sum / 16.0);
+                }
+            }
+        }
+        // Rows that end early (a frame of another size) give an empty picture, never a read past them.
+        assert_eq!(Gray::quarter_of_bgra(&[0; 100], 256, 64, 32).px.iter().max(), Some(&0));
     }
 
     #[test]

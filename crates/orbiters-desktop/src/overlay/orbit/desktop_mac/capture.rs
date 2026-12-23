@@ -24,11 +24,11 @@ use std::time::{Duration, Instant};
 /// A time of CoreMedia's.
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct CMTime {
-    value: i64,
-    timescale: i32,
-    flags: u32,
-    epoch: i64,
+pub(in crate::overlay::orbit) struct CMTime {
+    pub value: i64,
+    pub timescale: i32,
+    pub flags: u32,
+    pub epoch: i64,
 }
 
 // SAFETY: the same fields in the same order as CoreMedia's.
@@ -38,7 +38,7 @@ unsafe impl Encode for CMTime {
 
 /// A sample buffer of CoreMedia's, as ScreenCaptureKit hands it over.
 #[repr(C)]
-struct SampleBuffer {
+pub(in crate::overlay::orbit) struct SampleBuffer {
     _opaque: [u8; 0],
 }
 
@@ -48,10 +48,10 @@ unsafe impl objc2::RefEncode for SampleBuffer {
 }
 
 /// A queue of Grand Central Dispatch's is an Objective-C object.
-type Queue = *mut AnyObject;
+pub(in crate::overlay::orbit) type Queue = *mut AnyObject;
 
 extern "C" {
-    fn dispatch_queue_create(label: *const std::ffi::c_char, attributes: *const c_void) -> Queue;
+    pub(in crate::overlay::orbit) fn dispatch_queue_create(label: *const std::ffi::c_char, attributes: *const c_void) -> Queue;
 }
 
 #[link(name = "ScreenCaptureKit", kind = "framework")]
@@ -59,7 +59,7 @@ extern "C" {}
 
 #[link(name = "CoreMedia", kind = "framework")]
 extern "C" {
-    fn CMSampleBufferGetImageBuffer(buffer: *mut SampleBuffer) -> *mut c_void;
+    pub(in crate::overlay::orbit) fn CMSampleBufferGetImageBuffer(buffer: *mut SampleBuffer) -> *mut c_void;
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -69,20 +69,20 @@ extern "C" {
 
 #[link(name = "CoreVideo", kind = "framework")]
 extern "C" {
-    fn CVPixelBufferLockBaseAddress(buffer: *mut c_void, flags: u64) -> i32;
-    fn CVPixelBufferUnlockBaseAddress(buffer: *mut c_void, flags: u64) -> i32;
-    fn CVPixelBufferGetBaseAddress(buffer: *mut c_void) -> *const u8;
-    fn CVPixelBufferGetBytesPerRow(buffer: *mut c_void) -> usize;
-    fn CVPixelBufferGetWidth(buffer: *mut c_void) -> usize;
-    fn CVPixelBufferGetHeight(buffer: *mut c_void) -> usize;
+    pub(in crate::overlay::orbit) fn CVPixelBufferLockBaseAddress(buffer: *mut c_void, flags: u64) -> i32;
+    pub(in crate::overlay::orbit) fn CVPixelBufferUnlockBaseAddress(buffer: *mut c_void, flags: u64) -> i32;
+    pub(in crate::overlay::orbit) fn CVPixelBufferGetBaseAddress(buffer: *mut c_void) -> *const u8;
+    pub(in crate::overlay::orbit) fn CVPixelBufferGetBytesPerRow(buffer: *mut c_void) -> usize;
+    pub(in crate::overlay::orbit) fn CVPixelBufferGetWidth(buffer: *mut c_void) -> usize;
+    pub(in crate::overlay::orbit) fn CVPixelBufferGetHeight(buffer: *mut c_void) -> usize;
 }
 
 /// `kCVPixelFormatType_32BGRA`.
-const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
+pub(in crate::overlay::orbit) const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 /// `kCVPixelBufferLock_ReadOnly`.
-const READ_ONLY: u64 = 1;
+pub(in crate::overlay::orbit) const READ_ONLY: u64 = 1;
 /// How long macOS is given to list its windows, and to start or stop a picture.
-const ANSWERS_WITHIN: Duration = Duration::from_secs(3);
+pub(in crate::overlay::orbit) const ANSWERS_WITHIN: Duration = Duration::from_secs(3);
 /// After a failure, nothing is started again for this long.
 const AGAIN_AFTER: Duration = Duration::from_secs(1);
 
@@ -394,7 +394,7 @@ impl Output {
 ///
 /// # Safety
 /// `error` is null or a live error.
-unsafe fn trouble(error: *mut NSError) -> Trouble {
+pub(in crate::overlay::orbit) unsafe fn trouble(error: *mut NSError) -> Trouble {
     match error.as_ref() {
         Some(e) => Trouble::of(&e.domain().to_string(), e.code() as isize, &e.localizedDescription().to_string()),
         None => Trouble::Failed("no reason given".into()), // i18n: not shown (a log's line)
@@ -407,7 +407,7 @@ struct Sent<T>(T);
 unsafe impl<T> Send for Sent<T> {}
 
 /// The game's window as ScreenCaptureKit knows it: asked of macOS once for each size of it.
-fn filter_of(window: u32, owner: u32) -> Result<Retained<AnyObject>, Trouble> {
+pub(in crate::overlay::orbit) fn filter_of(window: u32, owner: u32) -> Result<Retained<AnyObject>, Trouble> {
     let (tx, rx) = mpsc::channel();
     let done = RcBlock::new(move |content: *mut AnyObject, error: *mut NSError| {
         // SAFETY: what ScreenCaptureKit passes lives for the call; the content is kept (retained) beyond it.

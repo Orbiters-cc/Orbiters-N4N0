@@ -1,0 +1,7 @@
+{
+  "Reads the text VRChat's window shows, a few times a second. Off, nothing of it runs.": "VRChat のウィンドウに映る文字を 1 秒に数回読み取ります。オフのときは何も動きません。",
+  "The recording starts as soon as translations show over VRChat.": "VRChat の上に翻訳が表示されるとすぐに記録が始まります。",
+  "In VRChat: All tools, Translation.": "VRChat では：すべてのツール、翻訳。",
+  "macOS gives no picture of VRChat's window: see Orbiters' Settings, Translation.": "macOS から VRChat のウィンドウの映像が届きません。Orbiters の設定の「翻訳」を見てください。",
+  "macOS does not let Orbiters - N4N0 see VRChat's window, so nothing in it can be read. Allow it, switch Orbiters - N4N0 on in System Settings if macOS opens it, then quit and reopen Orbiters - N4N0.": "macOSがOrbiters - N4N0にVRChatのウィンドウを見ることを許可していないため、その文字を読み取れません。許可し、macOSがシステム設定を開いたらOrbiters - N4N0をオンにしてから、Orbiters - N4N0を終了して開き直してください。"
+}

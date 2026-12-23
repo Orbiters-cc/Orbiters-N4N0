@@ -15,7 +15,9 @@
 //! - **With an engine from before**, which holds the mouse for as long as its game is in front, Left Option does what it did: it takes the keyboard while held.
 //! - **VRChat's camera** (the 3D pictures cell, its second ring, the column beside the camera's panel, the pill of a picture under way) is there where the engine gives its
 //!   stream (`LauncherState::camera`): the panel is found in the same picture of the window, only while VRChat says over OSC that its camera is open.
-//! - **Not here**: translation, the corner's cards and the mismatch buttons.
+//! - **Translation** ([`super::desk_translate`]) reads the same window with a picture of its own, only while it is on, and lays each translation over its text in a panel that
+//!   every click goes through; none shows while a menu of VRChat's or ours is up, nor behind another app.
+//! - **Not here**: the corner's cards and the mismatch buttons.
 
 pub mod capture;
 pub mod channel;
@@ -29,6 +31,7 @@ pub mod pointing;
 pub mod wheel;
 
 use orbiters_core::app_log::OrLog as _;
+use super::desk_translate;
 use super::desk_shared::{self, hit, Clicks, Hints, Presence};
 use super::detect::{MenuKey, Seen, Watcher};
 use super::zones::{self, Around, Zone};
@@ -132,9 +135,21 @@ static OPENED: AtomicBool = AtomicBool::new(false);
 /// Another app came in front since this was last asked.
 static FRONT_CHANGED: AtomicBool = AtomicBool::new(true);
 
+/// The loop turns at once, whatever it waits for: from any thread (a new view of the game's followed for its translations).
+pub(super) fn wake() {
+    // SAFETY: AppKit's own: an event may be posted from any thread.
+    let app: Option<Retained<NSApplication>> = unsafe { msg_send![objc2::class!(NSApplication), sharedApplication] };
+    if let Some(app) = app {
+        wake_with(&app);
+    }
+}
+
 /// Posts a harmless `ApplicationDefined` event so `Desk::wait` returns immediately on an app switch or reopen.
 fn wake_app(mtm: MainThreadMarker) {
-    let app = NSApplication::sharedApplication(mtm);
+    wake_with(&NSApplication::sharedApplication(mtm));
+}
+
+fn wake_with(app: &NSApplication) {
     // SAFETY: standard AppKit dummy event to interrupt `nextEventMatchingMask:untilDate:`; consumed and ignored in `Desk::heard`.
     let event = objc2_app_kit::NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
         NSEventType::ApplicationDefined,
@@ -491,6 +506,7 @@ pub struct Desk {
     refocus: desk_shared::Refocus,
     looker: Looker,
     hand: hand::Surface,
+    translations: desk_translate::Host,
     /// VRChat's camera panel: where it shows, and when it was last seen there, as said to the service (part of what proves a live camera before a recording).
     camera: super::detect::CameraWatch,
     camera_seen_ns: Option<u64>,
@@ -591,6 +607,7 @@ impl Desk {
             refocus: Default::default(),
             looker: Looker::start(),
             hand: Default::default(),
+            translations: Default::default(),
             camera: Default::default(),
             camera_seen_ns: None,
             camera_dismissed: false,
@@ -772,13 +789,34 @@ impl Desk {
         let recording_windows = self.last.map(|game| crate::state::RecordingWindows {
             game: game.window.id,
             owner: std::process::id(),
-            panels: self.windows.shown().iter().copied().chain(self.hand.visible()).filter_map(|window| u32::try_from(window.number()).ok()).collect(),
+            panels: self.windows.shown().iter().copied().chain(self.hand.visible()).map(PanelWindow::number).chain(self.translations.windows().map(|w| w.number())).filter_map(|number| u32::try_from(number).ok()).collect(),
         });
         let status = OrbitStatus { recording_windows, note: note.map(str::to_string), needs, pointing, camera_panel_seen_ns: self.camera_seen_ns, ..OrbitStatus::default() };
         if self.said.as_ref() != Some(&status) {
             self.backend.orbit_status(status.clone());
             self.said = Some(status);
         }
+    }
+
+    /// The translations over the game's window (`None`: none to read), none of them while it is `covered`; `camera`: VRChat's camera panel, read alone while its Translate tile
+    /// is on.
+    fn translate(&mut self, snap: &Snapshot, game: Option<&Game>, covered: bool, camera: Option<egui::Rect>) {
+        let settings = &snap.settings.translate;
+        desk_translate::allowed(self.allowed.0);
+        let game = game.filter(|_| desk_translate::reads_window(settings) || settings.camera);
+        let frame = game.map_or(Duration::ZERO, |game| panel::frame_interval(self.mtm, game));
+        let others = self.hand.visible().map(PanelWindow::px).into_iter().map(|[w, h]| w as f32 * h as f32).sum();
+        let read = desk_translate::over(game, frame, others);
+        let on = game.zip(read).map(|(game, (client, _))| desk_translate::OnScreen {
+            window: desk_translate::WindowId(game.window.id as isize),
+            origin: pos2(0.0, 0.0),
+            client,
+            pid: game.window.owner,
+        });
+        // (in the pixels of the picture read)
+        let camera = camera.zip(read).map(|(panel, (_, k))| egui::Rect::from_min_max((panel.min.to_vec2() * k).to_pos2(), (panel.max.to_vec2() * k).to_pos2()));
+        let gate = desk_translate::MenuGate { walking: snap.vrchat.motion.is_some_and(|m| m.speed > 0.1), ..Default::default() };
+        self.translations.update(snap, &self.backend, on, covered, camera, gate);
     }
 
     /// Where the pointer starts on the parts of the menu `open`: the ring's first cell, the Quick Menu's first tile, the page's middle.
@@ -861,7 +899,7 @@ impl Desk {
         };
         let back = front && !self.was_front;
         self.was_front = front;
-        let resting = !self.watcher.wants_frames() && self.panels.is_empty() && self.camera.shown().is_none() && self.hand.visible().is_none();
+        let resting = !self.watcher.wants_frames() && self.panels.is_empty() && self.camera.shown().is_none() && self.hand.visible().is_none() && self.translations.windows().next().is_none();
         let due = self.asked_window.is_none_or(|t| now.duration_since(t) >= if resting { WINDOW_EVERY } else { WINDOW_EVERY_UP });
         if due || badge_due || back || keys.menu.is_some() || keys.unknown {
             self.asked_window = Some(now);
@@ -889,7 +927,7 @@ impl Desk {
                 super::super::vr_log::line(&format!("desk: Screen Recording allowed {}", self.allowed.0)); // i18n: not shown (a log's line)
             }
         }
-        if let Some(why) = self.looker.trouble() {
+        for why in self.looker.trouble().into_iter().chain(desk_translate::take_trouble()) {
             super::super::vr_log::line(&format!("desk: no picture of the game's window: {why:?}")); // i18n: not shown (a log's line)
             match why {
                 // (macOS keeps telling a process what it was told at its start: refused since, it stays so until a new one asks)
@@ -904,6 +942,7 @@ impl Desk {
         let presence = Presence::of(found.is_some(), found.is_some(), false, front);
         let Some(game) = found.filter(|_| presence.show) else {
             self.hand.stop();
+            self.translate(&snap, None, true, None);
             self.windows.badge.hide();
             self.panels.video_badge_visibility(&snap, false);
             self.say(now);
@@ -1074,6 +1113,8 @@ impl Desk {
         self.panels.serve_menu(&snap);
         self.panels.serve_assistant(&snap);
         self.panels.follow_note(&snap);
+        let covered = menu_up || !front || snap.vrchat.world.main_menu.up() || !self.panels.is_empty() && open != Some(Around::Camera);
+        self.translate(&snap, Some(&game).filter(|_| self.allowed.0), covered, camera_panel.filter(|_| !menu_up));
         let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
         let badge_layer = layer.for_badge(&game, self.n4n0_in_front);
         if self.panels.is_empty() {
@@ -1101,7 +1142,10 @@ impl Desk {
             if self.idle.closed(now, super::ground::optimized()) {
                 self.evict_idle();
             }
-            let wait = if looking || hand.is_some() { TURN } else if !front && !camera_frames && !holding { REST_AWAY } else { REST };
+            if desk_translate::came() {
+                self.hand.over(&game);
+            }
+            let wait = if looking || hand.is_some() { TURN } else if self.translations.needs_display_rate() { panel::frame_interval(self.mtm, &game) } else if !front && !camera_frames && !holding { REST_AWAY } else { REST };
             return self.end(now, wait);
         }
         self.idle.active();
@@ -1185,7 +1229,11 @@ impl Desk {
         let detecting = looking && self.watcher.look_every(now).is_zero();
         let quick = self.hold.held() || self.panels.busy() || moving || pushed.is_some() || !moves.is_empty() && open == Some(Around::Wheel);
         // A trackpad's scroll and its momentum: a page at each of the display's frames (capped to ~30 Hz in Optimized mode), and back to rest after.
-        let wait = panel_wait(super::ground::optimized(), self.panels.gliding(), detecting, quick, || panel::frame_interval(self.mtm, &game));
+        let mut wait = panel_wait(super::ground::optimized(), self.panels.gliding(), detecting, quick, || panel::frame_interval(self.mtm, &game));
+        // (beside the camera's panel, its picture's translations move with it)
+        if self.translations.needs_display_rate() {
+            wait = wait.min(panel::frame_interval(self.mtm, &game));
+        }
         self.end(now, wait)
     }
 

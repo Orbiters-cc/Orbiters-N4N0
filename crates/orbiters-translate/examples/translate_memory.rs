@@ -5,6 +5,9 @@
 //! Prints this process's private bytes and working set after loading, after translating, and after letting it go. Reads the
 //! models where the app keeps them (read only); needs `ORBITERS_ONNXRUNTIME` pointing at the app's `onnxruntime.dll`.
 //!
+//! `--download` first downloads what is missing, as the app does. On a Mac the same numbers are macOS's own count of the process's memory;
+//! run it with `MallocLargeCache=0`, as the app starts the overlay there: without it macOS's allocator keeps some 340 MB of a translator let go.
+//!
 //! Batch 1230 (stream "memory"): `--parts n` takes the output projection in n slices; `--whole` loads the decoder as downloaded instead of in parts (`orbiters_translate::lm_parts`);
 //! `--reload` times what the first line after the translator was let go costs (load and line); `--max-peak-mb m` fails when the most it held while translating is over m (the gate: `--max-peak-mb 900`); `--compare` translates a corpus with
 //! both decoders, one line at a time and in batches of eight, and fails on any word that differs.
@@ -48,10 +51,25 @@ fn memory_and_peak() -> (f64, f64, f64) {
 
 #[cfg(not(windows))]
 fn memory() -> (f64, f64) {
-    (0.0, 0.0)
+    let (private, ws, _) = memory_and_peak();
+    (private, ws)
 }
 
-#[cfg(not(windows))]
+/// The memory macOS counts for this process (Activity Monitor's "Memory"), what of it is in RAM, and the most it ever was, in MB.
+#[cfg(target_os = "macos")]
+fn memory_and_peak() -> (f64, f64, f64) {
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavour: i32, into: *mut u64) -> i32;
+    }
+    // `rusage_info_v4` of <sys/resource.h>: a UUID, then 64-bit counts.
+    let mut said = [0u64; 64];
+    // SAFETY: this process's own counts, into more room than the structure takes.
+    unsafe { proc_pid_rusage(std::process::id() as i32, 4, said.as_mut_ptr()) };
+    let mb = |i: usize| said[i] as f64 / 1048576.0;
+    (mb(9), mb(8), mb(30))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn memory_and_peak() -> (f64, f64, f64) {
     (0.0, 0.0, 0.0)
 }
@@ -90,6 +108,17 @@ fn main() -> anyhow::Result<()> {
     }
     let lines = value("--lines").unwrap_or(40);
     let threads = value("--threads").unwrap_or(2);
+    // `--download`: what is missing of every model first, as the app does (into `ORBITERS_TRANSLATE_MODELS`).
+    if args.iter().any(|a| a == "--download") {
+        let (began, mut last) = (std::time::Instant::now(), 0);
+        let files: Vec<_> = orbiters_translate::models::all().into_iter().chain(orbiters_translate::builtin::FILES).collect();
+        orbiters_translate::models::install_files(&files, &std::sync::atomic::AtomicBool::new(false), &mut |done, total| {
+            if done * 20 / total.max(1) > last {
+                last = done * 20 / total.max(1);
+                println!("{} % after {:.0} s", last * 5, began.elapsed().as_secs_f32());
+            }
+        })?;
+    }
     say("start");
     orbiters_translate::ocr::start_runtime()?;
     say("runtime");
@@ -133,6 +162,11 @@ fn main() -> anyhow::Result<()> {
     }
     drop(t);
     say("dropped");
+    // `--wait s`: stays so for that long, for the system's own tools to look at (`vmmap --summary`).
+    if let Some(s) = value("--wait") {
+        std::thread::sleep(std::time::Duration::from_secs(s as u64));
+        say("a while later");
+    }
     // `--reload`: what the first translation after the translator was let go costs (the model files are in the system's file cache by now,
     // as they are after a rest in the app): the load and the first line, timed together.
     if args.iter().any(|a| a == "--reload") {

@@ -367,6 +367,26 @@ impl Default for TranslateSettings {
     }
 }
 
+impl TranslateSettings {
+    /// Whether it is on where the app's own switches turn it: the headset's, or, on a computer that has none (a Mac), VRChat's window's.
+    pub fn on_here(&self) -> bool {
+        self.enabled && (crate::here::HERE.eye_picture || self.window_on)
+    }
+
+    /// Turned on or off by them. (Where a headset is, VRChat's window is read only once that is asked on the desktop: [`Self::window_on`].)
+    pub fn turn(&mut self, on: bool) {
+        self.enabled = on;
+        if !crate::here::HERE.eye_picture {
+            self.window_on = on;
+        }
+    }
+
+    /// Whether Orbiters may be sent what is read in every place this computer reads it.
+    pub fn agreed_here(&self) -> bool {
+        self.orbiters_agreed_window && (self.orbiters_agreed || !crate::here::HERE.eye_picture)
+    }
+}
+
 /// Where translations show in VR.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -41,6 +41,8 @@ mod desktop_wanted_tests {
     fn translation_alone_keeps_the_desktop_s_process() {
         let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
         snap.vrchat.running = true;
+        // (a Mac's: Home's own game, by its process)
+        snap.launcher.desktop_game = Some(1);
         snap.settings.orbit.camera_tiles = false;
         snap.settings.orbit.wheel = false;
         snap.settings.orbit.quick_menu = false;
@@ -49,6 +51,7 @@ mod desktop_wanted_tests {
         snap.settings.translate.window_on = true;
         if menus_off {
             assert_eq!(super::wanted_on_desktop(&snap), orbiters_core::here::HERE.window_text, "translation on, menus off");
+            assert!(super::wanted_on_desktop(&snap) || !cfg!(any(windows, target_os = "macos")), "read on Windows and on a Mac");
             snap.settings.translate.enabled = false;
             assert!(!super::wanted_on_desktop(&snap), "nothing wanted");
         }

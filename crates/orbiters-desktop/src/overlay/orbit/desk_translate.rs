@@ -2,7 +2,7 @@
 //! second, and its translation laid over it on the screen, as VR's ([`crate::overlay::translate`]) lays it in the room. The same reader, translators, cache and
 //! painting; what differs is where the picture comes from and where a translation goes:
 //!
-//! - the picture is VRChat's own window through Windows Graphics Capture: only its pixels, never a window over it (ours included), so nothing of ours is read;
+//! - the picture is VRChat's own window through Windows Graphics Capture (ScreenCaptureKit on a Mac: each system's own part is in [`system`]): only its pixels, never a window over it (ours included), so nothing of ours is read;
 //! - there is one picture, not two eyes: [`orbiters_translate::core::Core`] is given the same picture as both eyes, so every line lies at the fallback distance
 //!   on its ray and its quad, seen through the same view, falls back on the line's own pixels ([`screen_rect`]);
 //! - a translation is a window of ours ([`super::desktop::PanelWindow`], letting every click through) over the line, right where it is in VRChat's window.
@@ -21,6 +21,10 @@
 //!   hidden); found again far from where it showed, it fades in there, never leaps across;
 //! - reading goes on while the view turns, and once a fast turn slows down a look is read at once.
 //!
+//! On a Mac the frames alone say how the view turns, as they do for the camera's picture everywhere ([`MOUSE_TELLS`]): the mouse's movement in another app's
+//! window needs a permission of its own there. The game's frame that shows is the last one or, once the next is due, that one: translations move a frame of
+//! the game's at a time, as its text does ([`frames_ahead`]).
+//!
 //! Before (batch 1130 M round 9 to batch 1205), the follower looked for each line's picture alone, a full search from where it last was, with the loop moving
 //! translations 30 times a second and reading stopped while the view moved: at any speed past a slow turn translations stayed behind, went, and came back
 //! where the text had been. Without the follower (its capture cannot start), the patches ([`Signature`]) still tell a view that moved: nothing is read
@@ -33,7 +37,6 @@ use orbiters_core::locks::*;
 use super::desk_mouse::{
     calibration_path, load_calibration, read_vrchat_input_config, save_calibration, DeskFlight, FlightRec, GateContext, LatencyParts, MouseCounters, RawMouse, FLAG_RECORD_FOR,
 };
-use super::desktop::{client_in_frame, Gpu, PanelWindow};
 use crate::backend::Ctl;
 pub(crate) use crate::overlay::translate_flat::{screen_rect, view};
 use crate::overlay::translate::{self as vr_translate, LanFound, Nobody};
@@ -51,17 +54,19 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::core::Interface;
-use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
-use windows::Graphics::DirectX::DirectXPixelFormat;
-use windows::Win32::Foundation::{HWND, POINT};
-use windows::Win32::Graphics::Direct3D11::{
-    ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_RESOURCE_MISC_GENERATE_MIPS,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
-};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
-use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
-use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+
+/// What each system does its own way: the picture of VRChat's window, a translation's window, the screen's clock.
+#[cfg(windows)]
+#[path = "desk_translate/win.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+#[path = "desk_translate/mac.rs"]
+mod system;
+#[cfg(target_os = "macos")]
+pub(super) use system::{allowed, came, over, take_trouble};
+pub(crate) use system::timing;
+pub use system::WindowId;
+use system::{Gpu, Grab, PanelWindow, MOUSE_TELLS, POINT};
 
 /// How long a translation takes to appear, and to go.
 const FADE: Duration = Duration::from_millis(160);
@@ -87,6 +92,11 @@ const CAMERA_KEEP: Duration = Duration::from_secs(30);
 const AWAY_S: f64 = 60.0;
 /// Maximum time a visible cover stays shown without a fresh OCR read or high-confidence optical NCC hit.
 const UNCONFIRMED_VISIBLE_S: f32 = 6.0;
+/// A line found in the frames this lately tells where its translation goes, and one looked for and not found this long takes it away ([`Labels::by_lines`], seconds).
+const LINE_FRESH_S: f64 = 0.15;
+/// One the picture's edge cuts shows this long after it was read or found, once whoever plays walked.
+const EDGE_S: f64 = 1.0;
+const LOST_HIDE_S: f32 = 0.2;
 /// Covers are held back (taken down, kept in the world) while the view drawn may be this many pixels or more from VRChat's: the mouse said one turn and the
 /// frames showed another. Hidden beats sliding over the wrong part of the view.
 const DOUBT_HIDE_PX: f32 = 28.0;
@@ -326,244 +336,8 @@ impl Motion {
 
 // --------------------------------------------------------------------------------------------- VRChat's window, captured
 
-/// Windows Graphics Capture of VRChat's window, for the reading thread: a whole look, or its patches. Frames stay on the graphics card; only what is read comes
-/// back.
-struct Grab {
-    gpu: Gpu,
-    pool: Direct3D11CaptureFramePool,
-    session: GraphicsCaptureSession,
-    _item: GraphicsCaptureItem,
-    size: (i32, i32),
-    window: isize,
-    /// The newest frame, kept until a newer one comes: patches and looks read the same frame when nothing moved.
-    frame: Option<ID3D11Texture2D>,
-    /// The last [`Grab::newest`] took a new frame.
-    fresh: bool,
-    /// When the kept frame was taken: seconds of the performance counter ([`timing::seconds`]).
-    time: f64,
-    /// Where the part read lies in the client area (VRChat's camera panel's picture, batch 1206; the client area's corner otherwise): every part asked for is
-    /// in that part's pixels.
-    offset: [u32; 2],
-    staging: Vec<Option<(ID3D11Texture2D, u32, u32)>>,
-    /// The client area made [`SMALL`] times smaller on the graphics card ([`Grab::small`]): a texture with its mipmaps and its view, for a client area of the
-    /// size kept; `None` until asked, or when the card cannot make mipmaps of it (the client area is then read whole and made smaller here).
-    mips: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, [u32; 2])>,
-    mips_failed: bool,
-}
-
+/// A look's picture or its patches, from what each system's capture reads ([`system`]).
 impl Grab {
-    fn new(window: HWND, gpu: &Gpu) -> Result<Self, String> {
-        let text = |what: &str, e: windows::core::Error| format!("{what}: {}", e.message());
-        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(|e| text("capture item", e))?; // i18n: not shown (logged, never drawn)
-        // SAFETY: a window handle; asking for one that is gone only fails.
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(window) }.map_err(|e| text("capture item", e))?; // i18n: not shown (logged, never drawn)
-        let size = item.Size().map_err(|e| text("size", e))?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&gpu.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).map_err(|e| text("frame pool", e))?; // i18n: not shown (logged, never drawn)
-        let session = pool.CreateCaptureSession(&item).map_err(|e| text("session", e))?;
-        // No pointer in the picture, and no yellow border: nobody is being recorded, the game's text is read.
-        let _ = session.SetIsCursorCaptureEnabled(false);
-        let _ = session.SetIsBorderRequired(false);
-        session.StartCapture().map_err(|e| text("start", e))?;
-        Ok(Self { gpu: gpu.clone(), pool, session, _item: item, size: (size.Width, size.Height), window: window.0 as isize, frame: None, fresh: false, time: 0.0, offset: [0, 0], staging: Vec::new(), mips: None, mips_failed: false })
-    }
-
-    /// The newest frame since the last call, kept; `false` when the window changed size (frames of its new size come next).
-    fn newest(&mut self) -> bool {
-        self.fresh = false;
-        let mut newest = None;
-        while let Ok(frame) = self.pool.TryGetNextFrame() {
-            newest = Some(frame);
-        }
-        let Some(frame) = newest else { return true };
-        let Ok(content) = frame.ContentSize() else { return true };
-        if (content.Width, content.Height) != self.size {
-            self.size = (content.Width, content.Height);
-            let _ = self.pool.Recreate(&self.gpu.winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content);
-            self.frame = None;
-            return false;
-        }
-        let texture = frame.Surface().ok().and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>().ok()).and_then(|a| {
-            // SAFETY: the surface is a Direct3D 11 texture, as the pool was made for.
-            unsafe { a.GetInterface::<ID3D11Texture2D>() }.ok()
-        });
-        if texture.is_some() {
-            self.frame = texture;
-            self.fresh = true;
-            // The frame's time, on the performance counter's clock in 100 ns steps.
-            self.time = frame.SystemRelativeTime().map_or_else(|_| timing::seconds(), |t| t.Duration as f64 / 1e7);
-        }
-        true
-    }
-
-    /// Where the part read lies in the frame: the client area's place in it, and the part's in that.
-    fn origin(&self) -> (u32, u32) {
-        let (dx, dy) = client_in_frame(HWND(self.window as *mut _));
-        (dx + self.offset[0], dy + self.offset[1])
-    }
-
-    fn staging_for(&mut self, i: usize, width: u32, height: u32) -> Option<ID3D11Texture2D> {
-        if self.staging.len() <= i {
-            self.staging.resize_with(i + 1, || None);
-        }
-        if let Some((t, w, h)) = &self.staging[i] {
-            if *w == width && *h == height {
-                return Some(t.clone());
-            }
-        }
-        let description = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-        };
-        let mut staging: Option<ID3D11Texture2D> = None;
-        // SAFETY: the description and the output are valid.
-        unsafe { self.gpu.device.CreateTexture2D(&description, None, Some(&mut staging)) }.ok()?;
-        let staging = staging?;
-        self.staging[i] = Some((staging.clone(), width, height));
-        Some(staging)
-    }
-
-    /// The part `[x, y, w, h]` of the client area of the kept frame, into `out` as BGRA rows of the returned stride. `None` when there is no frame, or the part
-    /// is not wholly inside it (a frame of the window's older size).
-    fn read(&mut self, slot: usize, part: [u32; 4], out: &mut Vec<u8>) -> Option<u32> {
-        let texture = self.frame.clone()?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: a plain read of the texture's description into a local.
-        unsafe { texture.GetDesc(&mut desc) };
-        let frame = (desc.Width.min(self.size.0.max(0) as u32), desc.Height.min(self.size.1.max(0) as u32));
-        let [left, top, right, bottom] = super::desktop::source_box(part, self.origin(), frame)?;
-        let staging = self.staging_for(slot, part[2], part[3])?;
-        let region = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: both textures are this device's, of one format; the box lies inside the frame (`source_box`); the mapping is read within its pitch and height
-        // and unmapped at once.
-        unsafe {
-            self.gpu.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&region));
-            self.gpu.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
-            let pitch = mapped.RowPitch;
-            let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, (pitch * part[3]) as usize);
-            out.clear();
-            out.extend_from_slice(bytes);
-            self.gpu.context.Unmap(&staging, 0);
-            Some(pitch)
-        }
-    }
-
-    /// Parts of the client area of the kept frame (`[x, y, w, h]`), in grey: all copied first, then each read, so the graphics card does them together. A part
-    /// not wholly in the frame is `None`.
-    fn read_many(&mut self, parts: &[[u32; 4]]) -> Vec<Option<Gray>> {
-        let Some(texture) = self.frame.clone() else { return vec![None; parts.len()] };
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: a plain read of the texture's description into a local.
-        unsafe { texture.GetDesc(&mut desc) };
-        let frame = (desc.Width.min(self.size.0.max(0) as u32), desc.Height.min(self.size.1.max(0) as u32));
-        let offset = self.origin();
-        let copied: Vec<Option<ID3D11Texture2D>> = parts
-            .iter()
-            .enumerate()
-            .map(|(i, part)| {
-                let [left, top, right, bottom] = super::desktop::source_box(*part, offset, frame)?;
-                let staging = self.staging_for(FOLLOW_SLOTS + i, part[2], part[3])?;
-                let region = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
-                // SAFETY: both textures are this device's, of one format; the box lies inside the frame (`source_box`).
-                unsafe { self.gpu.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &texture, 0, Some(&region)) };
-                Some(staging)
-            })
-            .collect();
-        parts.iter().zip(copied).map(|(part, staging)| self.mapped(&staging?, [part[2], part[3]])).collect()
-    }
-
-    /// A staging texture's `size` pixels, in grey.
-    fn mapped(&self, staging: &ID3D11Texture2D, size: [u32; 2]) -> Option<Gray> {
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: the texture is a staging one of at least `size`; the mapping is read within its pitch and height and unmapped at once.
-        unsafe {
-            self.gpu.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
-            let pitch = mapped.RowPitch;
-            let bytes = std::slice::from_raw_parts(mapped.pData as *const u8, (pitch * size[1]) as usize);
-            let gray = Gray::from_bgra(bytes, pitch, size[0], size[1]);
-            self.gpu.context.Unmap(staging, 0);
-            Some(gray)
-        }
-    }
-
-    /// The client area of the kept frame ([`SMALL`] times smaller, in grey): what the view's turn is measured on. The graphics card makes it (mipmaps: each
-    /// pixel the mean of the ones it covers), so a sixteenth of the frame comes back.
-    fn small(&mut self, client: [u32; 2]) -> Option<Gray> {
-        let texture = self.frame.clone()?;
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        // SAFETY: a plain read of the texture's description into a local.
-        unsafe { texture.GetDesc(&mut desc) };
-        let frame = (desc.Width.min(self.size.0.max(0) as u32), desc.Height.min(self.size.1.max(0) as u32));
-        let [left, top, right, bottom] = super::desktop::source_box([0, 0, client[0], client[1]], self.origin(), frame)?;
-        let small = [client[0] / SMALL, client[1] / SMALL];
-        if small[0] < 16 || small[1] < 16 {
-            return None;
-        }
-        if self.mips.as_ref().is_none_or(|m| m.2 != client) && !self.mips_failed {
-            self.mips = self.made_mips(client);
-            self.mips_failed = self.mips.is_none();
-            if self.mips_failed {
-                log_warn!("desk translate follow: no mipmaps here, the frame is made smaller by the processor"); // i18n: not shown (a log's line)
-            }
-        }
-        let Some((mips, view, _)) = self.mips.clone() else {
-            // Read whole and made smaller here.
-            let mut bgra = Vec::new();
-            let stride = self.read(0, [0, 0, client[0], client[1]], &mut bgra)?;
-            let mut g = Gray::from_bgra(&bgra, stride, client[0], client[1]);
-            let mut k = 1;
-            while k < SMALL {
-                g = g.half();
-                k *= 2;
-            }
-            return Some(g);
-        };
-        let level = SMALL.trailing_zeros();
-        let staging = self.staging_for(FOLLOW_SLOTS - 1, small[0], small[1])?;
-        let region = D3D11_BOX { left, top, front: 0, right, bottom, back: 1 };
-        let small_box = D3D11_BOX { left: 0, top: 0, front: 0, right: small[0], bottom: small[1], back: 1 };
-        // SAFETY: the textures are this device's, of one format; the box lies inside the frame (`source_box`) and the mipmaps' first level is the client
-        // area's size; the level copied out is at least `small` (mipmap sizes are rounded down).
-        unsafe {
-            self.gpu.context.CopySubresourceRegion(&mips, 0, 0, 0, 0, &texture, 0, Some(&region));
-            self.gpu.context.GenerateMips(&view);
-            self.gpu.context.CopySubresourceRegion(&staging, 0, 0, 0, 0, &mips, level, Some(&small_box));
-        }
-        self.mapped(&staging, small)
-    }
-
-    /// A texture of `client` pixels with its mipmaps down to [`SMALL`] times smaller, and the view the card makes them through.
-    fn made_mips(&self, client: [u32; 2]) -> Option<(ID3D11Texture2D, ID3D11ShaderResourceView, [u32; 2])> {
-        let description = D3D11_TEXTURE2D_DESC {
-            Width: client[0],
-            Height: client[1],
-            MipLevels: SMALL.trailing_zeros() + 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
-        };
-        let mut texture: Option<ID3D11Texture2D> = None;
-        // SAFETY: the description and the output are valid.
-        unsafe { self.gpu.device.CreateTexture2D(&description, None, Some(&mut texture)) }.ok()?;
-        let texture = texture?;
-        let mut view: Option<ID3D11ShaderResourceView> = None;
-        // SAFETY: a view of all of the texture's levels (no description), into a local.
-        unsafe { self.gpu.device.CreateShaderResourceView(&texture, None, Some(&mut view)) }.ok()?;
-        Some((texture, view?, client))
-    }
-
     /// The patches' signature of the kept frame in a client area of `client` pixels.
     fn signature(&mut self, client: [u32; 2]) -> Option<Signature> {
         if client[0] < PATCH * 3 || client[1] < PATCH * 3 {
@@ -595,7 +369,8 @@ impl Grab {
 
 /// VRChat's window's client area as its own frame shows it (Windows Graphics Capture: its pixels only, whatever lies over it), RGBA, once a frame comes
 /// within `wait`; `None` otherwise. For a report's picture (verify2-r15 blocker 2).
-pub(super) fn frame_of(window: HWND, client: [u32; 2], wait: Duration) -> Option<Vec<u8>> {
+#[cfg(windows)]
+pub(super) fn frame_of(window: WindowId, client: [u32; 2], wait: Duration) -> Option<Vec<u8>> {
     if client[0] == 0 || client[1] == 0 {
         return None;
     }
@@ -611,13 +386,6 @@ pub(super) fn frame_of(window: HWND, client: [u32; 2], wait: Duration) -> Option
         std::thread::sleep(Duration::from_millis(5));
     }
     None
-}
-
-impl Drop for Grab {
-    fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
-    }
 }
 
 // --------------------------------------------------------------------------------------------- the reading thread and the host
@@ -708,29 +476,12 @@ pub(crate) trait Surface: Sized {
         let _ = (src, size);
         self.put(at, alpha);
     }
+    /// The same of its picture drawn `full` pixels large ([`Labels::by_lines`]: `src` and `size` are of those).
+    fn put_grown(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], full: [u32; 2], alpha: u8) {
+        let _ = full;
+        self.put_clipped(at, src, size, alpha);
+    }
     fn take_down(&mut self);
-}
-
-impl Surface for PanelWindow {
-    fn made(px: [u32; 2]) -> Option<Self> {
-        PanelWindow::new(px[0], px[1], false).map_err(|e| log_warn!("translation window: {e}", e = e)).ok() // i18n: not shown (a log's line)
-    }
-    fn show(&mut self, premultiplied: &[u8]) {
-        let [w, h] = self.size();
-        self.picture(premultiplied, [0, 0, w, h]);
-    }
-    fn px(&self) -> [u32; 2] {
-        self.size()
-    }
-    fn put(&mut self, at: POINT, alpha: u8) {
-        self.place_if_changed(at, alpha);
-    }
-    fn put_clipped(&mut self, at: POINT, src: [u32; 2], size: [u32; 2], alpha: u8) {
-        self.place_if_changed_clipped(at, src, size, alpha);
-    }
-    fn take_down(&mut self) {
-        self.hide();
-    }
 }
 
 /// A translation on the screen: its window, the line it shows, where.
@@ -742,6 +493,8 @@ struct Shown<W> {
     outline: Option<[[f32; 2]; 4]>,
     /// Its middle's direction in the world (rotation needs no depth, so pure rotation reprojects exactly), and its size in pixels.
     dir: V3,
+    /// That direction as the newest look that read it had it: where its picture is to be cut from that look ([`Labels::by_lines`]).
+    read_dir: V3,
     /// Estimated distance to the text surface (metres; refined by parallax where available).
     depth_m: f32,
     px: [u32; 2],
@@ -760,6 +513,12 @@ struct Shown<W> {
     /// Set when walking occurred while this anchor was off-screen or when visible confirmation expired;
     /// requires a fresh OCR read before showing again.
     needs_reconfirm: bool,
+    /// Seconds its line was looked for in the frames and not found ([`Labels::by_lines`]); a new one counts as not found.
+    lost: f32,
+    /// How large it is drawn, of `px`: its line grew since its look, walked up to ([`Labels::by_lines`]).
+    grown: f32,
+    /// Whoever plays walked since it was last read: where the picture's edge cuts its line, nothing tells where that is now.
+    strayed: bool,
 }
 
 /// Cover counts produced by [`Labels::animate`].
@@ -774,11 +533,14 @@ pub(crate) struct AnimateCounts {
 /// the screen next shows them, faded in and out.
 pub(crate) struct Labels<W> {
     shown: Vec<Shown<W>>,
+    /// The frames alone tell the view ([`MOUSE_TELLS`] is not so), and what they show as its turn may be a step of whoever walks: each translation goes where its own line was
+    /// found, and goes away while that is looked for and not found.
+    by_lines: bool,
 }
 
 impl<W> Default for Labels<W> {
     fn default() -> Self {
-        Self { shown: Vec::new() }
+        Self { shown: Vec::new(), by_lines: false }
     }
 }
 
@@ -849,7 +611,7 @@ pub struct MenuGate {
 /// Where VRChat's window is this turn, for [`Host::update`].
 #[derive(Clone, Copy, Debug)]
 pub struct OnScreen {
-    pub window: HWND,
+    pub window: WindowId,
     /// Its client area's corner on the screen, and its size.
     pub origin: Pos2,
     pub client: Vec2,
@@ -928,7 +690,7 @@ impl Host {
         self.update_flight(snap, now_in.map(|(_, c, _)| c).unwrap_or([0, 0]), t_now);
 
         let hide = covered || on.is_none() || (picture.is_none() && !whole);
-        let (scene, look_ref, moving, mut status, seen, fusion, gate_ctx, counters, opt_cap_ms, opt_trk_ms, optical_pose) = {
+        let (scene, look_ref, moving, mut status, seen, frames, fusion, gate_ctx, counters, opt_cap_ms, opt_trk_ms, optical_pose) = {
             let mut s = self.shared.locked();
             if place_changed || now_in != self.placed_in || hide != self.last_hidden {
                 s.view_generation = s.view_generation.wrapping_add(1);
@@ -953,6 +715,7 @@ impl Host {
                 s.moving,
                 TranslateStatus { model: s.model.now(ROLE), ..s.status.clone() },
                 s.seen.clone(),
+                if MOUSE_TELLS { Vec::new() } else { s.poses.iter().rev().take(FRAMES_TIMED).copied().collect() },
                 s.fusion.clone(),
                 s.gate_ctx.clone(),
                 s.counters.clone(),
@@ -970,8 +733,7 @@ impl Host {
         }
         // The mouse is listened to only while VRChat's window is in front with its own view translated (not the camera's picture): moving it in
         // another program wakes nothing of ours.
-        // SAFETY: a plain query.
-        let front = on.is_some_and(|o| unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == o.window);
+        let front = on.is_some_and(|o| system::in_front(o.window));
         self.follow_mouse(snap.settings.translate.follow_mouse, &fusion, &gate_ctx, &counters);
         gate_ctx.want_input(self.raw_mouse.is_some() && front && whole && picture.is_none());
         if gate_in.walking {
@@ -1019,7 +781,7 @@ impl Host {
             // The mouse and the frames disagree on the view by more than a cover's slip: covers are held back, and the correction (unseen meanwhile)
             // is applied at once, so that they come back on their text. Not for the camera's picture, which the frames alone follow.
             let px_per_rad = if client_h > 0 { Lens::new([1, client_h], fu.fov_v_deg()).f() } else { 0.0 };
-            let held = !hide && picture.is_none() && self.doubt.step(fu.doubt_rad() * px_per_rad, t_now);
+            let held = MOUSE_TELLS && !hide && picture.is_none() && self.doubt.step(fu.doubt_rad() * px_per_rad, t_now);
             if held {
                 fu.absorb_pending();
             }
@@ -1034,10 +796,12 @@ impl Host {
 
         // Primary mouse+optical fused view for main window; optical follower alone for detached camera panel.
         let live_view = match (client_u32, picture.is_some()) {
-            (Some(c), false) if c[0] > 0 && c[1] > 0 => Some((pred_pose, Lens::new(c, fov_deg), fresh.as_deref())),
-            (Some(_), true) => fresh.as_deref().and_then(|v| v.lens.map(|l| (v.pose_at(shows_at, MOST_AHEAD_S), l, Some(v)))),
+            (Some(c), false) if MOUSE_TELLS && c[0] > 0 && c[1] > 0 => Some((pred_pose, Lens::new(c, fov_deg), fresh.as_deref())),
+            (Some(_), _) => fresh.as_deref().and_then(|v| v.lens.map(|l| (if MOUSE_TELLS { v.pose_at(shows_at, MOST_AHEAD_S) } else { pose_by_frames(&frames, timing::seconds(), shows_at).unwrap_or(v.pose) }, l, Some(v)))),
             _ => None,
         };
+        // (a recording says where translations were drawn: without the mouse, where the frames alone put the view)
+        let drawn = if MOUSE_TELLS { pred_pose } else { live_view.as_ref().map_or(pred_pose, |v| v.0) };
         let draw_began = Instant::now();
         let counts = self.labels.animate_fused(dt, hide, held, moving, live_view, self.placed_view.as_ref(), origin, client_u32.unwrap_or([0, 0]));
         gate_ctx.has_covers.store(self.labels.has_visible_covers(), Ordering::Relaxed);
@@ -1069,7 +833,7 @@ impl Host {
                     mx,
                     my,
                     packets,
-                    pred: [pred_pose.yaw, pred_pose.pitch],
+                    pred: [drawn.yaw, drawn.pitch],
                     opt: opt_pose,
                     corr: corr_now,
                     pending: pending_now,
@@ -1116,13 +880,19 @@ impl Host {
         if !self.labels.has_visible_covers() {
             return false;
         }
-        let fusion = self.shared.locked().fusion.clone();
+        let s = self.shared.locked();
+        if !MOUSE_TELLS {
+            return s.seen.as_ref().is_some_and(|(v, at)| at.elapsed() < FOLLOW_FRESH && (v.rate[0].hypot(v.rate[1]) > TURNS_RAD_S || v.step.moved_px > MOVES_PX));
+        }
+        let fusion = s.fusion.clone();
+        drop(s);
         let active = fusion.locked().is_active(timing::seconds());
         active
     }
 
     /// Sleeps up to `max_wait` while idle, waking immediately (<1 ms) when Raw Input delivers an
     /// accepted mouse delta while covers exist.
+    #[cfg(windows)]
     pub fn wait_idle(&self, max_wait: Duration) {
         if let Some(raw) = &self.raw_mouse {
             raw.wait_idle(max_wait);
@@ -1190,6 +960,7 @@ impl Host {
     }
 
     /// Each translation showing laid again, in order: where ours lie changed ([`super::desktop::stack`]).
+    #[cfg(windows)]
     pub fn raise(&self) {
         for w in self.windows() {
             w.raise();
@@ -1202,6 +973,8 @@ impl Host {
     }
 
     fn start(&mut self) {
+        system::begins();
+        self.labels.by_lines = !MOUSE_TELLS;
         self.stop = Arc::new(AtomicBool::new(false));
         let cfg = read_vrchat_input_config();
         let saved_cal = load_calibration(&calibration_path());
@@ -1398,6 +1171,11 @@ impl<W: Surface> Labels<W> {
         }
         for (q, LabelAt { dir, depth_m, px, outline }) in wanted {
             let at = self.shown.iter().position(|s| s.track == q.track);
+            // (the frames have it where it is now, which the look, read half a second late, does not)
+            let followed = self.by_lines && at.is_some_and(|i| self.shown[i].lost < LOST_HIDE_S);
+            if let Some(i) = at {
+                self.shown[i].read_dir = dir;
+            }
             // If this cover already exists and wasn't cleanly inside the look's viewport (e.g. user
             // looked away or the track grazed the extreme frustum edge while OCR ran elsewhere), keep
             // its existing window/outline/size/direction intact so looking back restores it unchanged.
@@ -1429,7 +1207,8 @@ impl<W: Surface> Labels<W> {
                         s.outline = outline;
                     }
                     // Blend gently toward fresh OCR re-anchor to avoid 1-2 px jitter; snap only on large relocation (>20 deg).
-                    if s.ever_shown && geometry::dot(s.dir, dir) > 0.94 {
+                    if followed {
+                    } else if s.ever_shown && geometry::dot(s.dir, dir) > 0.94 {
                         s.dir = geometry::normalized(geometry::add(geometry::scale(s.dir, 0.7), geometry::scale(dir, 0.3)));
                     } else {
                         s.dir = dir;
@@ -1447,7 +1226,8 @@ impl<W: Surface> Labels<W> {
                             track: q.track,
                             picture: q.picture.clone(),
                             outline,
-                            dir,
+                            dir: if followed { was.dir } else { dir },
+                            read_dir: dir,
                             depth_m,
                             px,
                             shown_dir: was.shown_dir,
@@ -1458,6 +1238,9 @@ impl<W: Surface> Labels<W> {
                             since_read: was.since_read,
                             visible_unconfirmed: was.visible_unconfirmed,
                             needs_reconfirm: was.needs_reconfirm,
+                            lost: was.lost,
+                            grown: 1.0,
+                            strayed: was.strayed,
                         };
                     }
                 }
@@ -1469,6 +1252,7 @@ impl<W: Surface> Labels<W> {
                             picture: q.picture.clone(),
                             outline,
                             dir,
+                            read_dir: dir,
                             depth_m,
                             px,
                             shown_dir: None,
@@ -1479,6 +1263,9 @@ impl<W: Surface> Labels<W> {
                             since_read: 0.0,
                             visible_unconfirmed: 0.0,
                             needs_reconfirm: false,
+                            lost: if self.by_lines { LOST_HIDE_S } else { 0.0 },
+                            grown: 1.0,
+                            strayed: false,
                         });
                     }
                 }
@@ -1494,6 +1281,7 @@ impl<W: Surface> Labels<W> {
                 s.since_read = 0.0;
                 s.visible_unconfirmed = 0.0;
                 s.needs_reconfirm = false;
+                s.strayed = false;
             }
         }
     }
@@ -1539,6 +1327,7 @@ impl<W: Surface> Labels<W> {
         client: [u32; 2],
     ) -> AnimateCounts {
         let mut counts = AnimateCounts::default();
+        let by_lines = self.by_lines;
         for s in &mut self.shown {
             if hide {
                 s.alpha = 0.0;
@@ -1571,9 +1360,30 @@ impl<W: Surface> Labels<W> {
             }
             let projected = match live {
                 Some((pose, lens, opt)) => {
+                    s.strayed |= opt.is_some_and(|v| v.walked);
                     // Smoothly absorb unambiguous per-line NCC parallax (walking WASD) without ever jumping
                     // or letting low-contrast / clipped matches drag a cover onto an adjacent row.
-                    if let Some(v) = opt {
+                    if let Some((v, l)) = opt.filter(|_| by_lines).and_then(|v| v.line(s.track).map(|l| (v, l))) {
+                        let age = l.seen_at.map_or(f64::MAX, |at| v.t - at);
+                        if age < LINE_FRESH_S && !l.clipped && (s.lost >= LOST_HIDE_S || geometry::dot(s.dir, l.dir) > 0.98) {
+                            s.dir = l.dir;
+                            (s.visible_unconfirmed, s.lost) = (0.0, 0.0);
+                            let grown = l.wide / s.px[0].max(1) as f32;
+                            // (a window of another size costs more than one moved: a hundredth is not seen)
+                            if (0.4..2.5).contains(&grown) && (grown - s.grown).abs() > 0.012 {
+                                s.grown = grown;
+                            }
+                        } else if l.in_view && !l.clipped && (age <= LINE_FRESH_S || v.ncc_ran > 0 && (l.missed > 0 || s.strayed)) {
+                            // Not found, or found far from here: gone in a moment, then where it is found.
+                            // (a look alone does not bring it back: whoever walks is elsewhere by the time it is read)
+                            s.lost += dt;
+                        } else if l.clipped && s.since_read < LOST_HIDE_S {
+                            s.lost = 0.0;
+                        } else if l.clipped && s.strayed && age > EDGE_S && f64::from(s.since_read) > EDGE_S {
+                            // Cut by the picture's edge it is not looked for, and only the view's turn carries it, which is wrong for whoever walked: not for long.
+                            s.lost += dt;
+                        }
+                    } else if let Some(v) = opt {
                         if v.step.moved_px < 12.0 {
                             if let Some(l) = v.line(s.track) {
                                 let fresh_hit = !l.clipped
@@ -1593,6 +1403,8 @@ impl<W: Surface> Labels<W> {
                     }
                     lens.project(&pose.rows(), s.dir)
                 }
+                // (gone as when the view looks away, to be back at once where its line is found)
+                .filter(|_| s.lost < LOST_HIDE_S),
                 None => {
                     if moving {
                         None
@@ -1601,7 +1413,8 @@ impl<W: Surface> Labels<W> {
                     }
                 }
             };
-            let clipped = projected.and_then(|c| clip_cover_to_client(c, s.px, client));
+            let full = if by_lines { s.px.map(|v| (v as f32 * s.grown).round().max(1.0) as u32) } else { s.px };
+            let clipped = projected.and_then(|c| clip_cover_to_client(c, full, client));
             if clipped.is_some() {
                 s.visible_unconfirmed += dt;
                 if s.visible_unconfirmed >= UNCONFIRMED_VISIBLE_S {
@@ -1626,7 +1439,7 @@ impl<W: Surface> Labels<W> {
                 s.away = false;
                 if s.alpha > 0.0 {
                     let at = POINT { x: o.x.round() as i32 + cr.dst[0], y: o.y.round() as i32 + cr.dst[1] };
-                    s.window.put_clipped(at, cr.src, cr.size, (s.alpha * 255.0).round() as u8);
+                    s.window.put_grown(at, cr.src, cr.size, full, (s.alpha * 255.0).round() as u8);
                     s.shown_dir = Some(s.dir);
                     if s.alpha >= 0.5 {
                         s.ever_shown = true;
@@ -1709,7 +1522,7 @@ impl<W: Surface> Labels<W> {
 
     /// What the follower follows: the lines wanted, their direction as placed and their size.
     fn targets(&self) -> Vec<Target> {
-        self.shown.iter().filter(|s| s.to > 0.0).map(|s| Target { track: s.track, dir: s.dir, size: [s.px[0] as f32, s.px[1] as f32] }).collect()
+        self.shown.iter().filter(|s| s.to > 0.0).map(|s| Target { track: s.track, dir: if self.by_lines { s.read_dir } else { s.dir }, size: [s.px[0] as f32, s.px[1] as f32] }).collect()
     }
 }
 
@@ -1758,6 +1571,49 @@ fn publish_scene_if_current(
     true
 }
 
+/// How many of the game's last frames tell how long one lasts ([`frames_ahead`]).
+const FRAMES_TIMED: usize = 8;
+/// ...and how many of its last steps tell the next.
+const STEPS_TIMED: usize = 2;
+/// At most this far ahead, in whole frames of the game: the time from the game's frame to a translation moved for it, with a frame of the slowest games.
+const MOST_AHEAD_BY_FRAMES_S: f64 = 0.1;
+/// A view that turns faster than this, or whose picture moves by more than that from one frame to the next, moves its translations at each of the screen's frames.
+const TURNS_RAD_S: f32 = 0.01;
+const MOVES_PX: f32 = 0.3;
+
+/// A frame of the game's reaches the follower within this long of its time.
+const ARRIVES_S: f64 = 0.006;
+
+/// How many of the game's frames past the last one followed its picture is when the screen shows at `shows_at`: none until its next is due, then that one, and so on. `frames`:
+/// when its last ones showed, the newest first. A text is where the game last drew it until it draws it again: at 17 frames a second, a translation moved on evenly would leave
+/// it by a whole step before each. One that should have come by `now` and has not is late, and those after it with it. None past the last once frames stop coming.
+fn frames_ahead(frames: &[f64], now: f64, shows_at: f64) -> u32 {
+    let mut long: Vec<f64> = frames.windows(2).map(|w| w[0] - w[1]).filter(|d| (0.004..0.1).contains(d)).collect();
+    let Some(last) = frames.first().filter(|_| long.len() >= 2) else { return 0 };
+    long.sort_by(f64::total_cmp);
+    let one = long[long.len() / 2];
+    if now - last > 2.5 * one + 0.03 {
+        return 0;
+    }
+    let next = (last + one).max(now - ARRIVES_S);
+    // (frames come a little early or late: one due within an eighth of its time is there)
+    ((shows_at - next) / one + 1.125).floor().clamp(0.0, (MOST_AHEAD_BY_FRAMES_S / one).floor()) as u32
+}
+
+/// Where the view is in the picture the screen shows at `shows_at`, from where it was in the game's last frames (the newest first): its last steps, gone on with. A step is told
+/// from frame to frame, not by the time between them: what a game turns by from one to the next is even, when they show is not (measured: 17, 33 and 50 ms for the same step).
+fn pose_by_frames(poses: &[(f64, Pose)], now: f64, shows_at: f64) -> Option<Pose> {
+    let last = poses.first()?.1;
+    let times: Vec<f64> = poses.iter().map(|p| p.0).collect();
+    let back = (poses.len() - 1).min(STEPS_TIMED);
+    let ahead = frames_ahead(&times, now, shows_at);
+    if ahead == 0 || back == 0 {
+        return Some(last);
+    }
+    let then = poses[back].1;
+    Some(last.ahead([(last.yaw - then.yaw) / back as f32, (last.pitch - then.pitch) / back as f32], ahead as f32))
+}
+
 /// Converts a WGC frame's `SystemRelativeTime` and its QPC arrival timestamp into a coherent frame
 /// display timestamp on the QPC clock, plus real capture age (milliseconds).
 fn frame_show_time(sys_time: f64, arrival_qpc: f64) -> (f64, f32) {
@@ -1769,6 +1625,7 @@ fn frame_show_time(sys_time: f64, arrival_qpc: f64) -> (f64, f32) {
 /// calibrate sensitivity/latency/FOV, and runs round-robin per-line NCC (`NCC_BUDGET_PER_FRAME`) so even 40-line
 /// boards stay fast (~6-9 ms/frame) without stalling.
 fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
+    system::follower_first();
     let Some(gpu) = Gpu::new().map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok() else { return }; // i18n: not shown (a log's line)
     let mut grab: Option<Grab> = None;
     let mut follower: Option<DeskFollower> = None;
@@ -1777,6 +1634,7 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     let mut prev_show_t: Option<f64> = None;
     let mut generation: Option<u64> = None;
     let mut paused_since: Option<Instant> = None;
+    let mut moved_before = false;
     while !stop.load(Ordering::Relaxed) {
         let (window, paused, pid, camera, targets, look, fusion, flight, epoch) = {
             let s = shared.locked();
@@ -1812,7 +1670,7 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         }
         paused_since = None;
         if grab.as_ref().is_none_or(|g| g.window != hwnd) {
-            grab = Some(&gpu).filter(|_| super::desktop::is_vrchat_window(HWND(hwnd as *mut _), pid)).and_then(|g| Grab::new(HWND(hwnd as *mut _), g).map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok()); // i18n: not shown (a log's line)
+            grab = system::vrchat_window(hwnd, pid).and_then(|window| Grab::new(window, &gpu).map_err(|e| log_warn!("desk translate follow: {e}", e = e)).ok()); // i18n: not shown (a log's line)
             follower = None;
             prev_show_t = None;
             if grab.is_none() {
@@ -1833,10 +1691,12 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             prev_show_t = None;
             continue;
         }
-        let quiet = !camera && !fusion.locked().is_active(timing::seconds());
+        // The mouse tells the turn between frames; without it (the camera's picture, a Mac), the frames alone do, and all of them count.
+        let alone = camera || !MOUSE_TELLS;
+        let quiet = !alone && !fusion.locked().is_active(timing::seconds());
         let (min_interval, sleep_ms) = follow_cadence(quiet, !targets.1.is_empty(), camera);
         if !g.fresh || g.time - last_t < min_interval {
-            std::thread::sleep(Duration::from_millis(sleep_ms));
+            g.rest(Duration::from_millis(sleep_ms));
             continue;
         }
         last_t = g.time;
@@ -1849,7 +1709,9 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         };
         if follower.as_ref().is_none_or(|f| f.view.size() != client) {
             // A new view: its turns start again from straight ahead, none of the last one's kept.
-            follower = Some(DeskFollower::new(client, SMALL as f32));
+            let mut new = DeskFollower::new(client, SMALL as f32);
+            new.walks = !MOUSE_TELLS;
+            follower = Some(new);
             prev_show_t = None;
             let mut s = shared.locked();
             s.poses.clear();
@@ -1866,7 +1728,7 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             }
         }
         // Seed optical LK with mouse-predicted rotation when tracking the main desktop view.
-        let prior = if !camera {
+        let prior = if !alone {
             prev_show_t.and_then(|pt| fusion.locked().prior_delta_for_optical(pt, t_show))
         } else {
             None
@@ -1874,7 +1736,7 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         let (step, opt_delta, opt_lens) = f.step_view(&small, t_show, prior);
 
         // Feed optical delta into MouseViewFusion (calibration + slow drift correction + non-mouse rotation).
-        let (opt_update, auth_pose, auth_lens, fast_turn, dpc_now, lag_ms_now, fov_now) = if !camera {
+        let (opt_update, auth_pose, auth_lens, fast_turn, dpc_now, lag_ms_now, fov_now) = if !alone {
             let t_now = timing::seconds();
             let guard = shared.locked();
             if guard.view_generation != epoch {
@@ -1893,14 +1755,36 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             (u, pose, lens, fast, fu.deg_per_count_x(), (fu.game_latency_s() * 1000.0) as f32, fu.fov_v_deg())
         } else {
             let (_, p) = f.view.now().unwrap_or((t_show, Pose::default()));
-            let fast = step.moved_px > 36.0;
+            // (a Mac's window: at the speed at which Windows' stops looking for each line; one looked for in a turn costs the frames after it)
+            let rate = f.view.rate();
+            let fast = step.moved_px > 36.0 || (!camera && rate[0].hypot(rate[1]) > 0.45);
             (Default::default(), p, opt_lens, fast, 0.0, 0.0, opt_lens.fov_v.to_degrees())
         };
         prev_show_t = Some(t_show);
 
+        // The view's turn is what moves the translations, and is known: they go with it now, and each line where it is found once that is known too.
+        let shows = !targets.1.is_empty();
+        if !MOUSE_TELLS {
+            let mut s = shared.locked();
+            if s.view_generation != epoch {
+                continue;
+            }
+            let rate = f.view.rate();
+            let last = s.seen.as_ref().map(|(v, _)| v.clone());
+            let (lines, ncc_ran, walked) = last.map_or((Vec::new(), 0, false), |v| (v.lines.clone(), v.ncc_ran, v.walked));
+            s.seen = Some((Arc::new(ViewNow { t: t_show, pose: auth_pose, rate, opt_delta, lens: Some(auth_lens), step, lines, ncc_ran, ncc_hit: 0, walked }), Instant::now()));
+            s.poses.push_back((t_show, auth_pose));
+            drop(s);
+            let moves = step.moved_px > MOVES_PX || rate[0].hypot(rate[1]) > TURNS_RAD_S;
+            if (moves || moved_before) && shows {
+                system::wake();
+            }
+            moved_before = moves;
+        }
+
         // A line's picture is taken only from the look its targets were placed from (a newer look's scene comes within a turn of the host's).
         let look = look.filter(|l| l.no == targets.0 && l.gray.w == client[0] && l.gray.h == client[1]);
-        let budget = if camera { None } else { Some(NCC_BUDGET_PER_FRAME) };
+        let budget = if camera { None } else { Some(if MOUSE_TELLS { NCC_BUDGET_PER_FRAME } else { NCC_BUDGET_PER_FRAME / 2 }) };
         let now = f.track_lines(step, opt_delta, auth_pose, auth_lens, t_show, fast_turn, budget, prior.is_some(), look.as_ref(), &targets.1, &mut |parts| g.read_many(parts));
         let took = began.elapsed();
         let step_ms = took.as_secs_f32() * 1000.0;
@@ -1933,7 +1817,9 @@ fn follow_run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         s.opt_capture_ms = capture_ms;
         s.opt_track_ms = step_ms;
         s.optical_pose = f.view.now().map_or(Pose::default(), |(_, pose)| pose);
-        s.poses.push_back((now.t, now.pose));
+        if MOUSE_TELLS {
+            s.poses.push_back((now.t, now.pose));
+        }
         while s.poses.front().is_some_and(|(t, _)| now.t - t > 4.0) {
             s.poses.pop_front();
         }
@@ -2149,7 +2035,7 @@ fn set_state(shared: &Mutex<Shared>, state: TranslateState) {
 /// from the mouse+optical fused tracker (main window) or optical follower (camera panel).
 fn view_for_look(shared: &Mutex<Shared>, t_show: f64, client: [u32; 2], camera: bool) -> (Option<Pose>, Option<f32>, Option<f32>) {
     let s = shared.locked();
-    if !camera {
+    if !camera && MOUSE_TELLS {
         let fu = s.fusion.locked();
         let t_now = timing::seconds();
         let pose = fu.pose_at_frame(t_show, t_now);
@@ -2203,6 +2089,8 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     };
     // One picture, places exact: a line read again is where it is read, and found by its text after a fast turn.
     core.tracker.snap = true;
+    // (the frames alone tell where whoever walks is: a line is read from nearer or further off than when it was first painted)
+    core.sized_as_read = !MOUSE_TELLS;
     // Turned away from, a line is kept a minute: turning back finds it where it was, translated, with no new look.
     core.tracker.away_s = Some(AWAY_S);
     {
@@ -2313,10 +2201,11 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
             }
         }
         vr_translate::take_logs(&mut core);
-        let Some((hwnd, client, offset)) = window.filter(|_| gpu.is_some()) else {
+        let readable = gpu.is_some() && system::readable();
+        let Some((hwnd, client, offset)) = window.filter(|_| readable) else {
             set_state(
                 shared,
-                if gpu.is_none() { TranslateState::Problem { key: orbiters_i18n::mark("VRChat's window cannot be read here.").into(), detail: None } } else { TranslateState::NoVrchat },
+                if !readable { TranslateState::Problem { key: orbiters_i18n::mark("VRChat's window cannot be read here.").into(), detail: None } } else { TranslateState::NoVrchat },
             );
             grab = None;
             std::thread::sleep(Duration::from_millis(60));
@@ -2352,7 +2241,7 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
         paused_since = None;
         if grab.as_ref().is_none_or(|g| g.window != hwnd) {
             // Still VRChat's: a closed window's handle may be another program's now (verify-r15).
-            grab = gpu.as_ref().filter(|_| super::desktop::is_vrchat_window(HWND(hwnd as *mut _), pid)).and_then(|g| Grab::new(HWND(hwnd as *mut _), g).map_err(|e| log_warn!("desk translate: {e}", e = e)).ok()); // i18n: not shown (a log's line)
+            grab = gpu.as_ref().and_then(|g| Grab::new(system::vrchat_window(hwnd, pid)?, g).map_err(|e| log_warn!("desk translate: {e}", e = e)).ok()); // i18n: not shown (a log's line)
             reset_motion(&mut motion, shared);
             if grab.is_none() {
                 set_state(shared, TranslateState::Problem { key: orbiters_i18n::mark("VRChat's window cannot be read here.").into(), detail: None });
@@ -2537,52 +2426,6 @@ fn run(shared: &Mutex<Shared>, stop: &AtomicBool) {
     core.save_cache(true);
 }
 
-/// The screen's clock: the performance counter, in seconds (Windows Graphics Capture's frames are stamped on it), and when what is given to Windows now shows.
-pub(crate) mod timing {
-    use windows::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
-    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-
-    fn frequency() -> f64 {
-        let mut f = 0i64;
-        // SAFETY: a plain query into a local.
-        let _ = unsafe { QueryPerformanceFrequency(&mut f) };
-        f.max(1) as f64
-    }
-
-    /// Now, seconds of the performance counter.
-    pub(crate) fn seconds() -> f64 {
-        let mut c = 0i64;
-        // SAFETY: a plain query into a local.
-        let _ = unsafe { QueryPerformanceCounter(&mut c) };
-        c as f64 / frequency()
-    }
-
-    /// The next refresh of the screen far enough from now for a window moved now to be in it (Windows composes the desktop at each), seconds of the counter;
-    /// 8 ms from now when Windows does not say.
-    pub(crate) fn shows_at() -> f64 {
-        let now = seconds();
-        let mut info = DWM_TIMING_INFO { cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
-        // SAFETY: the structure is ours, of its size; no window is named (the whole desktop's timing).
-        let known = unsafe { DwmGetCompositionTimingInfo(windows::Win32::Foundation::HWND::default(), &mut info) }.is_ok();
-        if !known || info.qpcRefreshPeriod == 0 {
-            return now + 0.008;
-        }
-        let f = frequency();
-        let (vblank, period) = (info.qpcVBlank as f64 / f, info.qpcRefreshPeriod as f64 / f);
-        if !(0.002..0.1).contains(&period) {
-            return now + 0.008;
-        }
-        next_refresh(now, vblank, period)
-    }
-
-    /// The first refresh (every `period` from the one at `vblank`) after the next 2 ms from `now`: moved within them (the rest of
-    /// this turn), a window shows at that one.
-    pub(crate) fn next_refresh(now: f64, vblank: f64, period: f64) -> f64 {
-        let k = ((now + 0.002 - vblank) / period).ceil().max(0.0);
-        vblank + k * period
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2706,6 +2549,53 @@ mod tests {
         assert!(m.moving());
         m.sample(Some(signature(client, &scene(80))));
         assert!(!m.moving() && m.needs_look(), "still again: a look at once");
+    }
+
+    /// A translation moved a frame of the game's at a time is where the game's text is at whichever of the screen's frames shows it: at 17, 30 and 60 frames a second, on
+    /// a screen of 60 and one of 120, for a view that turns evenly. Moved on evenly instead (what the camera's picture has on Windows), it leaves it by most of a step.
+    #[test]
+    fn a_translation_moves_with_the_games_own_frames() {
+        for fps in [17.0, 30.0, 60.0_f64] {
+            for screen in [60.0, 120.0_f64] {
+                let one = 1.0 / fps;
+                let (mut wrong, mut even, mut all) = (0, 0.0_f64, 0);
+                for turn in 0..400 {
+                    // The screen shows this at `shows_at`; asked a little over one of its frames before, the last frame followed is the last that came by then.
+                    let shows_at = 1.0 + f64::from(turn) / screen;
+                    let now = shows_at - 1.2 / screen;
+                    let last = ((now - 0.005) / one).floor();
+                    let frames: Vec<f64> = (0..8).map(|k| (last - f64::from(k)) * one).collect();
+                    let on_screen = (shows_at / one + 1e-6).floor();
+                    let at = last + f64::from(frames_ahead(&frames, now, shows_at));
+                    wrong += i32::from((at - on_screen).abs() > 0.01);
+                    even = even.max((shows_at / one - on_screen).abs());
+                    all += 1;
+                }
+                // (a frame due within an eighth of its time counts as there)
+                assert!(f64::from(wrong) <= 0.13 * f64::from(all), "{fps} on {screen}: {wrong} of {all} elsewhere");
+                assert!(even > if fps < 50.0 { 0.4 } else { -1.0 }, "{fps} on {screen}: {even}");
+            }
+        }
+        let frames: Vec<f64> = (0..8).map(|k| 10.0 - f64::from(k) / 30.0).collect();
+        // One that is late takes the next with it: the screen shows it at most, not the one after.
+        assert_eq!(frames_ahead(&frames, 10.045, 10.067), 1);
+        // Frames that stopped coming (the game stands still, or hangs): nothing moves on.
+        assert_eq!(frames_ahead(&frames, 10.18, 10.2), 0);
+        assert_eq!(frames_ahead(&[10.0], 10.0, 10.02), 0);
+        assert_eq!(frames_ahead(&[], 10.0, 10.02), 0);
+        // An even turn whose frames show unevenly: the next step is as large as the last ones, whatever the time between them.
+        let mut t = 10.0;
+        let poses: Vec<(f64, Pose)> = [0.017, 0.050, 0.017, 0.033, 0.050, 0.033]
+            .iter()
+            .enumerate()
+            .map(|(k, dt)| {
+                t -= dt;
+                (t, Pose { yaw: -0.02 * k as f32, pitch: 0.0 })
+            })
+            .collect();
+        let (now, shows_at) = (poses[0].0 + 0.01, poses[0].0 + 0.035);
+        let at = pose_by_frames(&poses, now, shows_at).unwrap();
+        assert!((at.yaw - 0.02).abs() < 1e-5, "{at:?}");
     }
 
     /// The patches of an in-memory BGRA picture, as [`Grab::signature`] reads them from the capture.
@@ -2850,7 +2740,8 @@ mod tests {
             step: Default::default(),
             ncc_ran: 0,
             ncc_hit: 0,
-            lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, score: 0.9 }).collect(),
+            walked: false,
+            lines: lines.iter().map(|(track, dir, seen_at)| LineNow { track: *track, dir: *dir, seen_at: *seen_at, in_view: true, clipped: false, missed: 1, score: 0.9, wide: 0.0 }).collect(),
         }
     }
 
@@ -3067,6 +2958,7 @@ mod tests {
 
     /// Follow mouse turns off: no listener and no registration even with VRChat in front, and a mouse packet still queued moves
     /// nothing and teaches nothing. On again, the listener comes back; off again, its registration goes.
+    #[cfg(windows)]
     #[test]
     fn follow_mouse_turns_off_registers_nothing_and_no_packet_moves_the_view() {
         use super::super::desk_mouse::{record_relative_packet, registered, RAW_REGISTRATION};
@@ -3578,7 +3470,8 @@ mod tests {
                 step: Default::default(),
                 ncc_ran: 0,
                 ncc_hit: 0,
-                lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, score: 0.0 }],
+                walked: false,
+                lines: vec![LineNow { track: 13, dir: labels.shown[0].dir, seen_at: None, in_view: true, clipped: false, missed: 1, score: 0.0, wide: 0.0 }],
             };
             let c = labels.animate_fused(0.016, false, false, true, Some((pose, lens, Some(&missed))), Some(&look_view), Some(Pos2::ZERO), size);
             assert_eq!(c.shown, 1, "frame {k}: cover must survive without NCC hits");
@@ -3590,6 +3483,157 @@ mod tests {
             labels.animate_fused(0.016, false, false, false, Some((Pose::default(), lens, None)), Some(&look_view), Some(Pos2::ZERO), size);
         }
         assert!(labels.shown.is_empty(), "removed cleanly after fresh reading dropped it");
+    }
+
+    /// By lines (a Mac: the frames alone tell the view): a translation goes where its own line was found, at once; looked for and not found it goes away, and is back
+    /// where the line is found again; a new one shows only once the frames have shown its line, except where some of the line is out of the picture and it cannot be looked for.
+    #[test]
+    fn by_lines_a_translation_is_where_its_line_was_found_or_nowhere() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let still = Pose::default();
+        let look_view = lens.view(still);
+        let frame = |labels: &mut Labels<Canvas>, t: f64, at: Pos2, seen: Option<f64>, clipped: bool| {
+            let mut v = seen_at(size, t, still, [0.0; 2], &[(21, lens.direction(&still.rows(), [at.x, at.y]), seen)]);
+            (v.ncc_ran, v.lines[0].clipped) = (1, clipped);
+            labels.animate_fused(0.033, false, false, false, Some((still, lens, Some(&v))), Some(&look_view), Some(Pos2::ZERO), size).shown
+        };
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let new = || {
+            let mut labels: Labels<Canvas> = Labels { by_lines: true, ..Labels::default() };
+            labels.place(&[quad_over(21, rect, size)], &look_view);
+            labels.confirm_read(&[21]);
+            labels
+        };
+        let mut labels = new();
+        // Read, but whoever walks is elsewhere by now: nothing is drawn at the old place.
+        for k in 0..20 {
+            assert_eq!(frame(&mut labels, 1.0 + k as f64 * 0.033, rect.center(), None, false), 0, "not found yet, frame {k}");
+        }
+        // Found 60 pixels to the right: there from the first frame of its fading in.
+        let there = rect.center() + egui::vec2(60.0, 0.0);
+        for k in 0..12 {
+            let t = 2.0 + k as f64 * 0.033;
+            assert_eq!(frame(&mut labels, t, there, Some(t), false), u32::from(k >= 2), "frame {k}");
+            assert!((middle(&labels, 21).unwrap() - there).length() < 1.5, "at its line, frame {k}");
+        }
+        // Not found: gone within a third of a second, and a look that only reads it again does not bring it back at the old place.
+        let mut shown = 0;
+        for k in 1..=30 {
+            shown += frame(&mut labels, 2.363 + k as f64 * 0.033, there, Some(2.363), false);
+        }
+        assert!(shown <= 11, "gone once it is not found: {shown} frames");
+        labels.confirm_read(&[21]);
+        assert_eq!(frame(&mut labels, 3.5, there, Some(2.363), false), 0);
+        assert_eq!(frame(&mut labels, 3.6, rect.center(), Some(3.6), false), 1, "found again: back");
+        assert!((middle(&labels, 21).unwrap() - rect.center()).length() < 1.5);
+        // Found much further off, and again and again: it is not left where it was, but there soon.
+        let off = rect.center() - egui::vec2(340.0, 0.0);
+        for k in 1..=12 {
+            let t = 3.6 + k as f64 * 0.033;
+            frame(&mut labels, t, off, Some(t), false);
+        }
+        assert!((middle(&labels, 21).unwrap() - off).length() < 1.5, "at {:?}, its line at {off:?}", middle(&labels, 21));
+        // Partly out of the picture it cannot be looked for: shown where the view's turn has it once it is read.
+        let mut labels = new();
+        let shown: u32 = (0..5).map(|k| frame(&mut labels, 1.0 + k as f64 * 0.033, rect.center(), None, true)).sum();
+        assert_eq!(shown, 3, "after its fading in");
+        // (a turn alone carries it for as long as it lasts)
+        let turned = Pose { yaw: 0.1, pitch: 0.0 };
+        for k in 0..60 {
+            let mut v = seen_at(size, 1.2 + k as f64 * 0.033, turned, [0.0; 2], &[(21, lens.direction(&still.rows(), [rect.center().x, rect.center().y]), None)]);
+            (v.ncc_ran, v.lines[0].clipped) = (1, true);
+            assert_eq!(labels.animate_fused(0.033, false, false, false, Some((turned, lens, Some(&v))), Some(&look_view), Some(Pos2::ZERO), size).shown, 1, "turned, frame {k}");
+        }
+        labels.confirm_read(&[21]);
+        // Then whoever plays walked on, so that it is no longer there, and the looks read other words where the picture cuts its line: gone within a second and a half, not left
+        // over the edge for as long as the lines of other looks are.
+        let walked = Pose { yaw: 0.1, pitch: 0.0 };
+        let mut last = 0;
+        for k in 0..60 {
+            let mut v = seen_at(size, 3.2 + k as f64 * 0.033, walked, [0.0; 2], &[(21, lens.direction(&still.rows(), [rect.center().x, rect.center().y]), None)]);
+            (v.ncc_ran, v.lines[0].clipped, v.walked) = (1, true, true);
+            if labels.animate_fused(0.033, false, false, false, Some((walked, lens, Some(&v))), Some(&look_view), Some(Pos2::ZERO), size).shown > 0 {
+                last = k;
+            }
+        }
+        assert!((20..46).contains(&last), "last shown at frame {last}");
+    }
+
+    /// By lines: other lines looked for and this one not (its picture cannot be cut from its look, or it is not its turn) says nothing of it: it stays where the turn has it. Two
+    /// signs were without their translation for the two seconds of a turn that had slowed for a moment. Not once whoever plays walked: the turn alone is wrong then.
+    #[test]
+    fn by_lines_a_line_not_looked_for_is_not_lost() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let still = Pose::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let dir = lens.direction(&still.rows(), [rect.center().x, rect.center().y]);
+        let mut labels: Labels<Canvas> = Labels { by_lines: true, ..Labels::default() };
+        labels.place(&[quad_over(21, rect, size)], &lens.view(still));
+        labels.confirm_read(&[21]);
+        let frame = |labels: &mut Labels<Canvas>, t: f64, seen: f64, walked: bool| {
+            let mut v = seen_at(size, t, still, [0.0; 2], &[(21, dir, Some(seen))]);
+            (v.ncc_ran, v.lines[0].missed, v.walked) = (3, 0, walked);
+            labels.animate_fused(0.033, false, false, false, Some((still, lens, Some(&v))), None, Some(Pos2::ZERO), size).shown
+        };
+        for k in 0..10 {
+            frame(&mut labels, 1.0 + k as f64 * 0.033, 1.0 + k as f64 * 0.033, false);
+        }
+        for k in 0..60 {
+            assert_eq!(frame(&mut labels, 1.33 + k as f64 * 0.033, 1.3, false), 1, "never looked for, frame {k}");
+        }
+        let shown: u32 = (0..30).map(|k| frame(&mut labels, 3.4 + k as f64 * 0.033, 1.3, true)).sum();
+        assert!(shown <= 8, "walked: gone after {shown} frames");
+    }
+
+    /// By lines, a newer look read a line elsewhere than the frames have it by now (whoever plays walked on): its picture is cut from that look where that look read it, and its
+    /// translation stays where the frames have it.
+    #[test]
+    fn by_lines_a_newer_look_tells_where_it_read_a_line_and_moves_no_translation() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let still = Pose::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let mut labels: Labels<Canvas> = Labels { by_lines: true, ..Labels::default() };
+        labels.place(&[quad_over(21, rect, size)], &lens.view(still));
+        labels.confirm_read(&[21]);
+        let now = pos2(700.0, 360.0);
+        let frame = |labels: &mut Labels<Canvas>, t: f64| {
+            let v = seen_at(size, t, still, [0.0; 2], &[(21, lens.direction(&still.rows(), [now.x, now.y]), Some(t))]);
+            labels.animate_fused(0.033, false, false, false, Some((still, lens, Some(&v))), None, Some(Pos2::ZERO), size);
+            middle(labels, 21).unwrap()
+        };
+        for k in 0..12 {
+            frame(&mut labels, 1.0 + k as f64 * 0.033);
+        }
+        let read = rect.translate(egui::vec2(30.0, 10.0));
+        labels.place(&[quad_over(21, read, size)], &lens.view(still));
+        let at = lens.project(&still.rows(), labels.targets()[0].dir).unwrap();
+        assert!((pos2(at[0], at[1]) - read.center()).length() < 1.5, "looked for as read at {at:?}, not {:?}", read.center());
+        assert!((frame(&mut labels, 1.4) - now).length() < 1.5);
+    }
+
+    /// By lines, whoever plays walks up to a sign: its translation grows with it, about its line, and all of the picture shows.
+    #[test]
+    fn by_lines_a_translation_grows_with_its_line() {
+        let size = [1280u32, 720];
+        let lens = Lens::new(size, FOV_DEFAULT_DEG);
+        let still = Pose::default();
+        let rect = Rect::from_min_size(pos2(540.0, 340.0), egui::vec2(200.0, 40.0));
+        let mut labels: Labels<Canvas> = Labels { by_lines: true, ..Labels::default() };
+        labels.place(&[quad_over(21, rect, size)], &lens.view(still));
+        labels.confirm_read(&[21]);
+        let px = labels.shown[0].px;
+        for (k, by) in [1.0f32, 1.0, 1.0, 1.25, 0.9].into_iter().enumerate() {
+            let t = 1.0 + k as f64 * 0.033;
+            let mut v = seen_at(size, t, still, [0.0; 2], &[(21, lens.direction(&still.rows(), [640.0, 360.0]), Some(t))]);
+            v.lines[0].wide = px[0] as f32 * by;
+            labels.animate_fused(0.033, false, false, false, Some((still, lens, Some(&v))), None, Some(Pos2::ZERO), size);
+            let (x, y, _, _, w, h, _) = labels.shown[0].window.at.unwrap();
+            assert!((w as f32 - px[0] as f32 * by).abs() < 2.0 && (h as f32 - px[1] as f32 * by).abs() < 2.0, "{by} times: {w} x {h} of {px:?}");
+            assert!((x as f32 + w as f32 / 2.0 - 640.0).abs() < 1.5 && (y as f32 + h as f32 / 2.0 - 360.0).abs() < 1.5, "about its line");
+        }
     }
 
     /// Confirmed per-line NCC shift (e.g. walking WASD parallax) blends the anchor smoothly without jumping.
@@ -3771,9 +3815,11 @@ mod tests {
     /// (the watcher) and ours. Covers are therefore never hidden here for a menu: one sliding while a menu owns the cursor is seen, not hidden. The
     /// watcher is stood in for as the desktop's loop starts it: Esc and R read as its `Keys` reads them, a menu counted open from its key until 0.8 s
     /// after the key that closed it, and the gate told a menu is up meanwhile (`ORBITERS_LIVE_NO_WATCHER=1`: never told, the listener alone guards).
+    #[cfg(windows)]
     #[test]
     #[ignore = "drives the real VRChat window: see its comment"]
     fn live_host_over_vrchat() {
+        use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
         assert!(orbiters_home::sandbox().is_some(), "ORBITERS_SETUP_SANDBOX must be set: nothing of the person's is touched");
         let pid: u32 = std::env::var("ORBITERS_LIVE_PID").expect("ORBITERS_LIVE_PID").parse().unwrap();

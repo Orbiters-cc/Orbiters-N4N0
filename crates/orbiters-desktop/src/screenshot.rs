@@ -3495,6 +3495,31 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1222: the apps that start with VRChat, on a Mac.
     mac_b1222::append(&mut scenarios);
 
+    // Translation on a Mac's desktop: off, macOS not letting the app see the game, the models on their way, a download that failed, and translating. Sample figures.
+    #[cfg(target_os = "macos")]
+    if let Some(base) = scenarios.iter().find(|s| s.name == "settings-translate-stopped").map(|s| s.snapshot.clone()) {
+        use crate::state::{TranslateState as T, TranslateStatus};
+        let failed = T::Problem { key: "The text reader could not be downloaded.".into(), detail: Some("The connection was closed before the file was whole.".into()) };
+        for (name, state) in [
+            ("settings-translate-mac-off", None),
+            ("settings-translate-mac-not-allowed", Some(T::Problem { key: "VRChat's window cannot be read here.".into(), detail: None })),
+            ("settings-translate-mac-no-game", Some(T::NoVrchat)),
+            ("settings-translate-mac-downloading", Some(T::Downloading { done: 12_000_000, total: 39_000_000 })),
+            ("settings-translate-mac-failed", Some(failed)),
+            ("settings-translate-mac-on", Some(T::Looking)),
+        ] {
+            let mut snapshot = base.clone();
+            snapshot.steamvr.running = false;
+            snapshot.settings.translate.turn(state.is_some());
+            snapshot.translate.set(TranslateStatus { shown: 5, lines: 7, look_ms: matches!(state, Some(T::Looking)).then_some(430), state: state.unwrap_or_default(), ..Default::default() });
+            if name.ends_with("not-allowed") {
+                snapshot.launcher.desktop_game = Some(42);
+                snapshot.orbit.set(crate::state::OrbitStatus { needs: Some(crate::state::OrbitNeeds::ScreenRecording), ..Default::default() });
+            }
+            scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+        }
+    }
+
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
         // Its own volume as Windows' mixer has it (Enzo, 2026-11-16: the card sets the app playing only).

@@ -145,11 +145,11 @@ pub const SPEECH_LOADED_MB: f32 = 700.0;
 pub fn translation_switch(snap: &Snapshot) -> String {
     let t = &snap.settings.translate;
     let facts = crate::translate_words::TranslateFacts {
-        enabled: t.enabled,
+        enabled: t.on_here(),
         provider: t.provider,
         target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
         keep_english: t.keep_english,
-        agreed: t.orbiters_agreed,
+        agreed: if orbiters_core::here::HERE.eye_picture { t.orbiters_agreed } else { t.orbiters_agreed_window },
         show: t.show,
         camera: t.camera,
         status: (*snap.translate).clone(),
@@ -159,7 +159,7 @@ pub fn translation_switch(snap: &Snapshot) -> String {
     // The memory line, a sentence of its own (some of its texts end with their full stop, some do not).
     let ended = if line.ends_with(['.', '。']) { line.clone() } else { format!("{line}.") };
     let held = facts.status.model.as_ref().map(|m| m.held);
-    if t.enabled {
+    if t.on_here() {
         // Turned on again while the last reader finishes: it goes first, one model in memory at a time.
         if facts.status.ending {
             return tr(mark("Starting once the last reader has finished and let its model go: one model in memory at a time.")).to_string();
@@ -384,7 +384,7 @@ mod tests {
         snap.n4n0.voice.recognizer_loaded = true;
         let notes = |snap: &Snapshot| rows(snap).into_iter().map(|r| r.note).collect::<Vec<_>>();
         assert_eq!(notes(&snap), [Some("speech model in memory (it is let go after five idle minutes)".to_string()), None, None, None], "translation off");
-        snap.settings.translate.enabled = true;
+        snap.settings.translate.turn(true);
         snap.settings.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
         assert_eq!(notes(&snap)[1..], [Some("live translation: its model is in memory".to_string()), Some("live translation on".into()), None]);
         // Batch 1230: the model read in parts, its process about 520 MB, named from the reader's own word.
@@ -443,7 +443,7 @@ mod tests {
         assert!(speech_switch(&snap).starts_with("Downloading the speech models: 42 %"));
         assert_eq!(rows(&snap)[0].note.as_deref(), Some(SPEECH_DOWNLOADING));
         // Translation: in memory, Off asked while the model is still in memory or loading (stopping), going back, gone.
-        snap.settings.translate.enabled = true;
+        snap.settings.translate.turn(true);
         snap.settings.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
         *snap.n4n0.resources = vec![row("overlay", 2300.0)];
         let model = |held| Some(TranslateModel { role: "overlay".into(), before_mb: Some(100.0), held });
@@ -456,7 +456,7 @@ mod tests {
         // On again while the last reader finishes: it waits for it.
         snap.translate.set(TranslateStatus { ending: true, model: model(ModelHeld::InMemory), ..Default::default() });
         assert!(translation_switch(&snap).starts_with("Starting once the last reader has finished"));
-        snap.settings.translate.enabled = false;
+        snap.settings.translate.turn(false);
         for (held, ending) in [(ModelHeld::Loading, false), (ModelHeld::InMemory, false), (ModelHeld::Released, true)] {
             snap.translate.set(TranslateStatus { ending, model: model(held), ..Default::default() });
             assert!(translation_switch(&snap).starts_with("Stopping: the reader finishes"), "{held:?} {ending}");

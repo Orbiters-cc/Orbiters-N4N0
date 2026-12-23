@@ -42,7 +42,20 @@ fn private_mb() -> f64 {
     c.private as f64 / 1048576.0
 }
 
-#[cfg(not(windows))]
+/// The memory macOS counts for this process (Activity Monitor's "Memory").
+#[cfg(target_os = "macos")]
+fn private_mb() -> f64 {
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavour: i32, into: *mut u64) -> i32;
+    }
+    // `rusage_info_v4` of <sys/resource.h>: a UUID, then 64-bit counts; the tenth is the footprint.
+    let mut said = [0u64; 64];
+    // SAFETY: this process's own counts, into more room than the structure takes.
+    unsafe { proc_pid_rusage(std::process::id() as i32, 4, said.as_mut_ptr()) };
+    said[9] as f64 / 1048576.0
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn private_mb() -> f64 {
     0.0
 }

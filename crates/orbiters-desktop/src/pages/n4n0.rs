@@ -199,7 +199,11 @@ pub fn usage_cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: 
         if orbiters_core::here::HERE.reads() {
             let about = crate::footprint_view::translation_switch(snap);
             widgets::field(ui, tr("Translation"), Some(&about), 48.0, |ui| {
-                apply |= widgets::toggle(ui, "footprint-translation", &mut draft.translate.enabled);
+                let mut on = draft.translate.on_here();
+                if widgets::toggle(ui, "footprint-translation", &mut on) {
+                    draft.translate.turn(on);
+                    apply = true;
+                }
             });
             widgets::separator(ui);
         }

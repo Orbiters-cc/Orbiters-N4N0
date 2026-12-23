@@ -10,7 +10,7 @@ It opens a bundle of its own around the engine's `wsd`, has game.c show a full-s
 menus stretched by the render percent), and turns the app's own loop over it (`orbiters-desktop --orbit-lab desk`) with a keyboard made up here. It covers the screen for about a
 minute: it starts only while nobody has used this Mac for two minutes (--force: anyway), and ends when somebody does. Screen Recording is needed of the program it is started from.
 """
-import _thread, argparse, ctypes, glob, json, math, os, pathlib, plistlib, queue, re, shutil, signal, subprocess, sys, tempfile, threading, time
+import _thread, argparse, ctypes, glob, json, math, os, pathlib, plistlib, queue, re, shutil, signal, struct, subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -127,7 +127,7 @@ class Check:
     def __init__(self, a):
         self.a, self.failed, self.notes = a, [], {}
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="orbo."))
-        self.wsd_pid, self.game, self.desk = None, None, None
+        self.wsd_pid, self.game, self.desk, self.camera_man = None, None, None, None
         self.app = None
         self.mouse = Mouse()
 
@@ -176,6 +176,8 @@ class Check:
         self.size = (int(size.group(1)), int(size.group(2)))
         self.note("the game draws", f"{self.size[0]} x {self.size[1]}")
         subprocess.run([self.a.app, "--orbit-lab", "frames", str(TESTDATA), str(frames), str(self.size[0]), str(self.size[1])], check=True, stdout=subprocess.DEVNULL)
+        if self.a.only == "translate":
+            subprocess.run([self.a.app, "--orbit-lab", "camera-signs", str(frames), str(self.size[0]), str(self.size[1])], check=True)
         self.game.say("ready")
         # If another window has focus, leave it alone. We cannot yet verify a click target.
         there = self.ok("the game's window has the keyboard, full screen", bool(self.game.wait(lambda l: l == "focus 1", 10)) and bool(self.wait_log("relative mouse on", 5)), self.tail())
@@ -196,7 +198,12 @@ class Check:
         return False
 
     def start_desk(self):
-        self.desk = Lines([self.a.app, "--orbit-lab", "desk", str(self.wsd_pid)] + ([str(self.host)] if self.free else []), stderr=open(self.tmp / "desk.err", "a"))
+        # A home of its own, with VRChat's settings as the lab's room is seen (its view 60 degrees high): never the person's.
+        account = self.tmp / "account"
+        prefix = account / "Home/Library/Application Support/cc.orbiters.obelisk-cli/Prefixes/steam-438100-windows-linux/prefix"
+        prefix.mkdir(parents=True, exist_ok=True)
+        (prefix / "user.reg").write_text('WINE REGISTRY Version 2\n\n[Software\\\\VRChat\\\\VRChat] 1700000000\n"FIELD_OF_VIEW_h2031753091"=hex(4):' + ",".join(f"{b:02x}" for b in struct.pack("<d", 60.0)) + "\n")
+        self.desk = Lines([self.a.app, "--orbit-lab", "desk", str(self.wsd_pid)] + ([str(self.host)] if self.free else []), stderr=open(self.tmp / "desk.err", "a"), env={**os.environ, "ORBITERS_SETUP_SANDBOX": str(account)})
 
     # ---- what the overlay does
     def doing(self, good, seconds=3.0, since=None):
@@ -325,6 +332,13 @@ class Check:
         return self.doing(lambda d: d["open"] == "Wheel" and len(d["shown"]) >= 5, 4, since)
 
     def run(self):
+        if self.a.only == "translate":
+            # (before the game: over a full-screen window macOS takes long to begin a picture of the whole screen)
+            wide = int(self.mouse.cg.CGDisplayPixelsWide(self.mouse.cg.CGMainDisplayID())) & ~1
+            high = int(self.mouse.cg.CGDisplayPixelsHigh(self.mouse.cg.CGMainDisplayID())) & ~1
+            self.camera_man = Lines([self.a.app, "--orbit-lab", "film", str(wide), str(high)], stderr=open(self.tmp / "film.err", "a"))
+            if not self.ok("the screen can be filmed", bool(self.camera_man.wait(lambda l: l == "ready", 25)), (self.tmp / "film.err").read_text()[-300:]):
+                return
         if not self.start_game():
             return
         self.start_desk()
@@ -332,6 +346,10 @@ class Check:
             self.doing(lambda d: not d["looking"] and not d["shown"], 6)
             time.sleep(1.8)
             self.hands()
+            self.tell("quit")
+            return
+        if self.a.only == "translate":
+            self.translate()
             self.tell("quit")
             return
         rests, _ = self.doing(lambda d: not d["looking"] and not d["shown"], 6)
@@ -401,6 +419,167 @@ class Check:
         self.ok("the game ended: nothing shows, and the overlay is alive", gone is not None and self.desk.p.poll() is None, str(seen))
         self.note("processor with no game, % of a core", round(self.cpu(5), 2))
         self.tell("quit")
+
+    # ---- translation over a room that turns
+    def said_of_translation(self, since=0):
+        return [(at, json.loads(line)["said"]) for at, line in self.desk.lines[since:] if '"said":"translate ' in line]
+
+    def translate(self):
+        """The room of lab_translate.rs with signs in several languages, its camera turning and walking at each of the game's paces, filmed as a person sees it, then measured."""
+        out = pathlib.Path(self.a.films or sys.exit("--films FOLDER"))
+        out.mkdir(parents=True, exist_ok=True)
+        frames = self.tmp / "frames"
+        subprocess.run([self.a.app, "--orbit-lab", "signs", str(frames)], check=True)
+        (frames / "size.txt").write_text(f"{self.size[0]} {self.size[1]}\n")
+        for name in ("wall.png", "signs.txt"):
+            shutil.copy2(frames / name, out / name)
+        films = []
+        clock = lambda: time.clock_gettime(time.CLOCK_UPTIME_RAW)
+        for fps in [int(v) for v in self.a.fps.split(",")]:
+            self.tell("translate off")
+            self.game.say("text off")
+            self.game.say(f"scene {fps} still")
+            time.sleep(1.5)
+            here = out / f"{fps}fps"
+            here.mkdir(exist_ok=True)
+            film, marks = self.tmp / f"{fps}.film", []
+            moves = self.a.moves.split(",")
+            camera, heard = self.camera_man, len(self.camera_man.lines)
+            camera.say(f"to {film}")
+            if not self.ok(f"{fps} fps: the screen is filmed", bool(camera.wait(lambda l: l == "filming", 8, heard)), str(camera.lines)):
+                return
+            began = clock()
+            self.answer("cpu", "cpu_percent")
+            # The signs' own words, with translation off.
+            self.game.say("text on"); time.sleep(1.0)
+            marks.append(("own", clock(), clock() + 0.8)); time.sleep(1.0)
+            self.note(f"{fps} fps, translation off: processor, % of a core", round(self.answer("cpu", "cpu_percent") or -1, 1))
+            self.game.say("text off"); time.sleep(0.5)
+            # On, with nothing to read yet; then the words come.
+            since, turned = len(self.desk.lines), time.time()
+            self.tell("translate on")
+            time.sleep(4.0)
+            words = time.time()
+            at = clock()
+            self.game.say("text on")
+            # (the five signs a translator changes, the far one out of the view; a busy Mac takes its time to load the models)
+            while clock() - at < 45 and not any(int(what.split(" shown ")[1].split()[0]) >= 6 for _, what in self.said_of_translation(since)):
+                time.sleep(0.1)
+            time.sleep(0.7)
+            marks.append(("appear", at, clock()))
+            self.answer("cpu", "cpu_percent")
+            marks.append(("translated", clock(), clock() + 1.4)); time.sleep(1.5)
+            time.sleep(1.5)
+            self.note(f"{fps} fps, on, at rest: processor, % of a core", round(self.answer("cpu", "cpu_percent") or -1, 1))
+            self.answer("translate record", "record")
+            for move in moves:
+                self.answer("cpu", "cpu_percent")
+                self.game.say(f"scene {fps} {move}")
+                # (whole rounds of game.c's movement, which goes on to the end of the one it is in)
+                at = clock(); time.sleep({"slow": 5.0, "walk": 8.0}.get(move, 4.8) - 0.3)
+                marks.append((move, at, clock()))
+                self.note(f"{fps} fps, {move}: processor, % of a core", round(self.answer("cpu", "cpu_percent") or -1, 1))
+                self.game.say(f"scene {fps} still"); time.sleep(3.3)
+                if move == "walk":
+                    marks.append(("stopped", marks[-1][2], clock()))
+            marks.append(("after", clock(), clock() + 0.9)); time.sleep(1.0)
+            self.note(f"{fps} fps: memory of the overlay's process, MB", self.memory())
+            self.tell("translate off")
+            at = clock(); time.sleep(1.5)
+            marks.append(("off", at + 0.7, clock()))
+            for at, what in self.said_of_translation(since):
+                print(f"      {at - turned:7.2f}  {what}")
+            camera.say("stop")
+            camera.wait(lambda l: l.startswith("filmed"), 20, heard)
+            print("     ", [l for _, l in camera.lines[heard:]])
+            (here / "marks.txt").write_text("".join(f"{n} {a:.4f} {b:.4f}\n" for n, a, b in marks))
+            films.append((film, here))
+            shutil.copy2(frames / "poses.txt", here / "poses.txt")
+        self.translations_hidden(out)
+        self.camera_translated(out)
+        logs = self.answer("logs", "logs")
+        if logs and os.path.isdir(logs):
+            shutil.copytree(logs, out / "logs", dirs_exist_ok=True)
+        self.tell("quit"); self.game.say("quit"); self.camera_man.end()
+        for film, here in films:
+            print(here.name)
+            got = subprocess.run([str(REPO / "target/debug/examples/translate_film"), str(film), str(frames), str(here)], capture_output=True, text=True)
+            (here / "numbers.jsonl").write_text(got.stdout + got.stderr)
+            print(got.stdout + got.stderr[-2000:], flush=True)
+            if not self.a.keep:
+                film.unlink()
+
+    def memory(self):
+        out = subprocess.run(["footprint", "-p", str(self.desk.p.pid)], capture_output=True, text=True).stdout
+        m = re.search(r"Footprint: ([\d.]+ \w+)", out)
+        return m.group(1) if m else out[-200:]
+
+    def translations_hidden(self, out):
+        """Gone while a menu of VRChat's and ours is up, and while another app is in front; back at once after."""
+        def shown(want, seconds, since):
+            began = time.time()
+            while time.time() - began < seconds:
+                said = [int(what.split(" shown ")[1].split()[0]) for _, what in self.said_of_translation(since)]
+                if said and want(said[-1]):
+                    return round(time.time() - began, 2)
+                time.sleep(0.05)
+        since = len(self.desk.lines)
+        self.game.say("scene 30 still")
+        self.game.say("text on")
+        self.tell("translate on")
+        if not self.ok("translations show before the menu", shown(lambda n: n >= 4, 45, since) is not None, str(self.said_of_translation(since)[-3:])):
+            return
+        since = len(self.desk.lines)
+        self.game.say("show qm"); time.sleep(0.15); self.tap("esc")
+        self.ok("VRChat's menu and ours up: no translation shows", shown(lambda n: n == 0, 4, since) is not None, str(self.said_of_translation(since)[-3:]))
+        self.seen_as(out / "menu-up.png")
+        since = len(self.desk.lines)
+        self.game.say("scene 30 still")
+        self.doing(lambda d: d["open"] is None and not d["shown"], 5)
+        took = shown(lambda n: n >= 4, 20, since)
+        self.ok("the menu gone: the translations are back", took is not None, str(self.said_of_translation(since)[-3:]))
+        self.note("from the menu's end to the translations back, seconds", took)
+        since, heard = len(self.desk.lines), len(self.game.lines)
+        subprocess.run(["open", "-a", "Finder"])
+        self.game.wait(lambda l: l == "deactivated", 4, heard)
+        self.ok("another app in front: no translation shows", shown(lambda n: n == 0, 4, since) is not None, str(self.said_of_translation(since)[-3:]))
+        since = len(self.desk.lines)
+        subprocess.run(["open", str(self.app)])
+        self.ok("the game in front again: they are back", shown(lambda n: n >= 4, 20, since) is not None, str(self.said_of_translation(since)[-3:]))
+        self.tell("translate off")
+        time.sleep(1.0)
+
+    def camera_translated(self, out):
+        """VRChat's camera panel with its Translate tile on, Translation itself off: what its picture shows is translated on it, and nothing beside it."""
+        since, at = len(self.desk.lines), time.time()
+        self.game.say("show camera")
+        self.tell("camera open")
+        self.tell("translate camera on")
+        shown = lambda: [int(what.split(" shown ")[1].split()[0]) for _, what in self.said_of_translation(since)]
+        while time.time() - at < 45 and max(shown() or [0]) < 2:
+            time.sleep(0.1)
+        self.ok("the camera's picture is translated on it, and only there", 2 <= max(shown() or [0]) <= 4, str(self.said_of_translation(since)[-3:]))
+        self.note("from the tile to the first translation on the camera's picture, seconds", round(time.time() - at, 1))
+        time.sleep(1.5)
+        self.seen_as(out / "camera-translated.png")
+        since = len(self.desk.lines)
+        self.game.say("show none")
+        self.tell("camera closed")
+        time.sleep(2.0)
+        self.ok("the camera closed: its translations are gone", (shown() or [0])[-1] == 0, str(self.said_of_translation(since)[-3:]))
+        self.tell("translate camera off")
+
+    def seen_as(self, picture):
+        """The whole screen as a person sees it now, from a film of half a second."""
+        camera, film = self.camera_man, self.tmp / "still.film"
+        heard = len(camera.lines)
+        camera.say(f"to {film}")
+        camera.wait(lambda l: l == "filming", 8, heard)
+        time.sleep(0.5)
+        camera.say("stop")
+        camera.wait(lambda l: l.startswith("filmed"), 20, heard)
+        subprocess.run([str(REPO / "target/debug/examples/translate_film"), "still", str(film), str(picture)])
+        film.unlink(missing_ok=True)
 
     def camera(self, base):
         """VRChat's camera, where the engine gives its stream: the column beside its panel, and the ring's sixth cell."""
@@ -1381,7 +1560,7 @@ class Check:
             if p:
                 p.say("quit")
         time.sleep(0.6)
-        for p in (self.desk, self.game):
+        for p in (self.desk, self.game, self.camera_man):
             if p:
                 p.end()
         if self.wsd_pid:
@@ -1408,14 +1587,25 @@ def main():
     p.add_argument("--keep", action="store_true")
     p.add_argument("--pictures", help="a folder for pictures of the parts as they lie")
     p.add_argument("--no-channel", action="store_true", help="as if the engine's word of the pointer were not there")
+    p.add_argument("--films", help="with --only translate: a folder for the films' pictures and numbers")
+    p.add_argument("--fps", default="17,30,60", help="with --only translate: the game's frames a second, one film each")
+    p.add_argument("--moves", default="slow,turn,fast,walk,nod", help="with --only translate: how the camera moves (game.c)")
     p.add_argument("--wsd")
     p.add_argument("--headers", default=os.path.expanduser("~/.orbiters-forks/src/voile-lkd/wsd"))
     p.add_argument("--app", default=str(REPO / "target/debug/orbiters-desktop"))
-    p.add_argument("--only", choices=["hands", "camera", "quick", "capture"], help="capture: only a 3D capture (a copy of --session's) opened in the overlay, turned, brought closer and closed. quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
+    p.add_argument("--only", choices=["hands", "camera", "quick", "capture", "translate"], help="capture: only a 3D capture (a copy of --session's) opened in the overlay, turned, brought closer and closed. translate: translations over a room that turns, filmed (needs --films, ORBITERS_TRANSLATE_MODELS and ORBITERS_ONNXRUNTIME). quick: the Quick Menu and keyboard handoff. camera: only the camera tools and the pictures cell. hands: only what a person's trackpad and held button do to the lists of the pages (every list a trackpad scrolls; about 2 min)")
     p.add_argument("--session", help="the 3D capture --only capture copies and opens: a folder of Orbiters/Sessions")
     a = p.parse_args()
     if a.only == "capture" and not (a.session and os.path.isdir(a.session)):
         sys.exit("--only capture needs --session FOLDER, a 3D capture")
+    # The check builds nothing: an app older than its sources would be filmed as if it were them (2026-12-22: three films of a fix that was not in them).
+    app = pathlib.Path(a.app)
+    if a.app == p.get_default("app"):
+        if not app.is_file():
+            sys.exit(f"{app} is not there: cargo build -p orbiters-desktop")
+        newest = max((f for c in ("orbiters-desktop", "orbiters-translate", "orbiters-core") for f in (REPO / "crates" / c / "src").rglob("*.rs")), key=lambda f: f.stat().st_mtime)
+        if newest.stat().st_mtime > app.stat().st_mtime:
+            sys.exit(f"the app was built before {newest.relative_to(REPO)} changed: cargo build -p orbiters-desktop")
     if not a.force and idle() < a.idle:
         sys.exit(f"somebody used this Mac {idle():.0f} s ago: not started (--force)")
     if locked():

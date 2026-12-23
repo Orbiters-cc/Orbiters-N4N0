@@ -5,9 +5,13 @@
 //! Nothing here hooks or injects input: `RIDEV_INPUTSINK` receives a passive copy of raw relative
 //! mouse counts on a dedicated message-only window (`HWND_MESSAGE`) while VRChat has focus, so
 //! VRChat's own mouse input is never delayed or intercepted.
+//!
+//! On a Mac no mouse is listened to (it would need a permission of its own; the frames tell the view's turn): VRChat's settings are read from the engine's
+//! registry, and the rest is as here.
 
 use orbiters_core::locks::*;
 use orbiters_translate::mouse_view::{CalibrationState, GateState, MouseViewFusion, VrchatInputConfig};
+#[cfg(windows)]
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,20 +19,29 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering}
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows::core::{w, PCWSTR, PWSTR};
+#[cfg(windows)]
 use windows::Win32::Foundation::{CloseHandle, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::System::Registry::{RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
+#[cfg(windows)]
 use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, SetEvent, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_LOWEST};
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LMENU, VK_RMENU};
+#[cfg(windows)]
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEMOUSE,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClipCursor, GetCursorInfo, GetForegroundWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterClassW,
     TranslateMessage, CURSORINFO, CURSOR_SHOWING, HWND_MESSAGE, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_INPUT, WM_QUIT, WNDCLASSW,
 };
 
+#[cfg(windows)]
 use super::desk_translate::timing;
 
 // --------------------------------------------------------------------------------------------- cursor capture gate
@@ -36,10 +49,12 @@ use super::desk_translate::timing;
 /// Maximum clip-rect dimension (pixels) that counts as Unity's `CursorLockMode.Locked` capture.
 /// Desktop VRChat clips to an empty rectangle at its client centre (measured live, batch 1211: `[1281, 715, 1281, 715]`
 /// for a client at (1, 31) of 2560 x 1369); a 1 x 1 one is accepted too, and 8 px tolerates DPI rounding.
+#[cfg(any(windows, test))]
 const LOCK_CLIP_MAX_PX: i32 = 8;
 
 /// Pure check of whether a `GetClipCursor` rectangle represents a locked cursor inside VRChat's
 /// client rectangle `[origin_x, origin_y, width, height]` in screen pixels.
+#[cfg(any(windows, test))]
 pub(crate) fn is_clip_locked(clip: [i32; 4], client_screen: [i32; 4]) -> bool {
     let cw = clip[2] - clip[0];
     let ch = clip[3] - clip[1];
@@ -60,15 +75,19 @@ pub(crate) fn is_clip_locked(clip: [i32; 4], client_screen: [i32; 4]) -> bool {
 /// Maximum age of the host loop's menu observation before the mouse gate closes fail-safe. The host turns every 33 ms when idle, which Windows' default
 /// 15.6 ms timer makes up to 47 ms, plus the turn's own work: 65 ms (the first version) dropped the first packets of a turn now and then. A menu opened
 /// by its key or freeing the cursor closes the gate at once on the listener's own thread; this guards only a host that stopped turning.
+#[cfg(any(windows, test))]
 const HOST_GATE_TTL: Duration = Duration::from_millis(150);
 /// How long an observed chatbox opening key (`Y`) holds the gate closed if the cursor never unlocks.
+#[cfg(any(windows, test))]
 const CHAT_KEY_HOLD: Duration = Duration::from_millis(1500);
 
 /// `GetAsyncKeyState` consumes the process-wide low "pressed since last call" bit.
 /// Any Esc (bit 0) or R (bit 1) edge observed on the raw-input thread is latched here so
 /// `desktop::Keys::pressed()` never misses a short tap.
+#[cfg(any(windows, test))]
 static MENU_EDGES: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(any(windows, test))]
 pub(super) fn take_menu_edge(index: usize) -> bool {
     let mask = 1u32 << index;
     MENU_EDGES.fetch_and(!mask, Ordering::Relaxed) & mask != 0
@@ -103,14 +122,18 @@ impl GateContext {
     /// Listens to the mouse only while `want` (VRChat in front, its view translated); the listener registers or drops its registration at once.
     pub(crate) fn want_input(&self, want: bool) {
         if self.want_input.swap(want, Ordering::Relaxed) != want {
-            let rearm = self.rearm.load(Ordering::Relaxed);
-            if rearm != 0 {
-                // SAFETY: the listener's live auto-reset event (cleared before it is closed).
-                let _ = unsafe { SetEvent(HANDLE(rearm as *mut _)) };
+            #[cfg(windows)]
+            {
+                let rearm = self.rearm.load(Ordering::Relaxed);
+                if rearm != 0 {
+                    // SAFETY: the listener's live auto-reset event (cleared before it is closed).
+                    let _ = unsafe { SetEvent(HANDLE(rearm as *mut _)) };
+                }
             }
         }
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn wants_input(&self) -> bool {
         self.want_input.load(Ordering::Relaxed)
     }
@@ -135,6 +158,7 @@ impl GateContext {
     /// Combines live Windows probe results with the host's cached menu state, applying staleness
     /// expiry and opening-key vetoes so ambiguous menu transitions always fall back to optical.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(any(windows, test))]
     pub(crate) fn gate_at(
         &self,
         now: Instant,
@@ -173,6 +197,7 @@ impl GateContext {
 
     /// Probes the complete live [`GateState`] from Windows (`GetForegroundWindow`, `GetCursorInfo`,
     /// `GetClipCursor`, `GetAsyncKeyState`) combined with the overlay's known menu state.
+    #[cfg(windows)]
     pub(crate) fn probe(&self) -> GateState {
         let target = self.vrchat_hwnd.load(Ordering::Relaxed);
         let client_screen = *self.client_rect.locked();
@@ -199,6 +224,7 @@ impl GateContext {
 
 /// Plain Win32 read-only queries for foreground window, hidden cursor, clipped lock box, and Alt.
 /// Skips cursor and key queries when another application is in front.
+#[cfg(windows)]
 fn probe_windows_gate(target_hwnd: isize, client_screen: [i32; 4]) -> (bool, bool, bool, bool) {
     if target_hwnd == 0 {
         return (false, false, false, false);
@@ -250,6 +276,7 @@ impl MouseCounters {
     }
 }
 
+#[cfg(windows)]
 struct RawSink {
     fusion: Arc<Mutex<MouseViewFusion>>,
     gate: Arc<GateContext>,
@@ -257,6 +284,7 @@ struct RawSink {
     wake_handle: isize,
 }
 
+#[cfg(windows)]
 thread_local! {
     static RAW_SINK: RefCell<Option<Arc<RawSink>>> = const { RefCell::new(None) };
 }
@@ -264,6 +292,7 @@ thread_local! {
 /// Processes one relative mouse packet against `fusion` and `counters`.
 /// Returns `true` ONLY when the packet was accepted AND at least one cover is currently visible,
 /// so off-screen anchors never wake the shared menu loop.
+#[cfg(any(windows, test))]
 pub(crate) fn record_relative_packet(
     fusion: &Mutex<MouseViewFusion>,
     gate_ctx: &GateContext,
@@ -294,6 +323,7 @@ pub(crate) fn record_relative_packet(
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn raw_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_INPUT {
         let mut size = std::mem::size_of::<RAWINPUT>() as u32;
@@ -339,6 +369,7 @@ unsafe extern "system" fn raw_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
 }
 
 /// Passive Windows Raw Input mouse listener (`RIDEV_INPUTSINK`) + wake event for idle-vs-display-rate pacing.
+#[cfg(windows)]
 pub(crate) struct RawMouse {
     stop: isize,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -348,6 +379,7 @@ pub(crate) struct RawMouse {
     gate: Arc<GateContext>,
 }
 
+#[cfg(windows)]
 impl RawMouse {
     pub(crate) fn start(fusion: Arc<Mutex<MouseViewFusion>>, gate: Arc<GateContext>, counters: Arc<MouseCounters>) -> Option<Self> {
         Self::start_with_hook(fusion, gate, counters, None)
@@ -498,6 +530,7 @@ impl RawMouse {
     }
 }
 
+#[cfg(windows)]
 impl Drop for RawMouse {
     fn drop(&mut self) {
         if self.stop != 0 {
@@ -534,8 +567,20 @@ impl Drop for RawMouse {
     }
 }
 
+/// No mouse is listened to on a Mac: never made.
+#[cfg(not(windows))]
+pub(crate) enum RawMouse {}
+
+#[cfg(not(windows))]
+impl RawMouse {
+    pub(crate) fn start(_: Arc<Mutex<MouseViewFusion>>, _: Arc<GateContext>, _: Arc<MouseCounters>) -> Option<Self> {
+        None
+    }
+}
+
 /// Computes a bounded wait duration (seconds) until the next predicted display refresh,
 /// preventing compositor stalls or bad timing values from holding the menu loop.
+#[cfg(any(windows, test))]
 pub(crate) fn bounded_refresh_delay_s(now: f64, shows_at: f64) -> f64 {
     let delta = shows_at - now;
     if delta.is_finite() {
@@ -547,10 +592,12 @@ pub(crate) fn bounded_refresh_delay_s(now: f64, shows_at: f64) -> f64 {
 
 /// The longest [`wait_display_refresh`] lets the system hold the menu loop for, in milliseconds: one 60 Hz refresh and a
 /// millisecond of the timer's own slack.
+#[cfg(any(windows, test))]
 pub(crate) const REFRESH_WAIT_MAX_MS: u32 = 17;
 
 /// What [`wait_display_refresh`] asks of the system: the timer's due time (100 ns units, negative: relative) and how long
 /// the wait for it may last at most, whatever the compositor said its next refresh is.
+#[cfg(any(windows, test))]
 pub(crate) fn refresh_wait_plan(now: f64, shows_at: f64) -> (i64, u32) {
     let delay = bounded_refresh_delay_s(now, shows_at);
     (-(delay * 10_000_000.0).round() as i64, REFRESH_WAIT_MAX_MS)
@@ -558,6 +605,7 @@ pub(crate) fn refresh_wait_plan(now: f64, shows_at: f64) -> (i64, u32) {
 
 /// Waits up to one display refresh (bounded at 16 ms) using a high-resolution waitable timer so
 /// moving covers redraw smoothly without `DwmFlush` ever blocking unrelated menu work.
+#[cfg(windows)]
 pub(crate) fn wait_display_refresh() {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::Win32::Foundation::WAIT_FAILED;
@@ -666,6 +714,7 @@ pub(crate) fn parse_vrchat_prefs(values: &[RawPref]) -> VrchatInputConfig {
 
 /// Reads VRChat's desktop mouse sensitivity, invert-Y, and FOV from `HKCU\Software\VRChat\VRChat`
 /// (strictly read-only).
+#[cfg(windows)]
 pub(crate) fn read_vrchat_input_config() -> VrchatInputConfig {
     let mut key = HKEY::default();
     // SAFETY: read-only open of VRChat's PlayerPrefs key.
@@ -703,6 +752,29 @@ pub(crate) fn read_vrchat_input_config() -> VrchatInputConfig {
     unsafe {
         let _ = RegCloseKey(key);
     }
+    parse_vrchat_prefs(&raw)
+}
+
+/// The same from the registry of VRChat's own Windows folder in the engine (strictly read-only; read again only once the engine wrote it).
+#[cfg(not(windows))]
+pub(crate) fn read_vrchat_input_config() -> VrchatInputConfig {
+    static READ: Mutex<Option<(std::time::SystemTime, VrchatInputConfig)>> = Mutex::new(None);
+    let file = orbiters_core::obelisk::vrchat_registry(&orbiters_core::obelisk::library(&orbiters_core::obelisk::home()));
+    let Ok(written) = std::fs::metadata(&file).and_then(|m| m.modified()) else { return VrchatInputConfig::default() };
+    let mut read = READ.locked();
+    if let Some((_, known)) = read.filter(|(at, _)| *at == written) {
+        return known;
+    }
+    let config = input_config_in(&std::fs::read(&file).unwrap_or_default());
+    *read = Some((written, config));
+    config
+}
+
+/// VRChat's desktop settings in the engine's registry file (Wine's `user.reg`).
+#[cfg(not(windows))]
+fn input_config_in(registry: &[u8]) -> VrchatInputConfig {
+    let values = orbiters_core::proton::Registry::read(registry, r"Software\VRChat\VRChat");
+    let raw: Vec<RawPref> = values.values().map(|(name, value)| RawPref { name: name.into(), kind: value.kind, bytes: value.bytes.clone() }).collect();
     parse_vrchat_prefs(&raw)
 }
 
@@ -967,6 +1039,7 @@ fn format_rec(rec: &FlightRec, out: &mut String) {
 
 fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
     // SAFETY: lower writer priority so game and overlay come first.
+    #[cfg(windows)]
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
     }
@@ -1025,14 +1098,14 @@ fn flight_loop(dir: PathBuf, rx: Receiver<FlightRec>) {
 }
 
 /// Raw input is registered process-wide: tests that look at the registration take turns.
-#[cfg(test)]
+#[cfg(all(windows, test))]
 pub(crate) static RAW_REGISTRATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Tests: what the last refused registration said (a failure says why).
-#[cfg(test)]
+#[cfg(all(windows, test))]
 pub(crate) static REGISTER_FAILED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// This process's raw mouse registrations: the target window and the flags.
-#[cfg(test)]
+#[cfg(all(windows, test))]
 pub(crate) fn registered() -> Vec<(usize, u32)> {
     let mut n = 0;
     let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
@@ -1069,6 +1142,7 @@ mod tests {
         }
         assert_eq!(refresh_wait_plan(10.0, 10.007).0, -70_000);
         // And the real wait returns (its timer set and waited on).
+        #[cfg(windows)]
         wait_display_refresh();
     }
 
@@ -1243,6 +1317,7 @@ mod tests {
         assert!(total_bytes <= FLIGHT_BUDGET_BYTES, "total bytes {total_bytes} exceeded budget");
     }
 
+    #[cfg(windows)]
     #[test]
     fn review_raw_registration_is_removed_across_three_translation_sessions() {
         // The mouse's raw-input registration is one for the whole process (Windows keeps one per class): any other test's
@@ -1324,6 +1399,21 @@ mod tests {
         assert!(started.is_ok(), "the listener's thread never reached its hook");
         assert!(registered().is_empty(), "delayed startup left mouse registered");
         assert!(weak.upgrade().is_none(), "delayed startup leaked fusion Arc");
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn vrchats_settings_are_read_from_the_engines_registry() {
+        let bytes = |v: f64| v.to_le_bytes().map(|b| format!("{b:02x}")).join(",");
+        let file = format!(
+            "WINE REGISTRY Version 2\n\n[Software\\\\Other] 1\n\"FIELD_OF_VIEW_h1\"=hex(4):{}\n\n[Software\\\\VRChat\\\\VRChat] 1700000000\n\"FIELD_OF_VIEW_h2031753091\"=hex(4):{}\n\"VRC_MOUSE_SENSITIVITY_h864189870\"=hex(4):{}\n",
+            bytes(90.0),
+            bytes(72.0),
+            bytes(1.5)
+        );
+        let config = input_config_in(file.as_bytes());
+        assert_eq!((config.fov_v_deg, config.mouse_sensitivity), (Some(72.0), Some(1.5)));
+        assert_eq!(input_config_in(b""), VrchatInputConfig::default());
     }
 
     #[test]

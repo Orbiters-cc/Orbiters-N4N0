@@ -155,7 +155,8 @@ pub fn on_button(f: &TranslateFacts) -> OnButton {
             } else if k == mark("SteamVR does not show the headset's view.") {
                 problem(mark("No view to read"), tr("SteamVR shows no headset view: restart SteamVR, then turn it Off and On again.").to_string())
             } else if k == mark("VRChat's window cannot be read here.") {
-                problem(mark("No window to read"), tr("Windows does not let VRChat's window be captured here.").to_string())
+                let why = if cfg!(target_os = "macos") { tr("macOS gives no picture of VRChat's window: see Orbiters' Settings, Translation.") } else { tr("Windows does not let VRChat's window be captured here.") };
+                problem(mark("No window to read"), why.to_string())
             } else {
                 problem(mark("Stopped by a problem"), tr(k).to_string())
             }

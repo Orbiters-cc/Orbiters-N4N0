@@ -30,7 +30,7 @@ pub fn room(need: &size::Need, free: Option<size::Room>) -> Result<()> {
 }
 /// A peer must not be able to turn the next local scan into an export of
 /// arbitrary folders via a file: URI. Only already materialized packages qualify.
-fn audit(stage: &Path) -> Result<()> {
+pub(crate) fn audit(stage: &Path) -> Result<()> {
     let canonical = stage.canonicalize()?;
     let packages = stage.join("Packages");
     for e in fs::read_dir(&packages)? {
@@ -350,15 +350,33 @@ impl Service {
                 b.pairs.get_mut(&tag).unwrap().partial = None;
                 return Err(Reason::Invalid);
             }
-            // A Windows read handle cannot flush. Read-only partials already
-            // completed this step on the previous attempt.
-            if !path.metadata()?.permissions().readonly() {
-                fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
+            // On macOS File::sync_all asks the *whole drive* to flush its
+            // hardware cache. Queue each file with fsync, then issue the drive
+            // barrier once below, before publishing the durable intent.
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::fd::AsRawFd;
+                attributes(&path, e)?;
+                let file = fs::File::open(&path)?;
+                // SAFETY: the handle stays open throughout fsync.
+                if unsafe { libc::fsync(file.as_raw_fd()) } != 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
             }
-            attributes(&path, e)?;
+            #[cfg(not(target_os = "macos"))]
+            {
+                // A Windows read handle cannot flush. Read-only partials
+                // completed this step on the previous attempt.
+                if !path.metadata()?.permissions().readonly() {
+                    fs::OpenOptions::new().write(true).open(&path)?.sync_all()?;
+                }
+                attributes(&path, e)?;
+            }
         }
         audit(stage)?;
         sync_dir(stage)?;
+        #[cfg(target_os = "macos")]
+        fs::File::open(stage.join("ProjectSettings/ProjectVersion.txt"))?.sync_all()?;
         self.store.keep(card.revision, &entries)?;
         drop(entries);
         let used = b.pairs.values().flat_map(|p| p.backups.iter()).map(|v| v.bytes).sum();

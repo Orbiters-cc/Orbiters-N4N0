@@ -133,6 +133,12 @@ fn direct_project_lifecycle() {
     fs::write(original.join("Packages/manifest.json"), r#"{"dependencies":{"extra":"file:../../outside"}}"#).unwrap();
     fs::write(original.join("Packages/packages-lock.json"), r#"{"dependencies":{"extra":{"version":"file:../../outside","source":"local"}}}"#).unwrap();
     fs::write(original.join("Assets/large"), vec![19; 2 << 20]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(original.join("Assets/tool"), b"tool").unwrap();
+        fs::set_permissions(original.join("Assets/tool"), fs::Permissions::from_mode(0o555)).unwrap();
+    }
     let (a, b) = (Exchange::default(), Exchange::default());
     let board = MemoryBoard::new();
     let sender = start(&board, &root, 1, 2, Some(&a));
@@ -161,6 +167,11 @@ fn direct_project_lifecycle() {
     assert!(copy.join("Packages/extra/package.json").is_file());
     assert!(!copy.join("Library/cache").exists());
     assert_eq!(fs::read(copy.join("Assets/large")).unwrap(), vec![19; 2 << 20]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(copy.join("Assets/tool").metadata().unwrap().permissions().mode() & 0o777, 0o555);
+    }
     assert!(fs::read_to_string(copy.join("Packages/manifest.json")).unwrap().contains("file:extra"));
     assert!(fs::read_to_string(copy.join("Packages/packages-lock.json")).unwrap().contains("file:extra"));
     fail.store(false, Ordering::Release);
@@ -499,4 +510,14 @@ fn large_loopback() {
     eprintln!("follow {:?}, file bytes {delta}", start.elapsed());
     a.stop();
     b.stop();
+}
+
+#[test]
+fn a_received_reference_must_not_republish_a_local_folder() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("Sample");
+    fixture(&root);
+    fs::create_dir(dir.path().join("private")).unwrap();
+    fs::write(root.join("Packages/manifest.json"), br#"{"dependencies":{"bad":"file:../../private"}}"#).unwrap();
+    assert_eq!(transfer::audit(&root), Err(Reason::Package));
 }

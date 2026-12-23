@@ -167,7 +167,8 @@ impl Controller {
                 return;
             }
             if let Err(e) = self.ensure_worker() {
-                if self.quitting.load(Ordering::Relaxed) {
+                // The programs are refused a moment before the controller itself quits.
+                if self.quitting.load(Ordering::Relaxed) || crate::children::quitting() {
                     return;
                 }
                 let (say, wait) = self.worker_retry.locked().failed(Instant::now(), worker_retry::cause_of(&e));

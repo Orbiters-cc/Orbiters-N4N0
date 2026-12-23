@@ -1612,3 +1612,11 @@ pub async fn restore_shared(root: &Path, app: &Path, path: &Path, folder: crate:
 pub fn shared_place(path: &Path) -> bool {
     crate::disk::tree(path).is_ok()
 }
+
+/// Local filesystem metadata is neither project content nor an edit.
+pub fn device_metadata(name: &str) -> bool {
+    name.starts_with("._") || matches!(name.to_ascii_lowercase().as_str(),
+        ".ds_store" | "thumbs.db" | "ehthumbs.db" | "desktop.ini" |
+        ".spotlight-v100" | ".fseventsd" | ".trashes" | ".temporaryitems" |
+        ".documentrevisions-v100" | "$recycle.bin" | "system volume information")
+}

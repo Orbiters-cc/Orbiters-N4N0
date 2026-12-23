@@ -139,8 +139,12 @@ impl Scan<'_> {
         }
         let entries = self.out.roots[root].entries(rel).map_err(|e| anyhow::anyhow!("{}", tr!("{path} cannot be read: {error}", path = at.display(), error = e)))?;
         let start = self.out.items.len();
-        let nonempty = !entries.is_empty();
+        let mut nonempty = false;
         for e in entries {
+            if self.how.sharing.is_some() && crate::templates::device_metadata(&e.name.to_string_lossy()) {
+                continue;
+            }
+            nonempty = true;
             let (from, to) = (rel.join(&e.name), at.join(&e.name));
             let out = left_out(&e, depth, self.how.keep, project);
             if let Some(stop) = self.how.sharing {

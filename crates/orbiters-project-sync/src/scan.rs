@@ -128,7 +128,9 @@ pub fn validate<'a>(entries: impl Iterator<Item = &'a Entry>, dest: Option<&Path
             }
         }
         let depth = f.rel.split('/').count();
-        if templates::left_out(f.rel.rsplit('/').next().unwrap(), depth, e.dir, Default::default(), true) {
+        if templates::device_metadata(f.rel.rsplit('/').next().unwrap())
+            || templates::left_out(f.rel.rsplit('/').next().unwrap(), depth, e.dir, Default::default(), true)
+        {
             return Err(Reason::Invalid);
         }
         if e.dir {

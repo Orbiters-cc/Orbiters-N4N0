@@ -256,11 +256,16 @@ fn r06_one_refused_file_leaves_half() {
 fn r07_ds_store() {
     let mut t = two(|_| ());
     let copy = t.get();
-    fs::write(t.src.join("Assets/.DS_Store"), "finder a").unwrap();
+    let revision = t.n[0].b.local[&t.id].card.revision;
+    for name in [".DS_Store", "._index", "Thumbs.db", "Desktop.ini", ".Spotlight-V100"] {
+        fs::write(t.src.join("Assets").join(name), "finder a").unwrap();
+    }
     fs::write(copy.join("Assets/.DS_Store"), "finder b").unwrap();
     t.n[0].round().unwrap();
     t.n[1].round().unwrap();
     assert!(t.pair(1).conflict.is_none());
+    assert_eq!(revision, t.n[0].b.local[&t.id].card.revision);
+    assert_eq!(revision, t.n[1].b.local[&t.id].card.revision);
 }
 #[test]
 fn r08_removed_folder_holding_git() {

@@ -1,5 +1,5 @@
 //! Typeset a horizontal world translation on the observed baseline.
-use super::{text_colour, world_box_pixels, Colours, Painted, Painter, LETTERS_IN_BOX, MOST_PIXELS};
+use super::{text_colour, world_box_pixels, Colours, Painted, Painter, LETTERS_IN_BOX, MOST_PIXELS, SMALLEST};
 use crate::track::LetterBody;
 use std::sync::Arc;
 
@@ -139,7 +139,8 @@ impl Painter {
         if fits {
             return Some(full);
         }
-        let (mut lo, mut hi) = (1., nominal);
+        // (Smaller than that between its neighbours, it is not read any more: it goes on the line's own box instead.)
+        let (mut lo, mut hi) = ((SMALLEST * nominal).max(1.), nominal);
         let (fits, mut best) = candidate(lo);
         if !fits {
             return None;

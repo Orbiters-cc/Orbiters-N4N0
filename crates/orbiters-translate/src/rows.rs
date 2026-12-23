@@ -11,16 +11,17 @@ use crate::track::LetterBody;
 type Other = (f32, f32);
 
 /// What of `ends` (the top and bottom measured, down from the row's middle) is the row's own, given half its letters' height: halfway
-/// to the letters of the rows above and below. `None`: all of it.
+/// to the letters of the rows above and below, and never onto them (its own letters may have been measured too high). `None`: all of it.
 fn own_part(ends: [f32; 2], half: f32, others: impl Iterator<Item = Other>) -> Option<[f32; 2]> {
     let mut kept = ends;
     for (off, other) in others {
         // (Beside it, or the same row read twice.)
-        if off.abs() < half + 0.5 * other { continue; }
-        let edge = (0.5 * (half + off.abs() - other)).max(1.1 * half);
+        let least = half.min(other);
+        if off.abs() < 1.4 * least { continue; }
+        let edge = (0.5 * (half + off.abs() - other)).max(1.1 * half).min((off.abs() - other).max(1.1 * least));
         if off < 0.0 { kept[0] = kept[0].max(-edge) } else { kept[1] = kept[1].min(edge) }
     }
-    (kept != ends && kept[1] - kept[0] >= half).then_some(kept)
+    (kept != ends && kept[1] - kept[0] >= 0.8 * half).then_some(kept)
 }
 
 /// The letters' place in the row after its height went from the whole to the part from `a` to `b` of it.
@@ -65,8 +66,18 @@ pub(crate) fn next_to(row: &Placed, o: &Placed) -> bool {
     on_its_sign(row, o).is_some_and(|[along, down]| along.abs() < 0.5 * (row.width + o.width) && (0.4 * high..2.5 * high).contains(&down.abs()))
 }
 
+/// The rows of one look kept off each other and off `followed`, those known already. Twice: a row measured two rows high would push its
+/// neighbours off their own letters, so they are held against what is left of it.
+pub(crate) fn part(rows: &mut [(&mut Placed, &mut Option<LetterBody>)], followed: &[Placed]) {
+    let first: Vec<_> = {
+        let known: Vec<_> = rows.iter().map(|r| *r.0).chain(followed.iter().copied()).collect();
+        rows.iter().map(|r| { let mut p = *r.0; in_room(&mut p, &mut None, known.iter()); p }).chain(followed.iter().copied()).collect()
+    };
+    for (p, body) in rows { in_room(p, body, first.iter()); }
+}
+
 /// `row` kept off the other rows of its sign, as known in the room: one look finds this row, another the next.
-pub(crate) fn in_room<'a>(row: &mut Placed, body: &mut Option<LetterBody>, others: impl Iterator<Item = &'a Placed>) {
+fn in_room<'a>(row: &mut Placed, body: &mut Option<LetterBody>, others: impl Iterator<Item = &'a Placed>) {
     let half = |p: &Placed| 0.5 * p.height / RUN_HEIGHT;
     let near = others.filter_map(|o| on_its_sign(row, o).filter(|[along, _]| along.abs() < 0.5 * (row.width + o.width)).map(|[_, down]| (down, half(o))));
     let tall = row.height;
@@ -98,6 +109,23 @@ mod tests {
         assert!(body.is_some_and(|b| b.top < 0.25 && b.bottom > 0.9), "its letters are where they were: {body:?}");
         // A line alone, or beside another on the same row, keeps what was measured.
         assert_eq!(in_picture(row(6.0, 45.0), &rows[1], &rows[1..2], &mut body).corners, row(6.0, 45.0).corners);
+    }
+
+    #[test]
+    fn a_row_measured_two_rows_high_gives_its_neighbours_their_letters_back() {
+        // Three rows of 0.02 m letters 0.03 m apart, the middle one measured as high as two.
+        let row = |y: f32, height: f32| Placed { pose: moved_by([0.0, y, -2.5]), width: 0.4, height, measured: true, distance: 2.5 };
+        let mut rows = [row(0.03, 0.03), row(0.0, 0.065), row(-0.03, 0.03)];
+        let mut bodies = [None; 3];
+        part(&mut rows.iter_mut().zip(&mut bodies).collect::<Vec<_>>(), &[]);
+        for (i, r) in rows.iter().enumerate() {
+            let [top, bottom] = [r.centre()[1] + 0.5 * r.height, r.centre()[1] - 0.5 * r.height];
+            let letters = 0.03 * (1.0 - i as f32);
+            assert!(top >= letters + 0.0099 && bottom <= letters - 0.0099, "row {i} keeps its own letters: {top} {bottom}");
+            for other in [-0.03, 0.0, 0.03].into_iter().filter(|o| (o - letters).abs() > 0.01) {
+                assert!(bottom >= other + 0.0099 || top <= other - 0.0099, "row {i} leaves the letters at {other}: {top} {bottom}");
+            }
+        }
     }
 
     #[test]

@@ -653,8 +653,8 @@ impl Core {
         };
         if self.tracker.world_reads {
             // The rows known: those of this look, and those followed (a label must not cover the next row, whichever look found it).
-            let known: Vec<_> = sightings.iter().map(|s| s.placed).chain(self.tracker.tracks.iter().filter(|t| t.world_source).map(|t| t.placed)).collect();
-            for s in &mut sightings { crate::rows::in_room(&mut s.placed, &mut s.letter_body, known.iter()); }
+            let followed: Vec<_> = self.tracker.tracks.iter().filter(|t| t.world_source).map(|t| t.placed).collect();
+            crate::rows::part(&mut sightings.iter_mut().map(|s| (&mut s.placed, &mut s.letter_body)).collect::<Vec<_>>(), &followed);
         }
         if timings.crop_retry {
             let uncovered: Vec<_> = timings.verified_rows.iter().copied().chain(timings.focused_row).filter_map(|id| self.tracker.get(id)).collect();

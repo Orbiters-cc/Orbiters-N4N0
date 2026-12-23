@@ -128,6 +128,21 @@ fn r03_restored_backup() {
     *sv.published.locked() = t.n[0].b.clone();
     t.n[1].round().unwrap();
     assert_eq!(scene(&copy), "more work on B");
+    t.n[0].round().unwrap();
+    assert!(t.pair(0).restored);
+    assert_eq!(scene(&t.src), "hello");
+    let k = Key { device: peer(t.n[1].bg.id()), id: t.id.clone() };
+    let restored = t.n[0].b.clone();
+    t.n[0].ex.command(Command::TakeCurrent(k.clone()));
+    t.n[0].round().unwrap();
+    assert_eq!(scene(&t.src), "more work on B");
+    set(&t.src, "hello");
+    t.n[0].b = restored;
+    t.n[0].ex.command(Command::PublishRestored(k));
+    t.n[0].round().unwrap();
+    t.n[1].round().unwrap();
+    assert_eq!(scene(&copy), "hello");
+    assert_eq!(scene(&t.pair(1).backups.last().unwrap().path), "more work on B");
 }
 #[test]
 fn r05_ide_save_during_apply() {
@@ -158,6 +173,7 @@ fn r05_ide_save_during_apply() {
         item: None,
         common: None,
         stopped: false,
+        version: Default::default(),
     };
     let key = Key { id: card.id.clone(), device: "peer".into() };
     let folder = Folder { path: dest.clone(), identity: owned::id_of(&dest).unwrap(), card, cache: String::new(), count: 0, outside: false, registered: true };
@@ -615,4 +631,47 @@ fn r15_clock() {
     }
     t.n[1].round().unwrap();
     assert!(b.path.exists());
+}
+
+#[test]
+fn three_devices_each_meeting_order_and_long_offline_return() {
+    let meetings = [(0, 1), (0, 2), (1, 2)];
+    for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut t = tri();
+        t.only(0, 1);
+        set(&t.src, "first edit");
+        t.n[0].round().unwrap();
+        t.n[1].round().unwrap();
+        set(&t.path(1), "second edit");
+        t.n[1].round().unwrap();
+        for _ in 0..2 {
+            for index in order {
+                let (i, j) = meetings[index];
+                t.only(i, j);
+                for k in [i, j, i] {
+                    t.n[k].round().unwrap();
+                }
+            }
+        }
+        for i in 0..3 {
+            assert_eq!(scene(&t.path(i)), "second edit", "{order:?}");
+            assert!(t.n[i].b.pairs.values().all(|p| p.conflict.is_none()));
+        }
+    }
+}
+#[test]
+fn switching_branch_back_counts_as_an_edit() {
+    let mut t = two(|_| ());
+    let copy = t.get();
+    for i in 1..=64 {
+        set(&t.src, &i.to_string());
+        t.n[0].round().unwrap();
+    }
+    t.n[1].round().unwrap();
+    assert_eq!(scene(&copy), "64");
+    set(&t.src, "hello");
+    t.n[0].round().unwrap();
+    t.n[1].round().unwrap();
+    assert_eq!(scene(&copy), "hello");
+    assert_eq!(scene(&t.pair(1).backups.last().unwrap().path), "64");
 }

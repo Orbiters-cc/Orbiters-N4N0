@@ -129,6 +129,8 @@ impl Service {
                 let p = b.pairs.get(&key.tag()).cloned().unwrap_or_default();
                 let state = if let Some(e) = p.issue.or(c.error) {
                     State::Error(e)
+                } else if p.restored {
+                    State::RestoreChoice
                 } else if p.conflict.is_some() {
                     State::Conflict
                 } else if p.stopped || c.stopped {
@@ -204,6 +206,7 @@ impl Service {
                 item: None,
                 common: None,
                 stopped: false,
+                version: Default::default(),
             };
             if card.cover.len() > remaining_cover {
                 card.cover.clear()
@@ -222,8 +225,15 @@ impl Service {
                 outside: false,
                 registered: true,
             });
-            let unchanged =
-                folder.registered && folder.path == path && quiet.contains(&path) && !folder.outside && folder.card.error.is_none() && folder.count > 0;
+            let unchanged = folder.registered
+                && folder.path == path
+                && quiet.contains(&path)
+                && !folder.outside
+                && folder.card.error.is_none()
+                && folder.count > 0
+                && !folder.card.version.0.is_empty();
+            card.version = folder.card.version.clone();
+            card.revision = folder.card.revision;
             folder.registered = true;
             folder.path = path.clone();
 
@@ -244,6 +254,7 @@ impl Service {
             // The common case on a polling volume is an unchanged tree. A
             // single complete metadata walk confirms the previous stable scan.
             if !cache.is_empty()
+                && !folder.card.version.0.is_empty()
                 && folder.card.error.is_none()
                 && scan::closed(&path).is_ok()
                 && scan::verify(&path, &cache, &|| !self.active()).is_ok()
@@ -259,9 +270,17 @@ impl Service {
             let result = scan::read_named(&path, Some(&cache), &|| !self.active(), &mut card.item);
             match result {
                 Ok(set) => {
-                    if set != cache || folder.card.error.is_some() {
-                        folder.card = card;
-                        self.store.publish(&set, folder)?;
+                    if set != cache || folder.card.error.is_some() || folder.card.version.0.is_empty() {
+                        let mut next = folder.clone();
+                        next.card = card;
+                        if let Err(e) = self.store.publish(&set, &mut next) {
+                            folder.card.error = Some(e);
+                            continue;
+                        }
+                        if next.card.revision != folder.card.revision || next.card.version.0.is_empty() {
+                            next.card.version.edit(peer(self.bg.upgrade().ok_or(Reason::Offline)?.id()))?;
+                        }
+                        *folder = next;
                     } else {
                         card.count = folder.card.count;
                         card.revision = folder.card.revision;
@@ -299,7 +318,13 @@ impl Service {
         let queue = std::mem::take(&mut *self.commands.locked());
         for cmd in queue {
             let k = match &cmd {
-                Command::Get(k) | Command::Stop(k) | Command::Follow(k, _) | Command::KeepBoth(k) | Command::BringBack(k) => k,
+                Command::Get(k)
+                | Command::Stop(k)
+                | Command::Follow(k, _)
+                | Command::KeepBoth(k)
+                | Command::BringBack(k)
+                | Command::TakeCurrent(k)
+                | Command::PublishRestored(k) => k,
             };
             if !b.remote.get(&k.device).is_some_and(|v| v.iter().any(|c| c.id == k.id)) {
                 continue;
@@ -330,6 +355,22 @@ impl Service {
                         p.issue = None;
                     }
                 }
+                Command::TakeCurrent(_) | Command::PublishRestored(_) if p.restored => {
+                    let c = b.remote[&k.device].iter().find(|c| c.id == k.id).unwrap();
+                    if matches!(cmd, Command::TakeCurrent(_)) {
+                        p.take = Some(c.version.clone());
+                    } else if let Some(local) = b.local.get_mut(&k.id) {
+                        let mut version = c.version.clone();
+                        for (id, n) in &local.card.version.0 {
+                            version.0.insert(id.clone(), version.at(id).max(*n));
+                        }
+                        version.edit(peer(self.bg.upgrade().ok_or(Reason::Offline)?.id()))?;
+                        local.card.version = version;
+                    }
+                    p.restored = false;
+                    p.issue = None;
+                }
+                Command::TakeCurrent(_) | Command::PublishRestored(_) => (),
                 Command::BringBack(_) => {
                     let result = if b.pending.contains_key(&k.id) { Err(Reason::Recovery) } else { self.bring_back(b, k) };
                     if let Err(e) = result {
@@ -364,28 +405,34 @@ impl Service {
                 return Err(e);
             }
             let here = f.card.revision;
-            if pair.common.is_none() && c.common.is_none() && here != c.revision && !pair.requested {
+            pair.destination = Some(f.path.clone());
+            let current = &f.card.version;
+            let me = peer(self.bg.upgrade().ok_or(Reason::Offline)?.id());
+            let take = pair.take.as_ref() == Some(&c.version);
+            if !take && c.version.at(&me) > current.at(&me) {
+                // A peer has already seen a later edit *by this device*. A
+                // restored application database cannot safely issue that edit again.
+                pair.restored = true;
                 return Ok(());
             }
-            pair.destination = Some(f.path.clone());
-            if here == c.revision {
+            if pair.restored {
+                return Ok(());
+            }
+            if here == c.revision && current == &c.version {
                 pair.common = Some(here);
-                pair.issue = None;
+                pair.take = None;
                 pair.requested = false;
                 return Ok(());
             }
-            // A receipt can acknowledge a revision this device already knows.
-            // It can never authorize replacement of a newly edited local tree.
-            if let Some(ack) = c.common.filter(|h| self.store.known(*h)) {
-                if pair.common.is_none() || ack == here {
-                    pair.common = Some(ack)
-                }
-            }
-            if pair.common == Some(c.revision) {
-                pair.issue = None;
+            if !take && current != &c.version && current.includes(&c.version) {
                 return Ok(());
             }
-            let conflict = pair.common != Some(here);
+            let conflict = !take && (current == &c.version || !c.version.includes(current));
+            // This hash is a local verification baseline and page cache hint.
+            // Neither ordering nor permission depends on a peer's receipt hash.
+            if !conflict {
+                pair.common = Some(here);
+            }
             return self.receive(ex, b, to, c, conflict);
         }
         if pair.requested && pair.common.is_none() {

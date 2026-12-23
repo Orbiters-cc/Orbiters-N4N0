@@ -207,7 +207,13 @@ impl Service {
                 }
             }
         }
-        self.store.publish(&sources, folder)?;
+        let before = folder.card.revision;
+        let mut next = folder.clone();
+        self.store.publish(&sources, &mut next)?;
+        if next.card.revision != before || next.card.version.0.is_empty() {
+            next.card.version.edit(peer(self.bg.upgrade().ok_or(Reason::Offline)?.id()))?;
+        }
+        *folder = next;
         pair.restore = None;
         pair.issue = None;
         b.generation = b.generation.wrapping_add(1);

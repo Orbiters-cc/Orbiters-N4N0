@@ -368,6 +368,8 @@ impl Job {
             p.package_conflict = self.package_conflict.clone();
         } else if !self.restore_copy {
             p.common = Some(self.revision);
+            p.take = None;
+            p.restored = false;
             p.destination = Some(self.dest.clone());
             p.requested = false;
             if let Some(old) = &self.old {
@@ -383,6 +385,9 @@ impl Job {
         p.restore = Some(self.dest.clone());
         let id = if self.conflict || self.restore_copy { fresh() } else { self.key.id.clone() };
         let mut card = b.remote.get(&self.key.device).and_then(|v| v.iter().find(|c| c.id == self.key.id)).ok_or(Reason::Recovery)?.clone();
+        if self.conflict || self.restore_copy {
+            card.version = Version::default();
+        }
         card.id = id.clone();
         card.revision = self.revision;
         card.common = None;

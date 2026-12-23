@@ -26,6 +26,8 @@ pub enum Command {
     Follow(Key, bool),
     KeepBoth(Key),
     BringBack(Key),
+    TakeCurrent(Key),
+    PublishRestored(Key),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +91,7 @@ pub enum State {
     Following,
     Stopped,
     Conflict,
+    RestoreChoice,
     Error(Reason),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

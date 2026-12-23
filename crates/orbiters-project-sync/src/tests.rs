@@ -264,6 +264,7 @@ fn mock_card() -> Card {
         item: None,
         common: None,
         stopped: false,
+        version: Default::default(),
     }
 }
 #[test]

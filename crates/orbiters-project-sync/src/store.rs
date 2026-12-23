@@ -21,6 +21,8 @@ pub struct Card {
     /// Pair-specific receipt, never published to a third device.
     pub common: Option<Id>,
     pub stopped: bool,
+    #[serde(default)]
+    pub version: Version,
 }
 impl Card {
     pub fn valid(&self) -> bool {
@@ -31,6 +33,9 @@ impl Card {
             && self.unity.len() <= 80
             && self.cover.len() <= 16384
             && self.item.as_ref().is_none_or(|s| s.len() <= 512)
+            && self.version.0.len() <= 256
+            && self.version.0.iter().all(|(id, v)| *v > 0 && *v < u64::MAX && URL_SAFE_NO_PAD.decode(id).is_ok_and(|v| v.len() == 32))
+            && (self.error.is_some() || self.revision != [0; 32] && !self.version.0.is_empty())
             && self.count as usize <= MAX_FILES
             && (self.error.is_some() || self.bytes.is_some_and(|s| s <= MAX_BYTES) && self.count > 0)
     }
@@ -50,6 +55,10 @@ pub struct Folder {
 pub struct Pair {
     pub common: Option<Id>,
     pub requested: bool,
+    #[serde(default)]
+    pub restored: bool,
+    #[serde(default)]
+    pub take: Option<Version>,
     pub stopped: bool,
     pub conflict: Option<PathBuf>,
     pub package_conflict: Option<String>,
@@ -352,5 +361,22 @@ impl Store {
         } else {
             Err(Reason::Recovery)
         }
+    }
+}
+
+/// A causal clock. Returning to identical bytes is still a new edit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version(pub BTreeMap<String, u64>);
+impl Version {
+    pub fn at(&self, id: &str) -> u64 {
+        self.0.get(id).copied().unwrap_or_default()
+    }
+    pub fn includes(&self, other: &Self) -> bool {
+        other.0.iter().all(|(id, n)| self.at(id) >= *n)
+    }
+    pub fn edit(&mut self, id: String) -> Result<()> {
+        let next = self.at(&id).checked_add(1).filter(|n| *n < u64::MAX).ok_or(Reason::TooLarge)?;
+        self.0.insert(id, next);
+        Ok(())
     }
 }

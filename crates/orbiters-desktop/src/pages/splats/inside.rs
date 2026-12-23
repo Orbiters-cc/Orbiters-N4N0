@@ -182,6 +182,7 @@ impl Viewer {
     pub(crate) fn looks(&self) -> String {
         let (drawn, error) = match self.loaded.as_ref().map(|l| &l.source) {
             Some(Source::Window(r)) => {
+                // (locked once: twice in one expression waits for itself for ever)
                 let r = r.locked();
                 (r.drawn, r.error.clone())
             }

@@ -86,7 +86,7 @@ pub(super) fn start(bundle: &Path, args: &[String]) -> std::io::Result<Started> 
     Ok(Started { bundle: bundle.to_path_buf(), process })
 }
 
-/// Asks the app this start opened to quit, on a thread of its own: the game's end is said while the state is held.
+/// Asks the app this start opened to quit, on a thread of its own: nothing waits for it.
 pub(super) fn close(started: &Started) {
     let started = started.clone();
     std::thread::Builder::new()

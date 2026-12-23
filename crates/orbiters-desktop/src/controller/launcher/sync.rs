@@ -575,6 +575,7 @@ impl Controller {
         }
         self.publish_people();
         // Published only when something changed (this runs every few seconds).
+        let mut ended = false;
         self.publish_machine(|m| {
             let unresolved = runs.iter().filter(|r| r.2.is_none()).count() as u32;
             // A set-up that ended (VRChat is there to play) is no longer on show.
@@ -591,13 +592,14 @@ impl Controller {
             m.unresolved = unresolved;
             m.start_trouble = trouble;
             m.profiles = profiles;
-            // VRChat ended: the programs started with it that close with it are closed (batch 1216).
-            if crate::vr_start::session_ended(&m.game, &game) {
-                crate::vr_start::vrchat_ended();
-            }
+            ended = crate::vr_start::session_ended(&m.game, &game);
             m.game = game;
             m.play = here;
         });
+        // VRChat ended: the programs started with it that close with it, as they are set now, are closed (batch 1216).
+        if ended {
+            crate::vr_start::vrchat_ended(&self.view().settings.vr_start.tools);
+        }
     }
 
     pub(super) fn launcher_started_recently(&self) -> bool {

@@ -1694,7 +1694,6 @@ fn the_bar_becomes_socials_n4n0_row_and_back() {
 }
 
 /// A window with the sample's friends, "Nova Sample" in a friends+ instance (their Select shows), signed in to VRChat.
-#[cfg(not(target_os = "macos"))]
 fn window_with_friends(width: f32) -> (Window, orbiters_core::launcher::Place) {
     use orbiters_core::launcher::{InstanceAccess, Place, Presence, Source, Whereabouts};
     let mut data = orbiters_core::launcher::sample();
@@ -1727,7 +1726,6 @@ fn window_with_friends(width: f32) -> (Window, orbiters_core::launcher::Place) {
 /// instance highlighted"): from Social, with Home left scrolled down and at its All tools, Select ends on Home itself, at its
 /// top, the instance chosen, in view and lit for a moment; the light goes, the choice stays. The window at its usual width and
 /// at its narrowest, where the friends list is a drawer and Where shows a card or two at a time.
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn select_on_social_ends_on_home_with_the_instance_in_view() {
     use orbiters_ui::widgets::control;
@@ -1772,7 +1770,6 @@ fn select_on_social_ends_on_home_with_the_instance_in_view() {
 
 /// Batch 1234: each row of the Notifications list and of the Automation tab starts with who it is about: their picture where
 /// the friends list has it, their initial where it does not, both people of a rule about two.
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn every_automation_row_starts_with_its_persons_picture() {
     use orbiters_n4n0_core::automations::{Act, Person, Rule, SetBy, Trigger};

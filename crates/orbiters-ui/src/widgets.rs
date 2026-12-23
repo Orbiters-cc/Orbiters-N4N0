@@ -492,39 +492,54 @@ pub fn activated(resp: &Response) -> bool {
     }
 }
 
+/// What was let go since a control appeared, each by itself: a release can stay out for good (a Mac's input method takes a key's, a
+/// system window the pointer's), and what is stuck then keeps only its own presses off.
+#[derive(Clone, Copy, Default)]
+struct LetGo {
+    pointer: bool,
+    enter: bool,
+    space: bool,
+}
+
 /// What a fresh control knows of itself: the last frame it was drawn in, as which stage (a button whose words change is
-/// another control under the same id), and whether everything was let go since it appeared.
+/// another control under the same id), and what was let go since it appeared.
 #[derive(Clone, Copy)]
 struct Armed {
     frame: u64,
     stage: u64,
-    armed: bool,
+    armed: LetGo,
 }
 
-/// Whether a press of `resp` can be one made on it, as it stands: in its first frame none can, and neither Enter, Space nor
-/// the pointer's button held as it appeared can press it until all of them were seen up (verify3-r21 B7: the press that
-/// opens a confirmation never confirms it). Asked every frame the control is drawn.
-fn armed(resp: &Response, stage: u64) -> bool {
+/// Which presses of `resp` can be ones made on it, as it stands: in its first frame none can, and Enter, Space or the pointer's
+/// button held as it appeared can press it only once seen up (verify3-r21 B7: the press that opens a confirmation never
+/// confirms it), or, for the pointer, once it goes down anew. Asked every frame the control is drawn.
+fn armed(resp: &Response, stage: u64) -> LetGo {
     let ctx = &resp.ctx;
     let frame = ctx.cumulative_frame_nr();
-    let held = ctx.input(|i| i.key_down(egui::Key::Enter) || i.key_down(egui::Key::Space) || i.pointer.primary_down());
+    let (up, anew) = ctx.input(|i| {
+        let up = LetGo { pointer: !i.pointer.primary_down(), enter: !i.key_down(egui::Key::Enter), space: !i.key_down(egui::Key::Space) };
+        (up, i.pointer.primary_pressed())
+    });
     let key = resp.id.with("fresh-armed");
     let before = ctx.data(|d| d.get_temp::<Armed>(key));
     let (now, usable) = match before {
         // Drawn again in one frame (another pass of it): its press was the first time's.
-        Some(a) if a.stage == stage && a.frame == frame => (a, false),
-        Some(a) if a.stage == stage && a.frame + 1 == frame => (Armed { frame, stage, armed: a.armed || !held }, a.armed),
-        _ => (Armed { frame, stage, armed: !held }, false),
+        Some(a) if a.stage == stage && a.frame == frame => (a.armed, LetGo::default()),
+        Some(a) if a.stage == stage && a.frame + 1 == frame => {
+            let was = LetGo { pointer: a.armed.pointer || anew, ..a.armed };
+            (LetGo { pointer: was.pointer || up.pointer, enter: was.enter || up.enter, space: was.space || up.space }, was)
+        }
+        _ => (up, LetGo::default()),
     };
-    ctx.data_mut(|d| d.insert_temp(key, now));
+    ctx.data_mut(|d| d.insert_temp(key, Armed { frame, stage, armed: now }));
     usable
 }
 
 /// Whether the click `resp` has this frame is a held key's: egui makes a click of the focused widget of every Enter or
 /// Space, a held one's repeats included. Not a pointer's, not an accessibility tool's (even beside an unrelated repeat),
-/// not a fresh press of the key. A fresh press is taken here: no other control of the frame has it too.
-fn held_key_click(resp: &Response) -> bool {
-    if !resp.clicked() || resp.clicked_by(egui::PointerButton::Primary) {
+/// not a fresh press of a key `armed` lets count. A fresh press is taken here: no other control of the frame has it too.
+fn held_key_click(resp: &Response, armed: LetGo) -> bool {
+    if by_pointer(resp) {
         return false;
     }
     let id = resp.id;
@@ -532,17 +547,26 @@ fn held_key_click(resp: &Response) -> bool {
         if i.has_accesskit_action_request(id, egui::accesskit::Action::Click) {
             return false;
         }
-        let press = |e: &egui::Event| matches!(e, egui::Event::Key { key: egui::Key::Enter | egui::Key::Space, pressed: true, repeat: false, .. });
+        let press = |e: &egui::Event| match e {
+            egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. } => armed.enter,
+            egui::Event::Key { key: egui::Key::Space, pressed: true, repeat: false, .. } => armed.space,
+            _ => false,
+        };
         let fresh = i.events.iter().any(press);
         i.events.retain(|e| !press(e));
         !fresh
     })
 }
 
+/// Whether the press `resp` has this frame is the pointer's: its button going down (no click yet), or its click.
+fn by_pointer(resp: &Response) -> bool {
+    !resp.clicked() || resp.clicked_by(egui::PointerButton::Primary)
+}
+
 fn fresh(resp: &Response, stage: u64, pressed: bool) -> bool {
     let asked = resp.ctx.input(|i| i.has_accesskit_action_request(resp.id, egui::accesskit::Action::Click));
     let armed = armed(resp, stage);
-    pressed && (armed || asked) && !held_key_click(resp)
+    pressed && (armed.pointer || asked || !by_pointer(resp)) && !held_key_click(resp, armed)
 }
 
 /// A click of the person's own: a pointer's, an accessibility tool's, or a fresh press of Enter or Space on the focused
@@ -2068,6 +2092,50 @@ mod tests {
         d.frame(vec![button(true)], false);
         d.frame(vec![button(false)], false);
         assert_eq!(d.deleted, 1);
+    }
+
+    /// The Mac's test session of 2026-12-23: Home's Play, Previous instances and Settings' bins did nothing for good, while the sidebar
+    /// worked. A key's release can stay out (a Mac's input method takes it, another window has it), and then everything drawn after it, on
+    /// a page just opened, was taken as pressed by that key. A pointer's press is a pointer's; so is Enter's when Space is the one stuck.
+    #[test]
+    fn a_release_that_never_came_leaves_no_new_control_dead() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let key = |key: Key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let p = pos2(20.0, 18.0);
+        let button = |pressed: bool| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        for down_on in [false, true] {
+            for stuck in [key(Key::Space), key(Key::Enter), button(true)] {
+                let ctx = egui::Context::default();
+                let page = |events: Vec<Event>, drawn: bool, focus: bool| {
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))), events, ..Default::default() };
+                    let mut counted = false;
+                    let mut out = ctx.run_ui(input, |ui| {
+                        if drawn {
+                            let resp = ui.button("Play");
+                            if focus {
+                                ui.memory_mut(|m| m.request_focus(resp.id));
+                            }
+                            counted = if down_on { pressed_fresh(&resp) } else { activated_fresh(&resp) };
+                        }
+                    });
+                    out.textures_delta.clear();
+                    counted
+                };
+                let what = format!("{stuck:?}, on pointer down: {down_on}");
+                // Pressed on another page and never seen let go; then this page opens.
+                page(vec![Event::PointerMoved(p), stuck.clone()], false, false);
+                for _ in 0..3 {
+                    assert!(!page(Vec::new(), true, false), "{what}: nobody pressed it");
+                }
+                let down = page(vec![button(true)], true, false);
+                let up = page(vec![button(false)], true, false);
+                assert_eq!((down, up), (down_on, !down_on), "{what}: one press of the pointer, once");
+                if stuck == key(Key::Space) {
+                    page(Vec::new(), true, true);
+                    assert!(page(vec![key(Key::Enter)], true, false), "{what}: Enter is not Space");
+                }
+            }
+        }
     }
 
     /// One press is one control's: what appears in the same frame under the same focus, and another control of that frame, do

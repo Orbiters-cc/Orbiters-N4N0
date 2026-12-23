@@ -253,6 +253,11 @@ fn camera_word(snap: &Snapshot) -> Option<bool> {
     snap.camera_open_said.filter(|_| super::panels::osc_off_of(snap).is_none())
 }
 
+/// Whether ours hide VRChat's view from its translations: a menu of ours, or a page. Beside the camera's panel they do not, until a page opens there ("See in 3D").
+fn ours_cover(open: Option<Around>, parts: bool, page: bool) -> bool {
+    page || parts && open != Some(Around::Camera)
+}
+
 fn hung(held: u64, now: u64) -> bool {
     held != 0 && now.saturating_sub(held) >= HANGS_AFTER.as_millis() as u64
 }
@@ -272,8 +277,8 @@ struct Windows {
     painted: u64,
     /// A part that would have covered the game's whole window, left out.
     left_out: Option<Zone>,
-    /// A part was clicked: macOS raised its window above the others of its level.
-    clicked: bool,
+    /// Another window came above the parts at their own level (macOS raises one that is clicked, and a translation comes in front): they are laid in their order again.
+    over: bool,
 }
 
 impl Windows {
@@ -407,7 +412,7 @@ impl Windows {
             }
             _ => false,
         };
-        if came || moved || apart || std::mem::take(&mut self.clicked) || self.layer != Some(layer) {
+        if came || moved || apart || std::mem::take(&mut self.over) || self.layer != Some(layer) {
             self.layer = Some(layer);
             let ours: Vec<(Zone, &PanelWindow)> = self.order.iter().filter_map(|z| self.list.get(z).map(|w| (*z, w))).filter(|(_, w)| w.shown()).collect();
             panel::lay(&ours, layer);
@@ -1113,7 +1118,7 @@ impl Desk {
         self.panels.serve_menu(&snap);
         self.panels.serve_assistant(&snap);
         self.panels.follow_note(&snap);
-        let covered = menu_up || !front || snap.vrchat.world.main_menu.up() || !self.panels.is_empty() && open != Some(Around::Camera);
+        let covered = menu_up || !front || snap.vrchat.world.main_menu.up() || ours_cover(open, !self.panels.is_empty(), self.panels.sheet_open());
         self.translate(&snap, Some(&game).filter(|_| self.allowed.0), covered, camera_panel.filter(|_| !menu_up));
         let layer = if front { Layer::Above(panel::level(&game, true)) } else { Layer::With(game.window.id) };
         let badge_layer = layer.for_badge(&game, self.n4n0_in_front);
@@ -1180,7 +1185,7 @@ impl Desk {
             match event {
                 // (on a pixel of a part, whose window took it)
                 Heard::Button(down) => {
-                    self.windows.clicked = true;
+                    self.windows.over = true;
                     self.press(down, &snap);
                 }
                 Heard::Wheel(notches) if active && pushed.is_none() => self.panels.wheel(notches),
@@ -1219,6 +1224,8 @@ impl Desk {
         if !self.source.button() && (self.panels.all().any(|p| p.pressed.is_some()) || self.panels.button_holds_a_list()) {
             self.panels.release();
         }
+        // (a translation that came into view beside the camera came over the tiles as well: they are laid over it again)
+        self.windows.over |= desk_translate::came();
         self.windows.show(self.mtm, &mut self.panels, &snap, &game, layer, now);
         self.windows.badge(self.mtm, &mut self.panels, &snap, &game, badge_layer, badge_due);
         self.say(now);
@@ -1531,6 +1538,14 @@ mod tests {
             snap.osc.vrchat_silent = true;
             assert_eq!(camera_word(&snap), None);
         }
+    }
+
+    #[test]
+    fn a_page_opened_beside_the_camera_hides_the_translations_as_any_other() {
+        assert!(!ours_cover(None, false, false), "nothing of ours up");
+        assert!(!ours_cover(Some(Around::Camera), true, false), "the camera's column lies beside the view");
+        assert!(ours_cover(Some(Around::Camera), true, true), "See in 3D: its page is up");
+        assert!(ours_cover(Some(Around::QuickMenu), true, false) && ours_cover(Some(Around::Wheel), true, true));
     }
 
     #[test]

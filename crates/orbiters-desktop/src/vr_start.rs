@@ -372,30 +372,40 @@ fn now() -> i64 {
 
 // ------------------------------------------------------------------------------------------------------------- the tools
 
-/// Keep the OS handle of the child we created. Never reopen a PID, even if the image path matches.
-#[derive(Default)]
-struct Session {
+/// Keep the OS handle of the child we created, with the program it is. Never reopen a PID, even if the image path matches.
+struct Session<C = Started> {
     generation: u64,
-    children: Vec<Started>,
+    children: Vec<(PathBuf, C)>,
 }
 
-impl Session {
-    fn remember(&mut self, generation: u64, mut child: Started) {
+impl<C> Session<C> {
+    const fn new() -> Self {
+        Session { generation: 0, children: Vec::new() }
+    }
+
+    /// `child` is of the game that is up; given back when that game ended while the OS was creating it.
+    fn remember(&mut self, generation: u64, path: PathBuf, child: C) -> Option<C> {
         if self.generation == generation {
-            self.children.push(child);
+            self.children.push((path, child));
+            None
         } else {
-            // The game ended while the OS was creating the child.
-            close_child(&mut child);
+            Some(child)
         }
     }
 
-    fn finish(&mut self) -> Vec<Started> {
+    /// The game ended: what was started with it and closes with it, as the tools are set now (a switch pressed in the game counts).
+    fn finish(&mut self, tools: &[core::OwnTool]) -> Vec<C> {
         self.generation = self.generation.wrapping_add(1);
-        std::mem::take(&mut self.children)
+        std::mem::take(&mut self.children).into_iter().filter(|(path, _)| closes_with_vrchat(tools, path)).map(|(_, child)| child).collect()
     }
 }
 
-static STARTED: Mutex<Session> = Mutex::new(Session { generation: 0, children: Vec::new() });
+/// Whether the program at `path` is one of `tools` that closes with VRChat.
+fn closes_with_vrchat(tools: &[core::OwnTool], path: &Path) -> bool {
+    tools.iter().any(|t| t.close_with_vrchat && core::tool_id(&t.path) == core::tool_id(path))
+}
+
+static STARTED: Mutex<Session> = Mutex::new(Session::new());
 
 /// The programs that run here, by their path (on a Mac, their apps').
 fn running_programs() -> Vec<PathBuf> {
@@ -419,12 +429,12 @@ pub fn is_there(path: &Path) -> bool {
 
 /// What starts with a play in that mode: N4N0's own tools, and for Desktop play the SteamVR applications it also starts
 /// there (their own program; with VR, SteamVR starts those itself).
-fn due_now(vr: &VrStartSettings, desktop: bool) -> Vec<(String, PathBuf, Vec<String>, bool)> {
+fn due_now(vr: &VrStartSettings, desktop: bool) -> Vec<(String, PathBuf, Vec<String>)> {
     let apps = if desktop && vr.desktop_too.is_empty() { Vec::new() } else { files().map(|f| steamvr_apps(&f)).unwrap_or_default() };
     due_with_apps(vr, desktop, &apps)
 }
 
-fn due_with_apps(vr: &VrStartSettings, desktop: bool, apps: &[core::SteamVrApp]) -> Vec<(String, PathBuf, Vec<String>, bool)> {
+fn due_with_apps(vr: &VrStartSettings, desktop: bool, apps: &[core::SteamVrApp]) -> Vec<(String, PathBuf, Vec<String>)> {
     // At hand-off SteamVR may not have spawned its own startup apps yet. Leave those
     // executables to it even when a shortcut to one was added with the picker.
     let mut out = Vec::new();
@@ -432,14 +442,14 @@ fn due_with_apps(vr: &VrStartSettings, desktop: bool, apps: &[core::SteamVrApp])
         if !desktop && apps.iter().any(|a| core::chosen_on(vr, &a.key).unwrap_or(a.autolaunch) && a.binary.as_deref().is_some_and(|p| core::tool_id(p) == core::tool_id(&tool.path))) {
             continue;
         }
-        out.push((tool.name.clone(), tool.path.clone(), tool.args.clone(), tool.close_with_vrchat));
+        out.push((tool.name.clone(), tool.path.clone(), tool.args.clone()));
     }
     if desktop {
         for key in &vr.desktop_too {
             // Not listed by SteamVR any more: started all the same from N4N0's record, or said to be gone.
             let app = apps.iter().find(|a| a.key.eq_ignore_ascii_case(key)).cloned().or_else(|| vr.chosen.iter().find(|c| c.key.eq_ignore_ascii_case(key)).map(core::Chosen::as_app));
             if let Some((name, binary, arguments)) = app.and_then(|a| Some((a.name, a.binary?, a.arguments))) {
-                out.push((name, binary, core::split_args(&arguments), false));
+                out.push((name, binary, core::split_args(&arguments)));
             }
         }
     }
@@ -448,7 +458,7 @@ fn due_with_apps(vr: &VrStartSettings, desktop: bool, apps: &[core::SteamVrApp])
 
 /// A person can have two copies of VRCVideoCacher, N4N0's and Steam's: one is started, Steam's (it is kept up to date),
 /// and none when SteamVR starts one (`steamvrs`).
-fn one_cacher(mut due: Vec<(String, PathBuf, Vec<String>, bool)>, steamvrs: bool) -> Vec<(String, PathBuf, Vec<String>, bool)> {
+fn one_cacher(mut due: Vec<(String, PathBuf, Vec<String>)>, steamvrs: bool) -> Vec<(String, PathBuf, Vec<String>)> {
     let copies: Vec<PathBuf> = due.iter().map(|d| d.1.clone()).filter(|p| is_cacher(p)).collect();
     let steams = |p: &PathBuf| p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("steamapps"));
     let keep = copies.iter().filter(|p| p.is_file()).find(|p| steams(p)).or_else(|| copies.iter().find(|p| p.is_file())).or(copies.first()).filter(|_| !steamvrs).cloned();
@@ -518,7 +528,7 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
                 chosen.retain(|i| !is_cacher(paths[*i]));
             }
             let mut failed = Vec::new();
-            for (i, (name, path, args, close)) in due.into_iter().enumerate() {
+            for (i, (name, path, args)) in due.into_iter().enumerate() {
                 if !chosen.contains(&i) {
                     log_info!("VR play's tools: {name} runs already, or starts once for two tools", name = name); // i18n: not shown (a log's line)
                     continue;
@@ -529,8 +539,9 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
                 match start(&path, &args) {
                     Ok(child) => {
                         log_info!("VR play's tools: started {name} ({path})", path = path.display(), name = name); // i18n: not shown (a log's line)
-                        if close {
-                            STARTED.locked().remember(generation, child);
+                        let late = STARTED.locked().remember(generation, path.clone(), child);
+                        if let Some(mut late) = late.filter(|_| closes_with_vrchat(&ctl.view().settings.vr_start.tools, &path)) {
+                            close_child(&mut late);
                         }
                     }
                     Err(e) => {
@@ -708,8 +719,9 @@ pub fn session_ended(before: &orbiters_core::launcher::Game, after: &orbiters_co
     matches!(before, Game::Running(_) | Game::Starting(_)) && matches!(after, Game::NotRunning | Game::NotInstalled | Game::NoEngine)
 }
 
-pub fn vrchat_ended() {
-    let children = STARTED.locked().finish();
+/// VRChat ended: of what was started with it, what closes with it (`tools`, as they are set now) is closed.
+pub fn vrchat_ended(tools: &[core::OwnTool]) {
+    let children = STARTED.locked().finish(tools);
     for mut child in children {
         close_child(&mut child);
     }
@@ -830,6 +842,27 @@ mod tests {
         assert!(!session_ended(&running, &running));
     }
 
+    /// "Close it when VRChat ends" is asked when it ends: switched on (or off) while the game ran, it counts at once. The Mac's test
+    /// session of 2026-12-23: switched on in the game, Calculator stayed open.
+    #[test]
+    fn closing_with_vrchat_counts_as_it_is_set_when_vrchat_ends() {
+        let at = |name: &str| core::OwnTool::at(Path::new(name), vec![]);
+        let mut tools = vec![at("/Tools/Late.app"), at("/Tools/Changed.app"), at("/Tools/Kept.app"), at("/Tools/Not Ours.app")];
+        tools[1].close_with_vrchat = true;
+        tools[3].close_with_vrchat = true;
+        let mut session = Session::<&str>::new();
+        let generation = session.generation;
+        for (path, child) in [("/Tools/Late.app", "late"), ("/Tools/Changed.app", "changed"), ("/Tools/Kept.app", "kept"), ("/Tools/Removed.app", "removed")] {
+            assert_eq!(session.remember(generation, path.into(), child), None);
+        }
+        // Pressed while VRChat runs.
+        tools[0].close_with_vrchat = true;
+        tools[1].close_with_vrchat = false;
+        assert_eq!(session.finish(&tools), ["late"], "what this start opened, as it is set now; one the person opened is left");
+        assert_eq!(session.remember(generation, "/Tools/Late.app".into(), "too late"), Some("too late"), "its game ended meanwhile");
+        assert!(session.finish(&tools).is_empty());
+    }
+
     #[cfg(windows)]
     #[test]
     fn ending_play_closes_only_our_child_even_if_another_copy_has_the_same_path() {
@@ -841,18 +874,21 @@ mod tests {
                 .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
         };
         let mut other = waiting();
-        let mut session = Session::default();
+        let tool = core::OwnTool { close_with_vrchat: true, ..core::OwnTool::at(Path::new("C:/Tools/waiting.exe"), vec![]) };
+        let mut session = Session::new();
         let generation = session.generation;
-        session.remember(generation, waiting());
-        let mut children = session.finish();
+        assert!(session.remember(generation, tool.path.clone(), waiting()).is_none());
+        let mut children = session.finish(std::slice::from_ref(&tool));
         assert_eq!(children.len(), 1);
         let mut owned = children.pop().unwrap();
         assert!(owned.try_wait().unwrap().is_none());
         close_child(&mut owned);
         assert!(!owned.wait().unwrap().success());
         assert!(other.try_wait().unwrap().is_none(), "a separate copy still belongs to the user");
-        session.remember(generation, waiting());
-        assert!(session.children.is_empty(), "a late child cannot belong to another session");
+        let mut late = session.remember(generation, tool.path.clone(), waiting()).expect("a late child cannot belong to another session");
+        assert!(session.children.is_empty());
+        close_child(&mut late);
+        let _ = late.wait();
         drop(other.stdin.take());
         let _ = other.wait();
     }
@@ -936,7 +972,7 @@ mod tests {
         }
         let other = Path::new("C:/Other.exe");
         let vr = VrStartSettings { tools: [ours.as_path(), other, &steams].map(|p| core::OwnTool::at(p, vec![])).to_vec(), ..Default::default() };
-        let paths = |due: Vec<(String, PathBuf, Vec<String>, bool)>| due.into_iter().map(|d| d.1).collect::<Vec<_>>();
+        let paths = |due: Vec<(String, PathBuf, Vec<String>)>| due.into_iter().map(|d| d.1).collect::<Vec<_>>();
         assert_eq!(paths(due_with_apps(&vr, true, &[])), [other, &steams]);
         assert_eq!(paths(due_with_apps(&vr, false, &[steamvr_app("cacher", Some(&ours), true)])), [other], "SteamVR starts one");
         std::fs::remove_file(&steams).unwrap();

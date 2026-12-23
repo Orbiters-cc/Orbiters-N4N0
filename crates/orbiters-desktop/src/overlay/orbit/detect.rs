@@ -14,7 +14,7 @@
 //!   choose it.
 //! - **The Quick Menu:** its row of icons, on every page of it and on nothing else, compared in shape (normalised correlation, so any
 //!   theme or brightness) with what they look like. 4 or more of the 7 at 0.5 or better: on 18 frames of it at 10 window
-//!   sizes and 4 pages, 5 to 7; on every other frame 0.
+//!   sizes and 4 pages, 5 to 7; on every other frame 0. On a Mac by their outlines too: a bright sign behind the row leaves those.
 //!
 //! Once open, looks without it close the panels: two frames in a row just after Esc or R, else three looks in a row, about 180 ms, as a
 //! sub-page's slide lasts that long. And it takes two frames in a row to open: a frame caught mid-animation opens nothing. When frames stop coming (a hitch, a loading screen) nothing can be said, and the
@@ -71,7 +71,7 @@ pub fn parts(client: Vec2) -> [Rect; 2] {
     let (center, radius) = zones::wheel(client);
     let wheel = Rect::from_center_size(center, Vec2::splat(radius * 2.0 * WHEEL_OUTSIDE + 4.0)).intersect(window);
     let (center, unit) = zones::quick_menu(client);
-    let reach = ICON_HALF + SHIFTS.iter().fold(0.0f32, |a, s| a.max(s.abs())) + 1.0;
+    let reach = ICON_HALF + SHIFTS.iter().chain(DOWN).fold(0.0f32, |a, s| a.max(s.abs())) + 1.0;
     let row = Rect::from_min_max(
         center + vec2(zones::QM_ICONS_X[0] - reach, zones::QM_ICONS_Y - reach) * unit,
         center + vec2(zones::QM_ICONS_X[6] + reach, zones::QM_ICONS_Y + reach) * unit,
@@ -144,7 +144,15 @@ pub const ICON_PATCH: usize = 24;
 pub const ICON_HALF: f32 = 15.0;
 /// Each frame's row is tried at these small shifts too (units): the scale's fit is within 1%, which is a few pixels that far down.
 const SHIFTS: [f32; 3] = [-4.0, 0.0, 4.0];
+/// And these up and down. On a Mac's full screen (1470 x 956) the row lies 7 units lower than its place on every Windows size measured: at 4 the icons were at 0.6
+/// at best, and one bright sign behind them was enough to lose the menu (2026-12-23, `testdata/mac`).
+const DOWN: &[f32] = if cfg!(target_os = "macos") { &[-4.0, 0.0, 4.0, 7.0] } else { &SHIFTS };
 pub const ICON_MATCH: f32 = 0.5;
+/// How much an icon's outline must be the template's ([`outline`]), where outlines are looked at too: on a Mac alone, where they were measured. A bright sign seen
+/// through the row spoils an icon's shades and leaves most of its outline: 4 to 6 icons there. At 215,000 other places of 160 real pictures never more than 1.
+const OUTLINE_MATCH: Option<f32> = if cfg!(target_os = "macos") { Some(0.4) } else { None };
+/// Steps of a patch steeper than this count as this steep: one bright edge does not outweigh an icon.
+const OUTLINE_STEEPEST: f32 = 12.0;
 pub const ICONS_NEEDED: usize = 4;
 
 /// One icon's box from a frame, sampled to the template's size.
@@ -175,6 +183,39 @@ fn correlation(a: &[f32; ICON_PATCH * ICON_PATCH], b: &[u8]) -> f32 {
     ab / (aa * bb).sqrt()
 }
 
+type Outline = [[f32; 2]; (ICON_PATCH - 1) * (ICON_PATCH - 1)];
+
+/// A patch's steps from each of its pixels to the next ones, across and down.
+fn outline(patch: &[f32; ICON_PATCH * ICON_PATCH]) -> Outline {
+    std::array::from_fn(|i| {
+        let (x, y) = (i % (ICON_PATCH - 1), i / (ICON_PATCH - 1));
+        let p = |dx: usize, dy: usize| patch[(y + dy) * ICON_PATCH + x + dx];
+        let across = (p(1, 0) + p(1, 1) - p(0, 0) - p(0, 1)) / 2.0;
+        let down = (p(0, 1) + p(1, 1) - p(0, 0) - p(1, 0)) / 2.0;
+        let steep = across.hypot(down);
+        let k = if steep < 1.0 { 0.0 } else { steep.min(OUTLINE_STEEPEST) / steep };
+        [across * k, down * k]
+    })
+}
+
+/// How much two outlines are one another's, 1 at most.
+fn outlines_match(a: &Outline, b: &Outline) -> f32 {
+    let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+    for (x, y) in a.iter().flatten().zip(b.iter().flatten()) {
+        ab += x * y;
+        aa += x * x;
+        bb += y * y;
+    }
+    // (Next to nothing in it is no icon.)
+    if aa < 50.0 || bb < 50.0 { 0.0 } else { ab / (aa * bb).sqrt() }
+}
+
+/// The templates' outlines.
+fn icon_outlines() -> &'static [Outline] {
+    static OUTLINES: std::sync::OnceLock<Vec<Outline>> = std::sync::OnceLock::new();
+    OUTLINES.get_or_init(|| (0..zones::QM_ICONS_X.len()).map(|i| outline(&std::array::from_fn(|k| icon_template(i)[k] as f32))).collect())
+}
+
 /// Icon `icon`'s picture ([`ICONS`]).
 pub fn icon_template(icon: usize) -> &'static [u8] {
     &ICONS[icon * ICON_PATCH * ICON_PATCH..(icon + 1) * ICON_PATCH * ICON_PATCH]
@@ -186,18 +227,18 @@ pub fn icon_correlation(patch: &[f32; ICON_PATCH * ICON_PATCH], icon: usize) -> 
     correlation(patch, icon_template(icon))
 }
 
-/// How many of the row's icons are there, at the shift that finds most.
+/// How many of the row's icons are there, at the shift that finds most: by their shades, or by their outlines where those are looked at.
 pub fn icons_found(part: &Part, client: Vec2) -> usize {
     let mut best = 0;
-    for dy in SHIFTS {
+    for &dy in DOWN {
         for dx in SHIFTS {
-            let found = (0..zones::QM_ICONS_X.len())
-                .filter(|&i| {
-                    let template = &ICONS[i * ICON_PATCH * ICON_PATCH..(i + 1) * ICON_PATCH * ICON_PATCH];
-                    correlation(&icon_patch(part, client, i, dx, dy), template) >= ICON_MATCH
-                })
-                .count();
-            best = best.max(found);
+            let (mut shades, mut outlines) = (0, 0);
+            for i in 0..zones::QM_ICONS_X.len() {
+                let patch = icon_patch(part, client, i, dx, dy);
+                shades += usize::from(icon_correlation(&patch, i) >= ICON_MATCH);
+                outlines += usize::from(OUTLINE_MATCH.is_some_and(|enough| outlines_match(&outline(&patch), &icon_outlines()[i]) >= enough));
+            }
+            best = best.max(shades).max(outlines);
         }
     }
     best
@@ -953,7 +994,11 @@ mod tests {
     /// Real frames: `testdata/<what>_<width>x<height>_<x0>_<y0>.png`, the part of a real VRChat frame at that window size that
     /// a look reads (see `scripts/orbit-fixtures.py`), and whether it shows a menu by its first word: wheel, qm or none.
     fn frames() -> Vec<(String, Vec2, Vec<u8>, u32, u32, u32, u32)> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata");
+        frames_in("")
+    }
+
+    fn frames_in(folder: &str) -> Vec<(String, Vec2, Vec<u8>, u32, u32, u32, u32)> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata").join(folder);
         let mut out = Vec::new();
         for entry in std::fs::read_dir(dir).expect("the real frames") {
             let path = entry.unwrap().path();
@@ -973,6 +1018,24 @@ mod tests {
         }
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    /// A Mac's full screen (1470 x 956), from the session of 2026-12-23 (`testdata/mac`, the row's own strip): the row lies 7 units lower
+    /// there, and bright signs behind it left too few icons. Every menu is found, with room to spare, and nothing else is one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_quick_menu_is_found_on_a_mac_with_bright_signs_behind_its_row() {
+        let frames = frames_in("mac");
+        assert_eq!(frames.len(), 7);
+        for (name, client, bgra, x0, y0, width, height) in &frames {
+            let part = Part { x0: *x0, y0: *y0, width: *width, height: *height, stride: width * 4, bgra };
+            let found = icons_found(&part, *client);
+            if name.starts_with("qm") {
+                assert!(found > ICONS_NEEDED, "{name}: {found} icons");
+            } else {
+                assert!(found <= 1, "{name}: {found} icons on a frame without it");
+            }
+        }
     }
 
     #[test]

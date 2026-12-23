@@ -747,6 +747,30 @@ fn covers(data: &FontData, c: char) -> bool {
     })
 }
 
+/// How far under the middle of a line the Latin of the interface's fonts stands, of their size (0.33 for Nunito to 0.41 for Orbiters Sans).
+#[cfg(target_os = "macos")]
+const LATIN_UNDER_MIDDLE: f32 = 0.37;
+
+/// A Mac's Chinese, Japanese and Korean on the line the Latin beside them stands on. egui centres a fallback's own line on the text's, and a Mac's fonts have
+/// lines of their own: half a line of space under Hiragino's drew Chinese and Japanese a quarter of their size too high, out of the middle of every button.
+#[cfg(target_os = "macos")]
+fn level(mut data: FontData, script: Script) -> FontData {
+    use skrifa::MetadataProvider as _;
+    if !matches!(script, Script::Han | Script::Kana | Script::Hangul) {
+        return data;
+    }
+    if let Ok(font) = skrifa::FontRef::from_index(data.bytes(), data.index) {
+        let m = font.metrics(skrifa::instance::Size::new(1.0), skrifa::instance::LocationRef::default());
+        data.tweak.y_offset_factor = LATIN_UNDER_MIDDLE - 0.5 * (m.ascent + m.descent - m.leading);
+    }
+    data
+}
+
+#[cfg(not(target_os = "macos"))]
+fn level(data: FontData, _: Script) -> FontData {
+    data
+}
+
 /// Letters the interface's fonts lack, from the system's font for their script at the nearest weight. A file is
 /// opened the first time one of its letters shows up; egui then keeps the face in the family's fallbacks, and asks
 /// again only for a letter that face lacks too.
@@ -771,7 +795,7 @@ impl SystemFallback {
                 }
                 for (file, index) in tries {
                     let Some(blob) = system_file(file) else { continue };
-                    let data = FontData::from_blob(blob, index);
+                    let data = level(FontData::from_blob(blob, index), script(c));
                     if covers(&data, c) {
                         return Some((format!("system:{file}#{index}"), data));
                     }
@@ -998,6 +1022,34 @@ mod tests {
         }
         assert!(fallback.face('ね', 700).is_some_and(|(n, _)| n.contains("W7")), "bold Japanese comes from a bold cut");
         assert!(matches!(found().sans, Some(Sans::Variable(_))) && found().mono.is_some(), "the interface's own fonts are in the program");
+    }
+
+    /// Chinese, Japanese and Korean lie level with the Latin beside them, in every family the interface writes with: Chinese and Japanese stood a quarter of
+    /// their size too high (pictures of the overlay in Simplified Chinese, 2026-12-23).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn other_scripts_lie_level_with_latin() {
+        let _one_at_a_time = PREFERRING.lock().unwrap_or_else(|e| e.into_inner());
+        const SIZE: f32 = 40.0;
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0))), ..Default::default() };
+        for family in families().iter().cloned().chain([nunito(), inter(), FontFamily::Monospace]) {
+            for text in ["H国", "H設", "Hあ", "H한"] {
+                let mut middles = Vec::new();
+                // (the first frame asks for the font, the second has it)
+                for _ in 0..2 {
+                    middles.clear();
+                    let mut full = ctx.run_ui(raw.clone(), |ui| {
+                        let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::new(SIZE, family.clone()), egui::Color32::WHITE);
+                        middles.extend(galley.rows[0].glyphs.iter().map(|g| g.pos.y + g.uv_rect.offset.y + g.uv_rect.size.y * 0.5));
+                    });
+                    full.textures_delta.clear();
+                }
+                let apart = (middles[1] - middles[0]) / SIZE;
+                assert!(apart.abs() < 0.1, "{text} in {family}: {apart:.2} of its size apart");
+            }
+        }
     }
 
     /// The bundled text font carries the letters and punctuation the interface writes, with Segoe UI's line height.

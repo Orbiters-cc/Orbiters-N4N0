@@ -3048,7 +3048,21 @@ fn ask_listens_by_itself_says_what_it_hears_and_asks_for_a_sign_in_first() {
         s.n4n0.voice.automatic = true;
         s.n4n0.listening = true;
     });
+    // Asked to listen is not listening yet, and says what it waits for (batch 1235).
+    assert_eq!(person.panels.facts.talk, TalkNow::GettingReady(super::STARTING_TO_HEAR));
+    set(&mut person, &|s| s.n4n0.voice.running = true);
+    assert_eq!(person.panels.facts.talk, TalkNow::GettingReady(super::OPENING_MICROPHONE));
+    // Open, and nothing at all comes from it: said, with the microphone's name.
+    set(&mut person, &|s| {
+        s.n4n0.voice.mic = Some("Made-up microphone".into());
+        s.n4n0.voice.silent = Some("Made-up microphone".into());
+    });
+    assert_eq!(person.panels.facts.talk, TalkNow::Silent);
+    assert_eq!(person.panels.facts.talk_mic, "Made-up microphone");
+    assert!(person.find(Action::TalkMic).is_some(), "with the way to another");
+    set(&mut person, &|s| s.n4n0.voice.silent = None);
     assert_eq!(person.panels.facts.talk, TalkNow::Waiting);
+    assert!(!person.find(Action::TalkMic).is_some());
     assert!(person.panels.facts.talk_auto, "the mode shows");
     for words in ["what's", "what's the weather", "what's the weather in Paris"] {
         set(&mut person, &|s| {
@@ -6496,6 +6510,7 @@ fn a_capture_that_never_comes_is_not_waited_for_on_another_page() {
 mod backspace_held;
 #[cfg(windows)]
 mod first_person_video;
+mod problem_report;
 #[cfg(windows)]
 mod pictures_alive;
 

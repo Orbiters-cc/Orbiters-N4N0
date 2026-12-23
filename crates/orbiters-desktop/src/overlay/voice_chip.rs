@@ -1,7 +1,8 @@
 //! Whether N4N0 listens, where the person looks in the headset (batch 1228 N3, a user: "it's hard to tell when it's
 //! listening or not"). Whatever started it (the avatar menu's Talk, N4N0's menu called up, the wake word, Social's
 //! Talk), one small chip held to the headset, a little above the middle of the view, says it at a glance and without
-//! reading: N4N0's face and a microphone's level while it listens, a turning ring while it thinks, a grey microphone
+//! reading: a ring turning around a microphone while it gets ready, N4N0's face and a microphone's level while it listens, an amber
+//! microphone struck through when nothing comes from it (batch 1235), a turning ring while it thinks, a grey microphone
 //! for a moment when a listen ended with nothing sent ("Not listening"), then nothing. Nothing shows while N4N0 is idle.
 //!
 //! Orbiters' own look (a dark rounded chip, no frame, N4N0's green), small (16 cm at 1 m: about 9°), above where
@@ -14,10 +15,18 @@ use crate::state::Snapshot;
 
 /// How long "Not listening" stays once a listen ended with nothing sent.
 pub const ENDED_FOR: Duration = Duration::from_millis(1600);
+/// And "Nothing was heard", which says more than that it ended.
+pub const UNHEARD_FOR: Duration = Duration::from_millis(3000);
 
 /// What the chip says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Chip {
+    /// Asked to listen, and not hearing yet.
+    GettingReady,
+    /// It listens and nothing at all comes from the microphone.
+    Silent,
+    /// The listen ended with nothing heard.
+    Unheard,
     /// N4N0 listens; the microphone's level (0 to 1).
     Listening(f32),
     /// What was said is being understood, or N4N0 answers.
@@ -31,6 +40,9 @@ pub enum Chip {
 pub struct Seen {
     pub listening: bool,
     pub level: f32,
+    /// Its microphone is not open yet; nothing comes from it.
+    pub starting: bool,
+    pub silent: bool,
     /// A sentence being transcribed, or a turn under way.
     pub thinking: bool,
 }
@@ -39,7 +51,15 @@ impl Seen {
     pub fn of(snap: &Snapshot) -> Self {
         let n = &snap.n4n0;
         let on = snap.settings.n4n0.enabled && snap.settings.n4n0.assistant;
-        Self { listening: on && n.listening, level: n.voice.level, thinking: on && (n.voice.finalizing || n.thinking) }
+        use orbiters_n4n0::status::Hearing;
+        let hearing = n.voice.hearing();
+        Self {
+            listening: on && n.listening,
+            level: n.voice.level,
+            starting: matches!(hearing, Hearing::Starting | Hearing::Opening),
+            silent: n.voice.silent.is_some(),
+            thinking: on && (n.voice.finalizing || n.thinking),
+        }
     }
 }
 
@@ -53,7 +73,11 @@ pub struct Driver {
 
 impl Driver {
     pub fn step(&mut self, seen: Seen, now: Instant) -> Option<Chip> {
-        let shown = if seen.listening {
+        let shown = if seen.listening && seen.starting {
+            Some(Chip::GettingReady)
+        } else if seen.listening && seen.silent {
+            Some(Chip::Silent)
+        } else if seen.listening {
             Some(Chip::Listening(seen.level.clamp(0.0, 1.0)))
         } else if seen.thinking {
             Some(Chip::Thinking)
@@ -68,7 +92,8 @@ impl Driver {
             self.ended_at = Some(now);
         }
         self.was_listening = seen.listening;
-        shown.or_else(|| self.ended_at.filter(|at| now.duration_since(*at) < ENDED_FOR).map(|_| Chip::Ended))
+        let (chip, lasts) = if seen.silent { (Chip::Unheard, UNHEARD_FOR) } else { (Chip::Ended, ENDED_FOR) };
+        shown.or_else(|| self.ended_at.filter(|at| now.duration_since(*at) < lasts).map(|_| chip))
     }
 }
 
@@ -85,6 +110,9 @@ pub fn paint(ui: &mut egui::Ui, rect: egui::Rect, chip: Chip, time: f64) {
         Chip::Listening(_) => (tr("Listening"), theme::fg()),
         Chip::Thinking => (tr("Thinking"), theme::fg()),
         Chip::Ended => (tr("Not listening"), theme::fg_3()),
+        Chip::GettingReady => (tr("Getting ready"), theme::fg_2()),
+        Chip::Silent => (tr("Nothing heard yet"), theme::WARN),
+        Chip::Unheard => (tr("Nothing was heard"), theme::WARN),
     };
     match chip {
         Chip::Listening(level) => {
@@ -99,6 +127,13 @@ pub fn paint(ui: &mut egui::Ui, rect: egui::Rect, chip: Chip, time: f64) {
         }
         Chip::Ended => {
             widgets::icon(&p, face, orbiters_ui::icons::MICROPHONE_SLASH, h * 0.46, theme::fg_3());
+        }
+        Chip::GettingReady => {
+            widgets::icon(&p, face, orbiters_ui::icons::MICROPHONE, h * 0.36, theme::fg_3());
+            orbiters_ui::feedback::spinner(&p, face, h * 0.33, h * 0.05, theme::fg_3());
+        }
+        Chip::Silent | Chip::Unheard => {
+            widgets::icon(&p, face, orbiters_ui::icons::MICROPHONE_SLASH, h * 0.46, theme::WARN);
         }
     }
     let x = face.x + h * 0.48;
@@ -182,7 +217,7 @@ mod host {
                 }
             }
             let Some(made) = self.made.as_mut() else { return };
-            let moving = !matches!(chip, Chip::Ended);
+            let moving = !matches!(chip, Chip::Ended | Chip::Silent | Chip::Unheard);
             let stale = made.painted.is_none_or(|(at, was)| was != chip || (moving && at.elapsed() >= FRAME));
             if stale {
                 made.painted = Some((Instant::now(), chip));
@@ -211,7 +246,7 @@ mod tests {
     use super::*;
 
     fn seen(listening: bool, thinking: bool) -> Seen {
-        Seen { listening, level: 0.4, thinking }
+        Seen { listening, level: 0.4, thinking, ..Seen::default() }
     }
 
     /// Batch 1228 N3: listening, thinking and not listening are told apart at a glance, and the end of a listen shows.
@@ -233,6 +268,20 @@ mod tests {
         assert_eq!(d.step(seen(true, false), t), Some(Chip::Listening(0.4)));
     }
 
+    /// Batch 1235: it never says "Listening" before the microphone is open, nor while nothing comes from it, and says at the end
+    /// that nothing was heard, longer.
+    #[test]
+    fn says_getting_ready_and_that_nothing_is_heard() {
+        let mut d = Driver::default();
+        let t = Instant::now();
+        assert_eq!(d.step(Seen { starting: true, ..seen(true, false) }, t), Some(Chip::GettingReady));
+        assert_eq!(d.step(seen(true, false), t), Some(Chip::Listening(0.4)));
+        assert_eq!(d.step(Seen { silent: true, ..seen(true, false) }, t), Some(Chip::Silent));
+        assert_eq!(d.step(Seen { silent: true, ..seen(false, false) }, t), Some(Chip::Unheard));
+        assert_eq!(d.step(Seen { silent: true, ..seen(false, false) }, t + ENDED_FOR + Duration::from_millis(100)), Some(Chip::Unheard));
+        assert_eq!(d.step(Seen { silent: true, ..seen(false, false) }, t + UNHEARD_FOR + Duration::from_millis(1)), None);
+    }
+
     /// The chip over a made-up world, at its own pixels, for a person to check:
     /// `ORBITERS_VOICE_SHOTS=<folder> cargo test -p orbiters-desktop --bin orbiters-desktop paints_the_chip -- --ignored`.
     #[test]
@@ -244,7 +293,7 @@ mod tests {
         let (w, h) = (960u32, 400u32);
         for (tag, language) in [("en", orbiters_i18n::Language::En), ("fr", orbiters_i18n::Language::Fr)] {
             orbiters_i18n::set_language_here(language);
-            for (name, chip) in [("listening", Chip::Listening(0.7)), ("thinking", Chip::Thinking), ("ended", Chip::Ended)] {
+            for (name, chip) in [("ready", Chip::GettingReady), ("listening", Chip::Listening(0.7)), ("silent", Chip::Silent), ("unheard", Chip::Unheard), ("thinking", Chip::Thinking), ("ended", Chip::Ended)] {
                 let mut canvas = crate::overlay::Canvas::new(w, h);
                 for k in 0..10 {
                     canvas.paint_ui(k as f64 * 0.1, |ui| {
@@ -266,7 +315,7 @@ mod tests {
     fn paints_each_state_in_every_language() {
         for language in orbiters_i18n::Language::ALL {
             orbiters_i18n::set_language_here(language);
-            for chip in [Chip::Listening(0.6), Chip::Thinking, Chip::Ended] {
+            for chip in [Chip::GettingReady, Chip::Listening(0.6), Chip::Silent, Chip::Unheard, Chip::Thinking, Chip::Ended] {
                 let mut canvas = crate::overlay::Canvas::new(440, 96);
                 let pixels = canvas.paint_ui(0.5, |ui| paint(ui, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(440.0, 96.0)).shrink(4.0), chip, 0.5));
                 assert!(pixels.chunks(4).any(|px| px[3] > 0), "{language:?} {chip:?}: something painted");

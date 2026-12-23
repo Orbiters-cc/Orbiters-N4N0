@@ -313,6 +313,12 @@ pub enum VoiceEvent {
     Speech {
         active: bool,
     },
+    /// Nothing at all came from the open microphone for a moment since listen `listen` began (`silent`), or something does
+    /// again: the person is told, and may choose another microphone. A quiet room says so too, until someone speaks.
+    Silent {
+        listen: u64,
+        silent: bool,
+    },
     /// The microphone's level while N4N0 listens (0 to 1), about ten times a second.
     Level {
         level: f32,

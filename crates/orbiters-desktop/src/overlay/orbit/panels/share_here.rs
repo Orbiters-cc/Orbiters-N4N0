@@ -228,7 +228,7 @@ mod tests {
         let key = "C:/Sessions/2026-11-20_10-00-00".to_string();
         Status {
             share_here: Some(ShareHere { key: key.clone(), world_id: "wrld_sample".into(), world_name: "Sample world".into(), last }),
-            offer: offer.map(|public| Offer { id: ex::offer_id(&key), key, world_id: "wrld_sample".into(), would_earn: None, until_ms: u64::MAX, public, people: Step::Idle, stage: Default::default(), fresh: false }),
+            offer: offer.map(|public| Offer { id: ex::offer_id(&key), key, world_id: "wrld_sample".into(), would_earn: None, until_ms: u64::MAX, public, people: Step::Idle, stage: Default::default(), fresh: false, off_until_ms: 0 }),
             ..Default::default()
         }
     }

@@ -347,7 +347,7 @@ impl Entry {
 }
 
 use super::appearance;
-use crate::controller::explorer::{EXPLORER_POINTS, NOTICES_SWITCH, NOTICES_SWITCH_WHY};
+use crate::controller::explorer::{EXPLORER_POINTS, NOTICES_SWITCH, NOTICES_SWITCH_WHY, OFFERS_SWITCH, OFFERS_SWITCH_WHY};
 use orbiters_n4n0_core::menu::CALLS_SOON;
 use Group::*;
 
@@ -379,6 +379,7 @@ pub static ENTRIES: &[Entry] = &[
             (!matches!(s.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) })).then_some(mark("Shown once you are signed in to Orbiters"))
         }),
     e("account.world-notices", Account, mark("Orbiters account"), NOTICES_SWITCH, NOTICES_SWITCH_WHY, mark("notice prompt reminder world 3D picture")).controls(&["explorer-world-notices"]),
+    e("account.capture-offers", Account, mark("Orbiters account"), OFFERS_SWITCH, OFFERS_SWITCH_WHY, mark("share card popup 3D picture ask again")).controls(&["explorer-capture-offers"]),
     e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password qr code two-factor 2FA code connect friends instances"))
         .rows(&[mark("QR code"), mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)

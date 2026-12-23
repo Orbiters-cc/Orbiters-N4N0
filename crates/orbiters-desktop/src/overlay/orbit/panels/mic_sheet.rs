@@ -1,5 +1,10 @@
-//! The page of microphones, from the sheet of settings: every microphone and how much it hears, which is the one Windows gives out, your voice in recordings, and what N4N0 listens to. The same
-//! settings and the same Windows default as the desktop's Settings and N4N0 pages (`pages::mic_grid`), so the two can never disagree: only their drawing is its own.
+//! The page of microphones, from the sheet of settings and from N4N0's conversation when it hears nothing: every microphone of the
+//! computer and how much it hears, and which one is used for what: what N4N0 listens to, your voice in recordings, Windows' default.
+//! The same settings and the same Windows default as the desktop's Settings and N4N0 pages (`pages::mic_grid`), so the two can never
+//! disagree: only their drawing is its own.
+//!
+//! Every one is on the page, however many there are (batch 1235: nine were drawn of fourteen, and the one VRChat used was not among
+//! them): the tiles get lower, then more to a row.
 
 use super::*;
 use orbiters_i18n::{tr, tr_ctx};
@@ -13,130 +18,243 @@ pub struct MicTile {
     pub level: f32,
     /// Its level can be read: another app may hold it for itself.
     pub can_hear: bool,
+    /// Its driver has not answered yet.
+    pub opening: bool,
+    /// Windows' default, and the one VRChat listens to.
     pub default: bool,
+    pub vrchat: bool,
 }
+
+/// What a press on a microphone chooses it for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MicUse {
+    #[default]
+    N4n0,
+    Recordings,
+    Windows,
+}
+
+pub const MIC_USES: [MicUse; 3] = [MicUse::N4n0, MicUse::Recordings, MicUse::Windows];
 
 const X: f32 = 24.0;
-const NAME_W: f32 = 268.0;
-const ROW_H: f32 = 58.0;
-const ROWS_TOP: f32 = 12.0;
-const ROW_STEP: f32 = 66.0;
-const GRID_TOP: f32 = ROWS_TOP + ROW_STEP * 3.0 + 26.0;
-const TILE_H: f32 = 84.0;
-const COLUMNS: usize = 3;
-const GAP: f32 = 10.0;
+const WIDE: f32 = 1024.0 - X * 2.0;
+const USES_TOP: f32 = 12.0;
+const USE_H: f32 = 52.0;
+const SAID_TOP: f32 = USES_TOP + USE_H + 8.0;
+const SAID_H: f32 = 44.0;
+const GRID_TOP: f32 = SAID_TOP + SAID_H + 10.0;
+const GRID_BOTTOM: f32 = 566.0;
+const GAP: f32 = 8.0;
+/// A tile at its best, and as low as its name and its bar go.
+const TILE_MOST: f32 = 84.0;
+const TILE_LEAST: f32 = 50.0;
+/// From this height the words about it have a line of their own.
+const TILE_WORDS: f32 = 74.0;
 
-fn tile_rect(i: usize) -> Rect {
-    let w = (1024.0 - X * 2.0 - GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
-    r(X + (i % COLUMNS) as f32 * (w + GAP), GRID_TOP + (i / COLUMNS) as f32 * (TILE_H + GAP), w, TILE_H)
+/// How the tiles lie, for `n` of them: to a row, and their height.
+fn grid(n: usize) -> (usize, f32) {
+    let room = GRID_BOTTOM - GRID_TOP;
+    let high = |columns: usize| (room + GAP) / n.max(1).div_ceil(columns) as f32 - GAP;
+    let columns = (3..=5).find(|c| high(*c) >= TILE_LEAST).unwrap_or(6);
+    (columns, high(columns).min(TILE_MOST))
 }
 
-/// How many tiles fit the page.
-fn fits() -> usize {
-    ((576.0 - GRID_TOP) / (TILE_H + GAP)).floor() as usize * COLUMNS
+fn tile_rect(i: usize, n: usize) -> Rect {
+    let (columns, high) = grid(n);
+    let w = (WIDE - GAP * (columns - 1) as f32) / columns as f32;
+    r(X + (i % columns) as f32 * (w + GAP), GRID_TOP + (i / columns) as f32 * (high + GAP), w, high)
+}
+
+/// Whether the use has a first tile that follows another choice: VRChat's microphone, or Windows' default.
+fn follows(on: MicUse) -> bool {
+    on != MicUse::Windows
 }
 
 pub(super) fn mic_items(facts: &Facts) -> Vec<Item> {
     let mut out = Vec::new();
-    let controls = X + NAME_W;
-    let choice = |pick, icon, label, on, n: f32| Item { action: Action::Set(pick), rect: r(controls + n * 348.0, ROWS_TOP, 340.0, ROW_H), look: Look::Choice { icon, label, on } };
-    out.push(choice(Pick::VoiceOn(true), icons::MICROPHONE, tr_ctx("your voice", "Recorded"), facts.voice_on, 0.0));
-    out.push(choice(Pick::VoiceOn(false), icons::X, tr_ctx("your voice", "Left out"), !facts.voice_on, 1.0));
-    let mut stepper = |row: f32, before: Pick, after: Pick, name: Look| {
-        let y = ROWS_TOP + row * ROW_STEP;
-        out.push(Item { action: Action::Set(before), rect: r(controls, y + 1.0, 56.0, 56.0), look: Look::Step(false) });
-        out.push(Item { action: Action::Idle, rect: r(controls + 64.0, y, 1000.0 - controls - 128.0, ROW_H), look: name });
-        out.push(Item { action: Action::Set(after), rect: r(1000.0 - 56.0, y + 1.0, 56.0, 56.0), look: Look::Step(true) });
-    };
-    stepper(1.0, Pick::VoiceMic(false), Pick::VoiceMic(true), Look::MicName(true));
-    stepper(2.0, Pick::N4n0Mic(false), Pick::N4n0Mic(true), Look::MicName(false));
-    for i in 0..facts.mics.len().min(fits()) {
-        out.push(Item { action: Action::MicDefault(i), rect: tile_rect(i), look: Look::MicTile(i) });
+    let w = (WIDE - 2.0 * GAP) / 3.0;
+    for (n, on) in MIC_USES.into_iter().enumerate() {
+        let (icon, label) = match on {
+            MicUse::N4n0 => (icons::CHAT_TEARDROP_TEXT, tr("N4N0 listens to")),
+            MicUse::Recordings => (icons::VIDEO_CAMERA, tr("Your recordings")),
+            MicUse::Windows => (icons::MICROPHONE, tr("Windows' default")),
+        };
+        out.push(Item { action: Action::MicFor(on), rect: r(X + n as f32 * (w + GAP), USES_TOP, w, USE_H), look: Look::Choice { icon, label, on: facts.mic_use == on } });
+    }
+    if facts.mic_use == MicUse::Recordings {
+        for (n, (on, icon, label)) in [(true, icons::MICROPHONE, tr_ctx("your voice", "Recorded")), (false, icons::X, tr_ctx("your voice", "Left out"))].into_iter().enumerate() {
+            let rect = r(1024.0 - X - 2.0 * 220.0 - GAP + n as f32 * (220.0 + GAP), SAID_TOP, 220.0, SAID_H);
+            out.push(Item { action: Action::Set(Pick::VoiceOn(on)), rect, look: Look::Choice { icon, label, on: facts.voice_on == on } });
+        }
+    }
+    let first = follows(facts.mic_use) as usize;
+    let n = facts.mics.len() + first;
+    if facts.mics.is_empty() {
+        return out;
+    }
+    if first == 1 {
+        out.push(Item { action: Action::MicPick(None), rect: tile_rect(0, n), look: Look::MicTile(None) });
+    }
+    for i in 0..facts.mics.len() {
+        out.push(Item { action: Action::MicPick(Some(i)), rect: tile_rect(i + first, n), look: Look::MicTile(Some(i)) });
     }
     out
 }
 
-/// What each row is, and what stands over the tiles.
+/// What the choice above is about, and what stands where the tiles will be.
 pub(super) fn draw_mics(p: &Painter, facts: &Facts) {
-    let name = look::font(19.0, weight::BOLD);
-    for (row, text) in [tr("Your voice in recordings"), tr("Which microphone"), tr("N4N0 listens to")].into_iter().enumerate() {
-        let room = NAME_W - 14.0;
-        p.text(pos2(X, ROWS_TOP + row as f32 * ROW_STEP + ROW_H / 2.0), Align2::LEFT_CENTER, fit(p, text, &name, room), name.clone(), look::label());
-    }
-    let font = look::font(14.5, weight::MEDIUM);
-    p.text(pos2(X, GRID_TOP - 13.0), Align2::LEFT_CENTER, fit(p, tr("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), &font, 1024.0 - X * 2.0), font, look::muted());
+    let (said, room) = match facts.mic_use {
+        MicUse::N4n0 => (tr("For N4N0 and your calls. Speak: the bar that moves is the one hearing you."), WIDE),
+        MicUse::Recordings => (tr("Your voice in recordings"), WIDE - 2.0 * 220.0 - 3.0 * GAP),
+        MicUse::Windows => (tr("What every program uses, unless told otherwise. Speak: the bar that moves is the one hearing you."), WIDE),
+    };
+    let (words, font) = fitted(p, said, 17.0, weight::MEDIUM, room, 13.0);
+    p.text(pos2(X + 2.0, SAID_TOP + SAID_H / 2.0), Align2::LEFT_CENTER, words, font, look::label());
     if facts.mics.is_empty() {
-        let font = look::font(16.0, weight::MEDIUM);
-        p.text(pos2(X, GRID_TOP + 24.0), Align2::LEFT_CENTER, tr("Looking for microphones…"), font, look::muted());
+        let font = look::font(17.0, weight::MEDIUM);
+        let said = if facts.mics_read { tr("No microphone is plugged in or turned on.") } else { tr("Looking for microphones…") };
+        p.text(pos2(X + 2.0, GRID_TOP + 24.0), Align2::LEFT_CENTER, said, font, look::muted());
     }
 }
 
-pub(super) fn draw_tile(p: &Painter, rect: Rect, mic: Option<&MicTile>, hovered: bool, pressed: bool) {
-    let Some(mic) = mic else { return };
+/// Whether tile `which` is what the use has chosen.
+fn chosen(facts: &Facts, which: Option<usize>) -> bool {
+    let kept = match facts.mic_use {
+        MicUse::N4n0 => &facts.n4n0_mic,
+        MicUse::Recordings => &facts.voice_mic,
+        MicUse::Windows => return which.and_then(|i| facts.mics.get(i)).is_some_and(|m| m.default),
+    };
+    match which.and_then(|i| facts.mics.get(i)) {
+        Some(mic) => *kept == mic.id,
+        // One chosen before and not plugged in now: what is used meanwhile is what this tile says.
+        None => kept.is_empty() || !facts.mics.iter().any(|m| m.id == *kept),
+    }
+}
+
+/// A microphone's tile; `None`: the one that follows VRChat's, or Windows' default.
+pub(super) fn draw_tile(p: &Painter, rect: Rect, facts: &Facts, which: Option<usize>, hovered: bool, pressed: bool) {
+    let mic = match which {
+        Some(i) => facts.mics.get(i),
+        None => facts.mics.iter().find(|m| if facts.mic_use == MicUse::N4n0 { m.vrchat } else { m.default }),
+    };
+    if which.is_some() && mic.is_none() {
+        return;
+    }
     let radius = look::radius(14.0);
-    p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
-    if mic.default {
-        p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, look::accent()), egui::StrokeKind::Inside);
+    let on = chosen(facts, which);
+    let rest = if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
+    p.tile_filled(rect, radius, if on { theme::mix(rest, look::accent(), 0.14) } else { rest });
+    if on {
+        p.tile_stroke(rect.shrink(1.0), radius, Stroke::new(2.5, look::accent()), egui::StrokeKind::Inside);
     }
-    let font = look::font(17.0, weight::SEMIBOLD);
-    let word = tr_ctx("microphone", "Default");
+    let left = rect.left() + 14.0;
+    let mut right = rect.right() - 14.0;
+    if on {
+        widgets::icon(p, pos2(right - 9.0, rect.top() + 21.0), icons::CHECK_CIRCLE, 20.0, look::accent());
+        right -= 26.0;
+    }
+    let (name, words) = match (which, mic) {
+        (None, mic) => {
+            let name = if facts.mic_use == MicUse::N4n0 { tr("Same as VRChat") } else { tr("Same as Windows") };
+            (name.to_string(), mic.map(|m| m.name.clone()).unwrap_or_default())
+        }
+        (_, Some(mic)) => {
+            let mut words: Vec<&str> = Vec::new();
+            if mic.vrchat {
+                words.push(tr("VRChat uses this one"));
+            }
+            if mic.default {
+                words.push(tr("Windows' default"));
+            }
+            (mic.name.clone(), words.join(" · "))
+        }
+        _ => return,
+    };
+    let tall = rect.height() >= TILE_WORDS;
+    // Lower tiles keep their words beside the name.
+    let y = rect.top() + if tall { 21.0 } else { 18.0 };
     let small = look::font(13.0, weight::SEMIBOLD);
-    let word_wide = if mic.default { p.layout_no_wrap(word.to_string(), small.clone(), look::accent()).size().x + 12.0 } else { 0.0 };
-    p.text(pos2(rect.left() + 16.0, rect.top() + 26.0), Align2::LEFT_CENTER, fit(p, &mic.name, &font, rect.width() - 32.0 - word_wide), font, look::label());
-    if mic.default {
-        p.text(pos2(rect.right() - 16.0, rect.top() + 26.0), Align2::RIGHT_CENTER, word, small, look::accent());
+    if !tall && !words.is_empty() {
+        let wide = p.layout_no_wrap(words.clone(), small.clone(), look::accent()).size().x.min((right - left) * 0.45);
+        p.text(pos2(right, y), Align2::RIGHT_CENTER, fit(p, &words, &small, wide + 1.0), small.clone(), look::muted());
+        right -= wide + 10.0;
     }
-    let track = Rect::from_min_max(pos2(rect.left() + 16.0, rect.bottom() - 26.0), pos2(rect.right() - 16.0, rect.bottom() - 15.0));
+    let (name, font) = fitted(p, &name, 17.0, weight::SEMIBOLD, right - left, 14.0);
+    p.text(pos2(left, y), Align2::LEFT_CENTER, name, font, look::label());
+    if tall && !words.is_empty() {
+        p.text(pos2(left, rect.top() + 42.0), Align2::LEFT_CENTER, fit(p, &words, &small, rect.width() - 28.0), small, look::muted());
+    }
+    let Some(mic) = mic else { return };
+    let track = Rect::from_min_max(pos2(left, rect.bottom() - if tall { 21.0 } else { 17.0 }), pos2(rect.right() - 14.0, rect.bottom() - if tall { 11.0 } else { 9.0 }));
     if mic.can_hear {
-        p.tile_filled(track, look::radius(5.5), Color32::from_white_alpha(28));
+        let r = track.height() / 2.0;
+        p.tile_filled(track, look::radius(r), Color32::from_white_alpha(28));
         if mic.level > 0.0 {
             let lit = Rect::from_min_size(track.min, vec2((track.width() * mic.level).max(track.height()), track.height()));
-            p.tile_filled(lit, look::radius(5.5), if mic.level > 0.45 { look::accent() } else { theme::alpha(look::accent(), 0.55) });
+            p.tile_filled(lit, look::radius(r), if mic.level > 0.45 { look::accent() } else { theme::alpha(look::accent(), 0.55) });
         }
     } else {
-        let font = look::font(13.0, weight::MEDIUM);
-        p.text(track.left_center(), Align2::LEFT_CENTER, tr("Its level cannot be read now"), font, look::muted());
+        let font = look::font(12.5, weight::MEDIUM);
+        p.text(track.left_center(), Align2::LEFT_CENTER, fit(p, if mic.opening { tr("Opening the microphone") } else { tr("Its level cannot be read now") }, &font, track.width()), font, look::muted());
     }
 }
 
-/// The name of what is chosen, by the desktop's list: for your voice, or for N4N0.
-pub(super) fn chosen_name(facts: &Facts, voice: bool) -> &str {
-    let id = if voice { &facts.voice_mic } else { &facts.n4n0_mic };
-    if id.is_empty() {
-        return crate::pages::settings::default_mic();
+/// What a press on tile `which` keeps for the use: its id, or nothing for the one that follows.
+pub fn picked(mics: &[MicTile], which: Option<usize>) -> Option<String> {
+    match which {
+        None => Some(String::new()),
+        Some(i) => mics.get(i).map(|m| m.id.clone()),
     }
-    facts.mic_choices.iter().find(|(i, _)| i == id).map_or(id.as_str(), |(_, name)| name.as_str())
 }
 
-/// The id of the next in the list after `now`, or the one before: Windows' default, an empty id, first, as the desktop has it.
-pub fn mic_after(choices: &[(String, String)], now: &str, after: bool) -> String {
-    let count = choices.len() + 1;
-    let place = choices.iter().position(|(id, _)| id == now).map_or(0, |i| i + 1);
-    let next = if after { (place + 1) % count } else { (place + count - 1) % count };
-    next.checked_sub(1).and_then(|i| choices.get(i)).map_or(String::new(), |(id, _)| id.clone())
+/// A line that carries what the computer itself plays, or a program's mix: sound on it says nothing of a voice.
+pub fn loops_back(name: &str) -> bool {
+    let name = name.to_lowercase();
+    ["mix", "cable", "loopback", "what u hear", "voicemeeter"].iter().any(|w| name.contains(w)) // i18n: not shown (matched against a device's name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The same two settings as the desktop's, round through Windows' default.
-    #[test]
-    fn the_next_microphone_goes_round_through_the_default() {
-        let list = vec![("a".to_string(), "A".to_string()), ("b".to_string(), "B".to_string())];
-        assert_eq!(mic_after(&list, "", true), "a");
-        assert_eq!(mic_after(&list, "a", true), "b");
-        assert_eq!(mic_after(&list, "b", true), "");
-        assert_eq!(mic_after(&list, "", false), "b");
-        assert_eq!(mic_after(&[], "", true), "");
+    fn many(n: usize) -> Facts {
+        let mics = (0..n).map(|i| MicTile { id: format!("m{i}"), name: format!("Microphone {i}"), can_hear: true, default: i == 10, vrchat: i == 10, ..Default::default() }).collect();
+        Facts { mics, mics_read: true, ..Facts::default() }
     }
 
+    /// Enzo, 2026-12-23: Windows listed 14 microphones, the page drew 9, and the one VRChat used was the 11th. However many there are,
+    /// for whatever they are chosen, each has its tile on the page, apart from the others and of a laser's size.
     #[test]
-    fn its_tiles_stay_on_the_page() {
-        let facts = Facts { mics: vec![MicTile::default(); 40], ..Facts::default() };
-        for item in mic_items(&facts) {
-            assert!(item.rect.left() >= 0.0 && item.rect.right() <= 1024.0 && item.rect.bottom() <= 576.0, "{:?}", item.rect);
+    fn every_microphone_is_on_the_page() {
+        for n in [1, 5, 9, 14, 20, 27, 35] {
+            for on in MIC_USES {
+                let facts = Facts { mic_use: on, ..many(n) };
+                let items = mic_items(&facts);
+                let tiles: Vec<&Item> = items.iter().filter(|i| matches!(i.action, Action::MicPick(_))).collect();
+                for i in 0..n {
+                    assert!(tiles.iter().any(|t| t.action == Action::MicPick(Some(i))), "{n} microphones, {on:?}: number {i} is missing");
+                }
+                assert_eq!(tiles.len(), n + (on != MicUse::Windows) as usize);
+                for (a, item) in items.iter().enumerate() {
+                    assert!(item.rect.left() >= 0.0 && item.rect.right() <= 1024.0 && item.rect.top() >= 0.0 && item.rect.bottom() <= 576.0, "{:?}", item.rect);
+                    assert!(item.rect.height() >= 43.9, "{:?}", item.rect);
+                    assert!(items[a + 1..].iter().all(|b| !b.rect.shrink(0.5).intersects(item.rect.shrink(0.5))), "{:?}", item.action);
+                }
+            }
         }
-        assert!(fits() >= 6);
+    }
+
+    /// One chosen is lit, alone; one that is not plugged in any more leaves "Same as VRChat" lit, which is what is used.
+    #[test]
+    fn one_tile_is_lit() {
+        let lit = |facts: &Facts| -> Vec<Option<usize>> { (0..facts.mics.len()).map(Some).chain([None]).filter(|w| chosen(facts, *w)).collect() };
+        assert_eq!(lit(&many(14)), [None]);
+        assert_eq!(lit(&Facts { n4n0_mic: "m3".into(), ..many(14) }), [Some(3)]);
+        assert_eq!(lit(&Facts { n4n0_mic: "gone".into(), ..many(14) }), [None]);
+        assert_eq!(lit(&Facts { n4n0_mic: "m3".into(), mic_use: MicUse::Recordings, voice_mic: "m4".into(), ..many(14) }), [Some(4)]);
+        assert_eq!(lit(&Facts { mic_use: MicUse::Windows, ..many(14) }), [Some(10)]);
+        assert_eq!(picked(&many(2).mics, Some(1)).as_deref(), Some("m1"));
+        assert_eq!(picked(&many(2).mics, None).as_deref(), Some(""));
+        assert_eq!(picked(&many(2).mics, Some(7)), None, "gone since it was drawn");
     }
 }

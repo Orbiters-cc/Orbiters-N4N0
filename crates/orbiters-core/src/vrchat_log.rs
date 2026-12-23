@@ -58,6 +58,9 @@ pub enum LogEvent {
     /// `[VRC Camera] Took screenshot to: <file>`: VRChat's camera took a picture, once for each, after its timer when it has one. The file's
     /// name is not kept. The only word VRChat gives that its shutter is over (batch 1233).
     PictureTaken,
+    /// `[Behaviour] Microphone device changing to '<name>'`: the microphone VRChat listens to, said at its start and at each
+    /// change (`None`: `System Default`, whatever the computer's default is).
+    Microphone { name: Option<String> },
 }
 
 /// VRChat's Main Menu (the large one, opened from its Quick Menu, by a double press of the menu button or by a binding of its
@@ -340,6 +343,10 @@ pub struct WorldState {
     /// How many pictures VRChat's camera took in this log ([`LogEvent::PictureTaken`]): what follows it sees one by this changing.
     #[serde(default)]
     pub pictures_taken: u64,
+    /// The microphone VRChat listens to, by its name; none while it follows the computer's default, or has not said
+    /// ([`LogEvent::Microphone`]).
+    #[serde(default)]
+    pub microphone: Option<String>,
 }
 
 impl WorldState {
@@ -378,6 +385,7 @@ impl WorldState {
             LogEvent::SpawningPlayers => self.spawn_started = true,
             LogEvent::Placed { at } => self.moves.happened(false, *at),
             LogEvent::PictureTaken => self.pictures_taken += 1,
+            LogEvent::Microphone { name } => self.microphone = name.clone(),
             LogEvent::LocalPlayer { name } => {
                 self.local_player = Some(name.clone());
                 // Said for each instance joined: the local player is in this one now.
@@ -633,6 +641,10 @@ fn parse_message(message: &str, stamp: &str) -> Option<LogEvent> {
     if let Some(who) = rest.strip_prefix("OnPlayerLeft ") {
         let (name, user_id) = name_and_id(who);
         return (!name.is_empty()).then(|| LogEvent::PlayerLeft { name, user_id, at: crate::visited::log_time(stamp) });
+    }
+    if let Some(name) = rest.strip_prefix("Microphone device changing to '") {
+        let name = name.strip_suffix('\'')?;
+        return Some(LogEvent::Microphone { name: (!name.is_empty() && name != "System Default").then(|| name.to_string()) }); // i18n: not shown (the words of VRChat's log line)
     }
     if let Some(who) = rest.strip_prefix("Initialized PlayerAPI \"") {
         return who.strip_suffix("\" is local").map(|name| LogEvent::LocalPlayer { name: name.to_string() });
@@ -1215,6 +1227,21 @@ mod tests {
         assert_eq!(parse_line("VP MainMenuWorlds OnPageShown()"), None);
         assert_eq!(parse_line(&line("VP MainMenuWorlds Start()")), None);
         assert_eq!(parse_line(&line("VP Main Menu OnPageShown()")), None);
+    }
+
+    /// The microphone VRChat listens to is what N4N0 listens to (batch 1235): by its name when one was chosen in VRChat, none
+    /// while it follows the computer's default. It stays from a world to the next.
+    #[test]
+    fn vrchat_s_microphone_is_read() {
+        let mut world = WorldState::default();
+        let said = |name: &str| parse_line(&line(&format!("[Behaviour] Microphone device changing to '{name}'"))).unwrap();
+        world.apply(&said("Headset (It's Mine)"));
+        assert_eq!(world.microphone.as_deref(), Some("Headset (It's Mine)"));
+        world.apply(&LogEvent::LeftRoom { at: None });
+        assert!(world.microphone.is_some());
+        world.apply(&said("System Default"));
+        assert_eq!(world.microphone, None);
+        assert_eq!(parse_line(&line("[Behaviour] Microphone device changing to nothing")), None);
     }
 
     /// Each picture VRChat's camera takes is one more (batch 1233: its shutter is over); the file's name is not kept, and what a world writes

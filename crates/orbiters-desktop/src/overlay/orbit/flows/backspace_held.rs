@@ -14,11 +14,12 @@ enum Keyboard {
     PublicAvatars,
     SocialSearch,
     SocialMessage,
+    ProblemWords,
 }
 use Keyboard::*;
 
 impl Keyboard {
-    const ALL: [Self; 5] = [YouTube, WorldComment, PublicAvatars, SocialSearch, SocialMessage];
+    const ALL: [Self; 6] = [YouTube, WorldComment, PublicAvatars, SocialSearch, SocialMessage, ProblemWords];
 
     fn text(self, p: &Person) -> String {
         match self {
@@ -27,6 +28,7 @@ impl Keyboard {
             PublicAvatars => p.panels.avatars.query().to_owned(),
             SocialSearch => p.panels.social.search.clone(),
             SocialMessage => p.panels.social.draft.clone(),
+            ProblemWords => p.panels.problem.words.clone(),
         }
     }
 
@@ -67,6 +69,11 @@ impl Keyboard {
                 p.panels.act(Action::SocialWrite, &snap, &mut out);
                 p.panels.social.draft = text.into();
             }
+            ProblemWords => {
+                p.panels.act(Action::Problem, &snap, &mut out);
+                p.panels.act(Action::ProblemField, &snap, &mut out);
+                p.panels.problem.words = text.into();
+            }
         }
         p.on_a_clock();
         for _ in 0..4 {
@@ -95,6 +102,7 @@ impl Keyboard {
             WorldComment => (sheet, p.panels.stage.worlds.as_ref().unwrap().target_for_test(WorldTarget::Backspace).expect("its Backspace")),
             PublicAvatars => p.find(Action::PublicAvatarBackspace).expect("its Backspace"),
             SocialSearch | SocialMessage => p.find(Action::SocialBackspace).expect("its Backspace"),
+            ProblemWords => p.find(Action::ProblemBackspace).expect("its Backspace"),
         };
         p.panels.hover(Some(at));
         self.turn(p);

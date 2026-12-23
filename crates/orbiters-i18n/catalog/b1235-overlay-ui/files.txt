@@ -1,0 +1,4 @@
+# Batch 1235, overlay: microphones that hear, the talk button's states, what can be said now, "Don't ask again", "Report a problem".
+crates/orbiters-desktop/src/overlay/orbit/panels/problem_sheet.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/say.rs
+crates/orbiters-desktop/src/problem_report.rs

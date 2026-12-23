@@ -457,10 +457,10 @@ pub fn ears_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, mic: 
             ui.add_space(8.0);
             widgets::separator(ui);
         }
-        widgets::field(ui, tr("Microphone"), Some(tr("The one N4N0 listens to.")), 0.0, |_| {});
+        widgets::field(ui, tr("Microphone"), Some(tr("The one N4N0 listens to. The same as VRChat unless you choose another.")), 0.0, |_| {});
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            if source_chip(ui, "n4n0-mic", super::settings::default_mic(), draft.n4n0.mic_device.is_empty()).clicked() {
+            if source_chip(ui, "n4n0-mic", tr("Same as VRChat"), draft.n4n0.mic_device.is_empty()).clicked() {
                 draft.n4n0.mic_device.clear();
                 apply = true;
             }

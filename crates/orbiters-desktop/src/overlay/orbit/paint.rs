@@ -72,6 +72,10 @@ impl Panels {
                     crate::overlay::record_phase(4, items_at.elapsed());
                     let ctx = stage.canvas.textures.clone();
                     let mut facts = self.facts.clone();
+                    if let (Sheet::Problem, Some(shot)) = (sheet, self.problem.board.shot()) {
+                        let key = format!("problem {}", shot.id); // i18n: not shown (a key of the picture cache)
+                        facts.problem.picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key, shot.image.clone(), TextureOptions::LINEAR)).id());
+                    }
                     if matches!(sheet, Sheet::Social | Sheet::All) {
                         let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
@@ -968,6 +972,10 @@ impl Panels {
                     crate::overlay::record_phase(4, items_at.elapsed());
                     let ctx = if stage.async_pages { stage.painter.ctx.clone() } else { stage.canvas.ctx().clone() };
                     let mut facts = self.facts.clone();
+                    if let (Sheet::Problem, Some(shot)) = (sheet, self.problem.board.shot()) {
+                        let key = format!("problem {}", shot.id); // i18n: not shown (a key of the picture cache)
+                        facts.problem.picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key, shot.image.clone(), TextureOptions::LINEAR)).id());
+                    }
                     if matches!(sheet, Sheet::Social | Sheet::All) {
                         let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);

@@ -91,7 +91,7 @@ impl Panels {
             }
             self.refresh_free_space_bytes(snap);
         }
-        if (prev_sheet == Some(Sheet::FreeSpace)) != (sheet == Sheet::FreeSpace) {
+        if [Sheet::FreeSpace, Sheet::Problem].into_iter().any(|s| (prev_sheet == Some(s)) != (sheet == s)) {
             for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
                 panel.dirty = true;
             }
@@ -101,6 +101,9 @@ impl Panels {
         }
         if sheet != Sheet::PublicAvatars {
             self.avatars_typing = false;
+        }
+        if sheet != Sheet::Problem {
+            self.problem.leave();
         }
         if ask_enter {
             // Hands-free only when the person asked to talk to N4N0 (its Talk, N4N0 chosen): Social opening where N4N0's
@@ -279,6 +282,7 @@ impl Panels {
         self.menu_typing = false;
         self.avatars_typing = false;
         self.social.typing = false;
+        self.problem.leave();
     }
 
     /// What opens a screen of the sheet, for the way back. What brought them there is what brings them back: everything else about it is kept by [`Panels::keep_screen`].

@@ -70,6 +70,10 @@ impl Host for Link {
         self.with(|c| (*c.snapshot.locked().vrchat.world).clone()).unwrap_or_default()
     }
 
+    fn microphone(&self, chosen: &str) -> Option<String> {
+        self.with(|c| c.voice_microphone(chosen)).flatten()
+    }
+
     fn capturing(&self) -> bool {
         self.with(|c| c.is_capturing()).unwrap_or(false)
     }
@@ -599,7 +603,7 @@ impl Controller {
         self.schedule_with(
             Lane::Local,
             "n4n0-watch",
-            |s| (Part::of(&s.settings), s.vrchat.running, s.vrchat.pid, s.steamvr.running, Part::of(&s.vrchat.world), Part::of(&s.n4n0.calls), Part::of(&s.account)),
+            |s| (Part::of(&s.settings), s.vrchat.running, s.vrchat.pid, s.steamvr.running, Part::of(&s.vrchat.world), Part::of(&s.n4n0.calls), Part::of(&s.account), Part::of(&s.mics)),
             false,
             move |ctl| {
                 if ctl.n4n0.stopped() {
@@ -610,6 +614,25 @@ impl Controller {
             },
         );
         self.start_resources();
+    }
+
+    /// The microphone for N4N0 and its calls ([`Host::microphone`]): the one `chosen` while it is plugged in, else VRChat's own by the
+    /// name its log gives, among those listed ([`crate::audio_devices::inputs`]).
+    pub(super) fn voice_microphone(&self, chosen: &str) -> Option<String> {
+        let vrchat = self.snapshot.locked().vrchat.world.microphone.clone();
+        crate::audio_devices::voice_microphone(&crate::audio_devices::inputs(), chosen, vrchat.as_deref())
+    }
+
+    /// The microphones as Windows lists them, for the whole app (`Snapshot::mics`), as they come and go.
+    #[cfg(windows)]
+    pub(super) fn follow_microphones(self: &Shared) {
+        let ctl = std::sync::Arc::downgrade(self);
+        crate::audio_devices::on_inputs(move |inputs| {
+            let Some(ctl) = ctl.upgrade() else { return };
+            let mics = inputs.mics.iter().map(|m| orbiters_core::protocol::AudioDeviceInfo { id: m.id.clone(), name: m.name.clone(), default: inputs.default_id.as_deref() == Some(m.id.as_str()) }).collect();
+            ctl.update_if(|s| s.mics.set(mics));
+        });
+        crate::audio_devices::keep_listed();
     }
 
     /// The footprint of Orbiters' processes and VRChat's, read only while a panel shows it, and the world performance summaries.

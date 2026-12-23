@@ -702,6 +702,8 @@ impl Controller {
             }
         });
         spawn_watchers(self.clone());
+        #[cfg(windows)]
+        self.follow_microphones();
         shares::spawn_presence(self.clone());
         explorer::spawn(self.clone());
         shared_inbox::spawn(self.clone());

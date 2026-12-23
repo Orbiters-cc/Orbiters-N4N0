@@ -10,6 +10,11 @@ pub fn defaults(_: Flow) -> [Option<AudioEndpoint>; 3] {
     Default::default()
 }
 
+/// Nothing tells of a change here.
+pub fn notices(_: impl Fn() + Send + Sync + 'static) -> Option<()> {
+    None
+}
+
 pub struct Meter;
 
 impl Meter {

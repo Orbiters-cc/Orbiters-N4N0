@@ -249,6 +249,7 @@ impl N4n0 {
             rt.voice.provisional = None;
             rt.voice.speech = false;
             rt.voice.level = 0.0;
+            rt.voice.silent = None;
         }
         // Someone opened the page to talk: the recogniser loads now (batch 1201 A).
         if open {
@@ -415,6 +416,8 @@ impl N4n0 {
                 self.voice_status(|v| {
                     v.running = false;
                     v.recognizer_loaded = false;
+                    v.mic = None;
+                    v.silent = None;
                 });
             }
             return None;
@@ -422,11 +425,14 @@ impl N4n0 {
         // Without VRChat it stays for its lease only.
         let lease_ends = rt.lease_until.filter(|_| !vrchat);
         let wake_word = settings.wake_word && !rt.ask_owned;
+        let microphone = self.host.microphone(&settings.mic_device).unwrap_or_default();
         if let Some(handle) = rt.handle.as_mut() {
-            if handle.mic != settings.mic_device {
-                handle.mic = settings.mic_device.clone();
+            if handle.mic != microphone {
+                handle.mic = microphone;
                 let mic = (!handle.mic.is_empty()).then(|| handle.mic.clone());
                 let _ = handle.inner.send(&VoiceCommand::Mic { mic });
+                // What was said of the one left says nothing of this one.
+                self.n4n0.locked().voice.silent = None;
             }
             if handle.wake_word != wake_word || handle.wake_words != settings.wake_words {
                 handle.wake_word = wake_word;
@@ -442,7 +448,7 @@ impl N4n0 {
         let again = |rt: &VoiceRuntime| rt.ended_at.map(|t| t + rt.restart_delay()).filter(|at| Instant::now() < *at);
         let mut wait = again(&rt);
         if wait.is_none() {
-            self.voice_start(&mut rt, &settings.mic_device, wake_word, &settings.wake_words);
+            self.voice_start(&mut rt, &microphone, wake_word, &settings.wake_words);
             wait = again(&rt).filter(|_| rt.handle.is_none());
         }
         [wait, lease_ends].into_iter().flatten().min()
@@ -495,7 +501,7 @@ impl N4n0 {
         rt.lease_until = Some(Instant::now() + LISTEN_LIMIT + LISTEN_LEASE);
         if rt.handle.is_none() {
             rt.ended_at = None;
-            self.voice_start(&mut rt, &settings.mic_device, settings.wake_word && !ask, &settings.wake_words);
+            self.voice_start(&mut rt, &self.host.microphone(&settings.mic_device).unwrap_or_default(), settings.wake_word && !ask, &settings.wake_words);
         }
         let hold = matches!(source, Source::Menu | Source::Window | Source::Overlay);
         rt.next_listen += 1;
@@ -504,6 +510,7 @@ impl N4n0 {
         {
             let mut n = self.n4n0.locked();
             n.listening = Some((source, Instant::now()));
+            n.voice.silent = None;
             n.voice.press = matches!(source, Source::Window | Source::Overlay).then_some(stamp.seq);
         }
         if let Some(handle) = rt.handle.as_mut() {
@@ -545,6 +552,7 @@ impl N4n0 {
         n.voice.level = 0.0;
         n.voice.speech = false;
         n.voice.finalizing = false;
+        n.voice.silent = None;
     }
 
     /// The sentence being listened to was the last member's (an identity handover: nothing acts, so the lifecycle's lock is
@@ -632,7 +640,17 @@ impl N4n0 {
                 });
             }
             VoiceEvent::Recognizer { loaded } => self.voice_status(|v| v.recognizer_loaded = loaded),
-            VoiceEvent::Mic { .. } => {}
+            VoiceEvent::Mic { name } => self.voice_status(|v| {
+                // Another one opened: what was said of the last does not stand for it.
+                if name.is_some() && v.silent != name {
+                    v.silent = None;
+                }
+                v.mic = name;
+            }),
+            VoiceEvent::Silent { listen, silent } => {
+                if self.voice.locked().current_id() != Some(listen) { return; }
+                self.voice_status(|v| v.silent = if silent { v.mic.clone() } else { None });
+            }
             VoiceEvent::Speech { active } => {
                 if self.voice.locked().current.is_some() { self.voice_status(|v| v.speech = active); }
             },
@@ -688,6 +706,8 @@ impl N4n0 {
                     if n.voice.automatic && n.voice.ask_open {
                         n.voice.automatic = false;
                     }
+                } else {
+                    self.n4n0.locked().voice.silent = None;
                 }
                 self.voice_status(|v| { v.finalizing = true; v.level = 0.0; v.provisional = None; v.speech = false; });
                 self.heard(text, stamp);
@@ -779,6 +799,8 @@ impl N4n0 {
         self.voice_status(|v| {
             v.running = false;
             v.recognizer_loaded = false;
+            v.mic = None;
+            v.silent = None;
             v.automatic = false;
             v.finalizing = false;
             v.provisional = None;

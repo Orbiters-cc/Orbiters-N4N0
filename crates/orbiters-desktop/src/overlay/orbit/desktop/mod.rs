@@ -460,6 +460,28 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             _ => Vec::new(),
         };
         corner.show(corner_on, origin, size, &keep_off, turn, &mut widget_ctx);
+        // What the person sees now, small, for a report they make: VRChat's window with ours over it.
+        macro_rules! as_shown {
+            () => {{
+                let ours: Vec<&PanelWindow> = windows
+                    .list
+                    .values()
+                    .chain(corner.window.as_ref())
+                    .chain(pill.window.as_ref())
+                    .chain(notice.window.as_ref())
+                    .chain(gun_card.window.as_ref())
+                    .chain(capture_card.window.as_ref())
+                    .chain(group_photo_card.window.as_ref())
+                    .chain(want_to_play_card.window.as_ref())
+                    .chain(link_card.window.as_ref())
+                    .chain(stop_card.window.as_ref())
+                    .chain(pointer.window())
+                    .chain(translations.windows())
+                    .collect();
+                let extra = windows.gpu_sheet.as_mut().and_then(DesktopGpuSheet::readback_bgra);
+                report_picture_with_extra(window, origin, size, &ours, extra.as_ref())
+            }};
+        }
         let mut asked = corner.keyed().filter(|_| corner_on && keyboard && !panels.typing());
         let mut close = false;
         for down in corner_clicks {
@@ -492,23 +514,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 ("Left Alt held".to_owned(), alt_held().to_string()), // i18n: not shown (a menu mismatch report's line)
             ];
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows
-                    .list
-                    .values()
-                    .chain(corner.window.as_ref())
-                    .chain(pill.window.as_ref())
-                    .chain(notice.window.as_ref())
-                    .chain(gun_card.window.as_ref())
-                    .chain(capture_card.window.as_ref())
-                    .chain(group_photo_card.window.as_ref())
-                    .chain(want_to_play_card.window.as_ref())
-                    .chain(link_card.window.as_ref())
-                    .chain(stop_card.window.as_ref())
-                    .chain(pointer.window())
-                    .chain(translations.windows())
-                    .collect();
-                let extra = windows.gpu_sheet.as_mut().and_then(DesktopGpuSheet::readback_bgra);
-                report_picture_with_extra(window, origin, size, &ours, extra.as_ref())
+                as_shown!()
             } else {
                 None
             };
@@ -767,6 +773,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             panels.release();
         }
         panels.step_springs(dt);
+        // The bug was pressed: what showed at the press, before its page comes up ([`crate::problem_report`]).
+        if crate::problem_report::board().wanted() {
+            crate::problem_report::board().taken(as_shown!());
+        }
         let painted = windows.painted;
         let (came_up, sheet_presented) = windows.show(&mut panels, &snap, origin, open);
         if came_up {

@@ -370,8 +370,8 @@ enum MirrorAsk {
     Pass(String, bool),
     /// Friends' places N4N0 saw for the account (the new ones).
     Places,
-    /// What changed among the account's friends, and whether a tool here takes it.
-    Friends(String, Vec<orbiters_core::friend_journal::Event>, bool),
+    /// What changed among friends waits in the [`Journal`].
+    Friends,
 }
 
 /// The account's history held open by the mirror's thread.
@@ -536,36 +536,49 @@ fn put_places(held: &mut Held) -> impl FnMut(&str, &[(String, social::Visit)]) -
     }
 }
 
-/// The friends' changes on their way into the account's history: what a busy database refused is written with the next ones.
+/// The friends' changes on their way into their account's history, for the other tools' databases: what a busy database refused is written
+/// with the next ones, and what is still here when the app quits, then ([`Controller::checkpoint_places`]).
 #[derive(Default)]
 struct Journal {
-    account: String,
-    waiting: Vec<orbiters_core::friend_journal::Event>,
+    waiting: std::collections::BTreeMap<String, Vec<orbiters_core::friend_journal::Event>>,
+    /// Whether a tool here takes them.
+    tool_on: bool,
     failing: bool,
 }
 
 impl Journal {
-    fn keep(&mut self, held: &mut Held, account: String, mut events: Vec<orbiters_core::friend_journal::Event>, tool_on: bool) {
+    fn add(&mut self, account: &str, mut events: Vec<orbiters_core::friend_journal::Event>, tool_on: bool) {
+        self.tool_on = tool_on;
+        let waiting = self.waiting.entry(account.to_string()).or_default();
+        waiting.append(&mut events);
+        let over = waiting.len().saturating_sub(PLACES_WAITING_MOST);
+        waiting.drain(..over);
+    }
+
+    /// Writes what waits. Nobody who adds to it waits for the database; a row leaves the queue once it is in, and one written twice (the quit
+    /// beside the mirror's thread) is there once.
+    fn write(queue: &std::sync::Mutex<Self>, held: &mut Held) {
         use orbiters_core::friend_journal as journal;
-        if self.account != account {
-            *self = Journal { account, ..Default::default() };
-        }
-        self.waiting.append(&mut events);
-        let over = self.waiting.len().saturating_sub(PLACES_WAITING_MOST);
-        self.waiting.drain(..over);
-        let Some(conn) = hold_history(held, &self.account) else { return };
-        if !journal::wanted(conn, tool_on) {
-            self.waiting.clear();
-            return;
-        }
-        match journal::keep(conn, &self.waiting, super::unix_ms() as i64) {
-            Ok(_) => {
-                self.waiting.clear();
-                self.failing = false;
-            }
-            Err(e) => {
-                if !std::mem::replace(&mut self.failing, true) {
-                    orbiters_core::log_warn!("history: friends' changes not kept yet: {e}", e = e); // i18n: not shown (the log)
+        let (all, tool_on) = {
+            let q = queue.locked();
+            (q.waiting.clone(), q.tool_on)
+        };
+        for (account, events) in all {
+            let Some(conn) = hold_history(held, &account) else { continue };
+            let kept = if journal::wanted(conn, tool_on) { journal::keep(conn, &events, super::unix_ms() as i64).map(drop) } else { Ok(()) };
+            let mut q = queue.locked();
+            match kept {
+                Ok(()) => {
+                    q.failing = false;
+                    if let Some(waiting) = q.waiting.get_mut(&account) {
+                        waiting.retain(|e| !events.contains(e));
+                    }
+                    q.waiting.retain(|_, w| !w.is_empty());
+                }
+                Err(e) => {
+                    if !std::mem::replace(&mut q.failing, true) {
+                        orbiters_core::log_warn!("history: friends' changes not kept yet: {e}", e = e); // i18n: not shown (the log)
+                    }
                 }
             }
         }
@@ -574,6 +587,7 @@ impl Journal {
 
 struct HistoryMirror {
     pending: std::sync::Arc<std::sync::Mutex<Places>>,
+    journal: std::sync::Arc<std::sync::Mutex<Journal>>,
     tx: std::sync::mpsc::Sender<MirrorAsk>,
 }
 
@@ -582,6 +596,8 @@ impl HistoryMirror {
         let (tx, rx) = std::sync::mpsc::channel::<MirrorAsk>();
         let pending = std::sync::Arc::new(std::sync::Mutex::new(Places::default()));
         let places = pending.clone();
+        let journal = std::sync::Arc::new(std::sync::Mutex::new(Journal::default()));
+        let friends = journal.clone();
         let _ = std::thread::Builder::new().name("history-mirror".into()).spawn(move || {
             lower_priority();
             let mut account: Option<String> = None;
@@ -591,7 +607,6 @@ impl HistoryMirror {
             let dir = orbiters_core::paths::config_dir();
             // Avatar changes of logs that named no account yet, kept for a later read.
             let mut waiting: Vec<orbiters_core::history_live::Worn> = Vec::new();
-            let mut journal = Journal::default();
             let stop = std::sync::atomic::AtomicBool::new(false);
             loop {
                 match rx.recv_timeout(due.min(logs_due).saturating_duration_since(Instant::now())) {
@@ -605,7 +620,7 @@ impl HistoryMirror {
                         }
                     }
                     Ok(MirrorAsk::Places) => Places::flush(&places, &dir, &mut held),
-                    Ok(MirrorAsk::Friends(a, events, tool_on)) => journal.keep(&mut held, a, events, tool_on),
+                    Ok(MirrorAsk::Friends) => Journal::write(&friends, &mut held),
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 }
@@ -621,6 +636,7 @@ impl HistoryMirror {
                     logs_due = Instant::now() + LOGS_EVERY;
                     // Places a write refused earlier: written now.
                     Places::flush(&places, &dir, &mut held);
+                    Journal::write(&friends, &mut held);
                     waiting.append(&mut WORN.locked());
                     #[cfg(target_os = "macos")]
                     let logs = Some(super::mac_game::personal_logs());
@@ -650,7 +666,7 @@ impl HistoryMirror {
                     match ask {
                         MirrorAsk::Pass(b, _) => account = Some(b),
                         MirrorAsk::Places => Places::flush(&places, &dir, &mut held),
-                        MirrorAsk::Friends(a, events, tool_on) => journal.keep(&mut held, a, events, tool_on),
+                        MirrorAsk::Friends => Journal::write(&friends, &mut held),
                     }
                 }
                 due = Instant::now() + MIRROR_EVERY;
@@ -669,7 +685,7 @@ impl HistoryMirror {
                 }
             }
         });
-        Self { tx, pending }
+        Self { tx, pending, journal }
     }
 
     fn queue(&self, account: &str, visits: Vec<(String, social::Visit)>) {
@@ -680,12 +696,14 @@ impl HistoryMirror {
 }
 
 impl Controller {
+    /// The app quits: what the mirror's thread has not written yet is kept.
     pub(crate) fn checkpoint_places(&self) {
-        let queue = self.social.locked().history_mirror.as_ref().map(|mirror| mirror.pending.clone());
-        if let Some(queue) = queue {
+        let queues = self.social.locked().history_mirror.as_ref().map(|mirror| (mirror.pending.clone(), mirror.journal.clone()));
+        if let Some((queue, journal)) = queues {
             if let Err(e) = queue.locked().checkpoint(&orbiters_core::paths::config_dir()) {
                 log_warn!("history: pending visits could not be saved: {e}", e = e);
             }
+            Journal::write(&journal, &mut None);
         }
     }
 }
@@ -978,7 +996,9 @@ impl Controller {
         let events = rt.journal.observe(account, &published.launcher, super::unix_ms() as i64);
         if !events.is_empty() && !cfg!(test) {
             let mirror = rt.history_mirror.get_or_insert_with(HistoryMirror::start);
-            let _ = mirror.tx.send(MirrorAsk::Friends(account.to_string(), events, published.settings.other_tools.any()));
+            // In the queue at once: a quit right after this still writes it.
+            mirror.journal.locked().add(account, events, published.settings.other_tools.any());
+            let _ = mirror.tx.send(MirrorAsk::Friends);
         }
     }
 
@@ -2106,5 +2126,38 @@ mod tests {
             assert_eq!(account_of(&s), Some(ME), "on show, live");
             assert_eq!(journal_account(&s), None, "but a tool's own");
         }
+    }
+
+    /// Batch 1235: what the friends did in the last moment before a quit is in the account's history when the app has gone, once, also when the
+    /// mirror's thread was writing it at the same time; a history that refuses it keeps it waiting.
+    #[test]
+    fn friends_changes_still_waiting_at_a_quit_are_written_then() {
+        use orbiters_core::friend_journal::{self as journal, Event, Kind};
+        use orbiters_core::history_store as hs;
+        const ME: &str = "usr_00000000-0000-4000-8000-00000b1235ff";
+        let now = super::super::unix_ms() as i64;
+        let of = |n: i64| Event::new(&format!("usr_00000000-0000-4000-8000-{n:012}"), "Friend", now - n, Kind::Online);
+        let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
+        // A mirror whose thread never gets to it.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let journal = std::sync::Arc::new(std::sync::Mutex::new(Journal::default()));
+        ctl.social.locked().history_mirror = Some(HistoryMirror { tx, pending: Default::default(), journal: journal.clone() });
+        journal.locked().add(ME, vec![of(1), of(2)], true);
+        let kept = || journal::after(&hs::open_account(ME).unwrap(), 0, 100).unwrap().len();
+        // A history another program holds for long.
+        let mut held: Held = Some((ME.to_string(), hs::open_account(ME).unwrap()));
+        held.as_ref().unwrap().1.busy_timeout(Duration::from_millis(10)).unwrap();
+        let other = hs::open_account(ME).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        Journal::write(&journal, &mut held);
+        assert_eq!(journal.locked().waiting[ME].len(), 2, "refused: it waits");
+        other.execute_batch("COMMIT").unwrap();
+        assert_eq!(kept(), 0);
+        ctl.checkpoint_places();
+        assert!(journal.locked().waiting.is_empty());
+        assert_eq!(kept(), 2, "written at the quit");
+        journal.locked().add(ME, vec![of(2), of(3)], true);
+        ctl.checkpoint_places();
+        assert_eq!(kept(), 3, "each once");
     }
 }

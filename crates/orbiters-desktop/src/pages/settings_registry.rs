@@ -179,7 +179,7 @@ pub enum Gate {
 /// tinting the picture use the headset compositor.
 pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::MAC_TRACKED_PICTURE { Gate::Around } else { Gate::Headset };
 
-const OTHER_TOOL_ABOUT: &str = mark("N4N0 writes what this tool missed while it was closed into its database.");
+const OTHER_TOOL_ABOUT: &str = mark("From the moment it is on, N4N0 writes what this tool misses while closed into its database.");
 const OTHER_TOOL_WORDS: &str = mark("vrcx vrcnext other tools database sync up to date closed feed history write backup restore");
 
 /// What the page knows when it searches: which gates are open.
@@ -612,7 +612,7 @@ pub static ENTRIES: &[Entry] = &[
     e("storage.tool-vrcx", Capture, other_tools_card::CARD, other_tools_card::NAMES[0], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(0)).controls(&["other-tools-vrcx", mark("Restore")]),
     e("storage.tool-vrcx0", Capture, other_tools_card::CARD, other_tools_card::NAMES[1], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(1)).controls(&["other-tools-vrcx0", mark("Restore")]),
     e("storage.tool-vrcnext", Capture, other_tools_card::CARD, other_tools_card::NAMES[2], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(2)).controls(&["other-tools-vrcnext", mark("Restore")]),
-    e("storage.tool-restore", Capture, other_tools_card::CARD, other_tools_card::RESTORE, mark("Puts back the copy N4N0 made of that tool's database before it wrote to it."), OTHER_TOOL_WORDS).gate(Gate::ToolBackup).controls(&[mark("Restore")]),
+    e("storage.tool-restore", Capture, other_tools_card::CARD, other_tools_card::RESTORE, mark("Puts back a copy of that tool's database: the one from before N4N0 first wrote to it, or the newest."), OTHER_TOOL_WORDS).gate(Gate::ToolBackup).controls(&[mark("Restore")]),
     e("storage.raw-folder", Capture, mark("Storage"), mark("Raw captures folder"), mark("Where Mixer's capture simulator writes."), mark("folder path directory Mixer")).controls(&[mark("Change")]),
     // VRChat & performance.
     e("vrchat.booster", Vrchat, mark("FPS booster"), mark("FPS booster"), mark("Spend what helps your frames. Shows what it really gains."), mark("FPS frame rate lag boost faster")).gate(Gate::SteamVr).controls(&["booster-level", mark("Show me how"), mark("Stay on Picture")]),

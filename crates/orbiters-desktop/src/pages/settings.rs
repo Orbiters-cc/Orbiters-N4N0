@@ -532,7 +532,7 @@ fn open_of(snap: &Snapshot, gpu_integrated: Option<bool>) -> Open {
         // Only after a positive capability response for this account.
         devices: super::settings_devices::offered(&snap.devices),
         other_tools: orbiters_core::other_tools::TOOLS.map(|t| snap.other_tools.rows.iter().any(|r| r.tool == t)),
-        tool_backup: snap.other_tools.rows.iter().any(|r| r.backup.is_some()),
+        tool_backup: snap.other_tools.rows.iter().any(|r| r.has_copy()),
     }
 }
 

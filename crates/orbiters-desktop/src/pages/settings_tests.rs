@@ -202,7 +202,7 @@ impl Harness {
         // The other VRChat tools here, each with a copy of its database.
         {
             use crate::parts::other_tools::{Row, Standing, Status, Tool};
-            snap.other_tools = Status { rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), backup: Some((1, 2)), restored: None }).to_vec() };
+            snap.other_tools = Status { rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
         }
         Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None, notice: None }
     }
@@ -1696,7 +1696,7 @@ fn vrchat_link_home_linked_hides_report_and_settings_requires_confirmation() {
 /// while the tool is open, and with its switch turned off.
 #[test]
 fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure() {
-    use crate::parts::other_tools::{Ask, Restored, Standing, Tool};
+    use crate::parts::other_tools::{Ask, Restored, Standing, Tool, Which};
     orbiters_ui::widgets::watch_controls();
     let asked = |h: &Harness| h.recorder.other_tools.lock().unwrap().iter().filter(|a| **a != Ask::Look).copied().collect::<Vec<_>>();
     let spot = |h: &Harness, key: &str| h.state.seen_controls.iter().find(|(_, k, _)| k == key).map(|(_, _, r)| r.center()).unwrap_or_else(|| panic!("{key}"));
@@ -1710,7 +1710,7 @@ fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure
     h.press(at);
     let patch = h.patches().last().cloned().expect("a change written");
     let (patched, left_out) = (*h.snap.settings).clone().patched(&patch);
-    assert!(left_out.is_empty() && patched.other_tools.vrcx && !patched.other_tools.vrcx0 && !patched.other_tools.vrcnext);
+    assert!(left_out.is_empty() && patched.other_tools.vrcx && patched.other_tools.vrcx_since > 0 && !patched.other_tools.vrcx0 && !patched.other_tools.vrcnext);
     *h.snap.settings = patched;
     // Open: nothing to press.
     h.snap.other_tools.rows[0].standing = Standing::Open;
@@ -1723,9 +1723,20 @@ fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure
     assert!(asked(&h).is_empty(), "the first press only asks");
     let at = orbiters_ui::widgets::control(&h.ctx, "Restore").unwrap().0.center();
     h.press(at);
-    assert_eq!(asked(&h), [Ask::Restore(Tool::Vrcx)]);
+    assert_eq!(asked(&h), [Ask::Restore(Tool::Vrcx, Which::First)]);
     let patch = h.patches().last().cloned().unwrap();
     assert!(!(*h.snap.settings).clone().patched(&patch).0.other_tools.vrcx, "and its switch is off, for the page's own next change too");
+    // A copy of a later day too: each has its own button, and says which it is.
+    h.recorder.other_tools.lock().unwrap().clear();
+    h.snap.other_tools.rows[0].newest = Some(86_400 * 3);
+    h.settle_a_little();
+    let at = orbiters_ui::widgets::control(&h.ctx, "Restore").unwrap().0.center();
+    h.press(at);
+    h.settle_a_little();
+    let at = orbiters_ui::widgets::control(&h.ctx, "The newest one").expect("the newest").0.center();
+    assert!(orbiters_ui::widgets::control(&h.ctx, "Before N4N0").expect("the first").1);
+    h.press(at);
+    assert_eq!(asked(&h), [Ask::Restore(Tool::Vrcx, Which::Newest)]);
     h.snap.other_tools.rows[0].restored = Some(Restored::Done);
     h.settle_a_little();
     // No tool here (a Mac without them): no card.

@@ -1,11 +1,12 @@
 //! Batch 1235, databases (appended to the scenario list): Settings › Capture and storage, the other VRChat tools kept up to date.
 //! - `b1235-other-tools`: one up to date, one open, one off as it starts;
 //! - `b1235-other-tools-cannot`: two that cannot be written to, with why, and a backup put back;
-//! - `b1235-other-tools-restore`: "Restore" pressed once: what it does, and the second press.
+//! - `b1235-other-tools-restore`: "Restore" pressed once with two copies: what it does, and a button for each;
+//! - `b1235-other-tools-waits`: all in but what waits for its time, a first check that waits for VRChat, a database that is away.
 
 use super::{Page, Scenario};
 use crate::app::App;
-use crate::parts::other_tools::{Restored, Row, Standing, Status, Tool, Why};
+use crate::parts::other_tools::{Restored, Row, Standing, Status, Tool, Wait, Why};
 
 /// 10 Dec 2026, noon UTC.
 const AT: i64 = 1_796_904_000;
@@ -15,7 +16,7 @@ fn scene(name: &'static str, snapshot: crate::state::Snapshot) -> Scenario {
 }
 
 fn row(tool: Tool, standing: Standing, last: Option<(i64, u64)>, backup: bool) -> Row {
-    Row { tool, standing, last, backup: backup.then_some((AT - 7_200, 1_310_000_000)), restored: None }
+    Row { tool, standing, last, first: backup.then_some(AT - 7_200), newest: None, copies: if backup { 1_310_000_000 } else { 0 }, restored: None }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -35,7 +36,20 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     };
     scenarios.push(scene("b1235-other-tools", on.clone()));
     scenarios.push(scene("b1235-other-tools-cannot", cannot));
-    scenarios.push(scene("b1235-other-tools-restore", on));
+    let mut restore = on.clone();
+    restore.other_tools.rows[0].newest = Some(AT + 5 * 86_400);
+    restore.other_tools.rows[0].copies = 2_620_000_000;
+    scenarios.push(scene("b1235-other-tools-restore", restore));
+    let mut waits = on;
+    waits.settings.other_tools.vrcnext = true;
+    waits.other_tools = Status {
+        rows: vec![
+            Row { newest: Some(AT + 5 * 86_400), ..row(Tool::Vrcx, Standing::Waits(Wait::Reads), Some((AT, 23)), true) },
+            row(Tool::Vrcx0, Standing::Cannot(Why::Playing), None, false),
+            row(Tool::Vrcnext, Standing::Cannot(Why::Away), None, false),
+        ],
+    };
+    scenarios.push(scene("b1235-other-tools-waits", waits));
 }
 
 /// Each scene on the card, brought into view without being lit.

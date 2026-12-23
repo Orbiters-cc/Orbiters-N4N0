@@ -1009,6 +1009,7 @@ impl Controller {
         }
         *self.reconstruction.locked() = None;
         self.flush_settings();
+        self.other_tools_end();
     }
 
 }

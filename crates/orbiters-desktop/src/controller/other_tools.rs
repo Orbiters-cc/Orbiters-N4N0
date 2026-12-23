@@ -4,45 +4,68 @@
 //! off or none of the tools is here, which is every Mac without them.
 
 use super::{Controller, Shared};
-use crate::parts::other_tools::{Ask, Restored, Row, Standing, Status, Tool};
+use crate::parts::other_tools::{Ask, Restored, Row, Standing, Status, Tool, Wait, Which};
 use orbiters_core::app_log::{OrLog as _, Word};
 use orbiters_core::history_store as hs;
 use orbiters_core::locks::*;
 use orbiters_core::other_tools as ot;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const EVERY: Duration = Duration::from_secs(60);
 /// After the start: the sign-in and the first friends list go first.
 const FIRST_AFTER: Duration = Duration::from_secs(90);
+/// How long a quit waits for a pass under way. It hears of the quit as it would of the tool's start: nothing new begins, and what cannot be
+/// finished in a moment is taken back.
+const ENDS_WITHIN: Duration = Duration::from_secs(3);
 
 enum Msg {
     /// A pass now: a switch was pressed, or the settings show.
     Now,
-    Restore(Tool),
+    Restore(Tool, Which),
 }
 
 /// The thread's ear, while it runs.
 static EAR: Mutex<Option<Sender<Msg>>> = Mutex::new(None);
+/// A pass is under way.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
-fn world(gentle: bool) -> ot::World<'static> {
+struct Busy;
+
+impl Busy {
+    fn now() -> Busy {
+        BUSY.store(true, Ordering::Release);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn world<'a>(runs: &'a dyn Fn(Tool) -> Option<bool>, vrchat: &'a dyn Fn() -> bool) -> ot::World<'a> {
     #[cfg(target_os = "macos")]
     let logs = super::mac_game::personal_logs();
     #[cfg(not(target_os = "macos"))]
     let logs = orbiters_core::paths::vrchat_log_dir().map(|d| ot::logs_in(&d)).unwrap_or_default();
-    ot::World { runs: &ot::place::runs, free: &orbiters_core::disk::free_space, backups: ot::backup::folder(), logs: ot::log_times(logs), gentle, now: super::unix_ms() as i64 }
+    ot::World { runs, free: &orbiters_core::disk::free_space, backups: ot::backup::folder(), logs: ot::log_times(logs), vrchat, now: super::unix_ms() as i64 }
 }
 
 /// The row of a tool as it is now, without a pass.
 fn row(store: &hs::Store, found: &ot::Found, standing: Standing, restored: Option<Restored>) -> Row {
-    let copies = ot::backup::list(&ot::backup::folder(), found.tool, &found.path);
+    let copies = ot::backup::copies(&ot::backup::folder(), found.tool, &found.path);
     Row {
         tool: found.tool,
         standing,
         last: ot::last_write(store, found.tool).map(|(at, n)| (at / 1000, n)),
-        backup: copies.first().map(|b| (b.at, copies.iter().map(|b| b.bytes).sum())),
+        first: copies.first.as_ref().map(|b| b.at),
+        newest: copies.days.first().map(|b| b.at),
+        copies: copies.bytes(),
         restored,
     }
 }
@@ -70,15 +93,15 @@ impl Controller {
     pub fn other_tools(self: &Shared, ask: Ask) {
         match ask {
             Ask::Look => self.other_tools_tell(Msg::Now),
-            Ask::Restore(tool) => {
+            Ask::Restore(tool, which) => {
                 // Off first: left on, everything taken away would be written again.
-                self.update_settings(|s| s.other_tools.set(tool, false));
+                self.update_settings(|s| s.other_tools.set(tool, false, super::unix_ms() as i64));
                 self.update(|s| {
                     if let Some(r) = s.other_tools.rows.iter_mut().find(|r| r.tool == tool) {
                         r.restored = Some(Restored::Running);
                     }
                 });
-                self.other_tools_tell(Msg::Restore(tool));
+                self.other_tools_tell(Msg::Restore(tool, which));
             }
         }
     }
@@ -93,6 +116,15 @@ impl Controller {
     /// A switch was pressed.
     pub(super) fn other_tools_switched(self: &Shared) {
         self.other_tools_tell(Msg::Now);
+    }
+
+    /// The app quits: a pass under way ends first, with the tool's file whole and nothing beside it. One that is ended all the same leaves the
+    /// file whole too, and the next start clears up behind it.
+    pub(super) fn other_tools_end(&self) {
+        let until = Instant::now() + ENDS_WITHIN;
+        while BUSY.load(Ordering::Acquire) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn other_tools_tell(self: &Shared, msg: Msg) {
@@ -130,21 +162,43 @@ impl Controller {
     }
 
     /// One pass over the tools here. Whether there is anything to come back for.
-    fn other_tools_pass(self: &Shared, held: &mut Held, restore: Option<Tool>) -> bool {
+    fn other_tools_pass(self: &Shared, held: &mut Held, restore: Option<(Tool, Which)>) -> bool {
+        let _busy = Busy::now();
+        // A quit is to the pass what the tool's start is: it lets go of the file.
+        let runs = |tool| if self.quitting.load(Ordering::Relaxed) { Some(true) } else { ot::place::runs(tool) };
+        let vrchat = || self.view().vrchat.running;
+        let now = super::unix_ms() as i64;
+        // A switch without its moment (settings written by hand, or carried from another computer), or with one a wrong clock gave: from now on.
+        let timeless = |s: &orbiters_core::settings::OtherToolsSettings| ot::TOOLS.into_iter().filter(|t| s.of(*t) && !(1..=now + 300_000).contains(&s.since(*t))).collect::<Vec<_>>();
+        if !timeless(&self.view().settings.other_tools).is_empty() {
+            self.update_settings(|s| {
+                for tool in timeless(&s.other_tools) {
+                    s.other_tools.set(tool, false, now);
+                    s.other_tools.set(tool, true, now);
+                }
+            });
+        }
         let snap = self.view();
         let switches = snap.settings.other_tools;
         let Some(account) = super::social::any_account_of(&snap).map(str::to_string) else { return switches.any() };
         let me = snap.launcher.me.as_ref().filter(|m| m.id == account).map(|m| m.name.clone()).unwrap_or_default();
-        let running = snap.vrchat.running;
         drop(snap);
         let found = ot::found(&account);
         let mut rows = Vec::new();
         for f in &found {
             let id = f.tool as i64;
-            if restore == Some(f.tool) {
-                let world = world(running);
-                let copy = ot::backup::list(&world.backups, f.tool, &f.path).into_iter().next();
-                let done = copy.ok_or(ot::Why::NoBackup).and_then(|c| ot::restore(f, &c.path, &world));
+            if held.store(&account).is_none() {
+                continue;
+            }
+            let Some((_, store)) = held.store.as_mut() else { continue };
+            if let Some((_, which)) = restore.filter(|(tool, _)| *tool == f.tool) {
+                let world = world(&runs, &vrchat);
+                let copies = ot::backup::copies(&world.backups, f.tool, &f.path);
+                let copy = match which {
+                    Which::First => copies.first,
+                    Which::Newest => copies.days.into_iter().next(),
+                };
+                let done = copy.ok_or(ot::Why::NoBackup).and_then(|c| ot::restore(store, f, &c.path, &world));
                 match done {
                     Ok(()) => orbiters_core::log_info!("other tools: {tool}'s copy was put back", tool = Word(f.tool.key())), // i18n: not shown (the log)
                     Err(why) => orbiters_core::log_warn!("other tools: {tool}'s copy could not be put back: {why}", tool = Word(f.tool.key()), why = why.word()), // i18n: not shown (the log)
@@ -156,18 +210,15 @@ impl Controller {
             if on {
                 held.restored.remove(&id);
             }
-            if held.store(&account).is_none() {
-                continue;
-            }
-            let Some((_, store)) = held.store.as_mut() else { continue };
-            let done = held.keeper.pass(store, &account, &me, f, on, &world(running));
+            let done = held.keeper.pass(store, &account, &me, f, switches.since(f.tool), &world(&runs, &vrchat));
             if done.wrote > 0 {
                 orbiters_core::log_info!(
-                    "other tools: {tool}: {n} entries written, {ms} ms, its database held {held} ms{copied}", // i18n: not shown (the log)
+                    "other tools: {tool}: {n} entries written, {ms} ms, its database held {held} ms at most, its log taken in in {log} ms{copied}", // i18n: not shown (the log)
                     tool = Word(f.tool.key()),
                     n = done.wrote,
                     ms = done.took_ms,
                     held = done.held_ms,
+                    log = done.log_ms,
                     copied = Word(if done.backed_up { ", copied first" } else { "" }), // i18n: not shown (the log)
                 );
             }
@@ -175,6 +226,9 @@ impl Controller {
                 Standing::Off => Word("off"),               // i18n: not shown (the log)
                 Standing::Open => Word("open, left alone"), // i18n: not shown (the log)
                 Standing::UpToDate => Word("up to date"),   // i18n: not shown (the log)
+                Standing::Waits(Wait::GameLogOff) => Word("its game log is off, visits left out"), // i18n: not shown (the log)
+                Standing::Waits(Wait::Soon | Wait::Visit | Wait::Invites) => Word("the newest waits"), // i18n: not shown (the log)
+                Standing::Waits(Wait::Reads) => Word("visits left to its own reading"), // i18n: not shown (the log)
                 Standing::Cannot(why) => why.word(),
             };
             if held.said.insert(id, word.0) != Some(word.0) {
@@ -198,12 +252,12 @@ fn run(ctl: &std::sync::Weak<Controller>, rx: &Receiver<Msg>, first: Duration) {
     loop {
         let restore = match rx.recv_timeout(wait) {
             Ok(Msg::Now) | Err(RecvTimeoutError::Timeout) => None,
-            Ok(Msg::Restore(tool)) => Some(tool),
+            Ok(Msg::Restore(tool, which)) => Some((tool, which)),
             Err(RecvTimeoutError::Disconnected) => return,
         };
         wait = EVERY;
         let Some(ctl) = ctl.upgrade() else { return };
-        if ctl.quitting.load(std::sync::atomic::Ordering::Relaxed) {
+        if ctl.quitting.load(Ordering::Relaxed) {
             return;
         }
         if ctl.other_tools_pass(&mut held, restore) {
@@ -212,9 +266,9 @@ fn run(ctl: &std::sync::Weak<Controller>, rx: &Receiver<Msg>, first: Duration) {
         // Nothing to come back for: the thread ends, unless someone asked meanwhile.
         let mut ear = EAR.locked();
         match rx.try_recv() {
-            Ok(Msg::Restore(tool)) => {
+            Ok(Msg::Restore(tool, which)) => {
                 drop(ear);
-                ctl.other_tools_pass(&mut held, Some(tool));
+                ctl.other_tools_pass(&mut held, Some((tool, which)));
                 wait = Duration::ZERO;
             }
             Ok(Msg::Now) => wait = Duration::ZERO,

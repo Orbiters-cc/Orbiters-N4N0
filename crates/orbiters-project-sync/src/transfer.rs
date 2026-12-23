@@ -213,6 +213,7 @@ impl Service {
         }
         let before = folder.card.revision;
         let mut next = folder.clone();
+        next.card.keeps = (self.host.keeps)(path, !next.card.hidden);
         self.store.publish(&sources, &mut next)?;
         if next.card.revision != before || next.card.version.0.is_empty() {
             next.card.version.issue(

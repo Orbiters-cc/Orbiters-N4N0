@@ -641,8 +641,8 @@ pub fn project_lock(project: &Path) -> anyhow::Result<std::fs::File> {
 /// The project's lock here is a lock on the same file, which also stops Unity if it takes one (`flock` and POSIX locks
 /// meet on the Mac). An editor that has the project open without one is looked for by its command line too.
 #[cfg(unix)]
-pub fn project_lock(project:&Path)->anyhow::Result<std::fs::File>{
-    let file=sync_lock(project)?;
+pub fn project_lock(project: &Path) -> anyhow::Result<std::fs::File> {
+    let file = sync_lock(project)?;
     anyhow::ensure!(crate::editor::of(&crate::editor::running(), project, false).is_none(), "{}", tr("Close this project's Unity window before repairing storage"));
     Ok(file)
 }

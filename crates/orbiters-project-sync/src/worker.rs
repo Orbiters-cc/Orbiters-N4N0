@@ -205,7 +205,16 @@ impl Service {
                     holders.push(device.clone());
                 }
                 let p = b.pairs.get(&key.tag()).cloned().unwrap_or_default();
-                let state = if p.restored {
+                let recovering = b.pending.contains_key(&c.id);
+                if c.keeps && !b.local.contains_key(&c.id) && c.error != Some(Reason::Missing) {
+                    let keeper = v.keepers.entry(c.id.clone()).or_insert_with(|| device.clone());
+                    if device < *keeper {
+                        keeper.clone_from(&device);
+                    }
+                }
+                let state = if recovering {
+                    State::Error(Reason::Recovery)
+                } else if p.restored {
                     State::RestoreChoice
                 } else if c.restored {
                     State::Waiting
@@ -240,7 +249,9 @@ impl Service {
                     destination: v.local.get(&c.id).cloned(),
                     matching: b.matches(c),
                     paused_by: [p.stopped.then(|| me.clone()), c.stopped.then(|| device.clone())].into_iter().flatten().collect(),
-                    error_device: if c.error.is_some() && (p.issue.is_none() || p.issue == c.error) {
+                    error_device: if recovering {
+                        Some(me.clone())
+                    } else if c.error.is_some() && (p.issue.is_none() || p.issue == c.error) {
                         Some(device.clone())
                     } else {
                         p.issue.map(|_| me.clone())
@@ -839,12 +850,15 @@ impl Service {
             }
         }
         let direct: Vec<_> = peers.iter().copied().filter(|d| self.direct(*d)).collect();
-        if (scan || !self.ready.load(Ordering::Acquire)) && !direct.is_empty() {
-            self.collect(b)?;
+        if self.observed.locked().elapsed() >= Duration::from_secs(60) {
             let last = std::mem::replace(&mut *self.observed.locked(), Instant::now());
             let observed = last.elapsed().min(Duration::from_secs(90));
             journal::expire(b, observed);
             (self.host.age_retired)(observed);
+            self.store.save(b)?;
+        }
+        if (scan || !self.ready.load(Ordering::Acquire)) && !direct.is_empty() {
+            self.collect(b)?;
             self.store.sweep(b);
             self.store.save(b)?;
             *self.published.locked() = b.clone();

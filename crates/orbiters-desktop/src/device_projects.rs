@@ -116,9 +116,22 @@ fn decode_cover(path: &Path) -> Option<String> {
 }
 
 pub fn recover() {
-    if !orbiters_booster::vrchat::pids().is_empty() {
-        return;
+    discovery::low_priority();
+    if orbiters_booster::vrchat::pids().is_empty() {
+        recover_when_idle();
+    } else {
+        // Startup joins this call. Wait separately so recovery still runs
+        // after the game closes, even with no active device account.
+        let _ = std::thread::Builder::new().name("deferred-project-recovery".into()).spawn(|| {
+            discovery::low_priority();
+            while !orbiters_booster::vrchat::pids().is_empty() {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
+            recover_when_idle();
+        });
     }
+}
+fn recover_when_idle() {
     let root = orbiters_core::paths::local_data_root().join("link");
     let Ok(folders) = std::fs::read_dir(root) else { return };
     for entry in folders.flatten() {

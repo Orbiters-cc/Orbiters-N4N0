@@ -434,7 +434,12 @@ pub fn recover_at_start(root: &Path) -> Result<()> {
         return Err(Reason::Link);
     }
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("worker.lock"))?;
-    lock.lock()?;
+    match lock.try_lock() {
+        Ok(()) => (),
+        // The account worker owning this lock replays before its next turn.
+        Err(fs::TryLockError::WouldBlock) => return Ok(()),
+        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+    }
     if !capsule.try_exists()? {
         return Ok(());
     }

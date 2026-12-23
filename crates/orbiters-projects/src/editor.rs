@@ -249,9 +249,12 @@ pub(crate) fn using_project(path: &Path) -> bool {
 
 /// One process sample shared by project scans and concurrent link handlers.
 /// The Unity lock file is always probed live, including between byte requests.
-pub fn sync_editors()->Vec<Editor>{editors(true)}
-pub fn sync_in_use(path:&Path,sample:&[Editor])->bool{
-    crate::lock_held(&path.join("Temp/UnityLockfile")) || of(sample,path,false).is_some()
+pub fn sync_editors() -> Vec<Editor> {
+    editors(true)
+}
+
+pub fn sync_in_use(path: &Path, sample: &[Editor]) -> bool {
+    crate::lock_held(&path.join("Temp/UnityLockfile")) || of(sample, path, false).is_some()
 }
 
 fn editors(include_batch: bool) -> Vec<Editor> {

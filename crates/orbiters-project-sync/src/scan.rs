@@ -338,9 +338,12 @@ fn read_locked(
 /// Re-walk Duplicate's view under the lock, including all directory names.
 /// Every removed/replaced file is also hashed at its journal move.
 pub fn verify(root: &Path, cache: &[Source], stop: Stop<'_>) -> Result<()> {
-    verify_named(root, cache, stop, &mut Exclusions::default())
+    verify_tree(root, cache, stop, &mut Exclusions::default(), true)
 }
 pub fn verify_named(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mut Exclusions) -> Result<()> {
+    verify_tree(root, cache, stop, excluded, false)
+}
+fn verify_tree(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mut Exclusions, _applying: bool) -> Result<()> {
     let payload = portable(root, stop)?;
     *excluded = payload.excluded;
     if payload.items.len() != cache.len()
@@ -364,10 +367,13 @@ pub fn verify_named(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mu
                 if let Err(e) = s.check() {
                     // A change to Windows archive/hidden attributes alone
                     // advances ChangeTime. Re-hash before accepting the bytes.
+                    // On a publishing scan, force a fresh cache stamp so
+                    // subsequent range reads cannot get stuck on Changed.
                     #[cfg(windows)]
-                    {
+                    if _applying {
                         let current = stamp(&s.path)?;
-                        if current.readonly == s.entry.readonly
+                        if s.stamp.as_ref().is_some_and(|old| old.id == current.id)
+                            && current.readonly == s.entry.readonly
                             && current.len == s.entry.file.size
                             && fsx::hash_file_stop(&s.path, stop)? == Some(s.entry.file.hash)
                             && current == stamp(&s.path)?

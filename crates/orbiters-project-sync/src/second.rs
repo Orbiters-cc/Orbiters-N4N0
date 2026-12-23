@@ -307,6 +307,7 @@ fn q12_source_gone() {
         t.n[2].round().unwrap();
     }
 
+    assert_eq!(scene(&t.path(2)), "newer on A");
     t.n[2].ex.command(Command::Get(k.clone()));
     for _ in 0..3 {
         t.n[2].round().unwrap();
@@ -905,4 +906,48 @@ fn equal_package_documents_keep_each_spelling() {
     assert_eq!(t.pair(1).backups.len(), 1);
     assert_eq!(t.pair(1).backups[0].bytes, 5);
     assert!(t.pair(0).backups.is_empty());
+}
+
+#[test]
+fn absolute_removal_limit_and_running_time() {
+    let mut t = two(|p| {
+        for i in 0..800 {
+            fs::write(p.join(format!("Assets/{i}")), b"file").unwrap();
+        }
+    });
+    let copy = t.get();
+    for i in 0..201 {
+        fs::remove_file(t.src.join(format!("Assets/{i}"))).unwrap();
+    }
+    swap(&mut t, 2);
+    let Some(State::Confirm { revision, removed: 201, replaced: 0, files: 807 }) = t.pair(1).confirm else { panic!("expected a removal question") };
+    assert!(copy.join("Assets/0").exists());
+    t.n[1].ex.command(Command::Approve(key(&t, 0), revision));
+    swap(&mut t, 2);
+    assert!(!copy.join("Assets/0").exists());
+    assert_eq!(t.n[1].b.changes[&t.id].removed, 0);
+    set(&t.src, "one");
+    swap(&mut t, 2);
+    assert_eq!(t.n[1].b.changes[&t.id].replaced, 1);
+    journal::expire(&mut t.n[1].b, Duration::from_secs(86400));
+    assert!(!t.n[1].b.changes.contains_key(&t.id));
+}
+
+#[test]
+fn change_readonly_then_follow_content() {
+    let mut t = two(|_| ());
+    let copy = t.get();
+    let scene = t.src.join("Assets/scene");
+    let original = scene.metadata().unwrap().permissions();
+    let mut perm = original.clone();
+    perm.set_readonly(true);
+    fs::set_permissions(&scene, perm).unwrap();
+    swap(&mut t, 2);
+    assert!(copy.join("Assets/scene").metadata().unwrap().permissions().readonly());
+    fs::set_permissions(&scene, original).unwrap();
+    fs::write(scene, "later").unwrap();
+    swap(&mut t, 2);
+    assert_eq!(fs::read(copy.join("Assets/scene")).unwrap(), b"later");
+    assert!(!copy.join("Assets/scene").metadata().unwrap().permissions().readonly());
+    assert!(t.pair(1).issue.is_none());
 }

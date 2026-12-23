@@ -262,7 +262,7 @@ impl Controller {
         }
         if osc_changed || sessions_changed {
             let ctl = self.clone();
-            std::thread::spawn(move || {
+            orbiters_core::threads::start("settings-changed", move || {
                 if osc_changed {
                     ctl.start_osc();
                 }

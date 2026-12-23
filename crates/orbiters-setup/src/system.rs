@@ -148,6 +148,10 @@ pub fn wait_for_programs(programs: &[PathBuf], limit: Duration, stop: impl Fn() 
     }
 }
 
+/// The exit code of a program [`terminate_programs`] ended: the app's report of that run then says the setup closed it
+/// (`orbiters-core`'s `diagnostics::witness`), where 1 is Task Manager's too.
+const CLOSED_BY_SETUP: u32 = 0x4E34_0001;
+
 /// Ends the processes running one of `programs` (the person chose, in the window, to close what would not close). The
 /// program is checked again on the handle that ends it: a number reused by another process meanwhile is left alone.
 pub fn terminate_programs(programs: &[PathBuf]) {
@@ -164,7 +168,7 @@ pub fn terminate_programs(programs: &[PathBuf]) {
                 if !wanted.contains(&key(Path::new(&String::from_utf16_lossy(&buf[..len as usize])))) {
                     continue;
                 }
-                let _ = TerminateProcess(process.0, 1);
+                let _ = TerminateProcess(process.0, CLOSED_BY_SETUP);
                 WaitForSingleObject(process.0, 5000);
             }
         }

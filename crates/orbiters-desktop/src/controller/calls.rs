@@ -1565,7 +1565,7 @@ impl super::Controller {
         self.n4n0_say(&fill(tr_latin("Calling {name}…"), &[("name", &name)]));
         let whose = self.calls_identity().map(|(w, ..)| w);
         let ctl = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("call-contact", move || {
             let relays = ctl.relays();
             // Checked again once the relays came: the same identity, calls still open to it.
             let open = ctl.calls_still_open_to(&whose);
@@ -1599,7 +1599,7 @@ impl super::Controller {
             drop(rt);
             let whose = self.calls_identity().map(|(w, ..)| w);
             let ctl = self.clone();
-            std::thread::spawn(move || {
+            orbiters_core::threads::start("call-answer", move || {
                 let relays = ctl.relays();
                 let open = ctl.calls_still_open_to(&whose);
                 let mut rt = ctl.calls.locked();

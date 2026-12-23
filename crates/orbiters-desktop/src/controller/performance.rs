@@ -343,7 +343,7 @@ impl super::Controller {
             return;
         }
         let ctl = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("performance-send-if-due", move || {
             // Just before they go: still on, still that account; else nothing goes.
             if !ctl.with_settings(|s| s.world_performance) || ctl.performance_file().as_ref() != Some(&path) {
                 return;

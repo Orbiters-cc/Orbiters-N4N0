@@ -55,7 +55,7 @@ mod win {
                 "toggle" => {
                     // Starting reads VRChat's values over HTTP: not on the thread of the tray's message loop.
                     let svc = svc.clone();
-                    std::thread::spawn(move || {
+                    orbiters_core::threads::start("tray-action", move || {
                         let ctl = &svc.ctl;
                         if !ctl.is_capturing() {
                             return;
@@ -69,13 +69,13 @@ mod win {
                 // Batch 1203 B: as the close button's Restart (`Service::restart_from_tray`), off the tray's thread.
                 "restart" => {
                     let svc = svc.clone();
-                    std::thread::spawn(move || svc.restart_from_tray());
+                    orbiters_core::threads::start("tray-action", move || svc.restart_from_tray());
                 }
                 // Off the tray's thread: its loop takes the icon away at once while the app saves what it records and its
                 // programs leave (`Service::quit`).
                 "quit" => {
                     let svc = svc.clone();
-                    std::thread::spawn(move || svc.quit());
+                    orbiters_core::threads::start("tray-action", move || svc.quit());
                 }
                 _ => {}
             }));

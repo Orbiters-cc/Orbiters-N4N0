@@ -709,7 +709,7 @@ impl Service {
                 // Asking Orbiters for the link is a network call: not on the link's reading thread.
                 let c = ctl.clone();
                 let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
-                std::thread::spawn(move || {
+                orbiters_core::threads::start("link-answer", move || {
                     if let Err(e) = c.sign_in() {
                         c.notify(NoticeKind::Error, tr!("Could not start the sign-in: {error}", error = e));
                     }
@@ -729,7 +729,7 @@ impl Service {
                 if let Some(mailbox) = mailbox {
                     let ctl = ctl.clone();
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-                    std::thread::spawn(move || {
+                    orbiters_core::threads::start("link-answer", move || {
                         let result = ctl.vrchat_data_until(scope, request, deadline);
                         mailbox.post(ToClient::VrchatData { id, result });
                     });
@@ -746,7 +746,7 @@ impl Service {
                     } else if let Some(admitted) = ctl.groups_admit() {
                         // Taken in before its thread starts: a few at once, the rest told to wait (verify-r22 Major 9).
                         let ctl = ctl.clone();
-                        std::thread::spawn(move || {
+                        orbiters_core::threads::start("link-answer", move || {
                             let _admitted = admitted;
                             let reply = ctl.groups(link, scope, request);
                             // Its link closed meanwhile: what it prepared is nobody's to send.
@@ -764,7 +764,7 @@ impl Service {
                 let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 if let Some(mailbox) = mailbox {
                     let ctl = ctl.clone();
-                    std::thread::spawn(move || {
+                    orbiters_core::threads::start("link-answer", move || {
                         let answer = ctl.member_request(epoch, *request);
                         mailbox.post(ToClient::Member { id, answer });
                     });
@@ -794,7 +794,7 @@ impl Service {
                 let mailbox = self.links.locked().iter().find(|l| l.id == link).map(|l| l.mailbox.clone());
                 if let Some(mailbox) = mailbox {
                     let ctl = ctl.clone();
-                    std::thread::spawn(move || {
+                    orbiters_core::threads::start("link-answer", move || {
                         // From the desktop's panels it was read in VRChat's window: that agreement, not VR's.
                         let result = ctl.translate_remote(&batch, role == Role::Orbit);
                         mailbox.post(ToClient::Translated { id, result });
@@ -919,7 +919,7 @@ impl Service {
         let writes = Arc::new(AtomicU64::new(0));
         #[cfg(test)]
         let completed = writes.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("link-task", move || {
             // The state this link last wrote: the next one goes as what changed since (`ipc::write_state`), whatever
             // states the mailbox replaced in between. None yet, or the client lost step: the whole state.
             let mut sent: Option<Arc<crate::state::Snapshot>> = None;
@@ -1010,14 +1010,14 @@ impl Service {
                     // Quitting waits for a recording to be saved: the link goes on reading (and gets its Close).
                     ToService::Quit => {
                         let svc = self.clone();
-                        std::thread::spawn(move || svc.quit());
+                        orbiters_core::threads::start("link-task", move || svc.quit());
                     }
                     // A window whose GPU device was lost ends: a new one opens once it is gone.
                     ToService::ReopenWindow if role == Role::Window => self.reopen_window_after_loss(id),
                     // The same for a restart: its quit waits too.
                     ToService::Restart { page } => {
                         let svc = self.clone();
-                        std::thread::spawn(move || svc.restart(page));
+                        orbiters_core::threads::start("link-task", move || svc.restart(page));
                     }
                     msg => self.handle(id, role, msg),
                 }

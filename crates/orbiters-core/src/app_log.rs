@@ -240,6 +240,8 @@ pub fn source_file(file: &str) -> String {
     let file = file.replace('\\', "/");
     match file.rsplit_once("crates/") {
         Some((_, inside)) => inside.into(),
+        // Rust's own library names itself (`library/std/src/thread/functions.rs`): its file name alone said nothing.
+        None if file.contains("rustc/") && file.contains("/library/") => file[file.rfind("/library/").unwrap_or_default() + 1..].into(),
         None => file.rsplit('/').next().unwrap_or_default().into(),
     }
 }
@@ -991,3 +993,9 @@ fn word_redacted(word: &str) -> String {
 #[cfg(test)]
 #[path = "app_log_tests.rs"]
 mod tests;
+
+#[test]
+fn a_place_in_rusts_own_library_keeps_its_path_and_no_folder_of_a_person_does() {
+    assert_eq!(source_file("/rustc/58cf8f9c35b3/library\\std\\src\\thread\\functions.rs:131:29"), "library/std/src/thread/functions.rs:131:29");
+    assert_eq!(source_file("C:\\Users\\someone\\library\\x.rs"), "x.rs");
+}

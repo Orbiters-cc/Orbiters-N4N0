@@ -107,6 +107,9 @@ impl LaneState {
     }
 }
 
+/// How long a loop that panicked waits before its next turn.
+const AFTER_PANIC: Duration = Duration::from_secs(60);
+
 fn worker_loop(weak: Weak<Controller>, lane: Arc<LaneState>) {
     loop {
         let picked = {
@@ -162,7 +165,9 @@ fn worker_loop(weak: Weak<Controller>, lane: Arc<LaneState>) {
             return;
         };
         let _guard = TaskGuard(CURRENT_TASK.with(|c| c.replace(Some(name))));
-        let outcome = (step)(&ctl);
+        // A loop that panics takes neither its thread nor the lane's other loops with it: its panic is reported by the hook,
+        // and it has its next turn later.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (step)(&ctl))).unwrap_or(Step::Wait(Some(AFTER_PANIC)));
         drop(_guard);
         turns.fetch_add(1, Ordering::Relaxed);
         drop(ctl);
@@ -326,5 +331,31 @@ impl Controller {
             state.cond.notify_all();
         }
         state.ensure_started(self);
+    }
+}
+
+/// Production 12-23 (0.3.17-nightly.48): a loop panicked, and `ctl-local` with the eleven loops it runs was gone until the
+/// app's next start.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loop_that_panics_leaves_the_others_their_thread() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let panicking = tx.clone();
+        ctl.schedule(Lane::Local, "panics", |_| (), move |_| {
+            panicking.send("panics").unwrap();
+            panic!("a loop's panic, on purpose");
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), "panics");
+        ctl.schedule(Lane::Local, "goes-on", |_| (), move |_| {
+            assert_eq!(std::thread::current().name(), Some("ctl-local"));
+            tx.send("goes on").unwrap();
+            Step::Done
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), "goes on", "the same thread, after the panic");
+        ctl.scheduler.close();
     }
 }

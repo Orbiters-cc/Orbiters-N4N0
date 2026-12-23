@@ -10,6 +10,9 @@ use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, WaitFor
 const FILE: &str = "service-exit.json";
 const DIR: &str = "ORBITERS_WITNESS_DIR";
 const PID: &str = "ORBITERS_WITNESS_PID";
+/// The exit code the setup ends the app with when it did not close and the person chose to close it (`orbiters-setup`'s
+/// `system::CLOSED_BY_SETUP`). Task Manager's is 1.
+const CLOSED_BY_SETUP: u32 = 0x4E34_0001;
 
 pub fn offer(command: &mut std::process::Command) {
     if let Some(p) = PROCESS.get().filter(|p| p.role == "service") {
@@ -73,7 +76,9 @@ pub(super) fn annotate(mut raw: Raw, status: Option<u32>, logged: Option<&super:
     if let Some(logged) = logged {
         raw.stack.push_str(&logged.said());
     }
-    if let Some(code) = status.filter(|_| raw.message == super::ended::UNKNOWN) {
+    if raw.message == super::ended::UNKNOWN && status == Some(CLOSED_BY_SETUP) {
+        raw.message = "The app did not close when its setup asked; the person had the setup close it.".into(); // i18n: not shown (a report)
+    } else if let Some(code) = status.filter(|_| raw.message == super::ended::UNKNOWN) {
         raw.message = format!("The previous run of the app ended without quitting, with exit code 0x{code:08X}: no error, crash or panic of it was recorded."); // i18n: not shown (a report)
     }
     match status {
@@ -86,6 +91,16 @@ pub(super) fn annotate(mut raw: Raw, status: Option<u32>, logged: Option<&super:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_its_setup_had_to_close_is_said_so() {
+        let setup = include_str!("../../../orbiters-setup/src/system.rs");
+        assert!(setup.contains("const CLOSED_BY_SETUP: u32 = 0x4E34_0001;"), "the setup's code is this one");
+        let report = |code| annotate(super::super::raw(super::super::Severity::Warn, super::super::Kind::Log, "unclean-exit".into(), super::super::ended::UNKNOWN.into(), String::new()), Some(code), None).message;
+        assert!(report(CLOSED_BY_SETUP).contains("did not close when its setup asked"));
+        assert!(report(1).contains("exit code 0x00000001"));
+    }
+
     #[test]
     fn only_a_matching_unclean_run_gets_the_observed_exit_code() {
         use std::os::windows::process::CommandExt;

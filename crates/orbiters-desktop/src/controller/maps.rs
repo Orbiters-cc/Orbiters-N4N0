@@ -65,7 +65,7 @@ impl Controller {
     pub fn refresh_maps(self: &Shared) {
         let c = self.clone();
         let turn = self.maps_turn.fetch_add(1, Ordering::AcqRel) + 1;
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("refresh-maps", move || {
             let identity = c.maps_identity();
             let mine = match c.account_api() {
                 None => MapsMine::default(),
@@ -179,7 +179,7 @@ impl Controller {
         anyhow::ensure!(!paths.is_empty(), "{}", tr("Choose pictures to share."));
         let id = self.start_upload(&world_id, &world_name, UploadKind::Pictures, paths.clone())?;
         let c = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("upload-pictures-as", move || {
             let state = match c.send_pictures(&to, id, &world_id, &paths, hashes.as_deref()) {
                 Ok((added, skipped)) => UploadState::Done { added, skipped },
                 Err(e) => UploadState::Failed { message: e.to_string() },
@@ -257,7 +257,7 @@ impl Controller {
         anyhow::ensure!(reconstruction::read_report(&session).is_some(), "{}", tr("Reconstruct this session first."));
         let id = self.start_upload(&world_id, &world_name, UploadKind::Preview, vec![session.clone()])?;
         let c = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("upload-preview-as", move || {
             let result = reconstruction::result_dir(&session);
             let edits_now = || orbiters_reconstruct::edit::generation(&result);
             let state = match web_preview(&session).and_then(|prepared: Prepared| {

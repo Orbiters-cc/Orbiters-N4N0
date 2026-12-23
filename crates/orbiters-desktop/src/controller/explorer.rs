@@ -757,7 +757,7 @@ impl super::Controller {
     /// Asks whether `world_id` has a public 3D picture (by its id alone), on a thread; `notice`: for the arrival.
     fn explorer_look_up(self: &Shared, server: Server, world_id: String, notice: bool) {
         let ctl = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("explorer-look-up", move || {
             let lookup = orbiters_core::account::Api::new(server).world_public_capture(&world_id).ok().flatten();
             let mut s = ctl.explorer.locked();
             s.lookups.insert(world_id.clone(), (lookup, Instant::now()));
@@ -782,7 +782,7 @@ impl super::Controller {
     /// Reads the member's points on a thread (Settings' line; the share buttons say what a share's own answer said).
     fn explorer_read_points(self: &Shared) {
         let ctl = self.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("explorer-read-points", move || {
             if let Some(p) = ctl.account_api().and_then(|(api, token)| api.explorer(&token).ok()) {
                 ctl.update(|st| st.explorer.points = Some(p));
             }
@@ -1025,7 +1025,7 @@ impl super::Controller {
         self.update(|st| set(st, Step::Busy { making: false, sent: None }));
         let ctl = self.clone();
         let key = o.key.clone();
-        std::thread::spawn(move || {
+        orbiters_core::threads::start("explorer-share", move || {
             let ask = orbiters_n4n0_core::captures::ShareAsk {
                 key: key.clone(),
                 public,
@@ -1061,7 +1061,7 @@ impl super::Controller {
                     asked.retry_at = None;
                     asked.since = Instant::now();
                     let (ctl, ask, id, epoch) = (self.clone(), asked.ask.clone(), offer.id, asked.epoch);
-                    std::thread::spawn(move || {
+                    orbiters_core::threads::start("explorer-follow-shares", move || {
                         if let Err(message) = ctl.menu_capture_share(ask, epoch) {
                             ctl.update(|st| {
                                 if let Some(o) = st.explorer.offer.as_mut().filter(|o| o.id == id) {

@@ -727,6 +727,9 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("project-sizes.json", Kind::File),
     ("hidden-projects.json", Kind::File),
     ("unity-cache-folders.json", Kind::File),
+    // Batch 1235: the projects kept up to date by themselves, and what each one's last round did.
+    ("kept-projects.json", Kind::File),
+    ("kept-projects-done.json", Kind::File),
     // What a disk scan keeps for the next one, the records of copies and of projects being made, and the Unity 6 trials'
     // (the copies' and trials' own folders are the person's, and stay).
     ("unity-scenes.json", Kind::File),
@@ -780,7 +783,7 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged
 /// (`orbiters_projects::own`), or that a write was cut of: `<name>.json` and those beside it.
-pub(crate) const OWN_LISTS: &[&str] = &["unity-gallery", "unity-gallery-shared", "unity-projects", "project-sizes", "hidden-projects", "unity-cache-folders"];
+pub(crate) const OWN_LISTS: &[&str] = &["unity-gallery", "unity-gallery-shared", "unity-projects", "project-sizes", "hidden-projects", "unity-cache-folders", "kept-projects", "kept-projects-done"];
 
 /// Whether `name` is one of `list`'s files.
 pub(crate) fn of_list(list: &str, name: &str) -> bool {

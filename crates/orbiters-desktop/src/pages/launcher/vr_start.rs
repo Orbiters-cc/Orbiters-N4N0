@@ -10,6 +10,7 @@ use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Pos2, Rect, Sense, Ui};
 use orbiters_core::locks::*;
 use orbiters_core::tool_origin::{self, Origin};
 use orbiters_core::vr_start::{self as core, HeadsetSeen, Known, Maker, OwnTool, SteamVrApp, VrStartSettings};
+use orbiters_core::vrchat_launch::VR_HERE;
 use orbiters_i18n::tr;
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::popup::{self, Item};
@@ -95,7 +96,7 @@ pub fn set_fixture(read: Option<Read>) {
 }
 
 fn gather(seen: &[HeadsetSeen], own: Vec<PathBuf>) -> Read {
-    let gone = |p: &PathBuf| !p.is_file();
+    let gone = |p: &PathBuf| !crate::vr_start::is_there(p);
     let mut missing: Vec<PathBuf> = own.iter().filter(|p| gone(p)).cloned().collect();
     let files = crate::vr_start::files();
     let steam = files.as_ref().and_then(|f| f.steam().map(Path::to_path_buf)).or_else(|| orbiters_core::vrchat_start::steam_exe().and_then(|p| p.parent().map(Path::to_path_buf)));
@@ -271,9 +272,13 @@ enum Option_ {
 }
 
 fn options_of(tool: &Tool) -> Vec<Option_> {
-    let mut out = vec![Option_::Vr];
-    if tool.binary {
-        out.push(Option_::Desktop);
+    // One Play on a Mac: the button's own press is its on and off.
+    let mut out = Vec::new();
+    if VR_HERE {
+        out.push(Option_::Vr);
+        if tool.binary {
+            out.push(Option_::Desktop);
+        }
     }
     if !tool.steamvr {
         out.push(Option_::Close);
@@ -342,7 +347,7 @@ fn apply_option(cx: &Cx, read: &Read, tool: &Tool, o: Option_) {
     patch(cx, serde_json::json!({ "tools": list }));
 }
 
-/// "+": a program or a shortcut to it, chosen in Windows' own picker (on a thread: the picker waits for the person).
+/// "+": a program or a shortcut to it (an app on a Mac), chosen in the system's own picker (on a thread: the picker waits for the person).
 static PICKING: Mutex<Option<Job<Option<PathBuf>>>> = Mutex::new(None);
 
 fn pick(ctx: &egui::Context) {
@@ -351,7 +356,12 @@ fn pick(ctx: &egui::Context) {
         return;
     }
     *picking = Some(Job::spawn(ctx, || {
-        rfd::FileDialog::new().set_title(tr("Choose a program to start with VRChat")).add_filter(tr("Programs and shortcuts"), &["exe", "lnk"]).pick_file()
+        let picker = rfd::FileDialog::new().set_title(tr("Choose a program to start with VRChat"));
+        if cfg!(target_os = "macos") {
+            picker.set_directory("/Applications").add_filter(tr("Apps"), &["app"]).pick_file()
+        } else {
+            picker.add_filter(tr("Programs and shortcuts"), &["exe", "lnk"]).pick_file()
+        }
     }));
 }
 
@@ -370,7 +380,7 @@ pub fn picked(cx: &Cx) -> Option<&'static str> {
     };
     let tool = crate::vr_start::tool_from(&path?);
     let Some(tool) = tool else {
-        let why = tr("That is not a program: choose an .exe file or a shortcut to one.");
+        let why = if cfg!(target_os = "macos") { tr("That is not an app: choose one from your Applications folder.") } else { tr("That is not a program: choose an .exe file or a shortcut to one.") };
         *PICK_ERROR.locked() = Some((Instant::now(), why));
         return Some(why);
     };
@@ -407,7 +417,8 @@ fn texture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
     if let Some(found) = all.get(path) {
         return found.clone();
     }
-    let image = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) { program_icon(path) } else { picture(path) };
+    let program = if cfg!(target_os = "macos") { "app" } else { "exe" };
+    let image = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(program)) { program_icon(path) } else { picture(path) };
     let handle = image.map(|image| ctx.load_texture(format!("vr-start-icon:{}", path.display()), image, egui::TextureOptions::LINEAR));
     all.insert(path.to_path_buf(), handle.clone());
     handle
@@ -461,7 +472,13 @@ fn program_icon(path: &Path) -> Option<egui::ColorImage> {
     }
 }
 
-#[cfg(not(windows))]
+/// An app's own icon, as the Finder shows it.
+#[cfg(target_os = "macos")]
+fn program_icon(path: &Path) -> Option<egui::ColorImage> {
+    crate::vr_start::mac::icon(path)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn program_icon(_path: &Path) -> Option<egui::ColorImage> {
     None
 }
@@ -543,10 +560,10 @@ struct Layout {
 }
 
 fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, fix: f32, show_quit: bool) -> Option<Layout> {
-    if !orbiters_core::vrchat_launch::VR_HERE {
+    if !crate::vr_start::HERE {
         return None;
     }
-    let headsets = if headsets_shown(read, vr) { read.known.len().max(usize::from(vr.favourite.is_some())) } else { 0 };
+    let headsets = if VR_HERE && headsets_shown(read, vr) { read.known.len().max(usize::from(vr.favourite.is_some())) } else { 0 };
     let caption = |t: &str| widgets::text_size(ui, &Txt::new(t, 12.5).weight(weight::MEDIUM)).x + 10.0;
     let headset_caption = caption(tr("Headset"));
     let tools_caption = caption(tr("Tools"));
@@ -568,15 +585,6 @@ fn layout(ui: &Ui, read: &Read, vr: &VrStartSettings, tools: usize, width: f32, 
 
 /// The row's height at this width (with the room above it), 0 when it does not show.
 pub fn height(ui: &Ui, cx: &Cx, width: f32) -> f32 {
-    #[cfg(target_os = "macos")]
-    if !orbiters_core::vrchat_launch::VR_HERE {
-        if !quit_visible(cx.snap) {
-            let key = Id::unique("home-quit-everything").with("choice");
-            ui.ctx().data_mut(|d| d.remove::<(u64, Instant, crate::parts::quit_all::Selection)>(key));
-            return 0.0;
-        }
-        return ROW_TOP + ROW_H;
-    }
     let vr = &cx.snap.settings.vr_start;
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, vr);
@@ -778,11 +786,6 @@ fn quit_row(ui: &mut Ui, cx: &Cx, rect: Rect, y: f32) -> bool {
 /// The row in `rect` (from [`height`]'s room down).
 /// A program picked with "+" is taken in by [`picked`], called by the page before (a frame's `Cx` is shared there).
 pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
-    #[cfg(target_os = "macos")]
-    if !orbiters_core::vrchat_launch::VR_HERE {
-        quit_row(ui, cx, rect, rect.top() + ROW_TOP + ROW_H * 0.5);
-        return;
-    }
     let vr = cx.snap.settings.vr_start.clone();
     let read = read(ui.ctx(), cx);
     let tools = tools(&read, &vr);
@@ -920,7 +923,7 @@ pub fn row(ui: &mut Ui, cx: &Cx, rect: Rect) {
         p.circle_stroke(c, DOT * 0.5 - 0.5, egui::Stroke::new(1.0, theme::alpha(theme::fg_3(), 0.6 + 0.4 * hover)));
         widgets::icon(p, c, icons::PLUS, 14.0, theme::mix(theme::fg_3(), theme::fg(), hover));
     });
-    resp.on_hover_text(tr("Add a program to start with VRChat: choose it, or a shortcut to it."));
+    resp.on_hover_text(if cfg!(target_os = "macos") { tr("Add an app to start with VRChat.") } else { tr("Add a program to start with VRChat: choose it, or a shortcut to it.") });
     if pressed {
         pick(ui.ctx());
     }
@@ -959,6 +962,7 @@ fn tool_button(ui: &mut Ui, cx: &Cx, read: &Read, tool: &Tool, c: Pos2) {
         (true, true) if tool.vr && tool.desktop => tr("Starts with VRChat in VR (SteamVR starts it) and on the desktop.").to_string(),
         (true, true) if tool.vr => tr("Starts with VRChat in VR: SteamVR starts it.").to_string(),
         (true, true) => tr("Starts with VRChat on the desktop.").to_string(),
+        (true, false) if !VR_HERE => tr("Starts with VRChat.").to_string(),
         (true, false) => match (tool.vr, tool.desktop) {
             (true, true) => tr("Starts with VRChat, in VR and on the desktop.").to_string(),
             (true, false) => tr("Starts with VRChat in VR.").to_string(),
@@ -1002,11 +1006,13 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
         widgets::text(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &Txt::new(t, 13.0).weight(weight::SEMIBOLD).color(theme::fg_2()));
     };
-    caption(ui, tr("Favourite headset"));
-    if read.known.is_empty() {
+    if VR_HERE {
+        caption(ui, tr("Favourite headset"));
+    }
+    if VR_HERE && read.known.is_empty() {
         widgets::field(ui, tr("No headset seen yet"), Some(tr("SteamVR's headsets show here once SteamVR used them on this computer.")), 40.0, |_| {});
     }
-    for k in &read.known {
+    for k in read.known.iter().filter(|_| VR_HERE) {
         let mut on = vr.favourite.as_deref() == Some(k.driver.as_str());
         let note = orbiters_i18n::tr!("last used {when}", when = when(k.last_used));
         widgets::field(ui, &k.model, Some(&note), 40.0, |ui| {
@@ -1015,7 +1021,9 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
             }
         });
     }
-    widgets::separator(ui);
+    if VR_HERE {
+        widgets::separator(ui);
+    }
     caption(ui, tr("Programs that start with VRChat"));
     let tools = tools(&read, &vr);
     for tool in &tools {
@@ -1038,14 +1046,15 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
                 toggle(cx, &read, tool);
             }
             ui.add_space(8.0);
-            // A program that is gone has nothing to uninstall: only its place here goes.
-            let label = if tool.missing { tr("Remove from the list") } else { tr("Uninstall") };
+            // A program that is gone has nothing to uninstall: only its place here goes. So does a Mac app's: the Finder removes apps.
+            let only_here = tool.missing || cfg!(target_os = "macos");
+            let label = if only_here { tr("Remove from the list") } else { tr("Uninstall") };
             if tool.missing && !tool.own && read.apps.iter().any(|a| a.key == tool.key) {
                 return; // SteamVR's own list still has it: nothing here could take it off.
             }
             let bin = widgets::IconButton::new(icons::TRASH, label).size(32.0, 16.0).danger().show(ui);
             if widgets::pressed_fresh(&bin) {
-                if tool.missing {
+                if only_here {
                     tool_uninstall::forget(cx, &read, tool);
                 } else {
                     tool_uninstall::ask(tool, &read, bin.rect);
@@ -1066,6 +1075,10 @@ pub fn settings_list(ui: &mut Ui, cx: &Cx) {
         }
     }
     tool_uninstall::show(ui, cx, &read);
+    if cfg!(target_os = "macos") && !tools.is_empty() {
+        crate::pages::auto_accept::para(ui, tr("Removing an app here only takes it off this list: it stays installed."), 12.5, theme::fg_3());
+        ui.add_space(10.0);
+    }
     let add = widgets::Button::new(tr("Add a program")).icon(icons::PLUS).size(widgets::Size::Sm).show(ui);
     if add.clicked() {
         pick(ui.ctx());
@@ -1384,6 +1397,27 @@ mod tests {
             snap.virtual_desktop_active = true;
             assert!(any_closable_app_running(&snap));
         }
+    }
+
+    /// Batch 1222: a Mac had no Tools row at all (it was a headset's). Its apps show, with what a Mac has: no headset, one Play.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_has_its_tools_row_without_a_headset_s_part() {
+        let bundle = "/System/Library/CoreServices/Finder.app";
+        let vr = VrStartSettings { tools: vec![OwnTool::at(Path::new(bundle), vec![])], favourite: Some("oculus".into()), ..Default::default() };
+        let read = gather(&[], vec![bundle.into(), "/Applications/No Such.app".into()]);
+        assert_eq!(read.missing, [PathBuf::from("/Applications/No Such.app")], "an app is a folder, and there");
+        let tool = tools(&read, &vr).remove(0);
+        assert!(tool.on && !tool.missing && tool.desktop);
+        assert_eq!(options_of(&tool), [Option_::Close, Option_::Remove]);
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut shown = None;
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 200.0))), ..Default::default() }, |ui| {
+            shown = layout(ui, &read, &vr, 1, 760.0, 0.0, false).map(|l| (l.headsets, l.shown_tools, l.more));
+        });
+        out.textures_delta.clear();
+        assert_eq!(shown, Some((0, 1, false)));
     }
 
     #[cfg(target_os = "macos")]

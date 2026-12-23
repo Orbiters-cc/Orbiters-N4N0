@@ -45,5 +45,11 @@
   "Play in VR starts SteamVR on this headset when it is connected, else on the one that is.": "VR 플레이는 연결돼 있으면 이 헤드셋으로, 아니면 연결된 헤드셋으로 SteamVR을 시작해요.",
   "headset Index Quest Pico Virtual Desktop SteamVR driver favourite": "헤드셋 Index Quest Pico Virtual Desktop SteamVR 드라이버 즐겨찾기",
   "VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both.": "VRCFaceTracking, SteamVR 시작 앱, 직접 추가한 프로그램이 VRChat과 함께 시작해요: VR, 데스크톱 또는 둘 다.",
-  "VRCFaceTracking face tracking tools programs startup overlay apps": "VRCFaceTracking 페이스 트래킹 도구 프로그램 시작 오버레이 앱"
+  "VRCFaceTracking face tracking tools programs startup overlay apps": "VRCFaceTracking 페이스 트래킹 도구 프로그램 시작 오버레이 앱",
+  "Apps": "앱",
+  "That is not an app: choose one from your Applications folder.": "앱이 아니에요: 응용 프로그램 폴더에서 고르세요.",
+  "Add an app to start with VRChat.": "VRChat과 함께 시작할 앱을 추가하세요.",
+  "Starts with VRChat.": "VRChat과 함께 시작해요.",
+  "Apps you add start with VRChat, and can close with it.": "추가한 앱은 VRChat과 함께 시작하고, 함께 닫히게 할 수도 있어요.",
+  "Removing an app here only takes it off this list: it stays installed.": "여기서 앱을 제거하면 이 목록에서만 빠져요: 앱은 그대로 설치되어 있어요."
 }

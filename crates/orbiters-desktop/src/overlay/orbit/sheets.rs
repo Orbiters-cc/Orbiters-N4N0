@@ -471,6 +471,29 @@ impl Panels {
         }
     }
 
+    /// A trackpad's pinch, `by` times nearer: the capture in 3D on the sheet.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn pinch(&mut self, by: f32) {
+        if let (Some(view), Some(_)) = (&self.sheet_view, self.facts.opened) {
+            view.pinch(by);
+        }
+    }
+
+    /// The capture drawn straight to the screen under the page, and where on the page it is, in the page's units (its corners' radius too): for the page's window to
+    /// lay its layer there.
+    #[cfg(target_os = "macos")]
+    pub fn live_view(&self) -> Option<(&sheet_view::SheetView, egui::Rect, f32)> {
+        let view = self.sheet_view.as_ref().filter(|_| self.facts.opened.is_some() && self.facts.sheet == Some(Sheet::Pictures))?;
+        view.layer()?;
+        Some((view, panels::live_place(&self.facts), panels::STAGE_ROUND))
+    }
+
+    /// The page's size in its own units.
+    #[cfg(target_os = "macos")]
+    pub fn takeover_units(&self) -> Option<Vec2> {
+        self.takeover.as_ref().map(|page| page.logical)
+    }
+
     /// A trackpad's scroll, by `by` of the page's units (the fingers' own way: down shows what is above): the list goes with the fingers one to one, then with macOS's own
     /// momentum, and nothing of ours on top (no steps, no easing, no rows to come to rest on), as a page in Safari. Fingers laid on it again stop it where it is. Past its ends it
     /// gives as Apple's rubber band does, and let go there, or carried into an end by the momentum, it goes past in proportion to its speed and springs back, the rest of the

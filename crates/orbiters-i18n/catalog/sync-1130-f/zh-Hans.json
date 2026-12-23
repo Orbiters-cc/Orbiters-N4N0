@@ -129,5 +129,21 @@
   "{platform} · asks to join · code {code}: add it only if {device} shows the same": "{platform} · 请求加入 · 代码 {code}：只有当 {device} 显示相同代码时才添加",
   "{platform} · asks to join · waiting for it to answer the comparison…": "{platform} · 请求加入 · 等待它回应比对…",
   "{platform} · asks to join: compare codes first": "{platform} · 请求加入：请先比对代码",
-  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · 代码 {code} · 已在这里添加：它确认相同代码后即加入"
+  "{platform} · code {code} · added here: it joins once it confirms the same code": "{platform} · 代码 {code} · 已在这里添加：它确认相同代码后即加入",
+  "Devices signed in to your Orbiters account join automatically. They can share your history, media and VRChat sign-in directly with each other.": "登录了你的 Orbiters 账号的设备会自动加入。它们可以彼此直接共享你的历史、媒体和 VRChat 登录。",
+  "Waiting for another device to come online. If none connects for 24 hours, this device starts a new group.": "正在等待其他设备上线。如果 24 小时内没有设备连接，此设备会新建一个组。",
+  "{name} joined your devices. You can remove it in Settings under My devices.": "{name} 已加入你的设备。你可以在设置的“我的设备”中移除它。",
+  "Stop sharing sign-in": "停止共享登录",
+  "devices computers laptop sync history photos videos remove": "设备 电脑 笔记本 同步 历史 照片 视频 移除",
+  "A VRChat sign-in borrowed from VRCX stays on this computer.": "从 VRCX 借用的 VRChat 登录只留在这台电脑上。",
+  "History last synced {time}": "历史上次同步：{time}",
+  "Waiting for a direct connection to sync history.": "正在等待直接连接以同步历史。",
+  "Sign in to the same VRChat account on both computers to sync history.": "要同步历史，请在两台电脑上登录同一个 VRChat 账号。",
+  "Syncing history…": "正在同步历史…",
+  "This computer couldn’t read or save your history. It will try again.": "这台电脑无法读取或保存你的历史。它会重试。",
+  "Free up space on this computer to sync history.": "要同步历史，请在这台电脑上腾出空间。",
+  "The other computer couldn’t send your history. It will try again.": "另一台电脑无法发送你的历史。它会重试。",
+  "Update N4N0 on both computers to sync history.": "要同步历史，请在两台电脑上更新 N4N0。",
+  "History sync paused until the devices reconnect.": "历史同步已暂停，设备重新连接后继续。",
+  "Removing this computer stops sync. If it’s lost, also sign it out of Orbiters.": "移除这台电脑会停止同步。如果它已丢失，请同时将它从 Orbiters 登出。"
 }

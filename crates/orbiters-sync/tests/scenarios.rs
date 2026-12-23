@@ -201,7 +201,7 @@ fn a_rolled_back_or_forked_log_stops_a_device_and_keeps_its_data() {
     b.sync(&srv, now);
     assert_eq!(b.e.records("dismissed").len(), 1);
     // The server now shows the log as it was before b was added (a rollback): b stops, keeps its data.
-    let old = LogView { genesis: srv.chain(&ctx()).map(|c| c.genesis), entries: srv.log_entries(&ctx())[..1].to_vec(), pending_reset: None, now: 0, floor: None, mark: None };
+    let old = LogView { recoverable: false, revoked: false, genesis: srv.chain(&ctx()).map(|c| c.genesis), entries: srv.log_entries(&ctx())[..1].to_vec(), pending_reset: None, now: 0, floor: None, mark: None };
     let mut rolled = Old(b.conn(&srv), LogView { entries: old.entries[1..].to_vec(), ..old.clone() });
     // Asked from b's head (seq 1), an empty answer is no rollback; one showing a different entry at a seq b holds is.
     b.e.sync(&mut rolled, now).unwrap();

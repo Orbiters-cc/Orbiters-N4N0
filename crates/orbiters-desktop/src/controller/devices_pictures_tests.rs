@@ -35,10 +35,9 @@ impl Drop for Scratch {
 }
 
 fn on(d: &Dev) {
-    d.ctl.update(|s| {
-        s.settings.experimental.device_link = true;
-        s.settings.experimental.device_pictures = true;
-    });
+    d.ctl.devices.locked().pictures_only = true;
+    d.ctl.devices.locked().start_network = true;
+    d.ctl.update(|s| s.settings.devices.sync = true);
 }
 
 fn view(d: &Dev) -> Option<PicturesView> {
@@ -162,7 +161,7 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
     std::fs::copy(&files[3], a_dir.path().join("same.png")).unwrap();
     scans(&a, &b, Some(a_dir.path().to_path_buf()), b_dir.path().to_path_buf());
     a.pump();
-    assert!(view(&a).is_none(), "off by default: nothing runs");
+    assert!(view(&a).is_none(), "the isolated fixture has not started the link");
     on(&a);
     on(&b);
     until(&mut a, &mut b, "b's pictures listed on a (the one both have left out)", 30, |a, _| tiles(a).len() == 3);
@@ -263,7 +262,7 @@ fn a_search_stays_on_this_computer_while_other_devices_pictures_show() {
     assert!(view(&a).is_some());
     let with = (*a.ctl.view()).clone();
     // Gone: the switch off (the view with it).
-    a.ctl.update(|s| s.settings.experimental.device_pictures = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     let without = (*a.ctl.view()).clone();
     assert!(without.devices.pictures.is_none());
@@ -276,7 +275,7 @@ fn a_search_stays_on_this_computer_while_other_devices_pictures_show() {
     }
     // The switch on, the view not there yet (the start's gap): nothing sent either.
     let mut gap = without.clone();
-    gap.settings.experimental.device_pictures = true;
+    gap.settings.devices.sync = true;
     let asked = crate::pages::gallery::search_requests(&[&gap, &gap], "Invented Person Zyx");
     assert!(asked.iter().all(|q| q.q.is_empty()), "{asked:?}");
     // A gallery that never had them, the switch off: the feed's own search, as before.
@@ -317,14 +316,14 @@ fn switched_off_or_an_account_switch_mid_transfer_place_nothing() {
     until(&mut a, &mut b, "the transfer under way", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
     // Switched off now: the pictures stop and are waited for; nothing appears.
     let t = Instant::now();
-    a.ctl.update(|s| s.settings.experimental.device_pictures = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     assert!(view(&a).is_none());
     assert!(t.elapsed() < Duration::from_secs(5), "stopped promptly: {:?}", t.elapsed());
     assert!(empty(&copies_of(&name)) && empty(&opened_of(&a)), "nothing placed");
 
     // On again, the same transfer resumes; then the account changes under it (the actor retired): it stops, nothing placed.
-    a.ctl.update(|s| s.settings.experimental.device_pictures = true);
+    a.ctl.update(|s| s.settings.devices.sync = true);
     until(&mut a, &mut b, "listed again", 30, |a, _| tiles(a).len() == 1);
     act(&mut a, PictureAction::Keep(hex(&id)));
     until(&mut a, &mut b, "under way again", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
@@ -377,12 +376,13 @@ fn the_holder_going_offline_mid_transfer_then_back_resumes_it() {
     act(&mut a, PictureAction::Keep(hex(&tile.entry.id)));
     until(&mut a, &mut b, "under way", 30, |a, _| view(a).unwrap().fetching.iter().any(|f| f.done > 0));
     // b's link goes (the computer asleep, the app quit): a's transfer ends, says so, and places nothing.
-    b.ctl.update(|s| s.settings.experimental.device_link = false);
+    b.ctl.update(|s| s.settings.devices.sync = false);
     b.pump();
     until(&mut a, &mut b, "a says the holder is offline", 60, |a, _| view(a).unwrap().fetching.iter().any(|f| f.failed.is_some()));
     assert!(empty(&copies_of(&name)));
     // Back: asked again, it resumes (what arrived is kept), and is placed whole.
-    b.ctl.update(|s| s.settings.experimental.device_link = true);
+    b.ctl.devices.locked().start_network = true;
+    b.ctl.update(|s| s.settings.devices.sync = true);
     until(&mut a, &mut b, "b reachable again", 60, |a, _| view(a).unwrap().devices.iter().any(|d| d.reach == crate::devices::Reach::Direct));
     act(&mut a, PictureAction::Keep(hex(&tile.entry.id)));
     until(&mut a, &mut b, "kept", 120, |a, _| tiles(a).iter().any(|t| t.kept));
@@ -609,4 +609,113 @@ fn an_offline_device_leaves_the_worker_asleep_until_it_comes_back() {
     let reached = Instant::now();
     until(&mut a, &mut b, "b's picture listed on a", 30, |a, _| tiles(a).len() == 1);
     println!("b's picture listed {:?} after b was reached", reached.elapsed());
+}
+
+#[test]
+fn videos_wait_for_vrchat_without_hiding_photos() {
+    check_video_open(true);
+}
+
+#[test]
+fn videos_wait_for_vrchat_or_open_with_space_for_one_copy_in_the_cache() {
+    check_video_open(false);
+}
+
+fn check_video_open(playing: bool) {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let dir = Scratch::new();
+    png(dir.path(), "p.png", 5);
+    let video = dir.path().join("long.mp4");
+    if !playing { big(dir.path(), "long.mp4", 2); }
+    let scan = scan_of(dir.path().to_path_buf());
+    crate::device_link::TEST_SCANS.locked().insert(
+        b.actor.engine.id().to_string(),
+        Arc::new(move || {
+            let mut items = scan();
+            for f in &mut items {
+                if f.path == video {
+                    f.kind = Kind::Video;
+                }
+            }
+            items
+        }),
+    );
+    crate::device_link::TEST_SCANS.locked().insert(a.actor.engine.id().to_string(), Arc::new(Vec::new));
+    crate::device_link::TEST_FREE.locked().insert(a.actor.engine.id().to_string(), Arc::new(|_| Some(orbiters_link::DISK_MARGIN + (3 << 20))));
+    on(&a);
+    on(&b);
+    if playing {
+        until(&mut a, &mut b, "first photo cached", 30, |a, _| !tiles(a).is_empty());
+        b.ctl.update(|s| s.vrchat.running = true);
+        png(dir.path(), "new.png", 9);
+        big(dir.path(), "long.mp4", 2);
+        b.actor.direct.as_ref().unwrap().pictures().unwrap().send(crate::device_pictures::Cmd::Rescan);
+        until(&mut a, &mut b, "rescan during play", 30, |_, b| b.actor.direct.as_ref().unwrap().pictures().unwrap().waiting_for_game());
+        let new_id = orbiters_pictures::fsx::hash_file(&dir.path().join("new.png")).unwrap();
+        assert!(b.actor.direct.as_ref().unwrap().pictures().unwrap().indexed_path(&new_id).is_none());
+        assert_eq!(tiles(&a).len(), 1);
+        assert_eq!(tiles(&a)[0].entry.kind, Kind::Picture);
+        b.ctl.update(|s| s.vrchat.running = false);
+    }
+    until(&mut a, &mut b, "video follows", 30, |a, _| tiles(a).len() == if playing { 3 } else { 2 });
+    let id = tiles(&a).into_iter().find(|t| t.entry.kind == Kind::Video).unwrap().entry.id;
+    act(&mut a, PictureAction::Open(hex(&id)));
+    until(&mut a, &mut b, "video result", 30, |a, _| {
+        tiles(a).iter().any(|t| t.entry.id == id && t.here.is_some()) || view(a).is_some_and(|v| v.fetching.iter().any(|f| f.failed.is_some()))
+    });
+    let t = tiles(&a).into_iter().find(|t| t.entry.id == id).unwrap();
+    assert!(!t.kept);
+    assert!(t.here.as_ref().is_some_and(|p| p.starts_with(opened_of(&a)) && p.ends_with(format!("{}.mp4", hex(&id)))), "{:?}", view(&a));
+}
+
+#[test]
+fn shutting_down_does_not_wait_for_enumeration_or_hashing() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let began = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (started, done) = (began.clone(), release.clone());
+    crate::device_link::TEST_SCANS.locked().insert(
+        b.actor.engine.id().to_string(),
+        Arc::new(move || {
+            started.store(true, Ordering::SeqCst);
+            let start = Instant::now();
+            while !done.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Vec::new()
+        }),
+    );
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "scan began", 30, |_, _| began.load(Ordering::SeqCst));
+    let start = Instant::now();
+    b.ctl.update(|s| s.settings.devices.sync = false);
+    b.pump();
+    release.store(true, Ordering::SeqCst);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn cancel_discards_the_partial_of_a_running_download() {
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    let dir = Scratch::new();
+    big(dir.path(), "big.png", 160);
+    scans(&a, &b, None, dir.path().to_path_buf());
+    on(&a);
+    on(&b);
+    until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
+    let id = tiles(&a)[0].entry.id;
+    let blobs = orbiters_core::paths::local_data_root().join("link").join(a.actor.engine.id().to_string()).join("blobs");
+    let part = orbiters_pictures::client::partial_of(&blobs, &id);
+    act(&mut a, PictureAction::Open(hex(&id)));
+    until(&mut a, &mut b, "partial on disk", 30, |_, _| part.metadata().is_ok_and(|m| m.len() > 0));
+    act(&mut a, PictureAction::Cancel(hex(&id)));
+    until(&mut a, &mut b, "cancel stopped the transfer", 30, |a, _| {
+        !a.actor.direct.as_ref().unwrap().pictures().unwrap().transferring(&id) && view(a).is_some_and(|v| v.fetching.is_empty())
+    });
+    assert!(!part.exists(), "cancel left partial bytes on disk");
+    assert!(tiles(&a)[0].here.is_none());
 }

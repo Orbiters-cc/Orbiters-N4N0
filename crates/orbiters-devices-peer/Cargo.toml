@@ -13,7 +13,8 @@ path = "src/main.rs"
 orbiters-core = { workspace = true }
 orbiters-sync = { workspace = true }
 orbiters-link = { workspace = true }
-orbiters-pictures = { workspace = true }
+orbiters-records = { workspace = true }
+orbiters-pictures = { workspace = true, features = ["app-thumbs"] }
 orbiters-version = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

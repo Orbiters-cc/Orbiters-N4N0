@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
+    pub session: u64,
     pub window: u32,
     pub tag: Option<u8>,
     pub client: Vec2,
@@ -76,7 +77,7 @@ mod tests {
         let mut image = Luma::new(720, 480);
         let card = Homography([480., 25., 110., -18., 270., 90., 0.06, 0.02, 1.]);
         quad5::draw_card(&mut image, &card, Some(72), None);
-        let target = Target { window: 10, tag: Some(72), client: egui::vec2(1440., 960.) };
+        let target = Target { session: 1, window: 10, tag: Some(72), client: egui::vec2(1440., 960.) };
         for tag in [None, Some(0), Some(71)] {
             assert!(Card::find(Target { tag, ..target }, &image, &[], 0).is_none());
         }

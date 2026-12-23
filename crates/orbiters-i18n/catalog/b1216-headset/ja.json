@@ -46,5 +46,11 @@
   "Play in VR starts SteamVR on this headset when it is connected, else on the one that is.": "接続されていれば「VR でプレイ」はこのヘッドセットで SteamVR を起動し、なければ接続中のヘッドセットで起動します。",
   "headset Index Quest Pico Virtual Desktop SteamVR driver favourite": "ヘッドセット Index Quest Pico Virtual Desktop SteamVR ドライバー お気に入り",
   "VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both.": "VRCFaceTracking、SteamVR のスタートアップアプリ、追加したプログラムが VRChat と一緒に起動します：VR、デスクトップ、またはその両方で。",
-  "VRCFaceTracking face tracking tools programs startup overlay apps": "VRCFaceTracking フェイストラッキング ツール プログラム スタートアップ オーバーレイ アプリ"
+  "VRCFaceTracking face tracking tools programs startup overlay apps": "VRCFaceTracking フェイストラッキング ツール プログラム スタートアップ オーバーレイ アプリ",
+  "Apps": "アプリ",
+  "That is not an app: choose one from your Applications folder.": "アプリではありません：「アプリケーション」フォルダから選んでください。",
+  "Add an app to start with VRChat.": "VRChat と一緒に起動するアプリを追加します。",
+  "Starts with VRChat.": "VRChat と一緒に起動します。",
+  "Apps you add start with VRChat, and can close with it.": "追加したアプリは VRChat と一緒に起動し、一緒に終了させることもできます。",
+  "Removing an app here only takes it off this list: it stays installed.": "ここで削除しても、このリストから外れるだけです。アプリはインストールされたままです。"
 }

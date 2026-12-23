@@ -189,6 +189,40 @@ impl History {
         }
     }
 
+    /// Combine summaries without counting a replay of the same snapshot as a new play.
+    pub fn merge_plays(&mut self, incoming: &[Played]) -> bool {
+        let mut changed = false;
+        for play in incoming {
+            if !openable(&play.url) || play.url.len() > MAX_URL || play.first > play.last {
+                continue;
+            }
+            let key = canonical(&play.url);
+            if let Some(&index) = self.index.get(&key) {
+                let old = &mut self.videos[index];
+                let mut merged = if play.last > old.last { play.clone() } else { old.clone() };
+                merged.first = old.first.min(play.first);
+                merged.plays = old.plays.max(play.plays);
+                merged.title = merged.title.or_else(|| old.title.clone()).or_else(|| play.title.clone());
+                merged.channel = merged.channel.or_else(|| old.channel.clone()).or_else(|| play.channel.clone());
+                merged.looked_up = old.looked_up || play.looked_up;
+                changed |= *old != merged;
+                *old = merged;
+            } else {
+                self.index.insert(key, self.videos.len());
+                self.videos.push(play.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.sort();
+            if self.videos.len() > MAX_VIDEOS {
+                self.videos.truncate(MAX_VIDEOS);
+                self.sort();
+            }
+        }
+        changed
+    }
+
     /// A play of `url` at `at` (Unix seconds) in a world; returns whether anything changed. The same video again within
     /// [`SAME_PLAY`] of its last play is that play.
     pub fn record(&mut self, url: &str, at: u64, world_id: Option<&str>, world: Option<&str>) -> bool {

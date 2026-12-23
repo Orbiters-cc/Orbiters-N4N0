@@ -130,6 +130,8 @@ pub enum Gate {
     Mismatch,
     /// N4N0 in the headset, and what SteamVR gives.
     SteamVr,
+    /// The programs that start with VRChat.
+    Tools,
     /// What the headset or VRChat's window shows can be read: translation.
     Reading,
     /// VRChat's stream camera can be recorded.
@@ -170,7 +172,7 @@ pub enum Gate {
 
 /// Only room lighting can follow a desktop movie. Watching others and
 /// tinting the picture use the headset compositor.
-pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::SUPPORTED { Gate::Around } else { Gate::Headset };
+pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::MAC_TRACKED_PICTURE { Gate::Around } else { Gate::Headset };
 
 /// What the page knows when it searches: which gates are open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -199,6 +201,7 @@ impl Open {
             Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
             Gate::Mismatch => HERE.mismatch_buttons,
             Gate::SteamVr => HERE.steam_vr,
+            Gate::Tools => crate::vr_start::HERE,
             Gate::Reading => HERE.reads(),
             Gate::Camera => orbiters_core::here::camera_frames(),
             Gate::CapturePerformance => HERE.camera_frames,
@@ -216,7 +219,7 @@ impl Open {
             Gate::GpuChoice => self.gpu_choice,
             Gate::GpuSplit => self.gpu_split,
             Gate::AvatarGunChanged => HERE.vrchat_runs && self.avatar_gun,
-            Gate::Devices => orbiters_core::keystore::devices_here() && self.devices,
+            Gate::Devices => HERE.devices && self.devices,
         }
     }
 
@@ -289,6 +292,8 @@ pub const CALIBRATION_CHECK: &str = mark("Calibration check");
 pub const FRAME_CLOCK: &str = mark("Follow VRChat's frame timing");
 pub const FRAME_CLOCK_ABOUT: &str = mark("Camera tools follow VRChat's own frame timing: while you hold VRChat's camera, they are drawn where your hand was in the frame VRChat shows. This can help when VRChat runs at a lower frame rate than your headset. Off by default.");
 pub const CALIBRATION_CHECK_ABOUT: &str = mark("Two minutes of numbers that show how well Orbiters' tools stay on VRChat's camera, the hand player and translations while you move: frame times, the movements of your headset and controllers, and where each tool was placed. A card in the headset says which movement to make. Numbers only: no pictures, names or text, and nothing leaves this computer. Saved in the calibration folder of Orbiters' logs (about 15 MB). It turns itself off after two minutes.");
+/// The programs that start with VRChat: a Mac has apps and one Play.
+const TOOLS_ABOUT: &str = if cfg!(target_os = "macos") { mark("Apps you add start with VRChat, and can close with it.") } else { mark("VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both.") };
 /// 3D picture timings (batch 1229 M), off by default, beside the calibration check: power users only (owner, 2026-12-19).
 pub const SPLAT_TIMINGS: &str = mark("3D picture timings");
 pub const SPLAT_TIMINGS_ABOUT: &str = mark("To look into how smoothly 3D pictures show in VR: every ten seconds, what each frame of a 3D picture cost the graphics card, step by step, and VRChat's frame times with a picture hidden, shown still and shown while you move. Numbers only: no pictures, names or places, and nothing leaves this computer. Saved in Orbiters' logs (at most 8 MB). The graphics card's part starts with the next 3D picture you open.");
@@ -374,10 +379,10 @@ pub static ENTRIES: &[Entry] = &[
     e("account.vrchat-links", Account, super::vrchat_link_card::CARD, super::vrchat_link_card::CARD, mark("The VRChat accounts linked to your Orbiters account: link the one you play, choose the primary one, Unlink."), mark("link linked accounts alt alternate several primary unlink associate"))
         .whole()
         .controls(&[super::vrchat_link_card::YES, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::REPORT, super::vrchat_link_card::REPORT_SURE, super::vrchat_link_card::TRY_AGAIN]),
-    e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop phone sync together approve add code remove start over key"))
-        .rows(&[mark("Use my devices together"), mark("Make this the first device"), mark("Ask to join"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Start over"), mark("Try again")])
+    e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop sync history photos videos remove"))
+        .rows(&[mark("Use my devices together"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Try again")])
         .gate(Gate::Devices)
-        .controls(&["devices-sync", "devices-name", "devices-code"]),
+        .controls(&["devices-sync", "devices-name"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
@@ -657,7 +662,7 @@ pub static ENTRIES: &[Entry] = &[
     e("app.start-steamvr", App, mark("Start"), mark("Start with SteamVR"), mark("Opens when SteamVR starts, in its dashboard (SteamVR lists it with its startup overlay apps)."), mark("startup autostart SteamVR overlay")).gate(Gate::SteamVr).controls(&["start-steamvr"]),
     // Batch 1216: the favourite headset and the programs that start with VRChat (Home's row under the Play buttons).
     e("app.vr-headset", App, mark("Start"), mark("Favourite headset"), mark("Play in VR starts SteamVR on this headset when it is connected, else on the one that is."), mark("headset Index Quest Pico Virtual Desktop SteamVR driver favourite")).rows(&[mark("No headset seen yet")]).gate(Gate::SteamVr),
-    e("app.vr-tools", App, mark("Start"), mark("Programs that start with VRChat"), mark("VRCFaceTracking, SteamVR's startup apps and programs you add start with VRChat: in VR, on the desktop, or both."), mark("VRCFaceTracking face tracking tools programs startup overlay apps")).gate(Gate::SteamVr).controls(&[mark("Add a program")]),
+    e("app.vr-tools", App, mark("Start"), mark("Programs that start with VRChat"), TOOLS_ABOUT, mark("VRCFaceTracking face tracking tools programs startup overlay apps")).gate(Gate::Tools).controls(&[mark("Add a program")]),
     e("app.about", App, mark("About"), mark("About"), mark("Copyright © 2026 Enzo DUTRA / blackorbit. Free to use; see the licence for what is allowed."), mark("version licence worker log quit")).whole(),
     e("app.updates", App, mark("About"), mark("Updates"), mark("Orbiters - N4N0 looks for a newer version shortly after it starts, then every few hours."), mark("update version upgrade new release restart")).controls(&[mark("Restart now"), mark("Not after all"), mark("Restart when done"), mark("Restart to update"), mark("Look now")]),
     e("app.uninstall", App, mark("About"), super::uninstall_offer::TITLE, super::uninstall_offer::ABOUT, mark("uninstall remove delete data clean")).controls(&[super::uninstall_offer::BUTTON]),
@@ -726,25 +731,17 @@ pub static ACTIONS: &[(&str, &str)] = &[
     (mark("VRChat account"), mark("Get a new QR code")),
     (mark("VRChat account"), mark("Use password instead")),
     (mark("VRChat account"), mark("Try again")),
-    // My devices: the code, joining, adding, refusing, removing, leaving, answering a start over and starting again are presses,
-    // not choices kept.
+    // My devices actions.
     (mark("My devices"), mark("Save")),
     (mark("My devices"), mark("Try again")),
     (mark("My devices"), mark("Cancel")),
-    (mark("My devices"), mark("Send the code")),
-    (mark("My devices"), mark("Confirm")),
-    (mark("My devices"), mark("Ask to join")),
-    (mark("My devices"), mark("Add")),
-    (mark("My devices"), mark("Compare codes")),
-    (mark("My devices"), mark("Same code")),
-    (mark("My devices"), mark("Refuse")),
+    (mark("My devices"), super::settings_devices::STOP_SHARING),
     (mark("My devices"), mark("Remove")),
     (mark("My devices"), mark("Remove it")),
     (mark("My devices"), mark("Leave")),
     (mark("My devices"), mark("Leave now")),
     (mark("My devices"), mark("It was me")),
     (mark("My devices"), mark("This was not me")),
-    (mark("My devices"), mark("Start over")),
     (mark("My devices"), mark("Start again on this device")),
     (mark("My devices"), mark("Start again here")),
     (mark("VRChat account"), mark("Sign out")),

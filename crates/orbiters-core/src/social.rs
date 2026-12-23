@@ -1,10 +1,10 @@
 //! Social (batch 1201 D): what passed between the person and each VRChat friend (boops, invites, invite requests with
 //! their messages, friend alerts), kept on this computer for each VRChat account, and where people were: the places the
 //! app saw a friend in, the instances it saw someone share with the person, and what VRCX's and VRCNext's own logs say
-//! of both (read here, never sent anywhere).
+//! of both.
 //!
-//! Nothing of it leaves the computer: it is the history of the Social tab and its window in the overlay, and the
-//! instances history of a friend or of someone in the room.
+//! The device link shares places, boops, alerts and video sightings for the same account.
+//! Invite bodies, chat messages and pending requests stay local.
 
 pub mod shared;
 
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 /// Entries kept for one person (the newest).
 pub const ENTRIES_KEPT: usize = 200;
+const ALERT_WINDOW: u64 = 180;
 
 /// A reminder about sending a request. Separate from VRChat's shorter send cooldown.
 pub const REQUEST_REMINDER_SECS: i64 = 60 * 60;
@@ -24,8 +25,6 @@ pub const PLACES_KEPT: usize = 60;
 pub const PEOPLE_KEPT: usize = 3000;
 /// VRChat's saved messages (what an invite or an invite request carries) hold this many characters at most.
 pub const MESSAGE_MAX: usize = 64;
-/// A visit read from VRCX or VRCNext within this of one the app saw, at the same instance, is the same visit.
-const SAME_VISIT: i64 = 10 * 60;
 /// What a history reads from each app at most.
 pub const HISTORY_MOST: usize = 80;
 
@@ -158,7 +157,10 @@ impl Log {
             return false;
         }
         let list = self.entries.entry(person.into()).or_default();
-        if list.iter().any(|e| e.id == entry.id) {
+        if list.iter().any(|e| match (&e.kind, &entry.kind) {
+            (Kind::Alert { text: a }, Kind::Alert { text: b }) => a == b && e.at.abs_diff(entry.at) <= ALERT_WINDOW,
+            _ => e.id == entry.id,
+        }) {
             return false;
         }
         match (&entry.way, &entry.kind) {
@@ -179,26 +181,47 @@ impl Log {
         true
     }
 
-    /// Notes that `person` was at `visit`'s place: false when their newest place was that same instance already (one visit
-    /// lasts as long as they stay), or the same instance seen together now that it was seen apart (it becomes together).
+    /// Keep nearby sightings together until a different instance or a long gap.
     pub fn saw(&mut self, person: &str, visit: Visit) -> bool {
+        self.merge_visit(person, visit)
+    }
+
+    pub fn merge_visit(&mut self, person: &str, visit: Visit) -> bool {
         if !crate::vrchat_accounts::is_user_id(person) {
             return false;
         }
-        let list = self.places.entry(person.into()).or_default();
-        if let Some(last) = list.last_mut() {
-            if same_instance(&last.place, &visit.place) {
-                if visit.together && !last.together {
-                    last.together = true;
-                    return true;
-                }
-                return false;
+        let list = self.places.entry(person.to_string()).or_default();
+        let i = list.partition_point(|v| v.at <= visit.at);
+        let end = (i + 1).min(list.len());
+        for prior in &mut list[i.saturating_sub(1)..end] {
+            if same_visit(prior, &visit) {
+                return combine_visit(prior, visit);
             }
         }
-        list.push(visit);
-        if list.len() > PLACES_KEPT {
-            list.drain(..list.len() - PLACES_KEPT);
+        if i == 0 && list.len() >= PLACES_KEPT {
+            return false;
         }
+        list.insert(i, visit);
+        if list.len() > PLACES_KEPT {
+            list.remove(0);
+        }
+        self.trim();
+        true
+    }
+
+    /// Sort the entire incoming batch before grouping. An intervening place
+    /// later in the batch can distinguish a return already seen locally.
+    pub fn merge_visits(&mut self, person: &str, incoming: Vec<Visit>) -> bool {
+        if incoming.is_empty() || !crate::vrchat_accounts::is_user_id(person) {
+            return false;
+        }
+        let list = self.places.entry(person.to_owned()).or_default();
+        let mut merged = history(list, incoming, PLACES_KEPT);
+        merged.reverse();
+        if *list == merged {
+            return false;
+        }
+        *list = merged;
         self.trim();
         true
     }
@@ -209,7 +232,7 @@ impl Log {
             return false;
         }
         let list = self.videos.entry(person.into()).or_default();
-        if list.iter().any(|v| v.url == video.url && (v.at - video.at).abs() < SAME_SHOWING) {
+        if list.iter().any(|v| v.url == video.url && v.at.abs_diff(video.at) < SAME_SHOWING as u64) {
             return false;
         }
         list.push(video);
@@ -324,22 +347,34 @@ pub fn met(players: &BTreeMap<String, String>, world_id: &str, world_name: &str,
         .collect()
 }
 
-/// Someone's places, newest first: what this app kept and what VRCX's and VRCNext's logs say, the same visit once (an
-/// app's row within [`SAME_VISIT`] of one kept here, at the same instance, adds nothing but "together").
-pub fn history(own: &[Visit], others: Vec<Visit>, most: usize) -> Vec<Visit> {
-    let mut all: Vec<Visit> = own.to_vec();
-    for v in others {
-        if let Some(kept) = all.iter_mut().find(|k| same_instance(&k.place, &v.place) && (k.at - v.at).abs() <= SAME_VISIT) {
-            kept.together |= v.together;
-            kept.at = kept.at.min(v.at);
-            if kept.place.world_name.is_empty() {
-                kept.place.world_name = v.place.world_name.clone();
-            }
-            continue;
-        }
-        all.push(v);
+pub(crate) fn same_visit(a: &Visit, b: &Visit) -> bool {
+    a.at.abs_diff(b.at) <= 4 * 3600 && same_instance(&a.place, &b.place)
+}
+
+pub(crate) fn combine_visit(kept: &mut Visit, v: Visit) -> bool {
+    let changed = v.at < kept.at || (v.together && !kept.together) || (kept.place.world_name.is_empty() && !v.place.world_name.is_empty());
+    kept.at = kept.at.min(v.at);
+    kept.together |= v.together;
+    if kept.place.world_name.is_empty() {
+        kept.place.world_name = v.place.world_name;
     }
-    all.sort_by(|a, b| b.at.cmp(&a.at));
+    changed
+}
+
+/// Sort before combining so that a stop elsewhere separates two visits to the same instance.
+pub fn history(own: &[Visit], mut others: Vec<Visit>, most: usize) -> Vec<Visit> {
+    others.extend_from_slice(own);
+    others.sort_by(|a, b| (a.at, &a.place.world_id, &a.place.instance_id).cmp(&(b.at, &b.place.world_id, &b.place.instance_id)));
+    let mut all: Vec<Visit> = Vec::new();
+    // Walk newest first as the SQL reader does. combine_visit keeps the
+    // earlier timestamp, so each gap is measured between adjacent sightings.
+    for v in others.into_iter().rev() {
+        if let Some(last) = all.last_mut().filter(|last| same_visit(last, &v)) {
+            combine_visit(last, v);
+        } else {
+            all.push(v);
+        }
+    }
     all.truncate(most);
     all
 }
@@ -488,15 +523,23 @@ pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
     let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
     // What N4N0 saw by itself, kept in full there (the Social file keeps the last ones; batch 1214 step 3).
     if let Some(conn) = store.as_ref() {
-        out.extend(crate::history_import::places(conn, Stored::N4n0, person, HISTORY_MOST));
+        out.extend(crate::history_import::stored_visits(conn, None, person, HISTORY_MOST));
+        for v in &out {
+            match v.seen {
+                Seen::Vrcx => read.vrcx = true,
+                Seen::Vrcx0 => read.vrcx0 = true,
+                Seen::VrcNext => read.vrcnext = true,
+                _ => {}
+            }
+        }
     }
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
         let (seen, stored) = match variant {
             crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Seen::Vrcx0, Stored::Vrcx0),
             crate::vrchat_accounts::VrcxVariant::Vrcx => (Seen::Vrcx, Stored::Vrcx),
         };
-        let visits = if let Some(conn) = imported(stored) {
-            crate::history_import::places(conn, stored, person, HISTORY_MOST)
+        let visits = if imported(stored).is_some() {
+            Vec::new()
         } else if let Some(db) = crate::vrchat_accounts::open(&path) {
             vrcx_history_for(&db, Some(account), &prefix, person, HISTORY_MOST, seen)
         } else {
@@ -511,8 +554,7 @@ pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
     if let Some(dir) = crate::vrchat_accounts::vrcnext_dir() {
         let theirs = crate::vrchat_accounts::vrcnext_account(&dir);
         if theirs.as_deref().is_none_or(|a| a == account) {
-            if let Some(conn) = imported(Stored::Vrcnext) {
-                out.extend(crate::history_import::places(conn, Stored::Vrcnext, person, HISTORY_MOST));
+            if imported(Stored::Vrcnext).is_some() {
                 read.vrcnext = true;
             } else if let Some(db) = crate::vrchat_accounts::open(&dir.join("VRCNData.db")) {
                 out.extend(vrcnext_history(&db, person, HISTORY_MOST));
@@ -536,7 +578,25 @@ pub fn file_in(dir: &Path, account: &str) -> PathBuf {
 pub fn load(path: &Path, account: &str) -> Log {
     let Ok(bytes) = std::fs::read(path) else { return Log::new(account) };
     match serde_json::from_slice::<Log>(&bytes) {
-        Ok(log) if log.account == account => log,
+        Ok(mut log) if log.account == account => {
+            for list in log.places.values_mut() {
+                *list = history(&[], std::mem::take(list), PLACES_KEPT);
+                list.reverse();
+            }
+            for list in log.entries.values_mut() {
+                let mut alerts = BTreeMap::<String, i64>::new();
+                list.retain(|entry| {
+                    if let Kind::Alert { text } = &entry.kind {
+                        if alerts.get(text).is_some_and(|at| at.abs_diff(entry.at) <= ALERT_WINDOW) {
+                            return false;
+                        }
+                        alerts.insert(text.clone(), entry.at);
+                    }
+                    true
+                });
+            }
+            log
+        }
         Ok(_) => Log::new(account),
         Err(_) => {
             // Written by a newer build (or damaged): set aside whole, never written over by the next save (review 1204 #6).
@@ -874,5 +934,110 @@ mod tests {
         // Exact expiry at 37 days and beyond: completely off.
         assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_TOTAL_SECS), (PlayIntentStage::Off, 0.0));
         assert_eq!(play_intent_stage(Some(t0), t0 + PLAY_INTENT_TOTAL_SECS + 86_400), (PlayIntentStage::Off, 0.0));
+    }
+
+    #[test]
+    fn continuous_visit_has_one_start_but_a_return_is_a_new_visit() {
+        let v = |at, loc| Visit { at, place: place(loc, "Room"), seen: Seen::List, together: false };
+        let mut log = Log::new(ME);
+        assert!(log.saw(A, v(1200, LOC)));
+        assert!(log.merge_visit(A, v(1, LOC)));
+        assert_eq!(log.places[A].len(), 1);
+        assert_eq!(log.places[A][0].at, 1);
+        assert!(log.merge_visit(A, v(1300, LOC2)));
+        assert!(log.merge_visit(A, v(1310, LOC)));
+        assert_eq!(log.places[A].len(), 3);
+        let all = history(&[v(1200, LOC)], vec![v(1, LOC), v(1300, LOC2), v(1310, LOC)], 5);
+        assert_eq!(all.iter().map(|v| v.at).collect::<Vec<_>>(), [1310, 1300, 1]);
+    }
+
+    #[test]
+    fn two_computers_alerting_for_one_friend_show_one_entry() {
+        let alert = |id: &str, at, text: &str| Entry { id: id.into(), at, kind: Kind::Alert { text: text.into() }, way: Way::In };
+        let mut log = Log::new(ME);
+        assert!(log.add(A, alert("one", 1000, "online")));
+        assert!(!log.add(A, alert("two", 1120, "online")));
+        assert!(log.add(A, alert("three", 1120, "away")));
+        assert!(log.add(B, alert("four", 1120, "online")));
+        assert!(log.add(A, alert("five", 2000, "online")));
+        assert_eq!(log.entries[A].len(), 3);
+    }
+
+    #[test]
+    fn old_device_duplicates_are_merged_when_the_log_is_read() {
+        let path = crate::paths::test_roots().config.join("device-duplicate-log.json");
+        let mut log = Log::new(ME);
+        let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
+        log.places.insert(A.to_string(), vec![v(100), v(2000)]);
+        let alert = |id: &str, at| Entry { id: id.into(), at, kind: Kind::Alert { text: "away".into() }, way: Way::In };
+        log.entries.insert(A.to_string(), vec![alert("one", 100), alert("two", 200)]);
+        save(&path, &log).unwrap();
+        let log = load(&path, ME);
+        assert_eq!(log.places[A], [v(100)]);
+        assert_eq!(log.entries[A].len(), 1);
+    }
+
+    // A friend in a lasting instance on Monday, offline or private in between, again on Tuesday.
+    #[test]
+    fn r2_two_evenings_in_one_lasting_instance_are_two_visits() {
+        let v = |at, together| Visit { at, place: place(LOC, "Room"), seen: Seen::Vrcx, together };
+        let monday = 1_797_000_000; let tuesday = monday + 86_400;
+        let shown = history(&[], vec![v(monday, false), v(tuesday, true)], 80);
+        println!("shown: {:?}", shown.iter().map(|v| (v.at - monday, v.together)).collect::<Vec<_>>());
+        assert_eq!(shown.len(), 2);
+    }
+
+    // The PC imported VRCX; the Mac (no VRCX folder) received those rows. What its own history reads.
+    #[test]
+    fn r2_rows_a_peer_imported_from_vrcx_are_in_my_history() {
+        let me = "usr_00000000-0000-4000-8000-0000000000f1";
+        let path = crate::history_store::file(me);
+        let conn = crate::history_store::open(&path).unwrap();
+        conn.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_00000000-0000-4000-8000-0000000000f2');
+            INSERT INTO stays VALUES(100,'wrld_a',1,600,'World','1'); INSERT INTO met VALUES(1,100,1,600,'Friend');
+            INSERT INTO worn VALUES('avtr_a',100,1,600,'Avatar'); INSERT INTO watched VALUES(100,'https://example.test',1,'T','W');").unwrap();
+        println!("vrcx here: {:?}", crate::vrchat_accounts::vrcx_dbs());
+        let parts = crate::my_history::read_local(Some(me), 0);
+        println!("parts: {}", parts.len());
+        assert!(parts.iter().any(|(_, p)| !p.stays.is_empty() && !p.met.is_empty()), "received, never read");
+        assert!(parts.iter().any(|(_,p)| !p.worn.is_empty() && !p.watched.is_empty()));
+        conn.execute_batch("INSERT INTO places VALUES(1,100,1,'wrld_00000000-0000-0000-0000-000000000123:1',3,'Room');
+            INSERT INTO sessions VALUES(1,2,100,900)").unwrap();
+        let person="usr_00000000-0000-4000-8000-0000000000f2";
+        let (visits, read) = local_history(me,person);
+        assert!(read.vrcnext && visits.iter().any(|v| v.at == 100 && v.together));
+        let raw = crate::history_store::Reader::open(&path, me).unwrap().raw(person,1000).unwrap();
+        assert!(raw.friend_sessions.iter().any(|iv| iv.start==100 && iv.end==900));
+    }
+
+    #[test]
+    fn long_gap_in_a_batch_preserves_both_evenings() {
+        let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
+        let mut log = Log::new(ME);
+        assert!(log.merge_visits(A, vec![v(86401), v(1), v(86501)]));
+        assert_eq!(log.places[A], [v(1), v(86401)]);
+    }
+
+    #[test]
+    fn long_gap_in_an_existing_json_file_survives_reload() {
+        let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
+        let mut log = Log::new(ME);
+        log.places.insert(A.to_string(), vec![v(1), v(86401)]);
+        let path = crate::paths::test_roots().config.join("device-two-evenings.json");
+        save(&path, &log).unwrap();
+        assert_eq!(load(&path, ME).places[A], [v(1), v(86401)]);
+    }
+
+    #[test]
+    fn long_gap_survives_sightings_batches_and_json_reload() {
+        let v = |at| Visit { at, place: place(LOC, "Room"), seen: Seen::List, together: false };
+        let mut log = Log::new(ME);
+        assert!(log.saw(A, v(1)));
+        assert!(log.saw(A, v(86401)));
+        assert!(log.merge_visit(A, v(172801)));
+        assert!(log.merge_visits(A, vec![v(259201), v(259901)]));
+        let path = crate::paths::test_roots().config.join("device-return-log.json");
+        save(&path, &log).unwrap();
+        assert_eq!(load(&path, ME).places[A], [v(1), v(86401), v(172801), v(259201)]);
     }
 }

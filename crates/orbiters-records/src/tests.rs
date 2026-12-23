@@ -1,0 +1,693 @@
+use super::store::*;
+use orbiters_core::history_store;
+use rusqlite::Connection;
+#[test]
+fn players_are_remapped_and_deletes_survive_disconnect() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("device-records-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let mut a = history_store::open(&dir.join("a"))?;
+    let mut b = history_store::open(&dir.join("b"))?;
+    a.execute_batch("INSERT INTO users(vrc_id,name) VALUES ('usr_player','Moon'); INSERT INTO met VALUES(1,10,0,45,'Moon'); INSERT INTO watched VALUES(5,'https://example.test',0,'Test','World'); INSERT INTO stays VALUES(10,'world',0,400,'World','42'); INSERT INTO sessions VALUES(1,0,10,20);")?;
+    b.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_else'); INSERT INTO stays VALUES(10,'world',0,400,'World','42');")?;
+    setup(&mut a)?;
+    setup(&mut b)?;
+    let copy = |from: &Connection, to: &mut Connection| -> anyhow::Result<()> {
+        let q = cursor(to, "peer", "usr_me")?;
+        let p = page(from, &q)?;
+        apply(to, "peer", &q, p)?;
+        Ok(())
+    };
+    copy(&a, &mut b)?;
+    copy(&b, &mut a)?;
+    copy(&a, &mut b)?;
+    assert_eq!(b.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 1);
+    assert_eq!(b.query_row("SELECT name FROM users WHERE id=(SELECT user_idx FROM met)", [], |r| r.get::<_, String>(0))?, "Moon");
+    assert_eq!(b.query_row("SELECT user_idx FROM sessions", [], |r| r.get::<_, i64>(0))?, 2);
+    a.execute_batch("DELETE FROM watched; UPDATE users SET note='friend' WHERE vrc_id='usr_player'")?;
+    drop(a);
+    let mut a = history_store::open(&dir.join("a"))?;
+    copy(&a, &mut b)?;
+    copy(&b, &mut a)?;
+    assert_eq!(b.query_row("SELECT count(*) FROM watched", [], |r| r.get::<_, i64>(0))?, 0);
+    assert_eq!(b.query_row("SELECT note FROM users WHERE id=2", [], |r| r.get::<_, String>(0))?, "friend");
+    drop((a, b));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn json_histories_keep_local_progress_and_merge_one_play_once() -> anyhow::Result<()> {
+    use orbiters_core::{video_history, visited};
+    let mut visits = visited::History::default();
+    let mut videos = video_history::History::default();
+    visits.record("world", 20);
+    videos.record("https://example.test/1", 20, None, None);
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(include_str!("../../orbiters-core/src/history_store/schema.sql"))?;
+    setup(&mut db)?;
+    crate::library::publish(&mut db, &visits, &videos, None)?;
+    let delta = crate::library::read(&db, 0)?;
+    let mut local = visited::History::default();
+    let mut local_videos = video_history::History::default();
+    delta.merge(&mut local, &mut local_videos);
+    delta.merge(&mut local, &mut local_videos);
+    assert_eq!(local.worlds["world"].visits, [20]);
+    assert_eq!(local_videos.videos[0].plays, 1);
+    Ok(())
+}
+
+#[test]
+fn reconnect_continues_after_one_page_and_forwards_deletes() -> anyhow::Result<()> {
+    fn new_store() -> anyhow::Result<Connection> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../../orbiters-core/src/history_store/schema.sql"))?;
+        setup(&mut db)?;
+        Ok(db)
+    }
+    let mut a = new_store()?;
+    let mut b = new_store()?;
+    let mut c = new_store()?;
+    a.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1200)
+        INSERT INTO stays SELECT i,'world',0,10,'Room','45' FROM n",
+    )?;
+    let transfer = |from: &Connection, to: &mut Connection, peer: &str| -> anyhow::Result<bool> {
+        let q = cursor(to, peer, "usr_fixture")?;
+        let p = page(from, &q)?;
+        let more = p.more;
+        apply(to, peer, &q, p)?;
+        Ok(more)
+    };
+    assert!(transfer(&a, &mut b, "a")?);
+    assert_eq!(b.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 512);
+    a.execute_batch("DELETE FROM stays WHERE start_at=1; UPDATE stays SET seconds=140 WHERE start_at=3")?;
+    while transfer(&a, &mut b, "a")? {}
+    while transfer(&b, &mut c, "b")? {}
+    while transfer(&c, &mut a, "c")? {}
+    for db in [&a, &b, &c] {
+        assert_eq!(db.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 1199);
+        assert_eq!(db.query_row("SELECT seconds FROM stays WHERE start_at=3", [], |r| r.get::<_, i64>(0))?, 140);
+    }
+    Ok(())
+}
+
+#[test]
+fn social_activity_survives_replay_without_messages_or_pending_actions() -> anyhow::Result<()> {
+    use orbiters_core::social::*;
+    let id = "usr_00000000-0000-0000-0000-000000000123";
+    let mut input = Log::new("usr_me");
+    input.names.insert(id.to_string(), "Player".into());
+    input.add(id, Entry { id: "notification".into(), at: 7, way: Way::In, kind: Kind::Boop { emoji: None } });
+    input.add(id, Entry { id: "message".into(), at: 8, way: Way::In, kind: Kind::Message { text: "private".into() } });
+    input.watched(id, SeenVideo { at: 4, url: "https://example.test/1".into(), world: "Space".into(), exact: true });
+    input.saw(
+        id,
+        Visit {
+            at: 3,
+            together: true,
+            seen: Seen::Met,
+            place: orbiters_core::launcher_feed::place("wrld_00000000-0000-0000-0000-000000000123:42", "Space").unwrap(),
+        },
+    );
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(include_str!("../../orbiters-core/src/history_store/schema.sql"))?;
+    setup(&mut db)?;
+    crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&input))?;
+    let delta = crate::library::read(&db, 0)?;
+    let mut out = Log::new("usr_me");
+    assert!(delta.merge_activity(&mut out));
+    assert!(!delta.merge_activity(&mut out));
+    assert_eq!(out.entries[id].len(), 1);
+    assert_eq!(out.names[id], "Player");
+    assert_eq!(out.videos[id].len(), 1);
+    assert_eq!(out.places[id].len(), 1);
+    assert!(out.requested.is_empty());
+    assert_eq!(db.query_row("SELECT count(*) FROM device_changes WHERE v LIKE '%private%'", [], |r| r.get::<_, i64>(0))?, 0);
+    Ok(())
+}
+
+fn review_db() -> anyhow::Result<Connection> {
+    let mut db = Connection::open_in_memory()?;
+    db.execute_batch(include_str!("../../orbiters-core/src/history_store/schema.sql"))?;
+    setup(&mut db)?;
+    Ok(db)
+}
+
+fn pull_all(from: &Connection, to: &mut Connection, peer: &str) -> anyhow::Result<()> {
+    loop {
+        let q = cursor(to, peer, "usr_me")?;
+        let p = page(from, &q)?;
+        let more = p.more;
+        apply(to, peer, &q, p)?;
+        if !more {
+            return Ok(());
+        }
+    }
+}
+
+#[test]
+fn recorder_mirror_never_erases_other_computers_intervals() -> anyhow::Result<()> {
+    use orbiters_core::presence_history::{ExternalAll, Interval};
+    for src in [history_store::Source::Vrcx, history_store::Source::Vrcnext] {
+        let (mut a, mut b) = (review_db()?, review_db()?);
+        a.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_one')")?;
+        for table in ["sessions", "unknown", "members"] {
+            a.execute_batch(&format!(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<500)
+                INSERT INTO {table} SELECT 1,{},i,i+5 FROM n",
+                src as i64
+            ))?;
+        }
+        a.execute("INSERT INTO observed VALUES(?,0,3,7)", [src as i64])?;
+        pull_all(&a, &mut b, "a")?;
+        b.execute("INSERT INTO sessions VALUES(1,?,800,900)", [src as i64])?;
+        let local = ExternalAll { uptime: vec![Interval::new(0, 1000)], ..Default::default() };
+        history_store::apply_external(&mut b, "usr_me", src, &local, 1001)?;
+        let shorter = ExternalAll { uptime: vec![Interval::new(3, 5)], ..Default::default() };
+        history_store::apply_external(&mut b, "usr_me", src, &shorter, 1002)?;
+        pull_all(&b, &mut a, "b")?;
+        for db in [&a, &b] {
+            for table in ["sessions", "members", "unknown"] {
+                assert_eq!(db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0))?, 500, "{table}");
+            }
+            assert_eq!(db.query_row("SELECT count(*) FROM observed WHERE start_at=3 AND end_at=7", [], |r| r.get::<_, i64>(0))?, 1);
+        }
+        b.execute("DELETE FROM sessions WHERE start_at=1", [])?;
+        pull_all(&b, &mut a, "b")?;
+        assert_eq!(a.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))?, 499);
+    }
+    Ok(())
+}
+
+#[test]
+fn restarting_checks_missing_and_replaced_triggers_and_recovers_missed_changes() -> anyhow::Result<()> {
+    let (mut a, mut b) = (review_db()?, review_db()?);
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    pull_all(&a, &mut b, "a")?;
+    a.execute_batch(
+        "DROP TRIGGER device_stays_INSERT; DROP TRIGGER device_stays_DELETE;
+        CREATE TRIGGER device_stays_DELETE AFTER DELETE ON stays BEGIN SELECT 1; END;
+        DELETE FROM stays; INSERT INTO stays VALUES(2,'w',0,2,'W','2');",
+    )?;
+    setup(&mut a)?;
+    pull_all(&a, &mut b, "a")?;
+    assert_eq!(b.query_row("SELECT start_at FROM stays", [], |r| r.get::<_, i64>(0))?, 2);
+    a.execute_batch("DELETE FROM stays; INSERT INTO stays VALUES(3,'w',0,2,'W','3');")?;
+    pull_all(&a, &mut b, "a")?;
+    assert_eq!(b.query_row("SELECT group_concat(start_at) FROM stays", [], |r| r.get::<_, String>(0))?, "3");
+    Ok(())
+}
+
+#[test]
+fn a_cursor_beyond_a_restored_database_restarts_at_the_first_page() -> anyhow::Result<()> {
+    let (a, mut b) = (review_db()?, review_db()?);
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    pull_all(&a, &mut b, "a")?;
+    b.execute("UPDATE device_cursor SET pos=500", [])?;
+    a.execute_batch("INSERT INTO stays VALUES(2,'w',0,1,'W','1')")?;
+    pull_all(&a, &mut b, "a")?;
+    assert_eq!(b.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 2);
+    Ok(())
+}
+
+#[test]
+fn a_restored_database_changes_generation_even_if_new_writes_overtake_the_old_cursor() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("device-restore-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("history.sqlite3");
+    let mut a = history_store::open(&path)?;
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    setup(&mut a)?;
+    let snapshot = dir.join("restore.sqlite3");
+    a.execute("VACUUM INTO ?", [snapshot.to_string_lossy()])?;
+    a.execute_batch("INSERT INTO stays VALUES(2,'w',0,2,'W','2')")?;
+    let mut b = review_db()?;
+    pull_all(&a, &mut b, "a")?;
+    drop(a);
+    std::fs::copy(&snapshot, &path)?;
+    let mut a = history_store::open(&path)?;
+    for n in 3..8 {
+        a.execute("INSERT INTO stays VALUES(?,'w',0,1,'W','1')", [n])?;
+    }
+    setup(&mut a)?;
+    pull_all(&a, &mut b, "a")?;
+    assert_eq!(b.query_row("SELECT count(*) FROM stays WHERE start_at>=3", [], |r| r.get::<_, i64>(0))?, 5);
+    drop(a);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn a_single_checked_backup_precedes_the_first_trigger() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("device-backup-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let mut a = history_store::open(&dir.join("history.sqlite3"))?;
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    let original = dir.join("history.sqlite3");
+    assert!(backup(&original, |_| None).is_err());
+    assert!(backup(&original, |_| Some(1)).is_err());
+    assert!(!dir.join("history.before-device-sync").exists());
+    setup(&mut a)?;
+    a.execute_batch("DELETE FROM stays")?;
+    setup(&mut a)?;
+    let path = dir.join("history.before-device-sync");
+    assert!(path.is_file());
+    let saved = Connection::open(path)?;
+    assert!(!saved.table_exists(None, "device_changes")?);
+    assert_eq!(saved.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 1);
+    drop((saved, a));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn refused_pages_are_never_success_and_status_resets_with_the_account() {
+    use super::{cause, failure, reply_data, Exchange, HistoryState, Scope};
+    use orbiters_link::Reply;
+    for (reply, expected) in [
+        (Reply::Busy, HistoryState::Remote),
+        (Reply::Failed("account".into()), HistoryState::Account),
+        (Reply::Failed("private details".into()), HistoryState::Remote),
+        (Reply::NotApproved, HistoryState::Link),
+        (Reply::Ignored, HistoryState::Update),
+        (Reply::Version(1), HistoryState::Update),
+    ] {
+        let e = reply_data(reply).unwrap_err();
+        assert_eq!(failure(&e), expected);
+        assert!(!cause(&e).contains("private details"));
+    }
+    let service = Exchange::default();
+    *service.scope.lock().unwrap() = Some(Scope {
+        path: Default::default(),
+        account: "me".into(),
+        until: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        current: std::sync::Arc::new(|| true),
+    });
+    service.report("me", "peer".into(), HistoryState::Synced(10));
+    assert_eq!(service.state("peer"), HistoryState::Synced(10));
+    assert_eq!(service.state("other"), HistoryState::Connecting);
+    service.stop();
+    service.report("me", "peer".into(), HistoryState::Synced(20));
+    assert_eq!(service.state("peer"), HistoryState::Account);
+}
+
+#[test]
+fn an_older_activity_batch_preserves_a_return_already_seen_here() -> anyhow::Result<()> {
+    use orbiters_core::social::*;
+    let id = "usr_00000000-0000-0000-0000-000000000123";
+    let at = |time, room| Visit {
+        at: time, together: false, seen: Seen::List,
+        place: orbiters_core::launcher_feed::place(&format!("wrld_00000000-0000-0000-0000-000000000123:{room}"), "Space").unwrap()
+    };
+    let mut local = Log::new("usr_me");
+    local.saw(id, at(20,1));
+    let mut remote = Log::new("usr_me");
+    remote.saw(id, at(1,1));
+    remote.saw(id, at(10,2));
+    let mut db=review_db()?;
+    crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&remote))?;
+    let delta = crate::library::read(&db, 0)?;
+    assert!(delta.merge_activity(&mut local));
+    assert_eq!(local.places[id].iter().map(|v| v.at).collect::<Vec<_>>(),[1,10,20]);
+    assert!(!delta.merge_activity(&mut local));
+    Ok(())
+}
+
+#[test]
+fn two_connections_opened_before_the_first_sync_both_serve_history() -> anyhow::Result<()> {
+    let dir = std::env::temp_dir().join(format!("device-concurrent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("history.sqlite3");
+    let mut serve = history_store::open(&path)?;
+    let mut pull = history_store::open(&path)?;
+    setup(&mut pull)?;
+    setup(&mut serve)?;
+    let q = cursor(&pull, "other", "me")?;
+    let p = page(&serve, &q)?;
+    assert!(!p.more);
+    drop((pull, serve));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn tmp(name:&str)->std::path::PathBuf{let d=std::env::temp_dir().join(format!("rev2-{name}-{}",std::process::id()));let _=std::fs::remove_dir_all(&d);std::fs::create_dir_all(&d).unwrap();d}
+
+// After one round trip, are A's own mirror rows still correctable by A's own mirror?
+#[test]
+fn r2_own_mirror_rows_can_still_be_corrected_after_an_echo() -> anyhow::Result<()> {
+    use orbiters_core::presence_history::{ExternalAll, Interval, PersonDerived};
+    let (mut a, mut b) = (review_db()?, review_db()?);
+    let p=|start,end| PersonDerived{user_id:"usr_00000000-0000-0000-0000-000000000001".into(),online:vec![Interval::new(start,end)],..Default::default()};
+    let one = ExternalAll { uptime: vec![Interval::new(0, 1000)], people: vec![p(100,900)], ..Default::default() };
+    history_store::apply_external(&mut a, "usr_me", history_store::Source::Vrcx, &one, 1001)?;
+    pull_all(&a, &mut b, "a")?;
+    pull_all(&b, &mut a, "b")?;
+    println!("peer-marked on A: {}", a.query_row("SELECT count(*) FROM device_peer_intervals",[],|r|r.get::<_,i64>(0))?);
+    let two = ExternalAll { uptime: vec![Interval::new(0, 1000)], people: vec![p(100,500)], ..Default::default() };
+    history_store::apply_external(&mut a, "usr_me", history_store::Source::Vrcx, &two, 1002)?;
+    assert_eq!(a.query_row("SELECT end_at FROM sessions", [], |r| r.get::<_, i64>(0))?, 500);
+    Ok(())
+}
+
+// Restore the pre-sync copy: deletions made since stay deleted, own rows come back.
+#[test]
+fn r2_restoring_the_first_backup_does_not_resurrect_deletions() -> anyhow::Result<()> {
+    let dir=tmp("restore"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1'),(2,'w',0,1,'W','1')")?;
+    setup(&mut a)?;
+    let mut b=review_db()?;
+    pull_all(&a,&mut b,"a")?; pull_all(&b,&mut a,"b")?;
+    a.execute_batch("DELETE FROM stays WHERE start_at=1; INSERT INTO stays VALUES(3,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    drop(a);
+    for x in ["sqlite3","sqlite3-wal","sqlite3-shm"] {let _=std::fs::remove_file(dir.join(format!("history.{x}")));}
+    std::fs::copy(dir.join("history.before-device-sync"),&path)?;
+    let mut a=history_store::open(&path)?; setup(&mut a)?;
+    pull_all(&a,&mut b,"a")?; pull_all(&b,&mut a,"b")?; pull_all(&a,&mut b,"a")?;
+    for d in [&a,&b]{assert_eq!(d.query_row("SELECT group_concat(start_at) FROM (SELECT start_at FROM stays ORDER BY 1)",[],|r|r.get::<_,String>(0))?,"2,3");}
+    std::fs::remove_dir_all(dir)?; Ok(())
+}
+
+// Killed while the copy is written: what is left behind.
+#[test]
+fn r2_a_killed_backup_leaves_nothing_behind() -> anyhow::Result<()> {
+    let dir=tmp("killed"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    std::fs::write(dir.join("history.sync-99999999.partial"), vec![0;1<<20])?;
+    setup(&mut a)?;
+    let left=dir.join("history.sync-99999999.partial").exists();
+    std::fs::remove_dir_all(dir)?; assert!(!left,"partial of a killed run stays for ever"); Ok(())
+}
+
+// Backup made, first setup did not commit (disk full, quit). Days later setup works: is the copy of that day?
+#[test]
+fn r2_the_backup_is_of_the_moment_before_the_first_trigger() -> anyhow::Result<()> {
+    let dir=tmp("stale"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    backup(&path, |_| Some(1<<40))?;
+    a.execute_batch("INSERT INTO stays VALUES(5,'w',0,1,'W','1')")?;
+    setup(&mut a)?;
+    let n:i64=Connection::open(dir.join("history.before-device-sync"))?.query_row("SELECT count(*) FROM stays",[],|r|r.get(0))?;
+    std::fs::remove_dir_all(dir)?; assert_eq!(n,1,"the copy misses what was recorded since"); Ok(())
+}
+
+// A row of a table a later version adds.
+#[test]
+fn r2_a_newer_peer_does_not_stop_the_known_tables() -> anyhow::Result<()> {
+    let (a,mut b)=(review_db()?,review_db()?);
+    a.execute_batch("INSERT INTO device_changes(kind,k,v,rev) VALUES('future','[1]','[1]',1); INSERT INTO stays VALUES(5,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    assert_eq!(b.query_row("SELECT count(*) FROM stays",[],|r|r.get::<_,i64>(0))?,1); Ok(())
+}
+
+// A crash between the checkpoint file and the commit: harmless replay?
+#[test]
+fn r2_crash_between_watermark_and_commit_loses_nothing() -> anyhow::Result<()> {
+    let dir=tmp("crash"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?; setup(&mut a)?;
+    let mut b=review_db()?;
+    a.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1')")?;
+    pull_all(&a,&mut b,"a")?;
+    b.execute_batch("DELETE FROM stays")?;
+    std::fs::write(dir.join("history.device-watermark"),"other 9 9")?;
+    setup(&mut a)?;
+    pull_all(&a,&mut b,"a")?; pull_all(&b,&mut a,"b")?;
+    assert_eq!(a.query_row("SELECT count(*) FROM stays",[],|r|r.get::<_,i64>(0))?,0);
+    std::fs::remove_dir_all(dir)?; Ok(())
+}
+
+// REPLACE from the older app (triggers fire there too), and an older version's DELETE.
+#[test]
+fn r2_an_older_app_writing_the_same_file_is_followed() -> anyhow::Result<()> {
+    let (a,mut b)=(review_db()?,review_db()?);
+    a.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_x'); INSERT INTO sessions VALUES(1,0,10,20); INSERT OR REPLACE INTO sessions VALUES(1,0,10,30); INSERT OR IGNORE INTO sessions VALUES(1,0,10,40);")?;
+    pull_all(&a,&mut b,"a")?;
+    assert_eq!(b.query_row("SELECT end_at FROM sessions",[],|r|r.get::<_,i64>(0))?,30);
+    Ok(())
+}
+
+#[test]
+fn r2_measure_a_year() -> anyhow::Result<()> {
+    let dir=tmp("year"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?;
+    let now=1_797_000_000;
+    history_store::synthetic(&mut a,"usr_00000000-0000-4000-8000-00000000ffff",400,365,now,history_store::Source::Vrcx)?;
+    a.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<300000)
+      INSERT INTO places SELECT 1+i%400, 1765000000+i*100, 0, printf('wrld_%08x-0000-4000-8000-00000000abcd:%d~private(usr_00000000-0000-4000-8000-00000000abcd)~region(eu)',i%5000,i%90000), 1,'Some world name' FROM n;
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000)
+      INSERT INTO met SELECT 1+i%400, 1765000000+i*100, 1, 600,'Somebody' FROM n;
+      PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let size=|| std::fs::metadata(&path).unwrap().len()>>20;
+    let rows:i64=a.query_row("SELECT (SELECT count(*) FROM places)+(SELECT count(*) FROM met)+(SELECT count(*) FROM sessions)",[],|r|r.get(0))?;
+    let before=size(); let t=std::time::Instant::now();
+    setup(&mut a)?;
+    let took=t.elapsed(); let wal=std::fs::metadata(dir.join("history.sqlite3-wal")).map_or(0,|m|m.len())>>20;
+    a.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    println!("rows {rows}: file {before} MB -> {} MB (wal peak {wal} MB), setup+backup {took:?}",size());
+    let mut b=history_store::open(&dir.join("b.sqlite3"))?; setup(&mut b)?;
+    let t=std::time::Instant::now(); let mut pages=0;
+    loop{let q=cursor(&b,"a","me")?;let p=page(&a,&q)?;let more=p.more;apply(&mut b,"a",&q,p)?;pages+=1;if !more{break}}
+    println!("first copy: {pages} pages, {:?}",t.elapsed());
+    std::fs::remove_dir_all(dir)?; Ok(())
+}
+
+// What friends' places cost a day and a year, and what republishing the social file costs a minute.
+#[test]
+fn r2_measure_friends_places() -> anyhow::Result<()> {
+    use orbiters_core::social::*;
+    let dir=tmp("places"); let path=dir.join("history.sqlite3");
+    let mut a=history_store::open(&path)?; setup(&mut a)?;
+    let mut log=Log::new("usr_me");
+    for p in 0..1000 { let id=format!("usr_00000000-0000-0000-0000-{p:012}"); for v in 0..60 {
+        log.saw(&id, Visit{at:1000*v+p,together:false,seen:Seen::List,place:orbiters_core::launcher_feed::place(&format!("wrld_00000000-0000-0000-0000-{v:012}:{v}{p}~private(usr_00000000-0000-0000-0000-000000000001)~region(eu)"),"Some world name").unwrap()});}}
+    let size=|c:&Connection|{c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();std::fs::metadata(&path).unwrap().len()};
+    let s0=size(&a); let t=std::time::Instant::now();
+    crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
+    let first=t.elapsed(); let s1=size(&a); let t=std::time::Instant::now();
+    crate::library::publish(&mut a,&Default::default(),&Default::default(),Some(&log))?;
+    println!("60000 visits: {} bytes a visit; first publish {first:?}, publish with nothing new {:?}",(s1-s0)/60000,t.elapsed());
+    std::fs::remove_dir_all(dir)?; Ok(())
+}
+
+
+#[test]
+fn a_new_reader_replays_deferred_rows_and_their_deletions() -> anyhow::Result<()> {
+    let (a, mut b) = (review_db()?, review_db()?);
+    a.execute_batch(
+        r#"INSERT INTO device_changes(kind,k,v,rev) VALUES
+        ('future','[1,"w",1]','[30,"W","1"]',1),
+        ('future','[2,"w",1]','[90,"W","1"]',1)"#,
+    )?;
+    pull_all(&a, &mut b, "a")?;
+    a.execute_batch(r#"INSERT OR REPLACE INTO device_changes(kind,k,v,rev) VALUES('future','[2,"w",1]',NULL,2)"#)?;
+    pull_all(&a, &mut b, "a")?;
+    setup(&mut b)?;
+    assert_eq!(b.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 2);
+    b.execute_batch("INSERT INTO stays VALUES(2,'w',1,90,'W','1'); UPDATE device_deferred SET kind='stays'")?;
+    setup(&mut b)?;
+    assert_eq!(b.query_row("SELECT group_concat(start_at) FROM stays", [], |r| r.get::<_, String>(0))?, "1");
+    assert_eq!(b.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 0);
+    Ok(())
+}
+
+#[test]
+fn room_for_a_copy_alone_is_not_room_for_the_change_log() -> anyhow::Result<()> {
+    let dir = tmp("space");
+    let path = dir.join("history.sqlite3");
+    let db = history_store::open(&path)?;
+    let free = orbiters_core::history_backup::KEEP_FREE + 7 * orbiters_core::history_backup::needed(&[path.clone()]);
+    assert_eq!(super::failure(&backup(&path, |_| Some(free)).unwrap_err()), super::HistoryState::Space);
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn only_the_rolling_place_cache_is_bounded_on_both_sides() -> anyhow::Result<()> {
+    use orbiters_core::social::*;
+    let (mut a, mut b) = (review_db()?, review_db()?);
+    let id = "usr_00000000-0000-0000-0000-000000000123";
+    a.execute("INSERT INTO users(vrc_id) VALUES(?)", [id])?;
+    let mut log = Log::new("usr_me");
+    for i in 1..=90 {
+        let loc = format!("wrld_00000000-0000-0000-0000-000000000123:{i}");
+        a.execute("INSERT INTO places VALUES(1,?,0,?,1,'World')", rusqlite::params![i, loc])?;
+        log.saw(id, Visit { at: i, together: false, seen: Seen::List, place: orbiters_core::launcher_feed::place(&loc, "World").unwrap() });
+        if i % 30 == 0 {
+            crate::library::publish(&mut a, &Default::default(), &Default::default(), Some(&log))?;
+            pull_all(&a, &mut b, "a")?;
+        }
+    }
+    for db in [&a, &b] {
+        assert_eq!(db.query_row("SELECT count(*) FROM device_changes WHERE kind='device_social'", [], |r| r.get::<_, i64>(0))?, PLACES_KEPT as i64);
+        assert_eq!(db.query_row("SELECT min(CAST(substr(event,3) AS INTEGER)) FROM device_social", [], |r| r.get::<_, i64>(0))?, 31);
+        assert_eq!(db.query_row("SELECT count(*) FROM places", [], |r| r.get::<_, i64>(0))?, 90);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_initial_copy_continues_between_turns_except_during_play() {
+    use super::{continue_copy, HistoryState::*};
+    assert!(continue_copy(More, false));
+    assert!(!continue_copy(More, true));
+    assert!(!continue_copy(Link, false));
+    assert!(!continue_copy(Synced(42), false));
+}
+
+#[test]
+fn cleanup_only_takes_interrupted_backups_for_this_database() -> anyhow::Result<()> {
+    let dir = tmp("cleanup");
+    let path = dir.join("history.sqlite3");
+    let mut db = history_store::open(&path)?;
+    for name in ["history.sync-42.partial", "other.sync-42.partial", "history.sync-notes.partial"] {
+        std::fs::write(dir.join(name), b"leftover")?;
+    }
+    setup(&mut db)?;
+    assert!(!dir.join("history.sync-42.partial").exists());
+    assert!(dir.join("other.sync-42.partial").exists());
+    assert!(dir.join("history.sync-notes.partial").exists());
+    drop(db);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn one_turn_crosses_the_old_64_page_limit_over_a_direct_link() -> anyhow::Result<()> {
+    use super::{Exchange, HistoryState};
+    use orbiters_link::{
+        device_id_of,
+        memory::{FixedCost, MemoryBoard, MemoryPeers, NoBlobs},
+        Background, Bind, Config, Handlers, PeerPath,
+    };
+    use std::{
+        sync::Arc,
+        time::{Duration, Instant},
+    };
+    let dir = tmp("large-turn");
+    let (a, b) = (Exchange::default(), Exchange::default());
+    let board = MemoryBoard::new();
+    let start = |seed: u8, peer: u8, service: &Exchange| {
+        let mut config = Config::new([seed; 32], dir.join(seed.to_string()));
+        config.bind = Bind::Loopback;
+        config.lan_discovery = false;
+        config.port_mapping = false;
+        Background::start(
+            config,
+            MemoryPeers::new([device_id_of(&[peer; 32])]),
+            board.device(device_id_of(&[seed; 32])),
+            Arc::new(NoBlobs),
+            Arc::new(FixedCost::default()),
+            service.handlers(Handlers::new()),
+        )
+        .map(Arc::new)
+    };
+    let path = dir.join("from.sqlite3");
+    let dest = dir.join("to.sqlite3");
+    let mut db = history_store::open(&path)?;
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<33000) INSERT INTO stays SELECT i,'world',1,20,'World','42' FROM n",
+    )?;
+    setup(&mut db)?;
+    drop(db);
+    let source = start(1, 2, &a)?;
+    let until = Instant::now() + Duration::from_secs(90);
+    a.turn(&source, "usr_test".into(), path, until, Arc::new(|| true));
+    let target = start(2, 1, &b)?;
+    while !matches!(target.status().borrow().peers.get(&source.id()), Some(PeerPath::Direct { .. })) {
+        assert!(Instant::now() < until, "missing direct path");
+        target.signalling_changed();
+        target.reach_all(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    b.turn(&target, "usr_test".into(), dest.clone(), until, Arc::new(|| true));
+    while b.working.load(std::sync::atomic::Ordering::Acquire) {
+        assert!(Instant::now() < until, "copy stalled");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let count = history_store::open(&dest)?.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?;
+    let state = b.state(&source.id().to_string());
+    drop((source, target));
+    std::fs::remove_dir_all(dir)?;
+    assert_eq!(count, 33000, "one turn ended at {state:?}");
+    assert!(matches!(state, HistoryState::Synced(_)));
+    Ok(())
+}
+
+/// A real history, by hand: `N4N0_HISTORY_COPY` names a COPY of a history database. Its setup and a first copy to an empty
+/// computer and back, with their times and sizes; every row there before is there after, on both. Prints counts only.
+#[test]
+#[ignore = "needs a copy of a real history"]
+fn a_real_history_is_set_up_and_copied_whole() -> anyhow::Result<()> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    use std::time::Instant;
+    let path = std::path::PathBuf::from(std::env::var("N4N0_HISTORY_COPY")?);
+    anyhow::ensure!(path.to_string_lossy().contains("history-trial"), "only a copy in a history-trial folder");
+    let mb = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len() >> 20);
+    let wal = |p: &std::path::Path| std::path::PathBuf::from(format!("{}-wal", p.display()));
+    // Every person's row number is this computer's own: compared by their VRChat id.
+    const TABLES: [(&str, &str); 10] = [
+        ("users", "vrc_id"), ("sessions", "user_idx"), ("observed", ""), ("members", "user_idx"), ("unknown", "user_idx"),
+        ("stays", ""), ("met", "user_idx"), ("watched", ""), ("worn", ""), ("places", "user_idx"),
+    ];
+    // Rows of a table as an order-free sum of hashes, with how many.
+    let print = |db: &Connection, table: &str, person: &str| -> anyhow::Result<(u64, u64)> {
+        let cols: Vec<String> = db.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let list = cols.iter().filter(|c| !(table == "users" && *c == "id"))
+            .map(|c| if c == person && person == "user_idx" { "(SELECT vrc_id FROM users u WHERE u.id=t.user_idx)".into() } else { format!("t.{c}") })
+            .collect::<Vec<_>>();
+        let mut q = db.prepare(&format!("SELECT {} FROM {table} t", list.join(",")))?;
+        let mut rows = q.query([])?;
+        let (mut sum, mut n) = (0u64, 0u64);
+        while let Some(r) = rows.next()? {
+            let mut h = DefaultHasher::new();
+            for i in 0..list.len() {
+                format!("{:?}", r.get_ref(i)?).hash(&mut h);
+            }
+            sum = sum.wrapping_add(h.finish());
+            n += 1;
+        }
+        Ok((n, sum))
+    };
+    let all = |db: &Connection| -> anyhow::Result<Vec<(u64, u64)>> { TABLES.iter().map(|(t, p)| print(db, t, p)).collect() };
+    let mut a = history_store::open(&path)?;
+    let before = all(&a)?;
+    let size = mb(&path);
+    let t = Instant::now();
+    setup(&mut a)?;
+    println!("setup {:.1} s; {size} -> {} MB, log {} MB", t.elapsed().as_secs_f32(), mb(&path), mb(&wal(&path)));
+    let after = all(&a)?;
+    for (i, (table, _)) in TABLES.iter().enumerate() {
+        println!("{table}: {} rows before, {} after the setup, same content: {}", before[i].0, after[i].0, before[i] == after[i]);
+    }
+    let other = path.with_file_name("second.sqlite3");
+    let mut b = history_store::open(&other)?;
+    setup(&mut b)?;
+    let copy = |from: &Connection, to: &mut Connection, peer: &str| -> anyhow::Result<(u32, u64, f32)> {
+        let (t, mut pages, mut bytes) = (Instant::now(), 0, 0u64);
+        loop {
+            let q = cursor(to, peer, "usr_trial")?;
+            let data = serde_json::to_vec(&page(from, &q)?)?;
+            bytes += data.len() as u64;
+            pages += 1;
+            let p: Page = serde_json::from_slice(&data)?;
+            let more = p.more;
+            apply(to, peer, &q, p)?;
+            if !more {
+                return Ok((pages, bytes >> 20, t.elapsed().as_secs_f32()));
+            }
+        }
+    };
+    println!("to an empty computer (pages, MB, s): {:?}; {} MB there", copy(&a, &mut b, "a")?, mb(&other));
+    println!("back (pages, MB, s): {:?}", copy(&b, &mut a, "b")?);
+    let (here, there) = (all(&a)?, all(&b)?);
+    for (i, (table, _)) in TABLES.iter().enumerate() {
+        println!("{table}: here {} ({}), there {} ({})", here[i].0, here[i] == before[i], there[i].0, there[i] == before[i]);
+    }
+    println!("quick_check: {}", a.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))?);
+    let lost: Vec<_> = TABLES.iter().enumerate().filter(|(i, _)| here[*i].0 < before[*i].0 || there[*i].0 < before[*i].0).map(|(_, t)| t.0).collect();
+    anyhow::ensure!(before == after && lost.is_empty(), "rows lost: {lost:?}");
+    Ok(())
+}

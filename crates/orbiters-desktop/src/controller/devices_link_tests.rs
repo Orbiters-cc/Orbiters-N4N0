@@ -10,7 +10,8 @@ use orbiters_link::{wire, FetchReason, Reply};
 use std::time::{Duration, Instant};
 
 fn link_on(d: &Dev) {
-    d.ctl.update(|s| s.settings.experimental.device_link = true);
+    d.ctl.devices.locked().start_network = true;
+    d.ctl.update(|s| s.settings.devices.sync = true);
 }
 
 fn link_id(d: &Dev) -> orbiters_link::DeviceId {
@@ -47,7 +48,7 @@ fn until(a: &mut Dev, b: &mut Dev, what: &str, done: impl Fn(&Dev, &Dev) -> bool
 fn two_members_link_directly_and_a_removed_one_is_cut_off() {
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
-    // Off by default: no link.
+    // The manual harness has not started the link yet.
     a.pump();
     assert!(a.actor.direct.is_none() && a.status().devices.iter().all(|d| d.link.is_none()));
     link_on(&a);
@@ -103,7 +104,7 @@ fn the_link_stops_with_its_account_s_actor() {
     link_on(&b);
     until(&mut a, &mut b, "a's link running", |a, _| a.actor.direct.is_some());
     // Switched off: the link ends at the next turn.
-    a.ctl.update(|s| s.settings.experimental.device_link = false);
+    a.ctl.update(|s| s.settings.devices.sync = false);
     a.pump();
     assert!(a.actor.direct.is_none());
     // An account switch drops the actor, and its link with it (the drop closes the endpoint).

@@ -34,6 +34,10 @@ use std::time::Instant;
 /// Whether this computer plays the hand player's videos.
 pub const SUPPORTED: bool = orbiters_video::stream::SUPPORTED;
 
+/// Keep the Mac game surface, avatar broadcast and room lighting together
+/// until their alignment and visibility have been checked in the game.
+pub const MAC_TRACKED_PICTURE: bool = false;
+
 /// The tallest picture asked of YouTube: the hand player's screen is a fraction of the view (a 0.6 m screen at 2 m is
 /// about 220 px wide in a headset), and every picture is read back once.
 pub const MAX_HEIGHT: u32 = 720;
@@ -46,6 +50,9 @@ pub const SETTINGS_SUB: &str = orbiters_i18n::mark("Videos on your avatar's scre
 pub const WATCH_AROUND: &str = orbiters_i18n::mark("Watch with people around");
 pub const WATCH_AROUND_WHY: &str = orbiters_i18n::mark("When someone near you plays a video on their N4N0 hand player, it plays for you too, over their screen and in time with theirs, at half volume within 4 m. In VR only.");
 pub const WATCH_AROUND_WORDS: &str = orbiters_i18n::mark("video YouTube watch together sync nearby");
+
+#[cfg(target_os = "macos")]
+pub const LINK_HINT: &str = orbiters_i18n::mark("Paste a YouTube link");
 
 /// The window's page asked by the menus around VRChat to play a video: `hand-player:<video id>\t<title>`.
 pub const PAGE_PREFIX: &str = "hand-player:";
@@ -117,6 +124,7 @@ impl PlayerWhy {
     /// What the button does, or why it is greyed.
     pub fn says(self) -> &'static str {
         match self {
+            PlayerWhy::Can if cfg!(target_os = "macos") => tr("Play in the Orbiters window"),
             PlayerWhy::Can => tr("Plays it on your hand player, for you and everyone near with N4N0"),
             PlayerWhy::NoAvatarYet => tr("Waiting for VRChat to say which avatar you wear."),
             PlayerWhy::NoN4n0 => tr(NEEDS_N4N0_HINT),
@@ -169,6 +177,8 @@ pub struct Session {
     still: still::Fetch,
     #[cfg(target_os = "macos")]
     publisher: Option<mac_pipe::Publisher>,
+    #[cfg(target_os = "macos")]
+    pub window_session: u64,
     failure: Option<Failure>,
     volume: f32,
     muted: bool,
@@ -304,6 +314,8 @@ impl Session {
             still: Default::default(),
             #[cfg(target_os = "macos")]
             publisher: None,
+            #[cfg(target_os = "macos")]
+            window_session: uuid::Uuid::new_v4().as_u64_pair().0,
             failure: None,
             volume: volume.clamp(0.0, 1.0),
             muted: false,
@@ -322,7 +334,7 @@ impl Session {
             return;
         };
         if self.publisher.as_ref().is_none_or(|p| p.game != pid) {
-            self.publisher = mac_pipe::Publisher::new(pid, &self.video_id).ok();
+            self.publisher = mac_pipe::Publisher::new(pid, &self.video_id, self.window_session).ok();
         }
         if let Some(p) = &self.publisher {
             p.put(self.stream.as_ref().map(StreamPlayer::frame_source), self.still.clone());
@@ -345,6 +357,19 @@ impl Session {
         if self.viewing.accepted { return; }
         let picture = visible && self.state().frames > 0;
         self.viewing.report(picture, |token| ctl.video_viewed(token.to_owned(), self.video_id.clone(), self.title.clone()));
+    }
+
+    /// Retry this play in place. Keep its History token and the person's controls.
+    fn retry(&mut self) {
+        if self.failure.take().is_none() {
+            return;
+        }
+        self.stream = None;
+        self.switching = None;
+        self.reopened = 0;
+        self.opened = Instant::now();
+        self.start_at = self.last_position;
+        self.find(true);
     }
 
     fn find(&mut self, fresh: bool) {
@@ -426,7 +451,8 @@ impl Session {
             max_fps: if viewer { VIEWER_FPS } else { 0 },
             autoplay,
             start_at_s: if found.live { 0.0 } else { start_at },
-            volume: if self.muted { 0.0 } else { self.volume },
+            volume: self.volume,
+            muted: self.muted,
             max_width: height * 16 / 9,
             max_height: height,
             audio_endpoint: None,
@@ -751,4 +777,14 @@ mod tests {
         assert_eq!(s.phase(), Phase::Failed(Failure::Video(ResolveError::NotAVideo)));
         assert!(s.frame_after(0).is_none());
     }
+}
+
+#[test]
+fn muted_reopen_preserves_the_volume_to_restore() {
+    let mut session = Session::empty("aqz-KE-bpKQ", "", 0., 0.4, Arc::new(|| {}), false);
+    session.set_muted(true);
+    let answer = resolve::parse_json(&session.video_id, r#"{"formats":[{"ext":"mp4","url":"https://example.test/ok.mp4","vcodec":"avc1","acodec":"mp4a.40.2","height":360}]}"#).unwrap();
+    let options = session.options(&session.pick(&answer).unwrap(), false, 1.);
+    assert_eq!(options.volume, session.volume());
+    assert!(options.muted);
 }

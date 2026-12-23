@@ -40,6 +40,7 @@ pub fn file_name(name: &str, id: &Id, kind: Kind) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned = device_folder(last);
     match (cleaned.as_str(), kind) {
+        (_, Kind::Video) if !cleaned.to_ascii_lowercase().ends_with(".mp4") => format!("{}.mp4", &hex(id)[..16]),
         ("Device", Kind::Picture) => format!("{}.png", &hex(id)[..16]),
         ("Device", Kind::Capture) => hex(id)[..16].to_string(),
         _ => cleaned,
@@ -245,6 +246,26 @@ pub fn link_or_copy_new(src: &Path, dst: &Path) -> io::Result<()> {
             copied
         }
     }
+}
+
+/// A complete video can move directly from the app's blob store. Never replace
+/// a file, or fall back to a second copy of a recording on the same disk.
+pub fn move_video(src: &Path, dir: &Dest, name: &str, id: &Id, stop: &dyn Fn() -> bool, commit: &dyn Fn() -> bool) -> io::Result<PathBuf> {
+    if fsx::is_link(src) || fsx::hash_file_stop(src, stop)? != Some(*id) {
+        return Err(io::Error::other("invalid video blob")); // i18n: not shown (diagnostic)
+    }
+    for n in 1..10_000 {
+        let leaf = candidate(name, n);
+        if stop() || !commit() {
+            return Err(io::Error::other("no longer current")); // i18n: not shown (diagnostic)
+        }
+        match dir.rename_new(src, &leaf) {
+            Ok(()) => return Ok(dir.join(leaf)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("no free name")) // i18n: not shown (diagnostic)
 }
 
 /// Publishes `src` (a verified blob of the app's, or a copy in its cache) into `dir` (checked by [`safe_dir`]) under a free
@@ -519,6 +540,15 @@ impl Copies {
     /// and deleted through one open handle (review B03); one that cannot be removed keeps its place in the ledger, and the
     /// bytes are counted from the disk, not from the ledger. What was removed.
     pub fn trim_cache(&self, cap: u64, except: &Id) -> Vec<PathBuf> {
+        self.trim_cache_stop(cap, except, &|| false)
+    }
+
+    pub fn trim_cache_stop(&self, cap: u64, except: &Id, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
+        self.trim_except(cap, &|id, _| id == except, stop)
+    }
+
+    /// Check again between reads in case a video opens during verification.
+    pub fn trim_except(&self, cap: u64, protected: &dyn Fn(&Id, Kind) -> bool, stop: &dyn Fn() -> bool) -> Vec<PathBuf> {
         let rows: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM copies WHERE place=0 ORDER BY seen").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
         let on_disk = |c: &Copy| std::fs::symlink_metadata(&c.path).map_or(0, |m| if m.is_file() { m.len() } else { 0 });
         // Each row read (unsealed) and its file looked at once (batch 1215: twice before, for the total then for the order).
@@ -534,16 +564,16 @@ impl Copies {
         let mut total: u64 = copies.iter().map(|c| c.2).sum();
         let mut removed = Vec::new();
         for (id, c, size) in copies {
-            if total <= cap {
+            if total <= cap || stop() {
                 break;
             }
-            if id == *except {
+            if protected(&id, c.entry.kind) {
                 continue;
             }
-            if c.place != Place::Cache || c.entry.kind != Kind::Picture {
+            if c.place != Place::Cache || c.entry.kind == Kind::Capture {
                 continue;
             }
-            match fsx::delete_if_hash(&c.path, &id) {
+            match fsx::delete_if_hash_stop(&c.path, &id, &|| stop() || protected(&id, c.entry.kind)) {
                 Ok(true) => {
                     let _ = self.db.lock().execute("DELETE FROM copies WHERE id=?1", [id.as_slice()]);
                     total = total.saturating_sub(size);
@@ -825,6 +855,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn all_opened_videos_survive_later_downloads_until_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = Copies::new(Arc::new(Db::in_memory(&[1; 32])));
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            let path=dir.path().join(format!("{n}.mp4"));
+            std::fs::write(&path,[n]).unwrap();
+            let id=fsx::hash_file(&path).unwrap();
+            copies.add(&Entry { id,kind:Kind::Video,bytes:1,..entry(1) },path,Place::Cache).unwrap();
+            ids.push(id);
+        }
+        let removed=copies.trim_except(0,&|id,kind| kind==Kind::Video && ids[..2].contains(id),&||false);
+        assert_eq!(removed,[dir.path().join("2.mp4")]);
+        assert!(ids[..2].iter().all(|id| copies.here(id).is_some()));
+        assert_eq!(copies.trim_cache(0,&[0;32]).len(),2);
+    }
+
+    #[test]
+    fn paused_cache_cleanup_keeps_the_file_and_its_ledger_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let copies = Copies::new(Arc::new(Db::in_memory(&[1; 32])));
+        let path = dir.path().join("clip.mp4");
+        std::fs::write(&path, vec![7; 2 << 20]).unwrap();
+        let id = fsx::hash_file(&path).unwrap();
+        copies.add(&Entry { id, kind: Kind::Video, bytes: 2 << 20, ..entry(1) }, path.clone(), Place::Cache).unwrap();
+        let checks = std::cell::Cell::new(0);
+        assert!(copies.trim_cache_stop(0, &[0; 32], &|| {
+            checks.set(checks.get() + 1);
+            checks.get() > 2
+        }).is_empty());
+        assert!(checks.get() > 2 && copies.here(&id).is_some());
+        assert_eq!(copies.trim_cache(0, &[0; 32]), [path]);
+    }
+
     /// B03: an opened copy the person replaced (same length, same time) is never deleted: only bytes that are still the
     /// picture's go, and nothing kept ever does.
     #[test]
@@ -948,5 +1013,22 @@ mod tests {
         let copies = Copies::new(db.clone());
         copies.touch(&[2; 32]);
         assert_eq!(db.lock().query_row("SELECT COUNT(*) FROM copies", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_video_moves_only_after_the_fence_and_never_replaces_a_local_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = safe_dir(root.path(), &["opened"]).unwrap();
+        let src = root.path().join("blob");
+        std::fs::write(&src, b"recording").unwrap();
+        let id = fsx::hash_file(&src).unwrap();
+        let existing = dest.join("song.mp4");
+        std::fs::write(&existing, b"mine").unwrap();
+        assert!(move_video(&src, &dest, "song.mp4", &id, &|| false, &|| false).is_err());
+        assert!(src.exists());
+        let to = move_video(&src, &dest, "song.mp4", &id, &|| false, &|| true).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(existing).unwrap(), b"mine");
+        assert_eq!(std::fs::read(to).unwrap(), b"recording");
     }
 }

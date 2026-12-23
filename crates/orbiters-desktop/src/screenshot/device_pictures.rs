@@ -13,7 +13,7 @@ use orbiters_pictures::{hex, Entry, Kind};
 use std::collections::HashSet;
 use std::path::Path;
 
-const NAMES: [&str; 3] = ["gallery-devices", "gallery-devices-grid", "gallery-devices-share"];
+const NAMES: [&str; 4] = ["gallery-devices", "gallery-devices-grid", "gallery-devices-share", "gallery-devices-videos"];
 
 fn devices() -> Vec<PictureDevice> {
     vec![
@@ -73,7 +73,7 @@ fn tile(n: u8, holder: u8, name: &str, taken: u64, here: Option<&Path>, kept: bo
     TileOut {
         entry: Entry {
             id: [n; 32],
-            kind: Kind::Picture,
+            kind: if name.ends_with(".mp4") { Kind::Video } else if name == "Rooftop capture" { Kind::Capture } else { Kind::Picture },
             name: name.into(),
             taken,
             world_id: "wrld_7d3e2f10-5a4b-4c3d-9e8f-1a2b3c4d5e6f".into(),
@@ -121,13 +121,19 @@ pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::St
         }
         to
     });
-    let tiles = vec![
+    let mut tiles = vec![
         tile(11, 1, "VRChat_2026-10-29_19-40-02.114_1920x1080.png", base, None, false, [960, 540]),
-        tile(12, 1, "VRChat_2026-10-29_19-38-51.902_1920x1080.png", base - 70, None, false, [720, 720]),
-        tile(13, 2, "VRChat_2026-10-29_19-36-20.441_1080x1920.png", base - 220, None, false, [540, 960]),
+        tile(12, 1, "Rooftop.mp4", base - 70, None, false, [720, 720]),
+        tile(13, 2, "Rooftop capture", base - 220, None, false, [960, 540]),
         tile(14, 3, "VRChat_2026-10-29_19-35-07.006_1920x1080.png", base - 290, None, false, [800, 600]),
         tile(15, 1, "VRChat_2026-10-29_19-33-44.730_1920x1080.png", base - 380, kept_copy.as_deref(), true, [900, 600]),
     ];
+    if name == "gallery-devices-videos" {
+        let path = thumbs_dir.join("sample.mp4");
+        let _ = std::fs::write(&path, include_bytes!("../controller/testdata/dusk-320x180-2s.mp4"));
+        tiles[0] = tile(16, 1, "View.mp4", base, Some(&path), false, [320, 180]);
+        tiles[1] = tile(17, 1, "Sky.mp4", base - 70, Some(&path), true, [320, 180]);
+    }
     // The thumbnails as the sending device makes them (JPEG, by the app's own thumbnail maker), decoded by the gallery's own
     // reader: the real path of a remote thumbnail (review S01).
     let mut thumbs = HashSet::new();
@@ -138,6 +144,7 @@ pub(super) fn stage(ctx: &egui::Context, gallery: &mut crate::pages::gallery::St
             thumbs.insert(hex(&t.entry.id));
         }
     }
+    gallery.stage_made_up_only();
     gallery.stage_extra(local);
     gallery.stage_devices(tiles, view(MirrorView::default()), thumbs);
     gallery.stage_layout(if name == "gallery-devices-grid" { GalleryLayout::Grid } else { GalleryLayout::Rows });

@@ -1,6 +1,6 @@
 //! My devices (stream F of 2026-11-30, protocol v2, contracts `Docs/n4n0-devices.md`): this app among the member's other
 //! Orbiters apps. Shown only where this computer can keep the key safely (`orbiters_core::keystore::devices_here`) and Orbiters offers it to the
-//! member (its capability, asked whatever the switch says) — or where the switch is on, so it can always be turned off (F14).
+//! member (its capability, asked whatever the switch says).
 //! While Orbiters does not offer it, nothing is kept on this computer.
 //!
 //! One ACTOR per Orbiters account and environment (DESIGN-V2 §7): a single thread owns that account's [`Engine`] (its verified
@@ -244,6 +244,14 @@ pub(super) struct Inventory {
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    /// Legacy protocol tests drive each pairing step and start the network themselves.
+    #[cfg(test)]
+    pub(super) manual: bool,
+    #[cfg(test)]
+    start_network: bool,
+    /// The gallery protocol tests assert the precise mailbox inventory with no VRChat client.
+    #[cfg(test)]
+    pictures_only: bool,
     actor: Option<Handle>,
     /// The thread of the actor started last: retiring it waits for it to end (F04, B1).
     retiring: Option<std::thread::JoinHandle<()>>,
@@ -547,7 +555,7 @@ pub(super) struct Actor {
     unsaved: Arc<AtomicBool>,
     /// The device session, shared with the stream's thread.
     session: Arc<Mutex<Option<String>>>,
-    /// The direct link between the member's devices (experimental, off by default), while this device is a member.
+    /// The direct link between the member's devices, while this device is a member.
     direct: Option<crate::device_link::AccountLink>,
     /// VRChat across the member's devices (sync 1130 S): made with the link, ended with it.
     share: Option<Arc<super::vrchat_devices::Share>>,
@@ -687,7 +695,12 @@ impl Actor {
     fn link_turn(&mut self, now: u64) {
         // Whether this turn's sync verified the roster: used now or never (an older verification authorizes nothing).
         let verified = std::mem::take(&mut self.verified);
-        let on = self.ctl.view().settings.experimental.device_link && self.granted() && self.engine.ready() && self.current();
+        let on = self.ctl.view().settings.devices.sync && self.granted() && self.engine.ready() && self.current();
+        #[cfg(test)]
+        let on = on && {
+            let rt = self.ctl.devices.locked();
+            !rt.manual || rt.start_network
+        };
         // A new key, or a new devices log under the same key (a start over): a new link and a new VRChat share (S06).
         let genesis = self.engine.st.chain.as_ref().map(|c| orbiters_sync::ids::b64u(&c.genesis)).unwrap_or_default();
         if !on || self.direct.as_ref().is_some_and(|l| l.id() != self.engine.id()) || self.share.as_ref().is_some_and(|s| s.key.genesis != genesis) {
@@ -703,7 +716,7 @@ impl Actor {
             }
             let tx = self.ctl.devices.locked().actor.as_ref().filter(|h| h.generation == self.generation).map(|h| h.tx.clone());
             let Some(tx) = tx else { return };
-            // VRChat across the member's devices (sync 1130 S): its handlers answer only while its own switch is on.
+            // VRChat across the member's devices (sync 1130 S): its handlers answer only while sync is on.
             let share = {
                 let tx = Mutex::new(tx.clone());
                 let wake = Box::new(move || {
@@ -749,7 +762,19 @@ impl Actor {
                 let rt = ctl.devices.locked();
                 !rt.stop && rt.actor.as_ref().is_some_and(|h| h.generation == generation)
             });
-            direct.pictures_turn(&self.engine, view.settings.experimental.device_pictures, view.settings.devices.keep_copies, current);
+            if let Some(user) = super::social::account_of(&view).map(str::to_owned) {
+                if let Some(at) = verified {
+                    let ctl = self.ctl.clone();
+                    let active = current.clone();
+                    let account = user.clone();
+                    let game = self.ctl.clone();
+                    direct.history_turn(user, at, Arc::new(move || active() && super::social::account_of(&ctl.view()) == Some(account.as_str())), Arc::new(move || game.view().vrchat.running));
+                }
+            } else {
+                direct.history.stop();
+            }
+            let ctl = self.ctl.clone();
+            direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current, Arc::new(move || ctl.view().vrchat.running));
             // Serving the pictures needs the roster verified by this turn's sync (B10).
             if let Some(at) = verified {
                 direct.roster_verified(at);
@@ -760,6 +785,10 @@ impl Actor {
     /// VRChat across the member's devices (sync 1130 S), after the link's turn: the share's turn while the link runs; when it
     /// stops, the share's last turn (a host says goodbye) and its end.
     fn vrchat_turn(&mut self, now: u64) {
+        #[cfg(test)]
+        if self.ctl.devices.locked().pictures_only {
+            return;
+        }
         let Some(share) = self.share.clone() else {
             // No link: no share of this actor's is left registered (one of an actor before a restart included).
             if self.direct.is_none() {
@@ -974,12 +1003,22 @@ impl Actor {
             }
         }
         let was = self.engine.st.status;
+        let before = self.engine.roster();
         // The observation's own time: when this read of the log began (S01); the roster this sync verifies is obtained no
         // earlier than now: the lease of the pictures runs from here too (B10).
         let reading = std::time::Instant::now();
         let result = (|| -> Result<(), Fail> {
             self.engine.sync(&mut *self.link, now)?;
-            self.engine.pair_advance(&mut *self.link, now)?;
+            #[cfg(test)]
+            let manual = self.ctl.devices.locked().manual;
+            #[cfg(not(test))]
+            let manual = false;
+            if manual {
+                self.engine.pair_advance(&mut *self.link, now)?;
+            } else {
+                let name = name_of(&self.ctl.view().settings.devices.name);
+                self.engine.automatic(&mut *self.link, &name, platform(), now)?;
+            }
             self.engine.flush(&mut *self.link, now)
         })();
         match result {
@@ -1033,6 +1072,14 @@ impl Actor {
         self.link_turn(now);
         self.vrchat_turn(now);
         *self.session.locked() = self.link.session();
+        if was == Standing::Member && self.engine.ready() && self.current() {
+            for id in self.engine.roster().difference(&before) {
+                let name = self.names().get(&id.to_string()).map(|n| n.0.clone())
+                    .or_else(|| self.engine.st.pairings.iter().find(|p| p.new_device == *id).map(|p| p.name.clone()))
+                    .unwrap_or_else(|| id.to_string()[..6].to_string());
+                self.ctl.notify(NoticeKind::Info, fill(&tr("{name} joined your devices. You can remove it in Settings under My devices."), &[("name", &super::vrchat_devices::clean_name(&name))]));
+            }
+        }
         self.tell(was);
         self.show();
     }
@@ -1402,10 +1449,6 @@ impl Actor {
             return;
         }
         let mut said: Vec<(String, NoticeKind, String, String)> = Vec::new();
-        for s in &self.offers {
-            let text = fill(&tr("{name} ({platform}) asks to join your devices. Compare its code in Settings, My devices, before adding it."), &[("name", &s.name), ("platform", &platform_name(&s.platform))]);
-            said.push((format!("ask:{}", b64(&s.id)), NoticeKind::Info, tr("A new device asks to join").to_string(), text));
-        }
         if let Some(p) = &self.engine.st.pending_reset {
             let own = self.engine.st.own_genesis.as_ref().is_some_and(|(g, _)| g.hash(&self.engine.ctx) == p.genesis);
             if !own {
@@ -1493,6 +1536,7 @@ impl Actor {
                 name: name_of_id(&d),
                 platform: names.get(&d.to_string()).map(|(_, p)| p.clone()).unwrap_or_default(),
                 link: self.direct.as_ref().and_then(|l| l.line(&d)),
+                history: self.direct.as_ref().and_then(|l| l.history_state(&d)),
                 vrchat_always: vrchat_always.contains(&d.to_string()),
                 code: super::vrchat_devices::code_of(&d),
                 look_alike: look_alike(&d, &name_of_id(&d)),
@@ -1555,6 +1599,7 @@ impl Actor {
             this_code: super::vrchat_devices::code_of(&me),
             vrchat_blocked: vrchat_trouble.is_some(),
             vrchat_trouble,
+            vrchat_borrowed: self.ctl.vrchat_borrowed_now(),
             checking: self.doubt,
         }
     }
@@ -1624,6 +1669,8 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
     actor.turn();
     loop {
         let wait = if actor.failures > 0 { TICK.saturating_mul(1 << actor.failures.min(3)).min(RETRY_MOST) } else { TICK };
+        let waiting = actor.engine.st.pairings.iter().any(|p| !p.done && !p.broken);
+        let wait = if waiting && actor.failures == 0 { Duration::from_secs(45) } else { wait };
         // A change of the link's status asks for the view only, not a turn (no request to Orbiters).
         let mut view_only = true;
         match rx.recv_timeout(wait) {
@@ -2002,7 +2049,7 @@ impl Controller {
                         std::thread::sleep(Duration::from_secs(2));
                         continue;
                     };
-                    let headers = [("X-Orbiters-Device-Session", s.as_str())]; // i18n: not shown (a header)
+                    let headers = [("X-Orbiters-Device-Session", s.as_str()), ("X-Orbiters-Devices", "2.5")]; // i18n: not shown (a header)
                     let opened = tx.send(Msg::Resync).is_ok();
                     let at = std::time::Instant::now();
                     let _ = super::event_stream::follow_with(&url, &token, &headers, STREAM_IDLE, EVENT_MOST, current, |_, _| tx.send(Msg::Sync).is_ok());

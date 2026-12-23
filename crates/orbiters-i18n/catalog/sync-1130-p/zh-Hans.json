@@ -19,5 +19,9 @@
   "Waiting for a network that isn't metered": "正在等待不按流量计费的网络",
   "another device": "另一台设备",
   "Pictures and 3D pictures of your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "你其他设备的照片和 3D 照片会直接从它们传到这里，存入 Documents › Orbiters › From my devices，永远不经过 Orbiters。那边删除时这里不会删除。只有当全部内容能装进这台电脑时才开始。",
-  "{count} wait for their device to be reachable directly.": "{count} 项正在等待其设备可直接连接。"
+  "{count} wait for their device to be reachable directly.": "{count} 项正在等待其设备可直接连接。",
+  "Photos, 3D captures and videos from your other devices come here, into Documents › Orbiters › From my devices, straight from them and never through Orbiters. Nothing here is deleted when it is deleted there. It starts only when all of it fits on this computer.": "你其他设备上的照片、3D 捕捉和视频会来到这里：文档 › Orbiters › From my devices，直接从那些设备传来，绝不经过 Orbiters。在那边删除时，这里不会删除。只有全部都能放进这台电脑时才会开始。",
+  "Temporary video in the N4N0 cache": "N4N0 缓存中的临时视频",
+  "Saved in Documents › Orbiters › From my devices": "已保存到 文档 › Orbiters › From my devices",
+  "History from {apps}": "来自 {apps} 的历史"
 }

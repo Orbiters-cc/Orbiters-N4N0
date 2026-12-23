@@ -462,12 +462,12 @@ impl Entry {
             || self.remote.as_ref().is_some_and(|i| i.kind == Kind::Picture)
             || self.local.is_none() && self.remote.is_none() && (self.key.starts_with("community:") || self.key.starts_with("asset:"))
             // Another device's picture not here (`device:<id>`; its 3D captures end with `:3d`).
-            || self.local.is_none() && self.remote.is_none() && self.key.starts_with("device:") && !self.key.ends_with(":3d")
+            || self.local.is_none() && self.remote.is_none() && self.key.starts_with("device:") && !self.key.ends_with(":3d") && !self.key.ends_with(":video")
     }
 
     /// A quick MP4 video recorded on this computer.
     pub fn is_video(&self) -> bool {
-        matches!(self.local, Some(Local::Video { .. }))
+        matches!(self.local, Some(Local::Video { .. })) || self.key.starts_with("device:") && self.key.ends_with(":video")
     }
 
     pub fn video_duration_s(&self) -> Option<f64> {
@@ -656,8 +656,7 @@ pub fn local_entries_with_folders_and_videos(root: &Path, server: Server, folder
     local_entries_of(root, server, folders, Some(videos_dir))
 }
 
-/// [`local_entries_with_folders_and_videos`] without the videos: the pictures and captures only (the picture
-/// synchronization's scan, which never sends a video: batch 1215, it listed and fingerprinted them to drop them).
+/// Pictures and captures only, for callers that do not need video files.
 pub fn picture_entries(root: &Path, server: Server, folders: &[PathBuf]) -> Vec<Entry> {
     local_entries_of(root, server, folders, None)
 }

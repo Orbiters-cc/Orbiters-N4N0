@@ -52,6 +52,26 @@ impl Background {
         self.link.as_ref().expect("a running link")
     }
 
+    /// Discard an abandoned partial, never a shared transfer in progress.
+    /// Check the age under the same lock that admits a new fetch of this hash.
+    pub fn discard_partial(&self, hash: &[u8; 32], age: Duration) {
+        let inner = &self.link().inner;
+        let dir = inner.blob_dir.join("partial");
+        if crate::store::check_dir(&inner.blob_dir).is_err() || crate::store::check_dir(&dir).is_err() {
+            return;
+        }
+        let path = dir.join(format!("{}.part", crate::blobs::hex(hash)));
+        let active = crate::locked(&inner.fetching);
+        if active.contains_key(hash) {
+            return;
+        }
+        if std::fs::symlink_metadata(&path)
+            .is_ok_and(|m| m.is_file() && (age.is_zero() || m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= age)))
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     pub fn id(&self) -> DeviceId {
         self.link().id()
     }

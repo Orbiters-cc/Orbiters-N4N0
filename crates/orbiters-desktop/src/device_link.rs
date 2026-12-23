@@ -1,5 +1,5 @@
 //! The direct link between the member's own devices (`orbiters-link`, its `LINK.md`), run by the account's devices actor
-//! (`controller/devices.rs`, protocol v2) behind `experimental.device_link` (off, not in Settings).
+//! (`controller/devices.rs`, protocol v2) while device sync is on.
 //!
 //! It runs only while this device is a member of its account's verified device log, and with that account's device key as
 //! its identity: the actor's end (another account, another environment, signed out, removed) ends it, and a new key (Start
@@ -110,7 +110,8 @@ pub struct AccountLink {
     /// `dial` items acted on (source → the server's change counter of the version acted on: a new request is a new version).
     dials_done: HashMap<String, u64>,
     reached_at: Option<Instant>,
-    /// The other devices' pictures (stream P), while `experimental.device_pictures` is on too.
+    pub history: orbiters_records::Exchange,
+    /// The other devices' picture and video indexes.
     pictures: Option<crate::device_pictures::Pictures>,
     wake: Wake,
     data: std::path::PathBuf,
@@ -123,6 +124,7 @@ pub struct AccountLink {
 impl Drop for AccountLink {
     /// The pictures first (their threads use the link): stopped and joined before the endpoint closes.
     fn drop(&mut self) {
+        self.history.stop();
         self.pictures = None;
     }
 }
@@ -157,7 +159,9 @@ impl AccountLink {
         let mailbox = Arc::new(Mailbox { wake: wake.clone(), records: records.clone() });
         let served = Arc::new(Served::default());
         // Stream P's kinds are answered from the pictures' holder once they run ("not ready" until then), beside the others'.
-        let handlers = served.1.handlers(handlers);
+        let show_history = wake.clone();
+        let history = orbiters_records::Exchange::with_wake(Arc::new(move || show_history(ToActor::Show)));
+        let handlers = history.handlers(served.1.handlers(handlers));
         let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
             Ok(running) => running,
             Err(orbiters_link::LinkError::Start(_)) => {
@@ -179,9 +183,23 @@ impl AccountLink {
             }
         });
         orbiters_core::log_info!("the device link runs"); // i18n: not shown (the log)
-        let mut link = AccountLink { running, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data, mirror_sent: None, relays_off };
+        let mut link = AccountLink { running, history, served, id, roster, records, epoch: None, dials_done: HashMap::new(), reached_at: None, pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
+    }
+
+    pub fn history_state(&self, device: &DeviceId) -> Option<orbiters_records::HistoryState> {
+        Some(self.history.state(&link_id(device)?.to_string()))
+    }
+
+    pub fn history_turn(&self, user: String, at: Instant, current: crate::device_pictures::Current, playing: crate::device_pictures::Current) {
+        // The controller tests run several model computers under one process.
+        // Each has its own cursor, backup and watermark even for the same user.
+        #[cfg(test)]
+        let path = orbiters_core::history_store::file_in(&self.data.join("link").join(self.id.to_string()), &user);
+        #[cfg(not(test))]
+        let path = orbiters_core::history_store::file(&user);
+        self.history.turn_with_game(&self.running, user, path, at + SERVE_GRACE, current, playing);
     }
 
     /// What this device serves to the others (the picture index, stream P).
@@ -191,7 +209,7 @@ impl AccountLink {
 
     /// The other devices' pictures (stream P), after each turn: running while `on` (the setting), fed with the members, their
     /// names and the pointers each published about itself (a pointer about another device is not believed).
-    pub fn pictures_turn(&mut self, engine: &Engine, on: bool, keep_copies: bool, current: crate::device_pictures::Current) {
+    pub fn pictures_turn(&mut self, engine: &Engine, on: bool, keep_copies: bool, current: crate::device_pictures::Current, playing: crate::device_pictures::Current) {
         if !on {
             self.pictures = None;
             self.mirror_sent = None;
@@ -242,6 +260,7 @@ impl AccountLink {
                 data: self.data.clone(),
                 documents: orbiters_core::paths::documents_root(),
                 scan,
+                playing,
                 thumbnailer: Arc::new(crate::device_pictures::AppThumbs),
                 key: orbiters_pictures::at_rest_key(&engine.key().to_bytes()),
                 pointer,

@@ -5,7 +5,13 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+app-thumbs = ["dep:image", "dep:orbiters-core", "dep:orbiters-video"]
+
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
+orbiters-core = { workspace = true, optional = true }
+orbiters-video = { workspace = true, optional = true }
 orbiters-link = { workspace = true }
 blake3 = "1"
 postcard = { version = "1", default-features = false, features = ["use-std"] }

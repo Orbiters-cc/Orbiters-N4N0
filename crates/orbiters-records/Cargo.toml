@@ -1,0 +1,15 @@
+[package]
+name = "orbiters-records"
+description = "Incremental history between a member's devices over the direct link"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiters-core = { workspace = true }
+orbiters-link = { workspace = true }
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tokio = { version = "1", features = ["rt", "time"] }

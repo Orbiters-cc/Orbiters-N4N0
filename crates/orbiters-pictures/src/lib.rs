@@ -1,4 +1,4 @@
-//! Pictures and 3D pictures across one member's own devices (SPEC.md and SP.md, stream P).
+//! Photos, 3D captures and videos across one member's own devices (SPEC.md and SP.md, stream P).
 //!
 //! The owner's rule: **no personal picture, thumbnail included, ever goes through Orbiters' servers**. Everything here
 //! travels on the direct link between the member's devices (`orbiters-link`): the index pages and the "have these ready"
@@ -29,6 +29,8 @@ pub mod index;
 pub mod mirror;
 pub mod place;
 pub mod remote;
+#[cfg(feature = "app-thumbs")]
+pub mod thumbnails;
 pub mod tiles;
 pub mod wire;
 

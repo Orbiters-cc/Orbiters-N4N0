@@ -485,6 +485,28 @@ impl Machine {
         }
     }
 
+    /// Authenticated member policy. A refusal survives retries and restarts.
+    /// Record the device/account pair in the existing sealed grant ledger so
+    /// revocation and the final handover check use exactly the same state.
+    pub(crate) fn member_grant(&mut self, device: &str, user: &str) -> Decision {
+        let key = grant_key(device, user);
+        let Some(kept) = self.kept() else { return Decision::Refuse };
+        if self.no.iter().any(|(d, _)| d == device) || self.pending() {
+            return Decision::Refuse;
+        }
+        match kept.entries.get(&key) {
+            Some(Entry::Revoked { .. }) => Decision::Refuse,
+            Some(Entry::Always { .. }) => Decision::Always,
+            _ => {
+                if self.step(|k| { k.entries.insert(key, Entry::Always { gen: NEW }); }) {
+                    Decision::Always
+                } else {
+                    Decision::Refuse
+                }
+            }
+        }
+    }
+
     /// What `device`'s `request` for `user`'s session gets now. A new question is the transition to `asked` (written).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn decide(&mut self, device: &str, request: &str, user: &str, user_name: &str, code: &str, borrowed: bool, conflict: bool, now: Instant) -> Decision {

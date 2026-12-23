@@ -37,6 +37,5 @@
   "Moves slowly": "ゆっくり動く",
   "What it looks at stays sharp; nearer and farther soften.": "見ている所はくっきりしたまま、手前と奥がやわらかくぼけます。",
   "Making its loop… {percent} %": "ループを作成中… {percent} %",
-  "Making its picture…": "画像を作成中…",
-  "A moving background is made on Windows only.": "動く背景は Windows でのみ作成できます。"
+  "Making its picture…": "画像を作成中…"
 }

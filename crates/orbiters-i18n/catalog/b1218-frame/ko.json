@@ -1,6 +1,6 @@
 {
   "SteamVR controls are unavailable. Orbiters will retry automatically.": "SteamVR 컨트롤을 사용할 수 없어요. Orbiters가 자동으로 다시 시도해요.",
   "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "일부 메뉴 컨트롤이 없어요. SteamVR에서 Orbiters 컨트롤러 바인딩을 확인하세요.",
-  "Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.": "왼쪽 썸레스트나 트랙패드를 두 번 탭하거나 X를 두 번 누르세요. Steam Frame에서는 왼쪽의 View를 두 번 누르세요. SteamVR에서 바꾸거나 손목의 시계를 쓸 수 있어요.",
+  "Press X on the left controller twice (A on Index, the trackpad on Vive and Windows Mixed Reality, View on Steam Frame). You can change this in SteamVR or use the watch on your wrist.": "왼쪽 컨트롤러의 X를 두 번 누르세요(Index는 A, Vive와 Windows Mixed Reality는 트랙패드, Steam Frame은 View). SteamVR에서 바꾸거나 손목의 시계를 쓸 수 있어요.",
   "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "플레이 공간을 확인할 수 없어 빠른 걷기를 일시 중지했어요. 트래킹을 확인한 다음 빠른 걷기를 껐다 켜세요."
 }

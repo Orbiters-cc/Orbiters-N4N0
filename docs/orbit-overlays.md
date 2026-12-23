@@ -36,6 +36,16 @@ VRChat says little: OSC reports no menu state, and SteamVR no other application'
 | How soon | On a key the parts go at once (3 to 10 ms) and looks run at each frame. VRChat shows nothing for about 200 ms after R, the wheel's rim is in place at about 235 ms and the rest at about 300: right after R the rim alone starts the ring, and the whole wheel must follow within 400 ms. From the key to the ring up about 0.25 s, the Quick Menu's wing about 135 ms | |
 | Can it be wrong? | Late, not wrong: a gamepad or OSC opening it has no key to start the looking, so nothing shows. A key that closed nothing brings the parts back after 350 ms | **Yes:** VRChat's hold is not published (measured: between 235 and 240 ms in the sandbox), so a press within a frame of it can be read the other way (tune it in Settings). VRChat's Quick Menu closing by a way not seen (its own buttons other than the Main Menu, Respawn and travel, a teleport by a world) leaves the panels until a look at the eye's picture sees it gone or they time out. A Respawn is seen a second or so late, as the Main Menu is; one done with a controller binding (no click on the menu) is not seen at all. The Main Menu opened from the Quick Menu's buttons is seen a second or so late: its log lines carry whole seconds and are read once a second (a double tap is known at once) |
 
+**The Main Menu on a page its log does not name** (batch 1235). Avatars is not named, so ours stayed over it. VRChat also writes `[VRCVrIkController] [IK
+Debug Log] Immobile status changed to: True`, and `False` when it is over (`vrchat_log::HeldStill`), for as long as its Main Menu is up in a headset, on any
+page. It is no proof alone: of 68 such lines in 17 of the owner's logs (2026-12-20 to 12-23), 42 came with a named page, 17 with `[VRC_Camera]Toggle: Flying`
+in the same second (its camera flying holds the player still too, once for 14 minutes) and 9 with neither. So it is taken for the Main Menu only with what
+opens it just seen: a click VRChat got with its Quick Menu up in the half second before, a second tap, a page the log names, or the person saying that
+the Quick Menu's parts should be off (`MenuButtons::held_still_said`). When it is over, that Main Menu closed.
+
+**When it is not sure that VRChat's menu is up, nothing of ours comes by itself:** away for a moment is better than up unasked. A page opened from
+the parts round the Quick Menu belongs to that menu and goes with it; N4N0's own menu, opened on purpose, stays until it is closed.
+
 An eye picture could settle VR the way the window's does (`orbiters_openvr::mirror`), once a menu has been measured in a headset.
 
 ### What VRChat does with its menu button (VR, measured)

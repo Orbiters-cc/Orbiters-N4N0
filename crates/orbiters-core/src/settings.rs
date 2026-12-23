@@ -1080,8 +1080,8 @@ impl N4n0Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MenuSettings {
-    /// The SteamVR controller binding "Open N4N0's menu" (by default two quick taps on the left thumbrest or trackpad,
-    /// or a double press of X on controllers with neither; changed in SteamVR's controller settings for Orbiters).
+    /// The SteamVR controller binding "Open N4N0's menu" (by default a double press of X on the left controller,
+    /// or of what stands for it on others; changed in SteamVR's controller settings for Orbiters).
     pub button: bool,
     /// Saying the wake word on its own ("Nano!", N4N0 said aloud) while the wake word is on.
     pub wake_word: bool,

@@ -1,6 +1,6 @@
 {
   "SteamVR controls are unavailable. Orbiters will retry automatically.": "Kontrolery SteamVR są niedostępne. Orbiters spróbuje ponownie automatycznie.",
   "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "Brakuje części elementów sterowania menu. Sprawdź przypisania kontrolerów Orbiters w SteamVR.",
-  "Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.": "Dotknij dwukrotnie lewej podpórki kciuka lub gładzika albo naciśnij dwa razy X. Na Steam Frame naciśnij dwa razy View po lewej. Możesz to zmienić w SteamVR albo użyć zegarka na nadgarstku.",
+  "Press X on the left controller twice (A on Index, the trackpad on Vive and Windows Mixed Reality, View on Steam Frame). You can change this in SteamVR or use the watch on your wrist.": "Naciśnij dwa razy X na lewym kontrolerze (A na Index, gładzik na Vive i Windows Mixed Reality, View na Steam Frame). Możesz to zmienić w SteamVR albo użyć zegarka na nadgarstku.",
   "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "Szybki chód wstrzymany, bo nie udało się zweryfikować przestrzeni gry. Sprawdź śledzenie, a potem wyłącz i włącz Szybki chód."
 }

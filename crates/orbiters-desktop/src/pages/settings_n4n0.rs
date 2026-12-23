@@ -172,7 +172,7 @@ pub fn menu_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bo
         widgets::field(
             ui,
             tr("Controller button"),
-            Some(tr("Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.")),
+            Some(tr("Press X on the left controller twice (A on Index, the trackpad on Vive and Windows Mixed Reality, View on Steam Frame). You can change this in SteamVR or use the watch on your wrist.")),
             48.0,
             |ui| {
                 apply |= widgets::toggle(ui, "n4n0-menu-button", &mut draft.n4n0.menu.button);

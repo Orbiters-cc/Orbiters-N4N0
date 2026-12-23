@@ -1,6 +1,6 @@
 {
   "SteamVR controls are unavailable. Orbiters will retry automatically.": "SteamVR 控制不可用。Orbiters 会自动重试。",
   "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "缺少部分菜单控制。请在 SteamVR 中检查 Orbiters 的手柄按键绑定。",
-  "Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.": "双击左手拇指托或触控板，或双击 X。在 Steam Frame 上双击左侧 View。可在 SteamVR 中更改，或使用手腕上的手表。",
+  "Press X on the left controller twice (A on Index, the trackpad on Vive and Windows Mixed Reality, View on Steam Frame). You can change this in SteamVR or use the watch on your wrist.": "连按两次左手柄的 X（Index 为 A，Vive 和 Windows Mixed Reality 为触控板，Steam Frame 为 View）。可在 SteamVR 中更改，或使用手腕上的手表。",
   "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "快速行走已暂停，因为无法验证游玩空间。请检查追踪，然后关闭再开启快速行走。"
 }

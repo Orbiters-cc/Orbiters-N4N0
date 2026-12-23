@@ -4177,40 +4177,44 @@ impl Gpu {
         self.read(&i.out_color, px)
     }
 
-    /// The largest blending weight each Gaussian reaches in a scene pixel (the mask set for the image size) of any of
-    /// these views: what training ever sees of it (raster_visibility.wgsl).
     /// What the training keyframes `cams` see of each Gaussian ([`Seen`]): its largest blending weight in their scene
     /// pixels, and the keyframes where it reaches [`SEEN_IN`], the compass sectors they looked from and their finest
-    /// sampling rate. One visibility round a keyframe.
+    /// sampling rate. One visibility round a keyframe, without a wait between them; one that dropped entries is done again
+    /// whole ([`Gpu::whole`]).
     pub fn seen(&mut self, cams: &[Camera], background: [f32; 3]) -> anyhow::Result<Vec<Seen>> {
         let n = self.count;
-        let view = storage(&self.device, "seen in a view", (n * 4) as u64);
-        let out = storage(&self.device, "seen", (n * 16) as u64);
-        for cam in cams {
-            self.stop_if_paused()?;
-            self.caught(|gpu| gpu.run(cam, background, Target::None, None, Some(&view), true))?;
-            let t = self.training()?;
-            let s = self.splats.as_ref().with_context(|| tr("no Gaussians"))?;
-            let eye = cam.position();
-            let info = self.uniform(&[
-                n as u32,
-                SEEN_IN.to_bits(),
-                cam.fx.max(cam.fy).to_bits(),
-                0,
-                eye[0].to_bits(),
-                eye[1].to_bits(),
-                eye[2].to_bits(),
-                0,
-                cam.r[2][0].to_bits(),
-                cam.r[2][1].to_bits(),
-                cam.r[2][2].to_bits(),
-                cam.t[2].to_bits(),
-            ]);
-            let bind = self.bind(&t.seen, &[(0, &info), (1, &s.params), (2, &view), (3, &out)]);
-            let mut enc = self.device.create_command_encoder(&Default::default());
-            self.dispatch(&mut enc, &t.seen, &bind, groups(n));
-            self.queue.submit([enc.finish()]);
-        }
+        let out = self.whole(|gpu, counted| {
+            // Zeroed: a run's own.
+            let view = storage(&gpu.device, "seen in a view", (n * 4) as u64);
+            let out = storage(&gpu.device, "seen", (n * 16) as u64);
+            for cam in cams {
+                gpu.stop_if_paused()?;
+                gpu.caught(|gpu| gpu.run(cam, background, Target::None, None, Some(&view), counted))?;
+                let t = gpu.training()?;
+                let s = gpu.splats.as_ref().with_context(|| tr("no Gaussians"))?;
+                let eye = cam.position();
+                let info = gpu.uniform(&[
+                    n as u32,
+                    SEEN_IN.to_bits(),
+                    cam.fx.max(cam.fy).to_bits(),
+                    0,
+                    eye[0].to_bits(),
+                    eye[1].to_bits(),
+                    eye[2].to_bits(),
+                    0,
+                    cam.r[2][0].to_bits(),
+                    cam.r[2][1].to_bits(),
+                    cam.r[2][2].to_bits(),
+                    cam.t[2].to_bits(),
+                ]);
+                let bind = gpu.bind(&t.seen, &[(0, &info), (1, &s.params), (2, &view), (3, &out)]);
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                gpu.section("seen");
+                gpu.dispatch(&mut enc, &t.seen, &bind, groups(n));
+                gpu.queue.submit([enc.finish()]);
+            }
+            Ok(out)
+        })?;
         let raw: Vec<[u32; 4]> = self.read(&out, n)?;
         Ok(raw.into_iter().map(|[w, views, sectors, rate]| Seen { weight: f32::from_bits(w), views, sectors: sectors as u16, rate: f32::from_bits(rate), beyond: 0.0 }).collect())
     }
@@ -4264,24 +4268,52 @@ impl Gpu {
     /// PSNR of a render from `cam` against a keyframe over the scene pixels (the mask set for its size), computed on
     /// the device: only one partial sum per 256 pixels crosses the bus.
     pub fn score(&mut self, cam: &Camera, background: [f32; 3], rgba: &[u32]) -> anyhow::Result<f32> {
+        Ok(self.scores(&[(*cam, rgba)], background)?[0])
+    }
+
+    /// [`Gpu::score`] of every one of `views`, in their order, with one wait for all of them: the device renders one view
+    /// while the next is prepared. A round that dropped entries is done again whole ([`Gpu::whole`]).
+    pub fn scores(&mut self, views: &[(Camera, &[u32])], background: [f32; 3]) -> anyhow::Result<Vec<f32>> {
         self.training()?;
-        anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
-        let mask = self.mask_for(None, cam.width, cam.height)?;
-        self.render(cam, background)?;
-        let t = self.training()?;
-        let i = self.image.as_ref().with_context(|| tr("nothing rendered"))?;
-        self.queue.write_buffer(&i.target, 0, bytemuck::cast_slice(rgba));
-        let (gx, gy) = groups((cam.width * cam.height) as usize);
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        let bind = self.bind_cached(&t.squared_error, &[(0, &self.frame), (1, &i.out_color), (2, &i.target), (3, &mask), (4, &i.d_pixel)]);
-        self.dispatch(&mut enc, &t.squared_error, &bind, (gx, gy));
-        self.queue.submit([enc.finish()]);
-        let partial: Vec<f32> = self.read(&i.d_pixel, (gx * gy) as usize * 4)?;
-        let (se, count) = partial.as_chunks::<4>().0.iter().fold((0f64, 0f64), |(s, c), p| (s + p[0] as f64, c + p[1] as f64));
-        // No scene pixel is no score (not a perfect one).
-        anyhow::ensure!(count > 0.0, "{}", tr!("no scene pixel to score in a {width}×{height} view", width = cam.width, height = cam.height));
-        let mse = (se / count).max(1e-10);
-        Ok((10.0 * (1.0 / mse).log10()) as f32)
+        // Each view's partial sums, one after another.
+        let mut parts = Vec::with_capacity(views.len());
+        let mut room = 0;
+        for (cam, rgba) in views {
+            anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
+            let (gx, gy) = groups((cam.width * cam.height) as usize);
+            let sums = (gx * gy) as usize;
+            parts.push(room..room + sums);
+            room += sums;
+        }
+        let partials = self.whole(|gpu, counted| {
+            let partials = storage(&gpu.device, "scores", (room * 16) as u64);
+            for ((cam, rgba), part) in views.iter().zip(&parts) {
+                let mask = gpu.mask_for(None, cam.width, cam.height)?;
+                gpu.caught(|gpu| gpu.run(cam, background, Target::None, None, None, counted))?;
+                let t = gpu.training()?;
+                let i = gpu.image.as_ref().with_context(|| tr("nothing rendered"))?;
+                gpu.queue.write_buffer(&i.target, 0, bytemuck::cast_slice(rgba));
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                let bind = gpu.bind_cached(&t.squared_error, &[(0, &gpu.frame), (1, &i.out_color), (2, &i.target), (3, &mask), (4, &i.d_pixel)]);
+                gpu.section("score");
+                gpu.dispatch(&mut enc, &t.squared_error, &bind, groups((cam.width * cam.height) as usize));
+                enc.copy_buffer_to_buffer(&i.d_pixel, 0, &partials, (part.start * 16) as u64, (part.len() * 16) as u64);
+                gpu.queue.submit([enc.finish()]);
+            }
+            Ok(partials)
+        })?;
+        let sums: Vec<[f32; 4]> = self.read(&partials, room)?;
+        views
+            .iter()
+            .zip(parts)
+            .map(|((cam, _), part)| {
+                let (se, count) = sums[part].iter().fold((0f64, 0f64), |(s, c), p| (s + p[0] as f64, c + p[1] as f64));
+                // No scene pixel is no score (not a perfect one).
+                anyhow::ensure!(count > 0.0, "{}", tr!("no scene pixel to score in a {width}×{height} view", width = cam.width, height = cam.height));
+                let mse = (se / count).max(1e-10);
+                Ok((10.0 * (1.0 / mse).log10()) as f32)
+            })
+            .collect()
     }
 
     /// The pixels the last robust colour step kept (1) or left out (0).
@@ -6076,11 +6108,14 @@ mod tests {
         zoomed.fy *= 2.0;
         let cams = [cam, zoomed];
         let largest = gpu.visibility(&cams, [0.0; 3], 0.0).expect("visibility");
-        let over = gpu.visibility(&cams, [0.0; 3], 0.02).expect("visibility");
-        let faded = largest.iter().filter(|w| **w < 0.02).count();
-        assert!(faded > 100 && faded < g.len() - 100, "{faded} of {} faded", g.len());
-        for (i, (a, b)) in largest.iter().zip(&over).enumerate() {
-            assert_eq!(*a < 0.02, *b < 0.02, "Gaussian {i}: largest weight {a}, threshold store {b}");
+        // A pixel stops walking once the light left is under the threshold: a high one stops early, a low one late.
+        for least in [0.001f32, 0.02, 0.3] {
+            let over = gpu.visibility(&cams, [0.0; 3], least).expect("visibility");
+            let faded = largest.iter().filter(|w| **w < least).count();
+            assert!(faded > 0 && faded < g.len(), "{faded} of {} under {least}", g.len());
+            for (i, (a, b)) in largest.iter().zip(&over).enumerate() {
+                assert_eq!(*a < least, *b < least, "Gaussian {i}: largest weight {a}, threshold store {b} at {least}");
+            }
         }
     }
 
@@ -6119,6 +6154,56 @@ mod tests {
         let lost = alone.iter().zip(&mixed).filter(|(a, m)| **a > 0.0 && **m <= 0.0).count();
         assert!(shown > 1000, "the dense view shows {shown}");
         assert_eq!(lost, 0, "{lost} of {shown} Gaussians a camera sees would be faded");
+    }
+
+    /// What the keyframes saw is counted without waiting for each: a dense view after an empty one, which leaves too little
+    /// room for it, still counts whole, once.
+    #[test]
+    fn what_the_keyframes_saw_is_whole_and_counted_once_after_a_dropped_view() {
+        let (mut g, away, dense) = away_then_dense();
+        g.opacity_logits.fill(crate::gaussians::logit(0.03));
+        let round = |cams: &[Camera]| {
+            let mut gpu = devices().into_iter().next()?;
+            gpu.upload(&g);
+            gpu.set_mask(640, 360, &vec![1.0; 640 * 360]).expect("mask");
+            let seen = gpu.seen(cams, [0.0; 3]).expect("seen");
+            assert_eq!(gpu.overflows, 0, "no step was left short");
+            Some(seen)
+        };
+        // Its first view waits for its count: nothing is dropped.
+        let Some(alone) = round(&[dense]) else { return };
+        assert!(alone.iter().filter(|s| s.views == 1).count() > 1000);
+        assert_eq!(round(&[away, dense, away, away]).expect("a device"), alone);
+    }
+
+    /// Views scored in one round score what each does alone, their sizes and keyframes apart, a dense view after an empty
+    /// one too.
+    #[test]
+    fn scores_of_a_round_are_the_scores_of_each_view() {
+        let (g, away, dense) = away_then_dense();
+        let Some(mut gpu) = devices().into_iter().next() else { return };
+        gpu.upload(&g);
+        let small = Camera { fx: dense.fx / 2.0, fy: dense.fy / 2.0, cx: dense.cx / 2.0, cy: dense.cy / 2.0, width: 320, height: 180, ..dense };
+        gpu.set_mask(640, 360, &(0..640 * 360).map(|p| if p / 640 < 300 { 1.0 } else { 0.0 }).collect::<Vec<_>>()).expect("mask");
+        gpu.set_mask(320, 180, &vec![1.0; 320 * 180]).expect("mask");
+        let keyframe = |k: u32, px: u32| -> Vec<u32> { (0..px).map(|p| 0xff00_0000 | (p * k) & 0xff_ffff).collect() };
+        let images = [keyframe(3, 640 * 360), keyframe(7, 640 * 360), keyframe(11, 320 * 180), keyframe(13, 640 * 360)];
+        let views = [(away, images[0].as_slice()), (dense, images[1].as_slice()), (small, images[2].as_slice()), (dense, images[3].as_slice())];
+        let together = gpu.scores(&views, [0.1; 3]).expect("scores");
+        assert_eq!(gpu.overflows, 0);
+        let alone: Vec<f32> = views
+            .iter()
+            .map(|view| {
+                // A device of its own: nothing before it sized its sort.
+                let mut gpu = devices().into_iter().next().expect("a device");
+                gpu.upload(&g);
+                gpu.set_mask(640, 360, &(0..640 * 360).map(|p| if p / 640 < 300 { 1.0 } else { 0.0 }).collect::<Vec<_>>()).expect("mask");
+                gpu.set_mask(320, 180, &vec![1.0; 320 * 180]).expect("mask");
+                gpu.score(&view.0, [0.1; 3], view.1).expect("score")
+            })
+            .collect();
+        assert_eq!(together, alone);
+        assert!(gpu.scores(&[], [0.0; 3]).expect("none").is_empty());
     }
 
     /// REC-5: what scores and tuning targets take of a view is that view whole, whatever was rendered before it at its size.

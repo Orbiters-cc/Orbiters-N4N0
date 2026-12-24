@@ -5931,6 +5931,7 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "egui",
+ "encoding_rs",
  "memmap2",
  "orbiters-core",
  "orbiters-i18n",

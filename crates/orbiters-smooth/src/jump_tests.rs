@@ -342,3 +342,86 @@ fn a_space_that_comes_back_is_no_jump() {
     }
     assert_eq!(all, 0);
 }
+
+/// A stream that tells where each device will be 30 ms on, by its last step: the packet of a jump goes about three times too far,
+/// and the next one is back where it should be. All of them in one packet, some of them told twice.
+fn foretold(seed: u64, home: fn(f64) -> Rigid, (frames, every): (f64, f64), still: bool, seconds: f64) -> Vec<(f64, Noticed)> {
+    let mut dice = Dice(seed * 7919);
+    (0..40).for_each(|_| _ = dice.next());
+    let body = Body::new(1.0, &mut dice);
+    let (space, _) = truth();
+    let (devices, mut watch, mut out) = (room(), Watch::default(), Vec::new());
+    let place = |i: u32, t: f64| if still { Rigid { t: [[0.004 * (2.0 * t).sin(), 1.65, 0.0], [-0.25, 1.1, -0.3], [0.25, 1.2, -0.45]][i as usize], ..Rigid::IDENTITY } } else { body.at(i, t) };
+    let mut packets: Vec<(f64, [Rigid; 3])> = Vec::new();
+    let (mut before, mut read, mut due, mut lost) = (None::<(f64, [Rigid; 3])>, dice.next() / frames, 0.0f64, 0.0);
+    while read < seconds {
+        let is: [Rigid; 3] = std::array::from_fn(|i| home(read).then(&place(i as u32, read)));
+        let mut told = is;
+        if let Some((at, was)) = before {
+            let f = 1.0 + 0.03 / (read - at);
+            for i in 0..3 {
+                let mut rough = |x: f64, by: f64| x + dice.bell() * by;
+                let t = std::array::from_fn(|k| rough(was[i].t[k] + f * (is[i].t[k] - was[i].t[k]), 0.003));
+                let side = if (0..4).map(|k| was[i].q[k] * is[i].q[k]).sum::<f64>() < 0.0 { -1.0 } else { 1.0 };
+                let q: [f64; 4] = std::array::from_fn(|k| rough(was[i].q[k] + f * (side * is[i].q[k] - was[i].q[k]), 0.0045));
+                let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+                told[i] = Rigid { q: q.map(|x| x / n), t };
+            }
+        }
+        before = Some((read, is));
+        if dice.next() < 0.2 / 72.0 {
+            lost = read + 0.04 + 0.12 * dice.next();
+        }
+        due = (due + 0.0002).max(read + 0.03 + 0.005 * (1.3 * read).sin() + 0.009 * dice.bell().abs());
+        if dice.next() < 0.08 {
+            told = packets.last().map_or(told, |p| p.1);
+        }
+        if read >= lost {
+            packets.push((due, told));
+        }
+        // Read on the first frame after a 72nd of a second.
+        read += (frames / 72.0).ceil() / frames;
+    }
+    for step in 0..(seconds / every) as u64 {
+        let now = step as f64 * every;
+        // Told on a frame of the driver's.
+        let n = packets.partition_point(|p| (p.0 * frames).ceil() / frames <= now);
+        let seen = |i: u32| if i < 3 { n.checked_sub(1).map(|n| Seen { at: (packets[n].0 * frames).ceil() / frames, pose: packets[n].1[i as usize] }) } else { let at = (now * 120.0).floor() / 120.0; Some(Seen { at, pose: space.inverse().then(&if still { Rigid { t: [0.1 * f64::from(i) - 0.6, 0.9, 0.1], ..Rigid::IDENTITY } } else { body.at(i, at) }) }) };
+        if let Some(noticed) = watch.turn(now, &devices, seen, Some(&space)) {
+            out.push((now, noticed));
+        }
+    }
+    out
+}
+
+/// As the sandbox's driver has it: 60 cm to the side, 30 back, a third of a radian.
+fn thrown(at: f64) -> Rigid {
+    if at > 8.0 { Rigid { q: exp([0.0, 0.36, 0.0]), t: [0.6, 0.0, -0.3] } } else { Rigid::IDENTITY }
+}
+
+#[test]
+fn a_jump_told_too_far_at_first_is_still_one() {
+    let mut bad = String::new();
+    for (what, home) in [("thrown", thrown as fn(f64) -> Rigid), ("back", |t| if t > 8.0 { Rigid::IDENTITY } else { thrown(9.0) }), ("recentred", recentred), ("stepped", stepped)] {
+        // The last: a computer so busy that the watch looks at half of it.
+        for (frames, every) in [(90.0, 0.02), (250.0, 0.02), (1000.0, 0.02), (250.0, 0.045)] {
+            for still in [true, false] {
+                let (mut once, mut worst) = (0, 0.0f64);
+                for seed in 1..=24 {
+                    let said = foretold(seed, home, (frames, every), still, 12.0);
+                    if let [(at, Noticed::Jump(jump))] = said[..] {
+                        if jump.home && at > 8.0 {
+                            once += 1;
+                            worst = worst.max(left(&jump, &home(9.0).then(&home(0.0).inverse())));
+                        }
+                    }
+                }
+                println!("FORETOLD {what:<10} {frames:>4} frames, looks every {every:.3}, still {still:<5}: once {once:>2} of 24, worst {:>3.0} mm", worst * 1e3);
+                if once < if every > 0.04 { 18 } else { 20 } || worst > 0.2 {
+                    bad += &format!("{what}, {frames}, {every}, {still}: {once}, {worst:.3}\n");
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "\n{bad}");
+}

@@ -19,6 +19,7 @@ mod loopback;
 mod opus;
 mod protocol;
 mod rate;
+mod reports;
 mod tunnel;
 
 use call::{Call, MicQueue, PeerEvent};
@@ -27,6 +28,7 @@ use orbiters_i18n::tr;
 use orbiters_sound::Duplex;
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -235,7 +237,7 @@ impl Worker {
         if let Some(call) = self.call.take() {
             if let (Some(since), Some(path)) = (connected, call.path().await) {
                 let (seconds, kb) = (since.elapsed().as_secs(), |bytes: u64| bytes / 1000);
-                eprintln!("call: over after {seconds} s, {}: {} kB sent, {} kB received, {} ms there and back", path.name, kb(path.sent), kb(path.received), path.round_trip);
+                eprintln!("call: over after {seconds} s, {}: {} kB sent, {} kB received, {} ms there and back, last at {} kbit/s", path.name, kb(path.sent), kb(path.received), path.round_trip, call.bitrate.load(Ordering::Relaxed) / 1000);
             }
             call.close().await;
         }

@@ -5,6 +5,7 @@
 use crate::call::{Call, PeerEvent};
 use crate::opus::{FRAME, RATE};
 use std::fmt;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::JoinHandle;
@@ -61,11 +62,13 @@ pub struct Report {
     pub listened: Duration,
     /// What the callee heard of the caller (440 Hz), then the other way (660 Hz).
     pub heard: [Heard; 2],
+    /// How often each side was told what the other lost (about once a second).
+    pub reports: [u32; 2],
 }
 
 impl Report {
     pub fn passed(&self) -> bool {
-        self.heard.iter().all(|h| h.passed(self.listened))
+        self.heard.iter().all(|h| h.passed(self.listened)) && self.reports.iter().all(|&n| n > 0)
     }
 }
 
@@ -84,6 +87,7 @@ impl fmt::Display for Report {
                 h.purity * 100.0
             )?;
         }
+        writeln!(f, "reports of losses: {:?}", self.reports)?; // i18n: not shown (the loopback test tool prints for developers)
         write!(f, "{}", if self.passed() { "PASS" } else { "FAIL" })
     }
 }
@@ -158,12 +162,13 @@ pub async fn run(listen: Duration) -> anyhow::Result<Report> {
     for tone in tones {
         tone.abort();
     }
+    let reports = calls.each_ref().map(|c| c.reports.came.load(Ordering::Relaxed));
     for call in calls {
         call.close().await;
     }
     result?;
     let [caller_heard, callee_heard] = heard;
-    Ok(Report { connect_ms, listened: listen, heard: [Heard::measure(TONES[0], &callee_heard), Heard::measure(TONES[1], &caller_heard)] })
+    Ok(Report { connect_ms, listened: listen, heard: [Heard::measure(TONES[0], &callee_heard), Heard::measure(TONES[1], &caller_heard)], reports })
 }
 
 #[cfg(test)]

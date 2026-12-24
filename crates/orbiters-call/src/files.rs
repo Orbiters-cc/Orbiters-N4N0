@@ -12,6 +12,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// What waits before the recording takes sound, as the speaker's own buffer starts with (60 ms).
 const START: usize = RATE * 60 / 1000;
+/// A longer wait than this is cut back to [`START`], as the speaker does (300 ms).
+const KEEP: usize = RATE * 300 / 1000;
 const HEADER: usize = 44;
 
 #[derive(Clone, Default)]
@@ -78,6 +80,10 @@ impl Files {
                 mic.push(&frame);
                 {
                     let mut queue = speaker.lock().unwrap();
+                    if queue.len() > KEEP {
+                        let excess = queue.len() - START;
+                        queue.drain(..excess);
+                    }
                     waiting &= queue.len() < START;
                     if !waiting && queue.len() >= FRAME {
                         heard.extend(queue.drain(..FRAME));

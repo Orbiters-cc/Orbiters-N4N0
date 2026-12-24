@@ -416,21 +416,10 @@ impl Pictures {
     pub fn capture_lookup(&self) -> orbiters_device_reconstruct::FindCopy {
         let shared = Arc::downgrade(&self.shared);
         let slot = self.slot.clone();
-        Arc::new(move |hash| {
+        let index = Mutex::new(orbiters_device_reconstruct::FrameIndex::default());
+        Arc::new(move |hash, stop| {
             let s = shared.upgrade()?;
-            let mut found = None;
-            let matches = |dir: &Path| {
-                let frames = dir.join("frames.bin");
-                !orbiters_pictures::fsx::is_link(dir) && !orbiters_pictures::fsx::is_link(&frames)
-                    && frames.metadata().is_ok_and(|m| m.is_file() && m.len() <= 256 << 20)
-                    && orbiters_pictures::fsx::hash_file(&frames).ok().as_ref() == Some(hash)
-            };
-            s.copies.for_each(&mut |c| {
-                if found.is_none() && c.entry.kind == Kind::Capture && matches(&c.path) {
-                    found = Some(c.path);
-                }
-            });
-            found.or_else(|| {
+            index.locked().find(&s.copies, hash, stop).or_else(|| {
                 let frames = orbiters_link::BlobSource::path_of(&slot, hash)?;
                 (frames.file_name()? == "frames.bin").then(|| frames.parent().map(Path::to_owned)).flatten()
             })

@@ -218,9 +218,13 @@ impl Controller {
     /// (orbiters_reconstruct::checkpoint), its job stays on show with its progress, and it is the first in line. Whether
     /// this paused one (not one already pausing, or one whose end was told).
     pub(crate) fn pause_reconstruction(&self) -> bool {
+        self.pause_matching(None)
+    }
+
+    pub(super) fn pause_matching(&self, only: Option<&Path>) -> bool {
         let dir = {
             let mut guard = self.reconstruction.locked();
-            let Some(r) = guard.as_mut().filter(|r| !r.told) else { return false };
+            let Some(r) = guard.as_mut().filter(|r| !r.told && only.is_none_or(|d| d == r.dir)) else { return false };
             r.told = true;
             r.pausing = Some(Instant::now());
             let dir = r.dir.clone();
@@ -437,6 +441,9 @@ impl Controller {
 
     /// Takes a session off the waiting list; what a pause kept of it goes too: it was asked not to go on.
     pub fn unqueue_reconstruction(self: &Shared, dir: &Path) {
+        if self.borrowed(dir) {
+            *self.borrowed_stop.locked() = Some(dir.into());
+        }
         self.change_queue(|q| q.retain(|d| d != dir));
         self.choose_when(dir, None);
         self.forget_paused(dir);
@@ -490,8 +497,10 @@ impl Controller {
             match self.start_reconstruction(dir.clone()) {
                 Ok(()) => return,
                 Err(e) => {
-                    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.notify(NoticeKind::Error, tr!("{name} was not reconstructed: {error}", name = name, error = e));
+                    if !self.borrowed(&dir) {
+                        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        self.notify(NoticeKind::Error, tr!("{name} was not reconstructed: {error}", name = name, error = e));
+                    }
                     self.choose_when(&dir, None);
                     self.forget_paused(&dir);
                 }
@@ -509,6 +518,9 @@ impl Controller {
                 r.stopped = true;
                 r.pausing = None;
                 let dir = r.dir.clone();
+                if self.borrowed(&dir) {
+                    *self.borrowed_stop.locked() = Some(dir.clone());
+                }
                 // Its exit deletes what it leaves, once nothing is writing it.
                 self.change_queue(|q| q.retain(|d| *d != dir));
                 r.handle.cancel();
@@ -591,7 +603,7 @@ impl Controller {
                         }
                     });
                 }
-                if let Some(message) = message {
+                if let Some(message) = message.filter(|_| !self.running_reconstruction().is_some_and(|d| self.borrowed(&d))) {
                     let text = if kept {
                         tr!("The reconstruction's progress could not be kept ({message}). It continues from an earlier pause when it can.", message = message)
                     } else {
@@ -629,7 +641,8 @@ impl Controller {
             }
             ReconstructEvent::Done { report } => {
                 self.mark_reconstruction_over();
-                if let Some(speed) = orbiters_device_reconstruct::measurement(&report) {
+                let discrete = self.reconstruction.locked().as_ref().is_some_and(|r| !r.integrated);
+                if let Some(speed) = orbiters_device_reconstruct::measurement(&report).filter(|_| discrete) {
                     *self.reconstruction_speed.locked() = Some(speed);
                 }
                 if let Some(dir) = self.running_reconstruction().filter(|d| !self.borrowed(d)) {
@@ -643,7 +656,9 @@ impl Controller {
                 self.mark_reconstruction_over();
                 // A closed list of reasons: the worker's message itself may name folders, worlds and captures.
                 orbiters_core::diagnostics::event("reconstruction failed", &[orbiters_core::diagnostics::Fact::word("reason", orbiters_core::diagnostics::reconstruction_reason(&message))]); // i18n: not shown (a diagnostics event, masked)
-                self.notify(NoticeKind::Error, tr!("Reconstruction failed: {message}", message = message));
+                if !self.running_reconstruction().is_some_and(|d| self.borrowed(&d)) {
+                    self.notify(NoticeKind::Error, tr!("Reconstruction failed: {message}", message = message));
+                }
             }
         }
     }

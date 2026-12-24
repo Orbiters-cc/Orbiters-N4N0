@@ -26,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 pub fn fixture(dir: &Path, n: usize) {
     let mut m = SessionManifest::new("synthetic".into(), "".into(), "test");
     m.notes = "private notes".into();
@@ -120,13 +121,18 @@ pub struct Sandbox {
     pub published: Mutex<Vec<bool>>,
     pub hold: AtomicBool,
     pub fail: AtomicBool,
+    pub attempts: AtomicU64,
+    pub awake: Arc<AtomicBool>,
+    pub parked: AtomicU64,
+    pub slow_publish: AtomicBool,
     pub real: Option<PathBuf>,
     child: Mutex<Option<Child>>,
     progress: Arc<Mutex<Progress>>,
     start: Mutex<Option<Instant>>,
+    pub training: Arc<Mutex<Option<Instant>>>,
+    pub finished: Mutex<Option<Instant>>,
 }
 impl Sandbox {
-    #[cfg(test)]
     pub fn start_time(&self) -> Option<Instant> {
         *self.start.locked()
     }
@@ -142,10 +148,16 @@ impl Sandbox {
             published: Default::default(),
             hold: Default::default(),
             fail: Default::default(),
+            attempts: Default::default(),
+            awake: Default::default(),
+            parked: Default::default(),
+            slow_publish: Default::default(),
             real,
             child: Default::default(),
             progress: Default::default(),
             start: Default::default(),
+            training: Default::default(),
+            finished: Default::default(),
         })
     }
     pub fn host(self: &Arc<Self>, version: &str) -> Host {
@@ -157,7 +169,7 @@ impl Sandbox {
             key: [6; 32],
             version: version.into(),
             queue: self.clone(),
-            copy: Arc::new(move |_| copy.locked().clone()),
+            copy: Arc::new(move |_, _| copy.locked().clone()),
             wake: Arc::new(|| {}),
             current: Arc::new(move || current.load(Ordering::Acquire)),
             free: Arc::new(move |p| orbiters_core::disk::free_space(p).map(|n| n.min(free.load(Ordering::Relaxed)))),
@@ -165,6 +177,19 @@ impl Sandbox {
     }
 }
 impl Queue for Sandbox {
+    fn checkpoint(&self, _: &Path) {
+        self.parked.fetch_add(1, Ordering::Release);
+    }
+    fn keep_awake(&self) -> Box<dyn Send> {
+        struct Guard(Arc<AtomicBool>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release)
+            }
+        }
+        self.awake.store(true, Ordering::Release);
+        Box::new(Guard(self.awake.clone()))
+    }
     fn capacity(&self) -> Capacity {
         *self.capacity.locked()
     }
@@ -176,18 +201,23 @@ impl Queue for Sandbox {
         Ok(())
     }
     fn enqueue(&self, dir: &Path, _: &str) -> Result<()> {
+        self.attempts.fetch_add(1, Ordering::Relaxed);
         *self.start.locked() = Some(Instant::now());
         if let Some(exe) = &self.real {
             use std::io::BufRead;
             let mut child = Process::new(exe).arg(dir).arg("--resume").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
             let stdout = child.stdout.take().unwrap();
             let progress = self.progress.clone();
+            let training = self.training.clone();
             *progress.locked() = Progress::default();
             thread::spawn(move || {
                 for line in std::io::BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
                     let mut p = progress.locked();
                     match rec::Event::from_line(&line) {
-                        Some(rec::Event::Progress { iteration, iterations, .. }) => p.permille = (1000 * iteration / iterations.max(1)) as u16,
+                        Some(rec::Event::Progress { iteration, iterations, .. }) => {
+                            training.locked().get_or_insert_with(Instant::now);
+                            p.permille = (1000 * iteration / iterations.max(1)) as u16
+                        }
                         Some(rec::Event::FirstPicture { .. }) => p.first = true,
                         _ => (),
                     }
@@ -195,6 +225,7 @@ impl Queue for Sandbox {
             });
             *self.child.locked() = Some(child);
         } else {
+            *self.training.locked() = Some(Instant::now());
             render(dir, true, 1024)
         }
         Ok(())
@@ -209,6 +240,7 @@ impl Queue for Sandbox {
                 if !exit.success() {
                     return Err(Reason::Worker);
                 }
+                *self.finished.locked() = Some(Instant::now());
                 p.finished = true;
             }
             return Ok(p);
@@ -217,7 +249,8 @@ impl Queue for Sandbox {
         let paused = c.playing && !c.allowed_playing;
         let finished = !paused && !self.hold.load(Ordering::Relaxed) && self.start.locked().unwrap().elapsed() >= Duration::from_secs(1);
         if finished {
-            render(dir, false, 32768)
+            render(dir, false, 32768);
+            *self.finished.locked() = Some(Instant::now());
         }
         Ok(Progress { finished, first: true, paused, permille: 200, ..Default::default() })
     }
@@ -229,6 +262,9 @@ impl Queue for Sandbox {
         }
     }
     fn publish(&self, _: &Path, first: bool, install: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+        if self.slow_publish.load(Ordering::Acquire) {
+            thread::sleep(Duration::from_secs(2))
+        }
         install()?;
         self.published.locked().push(first);
         Ok(())
@@ -263,6 +299,9 @@ pub fn attach(ex: &Exchange, bg: &Arc<Background>, d: DeviceId, queue: &Arc<Sand
 pub fn connect(bg: &Background, d: DeviceId) {
     let start = Instant::now();
     loop {
+        if INTERRUPTED.load(Ordering::Acquire) {
+            return;
+        }
         if matches!(bg.status().borrow().peers.get(&d), Some(orbiters_link::PeerPath::Direct { .. })) {
             return;
         }

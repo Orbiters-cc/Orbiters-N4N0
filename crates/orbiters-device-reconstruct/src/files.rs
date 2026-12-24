@@ -126,7 +126,33 @@ impl List {
             Part::Result => check(self.bytes() <= RESULT_CAP && has(rec::REPORT_FILE) && has(rec::PLY_FILE) && has(rec::PREVIEW_FILE)),
         }
     }
+    /// During play an offer can use names and lengths. It cannot touch
+    /// image bytes, compute a digest or start a probe.
+    pub fn sizes(root: &Path) -> Result<Self> {
+        let mut files = vec![];
+        for name in ["keyframes", "depth"] {
+            let folder = root.join(name);
+            if fsx::is_link(&folder) {
+                return Err(Reason::Invalid);
+            }
+            if !folder.is_dir() {
+                continue;
+            }
+            for entry in fs::read_dir(folder)? {
+                let entry = entry?;
+                let rel = format!("{name}/{}", entry.file_name().to_string_lossy());
+                if allowed(Part::Input, &rel).is_some() && entry.file_type()?.is_file() {
+                    files.push(FileRef { rel, size: entry.metadata()?.len(), hash: [0; 32] });
+                    check(files.len() <= 50000)?;
+                }
+            }
+        }
+        Ok(Self { part: Part::Input, settings: Settings::default(), files })
+    }
     pub fn input(root: &Path, stop: &dyn Fn() -> bool) -> Result<Self> {
+        if stop() {
+            return Err(Reason::Stopped);
+        }
         for name in ["manifest.json", picture::FILE, picture::WEARER_FILE] {
             check(!fsx::is_link(&root.join(name)))?;
         }
@@ -164,6 +190,9 @@ impl List {
     fn collect(root: &Path, part: Part, settings: Settings, names: Vec<String>, stop: &dyn Fn() -> bool) -> Result<Self> {
         let mut files = Vec::new();
         for rel in names {
+            if stop() {
+                return Err(Reason::Stopped);
+            }
             let path = root.join(&rel);
             check(plain(root, &path))?;
             if !path.try_exists()? {
@@ -234,6 +263,41 @@ pub struct Pull<'a> {
     pub part: Part,
     pub stop: &'a dyn Fn() -> bool,
 }
+/// Recheck the local policy on every chunk, including during hashes and
+/// copies. A peer can withhold a range immediately. Check its policy during
+/// long disk-only stretches too, without an RPC per disk read.
+pub struct Gate<'a> {
+    pub service: &'a Service,
+    pub peer: Option<DeviceId>,
+    pub stop: &'a dyn Fn() -> bool,
+    pub helper: bool,
+    pub checked: std::cell::Cell<Option<Instant>>,
+}
+impl Gate<'_> {
+    pub fn stopped(&self) -> bool {
+        loop {
+            if (self.stop)() {
+                return true;
+            }
+            if !self.service.host.queue.transfer_held() && (!self.helper || !self.service.host.queue.capacity().battery) {
+                if let Some(d) = self.peer {
+                    if self.checked.get().is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
+                        match self.service.call(d, Ask::Ready) {
+                            Ok(Answer::Ready(true)) => self.checked.set(Some(Instant::now())),
+                            Ok(Answer::Ready(false)) => {
+                                thread::sleep(Duration::from_millis(100));
+                                continue;
+                            }
+                            _ => return true,
+                        }
+                    }
+                }
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100))
+        }
+    }
+}
 impl Pull<'_> {
     pub fn list(&self, hash: Id) -> Result<List> {
         let mut list = List { part: self.part, settings: Settings::default(), files: vec![] };
@@ -260,6 +324,11 @@ impl Pull<'_> {
         Ok(list)
     }
     pub fn fetch(&self, root: &Path, list: &List, mut tick: impl FnMut(u64)) -> Result<()> {
+        let gate = Gate { service: self.service, peer: Some(self.device), stop: self.stop, helper: self.part == Part::Input, checked: Default::default() };
+        let stop = || gate.stopped();
+        if stop() {
+            return Err(Reason::Offline);
+        }
         check(!fsx::is_link(root))?;
         fs::create_dir_all(root)?;
         let mut missing = list.bytes();
@@ -277,10 +346,10 @@ impl Pull<'_> {
         if (host.free)(root).ok_or(Reason::SpaceUnknown)? < missing + reserve + list.files.len() as u64 * 4096 {
             return Err(Reason::NoSpace);
         }
-        let copy = if self.part == Part::Input { (host.copy)(&list.frames()) } else { None };
+        let copy = if self.part == Part::Input { (host.copy)(&list.frames(), &stop) } else { None };
         let mut transferred = 0;
         for (i, f) in list.files.iter().enumerate() {
-            if (self.stop)() {
+            if stop() {
                 return Err(Reason::Stopped);
             }
             let path = root.join(&f.rel);
@@ -291,42 +360,104 @@ impl Pull<'_> {
                     let src = base.join(&f.rel);
                     if plain(base, &src)
                         && src.metadata().is_ok_and(|m| m.is_file() && m.len() == f.size)
-                        && fsx::hash_file_stop(&src, self.stop).ok().flatten() == Some(f.hash)
+                        && fsx::hash_file_stop(&src, &stop).ok().flatten() == Some(f.hash)
                     {
-                        if !fsx::copy_new_staged(&src, &path, self.stop)? {
+                        if !fsx::copy_new_staged(&src, &path, &stop)? {
                             return Err(Reason::Stopped);
                         }
                     }
                 }
             }
-            let mut out = fs::OpenOptions::new().append(true).create(true).open(&path)?;
-            let mut offset = out.metadata()?.len();
-            check(offset <= f.size)?;
-            while offset < f.size {
-                if (self.stop)() {
-                    return Err(Reason::Stopped);
+            let mut retry = false;
+            loop {
+                let mut out = fs::OpenOptions::new().append(true).create(true).open(&path)?;
+                let mut offset = out.metadata()?.len();
+                check(offset <= f.size)?;
+                let partial = offset > 0 && offset < f.size;
+                while offset < f.size {
+                    if stop() {
+                        return Err(Reason::Stopped);
+                    }
+                    let range = Range { file: i as u32, offset };
+                    let data = self.service.bytes(self.device, Ask::Bytes(self.key, self.part, f.hash, range))?;
+                    if data.is_empty() {
+                        thread::sleep(Duration::from_millis(100));
+                        continue;
+                    }
+                    if stop() {
+                        return Err(Reason::Offline);
+                    }
+                    check(data.len() as u64 == (f.size - offset).min(CHUNK as u64))?;
+                    out.write_all(&data)?;
+                    #[cfg(test)]
+                    if offset == 0 && f.size > CHUNK as u64 {
+                        crate::tests::interrupt(if self.part == Part::Input { "input" } else { "result" });
+                    }
+                    transferred += data.len() as u64;
+                    offset += data.len() as u64;
+                    tick(transferred);
                 }
-                let range = Range { file: i as u32, offset };
-                let data = self.service.bytes(self.device, Ask::Bytes(self.key, self.part, f.hash, range))?;
-                check(data.len() as u64 == (f.size - offset).min(CHUNK as u64))?;
-                out.write_all(&data)?;
-                #[cfg(test)]
-                if offset == 0 && f.size > CHUNK as u64 {
-                    crate::tests::interrupt(if self.part == Part::Input { "input" } else { "result" });
+                if self.part != Part::Input {
+                    out.sync_all()?
                 }
-                transferred += data.len() as u64;
-                offset += data.len() as u64;
-                tick(transferred);
-            }
-            if self.part != Part::Input {
-                out.sync_all()?
-            }
-            drop(out);
-            if fsx::hash_file_stop(&path, self.stop)?.ok_or(Reason::Stopped)? != f.hash {
-                fs::remove_file(&path)?;
-                return Err(Reason::Invalid);
+                drop(out);
+                if fsx::hash_file_stop(&path, &stop)?.ok_or(Reason::Stopped)? != f.hash {
+                    fs::remove_file(&path)?;
+                    if partial && !retry {
+                        retry = true;
+                        if (host.free)(root).ok_or(Reason::SpaceUnknown)? < f.size + reserve {
+                            return Err(Reason::NoSpace);
+                        }
+                        continue;
+                    }
+                    return Err(Reason::Invalid);
+                }
+                break;
             }
         }
         Ok(())
+    }
+}
+
+/// Matching is only a hint. Pull still verifies the contents of every file.
+#[derive(Default)]
+pub struct FrameIndex(BTreeMap<PathBuf, ((owned::FileId, u64, u128), Id)>);
+impl FrameIndex {
+    pub fn find(&mut self, copies: &orbiters_pictures::place::Copies, id: &Id, stop: &dyn Fn() -> bool) -> Option<PathBuf> {
+        let mut found = None;
+        copies.visit_until(&mut |c| {
+            if stop() {
+                return true;
+            }
+            if c.entry.kind == orbiters_pictures::Kind::Capture && self.frames(&c.path, stop).as_ref() == Some(id) {
+                found = Some(c.path);
+                return true;
+            }
+            false
+        });
+        found
+    }
+    fn frames(&mut self, dir: &Path, stop: &dyn Fn() -> bool) -> Option<Id> {
+        let path = dir.join("frames.bin");
+        let stamp = || {
+            if !plain(dir, &path) {
+                return None;
+            }
+            let m = path.metadata().ok()?;
+            if !m.is_file() || m.len() > 256 << 20 {
+                return None;
+            }
+            Some((owned::id_of(&path).ok()?, m.len(), fsx::mtime_ns(&m)))
+        };
+        let before = stamp()?;
+        if let Some((_, hash)) = self.0.get(&path).filter(|(k, _)| *k == before) {
+            return Some(*hash);
+        }
+        let hash = fsx::hash_file_stop(&path, stop).ok()??;
+        if stamp()? != before {
+            return None;
+        }
+        self.0.insert(path, (before, hash));
+        Some(hash)
     }
 }

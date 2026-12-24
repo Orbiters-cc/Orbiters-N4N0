@@ -397,6 +397,10 @@ fn resume_only_missing_bytes_and_reject_corrupt_input() {
     let mut after = 0;
     pull.fetch(&partial, &list, |n| after = n).unwrap();
     assert_eq!(before + after, list.bytes());
+    fs::write(partial.join("keyframes/000000.qoi"), vec![77; 128]).unwrap();
+    let mut repaired = 0;
+    pull.fetch(&partial, &list, |n| repaired = n).unwrap();
+    assert_eq!(repaired, (4 << 20) - 128);
     fs::write(partial.join("keyframes/000000.qoi"), vec![77; 2 << 20]).unwrap();
     assert_eq!(pull.fetch(&partial, &list, |_| panic!()), Err(Reason::Invalid));
     assert!(!partial.join("keyframes/000000.qoi").exists());
@@ -459,4 +463,321 @@ fn rejects_a_well_formed_result_from_another_job() {
     let job = p.until(|j| matches!(j.state, State::Finished | State::Local(_) | State::Failed(_)));
     assert_eq!(job.state, State::Local(Some(Reason::Invalid)));
     assert!(!rec::dir(&p.dir).exists());
+}
+
+mod review {
+    use super::*;
+    fn active() -> Pair {
+        let p = Pair::new(false);
+        p.remote.hold.store(true, Ordering::Release);
+        p.start(true);
+        p.until(|j| j.first);
+        p
+    }
+    fn settled(p: &Pair) -> State {
+        let now = Instant::now();
+        p.until(|j| matches!(j.state, State::Finished | State::Stopped | State::Failed(_) | State::Local(_)) || now.elapsed() > Duration::from_secs(5)).state
+    }
+    #[test]
+    fn a1_stop_on_helper_is_final() {
+        for wait in [true, false] {
+            let p = Pair::new(false);
+            p.remote.hold.store(true, Ordering::Release);
+            p.start(wait);
+            p.until(|j| j.first);
+            let i = p.b.service().incoming.locked().clone().unwrap();
+            p.b.command(Command::Stop(i.dir.clone()));
+            wait_for(|| p.remote.cancels.load(Ordering::Acquire) > 0);
+            for ask in [Ask::Poll(i.key), Ask::Start(i.key, "v1".into())] {
+                assert!(matches!(p.a.service().call(p.right.id(), ask), Err(Reason::Stopped)));
+            }
+            assert_eq!(settled(&p), if wait { State::Failed(Reason::Stopped) } else { State::Local(Some(Reason::Stopped)) });
+            assert_eq!(p.remote.attempts.load(Ordering::Acquire), 1);
+        }
+    }
+    #[test]
+    fn a1_stop_survives_helper_restart_before_delivery() {
+        let p = active();
+        let i = p.b.service().incoming.locked().clone().unwrap();
+        p.a.stop();
+        p.b.command(Command::Stop(i.dir.clone()));
+        wait_for(|| p.b.service().incoming.locked().is_none());
+        p.b.stop();
+        attach(&p.b, &p.right, p.left.id(), &p.remote, "v1");
+        attach(&p.a, &p.left, p.right.id(), &p.local, "v1");
+        assert_eq!(settled(&p), State::Failed(Reason::Stopped));
+        assert_eq!(p.remote.attempts.load(Ordering::Acquire), 1)
+    }
+    #[test]
+    fn a2_one_retry_then_final_even_with_wait() {
+        let p = Pair::new(false);
+        p.remote.fail.store(true, Ordering::Release);
+        p.start(true);
+        assert_eq!(settled(&p), State::Failed(Reason::Worker));
+        assert_eq!(p.remote.attempts.load(Ordering::Acquire), 2);
+        let q = Pair::new(false);
+        q.remote.free.store(1, Ordering::Release);
+        q.start(true);
+        assert_eq!(settled(&q), State::Failed(Reason::NoSpace));
+    }
+    #[test]
+    fn a3_recovery_uses_the_two_live_versions() {
+        let p = active();
+        p.a.stop();
+        p.b.stop();
+        thread::sleep(Duration::from_millis(650));
+        p.remote.hold.store(false, Ordering::Release);
+        attach(&p.b, &p.right, p.left.id(), &p.remote, "v2");
+        attach(&p.a, &p.left, p.right.id(), &p.local, "v2");
+        assert_eq!(settled(&p), State::Finished);
+    }
+    #[test]
+    fn a4_hold_first_and_final_on_either_end() {
+        for on_sender in [true, false] {
+            let p = active();
+            let q = if on_sender { &p.local } else { &p.remote };
+            q.capacity.locked().capturing = true;
+            let bytes = p.a.service().traffic.locked().1;
+            p.remote.hold.store(false, Ordering::Release);
+            thread::sleep(Duration::from_millis(1700));
+            assert_eq!(p.a.service().traffic.locked().1, bytes);
+            assert!(!rec::dir(&p.dir).exists());
+            q.capacity.locked().capturing = false;
+            assert_eq!(settled(&p), State::Finished);
+        }
+    }
+    #[test]
+    fn a4_play_stops_a_partial_transfer() {
+        let p = Pair::new(false);
+        let list = List::input(&p.dir, &|| false).unwrap();
+        let source = Source::new(p.dir.clone(), list.clone()).unwrap();
+        let key = Key { input: source.hash, nonce: [1; 16] };
+        let o = Arc::new(Outgoing::default());
+        *o.published.locked() = Some((p.right.id(), key, source));
+        p.a.service().outgoing.locked().insert(p.dir.clone(), o);
+        let bg = p.b.service();
+        let pull = Pull { service: &bg, device: p.left.id(), key, part: Part::Input, stop: &|| false };
+        let mut start = None;
+        pull.fetch(&p.remote.root.join("partial"), &list, |n| {
+            if start.is_none() && n >= CHUNK as u64 {
+                p.remote.capacity.locked().playing = true;
+                start = Some(Instant::now());
+                let q = p.remote.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(700));
+                    q.capacity.locked().playing = false;
+                });
+            } else if let Some(t) = start {
+                assert!(t.elapsed() >= Duration::from_millis(650));
+            }
+        })
+        .unwrap();
+    }
+    #[test]
+    fn b1_silence_keeps_training_until_grace_expires() {
+        let p = active();
+        p.a.stop();
+        p.left.block_on(|link| async { link.disconnect(p.right.id()) });
+        thread::sleep(Duration::from_millis(950));
+        assert_eq!(p.remote.cancels.load(Ordering::Acquire), 0);
+        connect(&p.left, p.right.id());
+        connect(&p.right, p.left.id());
+        attach(&p.a, &p.left, p.right.id(), &p.local, "v1");
+        p.remote.hold.store(false, Ordering::Release);
+        assert_eq!(settled(&p), State::Finished);
+        assert_eq!(p.remote.attempts.load(Ordering::Acquire), 1);
+    }
+    #[test]
+    fn b1_silence_parks_the_checkpoint_and_releases_sleep() {
+        let p = active();
+        let s = p.b.service();
+        let i = s.incoming.locked().clone().unwrap();
+        p.a.stop();
+        thread::sleep(Duration::from_millis(450));
+        assert!(p.remote.awake.load(Ordering::Acquire));
+        *i.last.locked() = Instant::now() - Duration::from_secs(595);
+        thread::sleep(Duration::from_millis(500));
+        assert!(p.remote.awake.load(Ordering::Acquire));
+        *i.last.locked() = Instant::now() - Duration::from_secs(601);
+        wait_for(|| s.incoming.locked().is_none());
+        assert_eq!(p.remote.parked.load(Ordering::Acquire), 1);
+        assert!(!p.remote.awake.load(Ordering::Acquire));
+        assert!(i.dir.join("frames.bin").exists());
+    }
+    #[test]
+    fn b2_poll_continues_through_slow_install() {
+        let p = Pair::new(false);
+        p.local.slow_publish.store(true, Ordering::Release);
+        p.start(true);
+        wait_for(|| p.a.service().traffic.locked().1 > 0);
+        thread::sleep(Duration::from_millis(1300));
+        let i = p.b.service().incoming.locked().clone().unwrap();
+        assert!(i.last.locked().elapsed() < Duration::from_millis(900));
+    }
+    #[test]
+    fn b3_held_here_is_not_an_immediate_choice() {
+        let p = Pair::new(false);
+        *p.local.capacity.locked() = Capacity { playing: true, measured_ms: Some(1), ..Default::default() };
+        let s = p.a.service();
+        p.a.command(Command::Estimate(p.dir.clone()));
+        wait_for(|| p.a.snapshot().unwrap().offer.is_some());
+        let offer = p.a.snapshot().unwrap().offer.unwrap();
+        assert_eq!(offer.fastest, Some(peer(p.right.id())));
+        assert_eq!(offer.here_after, Some(Reason::Playing));
+        assert_eq!(offer.transfer_after, Some(Reason::Playing));
+        assert!(s.speeds.locked().is_empty());
+        p.a.command(Command::Make { dir: p.dir.clone(), target: Target::Automatic, wait: false });
+        p.until(|j| j.state == State::Paused);
+        assert!(p.remote.start_time().is_none());
+        p.local.capacity.locked().playing = false;
+        assert_eq!(settled(&p), State::Finished);
+    }
+    #[test]
+    fn b4_retired_default_goes_home() {
+        let p = Pair::new(false);
+        p.remote.hold.store(true, Ordering::Release);
+        p.start(false);
+        p.until(|j| j.first);
+        p.local.current.store(false, Ordering::Release);
+        p.a.stop();
+        thread::sleep(Duration::from_secs(1));
+        assert_eq!(p.local.here.load(Ordering::Acquire), 1);
+    }
+    #[test]
+    fn b4_startup_grace_finds_late_peer() {
+        let p = Pair::new(false);
+        p.remote.hold.store(true, Ordering::Release);
+        p.start(false);
+        p.until(|j| j.first);
+        p.a.stop();
+        thread::sleep(Duration::from_millis(550));
+        p.a.turn(&p.left, vec![], Some(Instant::now() + Duration::from_secs(60)), || p.local.host("v1"));
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(p.local.here.load(Ordering::Acquire), 0);
+        p.remote.hold.store(false, Ordering::Release);
+        attach(&p.a, &p.left, p.right.id(), &p.local, "v1");
+        assert_eq!(settled(&p), State::Finished);
+    }
+    #[test]
+    fn b5_sweep_bounds_kept_inputs() {
+        let p = Pair::new(false);
+        let dir = p.remote.root.join(format!("in-{}", "b".repeat(64)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("checkpoint"), [1; 2048]).unwrap();
+        p.remote.free.store(1024, Ordering::Release);
+        p.b.service().recover();
+        assert!(!dir.exists());
+    }
+    #[test]
+    fn b6_exclude_paced_reports_and_use_transferred_bytes() {
+        assert_eq!(measurement(&rec::Report { iterations: 3000, seconds: 1., pacing: Some(Default::default()), ..Default::default() }), None);
+        let p = active();
+        assert!(p.a.service().speeds.locked().contains_key(&peer(p.right.id())));
+    }
+    #[test]
+    fn b6_expired_sample_is_replaced_and_probe_is_capped() {
+        let p = Pair::new(false);
+        let s = p.a.service();
+        let name = peer(p.right.id());
+        s.measured.locked().insert(name.clone(), Instant::now() - Duration::from_secs(601));
+        s.speeds.locked().insert(name.clone(), 1);
+        let offer = s.estimate(&p.dir, &List::input(&p.dir, &|| false).unwrap());
+        assert_eq!(offer.fastest, Some(name.clone()));
+        let speed = s.speeds.locked()[&name];
+        assert!((2..=40 << 20).contains(&speed));
+    }
+    #[test]
+    fn b7_idle_link_has_no_three_second_poll() {
+        let p = Pair::new(false);
+        thread::sleep(Duration::from_millis(500));
+        let bytes = p.a.service().traffic.locked().0;
+        thread::sleep(Duration::from_millis(3300));
+        assert_eq!(p.a.service().traffic.locked().0, bytes);
+    }
+    #[test]
+    fn c2_failures_stay_until_dismissed() {
+        let p = Pair::new(false);
+        p.remote.fail.store(true, Ordering::Release);
+        p.start(true);
+        // Observe the failure before adding the second job. A busy host
+        // can take longer than a second to finish both worker attempts.
+        p.until(|j| j.state == State::Failed(Reason::Worker));
+        let dir = p.local.root.join("next");
+        fixture(&dir, 128);
+        p.a.command(Command::Make { dir, target: Target::Here, wait: false });
+        p.until(|j| matches!(j.state, State::Local(_)));
+        assert!(p.a.snapshot().unwrap().jobs.iter().any(|j| j.dir == p.dir && j.state == State::Failed(Reason::Worker)));
+        p.a.command(Command::Dismiss(p.dir.clone()));
+        wait_for(|| p.a.snapshot().unwrap().jobs.iter().all(|j| j.dir != p.dir));
+    }
+    #[test]
+    fn c3_battery_pause_keeps_work() {
+        let p = active();
+        p.remote.capacity.locked().battery = true;
+        p.until(|j| j.state == State::Paused);
+        assert_eq!(p.remote.cancels.load(Ordering::Acquire), 0);
+        assert_eq!(p.a.snapshot().unwrap().jobs[0].state, State::Paused);
+        p.remote.capacity.locked().battery = false;
+        p.remote.hold.store(false, Ordering::Release);
+        assert_eq!(settled(&p), State::Finished);
+        assert_eq!(p.remote.attempts.load(Ordering::Acquire), 1);
+    }
+    #[test]
+    fn c4_unreadable_is_quarantined_once() {
+        let p = Pair::new(false);
+        fs::create_dir_all(&p.local.root).unwrap();
+        let file = p.local.root.join("bad.request");
+        fs::write(&file, b"broken").unwrap();
+        p.a.service().recover();
+        assert_eq!(p.a.snapshot().unwrap().error, Some(Reason::Disk));
+        assert!(!file.exists());
+        p.a.service().view.locked().error = None;
+        p.a.service().recover();
+        assert_eq!(p.a.snapshot().unwrap().error, None);
+    }
+}
+
+#[test]
+fn b9_reuse_only_unchanged_frame_hashes() {
+    use orbiters_pictures::{
+        db::Db,
+        place::{Copies, Place},
+        Entry, Kind,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("capture");
+    fixture(&dir, 128);
+    let path = dir.join("frames.bin");
+    let id = fsx::hash_file(&path).unwrap();
+    let store = Copies::new(Arc::new(Db::in_memory(&[1; 32])));
+    let entry = Entry {
+        id,
+        kind: Kind::Capture,
+        name: "capture".into(),
+        taken: 0,
+        world_id: String::new(),
+        world_name: String::new(),
+        instance: None,
+        people: vec![],
+        bytes: 512,
+        dims: None,
+        thumb: None,
+        duration_s: 0,
+    };
+    store.add(&entry, dir.clone(), Place::Kept).unwrap();
+    let mut index = FrameIndex::default();
+    let reads = std::cell::Cell::new(0);
+    let count = || {
+        reads.set(reads.get() + 1);
+        false
+    };
+    assert_eq!(index.find(&store, &id, &count), Some(dir.clone()));
+    let initial = reads.replace(0);
+    assert_eq!(index.find(&store, &id, &count), Some(dir.clone()));
+    assert!(reads.get() < initial, "the same hash was read twice");
+    let m = path.metadata().unwrap();
+    fs::rename(&path, dir.join("old")).unwrap();
+    fs::write(&path, vec![2; m.len() as usize]).unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(m.modified().unwrap()).unwrap();
+    assert_eq!(index.find(&store, &id, &count), None);
 }

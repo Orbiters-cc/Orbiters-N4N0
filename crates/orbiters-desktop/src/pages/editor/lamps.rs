@@ -43,6 +43,8 @@ pub struct LampsAt {
     pub ready: bool,
     /// Why they could not be.
     pub error: Option<String>,
+    /// The view does not show their light yet, and has not for a moment: the chosen lamp's ring says so.
+    pub late: bool,
 }
 
 pub(super) fn color32(c: [u8; 3]) -> Color32 {
@@ -304,6 +306,8 @@ impl Editor {
     /// Draws the lamps' rings over the view of `camera` in `frame`: hollow, so that the lamp itself shows in them; the chosen one says how
     /// far it is.
     pub fn draw_lamps(&self, p: &egui::Painter, frame: Rect, camera: &Camera) {
+        let late = self.live.as_ref().and_then(|l| l.lamps.as_ref()).is_some_and(|l| l.late);
+        let coming = anim::toggle(p.ctx(), self.id.with("lamp-coming"), late, Spring::SOFT).clamp(0.0, 1.0);
         for l in &self.doc.lights.lamps {
             let Some((q, _)) = seen(&self.doc, camera, l.at) else { continue };
             let at = super::canvas::screen(frame, q);
@@ -314,7 +318,12 @@ impl Editor {
             let r = if chosen { 15.0 } else { 11.0 };
             let line = if chosen { theme::accent() } else { theme::alpha(Color32::WHITE, if l.on { 0.85 } else { 0.4 }) };
             p.circle_stroke(at, r, Stroke::new(4.0, theme::black(0.35)));
-            p.circle_stroke(at, r, Stroke::new(if chosen { 2.2 } else { 1.6 }, line));
+            // Its light is on its way: the ring runs round until it is there.
+            let running = if chosen && l.on { coming } else { 0.0 };
+            p.circle_stroke(at, r, Stroke::new(if chosen { 2.2 } else { 1.6 }, theme::alpha(line, 1.0 - 0.7 * running)));
+            if running > 0.01 {
+                feedback::spinner(p, at, r, 2.2, theme::alpha(theme::accent(), running));
+            }
             if chosen {
                 super::canvas::pill(p, pos2(at.x + r + 8.0, at.y), &controls::distance_text(distance(l.at, camera.position())));
             }
@@ -355,7 +364,7 @@ mod tests {
         let mut ed = Editor::live("A place", (1600, 1000), Edit::default());
         let live = ed.live_mut().unwrap();
         live.camera = Some(Camera::look([1.0, 1.6, -2.0], [0.3, -0.1, 1.0], [0.0, 1.0, 0.0], 1.0, 1600, 1000));
-        live.lamps = Some(LampsAt { ahead: 2.0, ready: true, error: None });
+        live.lamps = Some(LampsAt { ahead: 2.0, ready: true, error: None, late: false });
         ed
     }
 

@@ -216,15 +216,16 @@ fn readable_schema(conn: &Connection) -> bool {
 }
 
 fn sqlite_uri(path: &Path, immutable: bool) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    let raw = path.to_string_lossy().replace('\\', "/").into_bytes();
+    // A backslash separates folders on Windows alone: elsewhere it is a sign of the name.
+    #[cfg(not(windows))]
+    let raw = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
     let mut encoded = String::with_capacity(raw.len() + 32);
     encoded.push_str("file:");
-    for b in raw.bytes() {
+    for &b in raw.iter() {
         match b {
-            b'?' => encoded.push_str("%3F"),
-            b'#' => encoded.push_str("%23"),
-            b'%' => encoded.push_str("%25"),
-            b' ' => encoded.push_str("%20"),
+            b'?' | b'#' | b'%' | b' ' | b'\\' | 0x80.. => encoded.push_str(&format!("%{b:02X}")),
             _ => encoded.push(b as char),
         }
     }
@@ -351,16 +352,14 @@ fn roaming() -> Option<PathBuf> {
 }
 
 /// Resolves VRCX-0's active data folder from its default directory (`<roaming>/VRCX-0`), honouring
-/// `VRCX-0.data-dir.json` (`{"dataDir": "..."}`) when present and pointing to an existing directory.
+/// `VRCX-0.data-dir.json` (`{"dataDir": "..."}`), whether the folder it names is there now or not: VRCX-0 and its fork do not start without it
+/// (`crates/platform/src/app_paths.rs`), and what lies in the usual folder is from before the move.
 fn resolve_vrcx0_dir(default_dir: PathBuf) -> PathBuf {
     let pointer = default_dir.join("VRCX-0.data-dir.json");
     if let Ok(text) = std::fs::read_to_string(&pointer) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(custom) = v.get("dataDir").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                let path = PathBuf::from(custom);
-                if path.is_dir() {
-                    return path;
-                }
+                return PathBuf::from(custom);
             }
         }
     }
@@ -1184,6 +1183,45 @@ mod tests {
         assert_eq!(found[0].variant, VrcxVariant::Vrcx0);
         assert_eq!(found[0].db_path, custom.join("VRCX-0.sqlite3"));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Both programs refuse to start while the folder they were moved to is not there (`crates/platform/src/app_paths.rs`
+    /// `resolve_app_data_dir_from_args`): what lies in the usual one is from before the move.
+    #[test]
+    fn a_moved_folder_that_is_not_there_is_not_the_usual_one() {
+        let root = std::env::temp_dir().join(format!("orbiters-moved-vrcx0-{}", uuid::Uuid::new_v4()));
+        for name in ["VRCX-0", "VRCX-0-Nanashi"] {
+            let folder = root.join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{name}.sqlite3")), b"old").unwrap();
+            assert_eq!(discover_vrcx_in(&root).len(), 1);
+            let pointer = folder.join("VRCX-0.data-dir.json");
+            std::fs::write(&pointer, serde_json::json!({ "dataDir": root.join("on a drive") }).to_string()).unwrap();
+            assert_eq!(discover_vrcx_in(&root), [], "{name}");
+            // One that cannot be read is as none, to the programs too.
+            std::fs::write(&pointer, "{").unwrap();
+            assert_eq!(discover_vrcx_in(&root)[0].data_dir, folder, "{name}");
+            std::fs::remove_dir_all(&folder).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A name may hold any sign the system allows: the address SQLite gets is of that very file.
+    #[test]
+    fn the_address_of_a_file_is_of_that_file() {
+        let root = std::env::temp_dir().join(format!("orbiters-uri-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        let names: &[&str] = if cfg!(windows) { &["a b", "a#b", "a%41", "é", "a&b=c"] } else { &["a b", "a#b", "a%41", "é", "a&b=c", "a?mode=rwc", "a\\b", "a/b"] };
+        for name in names {
+            let db = Connection::open(root.join(name)).unwrap();
+            db.execute_batch("CREATE TABLE t (name TEXT)").unwrap();
+            db.execute("INSERT INTO t VALUES (?1)", [name]).unwrap();
+        }
+        for name in names {
+            let db = Connection::open_with_flags(sqlite_uri(&root.join(name), true), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI).unwrap();
+            assert_eq!(db.query_row("SELECT name FROM t", [], |r| r.get::<_, String>(0)).unwrap(), *name);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

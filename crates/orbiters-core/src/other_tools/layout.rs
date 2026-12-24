@@ -38,6 +38,9 @@ struct Shape {
     unique: BTreeSet<(Vec<String>, bool)>,
     /// CHECK and REFERENCES in its text: none of the tools' tables written to has one.
     rules: bool,
+    /// What the tool has done by itself when a row changes. Only VRCX-0-Nanashi has any on these tables: they count the changes and deletions of its
+    /// game log, and note when a setting changed. A row put into the game log sets none off, and N4N0 changes no setting.
+    triggers: BTreeSet<String>,
 }
 
 fn shape(db: &Connection, table: &str) -> rusqlite::Result<Option<Shape>> {
@@ -61,7 +64,7 @@ fn shape(db: &Connection, table: &str) -> rusqlite::Result<Option<Shape>> {
             .collect::<rusqlite::Result<_>>()?;
         unique.insert((names, partial));
     }
-    Ok(Some(Shape { columns, unique, rules: ["CHECK(", "CHECK (", "REFERENCES ", "GENERATED "].iter().any(|w| sql.contains(w)) })) // i18n: not shown (SQL)
+    Ok(Some(Shape { columns, unique, rules: ["CHECK(", "CHECK (", "REFERENCES ", "GENERATED "].iter().any(|w| sql.contains(w)), triggers: triggers(db, table)? })) // i18n: not shown (SQL)
 }
 
 fn source(tool: Tool) -> (&'static str, &'static [&'static str]) {
@@ -99,13 +102,16 @@ fn reference(tool: Tool) -> &'static BTreeMap<&'static str, Shape> {
     })
 }
 
-/// Whether the trigger `sql` on `table` is one of VRCX-0-Nanashi's own, that count the changes and deletions of its game log
-/// (`ensure_revision_triggers`): a row put in does not set them off.
-fn counts(sql: &str, table: &str) -> bool {
-    let plain = |s: &str| s.replace("IF NOT EXISTS ", "").split_whitespace().collect::<Vec<_>>().join(" "); // i18n: not shown (SQL)
-    [("update", "UPDATE"), ("delete", "DELETE")].iter().any(|(end, event)| { // i18n: not shown (SQL)
-        plain(sql) == format!("CREATE TRIGGER {table}_revision_{end} AFTER {event} ON {table} BEGIN UPDATE gamelog_revision SET value = value + 1 WHERE id = 1; END") // i18n: not shown (SQL)
-    })
+/// A trigger's text without what may differ in it: how it is laid out.
+fn plain(sql: &str) -> String {
+    sql.replace("IF NOT EXISTS ", "").split_whitespace().collect::<Vec<_>>().join(" ") // i18n: not shown (SQL)
+}
+
+/// The triggers of `table`.
+fn triggers(db: &Connection, table: &str) -> rusqlite::Result<BTreeSet<String>> {
+    db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ?1 COLLATE NOCASE")? // i18n: not shown (SQL)
+        .query_map([table], |r| r.get::<_, String>(0).map(|sql| plain(&sql)))?
+        .collect()
 }
 
 /// What of `db` is not as known, by table and column (for the check on a copy, `examples/other_tools_check.rs`): empty when all is.
@@ -129,18 +135,16 @@ pub fn differs(tool: Tool, db: &Connection, account: &str) -> rusqlite::Result<V
         let name = table.replace("{u}", &prefix);
         match shape(db, &name)? {
             None => out.push(format!("{table}: missing")), // i18n: not shown (a developer's check)
-            Some(is) if is != *want => {
+            Some(is) => {
                 let odd: Vec<&str> = is.columns.symmetric_difference(&want.columns).map(|c| c.0.as_str()).collect();
-                out.push(format!("{table}: columns {odd:?}, constraints {}", if is.unique == want.unique && is.rules == want.rules { "as known" } else { "other" })); // i18n: not shown (a developer's check)
+                if !odd.is_empty() || is.unique != want.unique || is.rules != want.rules {
+                    out.push(format!("{table}: columns {odd:?}, constraints {}", if is.unique == want.unique && is.rules == want.rules { "as known" } else { "other" })); // i18n: not shown (a developer's check)
+                }
+                // One that is missing does nothing.
+                if !is.triggers.is_subset(&want.triggers) {
+                    out.push(format!("{table}: triggers")); // i18n: not shown (a developer's check)
+                }
             }
-            _ => {}
-        }
-        let triggers: Vec<String> = db
-            .prepare("SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND tbl_name = ?1 COLLATE NOCASE")? // i18n: not shown (SQL)
-            .query_map([&name], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        if triggers.iter().any(|t| tool != Tool::Vrcx0Nanashi || !counts(t, table)) {
-            out.push(format!("{table}: triggers")); // i18n: not shown (a developer's check)
         }
     }
     if let (Some((key, want)), true) = (own, out.is_empty()) {

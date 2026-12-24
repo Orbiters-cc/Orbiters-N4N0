@@ -1,7 +1,11 @@
 -- VRCX-0-Nanashi, a fork of VRCX-0 (NanashiTheNameless/VRCX-0-Nanashi, commit bc1a4b5), as a new installation makes them and as its migrations leave a
--- copy of VRCX-0's database: crates/persistence/src/realtime/schema.rs, game_log/tables.rs, ownership.rs, migrations/epoch_seconds.rs. Its times
+-- copy of VRCX-0's database: crates/persistence/src/realtime/schema.rs, game_log/tables.rs, ownership.rs, migrations/epoch_seconds.rs, config/repository.rs. Its times
 -- are whole Unix seconds, not text. {u}: the account's prefix. The reference other_tools::layout compares with.
 CREATE TABLE IF NOT EXISTS configs (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS config_local_changes (key TEXT PRIMARY KEY, changed_at INTEGER NOT NULL);
+CREATE TRIGGER IF NOT EXISTS config_local_change_insert AFTER INSERT ON configs WHEN substr(lower(NEW.key), 1, 12) = 'config:vrcx_' BEGIN INSERT INTO config_local_changes (key, changed_at) VALUES (NEW.key, CAST(strftime('%s', 'now') AS INTEGER)) ON CONFLICT(key) DO UPDATE SET changed_at = excluded.changed_at; END;
+CREATE TRIGGER IF NOT EXISTS config_local_change_update AFTER UPDATE OF value ON configs WHEN substr(lower(NEW.key), 1, 12) = 'config:vrcx_' AND OLD.value IS NOT NEW.value BEGIN INSERT INTO config_local_changes (key, changed_at) VALUES (NEW.key, CAST(strftime('%s', 'now') AS INTEGER)) ON CONFLICT(key) DO UPDATE SET changed_at = excluded.changed_at; END;
+CREATE TRIGGER IF NOT EXISTS config_local_change_delete AFTER DELETE ON configs WHEN substr(lower(OLD.key), 1, 12) = 'config:vrcx_' BEGIN INSERT INTO config_local_changes (key, changed_at) VALUES (OLD.key, CAST(strftime('%s', 'now') AS INTEGER)) ON CONFLICT(key) DO UPDATE SET changed_at = excluded.changed_at; END;
 CREATE TABLE IF NOT EXISTS owners (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS gamelog_location (id INTEGER PRIMARY KEY, created_at INTEGER, event_discriminator TEXT NOT NULL DEFAULT '', location TEXT, world_id TEXT, world_name TEXT, time INTEGER, group_name TEXT, owner_id INTEGER NOT NULL DEFAULT 0, UNIQUE(created_at, location, event_discriminator));
 CREATE TABLE IF NOT EXISTS gamelog_join_leave (id INTEGER PRIMARY KEY, created_at INTEGER, event_discriminator TEXT NOT NULL DEFAULT '', type TEXT, display_name TEXT, location TEXT, user_id TEXT, time INTEGER, owner_id INTEGER NOT NULL DEFAULT 0, UNIQUE(created_at, type, display_name, event_discriminator));

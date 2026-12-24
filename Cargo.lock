@@ -5540,6 +5540,7 @@ dependencies = [
  "orbiters-n4n0-core",
  "orbiters-openvr",
  "orbiters-pictures",
+ "orbiters-project-sync",
  "orbiters-projects",
  "orbiters-qr",
  "orbiters-reconstruct",
@@ -5554,6 +5555,7 @@ dependencies = [
  "orbiters-version",
  "orbiters-video",
  "orbiters-web",
+ "orbiters-world-map",
  "parking_lot",
  "png",
  "qrcode",
@@ -5722,6 +5724,27 @@ dependencies = [
  "tokio",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "orbiters-project-sync"
+version = "0.3.12"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "libc",
+ "orbiters-core",
+ "orbiters-link",
+ "orbiters-pictures",
+ "orbiters-projects",
+ "postcard",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5909,6 +5932,7 @@ version = "0.3.12"
 dependencies = [
  "anyhow",
  "egui",
+ "encoding_rs",
  "memmap2",
  "orbiters-core",
  "orbiters-i18n",
@@ -6028,6 +6052,13 @@ dependencies = [
  "windows 0.62.2",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "orbiters-world-map"
+version = "0.3.12"
+dependencies = [
+ "orbiters-contracts",
 ]
 
 [[package]]

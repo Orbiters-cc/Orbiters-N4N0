@@ -45,6 +45,62 @@ pub struct QuickCleanChoice {
     pub age_days: u32,
 }
 
+/// One switch for each of the other VRChat tools ([`crate::other_tools`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OtherToolsSettings {
+    pub vrcx: bool,
+    pub vrcx0: bool,
+    pub vrcnext: bool,
+    /// When each was turned on (Unix milliseconds): one moment for every VRChat account.
+    pub vrcx_since: i64,
+    pub vrcx0_since: i64,
+    pub vrcnext_since: i64,
+}
+
+impl OtherToolsSettings {
+    pub fn of(&self, tool: crate::other_tools::Tool) -> bool {
+        use crate::other_tools::Tool;
+        match tool {
+            Tool::Vrcx => self.vrcx,
+            Tool::Vrcx0 => self.vrcx0,
+            Tool::Vrcnext => self.vrcnext,
+            Tool::N4n0 => false,
+        }
+    }
+
+    /// Turns `tool` on or off at `now` (Unix milliseconds); one that is on already stays on since when it was.
+    pub fn set(&mut self, tool: crate::other_tools::Tool, on: bool, now: i64) {
+        use crate::other_tools::Tool;
+        let (switch, since) = match tool {
+            Tool::Vrcx => (&mut self.vrcx, &mut self.vrcx_since),
+            Tool::Vrcx0 => (&mut self.vrcx0, &mut self.vrcx0_since),
+            Tool::Vrcnext => (&mut self.vrcnext, &mut self.vrcnext_since),
+            Tool::N4n0 => return,
+        };
+        if !on || !*switch || *since <= 0 {
+            *since = if on { now } else { 0 };
+        }
+        *switch = on;
+    }
+
+    /// Since when `tool` is on (0: it is off, or nobody said when).
+    pub fn since(&self, tool: crate::other_tools::Tool) -> i64 {
+        use crate::other_tools::Tool;
+        match tool {
+            _ if !self.of(tool) => 0,
+            Tool::Vrcx => self.vrcx_since,
+            Tool::Vrcx0 => self.vrcx0_since,
+            Tool::Vrcnext => self.vrcnext_since,
+            Tool::N4n0 => 0,
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        crate::other_tools::TOOLS.iter().any(|t| self.of(*t))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -178,6 +234,10 @@ pub struct Settings {
     pub groups_graph_3d: bool,
     /// Where Settings' database backups go; `None`: Documents › Orbiters › Database backups (batch 1215).
     pub db_backup_dir: Option<PathBuf>,
+    /// The other VRChat tools whose databases N4N0 keeps up to date while they are closed (batch 1235). Off until turned on: they are
+    /// other programs' files.
+    #[serde(default)]
+    pub other_tools: OtherToolsSettings,
     /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
     /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
     pub flight_recorder: bool,
@@ -218,6 +278,8 @@ pub struct DevicesSettings {
     /// Keep a local copy of all media, even when it has never been opened.
     #[serde(default)]
     pub keep_copies: bool,
+    /// Allow direct Unity catalogue and project transfers.
+    pub share_projects: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
@@ -226,7 +288,7 @@ pub struct DevicesSettings {
 
 impl Default for DevicesSettings {
     fn default() -> Self {
-        Self { sync: true, name: String::new(), keep_copies: false, hide_at_vrchat: false }
+        Self { sync: true, name: String::new(), keep_copies: false, share_projects: true, hide_at_vrchat: false }
     }
 }
 
@@ -530,6 +592,25 @@ impl CameraToolsOn {
     }
 }
 
+/// What a menu does as it closes in a headset (batch 1235, the owner: "instead of just disapearing"): `overlay::closing`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosingEffect {
+    /// It disappears, as it always did.
+    #[default]
+    None,
+    /// It burns away, in [`OrbitSettings::closing_color`].
+    Fire,
+    /// It breaks into dust the wind takes.
+    Dust,
+    /// It comes apart into cells behind a line of light, in the menus' accent.
+    Cells,
+}
+
+impl ClosingEffect {
+    pub const ALL: [Self; 4] = [Self::None, Self::Fire, Self::Dust, Self::Cells];
+}
+
 /// What opens the tool lit around VRChat's wheel on a Mac, where the mouse is pushed to it with no key held and a click is VRChat's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -646,9 +727,16 @@ pub struct OrbitSettings {
     pub hidden_wheel: bool,
     /// Social's friends list shows only the friends who run Orbiters - N4N0 with their VRChat account linked (batch 1213): those every N4N0 feature works with.
     pub friends_with_n4n0: bool,
+    /// What a menu does as it closes in a headset, and the colour of its fire.
+    pub closing: ClosingEffect,
+    pub closing_color: [u8; 3],
 }
 
 impl OrbitSettings {
+    /// The fire's own colour until one is chosen, and the ones offered beside it.
+    pub const FIRE: [u8; 3] = [255, 110, 28];
+    pub const FIRES: [[u8; 3]; 7] = [Self::FIRE, [255, 48, 64], [255, 70, 190], [160, 90, 255], [50, 125, 255], [30, 215, 205], [70, 225, 90]];
+
     pub const WHEEL_REST_MS: std::ops::RangeInclusive<u32> = 400..=1500;
 
     /// How long a rest opens a tool, in seconds.
@@ -757,7 +845,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false }
+        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false, closing: ClosingEffect::None, closing_color: Self::FIRE }
     }
 }
 
@@ -1437,6 +1525,7 @@ impl Default for Settings {
             photos_card_size: 1.0,
             groups_graph_3d: false,
             db_backup_dir: None,
+            other_tools: OtherToolsSettings::default(),
             picture_folders: Vec::new(),
             status_details_open: false,
             sounds: SoundSettings::default(),
@@ -1897,6 +1986,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn project_sharing_defaults_on_and_an_explicit_off_survives_reload() {
+        let mut settings: DevicesSettings = serde_json::from_str(r#"{"keep_copies":true}"#).unwrap();
+        assert!(settings.share_projects);
+        settings.share_projects = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        let reloaded: DevicesSettings = serde_json::from_str(&saved).unwrap();
+        assert!(!reloaded.share_projects);
+        assert!(reloaded.sync && reloaded.keep_copies);
+    }
+
     /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`
     /// is the file each family writes, made by that version's own code (its tag's `Settings`, serialized as its save does):
     /// all of it is read, nothing left at its default, and every value it wrote is still there once saved again, but for what
@@ -2040,6 +2140,10 @@ mod tests {
     #[test]
     fn following_vrchat_frame_timing_is_off_unless_turned_on() {
         assert!(!OrbitSettings::default().camera_frame_clock);
+        // Batch 1235: menus disappear as they did until an effect is chosen.
+        assert_eq!((OrbitSettings::default().closing, OrbitSettings::default().closing_color), (ClosingEffect::None, OrbitSettings::FIRE));
+        let chosen: OrbitSettings = serde_json::from_str(r#"{ "closing": "cells", "closing_color": [1, 2, 3] }"#).unwrap();
+        assert_eq!((chosen.closing, chosen.closing_color), (ClosingEffect::Cells, [1, 2, 3]));
         let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_tiles": true } })).unwrap();
         assert!(!saved.orbit.camera_frame_clock);
         let on: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_frame_clock": true } })).unwrap();

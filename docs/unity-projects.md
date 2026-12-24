@@ -111,7 +111,18 @@ credentials; local paths none).
 While the selected project does not have `orbiters.mixer`, its panel has a Mixer card between Avatars and Packages:
 Add Mixer installs it from the Orbiters repository (added or turned back on first, as for My Avatar), and its info
 button opens what Mixer adds in place, with the link to https://orbiters.cc/mixer. The card grows in once the
-project's packages are known and folds away once Mixer is in.
+project's packages are known and folds away once Mixer is in. When the installed tools take only the Toolkit they came
+with, Mixer (which needs a newer one) conflicts: the conflict dialog shows the plan with all of them, or, when an Update
+all of that project waits, it runs first and Mixer goes in after it, once.
+
+## One change at a time, and what waits
+
+Package work goes one at a time (`pages/projects/waiting.rs`). **Add Mixer** and **Update all** (the panel's, the
+gallery's, a card's Update) pressed while something else runs wait their turn: the button says so, a line says what it
+waits for, and a second press takes it back. What waits starts when the page's work ended and no conflict dialog asks
+something. Its plan is made then, never from what the page showed at the press; the updates shown are dropped as soon as a
+package change ended, until they are checked again. What could not be done stays in a card (which package, why) with one
+press to go on, through later work, until it is done or closed.
 
 ## Discovery
 
@@ -188,6 +199,26 @@ header and the sections' pills, and the choice of the project the docked panel s
 pressed again. Hiding the project shown moves the panel on (a sheet slides away). VCC and ALCOM keep listing them;
 nothing in the projects changes.
 
+## Projects on the person's other computers
+
+`pages/projects/elsewhere.rs` puts the rows of `devices::Status.projects` (docs/devices-sync.md, "Unity projects") on the page. It shows nothing without another computer, with "Unity projects" off in Settings, My devices, or while the account has no device sync.
+
+- Each project is one card. A row whose project has a folder here (`local`) in this computer's scan becomes a mark on that project's card and a line in its panel. Any other row becomes a card after the person's own, one for each project id however many computers have it. A project held here in a folder the scan does not name is not offered again.
+- A project here whose files are the same as another computer's (`matching`), and that the service does not know as the same project, gets the row too: "Keep the two the same" sends `Reconnect`.
+- The lists and the cards' pictures are made on a worker when the rows, the scan or the computers' names change. Cards that arrive while the page is open go after those already there, and the page's scroll anchor keeps the first row in view in place. While "Found on this computer" is in view they go under it instead, in "On your other computers", until the next visit.
+- `elsewhere/words.rs` is the one table of what each state says and offers: a title, a sentence, its actions, and the switch for a project that is here. A question between versions has one button for each version and "Keep both", each with a line saying what happens to the other version; none is the main one, and Enter does not choose. Several computers that ask about the same project are one question.
+- "Not now" under a big change only puts the question off (`later`, in memory): nothing is sent, so nothing changes and following stays on. The line keeps the counts and "Make the change". It asks again after the app starts, or for the next change once this one is gone. The counts are said for Assets and ProjectSettings together first, then for Packages.
+- A question open on the other computer (`restore_on`, a package conflict with `waiting_for`) says to answer it there. An ended choice (`choice_ended`), a file saved beside and a recovered version stay as a line with a close button (`Dismiss`).
+- A project that several computers have shows the one it was asked from while that is tried, then one that is on, and one that stopped or failed after those. Anything `requested` for a project that is not here can be stopped.
+- An open panel is not pushed down: a computer's line that arrives later than half a second after the opening waits for the next opening (the card says it meanwhile), and the line is as tall during an update as before it.
+- `UseLocal`, `UseRemote`, `TakeCurrent` and `PublishRestored` are sent once: the service settles every computer of that project. `KeepBoth` is sent for each.
+- `paused_by` says who turned it off: only that computer has the switch. `error_device` says where the file or package of an error is.
+- Get it here is off while the size or the free space is unknown, or `free_bytes` is under `required_bytes`. While VRChat runs the service reads no space: it can be asked for and starts afterwards.
+- A project whose packages another computer keeps up to date (`keepers`) says so in its line.
+- When a copy arrives, its open panel becomes the project's ordinary panel.
+
+The scenes are `projects-elsewhere*` and `devices-projects` (`screenshot/projects_elsewhere.rs`).
+
 ## Right-click menus
 
 A right press on a project card or on a project found on the computer opens its menu (`menus.rs`, through
@@ -253,14 +284,31 @@ N4N0" control (the panel's buttons, Capture's N4N0 card, the avatar picker and i
 (`icons::N4N0_MARK`), not N4N0's face. Add N4N0 also
 writes the schema-1 request specified in `contracts/Docs/project-setup.md`, through `<uuid>.json.tmp` and rename.
 Toolkit owns confirmation, gallery installation, scene saving and the SDK panel. The desktop checks UnityLockfile,
-offers Open project, polls the result while the setup dialog is open, displays it and then consumes the result.
+opens the project (or brings its Unity to the front, once), follows the request whether the setup dialog is open or not,
+displays the result and then consumes it. An unanswered question is waited for with no end: after two minutes the dialog
+also offers **Ask again**. Pressed again, earlier unanswered requests for the same item and avatar are taken back first.
+While N4N0 is begun and not on the avatar, its row says so with **Continue**. A stop before Unity was asked says why, with
+Try again; packages that have to change with My Avatar show the conflict dialog, and N4N0 goes on once they did.
 After success it tells the person to upload from the SDK and return. Capture's ready message uses the worn avatar's
 existing manifest and N4N0 `prop_sync` status.
 
-Development's N4N0 gallery ID is 30. Production is deliberately unset in
-`orbiters_core::account::N4N0_PRODUCTION_GALLERY_ASSET_ID`; fill it after publication. Production refuses N4N0 setup
-until then, while Add My Avatar remains available. The request contract has no server/environment field despite
-server-scoped gallery IDs; the desktop and My Avatar must use the same environment.
+N4N0's gallery ID is 30 on Development and 29 on Production
+(`orbiters_core::account::N4N0_PRODUCTION_GALLERY_ASSET_ID`).
+
+Gallery IDs belong to a server, and the request names its own. Unity's Orbiters tools have their own Production /
+Development switch (`MCB_DevEnvironment` in Unity's EditorPrefs, one for all the person's projects), and Toolkit 0.5
+compares the two only after the person accepted, then refuses. `orbiters_projects::unity_server` reads the switch before
+anything is asked (the registry on Windows, `com.unity3d.UnityEditor5.x` on a Mac; elsewhere it is not known and nothing is
+said) and recognises Toolkit's refusal. The dialog then says which server Unity is on, and **Connect Unity and continue**
+writes the switch, reads it back and sends the request. A Unity that is
+open never sees the change, on Windows or on a Mac (tried on 2022.3.22f1 with made-up keys; on Windows not even after a
+domain reload), and on a Mac writes its own settings over it as it quits. So nothing is asked of an open Unity: this
+project's is asked to close as its close button does (its own save question; it is never ended) and opened again, with the
+request written once in between. On Windows the switch is turned at the press, so a Unity the person opens again by hand
+counts too, and other projects' Unity may stay open; on a Mac the other projects' are closed first, by the person. When
+Unity cannot be asked to close, the person closes it and the page goes on. Cancel, keeping Unity open at its save question,
+removing the project or closing N4N0 ends it with nothing asked. Each turn is noted (`unity-server-turned.json`),
+so a Unity started before it is known later as well, by its start time. In tests, harnesses and sandboxes the switch is a file of the run's own folders.
 
 ## Package updates
 
@@ -289,8 +337,12 @@ would also move a VRChat SDK package (`com.vrchat.*`) is not offered for another
 theirs. The row's second line then says **Update to x.y.z** (its hover names what else it changes) or, for a newer
 version needing other changes, **Update to x.y.z…** in amber, which opens the conflict dialog below. **Update all · n**
 in the card's heading opens the plan above the rows (every package from → to, what is left out and why: the SDK,
-updates that do not go together) and applies it at once. Updates go through `panel::package_action`, the version
-lists' path. A manifest still holding the old "3.2-3.8" range spelling (which `UnityProject::load` rewrites) is not
+updates that do not go together) and applies it at once. One row's update goes through `panel::package_action`, the version
+lists' path. Update all goes through `updates::update_all`: the plan made again on the packages as they are, applied, and
+looked at again until nothing is left, since an update may free another; a plan another change overtook is made again.
+Packages that only go in together (tools that each take only the Toolkit they came with, so that none has an update alone)
+are found with `coherent::solve_with` and join the plan, unless something would move back, be removed, or move the VRChat
+SDK. "Kept up to date" does not do this: it stays within what each package takes by itself. A manifest still holding the old "3.2-3.8" range spelling (which `UnityProject::load` rewrites) is not
 checked automatically.
 
 ### Kept up to date by themselves

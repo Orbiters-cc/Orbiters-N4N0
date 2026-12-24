@@ -213,11 +213,24 @@ pub async fn round(root: &Path, projects: &[(PathBuf, String)], journal: &Path, 
     out
 }
 
+/// The folders of the projects kept on this computer now.
+pub fn kept_now() -> Vec<PathBuf> {
+    kept(&choices(), &discovery::cached().projects, &crate::hidden::load()).into_iter().map(|p| p.0).collect()
+}
+
+fn leave_out(projects: &mut Vec<(PathBuf, String)>, not_ours: &[PathBuf]) {
+    let keys: std::collections::BTreeSet<String> = not_ours.iter().map(|p| discovery::key(p)).collect();
+    projects.retain(|p| !keys.contains(&discovery::key(&p.0)));
+}
+
 /// A whole round on this computer: the repositories asked when it was [`EVERY`] ago, then every kept project. Call on a process of its
 /// own (`--keep-projects`): the repositories' listings take memory that a process ending gives back whole.
-pub fn run() -> anyhow::Result<Vec<Done>> {
+///
+/// `not_ours`: kept the same on several computers, and another one updates their packages (their updates come from there).
+pub fn run(not_ours: &[PathBuf]) -> anyhow::Result<Vec<Done>> {
     let choices = choices();
-    let projects = kept(&choices, &discovery::cached().projects, &crate::hidden::load());
+    let mut projects = kept(&choices, &discovery::cached().projects, &crate::hidden::load());
+    leave_out(&mut projects, not_ours);
     if projects.is_empty() {
         return Ok(vec![]);
     }
@@ -239,6 +252,17 @@ pub fn run() -> anyhow::Result<Vec<Done>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project kept the same on several computers is updated by one of them: two at once would be two changes of it.
+    #[test]
+    fn what_another_computer_keeps_is_left_out_of_the_round() {
+        let of = |p: &str| (PathBuf::from(p), p.to_string());
+        let mut projects = vec![of("/Unity/A"), of("/Unity/B")];
+        leave_out(&mut projects, &[PathBuf::from("/Unity/B")]);
+        assert_eq!(projects, [of("/Unity/A")]);
+        leave_out(&mut projects, &[]);
+        assert_eq!(projects.len(), 1);
+    }
 
     #[test]
     fn one_switch_for_all_and_one_per_project() {

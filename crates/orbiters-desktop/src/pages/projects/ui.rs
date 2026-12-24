@@ -26,7 +26,7 @@ pub use super::dialogs::modals;
 
 /// Narrowest project card, and the space between cards.
 const CARD_MIN: f32 = 250.0;
-const GAP: f32 = 16.0;
+pub(super) const GAP: f32 = 16.0;
 /// What a card has under its cover: name, when it was edited, its pills.
 const CARD_BODY: f32 = 96.0;
 /// Projects found on the computer listed before "Show all".
@@ -54,7 +54,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             state.refresh(&ctx, false);
         }
     }
+    // A project received by the service is listed even if its package
+    // restore failed. Refresh after any scan already on its way.
+    if let Some(sync) = &cx.snap.devices.projects {
+        if state.device_gallery != sync.gallery_generation && state.scan_rx.is_none() {
+            state.device_gallery = sync.gallery_generation;
+            state.refresh(&ctx, false);
+        }
+    }
     state.poll(&ctx, cx);
+    super::elsewhere::poll(&ctx, cx, state);
     let page = ui.max_rect();
 
     // Short, so that the toolbar keeps to the title's row on narrow windows (what the computer has besides is counted
@@ -62,10 +71,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let listed = |p: &&Project| p.registered && !state.is_hidden(&p.path);
     let registered = state.scan.projects.iter().filter(listed).count();
     let avatars: usize = state.scan.projects.iter().filter(listed).map(|p| p.avatars.len()).sum();
+    let elsewhere = state.elsewhere.counts().0;
     let sub = if state.scanning() && state.scan.projects.is_empty() {
         tr("Looking for Unity projects…").to_string()
     } else if state.scanning() {
         tr!("{projects} · looking for more…", projects = tr_n("{count} project", "{count} projects", registered as u64))
+    } else if elsewhere > 0 {
+        tr!("{projects} · {elsewhere}", projects = tr_n("{count} project", "{count} projects", registered as u64), elsewhere = tr_n("{count} on another computer", "{count} on other computers", elsewhere as u64))
     } else {
         tr!("{projects} · {avatars}", projects = tr_n("{count} project", "{count} projects", registered as u64), avatars = tr_n("{count} avatar", "{count} avatars", avatars as u64))
     };
@@ -89,13 +101,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         state.selected = None;
     }
     // Wide windows always show a project: the most recent one (not hidden) until another is picked.
-    if split.docked && (state.selected.is_none() || state.panel_closing) {
+    if split.docked && ((state.selected.is_none() && state.elsewhere.selected.is_none()) || state.panel_closing) {
         if let Some(p) = state.scan.projects.iter().filter(|p| p.registered && !state.is_hidden(&p.path)).max_by_key(|p| p.modified) {
             let path = p.path.clone();
             state.open(&ctx, path);
         }
     }
-    let docked = split.docked && state.selected.is_some();
+    let docked = split.docked && (state.selected.is_some() || state.elsewhere.selected.is_some());
     // The cards make room for the panel (or take the width back) with a spring.
     let dock = anim::toggle(&ctx, Id::unique("projects-dock"), docked, Spring::SOFT).clamp(0.0, 1.0);
     let panel_w = anim::value(&ctx, Id::unique("projects-panel-w"), split.panel, Spring::SNAPPY);
@@ -125,7 +137,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // grows above it scrolls the gallery by as much (AGENTS.md: progressive galleries keep the visible item).
     let (offset, top) = (out.state.clamped_offset().y, out.inner_rect.top());
     let scanning = state.scanning();
-    if scanning || state.was_scanning {
+    if scanning || state.was_scanning || state.elsewhere.moved() {
         let places: Vec<(PathBuf, f32)> = state.row_places.iter().map(|(p, r)| (p.clone(), r.top() - top + offset)).collect();
         if let Some(dy) = anchor_shift(state.scroll_anchor.as_ref(), &places) {
             state.scroll_fix = Some((offset + dy).max(0.0));
@@ -138,7 +150,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // header would otherwise stop at a hard edge above the gap between them and the panel.
     // The panel's cards beside them pass under the header too, with a band of their own and one darkening over both; over the
     // cards (a sheet) it comes after the header.
-    let panel = split.docked && state.selected.is_some();
+    // (a card pressed this frame opened one)
+    let open = state.selected.is_some() || state.elsewhere.selected.is_some();
+    let panel = split.docked && open;
     if panel {
         let end = pages::under_top_in(ui, cx, "unity-projects", from, page.x_range(), pages::HEAD_SPILL, placed.band_bottom, offset, 0.0, 0.0);
         panel::show(ui, cx, state, page, &placed, split, dock, panel_w, Some(end));
@@ -171,7 +185,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         _ => {}
     }
 
-    if state.selected.is_some() && !panel {
+    if open && !panel {
         panel::show(ui, cx, state, page, &placed, split, dock, panel_w, None);
     }
     activity(ui, state, Rect::from_min_max(pos2(page.left(), page.top()), pos2(gallery_right + PAD_X * (1.0 - dock), page.bottom())));
@@ -200,6 +214,10 @@ pub(super) fn errors(ui: &mut Ui, state: &mut State, salt: &str) {
             return;
         }
     }
+    if salt == "panel" || salt == "gallery" {
+        let path = state.selected.clone().filter(|_| salt == "panel");
+        super::waiting::undone(ui, state, path.as_deref());
+    }
     if let Some(e) = state.error.clone() {
         if feedback::banner(ui, Id::unique(("projects-error", salt, &e)), Tone::Danger, &e, true) {
             state.error = None;
@@ -209,7 +227,7 @@ pub(super) fn errors(ui: &mut Ui, state: &mut State, salt: &str) {
 }
 
 /// A section's title row (its count in a pill, a line under it); returns the row.
-fn section_title(ui: &mut Ui, title: &str, count: Option<usize>, sub: Option<&str>) -> Rect {
+pub(super) fn section_title(ui: &mut Ui, title: &str, count: Option<usize>, sub: Option<&str>) -> Rect {
     let h = if sub.is_some() { 54.0 } else { 36.0 };
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let p = ui.painter();
@@ -270,17 +288,27 @@ fn update_all_button(ui: &mut Ui, state: &mut State, row: Rect, right: f32, upda
         return w;
     }
     let count = updatable.len();
-    let full = if count > 1 { tr!("Update all · {count}", count = count) } else { tr("Update all").to_string() };
-    let short = tr("Update all").to_string();
-    let full_w = Button::new(&full).icon(icons::CLOUD_ARROW_UP).variant(Variant::Primary).size(Size::Sm).desired_width(ui);
+    let waits = state.updates_wait(None);
+    let full = if waits { tr("Waiting…").to_string() } else if count > 1 { tr!("Update all · {count}", count = count) } else { tr("Update all").to_string() };
+    let short = if waits { full.clone() } else { tr("Update all").to_string() };
+    let icon = if waits { icons::CLOCK } else { icons::CLOUD_ARROW_UP };
+    let full_w = Button::new(&full).icon(icon).variant(Variant::Primary).size(Size::Sm).desired_width(ui);
     let label = if full_w <= (row.width() * 0.55).max(120.0) { full } else { short };
-    let b = Button::new(&label).icon(icons::CLOUD_ARROW_UP).variant(Variant::Primary).size(Size::Sm).enabled(!state.running()).id_salt("projects-update-all");
+    let b = Button::new(&label).icon(icon).variant(if waits { Variant::Secondary } else { Variant::Primary }).size(Size::Sm).id_salt("projects-update-all");
     let w = b.desired_width(ui);
     let r = Rect::from_min_size(pos2(right - w, cy - 15.0), vec2(w, 30.0));
     state.anchors.insert("projects-update-all".into(), r);
-    let hint = tr_n("Updates packages in {count} project", "Updates packages in {count} projects", count as u64);
+    let hint = if waits {
+        tr!("Starts once this ends: {what}. Press to take it back.", what = state.doing())
+    } else {
+        tr_n("Updates packages in {count} project", "Updates packages in {count} projects", count as u64)
+    };
     if widgets::activated(&b.show_at(ui, r).on_hover_text(hint)) {
-        state.start_update_all(&ctx, updatable.to_vec());
+        if waits {
+            state.updates_back(None);
+        } else {
+            state.start_update_all(&ctx, updatable.to_vec());
+        }
     }
     w
 }
@@ -318,7 +346,7 @@ fn keep_places(list: &mut [&Project], places: &mut std::collections::HashMap<std
 }
 
 fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    if state.selected.is_none() && state.modal.is_none() {
+    if state.selected.is_none() && state.elsewhere.selected.is_none() && state.modal.is_none() {
         // An install that stopped, of a project whose panel is not open.
         if let Some(project) = state.opening.ended_for() {
             if super::opening::card(ui, cx, state, &project, "gallery") {
@@ -338,7 +366,7 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let find = orbiters_core::search::Query::new(&q);
     let matches = |p: &&Project| find.matches(&p.name) || (!q.is_empty() && p.path.to_string_lossy().to_lowercase().contains(&q));
     // Hidden projects only when asked for (dimmed and marked then).
-    let hidden_n = state.scan.projects.iter().filter(|p| state.is_hidden(&p.path)).count();
+    let hidden_n = state.scan.projects.iter().filter(|p| state.is_hidden(&p.path)).count() + state.elsewhere.counts().1;
     let shown = |p: &&Project| state.show_hidden || !state.is_hidden(&p.path);
     let mut registered: Vec<&Project> = scan.projects.iter().filter(|p| p.registered).filter(matches).filter(shown).collect();
     keep_places(&mut registered, &mut registered_places, scanning);
@@ -347,11 +375,14 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let counted = |list: &[&Project]| list.iter().filter(|p| !state.is_hidden(&p.path)).count();
     let (registered_n, proposals_n) = (counted(&registered), counted(&proposals));
     state.places = [registered_places, found_places];
+    // Those only on the person's other computers, after their own.
+    let (elsewhere, late) = state.elsewhere.shown(&q, state.show_hidden);
+    let registered_n = registered_n + elsewhere.iter().filter(|r| !r.row.hidden).count();
 
     let title = section_title(ui, tr("Your projects"), (registered_n > 0).then_some(registered_n), None);
     let updatable = state.batch_updatable(&registered);
     let mut right = title.right();
-    if state.batch_running.is_some() || !updatable.is_empty() {
+    if state.batch_running.is_some() || !updatable.is_empty() || state.updates_wait(None) {
         let w = update_all_button(ui, state, title, right, &updatable);
         right -= w + 8.0;
     }
@@ -364,21 +395,22 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         hidden_filter(ui, state, title, right, hidden_n);
     }
     ui.add_space(6.0);
-    if registered.is_empty() {
+    if registered.is_empty() && elsewhere.is_empty() {
         // Not known yet: the first look ever (nothing kept from a run before). Kept from one, what it found shows, and the
         // scan refreshes it in place (batch 1230: the window opens on the page as it is).
-        if not_known_yet(state.scanning(), &state.scan) {
+        if not_known_yet(state.scanning(), &state.scan) || state.elsewhere.looking() {
             skeletons(ui, 3);
         } else if !q.is_empty() {
             quiet_empty(ui, cx, tr("No project matches"), tr("Try another name, or clear the search."));
-        } else if state.scan.projects.iter().any(|p| p.registered) {
+        } else if state.scan.projects.iter().any(|p| p.registered) || state.elsewhere.counts().1 > 0 {
             quiet_empty(ui, cx, tr("Your projects are hidden"), tr("Hidden, above the cards, shows them again."));
         } else {
             empty(ui, cx, state);
         }
     } else {
-        grid(ui, cx, state, &registered);
+        grid(ui, cx, state, &registered, &elsewhere);
     }
+    let top = ui.cursor().top();
     if !proposals.is_empty() {
         ui.add_space(32.0);
         section_title(ui, tr("Found on this computer"), Some(proposals_n), Some(tr("Add one to manage its avatars and packages here.")));
@@ -389,14 +421,20 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     // visible). Last in the gallery, so a row arriving later never moves the cards or rows above it (verification's major 6).
     super::unity6_card::job_rows(ui, state);
     super::unity6_card::copy_rows(ui, state);
+    // What comes after the cards is being looked at: cards that arrive now go under it (`elsewhere`).
+    let after = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+    state.found_in_view = after.height() > 1.0 && ui.is_rect_visible(after);
+    let (cols, w) = layout::columns(ui.available_width(), CARD_MIN, GAP);
+    super::elsewhere::late(ui, cx, state, &late, cols, vec2(w, (w * 0.5625).round() + CARD_BODY), elsewhere.len());
 }
 
-fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, projects: &[&Project]) {
+/// The person's projects, then those only on their other computers.
+fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, projects: &[&Project], elsewhere: &[std::sync::Arc<super::elsewhere::Remote>]) {
     let ctx = ui.ctx().clone();
     let w = ui.available_width();
     let (cols, card_w) = layout::columns(w, CARD_MIN, GAP);
     let card_h = (card_w * 0.5625).round() + CARD_BODY;
-    let rows = projects.len().div_ceil(cols);
+    let rows = (projects.len() + elsewhere.len()).div_ceil(cols);
     let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (card_h + GAP) - GAP), Sense::hover());
     let mut opened = None;
     let mut picked = None;
@@ -442,6 +480,7 @@ fn grid(ui: &mut Ui, cx: &mut Cx, state: &mut State, projects: &[&Project]) {
             picked = Some((p.clone(), act, r));
         }
     }
+    super::elsewhere::cards(ui, cx, state, elsewhere, area, cols, vec2(card_w, card_h), projects.len(), 0);
     if let Some(path) = opened {
         state.open(&ctx, path);
     }
@@ -491,6 +530,7 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect, 
         m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
         pt.add(egui::Shape::mesh(m));
     }
+    super::elsewhere::mark(&pt, ui, cx, state, &p.path, cover);
     let (tint, glyph) = art::kind_look(p);
     badge(&pt, ui, pos2(cover.left() + 12.0, cover.top() + 12.0), Some(glyph), p.kind.label(), theme::black(0.6), tint, false);
     if p.missing {
@@ -571,7 +611,7 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect, 
 /// A card's entrance: up and in, 35 ms apart, the first time the window shows it (a card that appears later, a project
 /// just added, comes in as it appears). Coming back to the page, the cards and their pictures are there already: they
 /// never leave and come in again.
-fn entrance(ctx: &egui::Context, cx: &Cx, id: Id, i: usize) -> f32 {
+pub(super) fn entrance(ctx: &egui::Context, cx: &Cx, id: Id, i: usize) -> f32 {
     let delay = 0.05 + i.min(12) as f64 * 0.035;
     let elapsed = anim::time(ctx) - cx.entered;
     let key = id.with("enter");
@@ -587,9 +627,16 @@ fn entrance(ctx: &egui::Context, cx: &Cx, id: Id, i: usize) -> f32 {
 /// A small label on a picture, its left (or with `right` its right) edge at `at`.
 #[allow(clippy::too_many_arguments)]
 fn badge(p: &egui::Painter, ui: &Ui, at: egui::Pos2, glyph: Option<&str>, label: &str, bg: Color32, fg: Color32, right: bool) {
+    badge_within(p, ui, at, glyph, label, bg, fg, right, f32::INFINITY);
+}
+
+/// [`badge`], its words cut to keep it no wider than `most`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn badge_within(p: &egui::Painter, ui: &Ui, at: egui::Pos2, glyph: Option<&str>, label: &str, bg: Color32, fg: Color32, right: bool, most: f32) {
     let t = Txt::new(label, 10.5).weight(weight::SEMIBOLD).tracking(0.02).color(theme::fg());
-    let tw = widgets::text_size(ui, &t).x;
-    let w = tw + 20.0 + if glyph.is_some() { 16.0 } else { 0.0 };
+    let around = 20.0 + if glyph.is_some() { 16.0 } else { 0.0 };
+    let tw = widgets::text_size(ui, &t).x.min(most - around);
+    let w = tw + around;
     let rect = Rect::from_min_size(if right { pos2(at.x - w, at.y) } else { at }, vec2(w, 22.0));
     p.rect_filled(rect, theme::radius(11.0), bg);
     let mut x = rect.left() + 10.0;
@@ -597,7 +644,12 @@ fn badge(p: &egui::Painter, ui: &Ui, at: egui::Pos2, glyph: Option<&str>, label:
         widgets::icon(p, pos2(x + 6.0, rect.center().y), g, 12.0, fg);
         x += 16.0;
     }
-    widgets::text(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &t);
+    if most.is_finite() {
+        // (half a point more: what fits exactly is not cut)
+        widgets::text_truncated(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &t, tw + 0.5);
+    } else {
+        widgets::text(p, pos2(x, rect.center().y), Align2::LEFT_CENTER, &t);
+    }
 }
 
 /// Grey cards that shimmer while the first projects are found.
@@ -852,11 +904,12 @@ pub fn capture_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     state.poll(&ctx, cx);
     state.anchors.insert("capture-card".into(), rect);
     let on_avatar = cx.snap.n4n0.manifest && cx.snap.n4n0.prop_sync.is_some();
-    let waiting = state.flow.as_ref().is_some_and(|f| f.request.is_some() && f.result.is_none());
+    let other_server = state.flow.as_ref().is_some_and(|f| f.other_server().is_some());
+    let waiting = other_server || state.flow.as_ref().is_some_and(|f| f.request.is_some() && f.result.is_none());
     let (value, tone, trailing) = if state.running() {
         (tr("Setting up…"), Tone::Info, None)
     } else if waiting && !on_avatar {
-        (tr("Confirm in Unity"), Tone::Warn, Some(art::glyph::ARROW_RIGHT))
+        (if other_server { tr("One step left") } else { tr("Confirm in Unity") }, Tone::Warn, Some(art::glyph::ARROW_RIGHT))
     } else if on_avatar {
         (tr("On your avatar"), Tone::Ok, Some(icons::CHECK))
     } else {

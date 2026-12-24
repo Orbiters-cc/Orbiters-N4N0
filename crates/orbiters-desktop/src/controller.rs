@@ -441,11 +441,13 @@ mod window_rest;
 mod world_anchor;
 mod world_captures;
 mod world_feedback;
+mod world_map;
 pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;
 pub mod quick_clean;
 pub mod db_import;
+pub mod other_tools;
 pub mod notify_sounds;
 pub mod vrchat_link;
 pub mod cleanable;
@@ -726,6 +728,7 @@ impl Controller {
         self.start_perf();
         self.start_calls();
         self.start_social_messages();
+        self.start_other_tools();
         self.start_avatar_gun();
         self.start_devices();
         // Every end of a VRChat session told to the diagnostics, whatever the switches say (sync 1130 S).
@@ -1013,6 +1016,7 @@ impl Controller {
         }
         *self.reconstruction.locked() = None;
         self.flush_settings();
+        self.other_tools_end();
     }
 
 }

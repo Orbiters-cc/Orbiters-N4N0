@@ -32,7 +32,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
-    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data",
+    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "device_projects", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data",
         // Batch 1215's camera Links (one picture of VRChat's camera, read; the scanner's choice of sender moved here from `qr`
         // in batch 1214), run by the controller.
         "camera_links",
@@ -59,6 +59,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "vr_log",
         // Batch 1214: what an eye's picture covers (pure), read by the hand player as well as the overlay.
         "eye_mirror",
+        // Batch 1235: how a closing menu's effects look (its shader and small pictures), shown by the window's settings and drawn by the overlay.
+        "closing_look",
         // Batch 1235: a problem reported from the menus (its words, picture and sending), held by the overlay.
         "problem_report",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).

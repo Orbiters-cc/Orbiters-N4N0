@@ -9,6 +9,7 @@ pub mod quit_all;
 pub mod video_cacher;
 pub mod quick_clean;
 pub mod db_import;
+pub mod other_tools;
 pub mod footprint;
 pub mod move_pictures;
 pub mod vrchat_link;

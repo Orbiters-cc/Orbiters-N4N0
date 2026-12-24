@@ -179,4 +179,24 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+
+    // Batch 1236: what waits for what, what was not done, N4N0's way through Unity.
+    for name in [
+        "projects-mixer-waits",
+        "projects-updates-wait",
+        "projects-update-all-waits",
+        "projects-updates-undone",
+        "projects-setup-other-server",
+        "projects-setup-other-server-again",
+        "projects-setup-other-server-open",
+        "projects-setup-other-project",
+        "projects-setup-close-yourself",
+        "projects-setup-long-wait",
+        "projects-setup-stopped",
+        "projects-n4n0-continue",
+    ] {
+        let mut snapshot = base.clone();
+        snapshot.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };
+        scenarios.push(Scenario { name, page: Page::Projects, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
 }

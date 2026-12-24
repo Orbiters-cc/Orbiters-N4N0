@@ -112,6 +112,7 @@ pub struct AccountLink {
     /// `dial` items acted on (source → the server's change counter of the version acted on: a new request is a new version).
     dials_done: HashMap<String, u64>,
     pub history: orbiters_records::Exchange,
+    pub projects: orbiters_project_sync::Exchange,
     /// The other devices' picture and video indexes.
     pictures: Option<crate::device_pictures::Pictures>,
     wake: Wake,
@@ -127,6 +128,7 @@ pub struct AccountLink {
 impl Drop for AccountLink {
     /// The pictures first (their threads use the link): stopped and joined before the endpoint closes.
     fn drop(&mut self) {
+        self.projects.stop();
         self.history.stop();
         self.pictures = None;
     }
@@ -164,7 +166,8 @@ impl AccountLink {
         // Stream P's kinds are answered from the pictures' holder once they run ("not ready" until then), beside the others'.
         let show_history = wake.clone();
         let history = orbiters_records::Exchange::with_wake(Arc::new(move || show_history(ToActor::Show)));
-        let handlers = history.handlers(served.1.handlers(handlers));
+        let projects = orbiters_project_sync::Exchange::default();
+        let handlers = projects.handlers(history.handlers(served.1.handlers(handlers)));
         let running = match Background::start(config, roster.clone(), mailbox, served.clone(), Arc::new(SystemCost), handlers) {
             Ok(running) => running,
             Err(orbiters_link::LinkError::Start(_)) => {
@@ -195,9 +198,23 @@ impl AccountLink {
         let mut link = AccountLink {
             #[cfg(target_os = "macos")]
             local_denied,
-            running, history, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
+            running, history, projects, served, id, roster, records, epoch: None, dials_done: HashMap::new(), pictures: None, wake, data, mirror_sent: None, relays_off };
         link.turn(engine, 0);
         Some(link)
+    }
+
+    pub fn projects_turn(&self, engine: &Engine, on: bool, verified: Option<Instant>, current: crate::device_pictures::Current, playing: crate::device_pictures::Current) {
+        if !on {
+            self.projects.stop();
+            return;
+        }
+        let wake = self.wake.clone();
+        self.projects.turn(&self.running, self.roster.approved(), verified.map(|at| at + SERVE_GRACE), || {
+            crate::device_projects::host(
+                self.data.join("link").join(self.id.to_string()).join("projects"),
+                orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, playing, Arc::new(move || wake(ToActor::Show)),
+            )
+        });
     }
 
     pub fn history_state(&self, device: &DeviceId) -> Option<orbiters_records::HistoryState> {

@@ -236,7 +236,7 @@ async fn two_outbound_only_devices_are_told_it_is_not_possible() {
 #[test]
 fn only_reads_are_asked_again() {
     for k in orbiters_link::KINDS {
-        let read = matches!(k.name, "ping" | "hello" | "dial" | "pictures.index" | "pictures.prepare" | "history.changes");
+        let read = matches!(k.name, "ping" | "hello" | "dial" | "pictures.index" | "pictures.prepare" | "history.changes" | "projects.read");
         assert_eq!(k.idempotent, read, "{}", k.name);
     }
 }

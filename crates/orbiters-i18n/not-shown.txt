@@ -22,6 +22,11 @@ crates/orbiters-devices-peer
 crates/orbiters-core/src/keystore.rs
 # Recording how the player moves in VRChat, for measuring (batch 1130 M); its one log line is marked.
 crates/orbiters-desktop/src/overlay/world_motion.rs
+# The simulated worlds the live map is tested in: their names, in tables a developer prints.
+crates/orbiters-desktop/src/controller/around/tests.rs
+crates/orbiters-world-map/src/sim.rs
+# The live map's explorer: its log for the developer. The camera's flights over recordings: tests only.
+crates/orbiters-world-map/src/explore.rs
 # The test of Quit over the built programs (batch 1129 A).
 crates/orbiters-desktop/src/quit_tests.rs
 # What AI clients read, not people.
@@ -197,5 +202,17 @@ crates/orbiters-desktop/src/overlay/worlds/live_timings.rs
 crates/orbiters-desktop/src/lists_bench.rs
 # The hand player's place bench (batch 1230, ignored test): simulated sightings, case names and numbers in the console.
 crates/orbiters-desktop/src/overlay/orbit/vr/hand_place_bench.rs
+# The projects of the person's other computers (batch 1235): the page's made-up scenes for the screenshots.
+crates/orbiters-desktop/src/pages/projects/elsewhere/fixtures.rs
+# The project service (batch 1235): folder and file names on disk and hash contexts; the page words every reason itself (pages/projects/elsewhere/words.rs).
+crates/orbiters-project-sync
+# Batch 1235: tests of what is written into other tools' databases.
+crates/orbiters-core/src/friend_journal_tests.rs
+crates/orbiters-core/src/other_tools/tests.rs
 # The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs
+# The Unity projects page's tests of what waits for what (batch 1236): made-up projects.
+crates/orbiters-desktop/src/pages/projects/waiting_tests.rs
+# The closing effects' renderer and small pictures (batch 1235): errors for the log and shader names; what is shown is said in `closing_look.rs`.
+crates/orbiters-desktop/src/closing_look/preview.rs
+crates/orbiters-desktop/src/closing_look/render.rs

@@ -10,6 +10,8 @@ cbuffer Params : register(b0) {
     float4 P_field;  // where the picture's corner lies in the whole menu, and the whole menu's size (units): several pictures go as one
     float4 P_time;   // seconds since it closed, how long it takes, 1 fire 2 dust 3 cells, grains across
     float4 P_color;  // the fire's or the lines' colour (gamma-encoded), a grain's size in units
+    float4 P_lean;   // which way the hand's movement bends the flames (units), and the most that what flies off lags
+    float4 P_moved[64]; // how far each place is that let go at a moment from the closing (first) to now (last): `moves.rs`
 };
 Texture2D<float4> picture : register(t0);
 
@@ -130,8 +132,10 @@ float4 fire(float2 p, float2 px) {
     heat *= own.a;
     // Flames stand on the edge and reach up over what is not burnt yet (and over the menu's top), torn as they rise.
     float sway = (noise(float2(p.x / 30.0, p.y / 44.0 + t * 5.0), 21) - 0.5) * 40.0;
-    float x = p.x + sway * saturate(left / 40.0);
+    // The hand's movement bends them back, more the higher they are; moved up they are pressed down, moved down they stretch.
+    float x = p.x + sway * saturate(left / 40.0) - P_lean.x * saturate(left / 55.0);
     float tall = 9.0 + 74.0 * pow(noise(float2(x / 21.0, t * 4.2), 22), 1.6);
+    tall = min(tall * clamp(1.0 - P_lean.y / 70.0, 0.45, 1.6), 84.0);
     float up = max(left, 0.0) / tall;
     if (up < 1.0 && left > -3.0) {
         float foot = picture_at(px + float2(x - p.x, max(left, 0.0) * 1.05 + 2.0) * P_place.z).a;
@@ -253,6 +257,17 @@ float before_edge(float2 px) {
     return smoothstep(1.0, 14.0, d);
 }
 
+// How far what let go of the picture's `middle` (pixels) at `then` lags now, in units: the menu went on with the hand, and it did not quite.
+float2 lags(float2 middle, float then) {
+    float k = saturate(then / max(P_time.x, 0.0001)) * 31.0;
+    uint i = min((uint)k, 30u);
+    float3 q = float3((middle + P_place.xy - P_size.xy * 0.5) / P_place.z, 1.0);
+    float3 right = lerp(P_moved[i * 2].xyz, P_moved[i * 2 + 2].xyz, k - (float)i);
+    float3 down = lerp(P_moved[i * 2 + 1].xyz, P_moved[i * 2 + 3].xyz, k - (float)i);
+    float2 d = float2(dot(right, q), dot(down, q));
+    return d / sqrt(1.0 + dot(d, d) / (P_lean.z * P_lean.z));
+}
+
 // All that still flies fades out before the end, so that nothing is there one moment and gone the next.
 float before_end() { return 1.0 - smoothstep(0.80, 0.985, P_time.x / P_time.y); }
 
@@ -280,7 +295,7 @@ Grain vs_grain(uint v : SV_VertexID, uint n : SV_InstanceID) {
         float2 fine = float2(noise(p / 13.0 + t * 2.0, 55), noise(p / 13.0 + 5.0 - t * 2.0, 56)) - 0.5;
         float speed = 150.0 + 560.0 * share * share + 300.0 * own.y * own.y * own.y;
         float2 wind = float2(1.0, -0.30) * speed + float2(0.0, 620.0 * rise) + fine * 190.0 + (own.zw - 0.5) * 80.0;
-        float2 px = middle + wind * gone * P_place.z;
+        float2 px = middle + (wind * gone + lags(middle, t - age)) * P_place.z;
         // Smaller as it goes, no two alike, a few of them flakes.
         float flake = 1.0 + 0.9 * step(0.94, more.x);
         float size = P_color.w * 0.56 * lerp(1.0, (0.50 + 0.38 * more.y) * flake, smoothstep(0.0, 0.35, k)) * (1.0 - 0.45 * smoothstep(0.55, 1.0, k));
@@ -310,8 +325,9 @@ Grain vs_grain(uint v : SV_VertexID, uint n : SV_InstanceID) {
     float k = age / life;
     float phase = own.w * 6.283;
     float2 up = float2((more.x - 0.5) * 110.0 + 34.0 * sin(phase + age * 17.0), -(70.0 + 260.0 * more.y));
-    float2 px = middle + up * age * P_place.z;
-    float2 way = normalize(up + float2(34.0 * cos(phase + age * 17.0), 0.0));
+    float2 lag = lags(middle, t - age);
+    float2 px = middle + (up * age + lag) * P_place.z;
+    float2 way = normalize(up + float2(34.0 * cos(phase + age * 17.0), 0.0) + 1.6 * lag / max(age, 0.03));
     float size = (0.85 + 1.25 * more.z * more.z) * (1.0 - 0.55 * k);
     float2 along = way * corner.y * size * 1.9 + float2(-way.y, way.x) * corner.x * size;
     float flicker = 0.65 + 0.35 * sin(phase * 3.0 + t * 58.0);

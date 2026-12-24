@@ -84,10 +84,10 @@ fn two_seconds_of_shaking_line_the_spaces_up_from_nothing() {
         let (a, b) = shaken(Play { hz, late, lost: if seed % 3 == 0 { 0.12 } else { 0.0 }, ..Default::default() }, 0, &mut dice);
         let (together, about) = alike(&a, &b, 90).unwrap();
         assert!(together > 0.85, "{together}");
-        let (found, _, shook) = fit_late(&a, &b, about, None).unwrap();
+        let shook = fit(&[Shake::new(&a, &b, about)], None, None).unwrap();
         let off = off(&truth().0, &shook.space);
-        println!("{seed} at {hz}: late {late:.4} found {found:.4}, off {:.1} mm, room {:.1}, within {:.1}", off * 1e3, shook.room * 1e3, shook.within * 1e3);
-        assert!((found - late).abs() < 0.003);
+        println!("{seed} at {hz}: late {late:.4} found {:.4}, off {:.1} mm, room {:.1}, halves {:.1}", shook.late, off * 1e3, shook.room * 1e3, shook.halves.unwrap() * 1e3);
+        assert!((shook.late - late).abs() < 0.003);
         assert!(off < 0.02 && off < 3.0 * shook.room, "it says how far off it may be");
         worst = worst.max(off);
     }
@@ -99,15 +99,14 @@ fn every_tracker_more_makes_it_better() {
     let mut sums = [0.0; 3];
     for seed in 1..=8u64 {
         let mut dice = dice(seed + 40);
-        let shakes: Vec<Vec<Pair>> = (0..3)
+        let shakes: Vec<Shake> = (0..3)
             .map(|i| {
                 let (a, b) = shaken(Play { at: [[0.1, 1.2, -0.4], [-0.3, 0.8, 0.2], [0.4, 1.4, 0.3]][i as usize], ..Default::default() }, i, &mut dice);
-                fit_late(&a, &b, alike(&a, &b, 90).unwrap().1, None).unwrap().1
+                Shake::new(&a, &b, alike(&a, &b, 90).unwrap().1)
             })
             .collect();
         for n in 1..=3 {
-            let groups: Vec<&[Pair]> = shakes[..n].iter().map(Vec::as_slice).collect();
-            let shook = fit(&groups, None).unwrap();
+            let shook = fit(&shakes[..n], None, None).unwrap();
             sums[n - 1] += off(&truth().0, &shook.space) / 8.0;
             assert_eq!(shook.mounts.len(), n);
         }
@@ -126,12 +125,13 @@ fn after_a_jump_one_second_mends_what_is_left() {
         let was = left.then(&truth);
         let (a, b) = shaken(Play { seconds: 1.4, ..Default::default() }, 1, &mut dice);
         let prior = Prior { space: was, yaw: 0.07, place: 0.08 };
-        let (_, pairs, shook) = fit_late(&a, &b, alike(&a, &b, 90).unwrap().1, Some(&prior)).unwrap();
+        let shake = [Shake::new(&a, &b, alike(&a, &b, 90).unwrap().1)];
+        let shook = fit(&shake, Some(&prior), None).unwrap();
         let (before, after) = (off(&truth, &was), off(&truth, &shook.space));
         println!("{seed}: {:.1} to {:.1} mm, room {:.1}", before * 1e3, after * 1e3, shook.room * 1e3);
         assert!(after < 0.02 && after < before * 0.6);
-        assert!(better(&[&pairs], &was, &shook.space).unwrap().0, "{:?}", better(&[&pairs], &was, &shook.space));
-        assert!(!better(&[&pairs], &truth, &shook.space).unwrap().0, "nothing is taken for a line-up that was right");
+        assert!(better(&shake, &was, &shook).unwrap());
+        assert!(!better(&shake, &truth, &shook).unwrap(), "nothing is taken for a line-up that was right");
     }
 }
 
@@ -139,19 +139,20 @@ fn after_a_jump_one_second_mends_what_is_left() {
 fn a_shake_about_one_axis_or_none_says_how_little_it_says() {
     let mut dice = dice(77);
     let (space, _) = truth();
-    let play = |turns: f64, moves: f64, dice: &mut Dice| -> Vec<Pair> {
-        (0..150)
+    let play = |turns: f64, moves: f64, dice: &mut Dice| -> Shake {
+        let (a, b): (Vec<Seen>, Vec<Seen>) = (0..150)
             .map(|i| {
                 let t = f64::from(i) / 72.0;
                 let hand = Rigid { q: exp([0.0, turns * (18.0 * t).sin(), 0.0]), t: [0.0, 1.2 + moves * (18.0 * t).sin(), 0.0] };
                 let mut n = || dice.bell() * 0.001;
                 let b = space.inverse().then(&hand).then(&sits(0).inverse());
-                Pair { at: t, a: Rigid { t: hand.t.map(|x| x + n()), ..hand }, b: Rigid { t: b.t.map(|x| x + n()), ..b } }
+                (Seen { at: t, pose: Rigid { t: hand.t.map(|x| x + n()), ..hand } }, Seen { at: t, pose: Rigid { t: b.t.map(|x| x + n()), ..b } })
             })
-            .collect()
+            .unzip();
+        Shake::new(&a, &b, 0.0)
     };
     for (turns, moves) in [(0.0, 0.0), (0.0, 0.07)] {
-        let room = fit(&[&play(turns, moves, &mut dice)], None).map_or(f64::INFINITY, |s| s.room);
+        let room = fit(&[play(turns, moves, &mut dice)], None, None).map_or(f64::INFINITY, |s| s.room);
         assert!(room > 0.05, "{turns} {moves}: {room}");
     }
 }
@@ -164,6 +165,7 @@ fn a_tracker_loose_in_the_hand_shows() {
         s.pose = s.pose.then(&Rigid { q: exp([0.12 * (9.0 * s.at).sin(), 0.0, 0.1 * (13.0 * s.at).cos()]), t: [0.03 * (11.0 * s.at).sin(), 0.02 * (7.0 * s.at).cos(), 0.0] });
     }
     let Some((_, late)) = alike(&a, &b, 90) else { return };
-    let within = fit_late(&a, &b, late, None).map_or(f64::INFINITY, |s| s.2.within);
-    assert!(within > 0.015, "{within}");
+    let noise = fit(&[Shake::new(&a, &b, late)], None, None).map(|s| s.noise[0]);
+    println!("{noise:?}");
+    assert!(noise.is_none_or(|n| n.place > 0.01 || n.turn > 0.08), "{noise:?}");
 }

@@ -15,6 +15,8 @@ use super::hand_anchor::Anchor;
 use super::hand_place::{self, Places, Settle};
 use super::hand_controls::{Bar, Control, Shows};
 use super::hand_eyes::{Aim, Eyes};
+use super::hand_search::{Ask, Playing, Search};
+use super::hand_stretch::Stretch;
 use crate::hand_player::screen_watch::{self, NO_WORLD_VIDEO};
 use crate::hand_player::said::Said;
 use crate::hand_player::{slider_of_volume, volume_of_slider, Session};
@@ -64,6 +66,8 @@ pub(super) const SIGHTING_HOLDS: Duration = Duration::from_millis(1500);
 pub(super) const FOLLOW: f32 = 0.35;
 /// How often the log says how far a sighting is from where the video shows (the measure of following it).
 const GAP_LOGGED_EVERY: Duration = Duration::from_millis(500);
+/// Asked for its place again and not seen for this long: it comes back where it was.
+const SEARCH_ENDS: Duration = Duration::from_millis(1500);
 /// The card that says the world shares no picture, last seen this recently: the message shows.
 const NO_WORLD_HOLDS: Duration = Duration::from_secs(3);
 /// Under Orbiters' menus (10 to 16), floating parts (12) and lasers (30): a screen in the room never covers a menu opened
@@ -190,8 +194,11 @@ pub(super) struct HandScreen {
     no_world_seen: Option<Instant>,
     /// The message shown for it: in which words (language, whether the world's player played something), and its picture.
     message: Option<((String, bool), Vec<u8>)>,
-    /// YouTube was pressed on the controls: the standalone menu opens on N4N0's YouTube page at the next turn.
-    youtube_asked: bool,
+    /// A video is looked for in the player's own frame (its YouTube button), and what the VR sandbox's inlet asks of it.
+    search: Option<Search>,
+    /// How wide our picture is over the avatar's card, stretched by its sides.
+    stretch: Stretch,
+    search_asked: Option<String>,
     gap_logged: Option<Instant>,
     /// Since when, and after which change (a world's, an avatar's), the screen's place is searched again; taken when it
     /// shows again.
@@ -220,6 +227,8 @@ pub(super) struct HandScreen {
     still_shown: bool,
     /// The quality picker's sizes are up on the controls in place of their buttons.
     quality_open: bool,
+    /// Its place is looked for again because the person asked: since when, and where it was.
+    searching: Option<(Instant, Rest)>,
     /// Video id we already attached to (or just closed) from `snap.n4n0.hand`, so closing never immediately re-opens on a stale snapshot.
     attached_video: Option<String>,
 }
@@ -241,6 +250,7 @@ fn named(words: &str) -> Option<Option<Control>> {
         "volume" => Control::Volume(share(w.next())?),
         "close" => Control::Close,
         "youtube" => Control::YouTube,
+        "reposition" => Control::Reposition,
         _ => return None,
     }))
 }
@@ -264,7 +274,9 @@ impl HandScreen {
             stand_in: StandIn::default(),
             no_world_seen: None,
             message: None,
-            youtube_asked: false,
+            search: None,
+            stretch: Stretch::load(),
+            search_asked: None,
             gap_logged: None,
             searched_since: None,
             places: Places::default(),
@@ -282,11 +294,16 @@ impl HandScreen {
             attached_video: None,
             still_shown: false,
             quality_open: false,
+            searching: None,
         }
     }
 
     /// The VR sandbox's inlet: `hand <control>` (see [`named`]); whether it was understood.
     pub(super) fn sandbox_ask(&mut self, words: &str) -> bool {
+        if let Some(asked) = words.strip_prefix("search ").filter(|_| self.search.is_some()) {
+            self.search_asked = Some(asked.to_string());
+            return true;
+        }
         let Some(control) = named(words) else { return false };
         self.bar.show_now();
         self.asked = control;
@@ -361,6 +378,8 @@ impl HandScreen {
             backend.n4n0(N4n0Command::Player { order: PlayerOrder::Close });
         }
         self.forget_place();
+        self.stretch.closed();
+        self.end_search(overlay);
         self.hide(overlay);
         self.bar.forget(overlay);
     }
@@ -374,12 +393,16 @@ impl HandScreen {
         self.placed = None;
         self.no_world_seen = None;
         self.settle = Settle::default();
+        self.searching = None;
         self.places.flush(Instant::now(), true);
     }
 
-    /// YouTube was pressed on the controls since the last call.
-    pub(super) fn take_youtube(&mut self) -> bool {
-        std::mem::take(&mut self.youtube_asked)
+    /// The search is put away.
+    fn end_search(&mut self, overlay: &vr::Overlay) {
+        self.search_asked = None;
+        if let Some(search) = self.search.take() {
+            search.destroy(overlay);
+        }
     }
 
     fn hide(&mut self, overlay: &vr::Overlay) {
@@ -388,6 +411,9 @@ impl HandScreen {
         }
         self.visible = false;
         self.bar.hide(overlay);
+        if let Some(search) = self.search.as_mut() {
+            search.hide(overlay);
+        }
     }
 
     pub(super) fn destroy(&self, overlay: &vr::Overlay) {
@@ -395,6 +421,9 @@ impl HandScreen {
             let _ = overlay.destroy(h);
         }
         self.bar.destroy(overlay);
+        if let Some(search) = &self.search {
+            search.destroy(overlay);
+        }
     }
 
     /// Never reuse a previous avatar's screen or a room pose across a world change.
@@ -496,6 +525,8 @@ impl HandScreen {
             session.set_shown(view.clear());
             session.state().ended
         });
+        // The video that ends while the next one is looked for leaves its last picture: the search stays.
+        let ended = ended && self.search.is_none();
         let picture = view.picture(ended, self.session.is_some());
         if picture == Picture::Close {
             self.close(cx.overlay, cx.backend);
@@ -516,6 +547,12 @@ impl HandScreen {
         }
         let hand = cx.snap.n4n0.hand.clone();
         let requested = hand.as_ref().map_or(0, |h| h.size);
+        if self.mine && hand.is_some() && cx.snap.n4n0.avatar_read && cx.snap.n4n0.player {
+            if let Some(size) = self.stretch.card(requested) {
+                crate::overlay::vr_log::line(&format!("hand player: opened at the width kept, on a card of size {size}")); // i18n: not shown (a log's line)
+                cx.backend.n4n0(N4n0Command::Player { order: PlayerOrder::Size { size } });
+            }
+        }
         let card = if self.mine { hand.as_ref().map(|h| h.tag.map_or(screen_watch::LOCAL_VIDEO, u16::from)) } else { Some(NO_WORLD_VIDEO) };
         let reading = card.and_then(|k| eyes.sighting(k)).filter(|s| self.seen.is_none_or(|t| t < s.at) && s.at.elapsed() < Duration::from_millis(250));
         let widths = orbiters_contracts::n4n0::player::WIDTHS;
@@ -524,14 +561,12 @@ impl HandScreen {
         }
         let mut size = self.applied.unwrap_or(0);
         let mut width = widths.get(size as usize).copied().unwrap_or(0.6);
-        let mut height = width / crate::hand_player::quad5::card::ASPECT;
         if self.handle.is_none() {
             let Ok(h) = crate::overlay::slots::create(cx.overlay, &format!("{key}.hand-player"), "Orbiters hand player") else { return [None, None] }; // i18n: not shown (a name for SteamVR)
             let _ = cx.overlay.set_sort_order(h, SORT_ORDER);
             self.handle = Some(h);
         }
         let Some(handle) = self.handle else { return [None, None] };
-        let _ = cx.overlay.set_width_in_meters(handle, width);
         let mut poses = [vr::Pose::default(); vr::MAX_DEVICES];
         cx.steamvr.predicted_poses(vr::Universe::Standing, cx.prediction.clamp(0.0, 0.025), &mut poses);
         let devices = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < vr::MAX_DEVICES && poses[d as usize].pose_is_valid));
@@ -566,7 +601,18 @@ impl HandScreen {
         self.anchor.update(at, carried_by, holder == Some(3), size, transfer, self.shown);
         // No place yet (an avatar's or a world's change, a new video): the one kept for this avatar's hand shows at once,
         // and the eye's search only confirms it ([`hand_place`]).
-        if self.mine && self.anchor.rest.is_none() {
+        if let Some((since, was)) = self.searching {
+            if let Some(found) = self.anchor.rest {
+                self.searching = None;
+                let by = if was.same_kind(&found) { screen_watch::apart(was.local(), found.local()) } else { Default::default() };
+                crate::overlay::vr_log::line(&format!("hand player: found again {} ms after it was asked, {:.1} cm {:.1} deg from where it was", since.elapsed().as_millis(), by.0 * 100.0, by.1)); // i18n: not shown (diagnostics)
+            } else if since.elapsed() >= SEARCH_ENDS {
+                self.searching = None;
+                self.anchor.seed(now, was);
+                crate::overlay::vr_log::line("hand player: not seen again after it was asked: back where it was"); // i18n: not shown (diagnostics)
+            }
+        }
+        if self.mine && self.anchor.rest.is_none() && self.searching.is_none() {
             if let Some(h) = carried_by.filter(|h| hands[*h].is_some()) {
                 if let Some((member, key)) = self.place_key(cx.snap, cx.steamvr, h, requested, devices[h]) {
                     if let Some(local) = self.places.find(&member, &key, cx.snap.vrchat_eye_height) {
@@ -575,12 +621,10 @@ impl HandScreen {
                             self.applied = Some(requested);
                             size = requested;
                             width = widths.get(size as usize).copied().unwrap_or(0.6);
-                            height = width / crate::hand_player::quad5::card::ASPECT;
-                            let _ = cx.overlay.set_width_in_meters(handle, width);
                             self.anchor.update(now, carried_by, false, size, hands, self.shown);
                         }
                         self.anchor.seed(now, Rest::Hand(h, local));
-                        self.settle.seeded(Rest::Hand(h, local));
+                        self.settle.seeded();
                         self.kept_shown = true;
                         crate::overlay::vr_log::line(&format!("hand player: its kept place on the {} hand shown at once (size {size})", if h == 0 { "left" } else { "right" })); // i18n: not shown (a log's line)
                     }
@@ -629,7 +673,19 @@ impl HandScreen {
                 }
             }
             let counted = self.anchor.seen_at();
+            let before = self.anchor.placement();
             self.anchor.correct_from(now, sighting.at, seen, still, sighting.confirmed, sighting.mirror);
+            let insisted = self.anchor.insist(now, sighting.at, seen, sighting.doubts[carried_by.unwrap_or(2)]);
+            // It goes there softly, whatever moved it; a screen that moves by itself is followed as it is seen.
+            if let Some((before, after)) = before.zip(self.anchor.placement()).filter(|(a, b)| a != b && a.same_kind(b)) {
+                if !self.anchor.friend && !self.anchor.follows() {
+                    self.settle.corrected(&before, &after);
+                }
+                let (d, deg) = screen_watch::apart(before.local(), after.local());
+                if d > 0.003 || deg > 1.0 {
+                    crate::overlay::vr_log::line(&format!("hand player: moved {:.1} cm {deg:.1} deg to where it is seen ({})", d * 100.0, if insisted { "seen there again and again" } else { "one still look" })); // i18n: not shown (diagnostics)
+                }
+            }
             // A sighting that counted and agrees with the place on the hand: that place is kept for this avatar's hand.
             if self.mine && self.anchor.seen_at() != counted {
                 if let (Some(h), Some(rest)) = (carried_by, self.anchor.rest) {
@@ -645,11 +701,25 @@ impl HandScreen {
             }
         }
         self.places.flush(now, false);
-        let (place, kept_alpha) = self.settle.draw(now, self.anchor.placement(), agree_now);
+        let place = self.settle.draw(now, self.anchor.placement(), agree_now);
         let real = self.target_at(place, draw);
+        // The picture over the card, as wide as the two hands made it. From here on `wide` and `tall` are the picture's, `width` the card's.
+        let held = self.stretch.held();
+        if self.mine && !menus_up {
+            let card_now = self.target_at(place, hands);
+            if let Some(size) = self.stretch.turn(grips, hands, carried_by, card_now.as_ref(), width, size) {
+                cx.backend.n4n0(N4n0Command::Player { order: PlayerOrder::Size { size } });
+            }
+        }
+        if self.stretch.held() && !held {
+            crate::overlay::vr_log::line("hand player: the other hand stretches it"); // i18n: not shown (a log's line)
+        }
+        let wide = if self.mine { self.stretch.width(width) } else { width };
+        let tall = wide / crate::hand_player::quad5::card::ASPECT;
+        let _ = cx.overlay.set_width_in_meters(handle, wide);
         let head = poses[0].pose_is_valid.then_some(poses[0].device_to_absolute);
-        let temporary = self.temporary(real, now, head, hands, grips, width, height, !menus_up && !cx.dashboard);
-        let alpha = if menus_up { 0.0 } else if temporary.is_some() { 1.0 } else { self.anchor.opacity(now) * kept_alpha };
+        let temporary = self.temporary(real, now, head, hands, grips, wide, tall, !menus_up && !cx.dashboard);
+        let alpha = if menus_up { 0.0 } else if temporary.is_some() { 1.0 } else { self.anchor.opacity(now) };
         if alpha != self.alpha && cx.overlay.set_alpha(handle, alpha).is_ok() {
             self.alpha = alpha;
         }
@@ -663,11 +733,12 @@ impl HandScreen {
         // controls and no prior for the tracking.
         self.placed = None;
         self.shown = target;
+        let over = target.map(|card| if self.mine { self.stretch.over(&card) } else { card });
         let mut positioned = false;
-        if let Some(pose) = target.or(temporary) {
+        if let Some(pose) = over.or(temporary) {
             if cx.overlay.set_transform_absolute(handle, &pose).is_ok() {
                 positioned = true;
-                self.placed = target;
+                self.placed = over;
             }
         }
         if crate::calcheck::on() {
@@ -710,7 +781,9 @@ impl HandScreen {
                     }
                 }
             }
-            if let Some(frame) = self.session.as_ref().and_then(|s| s.frame_after(self.frame)) {
+            // Under the search it is shown small, there; this one takes the newest again as the search is put away.
+            let covered = self.search.as_ref().is_some_and(|s| !s.ends && s.up());
+            if let Some(frame) = self.session.as_ref().filter(|_| !covered).and_then(|s| s.frame_after(self.frame)) {
                 if cx.snap.settings.n4n0.player_room_light && cx.snap.n4n0.player_light {
                     self.lighting.picture(now, &frame.rgba, frame.width as usize, frame.height as usize);
                 }
@@ -778,25 +851,62 @@ impl HandScreen {
             // The slider's place, not the gain (`volume_of_slider` squares it): 0.2 shows at a fifth of the way, not at 0.04.
             volume: self.session.as_ref().map_or(0.7, |s| slider_of_volume(s.volume())),
             muted: self.session.as_ref().is_some_and(Session::muted),
-            can_smaller: next_size(requested, -1).is_some(),
-            can_larger: next_size(requested, 1).is_some(),
+            can_smaller: self.can_step(requested, -1),
+            can_larger: self.can_step(requested, 1),
             no_world_picture: self.no_world_picture(),
             ..Default::default()
         };
         let shows = super::hand_controls::with_quality(shows, self.session.as_ref().filter(|_| self.mine), self.quality_open);
         let placed = self.placed.filter(|_| self.visible && !menus_up && !cx.dashboard && cx.in_game);
-        let (pressed, lasers) = self.bar.turn(cx, key, placed, width, height, shows, &poses, devices);
+        if self.search.as_ref().is_some_and(|s| s.ends) {
+            self.end_search(cx.overlay);
+        }
+        if self.search.is_some() {
+            self.bar.hide(cx.overlay);
+            return self.looked_for(cx, key, placed, wide, &poses, devices);
+        }
+        let (pressed, lasers) = self.bar.turn(cx, key, placed, wide, tall, shows, &poses, devices);
         if !self.bar.up() {
             self.quality_open = false;
         }
         if let Some(c) = pressed.or(self.asked.take()) {
             crate::overlay::vr_log::line(&format!("hand player: {c:?}")); // i18n: not shown (a log's line)
+            if c == Control::YouTube {
+                self.search = Some(Search::open(cx.snap));
+            }
             self.act(c, requested, cx.overlay, cx.backend);
             if !self.open {
                 // Close was pressed on the bar itself. There may be no next turn for this player.
                 cx.actions.player_hidden("hand player closed"); // i18n: not shown (diagnostics)
                 return [None, None];
             }
+        }
+        lasers
+    }
+
+    /// A turn of the search in the player's frame: what plays goes on small beside it, and what is chosen there plays here.
+    fn looked_for(&mut self, cx: &mut super::Cx<'_, '_>, key: &str, placed: Option<Matrix34>, width: f32, poses: &[vr::Pose; vr::MAX_DEVICES], devices: [Option<u32>; 2]) -> [Option<Laser>; 2] {
+        let Some(search) = self.search.as_mut() else { return [None, None] };
+        let session = self.session.as_ref().filter(|_| self.mine);
+        let frame = session.filter(|_| placed.is_some()).and_then(|s| s.frame_after(search.frame));
+        let playing = frame.as_ref().map(|f| Playing { rgba: &f.rgba, size: [f.width, f.height], serial: f.serial });
+        let (ask, lasers) = search.turn(cx, key, SORT_ORDER + 1, placed, width, playing, session.is_some(), poses, devices);
+        let ask = ask.or_else(|| self.search_asked.take().and_then(|words| search.sandbox_ask(&words, cx.snap, cx.backend)));
+        match ask {
+            Some(Ask::Close) => {
+                crate::overlay::vr_log::line("hand player: back from its search"); // i18n: not shown (a log's line)
+                search.ends = true;
+            }
+            Some(Ask::Play { id, title }) => {
+                crate::overlay::vr_log::line("hand player: a video chosen in its search"); // i18n: not shown (a log's line)
+                search.ends = true;
+                if !self.mine {
+                    self.forget_place();
+                    cx.backend.n4n0(N4n0Command::Player { order: PlayerOrder::Mode { mine: true } });
+                }
+                self.play(&id, &title);
+            }
+            None => {}
         }
         lasers
     }
@@ -823,6 +933,11 @@ impl HandScreen {
             crate::overlay::vr_log::line(&format!("hand player: temporary screen before the eyes, held by {:?}", is.1)); // i18n: not shown (a log's line)
         }
         pose
+    }
+
+    /// Whether it can be made smaller (`step` -1) or larger (1): our own from the width it shows, the world's by the avatar's sizes.
+    fn can_step(&self, size: u8, step: i32) -> bool {
+        if self.mine { self.stretch.can(size, step) } else { next_size(size, step).is_some() }
     }
 
     /// What a press on the controls does.
@@ -868,7 +983,8 @@ impl HandScreen {
                 }
             }
             Control::Smaller | Control::Larger => {
-                if let Some(next) = next_size(size, if control == Control::Smaller { -1 } else { 1 }) {
+                let step = if control == Control::Smaller { -1 } else { 1 };
+                if let Some(next) = if self.mine { self.stretch.step(size, step) } else { next_size(size, step) } {
                     say(PlayerOrder::Size { size: next });
                 }
             }
@@ -885,7 +1001,18 @@ impl HandScreen {
                 }
             }
             Control::Close => self.close(overlay, backend),
-            Control::YouTube => self.youtube_asked = true,
+            // The search is opened by the turn, which knows the settings it starts from.
+            Control::YouTube => {}
+            Control::Reposition => {
+                // Our video off its screen for the moment it takes: the eye then sees the whole of the pattern under it.
+                if let Some(was) = self.anchor.placement().or(self.anchor.rest) {
+                    let now = Instant::now();
+                    self.searching = Some((now, was));
+                    self.anchor.search(now);
+                    self.settle = Settle::default();
+                    self.shown = None;
+                }
+            }
             Control::Quality => self.quality_open = !self.quality_open,
             Control::Choose(i) => {
                 self.quality_open = false;

@@ -610,7 +610,11 @@ impl Controller {
                                 self.ask_camera_switches();
                             }
                             let now = orbiters_core::clock::now_ns();
-                            self.update_if(|s| camera_pose_said(s, pose, smooth, level, now));
+                            let flying = self.lens_away();
+                            self.update_if(|s| {
+                                let turned = std::mem::replace(&mut s.vrchat_camera_flying, flying) != flying;
+                                camera_pose_said(s, pose, smooth, level, now) || turned
+                            });
                         }
                     }
                     // Where VRChat's avatar's hands are: its camera panel opens by the left, and is grabbed from either (`camera_reckon`).

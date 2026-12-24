@@ -1643,6 +1643,11 @@ pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
             f.translate.status = crate::state::TranslateStatus { state: crate::state::TranslateState::Looking, ..Default::default() };
             f
         }),
+        // "Grab to drag" (batch 1235): beside Reposition, in its place on an avatar without N4N0, and in a hand.
+        ("drag-point".into(), pointed(Action::CameraDrag, &idle)),
+        ("no-n4n0".into(), Facts { camera: CameraNow { reposition: Some(Shown::NoMarks), ..idle.camera.clone() }, ..idle.clone() }),
+        ("no-n4n0-drag".into(), Facts { pointed: Some(Action::CameraDrag), camera: CameraNow { reposition: Some(Shown::NoMarks), dragging: true, ..idle.camera.clone() }, ..idle.clone() }),
+        ("no-n4n0-update".into(), Facts { pointed: Some(Action::CameraReposition), camera: CameraNow { reposition: Some(Shown::NoMarks), ..idle.camera.clone() }, ..idle.clone() }),
     ];
     for (name, facts) in &states {
         camera_state(&format!("orbit-camera-b1206-{name}"), out, facts, false)?;
@@ -1650,7 +1655,7 @@ pub(super) fn b1206_camera_shots(out: &Path) -> anyhow::Result<()> {
     camera_state("orbit-camera-b1206-right", out, &Facts { camera: CameraNow { on_the_right: true, ..idle.camera.clone() }, ..idle.clone() }, true)?;
     for language in orbiters_i18n::Language::TRANSLATED {
         orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
-            for (name, facts) in states.iter().filter(|(n, _)| matches!(n.as_str(), "idle" | "more" | "point-length-8" | "point-reposition")) {
+            for (name, facts) in states.iter().filter(|(n, _)| matches!(n.as_str(), "idle" | "more" | "point-length-8" | "point-reposition" | "no-n4n0-drag")) {
                 camera_state(&format!("orbit-camera-b1206-{name}-{}", language.tag()), out, facts, false)?;
             }
             camera_hand_state(&format!("orbit-camera-b1206-left-hand-{}", language.tag()), out, &Facts { camera: CameraNow { tools_on: CameraToolsOn::LeftHand, ..idle.camera.clone() }, ..idle.clone() }, 0)?;
@@ -2229,6 +2234,13 @@ fn tile_scenes(out: &Path, facts: &Facts) -> anyhow::Result<()> {
     page("orbit-pictures-tile-pointed", &pointed, Some(Action::Capture(0)))?;
     page("orbit-pictures-tile-around", &pointed, Some(Action::Tile(0, TileAct::Around)))?;
     page("orbit-pictures-tile-share", &pointed, Some(Action::Tile(0, TileAct::Share)))?;
+    // A recording with no 3D yet (batch 1235): not asked for, being made now, and put off to the end of VR.
+    let mut recent: Vec<_> = facts.recent.iter().cloned().collect();
+    recent[0].kind = panels::RecentKind::NoView;
+    let recording = Facts { recent: recent.into_iter().collect(), ..pointed.clone() };
+    page("orbit-pictures-tile-make", &recording, Some(Action::Tile(0, TileAct::Make(panels::Make::Now))))?;
+    page("orbit-pictures-tile-making", &Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }, Some(Action::Tile(0, TileAct::Make(panels::Make::AfterVr))))?;
+    page("orbit-pictures-tile-make-later", &Facts { recent_making: vec![(0, None)], recent_later: vec![0], ..recording.clone() }, Some(Action::Tile(0, TileAct::Make(panels::Make::Stop))))?;
     let showing = Facts { view_dir: Some(PathBuf::from("Sky Dream")), view_small: true, view_showing: true, ..facts.clone() };
     page("orbit-pictures-tile-showing", &showing, None)?;
     page("orbit-pictures-tile-showing-pointed", &Facts { gallery_pointed: Some(0), ..showing.clone() }, Some(Action::Tile(0, TileAct::Hide)))?;
@@ -2744,7 +2756,7 @@ fn booster_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> anyh
 /// Behaviour regression pictures; event/ack ordering is verified separately in IPC and flow tests.
 pub fn behaviour_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Sheet, Smoothed};
-    let base = Facts { sheet: Some(Sheet::Tracking), space: panels::SpaceFacts { strengths: true, ..Default::default() }, sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
+    let base = Facts { sheet: Some(Sheet::Tracking), space: panels::SpaceFacts { page: panels::SpacePage::Strengths, ..Default::default() }, sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
     for (name, values, held) in [
         ("held", [0, 35, 78], Some((Smoothed::Device(1), 90))),
         ("released", [0, 90, 78], None),
@@ -2780,7 +2792,9 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     let next = |key: &str, points: f64, now: f64| Next { key: key.into(), points, name: key.into(), remaining: points - now };
     let at = |points: f64, t: Option<Title>, n: Option<Next>| Explorer { points, half_points: Some((points * 2.0) as i64), title: t, next: n, titles: Vec::new() };
     let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people, stage: Default::default(), fresh: false, off_until_ms: 0 };
-    let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser };
+    let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser, make: None };
+    // Its 3D under the share buttons (batch 1235).
+    let its_3d = |making: Option<Option<f32>>, later: bool| ShareView { make: Some(panels::MakeView { making, later }), ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None) };
     let done = |earned: Option<f64>, nothing: Option<Nothing>, after: Option<Explorer>, reached: Option<Title>| Step::Done(Done { people: 0, earned, nothing, after, reached });
     let names = ["Nova Fox", "Pixel Moth", "Sora Lantern", "Kite Runner", "Juniper", "Echo Vale", "Mika Drift", "Orbit Cat"];
     let rows = |chosen: &[usize], here: &[usize]| {
@@ -2796,6 +2810,9 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     };
     let states: Vec<(&str, ShareView, Option<Action>)> = vec![
         ("idle", share(offer(Some(1.0), Step::Idle, Step::Idle), false, None), None),
+        ("make-not-asked", its_3d(None, false), None),
+        ("make-now", its_3d(Some(Some(0.42)), false), Some(Action::ShareMake(7, panels::Make::AfterVr))),
+        ("make-after-vr", its_3d(Some(None), true), Some(Action::ShareMake(7, panels::Make::Now))),
         ("idle-half", share(offer(Some(0.5), Step::Idle, Step::Idle), false, None), Some(Action::SharePublic(7))),
         ("idle-full", share(offer(Some(0.0), Step::Idle, Step::Idle), false, None), None),
         ("confirm", share(offer(Some(1.0), Step::Idle, Step::Idle), true, None), Some(Action::ShareConfirm(7))),
@@ -5554,6 +5571,60 @@ pub(super) fn b1230_player_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `--only b1235-player` (batch 1235), in every language: the bar with Reposition, and the search in the player's own frame: what is typed with its
+/// suggestions, its results, both beside the video going on small and without it, and a search under way.
+pub(super) fn b1235_player_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::orbit::vr::hand_controls::{self as hc, ControlAt, Shows};
+    use crate::overlay::orbit::vr::hand_search::{self as hs, At};
+    use orbiters_n4n0_core::menu::Target;
+    let words = ["rain sounds", "rain sounds for sleeping", "rain sounds 10 hours", "rain sounds and distant thunder", "rain sounds on a tent"];
+    let found = [
+        ("Rain on a tent in the forest, 10 hours for sleeping and studying, with a very long name", "Quiet Places", "10:00:00"),
+        ("Soft rain", "Weather Room", "3:01"),
+        ("Rain radio, live day and night", "Quiet Places", ""),
+        ("窓に降る雨の音", "雨の部屋", "1:04:42"),
+        ("City rain at night", "Walks", "42:10"),
+        ("One more", "Walks", "2:00"),
+    ];
+    for lang in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(lang);
+        let tag = lang.tag();
+        let [bw, bh] = hc::PX;
+        let bar = Shows { position_s: 74.0, duration_s: 212.0, playing: true, mine: true, volume: 0.6, can_smaller: true, can_larger: true, quality: "720p".into(), ..Default::default() };
+        for (name, shows) in [("bar", bar.clone()), ("bar-reposition", Shows { pointed: Some(ControlAt::Reposition), ..bar.clone() }), ("bar-sound", Shows { pointed: Some(ControlAt::Volume), pressed: true, ..bar.clone() })] {
+            let mut canvas = Canvas::new(bw, bh);
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| hc::paint(p, &shows));
+            }
+            let path = out.join(format!("b1235-player-{name}-{tag}.png"));
+            save_png(&path, &ColorImage::from_rgba_premultiplied([bw as usize, bh as usize], canvas.pixels()))?;
+            println!("{}", path.display());
+        }
+        let typed = hs::sample("rain", &words, &[]);
+        let results = hs::sample("rain sounds", &words, &found);
+        let states = [
+            ("search-empty", hs::sample("", &[], &[]), true, None),
+            ("search-typed", typed, true, Some(At::Menu(Target::Suggestion(1)))),
+            ("search-results", results.clone(), true, Some(At::Play(0))),
+            ("search-results-back", results.clone(), true, Some(At::Video)),
+            ("search-results-alone", results, false, None),
+        ];
+        for (name, menu, small, hover) in states {
+            let mut canvas = Canvas::new(hs::PX[0], hs::PX[1]);
+            let pictures: Vec<_> = (0..4u8).map(|i| canvas.ctx().load_texture(format!("found-{i}"), stand_in(i), egui::TextureOptions::LINEAR)).collect();
+            let picture = |id: &str| id.parse::<usize>().ok().filter(|i| *i != 3).map(|i| pictures[i % 4].id());
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| hs::paint(p, &menu, small, hover, false, &picture, Some(pictures[3].id())));
+            }
+            let path = out.join(format!("b1235-player-{name}-{tag}.png"));
+            save_png(&path, &ColorImage::from_rgba_premultiplied([hs::PX[0] as usize, hs::PX[1] as usize], canvas.pixels()))?;
+            println!("{}", path.display());
+        }
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 /// `--only b1217-vr-menu` (batch 1217, Enzo's picture: "the stop all button is slipping with the beta elements"), in `en` and `fr`: in a
 /// headset, the wing over the Quick Menu on each hand (`-left-hand` lays it right of the menu, `-right-hand` mirrors it left), at rest,
 /// recording and with a 3D picture under way: Quit everything at the wing's outer end, the beta and activity chips after it. `-before`
@@ -6125,7 +6196,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
         })?;
     }
     let offer = |stage: OfferStage| Offer { id: 7, key: "a capture".into(), world_id: "wrld_sample".into(), would_earn: Some(1.0), until_ms: u64::MAX, public: Step::Idle, people: Step::Idle, stage, fresh: false, off_until_ms: 0 };
-    let beside = |stage: OfferStage| Facts { camera: CameraNow { share: Some(ShareView { offer: offer(stage), confirming: false, asks_first: true, chooser: None }), ..camera.camera.clone() }, ..camera.clone() };
+    let beside = |stage: OfferStage| Facts { camera: CameraNow { share: Some(ShareView { offer: offer(stage), confirming: false, asks_first: true, chooser: None, make: None }), ..camera.camera.clone() }, ..camera.clone() };
     desk_camera_states(
         out,
         vec![(

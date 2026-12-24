@@ -477,7 +477,8 @@ impl Floating {
         let live = !cx.snap.settings.reduce_motion;
         let watch = self.watch.place(cx.overlay, watch_at, head.as_ref(), dt, live);
         // The strip on the same wrist, beside it, unless that hand holds the menu or SteamVR's dashboard has the controllers.
-        let strip_at = (strip_on && !cx.dashboard && self.input.holding() != Some(watch_hand))
+        // Nor while VRChat's camera panel is looked for in the eyes' pictures: held, its X is just under the strip.
+        let strip_at = (strip_on && !cx.dashboard && !crate::overlay::orbit::panel_spot::reading() && self.input.holding() != Some(watch_hand))
             .then(|| devices[watch_hand].zip(grip(watch_hand)).map(|(d, g)| (d, watch_right, g)))
             .flatten();
         let strip = self.strip.as_mut().and_then(|s| s.place(cx.overlay, strip_at, head.as_ref()));

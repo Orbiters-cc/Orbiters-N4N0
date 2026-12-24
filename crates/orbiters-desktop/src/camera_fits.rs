@@ -73,10 +73,18 @@ impl Fit {
         self.from_wrist.iter().chain(&self.nudge_m).chain(&self.turn_rad).all(|v| v.is_finite())
             && dot(self.turn_rad, self.turn_rad).sqrt() <= FIT_MOST_TURN_RAD
             && dot(off, off).sqrt() <= FIT_MOST_OFF_M
-            && (self.by_person || dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_NUDGE_M)
+            && (self.by_person || self.nudge_plausible())
             && (FIT_WIDTHS_M[0]..=FIT_WIDTHS_M[1]).contains(&self.width_m)
             && self.eye_height_m.is_none_or(|h| h.is_finite() && h > 0.05)
             && self.osc_offset_m.is_none_or(|o| o.iter().all(|v| v.is_finite()))
+    }
+
+    /// A nudge measured by the picture is one VRChat's panel could have: within [`FIT_MOST_NUDGE_M`] of where the sandbox opens it and of where a
+    /// headset does ([`HEADSET_NUDGE_M`]). The first alone let one of 98 mm *down* through, 14 cm below every headset's opening: the tools opened
+    /// spread over the owner's panel (batch 1235, row 31).
+    fn nudge_plausible(&self) -> bool {
+        let off = sub(self.nudge_m, HEADSET_NUDGE_M);
+        dot(self.nudge_m, self.nudge_m).sqrt() <= FIT_MOST_NUDGE_M && dot(off, off).sqrt() <= FIT_MOST_NUDGE_M
     }
 
     /// Made at the avatar's size `eye` (metres): within [`SAME_SIZE`] of it, or either not said.
@@ -140,6 +148,27 @@ pub struct Fits {
     /// holds the latest of any size, used only at the size it was made at.
     #[serde(default)]
     pub people_sized: std::collections::BTreeMap<String, Fit>,
+    /// Where the person dragged the camera's tools ("Grab to drag", batch 1235), per avatar and by where they float (over the camera, above
+    /// either hand).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tools: std::collections::BTreeMap<String, std::collections::BTreeMap<String, ToolsAside>>,
+}
+
+/// The camera's tools as dragged by hand: their plane in the frame of where they would stand (metres). `settled`: made while VRChat's panel's
+/// place was measured or said, not only guessed.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ToolsAside {
+    pub at: [[f32; 4]; 3],
+    pub settled: bool,
+}
+
+impl ToolsAside {
+    /// A place a hand could have put them: a turn with no scale in it, within a metre.
+    fn sound(&self) -> bool {
+        let axis = |c: usize| [self.at[0][c], self.at[1][c], self.at[2][c]];
+        let unit = |c: usize| (dot(axis(c), axis(c)) - 1.0).abs() < 0.01;
+        self.at.iter().flatten().all(|v| v.is_finite()) && (0..3).all(unit) && dot(axis(0), axis(1)).abs() < 0.01 && dot(axis(3), axis(3)) <= 1.0
+    }
 }
 
 /// The key of `avatar` at eye height `eye`, to the centimetre.
@@ -168,7 +197,7 @@ pub const FITS_VERSION: u32 = 2;
 
 impl Default for Fits {
     fn default() -> Fits {
-        Fits { version: FITS_VERSION, avatars: Default::default(), people: Default::default(), latest: None, disagreements: Default::default(), line_up_asked: false, people_sized: Default::default() }
+        Fits { version: FITS_VERSION, avatars: Default::default(), people: Default::default(), latest: None, disagreements: Default::default(), line_up_asked: false, people_sized: Default::default(), tools: Default::default() }
     }
 }
 
@@ -235,6 +264,9 @@ impl Fits {
         fits.avatars.retain(|_, fit| fit.sound());
         fits.people.retain(|_, fit| fit.sound());
         fits.people_sized.retain(|_, fit| fit.sound());
+        for places in fits.tools.values_mut() {
+            places.retain(|_, place| place.sound());
+        }
         for fit in fits.people.values_mut().chain(fits.people_sized.values_mut()) {
             fit.by_person = true;
         }
@@ -312,6 +344,27 @@ impl Fits {
         self.latest = Some(fit);
     }
 
+    /// Where the person dragged `avatar`'s tools, floating at `place`.
+    pub fn tools_aside(&self, avatar: &str, place: &str) -> Option<ToolsAside> {
+        self.tools.get(avatar)?.get(place).copied()
+    }
+
+    /// It kept, or forgotten (`None`).
+    pub fn keep_tools_aside(&mut self, avatar: &str, place: &str, aside: Option<ToolsAside>) {
+        match aside {
+            Some(aside) => {
+                self.tools.entry(avatar.to_string()).or_default().insert(place.to_string(), aside);
+                trim(&mut self.tools, avatar);
+            }
+            None => {
+                if let Some(places) = self.tools.get_mut(avatar) {
+                    places.remove(place);
+                }
+                self.tools.retain(|_, places| !places.is_empty());
+            }
+        }
+    }
+
     /// The person's lining up of `avatar` forgotten: it goes back to what was measured. Whether there was one.
     pub fn forget_person(&mut self, avatar: Option<&str>) -> bool {
         let Some(id) = avatar else { return false };
@@ -346,7 +399,7 @@ impl Fits {
 }
 
 /// The latest `FITS_KEPT` of a map, `keep` among them.
-fn trim(map: &mut std::collections::BTreeMap<String, Fit>, keep: &str) {
+fn trim<T>(map: &mut std::collections::BTreeMap<String, T>, keep: &str) {
     while map.len() > FITS_KEPT {
         let Some(first) = map.keys().find(|k| k.as_str() != keep).cloned() else { break };
         map.remove(&first);

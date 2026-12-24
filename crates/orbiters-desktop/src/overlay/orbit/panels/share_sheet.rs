@@ -4,7 +4,7 @@
 //! rows for a laser, a page at a time. Every press names what it is for: the picture by its id, a friend by theirs
 //! ([`person_key`]); nothing acts on a row's place.
 
-use super::{fit, look, text, Action, Item, Look};
+use super::{fit, look, text, Action, Item, Look, Make};
 use super::look::Tiles as _;
 use crate::controller::explorer::{self as ex, Done, Offer, Step};
 use egui::{pos2, vec2, Align2, Color32, Painter, Rect, Stroke};
@@ -40,6 +40,40 @@ pub const SHARE_PUBLICLY_WHY: &str = mark("Everyone on Orbiters sees it, on the 
 pub const SEE: &str = mark("See in 3D");
 pub const SEE_WHY: &str = mark("Shows it here in 3D, or how far its 3D is.");
 
+/// Its 3D from VR (batch 1235): now or once they leave VR, each with what it costs the game.
+const NOW: &str = mark("Make its 3D now");
+const NOW_COST: &str = mark("Your game may lose some FPS");
+const NOW_WHY: &str = mark("It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.");
+const AFTER_VR: &str = mark("When I leave VR");
+const AFTER_VR_COST: &str = mark("Costs your game nothing");
+const AFTER_VR_WHY: &str = mark("It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.");
+const STOP_3D: &str = mark("Stop making its 3D");
+const STOP_3D_WHY: &str = mark("Its 3D is not made. The recording stays: you can start again.");
+
+pub(super) fn make_words(make: Make) -> &'static str {
+    match make {
+        Make::Now => NOW,
+        Make::AfterVr => AFTER_VR,
+        Make::Stop => STOP_3D,
+    }
+}
+
+pub(super) fn make_why(make: Make) -> &'static str {
+    match make {
+        Make::Now => NOW_WHY,
+        Make::AfterVr => AFTER_VR_WHY,
+        Make::Stop => STOP_3D_WHY,
+    }
+}
+
+pub(super) fn make_glyph(make: Make) -> &'static str {
+    match make {
+        Make::Now => icons::CUBE,
+        Make::AfterVr => icons::MOON,
+        Make::Stop => icons::X,
+    }
+}
+
 /// Friends on one page of the chooser.
 pub const ROWS: usize = 6;
 
@@ -53,6 +87,17 @@ pub struct ShareView {
     pub asks_first: bool,
     /// The chooser, while it is open (in a headset; on a screen "Share to …" opens the window's own).
     pub chooser: Option<ChooserView>,
+    /// Its 3D, until it is made: in a headset, where what makes it can be chosen.
+    pub make: Option<MakeView>,
+}
+
+/// How the 3D of the capture offered goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MakeView {
+    /// Being made (how far) or in line to be (none); not asked for otherwise.
+    pub making: Option<Option<f32>>,
+    /// Once they leave VR.
+    pub later: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,6 +188,15 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
     ];
     if !view.offer.busy() {
         out.push(Item { action: Action::ShareDismiss(id), rect: r(w - PUT_AWAY_W, (BUTTON - PUT_AWAY_W) / 2.0, PUT_AWAY_W, PUT_AWAY_W), look: Look::ShareDismiss });
+    }
+    // Under them, its 3D: the two moments in the same columns, and what stops it once it is asked for.
+    if let Some(make) = view.make {
+        let y = out.iter().map(|i| i.rect.bottom()).fold(0.0, f32::max) + 8.0;
+        out.push(Item { action: Action::ShareMake(id, Make::Now), rect: r(0.0, y, half, BUTTON), look: Look::ShareMake(Make::Now) });
+        out.push(Item { action: Action::ShareMake(id, Make::AfterVr), rect: r(half + 8.0, y, half, BUTTON), look: Look::ShareMake(Make::AfterVr) });
+        if make.making.is_some() {
+            out.push(Item { action: Action::ShareMake(id, Make::Stop), rect: r(w - PUT_AWAY_W, y + (BUTTON - PUT_AWAY_W) / 2.0, PUT_AWAY_W, PUT_AWAY_W), look: Look::ShareMake(Make::Stop) });
+        }
     }
     out
 }
@@ -391,6 +445,28 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
             };
             face(p, rect, icons::CUBE, tr(SEE), under.as_deref(), look::label(), look::muted());
         }
+        Look::ShareMake(Make::Stop) => {
+            let round = look::radius(rect.height() / 2.0);
+            p.tile_filled(rect, round, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::panel() });
+            widgets::icon(p, rect.center(), make_glyph(Make::Stop), 18.0, if hovered { theme::DANGER } else { look::muted() });
+        }
+        Look::ShareMake(make) => {
+            let Some(view) = view.make else { return };
+            let chosen = view.making.is_some() && view.later == (make == Make::AfterVr);
+            button_back(p, rect, hovered, pressed, false);
+            if chosen {
+                let round = look::radius(14.0);
+                p.tile_filled(rect, round, theme::alpha(look::accent(), if hovered { 0.30 } else { 0.22 }));
+                p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, theme::alpha(look::accent(), 0.9)), egui::StrokeKind::Middle);
+            }
+            // Being made: how far, in place of the offer to.
+            let words = match (make, view.making) {
+                (Make::Now, Some(Some(done))) if chosen => ex::stage_words(ex::OfferStage::Reconstructing(Some(done))),
+                _ => tr(make_words(make)).to_string(),
+            };
+            let cost = tr(if make == Make::Now { NOW_COST } else { AFTER_VR_COST });
+            face(p, rect, make_glyph(make), &words, Some(cost), look::label(), look::muted());
+        }
         Look::ShareQuestion => {
             let round = look::radius(14.0);
             // A calm line beside the two buttons, small and quiet: what sharing publicly means, as on any social network (Enzo, batch 1205: no
@@ -505,7 +581,7 @@ mod tests {
     }
 
     fn view() -> ShareView {
-        ShareView { offer: offer(), confirming: false, asks_first: true, chooser: None }
+        ShareView { offer: offer(), confirming: false, asks_first: true, chooser: None, make: None }
     }
 
     fn actions(items: &[Item]) -> Vec<Action> {
@@ -545,6 +621,34 @@ mod tests {
         assert_eq!(actions(&share_items(190.0, 308.0, &v)), [Action::Idle, Action::SharePublic(7), Action::ShareSee(7)]);
         v.offer.people = Step::Failed("No".into());
         assert!(share_items(190.0, 308.0, &v).iter().all(|i| i.rect.bottom() <= 308.0));
+    }
+
+    /// Batch 1235: under the share buttons in a headset, the two moments its 3D can be made at, each saying what it costs the game; once it is
+    /// asked for, what stops it. All within the zone, whatever the share above says, none over another.
+    #[test]
+    fn its_3d_is_asked_for_under_the_share_buttons() {
+        let size = crate::overlay::orbit::zones::Zone::CameraShare.units().size();
+        for people in [Step::Idle, Step::Failed("No".into())] {
+            for making in [None, Some(None), Some(Some(0.42))] {
+                let mut v = view();
+                v.offer.people = people.clone();
+                v.make = Some(MakeView { making, later: false });
+                let items = share_items(size.x, size.y, &v);
+                let mut want = vec![Action::ShareMake(7, Make::Now), Action::ShareMake(7, Make::AfterVr)];
+                want.extend(making.map(|_| Action::ShareMake(7, Make::Stop)));
+                assert_eq!(actions(&items).split_off(3), want, "{making:?}");
+                for (i, a) in items.iter().enumerate() {
+                    assert!(Rect::from_min_size(pos2(0.0, 0.0), size).contains_rect(a.rect), "{a:?} in {size:?}");
+                    assert!(a.rect.height() >= 44.0, "a laser's size");
+                    assert!(items[i + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{a:?}");
+                }
+                assert!((row_height(&v) - items.last().unwrap().rect.bottom()).abs() < 20.0, "the caption goes under it");
+            }
+        }
+        // The first time's question for sharing publicly has the row to itself.
+        let asks = ShareView { confirming: true, make: Some(MakeView { making: None, later: false }), ..view() };
+        assert_eq!(share_items(size.x, size.y, &asks).len(), 3);
+        assert!(make_why(Make::Now).contains("graphics card") && make_why(Make::AfterVr).contains("nothing"), "what each costs");
     }
 
     /// The row is up only beside the camera in a headset. Batch 1209: the demo avatar's button no longer takes its line (it is a tile beside the

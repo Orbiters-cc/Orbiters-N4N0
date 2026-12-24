@@ -6,7 +6,12 @@ use crate::hand_player::screen_watch::apart;
 use orbiters_openvr::Matrix34;
 use std::time::{Duration, Instant};
 
+#[path = "hand_insist.rs"]
+mod insist;
+
 const CHECK: Duration = Duration::from_millis(550);
+/// Between two looks while VRChat's window shows the screen, which reads it far cheaper than the eye does.
+const CHECK_WINDOW: Duration = Duration::from_millis(180);
 const BURST: Duration = Duration::from_millis(550);
 const CONFIRM: Duration = Duration::from_millis(320);
 const MAX_AGE: Duration = Duration::from_millis(250);
@@ -69,6 +74,12 @@ pub(super) struct Anchor {
     // platform. Never coast beyond one observation age or across a turn.
     image_velocity: Option<[f32; 3]>,
     travel: Option<([f32; 3], Instant)>,
+    /// Sightings that say it is elsewhere ([`insist`]).
+    against: insist::Against,
+    /// The last sighting that counted came from VRChat's window.
+    by_window: bool,
+    /// The last sighting moved the place because the screen itself moves (a platform, a walk the game does not say): followed, not eased to.
+    follows: bool,
 }
 
 fn moved(r: Rest, delta: &Matrix34) -> Rest {
@@ -237,6 +248,7 @@ impl Anchor {
         self.travel = None;
         self.small = None;
         self.pending = None;
+        self.against.clear();
         self.changed = Some(now);
         self.checked = None;
         self.burst_until = Some(now + BURST);
@@ -277,6 +289,7 @@ impl Anchor {
                 self.rest = self.rest.map(|r| moved(r, &delta));
                 self.small = self.small.map(|(r, count, first, mirror)| (moved(r, &delta), count, first, mirror));
                 self.pending = self.pending.map(|(r, at)| (moved(r, &delta), at));
+                self.against.moved(|r| moved(r, &delta));
             }
         }
         self.history.push_back((now, tracking));
@@ -366,6 +379,23 @@ impl Anchor {
         self.burst_until = Some(now + BURST);
     }
 
+    /// Its place is forgotten and looked for as at the start: what is seen next is where it is.
+    pub fn search(&mut self, now: Instant) {
+        self.rest = None;
+        self.trial = None;
+        self.pending = None;
+        self.small = None;
+        self.against.clear();
+        self.lost = false;
+        self.unverified = None;
+        self.reacquire_after = None;
+        self.last_image = None;
+        self.approach = None;
+        self.changed = Some(now);
+        self.checked = None;
+        self.burst_until = Some(now + BURST);
+    }
+
     /// When the eye's last sighting that counted was taken.
     pub fn seen_at(&self) -> Option<Instant> {
         self.last_seen
@@ -376,14 +406,14 @@ impl Anchor {
     }
 
     pub fn fast(&self, now: Instant) -> bool {
-        self.lost || self.unverified.is_some() || self.rest.is_none() || self.pending.is_some()
+        self.lost || self.unverified.is_some() || self.rest.is_none() || self.pending.is_some() || self.against.any()
             || self.burst_until.is_some_and(|until| now < until)
             || self.small.is_some() && self.settling_until.is_some_and(|end| now < end)
             || self.friend && self.friend_moved.is_some_and(|t| now.duration_since(t) < BURST)
     }
 
     pub fn due(&self, now: Instant) -> bool {
-        self.trial.is_some() || self.fast(now) || self.checked.is_none_or(|t| now.duration_since(t) >= if self.friend { Duration::from_millis(150) } else { CHECK })
+        self.trial.is_some() || self.fast(now) || self.checked.is_none_or(|t| now.duration_since(t) >= if self.friend { Duration::from_millis(150) } else if self.by_window { CHECK_WINDOW } else { CHECK })
     }
 
     /// Sample controllers at the OSC edge, not its delivery. Express both
@@ -420,6 +450,7 @@ impl Anchor {
                 self.pending = None;
                 self.changed = Some(now);
                 self.small = None;
+                self.against.clear();
             }
             self.last_image = None;
             self.veto = None;
@@ -447,7 +478,14 @@ impl Anchor {
         self.correct_from(now, at, seen, steady, confirmed, false);
     }
 
+    /// The place is following a screen that moves by itself.
+    pub fn follows(&self) -> bool {
+        self.follows
+    }
+
     pub fn correct_from(&mut self, now: Instant, at: Instant, seen: Rest, steady: bool, confirmed: bool, mirror: bool) {
+        self.follows = false;
+        self.by_window = !mirror;
         if let Rest::Hand(h, _) = seen {
             if self.carrier != Some(h) || !self.quiet_hand(at) {
                 crate::calcheck::refused(crate::calcheck::Corrector::HandPlayer, if self.carrier != Some(h) { crate::calcheck::Reason::Other } else { crate::calcheck::Reason::HandMoved });
@@ -546,6 +584,7 @@ impl Anchor {
                         // the last measurement. Allow its latency and one more frame.
                         let age = now.saturating_duration_since(at).as_secs_f32();
                         for (row, speed) in p.m.iter_mut().zip(velocity) { row[3] += speed * age; }
+                        self.follows = true;
                         self.rest = Some(Rest::Room(p));
                         self.travel = Some((velocity, (now + elapsed).min(at + MAX_AGE)));
                         self.pending = None;
@@ -635,6 +674,7 @@ impl Anchor {
         }
         self.small = None;
         if (confirmed || following_picture) && !self.friend && (m >= 0.010 || deg >= 1.6) {
+            self.follows = following_picture;
             self.rest = Some(seen);
             self.pending = None;
             return;
@@ -678,6 +718,7 @@ impl Anchor {
                 let b = unit(sub(position(seen.local()), prev));
                 let dt = (at - first).as_secs_f32();
                 if delta <= 4.0 * dt && turn <= 400.0 * dt && a.zip(b).is_some_and(|(a, b)| dot(a, b) > 0.85) {
+                    self.follows = true;
                     self.rest = Some(seen);
                     self.pending = None;
                     self.burst_until = Some(now + BURST);
@@ -1125,7 +1166,8 @@ mod tests {
                 let visible = !matches!(case, "covered" | "cropped") || !active || elapsed >= 450;
                 let steady = !(case == "head turn" && active && elapsed < 400);
                 let reading = if case == "jitter" && active {
-                    pose(if ms % 200 == 0 { 0.006 } else { -0.006 }, 0.6)
+                    // Noise with no beat of its own at the pace of the looks (every 200 ms here since batch 1235: one that turned every 100 ms read as a place).
+                    pose([0.006, -0.005, -0.006, 0.004, -0.006, 0.005, 0.006, -0.004][(ms / 50 % 8) as usize], 0.6)
                 } else if !steady { pose(0.2, 20.) } else { real };
                 let seen = Rest::at(&reading, carrier.map(|i| (i, hands[i].unwrap())));
                 let period = if case == "low fps" { 200 } else { 50 };
@@ -1191,6 +1233,10 @@ mod tests {
         let later = at + Duration::from_millis(50);
         a.observe(later, later, moved, true);
         assert!(apart(a.rest.unwrap().local(), moved.local()).0 < 0.001);
+        // Seen in VRChat's window it is looked for five times a second, in the eye less often.
+        assert!(!a.due(later + Duration::from_millis(150)));
+        assert!(a.due(later + Duration::from_millis(200)));
+        a.by_window = false;
         assert!(!a.due(later + Duration::from_millis(500)));
         assert!(a.due(later + Duration::from_millis(700)));
     }

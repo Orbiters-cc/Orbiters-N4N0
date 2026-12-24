@@ -900,6 +900,8 @@ impl Keeper {
             let lost = state == State::default() && !noted && world.now - since > LOST_MS;
             state = State { since, friends: state.friends.max(from), notices: state.notices.max(from), floor: if lost { world.now } else { state.floor }, left: None, ..state };
             if lost {
+                // Said in both places as a write is, for the history may be lost once more before there is one.
+                state.writes = 1;
                 state.unknown(tool, world.now, world.now);
             }
             state.save(store, tool).map_err(|_| Why::Failed)?;
@@ -926,10 +928,11 @@ impl Keeper {
         // Changed while N4N0 was not there to see who did it: the tool ran, some time between then and its last change.
         let away = self.looked.insert(tool as i64, account.to_string()).as_deref() != Some(account);
         if let Some((_, from)) = state.left.clone().filter(|(files, from)| away && tool == Tool::Vrcnext && *from < world.now && *files != stamps(path)) {
-            let to = changed_by(path, from, world.now);
+            // Running still: until now. (Changed by a write of N4N0 itself that was cut short: until then, a few minutes at most.)
+            let to = if (world.runs)(tool) == Some(true) { world.now } else { changed_by(path, from, world.now) };
             // Seen running until then, it ran on: who went offline just before, it wrote after N4N0 was gone.
             let from = if state.ran.last().is_some_and(|r| r.sure.is_none() && r.to >= from) { from - ENDS_MS } else { from };
-            state.ran.push(Ran { from, to, sure: None, files: String::new(), writes: state.intent.is_none() || (world.runs)(tool) == Some(true), around: (0, 0), unseen: true });
+            state.ran.push(Ran { from, to, sure: None, files: String::new(), writes: true, around: (0, 0), unseen: true });
             state.left = Some((stamps(path), world.now));
             state.save(store, tool).map_err(|_| Why::Failed)?;
         }
@@ -1020,7 +1023,8 @@ impl Keeper {
         drop(db);
         // As they are now, with the log taken in: what changes them from here on is somebody else.
         let files = stamps(path);
-        if state.left.as_ref().is_none_or(|(f, _)| *f != files) {
+        // (Said again now and then: what still waits may be weeks from the last change.)
+        if state.left.as_ref().is_none_or(|(f, at)| *f != files || !(0..LOOKS_EVERY_MS).contains(&(world.now - at))) {
             state.left = Some((files, world.now));
             state.save(store, tool).map_err(|_| Why::Failed)?;
         }

@@ -599,9 +599,18 @@ fn n12_with_nothing_known_anywhere_it_begins_now() {
     b.now = T + 48 * HOUR;
     assert_eq!(b.wrote(), 1);
     delete_visit(&b);
+    // As in a copy of before it was written.
+    b.db().execute_batch("DELETE FROM world_tracking").unwrap();
     b.store.execute_batch("DELETE FROM meta; DELETE FROM other_tools_done").unwrap();
     std::fs::remove_dir_all(b.dir().join("backups")).unwrap();
     b.keeper = Keeper::default();
+    b.runs.set(Some(true));
+    b.pass();
+    // Found on the way: lost once more before anything was written.
+    b.store.execute_batch("DELETE FROM meta; DELETE FROM other_tools_done").unwrap();
+    b.keeper = Keeper::default();
+    b.runs.set(Some(false));
+    b.now += MIN;
     assert_eq!((b.wrote(), visits(&b)), (0, 0));
     // An account first seen later is not one that was lost.
     let mut other = b.another_account();
@@ -752,4 +761,70 @@ fn n18_what_was_deleted_in_vrcnext_in_a_moment_stays_deleted() {
     b.now += HOUR;
     b.wrote();
     assert_eq!(b.rows(&format!("SELECT count(*) FROM friend_events WHERE friend_id = '{}'", who(2))), ["0"]);
+}
+
+/// Found on the way: Orbiters back while VRCNext, opened meanwhile, still ran. Its last change was minutes ago; who left since, it writes minutes later.
+#[test]
+fn n19_vrcnext_found_open_ran_until_now() {
+    let mut b = Bench::new(Tool::Vrcnext);
+    assert_eq!(a_friend_more(&mut b, 1), 1);
+    b.keeper = Keeper::default();
+    b.db().execute_batch("INSERT INTO friend_events (id, type, timestamp, friend_id) VALUES ('x', 'friend_online', '2026-12-23T18:00:00.0000000Z', 'usr_x')").unwrap();
+    b.now += 2 * HOUR;
+    let changed = b.now - 5 * MIN;
+    for f in [b.found.path.clone(), backup::wal_of(&b.found.path)] {
+        if let Ok(f) = std::fs::File::options().append(true).open(f) {
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_millis(changed as u64)).unwrap();
+        }
+    }
+    b.runs.set(Some(true));
+    b.journal(&[offline(2, b.now - 2 * MIN, A, 60)]);
+    for _ in 0..10 {
+        b.pass();
+        b.now += MIN;
+    }
+    b.db().execute_batch("DELETE FROM friend_events").unwrap();
+    b.runs.set(Some(false));
+    b.pass();
+    b.now += HOUR;
+    b.wrote();
+    assert_eq!(friends(&b), 0);
+}
+
+/// Found on the way: what waited (VRChat ran, and the database was never checked) was taken for VRCNext's own, for the last change was hours before.
+#[test]
+fn n20_what_waited_before_vrcnext_ran_unseen_is_written() {
+    let mut b = Bench::new(Tool::Vrcnext);
+    b.vrchat.set(true);
+    for m in 0..60 {
+        if m == 10 {
+            b.journal(&[online(1, b.now, A)]);
+        }
+        b.now += MIN;
+        assert_eq!(b.pass().wrote, 0);
+    }
+    b.keeper = Keeper::default();
+    b.vrchat.set(false);
+    b.db().execute_batch("INSERT INTO friend_events (id, type, timestamp, friend_id) VALUES ('x', 'friend_online', '2026-12-23T18:00:00.0000000Z', 'usr_x')").unwrap();
+    b.now += 2 * HOUR;
+    assert_eq!(b.wrote(), 1);
+}
+
+/// Found on the way: Orbiters ended in the middle of a write, and VRCNext ran before it was back.
+#[test]
+fn n21_what_was_deleted_in_vrcnext_after_an_end_in_the_middle_stays_deleted() {
+    let mut b = Bench::new(Tool::Vrcnext);
+    assert_eq!(a_friend_more(&mut b, 1), 1);
+    b.journal(&[online(2, b.now + MIN, A)]);
+    b.now += HOUR;
+    b.ends_after_commit();
+    let away = b.now;
+    b.db().execute_batch("INSERT INTO friend_events (id, type, timestamp, friend_id) VALUES ('x', 'friend_online', '2026-12-23T18:00:00.0000000Z', 'usr_x'); DELETE FROM friend_events WHERE id = 'x'").unwrap();
+    b.now += 5 * HOUR;
+    // Another of the person's computers tells of a time VRCNext ran in.
+    b.journal(&[online(3, away + 2 * HOUR, A)]);
+    b.wrote();
+    b.now += HOUR;
+    b.wrote();
+    assert_eq!(b.rows("SELECT DISTINCT friend_id FROM friend_events ORDER BY 1"), [format!("'{}'", who(1)), format!("'{}'", who(2))]);
 }

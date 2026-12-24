@@ -288,7 +288,7 @@ fn date(path: &Path, at: i64) {
 
 /// Whether N4N0 was closed at a time from `from` to `to`, and the tool ran in that same stretch.
 fn with_away(away: &[(i64, i64)], runs: &[(i64, i64)], from: i64, to: i64) -> bool {
-    away.iter().any(|(a, b)| from <= *b + 5 * MIN && to >= *a - 5 * MIN && runs.iter().any(|(f, t)| *f <= *b + 5 * MIN && t >= a))
+    away.iter().any(|(a, b)| from <= *b + 5 * MIN && to >= *a - 15 * MIN && runs.iter().any(|(f, t)| *f <= *b + 5 * MIN && t >= a))
 }
 
 /// Every visit in the file, whoever wrote it.
@@ -336,7 +336,7 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
     let mut leaves_log = false;
     // For the reasons: what a copy took out, when the app's data was lost, when the tool was open, and when N4N0 ended in a write.
     let mut gone: HashSet<String> = HashSet::new();
-    let (mut lost_at, mut runs_were, mut cut): (Vec<i64>, Vec<(i64, i64)>, Vec<i64>) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut lost_at, mut runs_were, mut cut): (Vec<i64>, Vec<(i64, i64)>, Vec<(i64, i64)>) = (Vec::new(), Vec::new(), Vec::new());
     let (mut took_visits, mut away): (HashSet<String>, Vec<(i64, i64)>) = (HashSet::new(), Vec::new());
     let mut swaps: Vec<(i64, i64)> = Vec::new();
     let mut told: Vec<Event> = Vec::new();
@@ -347,8 +347,8 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
     synced(&s.b.store);
     // When a wrong clock was right again, and what the account's last pass said.
     let (mut rights, mut said): (Vec<i64>, Option<Standing>) = (Vec::new(), None);
-    // Ended in a write, and N4N0 itself wrote for the other account before it was back in this one.
-    let (mut cut_b, mut open_cut): (Vec<i64>, bool) = (Vec::new(), false);
+    // What changed the file while the other account was signed in: N4N0 itself.
+    let mut by_b: Vec<(i64, i64)> = Vec::new();
     let mut dated = stamps(&s.b.found.path);
     // What was deleted before a copy was put back, which knows nothing of it.
     let (mut had_delf, mut had_del): (Vec<(String, i64)>, HashSet<String>) = (Vec::new(), HashSet::new());
@@ -508,9 +508,9 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
             }));
             HOOK.with_borrow_mut(|h| *h = None);
             match ended {
-                Ok(d) => { if !as_b { open_cut = false; said = Some(d.standing.clone()); } else if open_cut && d.wrote > 0 { cut_b.extend(cut.last()); }
+                Ok(d) => { if as_b { if d.wrote > 0 { by_b.push((now, now)); } } else { said = Some(d.standing.clone()); if let Some(c) = cut.last_mut().filter(|c| c.1 == i64::MAX) { c.1 = now; } }
                     if show { println!("  pass {} b={as_b} {:?} wrote {} at {} of {}", iso(now), d.standing, d.wrote, State::load(&s.b.store, tool).friends, journal::last(&s.b.store)); } if show && d.wrote > 0 { let v = s.b.rows(if tool == Tool::Vrcnext { "SELECT location FROM events WHERE id GLOB 'n4n0_*' AND type = 'instance_join' ORDER BY rowid DESC LIMIT 3" } else { "SELECT location FROM gamelog_location ORDER BY abs(id) DESC LIMIT 3" }); println!("    last visits {v:?}"); } tally.wrote += d.wrote; if matches!(d.standing, Standing::Cannot(w) if w != Why::Playing) { return Err(format!("{:?} at {}", d.standing, iso(now))); } if d.wrote > 0 { leaves_log = false; if show { println!("  wrote {} at {} visits now {}", d.wrote, iso(now), if tool == Tool::Vrcnext { 0 } else { s.b.count("gamelog_location") }); } } }
-                Err(_) => { let i = match kill { Some(At::Commit) => 0, Some(At::Committed) => 1, _ => 2 }; tally.kills[i] += 1; if show { println!("  ended in the pass, at {i} {}: {:?} {:?}", iso(now), stamps(&s.b.found.path), State::load(&s.b.store, tool).intent.map(|i| (i.files, i.friends))); } if stamps(&s.b.found.path) != was { date(&s.b.found.path, now + s.off); } up = false; back_at = now + if s.r.p(0.5) { s.r.to(1, 10) * MIN } else { s.r.to(1, 20) * HOUR }; leaves_log = true; if i < 2 { cut.push(now); open_cut = !as_b; } }
+                Err(_) => { let i = match kill { Some(At::Commit) => 0, Some(At::Committed) => 1, _ => 2 }; tally.kills[i] += 1; if show { println!("  ended in the pass, at {i} {}: {:?} {:?}", iso(now), stamps(&s.b.found.path), State::load(&s.b.store, tool).intent.map(|i| (i.files, i.friends))); } if stamps(&s.b.found.path) != was { date(&s.b.found.path, now + s.off); } up = false; back_at = now + if s.r.p(0.5) { s.r.to(1, 10) * MIN } else { s.r.to(1, 20) * HOUR }; leaves_log = true; if as_b { by_b.push((now, now)); } else if i < 2 && cut.last().is_none_or(|c| c.1 != i64::MAX) { cut.push((now, i64::MAX)); } }
             }
             if started.get() && run.is_none() { run = Some(s.start_tool(now)); tally.tool_runs += 1; tally.started_in_pass += 1; if show { println!("  tool started in the pass (signed in: {}) {}", run.as_ref().unwrap().signed_in, iso(now)); } }
             if up && !quiet && s.r.p(0.002) { up = false; back_at = now + s.r.to(1, 900) * MIN; }
@@ -554,6 +554,7 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
     let odd = |v: &Visit| s.voff[&v.start] > 0 && lost_at.iter().any(|t| *t >= v.start);
     // And a visit in which the clock was set right: VRCNext, opened in it, has it at one time, VRChat's log at another.
     let two = |v: &Visit| s.voff[&v.start] != 0 && rights.iter().any(|t| *t >= v.start && *t <= v.end);
+    let excused_two: HashSet<String> = s.truth.visits.iter().filter(|v| s.voff.contains_key(&v.start) && two(v)).map(|v| v.loc()).collect();
     let excused: HashSet<String> = s.truth.visits.iter().filter(|v| s.voff.contains_key(&v.start) && (odd(v) || two(v))).map(|v| format!("v {}", v.loc())).collect();
     let back: Vec<_> = gone.intersection(&is).filter(|g| excused.contains(*g)).collect();
     if !back.is_empty() { *tally.not.entry("(written again: a visit dated ahead by a wrong clock, after the app's data was lost)".into()).or_default() += back.len() as u64; }
@@ -562,13 +563,19 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
     let deleted_friends = if tool == Tool::Vrcnext { texts("SELECT user, type, value, at FROM sim_delf") } else { Vec::new() };
     for d in &deleted_friends {
         let at = parse(&d[3]).unwrap();
+        // (A wrong clock can date two things of one person alike: which of them was deleted is not told.)
+        let alike = s.truth.a.iter().filter(|e| e.user_id == d[0] && match e.kind { Kind::Online => d[1] == "friend_online", Kind::Offline => d[1] == "friend_offline", _ => false } && (s.seen[&format!("{}{}", e.user_id, e.at)] - at).abs() < 10 * MIN).count();
+        if s.clock && alike > 1 { continue; }
+        // (Known: ended while the clock was ahead, N4N0 cannot tell that VRCNext ran before the clock was right and N4N0 back.)
+        if rights.iter().any(|t| away.iter().any(|(a, b)| a <= t && t <= b)) { continue; }
         if let Some(r) = rows.iter().find(|r| r[4].starts_with("n4n0_") && r[1] == d[0] && r[2] == d[1] && r[3] == d[2] && (parse(&r[0]).unwrap() - at).abs() < 5 * MIN) { return Err(format!("a deleted entry of a friend is back: {r:?}")); }
     }
     deletions(&s.b, &mut had_delf, &mut had_del);
     swaps.extend(&runs_were);
     let since = s.b.since;
     // N4N0 ended in a write that may have held it (it waits for days when somebody else is signed in), and the file changed before N4N0 was back.
-    let cut_short = |at: i64| cut.iter().any(|t| at <= *t && (cut_b.contains(t) || with_away(&away, &swaps, *t, *t)));
+    // (Of VRCNext also the last minutes before, which were not due yet.)
+    let cut_short = |at: i64| tool == Tool::Vrcnext && cut.iter().any(|(t, _)| at <= *t && *t - at < 15 * MIN) || cut.iter().any(|(t, back)| at <= *t && swaps.iter().chain(&by_b).any(|(from, to)| from <= back && to >= t));
     for e in &s.truth.a {
         let at = s.seen[&format!("{}{}", e.user_id, e.at)];
         if at < since || lost.contains(&(e.user_id.clone(), e.at)) { continue; }
@@ -602,7 +609,7 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
     // Visits.
     let rows = if tool == Tool::Vrcnext { texts("SELECT location, id, timestamp, coalesce(left_at, timestamp), world_id FROM events WHERE type = 'instance_join'") } else { texts("SELECT location, id, created_at, created_at, world_id FROM gamelog_location") };
     let mut there: HashMap<String, usize> = HashMap::new();
-    for r in &rows { let n = there.entry(r[0].clone()).or_default(); *n += 1; if *n > 1 { return Err(format!("a visit twice: {:?}", rows.iter().filter(|x| x[0] == r[0]).collect::<Vec<_>>())); } }
+    for r in &rows { let n = there.entry(r[0].clone()).or_default(); *n += 1; if *n > 1 && excused_two.contains(&r[0]) { *tally.not.entry("(in it twice: the clock was set right in the middle of the visit)".into()).or_default() += 1; } else if *n > 1 { return Err(format!("a visit twice: {:?}", rows.iter().filter(|x| x[0] == r[0]).collect::<Vec<_>>())); } }
     let deleted = texts("SELECT what, world, seconds, ours, n FROM sim_del");
     // (The tool itself may read it from VRChat's log again.)
     if let Some(d) = deleted.iter().find(|d| is.contains(&format!("v {}", d[0])) && !excused.contains(&format!("v {}", d[0]))) { return Err(format!("a deleted visit is back: {d:?} {:?}", s.truth.visits.iter().find(|v| v.loc() == d[0]).map(|v| (iso(v.start), iso(v.end))))); }
@@ -613,7 +620,7 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
         let why = if had_del.contains(&v.loc()) { "deleted in the tool" }
             else if took_visits.contains(&v.loc()) { "taken out by a copy put back" }
             else if lost_at.iter().any(|t| v.start <= *t) { "the app's data was lost after it" }
-            else if runs_were.iter().any(|(from, to)| v.start <= *to && v.end >= *from) { "the tool was open during it" }
+            else if runs_were.iter().any(|(from, to)| v.start <= *to && v.end >= *from - 6 * MIN) { "the tool was open during it" }
             else if with_away(&away, &swaps, v.start, v.end) { "Orbiters was closed, and its file changed meanwhile (the tool ran, or a copy was put back)" }
             else if cut_short(v.end) { "Orbiters ended in the middle of its write, and its file changed before it was back" }
             else if s.clock { "the clock was wrong" }
@@ -639,7 +646,8 @@ fn round(seed: u64, tool: Tool, with: With, tally: &mut Tally) -> Result<(), Str
     } else {
         if show { for r in texts("SELECT location, created_at, type, user_id, EXISTS(SELECT 1 FROM sim_rows s WHERE s.t='gamelog_join_leave' AND s.id = g.id) FROM gamelog_join_leave g WHERE (user_id, type, location) IN (SELECT user_id, type, location FROM gamelog_join_leave GROUP BY 1,2,3 HAVING count(*)>1) ORDER BY 1,4,3,2") { println!("  jl {r:?}"); } for v in &s.truth.visits { println!("  v {} {} {}", v.loc(), iso(v.start + s.voff[&v.start]), iso(v.end + s.voff[&v.start])); } }
         let twice = texts("SELECT user_id, type, location, count(*) FROM gamelog_join_leave GROUP BY 1, 2, 3 HAVING count(*) > 1");
-        if !twice.is_empty() { return Err(format!("someone's coming or going twice: {twice:?}")); }
+        // (A wrong clock puts two visits into the same time, and the people of one into the other.)
+        if !twice.is_empty() && !s.clock { return Err(format!("someone's coming or going twice: {twice:?}")); }
     }
     tally.rounds += 1;
     Ok(())

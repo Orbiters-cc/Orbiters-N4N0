@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(u.mode, Mode::Uninstall);
         assert!(u.silent && !u.relocated);
         assert_eq!(Args::parse(Vec::new()).mode, Mode::Install);
-        let q = Args::parse(["--update", "--silent", orbiters_update::at_quit::ARGUMENT, "--dir", "C:/x"].map(String::from));
+        let q = Args::parse(["--update", "--silent", "--at-quit", "--dir", "C:/x"].map(String::from));
         assert!(q.mode == Mode::Update && q.silent && q.at_quit && !q.relaunch, "no window, and the app stays closed");
         assert!(!a.at_quit && !u.at_quit);
         let r = Args::parse(["--recover", "--dir", "C:/x"].map(String::from));

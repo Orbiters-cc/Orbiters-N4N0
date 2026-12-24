@@ -1558,7 +1558,7 @@ mod tests {
     /// The app stays closed after an update at Quit, and nothing shows.
     #[cfg(windows)]
     #[test]
-    fn a_setup_at_quit_is_silent_and_does_not_open_the_app() {
+    fn a_setup_at_quit_is_silent_and_leaves_the_app_closed() {
         let args = at_quit_args(Path::new(r"C:\P\Orbiters - N4N0"));
         assert_eq!(args, ["--update", "--silent", "--at-quit", "--dir", r"C:\P\Orbiters - N4N0"]);
     }

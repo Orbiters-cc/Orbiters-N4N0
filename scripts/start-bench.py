@@ -25,7 +25,8 @@ Before each run the processor's load is read over half a second, and the graphic
 start above `--max-load` percent waits (a timing taken while other work ran is not a timing). `--against` names another
 build to compare with on a computer that is never quiet: the two take turns, run by run, under the same load, and are
 said apart (the other one as "against", in `<out>/against`). Writes `<out>/runs.tsv` (one row per run, every stage
-in ms from the window process's birth, plus the launch's total from the service's birth) and prints the median and the
+in ms from the window process's birth, plus the launch's total from the service's birth; "own": without the sandbox's
+private registry, which the person's own start does not load) and prints the median and the
 worst run of each stage.
 """
 
@@ -302,6 +303,10 @@ def one_run(exe, sandbox, trace, page, settle, timeout=20.0):
         if visible_at:
             break
         time.sleep(0.0005 if IS_WIN else 0.002)
+    # The window shows before its first frame (batch 1236): it is told to quit once that is there, or never came.
+    while time.time() < end and visible_at and not any(
+            r["role"] == "window" and r["pid"] == win_pid and r["born_us"] / 1e6 >= t_launch - 1.0 for r in read_trace(trace)):
+        time.sleep(0.05)
     time.sleep(settle)
     subprocess.run([exe, "--quit", "--sandbox", sandbox], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=60, **POPEN_KW)
@@ -423,6 +428,10 @@ def main():
                 for k, v in service["stages"].items():
                     st["service " + k] = v
                 st["window born after service"] = (born - launch_born) * 1000
+                # A private registry is loaded for a sandbox only: the person's own start has none (seconds, on a busy disk).
+                own = st.get("service sandbox registry", 0) - st.get("service sandbox folders", 0)
+                st["launch to visible, own"] = st["launch to visible"] - own
+                st["launch to presented, own"] = st["launch to presented"] - own
         else:
             st = {"launch to visible": (visible_at - t_launch) * 1000}
             st["visible"] = st["launch to visible"]

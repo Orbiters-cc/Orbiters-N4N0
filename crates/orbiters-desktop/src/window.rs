@@ -39,7 +39,6 @@ pub fn ground_word(c: egui::Color32) -> String {
 }
 
 /// The ground the service told its window; none from an older service (then the window shows with its first frame).
-#[cfg_attr(not(windows), allow(dead_code))]
 fn ground_from_args(args: &[String]) -> Option<egui::Color32> {
     let at = args.iter().position(|a| a == "--ground")?;
     let word = args.get(at + 1).filter(|w| w.len() == 6)?;
@@ -49,9 +48,12 @@ fn ground_from_args(args: &[String]) -> Option<egui::Color32> {
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
-    // The GPU's device first, on a thread, when the service told which GPU (batch 1230 round 2).
+    // The GPU's device first, on a thread, when the service told which GPU (batch 1230 round 2). Not when it told the ground too: the
+    // window then shows first and the device comes right after it (below). Side by side, the graphics driver's loading held the
+    // window's creation up on a busy computer, until the device was made (750 ms once, batch 1236).
     let told_gpu = gpu_from_args(args);
-    if let Some(gpu) = told_gpu {
+    let ground = ground_from_args(args).filter(|_| cfg!(windows));
+    if let (Some(gpu), None) = (told_gpu, ground) {
         gpu::make_device_early(gpu);
     }
     // What a Library move interrupted by closing the window left, on a worker: never in the way of starting. Here and not
@@ -146,8 +148,6 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let _ = gate;
     // The start trace's stages of the GPU's start (vendor/egui-wgpu): the first frame shown ends the window's start.
     #[cfg(windows)]
-    let ground = ground_from_args(args);
-    #[cfg(windows)]
     let active = !args.iter().any(|a| a == "--no-focus");
     wgpu_options.on_stage = Some(Arc::new(move |stage| {
         // The window exists and nothing of the GPU does: it shows now, on its ground (batch 1236).
@@ -156,6 +156,9 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if let Some(ground) = ground {
                 show_on_its_ground(ground, active);
                 orbiters_core::start_trace::stage("ground");
+                if let Some(gpu) = told_gpu {
+                    gpu::make_device_early(gpu);
+                }
             }
         }
         if stage == "presented" {
@@ -247,6 +250,15 @@ mod gpu_arg_tests {
         assert_eq!(gpu_from_args(&args(&["--gpu", "graphics-card", "--sandbox", "x"])), Some(WindowGpu::GraphicsCard));
         assert_eq!(gpu_from_args(&args(&["--gpu", "other"])), None);
         assert_eq!(gpu_from_args(&args(&["--window"])), None);
+    }
+
+    /// Batch 1236: the window is shown at the painter's first stage, and AccessKit's adapter panics on a window shown before it.
+    #[test]
+    fn a_screen_reader_can_be_told_of_the_window_before_it_shows() {
+        let eframe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/eframe/src/native/wgpu_integration.rs");
+        let source = std::fs::read_to_string(eframe).unwrap();
+        let at = |what: &str| source.find(what).unwrap_or_else(|| panic!("no {what}"));
+        assert!(at("egui_winit.init_accesskit(") < at("egui_wgpu::winit::Painter::new("), "updating eframe: apply vendor/eframe/ORBITERS.md again");
     }
 
     #[test]

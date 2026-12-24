@@ -111,5 +111,7 @@ opt-level = 2
 # vendor/egui-wgpu/ORBITERS.md: the window keeps only the GPU adapter it draws on.
 [patch.crates-io]
 egui-wgpu = { path = "vendor/egui-wgpu" }
+# vendor/eframe/ORBITERS.md: the window may show before its GPU starts.
+eframe = { path = "vendor/eframe" }
 # vendor/wgpu-hal/ORBITERS.md: the window lists only the GPU it draws on, and keeps what FXC compiled.
 wgpu-hal = { path = "vendor/wgpu-hal" }

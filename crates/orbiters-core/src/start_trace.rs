@@ -115,15 +115,20 @@ pub fn done(role: &'static str, last: &'static str) {
         (said(&trace.stages), trace.born, trace.stages.clone())
     };
     // Stage by stage: a line made while running is kept out of the log, the source's own words and numbers are not.
-    for part in stages.chunks(STAGES_A_LINE) {
-        let word = |i: usize| Word(part.get(i).map_or("", |(s, _)| s));
-        let ms = |i: usize| part.get(i).map_or(0, |(_, d)| d.as_millis() as u64);
+    let lines = stages.chunks_exact(STAGES_A_LINE);
+    let rest = lines.remainder();
+    for part in lines {
+        let word = |i: usize| Word(part[i].0);
+        let ms = |i: usize| part[i].1.as_millis() as u64;
         // i18n: not shown (the log)
         log_info!(
             "start, ms: {a} {a_ms}, {b} {b_ms}, {c} {c_ms}, {d} {d_ms}, {e} {e_ms}, {f} {f_ms}",
             a = word(0), a_ms = ms(0), b = word(1), b_ms = ms(1), c = word(2), c_ms = ms(2),
             d = word(3), d_ms = ms(3), e = word(4), e_ms = ms(4), f = word(5), f_ms = ms(5)
         );
+    }
+    for (stage, at) in rest {
+        log_info!("start, ms: {stage} {ms}", stage = Word(*stage), ms = at.as_millis() as u64); // i18n: not shown (the log)
     }
     if let Some(file) = std::env::var_os("ORBITERS_START_TRACE").filter(|f| !f.is_empty()) {
         use std::io::Write as _;

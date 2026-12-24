@@ -537,6 +537,7 @@ async fn change_when(
     // the project: replaced under an editor loading their assemblies, its packages left it stuck on its splash (2026-12-01).
     let _gate = openings.gate_for_change(root, path, request).await?;
     openings.clear_of_opening(system, path, request).await?;
+    let _packages = crate::package_lock::for_change(path, request).await?;
     // The same project, still to be changed so, before anything is put back or changed (REVIEW-2 F02).
     approved.still(path)?;
     still_closed()?;

@@ -65,7 +65,7 @@ fn social() -> PathBuf {
     backup::social_dir()
 }
 
-fn when(at: i64) -> String {
+pub(super) fn when(at: i64) -> String {
     use time::format_description::well_known::Rfc3339;
     let iso = time::OffsetDateTime::from_unix_timestamp(at).ok().and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default();
     crate::words::local_time(&iso)

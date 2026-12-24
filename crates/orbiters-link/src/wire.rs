@@ -78,9 +78,12 @@ pub const PICTURE_PREPARE: Kind = Kind { id: 0x0201, name: "pictures.prepare", m
 /// Paged history changes. Neither request nor reply may use a relay.
 pub const HISTORY: Kind = Kind { id: 0x0300, name: "history.changes", max_request: 1024, max_reply: 512 * 1024, owner: "history", idempotent: true, direct_only: true };
 
+/// Paged project catalogue, revision manifests and verified file ranges. No mailbox hints.
+pub const PROJECTS: Kind = Kind { id: 0x0400, name: "projects.read", max_request: 4096, max_reply: 1024 * 1024, owner: "projects", idempotent: true, direct_only: true };
+
 /// Every kind there is. A kind received that is not here is answered [`Status::Unknown`] (a request) or dropped (an
 /// event): never an error, so that a newer device can talk to an older one.
-pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, PICTURE_INDEX, PICTURE_PREPARE, HISTORY];
+pub const KINDS: &[Kind] = &[PING, HELLO, DIAL, SESSION_ASK, HOST_EVENTS, RATE_SLOT, SESSION_GIVE, PICTURE_INDEX, PICTURE_PREPARE, HISTORY, PROJECTS];
 
 pub fn kind(id: u16) -> Option<&'static Kind> {
     KINDS.iter().find(|k| k.id == id)

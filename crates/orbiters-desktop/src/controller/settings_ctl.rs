@@ -182,6 +182,9 @@ impl Controller {
 
     /// What a change of the settings does to what runs.
     fn settings_changed(self: &Shared, SettingsChange { previous, settings, echo, camera_step }: SettingsChange) {
+        if previous.other_tools != settings.other_tools {
+            self.other_tools_switched();
+        }
         // The camera's Translate tile pressed or stopped (batch 1206): VRChat's camera switched to Stream by Orbiters, and back.
         if camera_step.is_some() {
             log_info!("camera translation: tile {} -> {}, Translation {} -> {}, camera {:?}", previous.translate.camera, settings.translate.camera, previous.translate.enabled, settings.translate.enabled, camera_step); // i18n: not shown (diagnostics)

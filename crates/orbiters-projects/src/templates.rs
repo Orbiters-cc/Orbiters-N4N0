@@ -128,7 +128,7 @@ pub struct Keep {
 /// called Library or Temp) is copied.
 /// What a copy leaves out: [`excluded`] for a project (`project`), only Git's and Node's folders for a package folder
 /// (PROJECTS-37: a package's own Library, Logs or Temp folder is part of it), and never a copy's marker at the top.
-pub(crate) fn left_out(name: &str, depth: usize, dir: bool, keep: Keep, project: bool) -> bool {
+pub fn left_out(name: &str, depth: usize, dir: bool, keep: Keep, project: bool) -> bool {
     if depth == 1 && !dir && name == INCOMPLETE {
         return true;
     }
@@ -612,7 +612,7 @@ pub fn duplication_bytes(source: &Path, keep: Keep) -> anyhow::Result<u64> {
 /// has them only after Unity downloads them again from their source, so it is not "ready" while that is unsure.
 pub fn packages_only_in_library(project: &Path) -> Vec<String> {
     let Ok(bytes) = std::fs::read(project.join("Packages/packages-lock.json")) else { return vec![] };
-    let Ok(lock) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return vec![] };
+    let Ok(lock) = serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)) else { return vec![] };
     let mut names: Vec<String> = lock["dependencies"]
         .as_object()
         .into_iter()
@@ -632,7 +632,7 @@ pub fn packages_only_in_library(project: &Path) -> Vec<String> {
 }
 
 /// Check every locked dependency, including transitive dependencies, against the copied package metadata.
-pub(crate) fn installed_dependencies_complete(project: &Path) -> anyhow::Result<bool> {
+pub fn installed_dependencies_complete(project: &Path) -> anyhow::Result<bool> {
     dependencies_complete(|rel| match std::fs::read(project.join(rel)) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Ok(None),
@@ -643,7 +643,7 @@ pub(crate) fn installed_dependencies_complete(project: &Path) -> anyhow::Result<
 /// [`installed_dependencies_complete`] of the project whose files `read` gives.
 pub(crate) fn dependencies_complete(read: impl Fn(&str) -> anyhow::Result<Option<Vec<u8>>>) -> anyhow::Result<bool> {
     let Some(manifest) = read("Packages/vpm-manifest.json")? else { return Ok(true) };
-    let manifest: serde_json::Value = serde_json::from_slice(&manifest)?;
+    let manifest: serde_json::Value = serde_json::from_slice(without_bom(&manifest))?;
     let locked = manifest["locked"].as_object();
     if let Some(dependencies) = manifest["dependencies"].as_object() {
         if dependencies.keys().any(|name| !locked.is_some_and(|l| l.contains_key(name))) { return Ok(false); }
@@ -651,7 +651,7 @@ pub(crate) fn dependencies_complete(read: impl Fn(&str) -> anyhow::Result<Option
     for (name, package) in locked.into_iter().flatten() {
         anyhow::ensure!(!name.contains(['/', '\\']) && name != "..", "{}", tr!("Invalid package name: {name}", name = name));
         let Ok(Some(bytes)) = read(&format!("Packages/{name}/package.json")) else { return Ok(false) };
-        let installed: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let installed: serde_json::Value = serde_json::from_slice(without_bom(&bytes))?;
         if installed["name"].as_str() != Some(name) || installed["version"] != package["version"] { return Ok(false); }
     }
     Ok(true)
@@ -1318,6 +1318,34 @@ mod tests {
         junction::delete(external.join("Shared")).unwrap();
     }
 
+    #[test]
+    fn device_restore_keeps_the_lock_and_only_takes_the_exact_missing_package() {
+        let temp = tempfile::tempdir().unwrap();
+        let copy = temp.path().join("Received");
+        project(&copy, serde_json::json!({}));
+        std::fs::write(copy.join("ProjectSettings/ProjectSettings.asset"), "PlayerSettings:\n").unwrap();
+        let manifest = copy.join("Packages/vpm-manifest.json");
+        crate::write_json(&manifest, &serde_json::json!({"dependencies":{"extra":{"version":"1.0.0"}},"locked":{"extra":{"version":"1.0.0","dependencies":{}}}})).unwrap();
+        let before = std::fs::read(&manifest).unwrap();
+        let root = temp.path().join("vcc");
+        let rt = crate::runtime().unwrap();
+        let id = crate::owned::id_of(&copy).unwrap();
+        crate::gallery::add(&root, &copy).unwrap();
+        let restore = |version: &str| {
+            RESTORES.with(|r| *r.borrow_mut() = Some(("extra".into(), version.into())));
+            let result = rt.block_on(restore_shared(&root, &crate::data_dir(), &copy, id));
+            RESTORES.with(|r| *r.borrow_mut() = None);
+            result
+        };
+        assert!(restore("2.0.0").is_err());
+        assert!(!copy.join("Packages/extra").exists());
+        assert!(crate::gallery::lists(&root, &copy));
+        restore("1.0.0").unwrap();
+        assert!(installed_dependencies_complete(&copy).unwrap());
+        assert_eq!(std::fs::read(&manifest).unwrap(), before);
+        assert!(copy.join("Packages/extra/Runtime/new.txt").is_file());
+    }
+
     /// A copy whose missing packages cannot be restored is listed all the same, and named; what they were restored in goes.
     #[test]
     fn a_copy_whose_packages_cannot_be_restored_is_listed_and_named() {
@@ -1532,3 +1560,53 @@ mod tests {
         assert!(retarget(custom, "New", None).contains("productName: \"New\"\n"));
     }
 }
+
+/// Reuse Duplicate's read-only walk, file-package localization and installed packages.
+pub use crate::unity6::payload::{Item as SharedItem,Payload as SharedPayload};
+
+pub fn shared_payload(project: &Path, stop: &(dyn Fn() -> bool + Sync)) -> anyhow::Result<Payload> {
+    let how = Making { strict: true, installed: true, sharing: Some(stop), ..Default::default() };
+    payload::scan(project, how, &AtomicBool::new(false))
+}
+
+/// A project on the machine developing a local package can satisfy a lock
+/// without an embedded folder. Check the same portable view as the sender.
+pub fn shared_dependencies_complete(path: &Path) -> anyhow::Result<bool> {
+    if installed_dependencies_complete(path)? { return Ok(true); }
+    let payload = shared_payload(path, &|| false)?;
+    anyhow::ensure!(payload.nowhere.is_empty() && payload.missing.is_empty() && payload.problems.is_empty() && payload.absent.is_empty());
+    dependencies_complete(|rel| payload.read(Path::new(rel)))
+}
+
+/// Like Duplicate, resolve in an isolated folder. Only *missing* directories at the
+/// exact locked version may come back. Never replace a manifest or an installed package.
+pub async fn restore_shared(root: &Path, app: &Path, path: &Path, folder: crate::owned::FileId) -> anyhow::Result<()> {
+    if shared_dependencies_complete(path)? {
+        return Ok(());
+    }
+    let never = AtomicBool::new(false);
+    let held = gate::WriteRoot::for_restore(path, folder)?;
+    let payload = shared_payload(path, &|| false)?;
+    anyhow::ensure!(payload.nowhere.is_empty() && payload.missing.is_empty() && payload.problems.is_empty() && payload.absent.is_empty());
+    let stage = Stage::restore(root, app, path, &payload, &budget::Disks).await?;
+    anyhow::ensure!(stage.names.iter().all(|n| !payload.items.contains_key(&Path::new("Packages").join(n))));
+    let mut restored = Payload::restored(&stage.path, &stage.names, &never)?;
+    restored.items.retain(|at, _| stage.names.iter().any(|name| at.starts_with(Path::new("Packages").join(name))));
+    anyhow::ensure!(dependencies_complete(|rel| {
+        let at = Path::new(rel);
+        if let Some(bytes) = payload.read(at)? {
+            return Ok(Some(bytes));
+        }
+        restored.read(at)
+    })?);
+    copying::put(&restored, &held, &mut Made::default(), &never, &SharedProgress::default())?;
+    anyhow::ensure!(shared_dependencies_complete(path)?);
+    Ok(())
+}
+
+/// Transfers must stay outside the folders managed by Creator Companion and ALCOM.
+pub fn shared_place(path: &Path) -> bool {
+    crate::unity6::gate::shared_place(path)
+}
+
+pub use crate::unity6::payload::{device_metadata, without_bom, Exclusions};

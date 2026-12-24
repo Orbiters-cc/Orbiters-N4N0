@@ -8,6 +8,7 @@
 //! comes first. Texts are in the language now; the English ones match too, with less weight, for who knows a setting by
 //! its English name.
 
+use super::other_tools_card;
 use orbiters_core::here::HERE;
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::icons;
@@ -168,11 +169,18 @@ pub enum Gate {
     AvatarGunChanged,
     /// My devices: this computer can keep its keys safely, and Orbiters offers it to the member (stream F of 2026-11-30).
     Devices,
+    /// VRCX, VRCX-0 or VRCNext (its place in `other_tools::TOOLS`) is on this computer.
+    OtherTool(usize),
+    /// A copy of one of their databases was made.
+    ToolBackup,
 }
 
 /// Only room lighting can follow a desktop movie. Watching others and
 /// tinting the picture use the headset compositor.
 pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::MAC_TRACKED_PICTURE { Gate::Around } else { Gate::Headset };
+
+const OTHER_TOOL_ABOUT: &str = mark("From the moment it is on, N4N0 writes what this tool misses while closed into its database.");
+const OTHER_TOOL_WORDS: &str = mark("vrcx vrcnext other tools database sync up to date closed feed history write backup restore");
 
 /// What the page knows when it searches: which gates are open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -187,6 +195,9 @@ pub struct Open {
     pub avatar_gun: bool,
     /// My devices is offered here (this computer and Orbiters).
     pub devices: bool,
+    /// The other VRChat tools on this computer, and whether a copy of a database of theirs is here.
+    pub other_tools: [bool; 3],
+    pub tool_backup: bool,
 }
 
 impl Open {
@@ -220,11 +231,13 @@ impl Open {
             Gate::GpuSplit => self.gpu_split,
             Gate::AvatarGunChanged => HERE.vrchat_runs && self.avatar_gun,
             Gate::Devices => HERE.devices && self.devices,
+            Gate::OtherTool(i) => self.other_tools.get(i).copied().unwrap_or(false),
+            Gate::ToolBackup => self.tool_backup,
         }
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true };
+    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
 }
 
 /// One setting.
@@ -388,9 +401,9 @@ pub static ENTRIES: &[Entry] = &[
         .whole()
         .controls(&[super::vrchat_link_card::YES, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::REPORT, super::vrchat_link_card::REPORT_SURE, super::vrchat_link_card::TRY_AGAIN]),
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop sync history photos videos remove"))
-        .rows(&[mark("Use my devices together"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Try again")])
+        .rows(&[mark("Use my devices together"), mark("Someone asked to reset your devices"), mark("This device's name"), super::settings_device_projects::SWITCH, mark("Leave"), mark("Try again")])
         .gate(Gate::Devices)
-        .controls(&["devices-sync", "devices-name"]),
+        .controls(&["devices-sync", "devices-name", "devices-share-projects"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
@@ -600,6 +613,10 @@ pub static ENTRIES: &[Entry] = &[
     e("storage.db-backup", Capture, mark("Database backup"), mark("Back up now"), mark("A copy of N4N0's database as it is now: your friends' activity, your visits, the people you met, what you imported."), mark("database backup copy save history sqlite export")).controls(&[mark("Back up now")]),
     e("storage.db-folder", Capture, mark("Database backup"), mark("Backups folder"), mark("Where database backups go: Documents › Orbiters › Database backups unless you choose another."), mark("database backup folder path directory location")).controls(&[mark("Change"), mark("Open folder")]),
     e("storage.db-restore", Capture, mark("Database backup"), mark("Restore a backup"), mark("By hand, with N4N0 closed: copy a backup's files into its history folder."), mark("database restore backup history recover")).controls(&[mark("Open the history folder")]),
+    e("storage.tool-vrcx", Capture, other_tools_card::CARD, other_tools_card::NAMES[0], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(0)).controls(&["other-tools-vrcx", mark("Restore")]),
+    e("storage.tool-vrcx0", Capture, other_tools_card::CARD, other_tools_card::NAMES[1], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(1)).controls(&["other-tools-vrcx0", mark("Restore")]),
+    e("storage.tool-vrcnext", Capture, other_tools_card::CARD, other_tools_card::NAMES[2], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(2)).controls(&["other-tools-vrcnext", mark("Restore")]),
+    e("storage.tool-restore", Capture, other_tools_card::CARD, other_tools_card::RESTORE, mark("Puts back a copy of that tool's database: the one from before N4N0 first wrote to it, or the newest."), OTHER_TOOL_WORDS).gate(Gate::ToolBackup).controls(&[mark("Restore")]),
     e("storage.raw-folder", Capture, mark("Storage"), mark("Raw captures folder"), mark("Where Mixer's capture simulator writes."), mark("folder path directory Mixer")).controls(&[mark("Change")]),
     // VRChat & performance.
     e("vrchat.booster", Vrchat, mark("FPS booster"), mark("FPS booster"), mark("Spend what helps your frames. Shows what it really gains."), mark("FPS frame rate lag boost faster")).gate(Gate::SteamVr).controls(&["booster-level", mark("Show me how"), mark("Stay on Picture")]),

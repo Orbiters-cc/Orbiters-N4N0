@@ -73,7 +73,7 @@ pub(crate) fn fill(payload: &Payload, root: &WriteRoot, marker: &Marker, made: &
 }
 
 /// Puts everything of `payload` in the folder: its folders, then its files. Each is new.
-fn put(payload: &Payload, root: &WriteRoot, made: &mut Made, cancel: &AtomicBool, progress: &SharedProgress) -> anyhow::Result<()> {
+pub(crate) fn put(payload: &Payload, root: &WriteRoot, made: &mut Made, cancel: &AtomicBool, progress: &SharedProgress) -> anyhow::Result<()> {
     let total = payload.files();
     let stop = || anyhow::anyhow!("{}", tr("Stopped."));
     let wrote = |at: &Path, e: std::io::Error| anyhow::anyhow!("{}", tr!("Could not copy {path}: {error}", path = at.display(), error = e));

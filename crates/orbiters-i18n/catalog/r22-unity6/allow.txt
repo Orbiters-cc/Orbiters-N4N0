@@ -1,0 +1,4 @@
+# Folder names on disk, compared and never shown (unity6/payload.rs).
+Assets
+Packages
+system volume information

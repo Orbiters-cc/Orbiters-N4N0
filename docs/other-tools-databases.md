@@ -11,30 +11,44 @@ VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables diffe
 ## Rules
 
 - **The tool is closed.** Processes are looked at before the database is opened, right before the first statement, every 250 ms of the write and
-  before the commit. A tool started meanwhile finds the file as it was. Names are compared whole and without case: `VRCX.exe` (several of them:
-  the program and its browser parts; one is enough), `vrcx-0.exe` and its logger and headless programs, `VRCNext.exe`. VRCNext's second process,
+  before the commit. A tool started meanwhile finds the file as it was. Names are compared without case: whatever has `vrcx` in its name
+  (`VRCX.exe` with its browser parts, and `VRCXF`, `VRCX-Jirai`, `BetterVRCX`, `VRCX-Pro`, `VRCX-Pro.Backend`, which use VRCX's own file), whatever has
+  `vrcx-0` (its logger and headless programs too), and `VRCNext…`. VRCNext's second process,
   `--watchdog <pid>`, waits for the program to end and then ends itself, whether that was a normal close, a crash or an update
   (`Services/WatchdogRunner.cs`): one whose watched process is no running VRCNext does not count. Arguments that cannot be read count as running.
+- **In nobody's hands.** A name can be anything, so before the database is opened and again right before each write the system is asked who has it, its
+  `-wal` or its `-shm` open: Windows' Restart Manager, `proc_listpidspath` on a Mac, `/proc/*/fd` on Linux. Anyone but N4N0: not written, the card says another
+  program is using it, and that program's own rows of the time are looked for as the tool's are. No answer: the names decide. On a Mac and Linux a
+  program of another user stays unseen.
 - **All or nothing, in pieces.** Transactions of about 200 journal rows (100 visits), each over one view of the database, with SQLite's own lock and
   250 ms of patience. If anyone wrote since the view was taken, SQLite refuses ours. One that would hold the lock over 180 ms is taken back and
   made again half as large. Nothing of the schema, `user_version`, journal mode or any other setting is changed.
 - **Known tables only**: columns, types, NOT NULL, primary key, unique constraints and indexes, CHECK and REFERENCES, triggers (none allowed),
-  journal mode WAL, `user_version`, and the tool's own number of its tables' version.
+  journal mode WAL, `user_version`, and the tool's own number of its tables' version. Other tables beside them (VRCX-Jirai has some) do not matter.
 - **The file is left as the tool leaves it when it closes**: everything in the database, nothing in the write-ahead log. A full `-wal` beside a
   closed tool's file is read into whatever older copy a person puts there, and damages it. After the writes of a pass the log goes in
-  (`wal_checkpoint(TRUNCATE)`). If N4N0 ends between a commit and that, the store says so (`log_left`) and the next pass does it, also when the
-  switch was turned off meanwhile, after a `quick_check` of file and log together; if those do not fit, both are left alone.
+  (`wal_checkpoint(TRUNCATE)`). If N4N0 ends between a commit and that, a note says so (`log_left`) and the next pass does it, also when the
+  switch was turned off meanwhile (tried once then: the database of a tool that is off is not looked at), after a `quick_check` of file and log
+  together; if those do not fit, both are left alone.
 - **A long log of the tool's own**, left when it was ended by force: the tool would take it in at its next start. N4N0 does it when it writes
   (never when there is nothing to write). Over 8 MB it goes first without holding anyone up (SQLite's passive checkpoint), given up within
   250 ms when the tool starts; then emptying the log takes a moment. See the times below.
-- **Checked first.** `PRAGMA quick_check` before the first write ever and after a database was put back. It reads the whole file: at half speed, never
-  beside VRChat (the card says it waits), and given up when the tool or VRChat starts.
+- **Checked first.** `PRAGMA quick_check` before the first write ever. It reads the whole file: at half speed, never beside VRChat (the card says it
+  waits), and given up when the tool or VRChat starts. It is noted at once, whatever comes of the write; a damaged database is not read again
+  until its file is another.
+- **A full drive**, of the database itself: said as that, and tried again once there is more room, or after ten minutes. Under 16 MB free nothing is begun.
 - **Copied first**, with SQLite's backup (what the log holds included), only if its size and 2 GB more are free, in N4N0's local data,
   `other-tools-backups`. The copy from before N4N0 first wrote (`…-first-<day>`) is kept for good. Then one before the first write of each later
-  day, the last three kept. While VRChat runs the copy goes a megabyte at a time.
-- **Restore** offers both: "Before N4N0" and the newest daily one. It checks the copy, keeps the present database as `…-before-restore-<day>-<time>`
-  (never overwritten, the last three kept), puts the copy back in one transaction, and turns the switch off. The size the card gives is that of
-  all these files.
+  day, the last three kept. Days and times in the names are UTC; a copy dated ahead of now counts as the oldest. While VRChat runs the
+  copy goes a megabyte at a time.
+- **Restore** offers both: "Before N4N0" and the newest daily one. It checks the copy, keeps the present database as `…-before-restore-<day>-<time>`,
+  puts the copy back in one transaction, and turns the switch off. Kept are the last three of these, never without the one just made, and the oldest
+  since the switch was last turned on; one goes only once a restore succeeded. A present database SQLite cannot read is kept file by file, with its
+  `-wal` and `-shm`, and a new one made from the copy takes its place. So a tool has eight copies at most (first, three days, four replaced), and
+  the size the card gives is that of all of them.
+- **At uninstall** the copies stay unless "Settings and sign-ins" is chosen, which is off by default: they may be the person's only way back. "Caches" does
+  not take them, nor does a quiet uninstall. Where N4N0 got to lies in the account's history and in `other-tools-backups/written.json`; both go
+  with "Settings and sign-ins" too.
 - **A disk of this computer.** Not on a network drive, not in a folder a cloud or sync program carries. When VRCX's settings name a database that is not
   there now, it is not available: the file at the usual place is never taken for it.
 - **When.** A pass a minute at most, and one when the tool is seen to have closed. A change waits four minutes first: it may still turn out
@@ -51,19 +65,23 @@ VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables diffe
   silent. One of another computer is over 30 minutes after its last sign when a later visit is known, else after a day.
 - **From the switch on.** The moment is the setting's, one for every account. Off, or a copy put back: every account starts anew. What happened before is
   not written. A switch without a moment, or with one in the future, counts from when that is seen.
-- **A clock that was wrong.** A row dated more than five minutes ahead is stepped over.
-- **Where it got to.** For each account and tool: the journal's last row dealt with, the visits dealt with (`other_tools_done`), and the last eight
-  rows written.
-- **An older database put back, or the person deleted something?** SQLite's change counter does not tell (a copy may well have the higher one). When a
-  row written last is gone, it was put back if: the tool was not open since; or, VRCX and VRCX-0, it is a friend's row (they have no way to delete
-  one) or a visit's place and its last line both; or, VRCNext, its totals, which deleting an entry leaves, do not reach the row either, or the last three
-  friends' rows are gone together; or none is there and the file is a newer one. Then everything since the switch was turned on is looked at again, and what
-  is there is found there. Else it was deleted: it does not come back, and no total is added twice. At worst, three friends' rows
-  deleted one after the other in VRCNext come back.
+- **A clock that was wrong.** A row dated more than five minutes ahead is stepped over. One case is not covered: a visit dated
+  ahead, the app's data lost after it, and the clock that wrong once more. It is then written a second time if it was taken out.
+- **Once is for ever.** What N4N0 has written into a tool, found there already, or decided to leave out is never written there again, whatever the file
+  looks like later: a person who deletes an entry or puts an older copy back keeps exactly that.
+- **Where it got to** is kept in two places. In the account's history: the journal's last row dealt with and the visits dealt with
+  (`other_tools_done`), for each tool. And beside the copies, `written.json`: how many writes there were and when the last was. If the history knows of
+  fewer (it was lost, or an older one put back), nothing from before that last write is written. If both are gone and the switch has been on for
+  over ten minutes, writing starts at now.
+- **Ended in the middle.** What a write is about to do is said in the history before it. At the next start, files as they were mean it did not
+  happen, and it is made; files that changed mean it is done, for the tool may have been used since.
 - **While the tool ran** it wrote for itself: left alone. That is taken from its own rows for this account: from the first to the last of them in that run,
   less 2 minutes at its start and 3 at its end. A run with none (another account, signed out) covers nothing. When exactly it was signed out in
   the middle of a run cannot be known: no tool writes that down (VRCX's `lastUserLoggedIn` is only the last sign-in). So what N4N0
-  saw outside those rows is looked for one by one, and written if it is not there.
+  saw outside those rows is looked for one by one, and written if it is not there. An own visit that began while the tool ran and wrote is the tool's.
+- **While VRCNext ran** it is stricter, for its entries can be deleted: a run in which it wrote anything counts from the last look before it to its last
+  change, and so does the time N4N0 was closed if the file changed meanwhile. A visit is told by `world_tracking` too, which deleting one leaves.
+  The price: VRCNext may lack what friends did in the minutes around its start and end, and what another of the person's computers told of such a time.
 - **The same moment twice.** The same value for the same person within 2 minutes is one moment (5 minutes after, for going offline, which
   the tools write late). Two people-made changes there and back differ in what is between them and stay.
 - **"Up to date"** is said when nothing waits. Else the card says what does: activity of the last minutes, a visit not surely over, visits
@@ -86,11 +104,15 @@ No feed table has a unique constraint: the check for the same moment is N4N0's o
 **What the tool writes itself at its start.** VRCX reads VRChat's logs on from its newest game log row (the last by number of six tables,
 `getLastDateGameLogDatabase`) if that is under 24 hours old; else it begins at now and what was before is lost to it. So:
 
-- newest row recent and a log of this computer newer than it: nothing is written, VRCX will;
-- else whole finished visits are written, oldest first and never older than its newest row. VRCX then reads on from the end of the last one.
-  A visit that ends after an unfinished one began waits, or VRCX would step over that one;
+- newest row recent and a log of this computer newer than it: a visit after it that a log here tells is left to VRCX, which will read it;
+- every other finished visit is written. One that is to be the newest row gets the next number, and VRCX reads on from its end. That is only one with
+  no unfinished visit before it, or VRCX would step over that one;
+- a visit older than the newest row, or one no log here tells, gets numbers **under** the tool's (0 and below). With a normal number it would do harm:
+  VRCX takes the row with the highest number as where it stopped. From an older one it reads the log again from there: lines the person deleted come back,
+  and if it is more than 24 hours old it begins at now, and what happened in between is lost. The lists by date show such a visit in its place; the
+  Sessions list, which goes by number, shows it at its end;
 - VRCX-0 keeps its place in the log file (`config:vrcx_gamelogreplaycheckpoint`, `crates/application-game/src/game_log/processor.rs`) and goes
-  on there however old: with one, only visits no log file of this computer tells (the person's other computers') are written.
+  on there however old: with one, visits after it that a log here tells are left to it.
 
 `gamelogdisabled` set: no game log is written, and the card says so.
 
@@ -139,15 +161,31 @@ place (`friend_event_colocated`, a guess the tool makes from its live list); Pho
 `other-tools-trial`, never one in the tools' real folders. It says which tables are not as known, writes a made-up day, writes again (nothing may
 come), and checks the file. Then open the tool on that copy.
 
-Tests: `crates/orbiters-core/src/other_tools/tests/` (`review.rs`: what a review found in the first version, a test for each).
+Tests: `crates/orbiters-core/src/other_tools/tests/` (`review.rs` and `second.rs`: what two reviews found, a test for each; `others.rs`: a second program
+with the file open).
+
+`random.rs` (ignored, it takes minutes) plays random days: friends, visits, the tool used and ended by force, entries deleted in it, copies put back, N4N0
+ended at every step of a write, a wrong clock, the app's data lost. It prints its seed and a reason for everything not written:
+`cargo test --release -p orbiters-core --lib -- --ignored --nocapture random_days`. On 2026-12-24, 340 rounds for each tool
+(first seed 27001) held. In 60 rounds of ordinary days (seed 1; no deletions, copies put back, wrong clock, lost data or sudden end) VRCX and VRCX-0 missed nothing;
+VRCNext missed 295 of 18,205 friends' events and 15 of 1,509 visits, all from around the times it ran or N4N0 was closed.
+
+Known, and left:
+
+- A clock hours wrong. A visit in whose middle it is set right can be in VRCNext twice. If Orbiters ended while the clock was ahead, entries
+  deleted in VRCNext before the clock was right and Orbiters back can be written again. People of two visits that got the same time can be mixed up.
+- Orbiters ended in the middle of a write, and the file changed before it was back in that account (also by N4N0's own write for another account): that one
+  piece is taken as written, and may be missing.
+- Without device sync the journal keeps a month. Device sync turned on later brings older rows again; those not in the tool then are written.
+- A visit left to the tool's own reading of the log waits until the tool has a newer line, if the tool has read past it without writing it.
 
 Times on an M-series Mac with a fast disk, release build, a million rows of friends' places (90 to 240 MB; `a_million_rows`):
 
 | | VRCX | VRCX-0 | VRCNext |
 | --- | --- | --- | --- |
-| First pass: check, copy, a day's writes | 0.6 s | 1.4 s | 1.6 s |
-| Next pass | 3 ms | 3 ms | 1 ms |
-| 2,000 moves of 200 friends | 50 ms | 109 ms | 75 ms |
-| Longest the lock was held meanwhile | under 1 ms | 2 ms | 1 ms |
+| First pass: check, copy, a day's writes | 0.6 s | 1.4 s | 1.5 s |
+| Next pass (most of it asks who has the file open) | 12 ms | 12 ms | 12 ms |
+| 2,000 moves of 200 friends | 84 ms | 148 ms | 117 ms |
+| Longest the lock was held meanwhile | under 1 ms | 3 ms | 1 ms |
 | A log of 300 MB the tool left | 0.3 s | 0.3 s | 0.3 s |
-| Longest another program's write waited meanwhile | 63 ms | 63 ms | 63 ms |
+| Longest another program's write waited meanwhile | 64 ms | 64 ms | 64 ms |

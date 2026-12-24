@@ -1,4 +1,5 @@
-//! What is written into the databases of VRCX and VRCX-0, which share their tables.
+//! What is written into the databases of VRCX and VRCX-0, which share their tables, and of VRCX-0-Nanashi: VRCX-0's code, with its times as whole
+//! seconds. They are read through views that make text of them (`vrchat_accounts::readable_times`), and written as numbers ([`when`]).
 //!
 //! **The friends** go into the feeds with the tool's own statements. The feeds have no constraint against a moment written twice: [`Near`]
 //! looks for it.
@@ -47,6 +48,11 @@ fn moved(config: &Path) -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_slice(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes)).ok()?;
     let at = v.get("VRCX_DatabaseLocation")?.as_str()?.trim(); // i18n: not shown (a key)
     (!at.is_empty()).then(|| PathBuf::from(at))
+}
+
+/// The moment `ms` as the tool keeps it.
+fn when(job: &Job, ms: i64) -> Value {
+    if job.tool == Tool::Vrcx0Nanashi { Value::Integer(ms.div_euclid(1000)) } else { text(iso(ms)) }
 }
 
 /// A world's name as both tools keep it: VRChat's stand-ins for punctuation put back, one space at a time (VRCX `replaceBioSymbols`).
@@ -134,14 +140,13 @@ fn friends(job: &Job, u: &str, plan: &mut Plan) -> rusqlite::Result<()> {
     }
     near.sort();
     let sql = |table: &str, columns: &str, n: usize| -> Arc<str> {
-        format!("INSERT OR IGNORE INTO {u}_{table} ({columns}) VALUES ({})", vec!["?"; n].join(", ")).into() // i18n: not shown (SQL)
+        format!("INSERT OR IGNORE INTO main.{u}_{table} ({columns}) VALUES ({})", vec!["?"; n].join(", ")).into() // i18n: not shown (SQL)
     };
     let online = sql("feed_online_offline", "created_at, user_id, display_name, type, location, world_name, time, group_name", 8); // i18n: not shown (SQL)
     let gps = sql("feed_gps", "created_at, user_id, display_name, location, world_name, previous_location, time, group_name", 8); // i18n: not shown (SQL)
     let status = sql("feed_status", "created_at, user_id, display_name, status, status_description, previous_status, previous_status_description", 7); // i18n: not shown (SQL)
     for e in &events {
-        let at = iso(e.at);
-        let who = [text(at.as_str()), text(&*e.user_id), text(&*e.name)];
+        let who = [when(job, e.at), text(&*e.user_id), text(&*e.name)];
         let world = || plain_name(&job.world_name(&e.b, &e.a));
         match e.kind {
             Kind::Online | Kind::Offline => {
@@ -150,7 +155,7 @@ fn friends(job: &Job, u: &str, plan: &mut Plan) -> rusqlite::Result<()> {
                     // VRCX leaves the time of someone coming online empty, VRCX-0 writes 0.
                     let time = match (e.kind, job.tool) {
                         (Kind::Offline, _) => Value::Integer(e.seconds * 1000),
-                        (_, Tool::Vrcx0) => Value::Integer(0),
+                        (_, tool) if super::like_vrcx0(tool) => Value::Integer(0),
                         _ => text(""),
                     };
                     plan.entry(&online, who.into_iter().chain([text(word), text(&*e.a), text(world()), time, text("")]).collect());
@@ -178,8 +183,8 @@ fn friends(job: &Job, u: &str, plan: &mut Plan) -> rusqlite::Result<()> {
 fn notices(job: &Job, u: &str, plan: &mut Plan) -> rusqlite::Result<()> {
     let events = job.notice_events(0, plan)?;
     let table = format!("{u}_notifications"); // i18n: not shown (SQL)
-    let (more, values) = if job.tool == Tool::Vrcx0 { (", location, seen", ", '', 1") } else { ("", "") }; // i18n: not shown (SQL)
-    let sql: Arc<str> = format!("INSERT OR IGNORE INTO {table} (id, created_at, type, sender_user_id, sender_username, receiver_user_id, message, world_id, world_name, image_url, invite_message, request_message, response_message, expired{more}) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, '', 1{values})").into(); // i18n: not shown (SQL)
+    let (more, values) = if super::like_vrcx0(job.tool) { (", location, seen", ", '', 1") } else { ("", "") }; // i18n: not shown (SQL)
+    let sql: Arc<str> = format!("INSERT OR IGNORE INTO main.{table} (id, created_at, type, sender_user_id, sender_username, receiver_user_id, message, world_id, world_name, image_url, invite_message, request_message, response_message, expired{more}) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, '', 1{values})").into(); // i18n: not shown (SQL)
     for e in events {
         let (word, invite, request) = match e.kind {
             Kind::Invite => ("invite", &*e.was_b, ""), // i18n: not shown (VRChat's own value)
@@ -190,8 +195,7 @@ fn notices(job: &Job, u: &str, plan: &mut Plan) -> rusqlite::Result<()> {
         if there {
             continue;
         }
-        let at = iso(e.at);
-        plan.entry(&sql, vec![text(&*e.a), text(at.as_str()), text(word), text(&*e.user_id), text(&*e.name), text(job.account), text(&*e.b), text(&*e.was_a), text(&*e.more), text(invite), text(request)]);
+        plan.entry(&sql, vec![text(&*e.a), when(job, e.at), text(word), text(&*e.user_id), text(&*e.name), text(job.account), text(&*e.b), text(&*e.was_a), text(&*e.more), text(invite), text(request)]);
     }
     Ok(())
 }
@@ -209,6 +213,17 @@ fn newest(db: &Connection) -> rusqlite::Result<Option<i64>> {
 /// The newest row of the game log by its date, of the times this computer's logs tell of: what VRCX-0 wrote from them. Our rows have ordinary
 /// numbers there, and a visit of another computer says nothing about how far it has read.
 fn newest_logged(job: &Job) -> rusqlite::Result<Option<i64>> {
+    if job.tool == Tool::Vrcx0Nanashi {
+        // By its index: the view of the table has none.
+        let mut newest: Option<i64> = None;
+        for t in GAME_LOG {
+            let mut q = job.db.prepare(&format!("SELECT max(created_at) FROM main.{t} WHERE created_at BETWEEN ?1 AND ?2 AND id > 0"))?; // i18n: not shown (SQL)
+            for (from, to) in job.logs {
+                newest = newest.max(q.query_row([from - 60, to + 60], |r| r.get(0))?);
+            }
+        }
+        return Ok(newest.map(|s| s * 1000));
+    }
     let mut newest: Option<String> = None;
     for t in GAME_LOG {
         let mut q = job.db.prepare(&format!("SELECT created_at FROM {t} WHERE created_at BETWEEN ?1 AND ?2 AND id > 0 ORDER BY created_at DESC LIMIT 1"))?; // i18n: not shown (SQL)
@@ -221,7 +236,7 @@ fn newest_logged(job: &Job) -> rusqlite::Result<Option<i64>> {
 
 /// Whether VRCX-0 has its place in the log saved. What it cannot read it does not go by (`GameLogProcessor::new`).
 fn resumes(job: &Job) -> rusqlite::Result<bool> {
-    let place = if job.tool == Tool::Vrcx0 { setting(job.db, "config:vrcx_gamelogreplaycheckpoint")? } else { String::new() }; // i18n: not shown (a key)
+    let place = if super::like_vrcx0(job.tool) { setting(job.db, "config:vrcx_gamelogreplaycheckpoint")? } else { String::new() }; // i18n: not shown (a key)
     Ok(serde_json::from_str::<serde_json::Value>(&place).is_ok_and(|v| v["cursor"]["file_name"].is_string())) // i18n: not shown (keys)
 }
 
@@ -321,19 +336,19 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
     }
     let mut under = [Under(None), Under(None), Under(None)];
     // VRCX-0 knows whose row it is: its number for the account, made as it makes it.
-    let (column, owner) = if job.tool == Tool::Vrcx0 { (", owner_id", ", (SELECT id FROM owners WHERE user_id = ?)") } else { ("", "") }; // i18n: not shown (SQL)
-    if job.tool == Tool::Vrcx0 {
-        plan.put(&"INSERT OR IGNORE INTO owners (user_id) VALUES (?)".into(), vec![text(job.account)]); // i18n: not shown (SQL)
+    let (column, owner) = if super::like_vrcx0(job.tool) { (", owner_id", ", (SELECT id FROM owners WHERE user_id = ?)") } else { ("", "") }; // i18n: not shown (SQL)
+    if super::like_vrcx0(job.tool) {
+        plan.put(&"INSERT OR IGNORE INTO main.owners (user_id) VALUES (?)".into(), vec![text(job.account)]); // i18n: not shown (SQL)
     }
     let owned = |mut v: Vec<Value>| {
-        if job.tool == Tool::Vrcx0 {
+        if super::like_vrcx0(job.tool) {
             v.push(text(job.account));
         }
         v
     };
-    let location: Arc<str> = format!("INSERT OR IGNORE INTO gamelog_location (id, created_at, location, world_id, world_name, time, group_name{column}) VALUES (?, ?, ?, ?, ?, ?, ''{owner})").into(); // i18n: not shown (SQL)
-    let join: Arc<str> = format!("INSERT OR IGNORE INTO gamelog_join_leave (id, created_at, type, display_name, location, user_id, time{column}) VALUES (?, ?, ?, ?, ?, ?, ?{owner})").into(); // i18n: not shown (SQL)
-    let video: Arc<str> = format!("INSERT OR IGNORE INTO gamelog_video_play (id, created_at, video_url, video_name, video_id, location, display_name, user_id{column}) VALUES (?, ?, ?, '', '', ?, '', ''{owner})").into(); // i18n: not shown (SQL)
+    let location: Arc<str> = format!("INSERT OR IGNORE INTO main.gamelog_location (id, created_at, location, world_id, world_name, time, group_name{column}) VALUES (?, ?, ?, ?, ?, ?, ''{owner})").into(); // i18n: not shown (SQL)
+    let join: Arc<str> = format!("INSERT OR IGNORE INTO main.gamelog_join_leave (id, created_at, type, display_name, location, user_id, time{column}) VALUES (?, ?, ?, ?, ?, ?, ?{owner})").into(); // i18n: not shown (SQL)
+    let video: Arc<str> = format!("INSERT OR IGNORE INTO main.gamelog_video_play (id, created_at, video_url, video_name, video_id, location, display_name, user_id{column}) VALUES (?, ?, ?, '', '', ?, '', ''{owner})").into(); // i18n: not shown (SQL)
     for (stay, last) in chosen {
         if plan.ops.len() >= job.most {
             // Whole visits, as many as one write takes; the others right after it.
@@ -345,11 +360,11 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
         for m in job.met(stay)? {
             let left = (m.start + m.seconds).min(stay.end);
             for (when, order, word, time) in [(m.start, 0, "OnPlayerJoined", 0), (left, 2, "OnPlayerLeft", (left - m.start) * 1000)] { // i18n: not shown (the tool's own value)
-                lines.push((when, order, vec![text(iso(when * 1000)), text(word), text(&*m.name), text(&*stay.location), text(&*m.user_id), Value::Integer(time)]));
+                lines.push((when, order, vec![self::when(job, when * 1000), text(word), text(&*m.name), text(&*stay.location), text(&*m.user_id), Value::Integer(time)]));
             }
         }
         for (when, url) in job.videos(stay)? {
-            lines.push((when, 1, vec![text(iso(when * 1000)), text(url), text(&*stay.location)]));
+            lines.push((when, 1, vec![self::when(job, when * 1000), text(url), text(&*stay.location)]));
         }
         lines.sort_by_key(|(when, order, _)| (*when, *order));
         // In a table without a row of the tool's own, ours is the last whatever its number: newer than where the tool reads on from, it would
@@ -365,10 +380,9 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
                 continue;
             }
         }
-        let at = iso(stay.start * 1000);
         let name = plain_name(&job.world_name(&stay.name, &stay.location));
         let number = if last { Value::Null } else { Value::Integer(under[0].take(job.db, GAME_LOG[0], 1)?) };
-        plan.entry(&location, owned(vec![number, text(at.as_str()), text(&*stay.location), text(&*stay.world), text(name), Value::Integer((stay.end - stay.start) * 1000)]));
+        plan.entry(&location, owned(vec![number, self::when(job, stay.start * 1000), text(&*stay.location), text(&*stay.world), text(name), Value::Integer((stay.end - stay.start) * 1000)]));
         let count = |video: bool| lines.iter().filter(|(_, order, _)| (*order == 1) == video).count() as i64;
         let of = [count(false), count(true)];
         let mut numbers: [Option<i64>; 2] = [None, None];

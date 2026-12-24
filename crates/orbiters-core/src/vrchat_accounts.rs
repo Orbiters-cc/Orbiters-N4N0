@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VrcxVariant {
     Vrcx0,
+    /// A fork of VRCX-0 with a folder and a file of its own, and its times as whole seconds ([`readable_times`]).
+    Vrcx0Nanashi,
     Vrcx,
 }
 
@@ -21,6 +23,7 @@ impl VrcxVariant {
     pub fn name(self) -> &'static str {
         match self {
             VrcxVariant::Vrcx0 => "VRCX-0",
+            VrcxVariant::Vrcx0Nanashi => "VRCX-0-Nanashi",
             VrcxVariant::Vrcx => "VRCX",
         }
     }
@@ -28,6 +31,7 @@ impl VrcxVariant {
     pub fn exe_name(self) -> &'static str {
         match self {
             VrcxVariant::Vrcx0 => "vrcx-0.exe",
+            VrcxVariant::Vrcx0Nanashi => "VRCX-0-Nanashi.exe",
             VrcxVariant::Vrcx => "VRCX.exe",
         }
     }
@@ -35,6 +39,7 @@ impl VrcxVariant {
     pub fn db_file_name(self) -> &'static str {
         match self {
             VrcxVariant::Vrcx0 => "VRCX-0.sqlite3",
+            VrcxVariant::Vrcx0Nanashi => "VRCX-0-Nanashi.sqlite3",
             VrcxVariant::Vrcx => "VRCX.sqlite3",
         }
     }
@@ -42,6 +47,7 @@ impl VrcxVariant {
     pub fn database_app(self) -> crate::launcher::DatabaseApp {
         match self {
             VrcxVariant::Vrcx0 => crate::launcher::DatabaseApp::Vrcx0,
+            VrcxVariant::Vrcx0Nanashi => crate::launcher::DatabaseApp::Vrcx0Nanashi,
             VrcxVariant::Vrcx => crate::launcher::DatabaseApp::Vrcx,
         }
     }
@@ -49,7 +55,17 @@ impl VrcxVariant {
     pub fn source(self) -> Source {
         match self {
             VrcxVariant::Vrcx0 => Source::Vrcx0,
+            VrcxVariant::Vrcx0Nanashi => Source::Vrcx0Nanashi,
             VrcxVariant::Vrcx => Source::Vrcx,
+        }
+    }
+
+    /// The number of its rows in the account's history.
+    pub fn stored(self) -> crate::history_store::Source {
+        match self {
+            VrcxVariant::Vrcx0 => crate::history_store::Source::Vrcx0,
+            VrcxVariant::Vrcx0Nanashi => crate::history_store::Source::Vrcx0Nanashi,
+            VrcxVariant::Vrcx => crate::history_store::Source::Vrcx,
         }
     }
 }
@@ -69,6 +85,7 @@ impl VrcxInstallation {
     fn from_dir(variant: VrcxVariant, data_dir: PathBuf) -> Self {
         let (db_name, cfg_name) = match variant {
             VrcxVariant::Vrcx0 => ("VRCX-0.sqlite3", "VRCX-0.json"),
+            VrcxVariant::Vrcx0Nanashi => ("VRCX-0-Nanashi.sqlite3", "VRCX-0-Nanashi.json"),
             VrcxVariant::Vrcx => ("VRCX.sqlite3", "VRCX.json"),
         };
         Self {
@@ -91,6 +108,7 @@ impl VrcxInstallation {
 pub enum Source {
     Vrcx,
     Vrcx0,
+    Vrcx0Nanashi,
     Vrcnext,
     VrchatLog,
     #[cfg(target_os = "macos")]
@@ -102,6 +120,7 @@ impl Source {
         match self {
             Source::Vrcx => "VRCX",
             Source::Vrcx0 => "VRCX-0",
+            Source::Vrcx0Nanashi => "VRCX-0-Nanashi",
             Source::Vrcnext => "VRCNext",
             Source::VrchatLog => tr("VRChat's log"),
             #[cfg(target_os = "macos")]
@@ -147,8 +166,47 @@ impl Drop for ReadOnlyDb {
     }
 }
 
+/// Whether the VRCX-0-shaped database `conn` keeps its times as whole Unix seconds: VRCX-0-Nanashi's. Its migration changes all tables
+/// at once, so that one tells.
+pub(crate) fn in_seconds(conn: &Connection) -> bool {
+    conn.query_row("SELECT type FROM pragma_table_info('gamelog_location', 'main') WHERE name = 'created_at'", [], |r| r.get::<_, String>(0)).is_ok_and(|t| t.eq_ignore_ascii_case("INTEGER")) // i18n: not shown (SQL)
+}
+
+/// Such a database reads as VRCX-0's does: each of its tables with a time gets a view of the same name on this connection alone, with the times
+/// as VRCX-0's text. Nothing is written to the file, and `main.` before a name still means the table itself.
+pub(crate) fn readable_times(conn: &Connection) {
+    if !in_seconds(conn) {
+        return;
+    }
+    let made = || -> rusqlite::Result<()> {
+        let mut q = conn.prepare("SELECT m.name, c.name, c.name GLOB '*_at' AND upper(c.type) = 'INTEGER' FROM main.sqlite_schema m, pragma_table_info(m.name, 'main') c WHERE m.type = 'table' AND m.name NOT GLOB 'sqlite_*' ORDER BY m.name, c.cid")?; // i18n: not shown (SQL)
+        let mut tables: Vec<(String, Vec<(String, bool)>)> = Vec::new();
+        for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)))? {
+            let (table, column, time) = row?;
+            match tables.last_mut().filter(|(t, _)| *t == table) {
+                Some((_, columns)) => columns.push((column, time)),
+                None => tables.push((table, vec![(column, time)])),
+            }
+        }
+        let quoted = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        for (table, columns) in tables.iter().filter(|(_, c)| c.iter().any(|(_, time)| *time)) {
+            let list: Vec<String> = columns
+                .iter()
+                .map(|(c, time)| if *time { format!("strftime('%Y-%m-%dT%H:%M:%S.000Z', {c}, 'unixepoch') AS {c}", c = quoted(c)) } else { quoted(c) }) // i18n: not shown (SQL)
+                .collect();
+            conn.execute_batch(&format!("CREATE TEMP VIEW {t} AS SELECT {} FROM main.{t}", list.join(", "), t = quoted(table)))?; // i18n: not shown (SQL)
+        }
+        Ok(())
+    };
+    // Without them its times would be read as nothing: the tables' own names then say so.
+    if let Err(e) = made() {
+        crate::log_warn!("VRCX-0-Nanashi's times could not be read ({e})", e = e); // i18n: not shown (the log)
+    }
+}
+
 fn configure_readonly(conn: &Connection) {
     let _ = conn.busy_timeout(std::time::Duration::from_millis(500));
+    readable_times(conn);
     let _ = conn.execute_batch("PRAGMA query_only = ON;"); // i18n: not shown (SQL)
 }
 
@@ -316,6 +374,11 @@ pub fn discover_vrcx_in(roaming: &Path) -> Vec<VrcxInstallation> {
     if vrcx0.has_data() {
         found.push(vrcx0);
     }
+    // Its own folder and file, but the pointer to a moved folder still has VRCX-0's name.
+    let nanashi = VrcxInstallation::from_dir(VrcxVariant::Vrcx0Nanashi, resolve_vrcx0_dir(roaming.join("VRCX-0-Nanashi")));
+    if nanashi.has_data() {
+        found.push(nanashi);
+    }
     let vrcx = VrcxInstallation::from_dir(VrcxVariant::Vrcx, roaming.join("VRCX"));
     if vrcx.has_data() {
         found.push(vrcx);
@@ -334,6 +397,10 @@ pub(crate) fn vrcx_db() -> Option<PathBuf> {
 
 pub(crate) fn vrcx0_db() -> Option<PathBuf> {
     roaming().map(|d| resolve_vrcx0_dir(d.join("VRCX-0")).join("VRCX-0.sqlite3"))
+}
+
+pub(crate) fn nanashi_db() -> Option<PathBuf> {
+    roaming().map(|d| resolve_vrcx0_dir(d.join("VRCX-0-Nanashi")).join("VRCX-0-Nanashi.sqlite3"))
 }
 
 pub(crate) fn vrcx_dbs() -> Vec<(VrcxVariant, PathBuf)> {
@@ -647,6 +714,7 @@ pub fn friends(log_account: Option<&str>) -> Vec<Friend> {
         dbs.sort_by_key(|(v, _)| match v {
             VrcxVariant::Vrcx => 0,
             VrcxVariant::Vrcx0 => 1,
+            VrcxVariant::Vrcx0Nanashi => 2,
         });
         for (_, path) in dbs {
             let Some(db) = open(&path) else { continue };

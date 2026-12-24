@@ -56,6 +56,8 @@ pub struct OtherToolsSettings {
     pub vrcx_since: i64,
     pub vrcx0_since: i64,
     pub vrcnext_since: i64,
+    pub vrcx0nanashi: bool,
+    pub vrcx0nanashi_since: i64,
 }
 
 impl OtherToolsSettings {
@@ -65,7 +67,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => self.vrcx,
             Tool::Vrcx0 => self.vrcx0,
             Tool::Vrcnext => self.vrcnext,
-            Tool::N4n0 => false,
+            Tool::Vrcx0Nanashi => self.vrcx0nanashi,
+            _ => false,
         }
     }
 
@@ -76,7 +79,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => (&mut self.vrcx, &mut self.vrcx_since),
             Tool::Vrcx0 => (&mut self.vrcx0, &mut self.vrcx0_since),
             Tool::Vrcnext => (&mut self.vrcnext, &mut self.vrcnext_since),
-            Tool::N4n0 => return,
+            Tool::Vrcx0Nanashi => (&mut self.vrcx0nanashi, &mut self.vrcx0nanashi_since),
+            _ => return,
         };
         if !on || !*switch || *since <= 0 {
             *since = if on { now } else { 0 };
@@ -92,7 +96,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => self.vrcx_since,
             Tool::Vrcx0 => self.vrcx0_since,
             Tool::Vrcnext => self.vrcnext_since,
-            Tool::N4n0 => 0,
+            Tool::Vrcx0Nanashi => self.vrcx0nanashi_since,
+            _ => 0,
         }
     }
 

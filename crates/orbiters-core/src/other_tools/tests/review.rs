@@ -2,7 +2,7 @@
 
 use super::*;
 
-const EACH: [Tool; 3] = TOOLS;
+const EACH: [Tool; 4] = TOOLS;
 
 /// SQLite's own word on the whole file, as anyone opening it would get it.
 fn sound_now(b: &Bench) -> bool {
@@ -432,7 +432,7 @@ fn up_to_date_is_said_only_when_nothing_waits() {
             continue;
         }
         // VRChat's log goes on after the tool's last row: it reads the visit there by itself.
-        b.db().execute("INSERT INTO gamelog_event (created_at, data) VALUES (?1, '')", [iso(T + 40 * MIN)]).unwrap();
+        b.db().execute("INSERT INTO gamelog_event (created_at, data) VALUES (?1, '')", [b.moment(T + 40 * MIN)]).unwrap();
         b.logs = vec![(T / 1000, (T + 70 * MIN) / 1000)];
         b.read_log(T, T + 70 * MIN, None);
         assert_eq!(b.pass().standing, Standing::Waits(Wait::Reads), "{tool:?}");
@@ -478,4 +478,12 @@ fn vrcx0_is_told_from_vrcx_whatever_the_case() {
     for name in ["vrcx.exe", "VRCX.EXE"] {
         assert!(place::runs_in(Tool::Vrcx, &[program(1, name, None)]) && !place::runs_in(Tool::Vrcx0, &[program(1, name, None)]), "{name}");
     }
+    let who = |name: &str| [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcx0Nanashi].map(|t| place::runs_in(t, &[program(1, name, None)]));
+    for name in ["VRCXF.exe", "VRCX-Jirai.exe", "BetterVRCX.exe", "VRCX-Pro.exe", "VRCX-Pro.Backend.exe"] {
+        assert_eq!(who(name), [true, false, false], "{name}: VRCX's file is its own too");
+    }
+    assert_eq!(who("VRCX-0-Nanashi.exe"), [false, false, true]);
+    assert_eq!(who("vrcx-0-nanashi-collector.exe"), [false, false, true]);
+    // The fork kept these two names: either may be the one that runs.
+    assert_eq!([who("vrcx-0-logger.exe"), who("vrcx-0-headless")], [[false, true, true]; 2]);
 }

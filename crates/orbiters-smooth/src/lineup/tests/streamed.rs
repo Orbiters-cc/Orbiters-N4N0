@@ -293,7 +293,7 @@ fn a_tracker_that_is_not_in_the_hand_lines_nothing_up() {
 /// Plays one shake again: how it ends now, and what is made of it.
 fn again(hand: &[Seen], tracker: &[Seen]) -> (Option<Report>, Option<Rigid>) {
     let mut l = LineUp::default();
-    l.start_shakes(0.0, false);
+    l.start_shakes(hand[0].at, false);
     let mut next = 0;
     for s in hand {
         while next < tracker.len() && tracker[next].at <= s.at {

@@ -656,7 +656,7 @@ impl Explorer {
     fn ring(&mut self, seconds: f32) -> Vec<Pose> {
         if !self.told_blind {
             self.told_blind = true;
-            self.log.push("no depth in this world: around the player only".into());
+            self.log.push("no depth in this world: around the player only".into()); // i18n: not shown
             // i18n: not shown
         }
         let dt = 1.0 / self.rate as f32;

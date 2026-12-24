@@ -23,6 +23,7 @@ crates/orbiters-core/src/keystore.rs
 # Recording how the player moves in VRChat, for measuring (batch 1130 M); its one log line is marked.
 crates/orbiters-desktop/src/overlay/world_motion.rs
 # The simulated worlds the live map is tested in: their names, in tables a developer prints.
+crates/orbiters-desktop/src/controller/around/tests.rs
 crates/orbiters-world-map/src/sim.rs
 # The test of Quit over the built programs (batch 1129 A).
 crates/orbiters-desktop/src/quit_tests.rs

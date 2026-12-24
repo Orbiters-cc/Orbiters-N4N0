@@ -370,6 +370,28 @@ pub fn calls_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> b
                     apply |= widgets::toggle(ui, "n4n0-direct-calls", &mut draft.n4n0.direct_calls);
                 },
             );
+            widgets::separator(ui);
+            let play = Button::new(tr("Play")).icon(icons::PLAY).variant(Variant::Ghost).size(Size::Sm).id_salt("n4n0-call-ring-play");
+            let play_w = play.desired_width(ui);
+            widgets::field(ui, tr(CALL_RING), Some(tr(CALL_RING_ABOUT)), play_w + 8.0 + 48.0, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    // Heard once, here, at the volume set, whatever keeps a real one silent.
+                    if play.show(ui).clicked() && !cfg!(test) {
+                        let once = orbiters_sound::Ringing::start(orbiters_sound::Ring::Called, draft.n4n0.call_ring_volume.max(0.05), Some(1));
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("n4n0-call-ring-once"), std::sync::Arc::new(once)));
+                    }
+                    apply |= widgets::toggle(ui, "n4n0-call-ring", &mut draft.n4n0.call_ring);
+                });
+            });
+            widgets::separator(ui);
+            let mut percent = draft.n4n0.call_ring_volume * 100.0;
+            widgets::field(ui, tr(CALL_RING_VOLUME), None, 284.0, |ui| {
+                if widgets::slider(ui, "n4n0-call-ring-volume", &mut percent, 0.0..=100.0, 1.0, |v| format!("{v:.0} %")) {
+                    draft.n4n0.call_ring_volume = (percent / 100.0).clamp(0.0, 1.0);
+                    apply = true;
+                }
+            });
         }
         if matches!(calls.link, CallLink::Linked { .. } | CallLink::NotLinked { .. }) {
             ui.add_space(4.0);
@@ -379,6 +401,12 @@ pub fn calls_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> b
     });
     apply
 }
+
+/// A call's ring (batch 1237).
+pub const CALL_RING: &str = mark("Ring sounds");
+pub const CALL_RING_ABOUT: &str =
+    mark("What you hear while you call a friend, and when a friend calls you. A friend's call stays silent while Windows' Do not disturb is on or your VRChat status is Do not disturb.");
+pub const CALL_RING_VOLUME: &str = mark("Ring volume");
 
 /// Under Calls: where the calls themselves are.
 const CALLS_ON_PAGE: &str = mark("Friends to call, and the call under way, are on the N4N0 page.");

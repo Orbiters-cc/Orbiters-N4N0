@@ -1,0 +1,10 @@
+{
+  "the models could not be written to the disk ({error}). Check that there is space free and try again.": "the models could not be written to the disk ({error}). Check that there is space free and try again.",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows ({actual} bytes instead of {expected}), so nothing was installed. Update Orbiters - N4N0, or try again later.": "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows ({actual} bytes instead of {expected}), so nothing was installed. Update Orbiters - N4N0, or try again later.",
+  "the speech models on the download servers are larger than the {expected} bytes this version of Orbiters - N4N0 knows, so nothing was installed. Update Orbiters - N4N0, or try again later.": "the speech models on the download servers are larger than the {expected} bytes this version of Orbiters - N4N0 knows, so nothing was installed. Update Orbiters - N4N0, or try again later.",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows (their content differs), so nothing was installed. Update Orbiters - N4N0, or try again later.": "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows (their content differs), so nothing was installed. Update Orbiters - N4N0, or try again later.",
+  "the download servers did not send the speech models (HTTP {status}). Try again later.": "the download servers did not send the speech models (HTTP {status}). Try again later.",
+  "the download stopped at {have} of {expected} bytes. Try again: it goes on from there.": "the download stopped at {have} of {expected} bytes. Try again: it resumes from there.",
+  "the download failed. Try again later.": "the download failed. Try again later.",
+  "the download servers could not be reached. Check the internet connection and try again.": "the download servers could not be reached. Check the internet connection and try again."
+}

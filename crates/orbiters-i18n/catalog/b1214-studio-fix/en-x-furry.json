@@ -1,0 +1,7 @@
+{
+  "The studio did not answer. Your changes are kept: try again.": "The studio didn't answer. Your edits are safe: try again.",
+  "{path} changed while the ref sheet was rendering. It was left as it is.": "{path} changed while the ref sheet was rendering. It was left untouched.",
+  "Another project's update is under way. This one can start once it is done.": "Another project's update is running right now. This one can start once it finishes.",
+  "{count} avatar picture could not load. Refresh to try again.": "{count} avatar snap could not load. Refresh to try again.",
+  "{count} avatar pictures could not load. Refresh to try again.": "{count} avatar snaps could not load. Refresh to try again."
+}

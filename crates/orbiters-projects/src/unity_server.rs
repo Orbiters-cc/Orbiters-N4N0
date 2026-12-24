@@ -8,6 +8,7 @@
 //! folders: the person's own is neither read nor written there.
 use anyhow::Context;
 use orbiters_core::account::Server;
+use orbiters_core::locks::*;
 use orbiters_i18n::tr;
 use std::path::{Path, PathBuf};
 
@@ -141,7 +142,7 @@ static OLD_TOOLS: std::sync::Mutex<Vec<OldTools>> = std::sync::Mutex::new(Vec::n
 
 /// The Unity `pid` of `project` still runs a Toolkit that does not turn the switch, whatever is installed.
 pub fn note_old_tools(project: &Path, pid: u32) {
-    let mut old = OLD_TOOLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut old = OLD_TOOLS.locked();
     old.retain(|o| o.project != project);
     old.push(OldTools { project: project.into(), pid, record: record_of(project) });
 }
@@ -159,7 +160,7 @@ fn switches_in(project: &Path, editor: Option<(u32, Option<u64>)>) -> bool {
     let new_enough = |v: String| crate::photoshoot::lifecycle::version_at_least(&v, TOOLKIT_SWITCHES);
     let record = record_of(project);
     let loaded = editor.and_then(|(pid, started)| loaded_by(record.as_deref()?, pid, started?));
-    if let Some(old) = OLD_TOOLS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|o| o.project == project) {
+    if let Some(old) = OLD_TOOLS.locked().iter().find(|o| o.project == project) {
         // Until another editor is open on it, or this one loaded its tools again and says which.
         let same = editor.is_none_or(|(pid, _)| pid == old.pid);
         if same && (loaded.is_none() || record == old.record) {

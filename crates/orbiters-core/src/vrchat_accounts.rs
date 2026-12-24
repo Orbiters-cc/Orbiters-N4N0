@@ -147,6 +147,12 @@ pub(crate) struct ReadOnlyDb {
     snapshot_dir: Option<PathBuf>,
 }
 
+impl From<Connection> for ReadOnlyDb {
+    fn from(conn: Connection) -> Self {
+        ReadOnlyDb { conn, snapshot_dir: None }
+    }
+}
+
 impl Deref for ReadOnlyDb {
     type Target = Connection;
     fn deref(&self) -> &Connection {
@@ -215,7 +221,7 @@ fn readable_schema(conn: &Connection) -> bool {
         || conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_ok() // i18n: not shown (SQL)
 }
 
-fn sqlite_uri(path: &Path, immutable: bool) -> String {
+pub(crate) fn sqlite_uri(path: &Path, immutable: bool) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
     let mut encoded = String::with_capacity(raw.len() + 32);
     encoded.push_str("file:");
@@ -225,6 +231,7 @@ fn sqlite_uri(path: &Path, immutable: bool) -> String {
             b'#' => encoded.push_str("%23"),
             b'%' => encoded.push_str("%25"),
             b' ' => encoded.push_str("%20"),
+            0x80.. => encoded.push_str(&format!("%{b:02X}")),
             _ => encoded.push(b as char),
         }
     }

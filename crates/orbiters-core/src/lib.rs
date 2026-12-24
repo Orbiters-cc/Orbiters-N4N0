@@ -78,6 +78,7 @@ pub mod automation_store;
 pub mod history_live;
 pub mod history_backup;
 pub mod history_store;
+pub mod foreign;
 pub mod friend_journal;
 pub mod other_tools;
 pub mod online_soon;

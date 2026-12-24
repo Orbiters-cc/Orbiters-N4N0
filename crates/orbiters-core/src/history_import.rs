@@ -22,7 +22,8 @@ use crate::history_store::{self as hs, Source};
 use crate::my_history as mh;
 use crate::presence_history as ph;
 use crate::social;
-use crate::vrchat_accounts;
+use crate::foreign::No;
+use crate::vrchat_accounts::{self, ReadOnlyDb};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -87,10 +88,13 @@ pub struct Preview {
     pub rows: u64,
     /// The database's size with its write-ahead log.
     pub bytes: u64,
+    /// Meetings its tool wrote without an id, which stay out.
+    pub nameless: u64,
 }
 
 /// What an import put in the store: kept in `meta`, said on the card when it is done.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Imported {
     /// When it finished (Unix seconds).
     pub at: i64,
@@ -105,6 +109,8 @@ pub struct Imported {
     /// The recorder's database size then: offered again once it grew [`GREW_NOTABLY`].
     pub bytes: u64,
     pub millis: u64,
+    /// Meetings its tool wrote without an id, which stayed out.
+    pub nameless: u64,
 }
 
 /// Why an import stopped.
@@ -118,6 +124,25 @@ pub enum Failed {
     Store,
     /// Asked to stop (the app quits): what was written stays, the next import goes on from there.
     Stopped,
+    /// Nothing of this file is imported, and why.
+    Refused(No),
+}
+
+impl From<No> for Failed {
+    fn from(no: No) -> Failed {
+        match no {
+            No::Stopped => Failed::Stopped,
+            No::Space(needed) => Failed::NoRoom(needed),
+            no => Failed::Refused(no),
+        }
+    }
+}
+
+/// The recorders of `account` on this computer: those kept up with, and those only imported.
+pub fn here(account: &str) -> Vec<(Source, std::path::PathBuf)> {
+    let mut out = hs::detected(account);
+    out.extend(crate::foreign::found());
+    out
 }
 
 /// A database's size with its write-ahead log.
@@ -138,8 +163,15 @@ fn text_at(db: &Connection, sql: &str) -> Option<i64> {
 /// What the database at `path` holds for `account`: a few counts and its earliest and latest times (the tools' rows are
 /// not in time order: VRCNext keeps what it took over from VRCX after its own).
 pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
-    let db = vrchat_accounts::open_in_place(path).or_else(|| vrchat_accounts::open_copy_with_room(path).ok())?;
     let mut p = Preview { bytes: size_with_wal(path), ..Preview::default() };
+    let db = if src.import_only() {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let taken = crate::foreign::open(path, account, now, &AtomicBool::new(false), &ph::local_offsets(now)).ok().filter(|t| t.source == src)?;
+        p.nameless = taken.nameless;
+        ReadOnlyDb::from(taken.db)
+    } else {
+        vrchat_accounts::open_in_place(path).or_else(|| vrchat_accounts::open_copy_with_room(path).ok())?
+    };
     let mut times = Vec::new();
     match src {
         Source::Vrcnext => {
@@ -395,17 +427,48 @@ pub fn unfinished(conn: &Connection, src: Source) -> bool {
 /// Imports `src`'s database at `path` for `account` into its history `conn`: everything the app's features read from it.
 /// `progress(done, total)` after each transaction; `stop` makes it leave between two (what was written stays).
 pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Imported, Failed> {
-    let t0 = std::time::Instant::now();
-    let bytes = size_with_wal(path);
-    let needed = needed(bytes);
-    let folder = conn.path().map(Path::new).and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
-    if crate::disk::free_space(&folder).is_some_and(|free| free < needed) {
-        return Err(Failed::NoRoom(needed));
+    if src.import_only() {
+        let (found, imported) = import_file(conn, account, path, now, stop, progress)?;
+        return if found == src { Ok(imported) } else { Err(Failed::Refused(No::Unknown)) };
     }
+    room(conn, path)?;
     let db = match vrchat_accounts::open_in_place(path) {
         Some(db) => db,
         None => vrchat_accounts::open_copy_with_room(path).map_err(Failed::Unreadable)?,
     };
+    take_in(conn, account, src, db, size_with_wal(path), now, stop, progress)
+}
+
+/// Imports a file the person picked, of a tool that is only imported: which one its tables say. As often as wanted: only what is new comes in.
+pub fn import_file(conn: &mut Connection, account: &str, path: &Path, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(Source, Imported), Failed> {
+    import_file_in(conn, account, path, now, stop, &ph::local_offsets(now), progress)
+}
+
+pub(crate) fn import_file_in(conn: &mut Connection, account: &str, path: &Path, now: i64, stop: &AtomicBool, offset: &dyn Fn(i64) -> i32, progress: &mut dyn FnMut(u64, u64)) -> Result<(Source, Imported), Failed> {
+    room(conn, path)?;
+    let taken = crate::foreign::open(path, account, now, stop, offset)?;
+    let mut imported = take_in(conn, account, taken.source, taken.db.into(), size_with_wal(path), now, stop, progress)?;
+    if taken.nameless > 0 {
+        imported.nameless = taken.nameless;
+        hs::set_meta(conn, &format!("imported:{}", taken.source.key()), &serde_json::to_string(&imported).unwrap_or_default()).map_err(|_| Failed::Store)?;
+    }
+    Ok((taken.source, imported))
+}
+
+/// Whether the history's drive has the room an import of the database at `path` wants.
+fn room(conn: &Connection, path: &Path) -> Result<(), Failed> {
+    let needed = needed(size_with_wal(path));
+    let folder = conn.path().map(Path::new).and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+    if crate::disk::free_space(&folder).is_some_and(|free| free < needed) {
+        return Err(Failed::NoRoom(needed));
+    }
+    Ok(())
+}
+
+/// Puts what the open database `db` (`bytes` large) holds into the history.
+#[allow(clippy::too_many_arguments)]
+fn take_in(conn: &mut Connection, account: &str, src: Source, db: ReadOnlyDb, bytes: u64, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Imported, Failed> {
+    let t0 = std::time::Instant::now();
     let (preview, got) = read_whole(&db, src, account, now, bytes).map_err(Failed::Unreadable)?;
     drop(db);
     if stop.load(Ordering::Relaxed) {
@@ -456,6 +519,7 @@ pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, no
         rows: total - 1,
         bytes,
         millis: t0.elapsed().as_millis() as u64,
+        nameless: 0,
     };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| Failed::Store)?;
     // Favourites are a list as it is now, not a history: what the recorder no longer lists goes (Astra #11).
@@ -490,15 +554,34 @@ fn in_order(got: &mut Read) -> String {
         Row::Avatar(..) => 6,
         Row::AvatarDetails(_) => 7,
     };
-    let mut keyed: Vec<(u8, String, Row)> = std::mem::take(&mut got.rows).into_iter().map(|r| (kind(&r), format!("{r:?}"), r)).collect();
-    keyed.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    // A fixed-key hasher: the same rows give the same digest in every run of the same build.
+    // By their time, then by a digest of all they say (the texts themselves, of every row at once, are too much for a million of them). A
+    // fixed-key hasher: the same rows give the same digest in every run of the same build.
+    let time = |r: &Row| match r {
+        Row::Stay(s) => s.start,
+        Row::Met(m) => m.start,
+        Row::Watched(w) => w.at,
+        Row::Wore(w) => w.at,
+        Row::Place(_, v) => v.at,
+        Row::Avatar(at, _) => *at,
+        Row::Favorite(_) | Row::AvatarDetails(_) => 0,
+    };
+    let mut text = String::new();
+    let mut keyed: Vec<(u8, i64, u64, Row)> = std::mem::take(&mut got.rows)
+        .into_iter()
+        .map(|r| {
+            text.clear();
+            let _ = std::fmt::Write::write_fmt(&mut text, format_args!("{r:?}"));
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            (kind(&r), time(&r), h.finish(), r)
+        })
+        .collect();
+    keyed.sort_unstable_by_key(|(k, at, digest, _)| (*k, *at, *digest));
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for (k, text, _) in &keyed {
-        k.hash(&mut h);
-        text.hash(&mut h);
+    for (k, at, digest, _) in &keyed {
+        (k, at, digest).hash(&mut h);
     }
-    got.rows = keyed.into_iter().map(|(_, _, r)| r).collect();
+    got.rows = keyed.into_iter().map(|(_, _, _, r)| r).collect();
     format!("{:016x}-{}", h.finish(), got.rows.len())
 }
 

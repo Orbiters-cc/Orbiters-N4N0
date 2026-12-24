@@ -34,6 +34,8 @@ pub enum Source {
     VrcNext,
     /// VRChat's own favourites, through the app's VRChat session.
     Vrchat,
+    /// A recorder that came after those.
+    Other(crate::history_store::Source),
 }
 
 impl Source {
@@ -44,6 +46,7 @@ impl Source {
             Source::Vrcx0 => "vrcx_0",
             Source::VrcNext => "vrcnext",
             Source::Vrchat => "vrchat",
+            Source::Other(s) => s.key(),
         }
     }
 }
@@ -753,10 +756,8 @@ pub fn read_local(account: Option<&str>, since: i64) -> Vec<(Source, Part)> {
     let store = account.and_then(crate::history_import::reader);
     let imported = |s: Stored| store.as_ref().filter(|c| crate::history_import::imported(c, s).is_some());
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
-        let (source, stored) = match variant {
-            crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Source::Vrcx0, Stored::Vrcx0),
-            crate::vrchat_accounts::VrcxVariant::Vrcx => (Source::Vrcx, Stored::Vrcx),
-        };
+        let stored = variant.stored();
+        let source = crate::history_import::mh_source(stored);
         if imported(stored).is_some() {
             continue;
         }

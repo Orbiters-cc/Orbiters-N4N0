@@ -42,14 +42,16 @@ pub(crate) fn mh_source(src: Source) -> mh::Source {
         Source::Vrcx0 => mh::Source::Vrcx0,
         Source::Vrcnext => mh::Source::VrcNext,
         Source::N4n0 => mh::Source::App,
+        _ => mh::Source::Other(src),
     }
 }
 
-fn seen_of(src: Source) -> social::Seen {
+pub(crate) fn seen_of(src: Source) -> social::Seen {
     match src {
         Source::Vrcx => social::Seen::Vrcx,
         Source::Vrcx0 => social::Seen::Vrcx0,
-        _ => social::Seen::VrcNext,
+        Source::Vrcnext => social::Seen::VrcNext,
+        _ => social::Seen::Other(src),
     }
 }
 
@@ -60,6 +62,13 @@ pub fn app_name(src: Source) -> &'static str {
         Source::Vrcx0 => "VRCX-0",    // i18n: not shown (an app's name)
         Source::Vrcnext => "VRCNext", // i18n: not shown (an app's name)
         Source::N4n0 => "Orbiters - N4N0", // i18n: not shown (an app's name)
+        Source::Vrcx0Nanashi => "VRCX-0-Nanashi", // i18n: not shown (an app's name)
+        Source::Vrcm => "VRCM", // i18n: not shown (an app's name)
+        Source::Vrcaa => "VRCAA", // i18n: not shown (an app's name)
+        Source::ActivityTools => "VRChatActivityTools", // i18n: not shown (an app's name)
+        Source::Timeline => "VRCTimeline", // i18n: not shown (an app's name)
+        Source::Albums => "VRChat Albums", // i18n: not shown (an app's name)
+        Source::PhotoN => "VRC PhotoN", // i18n: not shown (an app's name)
     }
 }
 

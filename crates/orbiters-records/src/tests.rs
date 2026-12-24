@@ -770,3 +770,57 @@ fn an_old_journal_row_goes_here_without_a_deletion_for_the_others() -> anyhow::R
     assert_eq!(a.query_row("SELECT generation FROM device_stream", [], |r| r.get::<_, String>(0))?, generation);
     Ok(())
 }
+
+/// The tools known since 2026-12-24 (numbers above VRCNext's) go to a computer of today's version, and to one of before that is not stopped
+/// by them: it refuses a whole page with a number it does not know under a table's name, and keeps rows of a kind it does not know.
+#[test]
+fn rows_of_the_newer_tools_go_under_a_kind_an_older_version_sets_aside() -> anyhow::Result<()> {
+    let (mut a, mut b) = (review_db()?, review_db()?);
+    a.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_x'); INSERT INTO stays VALUES(1,'w',1,30,'W','1'),(1,'w',5,30,'W','1'),(2,'w',10,60,'W','1'); INSERT INTO sessions VALUES(1,5,10,20); INSERT INTO met VALUES(1,10,8,45,'X')")?;
+    let sent = serde_json::to_value(page(&a, &cursor(&b, "a", "usr_me")?)?)?;
+    let kinds: Vec<(&str, &str)> = sent["rows"].as_array().unwrap().iter().map(|c| (c["kind"].as_str().unwrap(), c["k"].as_str().unwrap())).filter(|(k, _)| *k != "users").collect();
+    for (kind, k) in &kinds {
+        let source: i64 = serde_json::from_str::<Vec<serde_json::Value>>(k)?.iter().rev().find_map(|v| v.as_i64()).unwrap();
+        if kind.ends_with("stays") {
+            assert_eq!(kind.starts_with("other:"), source > 3, "{kind} {k}");
+        }
+    }
+    assert_eq!(kinds.iter().filter(|(k, _)| k.starts_with("other:")).count(), 4, "{kinds:?}");
+    pull_all(&a, &mut b, "a")?;
+    let count = |db: &Connection, sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
+    assert_eq!(count(&b, "SELECT count(*) FROM stays")?, 3);
+    assert_eq!(count(&b, "SELECT count(*) FROM sessions WHERE source = 5")? + count(&b, "SELECT count(*) FROM met WHERE source = 8")?, 2);
+    assert_eq!(count(&b, "SELECT count(*) FROM device_deferred")?, 0);
+    // There and back is nothing new, and a deletion goes the same way.
+    pull_all(&b, &mut a, "b")?;
+    assert_eq!(count(&a, "SELECT count(*) FROM stays")?, 3);
+    b.execute_batch("DELETE FROM stays WHERE source = 10")?;
+    pull_all(&b, &mut a, "b")?;
+    assert_eq!(count(&a, "SELECT count(*) FROM stays")?, 2);
+    Ok(())
+}
+
+/// What an older version set aside is taken in once it is updated; a tool newer still waits on, and stops nothing.
+#[test]
+fn rows_of_a_tool_not_known_yet_wait_for_the_update() -> anyhow::Result<()> {
+    let mut c = review_db()?;
+    let mut add = c.prepare("INSERT INTO device_deferred VALUES(?1,?2,?3,1)")?;
+    for i in 0..700 {
+        add.execute(["other:stays", &format!("[{i},\"w\",99]"), "[30,\"W\",\"1\"]"])?;
+    }
+    add.execute(["other:stays", "[1,\"w\",6]", "[30,\"W\",\"1\"]"])?;
+    add.execute(["other:stays", "[999,\"w\",6]", "[30,\"W\",\"1\"]"])?;
+    add.execute(["other:nothing", "[1]", "[1]"])?;
+    drop(add);
+    setup(&mut c)?;
+    assert_eq!(c.query_row("SELECT group_concat(start_at) FROM (SELECT start_at FROM stays WHERE source = 6 ORDER BY 1)", [], |r| r.get::<_, String>(0))?, "1,999");
+    assert_eq!(c.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 2);
+    assert_eq!(c.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 701);
+    // One that comes now is set aside too, and the page goes on.
+    let a = review_db()?;
+    a.execute_batch(r#"INSERT INTO device_changes(kind,k,v,rev) VALUES('stays','[5,"w",99]','[30,"W","1"]',1),('stays','[6,"w",1]','[30,"W","1"]',1)"#)?;
+    pull_all(&a, &mut c, "a")?;
+    assert_eq!(c.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 3);
+    assert_eq!(c.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 701, "of the same key as one there");
+    Ok(())
+}

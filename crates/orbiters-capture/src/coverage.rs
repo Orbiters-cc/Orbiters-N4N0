@@ -42,6 +42,8 @@ pub struct Coverage {
     /// more than [`BLIND_BELOW_DEG`] down: see [`Coverage::depth_blind`].
     votes: u64,
     blind_below: u64,
+    /// By compass heading ([`HEADINGS`]): the known samples looking that far down, and those of them that read nothing.
+    low: [[u64; 2]; HEADINGS],
 }
 
 /// A world that draws its surfaces without depth (orbiters-reconstruct's depthfix, rule "blind world"): the capture kit
@@ -52,7 +54,16 @@ pub struct Coverage {
 pub const BLIND_BELOW_DEG: f32 = 10.0;
 /// The share of the known samples that makes a world blind...
 pub const BLIND_SHARE: f32 = 0.05;
-/// ...once this many depth frames have been read (about two seconds).
+/// ...when more than three quarters of the headings looked at read nothing in this share of what lies that far down: past the edge of a
+/// place, on some sides only, it is the open air (the open ground of a world, 2026-12-24: 11 %, all of it on three sides of eight; half of
+/// all for who stands right at a straight edge)...
+const EMPTY_SHARE: u64 = 5;
+const HEADINGS: usize = 24;
+/// ...a heading counting once so many samples came from it...
+const LEAST_LOW: u64 = 60;
+/// ...once two thirds of the way around have been looked at: a camera that only faced the open air knows no better...
+const LEAST_LOOKED: usize = 16;
+/// ...and once this many depth frames have been read (about two seconds).
 pub const BLIND_MIN_FRAMES: usize = 8;
 
 fn cell_of(x: f32, z: f32) -> (i32, i32) {
@@ -61,13 +72,19 @@ fn cell_of(x: f32, z: f32) -> (i32, i32) {
 
 impl Coverage {
     pub fn new() -> Self {
-        Self { cells: HashMap::new(), base_y: None, path: Vec::new(), votes: 0, blind_below: 0 }
+        Self { cells: HashMap::new(), base_y: None, path: Vec::new(), votes: 0, blind_below: 0, low: [[0; 2]; HEADINGS] }
     }
 
     /// Whether the world draws what the camera sees without depth ([`BLIND_SHARE`]), once [`BLIND_MIN_FRAMES`] depth
     /// frames have come: its 3D picture can only come from colour.
     pub fn depth_blind(&self) -> bool {
-        self.path.len() >= BLIND_MIN_FRAMES && self.votes > 0 && self.blind_below as f32 >= BLIND_SHARE * self.votes as f32
+        let looked = self.low.iter().filter(|[looked, _]| *looked >= LEAST_LOW);
+        let empty = looked.clone().filter(|[looked, empty]| empty * EMPTY_SHARE >= *looked).count();
+        self.path.len() >= BLIND_MIN_FRAMES
+            && self.votes > 0
+            && self.blind_below as f32 >= BLIND_SHARE * self.votes as f32
+            && looked.clone().count() >= LEAST_LOOKED
+            && 4 * empty > 3 * looked.count()
     }
 
     /// Adds a depth frame's known samples: `camera_to_world` and `projection` from its strip, `codes` its decoded
@@ -90,14 +107,18 @@ impl Coverage {
                 }
                 self.votes += 1;
                 let (u, v) = layout.grid_pixel(gx, gy);
-                let Some(z) = depth::dequantize(code) else {
-                    // Nothing there: where it looks below the horizon, no sky can be.
-                    let (x, y) = ((u as f32 - k.cx) / k.fx, (v as f32 - k.cy) / k.fy);
-                    let d = [0, 1, 2].map(|i| right[i] * x - up[i] * y + forward[i]);
-                    let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
-                    self.blind_below += u64::from(d[1] / length < -BLIND_BELOW_DEG.to_radians().sin());
-                    continue;
-                };
+                let z = depth::dequantize(code);
+                // Nothing there: where it looks below the horizon, no sky can be.
+                let (x, y) = ((u as f32 - k.cx) / k.fx, (v as f32 - k.cy) / k.fy);
+                let d = [0, 1, 2].map(|i| right[i] * x - up[i] * y + forward[i]);
+                let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
+                if d[1] / length < -BLIND_BELOW_DEG.to_radians().sin() {
+                    self.blind_below += u64::from(z.is_none());
+                    let around = (d[0].atan2(d[2]) / std::f32::consts::TAU).rem_euclid(1.0);
+                    let low = &mut self.low[(around * HEADINGS as f32) as usize % HEADINGS];
+                    *low = [low[0] + 1, low[1] + u64::from(z.is_none())];
+                }
+                let Some(z) = z else { continue };
                 let (x, y) = ((u as f32 - k.cx) / k.fx * z, (v as f32 - k.cy) / k.fy * z);
                 let p = [0, 1, 2].map(|i| pos[i] + right[i] * x - up[i] * y + forward[i] * z);
                 let (dx, dz) = (pos[0] - p[0], pos[2] - p[2]);
@@ -329,7 +350,7 @@ mod tests {
         // The same room drawing no depth but for a prop: every sample nothing there, a patch of them read.
         let mut blind = Coverage::new();
         for k in 0..BLIND_MIN_FRAMES {
-            let (m, p, layout, gw, mut codes) = frame([0.0, 1.6, 0.0], k as f32);
+            let (m, p, layout, gw, mut codes) = frame([0.0, 1.6, 0.0], 45.0 * k as f32);
             for (i, c) in codes.iter_mut().enumerate() {
                 if i % 50 != 0 {
                     *c = 0;
@@ -339,6 +360,18 @@ mod tests {
             blind.add_depth(&m, &p, &layout, gw, &codes);
         }
         assert!(blind.depth_blind(), "{} of {}", blind.blind_below, blind.votes);
+        // The edge of a place: past it, for half of the way around, nothing, the ground too. All the rest is read (2026-12-24: a picture taken
+        // at the edge of an open ground was told off as one of a world without depth). Facing out only, nobody can say yet.
+        let mut edge = Coverage::new();
+        for k in (0..8).chain(0..8) {
+            let (m, p, layout, gw, mut codes) = frame([0.0, 1.6, 0.0], 45.0 * k as f32);
+            if k < 3 {
+                codes.iter_mut().for_each(|c| *c = 0);
+            }
+            edge.add_depth(&m, &p, &layout, gw, &codes);
+            assert!(!edge.depth_blind(), "{} of {}", edge.blind_below, edge.votes);
+        }
+        assert!(edge.blind_below as f32 > BLIND_SHARE * edge.votes as f32, "{} of {}", edge.blind_below, edge.votes);
         // Unread samples (the decoder's unknowns) are no votes either way.
         let mut unread = Coverage::new();
         for k in 0..20 {

@@ -149,6 +149,8 @@ pub enum Gate {
     Play,
     /// What the performance report measures.
     Performance,
+    /// Whether this computer is left alone can be told (crate::away).
+    Away,
     /// The app starts by itself.
     Autostart,
     /// The app has an icon in the tray, and VRChat runs on this computer.
@@ -223,6 +225,7 @@ impl Open {
             Gate::VrSound => HERE.steam_vr && HERE.sound,
             Gate::Play => HERE.vrchat_runs && HERE.starts_vrchat,
             Gate::Performance => HERE.performance,
+            Gate::Away => crate::away::HERE,
             Gate::Autostart => HERE.autostart,
             Gate::Tray => HERE.vrchat_runs && HERE.tray,
             Gate::NotVrchatHere => !HERE.vrchat_runs,
@@ -385,6 +388,16 @@ pub const TRANSLATION_READS: &str = if HERE.eye_picture {
 pub const ROW_WHERE: &str = mark("Where it shows");
 pub const ROW_HELD: &str = mark("Held parameters");
 
+/// Why a row under Calls is not there: Calls off, or not open to this account (greyed then, whatever it is set to: turning it
+/// on is no way to the row).
+fn calls_off(s: &crate::state::Snapshot) -> Option<&'static str> {
+    if s.n4n0.calls.coming_soon() {
+        Some(super::n4n0::CALLS_SOON_SUB)
+    } else {
+        (!s.settings.n4n0.calls).then_some(mark("Shown when Calls is on"))
+    }
+}
+
 /// Every setting, in the order of the page.
 pub static ENTRIES: &[Entry] = &[
     // Accounts.
@@ -466,14 +479,13 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.player-adapt-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ADAPT_LIGHT, super::settings_n4n0::ADAPT_LIGHT_WHY, super::settings_n4n0::ADAPT_LIGHT_WORDS).gate(Gate::Headset).controls(&["n4n0-player-adapt-light"]),
     e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), CALLS_PRIVACY, mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
     e("n4n0.direct-calls", N4n0, mark("Calls"), mark("Direct calls"), mark("Connect straight to the friend when your networks allow it: a little faster, but each of you sees the other's IP address."), mark("IP address peer direct faster"))
-        .needs("n4n0.calls", |s| {
-            // Not open to this account: Calls is greyed whatever it is set to; turning it on is no way to Direct calls.
-            if s.n4n0.calls.coming_soon() {
-                Some(super::n4n0::CALLS_SOON_SUB)
-            } else {
-                (!s.settings.n4n0.calls).then_some(mark("Shown when Calls is on"))
-            }
-        }).controls(&["n4n0-direct-calls"]),
+        .needs("n4n0.calls", calls_off).controls(&["n4n0-direct-calls"]),
+    e("n4n0.call-ring", N4n0, mark("Calls"), super::settings_n4n0::CALL_RING, super::settings_n4n0::CALL_RING_ABOUT, mark("ringtone ring call sound volume mute"))
+        .needs("n4n0.calls", calls_off)
+        .controls(&["n4n0-call-ring", "n4n0-call-ring-play", mark("Play")]),
+    e("n4n0.call-ring-volume", N4n0, mark("Calls"), super::settings_n4n0::CALL_RING_VOLUME, mark("How loud a call rings."), mark("ringtone ring call sound volume mute"))
+        .needs("n4n0.calls", calls_off)
+        .controls(&["n4n0-call-ring-volume"]),
     e("n4n0.avatar-gun", N4n0, super::avatar_gun::TITLE, super::avatar_gun::WHO, super::avatar_gun::WHO_WHY, super::avatar_gun::KEYWORDS)
         .gate(Gate::AvatarGunChanged)
         .controls(&["avatar-gun-allow"]),
@@ -591,6 +603,7 @@ pub static ENTRIES: &[Entry] = &[
     e("capture.split", Capture, mark("Capture"), mark("New session on world change"), mark("Each VRChat world gets its own session while you record."), mark("split session world")).gate(Gate::Camera).controls(&["split"]),
     e("capture.spout", Capture, mark("Capture"), mark("Spout sender"), mark("Leave empty to pick VRChat's Stream camera automatically."), mark("Spout source stream video input")).gate(Gate::Camera).controls(&["spout-source", "spout-sender", mark("Save")]),
     e("capture.reconstruct-while", Capture, mark("Capture"), mark("Reconstruct while VRChat runs"), mark("On the graphics card training gives way to VRChat's frames; the processor's integrated GPU leaves the game alone but is about 40 times slower."), mark("reconstruction GPU graphics card integrated training splats")).gate(Gate::VrchatHere).controls(&["while-playing"]),
+    e("capture.improve-away", Capture, mark("Capture"), mark("Improve 3D captures while you are away"), mark("After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it."), mark("reconstruction idle away background training quality splats")).gate(Gate::Away).controls(&["improve-away"]),
     // Video recording (Windows).
     e("capture.video-folder", Capture, mark("Video recording"), mark("Videos folder"), mark("Where quick video recordings are saved."), mark("video mp4 folder directory save")).gate(Gate::VideoRecording).controls(&[mark("Change")]),
     e("capture.video-resolution", Capture, mark("Video recording"), mark("Resolution"), mark("Maximum video size. Source keeps the camera’s cropped resolution."), mark("video resolution 1080p 720p source size")).gate(Gate::VideoRecording).controls(&["video-resolution"]),

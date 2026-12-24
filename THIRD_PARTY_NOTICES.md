@@ -148,6 +148,16 @@ Use `scripts/player_tools.py --mac` to check the Mac pins.
 | Ink bleed and Pencil (the `inkBleed` and `pencilShading` filters of React Bits' SVG Filter Pack, David Haz), their maths ported from SVG filter primitives to Rust and WGSL in `crates/orbiters-ui/src/photo/sketch.rs` and `gpu.wgsl` as this application's photo looks | MIT + Commons Clause, see `crates/orbiters-ui/assets/licenses/react-bits.txt`: not to be sold, sublicensed or redistributed as components, ported ones included |
 | Window Light | Orbiters' own |
 
+## Sounds
+
+A call's two ring sounds, cut to one period, levelled and converted for the app (`crates/orbiters-sound/assets`). The interface's
+other sounds are computed by the app.
+
+| Sound | Source |
+|---|---|
+| While you call | [Ringtone 010](https://pixabay.com/sound-effects/ringtone-010-151670/) by Universfield, from Pixabay (Pixabay Content License) |
+| When you are called | [caller ring](https://pixabay.com/sound-effects/caller-ring-89254/) by bgrun17 (Freesound), published by freesound_community on Pixabay (Pixabay Content License) |
+
 ## Fonts
 
 | Component | License |

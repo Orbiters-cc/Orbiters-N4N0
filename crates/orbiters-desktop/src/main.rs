@@ -24,6 +24,7 @@ mod chat_bar;
 mod closing_look;
 mod children;
 mod audio_devices;
+mod away;
 mod backend;
 mod background_bench;
 mod booster;

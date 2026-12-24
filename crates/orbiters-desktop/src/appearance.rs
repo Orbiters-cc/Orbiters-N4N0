@@ -138,6 +138,11 @@ pub fn backdrop(a: &AppearanceSettings) -> Backdrop {
     backdrop_in(scene(a.background), a.background_colors, a.accent)
 }
 
+/// The ground of the app's window where no background lies over it, in the look of `a`: what its frames are cleared with.
+pub fn plain_ground(a: &AppearanceSettings) -> Color32 {
+    look::Tokens::of(&look(a)).ink_950
+}
+
 /// Takes up the colours and the font `settings` ask for in this process, the words' steps for lying on `over` at its brightest (the
 /// menus beside VRChat's: the sheets' ground, `overlay::orbit::ground::follow_settings`); `woken` once a font being read is there.
 pub fn follow(settings: &Settings, over: Option<Color32>, woken: impl FnOnce() + Send + 'static) {

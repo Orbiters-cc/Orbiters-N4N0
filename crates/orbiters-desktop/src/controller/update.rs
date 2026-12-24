@@ -12,6 +12,7 @@
 //! anything runs ([`pending_setup`]), once: one that failed is left to the person's restart. A copy the setup did not
 //! install (a development build) never updates itself.
 
+use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use super::{Controller, NoticeKind, Shared};
 use crate::ipc::UpdateAction;
@@ -509,8 +510,9 @@ fn sandboxed() -> bool {
 }
 
 /// The setup to install before the app starts: one that was ready, newer than this app and never started; it is
-/// marked started. Returns it and the install folder.
-pub fn pending_setup() -> Option<(PathBuf, PathBuf)> {
+/// marked started. Returns it and the install folder. `found` is called once there is one, before its file is checked (the whole
+/// of it is read: a second or more on a busy computer) and started: the person is told by then.
+pub fn pending_setup(found: impl FnOnce()) -> Option<(PathBuf, PathBuf)> {
     if sandboxed() {
         return None;
     }
@@ -530,6 +532,10 @@ pub fn pending_setup() -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     let setup = orbiters_update::setup_file(&ready.version);
+    if !setup.is_file() {
+        return None;
+    }
+    found();
     if !verified(&setup, &ready) {
         return None;
     }
@@ -549,27 +555,27 @@ pub fn pending_setup() -> Option<(PathBuf, PathBuf)> {
 /// Starts `setup` to update the install in `dir` once this app has quit, then start it again (`hidden`: in the tray,
 /// as it was). Not in the service's job: it outlives the app.
 #[cfg(target_os = "macos")]
-pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<()> {
-    crate::mac_update::start(setup, dir, hidden)
+pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<Option<std::process::Child>> {
+    crate::mac_update::start(setup, dir, hidden).map(|()| None)
 }
 
 /// Starts `setup` to update the install in `dir` once this app has quit, then start it again (`hidden`: in the tray,
-/// as it was). Not in the service's job: it outlives the app.
+/// as it was). Not in the service's job: it outlives the app. Its process, for who waits for its window.
 #[cfg(windows)]
-pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<()> {
+pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<Option<std::process::Child>> {
     let mut cmd = std::process::Command::new(setup);
     cmd.arg("--update").arg("--dir").arg(dir).arg("--relaunch");
     if hidden {
         cmd.arg("--hidden");
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    cmd.spawn().map(drop)
+    cmd.spawn().map(Some)
 }
 
 /// Not yet on Linux, and never Windows' setup.
 #[cfg(target_os = "linux")]
-pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<()> {
-    crate::linux::update::start(setup, dir, hidden)
+pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<Option<std::process::Child>> {
+    crate::linux::update::start(setup, dir, hidden).map(|()| None)
 }
 
 /// The channel the person chose: in Settings (a channel there is), else in the setup; `None`: none chosen, the feed's
@@ -626,6 +632,23 @@ impl Controller {
             }
             Step::Done
         });
+    }
+
+    /// What's new and the updates ([`Self::start_release_notes`], then [`Self::start_updates`]), on a thread and once the window
+    /// may link: right after an update they write and delete files the antivirus may still be reading and wait for the disk, for
+    /// as long as Windows makes them (2026-12-23: a start's window came 4 min 42 s late, held up in this part of it).
+    pub(crate) fn start_updating(self: &Shared) {
+        let ctl = self.clone();
+        std::thread::Builder::new().name("updates-start".into()).spawn(move || {
+            let began = Instant::now();
+            ctl.start_release_notes();
+            let notes = began.elapsed();
+            ctl.start_updates();
+            if began.elapsed() >= Duration::from_secs(2) {
+                // i18n: not shown (the log)
+                log_warn!("updates: their start took {all} ms, the release notes {notes} ms of it", all = began.elapsed().as_millis() as u64, notes = notes.as_millis() as u64);
+            }
+        }).or_log("a thread could not be started");
     }
 
     /// Starts looking for updates, for an app the setup installed.
@@ -1449,7 +1472,7 @@ mod tests {
     fn a_sandboxed_service_never_updates() {
         let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/update.rs")).unwrap();
         for (entry, guard) in [
-            ("pub fn pending_setup() -> Option<(PathBuf, PathBuf)> {", "if sandboxed() {"),
+            ("pub fn pending_setup(found: impl FnOnce()) -> Option<(PathBuf, PathBuf)> {", "if sandboxed() {"),
             ("pub(super) fn start_updates(self: &Shared) {", "|| sandboxed() {"),
             ("pub(super) fn start_cache_sweep(self: &Shared) {", "|| sandboxed() {"),
             ("pub fn update_action(self: &Shared, action: UpdateAction) {", "if sandboxed() {"),

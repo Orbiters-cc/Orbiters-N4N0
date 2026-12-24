@@ -443,6 +443,7 @@ mod tests {
             no_depth: false,
             trimmed: false,
             result: None,
+            improved: false,
             picture: None,
             size: None,
             layers: Vec::new(),

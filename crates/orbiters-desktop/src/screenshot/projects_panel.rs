@@ -190,6 +190,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "projects-setup-other-server-again",
         "projects-setup-other-server-open",
         "projects-setup-other-project",
+        "projects-setup-close-yourself",
         "projects-setup-long-wait",
         "projects-setup-stopped",
         "projects-n4n0-continue",

@@ -1,5 +1,6 @@
 {
   "Close Unity on your other projects": "Zamknij Unity w innych projektach",
+  "Close Unity yourself": "Zamknij Unity samodzielnie",
   "Connect Unity and continue": "Połącz Unity i kontynuuj",
   "Connect Unity to the same Orbiters server": "Połącz Unity z tym samym serwerem Orbiters",
   "Connecting Unity to N4N0's server…": "Łączenie Unity z serwerem N4N0…",
@@ -24,6 +25,7 @@
   "See what {package} needs": "Zobacz, czego wymaga {package}",
   "Shows where adding N4N0 stands, and goes on with it": "Pokazuje, na czym stanęło dodawanie N4N0, i prowadzi dalej",
   "Starts once this ends: {what}. Press to take it back.": "Zacznie się, gdy skończy się: {what}. Naciśnij, aby cofnąć.",
+  "Unity could not be asked to close from here. Save your work in Unity and close it: adding {asset} goes on by itself then.": "Nie udało się stąd poprosić Unity o zamknięcie. Zapisz pracę w Unity i zamknij je: dodawanie {asset} ruszy wtedy samo.",
   "Unity has to be opened again": "Trzeba ponownie otworzyć Unity",
   "Unity has to close for it: it asks whether to save first, and opens again by itself.": "Unity musi się w tym celu zamknąć: najpierw zapyta o zapis i samo otworzy się ponownie.",
   "Unity is on another Orbiters server": "Unity jest na innym serwerze Orbiters",

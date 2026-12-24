@@ -1,5 +1,6 @@
 {
   "Close Unity on your other projects": "ほかのプロジェクトのUnityを閉じてください",
+  "Close Unity yourself": "Unityを自分で閉じてください",
   "Connect Unity and continue": "Unityを接続して続ける",
   "Connect Unity to the same Orbiters server": "Unityを同じOrbitersサーバーに接続",
   "Connecting Unity to N4N0's server…": "UnityをN4N0のサーバーに接続しています…",
@@ -24,6 +25,7 @@
   "See what {package} needs": "{package}に必要なものを見る",
   "Shows where adding N4N0 stands, and goes on with it": "N4N0の追加の状況を表示して続けます",
   "Starts once this ends: {what}. Press to take it back.": "これが終わると始まります: {what}。押すと取り消します。",
+  "Unity could not be asked to close from here. Save your work in Unity and close it: adding {asset} goes on by itself then.": "ここからUnityに終了を求められませんでした。Unityで作業を保存して閉じてください。その後、{asset}の追加は自動で続きます。",
   "Unity has to be opened again": "Unityを開き直す必要があります",
   "Unity has to close for it: it asks whether to save first, and opens again by itself.": "そのためにUnityを閉じる必要があります。先に保存するか確認があり、自動で開き直します。",
   "Unity is on another Orbiters server": "Unityが別のOrbitersサーバーに接続しています",

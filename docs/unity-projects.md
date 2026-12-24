@@ -300,10 +300,15 @@ Development switch (`MCB_DevEnvironment` in Unity's EditorPrefs, one for all the
 compares the two only after the person accepted, then refuses. `orbiters_projects::unity_server` reads the switch before
 anything is asked (the registry on Windows, `com.unity3d.UnityEditor5.x` on a Mac; elsewhere it is not known and nothing is
 said) and recognises Toolkit's refusal. The dialog then says which server Unity is on, and **Connect Unity and continue**
-writes the switch, reads it back and sends the request. On a Mac a Unity that is open neither sees the change nor keeps it
-(it writes its settings over the file when it closes; tried on 2022.3.22f1), so there every Unity is closed first: this
-project's by Save & Exit, with its own save question, the other projects' by the person, and it goes on by itself. On
-Windows the switch is written while Unity runs; a Unity that refuses again is opened again. In tests, harnesses and sandboxes the switch is a file of the run's own folders.
+writes the switch, reads it back and sends the request. A Unity that is
+open never sees the change, on Windows or on a Mac (tried on 2022.3.22f1 with made-up keys; on Windows not even after a
+domain reload), and on a Mac writes its own settings over it as it quits. So nothing is asked of an open Unity: this
+project's is asked to close as its close button does (its own save question; it is never ended) and opened again, with the
+request written once in between. On Windows the switch is turned at the press, so a Unity the person opens again by hand
+counts too, and other projects' Unity may stay open; on a Mac the other projects' are closed first, by the person. When
+Unity cannot be asked to close, the person closes it and the page goes on. Cancel, keeping Unity open at its save question,
+removing the project or closing N4N0 ends it with nothing asked. Each turn is noted (`Unity/orbiters-server-turned.json`),
+so a Unity started before it is known later as well, by its start time. In tests, harnesses and sandboxes the switch is a file of the run's own folders.
 
 ## Package updates
 

@@ -66,7 +66,7 @@ impl State {
                     ..Default::default()
                 });
             }
-            "projects-n4n0-continue" | "projects-setup-other-server" | "projects-setup-other-server-again" | "projects-setup-other-server-open" | "projects-setup-other-project" | "projects-setup-long-wait" | "projects-setup-stopped" => {
+            "projects-n4n0-continue" | "projects-setup-other-server" | "projects-setup-other-server-again" | "projects-setup-other-server-open" | "projects-setup-other-project" | "projects-setup-close-yourself" | "projects-setup-long-wait" | "projects-setup-stopped" => {
                 let why = tr("Nothing was changed: the project's packages are as they were").to_string();
                 let mut flow = Flow::stopped(first.clone(), first.avatars[0].clone(), None, why);
                 flow.acknowledged = true;
@@ -80,12 +80,20 @@ impl State {
                         flow.unity.other = Some(Server::Development);
                         flow.unity.switched = true;
                     }
-                    // (Said so on a Mac only: elsewhere the server changes with Unity open.)
                     "projects-setup-other-server-open" => {
                         flow.unity.other = Some(Server::Development);
                         self.sessions.insert(first.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
                     }
+                    "projects-setup-close-yourself" => {
+                        flow.unity.other = Some(Server::Development);
+                        flow.unity.switched = true;
+                        flow.unity.reopening = true;
+                        flow.unity.by_hand = true;
+                        flow.unity.leaving = Some(4242);
+                        self.sessions.insert(first.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
+                    }
                     "projects-setup-other-project" => {
+                        flow.unity.closed_first = true;
                         flow.unity.other = Some(Server::Development);
                         flow.unity.reopening = true;
                         if let Some(p) = self.scan.projects.get(1) {

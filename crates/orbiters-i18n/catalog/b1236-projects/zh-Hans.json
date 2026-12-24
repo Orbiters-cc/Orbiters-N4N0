@@ -1,5 +1,6 @@
 {
   "Close Unity on your other projects": "请关闭其他项目的 Unity",
+  "Close Unity yourself": "请自行关闭 Unity",
   "Connect Unity and continue": "连接 Unity 并继续",
   "Connect Unity to the same Orbiters server": "将 Unity 连接到同一个 Orbiters 服务器",
   "Connecting Unity to N4N0's server…": "正在将 Unity 连接到 N4N0 的服务器…",
@@ -24,6 +25,7 @@
   "See what {package} needs": "查看 {package} 的需求",
   "Shows where adding N4N0 stands, and goes on with it": "显示添加 N4N0 的进度并继续",
   "Starts once this ends: {what}. Press to take it back.": "此操作结束后开始：{what}。按下可撤回。",
+  "Unity could not be asked to close from here. Save your work in Unity and close it: adding {asset} goes on by itself then.": "无法从这里请求 Unity 关闭。请在 Unity 中保存你的工作并关闭它：之后会自动继续添加 {asset}。",
   "Unity has to be opened again": "需要重新打开 Unity",
   "Unity has to close for it: it asks whether to save first, and opens again by itself.": "为此 Unity 需要关闭：它会先询问是否保存，然后自动重新打开。",
   "Unity is on another Orbiters server": "Unity 连接的是另一个 Orbiters 服务器",

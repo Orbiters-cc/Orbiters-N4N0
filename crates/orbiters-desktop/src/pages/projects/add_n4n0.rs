@@ -1,7 +1,7 @@
 //! The way of a setup request through Unity (batch 1236): Add N4N0 ended with nothing on the avatar and "The setup needs a
 //! look", because Unity's Orbiters tools were on the test server while N4N0 was on Orbiters, which Toolkit says only after
 //! the person accepted. So the two are compared before anything is asked, one press puts Unity on N4N0's server and goes on;
-//! a Unity that still answers from the other one is opened again. Unity open already is brought to the front once, the
+//! a Unity open meanwhile does not see it, so nothing is asked of it: it is closed and opened again first. Unity open already is brought to the front once, the
 //! request is followed with the dialog closed, and the avatar's row says what is half done and goes on with it.
 use super::dialogs::{stage_of, Stage};
 use super::gallery_card::ItemUpdate;
@@ -16,19 +16,42 @@ use orbiters_projects::unity6::authority::{self, Handoff};
 use orbiters_projects::{setup, unity_server};
 use orbiters_ui::toast::Kind;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Unity as a request meets it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(super) struct Unity {
     /// The server its Orbiters tools were on when the request was to be asked: another one than N4N0's, so it was not.
     pub other: Option<Server>,
-    /// The person had it switched for this request.
+    /// The switch is turned: the Unity open now does not see it, one opened again does.
     pub switched: bool,
     /// Its window is to be brought to the front, once.
     pub front: bool,
     /// It is closing, to be opened again for the request.
     pub reopening: bool,
+    /// The editor that has to go ([`Session::pid`]); another one after it was opened by the person.
+    pub leaving: Option<u32>,
+    /// It could not be asked to close: the person closes it, and it is only watched for.
+    pub by_hand: bool,
+    /// The switch is turned with every Unity closed ([`unity_server::WITH_UNITY_CLOSED`]).
+    pub closed_first: bool,
+    /// Taken back by the person, or the project is gone: what runs for it asks nothing any more.
+    pub given_up: Arc<AtomicBool>,
+}
+impl Default for Unity {
+    fn default() -> Self {
+        Self { other: None, switched: false, front: false, reopening: false, leaving: None, by_hand: false, closed_first: unity_server::WITH_UNITY_CLOSED, given_up: Default::default() }
+    }
+}
+impl Unity {
+    /// Nothing goes on once Unity closed.
+    pub(super) fn give_up(&mut self) {
+        self.reopening = false;
+        self.by_hand = false;
+        self.given_up.store(true, Ordering::SeqCst);
+    }
 }
 
 pub(super) fn opposite(server: Server) -> Server {
@@ -56,7 +79,10 @@ pub(super) fn ask(project: Project, avatar: Avatar, item: Option<ItemUpdate>, se
         }
         None => setup::request(avatar.clone(), server.n4n0_gallery_asset_id().unwrap_or(0), server.api(), env!("ORBITERS_VERSION"))?,
     };
-    let other = unity_server::other_than(server);
+    // The switch may be right and the Unity open on this project older than its turn: it would refuse the request all the same.
+    let unseen = unity_server::unseen_by(&project.path, server);
+    let switched = switched || unseen;
+    let other = unity_server::other_than(server).or_else(|| unseen.then(|| opposite(server)));
     if other.is_none() {
         // Pressed before and not answered: asked once, not once per press.
         setup::withdraw_earlier(&project.path, &request)?;
@@ -76,69 +102,121 @@ pub(super) fn ask(project: Project, avatar: Avatar, item: Option<ItemUpdate>, se
         acknowledged: false,
         warning: leave.warning,
         update: item,
-        unity: Unity { other, switched, front: unity_open && sent.is_some(), reopening: false },
+        unity: Unity { other, switched, front: unity_open && sent.is_some(), ..Unity::default() },
         sent,
         progress: None,
         since: Instant::now(),
     })
 }
 
+/// [`ask`] once Unity's switch is right, unless the person took it back meanwhile: then nothing is left for Unity to ask.
+pub(super) fn ask_unless(given_up: &AtomicBool, project: Project, avatar: Avatar, item: Option<ItemUpdate>, server: Server) -> anyhow::Result<Outcome> {
+    let leave = authority::upload(&orbiters_projects::data_dir(), &project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
+    if given_up.load(Ordering::SeqCst) {
+        return Ok(Outcome::Picked(None));
+    }
+    let path = project.path.clone();
+    let flow = ask(project, avatar, item, server, leave, true)?;
+    if let Some(id) = flow.request.as_ref().filter(|_| given_up.load(Ordering::SeqCst)) {
+        setup::withdraw(&path, id)?;
+        return Ok(Outcome::Picked(None));
+    }
+    Ok(Outcome::Setup(flow))
+}
+
 impl State {
     /// The one press of "Unity is on another server": Unity's tools on N4N0's server, then the request, then Unity.
     pub(super) fn switch_unity(&mut self, ctx: &egui::Context) {
-        let Some((flow, other)) = self.flow.as_ref().and_then(|f| Some((f, f.other_server()?))) else { return };
+        if self.running() {
+            return;
+        }
+        let Some((flow, other)) = self.flow.as_mut().and_then(|f| f.other_server().map(|other| (f, other))) else { return };
         let (project, avatar, item, server) = (flow.project.clone(), flow.avatar.clone(), flow.update.clone(), opposite(other));
+        // (One more press after it was taken back is a new try.)
+        flow.unity.given_up = Default::default();
+        let given_up = flow.unity.given_up.clone();
         self.task(ctx, tr("Connecting Unity to N4N0's server…"), move || {
             unity_server::switch(server)?;
-            let leave = authority::upload(&orbiters_projects::data_dir(), &project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
-            Ok(Outcome::Setup(ask(project, avatar, item, server, leave, true)?))
+            ask_unless(&given_up, project, avatar, item, server)
         });
     }
 
-    /// Unity has to be closed before its server changes: on a Mac always, elsewhere when it did not see the change.
+    /// Unity has to be closed, and opened again, for its server to change: the one open on this project always.
     pub(super) fn unity_must_close(&self) -> bool {
-        self.flow.as_ref().is_some_and(|f| (unity_server::WITH_UNITY_CLOSED || f.unity.switched) && self.session(&f.project.path).open()) || !self.unity_elsewhere().is_empty()
+        self.flow.as_ref().is_some_and(|f| self.session(&f.project.path).open()) || !self.unity_elsewhere().is_empty()
     }
 
     /// The other projects open in Unity, where they stand in the way of the change too.
     pub(super) fn unity_elsewhere(&self) -> Vec<String> {
-        let Some(f) = self.flow.as_ref().filter(|_| unity_server::WITH_UNITY_CLOSED) else { return vec![] };
+        let Some(f) = self.flow.as_ref().filter(|f| f.unity.closed_first) else { return vec![] };
         self.scan.projects.iter().filter(|p| p.path != f.project.path && self.session(&p.path).open()).map(|p| p.name.clone()).collect()
     }
 
-    /// Unity has to start again for its server: closed (it asks whether to save), then opened again with the request waiting.
+    /// Unity has to start again for its server: the switch turned where an open Unity leaves it alone, then this project's
+    /// Unity asked to close as its close button does (it asks whether to save), and opened again with the request waiting.
     pub(super) fn reopen_for_setup(&mut self, ctx: &egui::Context) {
-        let Some(project) = self.flow.as_mut().map(|f| {
+        let Some((other, closed_first, project)) = self.flow.as_ref().and_then(|f| Some((f.other_server()?, f.unity.closed_first, f.project.clone()))) else { return };
+        if !closed_first {
+            // Nothing is closed for a switch that could not be turned.
+            if let Err(e) = unity_server::switch(opposite(other)) {
+                self.error = Some(format!("{e:#}"));
+                return;
+            }
+        }
+        let session = self.session(&project.path);
+        if let Some(f) = self.flow.as_mut() {
+            f.unity.switched |= !closed_first;
             f.unity.reopening = true;
-            f.project.clone()
-        }) else {
-            return;
-        };
-        if self.session(&project.path).open() {
+            f.unity.leaving = session.pid();
+            f.unity.by_hand = false;
+        }
+        if matches!(session, Session::Open { .. }) {
             self.save_and_exit(ctx, &project);
         }
     }
 
-    /// What follows from Unity's window for the request: brought to the front once, or opened again once it closed.
+    /// Unity was not asked to close (its window not found, macOS refusing): never ended instead. The person closes it.
+    pub(super) fn close_by_hand(&mut self) {
+        if let Some(f) = self.flow.as_mut().filter(|f| f.unity.reopening) {
+            f.unity.by_hand = true;
+        }
+    }
+
+    /// What follows from Unity's window for the request: brought to the front once, or, once the Unity that had to go is gone,
+    /// the request written, once, for the next one (opened here, or by the person already).
     pub(super) fn poll_setup(&mut self, ctx: &egui::Context) {
         let Some((project, unity)) = self.flow.as_ref().map(|f| (f.project.clone(), f.unity.clone())) else { return };
         let session = self.session(&project.path);
         if unity.reopening {
-            match session {
-                // (Another project's Unity still open is the person's to close; it goes on by itself then.)
-                Session::Closed if !self.running() && self.unity_elsewhere().is_empty() => {
+            if !self.scan.projects.iter().any(|p| p.registered && p.path == project.path) {
+                // Removed from the list meanwhile: nothing goes on, and nothing was asked.
+                if let Some(mut f) = self.flow.take() {
+                    f.unity.give_up();
+                }
+                if matches!(self.modal, Some(Modal::Setup)) {
+                    self.close_modal(ctx);
+                }
+                return;
+            }
+            let on = match session {
+                Session::Closed => true,
+                // Opened again by the person: it read the switch, unless that waits for every Unity to be closed.
+                Session::Open { pid } if Some(pid) != unity.leaving && !unity.closed_first => true,
+                // The person kept it open (Cancel on its save question); one that could not be asked is waited for.
+                Session::Open { .. } if !unity.by_hand => {
                     if let Some(f) = self.flow.as_mut() {
                         f.unity.reopening = false;
                     }
-                    self.switch_unity(ctx);
+                    false
                 }
-                // The person kept it open (Cancel on its save question).
-                Session::Open { .. } => {
-                    if let Some(f) = self.flow.as_mut() {
-                        f.unity.reopening = false;
-                    }
+                _ => false,
+            };
+            // (Another project's Unity still open is the person's to close, where it is in the way; it goes on by itself then.)
+            if on && !self.running() && self.unity_elsewhere().is_empty() {
+                if let Some(f) = self.flow.as_mut() {
+                    f.unity.reopening = false;
                 }
-                _ => {}
+                self.switch_unity(ctx);
             }
         } else if unity.front && session.open() && !self.editor_action.running() {
             if let Some(f) = self.flow.as_mut() {

@@ -298,6 +298,7 @@ repository follows. The other notes are in [docs/](docs/).
 | `crates/orbiters-openvr` | A minimal SteamVR client: poses, overlays, input, mirror textures |
 | `crates/orbiters-smooth`, `orbiters-smooth-driver` | Tracking smoothing and fast walk: the shared control block and the SteamVR driver |
 | `crates/orbiters-booster` | The FPS booster's logic and its undo journal |
+| `crates/orbiters-world-map` | The live map of a VRChat world from depth frames, and the flight of a 3D picture of the world and of a scan through it |
 | `crates/orbiters-qr`, `orbiters-translate`, `orbiters-web` | QR reading, live translation (OCR and placement), private off-screen web pages |
 | `crates/orbiters-projects` | Unity projects, VPM packages, templates, avatar setup |
 | `crates/orbiters-spout` | Spout2 receiver and test sender (Direct3D 11); on a Mac, a receiver of what the engine publishes of VRChat's |

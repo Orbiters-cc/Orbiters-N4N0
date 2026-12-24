@@ -1,11 +1,12 @@
 //! A 3D picture of the world and a scan fly by the live map (crate orbiters-world-map): every depth frame goes into it as it comes, and
 //! the next third of a second is planned from it while the last one flies, so the camera never waits.
 
+use orbiters_core::locks::*;
 use orbiters_world_map::recording::{self, LiveDepth};
 use orbiters_world_map::{DepthFrame, Explorer, Limits, Pose};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 /// Off: a picture of the world flies as it did before the map (around.rs).
@@ -129,7 +130,7 @@ fn run_with(
     let _over = Over(over);
     let Some(first) = explorer.next() else { return true };
     let way = Mutex::new(Way::new(rate));
-    let locked = || way.lock().unwrap_or_else(PoisonError::into_inner);
+    let locked = || way.locked();
     locked().ahead.extend(first);
     std::thread::scope(|scope| {
         let flight = scope.spawn(|| loop {

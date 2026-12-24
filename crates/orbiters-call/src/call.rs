@@ -427,7 +427,7 @@ impl Call {
             sender,
             sending: false,
             reports,
-            bitrate: Arc::new(AtomicI32::new(crate::opus::BITRATE)),
+            bitrate: Arc::new(AtomicI32::new(rate::FIRST)),
             sparing: false,
             remote_set: false,
             early: Vec::new(),

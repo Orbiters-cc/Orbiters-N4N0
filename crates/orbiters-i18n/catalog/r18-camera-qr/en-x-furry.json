@@ -1,0 +1,12 @@
+{
+  "A QR code is cut off on the left": "A QR code is clipped on the left",
+  "A QR code is cut off on the right": "A QR code is clipped on the right",
+  "A QR code is cut off at the top": "A QR code is clipped at the top",
+  "A QR code is cut off at the bottom": "A QR code is clipped at the bottom",
+  "A QR code is larger than the picture": "A QR code is bigger than the frame",
+  "Move the camera a little to the left until all of the code shows.": "Nudge the camera a little left until the whole code fits in frame.",
+  "Move the camera a little to the right until all of the code shows.": "Nudge the camera a little right until the whole code fits in frame.",
+  "Move the camera a little up until all of the code shows.": "Nudge the camera a little up until the whole code fits in frame.",
+  "Move the camera a little down until all of the code shows.": "Nudge the camera a little down until the whole code fits in frame.",
+  "Move the camera back until all of the code shows.": "Pull the camera back a bit until the whole code fits in frame."
+}

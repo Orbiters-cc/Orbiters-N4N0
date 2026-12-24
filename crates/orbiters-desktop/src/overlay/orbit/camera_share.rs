@@ -4,9 +4,9 @@
 //! name. A friend is chosen by who they are ([`share_sheet::person_key`]), never by a row's place, and what is sent
 //! names them by their VRChat id.
 
-use super::panels::{share_sheet, ChooserRow, ChooserView, ShareView};
+use super::panels::{share_sheet, ChooserRow, ChooserView, MakeView, ShareView};
 use crate::backend::Ctl;
-use crate::controller::explorer::Command;
+use crate::controller::explorer::{Command, OfferStage};
 use crate::controller::vrchat_data::{Request, Response, Scope};
 use crate::state::Snapshot;
 use std::collections::BTreeSet;
@@ -141,7 +141,16 @@ impl CameraShare {
     pub fn view(&self, snap: &Snapshot) -> Option<ShareView> {
         let offer = snap.explorer.offer.clone()?;
         let chooser = self.chooser.as_ref().filter(|c| c.offer == offer.id).map(|c| c.view(snap));
-        Some(ShareView { confirming: self.confirming == Some(offer.id), asks_first: !snap.settings.explorer.public_confirmed, chooser, offer })
+        // Its 3D is chosen for in a headset (batch 1235); on a screen the window beside it does.
+        let in_a_headset = snap.steamvr.running && !snap.n4n0.desktop_mode;
+        let make = match offer.stage {
+            _ if !in_a_headset => None,
+            OfferStage::Ready => None,
+            OfferStage::Saved => Some(None),
+            OfferStage::Reconstructing(far) => Some(Some(far)),
+        }
+        .map(|making| MakeView { making, later: snap.made_after_vr(std::path::Path::new(&offer.key)) });
+        Some(ShareView { make, confirming: self.confirming == Some(offer.id), asks_first: !snap.settings.explorer.public_confirmed, chooser, offer })
     }
 
     /// Follows the service: another picture (or none) closes the question and the chooser; friends arriving. True when
@@ -246,6 +255,7 @@ mod tests {
             people: Default::default(),
             stage: Default::default(),
             fresh: false,
+            off_until_ms: 0,
         };
         snap.explorer.offer = Some(offer(1));
         let mut s = CameraShare { confirming: Some(1), chooser: Some(Chooser::with(1, Vec::new())) };

@@ -360,7 +360,7 @@ impl Entry {
 }
 
 use super::appearance;
-use crate::controller::explorer::{EXPLORER_POINTS, NOTICES_SWITCH, NOTICES_SWITCH_WHY};
+use crate::controller::explorer::{EXPLORER_POINTS, NOTICES_SWITCH, NOTICES_SWITCH_WHY, OFFERS_SWITCH, OFFERS_SWITCH_WHY};
 use orbiters_n4n0_core::menu::CALLS_SOON;
 use Group::*;
 
@@ -392,6 +392,7 @@ pub static ENTRIES: &[Entry] = &[
             (!matches!(s.account.state, crate::state::AccountState::SignedIn { .. } | crate::state::AccountState::Offline { username: Some(_) })).then_some(mark("Shown once you are signed in to Orbiters"))
         }),
     e("account.world-notices", Account, mark("Orbiters account"), NOTICES_SWITCH, NOTICES_SWITCH_WHY, mark("notice prompt reminder world 3D picture")).controls(&["explorer-world-notices"]),
+    e("account.capture-offers", Account, mark("Orbiters account"), OFFERS_SWITCH, OFFERS_SWITCH_WHY, mark("share card popup 3D picture ask again")).controls(&["explorer-capture-offers"]),
     e("account.vrchat", Account, mark("VRChat account"), mark("VRChat account"), mark("Instead of Orbiters' shared account: friends, instances and pictures come from yours."), mark("login password qr code two-factor 2FA code connect friends instances"))
         .rows(&[mark("QR code"), mark("Username"), mark("Password"), mark("Authenticator code"), mark("Email code"), mark("Recovery code"), super::sign_in_words::ORBITERS_FIRST, super::sign_in_words::NOT_OPEN])
         .gate(Gate::VrchatLogin)
@@ -400,9 +401,9 @@ pub static ENTRIES: &[Entry] = &[
         .whole()
         .controls(&[super::vrchat_link_card::YES, super::vrchat_link_card::MAKE_PRIMARY, super::vrchat_link_card::UNLINK, super::vrchat_link_card::UNLINK_SURE, super::vrchat_link_card::REPORT, super::vrchat_link_card::REPORT_SURE, super::vrchat_link_card::TRY_AGAIN]),
     e("account.devices", Account, mark("My devices"), mark("Use my devices together"), super::settings_devices::WHAT_SERVER_READS, mark("devices computers laptop sync history photos videos remove"))
-        .rows(&[mark("Use my devices together"), mark("Someone asked to reset your devices"), mark("This device's name"), mark("Leave"), mark("Try again")])
+        .rows(&[mark("Use my devices together"), mark("Someone asked to reset your devices"), mark("This device's name"), super::settings_device_projects::SWITCH, mark("Leave"), mark("Try again")])
         .gate(Gate::Devices)
-        .controls(&["devices-sync", "devices-name"]),
+        .controls(&["devices-sync", "devices-name", "devices-share-projects"]),
     // Appearance.
     e("appearance.reset", Appearance, appearance::RESET, appearance::RESET, mark("The colors, the font, the size and the background, as they were."), mark("default theme restore original undo")).controls(&[mark("Reset")]).whole(),
     e("appearance.palette", Appearance, appearance::COLOURS, mark("Palette"), mark("The surfaces, the accent and the background's colors together."), mark("theme color scheme dark Aurora Ember Lagoon Daydream")).controls(&["appearance-palette"]),
@@ -423,6 +424,9 @@ pub static ENTRIES: &[Entry] = &[
     e("appearance.picture", Appearance, appearance::BACKGROUND, mark("Your picture"), mark("Kept in Orbiters' own folder at a large screen's size, and darkened as much as the words over it need."), mark("photo image wallpaper own custom file"))
         .needs("appearance.background", appearance::needs_picture)
         .controls(&[mark("Change"), mark("Remove")]),
+    e("appearance.speed", Appearance, appearance::BACKGROUND, appearance::SPEED, appearance::SPEED_ABOUT, mark("slow motion fast faster slower rate wallpaper video background"))
+        .needs("appearance.background", appearance::needs_video)
+        .controls(&["appearance-speed"]),
     e("appearance.filter", Appearance, appearance::BACKGROUND, mark("Filter color"), appearance::FILTER_ABOUT, mark("dim darken overlay tint color shade wallpaper picture video"))
         .needs("appearance.background", appearance::needs_picture)
         .controls(&["appearance-filter-color"]),
@@ -442,11 +446,11 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.controller-input", N4n0, "N4N0", mark("Controller input"), mark("Your touchpads and sticks reach avatars made to use N4N0's input parameters (Orbiters Toolkit's README tells creators how)."), mark("touchpad stick joystick parameters")).controls(&["n4n0-controller-input"]),
     e("n4n0.panel-speed", N4n0, "N4N0", mark("Panel speed"), mark("Time between two blocks of text. Faster than 250 ms, people around you miss blocks."), mark("text speed delay")).controls(&["n4n0-test-step"]),
     e("n4n0.held", N4n0, "N4N0", ROW_HELD, mark("Parameters N4N0 puts back whenever VRChat or a world resets them."), mark("pin hold parameter let go")),
-    e("n4n0.menu-where", N4n0, mark("N4N0's menu"), ROW_WHERE, mark("N4N0's own menu, opened by its dedicated button or the watch on your wrist, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."), mark("avatar screen floating display")).gate(Gate::Headset).controls(&["orbit-display"]),
-    e("n4n0.menu-button", N4n0, mark("N4N0's menu"), mark("Controller button"), mark("Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist."), mark("thumbrest trackpad double tap binding SteamVR open")).controls(&["n4n0-menu-button"]),
+    e("n4n0.menu-where", N4n0, mark("N4N0's menu"), ROW_WHERE, mark("N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not."), mark("avatar screen floating display")).gate(Gate::Headset).controls(&["orbit-display"]),
+    e("n4n0.menu-button", N4n0, mark("N4N0's menu"), mark("Controller button"), mark("No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one."), mark("thumbrest trackpad double tap binding SteamVR open")).controls(&["n4n0-menu-button"]),
     e("n4n0.menu-wake", N4n0, mark("N4N0's menu"), mark("Say \"Nano\""), mark("The wake word on its own opens the menu."), mark("voice wake word open")).controls(&["n4n0-menu-wake"]),
     e("n4n0.menu-touch", N4n0, mark("N4N0's menu"), mark("Touch N4N0"), mark("A hand on N4N0 opens the menu; touching it again closes it."), mark("hand touch open")).controls(&["n4n0-menu-touch"]),
-    e("n4n0.menu-try", N4n0, mark("N4N0's menu"), mark("Try it"), mark("Opens the menu (or closes it) as the button and N4N0 do."), mark("open test")).controls(&[mark("Open the menu")]),
+    e("n4n0.menu-try", N4n0, mark("N4N0's menu"), mark("Try it"), mark("Opens the menu (or closes it) as the watch and N4N0 do."), mark("open test")).controls(&[mark("Open the menu")]),
     e("n4n0.keyboard", N4n0, mark("N4N0's menu"), mark("Keyboard"), mark("The letters of the search keyboard. Automatic follows this computer's keyboard."), mark("QWERTY AZERTY layout letters")).controls(&["n4n0-menu-keyboard"]),
     e("n4n0.look", N4n0, mark("N4N0's menu"), "Look", mark("Retro: a green phosphor terminal, as on an old computer. N4N0's screen has its own Look, in My Avatar."), mark("retro modern theme style appearance")).context("appearance").controls(&["n4n0-menu-look"]), // i18n: not shown ("Look" is translated in its context, tr_ctx("appearance", "Look"))
     e("n4n0.screen-size", N4n0, mark("N4N0's menu"), mark("Screen size"), mark("How large N4N0's projected screen is, for you and everyone around."), mark("small large bigger size")).controls(&["n4n0-screen-size"]),
@@ -1123,7 +1127,7 @@ pub const PAGE_SIZE_VR_WHY: &str = mark("All tools and the other pages beside VR
 pub const PAGE_SIZE_DESKTOP: &str = mark("Size of All tools on the desktop");
 /// How the window and the pages around VRChat's menus are drawn: Optimized, Normal, or Best look.
 pub const RENDERING: &str = mark("Rendering of these pages");
-pub const RENDERING_WHY: &str = mark("Optimized cuts memory and frame cost to the minimum by simplifying effects and animations while keeping every feature. Normal keeps the standard look. Best look plays the background as menus open and frosts their bars.");
+pub const RENDERING_WHY: &str = mark("Optimized is as sharp and as smooth as Normal, and takes the least memory and graphics power: a plain background, no blur, no shadows. Normal keeps the standard look. Best look plays the background, a video of yours too, and frosts the bars.");
 pub const PAGE_SIZE_DESKTOP_WHY: &str = mark("Over VRChat's window: smaller leaves more of the game in view. It never covers the Quick Menu's side tiles.");
 
 #[cfg(all(test, target_os = "macos"))]

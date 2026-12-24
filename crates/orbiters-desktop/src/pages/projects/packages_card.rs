@@ -90,6 +90,10 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
                 row_skeletons(ui, 3);
                 return;
             }
+            if !project.missing && project.registered && !installed.is_empty() {
+                super::kept::row(ui, state, &project.path);
+                widgets::separator(ui);
+            }
             if installed.is_empty() {
                 widgets::text(
                     ui.painter(),

@@ -18,6 +18,8 @@ pub mod resolve;
 pub mod said;
 pub mod screen_pose;
 pub mod screen_watch;
+#[cfg(any(windows, test))]
+mod window_crop;
 pub mod still;
 pub mod test_page;
 pub mod tools;

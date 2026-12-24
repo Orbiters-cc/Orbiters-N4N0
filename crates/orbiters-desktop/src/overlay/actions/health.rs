@@ -43,7 +43,7 @@ impl BindingWatch {
         let menu = a.menu_buttons.map_or([false; 2], |m| m.map(active));
         let trigger = a.sampler.frame.get().triggers.map(|t| t.is_some_and(|d| d.active));
         let laser = a.panel.map_or([false; 2], |(poses, _)| poses.map(|h| input.pose(h, vr::Universe::Standing, 0.0).is_ok_and(|d| d.active)));
-        let missing = missing_controls(connected, button, panels, open, menu, trigger, laser);
+        let missing = missing_controls(connected, panels, menu, trigger, laser);
         let tell = self.observe(now, missing.then_some(false));
         if tell {
             crate::mismatch::menu_event(&format!("SteamVR bindings active L/R connected {connected:?} open {open} menu {menu:?} trigger {trigger:?} laser {laser:?}")); // i18n: not shown (diagnostics)
@@ -52,8 +52,9 @@ impl BindingWatch {
     }
 }
 
-fn missing_controls(connected: [bool; 2], button: bool, panels: bool, open: bool, menu: [bool; 2], trigger: [bool; 2], laser: [bool; 2]) -> bool {
-    (button && connected[0] && !open) || (0..2).any(|h| connected[h] && ((panels && !menu[h]) || !trigger[h] || !laser[h]))
+/// What opens N4N0's menu is none of them: nothing is bound to it unless the person chooses ([`super::OLD_OPENERS`]).
+fn missing_controls(connected: [bool; 2], panels: bool, menu: [bool; 2], trigger: [bool; 2], laser: [bool; 2]) -> bool {
+    (0..2).any(|h| connected[h] && ((panels && !menu[h]) || !trigger[h] || !laser[h]))
 }
 
 #[cfg(test)]
@@ -63,10 +64,12 @@ mod tests {
     #[test]
     fn disconnected_hands_and_disabled_actions_do_not_raise_binding_warnings() {
         let right = [false, true];
-        assert!(!missing_controls(right, true, true, false, right, right, right));
-        assert!(!missing_controls([true; 2], false, false, false, right, [true; 2], [true; 2]));
-        assert!(missing_controls([true; 2], true, true, true, right, [true; 2], [true; 2]));
-        assert!(missing_controls(right, false, true, false, right, right, [false; 2]));
+        assert!(!missing_controls(right, true, right, right, right));
+        assert!(!missing_controls([true; 2], false, right, [true; 2], [true; 2]));
+        assert!(missing_controls([true; 2], true, right, [true; 2], [true; 2]));
+        assert!(missing_controls(right, true, right, right, [false; 2]));
+        // Batch 1235: no button opens N4N0's menu by default, and that is nothing missing.
+        assert!(!missing_controls([true; 2], true, [true; 2], [true; 2], [true; 2]));
     }
 
     #[test]

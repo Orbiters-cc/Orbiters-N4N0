@@ -33,6 +33,7 @@ pub mod states_sheet;
 pub mod quit_expand;
 pub mod avatar_gun_sheet;
 pub mod footprint_sheet;
+pub mod problem_sheet;
 pub mod status_sheet;
 pub mod free_space_sheet;
 pub use free_space_sheet::{FreeSpaceBtn, FreeSpaceFacts, FreeSpaceTab};
@@ -41,15 +42,17 @@ pub use social_sheet::{SocialButton, SocialFacts, SocialKey, SocialList, SocialS
 pub use avatar_gun_sheet::GunFacts;
 pub mod public_avatars_sheet;
 pub use history_sheet::HistoryFacts;
-pub use share_sheet::{ChooserRow, ChooserView, ShareView};
+pub use share_sheet::{ChooserRow, ChooserView, MakeView, ShareView};
 pub use booster_sheet::{booster_level_at, BoosterFacts, BoosterPick};
 use booster_sheet::{booster_caption, booster_items, draw_booster, draw_booster_cell};
 mod settings_sheet;
 mod mic_sheet;
-pub use mic_sheet::MicTile;
+pub mod say;
+pub use mic_sheet::{loops_back, picked as mic_picked, MicTile, MicUse};
 use mic_sheet::{draw_mics, mic_items};
+mod space_buttons;
 mod space_sheet;
-pub use space_sheet::{SpaceFacts, SpacePick};
+pub use space_sheet::{SpaceFacts, SpacePage, SpacePick};
 mod tracking_sheet;
 pub use tracking_sheet::{smoothing_at, Smoothed};
 mod translate_sheet;
@@ -470,10 +473,29 @@ fn lines_at_most(text: &str, width: f32, size: f32) -> f32 {
 
 /// The font a question is written in whole on Ask N4N0's page and the height its words take; `None` when it does not fit.
 fn talk_question_font(question: &str) -> Option<(f32, f32)> {
+    talk_question_font_in(question, TALK_QUESTION_ROOM)
+}
+
+fn talk_question_font_in(question: &str, room: f32) -> Option<(f32, f32)> {
     TALK_QUESTION_FONTS.into_iter().find_map(|(size, line)| {
         let height = lines_at_most(question, TALK_WIDTH - 36.0, size) * line;
-        (height <= TALK_QUESTION_ROOM).then_some((size, height))
+        (height <= room).then_some((size, height))
     })
+}
+
+/// The room a question's words have over the page's keys: its card has no head there.
+const TALK_QUESTION_ROOM_OVER_KEYS: f32 = 64.0;
+
+/// Whether `question` is read whole over the page's keys. One that is not takes their place until it is answered: what does not
+/// show whole is not answered ([`talk_question_fits`]).
+pub fn talk_question_fits_over_keys(question: &str) -> bool {
+    talk_question_font_in(question, TALK_QUESTION_ROOM_OVER_KEYS).is_some()
+}
+
+/// Where the foot of N4N0's conversation is: over the composer, or over the page's keys while they show (batch 1235: they lay on its
+/// words).
+pub(super) fn talk_foot(facts: &Facts) -> f32 {
+    if facts.social.keys { social_sheet::OVER_KEYS } else { TALK_FOOT }
 }
 
 /// Whether Ask N4N0's page shows all of `question`: what it does not show whole is not answered there (verify4-r21 P6).
@@ -483,6 +505,11 @@ pub fn talk_question_fits(question: &str) -> bool {
 
 /// The question card at the foot of Ask N4N0's page: as tall as its question needs.
 fn talk_question_card(facts: &Facts) -> Rect {
+    if facts.social.keys {
+        let words = facts.talk_question.as_deref().and_then(|q| talk_question_font_in(q, TALK_QUESTION_ROOM_OVER_KEYS)).map_or(TALK_QUESTION_ROOM_OVER_KEYS, |(_, h)| h);
+        let height = 12.0 + words + 60.0;
+        return Rect::from_min_size(pos2(TALK_LEFT, talk_foot(facts) - height), vec2(TALK_WIDTH, height));
+    }
     let words = facts.talk_question.as_deref().map_or(23.0, |q| talk_question_font(q).map_or(TALK_QUESTION_ROOM, |(_, h)| h));
     let height = 48.0 + words + 72.0;
     Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - 4.0 - height), vec2(TALK_WIDTH, height))
@@ -494,27 +521,43 @@ const TALK_RETRY_HEIGHT: f32 = 48.0;
 
 /// The last turn's failure, when its Retry shows: a question or what is being done comes first.
 fn talk_retry(facts: &Facts) -> Option<&(u64, String, bool)> {
-    facts.talk_retry.as_ref().filter(|_| facts.talk_question.is_none() && facts.talk_doing.is_none())
+    facts.talk_retry.as_ref().filter(|_| facts.talk_question.is_none() && facts.talk_doing.is_none() && talk_silent_rect(facts).is_none())
 }
 
-fn talk_retry_rect(_facts: &Facts) -> Rect {
-    Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_RETRY_HEIGHT), vec2(TALK_RETRY_WIDTH, TALK_RETRY_HEIGHT))
+fn talk_retry_rect(facts: &Facts) -> Rect {
+    Rect::from_min_size(pos2(TALK_LEFT, talk_foot(facts) - TALK_RETRY_HEIGHT), vec2(TALK_RETRY_WIDTH, TALK_RETRY_HEIGHT))
+}
+
+/// "N4N0 hears nothing from …", with its way out, at the foot of the conversation (batch 1235); a question or what is being done
+/// comes first.
+const TALK_SILENT_HEIGHT: f32 = 60.0;
+
+pub(super) fn talk_silent_rect(facts: &Facts) -> Option<Rect> {
+    let silent = matches!(facts.talk, TalkNow::Silent | TalkNow::Unheard) && facts.talk_question.is_none() && facts.talk_doing.is_none();
+    silent.then(|| Rect::from_min_size(pos2(TALK_LEFT, talk_foot(facts) - TALK_SILENT_HEIGHT), vec2(TALK_WIDTH, TALK_SILENT_HEIGHT)))
+}
+
+fn talk_silent_button(strip: Rect) -> Rect {
+    Rect::from_min_size(pos2(strip.right() - 8.0 - 220.0, strip.center().y - 22.0), vec2(220.0, 44.0))
 }
 
 /// Where the conversation (or the log) ends: above the question, or the line of what is being done, over the composer.
 pub(super) fn talk_bottom(facts: &Facts) -> f32 {
-    if facts.talk_question.is_some() {
+    let end = if facts.talk_question.is_some() {
         talk_question_card(facts).top() - 8.0
     } else if facts.talk_doing.is_some() {
-        TALK_FOOT - TALK_DOING_HEIGHT - 8.0
+        talk_foot(facts) - TALK_DOING_HEIGHT - 8.0
+    } else if let Some(strip) = talk_silent_rect(facts) {
+        strip.top() - 8.0
     } else if talk_retry(facts).is_some() {
         talk_retry_rect(facts).top() - 8.0
-    } else if facts.social.selected.is_some() {
+    } else if facts.social.selected.is_some() && !facts.social.keys {
         // The row of the line pressed (Copy, Report…) over the composer.
         TALK_FOOT - 50.0
     } else {
-        TALK_FOOT
-    }
+        talk_foot(facts)
+    };
+    end.max(TALK_TOP)
 }
 
 /// What a line's report came to (`pages::message_actions`), under it: its height there.
@@ -531,8 +574,12 @@ pub(super) fn talk_items(facts: &Facts) -> Vec<Item> {
     // Its question, answered with a press as well as by voice.
     if facts.talk_question.is_some() && facts.talk_question_id.is_some() {
         let card = talk_question_card(facts);
-        out.push(Item { action: Action::AskAnswer(true), rect: r(card.right() - 16.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(true) });
-        out.push(Item { action: Action::AskAnswer(false), rect: r(card.right() - 16.0 - 170.0 - 12.0 - 170.0, card.bottom() - 14.0 - 44.0, 170.0, 44.0), look: Look::AskAnswer(false) });
+        let y = card.bottom() - 44.0 - if facts.social.keys { 8.0 } else { 14.0 };
+        out.push(Item { action: Action::AskAnswer(true), rect: r(card.right() - 16.0 - 170.0, y, 170.0, 44.0), look: Look::AskAnswer(true) });
+        out.push(Item { action: Action::AskAnswer(false), rect: r(card.right() - 16.0 - 170.0 - 12.0 - 170.0, y, 170.0, 44.0), look: Look::AskAnswer(false) });
+    }
+    if let Some(strip) = talk_silent_rect(facts) {
+        out.push(Item { action: Action::TalkMic, rect: talk_silent_button(strip), look: Look::TalkMic });
     }
     if let Some((_, _, can)) = talk_retry(facts) {
         let action = if *can { Action::RetryTurn } else { Action::Idle };
@@ -869,9 +916,6 @@ fn minutes(seconds: u32) -> String {
     }
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
-
-/// What plays's controls, on its panel on All tools: nothing about it needs a page of its own.
-pub(super) use mic_sheet::mic_after;
 
 /// What plays, on up to `rows` lines of `room`, cut only past them.
 fn song_lines(p: &Painter, name: &str, font: FontId, room: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
@@ -1310,6 +1354,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::Translate) => tr("Signs and chat in your language, where they are."),
         Some(Sheet::ServiceStatus) => tr(status_sheet::OPEN_WHY),
         Some(Sheet::Footprint) => tr(footprint_sheet::OPEN_WHY),
+        Some(Sheet::Problem) => tr(problem_sheet::OPEN_WHY),
         Some(Sheet::FreeSpace) => tr(free_space_sheet::OPEN_WHY),
         Some(Sheet::All) => tr("Everything Orbiters can do from here."),
         _ => tr("Orbiters, beside VRChat's menu."),
@@ -1333,6 +1378,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Translate) => (icons::GLOBE, look::label()),
         Some(Sheet::ServiceStatus) => (icons::CHART_LINE, crate::appearance::service_tone(facts.status.health).color()),
         Some(Sheet::Footprint) => (icons::CPU, look::label()),
+        Some(Sheet::Problem) => (icons::BUG, look::label()),
         Some(Sheet::FreeSpace) => (icons::BROOM, theme::BLUE),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
@@ -2092,13 +2138,18 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     if sheet == Sheet::Footprint {
         footprint_sheet::draw_page(p, facts);
     }
+    if sheet == Sheet::Problem {
+        problem_sheet::draw_page(p, facts);
+    }
     if sheet == Sheet::FreeSpace {
         free_space_sheet::draw_page(p, facts, hover, pressed);
     }
-    if sheet == Sheet::Tracking && !facts.space.strengths {
-        space_sheet::draw_page(p, facts);
-    } else if sheet == Sheet::Tracking {
-        draw_tracking(p, facts);
+    if sheet == Sheet::Tracking {
+        match facts.space.page {
+            SpacePage::Cards => space_sheet::draw_page(p, facts),
+            SpacePage::Strengths => draw_tracking(p, facts),
+            SpacePage::Buttons => space_buttons::draw_page(p, facts),
+        }
     }
     if sheet == Sheet::Booster {
         draw_booster(p, facts);
@@ -2148,28 +2199,47 @@ fn draw_talk_foot(p: &Painter, facts: &Facts) {
         let card = talk_question_card(facts);
         p.tile_filled(card, look::radius(look::CARD_RADIUS), theme::mix(look::tile(), look::accent(), 0.10));
         p.tile_stroke(card, look::radius(look::CARD_RADIUS), Stroke::new(1.5, theme::alpha(look::accent(), 0.55)), egui::StrokeKind::Inside);
-        widgets::icon(p, pos2(card.left() + 28.0, card.top() + 28.0), icons::CHAT_TEARDROP_TEXT, 24.0, look::accent());
-        text(p, pos2(card.left() + 50.0, card.top() + 28.0), Align2::LEFT_CENTER, tr("N4N0 asks"), 18.0, weight::BOLD, look::label());
+        // Over the page's keys its words come first, without a head.
+        let over_keys = facts.social.keys;
+        let (words_top, under) = if over_keys { (10.0, 56.0) } else { (46.0, 66.0) };
+        if !over_keys {
+            widgets::icon(p, pos2(card.left() + 28.0, card.top() + 28.0), icons::CHAT_TEARDROP_TEXT, 24.0, look::accent());
+            text(p, pos2(card.left() + 50.0, card.top() + 28.0), Align2::LEFT_CENTER, tr("N4N0 asks"), 18.0, weight::BOLD, look::label());
+        }
         // As large as it fits; were a glyph wider than said, smaller rather than cut.
-        let room = card.height() - 48.0 - 66.0;
-        let mut size = talk_question_font(question).map_or(12.0, |(size, _)| size);
+        let room = card.height() - words_top - 2.0 - under;
+        let mut size = talk_question_font_in(question, if over_keys { TALK_QUESTION_ROOM_OVER_KEYS } else { TALK_QUESTION_ROOM }).map_or(12.0, |(size, _)| size);
         let mut galley = p.layout(question.clone(), look::font(size, weight::MEDIUM), look::label(), card.width() - 36.0);
         while galley.size().y > room && size > 8.0 {
             size -= 1.0;
             galley = p.layout(question.clone(), look::font(size, weight::MEDIUM), look::label(), card.width() - 36.0);
         }
-        let shown = p.with_clip_rect(Rect::from_min_max(card.min + vec2(18.0, 44.0), pos2(card.right() - 18.0, card.bottom() - 66.0)));
-        shown.galley(card.min + vec2(18.0, 46.0), galley, look::label());
+        let shown = p.with_clip_rect(Rect::from_min_max(card.min + vec2(18.0, words_top - 2.0), pos2(card.right() - 18.0, card.bottom() - under)));
+        shown.galley(card.min + vec2(18.0, words_top), galley, look::label());
         let hint = look::font(15.0, weight::MEDIUM);
         let words = if facts.talk_question_id.is_some() { tr("Or say yes or no") } else { "" };
-        p.text(pos2(card.left() + 18.0, card.bottom() - 36.0), Align2::LEFT_CENTER, fit(p, words, &hint, card.width() - 36.0 - 2.0 * 170.0 - 12.0 - 12.0), hint, look::muted());
+        p.text(pos2(card.left() + 18.0, card.bottom() - if over_keys { 30.0 } else { 36.0 }), Align2::LEFT_CENTER, fit(p, words, &hint, card.width() - 36.0 - 2.0 * 170.0 - 12.0 - 12.0), hint, look::muted());
     } else if let Some(doing) = &facts.talk_doing {
-        let strip = Rect::from_min_size(pos2(TALK_LEFT, TALK_FOOT - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
+        let strip = Rect::from_min_size(pos2(TALK_LEFT, talk_foot(facts) - TALK_DOING_HEIGHT), vec2(TALK_WIDTH, TALK_DOING_HEIGHT));
         p.tile_filled(strip, look::radius(strip.height() / 2.0), look::tile());
         p.circle_filled(pos2(strip.left() + 22.0, strip.center().y), 6.0, look::accent());
         let font = look::font(16.5, weight::SEMIBOLD);
         let words = tr!("Doing: {what}", what = doing);
         p.text(pos2(strip.left() + 38.0, strip.center().y), Align2::LEFT_CENTER, fit(p, &words, &font, strip.width() - 52.0), font, look::label());
+    } else if let Some(strip) = talk_silent_rect(facts) {
+        p.tile_filled(strip, look::radius(look::ROW_RADIUS), theme::mix(look::tile(), theme::WARN, 0.10));
+        widgets::icon(p, pos2(strip.left() + 28.0, strip.center().y), icons::MICROPHONE_SLASH, 26.0, theme::WARN);
+        let left = strip.left() + 54.0;
+        let room = talk_silent_button(strip).left() - 12.0 - left;
+        let first = if facts.talk == TalkNow::Silent { tr!("N4N0 hears nothing from {microphone}", microphone = facts.talk_mic) } else { tr!("Nothing was heard from {microphone}", microphone = facts.talk_mic) };
+        let second = match &facts.talk_hears {
+            Some((_, name)) => tr!("Sound comes in on {microphone}", microphone = name),
+            None => tr("Speak a little louder, or choose another.").to_string(),
+        };
+        let (first, font) = fitted(p, &first, 16.0, weight::SEMIBOLD, room, 12.0);
+        p.text(pos2(left, strip.center().y - 11.0), Align2::LEFT_CENTER, first, font, look::label());
+        let (second, font) = fitted(p, &second, 14.0, weight::MEDIUM, room, 11.5);
+        p.text(pos2(left, strip.center().y + 12.0), Align2::LEFT_CENTER, second, font, if facts.talk_hears.is_some() { look::accent() } else { look::muted() });
     }
 }
 
@@ -2218,8 +2288,9 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
     if facts.talk_lines.is_empty() && facts.talk_heard.is_none() && facts.talk_question.is_none() {
         let (first, second) = match facts.talk {
             TalkNow::SignIn => (tr("Sign in first"), tr("N4N0 answers as your Orbiters account: sign in, then talk.")),
-            TalkNow::Waiting | TalkNow::Listening(_) if facts.talk_auto => (tr("Go ahead"), tr("N4N0 hears when you start talking, and when you stop.")),
-            TalkNow::Listening(_) => (tr("Go ahead"), tr("N4N0 is listening. Press the button again when you are done.")),
+            TalkNow::GettingReady(why) => (tr("One moment"), tr(why)),
+            TalkNow::Waiting | TalkNow::Listening(_) | TalkNow::Silent if facts.talk_auto => (tr("Go ahead"), tr("N4N0 hears when you start talking, and when you stop.")),
+            TalkNow::Listening(_) | TalkNow::Silent => (tr("Go ahead"), tr("N4N0 is listening. Press the button again when you are done.")),
             TalkNow::AssistantOff => (tr("The assistant is off"), tr("Turn it on with the microphone, or Assistant off at the top.")),
             _ => (tr("Nothing said yet"), tr("Press the button, and ask N4N0 anything.")),
         };
@@ -2227,13 +2298,18 @@ pub(super) fn draw_conversation(p: &Painter, facts: &Facts) {
         let font = look::font(18.5, weight::MEDIUM);
         paint_fit(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 58.0), Align2::LEFT_CENTER, second, font, TALK_WIDTH - 4.0, look::label());
         // What it can do for real, in words that work, in the menu's language (the panel's fonts have Japanese: `tr_latin` is for VRChat's own panel).
-        text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 112.0), Align2::LEFT_CENTER, tr("You could say"), 16.5, weight::MEDIUM, look::muted());
-        for (i, (glyph, said)) in [(icons::PLAY, tr("\u{201c}Pause the music\u{201d}")), (icons::CAMERA, tr("\u{201c}Take a picture in five seconds\u{201d}")), (icons::LIGHTBULB, tr("\u{201c}Turn your light on, in blue\u{201d}")), (icons::CHAT_TEARDROP_TEXT, tr("\u{201c}Tell people I'll be back soon\u{201d}"))].into_iter().enumerate() {
-            let row = Rect::from_min_size(pos2(TALK_LEFT, TALK_TOP + 134.0 + i as f32 * 70.0), vec2(TALK_WIDTH, 62.0));
+        // Only what works now ([`say`]), and as many as show whole over what is at the foot.
+        let row = |i: usize| Rect::from_min_size(pos2(TALK_LEFT, TALK_TOP + 134.0 + i as f32 * 70.0), vec2(TALK_WIDTH, 62.0));
+        let shown = facts.sayable.iter().enumerate().take_while(|(i, _)| row(*i).bottom() <= area.bottom()).count();
+        if shown > 0 {
+            text(p, pos2(TALK_LEFT + 2.0, TALK_TOP + 112.0), Align2::LEFT_CENTER, tr("You could say"), 16.5, weight::MEDIUM, look::muted());
+        }
+        for (i, said) in facts.sayable.iter().take(shown).enumerate() {
+            let row = row(i);
             p.tile_filled(row, look::radius(look::ROW_RADIUS), look::tile());
-            widgets::icon(p, pos2(row.left() + 32.0, row.center().y), glyph, 26.0, look::muted());
+            widgets::icon(p, pos2(row.left() + 32.0, row.center().y), said.icon(), 26.0, look::muted());
             let font = look::font(20.0, weight::SEMIBOLD);
-            paint_fit(p, pos2(row.left() + 60.0, row.center().y), Align2::LEFT_CENTER, said, font, row.width() - 72.0, look::label());
+            paint_fit(p, pos2(row.left() + 60.0, row.center().y), Align2::LEFT_CENTER, said.words(), font, row.width() - 72.0, look::label());
         }
         return;
     }

@@ -108,26 +108,41 @@ impl Controller {
         }
     }
 
+    /// A game is about to start: nothing takes the graphics card from it until then.
+    pub(super) fn held_for_a_start(&self) -> bool {
+        self.reconstructions_held_until.locked().is_some_and(|until| until > Instant::now())
+    }
+
+    /// The game left a run nothing of the graphics card for a minute: they all wait for the end of VR.
+    pub(super) fn held_by_a_stall(&self) -> bool {
+        if !self.vr_stall_held.load(Ordering::Relaxed) {
+            return false;
+        }
+        let playing = {
+            let s = self.snapshot.locked();
+            s.vrchat.runs_here() && s.steamvr.running
+        };
+        if playing && !self.headset_on_break() {
+            return true;
+        }
+        self.vr_stall_held.store(false, Ordering::Relaxed);
+        false
+    }
+
     /// Reconstructions wait for VRChat to close (settings' `reconstruct_while_playing`), or for a break: the headset off
-    /// for a minute.
+    /// for a minute. One the person chose a moment for goes by that ([`Self::held`]).
     pub(super) fn held_for_vrchat(&self) -> bool {
-        if self.reconstructions_held_until.locked().is_some_and(|until| until > Instant::now()) {
+        if self.held_for_a_start() {
             return true;
         }
         // The FPS booster's step 2. Headset off for a minute is a break here too: nothing has to wait through it.
         if self.booster.holds_reconstructions() && !self.headset_on_break() {
             return true;
         }
-        let (runs_here, steamvr) = {
-            let s = self.snapshot.locked();
-            (s.vrchat.runs_here(), s.steamvr.running)
-        };
-        if self.vr_stall_held.load(Ordering::Relaxed) {
-            if runs_here && steamvr && !self.headset_on_break() {
-                return true;
-            }
-            self.vr_stall_held.store(false, Ordering::Relaxed);
+        if self.held_by_a_stall() {
+            return true;
         }
+        let runs_here = self.snapshot.locked().vrchat.runs_here();
         self.settings().reconstruct_while_playing == WhilePlaying::AfterVrchat && runs_here && !self.headset_on_break()
     }
 
@@ -163,9 +178,12 @@ impl Controller {
     /// so it never stays on a GPU that is not its to use. Held for VRChat, it pauses until VRChat closes or the next
     /// break, whenever it started; on the wrong GPU, it goes on on the right one (the worker's state fits both).
     pub(super) fn follow_while_playing(self: &Shared) {
-        let Some(integrated) = self.reconstruction.locked().as_ref().filter(|r| !r.told).map(|r| r.integrated) else { return };
+        let Some((integrated, dir)) = self.reconstruction.locked().as_ref().filter(|r| !r.told).map(|r| (r.integrated, r.dir.clone())) else { return };
         let playing_there = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && self.snapshot.locked().vrchat.runs_here();
-        let says = if self.held_for_vrchat() {
+        let after_vr = self.snapshot.locked().chosen_when(&dir) == Some(crate::state::MakeWhen::AfterVr);
+        let says = if after_vr && self.in_vr() {
+            Some(tr("This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute."))
+        } else if self.held(&dir) {
             Some(tr("VRChat is running: the reconstruction is paused. It continues from where it was once VRChat closes or the headset has been off a minute."))
         } else if integrated && !playing_there {
             Some(tr("The reconstruction continues from where it was on the graphics card."))
@@ -296,6 +314,7 @@ impl Controller {
                 }
             }
         });
+        self.go_on_after_vr();
         if let Some((dir, header)) = shown {
             self.update(|s| {
                 if s.reconstruction.is_none() {
@@ -419,6 +438,7 @@ impl Controller {
     /// Takes a session off the waiting list; what a pause kept of it goes too: it was asked not to go on.
     pub fn unqueue_reconstruction(self: &Shared, dir: &Path) {
         self.change_queue(|q| q.retain(|d| d != dir));
+        self.choose_when(dir, None);
         self.forget_paused(dir);
     }
 
@@ -446,21 +466,33 @@ impl Controller {
         r
     }
 
-    /// Starts the first waiting session when nothing runs, nothing records and VRChat does not hold them.
+    /// Starts the first waiting session that nothing holds (VRChat, or the moment chosen for it), when nothing runs and nothing records.
     pub(crate) fn next_reconstruction(self: &Shared) {
         loop {
-            if self.quitting.load(Ordering::Relaxed) || self.is_capturing() || self.reconstruction.locked().is_some() || self.held_for_vrchat() {
+            if self.quitting.load(Ordering::Relaxed) || self.is_capturing() || self.reconstruction.locked().is_some() {
                 return;
             }
-            let Some(dir) = self.change_queue(VecDeque::pop_front) else {
-                self.next_upload_prep();
+            let waiting: Vec<PathBuf> = self.reconstruct_queue.locked().iter().cloned().collect();
+            let Some(dir) = waiting.iter().find(|dir| !self.held(dir)).cloned() else {
+                if waiting.is_empty() && !self.held_for_vrchat() {
+                    self.next_upload_prep();
+                }
                 return;
             };
+            // Taken by one thread alone.
+            let took = self.change_queue(|q| {
+                let at = q.iter().position(|d| *d == dir);
+                at.and_then(|at| q.remove(at)).is_some()
+            });
+            if !took {
+                continue;
+            }
             match self.start_reconstruction(dir.clone()) {
                 Ok(()) => return,
                 Err(e) => {
                     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     self.notify(NoticeKind::Error, tr!("{name} was not reconstructed: {error}", name = name, error = e));
+                    self.choose_when(&dir, None);
                     self.forget_paused(&dir);
                 }
             }
@@ -668,12 +700,18 @@ impl Controller {
 
     /// It finished or failed, also if a pause was asked too late for it: nothing of it waits any more.
     fn mark_reconstruction_over(&self) {
-        let mut guard = self.reconstruction.locked();
-        if let Some(r) = guard.as_mut() {
-            r.told = true;
-            r.pausing = None;
-            let dir = r.dir.clone();
-            self.change_queue(|q| q.retain(|d| *d != dir));
+        let over = {
+            let mut guard = self.reconstruction.locked();
+            guard.as_mut().map(|r| {
+                r.told = true;
+                r.pausing = None;
+                let dir = r.dir.clone();
+                self.change_queue(|q| q.retain(|d| *d != dir));
+                dir
+            })
+        };
+        if let Some(dir) = over {
+            self.choose_when(&dir, None);
         }
     }
 
@@ -688,6 +726,7 @@ impl Controller {
             // Stopped, or crashed (what it would go on from may be why): the next run starts over.
             if r.stopped || !r.told {
                 orbiters_reconstruct::checkpoint::discard(&r.dir);
+                self.choose_when(&r.dir, None);
             }
             keep_on_show = r.pausing.is_some();
             // Its first picture stays only while the run is paused (it goes on to the final one): a run that failed has no

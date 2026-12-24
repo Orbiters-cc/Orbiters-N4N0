@@ -379,7 +379,7 @@ mod squircle_tests {
         }
     }
 
-    /// Batch 1214 item 17: with "Show record button in overlay" on, a record button floats above every page, leftmost of the pills,
+    /// Batch 1214 item 17: with "Show record button in overlay" on, a record button floats above every page, only the bug (batch 1235) further left,
     /// left of Free space (Enzo's place, img 02): round at rest, its time while a video records; a press is `RecordView`. Off: none.
     #[test]
     fn record_button_floats_left_of_free_space_when_the_setting_is_on() {
@@ -407,7 +407,7 @@ mod squircle_tests {
                         let pills = corner_float_items(&on, place.width(), place.height());
                         let rec = pills.iter().find(|i| i.action == Action::RecordView).expect("record button");
                         let free = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
-                        assert!(pills.iter().all(|i| i.rect.left() >= rec.rect.left()), "{lang:?} desktop={desktop}: leftmost");
+                        assert!(pills.iter().all(|i| i.action == Action::Problem || i.rect.left() >= rec.rect.left()), "{lang:?} desktop={desktop}: only the bug further left");
                         assert!((free.rect.left() - rec.rect.right() - CORNER_GAP).abs() < 0.1, "{lang:?} desktop={desktop}: just left of Free space");
                         assert!(rec.rect.left() >= -0.5, "{lang:?} desktop={desktop}: inside its part");
                         if recording {

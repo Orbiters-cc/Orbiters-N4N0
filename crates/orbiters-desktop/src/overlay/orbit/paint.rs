@@ -72,6 +72,10 @@ impl Panels {
                     crate::overlay::record_phase(4, items_at.elapsed());
                     let ctx = stage.canvas.textures.clone();
                     let mut facts = self.facts.clone();
+                    if let (Sheet::Problem, Some(shot)) = (sheet, self.problem.board.shot()) {
+                        let key = format!("problem {}", shot.id); // i18n: not shown (a key of the picture cache)
+                        facts.problem.picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key, shot.image.clone(), TextureOptions::LINEAR)).id());
+                    }
                     if matches!(sheet, Sheet::Social | Sheet::All) {
                         let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
@@ -644,7 +648,9 @@ impl Panels {
                 let mut facts_arc = recycled.unwrap_or_else(|| std::sync::Arc::new(self.facts.clone()));
                 let facts = std::sync::Arc::get_mut(&mut facts_arc).expect("unique facts arc");
                 if matches!(sheet, Sheet::Social | Sheet::All) {
-                    let reuse_social_faces = sheet == Sheet::Social && was_recycled && self.social_faces_gen == self.faces_gen;
+                    // The last frame's faces, as long as their textures are all still there.
+                    let there = |id: &TextureId| panel.pictures.values().any(|t| t.id() == *id);
+                    let reuse_social_faces = sheet == Sheet::Social && was_recycled && self.social_faces_gen == self.faces_gen && facts.social.pictures.iter().all(|(_, id, _)| there(id));
                     if !reuse_social_faces {
                         let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);
@@ -966,6 +972,10 @@ impl Panels {
                     crate::overlay::record_phase(4, items_at.elapsed());
                     let ctx = if stage.async_pages { stage.painter.ctx.clone() } else { stage.canvas.ctx().clone() };
                     let mut facts = self.facts.clone();
+                    if let (Sheet::Problem, Some(shot)) = (sheet, self.problem.board.shot()) {
+                        let key = format!("problem {}", shot.id); // i18n: not shown (a key of the picture cache)
+                        facts.problem.picture = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture(key, shot.image.clone(), TextureOptions::LINEAR)).id());
+                    }
                     if matches!(sheet, Sheet::Social | Sheet::All) {
                         let load = |name: String, image: ColorImage| ctx.load_texture(name, image, TextureOptions::LINEAR);
                         social_faces(&mut self.faces, &self.backend, self.face_scope.as_ref(), &mut panel.pictures, &load, &mut facts.social, sheet == Sheet::Social, false, sheet == Sheet::All);

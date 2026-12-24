@@ -64,6 +64,8 @@ pub struct Making<'a> {
     /// Packages only its Library holds (from Git, another registry) become packages of the copy's own, as they are installed: a
     /// copy without the Library has them without the place they came from.
     pub installed: bool,
+    /// Device copies localize packages but preserve product identity. Never walk a redirect.
+    pub sharing: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
 /// A copy's own settings.
@@ -75,8 +77,18 @@ pub struct Own<'a> {
     pub guid: &'a str,
 }
 
+/// Local-only items encountered by the ordinary project walk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Exclusions {
+    pub git: bool,
+    pub user_settings: bool,
+    pub logs: bool,
+    pub node_modules: bool,
+}
+
 /// Everything a copy of one project holds.
 pub struct Payload {
+    pub excluded: Exclusions,
     roots: Vec<ReadRoot>,
     /// By its path in the copy, folders before what is in them.
     pub items: BTreeMap<PathBuf, Item>,
@@ -132,13 +144,39 @@ struct Scan<'a> {
 impl Scan<'_> {
     /// Takes in the folder `rel` of root `root`, which is `at` in the trial.
     fn folder(&mut self, root: usize, rel: &Path, at: &Path, depth: usize, project: bool) -> anyhow::Result<()> {
-        if self.cancel.load(Ordering::Relaxed) {
+        if self.cancel.load(Ordering::Relaxed) || self.how.sharing.is_some_and(|stop| stop()) {
             anyhow::bail!("{}", tr("Stopped."));
         }
         let entries = self.out.roots[root].entries(rel).map_err(|e| anyhow::anyhow!("{}", tr!("{path} cannot be read: {error}", path = at.display(), error = e)))?;
+        let start = self.out.items.len();
+        let mut nonempty = false;
         for e in entries {
+            if self.how.sharing.is_some() && device_metadata(&e.name.to_string_lossy()) {
+                continue;
+            }
+            nonempty = true;
             let (from, to) = (rel.join(&e.name), at.join(&e.name));
             let out = left_out(&e, depth, self.how.keep, project);
+            if let Some(stop) = self.how.sharing {
+                if out {
+                    match e.name.to_string_lossy().to_ascii_lowercase().as_str() {
+                        ".git" => self.out.excluded.git = true,
+                        "usersettings" => self.out.excluded.user_settings = true,
+                        "logs" => self.out.excluded.logs = true,
+                        "node_modules" => self.out.excluded.node_modules = true,
+                        _ => (),
+                    }
+                }
+                if stop() || (!out && self.out.items.len() >= 500_000) {
+                    anyhow::bail!("{}", tr("Stopped."));
+                }
+                if let Kind::Link { .. } = e.kind {
+                    if !out {
+                        self.out.nowhere.push(to);
+                    }
+                    continue;
+                }
+            }
             if let Kind::Link { .. } = e.kind {
                 // What it leads to is never a trial's place, copied or not (a Library kept on another disk is one).
                 let place = self.out.roots[root].protected_at(&from).map_err(|e| anyhow::anyhow!("{}", tr!("The link {path} leads nowhere that can be read: {error}", path = to.display(), error = e)));
@@ -196,6 +234,12 @@ impl Scan<'_> {
                 Kind::Other if !self.how.strict => {}
                 Kind::Other => anyhow::bail!("{}", tr!("{path} is not a file or a folder: a copy cannot keep it.", path = to.display())),
             }
+        }
+        // A directory kept solely for this machine's excluded children
+        // does not reappear as an empty directory on the next shared scan.
+        if self.how.sharing.is_some() && nonempty && start == self.out.items.len()
+            && depth > 1 && !matches!(at.to_str(), Some("Assets" | "Packages" | "ProjectSettings")) {
+            self.out.items.remove(at);
         }
         Ok(())
     }
@@ -259,18 +303,30 @@ pub fn scan(original: &Path, how: Making, cancel: &AtomicBool) -> anyhow::Result
             }
         }
     }
-    if let Some(own) = how.own {
+    if how.sharing.is_some() && !scan.out.nowhere.is_empty() {
+        return Ok(scan.out);
+    }
+    if how.own.is_some() || how.sharing.is_some() {
         local_packages(&mut scan, original)?;
+    }
+    if let Some(own) = how.own {
         settings(&mut scan, own)?;
     }
     if how.installed {
-        installed(&mut scan, original)?;
+        if how.sharing.is_some() && std::fs::symlink_metadata(original.join("Library")).is_ok_and(|m| crate::owned::is_link(&m)) {
+            scan.out.absent.extend(crate::templates::packages_only_in_library(original));
+        } else {
+            installed(&mut scan, original)?;
+        }
+    }
+    if how.sharing.is_some() && scan.out.problems.is_empty() {
+        portable_lock(&mut scan)?;
     }
     if let (Some(unity), false) = (how.unity, scan.out.items.contains_key(Path::new(VERSION_FILE))) {
         scan.out.items.entry(PathBuf::from("ProjectSettings")).or_insert(Item::Dir); // i18n: not shown (a folder's name)
         scan.out.items.insert(PathBuf::from(VERSION_FILE), Item::Made(format!("m_EditorVersion: {unity}\n").into_bytes()));
     }
-    if how.strict {
+    if how.strict && how.sharing.is_none() {
         // Two names the copy's disk would take for one (a package of the project's own in the place of a local one).
         let mut seen = BTreeSet::new();
         let twice: Vec<String> = scan.out.items.keys().filter(|k| !seen.insert(k.to_string_lossy().to_lowercase())).map(|k| k.display().to_string()).collect();
@@ -308,7 +364,7 @@ fn installed(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     if names.is_empty() {
         return Ok(());
     }
-    let lock = scan.read(Path::new("Packages/packages-lock.json"))?.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let lock = scan.read(Path::new("Packages/packages-lock.json"))?.and_then(|b| serde_json::from_slice(without_bom(&b)).ok()).unwrap_or_default();
     for name in names {
         let target = PathBuf::from("Packages").join(&name);
         // (The Library may be a link to another disk: it is opened as what it is.)
@@ -367,7 +423,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     if scan.how.strict {
         for lock in ["Packages/packages-lock.json", VPM_MANIFEST] {
             if let Some(bytes) = scan.read(Path::new(lock))? {
-                match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                match serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)) {
                     Ok(v) if v.is_object() => {}
                     _ => scan.out.problems.push(lock.to_string()),
                 }
@@ -376,14 +432,15 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
     }
     let Some(bytes) = scan.read(Path::new(MANIFEST))? else { return Ok(()) };
     let unreadable = || tr!("{path} cannot be read: {error}", path = MANIFEST, error = tr("it is not a package list"));
-    let mut manifest: serde_json::Value = match serde_json::from_slice(&bytes) {
+    let mut manifest: serde_json::Value = match serde_json::from_slice(without_bom(&bytes)) {
         Ok(v @ serde_json::Value::Object(_)) => v,
         _ => {
             scan.fault(MANIFEST, unreadable);
             return Ok(());
         }
     };
-    let dependencies = match manifest.get("dependencies") {
+    let mut dependencies = match manifest.get("dependencies") {
+        None if scan.how.sharing.is_some() => serde_json::Map::new(),
         None => return Ok(()),
         Some(serde_json::Value::Object(d)) => d.clone(),
         Some(_) => {
@@ -391,6 +448,35 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
             return Ok(());
         }
     };
+    // A transitive file dependency may occur only in a lock. Travel with
+    // the same embedded package without adding a direct Unity dependency.
+    let mut extra = BTreeSet::new();
+    if scan.how.sharing.is_some() {
+        for at in ["Packages/packages-lock.json", VPM_MANIFEST] {
+            let Some(bytes) = scan.read(Path::new(at))? else { continue };
+            let Ok(lock) = serde_json::from_slice::<serde_json::Value>(without_bom(&bytes)) else { continue };
+            for section in ["dependencies", "locked"] {
+                for (name, value) in lock[section].as_object().into_iter().flatten() {
+                    let Some(uri) = value.as_str().or_else(|| value["version"].as_str()).filter(|s| s.starts_with("file:")) else { continue };
+                    if value["source"] == "embedded" && uri.strip_prefix("file:")==Some(name.as_str())
+                        && !name.contains(['/', '\\', ':']) && names(scan, &Path::new("Packages").join(name), name) {
+                        continue;
+                    }
+                    if let Some(known) = dependencies.get(name) {
+                        if known.as_str() != Some(uri) {
+                            let resolve = |s: &str| s.strip_prefix("file:").and_then(|p| original.join("Packages").join(p).canonicalize().ok());
+                            if !resolve(uri).is_some_and(|p| Some(p) == known.as_str().and_then(resolve)) {
+                                scan.out.problems.push(name.clone());
+                            }
+                        }
+                    } else {
+                        dependencies.insert(name.clone(), uri.into());
+                        extra.insert(name.clone());
+                    }
+                }
+            }
+        }
+    }
     let strict = scan.how.strict;
     let mut changed = false;
     for (name, value) in dependencies {
@@ -510,6 +596,37 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
         scan.out.localized.push(name);
     }
     if changed {
+        // A direct copy cannot use an absolute sender path in the lock either.
+        // Leave registry versions, hashes, depths and dependency lists intact.
+        if scan.how.sharing.is_some() {
+            for at in [Path::new("Packages/packages-lock.json"), Path::new(VPM_MANIFEST)] {
+                let Some(bytes) = scan.read(at)? else { continue };
+                let mut lock: serde_json::Value = serde_json::from_slice(without_bom(&bytes))?;
+                let mut edited = false;
+                for name in &scan.out.localized {
+                    for section in ["dependencies", "locked"] {
+                        let Some(value) = lock.get_mut(section).and_then(|d| d.get_mut(name)) else { continue };
+                        let version = if value.is_string() { value } else {
+                            let Some(v) = value.get_mut("version") else { continue };
+                            v
+                        };
+                        if version.as_str().is_some_and(|s| s.starts_with("file:")) {
+                            *version = manifest["dependencies"][name].clone();
+                            edited = true;
+                        }
+                    }
+                }
+                if edited {
+                    scan.out.items.insert(at.to_path_buf(), Item::Made(serde_json::to_vec_pretty(&lock)?));
+                }
+            }
+            if scan.out.localized.iter().all(|n| extra.contains(n)) {
+                return Ok(());
+            }
+            for name in extra {
+                if let Some(d) = manifest["dependencies"].as_object_mut() { d.remove(&name); }
+            }
+        }
         scan.out.items.insert(PathBuf::from(MANIFEST), Item::Made(serde_json::to_vec_pretty(&manifest)?));
     }
     Ok(())
@@ -518,7 +635,7 @@ fn local_packages(scan: &mut Scan, original: &Path) -> anyhow::Result<()> {
 /// Whether the folder at `at` of the copy says it is the package `name`.
 fn names(scan: &Scan, at: &Path, name: &str) -> bool {
     let package = scan.read(&at.join("package.json")).ok().flatten();
-    package.and_then(|p| serde_json::from_slice::<serde_json::Value>(&p).ok()).is_some_and(|p| p["name"].as_str() == Some(name))
+    package.and_then(|p| serde_json::from_slice::<serde_json::Value>(without_bom(&p)).ok()).is_some_and(|p| p["name"].as_str() == Some(name))
 }
 
 /// Whether the package at `at` of the copy is one Unity takes as `name`: its `package.json` an object that says that name and
@@ -529,7 +646,7 @@ fn package_whole(scan: &Scan, at: &Path, name: &str) -> anyhow::Result<bool> {
         Some(Item::File(o)) => archive_manifest(scan.out.open(o)?),
         _ => None,
     };
-    let package = manifest.and_then(|m| serde_json::from_slice::<serde_json::Value>(&m).ok());
+    let package = manifest.and_then(|m| serde_json::from_slice::<serde_json::Value>(without_bom(&m)).ok());
     let Some(serde_json::Value::Object(package)) = package else { return Ok(false) };
     let version = package.get("version").and_then(|v| v.as_str()).is_some_and(|v| v.parse::<vrc_get_vpm::version::Version>().is_ok());
     let dependencies = match package.get("dependencies") {
@@ -608,6 +725,7 @@ fn digest(mut file: impl Read, buffer: &mut [u8], cancel: &AtomicBool, mut each:
 impl Payload {
     fn of(root: ReadRoot, protected: Protected) -> Self {
         Payload {
+            excluded: Exclusions::default(),
             roots: vec![root],
             items: BTreeMap::new(),
             bytes: 0,
@@ -691,6 +809,10 @@ impl Payload {
             }
         }
         Ok(scan.out)
+    }
+
+    pub fn source(&self, origin: &Origin) -> PathBuf {
+        self.roots[origin.root].shown.join(&origin.rel)
     }
 
     pub fn open(&self, origin: &Origin) -> std::io::Result<ReadFile> {
@@ -875,3 +997,60 @@ pub fn content_of(project: &Path, cancel: &AtomicBool) -> anyhow::Result<Content
 
 #[cfg(test)]
 mod tests;
+
+/// Unity writes an embedded entry after opening a copy with the package
+/// already installed. Use that representation on the wire and retain the
+/// complete original Git or registry record in the local sealed cache.
+fn portable_lock(scan: &mut Scan) -> anyhow::Result<()> {
+    let path = Path::new("Packages/packages-lock.json");
+    let Some(bytes) = scan.read(path)? else { return Ok(()) };
+    let mut lock: serde_json::Value = serde_json::from_slice(without_bom(&bytes))?;
+    let Some(bytes) = scan.read(Path::new(MANIFEST))? else { return Ok(()) };
+    let mut manifest: serde_json::Value = serde_json::from_slice(without_bom(&bytes))?;
+    let mut changed = false;
+    let mut direct = false;
+    for (name, dep) in lock["dependencies"].as_object_mut().into_iter().flatten() {
+        if !matches!(dep["source"].as_str(), Some("git" | "registry" | "embedded")) {
+            continue;
+        }
+        let folder = Path::new("Packages").join(name);
+        if !scan.out.items.contains_key(&folder) {
+            continue;
+        }
+        if name.contains(['/', '\\', ':']) || !names(scan, &folder, name) {
+            scan.out.problems.push(name.clone());
+            continue;
+        }
+        let uri = entry_for(&folder);
+        if let Some(value) = manifest.get_mut("dependencies").and_then(|d| d.get_mut(name)) {
+            if value.as_str().is_some_and(|s| !s.starts_with("file:") || s == uri) {
+                *value = uri.clone().into();
+                direct = true;
+            }
+        }
+        *dep = serde_json::json!({
+            "source": "embedded", "version": uri, "depth": 0,
+            "dependencies": dep.get("dependencies").cloned().unwrap_or_else(|| serde_json::json!({}))
+        });
+        changed = true;
+    }
+    if changed {
+        scan.out.items.insert(path.to_owned(), Item::Made(serde_json::to_vec_pretty(&lock)?));
+    }
+    if direct {
+        scan.out.items.insert(PathBuf::from(MANIFEST), Item::Made(serde_json::to_vec_pretty(&manifest)?));
+    }
+    Ok(())
+}
+
+pub fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+/// Local filesystem metadata is neither project content nor an edit.
+pub fn device_metadata(name: &str) -> bool {
+    name.starts_with("._") || matches!(name.to_ascii_lowercase().as_str(),
+        ".ds_store" | "thumbs.db" | "ehthumbs.db" | "desktop.ini" |
+        ".spotlight-v100" | ".fseventsd" | ".trashes" | ".temporaryitems" |
+        ".documentrevisions-v100" | "$recycle.bin" | "system volume information")
+}

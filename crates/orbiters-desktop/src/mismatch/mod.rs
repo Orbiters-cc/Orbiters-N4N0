@@ -190,7 +190,7 @@ pub fn switches(settings: &orbiters_core::settings::Settings) -> orbiters_core::
             *looked = Some((std::time::Instant::now(), on));
         }
         if looked.is_some_and(|(_, on)| on) {
-            return orbiters_core::settings::MismatchSettings { buttons: true, picture: true };
+            return orbiters_core::settings::MismatchSettings { buttons: true, picture: true, ..settings.mismatch };
         }
     }
     settings.mismatch
@@ -230,6 +230,28 @@ pub fn close(vrchat: Option<u32>) {
 /// Whether the buttons show now: their switch `on`, not closed while `vrchat` runs ([`Closed::shown`]).
 pub fn shown(on: bool, vrchat: Option<u32>) -> bool {
     CLOSED.locked().shown(on, vrchat)
+}
+
+/// Whether the buttons are folded into their one handle, on the desktop and in VR alike. At once in the process whose button was pressed: the setting
+/// comes back a moment later.
+pub fn folded(settings: &orbiters_core::settings::Settings) -> bool {
+    let mut said = FOLDED.locked();
+    match *said {
+        Some((at, folded)) if folded != settings.mismatch.folded && at.elapsed() < Duration::from_secs(2) => folded,
+        _ => {
+            *said = None;
+            settings.mismatch.folded
+        }
+    }
+}
+
+static FOLDED: Mutex<Option<(std::time::Instant, bool)>> = Mutex::new(None);
+
+/// Folds the buttons, or unfolds them: the change of settings to send, which remembers it.
+pub fn fold(folded: bool) -> serde_json::Value {
+    *FOLDED.locked() = Some((std::time::Instant::now(), folded));
+    note("press", || if folded { "folded" } else { "unfolded" }.to_owned()); // i18n: not shown (a menu mismatch report's line)
+    serde_json::json!({ "mismatch": { "folded": folded } })
 }
 
 /// Whether the buttons are on, as this process last heard.

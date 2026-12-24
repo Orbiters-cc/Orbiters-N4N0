@@ -147,9 +147,15 @@ pub(super) fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 /// The buttons on tile `n` while a laser is on it: a 3D picture's, in a headset only (on a screen it turns on the sheet); Hide only on the
-/// one showing. None on a recording with no 3D yet, on one of VRChat's pictures, or on a tile standing for several captures (it opens to them).
+/// one showing. On a recording with no 3D yet, what makes it (batch 1235). None on one of VRChat's pictures, or on a tile standing for several
+/// captures (it opens to them).
 pub fn tile_acts(facts: &Facts, n: usize) -> Vec<TileAct> {
     let Some(recent) = facts.recent.get(n) else { return Vec::new() };
+    if !facts.desktop && recent.kind == RecentKind::NoView && recent.count <= 1 {
+        let mut acts = vec![TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)];
+        acts.extend(making(facts, n).map(|_| TileAct::Make(Make::Stop)));
+        return acts;
+    }
     if facts.desktop || recent.kind != RecentKind::Capture || recent.count > 1 {
         return Vec::new();
     }
@@ -192,6 +198,9 @@ pub(super) fn tile_act_words(act: TileAct) -> &'static str {
         TileAct::Small => tr("Small view"),
         TileAct::Share => tr(share_sheet::SHARE_TO),
         TileAct::Hide => tr("Hide"),
+        TileAct::Make(Make::Now) => tr("Make 3D"),
+        TileAct::Make(Make::AfterVr) => tr("After VR"),
+        TileAct::Make(Make::Stop) => tr("Stop"),
     }
 }
 
@@ -200,9 +209,13 @@ pub(super) fn tile_act_words(act: TileAct) -> &'static str {
 pub(super) fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, facts: &Facts, hovered: bool, pressed: bool) {
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, GALLERY_TOP), pos2(1024.0, 576.0)));
     let showing = tile_showing(facts, n);
-    let lit = showing && match act {
-        TileAct::Around => !facts.view_small,
-        TileAct::Small => facts.view_small,
+    let later = facts.recent_later.contains(&n);
+    let lit = match act {
+        TileAct::Around => showing && !facts.view_small,
+        TileAct::Small => showing && facts.view_small,
+        // Which of the two it is to be, once it is one.
+        TileAct::Make(Make::Now) => making(facts, n).is_some() && !later,
+        TileAct::Make(Make::AfterVr) => making(facts, n).is_some() && later,
         _ => false,
     };
     let fill = if lit {
@@ -220,6 +233,7 @@ pub(super) fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, fac
         TileAct::Small => icons::HAND_GRABBING,
         TileAct::Share => icons::USERS,
         TileAct::Hide => icons::EYE_SLASH,
+        TileAct::Make(make) => share_sheet::make_glyph(make),
     };
     clip.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
     if hovered && !lit {

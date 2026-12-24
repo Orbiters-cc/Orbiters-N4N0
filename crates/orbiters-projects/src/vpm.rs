@@ -447,6 +447,21 @@ pub async fn change(root: &Path, path: &Path, action: Change) -> anyhow::Result<
     change_with(root, path, action, &crate::starting::Request::new(), &crate::starting::Here, crate::starting::here()).await
 }
 
+/// Unity has the project open, and the change was only for a closed one ([`change_while_closed`]): nothing was changed.
+#[derive(Debug)]
+pub struct OpenInUnity;
+impl std::fmt::Display for OpenInUnity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(tr("The project is open in Unity: its packages were not changed."))
+    }
+}
+impl std::error::Error for OpenInUnity {}
+
+/// [`change`] for a project closed in Unity alone, one nobody asked for just now ([`crate::keep`]): refused with [`OpenInUnity`] as
+/// soon as `open` says Unity has it, up to right before anything is changed (this app's own starts of Unity wait for its end).
+pub async fn change_while_closed(root: &Path, path: &Path, action: Change, open: &(dyn Fn(&Path) -> bool + Sync)) -> anyhow::Result<()> {
+    change_when(root, path, action, &crate::starting::Request::new(), &crate::starting::Here, crate::starting::here(), Some(open)).await
+}
 /// [`change`] whose waits end when `cancel` is set (a job of the bridge: `unity_cancel_job`).
 pub async fn change_cancellable(root: &Path, path: &Path, action: Change, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) -> anyhow::Result<()> {
     change_with(root, path, action, &crate::starting::Request::with_cancel(cancel), &crate::starting::Here, crate::starting::here()).await
@@ -493,7 +508,25 @@ pub(crate) async fn change_with(
     system: &dyn crate::starting::System,
     openings: &crate::starting::Openings,
 ) -> anyhow::Result<()> {
+    change_when(root, path, action, request, system, openings, None).await
+}
+
+/// `closed`: only while it says the project is not open in Unity.
+async fn change_when(
+    root: &Path,
+    path: &Path,
+    action: Change,
+    request: &crate::starting::Request,
+    system: &dyn crate::starting::System,
+    openings: &crate::starting::Openings,
+    closed: Option<&(dyn Fn(&Path) -> bool + Sync)>,
+) -> anyhow::Result<()> {
     use crate::starting::Waiting;
+    let still_closed = || match closed {
+        Some(open) if open(path) || openings.opening(system, path) => Err(anyhow::Error::from(OpenInUnity)),
+        _ => Ok(()),
+    };
+    still_closed()?;
     // A Unity 6 trial keeps its packages until Creator Companion migrated it, whoever asks (the page, the bridge, the
     // Toolkit's update).
     may_change(path)?;
@@ -504,8 +537,10 @@ pub(crate) async fn change_with(
     // the project: replaced under an editor loading their assemblies, its packages left it stuck on its splash (2026-12-01).
     let _gate = openings.gate_for_change(root, path, request).await?;
     openings.clear_of_opening(system, path, request).await?;
+    let _packages = crate::package_lock::for_change(path, request).await?;
     // The same project, still to be changed so, before anything is put back or changed (REVIEW-2 F02).
     approved.still(path)?;
+    still_closed()?;
     // Serialize mutations across this app's windows. VCC's database has its own upstream shared LiteDB mutex.
     let (io, _) = environment(root).await?;
     let mut lock = named_lock(&io, &crate::repos::dir(root), PACKAGES_LOCK).await?;
@@ -528,6 +563,7 @@ pub(crate) async fn change_with(
     // was allowed checked again after.
     openings.clear_of_opening(system, path, request).await?;
     approved.still(path)?;
+    still_closed()?;
     // A private repository's headers go to its own origin only, not to wherever its listing puts an archive (AS-11).
     let client = crate::vpm_http::Client::new(http()?, &settings)?;
     let mut project = UnityProject::load(crate::disk::project_io(path)?).await?;

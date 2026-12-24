@@ -81,6 +81,9 @@ const BUTTON_H: f32 = 44.0;
 const KEY_H: f32 = 46.0;
 const KEY_GAP: f32 = 6.0;
 const KEYS_TOP: f32 = TALK_BOTTOM - 5.0 * KEY_H - 4.0 * KEY_GAP;
+/// The ground the page's keys lie on, and where what is over them ends.
+const KEYS_GROUND: Rect = Rect { min: Pos2 { x: PANE_X - 8.0, y: KEYS_TOP - 8.0 }, max: Pos2 { x: PANE_R + 8.0, y: TALK_BOTTOM + 8.0 } };
+pub(super) const OVER_KEYS: f32 = KEYS_TOP - 14.0;
 /// The chip of a picture joined to the message, over the composer.
 const ATTACHED_TOP: f32 = BAR_TOP - 4.0 - 46.0;
 
@@ -1040,7 +1043,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
     match state.open {
         SocialKey::N4n0 => {
             f.assistant = snap.settings.n4n0.enabled.then_some(assistant_now);
-            f.head = ("N4N0".into(), tr("Ask anything, or hold Talk and speak").into());
+            f.head = ("N4N0".into(), tr("Ask by voice or by typing").into());
             f.can_write = assistant;
             f.can_dictate = assistant;
         }
@@ -1218,7 +1221,7 @@ pub fn composer(f: &SocialFacts) -> bool {
 /// Where the conversation's list ends: over the composer, over the page's keys while they show, or at the page's foot.
 pub fn talk_bottom(f: &SocialFacts) -> f32 {
     if f.keys {
-        KEYS_TOP - 10.0
+        OVER_KEYS
     } else if !composer(f) {
         LIST_BOTTOM
     } else if f.attached.is_some() || f.selected.is_some() {
@@ -2364,6 +2367,11 @@ fn dot(p: &Painter, c: Pos2, radius: f32, colour: Color32, ground: Color32) {
 /// came to, the list's notes.
 pub fn draw_page(p: &Painter, facts: &Facts) {
     let f = &facts.social;
+    // The keys lie on a ground of their own: what is said ends over it, and nothing shows between them (batch 1235: they lay on
+    // N4N0's words).
+    if f.keys {
+        p.tile_filled(KEYS_GROUND, look::radius(18.0), look::header());
+    }
     // The sections' headers (the window's friends column's), "Want to play with you" header, then the list's foot.
     let offset = list_offset(facts);
     let list = p.with_clip_rect(list_view());
@@ -2451,7 +2459,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
             (words.clone(), if *ok { theme::OK } else { theme::WARN })
         } else if f.busy {
             (tr("Sending…").to_string(), look::accent())
-        } else if f.dictating || (f.open == SocialKey::N4n0 && f.listening) {
+        } else if f.dictating || (f.open == SocialKey::N4n0 && matches!(facts.talk, TalkNow::Listening(_))) {
             (tr("Listening…").to_string(), look::accent())
         } else if f.typing && !f.finding && facts.desktop {
             (tr("Type on your keyboard · Enter sends · Esc stops").to_string(), look::muted())

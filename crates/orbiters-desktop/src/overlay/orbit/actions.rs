@@ -168,7 +168,7 @@ impl Panels {
         // A second ring blooms from its cell.
         let was = self.bloom.open();
         let group = self.bloom.step(on_zone, Instant::now());
-        let live = (!self.facts.desktop || group.is_some()) && !ground::optimized();
+        let live = !self.facts.desktop || group.is_some();
         let self_peek = self.peek;
         for panel in &mut self.list {
             if let Some(of) = panel.zone.group() {
@@ -645,8 +645,6 @@ impl Panels {
             // Pressed and dragged: see `press`, `hover` and `release`.
             panels::Pick::Hue | panels::Pick::SmoothingBar(_) | panels::Pick::Booster(panels::BoosterPick::Level(_)) => return,
             panels::Pick::VoiceOn(on) => serde_json::json!({ "performance": { "record_mic": on } }),
-            panels::Pick::VoiceMic(after) => serde_json::json!({ "performance": { "mic_device": panels::mic_after(&self.facts.mic_choices, &snap.settings.performance.mic_device, after) } }),
-            panels::Pick::N4n0Mic(after) => serde_json::json!({ "n4n0": { "mic_device": panels::mic_after(&self.facts.mic_choices, &snap.settings.n4n0.mic_device, after) } }),
             panels::Pick::Booster(pick) => {
                 self.booster_pick(pick, snap);
                 return;
@@ -656,10 +654,12 @@ impl Panels {
                     self.backend.vr_space(ask);
                     return;
                 }
-                panels::SpacePick::Strengths(show) => {
-                    self.space_strengths = show;
+                panels::SpacePick::Page(page) => {
+                    self.space_page = page;
                     return;
                 }
+                panels::SpacePick::Preset(preset) => preset.patch(),
+                panels::SpacePick::Press(which, press) => crate::vr_space::buttons::choose(&snap.settings.vr_space, which, press),
                 panels::SpacePick::Drag(on) => serde_json::json!({ "vr_space": { "drag": on } }),
                 panels::SpacePick::Follow(on) => serde_json::json!({ "vr_space": { "follow": on } }),
             },
@@ -753,6 +753,7 @@ impl Panels {
             Sheet::ServiceStatus => Action::ServiceStatus,
             Sheet::Footprint => Action::Footprint,
             Sheet::FreeSpace => Action::FreeSpace,
+            Sheet::Problem => Action::Problem,
         })
     }
 
@@ -846,7 +847,12 @@ impl Panels {
                     self.drop_said(tr("No card came out"), tr("Nothing from YouTube plays now."));
                 }
             }
-            Action::MicDefault(i) => self.mic_default(i),
+            Action::MicFor(on) => {
+                self.facts.mic_use = on;
+                self.dirty_takeover();
+            }
+            Action::MicPick(which) => self.mic_pick(which),
+            Action::TalkMic => self.talk_mic(snap),
             Action::Worlds => {
                 if self.worlds_here {
                     let kept = self.worlds_opened;
@@ -912,6 +918,15 @@ impl Panels {
                 crate::state::VideoRecState::Starting | crate::state::VideoRecState::Recording => self.backend.stop_video(snap.video_rec.session),
                 crate::state::VideoRecState::Stopping => out.clicked = false,
             },
+            Action::Problem
+            | Action::ProblemWhat(_)
+            | Action::ProblemField
+            | Action::ProblemMic
+            | Action::ProblemPicture
+            | Action::ProblemSend
+            | Action::ProblemAgain
+            | Action::ProblemType(_)
+            | Action::ProblemKeysAway => self.problem_act(action, snap, out),
             Action::FreeSpace if self.facts.sheet == Some(Sheet::FreeSpace) => self.go_back(snap, out),
             Action::FreeSpace => {
                 self.open_sheet(Sheet::FreeSpace, panels::free_space_sheet::TITLE, snap);
@@ -1083,6 +1098,11 @@ impl Panels {
             }
             // A 3D picture's buttons on its tile (batch 1201 B): around the person or small, as the 3D worlds' page asks (the way first,
             // then the capture); Share to … on N4N0's History on the sheet; Hide.
+            Action::Tile(n, panels::TileAct::Make(make)) => {
+                let Some(recent) = self.recents.tile(n).filter(|r| r.session && !self.facts.desktop) else { return };
+                let dir = recent.key.clone();
+                self.make_3d(dir, make, snap);
+            }
             Action::Tile(n, act) => {
                 let Some(recent) = self.recents.tile(n).filter(|r| r.kind() == panels::RecentKind::Capture && self.worlds_here && !self.facts.desktop) else { return };
                 let (key, name, changed) = (recent.key.clone(), shown_title(&recent.title), recent.modified);
@@ -1101,7 +1121,8 @@ impl Panels {
                             worlds.hide_view();
                         }
                     }
-                    panels::TileAct::Hide => out.clicked = false,
+                    // (A recording's own, above.)
+                    panels::TileAct::Hide | panels::TileAct::Make(_) => out.clicked = false,
                 }
             }
             Action::Filter(filter) => {
@@ -1237,6 +1258,8 @@ impl Panels {
                 }
             }
             // Measured by `vr.rs` on its next turn; a press while it measures does nothing.
+            // The hand that pressed it takes the tools (`vr.rs`): nothing to do here.
+            Action::CameraDrag => {}
             Action::CameraDismiss => self.dismiss_camera = true,
             Action::CameraReposition => {
                 // Greyed until the avatar's pattern lands ([`camera_reposition::MEASURES`]): a press does nothing; pointed, it says why.
@@ -1762,7 +1785,7 @@ impl Panels {
                 self.avatars_cursor.to_end();
                 self.dirty_takeover();
             }
-            Action::PublicAvatarBackspace | Action::SocialBackspace => self.erase_typed(&orbiters_n4n0_core::menu::KeyInput::Backspace),
+            Action::PublicAvatarBackspace | Action::SocialBackspace | Action::ProblemBackspace => self.erase_typed(&orbiters_n4n0_core::menu::KeyInput::Backspace),
             Action::PublicAvatarDone => {
                 self.avatars_typing = false;
                 self.avatars.search_now();
@@ -2125,7 +2148,7 @@ impl Panels {
                 self.cancel();
             }
             // Asked for, never by itself: it waits for VRChat to have put it on and for the kit to be seen (camera-core).
-            Action::ShareTo(id) | Action::SharePublic(id) | Action::ShareConfirm(id) | Action::ShareDismiss(id) | Action::ShareSee(id) | Action::ChooserSend(id) | Action::ShareWaitCancel(id, _)
+            Action::ShareTo(id) | Action::SharePublic(id) | Action::ShareConfirm(id) | Action::ShareDismiss(id) | Action::ShareSee(id) | Action::ShareMake(id, _) | Action::ChooserSend(id) | Action::ShareWaitCancel(id, _)
                 if snap.explorer.offer.as_ref().is_none_or(|o| o.id != id) => {}
             Action::ShareTo(id) => {
                 if self.facts.desktop {
@@ -2142,6 +2165,11 @@ impl Panels {
                 self.camera_dirty();
             }
             // The picture just taken, on the sheet: in 3D, or how far that is.
+            Action::ShareMake(_, make) => {
+                if let Some(offer) = snap.explorer.offer.as_ref() {
+                    self.make_3d(PathBuf::from(&offer.key), make, snap);
+                }
+            }
             Action::ShareSee(_) => {
                 if let Some(offer) = snap.explorer.offer.as_ref() {
                     self.show_capture(PathBuf::from(&offer.key), snap);

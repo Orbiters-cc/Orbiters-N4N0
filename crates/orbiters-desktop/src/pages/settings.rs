@@ -2143,6 +2143,13 @@ fn explorer(ui: &mut Ui, cx: &Cx) {
             cx.ctl.patch_settings(serde_json::json!({ "explorer": { "world_notices": on } }));
         }
     });
+    widgets::separator(ui);
+    let mut on = cx.snap.settings.explorer.capture_offers;
+    widgets::field(ui, tr(ex::OFFERS_SWITCH), Some(tr(ex::OFFERS_SWITCH_WHY)), 48.0, |ui| {
+        if widgets::toggle(ui, "explorer-capture-offers", &mut on) {
+            cx.ctl.patch_settings(serde_json::json!({ "explorer": { "capture_offers": on } }));
+        }
+    });
 }
 
 /// Secrets are transient UI state, never part of Settings or the snapshot.

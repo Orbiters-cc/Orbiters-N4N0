@@ -82,7 +82,7 @@ const REST: Duration = Duration::from_millis(50);
 /// A turn of the loop while VRChat is minimized or behind another window and nothing is showing.
 const DEEP_REST: Duration = Duration::from_millis(150);
 /// How long desktop panels stay closed before idle caches, hidden HWNDs/DIBs, GPU sheet textures, and widget atlases are evicted.
-use super::desk_shared::{IDLE_EVICT, IDLE_EVICT_OPT};
+use super::desk_shared::IDLE_EVICT;
 /// With something showing: the pointer follows at about 120 a second, each panel at most once a frame.
 pub(in crate::overlay::orbit) const TURN: Duration = Duration::from_millis(8);
 /// VRChat's main window's class.
@@ -339,8 +339,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             alt_pointer = Default::default();
             pacer.reset();
             let since = *idle_since.get_or_insert(turn);
-            let idle_evict = if super::ground::optimized() { IDLE_EVICT_OPT } else { IDLE_EVICT };
-            if !idle_evicted && turn.duration_since(since) >= idle_evict {
+            if !idle_evicted && turn.duration_since(since) >= IDLE_EVICT {
                 evict_desktop_idle(
                     &mut panels,
                     &mut windows,
@@ -459,12 +458,42 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             (Some(Around::Camera), Some(panel)) => camera_keep_off(panel, size, |z| panels.all().any(|p| p.zone == z && p.shown)),
             _ => Vec::new(),
         };
+        corner.folded = crate::mismatch::folded(&snap.settings);
         corner.show(corner_on, origin, size, &keep_off, turn, &mut widget_ctx);
+        // What the person sees now, small, for a report they make: VRChat's window with ours over it.
+        macro_rules! as_shown {
+            () => {{
+                let ours: Vec<&PanelWindow> = windows
+                    .list
+                    .values()
+                    .chain(corner.window.as_ref())
+                    .chain(pill.window.as_ref())
+                    .chain(notice.window.as_ref())
+                    .chain(gun_card.window.as_ref())
+                    .chain(capture_card.window.as_ref())
+                    .chain(group_photo_card.window.as_ref())
+                    .chain(want_to_play_card.window.as_ref())
+                    .chain(link_card.window.as_ref())
+                    .chain(stop_card.window.as_ref())
+                    .chain(pointer.window())
+                    .chain(translations.windows())
+                    .collect();
+                let extra = windows.gpu_sheet.as_mut().and_then(DesktopGpuSheet::readback_bgra);
+                report_picture_with_extra(window, origin, size, &ours, extra.as_ref())
+            }};
+        }
         let mut asked = corner.keyed().filter(|_| corner_on && keyboard && !panels.typing());
         let mut close = false;
         for down in corner_clicks {
             if down && asked.is_none() && !close {
                 let at = cursor_at();
+                if corner.fold_clicked(at) {
+                    corner.folded = !corner.folded;
+                    backend.patch_settings(crate::mismatch::fold(corner.folded));
+                    corner.show(corner_on, origin, size, &keep_off, turn, &mut widget_ctx);
+                    clicks.play();
+                    continue;
+                }
                 close = corner.close_clicked(at);
                 if !close {
                     asked = corner.clicked(at);
@@ -492,23 +521,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 ("Left Alt held".to_owned(), alt_held().to_string()), // i18n: not shown (a menu mismatch report's line)
             ];
             let picture = if crate::mismatch::switches(&snap.settings).picture {
-                let ours: Vec<&PanelWindow> = windows
-                    .list
-                    .values()
-                    .chain(corner.window.as_ref())
-                    .chain(pill.window.as_ref())
-                    .chain(notice.window.as_ref())
-                    .chain(gun_card.window.as_ref())
-                    .chain(capture_card.window.as_ref())
-                    .chain(group_photo_card.window.as_ref())
-                    .chain(want_to_play_card.window.as_ref())
-                    .chain(link_card.window.as_ref())
-                    .chain(stop_card.window.as_ref())
-                    .chain(pointer.window())
-                    .chain(translations.windows())
-                    .collect();
-                let extra = windows.gpu_sheet.as_mut().and_then(DesktopGpuSheet::readback_bgra);
-                report_picture_with_extra(window, origin, size, &ours, extra.as_ref())
+                as_shown!()
             } else {
                 None
             };
@@ -663,8 +676,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             pacer.reset();
             pill.show(panels.away_words(&snap), origin, size, &mut widget_ctx);
             let since = *idle_since.get_or_insert(turn);
-            let idle_evict = if super::ground::optimized() { IDLE_EVICT_OPT } else { IDLE_EVICT };
-            if !idle_evicted && turn.duration_since(since) >= idle_evict {
+            if !idle_evicted && turn.duration_since(since) >= IDLE_EVICT {
                 evict_desktop_idle(
                     &mut panels,
                     &mut windows,
@@ -767,6 +779,10 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             panels.release();
         }
         panels.step_springs(dt);
+        // The bug was pressed: what showed at the press, before its page comes up ([`crate::problem_report`]).
+        if crate::problem_report::board().wanted() {
+            crate::problem_report::board().taken(as_shown!());
+        }
         let painted = windows.painted;
         let (came_up, sheet_presented) = windows.show(&mut panels, &snap, origin, open);
         if came_up {

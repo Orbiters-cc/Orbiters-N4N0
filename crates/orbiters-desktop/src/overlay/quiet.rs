@@ -9,8 +9,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// The loop's turn while quiet: the one Optimized already took in VRChat's world whenever nothing moved (what it does
-/// between wakes, nothing shows); with SteamVR's dashboard up, the calm turn as before (the dashboard shows our tab).
+/// The loop's turn while quiet (what it does between wakes, nothing shows); with SteamVR's dashboard up, the calm turn as before (the dashboard shows our tab).
 pub fn heartbeat(dashboard: bool) -> Duration {
     if dashboard {
         super::CALM_TURN
@@ -23,8 +22,7 @@ pub fn heartbeat(dashboard: bool) -> Duration {
 pub const LINGER: Duration = Duration::from_secs(1);
 
 /// The menu-input thread's pace while quiet: as often as the loop turned before (so a press is seen no later), and in
-/// Optimized, whose loop turned ten times a second when nothing moved, at 40 a second (a press answered sooner than
-/// before); with the headset off or SteamVR's dashboard up (which takes the controllers), ten times a second.
+/// Optimized at 40 a second (nothing shows then, and once something does the loop turns as in Normal); with the headset off or SteamVR's dashboard up (which takes the controllers), ten times a second.
 pub fn sampler_period(optimized: bool, unseen: bool) -> Duration {
     if unseen {
         Duration::from_millis(100)

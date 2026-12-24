@@ -732,8 +732,15 @@ impl ChatBar {
         }
         // The hint, while nothing is typed (the field draws what is).
         if self.draft.is_empty() {
+            // Never "listening" before its microphone is open, nor while nothing comes from it (batch 1235).
+            use orbiters_n4n0::status::Hearing;
+            let unheard = orbiters_i18n::tr!("N4N0 hears nothing from {microphone}", microphone = snap.n4n0.voice.silent.as_deref().unwrap_or_default());
             let hint = match gate(snap) {
-                Gate::Ready if snap.n4n0.listening => tr("N4N0 is listening"),
+                Gate::Ready if snap.n4n0.listening => match snap.n4n0.voice.hearing() {
+                    Hearing::Starting | Hearing::Opening => tr("N4N0 is getting ready to listen"),
+                    Hearing::Silent => unheard.as_str(),
+                    Hearing::Open => tr("N4N0 is listening"),
+                },
                 Gate::Ready if snap.n4n0.thinking || snap.n4n0.voice.finalizing => tr("N4N0 is thinking"),
                 Gate::SignedOut => tr("Sign in to talk to N4N0"),
                 Gate::SigningIn => signing_in(snap),

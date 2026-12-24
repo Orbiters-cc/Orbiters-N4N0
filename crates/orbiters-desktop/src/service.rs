@@ -698,6 +698,7 @@ impl Service {
             // Deleting runs on a thread of its own; the job shows in the snapshot.
             ToService::CleanUp { trim, delete, .. } => report(ctl.clean_up(trim, delete)),
             ToService::Reconstruct { dir } => report(ctl.reconstruct(dir)),
+            ToService::ReconstructWhen { dir, when } => report(ctl.reconstruct_when(dir, when)),
             ToService::SendToMixer { dir, title } => {
                 #[cfg(test)]
                 if let Some(hold) = *tests::FILE_WORK_TAKES.lock().unwrap() {
@@ -1215,6 +1216,7 @@ fn is_file_work(msg: &ToService) -> bool {
             | ToService::Trash { .. }
             | ToService::CleanUp { .. }
             | ToService::Reconstruct { .. }
+            | ToService::ReconstructWhen { .. }
             | ToService::StopReconstruction
             | ToService::Unqueue { .. }
             | ToService::UploadPictures { .. }
@@ -1560,6 +1562,10 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     orbiters_core::start_trace::stage("window started"); // i18n: not shown (the start trace)
     // (the window process reaches nothing of VRChat or SteamVR: the scan is waited for before the controller, which does)
     require_idle_host()?;
+    if crate::children::sandboxed_service().is_none() {
+        std::thread::Builder::new().name("project-recovery".into()).spawn(crate::device_projects::recover)?
+            .join().map_err(|_| anyhow::anyhow!("project recovery"))?; // i18n: not shown (diagnostic)
+    }
     orbiters_core::start_trace::stage("settings");
     let ctl = Controller::new(settings);
     orbiters_core::start_trace::stage("controller");

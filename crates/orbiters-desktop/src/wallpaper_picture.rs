@@ -109,6 +109,120 @@ pub fn keep_video(from: &Path) -> Result<String, Refused> {
     Ok(name)
 }
 
+/// A picture of a video, and where in it it is, in seconds.
+pub struct VideoStill {
+    pub picture: image::RgbaImage,
+    pub at: f64,
+}
+
+/// The stills of the videos kept: each one's last picture shown, and the one that stands for it, made once.
+fn stills() -> PathBuf {
+    folder().join("stills") // i18n: not shown (a folder's name)
+}
+
+/// Where a still of the video `name` is: `kind` "last" or "poster".
+fn still_path(name: &str, kind: &str) -> Option<PathBuf> {
+    is_video_name(name).then(|| stills().join(format!("{name}.{kind}.jpg"))) // i18n: not shown (a file's name)
+}
+
+/// Keeps `picture` of the video `name`, whole or not at all, with its place in the video.
+fn keep_still(name: &str, kind: &str, picture: &image::RgbaImage, at: f64) -> Option<()> {
+    let to = still_path(name, kind)?;
+    let (w, h) = fitted(picture.width(), picture.height());
+    let rgb = if (w, h) == picture.dimensions() {
+        image::DynamicImage::ImageRgba8(picture.clone()).into_rgb8()
+    } else {
+        image::DynamicImage::ImageRgba8(image::imageops::resize(picture, w, h, image::imageops::FilterType::Triangle)).into_rgb8()
+    };
+    // The picture, then its place in the video in eight bytes: a JPEG's reader stops at its end.
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92).encode_image(&rgb).ok()?;
+    bytes.extend_from_slice(&at.max(0.0).to_le_bytes());
+    std::fs::create_dir_all(stills()).ok()?;
+    let part = to.with_extension(format!("{}.part", std::process::id())); // i18n: not shown (a file's name)
+    std::fs::write(&part, &bytes).ok()?;
+    std::fs::rename(&part, &to).inspect_err(|_| drop(std::fs::remove_file(&part))).ok()
+}
+
+fn read_still(name: &str, kind: &str) -> Option<VideoStill> {
+    let bytes = std::fs::read(still_path(name, kind)?).ok()?;
+    let (jpeg, at) = bytes.split_last_chunk::<8>()?;
+    let at = f64::from_le_bytes(*at);
+    let picture = image::load_from_memory(jpeg).ok()?.to_rgba8();
+    Some(VideoStill { picture, at: if at.is_finite() { at.max(0.0) } else { 0.0 } })
+}
+
+/// Keeps the last picture shown of the video `name`, for whatever shows it while it does not play (batch 1235: with VRChat running, a window opened
+/// or drawn again showed the video's black first picture). Not for a video no longer kept.
+pub fn keep_last(name: &str, width: u32, height: u32, rgba: &[u8], at: f64) {
+    if path_of(name).is_some_and(|p| p.is_file()) {
+        if let Some(picture) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) {
+            let _ = keep_still(name, "last", &picture, at);
+        }
+    }
+}
+
+/// The last picture shown of the video `name`.
+pub fn last(name: &str) -> Option<VideoStill> {
+    read_still(name, "last")
+}
+
+/// The picture that stands for the video `name`: its first one that shows something (many begin on black). Made once.
+pub fn poster(name: &str) -> Option<VideoStill> {
+    if let Some(made) = read_still(name, "poster") {
+        return Some(made);
+    }
+    let found = telling_frame(&path_of(name)?)?;
+    let _ = keep_still(name, "poster", &found.picture, found.at);
+    Some(found)
+}
+
+/// How much light a picture needs to show something: a mean of 26 in 255.
+const TELLING: f32 = 26.0;
+
+/// How bright `picture` is on average, 0 to 255.
+fn mean_light(picture: &image::RgbaImage) -> f32 {
+    let small = image::imageops::resize(picture, 32, 18, image::imageops::FilterType::Triangle);
+    small.pixels().map(|p| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])).sum::<f32>() / (32.0 * 18.0)
+}
+
+/// The first picture of the video at `path` with enough light in it, looked for at a few places; the brightest of them when none has.
+fn telling_frame(path: &Path) -> Option<VideoStill> {
+    use orbiters_video::player::VideoPlayer;
+    use std::time::{Duration, Instant};
+    let mut player = VideoPlayer::open(path.to_path_buf(), false, None, std::sync::Arc::new(|| {})).ok()?;
+    let state = player.wait_ready(Duration::from_secs(8));
+    let mut best: Option<(f32, VideoStill)> = None;
+    if state.error.is_none() {
+        let long = state.duration_s;
+        for at in [0.0, 0.5, 1.5, 3.0, 6.0, long * 0.25, long * 0.5, long * 0.75] {
+            if at > 0.0 && at >= long {
+                continue;
+            }
+            let tag = if at > 0.0 { player.seek_tagged(at) } else { 0 };
+            let until = Instant::now() + Duration::from_secs(3);
+            let frame = loop {
+                match player.current_frame().filter(|f| f.seek >= tag) {
+                    Some(f) => break Some(f),
+                    None if Instant::now() >= until => break None,
+                    None => std::thread::sleep(Duration::from_millis(5)),
+                }
+            };
+            let Some(frame) = frame else { continue };
+            let Some(picture) = image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone()) else { continue };
+            let light = mean_light(&picture);
+            if best.as_ref().is_none_or(|(most, _)| light > *most) {
+                best = Some((light, VideoStill { picture, at: frame.pts_s }));
+            }
+            if light >= TELLING {
+                break;
+            }
+        }
+    }
+    player.close_with_timeout(Duration::from_secs(2));
+    best.map(|(_, still)| still)
+}
+
 /// The first picture of the video at `path`, as the system's decoder gives it; none when it cannot be played here.
 pub fn first_frame(path: &Path) -> Option<image::RgbaImage> {
     use orbiters_video::player::VideoPlayer;
@@ -222,9 +336,12 @@ pub fn keep(from: &Path) -> Result<String, Refused> {
     Ok(name)
 }
 
-/// Gives back the kept picture `name` (one of ours, by its name), when no other name is the one kept now.
+/// Gives back the kept picture `name` (one of ours, by its name), when no other name is the one kept now. A video's stills go with it.
 pub fn forget(name: &str, kept: &str) {
     if name != kept {
+        for still in ["last", "poster"].iter().filter_map(|kind| still_path(name, kind)) {
+            let _ = std::fs::remove_file(still);
+        }
         if let Some(path) = path_of(name) {
             let _ = std::fs::remove_file(path);
         }
@@ -236,6 +353,8 @@ pub fn forget(name: &str, kept: &str) {
 pub struct Shown {
     pub image: ColorImage,
     pub peak: Color32,
+    /// Where in a video it is, in seconds: it goes on from there.
+    pub at: f64,
 }
 
 /// The kept picture `name` as it is ([`load_as`] with no blur).
@@ -243,14 +362,32 @@ pub fn load(name: &str) -> Option<Shown> {
     load_as(name, &CustomLook::default())
 }
 
-/// The kept picture `name` (a video's first picture), blurred as `look` asks, with the brightest its words lie on.
+/// The kept picture `name` (of a video, the last one shown, or the one that stands for it), blurred as `look` asks, with the brightest its words
+/// lie on.
 pub fn load_as(name: &str, look: &CustomLook) -> Option<Shown> {
     let path = path_of(name)?;
-    let picture = if is_video_name(name) { first_frame(&path)? } else { image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgba8() };
+    let still = if is_video_name(name) {
+        last(name).or_else(|| poster(name))?
+    } else {
+        VideoStill { picture: image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgba8(), at: 0.0 }
+    };
+    shown(still, look)
+}
+
+/// The picture that stands for the kept `name` on its card in Settings: a video's [`poster`].
+pub fn load_card(name: &str) -> Option<Shown> {
+    if is_video_name(name) {
+        shown(poster(name)?, &CustomLook::default())
+    } else {
+        load(name)
+    }
+}
+
+fn shown(VideoStill { picture, at }: VideoStill, look: &CustomLook) -> Option<Shown> {
     let picture = treated(picture, look, SHORT);
     let peak = peak_of(&picture);
     let size = [picture.width() as usize, picture.height() as usize];
-    Some(Shown { image: ColorImage::from_rgba_unmultiplied(size, picture.as_raw()), peak })
+    Some(Shown { image: ColorImage::from_rgba_unmultiplied(size, picture.as_raw()), peak, at })
 }
 
 #[cfg(test)]
@@ -305,6 +442,36 @@ mod tests {
         }
         let star = treated(picture.clone(), &CustomLook { blur: CustomBlur::Lens, blur_amount: 1.0, lens_shape: LensShape::Star, ..Default::default() }, SHORT);
         assert_ne!(star, treated(picture, &CustomLook { blur: CustomBlur::Lens, blur_amount: 1.0, ..Default::default() }, SHORT), "the shape is drawn");
+    }
+
+    /// Batch 1235: a video that begins on black is shown by a picture that shows something, on its card and behind the pages, and by the last one shown
+    /// once it has played.
+    #[cfg(windows)]
+    #[test]
+    fn a_video_that_begins_on_black_is_shown_by_a_picture_that_shows_something() {
+        let dir = orbiters_core::paths::stand_ins().join("wallpaper-black-start");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opens-on-black.mp4");
+        let config = orbiters_video::encoder::EncoderConfig { path: path.clone(), out_width: 320, out_height: 180, fps: 24, bitrate_bps: 1_000_000, with_audio: false, fragmented: false };
+        let mut encoder = orbiters_video::encoder::MfEncoder::open(config, None).unwrap();
+        for i in 0..60i64 {
+            let v = if i < 24 { 0u8 } else { 200 };
+            let crop = orbiters_core::video::CropRect { x: 0, y: 0, width: 320, height: 180 };
+            encoder.write_rgba_frame(&[v, v, v, 255].repeat(320 * 180), 320, 180, 320 * 4, false, crop, i * 10_000_000 / 24, 10_000_000 / 24).unwrap();
+        }
+        encoder.finalize().unwrap();
+        let first = first_frame(&path).unwrap();
+        assert!(mean_light(&first) < 10.0, "it begins on black");
+        let name = keep_any(&path).unwrap();
+        let shown = load(&name).unwrap();
+        assert!(shown.at >= 0.99 && orbiters_ui::look::luminance(shown.peak) > 0.3, "at {} s: {:?}", shown.at, shown.peak);
+        assert!(load_card(&name).is_some_and(|c| c.at == shown.at));
+        keep_last(&name, 2, 2, &[30, 60, 90, 255].repeat(4), 1.5);
+        let last = load(&name).unwrap();
+        assert_eq!((last.at, last.image.size), (1.5, [2, 2]), "the last picture shown");
+        assert!(load_card(&name).is_some_and(|c| c.image.size == [320, 180]), "its card keeps the one that stands for it");
+        forget(&name, "");
+        assert!(read_still(&name, "poster").is_none() && read_still(&name, "last").is_none());
     }
 
     fn written(name: &str, w: u32, h: u32, color: [u8; 3]) -> PathBuf {

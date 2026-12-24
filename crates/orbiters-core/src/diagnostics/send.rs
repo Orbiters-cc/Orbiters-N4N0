@@ -406,6 +406,71 @@ pub fn post_to(api: &crate::account::Api, token: Option<&str>, payload: &serde_j
     }
 }
 
+/// What became of a report the person sent themselves ([`super::problem`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// Orbiters has it, and says whether it kept the picture that came with it (an older server does not know pictures).
+    Taken { picture: bool },
+    /// Answered with this status.
+    Refused(u16),
+    Unreached,
+}
+
+/// The largest picture sent with one: the server takes requests of up to 1 MB, the picture grows by a third on its way.
+pub const PICTURE_MOST: usize = 450 * 1024;
+
+/// The body of a report the person sent themselves: every report's, and its picture (a PNG) as base64.
+pub fn problem_body(report: &Waiting, system: &System, picture: Option<&[u8]>) -> serde_json::Value {
+    use base64::Engine as _;
+    let mut body = payload(report, system);
+    if let Some(png) = picture.filter(|p| p.len() <= PICTURE_MOST) {
+        body["picture"] = json!(base64::engine::general_purpose::STANDARD.encode(png));
+    }
+    body
+}
+
+/// Whether an answer says that the picture was kept.
+fn picture_kept(answer: &serde_json::Value) -> bool {
+    answer.get("pictureKept").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// Sends `report` now, with the account signed in when there is one. Blocking: on a thread of its own.
+pub fn problem(report: &Waiting, picture: Option<&[u8]>) -> Problem {
+    let body = problem_body(report, &System::here(), picture);
+    let api = crate::account::Api::at(&report.env);
+    let token = report.account.as_ref().and_then(|account| Http.credential(&report.env).filter(|(_, key)| key == account)).map(|(token, _)| token);
+    let post = |token: Option<&str>| {
+        let mut request = api.agent().post(&api.url("bugs")).config().timeout_global(Some(Duration::from_secs(30))).http_status_as_error(false).build();
+        if let Some(token) = token {
+            request = request.header("Authorization", &format!("Bearer {token}"));
+        }
+        request.send_json(&body).ok()
+    };
+    let mut answer = post(token.as_deref());
+    // A credential Orbiters no longer knows: without it, as the queue's are.
+    if token.is_some() && answer.as_ref().is_some_and(|a| a.status().as_u16() == 401) {
+        answer = post(None);
+    }
+    match answer {
+        Some(mut a) if a.status().is_success() => Problem::Taken { picture: a.body_mut().read_json::<serde_json::Value>().is_ok_and(|v| picture_kept(&v)) },
+        Some(a) => Problem::Refused(a.status().as_u16()),
+        None => Problem::Unreached,
+    }
+}
+
+#[test]
+fn a_problems_picture_goes_with_it_and_is_said_kept_only_when_it_was() {
+    let report = super::made(&super::Masker::new(&Default::default()), super::raw(super::Severity::Warn, Kind::Log, super::PROBLEM.into(), "x".into(), String::new()), "s", &[]);
+    let system = System { os: "test".into(), platform: "test".into() };
+    let body = problem_body(&report, &system, Some(b"png"));
+    assert_eq!(body["picture"], "cG5n");
+    assert_eq!((body["errorType"].as_str(), body["severity"].as_str()), (Some("ProblemReport"), Some("WARN")));
+    assert!(problem_body(&report, &system, None).get("picture").is_none());
+    assert!(problem_body(&report, &system, Some(&vec![0; PICTURE_MOST + 1])).get("picture").is_none(), "never over the server's limit");
+    assert!(picture_kept(&json!({ "success": true, "pictureKept": true })));
+    assert!(!picture_kept(&json!({ "success": true, "issueId": 3 })), "an older server");
+}
+
 /// What an answer's status (none: not reached) makes of a report.
 pub fn outcome(status: Option<u16>) -> Outcome {
     match status {

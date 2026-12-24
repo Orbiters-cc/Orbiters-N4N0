@@ -16,6 +16,7 @@ use crate::overlay::orbit::block::{Block, HandNow, Stuck};
 use crate::overlay::orbit::camera_frames::{CameraWatch, Source};
 #[allow(unused_imports)]
 use crate::overlay::orbit::camera_track;
+use crate::overlay::orbit::panel_spot;
 #[allow(unused_imports)]
 use crate::overlay::orbit::zones::{self, Around, Placed, Zone};
 #[allow(unused_imports)]
@@ -42,6 +43,11 @@ use std::time::{Duration, Instant};
 /// The status told with the camera's marks no longer asked for, when they were (CT1); else nothing to tell.
 pub fn camera_marks_withdrawn(told: Option<&OrbitStatus>) -> Option<OrbitStatus> {
     told.filter(|t| t.camera_marks).map(|t| OrbitStatus { camera_marks: false, ..t.clone() })
+}
+
+/// VRChat's camera pose is its lens away from its panel: Flying, or N4N0 flies it for a 3D capture (which switches Flying on).
+pub fn lens_flies(snap: &Snapshot) -> bool {
+    snap.vrchat_camera_flying || (snap.capture.photo_3d && matches!(snap.capture.state, crate::state::CaptureState::Starting | crate::state::CaptureState::Recording | crate::state::CaptureState::Paused | crate::state::CaptureState::Stopping))
 }
 
 /// Whether the camera's grips go through the verification by the marks ([`crate::overlay::orbit::camera_reckon::Reckon::camera_step`]): Reposition on grab on, the
@@ -75,6 +81,9 @@ pub struct Measuring {
     /// The avatar worn has N4N0's camera marks and the eyes' pictures can be read: the marks are read at the opening and the tools wait for
     /// them ([`SPAWN_MARKS_FOR`] at most), so that they first show on VRChat's panel, not at the fit's guess (batch 1213).
     pub awaiting_marks: bool,
+    /// No marks to read: the eyes' picture is looked at for VRChat's panel itself, and the tools wait for it ([`panel_spot::WAIT`] at most), so
+    /// that they never show beside or over the panel (batch 1235).
+    pub awaiting_spot: bool,
     /// The tools showed at this opening: a reading after that eases them over; before, they appear where it put them.
     pub shown_once: bool,
     /// N4N0's marks saw the panel where it opened and that was kept for the avatar's next openings (batch 1227: once per opening).
@@ -137,7 +146,8 @@ impl Measuring {
 
     /// Whether the picture is still to be read for it.
     pub fn looking(&self) -> bool {
-        !self.measured && self.placed_by.is_none() && self.opened.is_none_or(|at| at.elapsed() < LOOK_FOR)
+        // The quick reading of the opening first ([`Self::awaiting_spot`]): the slow outline reader only when it said nothing.
+        !self.measured && self.placed_by.is_none() && !self.waiting_for_spot(Instant::now()) && self.opened.is_none_or(|at| at.elapsed() < LOOK_FOR)
     }
 
     /// Whether the tools show: from an opening's first frame (batch 1227; [`MEASURE_FOR`] is no longer waited).
@@ -149,8 +159,14 @@ impl Measuring {
     /// (the fit kept for the hand and avatar, else the reckoning's model); the marks' or the outline's first reading corrects them with
     /// a glide ([`crate::overlay::orbit::camera_reposition::correction_glide`]). Batch 1213's wait for the marks
     /// ([`SPAWN_MARKS_FOR`]) is now only how long the opening reads them.
-    pub fn shown_at(&self, _now: Instant, taken: bool, unreadable: bool) -> bool {
-        self.shown_once || self.opened.is_some() || self.measured || taken || unreadable
+    /// Without the marks the best estimate was once 107 mm off, so there the eyes' picture says where the panel is first (batch 1235).
+    pub fn shown_at(&self, now: Instant, taken: bool, unreadable: bool) -> bool {
+        self.shown_once || self.measured || taken || unreadable || (self.opened.is_some() && !self.waiting_for_spot(now))
+    }
+
+    /// The tools wait for the eyes' picture to show VRChat's panel.
+    pub fn waiting_for_spot(&self, now: Instant) -> bool {
+        self.awaiting_spot && !self.measured && self.opened.is_some_and(|at| now.saturating_duration_since(at) < panel_spot::WAIT)
     }
 
     /// The marks are read for this opening's first placing now: the tools wait for it.
@@ -337,11 +353,24 @@ impl OrbitVr {
 
     /// A feedback button of the menu mismatch strip was pressed (batch 1130 L): after its report is taken, it helps at once. "Menu should be off" puts
     /// away everything of ours around VRChat's menus (the parts, a page, the camera's tools) and takes VRChat's state anew ([`MenuButtons::person_said_off`]);
-    /// "Wrong menu showing" shows the other of the two menus' parts ([`MenuButtons::person_said_wrong`]). The others only report. Says what it did, for the log.
+    /// "Wrong menu showing" shows the other of the two menus' parts ([`MenuButtons::person_said_wrong`]). N4N0's own menu, when it is up, is what either
+    /// button means, and goes with its page ([`own_menu_said_off`]). The others only report. Says what it did, for the log.
     pub fn feedback(&mut self, kind: crate::mismatch::Kind, snap: &Snapshot) -> String {
         use crate::mismatch::Kind;
-        let main_menu_up = snap.vrchat.world.main_menu.up();
         let was = self.buttons.open();
+        // Held still by no camera while the person says the Quick Menu's parts do not belong here: that is VRChat's Main Menu, on a page its log does not name.
+        if snap.vrchat.world.held_still.still && !self.standalone.is_open() && matches!(kind, Kind::MenuShouldBeOff | Kind::WrongMenu) && matches!(was, Open::QuickMenu(_)) {
+            self.buttons.held_still_by_word();
+        }
+        let main_menu_up = snap.vrchat.world.main_menu.up() || self.buttons.held_for_menu();
+        // Its page too, or it would go on over VRChat's Quick Menu when that is up.
+        if own_menu_said_off(kind, &mut self.standalone) {
+            self.standalone_ask = None;
+            self.panels.close_sheet();
+            if kind == Kind::WrongMenu {
+                return format!("wrong menu showing: N4N0's own menu closed, {was:?} as it was"); // i18n: not shown (a log's line)
+            }
+        }
         match kind {
             Kind::MenuShouldBeOff => {
                 if self.panels.camera_tools_up() {
@@ -465,7 +494,9 @@ impl OrbitVr {
                 let wrist = crate::overlay::orbit::camera_reckon::left_wrist(Duration::from_millis(500));
                 // Read at each opening: what was lined up or measured for the avatar worn, else the guess (the sandbox's in the sandbox, a
                 // headset's measured on Enzo's pictures elsewhere); never another avatar's measure (batch 1207).
-                let found = Fits::load().for_avatar_at(avatar, self.camera_eye);
+                let fits = Fits::load();
+                self.tools_drag.opened(avatar, &fits);
+                let found = fits.for_avatar_at(avatar, self.camera_eye);
                 let fit = found.map_or(guess_fit(sandbox), |(fit, _)| fit);
                 let own = found.is_some_and(|(_, from)| from != FitFrom::Latest) && wrist.is_some();
                 let panel = self.camera_reckon.open_fitted(&head, &left, wrist.as_ref(), &fit);
@@ -474,14 +505,18 @@ impl OrbitVr {
                 self.camera_resync.know_offset(fit.osc_offset_m.filter(|_| by_person));
                 // N4N0's marks on the avatar worn, and the eyes' pictures readable: the opening is read by them (batch 1213).
                 let awaiting_marks = self.camera_worn_marks && !self.tune.camera_use_window && steamvr.compositor().is_ok();
-                self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, head: Some(head), kept: own, by_person, avatar: avatar.map(str::to_string), awaiting_marks, ..Default::default() };
+                // Without them the panel itself is looked for in the eyes' pictures, before the tools show (batch 1235). What the person lined up
+                // stays theirs.
+                self.retire_spotter();
+                let awaiting_spot = !awaiting_marks && !by_person && !self.tune.camera_use_window && self.start_spotter(steamvr, panel, &head, &fit);
+                self.camera_measuring = Measuring { opened: Some(Instant::now()), wrist, head: Some(head), kept: own, by_person, avatar: avatar.map(str::to_string), awaiting_marks, awaiting_spot, ..Default::default() };
                 let how = match found.map(|(_, from)| from) {
                     Some(FitFrom::Person) => "by the person's lining up for this avatar", // i18n: not shown (diagnostics)
                     Some(FitFrom::Picture) => "by the picture's measure for this avatar", // i18n: not shown (diagnostics)
                     Some(FitFrom::Latest) => "by the latest measure (another avatar), to be measured by the picture", // i18n: not shown (diagnostics)
                     None => "by the guess, to be measured by the picture", // i18n: not shown (diagnostics)
                 };
-                crate::overlay::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {how} {fit:?}, panel {panel:?}{}", if wrist.is_some() { "VRChat's wrist" } else { "controller" }, if awaiting_marks { ", N4N0's marks read before the tools show" } else { "" })); // i18n: not shown (diagnostics)
+                crate::overlay::vr_log::line(&format!("camera reckon: opened by the left hand ({}), {how} {fit:?}, panel {panel:?}{}", if wrist.is_some() { "VRChat's wrist" } else { "controller" }, if awaiting_marks { ", N4N0's marks read before the tools show" } else if awaiting_spot { ", VRChat's panel looked for in the picture before the tools show" } else { "" })); // i18n: not shown (diagnostics)
                 self.camera_session.event(Instant::now(), if by_person { "opened_lined_up" } else if wrist.is_some() { "opened_wrist" } else { "opened_controller" }, None, None); // i18n: not shown (a record's field)
             }
         }
@@ -502,6 +537,8 @@ impl OrbitVr {
         // Pulled as far as VRChat's own grab needs (`vrchat_grip`); our click where SteamVR gives no pull or VRChat's grab is not one.
         let pulls = if input_read { actions.grip_pulls(steamvr) } else { [None; 2] };
         let grips = self.camera_grips.step(pulls, self.camera_grab_clicks.unwrap_or([None; 2]), clicked);
+        // A grip our "Grab to drag" took never reaches VRChat: it takes no camera there.
+        let grips: [bool; 2] = std::array::from_fn(|h| grips[h] && (held == Some(h) || !self.tools_grip[h]));
         // A press is taken with the hand as the VRChat frame that read it had it, not at our poll (batch 1227 B): at 200 deg/s one poll
         // is 3-6 degrees, kept in the grip for the whole carry.
         let changed = if input_read && carry != super::held_twin::Carry::Turn { actions.grab_changed_s(steamvr) } else { [None; 2] };
@@ -512,6 +549,7 @@ impl OrbitVr {
         let samples = if input_read { actions.camera_trigger_samples(steamvr) } else { [None; 2] };
         let triggers = std::array::from_fn(|h| self.camera_triggers[h].scene_press(samples[h]));
         self.camera_measure();
+        self.camera_spot_turn();
         let now = Instant::now();
         let viewer = head.as_ref().map(space::position);
         // Whether a grip is verified by the marks before the tools follow it: from the camera, the setting and whether the eyes can be read, never from
@@ -1174,7 +1212,13 @@ impl OrbitVr {
                         self.camera_resync.repositioned();
                         self.camera_blend = None;
                         self.camera_measuring.marks_placed();
-                        self.camera_reposition_ease = Some((now, crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&room), &plane), rp::EASE));
+                        // Exactly on VRChat's camera is what was asked: what the person had dragged is over, from where it had put the tools.
+                        let from = self.tools_drag.placed(orbiters_core::settings::CameraToolsOn::Camera, &plane);
+                        self.tools_drag.confirmed();
+                        if self.tools_drag.forget(orbiters_core::settings::CameraToolsOn::Camera) {
+                            self.save_tools();
+                        }
+                        self.camera_reposition_ease = Some((now, crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&room), &from), rp::EASE));
                         crate::flight::event("reposition", held, Some(by_m), None); // i18n: not shown (flight recorder)
                         self.camera_reposition.done(now, by_m, deg, by);
                         self.camera_reposition.placement_applied();
@@ -1350,6 +1394,9 @@ impl OrbitVr {
                     if let Some(v) = view { self.camera_keeper.grab_reader.aligned(v); }
                 }
                 marks_confirmed(&mut self.camera_measuring, &mut self.camera_resync);
+                if self.tools_drag.confirmed() {
+                    self.save_tools();
+                }
             }
 
             if let Some((at, panel)) = self.camera_keeper.oriented.take() {
@@ -1403,6 +1450,7 @@ impl OrbitVr {
                 let eye_m = head.map_or(0.5, |h| (0..3).map(|i| (h.m[i][3] - room.m[i][3]).powi(2)).sum::<f32>().sqrt());
                 let glide = if self.camera_measuring.shown_once { rp::correction_glide(rp::seen_mrad(&at, &room, eye_m)) } else { None };
                 self.camera_reposition_ease = glide.map(|over| (now, crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&room), &at), over));
+                self.tools_corrected(&crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&at), &room));
                 crate::overlay::vr_log::line(&format!("camera keeper: put back on VRChat's panel by {by:?}, {:.1} mm and {:.2}° off ({} puts){}", by_m * 1000.0, deg, self.camera_keeper.puts, if self.camera_measuring.shown_once { "" } else { ", before the tools showed at this opening" })); // i18n: not shown (diagnostics)
                 if sandbox {
                     let line = serde_json::json!({ "ns": orbiters_core::clock::now_ns(), "kept": true, "by_mm": by_m * 1000.0, "deg": deg, "held": held, "before": at.m, "after": room.m, "method": format!("{by:?}"), "look_ms": self.camera_looker.as_ref().map(|l| l.cost()) });
@@ -1536,6 +1584,8 @@ impl OrbitVr {
             if self.camera_reckon.marks_control || self.camera_reckon.pending_anchor().is_some() {
                 self.camera_reckon.end_verification();
             }
+            self.retire_spotter();
+            self.camera_measuring.awaiting_spot = false;
             if let Some(watch) = self.camera_watch.take() {
                 watch.stop();
                 self.camera_retired.push(watch);
@@ -1595,7 +1645,8 @@ impl OrbitVr {
             let received = now.checked_sub(Duration::from_nanos(consumed.saturating_sub(ns))).unwrap_or(now);
             crate::flight::push(crate::flight::Rec::CameraPose { t: consumed, received: ns, pose, smooth: options.smooth, level: options.level });
             self.camera_session.vrchat(now, received, pose, options.smooth, options.level);
-            if self.camera_reckon.pending_anchor().is_some() && now.saturating_duration_since(received) < Duration::from_millis(90) {
+            // The lens flying apart from its panel (a 3D capture) proves no grab of the panel (batch 1235).
+            if self.camera_reckon.pending_anchor().is_some() && !self.camera_resync.lens_is_away(received) && now.saturating_duration_since(received) < Duration::from_millis(90) {
                 if let Some(predicted) = self.camera_resync.pickup_prediction_at(received, ahead) {
                     if self.camera_reckon.camera_motion_options(received, pose, predicted, self.camera_resync.world.as_ref().map(|w| w.scale), options) {
                         crate::overlay::vr_log::line(&format!("camera reckon: grab confirmed by VRChat's camera pose (hand {:?}, smooth {:?}, level {:?})", self.camera_reckon.held_hand(), options.smooth, options.level)); // i18n: not shown (diagnostics)
@@ -1644,6 +1695,7 @@ impl OrbitVr {
             }
         }
         let mut moved = false;
+        let mut tools_stay = false;
         for what in done {
             match what {
                 Resynced::Agreed => {}
@@ -1670,6 +1722,9 @@ impl OrbitVr {
                         self.camera_reckon.shift(offset, None);
                         self.keep_measured_camera_fit();
                         moved = true;
+                        tools_stay |= self.tools_corrected(&crate::overlay::orbit::camera_reckon::moved_by(offset));
+                    } else if self.tools_drag.confirmed() {
+                        self.save_tools();
                     }
                 }
                 Resynced::Put { held, by_m } => {
@@ -1692,7 +1747,7 @@ impl OrbitVr {
         let now_frame = if moved { self.camera_reckon.where_now(hands) } else { frame };
         // A put of a centimetre or more slides over CAMERA_BLEND rather than jumping in one frame (batch 1201 G round 3): in a headset a
         // single-frame jump of something held is a pop the eye catches; a 50 ms slide reads as catching up, for 25 mm·ms more error.
-        if moved {
+        if moved && !tools_stay {
             if let (Some(before), Some(after)) = (frame, now_frame) {
                 let by: [f32; 3] = std::array::from_fn(|i| before.m[i][3] - after.m[i][3]);
                 if (by[0] * by[0] + by[1] * by[1] + by[2] * by[2]).sqrt() >= 0.01 {
@@ -1712,6 +1767,74 @@ impl OrbitVr {
                 self.camera_blend = None;
                 now_frame
             }
+        }
+    }
+
+    /// The eyes' pictures are read for VRChat's panel from this opening (`panel_spot`), laid at `panel` by `fit` before the head at `head`. Whether
+    /// they can be.
+    fn start_spotter(&mut self, steamvr: &vr::Client, panel: Matrix34, head: &Matrix34, fit: &crate::overlay::orbit::camera_reckon::Fit) -> bool {
+        use vr::compositor::Eye;
+        let Ok(compositor) = steamvr.compositor() else { return false };
+        let turn = crate::overlay::orbit::camera_reckon::turned_by(fit.turn_rad);
+        let expected = panel_spot::Expected { frame: panel, unit: self.camera_reckon.unit(), faces: Some((space::position(head), turn)) };
+        let ask = panel_spot::Ask {
+            expected,
+            eye_to_head: [steamvr.eye_to_head(Eye::Left), steamvr.eye_to_head(Eye::Right)],
+            mirrors: [camera_track::Mirror::whole_eye(steamvr.projection_raw(Eye::Left)), camera_track::Mirror::whole_eye(steamvr.projection_raw(Eye::Right))],
+            until: Instant::now() + panel_spot::READ_FOR,
+        };
+        self.camera_spot_seen = Default::default();
+        self.camera_spotter = Some(panel_spot::Spotter::start(compositor.mirror_source(), steamvr.dxgi_adapter_index(), ask));
+        true
+    }
+
+    /// Its thread stops; it is joined once finished (or at teardown).
+    pub(super) fn retire_spotter(&mut self) {
+        if let Some(spotter) = self.camera_spotter.take() {
+            spotter.stop();
+            self.camera_spotters_retired.push(spotter);
+        }
+    }
+
+    /// The opening's readings of the eyes' pictures: two that agree put the tools on VRChat's panel, before they show or with a glide after, and
+    /// are kept for this avatar's next openings.
+    fn camera_spot_turn(&mut self) {
+        let Some(spotter) = self.camera_spotter.as_ref() else { return };
+        let finished = spotter.finished();
+        let mut found = None;
+        for reading in spotter.take() {
+            if let Some(spot) = self.camera_spot_seen.take(reading.spot) {
+                found = Some((spot, reading));
+            }
+        }
+        let now = Instant::now();
+        let opened = self.camera_measuring.opened;
+        // A hand took it, or it is being lined up by hand: where it opened is no longer where it is.
+        let moot = self.camera_lining || self.camera_reckon.taken_since_open() || self.camera_reckon.held_hand().is_some() || opened.is_none() || self.camera_measuring.measured;
+        let since = opened.map_or(0, |at| now.saturating_duration_since(at).as_millis());
+        if let Some((spot, reading)) = found.filter(|_| !moot) {
+            if let Some((before, fit)) = self.camera_reckon.found_where_opened(&spot.frame) {
+                use crate::overlay::orbit::camera_reposition as rp;
+                self.camera_resync.shifted();
+                self.camera_measuring.outline_placed();
+                if self.camera_measuring.shown_once {
+                    if let Some(over) = rp::correction_glide(rp::seen_mrad(&before, &spot.frame, 0.45)) {
+                        self.camera_reposition_ease = Some((now, crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&spot.frame), &before), over));
+                    }
+                }
+                crate::overlay::vr_log::line(&format!("camera opening: VRChat's panel seen {:.0} mm and {:.1}° from where the opening was laid, {since} ms after it ({} pictures read, {:.0} ms to read and {:.0} ms to find the last, {:.1} px, support {}); the tools {}", rp::apart_m(&before, &spot.frame) * 1000.0, rp::turned_deg(&before, &spot.frame), self.camera_spot_seen.looks, reading.ms[0], reading.ms[1], spot.rms_px, spot.support, if self.camera_measuring.shown_once { "glide there" } else { "show there" })); // i18n: not shown (diagnostics)
+                if fit.is_some() {
+                    Self::save_camera_fit(self.camera_measuring.avatar.as_deref(), fit, false);
+                }
+                self.tools_corrected(&crate::overlay::orbit::camera_reckon::then(&crate::overlay::orbit::camera_reckon::undone(&before), &spot.frame));
+            }
+            self.retire_spotter();
+        } else if moot || finished {
+            if !moot {
+                crate::overlay::vr_log::line(&format!("camera opening: VRChat's panel not seen in {} pictures over {since} ms ({:?}): the tools stay where the opening was laid", self.camera_spot_seen.looks, self.camera_spot_seen.refused)); // i18n: not shown (diagnostics)
+            }
+            self.camera_measuring.awaiting_spot = false;
+            self.retire_spotter();
         }
     }
 
@@ -1758,7 +1881,30 @@ impl OrbitVr {
                     }
                 }
                 self.keep_measured_camera_fit();
+                self.tools_corrected(&crate::overlay::orbit::camera_reckon::moved_by(offset.by));
             }
+        }
+    }
+
+    /// VRChat's panel was found `by` from where it was believed. True where the tools stay: their person had already dragged them to where they
+    /// want them (`tools_drag`), so nothing of ours glides.
+    pub(super) fn tools_corrected(&mut self, by: &Matrix34) -> bool {
+        let stay = self.tools_drag.corrected(by);
+        if stay {
+            self.camera_reposition_ease = None;
+            self.camera_blend = None;
+            crate::overlay::vr_log::line("camera tools: VRChat's panel found elsewhere; the tools stay where they were dragged"); // i18n: not shown (diagnostics)
+            self.save_tools();
+        }
+        stay
+    }
+
+    /// Where the tools were dragged, kept for the avatar worn.
+    pub(super) fn save_tools(&mut self) {
+        use crate::overlay::orbit::camera_reckon::Fits;
+        let mut fits = Fits::load();
+        if self.tools_drag.keep(&mut fits) && fits.save() {
+            self.camera_fits_seen = Fits::changed_since();
         }
     }
 
@@ -1769,6 +1915,10 @@ impl OrbitVr {
         let mut fits = Fits::load();
         if forget && fits.forget_person(self.camera_measuring.avatar.as_deref()) {
             fits.save();
+        }
+        if self.tools_drag.forget(orbiters_core::settings::CameraToolsOn::Camera) {
+            self.save_tools();
+            fits = Fits::load();
         }
         let m = &self.camera_measuring;
         let fit = fits.measured_for(m.avatar.as_deref()).map_or(guess_fit(sandbox), |(fit, _)| fit);

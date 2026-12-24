@@ -48,16 +48,21 @@ mod camera_pick;
 use camera_pick::camera_aim;
 mod chip_squeeze;
 mod flight_path;
+mod ghost;
 pub(crate) mod hand_controls;
 mod hand_eyes;
 mod hand_screen;
+pub(crate) mod hand_search;
+mod hand_stretch;
 mod hand_anchor;
 mod hand_place;
 mod hand_watch;
+mod space_card;
 use flight_path::PicturePath;
 /// The sheets as SteamVR overlays in the VR sandbox, run by hand (`#[ignore]`d): see its comment.
 #[cfg(all(test, windows))]
 mod live;
+mod menu_log;
 
 mod buttons;
 pub use buttons::{idle_step, ButtonRead, IdleStep, MenuButtons, Open};
@@ -165,6 +170,12 @@ pub struct OrbitVr {
     camera_said_off: Option<Option<bool>>,
     /// The count of VRChat's Main Menu's changes its log said last ([`orbiters_core::vrchat_log::MainMenu::changes`]).
     main_menu_changes: Option<u64>,
+    /// The same of its holding the player still ([`orbiters_core::vrchat_log::HeldStill`]).
+    held_still_changes: Option<u64>,
+    /// VRChat's log read for its menus alone, five times a second.
+    menu_log: menu_log::MenuLog,
+    /// Where VRChat's Quick Menu and its tiles are, and what is pressed on it.
+    ghost: ghost::Ghost,
     /// The place of the last of VRChat's moves of the player taken from its log ([`orbiters_core::vrchat_log::PlayerMove::n`]).
     moves_seen: Option<u64>,
     aligning: Option<Aligning>,
@@ -194,12 +205,13 @@ pub struct OrbitVr {
     block: Block,
     /// The grips taken from VRChat on the standalone menu, by the trigger's rules (batch 1202 round 4), and each grip as last read.
     grip_block: Block,
+    /// "Grab to drag" (batch 1235): where the person put the camera's tools, the hand that holds them, and each hand's grip while it is ours for that.
+    tools_drag: super::tools_drag::ToolsDrag,
+    tools_grip: [bool; 2],
     grip_was: [bool; 2],
     /// The standalone menu (batch 1202 round 3): asked by the wrist's N4N0 button, fixed in the play space ([`super::standalone`]).
     standalone: super::standalone::Standalone,
     standalone_ask: Option<super::standalone::Ask>,
-    /// The page the standalone menu opens on, when not All tools (the hand player's YouTube, batch 1216).
-    standalone_page: Option<orbiters_n4n0_core::menu::Target>,
     stuck: Stuck,
     lasers: Lasers,
     handles: HashMap<Zone, vr::OverlayHandle>,
@@ -236,6 +248,10 @@ pub struct OrbitVr {
     camera_reposition: super::camera_reposition::Reposition,
     camera_looker: Option<super::camera_reposition::Looker>,
     camera_lookers_retired: Vec<super::camera_reposition::Looker>,
+    /// An opening's quick reading of the eyes' pictures for VRChat's panel (`panel_spot`), those stopping, and what its readings said.
+    camera_spotter: Option<super::panel_spot::Spotter>,
+    camera_spotters_retired: Vec<super::panel_spot::Spotter>,
+    camera_spot_seen: super::panel_spot::Agreeing,
     camera_reposition_ease: Option<(Instant, Matrix34, Duration)>,
     /// The last reader's cost (milliseconds: reading, finding, solving; how many looks), said with the press's result.
     camera_reposition_cost: Option<([f32; 3], usize)>,
@@ -269,6 +285,9 @@ pub struct OrbitVr {
     /// The hand player was open, or one around followed, at the last turn (one more turn after puts their lasers and their
     /// trigger block away).
     hand_beams: bool,
+    /// What the play space has to say while no menu is up.
+    space_card: space_card::SpaceCard,
+    card_lasers_on: bool,
     /// A laser was drawn on one of them at the last turn (the next one without puts it away).
     hand_lasers_on: bool,
     camera_lab_stall: Option<[u32; 2]>,
@@ -418,6 +437,9 @@ impl Drop for OrbitVr {
         for watch in &mut self.camera_retired { watch.finish(); }
         if let Some(looker) = self.camera_looker.as_mut() { looker.finish(); }
         for looker in &mut self.camera_lookers_retired { looker.finish(); }
+        // Dropped, each is joined.
+        self.camera_spotter = None;
+        self.camera_spotters_retired.clear();
         self.hand_eyes.finish();
     }
 }
@@ -438,6 +460,9 @@ impl OrbitVr {
             double_tap: false,
             camera_said_off: None,
             main_menu_changes: None,
+            held_still_changes: None,
+            menu_log: Default::default(),
+            ghost: Default::default(),
             moves_seen: None,
             aligning: None,
             jelly: HashMap::new(),
@@ -456,10 +481,11 @@ impl OrbitVr {
             noted: Noted::default(),
             block: Block::default(),
             grip_block: Block::default(),
+            tools_drag: Default::default(),
+            tools_grip: [false; 2],
             grip_was: [false; 2],
             standalone: Default::default(),
             standalone_ask: None,
-            standalone_page: None,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
             handles: HashMap::new(),
@@ -490,6 +516,9 @@ impl OrbitVr {
             camera_reposition: Default::default(),
             camera_looker: None,
             camera_lookers_retired: Vec::new(),
+            camera_spotter: None,
+            camera_spotters_retired: Vec::new(),
+            camera_spot_seen: Default::default(),
             camera_reposition_ease: None,
             camera_reposition_cost: None,
             camera_looker_retry: (None, Duration::ZERO),
@@ -508,6 +537,8 @@ impl OrbitVr {
             hand_watch: hand_watch::HandWatch::new(),
             hand_eyes: hand_eyes::Eyes::new(),
             hand_beams: false,
+            space_card: Default::default(),
+            card_lasers_on: false,
             hand_lasers_on: false,
             camera_lab_stall: None,
             camera_history_said: None,
@@ -600,7 +631,6 @@ impl OrbitVr {
     /// D3D11 textures, and GPU sheet texture banks so idle VR RAM/VRAM drops near zero.
     fn maybe_evict_idle(&mut self, cx: &mut Cx<'_, '_>, now: Instant) {
         const IDLE_EVICT: Duration = Duration::from_secs(20);
-        const IDLE_EVICT_OPT: Duration = Duration::from_secs(2);
         // The look at VRChat's menus holds SteamVR's mirror of an eye (some 44 MB of graphics memory on a Quest Pro): started again by
         // the next look. Not while one is under way, whose end its thread's join would wait for.
         const SIGHT_KEPT: Duration = Duration::from_secs(20);
@@ -611,8 +641,7 @@ impl OrbitVr {
             return;
         }
         let since = *self.menus_closed_since.get_or_insert(now);
-        let idle_evict = if super::ground::optimized() { IDLE_EVICT_OPT } else { IDLE_EVICT };
-        if now.saturating_duration_since(since) < idle_evict {
+        if now.saturating_duration_since(since) < IDLE_EVICT {
             return;
         }
         self.idle_evicted = true;
@@ -627,7 +656,8 @@ impl OrbitVr {
         cx.presenter.trim();
     }
 
-    pub fn destroy(&self, overlay: &vr::Overlay) {
+    pub fn destroy(&mut self, overlay: &vr::Overlay) {
+        self.space_card.destroy(overlay);
         for handle in self.handles.values() {
             let _ = overlay.destroy(*handle);
         }
@@ -838,6 +868,26 @@ impl OrbitVr {
         turn
     }
 
+    pub(in crate::overlay) fn space_card_up(&self) -> bool {
+        self.space_card.active()
+    }
+
+    /// The play space's card, where no menu is in the way.
+    fn play_space_card(&mut self, cx: &mut Cx<'_, '_>, menus: bool) {
+        let clear = hand_screen::View::current(self.headset_worn, &self.buttons, menus, cx.dashboard).clear();
+        let key = self.key.clone();
+        let beams = self.space_card.turn(cx, &key, clear);
+        let any = beams.iter().any(Option::is_some);
+        if clear && (any || self.card_lasers_on) {
+            for (hand, beam) in beams.into_iter().enumerate() {
+                if beam.is_some() || !self.hand_lasers_on {
+                    self.lasers.update(cx.overlay, cx.presenter, hand, beam);
+                }
+            }
+        }
+        self.card_lasers_on = any && clear;
+    }
+
     // Run once per turn after resolving the menus. The session, including its
     // end notification, still advances behind a dialog or while unworn.
     fn hand_players(&mut self, cx: &mut Cx<'_, '_>, menus: bool) {
@@ -868,14 +918,6 @@ impl OrbitVr {
             }
             self.hand_lasers_on = any && !menus_up;
             self.hand_beams = self.hand.open() || self.hand_watch.active();
-        }
-        // YouTube on the hand player's controls (batch 1216, Enzo: "the youtube overlay page in world fixed mode (the one we open
-        // from the wrist trigger)"): the standalone menu, fixed in the play space, on N4N0's YouTube page.
-        if self.hand.take_youtube() {
-            super::super::vr_log::line("hand player: YouTube pressed, the standalone menu opens on N4N0's YouTube page"); // i18n: not shown (a log's line)
-            crate::mismatch::menu_event("menu request source hand player"); // i18n: not shown (diagnostics)
-            self.standalone_ask = Some(super::standalone::Ask::Open);
-            self.standalone_page = Some(orbiters_n4n0_core::menu::Target::YouTube);
         }
     }
 
@@ -940,6 +982,7 @@ impl OrbitVr {
         }
         if !self.headset_worn || !wanted || !cx.in_game || cx.dashboard {
             self.hand_players(&mut cx, self.last_shown);
+            self.play_space_card(&mut cx, self.last_shown);
             self.standalone.close();
             let suspended = wanted && cx.in_game && (!self.headset_worn || cx.dashboard);
             if !suspended { self.qm_check.stop(); }
@@ -947,7 +990,6 @@ impl OrbitVr {
                 self.buttons.down = held;
             }
             self.standalone_ask = None;
-            self.standalone_page = None;
             // Free at once, whatever is held.
             if self.last_shown || self.block.blocked() != [false; 2] || self.grip_block.blocked() != [false; 2] {
                 self.close(&mut cx);
@@ -997,15 +1039,37 @@ impl OrbitVr {
         }
         self.buttons.set_rule(rule.0, rule.1, rule.2);
         // VRChat's Main Menu, as its log says (a Quick Menu button, a double press, a binding of its own opened it): the Quick Menu is not what shows.
-        let said = &cx.snap.vrchat.world.main_menu;
+        // Read here five times a second, or from the app's own reading of the log, once a second, until that has caught up.
+        let quick = self.menu_log.read(cx.snap.vrchat.world.log_file.as_deref(), now);
+        let world = &cx.snap.vrchat.world;
+        let (said, held) = quick.as_ref().map_or((&world.main_menu, &world.held_still), |q| (&q.main_menu, &q.held_still));
+        let (said_after, held_after) = quick.as_ref().map_or((None, None), |q| (q.main_menu_after, q.held_still_after));
         if self.main_menu_changes != Some(said.changes) {
             let first = self.main_menu_changes.is_none();
             self.main_menu_changes = Some(said.changes);
-            let until = log_second_end(said.at, now);
+            let until = log_line_end(said.at, said_after, now);
             crate::mismatch::note("vrchat: Main Menu up (its log)", || format!("{} {}", said.up(), if first { "(as found)" } else { "" })); // i18n: not shown (a menu mismatch report's line)
             super::super::vr_log::line(&format!("buttons: VRChat's log says its Main Menu is {}, taken as {:?}", if said.up() { "up" } else { "closed" }, self.buttons.open())); // i18n: not shown (a log's line)
-            self.buttons.main_menu_said(said.up(), until);
+            // A named page gone with the player still held: it went to a page the log does not name (Avatars).
+            if said.up() || !self.buttons.held_for_menu() {
+                self.buttons.main_menu_said(said.up(), until);
+            }
         }
+        // Up on whatever page, it holds the player still (its camera flying does too, and is told apart).
+        if self.held_still_changes != Some(held.changes) {
+            let first = self.held_still_changes.is_none();
+            self.held_still_changes = Some(held.changes);
+            let menu = self.buttons.held_still_said(held.still, log_line_end(held.at, held_after, now), said.up());
+            crate::mismatch::note("vrchat: holds the player still (its log)", || format!("{}, its camera flying {}, for its Main Menu {menu} {}", held.still, held.flying, if first { "(as found)" } else { "" })); // i18n: not shown (a menu mismatch report's line)
+            super::super::vr_log::line(&format!("buttons: VRChat's log says the player is held still: {}, by its camera {}, for its Main Menu {menu}, taken as {:?}", held.still, held.flying, self.buttons.open())); // i18n: not shown (a log's line)
+        }
+        if said.up() && held.still {
+            self.buttons.held_still_by_word();
+        }
+        self.buttons.main_menu_still(said.up() || self.buttons.held_for_menu(), now);
+        let tells = quick.is_some() && held.changes > 0 && !held.still && !held.flying && !said.up();
+        self.buttons.log_silent(tells, now);
+        self.ghost.told(said.up() || self.buttons.held_for_menu(), tells, now);
         let free = self.aligning.is_none() && !cx.actions.sticks_taken()[walk];
         self.noted.menu_axes = menu_reads.apply(&mut self.buttons, free.then_some(walk), |down| {
             crate::mismatch::note_change("input: menu buttons [left, right]", &mut self.noted.down, down); // i18n: not shown (a menu mismatch report's line)
@@ -1120,12 +1184,14 @@ impl OrbitVr {
             }
         }
         self.camera_lookers_retired.retain(|looker| !looker.stopped());
+        self.camera_spotters_retired.retain(|spotter| !spotter.finished());
         // The picture is read only when the person turned that on; in the sandbox it is read anyway, as the ground truth the reckoning is
         // measured against (camera-truth.jsonl), and the reckoning still places the tools.
         let camera_sandbox = crate::steamvr_start::sandbox_test_app();
         if !camera_wanted || camera_just_opened || (settings.camera_pattern && self.camera_keeping) {
             self.camera_grab_window = Default::default();
             self.camera_measuring = Measuring::default();
+            self.retire_spotter();
             self.camera_stereo_sighting = None;
             // Lining up ends with the camera, and nothing of it is kept (Done keeps it).
             self.camera_drag = None;
@@ -1183,6 +1249,10 @@ impl OrbitVr {
             self.camera_resync_unlearnt_said = 0;
             // A sighting from before this opening says nothing of this panel (camera4/m2 compared against one 2 minutes old).
             self.camera_sighting = None;
+        }
+        // The lens flies apart from the panel (N4N0's flight for a 3D capture, VRChat's own Flying): its pose is no word of the panel (batch 1235).
+        if lens_flies(cx.snap) {
+            self.camera_resync.lens_away(Instant::now() + super::camera_reckon::LENS_LANDS);
         }
         if camera_read != self.camera_watch.is_some() {
             if let Some(watch) = self.camera_watch.take() {
@@ -1294,6 +1364,10 @@ impl OrbitVr {
                 if let Some(ask) = self.standalone_ask.take() {
                     let prior = self.standalone.is_open();
                     let opened = self.standalone.ask(ask, &head);
+                    // Closed over VRChat's Quick Menu, its page does not go on as that menu's (batch 1235).
+                    if prior && !self.standalone.is_open() {
+                        self.panels.close_sheet();
+                    }
                     crate::mismatch::menu_event(&format!("standalone menu {ask:?} prior {prior} opened {opened}")); // i18n: not shown (diagnostics)
                     super::super::vr_log::line(&format!("standalone menu: {ask:?} -> {}", if opened { "opened" } else if self.standalone.is_open() { "kept" } else { "closed" })); // i18n: not shown (a log's line)
                 }
@@ -1310,6 +1384,7 @@ impl OrbitVr {
         // where that picture never shows the wheel, the ring never came). A look able to see the wheel takes it away when it goes.
         let menu = menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
         self.hand_players(&mut cx, menu.is_some() || self.last_shown);
+        self.play_space_card(&mut cx, menu.is_some() || self.last_shown);
         // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
         // the camera's tools join the Quick Menu's parts, each on its own plane. The wheel still shows alone, as VRChat closes it for its camera.
         let camera_too = menu == Some(Around::QuickMenu) && camera_plane.is_some() && self.camera_said_off.is_none();
@@ -1426,6 +1501,10 @@ impl OrbitVr {
         // that avatar. Never offered by itself (owner, 2026-12-19: normal use asks for no calibration).
         if self.panels.take_line_up_done() {
             self.camera_drag = None;
+            // Lined up anew: the tools are on it, no longer where they were dragged.
+            if self.tools_drag.forget(orbiters_core::settings::CameraToolsOn::Camera) {
+                self.save_tools();
+            }
             use super::panels::LineUpResult;
             let avatar = self.camera_measuring.avatar.as_deref();
             // Kept at the avatar's size, and where VRChat's poses put the copy is learnt anew with it (batch 1227 D round 2).
@@ -1493,6 +1572,20 @@ impl OrbitVr {
         if !self.camera_lining {
             self.camera_drag = None;
         }
+        // "Grab to drag" (batch 1235): the tools' plane is where they would stand, moved as the person dragged them; in a hand now, with it.
+        self.tools_drag.asleep = self.camera_lining;
+        let drag_on = if hand_plane.is_some() { tools_on } else { orbiters_core::settings::CameraToolsOn::Camera };
+        let hands_at = devices.map(|d| d.map(|d| poses[d as usize].device_to_absolute));
+        if let Some(base) = hand_plane.or(self.camera_plane_now) {
+            self.tools_drag.follow(drag_on, &base.frame, hands_at);
+        }
+        self.panels.camera_dragging_state(self.tools_drag.grabbed().is_some());
+        let hand_plane = hand_plane.map(|p| Plane { frame: self.tools_drag.placed(drag_on, &p.frame), unit: p.unit });
+        // VRChat's picture as best known (what lies on it, and its own buttons), and the plane of the tools over it.
+        let picture_plane = self.camera_plane_now.map(|p| Plane { frame: self.tools_drag.picture(&p.frame), unit: p.unit });
+        let tools_plane = if hand_plane.is_some() { picture_plane } else { self.camera_plane_now.map(|p| Plane { frame: self.tools_drag.placed(drag_on, &p.frame), unit: p.unit }) };
+        let believed_plane = self.camera_plane_now;
+        let camera_for = move |zone: Zone| camera_plane_for(zone, believed_plane, picture_plane, tools_plane);
         if camera_on {
             camera_column_out(&mut places, self.camera_clearance, self.camera_side == camera_track::Side::Right, hand_plane.is_some());
             // While Reposition shows our markers (rigid on the camera's plane, `camera_placing`), they and what says so only: the round
@@ -1508,9 +1601,9 @@ impl OrbitVr {
         }
         // Beside VRChat's Quick Menu, none of the camera's parts lies over it or our side tiles (batch 1206): a part that would steps away until the
         // camera or the menu moves off.
-        if let (true, Some(camera), Some(menu_plane)) = (camera_too, self.camera_plane_now, self.plane) {
+        if let (true, Some(menu_plane)) = (camera_too, self.plane) {
             // Above a hand, the hand's layout stays whole (batch 1213): the hand is moved off the menu, not its buttons one by one.
-            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !over_the_quick_menu(&camera_part_quad_rolled(p, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), &menu_plane));
+            places.retain(|p| !Zone::CAMERA.contains(&p.zone) || (hand_plane.is_some() && on_the_hand(p.zone)) || !camera_for(p.zone).is_some_and(|camera| over_the_quick_menu(&camera_part_quad_rolled(p, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), &menu_plane)));
         }
         // Explicit standalone request (watch or menu shortcut) leaves hidden mode before layout.
         if standalone && !self.standalone.homed {
@@ -1524,10 +1617,7 @@ impl OrbitVr {
         self.panels.set_open(menu, places, cx.snap);
         // The standalone menu opens on All tools, and its page closed closes it (its close, Back from All tools).
         if standalone {
-            if let Some(target) = self.standalone_page.take() {
-                self.panels.open_page(target, cx.snap);
-                self.standalone.homed = true;
-            } else if !self.standalone.homed {
+            if !self.standalone.homed {
                 self.panels.open_all_tools(cx.snap);
                 self.standalone.homed = true;
             } else if !self.panels.sheet_open() {
@@ -1581,7 +1671,7 @@ impl OrbitVr {
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // The camera's parts lie in the fitted panel's own plane, with no depth (camera-core); the page a code opened stood up on its top
                 // edge; the cluster above a hand on that hand's plane (batch 1206).
-                if let Some(camera) = camera_now.filter(|_| Zone::CAMERA.contains(&p.zone)) {
+                if let Some(camera) = camera_for(p.zone).filter(|_| Zone::CAMERA.contains(&p.zone)) {
                     return (camera_part_quad_rolled(&p.placed, &camera, camera_roll, hand_plane.as_ref(), &head, eye_positions), p.placed);
                 }
                 let on = if sheet { self.takeover_plane.unwrap_or(plane) } else { plane };
@@ -1612,7 +1702,7 @@ impl OrbitVr {
         // D1 (batch 1227): the camera's tools are rigid on VRChat's panel while it is held or being measured, whatever Motion says: a
         // spring lags each tile by its own lever as the wrist turns, which the eye cannot tell from a calibration error. They spring again
         // once it lies.
-        let camera_springy = springy && !(self.camera_reckon.held_hand().is_some() || self.camera_reposition.is_measuring() || self.camera_keeping);
+        let camera_springy = springy && self.tools_drag.grabbed().is_none() && !(self.camera_reckon.held_hand().is_some() || self.camera_reposition.is_measuring() || self.camera_keeping);
         let seconds = now.duration_since(self.born).as_secs_f32();
         let mut ahead = [Pose::default(); MAX_DEVICES];
         cx.steamvr.predicted_poses(Universe::Standing, cx.prediction + 2.0 * cx.frame, &mut ahead);
@@ -1631,7 +1721,9 @@ impl OrbitVr {
         let camera_flights = &mut self.camera_flights;
         let camera_aimed = self.camera_aimed;
         // Over VRChat's panel (not above a hand, where the parts are laid on the hand's plane): kept clear of it ([`above_the_panel`]).
-        let over_panel = tools_on.hand().is_none();
+        // Nor where the person dragged them aside of it: there they are where they were put.
+        let aside = self.tools_drag.aside(drag_on);
+        let over_panel = tools_on.hand().is_none() && !aside;
         let camera_unit = camera_now.map_or(super::camera_reckon::PANEL_WIDTH_M / camera_track::PANEL_SIZE[0], |c| c.unit);
         let aligning = self.aligning.is_some();
         let from_wheel = self.takeover_plane.is_some();
@@ -1642,7 +1734,7 @@ impl OrbitVr {
             .zip(&lies)
             .map(|((p, (quad, _)), (lies, back))| {
                 if camera_now.is_some() && Zone::CAMERA.contains(&p.zone) {
-                    return camera_placing(p.zone, &p.placed, quad, camera_springy, camera_unit, camera_jelly, camera_flights, seconds, dt, camera_aimed, over_panel, camera_now.as_ref().zip(eye_positions));
+                    return camera_placing(p.zone, &p.placed, quad, camera_springy, camera_unit, camera_jelly, camera_flights, seconds, dt, camera_aimed, over_panel, picture_plane.as_ref().zip(eye_positions));
                 }
                 let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
                 // A sheet from the wheel stays in the room. What is being laid on VRChat's menu goes with the other hand.
@@ -1676,7 +1768,7 @@ impl OrbitVr {
                 let (mut frozen, mut pose) = (*q, *place);
                 submitted_on_edge(&mut frozen, &mut pose, self.sent.0.get(&placed.zone));
                 if let Placing::At(at) = pose {
-                    if placed.zone == Zone::CameraAct || camera_now.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).beyond(&at)) {
+                    if placed.zone == Zone::CameraAct || aside || picture_plane.as_ref().zip(eye_positions).is_none_or(|(pic, eyes)| PicturePath::new(pic, eyes, &frozen).beyond(&at)) {
                         (*q, *place) = (frozen, pose);
                     }
                 }
@@ -1691,7 +1783,12 @@ impl OrbitVr {
         // The held camera's tools ride the holding controller (batch 1227 B): every part on VRChat's panel, not the cluster laid above a hand.
         let carrier = self.camera_carrier.filter(|_| camera_now.is_some());
         let on_hand_plane = hand_plane.is_some();
-        self.sent.carry(|zone| carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))));
+        // Dragged, they ride the hand that drags them: SteamVR moves them with it at every one of its frames.
+        let dragged_by = self.tools_drag.grabbed().and_then(|(h, _)| devices[h]).map(|d| (d, poses[d as usize].device_to_absolute));
+        self.sent.carry(|zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
+            Some(by) => Some(by),
+            None => carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))),
+        });
         if camera_now.is_none() { self.camera_flights.clear(); }
         if hand_now.is_none() {
             self.smooth = None;
@@ -1708,12 +1805,13 @@ impl OrbitVr {
         let where_seen: Vec<_> = quads.iter().zip(self.panels.all()).zip(&placing).map(|((q, p), place)| {
             let available = p.shown && has_overlay(&self.handles, p.zone) && !self.camera_flights.contains_key(&p.zone);
             let seen = if Zone::CAMERA.contains(&p.zone) {
-                camera_input_quad(cx.overlay, q.0, place, self.sent.0.get_mut(&p.zone), available)
+                let seen = camera_input_quad(cx.overlay, q.0, place, self.sent.0.get_mut(&p.zone), available);
+                if p.zone.in_camera_cluster() && self.camera_aimed.lifted == Some(p.zone) { unraised(seen, &q.0) } else { seen }
             } else { seen_at(q.0, place, available && self.sent.accepts_input(p.zone)) };
             (seen, q.1)
         }).collect();
         // VRChat's camera panel, while our tools stand around it: a laser by its X is VRChat's alone (`camera_reckon::by_the_close`).
-        let camera_panel = self.camera_plane_now;
+        let camera_panel = picture_plane;
         let viewer = poses[0].pose_is_valid.then(|| space::position(&poses[0].device_to_absolute));
         let mut by_the_x = [false; 2];
         let sheet_unshown = self.sheet_unshown;
@@ -1877,9 +1975,22 @@ impl OrbitVr {
         // with the grip already taken takes it.
         let grips = if cx.input_read { cx.actions.orbit_grips(cx.steamvr, self.grip_block.blocked()) } else { self.grip_was };
         let grip_taken_before = self.grip_block.blocked();
-        let grip_hands: [HandNow; 2] = std::array::from_fn(|i| HandNow { on_panel: standalone && (hits[i].is_some() || self.standalone.held() == Some(i)), trigger: grips[i] });
-        let grip_taken = self.grip_block.step(grip_hands, standalone);
+        // The camera's "Grab to drag" takes the grip by the same rules.
+        let on_drag: [bool; 2] = std::array::from_fn(|i| self.cluster_held[i].is_some_and(|(_, action)| action == super::Action::CameraDrag) || self.tools_drag.grabbed() == Some((i, true)));
+        let grip_hands: [HandNow; 2] = std::array::from_fn(|i| HandNow { on_panel: on_drag[i] || standalone && (hits[i].is_some() || self.standalone.held() == Some(i)), trigger: grips[i] });
+        let grip_taken = self.grip_block.step(grip_hands, standalone || camera_now.is_some());
         cx.actions.set_grip_block(grip_taken);
+        self.tools_grip = std::array::from_fn(|i| grip_taken[i] && on_drag[i]);
+        let tools_at = hand_plane.or(tools_plane).map(|p| p.frame);
+        if let Some((h, by_grip)) = self.tools_drag.grabbed() {
+            if !(if by_grip { grips[h] } else { triggers[h] }) {
+                self.let_go_of_the_tools();
+            }
+        } else if let Some(h) = (0..2).find(|&i| grips[i] && !self.grip_was[i] && grip_taken_before[i] && on_drag[i]) {
+            if let (Some(pose), Some(tools)) = (hands_at[h], tools_at) {
+                self.tools_drag.begin(drag_on, h, true, &pose, &tools);
+            }
+        }
         if standalone {
             let took: [bool; 2] = std::array::from_fn(|i| grips[i] && !self.grip_was[i] && grip_taken_before[i] && hits[i].is_some());
             let held_hands: [Option<Matrix34>; 2] = std::array::from_fn(|i| devices[i].map(|d| poses[d as usize].device_to_absolute));
@@ -1985,6 +2096,11 @@ impl OrbitVr {
                 let pressed = self.panels.press(cx.snap);
                 turn.clicked |= pressed.clicked;
                 note_press(&mut self.panel_press, h, zone);
+                if action == Some(super::Action::CameraDrag) && pressed.clicked && self.tools_drag.grabbed().is_none() {
+                    if let (Some(pose), Some(tools)) = (hands_at[h], tools_at) {
+                        self.tools_drag.begin(drag_on, h, false, &pose, &tools);
+                    }
+                }
                 if let Some(zone) = zone.filter(|zone| Zone::CAMERA.contains(zone)) {
                     super::super::vr_log::line(&format!("camera tools: press {zone:?} {action:?} by the {} hand, {} (ms {})", if h == 0 { "left" } else { "right" }, if pressed.clicked { "taken" } else { "nothing under it" }, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()))); // i18n: not shown (a log's line)
                 }
@@ -2191,13 +2307,26 @@ impl OrbitVr {
             if matches!(open, Open::QuickMenu(_)) && self.qm_clicks.step(self.block.blocked(), triggers, pointing) {
                 super::super::vr_log::line("quick menu: VRChat got a click: looking whether its Quick Menu is still there"); // i18n: not shown (a log's line)
                 self.qm_check.clicked(now);
+                self.buttons.vrchat_got_a_click(now);
                 // Someone is at VRChat's menu: not a menu forgotten (IDLE_OPEN).
                 self.pointing_since = now;
             }
             // Where it landed, whatever is taken as open: on the Quick Menu's panel, it may be its Respawn.
-            if self.menu_clicks.step(self.block.blocked(), triggers, pointing) && click_on_quick_menu(cx, hand, &self.tune) {
-                super::super::vr_log::line(&format!("quick menu: VRChat got a click on its Quick Menu's panel (hand {hand}), taken as {open:?}")); // i18n: not shown (a log's line)
-                self.buttons.quick_menu_activated(now, hand);
+            self.ghost.triggers(triggers, |h| (h != hand).then(|| vrchat_laser_on_menu(cx, hand)).flatten());
+            if self.menu_clicks.step(self.block.blocked(), triggers, pointing) {
+                if click_on_quick_menu(cx, hand, &self.tune) {
+                    super::super::vr_log::line(&format!("quick menu: VRChat got a click on its Quick Menu's panel (hand {hand}), taken as {open:?}")); // i18n: not shown (a log's line)
+                    self.buttons.quick_menu_activated(now, hand);
+                }
+                if let Some(press) = self.ghost.pressed(1 - hand, vrchat_laser_on_menu(cx, hand)).filter(|_| matches!(open, Open::QuickMenu(_))) {
+                    let [x, y] = press.at;
+                    let decides = self.ghost.decides(1 - hand, press, now);
+                    super::super::vr_log::line(&format!("quick menu: VRChat's laser pressed {} at {x:.0}, {y:.0} (hand {hand}), its Main Menu {:.0} %, decides {decides}", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a log's line)
+                    crate::mismatch::note("decide: VRChat's laser pressed", || format!("{} at {x:.0}, {y:.0}, its Main Menu {:.0} %", press.tile.unwrap_or("no tile"), press.main_menu * 100.0)); // i18n: not shown (a menu mismatch report's line)
+                    if decides {
+                        self.buttons.main_menu_pressed();
+                    }
+                }
             }
         }
         let look = self.qm_sight.as_mut().and_then(|s| s.take());
@@ -2483,6 +2612,14 @@ impl OrbitVr {
     }
 
     /// Everything down and the trigger free, at once.
+    /// "Grab to drag" ends: the tools stay where they are, for the avatar worn.
+    fn let_go_of_the_tools(&mut self) {
+        if let Some((m, rad)) = self.tools_drag.end() {
+            super::super::vr_log::line(&format!("camera tools: dragged by hand, now {:.0} mm and {:.0}° from where they would stand", m * 1000.0, rad.to_degrees())); // i18n: not shown (diagnostics)
+            self.save_tools();
+        }
+    }
+
     fn close(&mut self, cx: &mut Cx<'_, '_>) {
         #[cfg(windows)]
         self.panels.video_visibility(cx.snap, true, false);
@@ -2493,6 +2630,8 @@ impl OrbitVr {
         }
         self.camera_squeezes = Default::default();
         self.release_closed_triggers(cx);
+        self.let_go_of_the_tools();
+        self.tools_grip = [false; 2];
         self.grip_block.release();
         cx.actions.set_grip_block([false; 2]);
         self.grip_was = [false; 2];

@@ -1571,7 +1571,7 @@ impl super::Controller {
             let open = ctl.calls_still_open_to(&whose);
             let signed_in = ctl.account_api().is_some();
             let (mic, direct) = ctl.with_settings(|s| (s.n4n0.mic_device.clone(), s.n4n0.direct_calls));
-            let mic = (!mic.is_empty()).then_some(mic);
+            let mic = ctl.voice_microphone(&mic);
             let mut rt = ctl.calls.locked();
             rt.direct = direct;
             let acts = rt.dial_with_relays(number, relays, open, signed_in, mic);
@@ -1586,7 +1586,7 @@ impl super::Controller {
             return;
         }
         let (mic, direct) = self.with_settings(|s| (s.n4n0.mic_device.clone(), s.n4n0.direct_calls));
-        let mic = (!mic.is_empty()).then_some(mic);
+        let mic = self.voice_microphone(&mic);
         let mut rt = self.calls.locked();
         if !rt.call.as_ref().is_some_and(|c| c.number == number && c.ringing_in()) {
             return;

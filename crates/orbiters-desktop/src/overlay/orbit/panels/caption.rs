@@ -36,13 +36,14 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
     let (a, b): (String, String) = match action {
         // Said above.
         Action::Settings => return None,
-        Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) => return None,
+        Action::PictureTimerSet(_) | Action::PictureLengthSet(_) | Action::CameraMore | Action::CameraToolsOn(_) | Action::CameraDrag => return None,
         Action::ShareTo(_) => (tr(share_sheet::SHARE_TO).into(), tr(share_sheet::SHARE_TO_WHY).into()),
         Action::SharePublic(_) => (tr(share_sheet::SHARE_PUBLICLY).into(), tr(share_sheet::SHARE_PUBLICLY_WHY).into()),
         Action::ShareWaitCancel(..) => (tr(share_sheet::CANCEL).into(), tr("It waits for its 3D view: press to call it off, nothing is sent.").into()),
         // Its question says it already.
         Action::ShareHere(_) | Action::ShareHereYes(_) | Action::ShareHereClose(_) => return share_here::caption(action, facts.share_here.as_ref()),
         Action::ShareSee(_) => (tr(share_sheet::SEE).into(), tr(share_sheet::SEE_WHY).into()),
+        Action::ShareMake(_, make) => (tr(share_sheet::make_words(make)).into(), tr(share_sheet::make_why(make)).into()),
         Action::ShareConfirm(_) | Action::ShareCancelConfirm | Action::ShareDismiss(_) | Action::ShareHereNo | Action::ChooserPerson(_) | Action::ChooserPage(_) | Action::ChooserSend(_) | Action::ChooserClose | Action::ChooserRetry => return None,
         Action::Peek => (tr("Hide Orbiters").into(), tr("Reach VRChat's own menus. Nothing here closes.").into()),
         Action::Worlds => (tr("Worlds in 3D").into(), tr("Search any world. See the ones captured in 3D.").into()),
@@ -216,9 +217,13 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             TalkNow::Listening(_) if facts.talk_auto => (tr("Listening").into(), tr("It stops by itself when you do.").into()),
             TalkNow::Listening(_) => (tr("Listening").into(), tr("Press when you are done.").into()),
             TalkNow::Waiting => (tr("Listening for you").into(), tr("Just talk. Press to talk with the button instead.").into()),
+            TalkNow::GettingReady(why) => (tr("Getting ready").into(), tr(why).into()),
+            TalkNow::Silent => (tr("N4N0 hears nothing").into(), tr!("From {microphone}. Speak, or choose another.", microphone = facts.talk_mic)),
+            TalkNow::Unheard => (tr("Nothing was heard").into(), tr("Press to talk again, or choose another microphone.").into()),
             TalkNow::SignIn => (tr("Sign in to Orbiters").into(), tr("Your browser opens on your computer.").into()),
             TalkNow::Failed => (tr("Try again").into(), tr("The microphone stopped: press to listen again.").into()),
             TalkNow::AssistantOff => (tr("Turn the assistant on").into(), tr("N4N0 listens and answers again.").into()),
+            TalkNow::Loading => (tr("Heard you").into(), tr("Its speech recognition is loading: your words are kept.").into()),
             _ => (tr("Talk to N4N0").into(), tr("Press, speak, and press again.").into()),
         },
         Action::NewConversation => (tr("New conversation").into(), tr("N4N0 starts over.").into()),
@@ -248,6 +253,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 TileAct::Small => tr("Shows it small before you: grip it to take it, its hand's stick zooms."),
                 TileAct::Share => tr("Choose friends who see this 3D picture."),
                 TileAct::Hide => tr("The 3D picture showing goes."),
+                TileAct::Make(make) => return Some((format!("{} · {}", tr(share_sheet::make_words(make)), title), tr(share_sheet::make_why(make)).into())),
             };
             (format!("{} · {}", tile_act_words(act), title), says.into())
         }
@@ -259,7 +265,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 RecentKind::Capture if facts.desktop => tr("Press to see it in 3D, here on the sheet."),
                 RecentKind::Capture => tr("Press to see it in 3D around you."),
                 RecentKind::NoView if facts.desktop && making(facts, n).is_some() => tr("Its 3D is being made. Press to see how far it is."),
-                RecentKind::NoView => tr("It has no 3D yet. The Orbiters window can make it."),
+                RecentKind::NoView if facts.desktop => tr("It has no 3D yet. The Orbiters window can make it."),
+                RecentKind::NoView if making(facts, n).is_some() => tr("Its 3D is being made. The buttons on it change when, or stop it."),
+                RecentKind::NoView => tr("It has no 3D yet. The buttons on it make it."),
                 RecentKind::Picture => tr("Press to see it large."),
                 RecentKind::Video => tr("Press to play it here."),
             };
@@ -343,6 +351,16 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         ),
         Action::RecordView if facts.desktop => (tr("Record 1st person video").into(), tr("What you see in VRChat, as a video. Press again to stop.").into()),
         Action::RecordView => (tr("Record 1st person video").into(), tr("What you see in the headset, as a video. Press again to stop.").into()),
+        Action::Problem
+        | Action::ProblemWhat(_)
+        | Action::ProblemField
+        | Action::ProblemMic
+        | Action::ProblemPicture
+        | Action::ProblemSend
+        | Action::ProblemAgain
+        | Action::ProblemType(_)
+        | Action::ProblemBackspace
+        | Action::ProblemKeysAway => return problem_sheet::caption(action, facts),
         Action::FreeSpace
         | Action::FreeSpaceTab(_)
         | Action::FreeSpaceSelectAll
@@ -364,7 +382,16 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::ShareOpened => (tr("Share").into(), tr("Choose friends who see this 3D picture.").into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
         Action::Back => (tr("Back").into(), tr("To the last screen.").into()),
-        Action::MicDefault(_) => (tr("Your microphones").into(), tr("Press one to make it Windows' default.").into()),
+        Action::MicFor(_) => (tr("Your microphones").into(), tr("What the one you press is for.").into()),
+        Action::MicPick(_) => (tr("Your microphones").into(), match facts.mic_use {
+            MicUse::N4n0 => tr("Press the one N4N0 listens to.").into(),
+            MicUse::Recordings => tr("Press the one your recordings use.").into(),
+            MicUse::Windows => tr("Press one to make it Windows' default.").into(),
+        }),
+        Action::TalkMic => match &facts.talk_hears {
+            Some((_, name)) => (tr!("Use {microphone}", microphone = name), tr("Sound comes in there. N4N0 listens to it from now on.").into()),
+            None => (tr("Choose a microphone").into(), tr("Every one, and how much each hears.").into()),
+        },
         Action::PlayingLink(Target::DropPlaying) if facts.can_drop_playing => (tr("Drop link").into(), DropWhy::Can.says().into()),
         // Not known yet: as it is, saying what it waits for (batch 1129 D).
         Action::PlayingLink(Target::DropPlaying) if facts.drop_why == DropWhy::NoAvatarYet => (tr("Drop link").into(), DropWhy::NoAvatarYet.says().into()),

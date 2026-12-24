@@ -30,6 +30,8 @@ pub const LEFT_HAND: &str = mark("Left hand");
 pub const RIGHT_HAND: &str = mark("Right hand");
 pub const REPOSITION: &str = mark("Reposition");
 pub const CENTER: &str = mark("Center");
+/// All the tools moved by hand (batch 1235): under its round button where it takes Reposition's place, and in its caption.
+pub const GRAB_TO_DRAG: &str = mark("Grab to drag");
 /// The demo avatar's round button (batch 1209): its name under it; pointed, "Wear the demo avatar".
 pub const DEMO_AVATAR: &str = mark("Demo avatar");
 /// Reposition, greyed until the avatar's pattern lands ([`super::super::camera_reposition::MEASURES`]): why, in one line.
@@ -63,6 +65,10 @@ pub enum Orb {
     Framing,
     Hand(usize),
     Reposition,
+    /// "Grab to drag": in Reposition's place with its name where the avatar has no N4N0 (`true`), else a small one, its icon alone.
+    Drag(bool),
+    /// The avatar needs a newer N4N0, small and its icon alone (pointed, the caption says what to do), where "Grab to drag" has Reposition's place.
+    Update,
     /// The way back from above a hand to over the camera, in Reposition's place.
     Center,
     /// Beside the locked 3D pictures while the avatar has no capture kit (batch 1209): the demo avatar, and N4N0 added to one's own.
@@ -392,7 +398,10 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
         Zone::CameraFraming => one(Action::CameraFraming, Orb::Framing),
         Zone::CameraLeftHand => one(Action::CameraToolsOn(CameraToolsOn::LeftHand), Orb::Hand(0)),
         Zone::CameraRightHand => one(Action::CameraToolsOn(CameraToolsOn::RightHand), Orb::Hand(1)),
+        Zone::CameraReposition if facts.camera.tools_on == CameraToolsOn::Camera && drag_in_the_middle(facts) => one(Action::CameraDrag, Orb::Drag(true)),
         Zone::CameraReposition if facts.camera.tools_on == CameraToolsOn::Camera => one(Action::CameraReposition, Orb::Reposition),
+        Zone::CameraDrag if facts.camera.tools_on == CameraToolsOn::Camera && drag_in_the_middle(facts) => one(Action::CameraReposition, Orb::Update),
+        Zone::CameraDrag => one(Action::CameraDrag, Orb::Drag(false)),
         Zone::CameraReposition => one(Action::CameraToolsOn(CameraToolsOn::Camera), Orb::Center),
         Zone::CameraKitDemo => one(super::kit_demo_action(facts), Orb::Kit(super::Kit::Demo)),
         Zone::CameraKitAdd => one(Action::AddKit, Orb::Kit(super::Kit::Add)),
@@ -423,6 +432,12 @@ pub fn items(zone: Zone, w: f32, h: f32, facts: &Facts) -> Option<Vec<Item>> {
     }
 }
 
+/// The owner (batch 1235): where Reposition cannot work (no N4N0 on the avatar, or the eye's picture not readable), its place is "Grab to drag".
+fn drag_in_the_middle(facts: &Facts) -> bool {
+    use super::super::camera_reposition::{Missed, Shown};
+    matches!(facts.camera.reposition, None | Some(Shown::NoMarks | Shown::Missed(Missed::NoMarks)))
+}
+
 /// Whether a part of the cluster has something to do now, in a headset: it steps away while a code's page or the friends' chooser stands over
 /// the camera where it is, the arcs while a count or a flight is under way (the large count takes their place), the length where the avatar has
 /// no capture kit, and the button of the hand it floats above (Center is in its place). `None`: not the cluster's, or the desktop.
@@ -440,7 +455,10 @@ pub fn needed(zone: Zone, facts: &Facts) -> Option<bool> {
     Some(match zone {
         Zone::CameraTimer => !count_shown(facts),
         Zone::CameraLength => !count_shown(facts) && !facts.no_kit,
-        Zone::CameraReposition => camera.tools_on != CameraToolsOn::Camera || camera.reposition.is_some(),
+        // "Grab to drag" or Center where Reposition is not offered.
+        Zone::CameraReposition => true,
+        // Where "Grab to drag" is in the middle, this is "Update": only where an update of the avatar would bring Reposition.
+        Zone::CameraDrag => camera.tools_on != CameraToolsOn::Camera || !drag_in_the_middle(facts) || camera.reposition.is_some(),
         Zone::CameraLeftHand => camera.tools_on != CameraToolsOn::LeftHand,
         Zone::CameraRightHand => camera.tools_on != CameraToolsOn::RightHand,
         Zone::CameraVideo | Zone::CameraFirstPerson => camera.can_record(),
@@ -468,6 +486,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::CameraToolsOn(CameraToolsOn::LeftHand) => (tr(LEFT_HAND).into(), tr("These tools float above your left hand.").into()),
         Action::CameraToolsOn(CameraToolsOn::RightHand) => (tr(RIGHT_HAND).into(), tr("These tools float above your right hand.").into()),
         Action::CameraToolsOn(CameraToolsOn::Camera) => (tr(CENTER).into(), tr("These tools go back over VRChat's camera.").into()),
+        Action::CameraDrag => (tr(GRAB_TO_DRAG).into(), tr("Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.").into()),
         _ => return None,
     })
 }
@@ -488,9 +507,14 @@ pub fn orb_circle(rect: Rect) -> (Pos2, f32) {
     (pos2(rect.center().x, rect.top() + d / 2.0), d / 2.0)
 }
 
-/// A round button's circle by what it is: the Links button has no name under it, its circle is its whole part.
+/// The small ones with no name under them (pointed, the caption names them): their circle is their whole part.
+fn icon_alone(orb: Orb) -> bool {
+    matches!(orb, Orb::Links | Orb::Close | Orb::Drag(false) | Orb::Update)
+}
+
+/// A round button's circle by what it is.
 fn circle_of(rect: Rect, orb: Orb) -> (Pos2, f32) {
-    if matches!(orb, Orb::Links | Orb::Close) {
+    if icon_alone(orb) {
         return (rect.center(), rect.width().min(rect.height()) / 2.0);
     }
     let (c, r) = orb_circle(rect);
@@ -587,7 +611,7 @@ fn reposition_face(shown: super::super::camera_reposition::Shown) -> RepositionF
 
 fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pressed: bool) {
     let (c, radius) = circle_of(rect, orb);
-    let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Center | Orb::Close);
+    let small = matches!(orb, Orb::Hand(_) | Orb::Reposition | Orb::Drag(_) | Orb::Update | Orb::Center | Orb::Close);
     // What it is, what it says, and its state: lit while what it started runs, greyed where it cannot work, dimmed while another capture runs.
     let mut ring: Option<Color32> = None;
     let mut off = false;
@@ -688,6 +712,13 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
             (busy, ring) = (face.busy, face.ring);
             (Color32::WHITE, face.icon, face.words)
         }
+        Orb::Drag(_) => {
+            if facts.camera.dragging {
+                ring = Some(look::accent());
+            }
+            (Color32::WHITE, if facts.camera.dragging { icons::HAND_GRABBING } else { icons::ARROWS_OUT_CARDINAL }, tr(GRAB_TO_DRAG).into())
+        }
+        Orb::Update => (Color32::WHITE, icons::CLOUD_ARROW_UP, String::new()),
         Orb::Center => (Color32::WHITE, icons::CROSSHAIR_SIMPLE, tr(CENTER).into()),
         Orb::Close => (Color32::WHITE, icons::X, String::new()),
         Orb::Kit(super::Kit::Demo) => {
@@ -747,7 +778,7 @@ fn draw_orb(p: &Painter, rect: Rect, orb: Orb, facts: &Facts, hovered: bool, pre
         widgets::icon(p, at, icons::LOCK_SIMPLE, 11.0, look::muted());
     }
     // Its name under it: the same gap under every button, the same size for every name; a disabled one's muted, whole (it says what it is).
-    if matches!(orb, Orb::Links | Orb::Close) {
+    if icon_alone(orb) {
         return;
     }
     name(p, c.x, c.y + radius + LABEL_GAP, &label, rect.width() - 2.0, if off { look::muted() } else if dim { theme::alpha(look::label(), 0.45) } else { look::label() });

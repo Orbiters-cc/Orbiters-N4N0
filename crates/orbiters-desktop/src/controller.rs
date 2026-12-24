@@ -335,6 +335,7 @@ fn reconstruction_overall_progress(job: &ReconstructionJob) -> f32 {
 
 mod capture_ctl;
 mod osc_ctl;
+mod make_when;
 mod reconstruct_ctl;
 mod settings_ctl;
 mod watchers;
@@ -397,6 +398,7 @@ mod obelisk_cli;
 mod identity;
 mod incident;
 mod picture;
+pub mod kept_projects;
 mod language;
 mod maps;
 pub mod member;
@@ -703,6 +705,8 @@ impl Controller {
             }
         });
         spawn_watchers(self.clone());
+        #[cfg(windows)]
+        self.follow_microphones();
         shares::spawn_presence(self.clone());
         explorer::spawn(self.clone());
         shared_inbox::spawn(self.clone());
@@ -731,6 +735,7 @@ impl Controller {
         self.start_release_notes();
         self.start_cache_sweep();
         self.start_updates();
+        self.start_kept_projects();
         self.start_vrchat_service();
     }
 

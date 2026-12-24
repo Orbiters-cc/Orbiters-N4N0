@@ -10,13 +10,17 @@
 //! Each call opens COM on its thread (multithreaded) and blocks briefly (a few milliseconds; [`play_test`] about two
 //! seconds): call them from a worker thread, never the interface's.
 //!
+//! The microphones are kept listed for the whole app ([`inputs`]) by one thread that Windows wakes when a device comes, goes
+//! or becomes the default: a page has them at once, whatever a driver takes to answer.
+//!
 //! On macOS the devices are Core Audio's (`orbiters_sound::coreaudio`), for the microphone pickers and the tests of a
 //! device. Nothing sets a default there: setting them is for SteamVR, which does not run on a Mac.
 
 use orbiters_core::locks::*;
 pub use orbiters_core::settings::AudioEndpoint;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Which way the sound goes.
@@ -48,7 +52,7 @@ pub fn list(flow: Flow) -> Result<Vec<AudioEndpoint>, String> {
 }
 
 /// Devices [`list`] gives instead of this computer's (screenshots).
-static STAND_IN: std::sync::OnceLock<(Vec<AudioEndpoint>, Vec<AudioEndpoint>)> = std::sync::OnceLock::new();
+static STAND_IN: OnceLock<(Vec<AudioEndpoint>, Vec<AudioEndpoint>)> = std::sync::OnceLock::new();
 
 pub fn stand_in(outputs: Vec<AudioEndpoint>, inputs: Vec<AudioEndpoint>) {
     let _ = STAND_IN.set((outputs, inputs));
@@ -64,11 +68,108 @@ pub fn set_default(id: &str, role: Role) -> Result<(), String> {
     imp::set_default(id, role).map_err(|e| e.to_string())
 }
 
+/// The microphones of this computer, as last listed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inputs {
+    pub mics: Vec<AudioEndpoint>,
+    /// Windows' default (games and system sounds, the one a program that asks for no particular one gets).
+    pub default_id: Option<String>,
+    /// They were listed at all yet.
+    pub read: bool,
+}
+
+/// How long after a notice the list is read: a device that comes sends several at once.
+const NOTICE_SETTLE: Duration = Duration::from_millis(120);
+/// How often the list is read again where nothing tells of a change, and after a list that could not be read.
+const LIST_EVERY: Duration = Duration::from_secs(2);
+/// How often it is read again all the same where Windows tells of each change.
+const LIST_AGAIN: Duration = Duration::from_secs(60);
+
+type OnInputs = Box<dyn Fn(&Inputs) + Send>;
+
+/// The list kept for the whole app, and who is told when it changes.
+#[derive(Default)]
+struct Listing {
+    now: Mutex<Inputs>,
+    told: Mutex<Vec<OnInputs>>,
+}
+
+static LISTING: OnceLock<Listing> = OnceLock::new();
+
+/// The app's own thread for the list, started once: at the app's start, or by the first page that asks before it.
+pub fn keep_listed() {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let listing = LISTING.get_or_init(Listing::default);
+        orbiters_core::threads::start("microphones listed", move || keep(listing)); // i18n: not shown (a thread's name)
+    });
+}
+
+/// The microphones as last listed: at once, never waiting for a driver.
+pub fn inputs() -> Inputs {
+    LISTING.get().map(|l| l.now.locked().clone()).unwrap_or_default()
+}
+
+/// The microphone N4N0 opens: the one `chosen` for it while it is there (or the list not read yet), else the one VRChat has of
+/// its own (`vrchat`, by the name its log gives). `None`: Windows' default.
+pub fn voice_microphone(inputs: &Inputs, chosen: &str, vrchat: Option<&str>) -> Option<String> {
+    if !chosen.is_empty() && (!inputs.read || inputs.mics.iter().any(|m| m.id == chosen)) {
+        return Some(chosen.to_string());
+    }
+    let vrchat = vrchat?;
+    inputs.mics.iter().find(|m| m.name == vrchat).map(|m| m.id.clone())
+}
+
+/// Calls `told` with the list now (once there is one) and each time it changes, on the list's own thread.
+pub fn on_inputs(told: impl Fn(&Inputs) + Send + 'static) {
+    let listing = LISTING.get_or_init(Listing::default);
+    let mut all = listing.told.locked();
+    let now = listing.now.locked().clone();
+    if now.read {
+        told(&now);
+    }
+    all.push(Box::new(told));
+}
+
+/// Reads the list again each time a device comes, goes or becomes the default.
+fn keep(listing: &'static Listing) {
+    let this = std::thread::current();
+    let notices = imp::notices(move || this.unpark());
+    loop {
+        let read = list(Flow::Input).ok().map(|mics| Inputs { mics, default_id: defaults(Flow::Input)[0].as_ref().map(|d| d.id.clone()), read: true });
+        let again = match (read.is_some(), notices.is_some()) {
+            (true, true) => LIST_AGAIN,
+            (true, false) => LIST_EVERY * 5,
+            (false, _) => LIST_EVERY,
+        };
+        // One that could not be read (Windows' sound service starting again) leaves the last one.
+        if let Some(read) = read {
+            // Who is told holds the lock first: one that comes now is told once, by itself or here.
+            let told = listing.told.locked();
+            let changed = {
+                let mut now = listing.now.locked();
+                let changed = *now != read;
+                if changed {
+                    *now = read.clone();
+                }
+                changed
+            };
+            if changed {
+                told.iter().for_each(|f| f(&read));
+            }
+        }
+        std::thread::park_timeout(again);
+        std::thread::sleep(NOTICE_SETTLE);
+    }
+}
+
 /// One microphone and how loud it is now, 0 to 1 (`None`: it cannot be read now, held by another app for itself, say).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MicLevel {
     pub endpoint: AudioEndpoint,
     pub peak: Option<f32>,
+    /// Its driver has not answered yet: it is there, and its level comes.
+    pub opening: bool,
 }
 
 /// Every microphone, which is Windows' default, and whether they were read at all yet.
@@ -81,14 +182,71 @@ pub struct MicLevels {
 
 /// How long nobody looked before the microphones close. A card off the screen, a page left, a window minimized: it is simply not drawn any more.
 const METERS_CLOSE_AFTER: Duration = Duration::from_millis(1500);
-/// How often the list of devices and the default are read again: they come and go.
-const METERS_LIST_EVERY: Duration = Duration::from_secs(2);
+/// How often a level is read.
+const METERS_EVERY: Duration = Duration::from_millis(33);
+/// How often one that cannot be read is tried again: another app lets it go.
+const METERS_RETRY: Duration = Duration::from_secs(2);
+/// How often a microphone that came is looked for while something looks.
+const METERS_FOLLOW: Duration = Duration::from_millis(200);
 
-/// Every microphone's level, on a thread of its own, opened while something looks at them. Nothing heard is kept or goes anywhere: Windows' meter of each is all that is read.
+/// Reads the level of a microphone that opened.
+type Ear = Box<dyn FnMut() -> Option<f32>>;
+/// Opens a microphone's meter, on the thread that reads it.
+type OpenEar = Arc<dyn Fn(&str) -> Option<Ear> + Send + Sync>;
+type ListInputs = Arc<dyn Fn() -> Inputs + Send + Sync>;
+
+/// What the threads of the meters share.
+struct Ears {
+    /// Each microphone's level, by its id, while its thread lives: `None` until its driver answered.
+    heard: Mutex<HashMap<String, Option<Option<f32>>>>,
+    seen: Mutex<Instant>,
+    stop: AtomicBool,
+    list: ListInputs,
+    open: OpenEar,
+}
+
+impl Ears {
+    fn looked(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed) && self.seen.locked().elapsed() < METERS_CLOSE_AFTER
+    }
+
+    /// What microphone `id` hears, on a thread of its own: it opens it, reads it while something looks and it is there.
+    fn listen(&self, id: &str) {
+        let wanted = || self.looked() && (self.list)().mics.iter().any(|m| m.id == id);
+        let say = |peak: Option<f32>| {
+            self.heard.locked().insert(id.to_string(), Some(peak));
+        };
+        while wanted() {
+            let mut listed = Instant::now();
+            if let Some(mut ear) = (self.open)(id) {
+                loop {
+                    let peak = ear();
+                    say(peak);
+                    let due = listed.elapsed() >= METERS_FOLLOW;
+                    if due {
+                        listed = Instant::now();
+                    }
+                    if peak.is_none() || !self.looked() || (due && !wanted()) {
+                        break;
+                    }
+                    std::thread::sleep(METERS_EVERY);
+                }
+            } else {
+                say(None);
+            }
+            let failed = Instant::now();
+            while wanted() && failed.elapsed() < METERS_RETRY {
+                std::thread::sleep(METERS_FOLLOW);
+            }
+        }
+        self.heard.locked().remove(id);
+    }
+}
+
+/// Every microphone's level, each read on a thread of its own while something looks at them: they open together, and a
+/// driver that takes its time holds up no other. Nothing heard is kept or goes anywhere: Windows' meter of each is all that is read.
 pub struct Meters {
-    now: Arc<Mutex<MicLevels>>,
-    seen: Arc<Mutex<Instant>>,
-    stop: Arc<AtomicBool>,
+    ears: Arc<Ears>,
     /// Its thread, asleep while nothing looks (woken by a look or the end).
     thread: Option<std::thread::Thread>,
 }
@@ -100,95 +258,130 @@ pub fn made_up_mics() {
     MADE_UP_MICS.store(true, Ordering::Relaxed);
 }
 
-fn made_up() -> MicLevels {
-    let mic = |id: &str, name: &str, peak| MicLevel { endpoint: AudioEndpoint { id: id.into(), name: name.into() }, peak };
-    MicLevels {
-        mics: vec![
-            mic("a", "Microphone (Valve Index Headset)", Some(0.0)), // i18n: not shown (made up for renders)
-            mic("b", "Headset Microphone (Arctis 7 Chat)", Some(0.22)), // i18n: not shown (made up for renders)
-            mic("c", "Microphone (Realtek High Definition Audio)", Some(0.004)), // i18n: not shown (made up for renders)
-            mic("d", "Line In (USB Audio Device)", None), // i18n: not shown (made up for renders)
-            mic("e", "Microphone (Elgato Wave:3)", Some(0.0)), // i18n: not shown (made up for renders)
-        ],
-        default_id: Some("a".into()),
-        read: true,
-    }
+/// The made-up microphones: a desk with a headset of its own, a streaming program's lines and a camera's, as many as such a
+/// computer really lists.
+const MADE_UP: [(&str, &str, Option<f32>); 14] = [
+    ("a", "Microphone (Valve Index Headset)", Some(0.0)), // i18n: not shown (made up for renders)
+    ("b", "Headset Microphone (Arctis 7 Chat)", Some(0.22)), // i18n: not shown (made up for renders)
+    ("c", "Microphone (Realtek High Definition Audio)", Some(0.004)), // i18n: not shown (made up for renders)
+    ("d", "Line In (USB Audio Device)", None), // i18n: not shown (made up for renders)
+    ("e", "Microphone (Elgato Wave:3)", Some(0.0)), // i18n: not shown (made up for renders)
+    ("f", "Webcam (C922 Pro Stream)", Some(0.006)), // i18n: not shown (made up for renders)
+    ("g", "Mix 1 (Mixer Virtual Audio)", Some(0.0)), // i18n: not shown (made up for renders)
+    ("h", "Mix 2 (Mixer Virtual Audio)", Some(0.0)), // i18n: not shown (made up for renders)
+    ("i", "Mix 3 (Mixer Virtual Audio)", Some(0.0)), // i18n: not shown (made up for renders)
+    ("j", "Stream Mix (Mixer Virtual Audio)", Some(0.0)), // i18n: not shown (made up for renders)
+    ("k", "Microphone (Wireless Headset Audio)", Some(0.31)), // i18n: not shown (made up for renders)
+    ("l", "Virtual line (Sample Audio)", Some(0.0)), // i18n: not shown (made up for renders)
+    ("m", "Stereo Mix (Realtek High Definition Audio)", Some(0.0)), // i18n: not shown (made up for renders)
+    ("n", "Digital Input (Capture Card)", Some(0.0)), // i18n: not shown (made up for renders)
+];
+
+fn made_up() -> Inputs {
+    let mics = MADE_UP.iter().map(|(id, name, _)| AudioEndpoint { id: (*id).into(), name: (*name).into() }).collect();
+    Inputs { mics, default_id: Some("a".into()), read: true }
 }
 
 impl Meters {
     pub fn start() -> Self {
-        let (now, seen, stop) = (Arc::<Mutex<MicLevels>>::default(), Arc::new(Mutex::new(Instant::now())), Arc::new(AtomicBool::new(false)));
-        if MADE_UP_MICS.load(Ordering::Relaxed) {
-            *now.locked() = made_up();
-            return Self { now, seen, stop, thread: None };
+        // A test opens none of this computer's either.
+        if MADE_UP_MICS.load(Ordering::Relaxed) || cfg!(test) {
+            let heard = MADE_UP.iter().map(|(id, _, peak)| (id.to_string(), Some(*peak))).collect();
+            let ears = Ears { heard: Mutex::new(heard), seen: Mutex::new(Instant::now()), stop: AtomicBool::new(false), list: Arc::new(made_up), open: Arc::new(|_| None) };
+            return Self { ears: Arc::new(ears), thread: None };
         }
-        let (t_now, t_seen, t_stop) = (now.clone(), seen.clone(), stop.clone());
-        let thread = std::thread::Builder::new().name("mic levels".into()).spawn(move || watch(&t_now, &t_seen, &t_stop)).ok().map(|h| h.thread().clone()); // i18n: not shown (a thread's name)
-        Self { now, seen, stop, thread }
+        Self::real()
+    }
+
+    /// This computer's own.
+    fn real() -> Self {
+        keep_listed();
+        Self::over(
+            Arc::new(inputs),
+            Arc::new(|id| {
+                let meter = imp::Meter::open(id)?;
+                Some(Box::new(move || meter.peak()) as Ear)
+            }),
+        )
+    }
+
+    /// The meters of what `list` says, opened by `open`.
+    fn over(list: ListInputs, open: OpenEar) -> Self {
+        let ears = Arc::new(Ears { heard: Default::default(), seen: Mutex::new(Instant::now()), stop: AtomicBool::new(false), list, open });
+        let watched = ears.clone();
+        let thread = std::thread::Builder::new().name("mic levels".into()).spawn(move || watch(&watched)).ok().map(|h| h.thread().clone()); // i18n: not shown (a thread's name)
+        Self { ears, thread }
     }
 
     /// Something looks at them now.
     pub fn looked_at(&self) {
-        *self.seen.locked() = Instant::now();
-        if let Some(thread) = &self.thread {
-            thread.unpark();
+        let was = std::mem::replace(&mut *self.ears.seen.locked(), Instant::now());
+        // Awake already otherwise: a page that shows them says so at each of its turns.
+        if was.elapsed() >= METERS_CLOSE_AFTER {
+            if let Some(thread) = &self.thread {
+                thread.unpark();
+            }
         }
     }
 
     /// Whether something looked at them in the last `within` (tests).
     #[cfg(test)]
     pub fn looked_within(&self, within: Duration) -> bool {
-        self.seen.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < within
+        self.ears.seen.locked().elapsed() < within
     }
 
+    /// The microphones as listed now, each with what it hears as far as its driver answered.
     pub fn levels(&self) -> MicLevels {
-        self.now.locked().clone()
+        let Inputs { mics, default_id, read } = (self.ears.list)();
+        let heard = self.ears.heard.locked();
+        let mics = mics
+            .into_iter()
+            .map(|endpoint| {
+                let said = heard.get(&endpoint.id).copied().flatten();
+                MicLevel { peak: said.flatten(), opening: said.is_none(), endpoint }
+            })
+            .collect();
+        MicLevels { mics, default_id, read }
     }
 }
 
 impl Drop for Meters {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.ears.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = &self.thread {
             thread.unpark();
         }
     }
 }
 
-/// The turn of the thread: only what is looked at stays open.
-fn watch(now: &Mutex<MicLevels>, seen: &Mutex<Instant>, stop: &AtomicBool) {
-    let mut open: Vec<(AudioEndpoint, Option<imp::Meter>)> = Vec::new();
-    let mut listed: Option<Instant> = None;
-    let mut default_id = None;
-    while !stop.load(Ordering::Relaxed) {
-        let looked = seen.locked().elapsed() < METERS_CLOSE_AFTER;
-        if !looked {
-            open.clear();
-            listed = None;
+/// Gives each microphone listed a thread of its own while something looks.
+fn watch(ears: &Arc<Ears>) {
+    while !ears.stop.load(Ordering::Relaxed) {
+        if !ears.looked() {
             // Asleep until something looks again (or it ends): no wake-ups while no page shows the meters (N4N0-12).
             std::thread::park_timeout(Duration::from_secs(60));
             continue;
         }
-        if listed.is_none_or(|t| t.elapsed() >= METERS_LIST_EVERY) {
-            listed = Some(Instant::now());
-            let mics = list(Flow::Input).unwrap_or_default();
-            default_id = defaults(Flow::Input)[0].as_ref().map(|d| d.id.clone());
-            // Those still there stay open, for their levels not to jump.
-            let mut was = std::mem::take(&mut open);
-            open = mics
-                .into_iter()
-                .map(|endpoint| match was.iter().position(|(e, _)| e.id == endpoint.id) {
-                    Some(i) => was.swap_remove(i),
-                    None => {
-                        let meter = imp::Meter::open(&endpoint.id);
-                        (endpoint, meter)
-                    }
-                })
-                .collect();
+        let Inputs { mics, read, .. } = (ears.list)();
+        for mic in mics {
+            let new = {
+                let mut heard = ears.heard.locked();
+                let new = !heard.contains_key(&mic.id);
+                if new {
+                    heard.insert(mic.id.clone(), None);
+                }
+                new
+            };
+            if new {
+                let own = ears.clone();
+                let id = mic.id.clone();
+                if std::thread::Builder::new().name("mic level".into()).spawn(move || own.listen(&id)).is_err() { // i18n: not shown (a thread's name)
+                    ears.heard.locked().remove(&mic.id);
+                }
+            }
         }
-        let mics = open.iter().map(|(endpoint, meter)| MicLevel { endpoint: endpoint.clone(), peak: meter.as_ref().and_then(imp::Meter::peak) }).collect();
-        *now.locked() = MicLevels { mics, default_id: default_id.clone(), read: true };
-        std::thread::sleep(Duration::from_millis(33));
+        // The first list is a few milliseconds away: they open as soon as it is there.
+        std::thread::park_timeout(if read { METERS_FOLLOW } else { Duration::from_millis(10) });
     }
 }
 
@@ -202,13 +395,13 @@ mod imp {
     use super::{AudioEndpoint, Flow, Role, ROLES};
     use std::ffi::c_void;
     use std::time::{Duration, Instant};
-    use windows::core::{IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, HSTRING, PCWSTR};
+    use windows::core::{implement, IUnknown, IUnknown_Vtbl, Interface, GUID, HRESULT, HSTRING, PCWSTR};
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
     use windows::Win32::Media::Audio::{
         eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IAudioClient, IAudioRenderClient, IMMDevice,
-        IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, DEVICE_STATE_ACTIVE,
-        WAVEFORMATEX,
+        IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, DEVICE_STATE, DEVICE_STATE_ACTIVE, WAVEFORMATEX,
     };
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
@@ -376,6 +569,59 @@ mod imp {
         ROLES.map(|r| unsafe { devices.GetDefaultAudioEndpoint(data_flow(flow), role(r)).ok().as_ref().and_then(endpoint) })
     }
 
+    /// What Windows calls when a device changes: only that something did, the list is read again.
+    #[implement(IMMNotificationClient)]
+    struct Told(Box<dyn Fn() + Send + Sync>);
+
+    #[allow(non_snake_case)]
+    impl IMMNotificationClient_Impl for Told_Impl {
+        fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+            (self.0)();
+            Ok(())
+        }
+        fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+            (self.0)();
+            Ok(())
+        }
+        fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+            (self.0)();
+            Ok(())
+        }
+        fn OnDefaultDeviceChanged(&self, _: EDataFlow, _: ERole, _: &PCWSTR) -> windows::core::Result<()> {
+            (self.0)();
+            Ok(())
+        }
+        /// Volumes and formats come through here many times a second: only a new name counts.
+        fn OnPropertyValueChanged(&self, _: &PCWSTR, key: &PROPERTYKEY) -> windows::core::Result<()> {
+            if key.fmtid == PKEY_DEVICE_FRIENDLY_NAME.fmtid && key.pid == PKEY_DEVICE_FRIENDLY_NAME.pid {
+                (self.0)();
+            }
+            Ok(())
+        }
+    }
+
+    /// Windows' notices of its sound devices, until this is dropped.
+    pub struct Notices {
+        devices: IMMDeviceEnumerator,
+        told: IMMNotificationClient,
+    }
+
+    /// `told` is called, on a thread of Windows', each time a device comes, goes, is renamed or becomes the default.
+    pub fn notices(told: impl Fn() + Send + Sync + 'static) -> Option<Notices> {
+        let devices = enumerator().ok()?;
+        let told: IMMNotificationClient = Told(Box::new(told)).into();
+        // SAFETY: the callback object lives as long as `Notices`, which takes it back first.
+        unsafe { devices.RegisterEndpointNotificationCallback(&told).ok()? };
+        Some(Notices { devices, told })
+    }
+
+    impl Drop for Notices {
+        fn drop(&mut self) {
+            // SAFETY: the object registered above.
+            let _ = unsafe { self.devices.UnregisterEndpointNotificationCallback(&self.told) };
+        }
+    }
+
     /// One microphone's meter. Windows' meter of a capture device says nothing until something captures from it, so a stream runs that nobody reads: what comes in is dropped by
     /// Windows as its buffer fills, and only the level is read.
     pub struct Meter {
@@ -510,6 +756,11 @@ mod imp {
         Err(orbiters_i18n::tr("the default devices change for SteamVR only, which does not run on a Mac"))
     }
 
+    /// Nothing tells of a change here: the list is read again now and then.
+    pub fn notices(_: impl Fn() + Send + Sync + 'static) -> Option<()> {
+        None
+    }
+
     pub struct Meter;
 
     impl Meter {
@@ -539,7 +790,7 @@ mod tests {
     #[ignore = "opens this computer's microphones"]
     fn this_computers_microphones_report_a_level() {
         let before = defaults(Flow::Input)[0].clone();
-        let meters = Meters::start();
+        let meters = Meters::real();
         for _ in 0..20 {
             meters.looked_at();
             std::thread::sleep(Duration::from_millis(100));
@@ -554,6 +805,99 @@ mod tests {
     }
 
     use super::*;
+
+    fn few(ids: &[&str]) -> Inputs {
+        Inputs { mics: ids.iter().map(|id| AudioEndpoint { id: id.to_string(), name: id.to_string() }).collect(), default_id: ids.first().map(|s| s.to_string()), read: true }
+    }
+
+    fn until(what: &str, within: Duration, mut done: impl FnMut() -> bool) -> Duration {
+        let began = Instant::now();
+        while !done() {
+            assert!(began.elapsed() < within, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        began.elapsed()
+    }
+
+    /// Enzo, 2026-12-23: the microphones took very long to show and none of their bars moved. They were opened one after another,
+    /// and nothing showed before the last had answered: one slow driver held them all.
+    #[test]
+    fn one_slow_driver_holds_up_no_other_and_every_microphone_shows_at_once() {
+        let slow = Duration::from_secs(3);
+        let meters = Meters::over(
+            Arc::new(|| few(&["slow", "a", "b", "held"])),
+            Arc::new(move |id| match id {
+                "slow" => {
+                    std::thread::sleep(slow);
+                    Some(Box::new(|| Some(0.1_f32)) as Ear)
+                }
+                "held" => None,
+                _ => Some(Box::new(|| Some(0.5_f32)) as Ear),
+            }),
+        );
+        let ids: Vec<String> = meters.levels().mics.iter().map(|m| m.endpoint.id.clone()).collect();
+        assert_eq!(ids, ["slow", "a", "b", "held"], "all of them, before any driver answered");
+        let level = |id: &str| meters.levels().mics.into_iter().find(|m| m.endpoint.id == id).unwrap();
+        let took = until("the others are heard", Duration::from_secs(2), || {
+            meters.looked_at();
+            level("a").peak == Some(0.5) && level("b").peak == Some(0.5)
+        });
+        assert!(took < slow / 2, "{took:?}");
+        assert!(level("slow").opening && level("slow").peak.is_none(), "said to be opening, not that it cannot be read");
+        until("the one another app holds says so", Duration::from_secs(1), || !level("held").opening && level("held").peak.is_none());
+        until("the slow one comes in the end", Duration::from_secs(10), || {
+            meters.looked_at();
+            level("slow").peak == Some(0.1)
+        });
+    }
+
+    /// A microphone plugged in while the page shows is heard; one that went is let go; nobody looking, they all close.
+    #[test]
+    fn they_follow_the_list_and_close_when_nobody_looks() {
+        let list = Arc::new(Mutex::new(few(&["a"])));
+        let open = Arc::new(std::sync::atomic::AtomicI32::new(0));
+        struct Held(Arc<std::sync::atomic::AtomicI32>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let (its_list, count) = (list.clone(), open.clone());
+        let meters = Meters::over(
+            Arc::new(move || its_list.locked().clone()),
+            Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                let held = Held(count.clone());
+                Some(Box::new(move || Some(held.0.load(Ordering::SeqCst) as f32 * 0.0 + 0.2)) as Ear)
+            }),
+        );
+        let opened = || open.load(Ordering::SeqCst);
+        let look = |n: i32| until("as many are open as are there", Duration::from_secs(5), || {
+            meters.looked_at();
+            opened() == n
+        });
+        look(1);
+        *list.locked() = few(&["a", "b", "c"]);
+        look(3);
+        *list.locked() = few(&["c"]);
+        look(1);
+        until("nobody looks: they close", METERS_CLOSE_AFTER * 4, || opened() == 0);
+        assert_eq!(meters.levels().mics.len(), 1, "still listed");
+        look(1);
+        drop(meters);
+        until("the page is gone: they close", Duration::from_secs(2), || opened() == 0);
+    }
+
+    #[test]
+    fn n4n0_listens_to_the_one_chosen_else_to_vrchat_s() {
+        let list = few(&["default", "headset", "webcam"]);
+        assert_eq!(voice_microphone(&list, "webcam", Some("headset")).as_deref(), Some("webcam"));
+        assert_eq!(voice_microphone(&list, "", Some("headset")).as_deref(), Some("headset"));
+        assert_eq!(voice_microphone(&list, "", None), None, "VRChat follows Windows' default: so does N4N0");
+        assert_eq!(voice_microphone(&list, "unplugged", Some("headset")).as_deref(), Some("headset"), "never one that is not there");
+        assert_eq!(voice_microphone(&list, "unplugged", Some("gone too")), None);
+        assert_eq!(voice_microphone(&Inputs::default(), "webcam", None).as_deref(), Some("webcam"), "not listed yet: as chosen");
+    }
 
     /// This computer's devices and defaults, read only (nothing is set):
     /// `cargo test -p orbiters-desktop --bin orbiters-desktop lists_this_computers -- --ignored --nocapture`.

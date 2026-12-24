@@ -1,6 +1,9 @@
 {
   "SteamVR controls are unavailable. Orbiters will retry automatically.": "Kontrolery SteamVR są niedostępne. Orbiters spróbuje ponownie automatycznie.",
   "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "Brakuje części elementów sterowania menu. Sprawdź przypisania kontrolerów Orbiters w SteamVR.",
-  "Tap the left thumbrest or trackpad twice, or double-press X. On Steam Frame, double-press View on the left. You can change this in SteamVR or use the watch on your wrist.": "Dotknij dwukrotnie lewej podpórki kciuka lub gładzika albo naciśnij dwa razy X. Na Steam Frame naciśnij dwa razy View po lewej. Możesz to zmienić w SteamVR albo użyć zegarka na nadgarstku.",
-  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "Szybki chód wstrzymany, bo nie udało się zweryfikować przestrzeni gry. Sprawdź śledzenie, a potem wyłącz i włącz Szybki chód."
+  "No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.": "Żaden przycisk go nie otwiera, dopóki nie wybierzesz go w SteamVR: przypisania kontrolerów dla Orbiters, Open N4N0's menu (otwórz menu N4N0). Zegarek na nadgarstku otwiera je bez przycisku.",
+  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "Szybki chód wstrzymany, bo nie udało się zweryfikować przestrzeni gry. Sprawdź śledzenie, a potem wyłącz i włącz Szybki chód.",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen.": "Własne menu N4N0, otwierane zegarkiem na nadgarstku lub przyciskiem wybranym w SteamVR, unosi się przed tobą, nawet gdy awatar ma ekran N4N0.",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "Własne menu N4N0, otwierane zegarkiem na nadgarstku lub przyciskiem wybranym w SteamVR, pojawia się na ekranie N4N0 awatara, jeśli go ma, a w przeciwnym razie unosi się przed tobą.",
+  "Opens the menu (or closes it) as the watch and N4N0 do.": "Otwiera menu (lub je zamyka) tak jak zegarek i N4N0."
 }

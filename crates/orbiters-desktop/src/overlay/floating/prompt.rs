@@ -105,11 +105,12 @@ impl Face {
     /// the rest straight ahead.
     pub fn spot(self) -> (f32, f32, f32) {
         match self {
-            Face::World { .. } => {
+            // The card of a 3D picture just taken too (batch 1235, Enzo: "make this popup appear lower on the view so it's less annoying").
+            Face::World { .. } | Face::Capture => {
                 let s = crate::world_notice::VR_ARRIVAL_SPOT;
                 (s.distance, s.below, s.right)
             }
-            Face::Gun { ask: false, .. } | Face::Watch | Face::Capture => {
+            Face::Gun { ask: false, .. } | Face::Watch => {
                 let s = crate::world_notice::VR_SPOT;
                 (s.distance, s.below, s.right)
             }
@@ -344,7 +345,7 @@ mod tests {
     /// The cards that share its old place keep it; every other face still comes straight ahead.
     #[test]
     fn the_world_notice_comes_low_and_right_of_the_gaze() {
-        let face = Face::World { earns_one: false, on: None, tall: false };
+        for face in [Face::World { earns_one: false, on: None, tall: false }, Face::Capture] {
         let (distance, below, right) = face.spot();
         let (px, width) = face.size();
         let height = width * px[1] as f32 / px[0] as f32;
@@ -364,9 +365,9 @@ mod tests {
             let to_eyes = space::unit(space::scale(d, -1.0)).unwrap();
             assert!(space::dot(space::axis(&placed, 2), to_eyes) > 0.99, "yaw {yaw}: it faces the eyes");
         }
+        }
         let shared = crate::world_notice::VR_SPOT;
         assert_eq!(Face::Watch.spot(), (shared.distance, shared.below, shared.right), "a friend alert keeps its place");
-        assert_eq!(Face::Capture.spot(), (shared.distance, shared.below, shared.right));
         assert_eq!(Face::Talk.spot(), (DISTANCE_M, BELOW_M, 0.0), "the other faces: straight ahead, as before");
         assert_eq!(Face::KeepOpen { seconds: 3 }.spot(), (DISTANCE_M, BELOW_M, 0.0));
     }

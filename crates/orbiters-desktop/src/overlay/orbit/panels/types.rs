@@ -36,6 +36,16 @@ pub enum TileAct {
     Share,
     /// It goes (only on the one showing).
     Hide,
+    /// A recording with no 3D yet: made now, once they leave VR, or not (batch 1235).
+    Make(Make),
+}
+
+/// What is asked for the 3D of a capture from VR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Make {
+    Now,
+    AfterVr,
+    Stop,
 }
 
 /// What pressing something does.
@@ -128,6 +138,8 @@ pub enum Action {
     /// Reposition: markers on the camera for under a second, and the tools put exactly on VRChat's camera by what the eye sees of both
     /// (`camera_reposition`). A workaround to the drift, pressed when the tools sit off it.
     CameraReposition,
+    /// "Grab to drag" (batch 1235): held by the trigger or the grip, all the camera's tools go with that hand (`vr.rs`, `tools_drag`).
+    CameraDrag,
     CameraDismiss,
     /// The page a code opened: to the computer's browser, away, or the pointer on it.
     WebOpen,
@@ -149,6 +161,17 @@ pub enum Action {
     /// press opens their sheet (round 5: [`status_sheet`], [`footprint_sheet`]).
     ServiceStatus,
     Footprint,
+    /// The bug over every page: "Report a problem" ([`super::problem_sheet`]), and what its page offers.
+    Problem,
+    ProblemWhat(crate::problem_report::What),
+    ProblemField,
+    ProblemMic,
+    ProblemPicture,
+    ProblemSend,
+    ProblemAgain,
+    ProblemType(char),
+    ProblemBackspace,
+    ProblemKeysAway,
     /// Free space shortcut in the sheet's head row (batch 1212): Quick clean and Move VRC pics.
     FreeSpace,
     /// "Record 1st person video" above the pages (batch 1214): starts one, or stops the video recording.
@@ -190,6 +213,8 @@ pub enum Action {
     ShareOpened,
     /// The 3D picture just taken, on the sheet in 3D: from its share buttons beside VRChat's camera, on a screen (batch 1222).
     ShareSee(u64),
+    /// Its 3D: now, once they leave VR, or not.
+    ShareMake(u64, Make),
     /// No capture kit on this avatar: the Orbiters window to the front on Unity projects, its dialog that adds N4N0 open on the avatar worn
     /// when a listed project holds it, else asking which (batch 1209, [`crate::backend::add_n4n0_page`]).
     AddKit,
@@ -262,8 +287,12 @@ pub enum Action {
     /// The volume's level, grabbed and dragged along as the timeline is (Enzo, 2026-11-16): where the pointer is.
     VolumeBar,
     Mute,
-    /// A microphone made Windows' default.
-    MicDefault(usize),
+    /// The microphones' page: what a press on one chooses it for.
+    MicFor(MicUse),
+    /// A microphone chosen for that; `None`: the one that follows VRChat's, or Windows' default.
+    MicPick(Option<usize>),
+    /// N4N0 hears nothing from its microphone: the one that does, at once, or the page of microphones.
+    TalkMic,
     /// Back to the last screen.
     Back,
     /// The sheet goes.
@@ -377,6 +406,8 @@ pub enum Sheet {
     Footprint,
     /// Free space (Quick clean and Move VRC pics), from the sheet's head row (batch 1212).
     FreeSpace,
+    /// "Report a problem", from the bug over every page (batch 1235).
+    Problem,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -401,9 +432,6 @@ pub enum Pick {
     Rendering(orbiters_core::settings::MenuRendering),
     /// Your voice in recordings, on or off.
     VoiceOn(bool),
-    /// The next microphone for that, or the one before; and for N4N0.
-    VoiceMic(bool),
-    N4n0Mic(bool),
     /// Something on VR settings' sheet.
     Space(SpacePick),
     /// Tracking smoothing on or off.
@@ -452,12 +480,20 @@ pub enum TalkNow {
     /// Pressed, it listens until pressed again (the person took over from automatic, F24).
     #[default]
     Ready,
+    /// Asked to listen and not hearing yet, with what it waits for: never shown as listening (batch 1235).
+    GettingReady(&'static str),
     /// Automatic: listening for the person to start talking (F24).
     Waiting,
     /// It hears: with how loud the microphone is, 0 to 1.
     Listening(f32),
+    /// It listens and nothing at all comes from the microphone ([`Facts::talk_mic`]).
+    Silent,
+    /// It listens no more: nothing came from the microphone. Pressed, it listens again.
+    Unheard,
     /// The sentence is over; its words are being made out.
     Finalizing,
+    /// The sentence is over; the speech recogniser is still being loaded (its first sentence, or after a long while).
+    Loading,
     Thinking,
     /// Automatic waits while N4N0 answers aloud or waits for an approval; then it listens again.
     Paused,
@@ -766,6 +802,8 @@ pub struct Facts {
     pub status: crate::parts::vrchat_service::Status,
     /// Orbiters' footprint, while its sheet shows (round 5).
     pub footprint: footprint_sheet::FootprintFacts,
+    /// The report being written, while its page shows.
+    pub problem: problem_sheet::ProblemFacts,
     pub recording: bool,
     /// Seconds of the recording under way.
     pub recording_seconds: Option<u32>,
@@ -797,6 +835,8 @@ pub struct Facts {
     pub opened_view: Option<OpenedView>,
     /// The gallery's tiles whose 3D is being made (how far) or waits to be (none): on a screen a press opens one, and it turns there once it is made (batch 1222).
     pub recent_making: Vec<(usize, Option<f32>)>,
+    /// Those of them that wait for the end of VR.
+    pub recent_later: Vec<usize>,
     /// The world's player's video's own picture.
     pub world_video_picture: Option<TextureId>,
     pub recent_words: std::sync::Arc<Vec<(usize, String, Option<f32>)>>,
@@ -909,8 +949,14 @@ pub struct Facts {
     pub talk_press: Option<u64>,
     /// The last turn failed and can be sent again: its turn's number, its button's words, and whether it may be pressed.
     pub talk_retry: Option<(u64, String, bool)>,
+    /// What can be said to N4N0 now, in its empty conversation ([`super::say`]).
+    pub sayable: Vec<super::say::Say>,
     /// What N4N0 is doing now.
     pub talk_doing: Option<String>,
+    /// The microphone N4N0 listens to, or heard nothing from, by its name; and while it hears nothing, another one that does
+    /// (its id and name).
+    pub talk_mic: String,
+    pub talk_hears: Option<(String, String)>,
     /// What N4N0 did, newest first, and whether the page shows it rather than the conversation.
     pub talk_log: Vec<TalkLogRow>,
     pub talk_actions: bool,
@@ -947,9 +993,11 @@ pub struct Facts {
     /// The wing lies on the Quick Menu's left (the right hand holds it, [`super::vr::quick_menu_places`]): Quit everything is at its caption's
     /// left end there, and the beta's row starts after it (Enzo 2026-12-15: "the stop all button is slipping with the beta elements").
     pub wing_on_the_left: bool,
-    /// The page of microphones: each and how much it hears, the settings' list by id and name, and what is chosen.
+    /// The page of microphones: each and how much it hears, whether they were listed yet, what a press chooses one for, and what is
+    /// chosen (its id; none: it follows VRChat's, or Windows' default).
     pub mics: Vec<MicTile>,
-    pub mic_choices: Vec<(String, String)>,
+    pub mics_read: bool,
+    pub mic_use: MicUse,
     pub voice_on: bool,
     pub voice_mic: String,
     pub n4n0_mic: String,
@@ -1090,6 +1138,8 @@ pub struct CameraNow {
     pub more: bool,
     /// Reposition, where it can be done (in a headset, the eye's picture readable), and what it shows.
     pub reposition: Option<crate::overlay::orbit::camera_reposition::Shown>,
+    /// A hand holds the tools by "Grab to drag".
+    pub dragging: bool,
     /// Quick video recording state (.mp4) and elapsed seconds.
     pub video_session: u64,
     pub video_state: crate::state::VideoRecState,

@@ -83,9 +83,6 @@ fn had_input(i: &egui::InputState) -> bool {
 }
 
 pub fn is_live(ctx: &Context) -> bool {
-    if crate::is_optimized() {
-        return false;
-    }
     ctx.data(|d| d.get_temp(live_id())).unwrap_or(true)
 }
 
@@ -106,9 +103,6 @@ pub fn spring_from<const N: usize>(ctx: &Context, id: Id, initial: [f32; N], tar
 /// Like [`spring_from`], settling once within `eps` of the target. One lock of egui's memory, the spring changed
 /// where it lies (no copy put back each frame).
 pub fn spring_eps<const N: usize>(ctx: &Context, id: Id, initial: [f32; N], target: [f32; N], s: Spring, eps: f32) -> [f32; N] {
-    if crate::is_optimized() {
-        return std::array::from_fn(|k| finite_or(target[k], finite_or(initial[k], 0.0)));
-    }
     let t = now(ctx);
     let (value, moving) = ctx.data_mut(|d| {
         let live = d.get_temp::<bool>(live_id()).unwrap_or(true);
@@ -217,10 +211,17 @@ pub fn is_resting(ctx: &Context) -> bool {
 /// Seconds that advance only while the window is live and was used in the last [`REST_AFTER`] seconds: looping
 /// animations read it, so they pause where they are instead of jumping. Asks for the next frame at the shared
 /// [`DECOR_FPS`] (or `fps` when that is lower).
+///
+/// Optimized draws no decoration that loops by itself: it stands at 0 there, asking for no frame. What answers a hand (a
+/// spring, a scroll) and what is in progress ([`working`]) move as in the other modes.
 pub fn clock(ctx: &Context, fps: f32) -> f64 {
     if crate::is_optimized() {
         return 0.0;
     }
+    running_clock(ctx, fps)
+}
+
+fn running_clock(ctx: &Context, fps: f32) -> f64 {
     let id = Id::unique("orbiters-anim-clock");
     let (t, input) = ctx.input(|i| (i.time, had_input(i)));
     let (elapsed, running) = ctx.data_mut(|d| {
@@ -287,7 +288,7 @@ pub fn wake(ctx: &Context) {
 /// still with no frame asked for otherwise. What ends it, or moves it on, brings its own frame ([`wake`]): no spot
 /// draws to look for that ([`working_read`] where nothing can say it).
 pub fn working(ctx: &Context) -> f64 {
-    clock(ctx, DECOR_FPS)
+    running_clock(ctx, DECOR_FPS)
 }
 
 /// How often something in progress that has to be looked at is ([`working_read`]): in a window in use, and in one that

@@ -56,11 +56,6 @@ pub fn retro() -> bool {
     super::render_settings().map_or_else(|| chosen(|c| c.retro.load(Ordering::Relaxed)), |s| s.theme == orbiters_core::settings::MenuLook::Retro)
 }
 
-/// Whether Optimized (ultra-lightweight) rendering is chosen.
-pub fn optimized() -> bool {
-    super::render_settings().map_or_else(super::super::ground::optimized, |s| s.rendering.is_optimized())
-}
-
 /// How pictures are drawn: in the retro menu's dots if they are not to keep their colours, as they are otherwise.
 pub fn picture_look() -> Option<orbiters_ui::software::PictureLook> {
     super::render_settings().map_or_else(|| chosen(|c| c.dots.load(Ordering::Relaxed)), |s| s.theme == orbiters_core::settings::MenuLook::Retro && !s.retro_pictures).then_some(super::super::retro::phosphor as orbiters_ui::software::PictureLook)
@@ -265,7 +260,7 @@ pub const TILE_FROM: f32 = 7.0;
 /// keeps the corners given: the retro look's hard ones, a mark's, and a pill's (a corner of half its height, round as the window's buttons are; a corner
 /// is kept whole numbers, so half a height may be a unit short of it).
 fn squircle_corners(rect: egui::Rect, corners: CornerRadius) -> Option<[f32; 4]> {
-    if optimized() || retro() {
+    if retro() {
         return None;
     }
     let radii = [corners.nw, corners.ne, corners.se, corners.sw].map(f32::from);

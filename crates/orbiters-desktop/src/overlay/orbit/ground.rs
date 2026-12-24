@@ -737,8 +737,10 @@ impl Ground {
             return;
         }
         state.replay = Some(Instant::now());
-        // Its first frame at once, where one was kept: the scene comes in from there as soon as the device can draw it.
-        if let Some(first) = state.first.clone().filter(|f| state.look.as_ref().is_some_and(|(look, _)| *look == f.of.0)) {
+        // Its first frame at once, where one was kept: the scene comes in from there as soon as the device can draw it. A video of the person's own
+        // goes on instead: what was seen of it last stays until then.
+        let video = |look: &AppearanceSettings| look.shown_picture().is_some_and(orbiters_core::appearance::is_video_name);
+        if let Some(first) = state.first.clone().filter(|f| !video(&f.of.0) && state.look.as_ref().is_some_and(|(look, _)| *look == f.of.0)) {
             let first = Arc::new(Made { number: next_number(), settled: false, ..(*first).clone() });
             state.made.retain(|m| m.of.0 == first.of.0 && m.of.1 != first.of.1);
             state.made.insert(0, first);

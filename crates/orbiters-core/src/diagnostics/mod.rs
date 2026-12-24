@@ -915,6 +915,22 @@ pub fn signature(message: &str) -> String {
         .into_owned()
 }
 
+/// A problem the person tells of themselves (the bug at the top of the menus): `message`, with this process's last lines, masked and cut as every
+/// report is. A warning by name: it is one to look at, and the server keeps no line under one. It waits in no queue: [`send::problem`] sends it at once.
+pub fn problem(message: String) -> Waiting {
+    let (session, role, trail) = match PROCESS.get() {
+        Some(p) => (p.session.clone(), p.role.clone(), p.trail.locked().iter().cloned().collect::<Vec<_>>()),
+        None => (uuid::Uuid::new_v4().simple().to_string(), String::new(), Vec::new()),
+    };
+    let mut report = made(&Masker::new(&identity()), raw(Severity::Warn, Kind::Log, PROBLEM.to_string(), message, role), &session, &trail);
+    report.env = env_now();
+    report.account = account_now(&report.env);
+    report
+}
+
+/// The error type of a report the person sent themselves.
+pub const PROBLEM: &str = "ProblemReport";
+
 /// `raw` masked and cut, as it waits to be sent (its generation, environment and account set by its collector).
 pub fn made(masker: &Masker, raw: Raw, session: &str, trail: &[TrailLine]) -> Waiting {
     let trail = raw.trail.as_deref().unwrap_or(trail);

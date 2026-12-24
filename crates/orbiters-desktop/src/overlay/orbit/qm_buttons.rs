@@ -4,13 +4,13 @@
 //!
 //! VRChat says nothing of its menus; [`super::vr::MenuButtons`] follows the button that opens its Quick Menu, and nothing saw a button *inside* it take it away.
 //!
-//! **Why not hitboxes placed on VRChat's buttons** (measured in the SteamVR sandbox with real VRChat, `done4-shell.md`): VRChat draws its laser from the
-//! controller's raw pose with an offset of its own, not from the controller's tip that Orbiters' laser uses: pointed at one of Orbiters' tiles, VRChat's beam went
+//! **Hit areas on VRChat's buttons** are [`super::vr`]'s `ghost` since batch 1235, on a plane of their own. **Why not on the plane of our parts** (measured in the
+//! SteamVR sandbox with real VRChat, `done4-shell.md`): VRChat draws its laser from the controller's raw pose with an offset of its own, not from the controller's tip that Orbiters' laser uses: pointed at one of Orbiters' tiles, VRChat's beam went
 //! a long way past it. And the plane Orbiters lays its parts on was matched to VRChat's menu by eye, which leaves its depth free: VRChat's laser, coming from below,
 //! landed one to two buttons away from where the same plane put it (aimed at Avatars, VRChat pressed Shop; aimed at the tabs, Groups). A button-by-button
-//! map would close the parts on the wrong buttons and miss the right ones.
+//! map on that plane would close the parts on the wrong buttons and miss the right ones.
 //!
-//! **What is done instead, as cheaply:** a click VRChat itself received (the pointing hand's trigger down and up off Orbiters' parts, read with no trigger taken:
+//! **What is done here, for whatever the ghost does not know:** a click VRChat itself received (the pointing hand's trigger down and up off Orbiters' parts, read with no trigger taken:
 //! nothing here is an overlay and no click is swallowed, [`ClickWatch`]) is the cue to look whether VRChat's Quick Menu is still there, in the headset's own
 //! picture: its row of tabs (rocket, bell, pin, camera, sound, chat, gear, on every page of it and on nothing else) where the plane puts it **as seen from the eye**,
 //! which is what was matched by eye. [`Sight`] reads only that small part of one eye, on its own thread, a few times after a click; the tabs' shapes are the

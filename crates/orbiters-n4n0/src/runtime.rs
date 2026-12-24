@@ -1506,6 +1506,9 @@ impl N4n0 {
         });
         let scene = self.host.scene();
         ears = ears.wrapping_add((scene.vrchat as u64) << 8 | self.host.signed_as() as u64);
+        // Another microphone in VRChat, or the one chosen unplugged.
+        let microphone = self.with_settings(|s| s.n4n0.mic_device.clone());
+        ears = ears.wrapping_add(BuildHasherDefault::<DefaultHasher>::default().hash_one(self.host.microphone(&microphone)));
         // What the Tracking page shows, and the versions at the bottom of Home.
         let smoothing = self.host.smoothing();
         let app_version = self.host.app_version();

@@ -276,6 +276,8 @@ pub struct DevicesSettings {
     /// Keep a local copy of all media, even when it has never been opened.
     #[serde(default)]
     pub keep_copies: bool,
+    /// Allow direct Unity catalogue and project transfers.
+    pub share_projects: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
@@ -284,7 +286,7 @@ pub struct DevicesSettings {
 
 impl Default for DevicesSettings {
     fn default() -> Self {
-        Self { sync: true, name: String::new(), keep_copies: false, hide_at_vrchat: false }
+        Self { sync: true, name: String::new(), keep_copies: false, share_projects: true, hide_at_vrchat: false }
     }
 }
 
@@ -331,6 +333,8 @@ pub struct MismatchSettings {
     pub buttons: bool,
     /// A small, blurred picture of the game at the press goes with the report.
     pub picture: bool,
+    /// The buttons are folded into one small handle, as the person last left them.
+    pub folded: bool,
 }
 
 /// The beta's usage statistics (`orbiters-desktop`'s `usage`): the names of the pages and controls used and performance figures, never what
@@ -540,7 +544,7 @@ pub enum CoverageOverlay {
     RightHand,
 }
 
-/// Where N4N0's own menu shows, the one opened by its dedicated button or the watch. It has nothing to do with the panels around VRChat's menus ([`OrbitSettings::wheel`],
+/// Where N4N0's own menu shows, the one opened by the watch or a button the person binds. It has nothing to do with the panels around VRChat's menus ([`OrbitSettings::wheel`],
 /// [`OrbitSettings::quick_menu`]), which go on or off whatever this says (Enzo, 2026-11-07: "completely independent").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -827,13 +831,16 @@ impl Default for OrbitSettings {
 pub struct ExplorerSettings {
     /// "No 3D picture of this world yet" on arriving in such a world (on by default).
     pub world_notices: bool,
+    /// The card offering a 3D picture just taken for sharing, where VRChat's camera does not show its buttons (on by default; its
+    /// "Don't ask again" turns it off, batch 1235).
+    pub capture_offers: bool,
     /// "Share publicly" beside VRChat's camera was confirmed once: it asks no more.
     pub public_confirmed: bool,
 }
 
 impl Default for ExplorerSettings {
     fn default() -> Self {
-        Self { world_notices: true, public_confirmed: false }
+        Self { world_notices: true, capture_offers: true, public_confirmed: false }
     }
 }
 
@@ -887,14 +894,92 @@ impl Default for TrackingSettings {
     }
 }
 
-/// VR settings' own switches (batch 1233): both off until asked for.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// VR settings' own switches (batch 1233): off until asked for, but what mends a jump.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VrSpaceSettings {
-    /// The play space dragged and turned with the hands (the buttons are SteamVR's bindings).
+    /// The play space dragged and turned with the hands.
     pub drag: bool,
     /// The trackers kept lined up by one fixed to the headset.
     pub follow: bool,
+    /// A play space that jumps is put back.
+    pub mend: bool,
+    /// What drags it.
+    pub grab: SpacePress,
+    /// What turns it with one hand; both hands that drag turn it as well.
+    pub turn: Option<SpacePress>,
+}
+
+impl Default for VrSpaceSettings {
+    fn default() -> Self {
+        Self { drag: false, follow: false, mend: true, grab: SpacePress::default(), turn: None }
+    }
+}
+
+/// A controller's button, by where it is: what it is called there is another matter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceButton {
+    #[default]
+    Grip,
+    /// The stick (a wand's trackpad) pressed in.
+    Stick,
+    /// A, X.
+    Lower,
+    /// B, Y; a wand's menu button.
+    Upper,
+}
+
+impl SpaceButton {
+    pub const ALL: [Self; 4] = [Self::Grip, Self::Stick, Self::Lower, Self::Upper];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceHand {
+    #[default]
+    Either,
+    Left,
+    Right,
+}
+
+impl SpaceHand {
+    pub const ALL: [Self; 3] = [Self::Either, Self::Left, Self::Right];
+
+    /// `hand`: 0 left, 1 right.
+    pub fn has(self, hand: usize) -> bool {
+        match self {
+            Self::Either => true,
+            Self::Left => hand == 0,
+            Self::Right => hand == 1,
+        }
+    }
+}
+
+/// A button held to move the space: held at once, or pressed twice and held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpacePress {
+    pub button: SpaceButton,
+    pub twice: bool,
+    pub hand: SpaceHand,
+}
+
+impl Default for SpacePress {
+    fn default() -> Self {
+        Self { button: SpaceButton::Grip, twice: true, hand: SpaceHand::Either }
+    }
+}
+
+impl SpacePress {
+    pub const fn new(button: SpaceButton, twice: bool, hand: SpaceHand) -> Self {
+        Self { button, twice, hand }
+    }
+
+    /// One press would be both.
+    pub fn meets(&self, other: &Self) -> bool {
+        self.button == other.button && (0..2).any(|h| self.hand.has(h) && other.hand.has(h))
+    }
 }
 
 /// [`TrackingSettings`] as a file may hold them: in milliseconds, or as the index of Off, Low, Medium and High that
@@ -1140,8 +1225,8 @@ impl N4n0Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MenuSettings {
-    /// The SteamVR controller binding "Open N4N0's menu" (by default two quick taps on the left thumbrest or trackpad,
-    /// or a double press of X on controllers with neither; changed in SteamVR's controller settings for Orbiters).
+    /// The SteamVR controller binding "Open N4N0's menu" (bound to nothing by default: a button is chosen in SteamVR's
+    /// controller settings for Orbiters).
     pub button: bool,
     /// Saying the wake word on its own ("Nano!", N4N0 said aloud) while the wake word is on.
     pub wake_word: bool,
@@ -1870,6 +1955,17 @@ mod tests {
             assert_eq!(restored.keep_pose(), on);
             assert_eq!(restored.carry_parameters, ["Tail", "Go/Horizon"]);
         }
+    }
+
+    #[test]
+    fn project_sharing_defaults_on_and_an_explicit_off_survives_reload() {
+        let mut settings: DevicesSettings = serde_json::from_str(r#"{"keep_copies":true}"#).unwrap();
+        assert!(settings.share_projects);
+        settings.share_projects = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        let reloaded: DevicesSettings = serde_json::from_str(&saved).unwrap();
+        assert!(!reloaded.share_projects);
+        assert!(reloaded.sync && reloaded.keep_copies);
     }
 
     /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`

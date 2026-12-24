@@ -173,7 +173,7 @@ impl Panels {
         if self.open.is_none() {
             return;
         }
-        self.elastic = !snap.settings.reduce_motion && !snap.settings.orbit.rendering.is_optimized();
+        self.elastic = !snap.settings.reduce_motion;
         if let Some(clip) = &mut self.clip {
             if self.hidden || self.facts.sheet != Some(Sheet::Pictures) || self.facts.opened.is_none() {
                 self.stop_clip();
@@ -286,6 +286,7 @@ impl Panels {
                 panel.dirty = true;
             }
         }
+        let turned = std::mem::replace(&mut self.pictures_sheet, self.facts.sheet) != self.facts.sheet;
         if self.facts.sheet == Some(Sheet::All) {
             self.pictures_window = None;
             self.recents.keep_the_newest();
@@ -294,9 +295,16 @@ impl Panels {
             // Its pictures do not stay in memory once it is left, but those it opens with.
             if !self.recents.asked.is_empty() {
                 self.recents.rest();
+            }
+            // The page left lets go of its pictures' textures once, as the next one comes. Never at each turn: what the page now
+            // up shows (faces, a video's still) is drawn by the same textures, and a page drawn again for the pointer alone kept
+            // the numbers of those let go, so every face went blank under the laser (batch 1235, row 14).
+            if turned {
                 let art = self.art.as_ref().map(|a| a.0.clone());
                 if let Some(panel) = self.takeover.as_mut() {
+                    let before = panel.pictures.len();
                     panel.pictures.retain(|k, _| art.as_ref() == Some(k));
+                    panel.dirty |= panel.pictures.len() != before;
                 }
             }
         } else if let Some(panel) = self.takeover.as_mut() {
@@ -374,7 +382,7 @@ impl Panels {
             // updates only Takeover-exclusive fields. `Zone::SheetCorner` repaints only when its own chips change.
             let (old_facts, scroll_only, list_dirty, corner_dirty) = {
                 let mut old = std::mem::replace(&mut self.facts, facts);
-                let corner_dirty = (old.sheet == Some(Sheet::FreeSpace)) != (self.facts.sheet == Some(Sheet::FreeSpace))
+                let corner_dirty = [Sheet::FreeSpace, Sheet::Problem].into_iter().any(|s| (old.sheet == Some(s)) != (self.facts.sheet == Some(s)))
                     || old.corner.service != self.facts.corner.service
                     || old.corner.cpu_percent != self.facts.corner.cpu_percent
                     || old.corner.gpu_percent != self.facts.corner.gpu_percent
@@ -672,6 +680,13 @@ impl Panels {
             } else {
                 Vec::new()
             },
+            recent_later: if self.facts.sheet == Some(Sheet::Pictures) {
+                let mut later: Vec<usize> = snap.reconstruction.iter().map(|j| &j.session_dir).chain(snap.reconstruct_queue.iter()).filter(|dir| snap.made_after_vr(dir)).filter_map(|dir| self.recents.loaded.iter().find(|r| r.session && r.key == **dir)?.at).collect();
+                later.sort_unstable();
+                later
+            } else {
+                Vec::new()
+            },
             clip: self.clip.as_ref().map(|c| c.info.clone()),
             world_video_picture: if self.facts.sheet == Some(Sheet::All) { menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)).and_then(|id| self.stage.host.picture(&id, false)) } else { None },
             strip_caption: self.list.iter().any(|p| p.zone == Zone::QmStrip),
@@ -766,7 +781,8 @@ impl Panels {
             can_call: menu.calls_ready,
             calls_soon: menu.calls_soon,
             mics: self.facts.mics.clone(),
-            mic_choices: self.facts.mic_choices.clone(),
+            mics_read: self.facts.mics_read,
+            mic_use: self.facts.mic_use,
             voice_on: self.facts.voice_on,
             voice_mic: self.facts.voice_mic.clone(),
             n4n0_mic: self.facts.n4n0_mic.clone(),
@@ -836,7 +852,7 @@ impl Panels {
             talk_heard: snap.n4n0.voice.provisional.as_ref().filter(|_| self.n4n0_open()).map(|p| p.text.clone()),
             talk_signing_in: snap.account.state == crate::state::AccountState::SigningIn,
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
-            space: if self.facts.sheet == Some(Sheet::Tracking) { panels::SpaceFacts::of(snap, self.space_strengths) } else { Default::default() },
+            space: if self.facts.sheet == Some(Sheet::Tracking) { panels::SpaceFacts::of(snap, self.space_page) } else { Default::default() },
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
             social: if self.facts.sheet != Some(Sheet::Social) {
@@ -847,6 +863,10 @@ impl Panels {
                     && (s.play_intent.as_ref().is_some_and(|p| p.brightness > 0.0) || !s.play_grid.is_empty())
                 {
                     s.play_phase = ((orbiters_n4n0::unix_ms() / 125) % (crate::play_intent_ui::OVERLAY_PHASE_STEPS as u64)) as u8;
+                }
+                // A question that is not read whole over the keys takes their place until it is answered (what is typed stays).
+                if s.keys && talk_question.as_deref().is_some_and(|q| !panels::talk_question_fits_over_keys(q)) {
+                    s.keys = false;
                 }
                 s
             },
@@ -866,6 +886,7 @@ impl Panels {
                 Default::default()
             },
             booster: if self.facts.sheet == Some(Sheet::Booster) { panels::BoosterFacts::of(snap, self.booster_details, self.booster_asking, self.booster_held) } else { Default::default() },
+            problem: if self.facts.sheet == Some(Sheet::Problem) { self.problem_facts(snap) } else { Default::default() },
             free_space: if self.facts.sheet == Some(Sheet::FreeSpace) {
                 let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
                 let choice = self.free_space_choice_now(snap);
@@ -932,6 +953,13 @@ impl Panels {
                 (f.id, f.label(now), f.waits(now) == 0)
             }),
             talk_doing: snap.n4n0.assistant.doing.clone().filter(|_| self.n4n0_open()),
+            sayable: if self.n4n0_open() && snap.n4n0.lines.is_empty() {
+                panels::say::now(&panels::say::Now::of(snap, menu.media.as_ref().map(|m| m.playing), !menu.instances.is_empty()))
+            } else {
+                Vec::new()
+            },
+            talk_mic: snap.n4n0.voice.silent.clone().or_else(|| snap.n4n0.voice.mic.clone()).unwrap_or_default(),
+            talk_hears: self.talk_hears.clone(),
             talk_log: if self.n4n0_open() { talk_log_rows(&snap.n4n0.assistant.log, orbiters_n4n0::unix_ms()) } else { Vec::new() },
             talk_actions: self.facts.talk_actions,
             // On its own page it is all there already.
@@ -1005,6 +1033,7 @@ impl Panels {
             worlds.keys(&snap.n4n0.keys);
         }
         self.avatars_turn(snap);
+        self.problem_turn(snap);
         let desktop = self.facts.desktop;
         let mut left_menu_field = false;
         let menu_focused = on_sheet && (!desktop || self.menu_typing);
@@ -1617,7 +1646,7 @@ impl Panels {
     pub(super) fn report_menu(&mut self) {
         let social = self.facts.sheet == Some(Sheet::Social) && self.open.is_some();
         let keyboard = self.field_focused();
-        let dictation = social && self.social.dictating.is_some();
+        let dictation = social && self.social.dictating.is_some() || self.facts.sheet == Some(Sheet::Problem) && self.open.is_some() && self.problem.dictating.is_some();
         let state = (keyboard || self.serving || dictation, dictation, keyboard);
         if self.reported.unwrap_or((false, false, false)) != state {
             self.reported = Some(state);
@@ -1641,7 +1670,7 @@ impl Panels {
         // Another tab pressed before the pill was home: it turns from where it is.
         let on_its_way = self.facts.tab_slide;
         let slide = match (before, lit, self.back_place) {
-            (Some(before), Some(now), Some(back)) if self.elastic && !self.tab_cut && !panels::look::retro() && !ground::optimized() => {
+            (Some(before), Some(now), Some(back)) if self.elastic && !self.tab_cut && !panels::look::retro() => {
                 panels::TabSlide::between(&self.facts, back.logical().x, before, now).map(|slide| on_its_way.map_or(slide, |rolling| slide.from_where(&rolling)))
             }
             _ => None,

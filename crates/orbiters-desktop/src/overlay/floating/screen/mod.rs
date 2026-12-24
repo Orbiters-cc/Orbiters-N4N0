@@ -17,6 +17,7 @@ pub mod desk;
 pub mod keys;
 pub mod mouse;
 pub mod source;
+pub mod stand_in;
 
 use super::input::{Outcome, Target, PANEL};
 use super::space::{self, Follow, Quad};
@@ -422,10 +423,13 @@ impl Screen {
             stick: pointing.map_or([0.0; 2], |(i, _)| sticks[i]),
         };
         self.mouse.step(&laser, now, dt, &mut self.acts);
-        if let Some(place) = self.feed.place() {
+        if let Some(place) = self.feed.place().filter(|_| stand_in::allows(self.feed.source())) {
             if self.hand.act(self.feed.source(), &place, &self.acts) {
                 self.say_refused(now);
             }
+        } else {
+            // What was shown is gone in the middle of a drag.
+            self.hand.let_go();
         }
         pressed.is_some()
     }
@@ -435,6 +439,11 @@ impl Screen {
         self.bar.paint(overlay, presenter, shared, look);
     }
 
+    /// What hangs under its buttons.
+    pub fn under(&self) -> &Under {
+        &self.under
+    }
+
     /// The hands whose trigger, grip and stick are the screen's this turn: a laser on it or on its buttons, or the screen held.
     pub fn hands(outcome: &Outcome, held_by: Option<usize>) -> [bool; 2] {
         std::array::from_fn(|i| held_by == Some(i) || matches!(outcome.lasers[i], Some((Target::Surface(PANEL) | Target::Bar, _))))
@@ -442,6 +451,9 @@ impl Screen {
 
     /// A button of the bar, a key or a choice pressed.
     fn press(&mut self, part: Part, now: Instant) {
+        if stand_in::here() {
+            vr_log::line(&format!("computer screen: pressed {part:?}")); // i18n: not shown (a log's line)
+        }
         match part {
             Part::Smaller => self.width_to = stepped(self.width_to, false, self.sizes()),
             Part::Larger => self.width_to = stepped(self.width_to, true, self.sizes()),
@@ -508,7 +520,9 @@ impl Screen {
         if !typed.is_empty() && source::refuses(None) {
             self.say_refused(now);
         } else {
-            keys::tell(&typed);
+            if stand_in::allows(source::typed_into()) {
+                keys::tell(&typed);
+            }
         }
     }
 

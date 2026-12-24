@@ -38,6 +38,7 @@ pub use of_windows::*;
 mod of_windows {
     use super::{listed, Choice, Source};
     use crate::overlay::floating::screen::desk::{self, Place, RealPixels};
+    use crate::overlay::floating::screen::stand_in;
     use windows::core::BOOL;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
@@ -101,7 +102,21 @@ mod of_windows {
     }
 
     pub fn choices() -> Vec<Choice> {
+        if stand_in::here() {
+            return listed(Vec::new(), windows().into_iter().filter(|(_, title)| title == stand_in::TITLE).collect());
+        }
         listed(monitors(), windows())
+    }
+
+    /// The window of that title.
+    pub fn titled(title: &str) -> Option<isize> {
+        windows().into_iter().find(|(_, t)| t == title).map(|(w, _)| w)
+    }
+
+    /// The window what is typed goes to.
+    pub fn typed_into() -> Source {
+        // SAFETY: a plain query.
+        Source::Window(unsafe { GetForegroundWindow() }.0 as isize)
     }
 
     /// The name Windows keeps for a monitor, to find it again the next time; none for the main one or a window.
@@ -116,6 +131,9 @@ mod of_windows {
     }
 
     pub fn named(name: Option<&str>) -> Source {
+        if stand_in::here() {
+            return stand_in::only();
+        }
         name.and_then(|name| monitors().into_iter().map(|(m, _)| Source::Monitor(m)).find(|s| name_of(*s).as_deref() == Some(name))).unwrap_or_default()
     }
 
@@ -225,6 +243,12 @@ mod elsewhere {
     }
     pub fn name_of(_source: Source) -> Option<String> {
         None
+    }
+    pub fn titled(_title: &str) -> Option<isize> {
+        None
+    }
+    pub fn typed_into() -> Source {
+        Source::Main
     }
     pub fn named(_name: Option<&str>) -> Source {
         Source::Main

@@ -107,6 +107,13 @@ impl Hand {
         refused
     }
 
+    /// Nothing stays pressed.
+    pub fn let_go(&mut self) {
+        if std::mem::take(&mut self.down) {
+            windows_of::tell(&[windows_of::Told::Left(false)]);
+        }
+    }
+
     /// A press at the place meant will fall on `shown`, brought to the front if another window is over it.
     fn reach(&mut self, shown: Source, told: &mut Vec<windows_of::Told>) -> bool {
         let Some(at) = self.meant else { return false };
@@ -128,9 +135,7 @@ impl Hand {
 impl Drop for Hand {
     /// A button never stays down behind the screen.
     fn drop(&mut self) {
-        if std::mem::take(&mut self.down) {
-            windows_of::tell(&[windows_of::Told::Left(false)]);
-        }
+        self.let_go();
     }
 }
 

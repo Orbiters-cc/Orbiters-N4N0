@@ -46,6 +46,9 @@ struct Session {
 
 impl Session {
     fn open(device: &ID3D11Device, context: &ID3D11DeviceContext, shown: Source) -> Result<Self, String> {
+        if !super::stand_in::allows(shown) {
+            return Err("the VR sandbox shows its own window only".into()); // i18n: not shown (a log's words)
+        }
         crate::hold_the_mta();
         let said = |what: &'static str| move |e: windows::core::Error| format!("{what}: {}", e.message());
         let dxgi: IDXGIDevice = device.cast().map_err(said("DXGI"))?;

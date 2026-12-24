@@ -562,13 +562,9 @@ impl Floating {
                 let lasers = cx.actions.lasers(cx.steamvr, seconds);
                 let grabs = cx.actions.orbit_grips(cx.steamvr, taken_grips);
                 let triggers = cx.actions.orbit_triggers(cx.steamvr, taken_triggers);
-                let hands: [Option<HandIn>; 2] = std::array::from_fn(|i| {
+                let mut hands: [Option<HandIn>; 2] = std::array::from_fn(|i| {
                     grip(i).map(|g| HandIn { grip: g, tip: lasers[i].unwrap_or(g), trigger: triggers[i], grab: grabs[i] })
                 });
-                for i in 0..2 {
-                    held[i].trigger = triggers[i];
-                    gripped[i].trigger = grabs[i];
-                }
                 let mut surfaces = [None; SURFACES];
                 surfaces[PANEL] = on_screen.screen.map(|quad| Surface { quad, carries: PANEL });
                 for (s, p) in (MENU..SURFACES).zip(cx.menu) {
@@ -586,6 +582,11 @@ impl Floating {
                     panel_on: on_screen.on_hand,
                     bend: on_screen.bend,
                 };
+                screen::stand_in::lend(&mut hands, &targets, self.screen.as_ref().map(screen::Screen::under), now);
+                for i in 0..2 {
+                    held[i].trigger = hands[i].map_or(triggers[i], |h| h.trigger);
+                    gripped[i].trigger = hands[i].map_or(grabs[i], |h| h.grab);
+                }
                 let mut outcome = self.input.step(&head, hands, &targets);
                 if folded {
                     outcome.strip_hover = outcome.strip_hover.map(strip::from_handle);
@@ -951,6 +952,7 @@ impl Floating {
             let read = cx.actions.sticks(cx.steamvr);
             std::array::from_fn(|i| read.as_ref().filter(|_| hands[i] && (taken[i] || !can)).map_or([0.0; 2], |p| [p.sticks[i].x, p.sticks[i].y]))
         };
+        let sticks = std::array::from_fn(|i| screen::stand_in::stick(i, now).unwrap_or(sticks[i]));
         if let Some(hand) = held_by {
             let by = screen::pushed(sticks[hand], dt);
             if by != 0.0 {

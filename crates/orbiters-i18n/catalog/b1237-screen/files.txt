@@ -5,3 +5,4 @@ crates/orbiters-desktop/src/overlay/floating/screen/mod.rs
 crates/orbiters-desktop/src/overlay/floating/screen/capture.rs
 crates/orbiters-desktop/src/overlay/floating/screen/keys.rs
 crates/orbiters-desktop/src/overlay/floating/screen/source.rs
+crates/orbiters-desktop/src/overlay/floating/screen/stand_in.rs

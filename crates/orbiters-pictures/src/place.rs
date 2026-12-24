@@ -507,6 +507,23 @@ impl Copies {
         Ok(())
     }
 
+    /// Copies whose file is not where the ledger says are looked for where `to` says (a phone moves an app's whole folder
+    /// when it updates the app): the ledger follows, the files are not touched. How many it followed.
+    pub fn relocate(&self, to: &dyn Fn(&Copy) -> Option<PathBuf>) -> usize {
+        let ids: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM copies").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
+        let mut moved = 0;
+        for id in ids.iter().filter_map(|v| <Id>::try_from(v.as_slice()).ok()) {
+            let Some(mut c) = self.read(&id).filter(|c| std::fs::symlink_metadata(&c.path).is_err()) else { continue };
+            let Some(path) = to(&c).filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())) else { continue };
+            c.path = path;
+            let Ok(mut plain) = postcard::to_stdvec(&c) else { continue };
+            crate::wire::write_lengths(&mut plain, [&c.entry]);
+            let data = self.db.seal("copies", &id, &plain);
+            moved += self.db.lock().execute("UPDATE copies SET data=?2 WHERE id=?1", params![id.as_slice(), data]).unwrap_or(0);
+        }
+        moved
+    }
+
     fn clock(&self) -> i64 {
         let conn = self.db.lock();
         let n: i64 = conn.query_row("SELECT COALESCE(MAX(seen),0)+1 FROM copies", [], |r| r.get(0)).unwrap_or(1);
@@ -691,6 +708,16 @@ impl Thumbs {
         gone
     }
 
+    /// Every thumbnail goes (the person asked for the space): only files of this folder the ledger names.
+    pub fn clear(&self) {
+        self.seen.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        let ids: Vec<Vec<u8>> = self.db.lock().prepare("SELECT id FROM thumbs").and_then(|mut s| s.query_map([], |r| r.get(0))?.collect()).unwrap_or_default();
+        for id in ids.iter().filter_map(|v| <Id>::try_from(v.as_slice()).ok()) {
+            let _ = std::fs::remove_file(self.path(&id));
+        }
+        let _ = self.db.lock().execute("DELETE FROM thumbs", []);
+    }
+
     pub fn bytes(&self) -> u64 {
         self.db.lock().query_row("SELECT COALESCE(SUM(size),0) FROM thumbs", [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as u64
     }
@@ -745,6 +772,27 @@ mod tests {
             assert!(made.status.success());
             assert!(safe_dir(dir.path(), &["From my devices", "Desk"]).is_err());
         }
+    }
+
+    #[test]
+    fn the_ledger_follows_a_folder_the_system_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("clip.mp4"), b"bytes").unwrap();
+        let copies = Copies::new(Arc::new(Db::in_memory(&[4; 32])));
+        let mut entry = Entry { id: *blake3::hash(b"bytes").as_bytes(), kind: Kind::Video, name: "clip.mp4".into(), taken: 1, world_id: String::new(), world_name: String::new(), instance: None, people: vec![], bytes: 5, dims: None, thumb: None, duration_s: 42 };
+        copies.add(&entry, old.join("clip.mp4"), Place::Kept).unwrap();
+        assert_eq!(copies.relocate(&|c| Some(new.join(c.path.file_name()?))), 0, "it is where the ledger says");
+        std::fs::rename(&old, &new).unwrap();
+        entry.id[0] ^= 1;
+        copies.add(&entry, old.join("gone.mp4"), Place::Kept).unwrap();
+        assert_eq!(copies.relocate(&|c| Some(new.join(c.path.file_name()?))), 1);
+        entry.id[0] ^= 1;
+        let here = copies.here(&entry.id).unwrap();
+        assert_eq!((here.path, here.place, here.entry.duration_s), (new.join("clip.mp4"), Place::Kept, 42));
+        entry.id[0] ^= 1;
+        assert!(copies.here(&entry.id).is_none(), "a file that is nowhere is forgotten as before");
     }
 
     #[test]

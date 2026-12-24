@@ -10,7 +10,7 @@
 use crate::db::Db;
 use crate::index::MAX_ENTRIES;
 use crate::wire::{IndexAsk, IndexPage, MAX_PAGE, VERSION};
-use crate::{hex, Entry, Id};
+use crate::{hex, Entry, Id, Kind};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -73,6 +73,15 @@ pub struct RemoteStore {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tile {
     pub entry: Entry,
+    pub holders: Vec<DeviceKey>,
+}
+
+/// What a long list needs of a picture to put it in order and count it: nothing of it is unsealed ([`RemoteStore::lines`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub id: Id,
+    pub kind: Kind,
+    pub taken: u64,
     pub holders: Vec<DeviceKey>,
 }
 
@@ -277,6 +286,31 @@ impl RemoteStore {
         out
     }
 
+    /// Every other device's picture, the newest first, one line per picture: a list of thousands is put in order without
+    /// opening any entry (each is read with [`RemoteStore::entry`] once it shows).
+    pub fn lines(&self) -> Vec<Line> {
+        let conn = self.db.lock();
+        let Ok(mut stmt) = conn.prepare("SELECT id, dev, taken, kind FROM remote WHERE staged=0 ORDER BY id, dev") else { return Vec::new() };
+        let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))) else { return Vec::new() };
+        let mut out: Vec<Line> = Vec::new();
+        for (id, dev, taken, kind) in rows.flatten() {
+            let (Ok(id), Ok(dev)) = (<Id>::try_from(id.as_slice()), <DeviceKey>::try_from(dev.as_slice())) else { continue };
+            if let Some(last) = out.last_mut().filter(|l| l.id == id) {
+                last.holders.push(dev);
+                continue;
+            }
+            let kind = match kind {
+                k if k == Kind::Picture as i64 => Kind::Picture,
+                k if k == Kind::Capture as i64 => Kind::Capture,
+                k if k == Kind::Video as i64 => Kind::Video,
+                _ => continue,
+            };
+            out.push(Line { id, kind, taken: taken.max(0) as u64, holders: vec![dev] });
+        }
+        out.sort_by(|a, b| b.taken.cmp(&a.taken).then_with(|| a.id.cmp(&b.id)));
+        out
+    }
+
     /// The oldest pictures not here (`skip`), up to `n`, oldest first: what "keep a copy of everything" takes next, without
     /// listing everything each time (review S03).
     pub fn oldest(&self, n: usize, skip: &dyn Fn(&Id) -> bool) -> Vec<Id> {
@@ -436,6 +470,8 @@ mod tests {
         pull(&mut store, &a, &index, 5);
         pull(&mut store, &b, &index, 5);
         assert_eq!(store.tiles(&|_| false)[0].holders.len(), 2, "one tile, two holders");
+        let wanted: Vec<Line> = store.tiles(&|_| false).into_iter().map(|t| Line { id: t.entry.id, kind: t.entry.kind, taken: t.entry.taken, holders: t.holders }).collect();
+        assert_eq!(store.lines(), wanted, "the same list, nothing opened");
         store.forget_others(&[b]);
         assert_eq!(store.entries_of(&a), 0);
         assert_eq!(store.tiles(&|_| false)[0].holders, vec![b]);

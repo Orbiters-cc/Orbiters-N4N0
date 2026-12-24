@@ -2179,6 +2179,12 @@ impl Gpu {
         self.queue.write_buffer(&v.marks, 0, &words);
     }
 
+    /// The buffer of the uploaded Gaussians' parameters ([`PACKED`] floats each, in their order) and how many there are: what
+    /// crate::lights_gpu writes their colours into (slots 11 to 13).
+    pub fn splats_buffer(&self) -> Option<(&wgpu::Buffer, usize)> {
+        self.splats.as_ref().map(|s| (&s.params, self.count))
+    }
+
     /// Makes what a viewer's projection reads for the set's buffers, on a device that shows as one and has none yet (a
     /// training device whose guards came on since its buffers were made).
     fn ensure_viewer_buffers(&mut self) {

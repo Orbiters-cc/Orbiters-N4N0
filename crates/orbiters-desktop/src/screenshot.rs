@@ -263,7 +263,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             "--sequence" => frames.sequence = it.next().context("--sequence <frames>")?.parse()?,
             // In any language, whatever is chosen; and where its text no longer fits.
             "--language" => {
-                let tag = it.next().context("--language <en, ja, fr, es, pt-BR, ko, pl or zh-Hans>")?;
+                let tag = it.next().context("--language <en, ja, fr, es, pt-BR, ko, pl, zh-Hans, ru, de or en-x-furry>")?;
                 let language = orbiters_i18n::normalize(tag).with_context(|| format!("{tag} is not a language of the website"))?;
                 orbiters_i18n::pin_language(language);
                 orbiters_ui::fonts::prefer_language(language.tag());

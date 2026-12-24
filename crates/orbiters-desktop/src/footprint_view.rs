@@ -147,7 +147,7 @@ pub fn translation_switch(snap: &Snapshot) -> String {
     let facts = crate::translate_words::TranslateFacts {
         enabled: t.on_here(),
         provider: t.provider,
-        target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string()),
+        target: t.target.clone().unwrap_or_else(|| orbiters_i18n::language().plain().tag().to_string()),
         keep_english: t.keep_english,
         agreed: if orbiters_core::here::HERE.eye_picture { t.orbiters_agreed } else { t.orbiters_agreed_window },
         show: t.show,

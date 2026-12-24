@@ -27,12 +27,30 @@ pub enum Language {
     Ko,
     Pl,
     ZhHans,
+    Ru,
+    De,
+    /// English as furries say it: a voice of its own, not a language. A text it has no words for is the English one, and only a person picks it
+    /// ([`Language::of_computer`]). Outside this app it is English ([`Language::plain`]).
+    EnFurry,
 }
 
 impl Language {
-    pub const ALL: [Language; 8] = [Language::En, Language::Ja, Language::Fr, Language::Es, Language::PtBr, Language::Ko, Language::Pl, Language::ZhHans];
-    /// Those with translations: English is the text itself.
-    pub const TRANSLATED: [Language; 7] = [Language::Ja, Language::Fr, Language::Es, Language::PtBr, Language::Ko, Language::Pl, Language::ZhHans];
+    pub const ALL: [Language; 11] = [
+        Language::En,
+        Language::Ja,
+        Language::Fr,
+        Language::Es,
+        Language::PtBr,
+        Language::Ko,
+        Language::Pl,
+        Language::ZhHans,
+        Language::Ru,
+        Language::De,
+        Language::EnFurry,
+    ];
+    /// Those with every text translated: English is the text itself, and the furry one may leave texts in English.
+    pub const TRANSLATED: [Language; 9] =
+        [Language::Ja, Language::Fr, Language::Es, Language::PtBr, Language::Ko, Language::Pl, Language::ZhHans, Language::Ru, Language::De];
 
     /// Its tag, as the website has it (`pt-BR`).
     pub const fn tag(self) -> &'static str {
@@ -45,6 +63,9 @@ impl Language {
             Language::Ko => "ko",
             Language::Pl => "pl",
             Language::ZhHans => "zh-Hans",
+            Language::Ru => "ru",
+            Language::De => "de",
+            Language::EnFurry => "en-x-furry",
         }
     }
 
@@ -59,11 +80,28 @@ impl Language {
             Language::Ko => "한국어",
             Language::Pl => "Polski",
             Language::ZhHans => "简体中文",
+            Language::Ru => "Русский",
+            Language::De => "Deutsch",
+            Language::EnFurry => "English (furry)",
         }
     }
 
+    /// The language others know it by: English for the furry one. For what leaves the app (the account, what a translation is made into, statistics) and
+    /// for texts that are not in these catalogs.
+    pub const fn plain(self) -> Language {
+        match self {
+            Language::EnFurry => Language::En,
+            language => language,
+        }
+    }
+
+    /// The language of a computer whose system says `tag`: as [`normalize`], but never the furry one, which only a person picks.
+    pub fn of_computer(tag: &str) -> Option<Language> {
+        normalize(tag).map(Language::plain)
+    }
+
     /// Whether the avatar's own screen can draw it: a 256-glyph atlas of Latin and Cyrillic letters (`contracts/Docs/n4n0.md`, Glyphs), where Japanese, Korean
-    /// and Chinese would come out as `?`. Polish loses the accents the atlas lacks there (`n4n0::fold`) and stays readable.
+    /// and Chinese would come out as `?`. Polish loses the accents the atlas lacks there (`n4n0::fold`) and stays readable; Russian and German have all their letters.
     pub const fn on_avatar_screen(self) -> bool {
         !matches!(self, Language::Ja | Language::Ko | Language::ZhHans)
     }
@@ -74,7 +112,7 @@ impl Language {
 }
 
 /// The supported language for a tag in any common spelling (`ja-JP`, `pt_BR`, `es-419`), as the website normalizes it: a regional
-/// variant shares its language's translation, and European Portuguese readers get the Brazilian one, readers of Traditional Chinese the Simplified. `None` when it is not supported.
+/// variant shares its language's translation, and European Portuguese readers get the Brazilian one, readers of Traditional Chinese the Simplified. The furry English only by its own tag. `None` when it is not supported.
 pub fn normalize(tag: &str) -> Option<Language> {
     let tag = tag.trim().replace('_', "-").to_ascii_lowercase();
     let tag = tag.split(['.', '@']).next().unwrap_or_default();
@@ -87,6 +125,7 @@ pub fn normalize(tag: &str) -> Option<Language> {
         return None;
     }
     match tag.split('-').next().unwrap_or_default() {
+        "en" if tag == Language::EnFurry.tag() => Some(Language::EnFurry),
         "en" => Some(Language::En),
         "ja" => Some(Language::Ja),
         "fr" => Some(Language::Fr),
@@ -95,6 +134,8 @@ pub fn normalize(tag: &str) -> Option<Language> {
         "ko" => Some(Language::Ko),
         "pl" => Some(Language::Pl),
         "zh" => Some(Language::ZhHans),
+        "ru" => Some(Language::Ru),
+        "de" => Some(Language::De),
         _ => None,
     }
 }
@@ -333,7 +374,12 @@ pub fn control_name(shown: &str) -> Option<&'static str> {
         let (key, _) = table(Language::Fr)?.get_key_value(shown)?;
         return Some(key);
     }
-    english_names_of(shown).first().copied()
+    let named = english_names_of(shown).first().copied();
+    if named.is_none() && language() == Language::EnFurry {
+        // A text it leaves in English.
+        return in_language(Language::En, || control_name(shown));
+    }
+    named
 }
 
 /// A catalog's texts with values in them, ready to be matched: the words around each `{name}`, the names in order, the translation.
@@ -454,7 +500,9 @@ pub const fn mark(english: &'static str) -> &'static str {
 }
 
 /// A count of something: `tr_n("{count} picture", "{count} pictures", n)`. Both English forms are keys. Japanese, Korean and Chinese have one form (the second's), and
-/// French and Brazilian Portuguese take the singular for 0 too, as the website's own plural rules do. Polish has a third form for 2 to 4 (not 12 to 14), kept in its catalogs as the second under the context `few`.
+/// French and Brazilian Portuguese take the singular for 0 too, as the website's own plural rules do. Polish and Russian have a third form for 2 to 4 (not 12 to 14), kept in their catalogs as the second under the context `few`.
+/// Russian takes the singular for 21, 31 and so on as well (not 11): where the first form writes no `{count}` ("One friend"), those have a form of their own, the
+/// second under the context `one`.
 pub fn tr_n(one: &str, other: &str, count: u64) -> String {
     fill(plural(one, other, count), &[("count", &count)])
 }
@@ -465,27 +513,30 @@ pub fn tr_n_grouped(one: &str, other: &str, count: u64) -> String {
 }
 
 fn plural<'a>(one: &'a str, other: &'a str, count: u64) -> &'a str {
-    let singular = match language() {
+    let language = language();
+    let singular = match language {
         Language::Ja | Language::Ko | Language::ZhHans => false,
         Language::Fr | Language::PtBr => count <= 1,
-        Language::En | Language::Es | Language::Pl => count == 1,
+        Language::En | Language::EnFurry | Language::Es | Language::De | Language::Pl | Language::Ru => count == 1,
     };
     if singular {
         tr(one)
-    } else if language() == Language::Pl && (2..=4).contains(&(count % 10)) && !(12..=14).contains(&(count % 100)) {
+    } else if language == Language::Ru && count % 10 == 1 && count % 100 != 11 {
+        if one.contains("{count}") { tr(one) } else { tr_ctx("one", other) }
+    } else if matches!(language, Language::Pl | Language::Ru) && (2..=4).contains(&(count % 10)) && !(12..=14).contains(&(count % 100)) {
         tr_ctx("few", other)
     } else {
         tr(other)
     }
 }
 
-/// A whole number with its thousands grouped as the language writes them: 171,010 (English, Japanese, Korean, Chinese), 171 010 (French, Polish,
-/// a narrow no-break space), 171.010 (Spanish, Brazilian Portuguese).
+/// A whole number with its thousands grouped as the language writes them: 171,010 (English, Japanese, Korean, Chinese), 171 010 (French, Polish, Russian,
+/// a narrow no-break space), 171.010 (Spanish, Brazilian Portuguese, German).
 pub fn grouped(n: u64) -> String {
     let mark = match language() {
-        Language::En | Language::Ja | Language::Ko | Language::ZhHans => ",",
-        Language::Fr | Language::Pl => "\u{202f}",
-        Language::Es | Language::PtBr => ".",
+        Language::En | Language::EnFurry | Language::Ja | Language::Ko | Language::ZhHans => ",",
+        Language::Fr | Language::Pl | Language::Ru => "\u{202f}",
+        Language::Es | Language::PtBr | Language::De => ".",
     };
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3 * mark.len());
@@ -494,6 +545,39 @@ pub fn grouped(n: u64) -> String {
             out.push_str(mark);
         }
         out.push(c);
+    }
+    out
+}
+
+/// What names are put in alphabetical order by, for a list a person reads: the case left out, and a letter with an accent beside the letter it is made of, as German
+/// (Ä with A, ß as ss), French and the others order them, and Russian its Ё with Е. By their codes alone, Änne came after Zoe and Ёлка before Анна.
+pub fn sort_key(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars().flat_map(char::to_lowercase) {
+        out.push_str(match c {
+            'à'..='å' | 'ā' | 'ă' | 'ą' => "a",
+            'æ' => "ae",
+            'ç' | 'ć' | 'č' => "c",
+            'ď' => "d",
+            'è'..='ë' | 'ē' | 'ė' | 'ę' | 'ě' => "e",
+            'ì'..='ï' | 'ī' | 'į' => "i",
+            'ł' => "l",
+            'ñ' | 'ń' | 'ň' => "n",
+            'ò'..='ö' | 'ø' | 'ō' | 'ő' => "o",
+            'œ' => "oe",
+            'ř' => "r",
+            'ś' | 'š' | 'ş' => "s",
+            'ß' => "ss",
+            'ť' => "t",
+            'ù'..='ü' | 'ū' | 'ů' | 'ű' => "u",
+            'ý' | 'ÿ' => "y",
+            'ź' | 'ż' | 'ž' => "z",
+            'ё' => "е",
+            _ => {
+                out.push(c);
+                continue;
+            }
+        });
     }
     out
 }
@@ -525,6 +609,9 @@ mod tests {
         assert_eq!(in_language(Language::Ja, || grouped(1_234_567)), "1,234,567");
         assert_eq!(in_language(Language::Fr, || grouped(171_010)), "171\u{202f}010");
         assert_eq!(in_language(Language::Es, || grouped(5_000)), "5.000");
+        assert_eq!(in_language(Language::De, || grouped(171_010)), "171.010");
+        assert_eq!(in_language(Language::Ru, || grouped(171_010)), "171\u{202f}010");
+        assert_eq!(in_language(Language::EnFurry, || grouped(171_010)), "171,010");
         assert_eq!(in_language(Language::PtBr, || grouped(999)), "999");
         assert_eq!(grouped(0), "0");
     }
@@ -557,15 +644,39 @@ mod tests {
 
     #[test]
     fn tags_normalize_as_the_website_does() {
-        for (tag, language) in [("en", Language::En), ("ja-JP", Language::Ja), ("JA", Language::Ja), ("fr_CA", Language::Fr), ("es-419", Language::Es), ("pt", Language::PtBr), ("pt-PT", Language::PtBr), ("pt_BR", Language::PtBr), ("pt-br", Language::PtBr), ("fr_FR.UTF-8", Language::Fr), ("en-US@rg=frzzzz", Language::En), ("ko-KR", Language::Ko), ("pl_PL", Language::Pl), ("zh", Language::ZhHans), ("zh-CN", Language::ZhHans), ("zh-Hans-SG", Language::ZhHans), ("zh-TW", Language::ZhHans)] {
+        for (tag, language) in [("en", Language::En), ("ja-JP", Language::Ja), ("JA", Language::Ja), ("fr_CA", Language::Fr), ("es-419", Language::Es), ("pt", Language::PtBr), ("pt-PT", Language::PtBr), ("pt_BR", Language::PtBr), ("pt-br", Language::PtBr), ("fr_FR.UTF-8", Language::Fr), ("en-US@rg=frzzzz", Language::En), ("ko-KR", Language::Ko), ("pl_PL", Language::Pl), ("zh", Language::ZhHans), ("zh-CN", Language::ZhHans), ("zh-Hans-SG", Language::ZhHans), ("zh-TW", Language::ZhHans), ("ru-RU", Language::Ru), ("de_AT.UTF-8", Language::De), ("en-X-Furry", Language::EnFurry), ("en-x-other", Language::En)] {
             assert_eq!(normalize(tag), Some(language), "{tag}");
         }
-        for tag in ["", "de", "klingon", "x", "e n", "C", "123"] {
+        for tag in ["", "it", "klingon", "x", "e n", "C", "123"] {
             assert_eq!(normalize(tag), None, "{tag}");
         }
         for language in Language::ALL {
             assert_eq!(normalize(language.tag()), Some(language));
         }
+    }
+
+    /// The furry English is one a person picks: no computer's language is it, and to everyone outside it is English. What it has no words for is in English,
+    /// under its English name still.
+    #[test]
+    fn the_furry_english_is_only_ever_picked_and_falls_back_on_english() {
+        assert_eq!(Language::of_computer("en-x-furry"), Some(Language::En));
+        assert_eq!(Language::of_computer("de-CH"), Some(Language::De));
+        assert_eq!(Language::EnFurry.plain().tag(), "en");
+        assert!(!Language::TRANSLATED.contains(&Language::EnFurry));
+        in_language(Language::EnFurry, || {
+            assert_eq!(tr("A text nothing translates"), "A text nothing translates");
+            assert_eq!(tr_n("{count} thing nothing has", "{count} things nothing has", 21), "21 things nothing has");
+            for key in ["Settings", "Beta usage statistics", "Language"] {
+                assert_eq!(control_name(tr(key)), Some(key));
+            }
+        });
+    }
+
+    #[test]
+    fn names_are_in_the_alphabets_order() {
+        let mut names = ["Zoe", "Änne", "anton", "Óscar", "olga", "Straße", "Strasse 2", "Ёлка", "Анна", "Жук", "елена"];
+        names.sort_by_key(|n| sort_key(n));
+        assert_eq!(names, ["Änne", "anton", "olga", "Óscar", "Straße", "Strasse 2", "Zoe", "Анна", "елена", "Ёлка", "Жук"]);
     }
 
     #[test]
@@ -623,6 +734,12 @@ mod tests {
         assert_eq!((words(2), words(0)), (words(24), words(12)));
         assert_ne!(words(2), words(5));
         assert_ne!(words(1), words(5));
+        // Russian's: 1, 21 and 101 like one another, but not 11.
+        let russian = |n| in_language(Language::Ru, || tr_n("{count} picture", "{count} pictures", n)).split_once(' ').map(|w| w.1.to_string());
+        assert_eq!((russian(1), russian(2), russian(5)), (russian(21), russian(34), russian(11)));
+        assert_eq!((russian(101), russian(13), russian(0)), (russian(1), russian(5), russian(5)));
+        assert!(russian(1) != russian(2) && russian(2) != russian(5) && russian(1) != russian(5));
+        assert_eq!((form(Language::De, 0), form(Language::De, 1), form(Language::De, 21)), ("0 things".into(), "1 thing".into(), "21 things".into()));
     }
 
     #[test]
@@ -630,7 +747,9 @@ mod tests {
         for unseen in [Language::Ja, Language::Ko, Language::ZhHans] {
             in_language(unseen, || assert_eq!(tr_latin("Language"), "Language"));
         }
-        in_language(Language::Pl, || assert_ne!(tr_latin("Language"), "Language"));
+        for seen in [Language::Pl, Language::Ru, Language::De] {
+            in_language(seen, || assert_ne!(tr_latin("Language"), "Language"));
+        }
         in_language(Language::Fr, || assert_eq!(tr_latin("Language"), "Langue"));
     }
 
@@ -654,7 +773,7 @@ mod tests {
         let total = embedded_bytes();
         println!("orbiters-i18n embedded bytes: {total} (keys={} + vals={:?})", CATALOG_KEYS_BLOB.len(), CATALOG_VALUES_BLOBS.iter().map(|(t, b)| (*t, b.len())).collect::<Vec<_>>());
         // 200 kB for the English and for each language, as it was with four of them.
-        assert!(total > 100_000 && total < 200_000 * (1 + Language::TRANSLATED.len()), "unexpected compressed catalog size: {total} bytes");
+        assert!(total > 100_000 && total < 200_000 * Language::ALL.len(), "unexpected compressed catalog size: {total} bytes");
         for lang in Language::TRANSLATED {
             let t = table(lang).expect("translated language has a table");
             assert!(t.len() > 1000, "{lang:?} table too small: {}", t.len());

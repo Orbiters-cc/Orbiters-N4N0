@@ -786,7 +786,7 @@ pub fn people<'a>(snap: &'a Snapshot) -> Vec<String> {
         }
     }
     let mut online: Vec<&Friend> = friends.iter().filter(|f| f.presence == Presence::InGame && !orbiters_core::service_accounts::is_service(&f.id)).collect();
-    online.sort_by_cached_key(|f| f.name.to_lowercase());
+    online.sort_by_cached_key(|f| orbiters_i18n::sort_key(&f.name));
     for f in online {
         push(&f.id);
     }

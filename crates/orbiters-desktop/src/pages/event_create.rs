@@ -1897,7 +1897,7 @@ fn foot_button(ui: &mut Ui, b: Button) -> egui::Response {
 /// The draft's editor on the website (`/community/events?event=<id>` opens it), in the app's language.
 pub fn website_editor(server: Server, id: &str) -> String {
     let prefix = match orbiters_i18n::language() {
-        orbiters_i18n::Language::En => "",
+        orbiters_i18n::Language::En | orbiters_i18n::Language::EnFurry => "",
         orbiters_i18n::Language::Ja => "ja/",
         orbiters_i18n::Language::Fr => "fr/",
         orbiters_i18n::Language::Es => "es/",
@@ -1905,6 +1905,8 @@ pub fn website_editor(server: Server, id: &str) -> String {
         orbiters_i18n::Language::Ko => "ko/",
         orbiters_i18n::Language::Pl => "pl/",
         orbiters_i18n::Language::ZhHans => "zh-hans/",
+        orbiters_i18n::Language::Ru => "ru/",
+        orbiters_i18n::Language::De => "de/",
     };
     format!("{}{prefix}community/events?event={id}", server.website())
 }

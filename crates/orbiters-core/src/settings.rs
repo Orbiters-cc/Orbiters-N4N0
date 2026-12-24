@@ -1600,7 +1600,7 @@ impl Settings {
     /// so that what it reports (`tr!` in its messages) reads as the window it reports to does.
     pub fn language_wanted(&self) -> orbiters_i18n::Language {
         let from_settings = self.language.as_deref().and_then(orbiters_i18n::normalize);
-        from_settings.or_else(|| orbiters_i18n::normalize(&computer_locale())).unwrap_or(orbiters_i18n::Language::En)
+        from_settings.or_else(|| orbiters_i18n::Language::of_computer(&computer_locale())).unwrap_or(orbiters_i18n::Language::En)
     }
 
     /// Makes this program speak the language the saved settings ask for ([`Settings::language_wanted`]).

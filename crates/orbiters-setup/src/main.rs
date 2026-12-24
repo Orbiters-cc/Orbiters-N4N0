@@ -112,7 +112,7 @@ pub fn language_wanted() -> Language {
         .and_then(|path| std::fs::read_to_string(path).ok())
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|settings| settings["language"].as_str().and_then(orbiters_i18n::normalize));
-    saved.or_else(|| orbiters_i18n::normalize(&orbiters_ui::fonts::user_locale())).unwrap_or(Language::En)
+    saved.or_else(|| Language::of_computer(&orbiters_ui::fonts::user_locale())).unwrap_or(Language::En)
 }
 
 /// Takes the language of [`language_wanted`], and the kanji forms of Japanese for it.

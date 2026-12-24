@@ -376,12 +376,13 @@ pub fn calls_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> b
             widgets::field(ui, tr(CALL_RING), Some(tr(CALL_RING_ABOUT)), play_w + 8.0 + 48.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
+                    // From the right: the switch in line with those above it.
+                    apply |= widgets::toggle(ui, "n4n0-call-ring", &mut draft.n4n0.call_ring);
                     // Heard once, here, at the volume set, whatever keeps a real one silent.
                     if play.show(ui).clicked() && !cfg!(test) {
                         let once = orbiters_sound::Ringing::start(orbiters_sound::Ring::Called, draft.n4n0.call_ring_volume.max(0.05), Some(1));
                         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("n4n0-call-ring-once"), std::sync::Arc::new(once)));
                     }
-                    apply |= widgets::toggle(ui, "n4n0-call-ring", &mut draft.n4n0.call_ring);
                 });
             });
             widgets::separator(ui);

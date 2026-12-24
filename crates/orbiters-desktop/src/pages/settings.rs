@@ -1375,7 +1375,14 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "floating-watch", &mut draft.floating.watch);
             },
         );
-        if draft.floating.watch {
+        use crate::computer_screen as screen;
+        if screen::OFFERED {
+            widgets::separator(ui);
+            widgets::field(ui, tr(screen::TITLE), Some(tr(screen::WHY)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "floating-screen", &mut draft.floating.screen.button);
+            });
+        }
+        if draft.floating.watch || (screen::OFFERED && draft.floating.screen.button) {
             widgets::separator(ui);
             use orbiters_core::settings::Hand;
             let wrists = [SegOption::new(Hand::Left, tr("Left wrist")), SegOption::new(Hand::Right, tr("Right wrist"))];

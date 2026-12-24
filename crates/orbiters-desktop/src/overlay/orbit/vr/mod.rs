@@ -2087,7 +2087,7 @@ impl OrbitVr {
         let mut turn = Turn::default();
         turn.stick_spots = stick_spots;
         // The VR sandbox's press inlet (`SANDBOX_PRESS_PORT`): a part named by a datagram is pressed as a laser would.
-        if let Some(name) = sandbox_press_asked() {
+        if let Some(name) = sandbox_press_asked().filter(|name| !crate::overlay::floating::screen::stand_in::ask(name)) {
             turn.clicked |= self.sandbox_press(&name, cx.snap);
         }
         // A stick taken on the carousel flips its captures, side to side (its up and down does nothing there).

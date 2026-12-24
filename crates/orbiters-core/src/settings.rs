@@ -889,6 +889,50 @@ pub struct FloatingSettings {
     pub placement: Option<[[f32; 4]; 3]>,
     /// The panel's width in metres, one of [`FloatingSettings::WIDTHS`].
     pub width_m: f32,
+    /// This computer's screen in the headset (batch 1237).
+    pub screen: VrScreenSettings,
+}
+
+/// This computer's screen in the headset: its button on the wrist beside the watch, and where the screen was left.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VrScreenSettings {
+    /// The button that opens and closes it shows on the wrist.
+    pub button: bool,
+    /// Where it was last left in the play space, as [`FloatingSettings::placement`]. None: it opens before the eyes.
+    pub placement: Option<[[f32; 4]; 3]>,
+    pub width_m: f32,
+    /// How much it is bent round the person: 0 flat, 1 a little, 2 more.
+    pub bend: u8,
+    /// The monitor it shows, by Windows' name for it. None: the main one.
+    pub monitor: Option<String>,
+    /// It hangs on this hand, not in the room; its place there (in the controller's space) and its size there.
+    pub hand: Option<Hand>,
+    pub hand_placement: Option<[[f32; 4]; 3]>,
+    pub hand_width_m: f32,
+}
+
+impl VrScreenSettings {
+    /// Its smaller and larger buttons' steps, in metres; held, it is sized to anything between the first and the last.
+    pub const WIDTHS: [f32; 9] = [0.4, 0.55, 0.75, 1.0, 1.25, 1.6, 2.0, 2.5, 3.0];
+
+    /// The width saved, within what it can be.
+    pub fn width(&self) -> f32 {
+        if self.width_m.is_finite() { self.width_m.clamp(Self::WIDTHS[0], Self::WIDTHS[8]) } else { Self::default().width_m }
+    }
+
+    /// The same on a hand, where it is smaller.
+    pub const HAND_WIDTHS: [f32; 9] = [0.16, 0.2, 0.25, 0.3, 0.36, 0.43, 0.52, 0.63, 0.75];
+
+    pub fn hand_width(&self) -> f32 {
+        if self.hand_width_m.is_finite() { self.hand_width_m.clamp(Self::HAND_WIDTHS[0], Self::HAND_WIDTHS[8]) } else { Self::default().hand_width_m }
+    }
+}
+
+impl Default for VrScreenSettings {
+    fn default() -> Self {
+        Self { button: true, placement: None, width_m: 1.0, bend: 1, monitor: None, hand: None, hand_placement: None, hand_width_m: 0.36 }
+    }
 }
 
 impl FloatingSettings {
@@ -898,7 +942,7 @@ impl FloatingSettings {
 
 impl Default for FloatingSettings {
     fn default() -> Self {
-        Self { watch: true, watch_hand: Hand::Left, placement: None, width_m: 0.8 }
+        Self { watch: true, watch_hand: Hand::Left, placement: None, width_m: 0.8, screen: VrScreenSettings::default() }
     }
 }
 

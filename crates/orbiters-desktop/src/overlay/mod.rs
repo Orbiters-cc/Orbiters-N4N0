@@ -363,7 +363,7 @@ fn eye_picture(steamvr: &vr::Client) -> Option<crate::mismatch::Picture> {
 /// A row of the menu mismatch strip was pressed in VR: the report of what led to it ([`crate::mismatch`]), with the controllers, their
 /// binding, the menus' state and, when asked for, a small picture of the left eye.
 #[allow(clippy::too_many_arguments)]
-fn mismatch_report(kind: crate::mismatch::Kind, steamvr: &vr::Client, snap: &crate::state::Snapshot, orbit: Option<&orbit::vr::OrbitVr>, ours_up: bool, dashboard: bool, scene: bool, n4n0_menu: bool) {
+fn mismatch_report(kind: crate::mismatch::Kind, steamvr: &vr::Client, snap: &crate::state::Snapshot, orbit: Option<&orbit::vr::OrbitVr>, ours_up: bool, dashboard: bool, scene: bool, n4n0_menu: bool, screen_shows: bool) {
     let controllers: Vec<Option<String>> = [vr::ControllerRole::LeftHand, vr::ControllerRole::RightHand]
         .into_iter()
         .map(|role| steamvr.controller_index(role).and_then(|d| steamvr.string_property(d, vr::prop::CONTROLLER_TYPE)))
@@ -377,7 +377,7 @@ fn mismatch_report(kind: crate::mismatch::Kind, steamvr: &vr::Client, snap: &cra
     state.push(("SteamVR's dashboard up".into(), dashboard.to_string())); // i18n: not shown (a menu mismatch report's line)
     state.push(("VRChat shows a scene".into(), scene.to_string())); // i18n: not shown (a menu mismatch report's line)
     state.push(("VRChat's camera open (OSC)".into(), format!("{:?}", snap.camera_open_said))); // i18n: not shown (a menu mismatch report's line)
-    let picture = crate::mismatch::switches(&snap.settings).picture.then(|| eye_picture(steamvr)).flatten();
+    let picture = (crate::mismatch::switches(&snap.settings).picture && !screen_shows).then(|| eye_picture(steamvr)).flatten();
     let context = crate::mismatch::Context { surface: "vr".into(), controllers, bindings, state };
     crate::mismatch::press(kind, context, &snap.settings, snap.vrchat.world.log_file.clone(), picture);
 }
@@ -1621,7 +1621,7 @@ impl Drop for Teardown<'_> {
         self.voice_chip.destroy(self.overlay);
         self.space_chip.destroy(self.overlay);
         self.translate.destroy(self.overlay);
-        if let Some(f) = &self.floating {
+        if let Some(f) = &mut self.floating {
             f.destroy(self.overlay);
         }
         if let Some(o) = &mut self.orbit {
@@ -1707,6 +1707,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut mismatch_noted = MismatchNoted::default();
     // Live translation read an uncovered view as of the last turn: "Stop translating" shows at the top of the view (batch 1213).
     let mut translating_uncovered = false;
+    // A menu of VRChat's, or ours round it, was up as of the last turn: the computer's screen gives way (batch 1237).
+    let mut vrchat_menu_up = false;
     let mut input_log = vr_log::Every::default();
     // Whose stick VRChat does not get, while it moves in a 3D capture or flips captures (K-small-stick).
     let mut stick_take = actions::StickTake::default();
@@ -2102,6 +2104,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         part = Instant::now();
         orbit::block::step("the watch and the lasers"); // i18n: not shown (a log's word)
         let mut watch = false;
+        let mut screen_hands = [false; 2];
         if let Some(floating) = t.floating.as_mut() {
             let pointables = t.menu.pointables();
             let menu_open = t.menu.host.menu.open || (menu::on_avatar_screen(&snap) && snap.n4n0.screen_open);
@@ -2117,6 +2120,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 menu: &pointables,
                 menu_open,
                 translating: translating_uncovered,
+                vrchat_menu: vrchat_menu_up,
+                in_game: vrchat_scene,
+                worn: worn != Some(false),
                 controllers,
                 since_vsync,
             };
@@ -2131,6 +2137,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 sounds.click();
             }
             watch = turn.toggle_menu;
+            screen_hands = turn.screen_hands;
+            let (triggers, grips) = floating.screen_block();
+            actions.set_desk_block(triggers, grips);
             mismatch_pressed = turn.mismatch;
             // "Share with friends…" on a 3D picture's card: N4N0's menu opens on its friends to choose (batch 1201 B round 2).
             if let Some(key) = turn.share_friends.clone() {
@@ -2248,7 +2257,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             // Skip the 14-call `actions.pads(&steamvr)` IPC read when nothing wants a stick and none is currently taken.
             {
                 let held = t.menu.worlds.view.small_now().is_some_and(|s| s.held());
-                let wants: [bool; 2] = std::array::from_fn(|h| turn.stick_spots[h].is_some() || held);
+                let wants: [bool; 2] = std::array::from_fn(|h| turn.stick_spots[h].is_some() || held || screen_hands[h]);
                 let before = stick_take.taken();
                 if wants != [false, false] || before != [false, false] {
                     let read = *pads_now.get_or_insert_with(|| actions.sticks(&steamvr));
@@ -2309,11 +2318,13 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             pane_stuck.get_or_insert_with(orbit::block::Stuck::start).beat(pane_taking);
         }
         // The bug was pressed: what this eye shows, for its report ([`crate::problem_report`]).
+        let screen_shows = t.floating.as_ref().is_some_and(|f| f.screen_shows());
         if crate::problem_report::board().wanted() {
-            crate::problem_report::board().taken(eye_picture(&steamvr));
+            // Never with the computer's screen in it (batch 1237): then the report has no picture.
+            crate::problem_report::board().taken(if screen_shows { None } else { eye_picture(&steamvr) });
         }
         if let Some(kind) = mismatch_pressed {
-            mismatch_report(kind, &steamvr, &snap, t.orbit.as_ref(), menus_up, dashboard, vrchat_scene, t.menu.host.menu.open);
+            mismatch_report(kind, &steamvr, &snap, t.orbit.as_ref(), menus_up, dashboard, vrchat_scene, t.menu.host.menu.open, screen_shows);
             // Then the button helps, as what it says asks (batch 1130 L): the report above has what showed before.
             if let Some(orbit) = t.orbit.as_mut() {
                 vr_log::line(&format!("mismatch: {}", orbit.feedback(kind, &snap))); // i18n: not shown (a log's line)
@@ -2344,6 +2355,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // What the camera shows is read with only VRChat's camera and our tools round it up.
         let covered_but_camera = dashboard || (menus_up && !camera_only) || t.menu.host.menu.open || t.menu.worlds.small_showing() || !vrchat_scene;
         translating_uncovered = t.translate.running() && !covered;
+        vrchat_menu_up = menus_up && !camera_only;
         let began = Instant::now();
         // The sticks, while translating: walking and turning with them move VRChat's world, and the translations with it.
         let sticks = if t.translate.running() {
@@ -2502,7 +2514,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             );
             let floating = &snap.settings.floating;
             let watch_hand = usize::from(floating.watch_hand == orbiters_core::settings::Hand::Right);
-            let watch = (floating.watch && !dashboard).then(|| controllers[watch_hand].map(|device| (device, watch_hand == 1))).flatten();
+            let watch = ((floating.watch || (floating.screen.button && floating::screen::OFFERED)) && !dashboard).then(|| controllers[watch_hand].map(|device| (device, watch_hand == 1))).flatten();
             let unseen = worn == Some(false) || dashboard;
             let quiet = calm && input_read && actions.set_quiet(Some(actions::SamplerQuiet { period: quiet::sampler_period(orbit::ground::optimized(), unseen), watch }));
             if !quiet {

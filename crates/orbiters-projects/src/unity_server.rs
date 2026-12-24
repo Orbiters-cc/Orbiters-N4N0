@@ -9,12 +9,13 @@
 use anyhow::Context;
 use orbiters_core::account::Server;
 use orbiters_i18n::tr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// A Unity open now does not see the switch turned from outside, and writes its own settings over it when it closes (Unity
-/// 2022.3.22f1 on a Mac, tried 2026-12-24: a value written while it ran was never read, and gone after it quit; one written
-/// with no Unity open was read by the next). There, every Unity is closed first. On Windows the settings are the registry's:
-/// written while Unity runs, and a Unity that still refuses is opened again.
+/// Whether every Unity has to be closed before the switch is turned. A Unity that is open never sees it turned by another
+/// program, on Windows and on a Mac alike (2022.3.22f1, made-up keys, 2026-12-24): not in its next frames, nor on Windows after a
+/// domain reload; only a Unity started afterwards does. The difference is what an open Unity does to it: on a Mac it writes its
+/// own settings over it as it quits, so all are closed first; on Windows (the registry) it leaves it, so the switch is turned at
+/// the press and counts from the next start of each Unity ([`unseen_by`]).
 pub const WITH_UNITY_CLOSED: bool = cfg!(target_os = "macos");
 
 /// Unity is open on some project, where the switch needs it closed ([`WITH_UNITY_CLOSED`]).
@@ -44,13 +45,62 @@ pub fn other_than(wanted: Server) -> Option<Server> {
 /// Turns Unity's tools to `server`, and reads the switch back.
 pub fn switch(server: Server) -> anyhow::Result<()> {
     let development = server == Server::Development;
+    let before = current();
+    if before == Some(server) {
+        return Ok(());
+    }
     match stand_in() {
         Some(file) => crate::write_json(&file, &development)?,
         None if unity_in_the_way() => anyhow::bail!("{}", tr("Unity is still open on a project, and would undo the change. Close every Unity, then try again.")),
         None => system::write(development).context(tr("Unity's Orbiters server could not be changed"))?,
     }
     anyhow::ensure!(current() == Some(server), "{}", tr("Unity's Orbiters server could not be changed"));
+    if let Some(from) = before {
+        note(from);
+    }
     Ok(())
+}
+
+/// One turn of the switch by this app: when (seconds since the epoch), and the server it was on.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+struct Turned {
+    at: u64,
+    development: bool,
+}
+
+fn turns_file() -> PathBuf {
+    crate::data_dir().join("Unity/orbiters-server-turned.json")
+}
+fn turns() -> Vec<Turned> {
+    std::fs::read(turns_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+/// Kept across starts of this app: the Unity that has not seen the switch may outlive it. Not kept, that Unity refuses the
+/// request itself, as before.
+fn note(from: Server) {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut all = turns();
+    all.push(Turned { at, development: from == Server::Development });
+    let old = all.len().saturating_sub(20);
+    if let Err(e) = crate::write_json(&turns_file(), &&all[old..]) {
+        eprintln!("the turn of Unity's server was not noted: {e:#}"); // i18n: not shown (the log)
+    }
+}
+
+/// The server a Unity started at `started` has read, when the switch was turned since: the one it was on before the first turn after.
+fn read_by(started: u64, turns: &[Turned]) -> Option<Server> {
+    turns.iter().find(|t| t.at > started).map(|t| if t.development { Server::Development } else { Server::Production })
+}
+
+/// The Unity that has `project` open started before the switch was turned to `wanted`: it still uses the other server, and would
+/// refuse a request for this one. (Turned in that Unity itself since, it does not: opened again all the same.)
+pub fn unseen_by(project: &Path, wanted: Server) -> bool {
+    let turns = turns();
+    if turns.is_empty() {
+        return false;
+    }
+    let editors = crate::editor::running();
+    let started = crate::editor::of(&editors, project, false).and_then(|e| crate::editor::started(e.pid));
+    started.and_then(|at| read_by(at, &turns)).is_some_and(|server| server != wanted)
 }
 
 /// The server Toolkit names as Unity's own when it refuses a request made for the other one: its answer's text, the only sign
@@ -164,5 +214,17 @@ mod tests {
         assert_eq!((current(), other_than(Server::Production), other_than(Server::Development)), (Some(Server::Development), Some(Server::Development), None));
         switch(Server::Production).unwrap();
         assert_eq!(other_than(Server::Production), None);
+    }
+
+    #[test]
+    fn an_open_unity_is_on_the_server_it_started_with() {
+        let turn = |at, development| Turned { at, development };
+        assert_eq!(read_by(100, &[]), None, "never turned: what the switch says");
+        let once = [turn(200, true)];
+        assert_eq!(read_by(100, &once), Some(Server::Development), "started before");
+        assert_eq!((read_by(200, &once), read_by(300, &once)), (None, None), "started after");
+        // Turned and turned back: one that started before the first never left its server.
+        let twice = [turn(200, true), turn(300, false)];
+        assert_eq!((read_by(100, &twice), read_by(250, &twice), read_by(301, &twice)), (Some(Server::Development), Some(Server::Production), None));
     }
 }

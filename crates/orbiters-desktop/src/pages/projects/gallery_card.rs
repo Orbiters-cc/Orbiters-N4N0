@@ -165,10 +165,11 @@ impl State {
     /// Cancel in the set-up dialog: the request taken back while Unity has not answered it (it is then never asked), and the
     /// dialog closed. Answered already, Toolkit and My Avatar finish it in Unity: said, and the dialog goes on following it.
     pub(super) fn cancel_setup(&mut self, ctx: &egui::Context, cx: &mut Cx) {
-        let Some((path, id)) = self.flow.as_ref().and_then(|f| Some((f.project.path.clone(), f.sent.as_ref()?.id.clone()))) else {
-            // Nothing asked yet (Unity on the other server): nothing to take back, and nothing goes on once Unity closed.
+        let asked = self.flow.as_ref().filter(|f| f.other_server().is_none()).and_then(|f| Some((f.project.path.clone(), f.sent.as_ref()?.id.clone())));
+        let Some((path, id)) = asked else {
+            // Nothing Unity will still ask (it is on the other server): nothing to take back, and nothing goes on once Unity closed.
             if let Some(f) = self.flow.as_mut() {
-                f.unity.reopening = false;
+                f.unity.give_up();
             }
             self.close_modal(ctx);
             return;

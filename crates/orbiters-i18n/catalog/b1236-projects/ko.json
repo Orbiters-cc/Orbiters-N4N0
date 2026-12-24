@@ -1,5 +1,6 @@
 {
   "Close Unity on your other projects": "다른 프로젝트의 Unity를 닫으세요",
+  "Close Unity yourself": "Unity를 직접 닫으세요",
   "Connect Unity and continue": "Unity를 연결하고 계속",
   "Connect Unity to the same Orbiters server": "Unity를 같은 Orbiters 서버에 연결",
   "Connecting Unity to N4N0's server…": "Unity를 N4N0 서버에 연결하는 중…",
@@ -24,6 +25,7 @@
   "See what {package} needs": "{package}에 필요한 것 보기",
   "Shows where adding N4N0 stands, and goes on with it": "N4N0 추가가 어디까지 됐는지 보여 주고 이어서 해요",
   "Starts once this ends: {what}. Press to take it back.": "이 작업이 끝나면 시작해요: {what}. 누르면 취소돼요.",
+  "Unity could not be asked to close from here. Save your work in Unity and close it: adding {asset} goes on by itself then.": "여기서 Unity에 닫기를 요청하지 못했어요. Unity에서 작업을 저장하고 닫으세요: 그러면 {asset} 추가가 저절로 이어져요.",
   "Unity has to be opened again": "Unity를 다시 열어야 해요",
   "Unity has to close for it: it asks whether to save first, and opens again by itself.": "그러려면 Unity를 닫아야 해요: 먼저 저장할지 묻고, 저절로 다시 열려요.",
   "Unity is on another Orbiters server": "Unity가 다른 Orbiters 서버에 있어요",

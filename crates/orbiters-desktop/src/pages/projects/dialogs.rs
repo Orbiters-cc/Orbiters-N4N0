@@ -897,6 +897,13 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     tr("Close Unity on your other projects").to_string(),
                     tr!("Unity is open on {projects} too, and would undo the change. Save and close it: adding {asset} goes on by itself then.", projects = others.join(", "), asset = what),
                 )
+            } else if flow.is_some_and(|f| f.unity.reopening && f.unity.by_hand) {
+                (
+                    Tone::Info,
+                    Some(icons::CLOCK),
+                    tr("Close Unity yourself").to_string(),
+                    tr!("Unity could not be asked to close from here. Save your work in Unity and close it: adding {asset} goes on by itself then.", asset = what),
+                )
             } else if flow.is_some_and(|f| f.unity.switched) {
                 (
                     Tone::Info,
@@ -1166,7 +1173,9 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     };
     let cancel = |state: &mut State, cx: &mut Cx, ui: &mut Ui| {
         let b = Button::new(tr("Cancel")).variant(Variant::Ghost).id_salt("setup-cancel");
-        if widgets::activated(&b.show(ui)) {
+        let b = b.show(ui);
+        state.anchors.insert("setup-cancel".into(), b.rect);
+        if widgets::activated(&b) {
             let ctx = ui.ctx().clone();
             state.cancel_setup(&ctx, cx);
         }

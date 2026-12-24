@@ -1,6 +1,6 @@
 //! Tries what N4N0 writes into another VRChat tool's database (`orbiters_core::other_tools`) on a COPY of it, never on the tool's own:
 //!
-//! `cargo run --release -p orbiters-core --example other_tools_check -- <vrcx|vrcx0|vrcnext> <copy> <usr_…>`
+//! `cargo run --release -p orbiters-core --example other_tools_check -- <vrcx|vrcx0|vrcx0nanashi|vrcnext> <copy> <usr_…>`
 //!
 //! The copy (with its `-wal` beside it, if any) must be in a folder whose name has `other-tools-trial`; a path in the tools' real folders is
 //! refused. It says what of the tables is not as known, then writes a made-up day of a made-up friend, a visit and an invite, says how long
@@ -23,12 +23,13 @@ fn allowed(path: &Path) -> bool {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [tool, path, account] = args.as_slice() else { return Err("other_tools_check <vrcx|vrcx0|vrcnext> <copy> <usr_…>".into()) };
+    let [tool, path, account] = args.as_slice() else { return Err("other_tools_check <vrcx|vrcx0|vrcx0nanashi|vrcnext> <copy> <usr_…>".into()) };
     let tool = match tool.as_str() {
         "vrcx" => Tool::Vrcx,
         "vrcx0" => Tool::Vrcx0,
+        "vrcx0nanashi" => Tool::Vrcx0Nanashi,
         "vrcnext" => Tool::Vrcnext,
-        _ => return Err("which tool: vrcx, vrcx0 or vrcnext".into()),
+        _ => return Err("which tool: vrcx, vrcx0, vrcx0nanashi or vrcnext".into()),
     };
     let path = PathBuf::from(path);
     if !allowed(&path) {

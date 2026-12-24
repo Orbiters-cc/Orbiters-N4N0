@@ -2,7 +2,7 @@
 
 use super::*;
 
-const EACH: [Tool; 3] = TOOLS;
+const EACH: [Tool; 4] = TOOLS;
 
 fn visits(b: &Bench) -> i64 {
     b.count(if b.found.tool == Tool::Vrcnext { "events WHERE type = 'instance_join'" } else { "gamelog_location" })
@@ -106,11 +106,11 @@ fn n03_a_visit_of_the_tools_own_deleted_there_is_not_written_back() {
             let sql = if tool == Tool::Vrcnext {
                 format!("INSERT INTO events (id, type, timestamp, world_id, location, left_at, tracked) VALUES ('x', 'instance_join', '{}', 'wrld_a', '{A}', '{1}', 1); INSERT INTO world_tracking (world_id, total_seconds, visit_count, last_visited) VALUES ('wrld_a', 3600, 1, '{1}')", o(T + 10 * MIN), o(T + 70 * MIN))
             } else {
-                format!("INSERT INTO gamelog_location (created_at, location, world_id, time) VALUES ('{0}', '{A}', 'wrld_a', 3600000); INSERT INTO gamelog_join_leave (created_at, type, display_name, location, user_id, time) VALUES ('{1}', 'OnPlayerJoined', 'Me', '{A}', '{ME}', 0)", iso(T + 10 * MIN), iso(T + 10 * MIN + 5_000))
+                format!("INSERT INTO gamelog_location (created_at, location, world_id, time) VALUES ({0}, '{A}', 'wrld_a', 3600000); INSERT INTO gamelog_join_leave (created_at, type, display_name, location, user_id, time) VALUES ({1}, 'OnPlayerJoined', 'Me', '{A}', '{ME}', 0)", b.literal(T + 10 * MIN), b.literal(T + 10 * MIN + 5_000))
             };
             b.db().execute_batch(&sql).unwrap();
             if seen {
-                let sql = if tool == Tool::Vrcnext { format!("INSERT INTO friend_events (id, type, timestamp, friend_id) VALUES ('y', 'friend_online', '{}', '{}')", o(T + 3 * MIN), who(5)) } else { format!("INSERT INTO {U}_feed_online_offline (created_at, user_id, type) VALUES ('{}', '{}', 'Online')", iso(T + 3 * MIN), who(5)) };
+                let sql = if tool == Tool::Vrcnext { format!("INSERT INTO friend_events (id, type, timestamp, friend_id) VALUES ('y', 'friend_online', '{}', '{}')", o(T + 3 * MIN), who(5)) } else { format!("INSERT INTO {U}_feed_online_offline (created_at, user_id, type) VALUES ({}, '{}', 'Online')", b.literal(T + 3 * MIN), who(5)) };
                 b.db().execute_batch(&sql).unwrap();
             }
             delete_visit(&b);
@@ -247,7 +247,7 @@ fn n06_coming_back_to_the_same_instance_is_a_second_visit() {
         }
         // The first of the two is the tool's own.
         let mut b = Bench::new(tool);
-        let sql = if tool == Tool::Vrcnext { format!("INSERT INTO events (id, type, timestamp, world_id, location, left_at, tracked) VALUES ('x', 'instance_join', '{}', 'wrld_a', '{A}', '{}', 1)", o(T + 10 * MIN + 4_000), o(T + 30 * MIN)) } else { format!("INSERT INTO gamelog_location (created_at, location, world_id, time) VALUES ('{}', '{A}', 'wrld_a', 1200000)", iso(T + 10 * MIN)) };
+        let sql = if tool == Tool::Vrcnext { format!("INSERT INTO events (id, type, timestamp, world_id, location, left_at, tracked) VALUES ('x', 'instance_join', '{}', 'wrld_a', '{A}', '{}', 1)", o(T + 10 * MIN + 4_000), o(T + 30 * MIN)) } else { format!("INSERT INTO gamelog_location (created_at, location, world_id, time) VALUES ({}, '{A}', 'wrld_a', 1200000)", b.literal(T + 10 * MIN)) };
         b.db().execute_batch(&sql).unwrap();
         b.stay(Tool::N4n0, T + 10 * MIN, 1200, "a", &[]);
         b.stay(Tool::N4n0, T + 31 * MIN, 600, "a", &[]);

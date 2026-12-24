@@ -12,7 +12,7 @@
 //! Nothing of this history leaves the computer.
 
 use crate::locks::*;
-use crate::vrchat_accounts::{self, VrcxVariant};
+use crate::vrchat_accounts;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -93,11 +93,26 @@ pub struct Sources {
     pub vrcx: bool,
     pub vrcx0: bool,
     pub vrcnext: bool,
+    /// The recorders after those: a bit each, by its number ([`crate::history_store::Source`]).
+    #[serde(default)]
+    pub others: u32,
 }
 
 impl Sources {
     pub fn any(self) -> bool {
-        self.n4n0 || self.vrcx || self.vrcx0 || self.vrcnext
+        self.n4n0 || self.vrcx || self.vrcx0 || self.vrcnext || self.others != 0
+    }
+
+    /// Whether `source`'s bit is set.
+    pub fn has(self, source: crate::history_store::Source) -> bool {
+        use crate::history_store::Source;
+        match source {
+            Source::N4n0 => self.n4n0,
+            Source::Vrcx => self.vrcx,
+            Source::Vrcx0 => self.vrcx0,
+            Source::Vrcnext => self.vrcnext,
+            _ => self.others & 1 << source as i64 != 0,
+        }
     }
 }
 
@@ -1458,21 +1473,14 @@ pub fn load_raw_presence_but(
     // 2. VRCX and VRCX-0 (read-only, strictly scoped by per-account feed prefix and positive `owner_id`).
     let prefix = vrchat_accounts::vrcx_table_prefix(account);
     for (variant, path) in vrchat_accounts::vrcx_dbs() {
-        let skipped = match variant {
-            VrcxVariant::Vrcx => skip.vrcx,
-            VrcxVariant::Vrcx0 => skip.vrcx0,
-        };
-        if skipped {
+        if skip.has(variant.stored()) {
             continue;
         }
         if let Some(db) = vrchat_accounts::open(&path) {
             let ext = read_vrcx_presence(&db, Some(account), &prefix, person, now, friend_currently_online);
             // Named as a source only when it holds something of this friend (owner history alone is no source of theirs).
             if !ext.friend_observed.is_empty() {
-                match variant {
-                    VrcxVariant::Vrcx => sources.vrcx = true,
-                    VrcxVariant::Vrcx0 => sources.vrcx0 = true,
-                }
+                variant.stored().mark(&mut sources);
             }
             friend_all.extend(ext.friend_intervals);
             friend_obs_all.extend(ext.friend_observed);
@@ -1995,12 +2003,12 @@ pub fn aggregate_with_tz(
 
 /// Deterministic realistic sample heatmap for screenshots and layout tests (made-up data only).
 pub fn sample_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap {
-    sample_heatmap_days(person, period, now, 95, Sources { n4n0: true, vrcx: false, vrcx0: true, vrcnext: false })
+    sample_heatmap_days(person, period, now, 95, Sources { n4n0: true, vrcx0: true, ..Sources::default() })
 }
 
 /// Deterministic short-history sample heatmap genuinely aggregated from only 12 days of synthetic observations.
 pub fn sample_short_heatmap(person: &str, period: Period, now: i64) -> PresenceHeatmap {
-    sample_heatmap_days(person, period, now, 12, Sources { n4n0: true, vrcx: false, vrcx0: false, vrcnext: false })
+    sample_heatmap_days(person, period, now, 12, Sources { n4n0: true, ..Sources::default() })
 }
 
 fn sample_heatmap_days(person: &str, period: Period, now: i64, history_days: i64, sources: Sources) -> PresenceHeatmap {

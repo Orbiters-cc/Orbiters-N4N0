@@ -56,6 +56,8 @@ pub struct OtherToolsSettings {
     pub vrcx_since: i64,
     pub vrcx0_since: i64,
     pub vrcnext_since: i64,
+    pub vrcx0nanashi: bool,
+    pub vrcx0nanashi_since: i64,
 }
 
 impl OtherToolsSettings {
@@ -65,7 +67,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => self.vrcx,
             Tool::Vrcx0 => self.vrcx0,
             Tool::Vrcnext => self.vrcnext,
-            Tool::N4n0 => false,
+            Tool::Vrcx0Nanashi => self.vrcx0nanashi,
+            _ => false,
         }
     }
 
@@ -76,7 +79,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => (&mut self.vrcx, &mut self.vrcx_since),
             Tool::Vrcx0 => (&mut self.vrcx0, &mut self.vrcx0_since),
             Tool::Vrcnext => (&mut self.vrcnext, &mut self.vrcnext_since),
-            Tool::N4n0 => return,
+            Tool::Vrcx0Nanashi => (&mut self.vrcx0nanashi, &mut self.vrcx0nanashi_since),
+            _ => return,
         };
         if !on || !*switch || *since <= 0 {
             *since = if on { now } else { 0 };
@@ -92,7 +96,8 @@ impl OtherToolsSettings {
             Tool::Vrcx => self.vrcx_since,
             Tool::Vrcx0 => self.vrcx0_since,
             Tool::Vrcnext => self.vrcnext_since,
-            Tool::N4n0 => 0,
+            Tool::Vrcx0Nanashi => self.vrcx0nanashi_since,
+            _ => 0,
         }
     }
 
@@ -675,6 +680,9 @@ pub struct OrbitSettings {
     /// The default of [`OrbitSettings::camera_grab_reposition`] when these were saved: a file from while it was off by default (no such
     /// field) takes today's, on, once (`migrate_fields`); turned off after that, it stays off.
     pub camera_grab_reposition_default: bool,
+    /// "QR codes in view" (batch 1237): the QR codes of the world the person looks at are marked where they are, and one pointed at and pressed opens
+    /// its page (`overlay::codes`). Off by default: it reads the headset's picture twice a second.
+    pub codes_in_view: bool,
     /// What shows around the person, or small in the room, stays in VRChat's world as the player walks, turns, jumps or is moved
     /// there (`overlay::world_motion`; before batch 2026-11-30 only the turning stick turned it). The name is the setting's from then.
     pub immersive_turn: bool,
@@ -845,7 +853,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false, closing: ClosingEffect::None, closing_color: Self::FIRE }
+        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, codes_in_view: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false, closing: ClosingEffect::None, closing_color: Self::FIRE }
     }
 }
 

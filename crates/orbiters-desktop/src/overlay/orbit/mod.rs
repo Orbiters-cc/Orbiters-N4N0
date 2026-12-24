@@ -591,6 +591,10 @@ pub struct Panels {
     share_thumb: Option<(String, Option<std::sync::Arc<ColorImage>>)>,
     share_thumb_coming: Option<mpsc::Receiver<(String, Option<ColorImage>)>>,
     web_for: Option<u64>,
+    /// That page was opened from a code's mark in the headset's view, not by the camera's scan; and when a laser was last on such a mark, until its
+    /// page's engine is no longer kept ready ([`Panels::page_ahead`]).
+    web_from_view: bool,
+    web_ahead: Option<Instant>,
     /// An engine started ahead while the camera looks for a code, and when one was last started (Request 18: a code's page opens without the engine's
     /// start, which took 9 to 30 s in Enzo's headset session).
     web_spare: Option<camera_web::Spare>,
@@ -902,6 +906,8 @@ impl Panels {
             share_thumb: None,
             share_thumb_coming: None,
             web_for: None,
+            web_from_view: false,
+            web_ahead: None,
             web_spare: None,
             web_spare_at: None,
             web_remembered: Vec::new(),

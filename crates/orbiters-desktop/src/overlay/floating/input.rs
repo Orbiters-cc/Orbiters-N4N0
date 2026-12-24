@@ -60,7 +60,12 @@ pub struct Targets {
     pub panel_on: Option<usize>,
     /// How far the panel is bent round the viewer ([`Quad::bent_hit`]).
     pub bend: f32,
+    /// The QR codes marked in the world (either hand presses them, [`crate::overlay::codes`]).
+    pub codes: [Option<Quad>; CODES],
 }
+
+/// The most QR codes marked at once.
+pub const CODES: usize = crate::overlay::codes::marks::MOST;
 
 impl Targets {
     /// Where `carried` (the panel or the menu) is: its own surface.
@@ -85,6 +90,7 @@ pub enum Target {
     Stop,
     /// The computer screen's button beside the watch.
     Screen,
+    Code(usize),
 }
 
 /// A hand this near the handle takes it with its grip, as N4N0's screen's handle is taken.
@@ -167,6 +173,9 @@ pub struct Outcome {
     /// A laser or a fingertip on the computer screen's button, and a trigger pulled there.
     pub screen_hover: bool,
     pub screen_press: bool,
+    /// The marked QR code a laser is on, and the one a trigger was pulled on.
+    pub code_hover: Option<usize>,
+    pub code_press: Option<usize>,
     /// Where the held panel or menu is now; it was let go this turn (where it last was is to keep).
     pub moved: [Option<Matrix34>; CARRIED],
     pub released: [bool; CARRIED],
@@ -263,6 +272,9 @@ impl Interaction {
             consider(Target::Bar, targets.bar.filter(|_| !own).and_then(|q| q.hit(o, d, 0.0)));
             consider(Target::Prompt, targets.prompt.and_then(|q| q.hit(o, d, 0.0)));
             consider(Target::Stop, targets.stop.and_then(|q| q.hit(o, d, 0.0)));
+            for (c, code) in targets.codes.iter().enumerate() {
+                consider(Target::Code(c), code.and_then(|q| q.hit(o, d, 0.0)));
+            }
             if let Some((_, watch)) = targets.watch.filter(|(on, _)| *on != i) {
                 let (at, gap) = watch.nearest(o);
                 if gap < WATCH_TOUCH_M {
@@ -341,6 +353,7 @@ impl Interaction {
                 Some((Target::Strip, hit)) => out.strip_press = Some(hit.uv),
                 Some((Target::Stop, _)) => out.stop_press = true,
                 Some((Target::Screen, _)) => out.screen_press = true,
+                Some((Target::Code(c), _)) => out.code_press = Some(c),
                 Some((Target::Bar, hit)) => match (targets.handle, targets.carried(PANEL)) {
                     (Some((r, _)), Some(panel)) if (r[0]..=r[2]).contains(&hit.uv[0]) && (r[1]..=r[3]).contains(&hit.uv[1]) => {
                         let at = out.moved[PANEL].unwrap_or(panel.transform);
@@ -397,6 +410,7 @@ impl Interaction {
         out.prompt_hover = out.prompt_at.is_some();
         out.stop_hover = hover(Target::Stop).is_some();
         out.screen_hover = hover(Target::Screen).is_some();
+        out.code_hover = out.code_press.or_else(|| (0..CODES).find(|c| hover(Target::Code(*c)).is_some()));
         // The band's release: on it still, the trigger let go; gone under the held trigger (or the hand lost), nothing.
         if let Some(h) = self.prompt_down {
             if targets.prompt.is_none() || hands[h].is_none() {
@@ -457,6 +471,7 @@ mod tests {
             screen_button: None,
             panel_on: None,
             bend: 0.0,
+            codes: [None; CODES],
         }
     }
 
@@ -747,6 +762,38 @@ mod tests {
         let away = |trigger| hand([0.2, 1.2, -0.2], [3.0, 1.2, 0.0], trigger, false);
         i.step(&head(), [None, Some(away(false))], &t);
         assert!(!i.step(&head(), [None, Some(away(true))], &t).prompt_press);
+    }
+
+    /// Batch 1237: a QR code marked in the world, metres away: either hand's laser is on it and one pull of its trigger presses it, once; what is
+    /// nearer before it takes the laser, and a grip on it takes nothing.
+    #[test]
+    fn either_hand_s_laser_presses_a_marked_code() {
+        let head = head();
+        let quad = |x: f32| Quad { transform: from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, 1.5, -4.0]), width: 0.6, height: 0.8 };
+        let t = Targets { codes: [Some(quad(-1.0)), None, Some(quad(1.0))], ..Default::default() };
+        for left in [true, false] {
+            for (code, x) in [(0, -1.0), (2, 1.0)] {
+                let mut i = Interaction::default();
+                let laser = |trigger, grab| hand([if left { -0.2 } else { 0.2 }, 1.2, -0.2], [x, 1.5, -4.0], trigger, grab);
+                let hands = |trigger, grab| if left { [Some(laser(trigger, grab)), None] } else { [None, Some(laser(trigger, grab))] };
+                let out = i.step(&head, hands(false, false), &t);
+                assert_eq!((out.code_hover, out.code_press), (Some(code), None));
+                assert_eq!(i.step(&head, hands(true, false), &t).code_press, Some(code));
+                assert_eq!(i.step(&head, hands(true, false), &t).code_press, None, "held: once");
+                let out = i.step(&head, hands(false, true), &t);
+                assert!(out.holding.is_none() && out.code_press.is_none());
+            }
+        }
+        // Between the two, nothing; and with a chip nearer in the way, the chip's.
+        let mut i = Interaction::default();
+        let at = |to: V3, trigger| [None, Some(hand([0.2, 1.2, -0.2], to, trigger, false))];
+        i.step(&head, at([0.0, 1.5, -4.0], false), &t);
+        assert_eq!(i.step(&head, at([0.0, 1.5, -4.0], true), &t).code_press, None);
+        let before = Quad { transform: from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.6, 1.35, -2.1]), width: 0.8, height: 0.8 };
+        let t = Targets { stop: Some(before), ..t };
+        i.step(&head, at([1.0, 1.5, -4.0], false), &t);
+        let out = i.step(&head, at([1.0, 1.5, -4.0], true), &t);
+        assert!(out.stop_press && out.code_press.is_none() && out.code_hover.is_none());
     }
 
     /// Batch 1213: "Stop translating" at the top of the view, pressed by either hand's laser and a pull of its trigger, once; a

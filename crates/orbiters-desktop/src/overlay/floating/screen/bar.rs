@@ -27,8 +27,12 @@ const KEY: f32 = WIDE as f32 / keys::WIDE;
 const KEY_GAP: f32 = 6.0;
 /// What can be shown, two in a row.
 const CHOICE_H: f32 = 72.0;
+/// The line that says why a press did nothing.
+const SAID_H: f32 = 64.0;
 /// The space over what is under the buttons.
 const UNDER: f32 = 14.0;
+/// Said when the program pointed at runs as administrator: Windows keeps every press of a program that does not from it.
+pub const REFUSED: &str = orbiters_i18n::mark("This program runs as administrator: Windows keeps your clicks and keys from it");
 /// Metres of the play space for a pixel, a metre away: a disc is then about 2.5 degrees wide.
 const METRES: f32 = 0.044 / DISC;
 /// Over the screen (5), under Orbiters' menus (10 to 16).
@@ -99,7 +103,7 @@ impl Part {
     pub fn at([u, v]: [f32; 2], under: &Under) -> Option<Part> {
         let p: Pos2 = pos2(u * WIDE as f32, v * under.px()[1] as f32);
         let more: Box<dyn Iterator<Item = Part>> = match under {
-            Under::Nothing => Box::new(std::iter::empty()),
+            Under::Nothing | Under::Refused => Box::new(std::iter::empty()),
             Under::Keys { .. } => Box::new((0..keys::count()).map(Part::Key)),
             Under::Choices { all, .. } => Box::new((0..all.len()).map(Part::Choice)),
         };
@@ -115,6 +119,8 @@ pub enum Under {
     Nothing,
     Keys { labels: Labels, waiting: Waiting },
     Choices { all: Vec<Choice>, now: Source },
+    /// Why a press did nothing ([`REFUSED`]).
+    Refused,
 }
 
 impl Under {
@@ -124,6 +130,7 @@ impl Under {
             Under::Nothing => 0.0,
             Under::Keys { .. } => UNDER + keys::ROWS.len() as f32 * KEY,
             Under::Choices { all, .. } => UNDER + all.len().div_ceil(2) as f32 * CHOICE_H,
+            Under::Refused => UNDER + SAID_H,
         };
         [WIDE, (ROW + more).ceil() as u32]
     }
@@ -290,6 +297,16 @@ pub fn paint(p: &egui::Painter, look: &Look) {
     }
     match &*look.under {
         Under::Nothing => {}
+        Under::Refused => {
+            let said = orbiters_i18n::tr(REFUSED);
+            let all = Rect::from_min_size(pos2(0.0, ROW + UNDER), vec2(WIDE as f32, SAID_H));
+            let size = crate::mismatch::fitting(p, said, &[26.0, 24.0, 22.0, 20.0, 18.0], all.width() - 56.0);
+            // As wide as its words.
+            let wide = p.layout_no_wrap(said.to_owned(), egui::FontId::proportional(size), theme::fg()).size().x * 1.08 + 56.0;
+            let r = Rect::from_center_size(all.center(), vec2(wide.min(all.width()), SAID_H));
+            p.rect_filled(r, r.height() / 2.0, ground(false));
+            words(p, r.shrink2(vec2(26.0, 0.0)), said, &[size], theme::fg());
+        }
         Under::Keys { labels, waiting } => {
             for n in 0..keys::count() {
                 let (part, Some(key)) = (Part::Key(n), keys::key(n)) else { continue };
@@ -369,9 +386,9 @@ fn face(key: keys::Key) -> Face {
 mod tests {
     use super::*;
 
-    fn unders() -> [Under; 3] {
+    fn unders() -> [Under; 4] {
         let all = (0..super::super::source::MOST).map(|i| Choice { source: Source::Window(i as isize), name: i.to_string() }).collect();
-        [Under::Nothing, Under::Keys { labels: keys::plain_labels(), waiting: Waiting::default() }, Under::Choices { all, now: Source::Main }]
+        [Under::Nothing, Under::Keys { labels: keys::plain_labels(), waiting: Waiting::default() }, Under::Choices { all, now: Source::Main }, Under::Refused]
     }
 
     #[test]
@@ -381,7 +398,7 @@ mod tests {
             let all = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
             let mut parts: Vec<Part> = Part::ROW.map(|(p, _)| p).to_vec();
             match &under {
-                Under::Nothing => {}
+                Under::Nothing | Under::Refused => {}
                 Under::Keys { .. } => parts.extend((0..keys::count()).map(Part::Key)),
                 Under::Choices { all, .. } => parts.extend((0..all.len()).map(Part::Choice)),
             }

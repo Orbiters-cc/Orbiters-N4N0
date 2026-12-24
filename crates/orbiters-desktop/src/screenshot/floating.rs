@@ -174,6 +174,20 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
         ("keys", bar::Under::Keys { labels: keys::plain_labels(), waiting }, bar::Part::Key(20)),
         ("choices", bar::Under::Choices { all: shown.into_iter().chain(windows).collect(), now: source::Source::Monitor(1) }, bar::Part::Choice(3)),
     ];
+    for language in orbiters_i18n::Language::ALL {
+        let under = bar::Under::Refused;
+        let [w, h] = under.px();
+        let look = bar::Look { hover: [None; 2], held: false, failing: false, bend: 1, on_hand: false, under: under.into(), language };
+        let mut canvas = Canvas::new(w, h);
+        orbiters_i18n::in_language(language, || {
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| bar::paint(p, &look));
+            }
+        });
+        let path = out.join(format!("floating-screen-bar-refused-{}.png", language.tag()));
+        save_png(&path, &over_ground(canvas.pixels(), w, h))?;
+        println!("{}", path.display());
+    }
     for (state, under, on) in unders {
         let [w, h] = under.px();
         let look = bar::Look { hover: [None, Some(on)], held: false, failing: false, bend: 1, on_hand: true, under: under.into(), language: orbiters_i18n::Language::En };

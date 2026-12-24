@@ -2,5 +2,6 @@
   "Computer screen button": "电脑屏幕按钮",
   "A second button beside the watch shows this computer's screen before you in VR. Your laser is its mouse: pull the trigger to click, hold it still for a right click, push the stick to scroll. Grip the screen to move it; while you hold it, the stick brings it nearer, sends it away and sizes it. Only you see it. The buttons under it choose the monitor or one window, open a keyboard, bend it and hang it on a hand.": "手表旁边的第二个按钮会在 VR 中把这台电脑的屏幕显示在你面前。激光就是鼠标：扣动扳机单击，按住不动是右键单击，推动摇杆滚动。用握把键抓住屏幕可以移动它；抓住时，摇杆可以把它拉近、推远并调整大小。只有你能看到它。下方的按钮可选择显示器或某个窗口、打开键盘、弯曲屏幕，或把它挂在手上。",
   "desktop monitor window mouse pointer virtual screen overlay": "桌面 显示器 窗口 鼠标 指针 虚拟屏幕 叠加层",
-  "No picture yet": "还没有画面"
+  "No picture yet": "还没有画面",
+  "This program runs as administrator: Windows keeps your clicks and keys from it": "此程序以管理员身份运行，Windows 会阻止你的点击和按键"
 }

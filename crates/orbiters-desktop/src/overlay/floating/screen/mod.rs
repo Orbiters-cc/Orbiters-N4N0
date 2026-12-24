@@ -53,6 +53,8 @@ const DEAD: f32 = 0.25;
 /// Its buttons stay this long after the laser went, and this long once it opened.
 const LINGER: Duration = Duration::from_millis(700);
 const GREET: Duration = Duration::from_secs(4);
+/// Why a press did nothing is said this long.
+const SAYS: Duration = Duration::from_secs(5);
 /// A press of a button changes its size this quickly.
 const SIZING: Spring = Spring::SNAPPY;
 /// Over the 3D view and the avatar's screen's picture (2 to 5), under Orbiters' menus and what floats beside them (10 to 16).
@@ -162,6 +164,8 @@ pub struct Screen {
     bent: f32,
     under: Arc<Under>,
     labelled: Option<Instant>,
+    /// Until when it says why a press did nothing, and what was open under its buttons before.
+    refused: Option<(Instant, Arc<Under>)>,
     /// The key held down: the hand that holds it, which, and when it types again.
     key: Option<(usize, usize, Instant)>,
     width: Follow,
@@ -223,6 +227,7 @@ impl Screen {
             bent: 0.0,
             under: Arc::default(),
             labelled: None,
+            refused: None,
             key: None,
             width: Follow::at(width),
             width_to: width,
@@ -387,6 +392,12 @@ impl Screen {
             self.press(part, now);
         }
         self.type_on(triggers, now);
+        if let Some((_, before)) = self.refused.take_if(|(until, _)| now >= *until) {
+            // Unless something else was opened there meanwhile.
+            if *self.under == Under::Refused {
+                self.under = before;
+            }
+        }
         if let_go {
             self.keep_place();
         }
@@ -412,7 +423,9 @@ impl Screen {
         };
         self.mouse.step(&laser, now, dt, &mut self.acts);
         if let Some(place) = self.feed.place() {
-            self.hand.act(self.feed.source(), &place, &self.acts);
+            if self.hand.act(self.feed.source(), &place, &self.acts) {
+                self.say_refused(now);
+            }
         }
         pressed.is_some()
     }
@@ -476,7 +489,7 @@ impl Screen {
                 self.under = Arc::default();
             }
             Part::Key(n) => {
-                self.strike(n);
+                self.strike(n, now);
                 let hand = self.hover.iter().position(|h| *h == Some(part)).unwrap_or(1);
                 self.key = Some((hand, n, now + keys::REPEATS_AFTER));
             }
@@ -485,12 +498,26 @@ impl Screen {
     }
 
     /// A key typed.
-    fn strike(&mut self, n: usize) {
+    fn strike(&mut self, n: usize, now: Instant) {
         let (Under::Keys { waiting, .. }, Some(key)) = (Arc::make_mut(&mut self.under), keys::key(n)) else { return };
         let before = *waiting;
-        keys::tell(&waiting.press(key));
+        let typed = waiting.press(key);
         if *waiting != before || key == keys::CAPS {
             self.labelled = None;
+        }
+        if !typed.is_empty() && source::refuses(None) {
+            self.say_refused(now);
+        } else {
+            keys::tell(&typed);
+        }
+    }
+
+    fn say_refused(&mut self, now: Instant) {
+        if *self.under != Under::Refused {
+            let before = std::mem::replace(&mut self.under, Arc::new(Under::Refused));
+            self.refused = Some((now + SAYS, before));
+        } else if let Some((until, _)) = self.refused.as_mut() {
+            *until = now + SAYS;
         }
     }
 
@@ -504,7 +531,7 @@ impl Screen {
             if !triggers[hand] || self.hover[hand] != Some(Part::Key(n)) {
                 self.key = None;
             } else if now >= at && !keys::key(n).is_some_and(|k| keys::HELD.contains(&k) || k == keys::CAPS) {
-                self.strike(n);
+                self.strike(n, now);
                 self.key = Some((hand, n, now + keys::REPEATS_EVERY));
             }
         }

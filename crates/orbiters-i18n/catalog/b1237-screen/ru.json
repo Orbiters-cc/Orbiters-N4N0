@@ -2,5 +2,6 @@
   "Computer screen button": "Кнопка экрана компьютера",
   "A second button beside the watch shows this computer's screen before you in VR. Your laser is its mouse: pull the trigger to click, hold it still for a right click, push the stick to scroll. Grip the screen to move it; while you hold it, the stick brings it nearer, sends it away and sizes it. Only you see it. The buttons under it choose the monitor or one window, open a keyboard, bend it and hang it on a hand.": "Вторая кнопка рядом с часами показывает экран этого компьютера перед тобой в VR. Лазер — это мышь: нажми на курок, чтобы щёлкнуть, удерживай неподвижно для правого щелчка, отклони стик, чтобы прокручивать. Возьми экран грипом, чтобы переместить его; пока ты его держишь, стик приближает его, отдаляет и меняет размер. Видишь его только ты. Кнопки под ним выбирают монитор или одно окно, открывают клавиатуру, изгибают экран и вешают его на руку.",
   "desktop monitor window mouse pointer virtual screen overlay": "рабочий стол монитор окно мышь указатель виртуальный экран оверлей",
-  "No picture yet": "Картинки пока нет"
+  "No picture yet": "Картинки пока нет",
+  "This program runs as administrator: Windows keeps your clicks and keys from it": "Программа запущена от имени администратора: Windows блокирует твои клики и клавиши"
 }

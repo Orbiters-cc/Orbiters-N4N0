@@ -62,11 +62,12 @@ impl Hand {
     }
 
     /// Does `acts` on what shows (`shown`), at `place`. On a window lying under another, pointing does nothing; a press brings it to the front
-    /// first, and is dropped where it would still fall on another.
-    pub fn act(&mut self, shown: Source, place: &Place, acts: &[Act]) {
+    /// first, and is dropped where it would still fall on another. Returns whether Windows kept a press from the program under it.
+    pub fn act(&mut self, shown: Source, place: &Place, acts: &[Act]) -> bool {
         if acts.is_empty() {
-            return;
+            return false;
         }
+        let mut refused = false;
         let mut told = Vec::with_capacity(acts.len() + 1);
         for act in acts {
             match *act {
@@ -80,8 +81,11 @@ impl Hand {
                     }
                 }
                 Act::Left(down) => {
-                    if down && !self.reach(shown, &mut told) {
-                        continue;
+                    if down {
+                        if !self.reach(shown, &mut told) {
+                            continue;
+                        }
+                        refused |= source::refuses(self.meant);
                     }
                     if down || self.down {
                         told.push(windows_of::Told::Left(down));
@@ -90,6 +94,7 @@ impl Hand {
                 }
                 Act::Right => {
                     if self.reach(shown, &mut told) {
+                        refused |= source::refuses(self.meant);
                         told.extend([windows_of::Told::Right(true), windows_of::Told::Right(false)]);
                     }
                 }
@@ -99,6 +104,7 @@ impl Hand {
             }
         }
         windows_of::tell(&told);
+        refused
     }
 
     /// A press at the place meant will fall on `shown`, brought to the front if another window is over it.

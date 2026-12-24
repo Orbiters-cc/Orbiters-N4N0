@@ -39,11 +39,13 @@ mod of_windows {
     use super::{listed, Choice, Source};
     use crate::overlay::floating::screen::desk::{self, Place, RealPixels};
     use windows::core::BOOL;
-    use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetAncestor, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
+        EnumWindows, GetAncestor, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
         SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GW_OWNER, HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WS_EX_TOOLWINDOW,
     };
 
@@ -163,6 +165,39 @@ mod of_windows {
         unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == window(w) }
     }
 
+    /// Whether `process` runs as administrator; none where Windows does not let that be asked.
+    fn raised(process: HANDLE) -> Option<bool> {
+        let (mut token, mut is, mut size) = (HANDLE::default(), TOKEN_ELEVATION::default(), 0u32);
+        // SAFETY: valid outputs, the buffer's size is what is passed, the token opened here is closed once.
+        unsafe {
+            OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+            let asked = GetTokenInformation(token, TokenElevation, Some((&raw mut is).cast()), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut size);
+            let _ = CloseHandle(token);
+            asked.ok()?;
+        }
+        Some(is.TokenIsElevated != 0)
+    }
+
+    /// Whether Windows keeps our presses from the program at `pixel` of the desktop, or from the one that is typed into (none): it runs
+    /// as administrator and we do not. Windows says nothing of what it dropped, so it is asked beforehand.
+    pub fn refuses(pixel: Option<[i32; 2]>) -> bool {
+        let _real = RealPixels::here();
+        let mut pid = 0u32;
+        // SAFETY: plain queries; the process opened here is closed once.
+        unsafe {
+            let window = pixel.map_or_else(|| GetForegroundWindow(), |[x, y]| WindowFromPoint(POINT { x, y }));
+            GetWindowThreadProcessId(window, Some(&mut pid));
+            if pid == 0 || pid == std::process::id() || raised(GetCurrentProcess()) == Some(true) {
+                return false;
+            }
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+            // Its token is kept from us too when it is above us.
+            let above = raised(process).unwrap_or(true);
+            let _ = CloseHandle(process);
+            above
+        }
+    }
+
     /// A window comes to the front, opened again if it was put away.
     pub fn bring(source: Source) {
         let Source::Window(w) = source else { return };
@@ -196,6 +231,9 @@ mod elsewhere {
     }
     pub fn on_top(_source: Source, _pixel: [i32; 2]) -> bool {
         true
+    }
+    pub fn refuses(_pixel: Option<[i32; 2]>) -> bool {
+        false
     }
     pub fn bring(_source: Source) {}
     pub fn exactly(source: Source) -> Source {

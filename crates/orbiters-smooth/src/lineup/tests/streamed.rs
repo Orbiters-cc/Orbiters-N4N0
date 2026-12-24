@@ -289,3 +289,48 @@ fn a_tracker_that_is_not_in_the_hand_lines_nothing_up() {
         }
     }
 }
+
+/// Plays one shake again: how it ends now, and what is made of it.
+fn again(hand: &[Seen], tracker: &[Seen]) -> (Option<Report>, Option<Rigid>) {
+    let mut l = LineUp::default();
+    l.start_shakes(0.0, false);
+    let mut next = 0;
+    for s in hand {
+        while next < tracker.len() && tracker[next].at <= s.at {
+            l.feed(5, tracker[next]);
+            next += 1;
+        }
+        l.feed(1, *s);
+        l.turn(s.at, &room());
+        if let Some(report) = l.reports().pop() {
+            return (Some(report), l.kept().map(|k| k.space));
+        }
+    }
+    (None, None)
+}
+
+/// What is written down of a shake is enough to go through it again. With `ORBITERS_SHAKES=<file>`, somebody's own shakes are.
+#[cfg(feature = "install")]
+#[test]
+fn a_shake_that_was_kept_can_be_played_again() {
+    let mut file = String::from("not a file of shakes");
+    for seed in 1..=7 {
+        let mut dice = dice(seed);
+        let space = truth(&mut dice);
+        let (a, b) = shaken(&DESKTOP, &space, &Rigid { t: [0.03, -0.05, 0.05], ..Rigid::IDENTITY }, 9.0, &mut dice);
+        let later = |t: Vec<Seen>| -> Vec<Seen> { t.into_iter().map(|s| Seen { at: s.at + 5000.0, ..s }).collect() };
+        let (report, is) = again(&later(a), &later(b));
+        let report = report.unwrap();
+        file = kept::with(&file, std::slice::from_ref(&report));
+        let (end, hand, tracker) = kept::read(&file).pop().unwrap();
+        assert!(end == "Good" && kept::worth(&report) && hand[0].at.abs() < 1e-9, "{end}");
+        let (_, anew) = again(&hand, &tracker);
+        assert!(anew.is_some_and(|x| length(crate::calibrate::sub(x.apply([0.0; 3]), is.unwrap().apply([0.0; 3]))) < 0.03), "{anew:?} {is:?}");
+    }
+    assert!(kept::read(&file).len() == 5 && file.len() < 2_000_000, "{}", file.len());
+    if let Ok(path) = std::env::var("ORBITERS_SHAKES") {
+        for (end, hand, tracker) in kept::read(&std::fs::read_to_string(path).unwrap()) {
+            println!("was {end}; now {}", again(&hand, &tracker).0.map_or("not ended".into(), |r| r.to_string()));
+        }
+    }
+}

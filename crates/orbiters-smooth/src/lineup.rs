@@ -5,6 +5,9 @@ use crate::calibrate::{alike, angle, done, exp, fit_late, held_together, length,
 use crate::shake::{self, Prior, Shake, Shook};
 use std::collections::{HashMap, VecDeque};
 
+#[cfg(feature = "install")]
+pub mod kept;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Head,

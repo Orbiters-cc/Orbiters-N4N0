@@ -1,4 +1,5 @@
 {
+  "Asking Unity again…": "Unity에 다시 요청하는 중…",
   "Close Unity on your other projects": "다른 프로젝트의 Unity를 닫으세요",
   "Close Unity yourself": "Unity를 직접 닫으세요",
   "Connect Unity and continue": "Unity를 연결하고 계속",
@@ -7,6 +8,7 @@
   "Continue": "계속",
   "Don't add Mixer": "Mixer 추가 안 함",
   "Everything that can go together is up to date": "함께 쓸 수 있는 것은 모두 최신이에요",
+  "If the button says \"Switch and add\", it connects Unity to N4N0's server first.": "버튼에 \"Switch and add\"라고 되어 있으면 먼저 Unity를 N4N0 서버에 연결해요.",
   "In Unity, press \"Add N4N0\" in the small \"Orbiters - N4N0\" window. It opens once Unity has loaded the new packages, which can take a few minutes. This page follows along.": "Unity의 작은 \"Orbiters - N4N0\" 창에서 \"Add N4N0\"를 누르세요. Unity가 새 패키지를 불러오면 열리고, 몇 분 걸릴 수 있어요. 이 페이지에도 진행 상황이 보여요.",
   "In Unity, press \"Add {asset}\" in the small \"Orbiters - N4N0\" window. Take your time: this page goes on once you did. If the window is not there, Ask again opens a new one.": "Unity의 작은 \"Orbiters - N4N0\" 창에서 \"Add {asset}\"를 누르세요. 천천히 하세요: 누르면 이 페이지가 이어서 진행돼요. 창이 없으면 다시 요청을 눌러 새로 여세요.",
   "Mixer goes in once this ends: {what}.": "이 작업이 끝나면 Mixer를 추가해요: {what}.",
@@ -39,6 +41,7 @@
   "Updates every package here once this ends: {what}": "이 작업이 끝나면 여기의 모든 패키지를 업데이트해요: {what}",
   "Waiting for Unity to close…": "Unity가 닫히기를 기다리는 중…",
   "Waiting…": "대기 중…",
+  "{asset} is not on the avatar yet. Press Ask again, then \"Switch and add\" in Unity. If this comes back, close Unity and go on from here.": "{asset}가 아직 아바타에 없어요. 다시 요청을 누른 다음 Unity에서 \"Switch and add\"를 누르세요. 이 화면이 다시 나오면 Unity를 닫고 여기서 계속하세요.",
   "{name}: not everything was updated": "{name}: 일부가 업데이트되지 않았어요",
   "{package} {version}: {why}": "{package} {version}: {why}"
 }

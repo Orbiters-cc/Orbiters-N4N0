@@ -179,6 +179,7 @@ impl Harness {
         s.floating.watch = true;
         s.walk_boost.enabled = true;
         s.orbit.camera_tiles = true;
+        s.orbit.closing = orbiters_core::settings::ClosingEffect::Fire;
         s.performance.record_mic = true;
         s.launch.performance = true;
         s.translate.provider = orbiters_core::settings::TranslateProvider::Address;
@@ -271,6 +272,7 @@ impl Harness {
         s.floating.watch = false;
         s.walk_boost.enabled = false;
         s.orbit.camera_tiles = false;
+        s.orbit.closing = orbiters_core::settings::ClosingEffect::None;
         s.performance.record_mic = false;
         s.launch.performance = false;
         s.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
@@ -942,7 +944,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 31] = [
+const DEPENDENT: [&str; 32] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
@@ -956,6 +958,7 @@ const DEPENDENT: [&str; 31] = [
     "n4n0.player-light-strength",
     "vr.wheel-left",
     "vr.wheel-right",
+    "vr.closing-color",
     "vr.camera-find",
     "vr.frame-clock",
     "vr.camera-grab-reposition",
@@ -1080,6 +1083,14 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ),
         ("vr.wheel-left", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
         ("vr.wheel-right", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
+        (
+            "vr.closing-color",
+            vec![
+                ("fire", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Fire, None),
+                ("none", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::None, Some("Shown when Closing effect is “Fire”")),
+                ("dust", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Dust, Some("Shown when Closing effect is “Fire”")),
+            ],
+        ),
         ("vr.camera-grab-reposition", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.frame-clock", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
@@ -1311,6 +1322,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("translate_card.rs"),
         include_str!("language_card.rs"),
         include_str!("beta_feedback.rs"),
+        include_str!("closing_row.rs"),
         include_str!("experimental.rs"),
         include_str!("experimental/integrated.rs"),
         include_str!("network.rs"),

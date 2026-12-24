@@ -25,6 +25,9 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
     let updating_this = state.batch_running.as_ref().is_some_and(|b| b.current == project.path);
     let ups = state.updates_of(&project.path).cloned().unwrap_or_default();
     let all_n = ups.all.targets.len();
+    let waits = state.updates_wait(Some(&project.path));
+    let doing = state.doing();
+    let mut update_now = false;
     let mut restore = false;
     let mut open_plan = false;
     let mut update_all_at = None;
@@ -75,13 +78,24 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
                 p.rect_filled(ur, theme::radius(16.0), theme::control());
                 feedback::spinner(p, pos2(ur.left() + 14.0, ur.center().y), 5.5, 1.8, theme::accent());
                 widgets::text(p, pos2(ur.left() + 26.0, ur.center().y), Align2::LEFT_CENTER, &t);
-            } else if all_n > 0 {
-                let u = Button::new(&label).icon(glyph::ARROW_UP).variant(Variant::Primary).size(Size::Sm).enabled(enabled).id_salt("update-all");
+            } else if all_n > 0 || waits {
+                // Pressed while something runs, it waits its turn; pressed again, it is taken back.
+                let label = if waits { tr("Waiting…").to_string() } else { label };
+                let (icon, variant) = if waits { (icons::CLOCK, Variant::Secondary) } else { (glyph::ARROW_UP, Variant::Primary) };
+                let u = Button::new(&label).icon(icon).variant(variant).size(Size::Sm).enabled(!project.missing).id_salt("update-all");
                 let uw = u.desired_width(ui);
                 let ur = Rect::from_min_size(pos2(r.left() - 8.0 - uw, slot.center().y - 16.0), vec2(uw, 32.0));
                 update_all_at = Some(ur);
-                if widgets::activated(&u.show_at(ui, ur).on_hover_text(tr("Shows what changes, then updates them at once"))) {
-                    open_plan = true;
+                let hint = if waits {
+                    tr!("Starts once this ends: {what}. Press to take it back.", what = doing)
+                } else if busy {
+                    tr!("Updates every package here once this ends: {what}", what = doing)
+                } else {
+                    tr("Shows what changes, then updates them at once").to_string()
+                };
+                if widgets::activated(&u.show_at(ui, ur).on_hover_text(hint)) {
+                    update_now = busy || waits;
+                    open_plan = !update_now;
                 }
             }
         },
@@ -103,6 +117,9 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
                 );
                 ui.add_space(22.0);
             }
+            if waits {
+                super::waiting::waits_line(ui, state, tr("Update all starts once this ends: {what}."));
+            }
             if state.plan_open && all_n > 0 && !busy {
                 plan(ui, state, project, &ups);
             }
@@ -122,6 +139,9 @@ pub(super) fn packages(ui: &mut Ui, state: &mut State, project: &Project) {
     );
     if restore {
         package_action(state, &ctx, project, vpm::Change::Resolve, tr("Restoring missing packages…"), "");
+    }
+    if update_now {
+        state.start_update_all(&ctx, vec![(project.path.clone(), project.name.clone())]);
     }
     if open_plan {
         state.plan_open = !state.plan_open;
@@ -302,11 +322,8 @@ fn plan(ui: &mut Ui, state: &mut State, project: &Project, ups: &updates::Update
     ui.allocate_exact_size(vec2(w, h), Sense::hover());
     ui.add_space(4.0);
     if apply {
-        let names = ups.all.targets.iter().map(|(n, v)| (n.clone(), Some(v.clone()))).collect();
-        let origin = state.anchor("update-all-apply");
-        state.anchors.insert("conflict-origin".into(), origin);
-        let change = vpm::Change::Install { names, prerelease: state.prerelease };
-        package_action(state, &ctx, project, change, &tr!("Updating {n} packages…", n = n), "");
+        // Made again as it starts, on the packages as they are then: these exact versions may be of before another change.
+        state.start_update_all(&ctx, vec![(project.path.clone(), project.name.clone())]);
     }
     if cancel {
         state.plan_open = false;

@@ -440,6 +440,7 @@ mod window_rest;
 mod world_anchor;
 mod world_captures;
 mod world_feedback;
+mod world_map;
 pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;

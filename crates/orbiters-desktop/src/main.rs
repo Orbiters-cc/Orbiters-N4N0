@@ -21,6 +21,7 @@ mod states_view;
 mod wallpaper_picture;
 mod wallpaper_video;
 mod chat_bar;
+mod closing_look;
 mod children;
 mod audio_devices;
 mod backend;

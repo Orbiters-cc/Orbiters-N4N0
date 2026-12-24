@@ -1189,6 +1189,9 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.circle_stroke(rect.center(), rect.width() / 2.0 - 1.0, Stroke::new(3.0, Color32::WHITE));
             }
         }
+        Look::ClosingChoice { effect, on } => closing_sheet::draw_choice(p, rect, effect, on, facts, hovered, pressed),
+        Look::FireSwatch(i) => closing_sheet::draw_swatch(p, rect, i, facts, hovered),
+        Look::ClosingOpen => closing_sheet::draw_open(p, rect, hovered, pressed),
         Look::HueBar => {
             COLOURS.with(|l| l.borrow_mut().push(rect.expand(3.0)));
             const STEPS: usize = 36;

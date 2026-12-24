@@ -470,13 +470,13 @@ pub async fn change_cancellable(root: &Path, path: &Path, action: Change, cancel
 /// What a change was allowed on, as it began (REVIEW-2 F02): the project's folder itself (not another one put at its path, a
 /// restore or a copy) and the packages its list names and locks. Checked again, with what may be done with the project, after
 /// every wait: a change that waited never runs on a project that changed meanwhile.
-struct Approved {
+pub(crate) struct Approved {
     folder: crate::owned::FileId,
     list: Option<serde_json::Value>,
 }
 
 impl Approved {
-    fn list(path: &Path) -> Option<serde_json::Value> {
+    pub(crate) fn list(path: &Path) -> Option<serde_json::Value> {
         let bytes = std::fs::read(path.join("Packages/vpm-manifest.json")).ok()?;
         let text = String::from_utf8_lossy(&bytes);
         let v: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;

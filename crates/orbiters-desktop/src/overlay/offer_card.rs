@@ -34,6 +34,7 @@ const ON_ANOTHER: &str = mark("Make it on");
 const HERE_NOW: &str = mark("Now, on this one");
 const AFTER_VR: &str = mark("When I leave VR");
 const KEEPS_FPS: &str = mark("Made there, your game keeps its FPS.");
+const SENT_LATER: &str = mark("It goes there once your capture is over.");
 const SHARE: &str = mark("Share…");
 
 /// Where the 3D view of the picture on the card can be made.
@@ -44,6 +45,8 @@ pub struct Making {
     pub computer: String,
     /// In a headset: "When I leave VR" too.
     pub vr: bool,
+    /// It goes there only once the capture being taken is over.
+    pub held: bool,
 }
 
 /// What the card shows: the offer, and whether the first time's question is up on it.
@@ -190,7 +193,7 @@ pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>, up: Option
     let dir = std::path::Path::new(&offer.key);
     let away = snap.away(dir).map(|a| a.short());
     let open = shares != Some(offer.id) && away.is_none() && !decided(&offer) && can_move(offer.stage);
-    let make = open.then(|| snap.helpers(dir).into_iter().next()).flatten().map(|(device, _)| Making { computer: snap.computer_name(&device), device, vr: snap.steamvr.running && !snap.n4n0.desktop_mode });
+    let make = open.then(|| snap.helpers(dir).into_iter().next()).flatten().map(|(device, _)| Making { computer: snap.computer_name(&device), device, vr: snap.steamvr.running && !snap.n4n0.desktop_mode, held: snap.sends_later() });
     Some(OfferCard { confirming: confirming == Some(offer.id) && asks_first, asks_first, make, away, offer })
 }
 
@@ -451,7 +454,12 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
     }
     // Under the buttons, what sharing publicly means, in one line (and what it would earn, when the world's lookup said).
     if !card.confirming {
-        let words = tr(if card.make.is_some() { KEEPS_FPS } else { SHARE_PUBLICLY_WHY }).to_string();
+        let words = tr(match &card.make {
+            Some(make) if make.held => SENT_LATER,
+            Some(_) => KEEPS_FPS,
+            None => SHARE_PUBLICLY_WHY,
+        })
+        .to_string();
         let room = (CARD.x - PAD * 2.0) * s;
         let size = sized(p, &words, &[11.5 * s, 11.0 * s, 10.5 * s, 10.0 * s], room);
         widgets::text_truncated(p, u(PAD, ROW_TOP + ROW_H + 15.0), Align2::LEFT_CENTER, &Txt::new(words, size).color(theme::fg_2()), room);
@@ -557,7 +565,7 @@ mod tests {
         // On its way there: how far, on its first line.
         crate::made_on::made_up::job(&mut snap, std::path::Path::new(&shown.offer.key), false, orbiters_device_reconstruct::State::Running, 400);
         let away = wanted(&snap, None, Some(7), None).unwrap();
-        assert_eq!((away.make.is_none(), away.away.as_deref()), (true, Some("On Studio PC · 47%")));
+        assert_eq!((away.make.is_none(), away.away.as_deref()), (true, Some("On Studio PC · 47.0%")));
         // Nothing of it once made, half made here, or without another computer.
         for stage in [OfferStage::Ready, OfferStage::Reconstructing(Some(0.6))] {
             let (mut snap, _) = asking_where();

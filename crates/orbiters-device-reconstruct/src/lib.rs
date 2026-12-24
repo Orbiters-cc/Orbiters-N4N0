@@ -23,6 +23,7 @@ use std::{
 mod files;
 mod jobs;
 mod service;
+pub use files::FrameIndex;
 use files::*;
 use jobs::*;
 pub use service::Exchange;
@@ -133,7 +134,7 @@ impl Capacity {
     }
 }
 pub fn measurement(report: &rec::Report) -> Option<u32> {
-    (report.iterations > 0 && report.seconds.is_finite() && report.seconds > 0.)
+    (report.pacing.is_none() && report.iterations > 0 && report.seconds.is_finite() && report.seconds > 0.)
         .then(|| (report.seconds * 1_000_000. / report.iterations as f32).round().max(1.) as u32)
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +155,12 @@ pub struct Estimate {
 pub struct Offer {
     pub dir: PathBuf,
     pub bytes: u64,
+    /// None means immediately. Otherwise the estimate starts after this hold.
+    #[serde(default)]
+    pub here_after: Option<Reason>,
+    /// Sender may have to wait for permission to move data even if the worker is idle.
+    #[serde(default)]
+    pub transfer_after: Option<Reason>,
     pub here_seconds: u32,
     pub choices: Vec<Estimate>,
     pub fastest: Option<String>,
@@ -210,6 +217,33 @@ pub enum Command {
 /// The host always owns queue admission, pause policy and local library events.
 pub trait Queue: Send + Sync {
     fn capacity(&self) -> Capacity;
+    fn transfer_held(&self) -> bool {
+        let c = self.capacity();
+        c.capturing || (c.playing && !c.allowed_playing)
+    }
+    fn local_hold(&self, _dir: &Path) -> Option<Reason> {
+        let c = self.capacity();
+        if c.playing && !c.allowed_playing {
+            Some(Reason::Playing)
+        } else if c.capturing || c.queue > 0 {
+            Some(Reason::Busy)
+        } else {
+            None
+        }
+    }
+    /// The account was retired permanently. Normal shutdown keeps the journal.
+    fn retiring(&self) -> bool {
+        true
+    }
+    fn pause(&self, _dir: &Path) -> Result<()> {
+        Ok(())
+    }
+    fn checkpoint(&self, dir: &Path) {
+        let _ = self.pause(dir);
+    }
+    fn keep_awake(&self) -> Box<dyn Send> {
+        Box::new(())
+    }
     fn display_name(&self, _device: &str) -> Option<String> {
         None
     }
@@ -228,7 +262,7 @@ pub struct Progress {
     pub first: bool,
     pub finished: bool,
 }
-pub type FindCopy = Arc<dyn Fn(&Id) -> Option<PathBuf> + Send + Sync>;
+pub type FindCopy = Arc<dyn Fn(&Id, &dyn Fn() -> bool) -> Option<PathBuf> + Send + Sync>;
 pub struct Host {
     pub data: PathBuf,
     pub key: Id,

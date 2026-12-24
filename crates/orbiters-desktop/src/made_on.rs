@@ -29,6 +29,8 @@ pub struct Away {
     pub fraction: f32,
     /// Its first, softer picture is here already.
     pub first: bool,
+    /// Nothing of it left yet: this computer is taking a capture, which comes first.
+    pub held: bool,
 }
 
 /// Another way to make it, one press from where the line shows.
@@ -90,7 +92,7 @@ fn why(reason: Reason) -> &'static str {
         Reason::Invalid => mark("What came back from {computer} was damaged."),
         Reason::Changed => mark("The capture changed meanwhile."),
         Reason::Stopped => mark("It was stopped on {computer}."),
-        Reason::Worker => mark("{computer} could not make it, or it was stopped there."),
+        Reason::Worker => mark("{computer} could not make it."),
     }
 }
 
@@ -102,10 +104,16 @@ impl Away {
             State::Preparing if self.device.is_empty() => tr("Choosing the fastest computer").into(),
             State::Preparing => named(tr("On {computer} · getting ready")),
             State::Queued => named(tr("On {computer} · next in line")),
+            State::Paused if self.held => named(tr("On {computer} · after the capture")),
             State::Paused => named(tr("On {computer} · paused")),
             State::Waiting(_) => named(tr("On {computer} · waiting")),
             _ => orbiters_i18n::tr!("On {computer} · {percent}", computer = self.computer, percent = orbiters_ui::format::percent(f64::from(self.fraction), 1.0)),
         }
+    }
+
+    /// How far it got, under the computer's name: none while it waits for something.
+    pub fn far(&self) -> Option<String> {
+        matches!(self.state, State::Sending | State::Running | State::Returning).then(|| orbiters_ui::format::percent(f64::from(self.fraction), 1.0))
     }
 
     /// What it is doing, as a sentence.
@@ -115,6 +123,7 @@ impl Away {
             State::Preparing if self.device.is_empty() => tr("Your computers are being compared.").into(),
             State::Preparing | State::Sending => named(tr("The capture is going to {computer}.")),
             State::Queued => named(tr("{computer} starts it in a moment.")),
+            State::Paused if self.held => named(tr("It goes to {computer} once your capture is over.")),
             State::Paused => named(tr("{computer} paused it, and goes on by itself.")),
             State::Returning => named(tr("Its 3D view is coming back from {computer}.")),
             State::Waiting(_) => named(tr("Waiting for {computer} to be reachable again.")),
@@ -172,15 +181,39 @@ impl Snapshot {
         able
     }
 
+    /// Whether what goes to another computer waits: this one is taking a capture, which comes first.
+    pub fn sends_later(&self) -> bool {
+        self.is_capturing() || self.remote_3d().is_some_and(|r| r.here.capturing)
+    }
+
+    fn playing_here(&self) -> bool {
+        self.vrchat.runs_here() || self.remote_3d().is_some_and(|r| r.here.playing)
+    }
+
+    /// Why it could not start here at once, as far as that still holds.
+    fn here_after(&self, dir: &Path) -> Option<Reason> {
+        let after = self.remote_3d()?.offer.as_ref().filter(|o| same(&o.dir, dir))?.here_after?;
+        let holds = match after {
+            Reason::Playing => self.playing_here(),
+            Reason::Busy => self.sends_later() || self.reconstruction.is_some() || !self.reconstruct_queue.is_empty(),
+            _ => true,
+        };
+        holds.then_some(after)
+    }
+
     /// Where the 3D view of `dir` is made. `asked`: the person pressed for it, else it starts by itself after a capture. Beside a game nothing
     /// leaves by itself, the card before the eyes asks; pressed, it goes to another computer, which costs the game nothing.
     pub fn where_made(&self, dir: &Path, asked: bool) -> Where {
         let helpers = self.helpers(dir);
         let (Some(r), Some((best, seconds))) = (self.remote_3d(), helpers.first()) else { return Where::Here };
-        if r.here.playing || self.vrchat.runs_here() {
+        if self.playing_here() {
             return if asked { Where::On(best.clone()) } else { Where::Here };
         }
         let offer = r.offer.as_ref().filter(|o| same(&o.dir, dir));
+        // This computer is taken, the other is not.
+        if self.here_after(dir).is_some() && !self.sends_later() {
+            return Where::On(best.clone());
+        }
         let here = offer.map_or_else(|| r.here.local_seconds(), |o| o.here_seconds);
         match clearly_faster(*seconds, here) {
             true if offer.is_some() => Where::On(best.clone()),
@@ -192,7 +225,7 @@ impl Snapshot {
     /// The 3D view of `dir` under way on another computer.
     pub fn away(&self, dir: &Path) -> Option<Away> {
         let j = self.remote_3d()?.jobs.iter().find(|j| !j.incoming && !over(j.state) && same(&j.dir, dir))?;
-        Some(Away { computer: self.computer_name(&j.device), device: j.device.clone(), state: j.state, fraction: fraction(j), first: j.first })
+        Some(Away { computer: self.computer_name(&j.device), device: j.device.clone(), state: j.state, fraction: fraction(j), first: j.first, held: j.progress == 0 && self.sends_later() })
     }
 
     /// This computer's captures under way on another.
@@ -280,6 +313,14 @@ impl Snapshot {
         // The chosen one first; the best of the others after it.
         let line = match (&chosen, at_home) {
             (Some(id), Some(at_home)) => match seconds(id) {
+                Some(there) if !self.sends_later() && self.here_after(dir).is_some() => {
+                    let words = match self.here_after(dir) {
+                        Some(Reason::Playing) if self.steamvr.running && !self.n4n0.desktop_mode => tr("On {computer} now, about {time} · here when you leave VR"),
+                        Some(Reason::Playing) => tr("On {computer} now, about {time} · here once VRChat is closed"),
+                        _ => tr("On {computer} now, about {time} · here after the others"),
+                    };
+                    fill(words, &[("computer", &self.computer_name(id)), ("time", &there)])
+                }
                 Some(there) => orbiters_i18n::tr!("On {computer}, about {time} · here about {here}", computer = self.computer_name(id), time = there, here = at_home),
                 None => orbiters_i18n::tr!("On {computer}", computer = self.computer_name(id)),
             },
@@ -317,7 +358,7 @@ pub mod made_up {
         s.settings.set(settings);
         s.devices.state = crate::devices::State::Member;
         s.devices.offered = Some(true);
-        s.devices.devices = [(STUDIO, "Studio PC"), (LAPTOP, "Living room Mac")].map(|(id, name)| Shown { id: id.into(), name: name.into(), platform: "windows".into(), ..Default::default() }).to_vec();
+        s.devices.devices = [(STUDIO, "Studio PC", "windows"), (LAPTOP, "Living room Mac", "macos")].map(|(id, name, platform)| Shown { id: id.into(), name: name.into(), platform: platform.into(), ..Default::default() }).to_vec();
         let computer = |id: &str, class| Computer { device: id.into(), capacity: Capacity { class, ..Default::default() }, bytes_per_second: Some(40 << 20), refusal: None };
         s.devices.reconstruction =
             Some(remote::Snapshot { here: Capacity { class: Class::Integrated, ..Default::default() }, computers: vec![computer(LAPTOP, Class::Standard), computer(STUDIO, Class::HighEnd)], ..Default::default() });
@@ -326,7 +367,7 @@ pub mod made_up {
     pub fn measured(s: &mut Snapshot, dir: &Path, here: u32, studio: u32) {
         let choice = |id: &str, seconds| Estimate { device: id.into(), transfer_seconds: 6, seconds, reused: false };
         let r = s.devices.reconstruction.as_mut().unwrap();
-        r.offer = Some(Offer { dir: dir.into(), bytes: 180 << 20, here_seconds: here, choices: vec![choice(LAPTOP, 200), choice(STUDIO, studio)], fastest: Some(STUDIO.into()) });
+        r.offer = Some(Offer { dir: dir.into(), bytes: 180 << 20, here_after: None, transfer_after: None, here_seconds: here, choices: vec![choice(LAPTOP, 200), choice(STUDIO, studio)], fastest: Some(STUDIO.into()) });
     }
 
     pub fn job(s: &mut Snapshot, dir: &Path, incoming: bool, state: State, progress: u16) {
@@ -398,16 +439,45 @@ mod tests {
         assert_eq!(s.where_made(&dir(), true), Where::On(STUDIO.into()));
     }
 
+    /// Here is held back, by the game or by others in line: the line says from when each could start, and the free computer takes it.
+    #[test]
+    fn the_line_says_from_when_each_could_start() {
+        let mut s = snap();
+        measured(&mut s, &dir(), 42, 38);
+        s.devices.reconstruction.as_mut().unwrap().offer.as_mut().unwrap().here_after = Some(Reason::Playing);
+        assert_eq!(s.plan(&dir()).unwrap().line, "Here, about 45 s · on Studio PC about 40 s", "the game is closed since");
+        s.devices.reconstruction.as_mut().unwrap().here.playing = true;
+        assert_eq!(s.plan(&dir()).unwrap().line, "On Studio PC now, about 40 s · here once VRChat is closed");
+        s.steamvr.running = true;
+        assert_eq!(s.plan(&dir()).unwrap().line, "On Studio PC now, about 40 s · here when you leave VR");
+        let r = s.devices.reconstruction.as_mut().unwrap();
+        r.here.playing = false;
+        r.offer.as_mut().unwrap().here_after = Some(Reason::Busy);
+        s.reconstruct_queue.set(vec![PathBuf::from("C:/Sessions/another")]);
+        assert_eq!(s.where_made(&dir(), false), Where::On(STUDIO.into()));
+        assert_eq!(s.plan(&dir()).unwrap().line, "On Studio PC now, about 40 s · here after the others");
+    }
+
+    /// Asked for during a capture, it says that it goes once that is over.
+    #[test]
+    fn during_a_capture_it_says_when_it_goes() {
+        let mut s = snap();
+        job(&mut s, &dir(), false, State::Paused, 0);
+        s.devices.reconstruction.as_mut().unwrap().here.capturing = true;
+        let away = s.away(&dir()).unwrap();
+        assert_eq!((away.short().as_str(), away.sentence().as_str()), ("On Studio PC · after the capture", "It goes to Studio PC once your capture is over."));
+    }
+
     /// Each state has its words, where it is made, and its way on.
     #[test]
     fn every_state_says_where_it_is_and_what_can_change_it() {
         for (state, short) in [
             (State::Preparing, "On Studio PC · getting ready"),
-            (State::Sending, "On Studio PC · 7%"),
+            (State::Sending, "On Studio PC · 7.5%"),
             (State::Queued, "On Studio PC · next in line"),
             (State::Paused, "On Studio PC · paused"),
             (State::Waiting(Reason::Offline), "On Studio PC · waiting"),
-            (State::Returning, "On Studio PC · 97%"),
+            (State::Returning, "On Studio PC · 97.0%"),
         ] {
             let mut s = snap();
             job(&mut s, &dir(), false, state, 0);
@@ -420,7 +490,7 @@ mod tests {
         }
         let mut s = snap();
         job(&mut s, &dir(), false, State::Running, 500);
-        assert_eq!(s.away(&dir()).unwrap().short(), "On Studio PC · 55%");
+        assert_eq!(s.away(&dir()).unwrap().short(), "On Studio PC · 55.0%");
         assert!(s.run_of(&dir()).unwrap().first, "its first picture opens as one made here does");
         assert!((crate::state::overall_progress(&s.run_of(&dir()).unwrap()) - 0.55).abs() < 1e-6);
     }

@@ -10,11 +10,11 @@ use orbiters_core::reconstruction;
 use orbiters_device_reconstruct::{Reason, State};
 
 /// A capture's folder with what the pages read of one: its manifest and a picture.
-fn capture(root: &Path, name: &str, world: &str, tint: [u8; 3]) -> anyhow::Result<PathBuf> {
+fn capture(root: &Path, name: &str, taken: &str, world: &str, tint: [u8; 3]) -> anyhow::Result<PathBuf> {
     let dir = root.join(name);
     std::fs::create_dir_all(&dir)?;
-    let mut manifest = orbiters_contracts::manifest::SessionManifest { format: orbiters_contracts::manifest::MANIFEST_FORMAT.into(), id: name.into(), created_utc: "2026-12-20T20:15:00Z".into(), ..Default::default() };
-    manifest.world = Some(orbiters_contracts::manifest::WorldInfo { name: Some(world.into()), ..Default::default() });
+    let mut manifest = orbiters_contracts::manifest::SessionManifest { format: orbiters_contracts::manifest::MANIFEST_FORMAT.into(), id: name.into(), created_utc: taken.into(), ..Default::default() };
+    manifest.world = Some(orbiters_contracts::manifest::WorldInfo { id: Some(format!("wrld_{}", uuid::Uuid::new_v4())), name: Some(world.into()), ..Default::default() });
     manifest.capture.width = 1920;
     manifest.capture.height = 1080;
     manifest.stats = orbiters_contracts::manifest::SessionStats { frames: 240, strip_ok: 240, keyframes: 40, depth_frames: 40, duration_s: 8.0, ..Default::default() };
@@ -36,9 +36,9 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
 }
 
 fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, root: &Path) -> anyhow::Result<()> {
-    let main = capture(root, "Palm Point 2026-12-20 20-15-00", "Palm Point", [90, 170, 190])?;
-    let made = capture(root, "Sky Harbor 2026-12-19 21-02-00", "Sky Harbor", [200, 140, 110])?;
-    capture(root, "Moss Library 2026-12-18 19-40-00", "Moss Library", [110, 160, 100])?;
+    let main = capture(root, "Palm Point 2026-12-20 20-15-00", "2026-12-20T20:15:00Z", "Palm Point", [90, 170, 190])?;
+    let made = capture(root, "Sky Harbor 2026-12-19 21-02-00", "2026-12-19T21:02:00Z", "Sky Harbor", [200, 140, 110])?;
+    capture(root, "Moss Library 2026-12-18 19-40-00", "2026-12-18T19:40:00Z", "Moss Library", [110, 160, 100])?;
     let report = reconstruction::Report { gaussians: 612_000, iterations: 3000, seconds: 38.0, psnr_held_out: Some(29.1), computer: Some("Studio PC".into()), made_on: Some(made_up::STUDIO.into()), ..Default::default() };
     std::fs::create_dir_all(reconstruction::dir(&made))?;
     std::fs::write(reconstruction::dir(&made).join(reconstruction::REPORT_FILE), serde_json::to_vec(&report)?)?;
@@ -70,6 +70,7 @@ fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, roo
     alone.devices.reconstruction.as_mut().unwrap().computers.clear();
     let mut here = base.clone();
     made_up::measured(&mut here, &main, 40, 38);
+    here.vrchat.running = false;
     let mut lent = base.clone();
     let private = PathBuf::from("in-0000");
     made_up::job(&mut lent, &private, true, State::Running, 420);
@@ -127,12 +128,7 @@ fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, roo
             run.app.sessions_mut().open_session(&ctx, dir.clone(), Rect::from_min_size(pos2(264.0, 160.0), vec2(300.0, 265.0)));
             run.wait(1.4)?;
             run.shoot(out, &file(&format!("details-{state}")))?;
-            let t = run.time();
-            run.app.set_page(Page::Home, t);
-            run.wait(0.3)?;
-            let t = run.time();
-            run.app.set_page(Page::Sessions, t);
-            run.wait(0.3)?;
+            close_window(&mut run)?;
         }
     }
     Ok(())
@@ -145,5 +141,5 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     made_up::with_helpers(&mut snapshot);
     snapshot.devices.this_id = "this".into();
     snapshot.devices.this_name = "Bedroom Mac".into();
-    scenarios.push(Scenario { name: "devices-3d", page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    scenarios.push(Scenario { name: "devices-3d", page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 420.0, world: None, home: None, library: None });
 }

@@ -151,8 +151,8 @@ impl CameraShare {
         }
         .map(|making| {
             let dir = std::path::Path::new(&offer.key);
-            let there = snap.away(dir).filter(|a| !a.device.is_empty()).map(|a| MakeAway { key: crate::made_on::key(&a.device), words: Some(a.short()), computer: a.computer });
-            let could = || snap.helpers(dir).first().filter(|_| crate::overlay::offer_card::can_move(offer.stage)).map(|(id, _)| MakeAway { key: crate::made_on::key(id), computer: snap.computer_name(id), words: None });
+            let there = snap.away(dir).filter(|a| !a.device.is_empty()).map(|a| MakeAway { key: crate::made_on::key(&a.device), making: Some(a.far()), computer: a.computer });
+            let could = || snap.helpers(dir).first().filter(|_| crate::overlay::offer_card::can_move(offer.stage)).map(|(id, _)| MakeAway { key: crate::made_on::key(id), computer: snap.computer_name(id), making: None });
             MakeView { making, later: snap.made_after_vr(dir), away: there.or_else(could) }
         });
         Some(ShareView { make, confirming: self.confirming == Some(offer.id), asks_first: !snap.settings.explorer.public_confirmed, chooser, offer })

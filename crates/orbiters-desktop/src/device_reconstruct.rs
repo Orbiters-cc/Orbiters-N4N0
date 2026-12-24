@@ -87,13 +87,66 @@ impl Controller {
         }
         let s = self.view();
         let devices = &s.settings.devices;
-        !devices.sync
+        // A runnable local job always goes first, even when a borrowed
+        // checkpoint was put at the front by capture_takes_the_gpu.
+        self.borrowed_parking.load(Ordering::Acquire)
+            || battery()
+            || s.reconstruct_queue.iter().any(|d| d != dir && !self.held(d))
+            || !devices.sync
             || !devices.accept_reconstruction
             || ((s.vrchat.runs_here() || self.game_on_this_mac())
                 && (!devices.accept_during_play || s.settings.reconstruct_while_playing == WhilePlaying::AfterVrchat))
     }
 }
 impl Queue for Desktop {
+    fn retiring(&self) -> bool {
+        !self.ctl.quitting.load(Ordering::Acquire)
+    }
+    fn transfer_held(&self) -> bool {
+        let s = self.ctl.view();
+        s.is_capturing() || ((s.vrchat.runs_here() || self.ctl.game_on_this_mac()) && !s.settings.devices.accept_during_play)
+    }
+    fn local_hold(&self, dir: &Path) -> Option<Reason> {
+        if self.ctl.held(dir) || (self.ctl.game_on_this_mac() && self.ctl.view().settings.reconstruct_while_playing == WhilePlaying::AfterVrchat) {
+            Some(Reason::Playing)
+        } else if self.ctl.is_capturing() || self.capacity().queue > 0 {
+            Some(Reason::Busy)
+        } else {
+            None
+        }
+    }
+    fn pause(&self, dir: &Path) -> Result<()> {
+        // The user can also stop the job from the ordinary paused queue.
+        if self.ctl.borrowed_stop.locked().as_deref() == Some(dir) {
+            return Err(Reason::Stopped);
+        }
+        self.ctl.pause_matching(Some(dir));
+        Ok(())
+    }
+    fn checkpoint(&self, dir: &Path) {
+        if !self.ctl.borrowed(dir) {
+            return;
+        }
+        self.ctl.borrowed_parking.store(true, Ordering::Release);
+        let _ = self.pause(dir);
+        // The worker writes the checkpoint asynchronously. Leave it held
+        // until its exit has reaped the process and released the files.
+        while self.ctl.running_reconstruction().as_deref() == Some(dir) && !self.ctl.quitting.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.ctl.change_queue(|q| q.retain(|d| d != dir));
+        self.ctl.update(|s| {
+            if s.reconstruction.as_ref().is_some_and(|j| j.session_dir == dir) {
+                s.reconstruction = None
+            }
+        });
+        self.ctl.borrowed_reconstruction.locked().take();
+        self.ctl.borrowed_parking.store(false, Ordering::Release);
+        self.ctl.next_reconstruction();
+    }
+    fn keep_awake(&self) -> Box<dyn Send> {
+        keep_awake()
+    }
     fn display_name(&self, device: &str) -> Option<String> {
         self.ctl.view().devices.devices.iter().find(|d| d.id == device).map(|d| d.name.clone())
     }
@@ -125,6 +178,7 @@ impl Queue for Desktop {
             if slot.is_some() {
                 return Err(Reason::Busy);
             }
+            self.ctl.borrowed_stop.locked().take();
             *slot = Some(dir.into());
         }
         self.ctl.change_queue(|q| q.push_back(dir.into()));
@@ -132,6 +186,9 @@ impl Queue for Desktop {
         Ok(())
     }
     fn progress(&self, dir: &Path) -> Result<Progress> {
+        if self.ctl.borrowed_stop.locked().as_deref() == Some(dir) {
+            return Err(Reason::Stopped);
+        }
         let s = self.ctl.view();
         if let Some(j) = s.reconstruction.as_ref().filter(|j| j.session_dir == dir) {
             if j.paused && !self.ctl.held(dir) {
@@ -192,5 +249,79 @@ impl Queue for Desktop {
             self.ctl.next_reconstruction();
         }
         Ok(())
+    }
+}
+
+// Only inhibit system sleep. Displays keep the person's normal timeout.
+// Both construction and destruction happen on the same make-3d thread.
+#[cfg(windows)]
+fn keep_awake() -> Box<dyn Send> {
+    use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED};
+    struct Awake;
+    impl Drop for Awake {
+        fn drop(&mut self) {
+            // SAFETY: release this dedicated thread's execution state.
+            unsafe {
+                let _ = SetThreadExecutionState(ES_CONTINUOUS);
+            }
+        }
+    }
+    // SAFETY: no pointers, sets only this thread's execution state.
+    unsafe {
+        let _ = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+    }
+    Box::new(Awake)
+}
+#[cfg(target_os = "macos")]
+fn keep_awake() -> Box<dyn Send> {
+    struct Awake(std::process::Child);
+    impl Drop for Awake {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    Box::new(std::process::Command::new("/usr/bin/caffeinate").args(["-i", "-w", &std::process::id().to_string()]).spawn().ok().map(Awake))
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+fn keep_awake() -> Box<dyn Send> {
+    Box::new(())
+}
+
+#[cfg(test)]
+mod review_remote_3d {
+    use super::*;
+    fn setup() -> (Shared, PathBuf) {
+        let root = std::env::temp_dir().join(format!("remote-review-{}", std::process::id()));
+        let ctl = Controller::new(Settings { sessions_dir: root.clone(), ..Default::default() });
+        let borrowed = root.join("in-private-worker-id");
+        *ctl.borrowed_reconstruction.locked() = Some(borrowed.clone());
+        (ctl, borrowed)
+    }
+    #[test]
+    fn b8_own_capture_goes_before_paused_borrowed_work() {
+        let (ctl, borrowed) = setup();
+        let own = ctl.settings().sessions_dir.join("own");
+        ctl.change_queue(|q| q.extend([borrowed.clone(), own.clone()]));
+        assert!(ctl.held(&borrowed));
+        assert!(!ctl.held(&own));
+        ctl.change_queue(|q| q.retain(|d| d != &own));
+        assert_eq!(ctl.held(&borrowed), battery());
+    }
+    #[test]
+    fn a1_unqueue_while_paused_is_final() {
+        let (ctl, borrowed) = setup();
+        let desktop = Desktop { ctl: ctl.clone(), speed: borrowed.join("speed"), last: Mutex::default(), class: Default::default() };
+        ctl.change_queue(|q| q.push_back(borrowed.clone()));
+        ctl.unqueue_reconstruction(&borrowed);
+        assert_eq!(desktop.pause(&borrowed), Err(Reason::Stopped));
+        assert_eq!(desktop.progress(&borrowed), Err(Reason::Stopped));
+    }
+    #[test]
+    fn c5_start_failure_hides_private_folder() {
+        let (ctl, borrowed) = setup();
+        ctl.change_queue(|q| q.push_back(borrowed));
+        ctl.next_reconstruction();
+        assert!(!format!("{:?}", ctl.take_notices()).contains("in-private-worker-id"));
     }
 }

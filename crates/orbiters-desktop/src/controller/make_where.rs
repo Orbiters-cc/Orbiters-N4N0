@@ -39,6 +39,10 @@ impl Controller {
         if let Some(away) = snap.away(&dir) {
             return Ok(Goes::Away(Some(away.computer).filter(|_| !away.device.is_empty())));
         }
+        // Beside a game the card asks where: the computers are looked at now, with this capture's size.
+        if to == Where::Here && !asked && snap.wants_estimate(&dir) {
+            self.remote(Remote::Estimate(dir.clone()));
+        }
         let target = match to {
             Where::Here => return self.queue_reconstruction(dir).map(|waits| if waits { Goes::Waits } else { Goes::Now }),
             Where::Fastest => Target::Automatic,
@@ -153,8 +157,9 @@ impl Controller {
         if self.reconstruction.locked().as_ref().is_some_and(|r| r.dir == dir) {
             self.stop_reconstruction();
         } else if self.view().reconstruct_queue.iter().any(|d| d == dir) {
-            // Off the line, the link sees that nothing makes it, and says so to the one that asked.
-            self.change_queue(|q| q.retain(|d| d != dir));
+            // Off the line for good: the link says so to the one that asked.
+            *self.borrowed_stop.locked() = Some(dir.into());
+            self.leave_the_line(dir);
         } else {
             self.remote(Remote::Stop(dir.to_path_buf()));
         }
@@ -167,12 +172,21 @@ mod tests {
     use super::*;
     use crate::made_on::made_up::{measured, with_helpers, STUDIO};
 
-    fn capture() -> (tempfile::TempDir, Shared, PathBuf) {
-        let data = tempfile::tempdir().unwrap();
+    /// A folder of the test's own, gone with it.
+    struct Data(PathBuf);
+
+    impl Drop for Data {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn capture() -> (Data, Shared, PathBuf) {
+        let data = Data(std::env::temp_dir().join(format!("orbiters-make-where-{}", uuid::Uuid::new_v4())));
         let mut settings = Settings::default();
-        settings.sessions_dir = data.path().to_path_buf();
+        settings.sessions_dir = data.0.to_path_buf();
         let ctl = Controller::new(settings);
-        let dir = data.path().join("Palm Point");
+        let dir = data.0.join("Palm Point");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("manifest.json"), "{}").unwrap();
         // A capture under way: whatever joins the line stays in it.

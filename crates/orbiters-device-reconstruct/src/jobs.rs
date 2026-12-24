@@ -3,7 +3,7 @@ use orbiters_pictures::{db::Db, hex};
 use std::io::Read;
 
 const POLL: Duration = Duration::from_millis(300);
-const HEARTBEAT: Duration = Duration::from_secs(20);
+const HEARTBEAT: Duration = Duration::from_secs(600);
 const RETRY: Duration = Duration::from_secs(2);
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Request {
@@ -68,7 +68,7 @@ impl Service {
     fn row(&self, dir: &Path, incoming: bool, f: impl FnOnce(&mut Job)) {
         self.show(|v| {
             if !v.jobs.iter().any(|j| j.dir == dir) {
-                v.jobs.retain(|j| !matches!(j.state, State::Stopped | State::Finished | State::Local(_) | State::Failed(_)));
+                v.jobs.retain(|j| !matches!(j.state, State::Stopped | State::Finished | State::Local(None)));
                 v.jobs.push(Job {
                     dir: dir.into(),
                     incoming,
@@ -88,7 +88,55 @@ impl Service {
     fn error(&self, e: Reason) {
         self.show(|v| v.error = Some(e))
     }
+    pub fn sweep(&self) {
+        self.ended.locked().retain(|_, (_, t)| t.elapsed() < Duration::from_secs(86400));
+        let root = &self.host.data;
+        let Ok(entries) = fs::read_dir(root) else { return };
+        let Some(free) = (self.host.free)(root) else { return };
+        let limit = (20u64 << 30).min(free / 10);
+        let mut dirs = Vec::new();
+        let mut total = 0u64;
+        for entry in entries.flatten() {
+            if self.host.queue.transfer_held() {
+                return;
+            }
+            let path = entry.path();
+            if !entry.file_name().to_str().is_some_and(|s| s.starts_with("in-") && s.len() == 67 && s[3..].bytes().all(|b| b.is_ascii_hexdigit()))
+                || fsx::is_link(&path)
+                || !path.is_dir()
+                || self.incoming.locked().as_ref().is_some_and(|i| i.dir == path)
+            {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else { continue };
+            let size = orbiters_core::bundle::folder_size(&path);
+            dirs.push((modified, path, size));
+            total = total.saturating_add(size);
+        }
+        dirs.sort();
+        for (t, path, size) in dirs {
+            if self.host.queue.transfer_held() {
+                return;
+            }
+            if total <= limit && t.elapsed().unwrap_or_default() < Duration::from_secs(86400) {
+                break;
+            }
+            // Serialize the short rename with Start. Never race removal against
+            // a new resume of this same key.
+            let trash = root.join(format!(".discard-{}", uuid::Uuid::new_v4()));
+            {
+                let active = self.incoming.locked();
+                if active.as_ref().is_some_and(|i| i.dir == path) || fsx::rename_new(&path, &trash).is_err() {
+                    continue;
+                }
+            }
+            if fs::remove_dir_all(trash).is_ok() {
+                total = total.saturating_sub(size)
+            }
+        }
+    }
     pub fn recover(self: &Arc<Self>) {
+        self.sweep();
         let root = &self.host.data;
         let Ok(entries) = fs::read_dir(root) else { return };
         for entry in entries.flatten() {
@@ -102,18 +150,13 @@ impl Service {
                     .ok()
                     .and_then(|b| Db::in_memory(&self.host.key).unseal("3d", tag.as_bytes(), &b))
                     .and_then(|b| serde_json::from_slice::<Request>(&b).ok());
-                if let Some(r) = r.filter(|r| r.tag() == tag) {
-                    self.send(r)
+                if let Some(mut r) = r.filter(|r| r.tag() == tag) {
+                    r.version = self.host.version.clone();
+                    self.send(r, true)
                 } else {
+                    let _ = fsx::rename_new(&path, &path.with_extension(format!("bad-{}", uuid::Uuid::new_v4())));
                     self.error(Reason::Disk)
                 }
-            } else if path
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.starts_with("in-") && s.len() == 67 && s[3..].bytes().all(|b| b.is_ascii_hexdigit()))
-                && entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 86400)
-            {
-                let _ = fs::remove_dir_all(path);
             }
         }
     }
@@ -138,7 +181,9 @@ impl Service {
                 let s = self.clone();
                 let _ = thread::Builder::new().name("estimate-3d".into()).spawn(move || {
                     orbiters_projects::discovery::low_priority();
-                    match List::input(&dir, &|| !s.active()) {
+                    let gate = Gate { service: &s, peer: None, stop: &|| !s.active(), helper: false, checked: Default::default() };
+                    let list = if s.host.queue.transfer_held() { List::sizes(&dir) } else { List::input(&dir, &|| gate.stopped()) };
+                    match list {
                         Ok(list) => {
                             let offer = s.estimate(&dir, &list);
                             s.show(|v| {
@@ -160,11 +205,11 @@ impl Service {
                     self.error(Reason::Changed);
                     return;
                 }
-                self.send(r)
+                self.send(r, false)
             }
         }
     }
-    fn send(self: &Arc<Self>, mut r: Request) {
+    fn send(self: &Arc<Self>, mut r: Request, recovered: bool) {
         let o = Arc::new(Outgoing::default());
         {
             let mut active = self.outgoing.locked();
@@ -187,7 +232,7 @@ impl Service {
             .name("send-3d".into())
             .spawn(move || {
                 orbiters_projects::discovery::low_priority();
-                let result = s.request(&mut r, &o);
+                let result = s.request(&mut r, &o, recovered);
                 let stopped = o.stop.load(Ordering::Acquire);
                 let published = o.published.locked().take();
                 if let Some((device, key, _)) = published {
@@ -197,8 +242,9 @@ impl Service {
                     State::Finished
                 } else if stopped {
                     State::Stopped
-                } else if s.stopped.load(Ordering::Acquire) || !(s.host.current)() {
-                    // A retiring account never starts local work or consumes its journal.
+                } else if (s.stopped.load(Ordering::Acquire) || !(s.host.current)()) && (r.wait || (s.host.current)() || !s.host.queue.retiring()) {
+                    // Closing the app preserves the sealed request. Permanent
+                    // retirement returns non-waiting work to the local queue.
                     return;
                 } else if result == Err(Reason::Changed) || !r.unchanged(&s.host) {
                     State::Failed(Reason::Changed)
@@ -207,7 +253,7 @@ impl Service {
                 } else {
                     r.cleanup();
                     match s.host.queue.here(&r.dir) {
-                        Ok(()) => State::Local(result.err().filter(|e| *e != Reason::Stopped)),
+                        Ok(()) => State::Local(if r.target == Target::Here { None } else { result.err() }),
                         Err(e) => State::Failed(e),
                     }
                 };
@@ -228,7 +274,7 @@ impl Service {
             self.row(&dir, false, |j| j.state = State::Failed(Reason::Worker))
         }
     }
-    fn request(&self, r: &mut Request, o: &Outgoing) -> Result<()> {
+    fn request(&self, r: &mut Request, o: &Outgoing, recovered: bool) -> Result<()> {
         if r.completed() {
             return self.host.queue.publish(&r.dir, false, &mut || if r.completed() { Ok(()) } else { Err(Reason::Changed) });
         }
@@ -239,8 +285,21 @@ impl Service {
         if r.target == Target::Here {
             return Err(Reason::Stopped);
         }
-        let stop = || o.stop.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire);
-        let source = Source::new(r.dir.clone(), List::input(&r.dir, &stop)?)?;
+        let stop = || o.stop.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) || !(self.host.current)();
+        let gate = Gate { service: self, peer: None, stop: &stop, helper: false, checked: Default::default() };
+        if self.host.queue.transfer_held() {
+            if r.target == Target::Automatic {
+                let offer = self.estimate(&r.dir, &List::sizes(&r.dir)?);
+                r.target = offer.fastest.clone().map_or(Target::Here, Target::Device);
+                self.show(|v| v.offer = Some(offer));
+                if r.target == Target::Here {
+                    return Err(Reason::Stopped);
+                }
+                r.save(&self.host)?;
+            }
+            self.row(&r.dir, false, |j| j.state = State::Paused);
+        }
+        let source = Source::new(r.dir.clone(), List::input(&r.dir, &|| gate.stopped())?)?;
         if r.input.is_some_and(|old| old != source.hash) {
             return Err(Reason::Changed);
         }
@@ -260,6 +319,7 @@ impl Service {
         #[cfg(test)]
         crate::tests::interrupt("request");
         let mut failure = None;
+        let mut starting = recovered;
         loop {
             if stop() {
                 return Err(Reason::Stopped);
@@ -272,20 +332,27 @@ impl Service {
                     return Err(Reason::Update);
                 }
                 *o.published.locked() = Some((d, key, source.clone()));
-                self.follow(r, d, key, &stop)
+                self.follow(r, d, key, &stop, &mut || {
+                    failure = None;
+                    starting = false;
+                })
             });
             let Err(e) = result else { return Ok(()) };
-            if stop() || matches!(e, Reason::Changed | Reason::Invalid) {
+            if stop() || !matches!(e, Reason::Offline | Reason::Busy | Reason::Playing | Reason::Battery | Reason::Update) {
                 return Err(e);
             }
-            if !r.wait && (e != Reason::Offline || failure.get_or_insert_with(Instant::now).elapsed() >= RETRY) {
+            if !r.wait && (e != Reason::Offline || failure.get_or_insert_with(Instant::now).elapsed() >= if starting { Duration::from_secs(30) } else { RETRY })
+            {
                 return Err(e);
             }
             self.row(&r.dir, false, |j| j.state = State::Waiting(e));
-            thread::sleep(RETRY);
+            let since = Instant::now();
+            while since.elapsed() < RETRY && !stop() {
+                thread::sleep(Duration::from_millis(50))
+            }
         }
     }
-    fn follow(&self, r: &Request, d: DeviceId, key: Key, stop: &dyn Fn() -> bool) -> Result<()> {
+    fn follow(&self, r: &Request, d: DeviceId, key: Key, stop: &dyn Fn() -> bool, good: &mut dyn FnMut()) -> Result<()> {
         check(matches!(self.call(d, Ask::Start(key, r.version.clone()))?, Answer::Ack))?;
         let mut first = r.first_is_ours();
         loop {
@@ -297,6 +364,7 @@ impl Service {
             }
             let Answer::Poll(k, u) = self.call(d, Ask::Poll(key))? else { return Err(Reason::Invalid) };
             check(k == key)?;
+            good();
             if let Some(e) = u.error {
                 return Err(e);
             }
@@ -322,6 +390,24 @@ impl Service {
         }
     }
     fn receive(&self, r: &Request, d: DeviceId, key: Key, part: Part, hash: Id, stop: &dyn Fn() -> bool) -> Result<()> {
+        let finished = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let heartbeat = scope.spawn(|| loop {
+                thread::park_timeout(Duration::from_millis(500));
+                if finished.load(Ordering::Acquire) || !self.valid(d) {
+                    break;
+                }
+                if !matches!(self.call(d,Ask::Poll(key)),Ok(Answer::Poll(k,_)) if k==key) {
+                    break;
+                }
+            });
+            let result = self.install(r, d, key, part, hash, stop);
+            finished.store(true, Ordering::Release);
+            heartbeat.thread().unpark();
+            result
+        })
+    }
+    fn install(&self, r: &Request, d: DeviceId, key: Key, part: Part, hash: Id, stop: &dyn Fn() -> bool) -> Result<()> {
         let first = part == Part::First;
         let pull = Pull { service: self, device: d, key, part, stop };
         let list = pull.list(hash)?;
@@ -346,8 +432,14 @@ impl Service {
             }
         })?;
         self.row(&r.dir, false, |j| j.received = base + received);
+        let gate = Gate { service: self, peer: Some(d), stop, helper: false, checked: Default::default() };
+        if gate.stopped() {
+            return Err(Reason::Offline);
+        }
         validate_result(&root, first, &r.dir)?;
-        if !r.unchanged(&self.host) || List::input(&r.dir, stop)?.digest()? != key.input {
+        if !r.unchanged(&self.host)
+            || List::input(&r.dir, &|| gate.stopped()).map_err(|e| if e == Reason::Stopped { Reason::Offline } else { e })?.digest()? != key.input
+        {
             return Err(Reason::Changed);
         }
         // A crash cannot make the next resume treat a decorated report as a
@@ -364,7 +456,15 @@ impl Service {
         if let Some(name) = self.host.queue.display_name(&peer(d)) {
             v["computer"] = serde_json::json!(name)
         }
+        if gate.stopped() {
+            return Err(Reason::Offline);
+        }
         fsx::write_atomic(&report, &serde_json::to_vec_pretty(&v).map_err(|_| Reason::Invalid)?)?;
+        let Answer::Poll(k, update) = self.call(d, Ask::Poll(key))? else { return Err(Reason::Invalid) };
+        check(k == key)?;
+        if let Some(e) = update.error {
+            return Err(e);
+        }
         self.host.queue.publish(&r.dir, first, &mut || {
             if stop() {
                 return Err(Reason::Stopped);
@@ -477,6 +577,7 @@ fn validate_result(root: &Path, first: bool, dir: &Path) -> Result<()> {
 impl Service {
     pub fn accept(self: &Arc<Self>, device: DeviceId, key: Key) -> Result<()> {
         let mut slot = self.incoming.locked();
+        self.terminal(device, key)?;
         if let Some(i) = slot.as_ref() {
             if i.key != key || i.device != device {
                 return Err(Reason::Busy);
@@ -500,6 +601,7 @@ impl Service {
             result: Default::default(),
         });
         *slot = Some(i.clone());
+        self.wake_status();
         let s = self.clone();
         if thread::Builder::new()
             .name("make-3d".into())
@@ -507,6 +609,7 @@ impl Service {
                 orbiters_projects::discovery::low_priority();
                 s.borrowed(&i);
                 s.incoming.locked().take();
+                s.sweep();
             })
             .is_err()
         {
@@ -517,29 +620,43 @@ impl Service {
     }
     fn borrowed(&self, i: &Incoming) {
         let dir = &i.dir;
-        let stop = || i.stop.load(Ordering::Acquire) || !self.valid(i.device) || i.last.locked().elapsed() > HEARTBEAT;
+        let expired = || i.last.locked().elapsed() > HEARTBEAT;
+        let stop = || i.stop.load(Ordering::Acquire) || !self.authorized(i.device) || expired() || self.host.queue.capacity().off;
         self.row(dir, true, |j| {
             j.device = peer(i.device);
             j.state = State::Sending
         });
-        let result = self.train(i, &stop);
-        if result.is_err() {
-            self.host.queue.cancel(dir)
+        let mut result = self.train(i, &stop);
+        if self.host.queue.capacity().off {
+            result = Err(Reason::Off)
+        } else if result == Err(Reason::Stopped) && !i.stop.load(Ordering::Acquire) && (!self.valid(i.device) || expired()) {
+            result = Err(Reason::Offline)
         }
         if let Err(e) = result {
+            if expired() && !i.stop.load(Ordering::Acquire) || (self.stopped.load(Ordering::Acquire) && (self.host.current)()) {
+                self.host.queue.checkpoint(dir);
+            } else {
+                self.host.queue.cancel(dir);
+            }
+            if !i.stop.load(Ordering::Acquire)
+                && matches!(e, Reason::Worker | Reason::Stopped | Reason::Invalid | Reason::Disk | Reason::NoSpace | Reason::SpaceUnknown | Reason::Off)
+            {
+                self.end(i.device, i.key, e);
+            }
             i.update.locked().error = Some(e);
             self.row(dir, true, |j| j.state = State::Failed(e));
         }
-        // Keep the published files readable until receipt/stop, or the
-        // asker's last contact ages out. A dropped connection can retry.
-        let since = Instant::now();
-        while !stop() && (result.is_ok() || since.elapsed() < Duration::from_secs(2)) {
+        while result.is_ok() && !stop() {
             thread::sleep(POLL)
         }
-        if i.stop.load(Ordering::Acquire) || result.is_err_and(|e| e != Reason::Stopped && e != Reason::Offline) {
+        if i.stop.load(Ordering::Acquire) || result.is_err_and(|e| !matches!(e, Reason::Stopped | Reason::Offline | Reason::Busy)) {
             let _ = fs::remove_dir_all(dir);
+        } else if let Ok(f) = fs::File::open(dir) {
+            let _ = f.set_modified(std::time::SystemTime::now());
         }
-        self.show(|v| v.jobs.retain(|j| j.dir != *dir));
+        if !matches!(result, Err(Reason::Worker | Reason::Disk | Reason::Invalid | Reason::NoSpace | Reason::SpaceUnknown)) {
+            self.show(|v| v.jobs.retain(|j| j.dir != *dir));
+        }
     }
     fn train(&self, i: &Incoming, stop: &dyn Fn() -> bool) -> Result<()> {
         let dir = &i.dir;
@@ -564,62 +681,94 @@ impl Service {
         if stop() {
             return Err(Reason::Stopped);
         }
-        let capacity = self.host.queue.capacity();
-        if capacity.off {
-            return Err(Reason::Off);
-        }
-        if capacity.battery {
-            return Err(Reason::Battery);
+        let gate = Gate { service: self, peer: Some(i.device), stop, helper: true, checked: Default::default() };
+        if gate.stopped() {
+            return Err(Reason::Offline);
         }
         if !rec::dir(dir).join(rec::REPORT_FILE).exists() {
             list.prepare(dir)?;
-            self.host.queue.enqueue(dir, &peer(i.device))?;
-            #[cfg(test)]
-            crate::tests::interrupt("training");
-            loop {
+            // A single retry reuses verified input. Keep the final failure
+            // associated with this key even when the last poll was lost.
+            for attempt in 0..=1 {
                 if stop() {
                     return Err(Reason::Stopped);
                 }
-                let c = self.host.queue.capacity();
-                if c.off {
-                    return Err(Reason::Off);
-                }
-                if c.battery {
-                    return Err(Reason::Battery);
-                }
-                let p = self.host.queue.progress(dir)?;
-                i.update.locked().progress = Some(p);
-                self.row(dir, true, |j| {
-                    j.progress = p.permille;
-                    j.first = p.first;
-                    j.state = state(p)
-                });
-                if p.finished {
-                    break;
-                }
-                if p.first && i.first.locked().is_none() {
-                    // The worker removes its first folder when it completes.
-                    // Pin the bytes under a private name for a slower reader.
-                    let root = dir.join("early");
-                    if let Ok(source) = pin_first(dir, &root, i.key, stop) {
-                        let hash = source.hash;
-                        *i.first.locked() = Some(source);
-                        i.update.locked().first = Some(hash);
+                match self.run_worker(i, stop) {
+                    Err(Reason::Worker) if attempt == 0 => {
+                        self.host.queue.cancel(dir);
+                        thread::sleep(POLL);
+                    }
+                    answer => {
+                        answer?;
+                        break;
                     }
                 }
-                thread::sleep(POLL);
             }
+        }
+        if gate.stopped() {
+            return Err(Reason::Offline);
         }
         #[cfg(test)]
         crate::tests::interrupt("trained");
         let root = rec::dir(dir);
         stamp(&root.join(rec::REPORT_FILE), i.key)?;
-        let output = List::output(&root, Part::Result, stop)?;
+        let output = List::output(&root, Part::Result, &|| gate.stopped())?;
         let source = Source::new(root, output)?;
         let hash = source.hash;
         *i.result.locked() = Some(source);
         i.update.locked().result = Some(hash);
+        self.row(dir, true, |j| {
+            j.state = State::Returning;
+            j.total = i.result.locked().as_ref().unwrap().list.bytes()
+        });
         Ok(())
+    }
+    fn run_worker(&self, i: &Incoming, stop: &dyn Fn() -> bool) -> Result<()> {
+        let dir = &i.dir;
+        self.host.queue.enqueue(dir, &peer(i.device))?;
+        #[cfg(test)]
+        crate::tests::interrupt("training");
+        let mut awake = None;
+        let mut last = Progress::default();
+        loop {
+            if stop() {
+                return Err(Reason::Stopped);
+            }
+            let c = self.host.queue.capacity();
+            let p = if c.battery || c.capturing || c.playing && !c.allowed_playing {
+                self.host.queue.pause(dir)?;
+                Progress { paused: true, ..last }
+            } else {
+                self.host.queue.progress(dir)?
+            };
+            if p.paused || p.queued || p.finished {
+                awake = None;
+            } else if awake.is_none() {
+                awake = Some(self.host.queue.keep_awake())
+            }
+            last = p;
+            i.update.locked().progress = Some(p);
+            self.row(dir, true, |j| {
+                j.progress = p.permille;
+                j.first = p.first;
+                j.state = state(p)
+            });
+            if p.finished {
+                return Ok(());
+            }
+            if p.first && !p.paused && i.first.locked().is_none() {
+                let paused = || stop() || self.host.queue.transfer_held() || self.host.queue.capacity().battery;
+                if !paused() && matches!(self.call(i.device, Ask::Ready), Ok(Answer::Ready(true))) {
+                    let root = dir.join("early");
+                    if let Ok(source) = pin_first(dir, &root, i.key, &paused) {
+                        let hash = source.hash;
+                        *i.first.locked() = Some(source);
+                        i.update.locked().first = Some(hash);
+                    }
+                }
+            }
+            thread::sleep(POLL);
+        }
     }
 }
 // Bind both descriptions to the worker's request *before* hashing their

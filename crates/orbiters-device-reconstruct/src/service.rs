@@ -15,6 +15,7 @@ pub enum Ask {
     Stop(Key),
     Page(Key, Part, u32),
     Bytes(Key, Part, Id, Range),
+    Ready,
 }
 #[derive(Serialize, Deserialize)]
 pub enum Answer {
@@ -23,6 +24,7 @@ pub enum Answer {
     Ack,
     Poll(Key, Update),
     Page(Page),
+    Ready(bool),
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Update {
@@ -59,6 +61,9 @@ pub struct Service {
     pub incoming: Mutex<Option<Arc<Incoming>>>,
     pub outgoing: Mutex<BTreeMap<PathBuf, Arc<Outgoing>>>,
     pub speeds: Mutex<BTreeMap<String, u64>>,
+    pub(super) measured: Mutex<BTreeMap<String, Instant>>,
+    upload: Mutex<Instant>,
+    pub ended: Mutex<BTreeMap<([u8; 32], [u8; 16], Id), (Reason, Instant)>>,
     pub commands: Mutex<Vec<Command>>,
     #[cfg(test)]
     pub traffic: Mutex<(u64, u64, Duration)>,
@@ -109,6 +114,9 @@ impl Exchange {
             incoming: Default::default(),
             outgoing: Default::default(),
             speeds: Default::default(),
+            measured: Default::default(),
+            upload: Mutex::new(Instant::now()),
+            ended: Default::default(),
             commands: Default::default(),
             #[cfg(test)]
             traffic: Default::default(),
@@ -129,6 +137,7 @@ impl Exchange {
                 o.stop.store(true, Ordering::Release)
             }
             if let Some(i) = s.incoming.locked().as_ref().filter(|i| i.dir == *dir) {
+                s.end(i.device, i.key, Reason::Stopped);
                 i.stop.store(true, Ordering::Release)
             }
         }
@@ -148,8 +157,46 @@ impl Exchange {
 }
 const PROBE: usize = 512 << 10;
 impl Service {
+    pub fn wake_status(&self) {
+        if let Some(t) = self.thread.locked().as_ref() {
+            t.unpark()
+        }
+    }
     pub fn active(&self) -> bool {
         !self.stopped.load(Ordering::Acquire) && Instant::now() < *self.until.locked() && (self.host.current)()
+    }
+    pub fn authorized(&self, d: DeviceId) -> bool {
+        !self.stopped.load(Ordering::Acquire) && (self.host.current)() && self.peers.locked().contains(&d)
+    }
+    fn receipt(&self, d: DeviceId, k: Key) -> PathBuf {
+        let mut h = blake3::Hasher::new_keyed(&self.host.key);
+        h.update(d.as_bytes()).update(&k.nonce).update(&k.input);
+        self.host.data.join(format!("{}.ended", h.finalize().to_hex()))
+    }
+    pub fn end(&self, d: DeviceId, k: Key, why: Reason) {
+        let old = self.ended.locked().insert((*d.as_bytes(), k.nonce, k.input), (why, Instant::now()));
+        if old.is_none() {
+            if let Ok(bytes) = postcard::to_stdvec(&why) {
+                let _ = fsx::write_atomic(&self.receipt(d, k), &bytes);
+            }
+        }
+    }
+    pub fn terminal(&self, d: DeviceId, k: Key) -> Result<()> {
+        if let Some((why, _)) = self.ended.locked().get(&(*d.as_bytes(), k.nonce, k.input)) {
+            return Err(*why);
+        }
+        // A stopped helper can restart before the requester reconnects.
+        // Look up a receipt once on Start, never per successful progress poll.
+        Ok(())
+    }
+    fn previous(&self, d: DeviceId, k: Key) -> Result<()> {
+        self.terminal(d, k)?;
+        if let Ok(bytes) = fs::read(self.receipt(d, k)) {
+            let why = postcard::from_bytes(&bytes)?;
+            self.ended.locked().insert((*d.as_bytes(), k.nonce, k.input), (why, Instant::now()));
+            return Err(why);
+        }
+        Ok(())
     }
     pub fn valid(&self, d: DeviceId) -> bool {
         self.active()
@@ -162,14 +209,19 @@ impl Service {
     fn serve(self: &Arc<Self>, d: DeviceId, ask: Ask) -> Result<Vec<u8>> {
         let handle = |ask: Ask| -> Result<Answer> {
             match ask {
+                Ask::Ready => Ok(Answer::Ready(!self.host.queue.transfer_held())),
                 Ask::Status => Ok(Answer::Status(self.capacity(), self.host.version.clone())),
                 Ask::Has(id) => {
+                    if self.host.queue.transfer_held() {
+                        return Err(Reason::Busy);
+                    }
                     if let Some(reason) = self.capacity().refusal() {
                         return Err(reason);
                     }
-                    Ok(Answer::Has((self.host.copy)(&id).is_some()))
+                    Ok(Answer::Has((self.host.copy)(&id, &|| !self.valid(d) || self.host.queue.transfer_held()).is_some()))
                 }
                 Ask::Start(key, v) => {
+                    self.previous(d, key)?;
                     if v != self.host.version {
                         return Err(Reason::Update);
                     }
@@ -177,12 +229,24 @@ impl Service {
                     Ok(Answer::Ack)
                 }
                 Ask::Poll(key) => {
-                    let i = self.receiving(d, key)?;
+                    self.terminal(d, key)?;
+                    let i = match self.receiving(d, key) {
+                        Ok(i) => i,
+                        Err(e) => {
+                            self.previous(d, key)?;
+                            return Err(e);
+                        }
+                    };
                     let update = i.update.locked().clone();
                     Ok(Answer::Poll(key, update))
                 }
                 Ask::Stop(key) => {
-                    self.receiving(d, key)?.stop.store(true, Ordering::Release);
+                    if let Ok(i) = self.receiving(d, key) {
+                        // This is the asker's acknowledgement/withdrawal,
+                        // distinct from Stop on the helping computer.
+                        i.stop.store(true, Ordering::Release);
+                    }
+                    let _ = fs::remove_file(self.receipt(d, key));
                     Ok(Answer::Ack)
                 }
                 Ask::Page(key, part, n) => Ok(Answer::Page(self.source(d, key, part)?.page(key, n)?)),
@@ -190,14 +254,40 @@ impl Service {
             }
         };
         match ask {
-            Ask::Probe => Ok(vec![0; PROBE]),
+            Ask::Probe => {
+                if self.throttle(PROBE) {
+                    Ok(vec![0; PROBE])
+                } else {
+                    Ok(vec![])
+                }
+            }
             Ask::Bytes(key, part, hash, r) => {
                 let source = self.source(d, key, part)?;
                 check(source.list.files.get(r.file as usize).is_some_and(|f| f.hash == hash))?;
+                let file = &source.list.files[r.file as usize];
+                check(r.offset < file.size)?;
+                // Empty is a hold, never file data. Do not keep a link handler
+                // occupied through a game or a capture.
+                if !self.throttle((file.size - r.offset).min(CHUNK as u64) as usize) {
+                    return Ok(vec![]);
+                }
                 source.read(r)
             }
             _ => Ok(postcard::to_stdvec(&handle(ask))?),
         }
+    }
+    fn throttle(&self, bytes: usize) -> bool {
+        if self.host.queue.transfer_held() {
+            return false;
+        }
+        let rate = orbiters_link::Limits::default().upload_bytes_per_sec.unwrap_or(40 << 20);
+        let mut next = self.upload.locked();
+        let now = Instant::now();
+        *next = (*next).max(now) + Duration::from_secs_f64(bytes as f64 / rate as f64);
+        let delay = next.saturating_duration_since(now);
+        drop(next);
+        thread::sleep(delay);
+        !self.host.queue.transfer_held()
     }
     fn receiving(&self, d: DeviceId, key: Key) -> Result<Arc<Incoming>> {
         let i = self.incoming.locked().clone().filter(|i| i.key == key && i.device == d).ok_or(Reason::Offline)?;
@@ -233,7 +323,6 @@ impl Service {
                 return Err(Reason::Offline);
             }
             let bg = self.bg.upgrade().ok_or(Reason::Offline)?;
-            #[cfg(test)]
             let began = Instant::now();
             let reply = bg
                 .block_on(|link| async { tokio::time::timeout(Duration::from_secs(5), link.call(d, RECONSTRUCT, &bytes)).await })
@@ -252,6 +341,9 @@ impl Service {
                             t.1 += data.len() as u64;
                             t.2 += began.elapsed();
                         }
+                    }
+                    if matches!(ask, Ask::Bytes(..)) && data.len() >= 64 << 10 {
+                        self.measure(peer(d), data.len(), began.elapsed());
                     }
                     return Ok(data.to_vec());
                 }
@@ -272,8 +364,17 @@ impl Service {
         }
         c
     }
+    fn measure(&self, device: String, n: usize, elapsed: Duration) -> u64 {
+        let speed = (n as f64 / elapsed.as_secs_f64()).clamp(1., 1e10) as u64;
+        self.measured.locked().insert(device.clone(), Instant::now());
+        self.speeds.locked().insert(device, speed);
+        speed
+    }
     fn computer(&self, d: DeviceId) -> Computer {
         let device = peer(d);
+        if self.measured.locked().get(&device).is_some_and(|t| t.elapsed() >= Duration::from_secs(600)) {
+            self.speeds.locked().remove(&device);
+        }
         let mut capacity = Capacity::default();
         let refusal = match self.call(d, Ask::Status) {
             Ok(Answer::Status(c, v)) => {
@@ -295,6 +396,7 @@ impl Service {
         let time = |c: Capacity| (c.training_seconds() as u64 * steps).div_ceil(DEFAULT_STEPS as u64);
         let here_seconds = (time(local) + local.training_seconds() as u64 * local.queue.min(1000) as u64) as u32;
         let mut choices = vec![];
+        let transfer_after = self.host.queue.transfer_held().then_some(if local.capturing { Reason::Busy } else { Reason::Playing });
         let devices = self.peers.locked().clone();
         for d in devices {
             let computer = self.computer(d);
@@ -303,24 +405,27 @@ impl Service {
             }
             let speed = if let Some(v) = computer.bytes_per_second {
                 v
+            } else if transfer_after.is_some() {
+                // No probe while transfers are held. Give a rough number and
+                // leave bytes_per_second absent until a measurement exists.
+                10 << 20
             } else {
                 let now = Instant::now();
                 if !matches!(self.bytes(d,Ask::Probe),Ok(b) if b.len()==PROBE) {
                     continue;
                 }
-                let speed = (PROBE as f64 / now.elapsed().as_secs_f64()).clamp(1., 1e10) as u64;
-                self.speeds.locked().insert(computer.device.clone(), speed);
-                speed
+                self.measure(computer.device.clone(), PROBE, now.elapsed())
             };
-            let reused = matches!(self.call(d, Ask::Has(list.frames())), Ok(Answer::Has(true)));
+            let reused = transfer_after.is_none() && list.frames() != [0; 32] && matches!(self.call(d, Ask::Has(list.frames())), Ok(Answer::Has(true)));
             // A rough allowance for both PLYs and held-out renders.
             let bytes = if reused { 0 } else { list.bytes() } + (128 << 20);
             let transfer_seconds = bytes.div_ceil(speed.max(1)).min(86400) as u32;
             choices.push(Estimate { device: computer.device, transfer_seconds, seconds: time(computer.capacity) as u32 + transfer_seconds, reused });
         }
         choices.sort_by_key(|e| e.seconds);
-        let fastest = choices.first().filter(|e| e.seconds < here_seconds).map(|e| e.device.clone());
-        Offer { dir: dir.into(), bytes: list.bytes(), here_seconds, choices, fastest }
+        let here_after = self.host.queue.local_hold(dir);
+        let fastest = choices.first().filter(|e| here_after.is_some() || e.seconds < here_seconds).map(|e| e.device.clone());
+        Offer { dir: dir.into(), bytes: list.bytes(), here_after, transfer_after, here_seconds, choices, fastest }
     }
     pub fn show(&self, f: impl FnOnce(&mut Snapshot)) {
         let changed = {
@@ -338,12 +443,37 @@ impl Service {
         orbiters_projects::discovery::low_priority();
         self.recover();
         let mut next = Instant::now();
+        let mut sweep = Instant::now();
+        let mut choice = None;
+        let mut was_active = false;
         while !self.stopped.load(Ordering::Acquire) {
             let commands = std::mem::take(&mut *self.commands.locked());
             for cmd in commands {
+                match &cmd {
+                    Command::Estimate(_) => {
+                        choice = Some(Instant::now());
+                        next = Instant::now()
+                    }
+                    Command::Dismiss(_) | Command::Make { .. } => choice = None,
+                    _ => (),
+                }
                 self.command(cmd)
             }
+            let busy = !self.outgoing.locked().is_empty() || self.incoming.locked().is_some() || choice.is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+            if busy && !was_active {
+                next = Instant::now()
+            }
+            was_active = busy;
+            if sweep.elapsed() >= Duration::from_secs(3600) && !self.host.queue.transfer_held() {
+                self.sweep();
+                sweep = Instant::now()
+            }
             if Instant::now() >= next {
+                let c = self.host.queue.capacity();
+                if !busy && (c.playing || c.capturing) {
+                    next = Instant::now() + Duration::from_secs(5);
+                    continue;
+                }
                 let peers = self.peers.locked().clone();
                 let computers: Vec<_> = peers.into_iter().filter(|d| self.valid(*d)).map(|d| self.computer(d)).collect();
                 let here = if computers.is_empty() { Capacity::default() } else { self.capacity() };
@@ -351,9 +481,9 @@ impl Service {
                     v.here = here;
                     v.computers = computers
                 });
-                next = Instant::now() + Duration::from_secs(3);
+                next = Instant::now() + Duration::from_secs(if busy { 3 } else { 300 });
             }
-            thread::park_timeout(next.saturating_duration_since(Instant::now()));
+            thread::park_timeout(next.saturating_duration_since(Instant::now()).min(Duration::from_secs(60)));
         }
     }
 }

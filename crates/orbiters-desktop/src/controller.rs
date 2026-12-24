@@ -105,6 +105,8 @@ pub struct Controller {
     borrowed_reconstruction: Mutex<Option<PathBuf>>,
     /// Captures moving between this computer's line and another's, each with its latest move ([`make_where`]).
     moves: Mutex<HashMap<PathBuf, u64>>,
+    borrowed_stop: Mutex<Option<PathBuf>>,
+    borrowed_parking: AtomicBool,
     reconstruction_speed: Mutex<Option<u32>>,
     /// VRChat's camera as it was before any Orbiters feature switched it to Stream mode (put back only when the last owner releases).
     camera_before: Mutex<Option<CameraState>>,
@@ -506,6 +508,8 @@ impl Controller {
             reconstruct_queue: Mutex::new(VecDeque::new()),
             borrowed_reconstruction: Mutex::default(),
             moves: Mutex::default(),
+            borrowed_stop: Mutex::default(),
+            borrowed_parking: AtomicBool::new(false),
             reconstruction_speed: Mutex::default(),
             camera_before: Mutex::new(None),
             camera_stream_owners: Mutex::new([false; 5]),

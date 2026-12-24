@@ -117,8 +117,8 @@ pub struct MakeView {
 pub struct MakeAway {
     pub key: u64,
     pub computer: String,
-    /// It makes it: where and how far.
-    pub words: Option<String>,
+    /// It makes it: and how far, once that is known.
+    pub making: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -478,7 +478,7 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
         }
         Look::ShareMake(make) => {
             let Some(view) = view.make.as_ref() else { return };
-            let there = view.away.as_ref().and_then(|a| a.words.as_deref());
+            let there = view.away.as_ref().and_then(|a| a.making.as_ref());
             let chosen = match make {
                 Make::Away(_) => there.is_some(),
                 _ => there.is_none() && view.making.is_some() && view.later == (make == Make::AfterVr),
@@ -492,7 +492,7 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
             // Being made: how far, in place of the offer to.
             let narrow = view.away.is_some();
             let words = match (make, view.making) {
-                (Make::Away(_), _) => there.map(str::to_owned).unwrap_or_else(|| orbiters_i18n::tr!("On {computer}", computer = view.away.as_ref().map_or("", |a| a.computer.as_str()))),
+                (Make::Away(_), _) => orbiters_i18n::tr!("On {computer}", computer = view.away.as_ref().map_or("", |a| a.computer.as_str())),
                 (Make::Now, Some(Some(done))) if chosen => ex::stage_words(ex::OfferStage::Reconstructing(Some(done))),
                 (Make::Now, _) if narrow => tr(NOW_SHORT).to_string(),
                 _ => tr(make_words(make)).to_string(),
@@ -504,7 +504,8 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
                 _ if narrow => AFTER_VR_COST_SHORT,
                 _ => AFTER_VR_COST,
             });
-            face(p, rect, make_glyph(make), &words, Some(cost), look::label(), look::muted());
+            let far = there.and_then(|far| far.as_deref()).filter(|_| chosen);
+            face(p, rect, make_glyph(make), &words, Some(far.unwrap_or(cost)), look::label(), look::muted());
         }
         Look::ShareQuestion => {
             let round = look::radius(14.0);

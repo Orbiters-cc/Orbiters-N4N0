@@ -60,7 +60,13 @@ struct Detail {
     wearer_row: Option<Option<orbiters_core::picture::WearerRow>>,
     /// Opened before the list came (from the menus around VRChat): its view is chosen once the list says whether it has a 3D view.
     view_waits: bool,
+    /// How far its right column runs past the detail with the picture above at its full height, as the last frame laid it out.
+    over: f32,
 }
+
+/// The detail's picture: its height, and what it gives at most in a small window for the column under it to fit.
+const PICTURE_H: f32 = 260.0;
+const PICTURE_GIVES: f32 = 130.0;
 
 /// What the area under the stats shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -277,6 +283,7 @@ impl State {
             reconstructing: false,
             wearer_row: None,
             view_waits: self.sessions.is_none(),
+            over: 0.0,
         });
     }
 }
@@ -1149,7 +1156,8 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         ui.multiply_opacity(detail_opacity(t));
         let p = ui.painter();
         widgets::panel(p, rect, radius);
-        let thumb_h = lerp(d.origin.width() * 9.0 / 16.0, 260.0);
+        let gives = anim::spring(ctx, id.with("picture-gives"), [d.over.clamp(0.0, PICTURE_GIVES)], Spring::SNAPPY)[0];
+        let thumb_h = lerp(d.origin.width() * 9.0 / 16.0, PICTURE_H - gives);
         let thumb = Rect::from_min_size(rect.min, vec2(rect.width(), thumb_h));
         let r8 = radius.round().clamp(0.0, 255.0) as u8;
         thumb_shape(p, thumb, CornerRadius { nw: r8, ne: r8, sw: 0, se: 0 }, tex.as_ref(), 1.0);
@@ -1408,6 +1416,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             open_export = Some(export_r);
         }
         y += 52.0;
+        d.over = y + 40.0 - side.top() - (target.height() - PICTURE_H - 48.0);
         let bin = Rect::from_min_size(pos2(side.right() - 40.0, y), vec2(40.0, 40.0));
         // Its capture files can go, its 3D view staying (when nothing else needs them now).
         let can_trim = session.reconstruction.is_some() && session.capture_bytes > 0 && !view_only && job.is_none() && !queued && !recording;

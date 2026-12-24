@@ -696,9 +696,9 @@ mod tests {
     fn another_computer_comes_first_in_the_same_row() {
         let size = crate::overlay::orbit::zones::Zone::CameraShare.units().size();
         let without = row_height(&ShareView { make: Some(MakeView { making: None, later: false, away: None }), ..view() });
-        for words in [None, Some("On Studio PC \u{b7} 42%".to_string())] {
-            let making = words.is_some().then_some(Some(0.42));
-            let v = ShareView { make: Some(MakeView { making, later: false, away: Some(MakeAway { key: 9, computer: "Studio PC".into(), words }) }), ..view() };
+        for there in [None, Some(Some("42.0%".to_string()))] {
+            let making = there.is_some().then_some(Some(0.42));
+            let v = ShareView { make: Some(MakeView { making, later: false, away: Some(MakeAway { key: 9, computer: "Studio PC".into(), making: there }) }), ..view() };
             let items = share_items(size.x, size.y, &v);
             let mut want = vec![Action::ShareMake(7, Make::Away(9)), Action::ShareMake(7, Make::Now), Action::ShareMake(7, Make::AfterVr)];
             want.extend(making.map(|_| Action::ShareMake(7, Make::Stop)));

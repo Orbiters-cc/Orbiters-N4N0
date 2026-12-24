@@ -196,7 +196,7 @@ pub fn tile_act_rects(rect: Rect, count: usize) -> Vec<Rect> {
 /// A tile button's words.
 pub(super) fn tile_act_words(act: TileAct, facts: &Facts) -> std::borrow::Cow<'static, str> {
     let words = match act {
-        TileAct::Make(Make::Away(_)) => return orbiters_i18n::tr!("On {computer}", computer = facts.make_away.as_ref().map_or("", |(_, name)| name)).into(),
+        TileAct::Make(Make::Away(_)) => return facts.make_away.as_ref().map_or("", |(_, name)| name).to_string().into(),
         TileAct::Around => tr("Around me"),
         TileAct::Small => tr("Small view"),
         TileAct::Share => tr(share_sheet::SHARE_TO),

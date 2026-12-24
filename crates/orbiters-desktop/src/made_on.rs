@@ -29,7 +29,7 @@ pub struct Away {
     pub fraction: f32,
     /// Its first, softer picture is here already.
     pub first: bool,
-    /// Nothing of it left yet: this computer is taking a capture, which comes first.
+    /// Nothing of it made yet, and this computer has something that comes first: a capture, or a game beside what started by itself.
     pub held: bool,
 }
 
@@ -104,7 +104,7 @@ impl Away {
             State::Preparing if self.device.is_empty() => tr("Choosing the fastest computer").into(),
             State::Preparing => named(tr("On {computer} · getting ready")),
             State::Queued => named(tr("On {computer} · next in line")),
-            State::Paused if self.held => named(tr("On {computer} · after the capture")),
+            State::Paused if self.held => named(tr("On {computer} · waiting")),
             State::Paused => named(tr("On {computer} · paused")),
             State::Waiting(_) => named(tr("On {computer} · waiting")),
             _ => orbiters_i18n::tr!("On {computer} · {percent}", computer = self.computer, percent = orbiters_ui::format::percent(f64::from(self.fraction), 1.0)),
@@ -123,7 +123,7 @@ impl Away {
             State::Preparing if self.device.is_empty() => tr("Your computers are being compared.").into(),
             State::Preparing | State::Sending => named(tr("The capture is going to {computer}.")),
             State::Queued => named(tr("{computer} starts it in a moment.")),
-            State::Paused if self.held => named(tr("It goes to {computer} once your capture is over.")),
+            State::Paused if self.held => named(tr("It goes to {computer} once this computer is free.")),
             State::Paused => named(tr("{computer} paused it, and goes on by itself.")),
             State::Returning => named(tr("Its 3D view is coming back from {computer}.")),
             State::Waiting(_) => named(tr("Waiting for {computer} to be reachable again.")),
@@ -181,9 +181,9 @@ impl Snapshot {
         able
     }
 
-    /// Whether what goes to another computer waits: this one is taking a capture, which comes first.
+    /// Whether what goes to another computer waits: this one takes a capture or records a video, which comes first.
     pub fn sends_later(&self) -> bool {
-        self.is_capturing() || self.remote_3d().is_some_and(|r| r.here.capturing)
+        self.capture.state != crate::state::CaptureState::Idle || self.video_rec.state != crate::state::VideoRecState::Idle || self.remote_3d().is_some_and(|r| r.here.capturing)
     }
 
     fn playing_here(&self) -> bool {
@@ -225,7 +225,7 @@ impl Snapshot {
     /// The 3D view of `dir` under way on another computer.
     pub fn away(&self, dir: &Path) -> Option<Away> {
         let j = self.remote_3d()?.jobs.iter().find(|j| !j.incoming && !over(j.state) && same(&j.dir, dir))?;
-        Some(Away { computer: self.computer_name(&j.device), device: j.device.clone(), state: j.state, fraction: fraction(j), first: j.first, held: j.progress == 0 && self.sends_later() })
+        Some(Away { computer: self.computer_name(&j.device), device: j.device.clone(), state: j.state, fraction: fraction(j), first: j.first, held: j.progress == 0 && (self.sends_later() || self.playing_here()) })
     }
 
     /// This computer's captures under way on another.
@@ -465,7 +465,7 @@ mod tests {
         job(&mut s, &dir(), false, State::Paused, 0);
         s.devices.reconstruction.as_mut().unwrap().here.capturing = true;
         let away = s.away(&dir()).unwrap();
-        assert_eq!((away.short().as_str(), away.sentence().as_str()), ("On Studio PC · after the capture", "It goes to Studio PC once your capture is over."));
+        assert_eq!((away.short().as_str(), away.sentence().as_str()), ("On Studio PC · waiting", "It goes to Studio PC once this computer is free."));
     }
 
     /// Each state has its words, where it is made, and its way on.

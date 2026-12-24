@@ -53,14 +53,14 @@ impl Controller {
             _ => None,
         };
         self.can_reconstruct(&dir)?;
-        self.move_reconstruction(dir, target);
+        self.move_reconstruction(dir, target, asked);
         Ok(Goes::Away(name))
     }
 
     /// The person's own choice: on the computer `device`, or here (none).
     pub fn reconstruct_on(self: &Shared, dir: PathBuf, device: Option<String>) -> anyhow::Result<()> {
         self.can_reconstruct(&dir)?;
-        self.move_reconstruction(dir, device.map_or(Target::Here, Target::Device));
+        self.move_reconstruction(dir, device.map_or(Target::Here, Target::Device), true);
         Ok(())
     }
 
@@ -76,15 +76,16 @@ impl Controller {
         }
     }
 
-    /// The latest move asked for `dir`: an earlier one still waiting its turn gives way to it.
-    fn move_reconstruction(self: &Shared, dir: PathBuf, target: Target) {
+    /// The latest move asked for `dir`: an earlier one still waiting its turn gives way to it. `pressed`: the person asked for
+    /// it, so it goes beside a game too, gently; what starts by itself waits until the game is closed.
+    fn move_reconstruction(self: &Shared, dir: PathBuf, target: Target, pressed: bool) {
         static MOVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let mine = MOVES.fetch_add(1, Ordering::Relaxed);
         self.moves.locked().insert(dir.clone(), mine);
         let ctl = self.clone();
         orbiters_core::threads::start("make-3d-where", move || {
             let latest = || !ctl.quitting.load(Ordering::Relaxed) && ctl.moves.locked().get(&dir) == Some(&mine);
-            let moved = ctl.moved(&dir, target, &latest);
+            let moved = ctl.moved(&dir, target, pressed, &latest);
             if latest() {
                 ctl.moves.locked().remove(&dir);
                 if let Err(e) = moved {
@@ -94,7 +95,7 @@ impl Controller {
         });
     }
 
-    fn moved(self: &Shared, dir: &Path, target: Target, latest: &dyn Fn() -> bool) -> anyhow::Result<()> {
+    fn moved(self: &Shared, dir: &Path, target: Target, pressed: bool, latest: &dyn Fn() -> bool) -> anyhow::Result<()> {
         let until = |limit: Duration, done: &dyn Fn() -> bool| {
             let since = Instant::now();
             while latest() && since.elapsed() < limit {
@@ -124,7 +125,8 @@ impl Controller {
             self.running_reconstruction().as_deref() != Some(dir) && !s.making(dir) && !orbiters_core::reconstruction::first_dir(dir).is_dir()
         };
         if until(LETS_GO, &free) {
-            self.remote(Remote::Make { dir: dir.to_path_buf(), target, wait: false });
+            let dir_there = dir.to_path_buf();
+            self.remote(if pressed { Remote::Make { dir: dir_there, target, wait: false } } else { Remote::MakeBackground { dir: dir_there, target, wait: false } });
             // Taken: it has a row, or is through already.
             if until(TAKES_IT, &|| self.view().making(dir) || orbiters_core::reconstruction::read_report(dir).is_some() || self.has_row(dir)) {
                 return Ok(());

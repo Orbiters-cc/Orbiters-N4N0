@@ -105,7 +105,7 @@ fn play_tone(call: &Call, hz: f32) -> JoinHandle<()> {
 
 pub async fn run(listen: Duration) -> anyhow::Result<Report> {
     let (events, mut event_rx) = unbounded_channel();
-    let mut calls = [Call::new(1, vec![], false, "127.0.0.1:0", events.clone()).await?, Call::new(2, vec![], false, "127.0.0.1:0", events).await?];
+    let mut calls = [Call::new(1, Default::default(), false, "127.0.0.1:0", events.clone()).await?, Call::new(2, Default::default(), false, "127.0.0.1:0", events).await?];
     let started = Instant::now();
     let offer = calls[0].offer().await?;
     let answer = calls[1].answer(offer).await?;

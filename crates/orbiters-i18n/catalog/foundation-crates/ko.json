@@ -135,7 +135,7 @@
   "The VRChat sound is not recorded: {error}": "VRChat 소리는 녹음되지 않아요: {error}",
   "The call could not start: {error}": "통화를 시작할 수 없었어요: {error}",
   "The call did not connect.": "통화가 연결되지 않았어요.",
-  "The call relay could not be reached: this network may block calls (UDP).": "통화 중계에 연결할 수 없었어요. 이 네트워크가 통화(UDP)를 차단할 수 있어요.",
+  "The call relay could not be reached: this network may block calls.": "통화 중계에 연결할 수 없었어요. 이 네트워크가 통화를 차단할 수 있어요.",
   "The call's answer could not be used: {error}": "통화 응답을 사용할 수 없었어요: {error}",
   "The call's audio could not be sent: {error}": "통화 오디오를 보낼 수 없었어요: {error}",
   "The call's sound could not start: {error}": "통화 소리를 시작할 수 없었어요: {error}",

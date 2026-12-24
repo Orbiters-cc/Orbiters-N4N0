@@ -1,0 +1,8 @@
+{
+  "Error reports are on": "Error reports are on",
+  "Errors and what led to them go to the Orbiters team, without names, links or folders.": "Errors and what led to them go to the Orbiters team, with no names, links or folders.",
+  "Send diagnostics to Orbiters": "Send diagnostics to Orbiters",
+  "The app's errors and warnings, crashes, the log lines just before each, a few milestones (a sign-in, an update, a capture finished or failed), the app's version and your system. People's and worlds' names, links, folders, IDs, keys and passwords are removed before anything is sent. When you are signed in, it is linked to your Orbiters account. Only the Orbiters team sees it, to fix problems. Turned off, nothing more is sent and what was waiting is deleted.": "The app's errors and warnings, crashes, the log lines just before each, a few milestones (a sign-in, an update, a capture finished or failed), the app's version and your system. People's and worlds' names, links, folders, IDs, keys and passwords are removed before anything is sent. When you are signed in, it is linked to your Orbiters account. Only the Orbiters team sees it, to fix problems. Turned off, nothing more is sent and what was waiting is deleted.",
+  "What is sent?": "What is sent?",
+  "diagnostics errors crash bug report logs": "diagnostics errors crash bug report logs"
+}

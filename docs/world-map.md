@@ -10,7 +10,8 @@ the recording under way and the poses they were taken from.
   poster without a shadow pass is missing from it, and every frame from every side agrees on the wall behind. No rule over depth alone finds
   such a sign; the map can be told of it by something better (`Map::solid`, which then wins), and nothing tells it so today.
 - **"Nothing there"** is sky only over the horizon, and opens no space past the surfaces around it: a door or a window without depth is no way
-  out. A world where one bin in twenty reads nothing where no sky can be writes no depth: there, nothing it reads opens anything.
+  out. A way that reads nothing under the horizon either is past the edge of the place: nothing there opens anything, and the camera flies by all
+  the other ways. Where that is so for half of the ways looked at, and for one bin in twenty of all, the world writes no depth.
 - **Where the player stands is free** and inside, whatever depth says. Only the free space joined to them is reachable, so the outside of a
   closed room is never a goal. A camera left on the other side of a wall goes in to the player once, first, and stays.
 
@@ -24,8 +25,9 @@ turn carry over between pieces and are limited, so neighbouring pictures overlap
 the map still misses of it: nothing can hold the camera in one place. It ends when its time is up or no view adds much. The camera goes back to
 where it was.
 
-Without depth it goes around the player's head, 30 cm away, and over to where the camera stood and back, looking out: the only space known to be
-free. So near together those pictures give a reconstruction little to measure depth by; such a world is the weak case.
+A world that its opening turn shows to be without depth has no map: a picture flies there as it did before the map (`around.rs`). Were it flown by
+the map, the camera would go around the player's head, 30 cm away, and over to where it stood and back, the only space known to be free: pictures
+too near together for a reconstruction to measure anything by.
 
 A picture of the world and a scan differ in their limits alone (`Limits::picture`, `Limits::scan`). A scan is slow and takes 45 s at most, and
 stays with each goal until its view is taken (`whole_views`): it left places before its gaze had come round otherwise, and came back for ever. A

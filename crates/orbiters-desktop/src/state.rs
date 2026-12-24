@@ -396,6 +396,9 @@ pub struct CaptureStatus {
     pub error: Option<String>,
     /// Camera positions (Unity world) of the running capture, thinned out.
     pub trail: Vec<[f32; 3]>,
+    /// The last recording was saved with something in it: what `error` says did not stop it.
+    #[serde(default)]
+    pub saved: bool,
     /// Capture started by the Action Menu (OSC) rather than the interface.
     pub from_osc: bool,
     /// What the running capture's depth frames have seen so far, with hints.
@@ -1515,6 +1518,7 @@ impl Snapshot {
                 error: None,
                 trail: Vec::new(),
                 from_osc: false,
+                saved: false,
                 coverage: None,
                 photo_3d: false,
                 no_strip: None,

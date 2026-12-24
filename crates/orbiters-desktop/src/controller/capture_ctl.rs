@@ -398,6 +398,7 @@ impl Controller {
                     if !restarting {
                         s.capture.state = CaptureState::Idle;
                         s.capture.from_osc = false;
+                        s.capture.saved = manifest.stats.keyframes > 0;
                     }
                     // Left out of the folder sizes while it was written (`refresh_storage`): it counts from now.
                     s.storage.used_bytes += manifest.stats.bytes;
@@ -639,6 +640,7 @@ impl Controller {
             s.capture.state = if importing { CaptureState::Importing } else { CaptureState::Starting };
             s.capture.live = spout && !importing;
             s.capture.error = None;
+            s.capture.saved = false;
             s.capture.stats = None;
             s.capture.trail.clear();
             self.trail.locked().clear();

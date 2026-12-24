@@ -452,7 +452,7 @@ impl Panels {
         if self.was_flying && !flying {
             // Only a picture of people asks the person to stay still: one of the world is taken without them.
             let moved = self.stillness.take().filter(|_| self.facts.picture_mode == Some(orbiters_n4n0_core::menu::PhotoMode::People));
-            said = Some(Some(flight_words(snap.capture.error.as_deref(), moved)));
+            said = Some(Some(flight_words(snap.capture.error.as_deref(), snap.capture.saved, moved)));
             self.note.until = Some(now + NOTE_FOR);
         }
         self.was_flying = flying;

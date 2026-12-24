@@ -136,6 +136,8 @@ pub struct Explorer {
     over: bool,
     idle: usize,
     told_blind: bool,
+    /// Whether this world writes no depth: judged once, by the opening look. A flight that has begun by the map goes on by it.
+    blind: Option<bool>,
     /// Work space of [`Self::reach`].
     from: Vec<u32>,
     pub log: Vec<String>,
@@ -178,6 +180,7 @@ impl Explorer {
             over: false,
             idle: 0,
             told_blind: false,
+            blind: None,
             from: vec![NONE; n],
             log: Vec::new(),
         }
@@ -192,6 +195,12 @@ impl Explorer {
         self.flown
     }
 
+    /// Whether this world writes no depth, by what came before the flight. The map leads nowhere then: a flight that needs none shows more of
+    /// such a place than the ring around the player's head it falls back to.
+    pub fn without_depth(&self) -> bool {
+        self.map.frames >= BLIND_FRAMES && self.map.blind()
+    }
+
     /// The next piece of the flight. `None`: the time is up, or little new is left to see.
     pub fn next(&mut self) -> Option<Vec<Pose>> {
         if self.over || self.flown + 0.5 / self.rate as f32 >= self.limits.seconds {
@@ -204,7 +213,10 @@ impl Explorer {
                 return Some(poses);
             }
         }
-        if self.map.frames >= BLIND_FRAMES && self.map.blind() {
+        if self.map.frames >= BLIND_FRAMES && self.blind.is_none() {
+            self.blind = Some(self.map.blind());
+        }
+        if self.blind == Some(true) {
             return Some(self.ring(PIECE_S.min(self.limits.seconds - self.flown)));
         }
         let gain = self.choose();

@@ -6,6 +6,8 @@
 
 pub mod app;
 pub mod connection;
+#[cfg(feature = "devices")]
+pub mod devices;
 pub mod format;
 pub mod phone;
 pub mod prefs;

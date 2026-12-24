@@ -118,7 +118,7 @@ pub(crate) static BETWEEN: std::sync::Mutex<Option<Box<dyn Fn(&Path) + Send>>> =
 /// B03): a file put there meanwhile by someone else is never the one deleted. Whether it was deleted.
 /// Moves `from` (a file or a folder) to `to` only where nothing is there (review B02): ONE operation of the system that
 /// refuses an existing name (`AlreadyExists`), so a file or folder the person, a sync client or another program put there in
-/// the meantime is never replaced — Linux `renameat2(RENAME_NOREPLACE)`, macOS `renamex_np(RENAME_EXCL)`, Windows
+/// the meantime is never replaced — Linux `renameat2(RENAME_NOREPLACE)`, macOS and iOS `renamex_np(RENAME_EXCL)`, Windows
 /// `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`. Where the system has none (or the disk refuses it) it fails; there is no
 /// check-then-rename fallback.
 pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -147,7 +147,7 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         Err(std::io::Error::last_os_error())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         use std::os::unix::ffi::OsStrExt as _;
         let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::other("a path with NUL"));
@@ -171,7 +171,7 @@ pub fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         Err(std::io::Error::last_os_error())
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", windows)))]
     {
         let _ = (from, to);
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no rename that refuses an existing name here"))

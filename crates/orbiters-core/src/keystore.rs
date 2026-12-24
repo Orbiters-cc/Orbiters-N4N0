@@ -402,9 +402,9 @@ pub mod files {
     }
 
     /// Moves `from` to `to` only where nothing is (one system operation that refuses an existing name: Linux and Android
-    /// `renameat2(RENAME_NOREPLACE)`, macOS `renamex_np(RENAME_EXCL)`, Windows `MoveFileExW` without replacing). No fallback.
+    /// `renameat2(RENAME_NOREPLACE)`, macOS and iOS `renamex_np(RENAME_EXCL)`, Windows `MoveFileExW` without replacing). No fallback.
     pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "android"))]
         {
             use std::os::unix::ffi::OsStrExt as _;
             let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::other("a path with NUL")); // i18n: not shown (the log)
@@ -414,7 +414,7 @@ pub mod files {
             #[cfg(target_os = "linux")]
             // SAFETY: two NUL-terminated paths.
             let r = unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) };
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             // SAFETY: two NUL-terminated paths.
             let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
             if r == 0 {
@@ -431,7 +431,7 @@ pub mod files {
             unsafe { windows::Win32::Storage::FileSystem::MoveFileExW(windows::core::PCWSTR(f.as_ptr()), windows::core::PCWSTR(t.as_ptr()), windows::Win32::Storage::FileSystem::MOVE_FILE_FLAGS(0)) }
                 .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "android", windows)))]
         {
             let _ = (from, to);
             Err(io::Error::new(io::ErrorKind::Unsupported, "no rename that refuses an existing name here")) // i18n: not shown (the log)

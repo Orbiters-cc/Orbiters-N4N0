@@ -1,0 +1,8 @@
+{
+  "In 3D, sharpening {percent}%": "In 3D, schärft {percent}%",
+  "Not finished: reconstruct it to see it sharp": "Nicht fertig: Rekonstruiere es, um es scharf zu sehen",
+  "Sharpening paused at {percent}%": "Schärfen pausiert bei {percent}%",
+  "Sharpening {percent}%": "Schärft {percent}%",
+  "Sharpening {percent}% · it updates by itself": "Schärft {percent}% · aktualisiert sich selbst",
+  "Sharpening · it updates by itself": "Schärft · aktualisiert sich selbst"
+}

@@ -1,0 +1,13 @@
+{
+  "What Orbiters offered is not signed as Orbiters signs the add-on, or was changed since: it is not installed.": "То, что предложил Orbiters, не подписано так, как Orbiters подписывает дополнение, или изменено после: не установлено.",
+  "What Orbiters offered is for its other environment: it is not installed.": "То, что предложил Orbiters, для другой его среды: не установлено.",
+  "What Orbiters offered is not made for this kind of computer: it is not installed.": "То, что предложил Orbiters, не для такого компьютера: не установлено.",
+  "What Orbiters offered does not fit this Orbiters - N4N0: it is not installed. A newer one of either may.": "То, что предложил Orbiters, не подходит к этому Orbiters - N4N0: не установлено. Более новая версия одного из них может подойти.",
+  "What Orbiters offered is not newer than the one this computer already had: it is not installed.": "То, что предложил Orbiters, не новее того, что уже было на этом компьютере: не установлено.",
+  "What Orbiters offered is not allowed to run now: it is not installed.": "То, что предложил Orbiters, сейчас запускать не разрешено: не установлено.",
+  "Orbiters adds it to this installation for your account and keeps it up to date. It is taken off this computer if that ends.": "Orbiters добавляет его в эту установку для твоего аккаунта и обновляет. Если это закончится, оно исчезнет с компьютера.",
+  "Added by Orbiters": "Добавлено Orbiters",
+  "Install it again": "Установить заново",
+  "Its files are not the ones that were checked: install it again, and they are fetched and checked anew.": "Его файлы не те, что были проверены: установи заново, и они скачаются и проверятся.",
+  "The VRChat bridge add-on": "Дополнение «Мост VRChat»"
+}

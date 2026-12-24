@@ -1,0 +1,21 @@
+{
+  "Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.": "Um {mm} mm auf VRChats Kamera gerückt, gefunden vom N4N0 deines Avatars.",
+  "These tools were already on VRChat's camera, found by your avatar's N4N0.": "Diese Werkzeuge saßen schon auf VRChats Kamera, gefunden vom N4N0 deines Avatars.",
+  "Update N4N0 on your avatar to reposition": "Aktualisiere N4N0 auf deinem Avatar zum Neuausrichten",
+  "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "In Orbiters, My Avatar: Aktualisiere N4N0 und lade den Avatar dann neu hoch.",
+  "Turn on Local User": "Local User einschalten",
+  "Turn on Local User in VRChat's camera to reposition": "Schalte in VRChats Kamera Local User ein zum Neuausrichten",
+  "Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.": "Das N4N0 deines Avatars zeichnet die Marken zum Ausrichten, und VRChats Kamera lässt deinen Avatar weg, solange Local User aus ist.",
+  "After the recording": "Nach der Aufzeichnung",
+  "Reposition after the 3D picture or recording": "Nach dem 3D-Foto oder der Aufzeichnung neu ausrichten",
+  "Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.": "Die Marken deines Avatars kommen nie in ein 3D-Foto oder eine Aufzeichnung, darum wartet das Neuausrichten auf deren Ende.",
+  "Upload your avatar again": "Lade deinen Avatar neu hoch",
+  "Upload your avatar again to reposition": "Lade deinen Avatar neu hoch zum Neuausrichten",
+  "the camera's Reposition button: the avatar needs a newer N4N0\u0004Update": "Update",
+  "the camera's Reposition button: wait for the recording's end\u0004Wait": "Warten",
+  "Re-upload": "Hochladen",
+  "No marks": "Keine Marken",
+  "Local User": "Local User",
+  "Hold still": "Stillhalten",
+  "Try again": "Noch einmal"
+}

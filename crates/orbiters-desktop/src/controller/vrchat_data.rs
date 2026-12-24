@@ -81,7 +81,7 @@ pub fn friends_here(s: &Snapshot) -> Vec<&orbiters_core::launcher::Friend> {
         return Vec::new();
     }
     let mut friends: Vec<_> = s.launcher.friends.iter().collect();
-    friends.sort_by_cached_key(|f| f.name.to_lowercase());
+    friends.sort_by_cached_key(|f| orbiters_i18n::sort_key(&f.name));
     friends
 }
 

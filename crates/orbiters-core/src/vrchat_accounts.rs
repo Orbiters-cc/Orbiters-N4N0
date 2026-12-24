@@ -691,7 +691,7 @@ pub fn friends(log_account: Option<&str>) -> Vec<Friend> {
         }
     }
     let mut out: Vec<_> = out.into_values().collect();
-    out.sort_by_key(|f| f.name.to_lowercase());
+    out.sort_by_cached_key(|f| orbiters_i18n::sort_key(&f.name));
     out
 }
 

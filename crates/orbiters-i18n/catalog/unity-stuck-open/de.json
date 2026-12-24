@@ -1,0 +1,21 @@
+{
+  "A package change of this project is running: Unity opens once it ends.": "Eine Paketänderung dieses Projekts läuft: Unity öffnet sich, sobald sie fertig ist.",
+  "Unity is still closing. Try again in a moment.": "Unity schließt sich noch. Versuch es gleich noch einmal.",
+  "Cancelled: the packages were not changed.": "Abgebrochen: Die Pakete wurden nicht geändert.",
+  "Unity is still opening this project: the packages were not changed. Try again once it is open.": "Unity öffnet dieses Projekt noch: Die Pakete wurden nicht geändert. Versuch es noch einmal, sobald es offen ist.",
+  "Cancelled: Unity was not opened.": "Abgebrochen: Unity wurde nicht geöffnet.",
+  "A package change of this project is still running: Unity was not opened. Try again once it ends.": "Eine Paketänderung dieses Projekts läuft noch: Unity wurde nicht geöffnet. Versuch es noch einmal, sobald sie fertig ist.",
+  "Close Unity and open again": "Unity schließen und neu öffnen",
+  "Show Unity's log": "Unitys Log zeigen",
+  "Closing Unity and opening the project again…": "Unity wird geschlossen und das Projekt neu geöffnet…",
+  "Unity never showed its window, so nothing is lost.": "Unity hat sein Fenster nie gezeigt, darum ist nichts verloren.",
+  "Waiting for Unity to finish opening this project": "Wartet, bis Unity dieses Projekt geöffnet hat",
+  "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "Die Paketänderung läuft von selbst, sobald Unitys Fenster da ist: Ändern sich Pakete, während Unity sie lädt, kann es hängen bleiben.",
+  "Waiting for the package change to end": "Wartet auf das Ende der Paketänderung",
+  "Unity opens this project by itself once the change is over.": "Unity öffnet dieses Projekt von selbst, sobald die Änderung fertig ist.",
+  "Unity looks stuck while opening this project": "Unity scheint beim Öffnen dieses Projekts zu hängen",
+  "It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost.": "Seit Minuten zeigt es nur seinen Startbildschirm, ohne zu arbeiten oder ins Log zu schreiben. Vielleicht wartet es auf etwas Langsames; bleibt es so, schließ es, und öffne das Projekt neu. Das Projekt war nie offen, darum ist nichts verloren.",
+  "Unity on this project was started again since: nothing was closed.": "Unity wurde mit diesem Projekt inzwischen neu gestartet: Nichts wurde geschlossen.",
+  "Unity is working again or shows a window now: it was left open.": "Unity arbeitet wieder oder zeigt jetzt ein Fenster: Es bleibt offen.",
+  "{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.": "{path} hat sich geändert, während diese Paketänderung wartete (ein anderes Programm, eine Wiederherstellung oder eine Kopie): Nichts wurde geändert. Sieh dir die Pakete noch einmal an."
+}

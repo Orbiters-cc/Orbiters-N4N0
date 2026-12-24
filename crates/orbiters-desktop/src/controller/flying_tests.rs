@@ -185,7 +185,7 @@ fn a_3d_picture_leaves_the_camera_as_it_found_it() {
             s.capture.state = CaptureState::Recording;
         });
         ctl.capture_serial.store(3, Ordering::Release);
-        let flight = ctl.fly_3d_picture(3, Photo3dLength::Quick, PictureMode::World, super::super::burst::CameraBefore { pose: START, focus: 2.0, smooth: None, eye_height: None }).unwrap();
+        let flight = ctl.fly_3d_picture(3, Photo3dLength::Quick, PictureMode::World, super::super::burst::CameraBefore { pose: Some(START), focus: 2.0, smooth: None, eye_height: None }).unwrap();
         let mut sent = Vec::new();
         if stopped {
             // Once it flies: it waits for the camera to settle first.

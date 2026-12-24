@@ -567,7 +567,7 @@ impl FrameLoad {
 
 /// The language translations are made into: the one chosen, else the app's.
 pub fn target(settings: &orbiters_core::settings::Settings) -> String {
-    settings.translate.target.clone().unwrap_or_else(|| orbiters_i18n::language().tag().to_string())
+    settings.translate.target.clone().unwrap_or_else(|| orbiters_i18n::language().plain().tag().to_string())
 }
 
 fn translate_sandbox_env() -> (bool, Option<std::path::PathBuf>, bool) {

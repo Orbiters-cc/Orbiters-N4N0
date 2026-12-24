@@ -1,0 +1,21 @@
+{
+  "Reading your friends' groups": "Sniffing your frens' packs",
+  "Starting: the first friend is read in a moment": "Warming up: checking the first fren in a sec",
+  "Reading the next friend…": "Checking the next fren…",
+  "Next friend in {wait}": "Next fren in {wait}",
+  "VRChat asked to slow down: reading again in {wait}": "VRChat asked to slow down: checking again in {wait}",
+  "VRChat gave an error: trying again in {wait}": "VRChat returned an error: trying again in {wait}",
+  "Not signed in to VRChat in N4N0: sign in to go on": "Not signed in to VRChat in N4N0: sign in to keep going",
+  "Every friend read: naming the groups of your time spent": "Every fren checked: naming the packs from your hangout time",
+  "Every friend read": "Every fren checked!",
+  "A friend": "A fren",
+  "{who}: {count} group": "{who}: {count} pack",
+  "{who}: {count} groups": "{who}: {count} packs",
+  "{who}: groups not shown, tried again in two days": "{who}: packs hidden, checking again in two days",
+  "VRChat's sign-in was not usable": "VRChat's sign-in wasn't usable",
+  "VRChat gave an error": "VRChat returned an error",
+  "A group without a name": "A pack with no name",
+  "Named “{group}”": "Dubbed “{group}”",
+  "about {time} left": "roughly {time} to go",
+  "All automations": "All routines"
+}

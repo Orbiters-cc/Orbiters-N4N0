@@ -1,0 +1,5 @@
+{
+  "Turns live translation off: its reader stops and its model leaves memory.": "Выключает живой перевод: читатель останавливается, модель выгружается из памяти.",
+  "Turns the AI assistant's speech recognition off: N4N0's ears end and their memory goes back.": "Выключает распознавание речи ассистента: уши N4N0 завершаются, память освобождается.",
+  "Cancels the speech models' download.": "Отменяет скачивание моделей речи."
+}

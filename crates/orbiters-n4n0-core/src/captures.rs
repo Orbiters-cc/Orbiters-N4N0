@@ -184,7 +184,7 @@ impl Friends {
     pub fn ready(mut friends: Vec<Friend>) -> Self {
         let mut seen = std::collections::HashSet::new();
         friends.retain(|f| f.id.starts_with("usr_") && seen.insert(f.id.clone()));
-        friends.sort_by_cached_key(|f| (f.name.to_lowercase(), f.id.clone()));
+        friends.sort_by_cached_key(|f| (orbiters_i18n::sort_key(&f.name), f.id.clone()));
         Friends::Ready { friends }
     }
 }

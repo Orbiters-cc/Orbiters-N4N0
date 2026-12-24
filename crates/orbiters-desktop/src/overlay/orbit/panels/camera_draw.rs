@@ -247,6 +247,10 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
     if let Some(wait) = facts.picture_wait.filter(|_| facts.desktop) {
         return Some(wait_words(wait, facts.picture_mode, tr("Click it again to call it off")));
     }
+    // The same before the press, in a headset too: a countdown that ends in "move the camera" is a picture missed.
+    if camera.place_unknown && !facts.no_kit && matches!(camera.qr, CameraQr::Off) {
+        return Some((tr("Move VRChat's camera a little").into(), tr("Orbiters then knows where a 3D picture starts.").into()));
+    }
     match &camera.qr {
         CameraQr::NoPicture(how) => return Some((tr("VRChat's camera sends no picture to read").into(), how.clone())),
         CameraQr::Looking if facts.desktop => return Some((tr("Looking for a QR code…").into(), tr("Point the camera at it. Its page opens in your browser.").into())),

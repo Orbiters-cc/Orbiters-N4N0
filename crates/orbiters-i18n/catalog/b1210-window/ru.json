@@ -1,0 +1,22 @@
+{
+  "VRChat FPS": "FPS VRChat",
+  "On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.": "На рабочем столе цикл N4N0 — это время кадра самого окна; время кадра и FPS VRChat измеряет SteamVR, только в VR.",
+  "Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.": "Память, как в Диспетчере задач: частная память каждой программы рядом с занятой памятью всего компьютера.",
+  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "время кадра FPS график ЦП ГП процессор видеокарта память ОЗУ живой",
+  "Manual 3D pic": "3D-фото вручную",
+  "Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.": "Обойди с камерой VRChat: Orbiters сделает 3D-фото из того, что она видела.",
+  "Turn the timer off, or take a manual 3D pic.": "Выключить таймер или снять 3D-фото вручную.",
+  "In VR, open VRChat's camera: Manual 3D pic is beside it.": "В VR открой камеру VRChat: «3D-фото вручную» рядом с ней.",
+  "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "3D-фото, «3D-фото вручную» и QR-код рядом с камерой VRChat. В шлеме они появляются там, где VRChat её открывает, и движутся с рукой, которая её держит; на рабочем столе — слева от её панели.",
+  "camera tiles 3D picture QR manual record": "камера плитки 3D-фото QR вручную запись",
+  "Left hand ring": "Кольцо левой руки",
+  "Right hand ring": "Кольцо правой руки",
+  "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Инструменты N4N0 вокруг меню действий, которое ты открываешь левой рукой в VR. Если выключить, меню VRChat откроется там как обычно, без них.",
+  "N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "Инструменты N4N0 вокруг меню действий, которое ты открываешь правой рукой в VR. Если выключить, меню VRChat откроется там как обычно, без них.",
+  "Shown when Around the Action Menu's wheel is on": "Видно, когда включено «Вокруг колеса меню действий»",
+  "Action Menu wheel ring radial overlay left hand": "меню действий колесо кольцо круговое оверлей левая рука",
+  "Action Menu wheel ring radial overlay right hand": "меню действий колесо кольцо круговое оверлей правая рука",
+  "Start with Manual 3D pic beside VRChat's camera": "Начни с «3D-фото вручную» рядом с камерой VRChat",
+  "No pictures to send yet": "Пока нечего отправлять",
+  "Your VRChat pictures show here. A 3D picture can't go with an invite.": "Здесь появятся твои фото VRChat. 3D-фото нельзя отправить с приглашением."
+}

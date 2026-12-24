@@ -1,0 +1,12 @@
+{
+  "Through {app}": "Via {app}",
+  "Through {app} · as of {when}": "Via {app} · as of {when}",
+  "Your VRChat session in N4N0 ended: sign in again to send invites, requests and boops from here.": "Your VRChat session in N4N0 ended: sign in again to send invites, requests, and boops from here.",
+  "Signing in to VRChat in N4N0 adds invites, requests and boops from here.": "Signing in to VRChat in N4N0 unlocks invites, requests, and boops right from here.",
+  "VRChat through {app}": "VRChat via {app}",
+  "Their instance takes only invited people: asking them for an invite needs your VRChat sign-in in N4N0.": "Their instance is invite-only: asking them for an invite needs your VRChat sign-in in N4N0.",
+  "Their group instance takes its members (or their friends) as VRChat checks: asking for an invite needs your VRChat sign-in in N4N0.": "Their pack instance takes members (or their frens) per VRChat's rules: asking for an invite needs your VRChat sign-in in N4N0.",
+  "Their instance takes only the owner's friends: asking for an invite needs your VRChat sign-in in N4N0.": "Their instance only takes the owner's frens: asking for an invite needs your VRChat sign-in in N4N0.",
+  "They are in a private instance: asking them for an invite needs your VRChat sign-in in N4N0.": "They're in a private instance: asking them for an invite needs your VRChat sign-in in N4N0.",
+  "On VRChat's website": "Over on VRChat's site"
+}

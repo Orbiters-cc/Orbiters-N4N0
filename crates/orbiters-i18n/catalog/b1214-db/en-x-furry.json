@@ -1,0 +1,23 @@
+{
+  "from {first} to {last}": "from {first} through {last}",
+  "Needs {size} free on this drive": "Calls for {size} open on this drive",
+  "Waiting for the import before it…": "Waiting on the import ahead of it…",
+  "{count} friend's activity": "{count} fren's activity",
+  "{count} friends' activity": "{count} frens' activity",
+  "{count} visit": "{count} trip",
+  "{count} visits": "{count} trips",
+  "Imported {what} and {visits}, {span}": "Brought in {what} and {visits}, {span}! ^w^",
+  "Imported {what} and {visits}": "Brought in {what} and {visits}!",
+  "Stopped: it needs {size} free on this drive": "Stopped: needs {size} free on this drive",
+  "{app} imported": "{app} brought in! :3",
+  "Import from {app}": "Bring in from {app}",
+  "Import database": "Bring in database",
+  "Importing… {percent}% · {done} of {total} records": "Importing… {percent}% · {done} of {total} logs",
+  "{what} and {visits}, {span}": "{what} plus {visits}, {span}",
+  "No friend's past presence is kept on this computer yet, so there is nothing to go on.": "No fren's past presence is kept on this computer yet, so there's nothing to sniff out.",
+  "None of your friends who are offline usually comes online around this time.": "None of your snoozing frens usually hop online around this hour.",
+  "{name}: {hour} % within the hour, {three} % within 3 hours (a guess: little seen of them)": "{name}: {hour} % within the hour, {three} % within 3 hours (rough sniff: not much data yet)",
+  "{name}: {hour} % within the hour, {three} % within 3 hours": "{name}: {hour} % within an hour, {three} % within 3 hours",
+  "Most likely to come online soon, from their past habits: {people}.": "Most likely to trot online soon, from past habits: {people}.",
+  "A chance, never a promise.": "A best guess, never a pawsitive promise."
+}

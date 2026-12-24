@@ -1,0 +1,7 @@
+{
+  "The studio did not answer. Your changes are kept: try again.": "Студия не ответила. Изменения сохранены: попробуй снова.",
+  "{path} changed while the ref sheet was rendering. It was left as it is.": "{path} изменился, пока готовился референс-лист. Он оставлен как есть.",
+  "Another project's update is under way. This one can start once it is done.": "Идёт обновление другого проекта. Это можно начать, когда оно закончится.",
+  "{count} avatar picture could not load. Refresh to try again.": "Не загрузилось {count} фото аватара. Обнови страницу.",
+  "{count} avatar pictures could not load. Refresh to try again.": "Не загрузилось {count} фото аватаров. Обнови страницу."
+}

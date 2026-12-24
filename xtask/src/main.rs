@@ -651,8 +651,9 @@ fn notes_file(file: &Path) -> anyhow::Result<String> {
     let english = std::fs::read_to_string(file).with_context(|| file.display().to_string())?;
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut translations = Vec::new();
-    // The app's languages but English (orbiters_i18n's tags).
-    for tag in ["es", "fr", "ja", "pt-BR", "ko", "pl", "zh-Hans"] {
+    // The app's languages but English (orbiters_i18n's tags). Not the furry English: every app up to 0.3.17 would show it to all who read English
+    // (`orbiters_update::notes_in` takes any section of the reader's language).
+    for tag in ["es", "fr", "ja", "pt-BR", "ko", "pl", "zh-Hans", "ru", "de"] {
         let beside = file.with_file_name(format!("{stem}.{tag}.md"));
         match std::fs::read_to_string(&beside) {
             Ok(text) => translations.push((tag.to_string(), text)),

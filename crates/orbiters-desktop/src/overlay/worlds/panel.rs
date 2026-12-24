@@ -463,7 +463,7 @@ pub fn language_tag() -> &'static str {
 
 /// A label's name in the language now (the contract has them all), its id when the list does not have it.
 pub fn label_name(id: &str) -> &str {
-    contract::label(id).map_or(id, |l| l.name(language_tag()))
+    orbiters_n4n0_core::menu::strings::world_label(id)
 }
 
 impl<'a> Data<'a> {

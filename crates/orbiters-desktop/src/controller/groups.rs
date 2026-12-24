@@ -1117,7 +1117,7 @@ impl Controller {
                 Err(_) => {}
             }
         }
-        cards.sort_by(|a, b| b.owner.cmp(&a.owner).then_with(|| b.named.cmp(&a.named)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        cards.sort_by(|a, b| b.owner.cmp(&a.owner).then_with(|| b.named.cmp(&a.named)).then_with(|| orbiters_i18n::sort_key(&a.name).cmp(&orbiters_i18n::sort_key(&b.name))));
         cards.truncate(GROUPS_MAX);
         Ok(cards)
     }

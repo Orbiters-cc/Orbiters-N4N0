@@ -8,28 +8,37 @@
 //! reflexive or relayed candidate, and nothing in the descriptions: their candidates go one by one as events, when
 //! the service chooses.
 
-use crate::opus::{FrameDecoder, FrameEncoder, FRAME, RATE};
-use crate::protocol;
+use crate::opus::{FrameEncoder, Listener, FRAME, RATE};
+use crate::protocol::{self, Servers};
+use crate::rate::{self, Rate};
+use crate::reports::{Reader, Reports};
+use crate::tunnel::{Answered, Tunnel};
 use bytes::Bytes;
 use orbiters_core::call::{EndReason, IceCandidate};
-use rtc::media::Sample;
+use rtc::peer_connection::configuration::interceptor_registry::configure_rtcp_reports;
 use rtc::peer_connection::configuration::media_engine::MIME_TYPE_OPUS;
+use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
+use rtc::peer_connection::transport::RTCDtlsRole;
+use rtc::rtp;
+use rtc::statistics::report::{RTCStatsReport, RTCStatsReportEntry};
+use rtc::statistics::stats::ice_candidate_pair::RTCIceCandidatePairStats;
+use rtc::statistics::StatsSelector;
 use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
 use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use webrtc::data_channel::DataChannel;
-use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
+use webrtc::media_stream::track_local::static_rtp::TrackLocalStaticRTP;
 use webrtc::media_stream::track_local::TrackLocal;
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::media_stream::{MediaStreamTrack, Track};
 use webrtc::peer_connection::{
-    register_default_interceptors, MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
     RTCIceCandidateType, RTCIceGatheringState, RTCIceServer, RTCIceTransportPolicy, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
     Registry,
 };
@@ -79,6 +88,17 @@ impl Levels {
     }
 }
 
+/// The way a connected call goes, and what went over it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Path {
+    /// `directly`, or the relay and how it is reached.
+    pub name: String,
+    pub sent: u64,
+    pub received: u64,
+    /// There and back, in ms.
+    pub round_trip: u32,
+}
+
 /// The candidates this side gathered, by kind (what a call that cannot connect says about the network).
 #[derive(Default)]
 pub struct Found {
@@ -121,12 +141,20 @@ pub struct Call {
     /// Silence goes out instead of the microphone while set.
     pub muted: Arc<AtomicBool>,
     pub found: Arc<Found>,
+    /// The relay over TCP or TLS, each where WebRTC was told to find it.
+    tunnels: Vec<Tunnel>,
     /// When the other side was last heard (an RTP packet), in ms after `started`.
     heard_at: Arc<AtomicU64>,
     pc: Arc<dyn PeerConnection>,
-    track: Arc<TrackLocalStaticSample>,
+    track: Arc<TrackLocalStaticRTP>,
     sender: Arc<dyn RtpSender>,
     sending: bool,
+    /// What the other side reports of our packets.
+    pub reports: Arc<Reports>,
+    /// What the voice takes now, in bits a second.
+    pub bitrate: Arc<AtomicI32>,
+    /// The other side plays silence of its own: it is not sent any.
+    sparing: bool,
     remote_set: bool,
     /// The other side's candidates that came before its description.
     early: Vec<IceCandidate>,
@@ -142,6 +170,7 @@ struct Handler {
     speaker: Arc<Mutex<VecDeque<f32>>>,
     levels: Arc<Levels>,
     found: Arc<Found>,
+    answered: Answered,
     heard_at: Arc<AtomicU64>,
     connected: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
@@ -152,7 +181,10 @@ impl PeerConnectionEventHandler for Handler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
         let mut candidate = event.candidate;
         let count = match candidate.typ {
-            RTCIceCandidateType::Relay => &self.found.relay,
+            RTCIceCandidateType::Relay => {
+                self.answered.store(true, Ordering::Relaxed);
+                &self.found.relay
+            }
             // Only the relay's address leaves this computer (WebRTC gathers nothing else then: this is a guard).
             _ if self.relay_only => return,
             RTCIceCandidateType::Host => &self.found.host,
@@ -205,7 +237,7 @@ impl PeerConnectionEventHandler for Handler {
         }
         let (speaker, levels, heard_at, started) = (self.speaker.clone(), self.levels.clone(), self.heard_at.clone(), self.started);
         tokio::spawn(async move {
-            let mut decoder = match FrameDecoder::new() {
+            let mut listener = match Listener::new() {
                 Ok(d) => d,
                 Err(e) => {
                     eprintln!("call: opus decoder: {e:#}");
@@ -213,16 +245,36 @@ impl PeerConnectionEventHandler for Handler {
                 }
             };
             let mut sound = Vec::with_capacity(FRAME * 2);
-            while let Some(event) = track.poll().await {
-                let TrackRemoteEvent::OnRtpPacket(packet) = event else { continue };
-                heard_at.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+            // When the next frame of a silence the other side only told of is due.
+            let mut due = tokio::time::Instant::now();
+            loop {
+                let mut over = 0;
                 sound.clear();
-                decoder.packet(packet.header.sequence_number, &packet.payload, &mut sound);
+                let event = if listener.quiet() { tokio::time::timeout_at(due, track.poll()).await.ok() } else { Some(track.poll().await) };
+                match event {
+                    Some(Some(TrackRemoteEvent::OnRtpPacket(packet))) => {
+                        heard_at.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        over = listener.packet(packet.header.sequence_number, packet.header.timestamp, &packet.payload, &mut sound);
+                        due = tokio::time::Instant::now() + FRAME_TIME;
+                    }
+                    Some(Some(_)) => continue,
+                    Some(None) => break,
+                    None => {
+                        listener.silence(&mut sound);
+                        due += FRAME_TIME;
+                    }
+                }
                 if sound.is_empty() {
                     continue;
                 }
                 Levels::note(&levels.remote, sound.iter().fold(0.0f32, |m, v| m.max(v.abs())));
                 let mut queue = speaker.lock().unwrap();
+                // (What of that silence was played already stays: the voice is that late.)
+                for _ in 0..over as usize * FRAME {
+                    if queue.pop_back_if(|v| *v == 0.0).is_none() {
+                        break;
+                    }
+                }
                 queue.extend(sound.iter().copied());
                 let excess = queue.len().saturating_sub(SPEAKER_MOST);
                 queue.drain(..excess);
@@ -239,6 +291,12 @@ fn silence(last_sound: &mut Instant, now: Instant) -> (u32, u32) {
     (sent, (due - sent).min(LOST_MOST))
 }
 
+/// The pair of addresses the call goes over.
+fn pair_in_use(report: &RTCStatsReport) -> Option<&RTCIceCandidatePairStats> {
+    let id = &report.transport()?.selected_candidate_pair_id;
+    report.candidate_pairs().find(|p| p.stats.id == *id || (id.is_empty() && p.nominated))
+}
+
 fn random_u32() -> u32 {
     std::collections::hash_map::RandomState::new().build_hasher().finish() as u32
 }
@@ -248,12 +306,28 @@ impl Call {
     /// interface; an address: that interface only). With `relay_only`, only relay candidates are gathered.
     pub async fn new(
         id: u64,
-        ice_servers: Vec<RTCIceServer>,
+        servers: Servers,
         relay_only: bool,
         udp_addr: &str,
         events: UnboundedSender<(u64, PeerEvent)>,
     ) -> anyhow::Result<Self> {
-        let relay_given = ice_servers.iter().any(|s| s.urls.iter().any(|u| u.starts_with("turn:")));
+        let relay_given = servers.relay;
+        let mut ice_servers = servers.servers;
+        let answered = Answered::default();
+        let mut tunnels = Vec::new();
+        // On the address the call itself is bound to; with none (no default route) there is no network to reach a relay by.
+        if let Some(ip) = udp_addr.parse::<std::net::SocketAddr>().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified()) {
+            for given in servers.tunnels {
+                match Tunnel::start(ip, given.routes, answered.clone()).await {
+                    Ok(tunnel) => {
+                        let urls = vec![format!("turn:{}?transport=udp", tunnel.addr)];
+                        ice_servers.push(RTCIceServer { urls, username: given.username, credential: given.credential });
+                        tunnels.push(tunnel);
+                    }
+                    Err(e) => eprintln!("call: no relay over TCP or TLS: {e}"),
+                }
+            }
+        }
         let opus = RTCRtpCodec {
             mime_type: MIME_TYPE_OPUS.to_owned(),
             clock_rate: RATE as u32,
@@ -264,7 +338,10 @@ impl Call {
         };
         let mut media = MediaEngine::default();
         media.register_codec(RTCRtpCodecParameters { rtp_codec: opus.clone(), payload_type: OPUS_PAYLOAD_TYPE }, RtpCodecKind::Audio)?;
-        let registry = register_default_interceptors(Registry::new(), &mut media)?;
+        // Reports only: the rest of WebRTC's defaults are a video's (packets asked for again, ten bandwidth reports a second),
+        // and a voice at a steady rate has no use for them.
+        let reports = Arc::new(Reports::default());
+        let registry = configure_rtcp_reports(Registry::new()).with(Reader::slot(), Reader::new(reports.clone()));
         let started = Instant::now();
         let speaker = Arc::new(Mutex::new(VecDeque::new()));
         let levels = Arc::new(Levels::default());
@@ -278,23 +355,36 @@ impl Call {
             speaker: speaker.clone(),
             levels: levels.clone(),
             found: found.clone(),
+            answered,
             heard_at: heard_at.clone(),
             connected: Arc::new(AtomicBool::new(false)),
             ended: Arc::new(AtomicBool::new(false)),
         };
+        // The relay waits 2 s for a direct path to be found first, and an address first seen in a check 1 s (WebRTC's defaults);
+        // where only the relay may be used, nothing waits.
+        let at_once = relay_only.then_some(Duration::ZERO);
+        let settings = SettingEngineBuilder::new()
+            .with_relay_acceptance_min_wait(at_once)
+            .with_prflx_acceptance_min_wait(at_once)
+            // Ten seconds of checks, ten a second (WebRTC's: 1.4 s at five a second, which a bad network can lose whole).
+            .with_ice_connection_attempts(Some(Duration::from_millis(100)), Some(100))
+            // The caller begins the encryption: it is the last to know the path works, so its first message is not lost (the other
+            // way round it was, and came again a second later).
+            .with_answering_dtls_role(RTCDtlsRole::Server)
+            .build();
         let policy = if relay_only { RTCIceTransportPolicy::Relay } else { RTCIceTransportPolicy::All };
         let pc: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
                 .with_configuration(RTCConfigurationBuilder::new().with_ice_servers(ice_servers).with_ice_transport_policy(policy).build())
                 .with_media_engine(media)
+                .with_setting_engine(settings)
                 .with_interceptor_registry(registry)
                 .with_handler(Arc::new(handler))
                 .with_udp_addrs(vec![udp_addr.to_owned()])
                 .build()
                 .await?,
         );
-        let track = Arc::new(TrackLocalStaticSample::new(
-            Instant::now(),
+        let track = Arc::new(TrackLocalStaticRTP::new(
             MediaStreamTrack::new(
                 "orbiters-call".to_owned(),
                 "orbiters-call-voice".to_owned(),
@@ -307,7 +397,7 @@ impl Call {
                     ..Default::default()
                 }],
             ),
-        )?);
+        ));
         let sender = match pc.add_track(track.clone() as Arc<dyn TrackLocal>).await {
             Ok(s) => s,
             Err(e) => {
@@ -315,7 +405,7 @@ impl Call {
                 return Err(e.into());
             }
         };
-        // The track's own events (RTCP reports) are of no use here: read them so none pile up.
+        // The track's own events are of no use here (the reports are read before: `reports`): read them so none pile up.
         let drain = {
             let track = track.clone();
             tokio::spawn(async move { while track.poll().await.is_some() {} })
@@ -330,11 +420,15 @@ impl Call {
             levels,
             muted: Arc::new(AtomicBool::new(false)),
             found,
+            tunnels,
             heard_at,
             pc,
             track,
             sender,
             sending: false,
+            reports,
+            bitrate: Arc::new(AtomicI32::new(rate::FIRST)),
+            sparing: false,
             remote_set: false,
             early: Vec::new(),
             tasks: vec![drain],
@@ -350,6 +444,7 @@ impl Call {
 
     /// The callee's answer to `offer`, without candidates (they follow as events).
     pub async fn answer(&mut self, offer: String) -> anyhow::Result<String> {
+        self.sparing = protocol::leaves_silence_out(&offer);
         self.pc.set_remote_description(RTCSessionDescription::offer(offer)?).await?;
         self.remote_ready().await;
         let answer = self.pc.create_answer(None).await?;
@@ -359,6 +454,7 @@ impl Call {
 
     /// The callee's answer, on the caller's side.
     pub async fn remote_answer(&mut self, sdp: String) -> anyhow::Result<()> {
+        self.sparing = protocol::leaves_silence_out(&sdp);
         self.pc.set_remote_description(RTCSessionDescription::answer(sdp)?).await?;
         self.remote_ready().await;
         Ok(())
@@ -393,13 +489,36 @@ impl Call {
 
     async fn local_sdp(&self) -> anyhow::Result<String> {
         let sdp = self.pc.local_description().await.ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("no local description")))?.sdp;
-        Ok(protocol::without_candidates(&sdp))
+        Ok(protocol::with_silence_left_out(protocol::without_candidates(&sdp)))
     }
 
     /// How long nothing was heard from the other side (since `since`, when it connected, at the earliest).
     pub fn quiet_for(&self, since: Instant) -> Duration {
         let heard = self.started + Duration::from_millis(self.heard_at.load(Ordering::Relaxed));
         since.max(heard).elapsed()
+    }
+
+    /// The way the call goes now (`None` until it connects).
+    pub async fn path(&self) -> Option<Path> {
+        let report = self.pc.get_stats(Instant::now(), StatsSelector::None).await;
+        let pair = pair_in_use(&report)?;
+        // The library keeps its candidates under a longer name than its pairs call them by.
+        let Some(RTCStatsReportEntry::LocalCandidate(mine)) = report.get(&format!("RTCLocalIceCandidate_{}", pair.local_candidate_id)) else { return None };
+        let theirs = match report.get(&format!("RTCRemoteIceCandidate_{}", pair.remote_candidate_id)) {
+            Some(RTCStatsReportEntry::RemoteCandidate(c)) => Some(c.candidate_type),
+            _ => None,
+        };
+        let name = if mine.candidate_type == RTCIceCandidateType::Relay {
+            match self.tunnels.iter().find(|t| mine.url.contains(&t.addr.to_string())).and_then(Tunnel::route) {
+                Some(route) => format!("through the relay ({})", route.name()), // i18n: not shown (the log)
+                None => "through the relay (UDP)".to_string(), // i18n: not shown (the log)
+            }
+        } else if theirs == Some(RTCIceCandidateType::Relay) {
+            "through the other side's relay".to_string() // i18n: not shown (the log)
+        } else {
+            "directly".to_string()
+        };
+        Some(Path { name, sent: pair.bytes_sent, received: pair.bytes_received, round_trip: (pair.current_round_trip_time * 1000.0).round() as u32 })
     }
 
     /// Why a call that cannot connect fails: nothing found beyond this computer means the network blocks it.
@@ -422,14 +541,41 @@ impl Call {
         let ssrc = *self.track.ssrcs().await.first().ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("the track has no SSRC")))?;
         let parameters = self.sender.get_parameters().await?;
         let payload_type = parameters.rtp_parameters.codecs.first().map(|c| c.payload_type).ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("no codec was negotiated")))?;
-        let mut encoder = FrameEncoder::new()?;
+        let mut encoder = FrameEncoder::new(self.sparing)?;
+        let bitrate = self.bitrate.clone();
+        let sent = Arc::new(AtomicU32::new(0));
+        self.tasks.push(tokio::spawn({
+            let (pc, reports, bitrate, sent) = (self.pc.clone(), self.reports.clone(), bitrate.clone(), sent.clone());
+            async move {
+                let mut rate = Rate::default();
+                loop {
+                    tokio::time::sleep(rate::EVERY).await;
+                    let lost = reports.take();
+                    if sent.swap(0, Ordering::Relaxed) < rate::ENOUGH {
+                        // Silent: one packet lost of two says nothing.
+                        continue;
+                    }
+                    let Some(lost) = lost else { continue };
+                    let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
+                    // Measured on the way itself, every two seconds; 0 before the first answer.
+                    let there_and_back = pair_in_use(&report).map(|p| p.current_round_trip_time).filter(|&t| t > 0.0);
+                    let there_and_back = there_and_back.map(|t| Duration::from_secs_f64(t.min(60.0)));
+                    let now = rate.look(lost, there_and_back);
+                    if bitrate.swap(now, Ordering::Relaxed) != now && cfg!(debug_assertions) {
+                        eprintln!("call: now at {} kbit/s (lost {:.1} %, there and back {there_and_back:?})", now / 1000, lost * 100.0); // i18n: not shown (the log)
+                    }
+                }
+            }
+        }));
         let (track, mic, muted, levels) = (self.track.clone(), self.mic.clone(), self.muted.clone(), self.levels.clone());
         self.tasks.push(tokio::spawn(async move {
             let mut packets = Vec::new();
             let mut sound = Vec::with_capacity(FRAME * 4);
             let mut failed = false;
             let mut last_sound = Instant::now();
-            let mut lost = 0;
+            let mut sent_at = crate::opus::BITRATE;
+            let mut lost = 0u32;
+            let mut header = rtp::Header { version: 2, payload_type, ssrc, sequence_number: random_u32() as u16, timestamp: random_u32(), ..Default::default() };
             loop {
                 let woken = tokio::time::timeout(MIC_SILENT_AFTER, mic.ready.notified()).await.is_ok();
                 sound.clear();
@@ -440,16 +586,23 @@ impl Call {
                     // Nothing from the microphone: the time it was silent goes out as silence.
                     let (due, before) = silence(&mut last_sound, Instant::now());
                     sound.resize(due as usize * FRAME, 0.0);
-                    lost = before as u16;
+                    lost = before;
                 }
-                encoder.push(&sound, muted.load(Ordering::Relaxed), |packet, peak| {
-                    Levels::note(&levels.mic, peak);
-                    packets.push(Bytes::copy_from_slice(packet));
+                let wanted = bitrate.load(Ordering::Relaxed);
+                if std::mem::replace(&mut sent_at, wanted) != wanted {
+                    encoder.set_bitrate(wanted);
+                }
+                encoder.push(&sound, muted.load(Ordering::Relaxed), |sent| {
+                    Levels::note(&levels.mic, sent.peak);
+                    // The call's clock goes on across what is not sent; the numbers only across what counts as lost.
+                    let lost = std::mem::take(&mut lost);
+                    header.sequence_number = header.sequence_number.wrapping_add(1 + lost as u16);
+                    header.timestamp = header.timestamp.wrapping_add((1 + lost + sent.left_out) * FRAME as u32);
+                    packets.push(rtp::Packet { header: header.clone(), payload: Bytes::copy_from_slice(sent.data) });
                 });
-                for data in packets.drain(..) {
-                    // The call's clock goes on across what was left out.
-                    let sample = Sample { data, duration: FRAME_TIME, prev_dropped_packets: std::mem::take(&mut lost), ..Sample::new(Instant::now()) };
-                    if let Err(e) = track.sample_writer(ssrc, payload_type).write_sample(&sample).await {
+                sent.fetch_add(packets.len() as u32, Ordering::Relaxed);
+                for packet in packets.drain(..) {
+                    if let Err(e) = track.write_rtp(packet).await {
                         // Once is enough (a closing connection refuses every packet).
                         if !std::mem::replace(&mut failed, true) {
                             eprintln!("call: send: {e}");

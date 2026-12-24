@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 /// Cached once per process so per-turn overlay sync avoids repeated Win32 `GetUserDefaultLocaleName` calls.
 pub fn computer() -> Language {
     static COMPUTER: OnceLock<Language> = OnceLock::new();
-    *COMPUTER.get_or_init(|| normalize(&WindowsLocale.locale()).unwrap_or(Language::En))
+    *COMPUTER.get_or_init(|| Language::of_computer(&WindowsLocale.locale()).unwrap_or(Language::En))
 }
 
 /// The language `settings` ask for. `ORBITERS_LANGUAGE` (a tag) wins over it in this process and those it starts, and goes nowhere: for pictures taken in a

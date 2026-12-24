@@ -1,0 +1,19 @@
+{
+  "Closing effect": "Эффект закрытия",
+  "What a menu does as it closes. It is closed at once, whatever you choose.": "Что делает меню, когда закрывается. Закроется оно сразу при любом выборе.",
+  "Point at an effect to see it play.": "Наведи на эффект, чтобы увидеть его.",
+  "Reduce motion is on: menus close without an effect.": "Включено «Меньше движения»: меню закрываются без эффекта.",
+  "The fire's colour": "Цвет огня",
+  "closing effect\u0004None": "Нет",
+  "Fire": "Огонь",
+  "Dust": "Пыль",
+  "Dissolve": "Растворение",
+  "The menu disappears at once": "Меню исчезает сразу",
+  "It burns away, in the colour you like": "Сгорает, цвет выбираешь ты",
+  "It breaks into dust the wind takes": "Рассыпается в пыль на ветру",
+  "It comes apart in cells, in your menus' colour": "Распадается на ячейки цвета твоих меню",
+  "One of these, or any along the bar.": "Один из этих или любой на полосе.",
+  "Shown when Closing effect is “Fire”": "Видно, когда «Эффект закрытия» — «Огонь»",
+  "close dismiss animation effect fire burn dust wind dissolve cells disappear menu": "закрыть закрытие анимация эффект огонь гореть пыль ветер растворение ячейки исчезать меню",
+  "fire burn flame color colour closing effect": "огонь гореть пламя цвет эффект закрытия"
+}

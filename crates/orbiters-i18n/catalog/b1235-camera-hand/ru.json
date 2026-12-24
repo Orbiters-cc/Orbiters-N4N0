@@ -1,0 +1,22 @@
+{
+  "Grab to drag": "Возьми и тащи",
+  "Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.": "Держи на ней курок или боковую кнопку и веди рукой: все эти инструменты следуют. Запомнится для этого аватара.",
+  "Make its 3D now": "Сделать 3D сейчас",
+  "Your game may lose some FPS": "Игра может потерять часть FPS",
+  "It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.": "Берёт то, что игра оставляет от видеокарты, и несколько ГБ её памяти. Если игра минуту ничего не оставляет, ждёт, пока ты выйдешь из VR.",
+  "When I leave VR": "Когда выйду из VR",
+  "Costs your game nothing": "Игре это ничего не стоит",
+  "It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.": "Начнётся, когда ты выйдешь из VR или когда шлем снят уже минуту. До этого игре это ничего не стоит.",
+  "Stop making its 3D": "Не делать 3D",
+  "Its 3D is not made. The recording stays: you can start again.": "3D не создаётся. Запись остаётся: можно начать снова.",
+  "Make 3D": "В 3D",
+  "After VR": "После VR",
+  "Its 3D is being made. The buttons on it change when, or stop it.": "3D создаётся. Кнопки на нём меняют время или останавливают.",
+  "It has no 3D yet. The buttons on it make it.": "3D ещё нет. Его создают кнопки на нём.",
+  "3D at {percent}%, goes on after VR": "3D готово на {percent}%, продолжится после VR",
+  "3D once you leave VR": "3D, когда выйдешь из VR",
+  "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "3D-вид создаётся, когда ты выходишь из VR: он продолжится с того же места, в том числе когда шлем снят уже минуту.",
+  "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "Выбрано создание после выхода из VR. Продолжится тогда или когда шлем снят уже минуту.",
+  "continues once you leave VR": "продолжится, когда выйдешь из VR",
+  "Back to the video": "Назад к видео"
+}

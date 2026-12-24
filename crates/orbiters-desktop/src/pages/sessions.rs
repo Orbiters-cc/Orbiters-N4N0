@@ -1080,6 +1080,48 @@ fn import_popover(ctx: &egui::Context, cx: &mut Cx, state: &mut State, anchor: R
     }
 }
 
+/// The detail's right column, what it is and what can be done with it, and the six facts on top of it.
+const SIDE_W: f32 = 300.0;
+const INFO_H: f32 = 16.0 * 2.0 + 6.0 * 22.0;
+/// The detail's picture: its height, and the least that still holds the name and the close button.
+const HEAD: f32 = 260.0;
+const HEAD_LEAST: f32 = 84.0;
+
+/// The detail's height on a page `page` high, and its picture's, when `body` is what the two columns under it need: everything stands
+/// inside the panel. It grows with its columns; on a low window the picture gives way first, then the space around the panel.
+fn detail_shape(page: f32, body: f32) -> (f32, f32) {
+    let rest = body + 48.0;
+    let height = (HEAD + rest).max(640.0).min(page - 64.0).max((HEAD_LEAST + rest).min(page - 24.0));
+    (height, (height - rest).clamp(HEAD_LEAST, HEAD))
+}
+
+/// The four numbers of the detail: side by side where each one's words fit its tile, else two and two.
+struct Stats {
+    across: usize,
+}
+
+impl Stats {
+    /// For a column `width` wide, each tile needing `tile`.
+    fn of(width: f32, tile: f32) -> Self {
+        Self { across: if tile <= (width - 36.0) / 4.0 { 4 } else { 2 } }
+    }
+
+    fn height(&self) -> f32 {
+        if self.across == 4 { 78.0 } else { 78.0 * 2.0 + 12.0 }
+    }
+
+    /// The least height of the 3D view's picture under them.
+    fn map_h(&self) -> f32 {
+        if self.across == 4 { 238.0 } else { 188.0 }
+    }
+
+    fn tile(&self, column: Rect, i: usize) -> Rect {
+        let w = (column.width() - 12.0 * (self.across - 1) as f32) / self.across as f32;
+        let (x, y) = ((i % self.across) as f32, (i / self.across) as f32);
+        Rect::from_min_size(column.min + vec2(x * (w + 12.0), y * 90.0), vec2(w, 78.0))
+    }
+}
+
 fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     let Some(d) = state.detail.as_mut() else { return };
     // A capture asked for before the list has come (from the menus around VRChat, a window just opened) waits for it: dropping it opened the page and not the capture.
@@ -1116,7 +1158,33 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     }
     let k = t.clamp(0.0, 1.0);
     let target_w = (page.width() - 64.0).min(980.0);
-    let target_h = (page.height() - 64.0).min(640.0);
+    // What stands under the picture says how high the detail is: its two columns are laid out before it is drawn.
+    let ruler = ctx.layer_painter(egui::LayerId::background());
+    let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == session.dir);
+    if d.reconstructing && job.is_none() {
+        // A new result: what can be asked about its wearer may have changed.
+        d.wearer_row = None;
+    }
+    let offer = super::reconstruct_again::offer(&super::reconstruct_again::Facts::of_session(&session), cx.snap);
+    // With or without the wearer (orbiters_core::picture::wearer_row), once there is a result to redo.
+    let wearer = match offer {
+        super::reconstruct_again::Offer::Start { .. } => *d.wearer_row.get_or_insert_with(|| orbiters_core::picture::wearer_row(&session.dir)),
+        _ => None,
+    };
+    // What was done about the wearer, and a world that gave no depth, in their own words.
+    let lines = session.reconstruction.as_ref().map(|r| [orbiters_core::picture::wearer_line(r), orbiters_core::picture::depth_line(r)]).unwrap_or_default();
+    let lines: Vec<_> = lines.into_iter().flatten().map(|l| ruler.layout_job(Txt::new(l, 12.0).color(theme::fg_3()).line_height(17.0).job(SIDE_W - 8.0))).collect();
+    let side_h = INFO_H + 12.0 + 52.0 * (2.0 + wearer.is_some() as u8 as f32) + lines.iter().map(|l| l.size().y + 12.0).sum::<f32>() + 40.0;
+    let stat_names = [tr("Duration"), tr("Frames"), tr("Keyframes"), tr_ctx("stat tile", "Depth frames")];
+    let numbers = &session.manifest.stats;
+    let decoded = tr!("{percent} decoded", percent = format::percent(numbers.strip_ok as f64, numbers.frames.max(1) as f64));
+    // A name stands after its icon, what is said under a number from the tile's own edge (mini_stat).
+    let width_of = |t: Txt| ruler.layout_job(t.job(f32::INFINITY)).size().x;
+    let widest = stat_names.iter().map(|n| 32.0 + width_of(Txt::caps(n)) + 10.0).fold(24.0 + width_of(Txt::new(decoded.as_str(), 11.0)), f32::max);
+    let stats = Stats::of(target_w - 48.0 - SIDE_W - 20.0, widest);
+    let (target_h, head) = detail_shape(page.height(), side_h.max(stats.height() + 16.0 + stats.map_h()));
+    // A run that starts or ends while it is open takes a row away or brings one: the detail follows, never jumps.
+    let [target_h, head] = anim::spring_from(ctx, id.with("shape"), [target_h, head], [target_h, head], Spring::SNAPPY);
     let target = Rect::from_center_size(page.center(), vec2(target_w, target_h));
     let lerp = |a: f32, b: f32| a + (b - a) * t;
     let rect = Rect::from_min_max(
@@ -1151,7 +1219,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         ui.multiply_opacity(detail_opacity(t));
         let p = ui.painter();
         widgets::panel(p, rect, radius);
-        let thumb_h = lerp(d.origin.width() * 9.0 / 16.0, 260.0);
+        let thumb_h = lerp(d.origin.width() * 9.0 / 16.0, head);
         let thumb = Rect::from_min_size(rect.min, vec2(rect.width(), thumb_h));
         let r8 = radius.round().clamp(0.0, 255.0) as u8;
         thumb_shape(p, thumb, CornerRadius { nw: r8, ne: r8, sw: 0, se: 0 }, tex.as_ref(), 1.0);
@@ -1192,35 +1260,26 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
 
         // Body: stats and the path on the left, details and actions on the right.
         let body = Rect::from_min_max(pos2(rect.left() + 24.0, thumb.bottom() + 24.0 + dy), pos2(rect.right() - 24.0, rect.bottom() - 24.0 + dy));
-        let side_w = 300.0;
-        let main = Rect::from_min_max(body.min, pos2(body.right() - side_w - 20.0, body.bottom()));
+        let main = Rect::from_min_max(body.min, pos2(body.right() - SIDE_W - 20.0, body.bottom()));
         let side = Rect::from_min_max(pos2(main.right() + 20.0, body.top()), body.max);
         let st = &session.manifest.stats;
         let minis = [
-            (icons::CLOCK, tr("Duration"), format::duration(st.duration_s), None),
+            (icons::CLOCK, format::duration(st.duration_s), None),
             (
                 icons::STACK,
-                tr("Frames"),
                 format::integer(st.frames as f64),
-                Some(tr!("{percent} decoded", percent = format::percent(st.strip_ok as f64, st.frames.max(1) as f64))),
+                Some(decoded),
             ),
-            (icons::CUBE, tr("Keyframes"), format::integer(st.keyframes as f64), None),
-            (icons::CPU, tr_ctx("stat tile", "Depth frames"), format::integer(st.depth_frames as f64), None),
+            (icons::CUBE, format::integer(st.keyframes as f64), None),
+            (icons::CPU, format::integer(st.depth_frames as f64), None),
         ];
-        let mw = (main.width() - 36.0) / 4.0;
-        for (i, (glyph, label, value, sub)) in minis.iter().enumerate() {
-            let r = Rect::from_min_size(pos2(main.left() + i as f32 * (mw + 12.0), main.top()), vec2(mw, 78.0));
-            mini_stat(&cp, r, glyph, label, value, sub.as_deref());
+        for (i, ((glyph, value, sub), label)) in minis.iter().zip(stat_names).enumerate() {
+            mini_stat(&cp, stats.tile(main, i), glyph, label, value, sub.as_deref());
         }
-        let map = Rect::from_min_max(pos2(main.left(), main.top() + 78.0 + 16.0), main.max);
-        let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == session.dir);
+        let map = Rect::from_min_max(pos2(main.left(), main.top() + stats.height() + 16.0), main.max);
         // A run of this session starting brings its progress up.
         if job.is_some() && !d.reconstructing {
             d.view = View::Splats;
-        }
-        if d.reconstructing && job.is_none() {
-            // A new result: what can be asked about its wearer may have changed.
-            d.wearer_row = None;
         }
         d.reconstructing = job.is_some();
         let splats = job.is_some() || session.reconstruction.is_some();
@@ -1284,7 +1343,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             (tr("Size"), format::bytes(session.size_bytes as f64)),
             (tr("Format"), tr!("session v{version} · contracts {contracts}", version = session.manifest.version, contracts = session.manifest.contracts_version)),
         ];
-        let info = Rect::from_min_size(side.min, vec2(side.width(), 16.0 * 2.0 + rows.len() as f32 * 22.0));
+        let info = Rect::from_min_size(side.min, vec2(side.width(), INFO_H));
         widgets::card(&cp, info, 16.0);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = info.top() + 16.0 + 11.0 + i as f32 * 22.0;
@@ -1297,7 +1356,6 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         let cleaning = cx.snap.cleanup.as_ref().and_then(|j| j.of(&session.dir));
         let view_only = session.reconstruction.is_some() && (session.trimmed || cleaning == Some(false));
         let queued = cx.snap.reconstruct_queue.contains(&session.dir);
-        let offer = super::reconstruct_again::offer(&super::reconstruct_again::Facts::of_session(&session), cx.snap);
         let recording = cx.snap.capture.state != crate::state::CaptureState::Idle && cx.snap.capture.session_dir.as_ref() == Some(&session.dir);
         if view_only && job.is_none() && !queued {
             storage::view_only(&cp, full(y), cleaning.is_some());
@@ -1341,36 +1399,29 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             }
         }
         y += 52.0;
-        // With or without the wearer (orbiters_core::picture::wearer_row), once there is a result to redo.
-        if matches!(offer, super::reconstruct_again::Offer::Start { .. }) {
-            let dir = &session.dir;
-            if let Some(row) = *d.wearer_row.get_or_insert_with(|| orbiters_core::picture::wearer_row(dir)) {
-                let b = Button::new(row.label()).icon(if row.takes_out() { icons::USER_MINUS } else { icons::USER_PLUS }).variant(Variant::Ghost).width(side.width()).id_salt("wearer-row").hint(if row.takes_out() {
-                    tr("A new 3D view with the avatar you wore taken out: what stood behind it comes from other frames, where they saw it. Anyone touching your avatar comes out with it")
-                } else {
-                    tr("A new 3D view with the avatar you wore left in it")
-                });
-                if b.show_at(&mut cu, full(y)).clicked() {
-                    match (orbiters_core::picture::WearerChoice { take_out: row.takes_out() }).save(&session.dir) {
-                        Ok(()) => {
-                            d.again = super::reconstruct_again::press(ctx, cx, &session.dir, &title(&session), None, full(y));
-                            d.view = View::Splats;
-                            d.wearer_row = None;
-                        }
-                        Err(e) => {
-                            cx.run(ctx, Err(e));
-                        }
+        if let Some(row) = wearer {
+            let b = Button::new(row.label()).icon(if row.takes_out() { icons::USER_MINUS } else { icons::USER_PLUS }).variant(Variant::Ghost).width(side.width()).id_salt("wearer-row").hint(if row.takes_out() {
+                tr("A new 3D view with the avatar you wore taken out: what stood behind it comes from other frames, where they saw it. Anyone touching your avatar comes out with it")
+            } else {
+                tr("A new 3D view with the avatar you wore left in it")
+            });
+            if b.show_at(&mut cu, full(y)).clicked() {
+                match (orbiters_core::picture::WearerChoice { take_out: row.takes_out() }).save(&session.dir) {
+                    Ok(()) => {
+                        d.again = super::reconstruct_again::press(ctx, cx, &session.dir, &title(&session), None, full(y));
+                        d.view = View::Splats;
+                        d.wearer_row = None;
+                    }
+                    Err(e) => {
+                        cx.run(ctx, Err(e));
                     }
                 }
-                y += 52.0;
             }
+            y += 52.0;
         }
-        // What was done about the wearer, and a world that gave no depth, in their own words.
-        let lines = session.reconstruction.as_ref().map(|r| [orbiters_core::picture::wearer_line(r), orbiters_core::picture::depth_line(r)]).unwrap_or_default();
-        for line in lines.into_iter().flatten() {
-            let job = cu.painter().layout_job(Txt::new(line, 12.0).color(theme::fg_3()).line_height(17.0).job(side.width() - 8.0));
-            let h = job.size().y;
-            cu.painter().galley(pos2(side.left() + 4.0, y), job, theme::fg_3());
+        for line in lines {
+            let h = line.size().y;
+            cu.painter().galley(pos2(side.left() + 4.0, y), line, theme::fg_3());
             y += h + 12.0;
         }
         // Send to Mixer, and beside it Export… (what its 3D view shows, as a file for other tools).
@@ -1509,6 +1560,36 @@ pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, va
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last row of buttons hung over the detail's lower edge once the column had a row more (batch 1236).
+    #[test]
+    fn the_details_columns_stand_inside_it_at_every_height() {
+        for page in (656..1500).step_by(7).map(|h| h as f32) {
+            for body in (332..=500).step_by(4).map(|h| h as f32) {
+                let (height, head) = detail_shape(page, body);
+                assert!(height - head - 48.0 >= body - 0.01, "page {page}, columns {body}: {height}, picture {head}");
+                assert!(height <= page - 24.0 && (HEAD_LEAST..=HEAD).contains(&head), "page {page}, columns {body}: {height}, picture {head}");
+            }
+        }
+        assert_eq!(detail_shape(900.0, 332.0), (640.0, 260.0), "as it was where it all fits");
+    }
+
+    /// A name longer than its tile ran into the next one in a narrow window.
+    #[test]
+    fn the_details_numbers_go_two_and_two_when_a_name_does_not_fit() {
+        for width in [366.0f32, 380.0, 612.0] {
+            for name in [30.0f32, 60.0, 90.0, 120.0] {
+                let s = Stats::of(width, 32.0 + name + 10.0);
+                let column = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0));
+                let tiles: Vec<Rect> = (0..4).map(|i| s.tile(column, i)).collect();
+                for (i, t) in tiles.iter().enumerate() {
+                    assert!(32.0 + name <= t.width() && column.expand(0.01).contains_rect(*t) && t.bottom() <= s.height() + 0.01, "{width} {name} {t:?}");
+                    assert!(tiles[i + 1..].iter().all(|o| !o.shrink(0.1).intersects(*t)));
+                }
+            }
+        }
+        assert_eq!(Stats::of(612.0, 132.0).across, 4, "a wide window keeps them side by side");
+    }
 
     /// Night PAGES-UI-C2: a list that lands after a finished clean-up settles it, wherever the page takes it in: the
     /// page took it before the library could, the clean-up stayed "settled but unanswered", and the folder was read

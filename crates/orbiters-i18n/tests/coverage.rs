@@ -20,6 +20,11 @@ fn areas() -> Vec<std::path::PathBuf> {
     areas
 }
 
+/// Every language with catalogs: the furry English too, which may leave texts in English but whose texts are held to the same rules.
+fn with_catalogs() -> impl Iterator<Item = Language> {
+    Language::TRANSLATED.into_iter().chain([Language::EnFurry])
+}
+
 /// Each language's texts as `(area, English, translation)`.
 fn entries(language: Language) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
@@ -69,7 +74,7 @@ fn no_file_belongs_to_two_areas() {
 #[test]
 fn every_translation_keeps_the_placeholders_of_its_english() {
     let mut wrong = Vec::new();
-    for language in Language::TRANSLATED {
+    for language in with_catalogs() {
         for (area, english, translated) in entries(language) {
             let key = english.rsplit('\u{4}').next().unwrap_or(&english);
             if placeholders(key) != placeholders(&translated) {
@@ -87,7 +92,7 @@ fn every_translation_keeps_the_placeholders_of_its_english() {
 #[test]
 fn one_english_text_has_one_translation() {
     let mut wrong = Vec::new();
-    for language in Language::TRANSLATED {
+    for language in with_catalogs() {
         let mut seen: BTreeMap<String, (String, String)> = BTreeMap::new();
         for (area, english, translated) in entries(language) {
             match seen.get(&english) {
@@ -99,6 +104,14 @@ fn one_english_text_has_one_translation() {
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A key of the furry English that is no text of the app would never show, and nobody would know: a typo, or a text reworded since.
+#[test]
+fn the_furry_english_translates_texts_the_app_has() {
+    let known: BTreeSet<String> = entries(Language::Fr).into_iter().map(|e| e.1).collect();
+    let unknown: Vec<String> = entries(Language::EnFurry).into_iter().filter(|(_, english, _)| !known.contains(english)).map(|(area, english, _)| format!("{area}: {english:?}")).collect();
+    assert!(unknown.is_empty(), "\n{}", unknown.join("\n"));
 }
 
 /// The test the batches are held to.

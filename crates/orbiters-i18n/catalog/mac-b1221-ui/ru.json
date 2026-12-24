@@ -1,0 +1,11 @@
+{
+  "Sign in to VRChat in Settings to see your friends here.": "Войди в VRChat в настройках, чтобы видеть здесь друзей.",
+  "No instance of {name}'s is known yet. Orbiters notes where your friends go from now on.": "Ни один инстанс {name} пока не известен. Orbiters теперь запоминает, где бывают твои друзья.",
+  "No VRChat friends known yet: sign in to VRChat in Settings.": "Друзья VRChat пока не известны: войди в VRChat в настройках.",
+  "Sign in to VRChat in Settings or start VRChat from Home.": "Войди в VRChat в настройках или запусти VRChat с главной.",
+  "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.": "Orbiters получает через твой вход, на связи ли ты, и хеши ID друзей VRChat, чтобы найти, кому можно позвонить. Звонки идут через ретранслятор, который скрывает твой адрес от друзей.",
+  "Threads": "Потоки",
+  "Memory as Activity Monitor counts it, including compressed memory.": "Память, как её считает «Мониторинг системы», вместе со сжатой.",
+  "Shares of the whole processor across all cores. Activity Monitor shows 100% for each full core.": "Доли всего процессора по всем ядрам. «Мониторинг системы» показывает 100 % за каждое полное ядро.",
+  "Memory as Activity Monitor counts it for each program, alongside total memory in use.": "Память каждой программы, как её считает «Мониторинг системы», рядом со всей занятой памятью."
+}

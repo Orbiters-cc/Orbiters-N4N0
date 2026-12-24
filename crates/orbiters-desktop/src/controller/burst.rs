@@ -23,13 +23,15 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
-use super::{around, NoticeKind, Shared};
+use super::{around, world_map, NoticeKind, Shared};
 use watch::Watch;
 use crate::state::CaptureState;
 use orbiters_contracts::rig;
 use orbiters_core::osc::{OscValue, PARAMETERS_PREFIX};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
 use orbiters_i18n::tr;
+use orbiters_world_map::recording::{self, LiveDepth};
+use orbiters_world_map::Limits;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -483,10 +485,22 @@ impl super::Controller {
                     seen.left_out = ctl.hips_now().zip(eye_height).map(|(hips, eye_height)| around::LeftOut { hips, eye_height });
                 }
                 if let Some(dir) = &session {
-                    let mut live = around::LiveDepth::new(dir);
+                    let mut live = LiveDepth::new(dir);
+                    // A picture of the world flies by a map of all of them.
+                    let mut depth = Vec::new();
+                    let mut read = |live: &mut LiveDepth, seen: &mut around::Seen| {
+                        live.each(|record, layout, codes| {
+                            if let Some(frame) = around::SeenFrame::new(&record.camera_to_world, &record.projection, layout, codes) {
+                                seen.add(frame);
+                            }
+                            if mode == PictureMode::World {
+                                depth.extend(recording::depth_frame(record, layout, codes));
+                            }
+                        });
+                    };
                     // Up to what the capture's threads still hold of the turn.
                     std::thread::sleep(DEPTH_LATENCY);
-                    live.poll(&mut seen);
+                    read(&mut live, &mut seen);
                     // No depth with Remote User off is the one thing no recording shows the answer to: it may be what took
                     // the kit away. The blind flight goes through walls, so it comes back on, and the camera looks again.
                     let mut looks = 1;
@@ -499,7 +513,7 @@ impl super::Controller {
                         flying = flying && fly(&around::look(pose, RATE_HZ, mode), false);
                         looks += 1;
                         std::thread::sleep(DEPTH_LATENCY);
-                        live.poll(&mut seen);
+                        read(&mut live, &mut seen);
                     }
                     // A slow stream gives a turn few depth frames: the camera turns again, a little longer to wait for a flight that
                     // knows where it goes.
@@ -507,7 +521,7 @@ impl super::Controller {
                         flying = fly(&around::look(pose, RATE_HZ, mode), false);
                         looks += 1;
                         std::thread::sleep(DEPTH_LATENCY);
-                        live.poll(&mut seen);
+                        read(&mut live, &mut seen);
                     }
                     let hips = frame.as_ref().and_then(|f| f.hips).or_else(|| ctl.hips_now());
                     let framing = frame.as_ref().map_or_else(Default::default, |f| around::Framing { width: f.width, height: f.height, p00: f.projection[0], p11: f.projection[1] });
@@ -531,7 +545,27 @@ impl super::Controller {
                     let people = look(&mut crowd, &seen);
                     let choice = around::choose(mode, seen.frames.len(), people.len());
                     told.push(format!("{mode:?} {length:?}: {looks} opening turns, {} depth frames, {} people after them ({} faces in the first frame), {choice:?}", seen.frames.len(), people.len(), boxes.len())); // i18n: not shown
-                    if choice != around::Choice::Blind {
+                    let by_the_map = (mode == PictureMode::World && world_map::BY_THE_MAP).then(|| {
+                        let seconds = around::seconds_after_looks(length, looks);
+                        // The wearer is the one place sure to be inside, seen or hidden.
+                        world_map::explorer(pose, hips, eye_height, Limits::picture(seconds), RATE_HZ, &depth)
+                    });
+                    // A world without depth has no map: it is flown as before there was one.
+                    if by_the_map.as_ref().is_some_and(|explorer| explorer.without_depth()) {
+                        told.push("no depth in this world, whichever way: not by the map".into()); // i18n: not shown
+                    }
+                    if let Some(mut explorer) = by_the_map.filter(|explorer| !explorer.without_depth()) {
+                        around = true;
+                        let rigged = room_rig && ctl.for_recording(owner, || {
+                            ctl.place_rig(None, &pose);
+                            ctl.hold_rig(true);
+                        });
+                        if flying {
+                            world_map::run(&mut explorer, live, RATE_HZ, |poses| fly(poses, rigged));
+                        }
+                        told.push(format!("by the map: {} depth frames in it, {:.1} s flown", explorer.map.frames, explorer.flown())); // i18n: not shown
+                        told.append(&mut explorer.log);
+                    } else if choice != around::Choice::Blind {
                         around = true;
                         seen.blind = choice == around::Choice::AroundBlind;
                         // The frames' own zoom, unless the flight set it back to the usual one.
@@ -561,7 +595,7 @@ impl super::Controller {
                                 }
                             }
                             flying = fly(&piece.poses, piece.rig);
-                            live.poll(&mut seen);
+                            seen.read(&mut live);
                         }
                         told.extend(flight.log.iter().cloned());
                         let (found, gone) = flight.count();

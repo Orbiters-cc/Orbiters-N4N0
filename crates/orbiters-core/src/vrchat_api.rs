@@ -2767,7 +2767,9 @@ impl Client {
             if (200..300).contains(&r.status) {
                 return Ok(r.body);
             }
-            url = r.location.ok_or(Error::InvalidResponse)?;
+            // Neither a picture nor where it is: with its status, or the log could not tell why.
+            let status = r.status;
+            url = r.location.ok_or(Error::Refused(status, String::new()))?;
         }
         Err(Error::InvalidResponse)
     }

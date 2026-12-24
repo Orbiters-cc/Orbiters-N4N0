@@ -103,6 +103,9 @@ impl Panels {
                     if let Some(view) = &self.sheet_view {
                         facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
                     }
+                    if let (Sheet::Closing, Some(page)) = (sheet, self.closing_page.as_mut()) {
+                        facts.closing.pictures = page.pictures(|image| ctx.load_texture("closing-effect", image, TextureOptions::LINEAR));
+                    }
                     if sheet == Sheet::Pictures {
                         let ctx = &ctx;
                         for item in &items {
@@ -688,6 +691,9 @@ impl Panels {
                 if let Some(view) = &self.sheet_view {
                     facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
                 }
+                if let (Sheet::Closing, Some(page)) = (sheet, self.closing_page.as_mut()) {
+                    facts.closing.pictures = page.pictures(|image| ctx.load_texture("closing-effect", image, TextureOptions::LINEAR));
+                }
                 if sheet == Sheet::Pictures {
                     let ctx_ref = &ctx;
                     for item in &items {
@@ -1002,6 +1008,9 @@ impl Panels {
                     if let Some(clip) = &mut self.clip { clip.paint(&mut facts, |img| ctx.load_texture("sheet-clip", img, TextureOptions::LINEAR)); }
                     if let Some(view) = &self.sheet_view {
                         facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
+                    }
+                    if let (Sheet::Closing, Some(page)) = (sheet, self.closing_page.as_mut()) {
+                        facts.closing.pictures = page.pictures(|image| ctx.load_texture("closing-effect", image, TextureOptions::LINEAR));
                     }
                     if sheet == Sheet::Pictures {
                         let ctx = &ctx;

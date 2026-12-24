@@ -190,7 +190,8 @@ fn keep_choices_from(ctl: &Shared, apps: &[core::SteamVrApp], run: Option<u32>, 
         return;
     }
     for s in &found.put_back {
-        log_warn!("VR play's tools: SteamVR's start of {key} was off though it is ticked here; put back", key = s.key); // i18n: not shown (a log's line)
+        // SteamVR does this by itself after a crash, and it is put right: nothing to report (production 12-23).
+        log_info!("VR play's tools: SteamVR's start of {key} was off though it is ticked here; put back", key = s.key); // i18n: not shown (a log's line)
     }
     ctl.update_settings(move |s| found.keep(&was, &mut s.vr_start));
 }
@@ -480,6 +481,16 @@ enum Why {
 }
 
 impl Why {
+    /// For the log: a report hides anything it does not know to be ours.
+    fn word(self) -> &'static str {
+        match self {
+            Why::Gone => "its program is gone", // i18n: not shown (the log)
+            Why::NotListed => "SteamVR does not list it", // i18n: not shown (the log)
+            Why::NoSteamVr => "SteamVR did not answer", // i18n: not shown (the log)
+            Why::NotRunning => "it did not open", // i18n: not shown (the log)
+        }
+    }
+
     fn says(self, name: &str) -> String {
         use orbiters_i18n::tr;
         match self {
@@ -649,7 +660,7 @@ fn start_missing(
                 asked.push(app);
             }
             Err(why) => {
-                log_warn!("VR play's tools: {name} did not start: {why:?}", name = app.name, why = why); // i18n: not shown (a log's line)
+                log_warn!("VR play's tools: {name} did not start: {why}", name = app.name, why = orbiters_core::app_log::Word(why.word())); // i18n: not shown (a log's line)
                 failed.push(why.says(&app.name));
             }
         }

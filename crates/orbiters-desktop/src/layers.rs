@@ -27,6 +27,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "space", "window_frames", "window_place",
         // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
         "vr_space",
+        // Batch 1235: whether this computer is left alone, asked by the controller (std, the core and `perf`).
+        "away",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
@@ -57,6 +59,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "vr_log",
         // Batch 1214: what an eye's picture covers (pure), read by the hand player as well as the overlay.
         "eye_mirror",
+        // Batch 1235: how a closing menu's effects look (its shader and small pictures), shown by the window's settings and drawn by the overlay.
+        "closing_look",
         // Batch 1235: a problem reported from the menus (its words, picture and sending), held by the overlay.
         "problem_report",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).

@@ -150,6 +150,8 @@ pub struct Refusal {
     pub message: String,
     /// (Boxed: a refusal travels in every `Result` of the protocol.)
     pub body: Box<Value>,
+    /// This computer has no network: nothing was refused.
+    pub offline: bool,
 }
 
 /// Whether a refusal is Orbiters' own: each of its 403s says why, in words or a code. One with neither is something in front
@@ -224,7 +226,7 @@ fn digest(ids: &BTreeSet<String>) -> u64 {
 // ---- Orbiters' routes --------------------------------------------------------------------------------------------------
 
 fn answer(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Result<Value, Refusal> {
-    let response = response.map_err(|e| Refusal { message: String::new(), body: Box::new(json!({ "transport": e.to_string() })), ..Refusal::default() })?;
+    let response = response.map_err(|e| Refusal { offline: super::streak::offline_ureq(&e), body: Box::new(json!({ "transport": e.to_string() })), ..Refusal::default() })?;
     let status = response.status().as_u16();
     let text = response.into_body().with_config().limit(4 * 1024 * 1024).read_to_string().unwrap_or_default();
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -232,7 +234,7 @@ fn answer(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Re
         return Ok(body);
     }
     let said = |k: &str| body.get(k).and_then(Value::as_str).map(str::to_string);
-    Err(Refusal { status, code: said("code"), message: said("message").or_else(|| said("error")).unwrap_or_default(), body: Box::new(body) })
+    Err(Refusal { status, code: said("code"), message: said("message").or_else(|| said("error")).unwrap_or_default(), body: Box::new(body), offline: false })
 }
 
 fn get(api: &Api, token: &str, path: &str) -> Result<Value, Refusal> {
@@ -302,7 +304,7 @@ pub fn send(api: &Api, token: &str, keys: &Keys, plain: &Plain, devices: &[Devic
     for attempt in 0..2 {
         let mut sealed = Vec::new();
         for d in &devices {
-            let b = seal::seal(&d.key, plain).map_err(|e| Refusal { message: String::new(), body: Box::new(json!({ "seal": e.to_string() })), status: 400, code: Some("bad_request".into()) })?;
+            let b = seal::seal(&d.key, plain).map_err(|e| Refusal { message: String::new(), body: Box::new(json!({ "seal": e.to_string() })), status: 400, code: Some("bad_request".into()), offline: false })?;
             sealed.push(json!({ "device": d.device, "box": b }));
         }
         let body = json!({ "device": keys.device, "op": plain.op, "to": plain.to, "sealed": sealed });
@@ -720,7 +722,7 @@ impl super::Controller {
                 Err(r) => {
                     // A refused credential is the account's one path (batch 1209), not this feature's warning.
                     if r.status != 401 {
-                        if MESSAGES_GATE.warns_status(r.status) {
+                        if MESSAGES_GATE.warns_answer(r.status, r.offline) {
                             orbiters_core::log_warn!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
                         } else {
                             orbiters_core::log_info!("messages: Orbiters did not say whether it carries them ({status})", status = r.status); // i18n: not shown (the log)
@@ -865,7 +867,7 @@ impl super::Controller {
             Err(r) => {
                 // Tried again after a pause doubling at each failure in a row; said once per run of failures.
                 rt.report_failures = failures.saturating_add(1);
-                if MESSAGES_REPORT.warns_status(if of_orbiters(&r) { r.status } else { 0 }) {
+                if MESSAGES_REPORT.warns_answer(if of_orbiters(&r) { r.status } else { 0 }, r.offline) {
                     orbiters_core::log_warn!("messages: the report did not go through ({status}); trying again with longer pauses", status = r.status); // i18n: not shown (the log)
                 } else if rt.report_failures == 1 {
                     orbiters_core::log_info!("messages: the report did not go through ({status}); trying again with longer pauses", status = r.status); // i18n: not shown (the log)
@@ -970,7 +972,7 @@ impl super::Controller {
                 Err(r) => {
                     if r.status == 401 {
                         self.credential_refused(token, Instant::now());
-                    } else if MESSAGES_INBOX.warns_status(r.status) {
+                    } else if MESSAGES_INBOX.warns_answer(r.status, r.offline) {
                         orbiters_core::log_warn!("messages: the inbox could not be read ({status})", status = r.status); // i18n: not shown (the log)
                     } else {
                         orbiters_core::log_info!("messages: the inbox could not be read ({status})", status = r.status); // i18n: not shown (the log)

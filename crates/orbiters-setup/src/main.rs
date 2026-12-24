@@ -27,6 +27,8 @@ mod swap;
 #[cfg(windows)]
 mod system;
 #[cfg(windows)]
+mod trace;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod uninstall;
@@ -150,6 +152,7 @@ fn test_load(running: Option<PathBuf>) {
 #[cfg(windows)]
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    trace::stage("main");
     // A test's sandbox (`ORBITERS_SETUP_SANDBOX`): its private registry before anything reads one.
     if let Err(e) = system::enter_sandbox() {
         eprintln!("the setup sandbox could not open: {e:#}"); // i18n: not shown (a test's log line)
@@ -183,7 +186,15 @@ fn main() {
         orbiters_i18n::pin_language(language);
         orbiters_ui::fonts::prefer_language(language.tag());
     }
+    // An update says so before anything else: what it holds is read next, a hundred megabytes and more.
+    let notice = {
+        let args = Args::parse(raw.iter().cloned());
+        let shows = args.mode == Mode::Update && !args.silent && !args.recover && !args.hidden && !raw.iter().any(|a| a == "--screenshots");
+        shows.then(ui::update_notice).flatten()
+    };
+    trace::stage("notice");
     let payload = payload();
+    trace::stage("payload");
     // For review: every page rendered offscreen.
     if let Some(i) = raw.iter().position(|a| a == "--screenshots") {
         let dir = raw.get(i + 1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("setup-screenshots"));
@@ -207,7 +218,7 @@ fn main() {
     let code = if args.silent {
         silent(&args, payload)
     } else {
-        match ui::run(args.clone(), payload) {
+        match ui::run(args.clone(), payload, notice) {
             Ok(code) => code,
             // No window (no usable graphics): Windows' own message boxes instead.
             Err(e) => {
@@ -455,28 +466,30 @@ pub(crate) fn prepare_gpu_with(dir: &std::path::Path, launch: impl FnOnce(&std::
 }
 
 /// The app again, after an update: only from a folder holding one version whole (W1-4). After a put-back that could not end, the
-/// old program would start beside new files, and hold them while the next recovery tries to end it.
+/// old program would start beside new files, and hold them while the next recovery tries to end it. Whether it was started.
 #[cfg(windows)]
-pub fn relaunch(dir: &std::path::Path, hidden: bool) {
-    relaunch_with(dir, hidden, system::launch);
+pub fn relaunch(dir: &std::path::Path, hidden: bool) -> bool {
+    relaunch_with(dir, hidden, system::launch)
 }
 
-/// [`relaunch`], with what starts a program (`launch`: Windows', or a test's that starts nothing).
+/// [`relaunch`], with what starts a program (`launch`: Windows', or a test's that starts nothing); whether it was started.
 #[cfg(windows)]
-pub(crate) fn relaunch_with(dir: &std::path::Path, hidden: bool, launch: impl FnOnce(&std::path::Path, &[&str]) -> std::io::Result<()>) {
+pub(crate) fn relaunch_with(dir: &std::path::Path, hidden: bool, launch: impl FnOnce(&std::path::Path, &[&str]) -> std::io::Result<()>) -> bool {
     // The setup sandbox starts no app: one started from there would be the person's (`--sandbox` is the app's own).
     if orbiters_update::setup_sandbox().is_some() {
         eprintln!("setup sandbox: the app is not started again"); // i18n: not shown (a test's log line)
-        return;
+        return false;
     }
     if !swap::whole(dir) {
         eprintln!("Orbiters - N4N0 is not started again: {} holds no whole version", dir.display()); // i18n: not shown (a log line)
-        return;
+        return false;
     }
     let args: &[&str] = if hidden { &["--hidden"] } else { &[] };
-    if let Err(e) = launch(&dir.join(orbiters_update::APP_EXE), args) {
+    let started = launch(&dir.join(orbiters_update::APP_EXE), args);
+    if let Err(e) = &started {
         eprintln!("Orbiters - N4N0 could not be started again: {e}");
     }
+    started.is_ok()
 }
 
 /// The uninstaller's copy outside the install folder goes once it has finished.

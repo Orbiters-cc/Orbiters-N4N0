@@ -42,6 +42,8 @@ impl KeyHolder for SealedKey {
 
     fn add(&self, key: &[u8; 32]) -> Result<bool, StoreError> {
         let sealed = self.device.seal(key.to_vec()).ok_or_else(|| StoreError::Refused("the phone's key store did not seal the key".into()))?;
+        // Only on a phone (and the Mac's tests); a Windows computer only compiles this crate.
+        #[cfg(unix)]
         if let Some(dir) = self.path.parent() {
             files::private_dir(dir).map_err(|e| StoreError::Refused(format!("the key's folder: {e}")))?;
         }

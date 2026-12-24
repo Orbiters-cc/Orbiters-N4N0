@@ -501,7 +501,7 @@ pub const fn mark(english: &'static str) -> &'static str {
 
 /// A count of something: `tr_n("{count} picture", "{count} pictures", n)`. Both English forms are keys. Japanese, Korean and Chinese have one form (the second's), and
 /// French and Brazilian Portuguese take the singular for 0 too, as the website's own plural rules do. Polish and Russian have a third form for 2 to 4 (not 12 to 14), kept in their catalogs as the second under the context `few`.
-/// Russian takes the singular for 21, 31 and so on as well (not 11): where the first form writes no `{count}` ("One friend"), those have a form of their own, the
+/// Russian takes the singular for 21, 31 and so on as well (not 11): where the first form writes no number ("One friend"), those have a form of their own, the
 /// second under the context `one`.
 pub fn tr_n(one: &str, other: &str, count: u64) -> String {
     fill(plural(one, other, count), &[("count", &count)])
@@ -522,7 +522,7 @@ fn plural<'a>(one: &'a str, other: &'a str, count: u64) -> &'a str {
     if singular {
         tr(one)
     } else if language == Language::Ru && count % 10 == 1 && count % 100 != 11 {
-        if one.contains("{count}") { tr(one) } else { tr_ctx("one", other) }
+        if one.contains('{') { tr(one) } else { tr_ctx("one", other) }
     } else if matches!(language, Language::Pl | Language::Ru) && (2..=4).contains(&(count % 10)) && !(12..=14).contains(&(count % 100)) {
         tr_ctx("few", other)
     } else {

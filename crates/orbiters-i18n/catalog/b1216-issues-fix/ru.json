@@ -1,0 +1,15 @@
+{
+  "Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.": "Windows заблокировал модуль съёмки Orbiters - N4N0: на этом компьютере нет записей и 3D-фото. Что можно сделать, сказано в «Настройки, О программе».",
+  "Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.": "Windows заблокировал создание 3D-фото в Orbiters - N4N0: записи не превращаются в 3D-фото на этом компьютере. Что можно сделать, сказано в «Настройки, О программе».",
+  "Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.": "Windows заблокировал уши N4N0: N4N0 не слышит тебя на этом компьютере, но текст работает. Что можно сделать, сказано в «Настройки, О программе».",
+  "Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.": "Windows заблокировал модуль звонков Orbiters - N4N0: на этом компьютере нет звонков. Что можно сделать, сказано в «Настройки, О программе».",
+  "The capture part ({file}): no recordings and no 3D pictures.": "Модуль съёмки ({file}): нет записей и 3D-фото.",
+  "The 3D picture maker ({file}): recordings do not become 3D pictures.": "Создание 3D-фото ({file}): записи не превращаются в 3D-фото.",
+  "N4N0's ears ({file}): N4N0 does not hear you; typing still works.": "Уши N4N0 ({file}): N4N0 не слышит тебя; текст работает.",
+  "The call part ({file}): no calls.": "Модуль звонков ({file}): нет звонков.",
+  "Blocked": "Заблокировано",
+  "Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.": "Windows заблокировал части Orbiters - N4N0:\n{parts}\nЧто можно сделать, сказано в «Настройки, О программе».",
+  "Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:": "Smart App Control или политика этого компьютера пускает только известные программы и остановила эти части Orbiters - N4N0:",
+  "Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start.": "Всё остальное работает. Разрешить эти программы может тот, кто управляет компьютером; Orbiters - N4N0 время от времени и при каждом запуске пробует их снова.",
+  "Blocked by Windows": "Заблокировано Windows"
+}

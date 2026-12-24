@@ -1,0 +1,15 @@
+{
+  "Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.": "Windows hat den Aufnahmeteil von Orbiters - N4N0 blockiert: keine Aufzeichnungen oder 3D-Fotos auf diesem Computer. Unter Einstellungen, Info steht, was hilft.",
+  "Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.": "Windows hat den 3D-Foto-Ersteller von Orbiters - N4N0 blockiert: Aufzeichnungen werden auf diesem Computer keine 3D-Fotos. Unter Einstellungen, Info steht, was hilft.",
+  "Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.": "Windows hat N4N0s Ohren blockiert: N4N0 hört dich auf diesem Computer nicht, Tippen geht weiter. Unter Einstellungen, Info steht, was hilft.",
+  "Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.": "Windows hat den Anrufteil von Orbiters - N4N0 blockiert: keine Anrufe auf diesem Computer. Unter Einstellungen, Info steht, was hilft.",
+  "The capture part ({file}): no recordings and no 3D pictures.": "Der Aufnahmeteil ({file}): keine Aufzeichnungen und keine 3D-Fotos.",
+  "The 3D picture maker ({file}): recordings do not become 3D pictures.": "Der 3D-Foto-Ersteller ({file}): Aufzeichnungen werden keine 3D-Fotos.",
+  "N4N0's ears ({file}): N4N0 does not hear you; typing still works.": "N4N0s Ohren ({file}): N4N0 hört dich nicht; Tippen geht weiter.",
+  "The call part ({file}): no calls.": "Der Anrufteil ({file}): keine Anrufe.",
+  "Blocked": "Blockiert",
+  "Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.": "Windows hat Teile von Orbiters - N4N0 blockiert:\n{parts}\nUnter Einstellungen, Info steht, was hilft.",
+  "Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:": "Smart App Control oder eine Richtlinie dieses Computers lässt nur bekannte Programme laufen und hat diese Teile von Orbiters - N4N0 gestoppt:",
+  "Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start.": "Alles andere geht. Wer diesen Computer verwaltet, kann diese Programme erlauben; Orbiters - N4N0 versucht sie ab und zu und bei jedem Start noch einmal.",
+  "Blocked by Windows": "Von Windows blockiert"
+}

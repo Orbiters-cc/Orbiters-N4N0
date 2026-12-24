@@ -1,0 +1,21 @@
+{
+  "Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.": "Сдвинуто на {mm} мм на камеру VRChat: её нашёл N4N0 твоего аватара.",
+  "These tools were already on VRChat's camera, found by your avatar's N4N0.": "Инструменты уже были на камере VRChat: её нашёл N4N0 твоего аватара.",
+  "Update N4N0 on your avatar to reposition": "Обнови N4N0 на аватаре, чтобы выровнять",
+  "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "В Orbiters, My Avatar: обнови N4N0 и загрузи аватар снова.",
+  "Turn on Local User": "Включи Local User",
+  "Turn on Local User in VRChat's camera to reposition": "Включи Local User в камере VRChat, чтобы выровнять",
+  "Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.": "N4N0 твоего аватара рисует метки для выравнивания, а камера VRChat не снимает твой аватар, пока Local User выключен.",
+  "After the recording": "После записи",
+  "Reposition after the 3D picture or recording": "Выровняй после 3D-фото или записи",
+  "Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.": "Метки аватара никогда не попадают в 3D-фото или запись, поэтому выравнивание ждёт её конца.",
+  "Upload your avatar again": "Загрузи аватар снова",
+  "Upload your avatar again to reposition": "Загрузи аватар снова, чтобы выровнять",
+  "the camera's Reposition button: the avatar needs a newer N4N0\u0004Update": "Обновить",
+  "the camera's Reposition button: wait for the recording's end\u0004Wait": "Ждать",
+  "Re-upload": "Загрузить",
+  "No marks": "Нет меток",
+  "Local User": "Local User",
+  "Hold still": "Не двигайся",
+  "Try again": "Ещё раз"
+}

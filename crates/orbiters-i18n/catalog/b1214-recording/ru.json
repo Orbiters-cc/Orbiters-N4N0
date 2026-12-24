@@ -1,0 +1,9 @@
+{
+  "{error} Your note is still here: close again to discard it.": "{error} Твоя заметка ещё здесь: закрой снова, чтобы отбросить её.",
+  "Per-app sound isn't available on this Windows version: this video has no game sound.": "В этой версии Windows нельзя записать звук одного приложения: в видео нет звука игры.",
+  "No game sound": "Без звука игры",
+  "VRChat not in view": "VRChat не видно",
+  "To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there.": "Чтобы записывать в шлеме, включи вкладку панели SteamVR в настройках: запись видна там.",
+  "The video is saved, but jumping to some points in it may land a little off.": "Видео сохранено, но переход к некоторым местам может быть чуть неточным.",
+  "View restored · {time}": "Вид вернулся · {time}"
+}

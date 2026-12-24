@@ -1,0 +1,8 @@
+{
+  "N4N0 uses your VRChat sign-in only once Orbiters confirms it, and Orbiters can't be reached right now. N4N0 keeps trying by itself.": "N4N0 nutzt deine VRChat-Anmeldung erst, wenn Orbiters sie bestätigt, und Orbiters ist gerade nicht erreichbar. N4N0 versucht es von selbst weiter.",
+  "{error} N4N0 keeps trying by itself.": "{error} N4N0 versucht es von selbst weiter.",
+  "VRChat's live updates were cut. N4N0 is reconnecting, and reads the whole list every 10 minutes until then.": "VRChats Live-Updates sind abgerissen. N4N0 verbindet sich neu und liest bis dahin alle 10 Minuten die ganze Liste.",
+  "Your VRChat session ended": "Deine VRChat-Sitzung ist abgelaufen",
+  "Not updated since {when}": "Nicht aktualisiert seit {when}",
+  "Not updated yet": "Noch nicht aktualisiert"
+}

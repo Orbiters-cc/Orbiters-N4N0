@@ -717,6 +717,8 @@ pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
 pub(crate) fn job_badge(j: &ReconstructionJob, snap: &crate::state::Snapshot) -> (String, Color32) {
     if j.paused {
         (tr!("Paused {percent}% · {reason}", percent = format!("{:.0}", overall_progress(j) * 100.0), reason = pause_short(snap)), theme::fg_2())
+    } else if j.improve {
+        (tr!("Improving {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
     } else if j.first {
         // Its first picture opens already: what is left makes it sharper (batch 1231).
         (tr!("Sharpening {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
@@ -794,6 +796,9 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
     let mut facts = vec![tr!("{count} splats", count = format::integer(r.gaussians as f64))];
     if let Some(q) = r.psnr_held_out {
         facts.push(tr!("{quality} dB", quality = format!("{q:.1}")));
+    }
+    if let Some(m) = r.improved {
+        facts.push(tr!("improved, {before} dB before", before = format!("{:.1}", m.before)));
     }
     facts.push(format::duration(r.seconds as f64));
     let line = facts.join(" · ");

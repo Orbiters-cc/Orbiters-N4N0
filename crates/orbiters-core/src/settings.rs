@@ -88,6 +88,8 @@ pub struct Settings {
     pub photo_3d_timer: u32,
     /// Where reconstructions train while VRChat runs.
     pub reconstruct_while_playing: WhilePlaying,
+    /// Finished 3D captures train further while nobody uses this computer, and are replaced only by a better result.
+    pub improve_while_away: bool,
     /// The GPU the window draws on.
     pub window_gpu: WindowGpu,
     /// When the window's 3D view draws on the integrated GPU instead of the window's.
@@ -1336,6 +1338,7 @@ impl Default for Settings {
             photo_3d_mode: PictureMode::default(),
             photo_3d_timer: 0,
             reconstruct_while_playing: WhilePlaying::default(),
+            improve_while_away: true,
             window_gpu: WindowGpu::default(),
             view_gpu: ViewGpu::default(),
             startup: StartupSettings::default(),

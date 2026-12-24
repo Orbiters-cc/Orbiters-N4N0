@@ -355,6 +355,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
             let mut videos = videos::Videos::load();
             let mut records = orbiters_records::library::Watcher::default();
             let mut tick = 0u64;
+            let mut away = improve_ctl::Away::default();
             let mut storage_sweep = StorageSweep::default();
             let mut rate = PublishRate::default();
             let mut running = false;
@@ -636,6 +637,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                 }
                 ctl.check_stopping();
                 ctl.check_pausing();
+                away.follow(&ctl);
 
                 // Spout senders, every 2 s while something could use or show one: on a Mac, those of the VRChat Home started, through
                 // its engine.

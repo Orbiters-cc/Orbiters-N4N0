@@ -45,6 +45,9 @@ pub const EDIT_FILE: &str = "splat-edits.bin";
 /// Where a paused run stands (orbiters_reconstruct::checkpoint): one file beside the result, in the session folder,
 /// deleted when the run ends or is stopped. What is written to replace it goes beside it, under this name and more.
 pub const CHECKPOINT_FILE: &str = "reconstruction.checkpoint";
+/// In the result folder: more training was tried for this result while nobody used the computer, and was not better
+/// ([`Improved`]): not tried again until another result replaces it.
+pub const TRIED_FILE: &str = "more-training.json";
 /// Renders of every held-out keyframe, named after the keyframe (`000004.qoi`).
 pub const HELD_OUT_DIR: &str = "held-out";
 
@@ -132,6 +135,38 @@ pub struct Report {
     /// Graphics memory when the run sized itself (RECONSTRUCT-17); `None` where it was not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemorySeen>,
+    /// It replaced a result with fewer steps because it measured better (`--improve`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub improved: Option<Improved>,
+}
+
+/// More training measured against the result it was to replace: the mean PSNR (dB) of both on the same keyframes, which
+/// neither run trained on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Improved {
+    pub before: f32,
+    pub after: f32,
+}
+
+impl Improved {
+    /// Two runs of the same steps differ by about this much, dB: less is no gain.
+    pub const LEAST: f32 = 0.1;
+
+    pub fn better(&self) -> bool {
+        self.after >= self.before + Self::LEAST
+    }
+}
+
+/// Whether more training can still be tried for a session's result: finished, whole, not the product of it already, not tried in
+/// vain, and nothing of the person's own on it that a new result would take (splats hidden or deleted).
+pub fn may_improve(session: &Path) -> bool {
+    let result = dir(session);
+    read_report(session).is_some_and(|r| r.improved.is_none() && r.psnr_held_out.is_some())
+        && result.join(PLY_FILE).is_file()
+        && marked(&result) == Some(false)
+        && !result.join(EDIT_FILE).exists()
+        && !result.join(TRIED_FILE).exists()
 }
 
 /// Graphics memory as a run saw it when it sized itself, MB: what the driver let this process still take (the figure
@@ -284,6 +319,10 @@ pub enum Event {
     Done {
         report: Report,
     },
+    /// More training was not better than the result there is, which stays as it was.
+    Kept {
+        measured: Improved,
+    },
     Error {
         message: String,
     },
@@ -382,6 +421,29 @@ pub fn settle_replacing(result: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// More training is for a finished result as training left it, once.
+    #[test]
+    fn more_training_is_for_a_finished_result_nobody_changed() {
+        assert!(Improved { before: 25.0, after: 25.2 }.better() && !Improved { before: 25.0, after: 25.05 }.better());
+        let session = std::env::temp_dir().join(format!("orbiters-improve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&session);
+        let result = dir(&session);
+        std::fs::create_dir_all(&result).unwrap();
+        assert!(!may_improve(&session), "nothing finished");
+        let report = |improved| serde_json::to_vec(&Report { psnr_held_out: Some(25.0), improved, ..Default::default() }).unwrap();
+        std::fs::write(result.join(REPORT_FILE), report(None)).unwrap();
+        std::fs::write(result.join(PLY_FILE), b"ply").unwrap();
+        assert!(may_improve(&session));
+        for file in [EDIT_FILE, TRIED_FILE, REPLACING_FILE] {
+            std::fs::write(result.join(file), b"{}").unwrap();
+            assert!(!may_improve(&session), "{file}");
+            std::fs::remove_file(result.join(file)).unwrap();
+        }
+        std::fs::write(result.join(REPORT_FILE), report(Some(Improved { before: 24.0, after: 25.0 }))).unwrap();
+        assert!(!may_improve(&session), "it is the product of more training already");
+        std::fs::remove_dir_all(&session).unwrap();
+    }
 
     /// night4 (the second verifier): a result marked as being replaced is unmarked once its parts verify as the run that
     /// marked it (a crash after the last move); one whose parts differ, or whose mark lists nothing (older), stays marked.

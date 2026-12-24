@@ -335,6 +335,7 @@ fn reconstruction_overall_progress(job: &ReconstructionJob) -> f32 {
 
 mod capture_ctl;
 mod osc_ctl;
+mod improve_ctl;
 mod reconstruct_ctl;
 mod settings_ctl;
 mod watchers;

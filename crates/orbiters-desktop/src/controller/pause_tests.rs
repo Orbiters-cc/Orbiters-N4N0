@@ -47,6 +47,7 @@ fn running_with(ctl: &Shared, dir: &Path, integrated: bool, lines: &str, before_
         paused_at: None,
         last_progress: Instant::now(),
         stopped: false,
+        improve: false,
     });
     ctl.update(|s| {
         let mut job = ReconstructionJob::new(dir.to_path_buf(), integrated);
@@ -134,6 +135,53 @@ fn a_starved_vr_reconstruction_pauses_and_releases_worker_until_vr_ends() {
     ctl.vrchat_changed(false);
     assert!(!ctl.held_for_vrchat(), "hold clears when VRChat closes");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// More training while nobody is here (super::improve_ctl): stopped by somebody back, a capture or VRChat, it keeps what it did,
+/// leaves nothing on show or in line, and says nothing.
+#[test]
+fn more_training_stops_without_a_trace_and_keeps_what_it_did() {
+    let ctl = Controller::new(Settings::default());
+    let dir = session("improve-back");
+    let improving = |ctl: &Shared| {
+        running(ctl, &dir, false, PAUSED);
+        ctl.reconstruction.lock().unwrap().as_mut().unwrap().improve = true;
+    };
+    for stop in [Controller::stop_improving as fn(&Controller), Controller::capture_takes_the_gpu] {
+        improving(&ctl);
+        assert_eq!(ctl.improving(), Some(dir.clone()));
+        stop(&ctl);
+        gone(&ctl);
+        assert!(ctl.view().reconstruction.is_none() && ctl.view().reconstruct_queue.is_empty(), "nothing on show, nothing in line");
+        assert!(orbiters_reconstruct::checkpoint::exists(&dir), "what it did is kept");
+        assert!(!toast(&ctl, "reconstruction") && !toast(&ctl, "Reconstruction"), "nothing said");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// It crashed, failed or was stopped by hand: not tried again for the same result, and no error for something nobody asked for.
+#[test]
+fn more_training_that_failed_is_not_tried_again() {
+    let ctl = Controller::new(Settings::default());
+    for lines in ["", r#"& echo {"event":"error","message":"no graphics memory"}"#] {
+        let dir = session("improve-failed");
+        let result = orbiters_core::reconstruction::dir(&dir);
+        std::fs::create_dir_all(&result).unwrap();
+        running(&ctl, &dir, false, lines);
+        {
+            let mut run = ctl.reconstruction.lock().unwrap();
+            let run = run.as_mut().unwrap();
+            run.improve = true;
+            // (The stand-in leaves once it is asked anything.)
+            run.handle.pause().unwrap();
+        }
+        gone(&ctl);
+        assert!(result.join(orbiters_core::reconstruction::TRIED_FILE).is_file(), "noted");
+        assert!(!orbiters_reconstruct::checkpoint::exists(&dir));
+        assert!(!ctl.take_notices().iter().any(|n| matches!(n, Notice::Toast { .. })), "nothing said");
+        assert!(ctl.view().reconstruction.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[test]

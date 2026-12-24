@@ -23,6 +23,7 @@ mod wallpaper_video;
 mod chat_bar;
 mod children;
 mod audio_devices;
+mod away;
 mod backend;
 mod background_bench;
 mod booster;

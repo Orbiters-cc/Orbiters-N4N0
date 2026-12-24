@@ -738,6 +738,9 @@ pub struct ReconstructionJob {
     /// Its first, softer picture can be looked at (orbiters_core::reconstruction::read_first): the run is sharpening it.
     #[serde(default)]
     pub first: bool,
+    /// More training for its finished result, while nobody uses the computer.
+    #[serde(default)]
+    pub improve: bool,
 }
 
 /// The whole run's progress: reading and seeding are short, training is most of it.
@@ -755,7 +758,7 @@ pub(crate) fn overall_progress(j: &ReconstructionJob) -> f32 {
 
 impl ReconstructionJob {
     pub fn new(session_dir: PathBuf, integrated: bool) -> Self {
-        Self { session_dir, stage: Stage::Loading, progress: 0.0, iteration: 0, iterations: 0, gaussians: 0, psnr: None, seconds: 0.0, integrated, paused: false, resuming: false, floor: 0.0, first: false }
+        Self { session_dir, stage: Stage::Loading, progress: 0.0, iteration: 0, iterations: 0, gaussians: 0, psnr: None, seconds: 0.0, integrated, paused: false, resuming: false, floor: 0.0, first: false, improve: false }
     }
 
     /// Where a checkpoint says a paused run stands.

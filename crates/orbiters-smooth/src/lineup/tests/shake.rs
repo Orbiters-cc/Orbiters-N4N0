@@ -117,7 +117,7 @@ fn a_bad_shake_says_why_and_changes_nothing() {
     let mut l = LineUp::default();
     l.start_shakes(0.0, false);
     let (a, b) = shaken(Play { seconds: 12.0, ..Default::default() }, 5, &mut dice(3));
-    let mut last = Vec::new();
+    let (mut warned, mut first) = (false, None);
     for (i, s) in a.iter().enumerate() {
         l.feed(1, *s);
         for o in b.iter().filter(|o| o.at <= s.at && (i == 0 || o.at > a[i - 1].at)) {
@@ -125,26 +125,34 @@ fn a_bad_shake_says_why_and_changes_nothing() {
             l.feed(5, Seen { at: o.at, pose: o.pose.then(&slides) });
         }
         l.turn(s.at, &room());
-        last.extend(now_is(&l).last);
+        warned |= now_is(&l).loose;
+        first = first.or(now_is(&l).last.map(|_| s.at));
     }
-    assert!(last.contains(&Shaken::Loose) && !last.contains(&Shaken::Good), "{last:?}");
-    assert_eq!(l.moves(&room()), None);
-    // Its tracking is lost on the way.
-    let mut l = LineUp::default();
-    l.start_shakes(0.0, false);
-    let (mut last, mut gone) = (Vec::new(), false);
-    let (a, b) = shaken(Play { seconds: 4.0, noise: (0.006, 0.02), ..Default::default() }, 5, &mut dice(4));
-    for (i, s) in a.iter().enumerate() {
-        l.feed(1, *s);
-        gone |= now_is(&l).held.is_some();
-        for o in b.iter().filter(|o| !gone && o.at <= s.at && (i == 0 || o.at > a[i - 1].at)) {
-            l.feed(5, *o);
+    l.reports().iter().for_each(|r| println!("sliding: {r}; off {:.0}", off(&l, &truth().0) * 1e3));
+    assert!(warned && first.is_none_or(|t| t > 7.0), "{first:?}");
+    assert!(l.kept().is_none_or(|k| off(&l, &truth().0) < k.within), "what it is told to be right within holds");
+    // Its tracking is lost as soon as it is found: what was seen until then is used where it says enough, else it is said why.
+    let mut ends = Vec::new();
+    for noise in [(0.002, 0.006), (0.03, 0.09)] {
+        let mut l = LineUp::default();
+        l.start_shakes(0.0, false);
+        let (mut end, mut gone) = (None, false);
+        let (a, b) = shaken(Play { seconds: 7.0, noise, ..Default::default() }, 5, &mut dice(4));
+        for (i, s) in a.iter().enumerate() {
+            l.feed(1, *s);
+            gone |= now_is(&l).held.is_some();
+            for o in b.iter().filter(|o| !gone && o.at <= s.at && (i == 0 || o.at > a[i - 1].at)) {
+                l.feed(5, *o);
+            }
+            l.turn(s.at, &room());
+            end = end.or(now_is(&l).last);
         }
-        l.turn(s.at, &room());
-        last.extend(now_is(&l).last);
+        l.reports().iter().for_each(|r| println!("lost: {r}"));
+        assert!(l.kept().is_none_or(|k| off(&l, &truth().0) < k.within));
+        assert_eq!(l.kept().is_some(), end == Some(Shaken::Good));
+        ends.push(end);
     }
-    assert!(last.contains(&Shaken::Lost), "{last:?}");
-    assert_eq!(l.moves(&room()), None);
+    assert_eq!(ends, [Some(Shaken::Good), Some(Shaken::Lost)]);
     // Nobody shakes anything: it ends by itself.
     let mut l = LineUp::default();
     l.start_shakes(0.0, false);

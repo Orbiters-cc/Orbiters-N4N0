@@ -284,5 +284,6 @@
   "The instance could not be made: {e}": "Не удалось создать инстанс: {e}",
   "The VRChat on this computer is not known to be yours: its log cannot be read.": "Неизвестно, твой ли VRChat на этом компьютере: его журнал не читается.",
   "The 3D view stopped. Show it again.": "3D-вид остановился. Покажи его снова.",
+  "tile\u0004Around me": "Вокруг",
   "instance\u0004Invite": "По приглашению"
 }

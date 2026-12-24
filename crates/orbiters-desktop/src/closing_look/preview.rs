@@ -178,7 +178,7 @@ impl Previews {
         let color = if effect == ClosingEffect::Fire { colours.fire } else { colours.accent };
         // The whole small menu is dust that has yet to leave (a fire smoulders at its edge from its first moment).
         let (effect_drawn, at) = if effect == ClosingEffect::None { (ClosingEffect::Dust, -1.0) } else { (effect, at) };
-        let moment = Moment { effect: effect_drawn, color, at, length: super::length(effect_drawn), seed: 7.0 };
+        let moment = Moment { effect: effect_drawn, color, at, length: super::length(effect_drawn), seed: 7.0, flow: Default::default() };
         match engine.draw(&moment) {
             Ok(()) => engine.coming = Some((effect, rests)),
             Err(e) => {
@@ -262,6 +262,7 @@ impl Engine {
             picture,
             target: size,
             offset: [at[0], at[1]],
+            lead: 0,
             sharp,
             corner: [0.0; 2],
             at: [[0.0; 4]; 3],

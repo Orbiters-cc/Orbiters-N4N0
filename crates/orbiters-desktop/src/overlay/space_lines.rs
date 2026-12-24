@@ -10,7 +10,7 @@ use super::space_aside::{Aside, Both};
 use crate::vr_space::{Advice, Ask, Calibration, Follow, Other, SpaceStatus};
 use orbiters_core::locks::*;
 use orbiters_openvr as vr;
-use orbiters_smooth::calibrate::{length, Rigid};
+use orbiters_smooth::calibrate::{length, Rigid, Seen};
 use orbiters_smooth::jump::{self, Watch};
 use orbiters_smooth::lineup::{self, Device, Kept, Kind, LineUp, OnHead, Step};
 use orbiters_smooth::space::SpaceBlock;
@@ -234,6 +234,7 @@ impl Engine {
             }
         }
         self.line.turn(now, devices);
+        self.keep_shakes();
         if let Some(trying) = self.trying.as_mut().filter(|_| !self.line.measures() && matches!(self.line.step(), Step::Lined { .. })) {
             trying.first = false;
         }
@@ -244,6 +245,26 @@ impl Engine {
         self.give(now, block, place);
         self.keep(now, false);
         Duration::from_millis(if poses { 10 } else if watching || theirs { 20 } else { 250 })
+    }
+
+    /// Every reading since the last tick, as [`Reader`] has them: the block holds each device's last only.
+    fn read(&mut self, readings: Vec<(u32, Seen)>) {
+        readings.into_iter().for_each(|(device, seen)| self.line.feed(device, seen));
+    }
+
+    /// Each shake that ended: a line in the log, and its poses in a small file beside the line-up, to play again where one goes
+    /// wrong. It never leaves this computer.
+    fn keep_shakes(&mut self) {
+        let shakes = self.line.reports();
+        for shake in &shakes {
+            log_info!("a tracker shaken: {shake}", shake = shake); // i18n: not shown (the log)
+        }
+        let shakes: Vec<_> = shakes.into_iter().filter(lineup::kept::worth).collect();
+        let Some(path) = self.path.as_ref().filter(|_| !shakes.is_empty()).map(|p| p.with_file_name("vr-shakes.json")) else { return };
+        let file = std::fs::read_to_string(&path).unwrap_or_default();
+        if let Err(e) = orbiters_core::write_atomic(&path, lineup::kept::with(&file, &shakes).as_bytes()) {
+            log_warn!("the last shakes were not saved: {e}", e = e); // i18n: not shown (the log)
+        }
     }
 
     /// Another calibrator came, was turned off, or is on again.
@@ -576,6 +597,52 @@ fn devices(steamvr: &vr::Client) -> Vec<Device> {
         .collect()
 }
 
+/// Reads every pose the driver gives while something is measured. The block holds each device's last pose only, a hand that shakes
+/// goes centimetres between two of them, and the measuring thread has sums to do meanwhile: this one does nothing else.
+#[derive(Default)]
+struct Reader {
+    /// The devices to read, one bit each; none: it rests.
+    devices: std::sync::atomic::AtomicU64,
+    end: std::sync::atomic::AtomicBool,
+    read: Mutex<Vec<(u32, Seen)>>,
+}
+
+impl Reader {
+    /// More than this waiting: nobody takes them.
+    const MOST: usize = 60_000;
+
+    fn run(&self, block: &SpaceBlock) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut last = [0.0; 64];
+        while !self.end.load(Relaxed) {
+            let devices = self.devices.load(Relaxed);
+            if devices == 0 {
+                std::thread::park_timeout(Duration::from_millis(500));
+                continue;
+            }
+            let fresh: Vec<(u32, Seen)> = (0..64u32).filter(|i| devices & 1 << i != 0).filter_map(|i| Some((i, block.seen(i).filter(|s| s.at - last[i as usize] > 0.003 || s.at < last[i as usize] - 1.0)?))).collect();
+            if !fresh.is_empty() {
+                fresh.iter().for_each(|(i, s)| last[*i as usize] = s.at);
+                let mut read = self.read.locked();
+                if read.len() < Self::MOST {
+                    read.extend(fresh);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+/// The reader ends with whoever it reads for, however that ends: it is waited for.
+struct EndsWith<'a>(&'a Reader, std::thread::Thread);
+
+impl Drop for EndsWith<'_> {
+    fn drop(&mut self) {
+        self.0.end.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.1.unpark();
+    }
+}
+
 #[cfg(windows)]
 fn run(shared: &Shared) {
     let link = match orbiters_smooth::space::SpaceLink::open() {
@@ -585,33 +652,43 @@ fn run(shared: &Shared) {
             return;
         }
     };
-    // The driver's own clock: its readings and this thread's turns are on the same line.
-    let now = || orbiters_smooth::win::micros() as f64 * 1e-6;
-    let mut engine = Engine::new(Some(orbiters_core::paths::config_dir().join("vr-space.json")), now());
-    let mut wait = Duration::ZERO;
-    loop {
-        let (devices, roles, follow, mend, other, shown, asks, end) = {
-            let mut told = shared.told.locked();
-            if !wait.is_zero() && told.asks.is_empty() && !told.end {
-                told = shared.wake.wait_timeout(told, wait).unwrap_or_else(|e| e.into_inner()).0;
+    let reader = Reader::default();
+    std::thread::scope(|scope| {
+        let reading = scope.spawn(|| reader.run(link.block()));
+        let _end = EndsWith(&reader, reading.thread().clone());
+        // The driver's own clock: its readings and this thread's turns are on the same line.
+        let now = || orbiters_smooth::win::micros() as f64 * 1e-6;
+        let mut engine = Engine::new(Some(orbiters_core::paths::config_dir().join("vr-space.json")), now());
+        let mut wait = Duration::ZERO;
+        loop {
+            let (devices, roles, follow, mend, other, shown, asks, end) = {
+                let mut told = shared.told.locked();
+                if !wait.is_zero() && told.asks.is_empty() && !told.end {
+                    told = shared.wake.wait_timeout(told, wait).unwrap_or_else(|e| e.into_inner()).0;
+                }
+                (told.devices.clone(), told.roles.clone(), told.follow, told.mend, told.other, std::mem::take(&mut told.shown), std::mem::take(&mut told.asks), told.end)
+            };
+            if end {
+                break;
             }
-            (told.devices.clone(), told.roles.clone(), told.follow, told.mend, told.other, std::mem::take(&mut told.shown), std::mem::take(&mut told.asks), told.end)
-        };
-        if end {
-            break;
+            engine.read(std::mem::take(&mut *reader.read.locked()));
+            // Nothing to say of a room whose devices were not read yet.
+            wait = if devices.is_empty() { Duration::from_millis(250) } else { engine.tick(now(), link.block(), Now { devices: &devices, follow, mend, other, shown: &shown, asks: &asks }) };
+            let read = if engine.line.measures() { devices.iter().filter(|d| d.kind != Kind::Fixed && d.index < 64).fold(0, |m, d| m | 1 << d.index) } else { 0 };
+            if reader.devices.swap(read, std::sync::atomic::Ordering::Relaxed) == 0 && read != 0 {
+                reading.thread().unpark();
+            }
+            shared.wants_shown.store(!devices.is_empty() && engine.wants_shown(), std::sync::atomic::Ordering::Relaxed);
+            let said = if devices.is_empty() { Calibration::Absent } else { engine.calibration(now(), link.driver(), &devices, &roles) };
+            {
+                let mut jumps = shared.jumps.locked();
+                jumps.0.append(&mut engine.jumps);
+                jumps.1 = mend && !other.on() && link.driver() && two_systems(&devices);
+            }
+            *shared.said.locked() = (said, engine.can_undo());
         }
-        // Nothing to say of a room whose devices were not read yet.
-        wait = if devices.is_empty() { Duration::from_millis(250) } else { engine.tick(now(), link.block(), Now { devices: &devices, follow, mend, other, shown: &shown, asks: &asks }) };
-        shared.wants_shown.store(!devices.is_empty() && engine.wants_shown(), std::sync::atomic::Ordering::Relaxed);
-        let said = if devices.is_empty() { Calibration::Absent } else { engine.calibration(now(), link.driver(), &devices, &roles) };
-        {
-            let mut jumps = shared.jumps.locked();
-            jumps.0.append(&mut engine.jumps);
-            jumps.1 = mend && !other.on() && link.driver() && two_systems(&devices);
-        }
-        *shared.said.locked() = (said, engine.can_undo());
-    }
-    engine.keep(now(), true);
+        engine.keep(now(), true);
+    });
 }
 
 #[cfg(test)]
@@ -684,6 +761,27 @@ mod tests {
         assert!(!b.moves_any() && !path.exists());
         assert_eq!(e.calibration(t + 1.0, true, &room(), &[]), Calibration::Ready);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_reader_gets_what_comes_between_two_ticks_and_rests_when_nothing_is_measured() {
+        let (b, reader) = (block(), Reader::default());
+        std::thread::scope(|s| {
+            let reading = s.spawn(|| reader.run(&b));
+            let _end = EndsWith(&reader, reading.thread().clone());
+            b.saw(1, Some(&Rigid::IDENTITY), 1);
+            std::thread::sleep(Duration::from_millis(30));
+            assert!(reader.read.locked().is_empty(), "nothing is asked for");
+            reader.devices.store(1 << 1, Ordering::Relaxed);
+            reading.thread().unpark();
+            for i in 1..=60u64 {
+                b.saw(1, Some(&Rigid { t: [i as f64, 0.0, 0.0], ..Rigid::IDENTITY }), i * 10_000);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let read = reader.read.locked();
+        // Other tests have the processor too: most of them, each once.
+        assert!(read.len() > 30 && read.windows(2).all(|w| w[1].1.at > w[0].1.at), "{}", read.len());
     }
 
     /// Shaken in the hand, a tracker is lined up; the headset's space jumps, and tracker and controller still agree; undone, they do not.

@@ -1,0 +1,10 @@
+- **Narzędzia aparatu zostają przy panelu VRChata podczas nagrywania 3D**, choć sam aparat lata dookoła.
+- **Bez N4N0 na awatarze narzędzia aparatu ustawiają się według tego, co pokazują gogle.** Przy otwarciu aparatu szukają panelu VRChata na obrazie i dopasowują się do niego.
+- **Przeciągnij.** Przytrzymaj na nim spust lub chwyt i rusz ręką: wszystkie narzędzia aparatu idą za nią i obracają się razem z nią. Miejsce jest zapamiętane dla tego awatara i tej ręki.
+- **Zrób 3D z nagrania, nie wychodząc z VR.** Na końcu nagrania i w Multimediach: teraz albo gdy wyjdziesz z VR. Widać, ile to kosztuje grę i jak daleko jest, i można to zatrzymać.
+- **Odtwarzacz w dłoni znacznie szybciej wraca na miejsce**, gdy jego obraz się przesunie, i płynie tam, zamiast znikać i przeskakiwać. Przycisk Przestaw szuka go od nowa od razu.
+- **Przeciągaj głośność i oś czasu** odtwarzacza w dłoni laserem albo palcem.
+- **Szukaj na YouTube w samym odtwarzaczu.** Klawiatura i wyniki otwierają się w jego ramce, a film gra dalej obok, mały.
+- **Rozciągnij odtwarzacz drugą ręką.** Trzymaj go z jednej strony, złap drugą i pociągnij. Szerokość jest zapamiętana na następny raz.
+- **Kafelki N4N0 znikają od razu, gdy otwierasz w VR główne menu VRChat z jego szybkiego menu.** Z kontrolerami Touch naciśnięcie Worlds, Avatars lub Social jest rozpoznawane natychmiast. Pierwsze naciśnięcie każdą ręką może jeszcze zająć około sekundy.
+- **Strona przypisań SteamVR pokazuje teraz przypisania N4N0 jako bieżące**, więc widać, co jest naprawdę używane, i można to zmienić.

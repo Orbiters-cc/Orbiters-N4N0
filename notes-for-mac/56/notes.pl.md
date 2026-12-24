@@ -1,0 +1,6 @@
+- **Wybierz przyciski, które przeciągają i obracają przestrzeń.** Użyj gotowego zestawu lub wybierz przycisk z listy, a w VR po prostu naciśnij ten, który chcesz. Dowiesz się, gdy VRChat używa tego samego.
+- **Obracaj przestrzeń jedną ręką.** Przytrzymaj przycisk i obróć dłoń.
+- **Kalibruj, potrząsając.** Weź tracker do tej samej dłoni co kontroler i potrząsaj oboma przez kilka sekund. N4N0 podpowie, który tracker wziąć następny, a gdy ruch nie wystarczył, poprosi o powtórzenie. Zwykły sposób nadal jest dostępny.
+- **Gdy przestrzeń gry przeskoczy, wraca na miejsce**, a trackery razem z nią. Mówi o tym mała karta z przyciskiem Cofnij i szybką kalibracją.
+- **Wypróbuj kalibrację N4N0, gdy działa Space Calibrator.** Jego korekta jest na ten czas odkładana, a Cofnij ją przywraca.
+- **Wyłącz Space Calibrator w ustawieniach VR** i włącz go ponownie dokładnie takim, jaki był.

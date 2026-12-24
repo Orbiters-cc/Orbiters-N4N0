@@ -1,0 +1,6 @@
+- **Elige los botones que arrastran y giran tu espacio.** Elige un ajuste preparado o un botón, o en VR pulsa directamente el que quieras. Se te avisa cuando VRChat usa el mismo.
+- **Gira tu espacio con una mano.** Mantén un botón y gira la mano.
+- **Calibra agitando.** Toma un tracker en la misma mano que un mando y agita los dos unos segundos. Se te dice qué tracker va después, y si una sacudida no bastó, se te pide otra. El método de siempre sigue ahí.
+- **Si tu espacio de juego salta, vuelve a su sitio**, y tus trackers con él. Una pequeña tarjeta lo dice, con Deshacer y una calibración rápida.
+- **Prueba la calibración de N4N0 con Space Calibrator en marcha.** Mientras tanto su corrección se aparta, y Deshacer la devuelve.
+- **Desactiva Space Calibrator desde los ajustes de VR**, y vuelve a activarlo tal como estaba.

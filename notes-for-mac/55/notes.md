@@ -1,0 +1,10 @@
+- **The camera tools stay by VRChat's camera panel during a 3D capture**, while the camera itself flies around.
+- **Without N4N0 on your avatar, the camera tools are placed on what the headset shows.** They look for VRChat's panel in the picture as the camera opens, and line up with it.
+- **Grab to drag.** Hold the trigger or the grip on it and move your hand: all the camera tools come along and turn with it. The place is kept for that avatar and that hand.
+- **Make a capture's 3D from VR.** At the end of a capture and in Media: now, or when you leave VR. It says what it costs your game, shows how far it is, and can be stopped.
+- **The hand player goes back to its place much sooner** when its picture has slipped, and glides there instead of fading and jumping. A Reposition button looks for it again at once.
+- **Drag the volume and the timeline** of the hand player, with the laser or with a finger.
+- **Search YouTube inside the hand player.** The keyboard and the results open in its own frame while your video goes on beside them, small.
+- **Stretch the hand player with your other hand.** Hold it by one side, take the other side and pull. Its width is kept for the next time.
+- **N4N0's tiles leave right away when you open VRChat's Main Menu from its Quick Menu in VR.** With Touch controllers, your press on Worlds, Avatars or Social is recognised as you make it. The first press with each hand can still take about a second.
+- **SteamVR's bindings page now shows N4N0's own bindings as the current ones**, so you can see and change what is really in use.

@@ -1,0 +1,16 @@
+- **Optimized is smooth and sharp.** The menus turn as often as with Normal and are drawn at the same size. What it saves comes from what does not move: a plain background, no blur, no shadows, no looping decoration.
+- **Your video background stays yours.** While you play, or whenever the window rests, it keeps the last picture of your video instead of showing another background.
+- **A speed for your video background**, from 0.25x to 2x, beside your picture in Settings > Appearance. It changes as it plays.
+- **Best look plays your own background behind the menus too**, a video included.
+- **The card of your picture shows your picture**, no longer a black tile.
+- **Keep up to date, for your Unity projects.** One switch for all of them, and one per project: package updates install by themselves while the project is closed in Unity, and N4N0 says what it did. New major versions and the VRChat SDK are left to you. If an update fails, everything is put back.
+- **When an automatic package update fails, N4N0 says why in plain words**: no connection, a site that does not answer, a file in use, not enough space. It also says when it tries again.
+- **With a video background, the window takes far less memory at rest.**
+- **Every microphone at once.** The microphones page has the whole list as soon as it opens, and each level bar moves on its own: a slow device no longer holds back the others.
+- **N4N0 listens to the microphone VRChat uses**, and the page says which one that is. When it stays silent and another one hears you, that one is offered in one press.
+- **The talk button says what it is doing**: getting ready, listening with a level that follows your voice, hearing nothing, thinking, or off. After two seconds of silence it names the microphone and offers to choose another.
+- **N4N0 suggests only what works right now.** What needs VRChat, music, your camera or N4N0 on your avatar appears once that is there.
+- **The keyboard no longer covers the conversation.** The last words stay in view above it.
+- **The card after a 3D picture sits lower**, out of the middle of your view, with a "Don't ask again" button. Settings brings it back.
+- **A bug button at the top of the menu.** It sends a short report, with a few words if you like and a picture of the moment that you can take out.
+- **The menu correction buttons fold.** A small handle beside them folds them away and brings them back, in VR and on the desktop. Your choice is kept.

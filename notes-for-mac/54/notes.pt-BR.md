@@ -1,0 +1,16 @@
+- **Otimizado é fluido e nítido.** Os menus acompanham com a mesma frequência do Normal e são desenhados no mesmo tamanho. A economia vem do que não se move: um fundo liso, sem desfoque, sem sombras, sem decoração animada.
+- **Seu vídeo de fundo continua sendo o seu.** Enquanto você joga, ou quando a janela está em repouso, ele mantém a última imagem do seu vídeo em vez de mostrar outro fundo.
+- **Uma velocidade para o seu vídeo de fundo**, de 0,25x a 2x, ao lado da sua imagem em Configurações > Aparência. Ela muda durante a reprodução.
+- **Melhor visual também reproduz o seu próprio fundo atrás dos menus**, vídeo incluído.
+- **O cartão da sua imagem mostra a sua imagem**, não mais um quadro preto.
+- **Manter atualizado, para seus projetos do Unity.** Uma chave para todos e uma por projeto: as atualizações de pacotes são instaladas sozinhas enquanto o projeto está fechado no Unity, e o N4N0 diz o que fez. Novas versões principais e o SDK do VRChat ficam por sua conta. Se uma atualização falhar, tudo volta ao que era.
+- **Quando uma atualização automática de pacote falha, o N4N0 diz por que em palavras simples**: sem conexão, um site que não responde, um arquivo em uso, falta de espaço. Ele também diz quando tenta de novo.
+- **Com um vídeo de fundo, a janela usa muito menos memória em repouso.**
+- **Todos os microfones na hora.** A página de microfones já abre com a lista completa, e cada barra de nível se move sozinha: um dispositivo lento não segura mais os outros.
+- **O N4N0 ouve o microfone que o VRChat usa**, e a página diz qual é. Se ele ficar mudo e outro ouvir você, esse outro é oferecido com um toque.
+- **O botão de falar diz o que está fazendo**: preparando, ouvindo com um nível que acompanha sua voz, sem ouvir nada, pensando ou desligado. Depois de dois segundos de silêncio, ele diz o nome do microfone e oferece escolher outro.
+- **O N4N0 só sugere o que funciona agora.** O que precisa do VRChat, de música, da sua câmera ou do N4N0 no seu avatar aparece quando isso estiver lá.
+- **O teclado não cobre mais a conversa.** As últimas palavras ficam à vista acima dele.
+- **O cartão que vem depois de uma foto 3D aparece mais embaixo**, fora do meio da sua visão, com um botão "Não perguntar de novo". As configurações o trazem de volta.
+- **Um botão de bug no topo do menu.** Ele envia um relatório curto, com algumas palavras se você quiser e uma imagem do momento que você pode tirar.
+- **Os botões de correção do menu podem ser recolhidos.** Uma pequena alça ao lado deles os guarda e os traz de volta, em VR e no desktop. Sua escolha é lembrada.

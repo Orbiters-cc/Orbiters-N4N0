@@ -1,0 +1,16 @@
+- **Zoptymalizowany jest płynny i ostry.** Menu odświeża się tak często jak w trybie Normalnym i jest rysowane w tym samym rozmiarze. Oszczędza na tym, co się nie rusza: jednolite tło, bez rozmycia, cieni i ruchomych ozdób.
+- **Twoje tło wideo pozostaje twoje.** Gdy grasz albo gdy okno odpoczywa, zostaje ostatni obraz twojego wideo zamiast innego tła.
+- **Prędkość tła wideo**, od 0,25x do 2x, obok twojego obrazu w Ustawienia > Wygląd. Zmienia się w trakcie odtwarzania.
+- **Najładniejszy odtwarza twoje tło także za menu**, również wideo.
+- **Karta twojego obrazu pokazuje twój obraz**, a nie czarne pole.
+- **Aktualizowanie projektów Unity.** Jeden przełącznik dla wszystkich i jeden dla każdego projektu: aktualizacje pakietów instalują się same, gdy projekt jest zamknięty w Unity, a N4N0 mówi, co zrobił. Nowe wersje główne i SDK VRChat zostają dla ciebie. Jeśli aktualizacja się nie uda, wszystko wraca na miejsce.
+- **Gdy automatyczna aktualizacja pakietu się nie uda, N4N0 mówi prostymi słowami dlaczego**: brak połączenia, strona nie odpowiada, plik jest używany, za mało miejsca. Mówi też, kiedy spróbuje ponownie.
+- **Z tłem wideo okno w spoczynku zajmuje znacznie mniej pamięci.**
+- **Wszystkie mikrofony od razu.** Strona mikrofonów ma całą listę, gdy tylko się otworzy, a każdy pasek poziomu rusza się sam: wolne urządzenie nie wstrzymuje już pozostałych.
+- **N4N0 słucha mikrofonu, którego używa VRChat**, a strona mówi, który to. Gdy ten milczy, a słyszy cię inny, możesz przejść na niego jednym naciśnięciem.
+- **Przycisk rozmowy mówi, co robi**: przygotowuje się, słucha z poziomem, który podąża za twoim głosem, nic nie słyszy, myśli albo jest wyłączony. Po dwóch sekundach ciszy podaje nazwę mikrofonu i proponuje wybór innego.
+- **N4N0 podpowiada tylko to, co teraz działa.** To, co wymaga VRChata, muzyki, kamery albo N4N0 na awatarze, pojawia się, gdy jest dostępne.
+- **Klawiatura nie zasłania już rozmowy.** Ostatnie słowa pozostają widoczne nad nią.
+- **Karta po zrobieniu zdjęcia 3D jest niżej**, poza środkiem widoku, z przyciskiem „Nie pytaj ponownie”. Można ją przywrócić w ustawieniach.
+- **Przycisk błędu u góry menu.** Wysyła krótkie zgłoszenie, z kilkoma słowami, jeśli chcesz, i obrazem chwili, który możesz usunąć.
+- **Przyciski do poprawiania menu można zwinąć.** Mały uchwyt obok nich chowa je i przywraca, w VR i na pulpicie. Wybór jest zapamiętywany.

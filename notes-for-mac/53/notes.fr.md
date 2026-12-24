@@ -1,0 +1,4 @@
+- **Le menu de N4N0 ne s'ouvre plus tout seul en VR.** Toucher deux fois le repose-pouce gauche l'ouvrait, ce qui arrive en prenant ou en posant une manette. Plus aucun bouton de manette ne l'ouvre par défaut : la montre à ton poignet le fait, et tu peux choisir un bouton dans les commandes SteamVR d'Orbiters. Les commandes SteamVR qui avaient encore l'ancien geste le perdent une fois ; ce que tu as choisi reste.
+- **« Le menu devrait être fermé » ferme aussi le menu propre à N4N0**, avec la page qui y était ouverte.
+- **Les tuiles de N4N0 partent quand le menu principal de VRChat s'ouvre sur Avatars.** L'appui qui ferme ce menu ne les fait plus revenir au-dessus du vide.
+- **Les photos de profil restent en place dans Social** pendant que tu pointes la liste.

@@ -1,0 +1,16 @@
+- **Optimisé est fluide et net.** Les menus tournent aussi souvent qu’avec Normal et sont dessinés à la même taille. Ce qu’il économise vient de ce qui ne bouge pas : un fond uni, sans flou, sans ombres, sans décor animé.
+- **Ton fond vidéo reste le tien.** Pendant que tu joues, ou quand la fenêtre est au repos, il garde la dernière image de ta vidéo au lieu de montrer un autre fond.
+- **Une vitesse pour ton fond vidéo**, de 0,25x à 2x, à côté de ton image dans Réglages > Apparence. Elle change pendant la lecture.
+- **Plus beau joue aussi ton propre fond derrière les menus**, vidéo comprise.
+- **La carte de ton image montre ton image**, plus une case noire.
+- **Garder à jour, pour tes projets Unity.** Un interrupteur pour tous, et un par projet : les mises à jour des paquets s’installent d’elles-mêmes quand le projet est fermé dans Unity, et N4N0 dit ce qu’il a fait. Les nouvelles versions majeures et le SDK VRChat te sont laissés. Si une mise à jour échoue, tout est remis en place.
+- **Quand une mise à jour automatique de paquet échoue, N4N0 dit pourquoi en mots simples** : pas de connexion, un site qui ne répond pas, un fichier utilisé, pas assez d’espace. Il dit aussi quand il réessaie.
+- **Avec un fond vidéo, la fenêtre prend bien moins de mémoire au repos.**
+- **Tous les micros tout de suite.** La page des micros a toute la liste dès qu'elle s'ouvre, et chaque barre de niveau bouge de son côté : un appareil lent ne retient plus les autres.
+- **N4N0 écoute le micro que VRChat utilise**, et la page dit lequel c'est. S'il reste muet et qu'un autre t'entend, celui-ci est proposé en un appui.
+- **Le bouton pour parler dit ce qu'il fait** : il se prépare, il écoute avec un niveau qui suit ta voix, il n'entend rien, il réfléchit, ou il est éteint. Après deux secondes de silence, il nomme le micro et propose d'en choisir un autre.
+- **N4N0 ne suggère que ce qui marche maintenant.** Ce qui demande VRChat, de la musique, ta caméra ou N4N0 sur ton avatar apparaît quand c'est là.
+- **Le clavier ne couvre plus la conversation.** Les derniers mots restent visibles au-dessus.
+- **La carte qui suit une photo 3D est placée plus bas**, hors du milieu de ta vue, avec un bouton « Ne plus demander ». Les réglages la font revenir.
+- **Un bouton de bug en haut du menu.** Il envoie un court rapport, avec quelques mots si tu veux et une image du moment que tu peux retirer.
+- **Les boutons de correction du menu se replient.** Une petite poignée à côté d'eux les range et les ramène, en VR comme sur le bureau. Ton choix est gardé.

@@ -1,0 +1,4 @@
+- **Menu N4N0 nie otwiera się już samo w VR.** Otwierało je dwukrotne dotknięcie lewej podpórki kciuka, a to zdarza się przy podnoszeniu lub odkładaniu kontrolera. Domyślnie nie otwiera go już żaden przycisk kontrolera: robi to zegarek na nadgarstku, a przycisk możesz wybrać w przypisaniach kontrolerów SteamVR dla Orbiters. Ustawienia SteamVR, w których został stary gest, tracą go jednorazowo; to, co wybierzesz samodzielnie, zostaje.
+- **„Menu powinno być wyłączone” zamyka też własne menu N4N0**, razem z otwartą w nim stroną.
+- **Kafelki N4N0 znikają, gdy główne menu VRChat otwiera się na awatarach.** Naciśnięcie, które zamyka to menu, nie przywraca ich już nad pustym miejscem.
+- **Zdjęcia profilowe w Social zostają na miejscu**, gdy wskazujesz listę.

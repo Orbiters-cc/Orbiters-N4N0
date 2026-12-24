@@ -1,0 +1,10 @@
+- **Las herramientas de la cámara se quedan junto al panel de VRChat durante una captura 3D**, mientras la cámara vuela alrededor.
+- **Sin N4N0 en tu avatar, las herramientas de la cámara se colocan según lo que muestra el visor.** Buscan el panel de VRChat en la imagen al abrirse la cámara y se alinean con él.
+- **Arrastrar.** Mantén el gatillo o el agarre sobre el botón y mueve la mano: todas las herramientas de la cámara la siguen y giran con ella. El sitio se guarda para ese avatar y esa mano.
+- **Haz el 3D de una captura desde la VR.** Al acabar una captura y en la Galería: ahora, o cuando salgas de la VR. Se indica lo que le cuesta a tu juego y cuánto lleva, y puedes detenerlo.
+- **El reproductor de la mano vuelve mucho antes a su sitio** cuando su imagen se ha desplazado, y va suavemente en vez de desaparecer y saltar. Un botón Reposicionar lo busca de nuevo al momento.
+- **Arrastra el volumen y la línea de tiempo** del reproductor de la mano, con el láser o con un dedo.
+- **Busca en YouTube dentro del propio reproductor.** El teclado y los resultados se abren en su marco mientras tu vídeo sigue al lado, en pequeño.
+- **Estira el reproductor con la otra mano.** Sujétalo por un lado, toma el otro y tira. Su anchura se guarda para la próxima vez.
+- **Las casillas de N4N0 se van al instante cuando abres el menú principal de VRChat desde su menú rápido en RV.** Con mandos Touch, tu pulsación en Worlds, Avatars o Social se reconoce al momento. La primera pulsación con cada mano aún puede tardar en torno a un segundo.
+- **La página de asignaciones de SteamVR ahora muestra las de N4N0 como las actuales**, para que veas y cambies lo que de verdad está en uso.

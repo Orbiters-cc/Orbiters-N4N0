@@ -1,0 +1,6 @@
+- **Choose the buttons that drag and turn your space.** Pick a preset or a button, or in VR just press the one you want. You are told when VRChat uses the same one.
+- **Turn your space with one hand.** Hold a button and turn your hand.
+- **Calibrate by shaking.** Take a tracker in the hand with a controller and shake both for a few seconds. The next tracker to take is named, and a shake that was not good enough is asked for again. The usual way is still there.
+- **A play space that jumps is put back**, and your trackers with it. A small card says so, with Undo and a quick calibration.
+- **Try N4N0's calibration while Space Calibrator runs.** Its correction is set aside meanwhile, and Undo brings it back.
+- **Disable Space Calibrator from VR settings**, and turn it on again just as it was.

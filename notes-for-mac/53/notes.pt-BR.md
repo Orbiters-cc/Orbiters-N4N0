@@ -1,0 +1,4 @@
+- **O menu do N4N0 não abre mais sozinho em VR.** Tocar duas vezes no apoio do polegar esquerdo o abria, e isso acontece ao pegar ou largar um controle. Nenhum botão do controle o abre mais por padrão: o relógio no seu pulso abre, e você pode escolher um botão nos controles do SteamVR para o Orbiters. Os controles do SteamVR que ainda tinham o gesto antigo o perdem uma vez; o que você escolheu fica.
+- **"O menu deveria estar fechado" também fecha o menu próprio do N4N0**, com a página que estava aberta nele.
+- **Os blocos do N4N0 somem quando o menu principal do VRChat abre em Avatares.** O botão que fecha esse menu não os traz mais de volta sobre o nada.
+- **As fotos de perfil do Social ficam no lugar** enquanto você aponta para a lista.

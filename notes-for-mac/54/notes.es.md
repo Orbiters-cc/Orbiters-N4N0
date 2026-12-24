@@ -1,0 +1,16 @@
+- **Optimizado es fluido y nítido.** Los menús giran tan a menudo como con Normal y se dibujan al mismo tamaño. Lo que ahorra viene de lo que no se mueve: un fondo liso, sin desenfoque, sin sombras, sin decoración animada.
+- **Tu fondo de vídeo sigue siendo el tuyo.** Mientras juegas, o cuando la ventana descansa, conserva la última imagen de tu vídeo en lugar de mostrar otro fondo.
+- **Una velocidad para tu fondo de vídeo**, de 0,25x a 2x, junto a tu imagen en Ajustes > Apariencia. Cambia mientras se reproduce.
+- **Mejor aspecto también reproduce tu propio fondo detrás de los menús**, vídeo incluido.
+- **La tarjeta de tu imagen muestra tu imagen**, ya no un cuadro negro.
+- **Mantener al día, para tus proyectos de Unity.** Un interruptor para todos y uno por proyecto: las actualizaciones de paquetes se instalan solas mientras el proyecto está cerrado en Unity, y N4N0 dice lo que hizo. Las nuevas versiones mayores y el SDK de VRChat los decides tú. Si una actualización falla, todo vuelve a su sitio.
+- **Cuando falla una actualización automática de paquetes, N4N0 dice por qué con palabras sencillas**: sin conexión, un sitio que no responde, un archivo en uso, falta de espacio. También dice cuándo lo vuelve a intentar.
+- **Con un fondo de vídeo, la ventana ocupa mucha menos memoria en reposo.**
+- **Todos los micrófonos al instante.** La página de micrófonos tiene la lista completa en cuanto se abre, y cada barra de nivel se mueve por su cuenta: un dispositivo lento ya no retiene a los demás.
+- **N4N0 escucha el micrófono que usa VRChat**, y la página dice cuál es. Si se queda en silencio y otro te oye, te ofrece ese con una pulsación.
+- **El botón para hablar dice lo que hace**: se prepara, escucha con un nivel que sigue tu voz, no oye nada, piensa o está apagado. Tras dos segundos de silencio nombra el micrófono y ofrece elegir otro.
+- **N4N0 solo sugiere lo que funciona ahora.** Lo que necesita VRChat, música, tu cámara o N4N0 en tu avatar aparece cuando eso está.
+- **El teclado ya no tapa la conversación.** Las últimas palabras quedan a la vista por encima.
+- **La tarjeta que sigue a una foto 3D aparece más abajo**, fuera del centro de tu vista, con un botón «No volver a preguntar». Los ajustes la recuperan.
+- **Un botón de error en la parte superior del menú.** Envía un informe breve, con unas palabras si quieres y una imagen del momento que puedes quitar.
+- **Los botones para corregir el menú se pliegan.** Un pequeño tirador junto a ellos los guarda y los devuelve, en RV y en el escritorio. Tu elección se recuerda.

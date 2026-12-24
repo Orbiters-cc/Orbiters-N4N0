@@ -1,0 +1,6 @@
+- **Choisis les boutons qui déplacent et tournent ton espace.** Prends un préréglage ou un bouton, ou en VR appuie simplement sur celui que tu veux. Tu es prévenu quand VRChat utilise le même.
+- **Tourne ton espace d'une seule main.** Maintiens un bouton et tourne la main.
+- **Calibre en secouant.** Prends un tracker dans la même main qu'une manette et secoue les deux quelques secondes. Le tracker suivant t'est indiqué, et une secousse insuffisante est redemandée. La méthode habituelle est toujours là.
+- **Un espace de jeu qui saute est remis en place**, et tes trackers avec lui. Une petite carte le dit, avec Annuler et une calibration rapide.
+- **Essaie la calibration de N4N0 pendant que Space Calibrator tourne.** Sa correction est mise de côté pendant ce temps, et Annuler la ramène.
+- **Désactive Space Calibrator depuis les réglages VR**, et réactive-le exactement comme il était.

@@ -1,0 +1,4 @@
+- **El menú de N4N0 ya no se abre solo en RV.** Tocar dos veces el reposapulgares izquierdo lo abría, y eso ocurre al coger o dejar un mando. Ya ningún botón del mando lo abre por defecto: lo abre el reloj de tu muñeca, y puedes elegir un botón en los controles de SteamVR para Orbiters. Los controles de SteamVR que aún tenían el gesto antiguo lo pierden una vez; lo que hayas elegido tú se queda.
+- **«El menú debería estar cerrado» también cierra el menú propio de N4N0**, con la página que tuviera abierta.
+- **Las casillas de N4N0 se van cuando el menú principal de VRChat se abre en Avatares.** La pulsación que cierra ese menú ya no las hace volver sin nada debajo.
+- **Las fotos de perfil de Social se quedan en su sitio** mientras apuntas a la lista.

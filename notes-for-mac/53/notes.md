@@ -1,0 +1,4 @@
+- **N4N0's menu no longer opens unasked in VR.** Touching the left thumb rest twice opened it, which happens when a controller is picked up or put down. No controller button opens it by itself any more: the watch on your wrist does, and you can choose a button in SteamVR's controller bindings for Orbiters. SteamVR bindings that still had the old default lose it once; what you chose yourself stays.
+- **"Menu should be off" also closes N4N0's own menu**, with the page that was open in it.
+- **N4N0's tiles leave when VRChat's Main Menu opens on Avatars.** The press that closes the Main Menu no longer brings them back over nothing.
+- **Profile pictures in Social stay in place** while you point at the list.

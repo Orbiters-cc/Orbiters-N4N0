@@ -10,7 +10,7 @@
   "Allow Input Monitoring": "입력 모니터링 허용",
   "Orbiters around VRChat's menus.": "VRChat 메뉴 주위의 Orbiters.",
   "Orbiters beside VRChat's Quick Menu and its wheel": "VRChat 퀵 메뉴와 휠 옆의 Orbiters",
-  "The color of Orbiters' panels beside VRChat's menus. Their own is picked there, on the panels' settings.": "VRChat 메뉴 옆 Orbiters 패널의 색. 패널 자체의 색은 패널 설정에서 골라요.",
+  "The color of Orbiters' panels beside VRChat's menus. Their own is picked there, on the panels' settings.": "VRChat 메뉴 옆 Orbiters 패널의 색. 패널 자체의 색은 패널 설정에서 선택해요.",
   "Keep a picture when a menu is not found": "메뉴를 못 찾으면 화면 보관",
   "To find out why Orbiters' parts do not come around VRChat's menus. After Esc or R with no menu found, VRChat's picture at that moment stays on this Mac, in the folder of Orbiters' logs, the newest 12 of them. Nothing is sent. Off by default.": "Orbiters의 요소가 VRChat 메뉴 주위에 나타나지 않는 이유를 알아보기 위해. Esc나 R을 누른 뒤 메뉴를 찾지 못하면, 그 순간의 VRChat 화면이 이 Mac의 Orbiters 로그 폴더에 남아요(최신 12장). 아무것도 전송하지 않아요. 기본은 꺼짐.",
   "diagnostic log wheel ring missing picture frame": "진단 로그 휠 링 없음 화면 프레임",

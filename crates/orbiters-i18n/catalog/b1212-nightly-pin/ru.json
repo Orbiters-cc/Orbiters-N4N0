@@ -1,0 +1,8 @@
+{
+  "Get every nightly": "Получать каждую ночную сборку",
+  "Pre-release testing: each nightly as soon as it is published, also those not yet offered to everyone.": "Проверка до выхода: каждая ночная сборка сразу после публикации, даже ещё не предложенная всем.",
+  "On: each nightly as soon as it is published, also those not yet offered to everyone.": "Вкл.: каждая ночная сборка сразу после публикации, даже ещё не предложенная всем.",
+  "nightly pre-release testing newest updates": "ночная сборка nightly предварительная проверка новейшие обновления",
+  "Shown in installed builds that update themselves": "Видно в установленных сборках, которые обновляются сами",
+  "Shown on the Nightly update channel": "Видно в канале обновлений Nightly"
+}

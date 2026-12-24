@@ -1,0 +1,17 @@
+{
+  "friends section\u0004Favourites": "Избранное",
+  "favourite group\u0004Other": "Другие",
+  "Copy the world's name": "Копировать имя мира",
+  "Invite sent: look at your VRChat notifications": "Приглашение отправлено: посмотри уведомления VRChat",
+  "Only an instance of your Previous instances can be invited to from here.": "Отсюда можно получить приглашение только в один из прежних инстансов.",
+  "This instance has closed, or VRChat does not show it to your account.": "Этот инстанс закрылся, или VRChat не показывает его твоему аккаунту.",
+  "VRChat does not let your account into this instance (invite only, or for its owner's friends).": "VRChat не пускает твой аккаунт в этот инстанс (только по приглашению или для друзей владельца).",
+  "Connect VRChat": "Подключить VRChat",
+  "Opens Orbiters on the computer at Settings, VRChat account: your invites then come from your own account.": "Открывает Orbiters на компьютере, «Настройки», «Аккаунт VRChat»: тогда приглашения придут от твоего аккаунта.",
+  "An invite to the instance you were last in here.": "Приглашение в последний инстанс, где ты здесь бываешь.",
+  "Your VRChat account invites you back: look at your VRChat notifications": "Твой аккаунт VRChat зовёт тебя обратно: посмотри уведомления VRChat",
+  "Connect your VRChat account here and the invite comes from it. Orbiters' account could not invite you: {reason}": "Подключи здесь свой аккаунт VRChat, и приглашение придёт от него. Аккаунт Orbiters не смог тебя пригласить: {reason}",
+  "Invite me needs your VRChat account": "Для «Позови меня» нужен твой аккаунт VRChat",
+  "This instance has closed: VRChat cannot invite you there.": "Этот инстанс закрылся: VRChat не может туда пригласить.",
+  "This instance is full right now: try later or pick another.": "Этот инстанс сейчас полон: попробуй позже или выбери другой."
+}

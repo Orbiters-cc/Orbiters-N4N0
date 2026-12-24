@@ -1,0 +1,13 @@
+{
+  "Take your pose and hold it until the camera stops.": "Прими позу и держи её, пока камера не остановится.",
+  "Hold your pose: the camera is flying around you.": "Держи позу: камера облетает тебя.",
+  "3D picture saved, but you moved {cm} cm": "3D-фото сохранено, но ты двигаешься: {cm} см",
+  "3D picture saved, but you moved": "3D-фото сохранено, но в кадре было движение",
+  "You may look blurred in it. To take it again, press 3D of people again.": "На нём ты можешь выйти нерезко. Чтобы переснять, снова нажми 3D людей.",
+  "timer\u0004Off": "Выкл.",
+  "Hold still": "Не двигайся",
+  "3D pictures start at once": "3D-фото начинаются сразу",
+  "3D pictures start after {seconds} s": "3D-фото начинаются через {seconds} с",
+  "Press for no timer.": "Нажми, чтобы убрать таймер.",
+  "Press for {seconds} s: time to take a pose before the camera flies.": "Нажми для {seconds} с: успеешь принять позу до полёта камеры."
+}

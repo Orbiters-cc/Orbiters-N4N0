@@ -100,7 +100,7 @@
   "{url}: not the file the release names (its SHA-256 differs)": "{url}: 릴리스가 지정한 파일이 아니에요(SHA-256이 달라요)",
   "{url}: the download stopped at {have} of {size} bytes": "{url}: {size}바이트 중 {have}바이트에서 다운로드가 멈췄어요",
   "{url}: the download stopped at {have} of {size} bytes (the next try goes on from there)": "{url}: {size}바이트 중 {have}바이트에서 다운로드가 멈췄어요(다음 시도는 거기서 이어가요)",
-  "These files are already in {folder} and are not Orbiters - N4N0's: {files}. Nothing was changed: choose another folder.": "{folder}에 이미 있는 다음 파일은 Orbiters - N4N0의 것이 아니에요: {files}. 아무것도 바꾸지 않았어요. 다른 폴더를 고르세요.",
+  "These files are already in {folder} and are not Orbiters - N4N0's: {files}. Nothing was changed: choose another folder.": "{folder}에 이미 있는 다음 파일은 Orbiters - N4N0의 것이 아니에요: {files}. 아무것도 바꾸지 않았어요. 다른 폴더를 선택하세요.",
   "These files of {folder} are reached through a link to another folder: {files}. Nothing was changed.": "{folder}의 다음 파일은 다른 폴더로의 링크를 통해 접근돼요: {files}. 아무것도 바꾸지 않았어요.",
   "{path} is reached through a link to another folder": "{path}은(는) 다른 폴더로의 링크를 통해 접근돼요",
   "The previous version could not be fully put back: {files}. Its files are kept in {folder}.": "이전 버전을 완전히 되돌릴 수 없었어요: {files}. 파일은 {folder}에 보관돼 있어요.",

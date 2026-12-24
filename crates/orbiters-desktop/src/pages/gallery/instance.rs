@@ -20,7 +20,7 @@ pub(in crate::pages) fn merge_instance_roster(
             None => out.push((id, name)),
         }
     }
-    out.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+    out.sort_by(|a, b| orbiters_i18n::sort_key(&a.1).cmp(&orbiters_i18n::sort_key(&b.1)).then_with(|| a.1.cmp(&b.1)));
     out
 }
 

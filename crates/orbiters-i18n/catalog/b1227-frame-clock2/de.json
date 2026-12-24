@@ -1,0 +1,5 @@
+{
+  "Follow VRChat's frame timing": "VRChats Bildtakt folgen",
+  "Camera tools follow VRChat's own frame timing: while you hold VRChat's camera, they are drawn where your hand was in the frame VRChat shows. This can help when VRChat runs at a lower frame rate than your headset. Off by default.": "Die Kamerawerkzeuge folgen VRChats eigenem Bildtakt: Solange du VRChats Kamera hältst, werden sie dort gezeichnet, wo deine Hand in dem Bild war, das VRChat zeigt. Das hilft, wenn VRChat weniger Bilder schafft als dein Headset. Standardmäßig aus.",
+  "frame timing frame rate fps camera tools hand follow lag behind slow": "bildtakt bildrate fps kamera werkzeuge hand folgen verzögerung hinterher langsam"
+}

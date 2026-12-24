@@ -1,0 +1,16 @@
+{
+  "Getting your sign-in from {device}…": "Fetching your sign-in from {device}…",
+  "Answer in N4N0, Settings, My devices: Always, This time or No.": "Answer in N4N0, Settings, My devices: Always, This time, or Nope.",
+  "No": "Nope",
+  "Another of your devices has a similar name: check this code on the device that asks.": "Another of your devices has a similar name: check this code on the asking device.",
+  "It has no VRChat session and asks for this device's, so you need not sign in there. It goes to that device alone, directly and encrypted for it. A sign-in given cannot be taken back, except by Sign out everywhere. Always: for this device and this VRChat account, it no longer asks.": "It has no VRChat session and is asking for this device's so you don't need to sign in there. It goes to that device alone, directly and encrypted for it. A shared sign-in can only be revoked with Sign out everywhere. Always: for this device and this VRChat account, it won't ask again.",
+  "N4N0 could not keep that change: no device gets your VRChat sign-in until it can.": "N4N0 could not save that change: no device gets your VRChat sign-in until it can.",
+  "N4N0 could not keep this answer, so nothing was given: the device asks again.": "N4N0 could not save this answer, so nothing was shared: the device will ask again.",
+  "{name} asks you for an invite": "{name} asks for an invite",
+  "{name} booped you": "{name} booped you!",
+  "N4N0 can't read or keep what your devices may use of your VRChat sign-in, so nothing is given or taken. It tries again by itself; Reset starts it again.": "N4N0 can't read or save what your devices may use of your VRChat sign-in, so nothing is shared or changed. It retries automatically; Reset starts new.",
+  "That question was no longer the one shown: nothing was answered.": "That prompt was no longer the one shown: nothing was answered.",
+  "This VRChat sign-in changed since that was shown: nothing was done. Look again and choose.": "This VRChat sign-in changed since that was shown: nothing was done. Review it again and choose.",
+  "Not signed out: N4N0 could not keep that this device stops using your other devices' VRChat sign-in. Try again, or turn off Use my devices together in Settings, My devices, then sign out.": "Not signed out: N4N0 could not save that this device stops using your other devices' VRChat sign-in. Try again, or turn off Use my devices together in Settings, My devices, then sign out.",
+  "It has no VRChat session and asks for this device's, which is VRCX's sign-in. It goes to that device alone, directly and encrypted for it. A sign-in given cannot be taken back from here: only signing out in VRCX ends it. Always: for this device and this VRChat account, it no longer asks.": "It has no VRChat session and is asking for this device's, which comes from VRCX. It goes to that device alone, directly and encrypted for it. A shared sign-in cannot be revoked from here: only signing out in VRCX ends it. Always: for this device and this VRChat account, it won't ask again."
+}

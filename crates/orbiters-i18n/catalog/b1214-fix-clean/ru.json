@@ -1,0 +1,10 @@
+{
+  "{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.": "Освобождено {size}; удалено лишь частично: {count}, файл был занят. Очисти снова, чтобы закончить.",
+  "{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).": "Освобождено {size}; удалено частично: {count} (файл был занят), оставлено как есть: {left} ({why}).",
+  "Quick clean is freeing its recording": "Быстрая очистка освобождает эту запись",
+  "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "Папка фото VRChat изменилась после показа: ничего не перенесено. Посмотри ещё раз, затем перенеси.",
+  "Move {count} picture": "Переместить {count} фото",
+  "Move {count} pictures": "Переместить {count} фото",
+  "a file of theirs was in use or protected; clean again once it is free": "один из файлов был занят или защищён; очисти снова, когда он освободится",
+  "some changed since they were measured; in the others a file was in use or protected": "одни изменились после измерения, у других файл был занят или защищён"
+}

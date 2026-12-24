@@ -1,0 +1,7 @@
+{
+  "{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.": "{size} freed; {count} only partly removed because a file was in use. Clean again to finish them.",
+  "Quick clean is freeing its recording": "Quick groom is freeing its recording",
+  "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "VRChat's picture folder changed since it was shown: nothing was moved. Check it again, then move.",
+  "Move {count} picture": "Move {count} snap",
+  "Move {count} pictures": "Move {count} snaps"
+}

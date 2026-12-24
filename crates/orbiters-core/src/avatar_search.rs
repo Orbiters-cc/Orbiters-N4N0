@@ -364,7 +364,7 @@ impl Filters {
     pub fn sort(&self, list: &mut [PublicAvatar]) {
         match self.sort {
             Sort::Listed => {}
-            Sort::Name => list.sort_by_cached_key(|a| a.name.to_lowercase()),
+            Sort::Name => list.sort_by_cached_key(|a| orbiters_i18n::sort_key(&a.name)),
             Sort::Updated => list.sort_by_key(|a| std::cmp::Reverse(days(&a.updated).unwrap_or(i64::MIN))),
             Sort::Created => list.sort_by_key(|a| std::cmp::Reverse(days(&a.created).unwrap_or(i64::MIN))),
         }

@@ -1,0 +1,17 @@
+{
+  "Updates all ready packages in this project": "Updates every ready package in this project",
+  "Updating {name}…": "Polishing {name}…",
+  "Saves a new trimmed video and keeps the original. Streams are copied directly for fast, lossless saving.": "Stashes a new trimmed video and keeps the original safe. Streams copy straight over for fast, lossless saving.",
+  "New message": "New note",
+  "Sent a picture": "Sent a snap",
+  "Booped you": "Booped you!",
+  "Sent you an invite": "Tossed you an invite",
+  "Requested an invite": "Asked for an invite",
+  "Requested an invite: {message}": "Asked for an invite: {message}",
+  "Invited you to {world}": "Waved you over to {world} ^w^",
+  "Friend alert": "Fren alert",
+  "Invite request sent": "Invite knock sent!",
+  "Sent to {name}": "Zipped to {name}",
+  "Wants to play with you": "Wants to hang out!",
+  "Wants to play · {place}": "Wants to hang out · {place}"
+}

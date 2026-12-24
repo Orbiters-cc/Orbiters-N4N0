@@ -421,7 +421,7 @@ fn merge_friends(direct: Vec<User>, local: Vec<User>) -> Vec<User> {
             }
         }
     }
-    users.sort_by_cached_key(|u| u.display_name.to_lowercase());
+    users.sort_by_cached_key(|u| orbiters_i18n::sort_key(&u.display_name));
     users
 }
 

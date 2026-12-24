@@ -1,0 +1,12 @@
+{
+  "A QR code is cut off on the left": "Ein QR-Code ist links abgeschnitten",
+  "A QR code is cut off on the right": "Ein QR-Code ist rechts abgeschnitten",
+  "A QR code is cut off at the top": "Ein QR-Code ist oben abgeschnitten",
+  "A QR code is cut off at the bottom": "Ein QR-Code ist unten abgeschnitten",
+  "A QR code is larger than the picture": "Ein QR-Code ist größer als das Bild",
+  "Move the camera a little to the left until all of the code shows.": "Beweg die Kamera etwas nach links, bis der ganze Code zu sehen ist.",
+  "Move the camera a little to the right until all of the code shows.": "Beweg die Kamera etwas nach rechts, bis der ganze Code zu sehen ist.",
+  "Move the camera a little up until all of the code shows.": "Beweg die Kamera etwas nach oben, bis der ganze Code zu sehen ist.",
+  "Move the camera a little down until all of the code shows.": "Beweg die Kamera etwas nach unten, bis der ganze Code zu sehen ist.",
+  "Move the camera back until all of the code shows.": "Beweg die Kamera zurück, bis der ganze Code zu sehen ist."
+}

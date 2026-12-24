@@ -179,6 +179,12 @@ pub fn install(ctx: &egui::Context) {
             defs.font_data.insert(name.clone(), data.into());
             list.push(name);
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(data) = cyrillic(*w) {
+            let name = format!("cyrillic-{w}");
+            defs.font_data.insert(name.clone(), data.into());
+            list.push(name);
+        }
         list.push("phosphor".into());
         list.extend(fallback_text.iter().cloned());
         defs.families.insert(families()[i].clone(), list);
@@ -186,8 +192,9 @@ pub fn install(ctx: &egui::Context) {
 
     if let Some(face) = crate::faces::BUNDLED.iter().find(|b| b.id == "nunito") {
         defs.font_data.insert("nunito".into(), FontData::from_static(face.bytes()).into());
-        let mut list = vec!["nunito".to_string(), "phosphor".to_string()];
-        list.extend(fallback_text.iter().cloned());
+        // What Nunito lacks (Cyrillic) comes from the interface's fonts.
+        let mut list = vec!["nunito".to_string()];
+        list.extend(defs.families.get(&families()[2]).cloned().unwrap_or_default());
         defs.families.insert(nunito(), list);
     }
 
@@ -216,6 +223,39 @@ pub fn install(ctx: &egui::Context) {
     if !added {
         ctx.add_font_provider(Arc::new(SystemFallback { cjk: cjk() }));
     }
+}
+
+/// The system's font for the Cyrillic letters of the interface at `weight`: Orbiters Sans has none, and egui's own fallback, which has one light weight for
+/// everything, came before the system's fonts ([`SystemFallback`]): Russian headings and buttons were as thin as the text.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn cyrillic(weight: u16) -> Option<FontData> {
+    #[cfg(target_os = "macos")]
+    let mut data = {
+        let coords = VariationCoords::new([(b"wght", weight as f32)]);
+        FontData::from_blob(system_file("SFNS.ttf")?, 0).tweak(FontTweak { coords, ..Default::default() })
+    };
+    #[cfg(target_os = "linux")]
+    let mut data = {
+        let bold = weight >= 600;
+        let names = if bold { ["NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"] } else { ["NotoSans-Regular.ttf", "DejaVuSans.ttf"] };
+        FontData::from_blob(names.iter().find_map(|n| system_file(n))?, 0)
+    };
+    if !covers(&data, 'ж') {
+        return None;
+    }
+    // On the line the Latin beside it stands on: egui centres a fallback's own line on the text's.
+    if let (Some(own), Some(latin)) = (under_middle(data.bytes()), under_middle(SANS)) {
+        data.tweak.y_offset_factor = latin - own;
+    }
+    Some(data)
+}
+
+/// How far under the middle of its line a font's letters stand, of its size.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn under_middle(font: &[u8]) -> Option<f32> {
+    use skrifa::MetadataProvider as _;
+    let m = skrifa::FontRef::from_index(font, 0).ok()?.metrics(skrifa::instance::Size::new(1.0), skrifa::instance::LocationRef::default());
+    Some(0.5 * (m.ascent + m.descent - m.leading))
 }
 
 /// A font file, opened once for the life of the process and shared by every context: mapped rather than read (a CJK
@@ -833,7 +873,9 @@ mod tests {
     #[test]
     fn every_language_of_the_website_draws_in_every_family() {
         let _one_at_a_time = PREFERRING.lock().unwrap_or_else(|e| e.into_inner());
-        const SAMPLES: [(&str, &str); 8] = [
+        const SAMPLES: [(&str, &str); 10] = [
+            ("ru", "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ«»„“—№"),
+            ("de", "äöüßÄÖÜ„“‚‘–…"),
             ("pl", "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ„”"),
             ("ko", "가힣한글설정사진뷁저장？"),
             ("zh-Hans", "设置语言照片保存骨复“”、。，！？：（）"),
@@ -860,7 +902,7 @@ mod tests {
             out
         };
         let mut missing = Vec::new();
-        for family in [family(400.0), family(500.0), family(600.0), family(700.0), FontFamily::Monospace] {
+        for family in [family(400.0), family(500.0), family(600.0), family(700.0), FontFamily::Monospace, inter(), nunito()] {
             // What a character no font has draws as: the same place in the atlas as this one is the same box.
             let nothing = draw("\u{10FFFD}", &family)[0].1;
             let other = draw("\u{10FFFC}", &family)[0].1;
@@ -876,6 +918,27 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    /// Russian in bold is bold: from a font with the weights of the Latin beside it, not from egui's one light fallback (every letter was drawn, so
+    /// [`every_language_of_the_website_draws_in_every_family`] could not tell).
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn cyrillic_has_the_weights_of_the_latin_beside_it() {
+        let _one_at_a_time = PREFERRING.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let width = |weight: f32| {
+            let mut w = 0.0;
+            let mut full = ctx.run_ui(raw.clone(), |ui| {
+                w = ui.painter().layout_no_wrap("Настройки широкого меню".into(), egui::FontId::new(32.0, family(weight)), egui::Color32::WHITE).size().x;
+            });
+            full.textures_delta.clear();
+            w
+        };
+        let (regular, bold) = (width(400.0), width(700.0));
+        assert!(bold > regular * 1.02, "regular {regular}, bold {bold}");
     }
 
     /// Japanese has its fonts on every Windows this runs on, without the optional Japanese fonts: Yu Gothic comes first, and it ships with Windows 10 and 11.

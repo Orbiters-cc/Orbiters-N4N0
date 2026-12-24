@@ -279,7 +279,7 @@ impl Strings {
     /// The menu's texts in `language`, from the base files built in: Brazilian Portuguese is the `pt` file, whose own tag is `pt-BR`.
     pub fn builtin(language: orbiters_i18n::Language) -> &'static Strings {
         use orbiters_i18n::Language;
-        static BUILT: [OnceLock<Strings>; 7] = [const { OnceLock::new() }; 7];
+        static BUILT: [OnceLock<Strings>; 10] = [const { OnceLock::new() }; 10];
         let (slot, json) = match language {
             Language::En => return Strings::english(),
             Language::Ja => (0, include_str!("../../menu-strings/ja.json")),
@@ -289,6 +289,10 @@ impl Strings {
             Language::Ko => (4, include_str!("../../menu-strings/ko.json")),
             Language::Pl => (5, include_str!("../../menu-strings/pl.json")),
             Language::ZhHans => (6, include_str!("../../menu-strings/zh-Hans.json")),
+            Language::Ru => (7, include_str!("../../menu-strings/ru.json")),
+            Language::De => (8, include_str!("../../menu-strings/de.json")),
+            // What it leaves out is in English.
+            Language::EnFurry => (9, include_str!("../../menu-strings/en-x-furry.json")),
         };
         BUILT[slot].get_or_init(|| Strings::parse(json).map_or_else(|_| Strings::english().clone(), |p| p.strings))
     }
@@ -389,6 +393,26 @@ impl Strings {
     }
 }
 
+/// The name of the label of worlds `id` in the language now: the contract's, or the menu's own where the contract has not that language (`label.videoPlayer`
+/// for `video-player`). An id nobody knows is itself.
+pub fn world_label(id: &str) -> &str {
+    let Some(label) = orbiters_contracts::world_feedback::label(id) else { return id };
+    let language = orbiters_i18n::language();
+    if let Some(name) = label.text.get(language.tag()) {
+        return name;
+    }
+    let mut key = String::from("label.");
+    let mut up = false;
+    for c in id.chars() {
+        match c {
+            '-' => up = true,
+            c if std::mem::take(&mut up) => key.push(c.to_ascii_uppercase()),
+            c => key.push(c),
+        }
+    }
+    Text::by_key(&key).map_or_else(|| label.name("en"), |t| Strings::builtin(language).get(t))
+}
+
 /// A strings file read, with what was left out of it.
 #[derive(Clone, Debug)]
 pub struct Parsed {
@@ -428,15 +452,31 @@ mod tests {
         assert_eq!(Strings::builtin(Language::PtBr).get(Text::HomeFastWalk), "Andar r\u{e1}pido");
     }
 
+    #[test]
+    fn a_label_of_worlds_has_its_name_in_every_language() {
+        use orbiters_i18n::{in_language, Language};
+        for label in orbiters_contracts::world_feedback::labels() {
+            assert_eq!(in_language(Language::En, || world_label(&label.id)), label.name("en"));
+        }
+        for language in Language::TRANSLATED {
+            for id in ["video-player", "ai-world", "sleep"] {
+                assert_ne!(in_language(language, || world_label(id)), in_language(Language::En, || world_label(id)), "{language:?} {id}");
+            }
+        }
+        assert_eq!(world_label("nobody-knows"), "nobody-knows");
+    }
+
     use super::*;
 
     /// The base translations beside this crate, by file name.
-    const BASES: [(&str, &str); 5] = [
+    const BASES: [(&str, &str); 7] = [
         ("en", include_str!("../../menu-strings/en.json")),
         ("fr", include_str!("../../menu-strings/fr.json")),
         ("es", include_str!("../../menu-strings/es.json")),
         ("pt", include_str!("../../menu-strings/pt.json")),
         ("ja", include_str!("../../menu-strings/ja.json")),
+        ("ru", include_str!("../../menu-strings/ru.json")),
+        ("de", include_str!("../../menu-strings/de.json")),
     ];
 
     #[test]

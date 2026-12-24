@@ -923,7 +923,7 @@ mod tests {
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).replace("\r\n", "\n")
     }
 
-    const LANGUAGES: [&str; 8] = ["en", "fr", "es", "pt", "ja", "ko", "pl", "zh-Hans"];
+    const LANGUAGES: [&str; 11] = ["en", "fr", "es", "pt", "ja", "ko", "pl", "zh-Hans", "ru", "de", "en-x-furry"];
 
     /// MENU-6, to look at: the call page with Japanese, Chinese and Korean names, as the SteamVR menu drew them before
     /// (through the avatar screen's atlas) and draws them now (its fonts). `MENU6_OUT=<dir> cargo test ... -- --ignored`.

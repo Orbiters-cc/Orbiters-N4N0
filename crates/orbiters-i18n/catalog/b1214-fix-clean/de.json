@@ -1,0 +1,10 @@
+{
+  "{size} freed; {count} only partly removed: a file was in use. Clean again to finish them.": "{size} freigegeben; {count} nur teilweise entfernt: Eine Datei war in Benutzung. Räum noch einmal auf, um sie fertig zu machen.",
+  "{size} freed; {count} only partly removed (a file was in use), {left} left as they were ({why}).": "{size} freigegeben; {count} nur teilweise entfernt (eine Datei war in Benutzung), {left} unverändert gelassen ({why}).",
+  "Quick clean is freeing its recording": "Schnell aufräumen gibt diese Aufzeichnung gerade frei",
+  "VRChat's picture folder changed since it was shown: nothing was moved. Look at it again, then move.": "VRChats Fotoordner hat sich seit der Anzeige geändert: Nichts wurde verschoben. Sieh noch einmal hin, dann verschieb.",
+  "Move {count} picture": "{count} Foto verschieben",
+  "Move {count} pictures": "{count} Fotos verschieben",
+  "a file of theirs was in use or protected; clean again once it is free": "eine ihrer Dateien war benutzt oder geschützt; räum noch einmal auf, wenn sie frei ist",
+  "some changed since they were measured; in the others a file was in use or protected": "einige haben sich seit dem Messen geändert; bei den anderen war eine Datei benutzt oder geschützt"
+}

@@ -1,0 +1,17 @@
+{
+  "friends section\u0004Favourites": "Favoriten",
+  "favourite group\u0004Other": "Andere",
+  "Copy the world's name": "Namen der Welt kopieren",
+  "Invite sent: look at your VRChat notifications": "Einladung gesendet: Sieh in deine VRChat-Benachrichtigungen",
+  "Only an instance of your Previous instances can be invited to from here.": "Von hier gibt es Einladungen nur in eine deiner früheren Instanzen.",
+  "This instance has closed, or VRChat does not show it to your account.": "Diese Instanz hat geschlossen, oder VRChat zeigt sie deinem Konto nicht.",
+  "VRChat does not let your account into this instance (invite only, or for its owner's friends).": "VRChat lässt dein Konto nicht in diese Instanz (nur mit Einladung oder für Freunde des Besitzers).",
+  "Connect VRChat": "VRChat verbinden",
+  "Opens Orbiters on the computer at Settings, VRChat account: your invites then come from your own account.": "Öffnet Orbiters am Computer unter Einstellungen, VRChat-Konto: Deine Einladungen kommen dann von deinem eigenen Konto.",
+  "An invite to the instance you were last in here.": "Eine Einladung in die Instanz, in der du hier zuletzt warst.",
+  "Your VRChat account invites you back: look at your VRChat notifications": "Dein VRChat-Konto lädt dich zurück ein: Sieh in deine VRChat-Benachrichtigungen",
+  "Connect your VRChat account here and the invite comes from it. Orbiters' account could not invite you: {reason}": "Verbinde hier dein VRChat-Konto, und die Einladung kommt von ihm. Orbiters’ Konto konnte dich nicht einladen: {reason}",
+  "Invite me needs your VRChat account": "„Lad mich ein“ braucht dein VRChat-Konto",
+  "This instance has closed: VRChat cannot invite you there.": "Diese Instanz hat geschlossen: VRChat kann dich nicht dorthin einladen.",
+  "This instance is full right now: try later or pick another.": "Diese Instanz ist gerade voll: Versuch es später, oder wähle eine andere."
+}

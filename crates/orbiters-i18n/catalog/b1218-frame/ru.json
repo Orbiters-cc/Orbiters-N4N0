@@ -1,0 +1,9 @@
+{
+  "SteamVR controls are unavailable. Orbiters will retry automatically.": "Управление SteamVR недоступно. Orbiters попробует снова сам.",
+  "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "Не хватает кнопок для меню. Проверь привязки контроллеров для Orbiters в SteamVR.",
+  "No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.": "Ни одна кнопка не открывает его, пока ты не выберешь её в SteamVR: привязки контроллеров для Orbiters, «Открыть меню N4N0». Часы на запястье открывают его и без кнопки.",
+  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "Быстрый шаг на паузе: не удалось проверить игровое пространство. Проверь трекинг, затем выключи и включи быстрый шаг.",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen.": "Собственное меню N4N0, которое открывают часы на запястье или выбранная в SteamVR кнопка, парит перед тобой, даже если на аватаре есть экран N4N0.",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "Собственное меню N4N0, которое открывают часы на запястье или выбранная в SteamVR кнопка, видно на экране N4N0 твоего аватара, если он есть, а иначе парит перед тобой.",
+  "Opens the menu (or closes it) as the watch and N4N0 do.": "Открывает меню (или закрывает), как часы и N4N0."
+}

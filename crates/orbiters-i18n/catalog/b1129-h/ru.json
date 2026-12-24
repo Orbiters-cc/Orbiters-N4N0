@@ -1,0 +1,17 @@
+{
+  "{name} shared a 3D picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} делится с тобой 3D-фото мира {world}. Оно в «Фото и снимки», раздел «Со мной поделились».",
+  "{name} shared a picture of {world} with you. It's in Photos & captures, under Shared with me.": "{name} делится с тобой фото мира {world}. Оно в «Фото и снимки», раздел «Со мной поделились».",
+  "{name} shared a 3D picture with you. It's in Photos & captures, under Shared with me.": "{name} делится с тобой 3D-фото. Оно в «Фото и снимки», раздел «Со мной поделились».",
+  "{name} shared a picture with you. It's in Photos & captures, under Shared with me.": "{name} делится с тобой фото. Оно в «Фото и снимки», раздел «Со мной поделились».",
+  "{count} thing friends shared with you is waiting in Photos & captures, under Shared with me.": "От друзей ждёт {count} объект: «Фото и снимки», раздел «Со мной поделились».",
+  "{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "От друзей ждут {count} объектов: «Фото и снимки», раздел «Со мной поделились».",
+  "few\u0004{count} things friends shared with you are waiting in Photos & captures, under Shared with me.": "От друзей ждут {count} объекта: «Фото и снимки», раздел «Со мной поделились».",
+  "Shared with you and not opened yet": "С тобой поделились, ещё не открыто",
+  "No VRChat account is linked for private sharing. A link made while playing is for personal features only.": "Для личной отправки не привязан аккаунт VRChat. Привязка, сделанная в игре, — только для личных функций.",
+  "Sending: {names}. They will see it once it is uploaded.": "Отправляем: {names}. Увидят, когда всё загрузится.",
+  "Delivered, not opened yet: {names}": "Доставлено, ещё не открыто: {names}",
+  "Opened: {names}": "Открыто: {names}",
+  "This Orbiters account is linked to another VRChat account than {name}, the one signed in here. What friends share with {name} goes to the Orbiters account {name} is linked to.": "Этот аккаунт Orbiters привязан к другому аккаунту VRChat, не к {name}, чей вход выполнен здесь. То, чем друзья делятся с {name}, приходит в аккаунт Orbiters, к которому привязан {name}.",
+  "Sent, not delivered yet: {names}": "Отправлено, ещё не доставлено: {names}",
+  "They will see it in Photos & captures once their VRChat account is linked to their Orbiters account.": "Увидят в «Фото и снимки», когда привяжут аккаунт VRChat к аккаунту Orbiters."
+}

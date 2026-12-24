@@ -1,0 +1,20 @@
+{
+  "A loop of {length}, made in about {time}.": "A {length} loop, cooked up in about {time}.",
+  "A loop of {length}.": "A {length} loop.",
+  "Click the picture to focus there, or keep a view. The camera goes slowly from one stop to the next, then back to the first.": "Click the snap to focus there, or bookmark a view. The camera glides gently from one stop to the next and loops back.",
+  "Click to focus there · drag to look around · scroll to come closer · WASD to fly": "Click to focus · drag to look around · scroll to zoom · WASD to fly",
+  "Drag to change their order": "Drag to shuffle their order",
+  "Keep this view": "Bookmark view",
+  "Over the whole window": "Across the whole window",
+  "Play the loop": "Play loop",
+  "Reconstructed: this is its 3D view, and it can be shared": "Reconstructed: here's its 3D view, ready to share :3",
+  "Reconstructed: this is its new 3D view": "Reconstructed: here's its shiny new 3D view",
+  "Remove this stop": "Drop this stop",
+  "Share with people": "Share with frens",
+  "Stop the loop": "Stop loop",
+  "Stops": "Halts",
+  "The next view": "Next view",
+  "The view before": "Prev view",
+  "What is far away or poorly seen": "What's far away or barely glimpsed",
+  "Your own view": "Your angle"
+}

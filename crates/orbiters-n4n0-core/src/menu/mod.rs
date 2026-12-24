@@ -3270,7 +3270,7 @@ impl Menu {
                 if let Some(i) = crate::feedback::label_index(&id) {
                     self.popped = Some((Target::LabelChip(i), Instant::now()));
                 }
-                self.notice = Some(latin(|| tr!("{label} given, with your reason", label = label.name(orbiters_i18n::language().tag()))));
+                self.notice = Some(latin(|| tr!("{label} given, with your reason", label = strings::world_label(&label.id))));
                 vec![Effect::Feedback(FeedbackAsk::Label { world, label: id, on: true, text: Some(text) })]
             }
             Err(refusal) => {

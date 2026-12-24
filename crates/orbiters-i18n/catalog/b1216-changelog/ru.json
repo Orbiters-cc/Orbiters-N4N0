@@ -1,0 +1,10 @@
+{
+  "What's new in {version}": "Что нового в {version}",
+  "and {count} version before it": "и ещё {count} версия до неё",
+  "and {count} versions before it": "и ещё {count} версий до неё",
+  "few\u0004and {count} versions before it": "и ещё {count} версии до неё",
+  "Read all notes": "Все заметки",
+  "What's new": "Что нового",
+  "The changes in version {version}, and in the versions before it kept on this computer.": "Изменения в версии {version} и в прежних версиях, сохранённых на этом компьютере.",
+  "Read the notes": "Читать заметки"
+}

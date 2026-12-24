@@ -155,7 +155,7 @@ pub fn access_name(access: InstanceAccess) -> &'static str {
         InstanceAccess::FriendsPlus => tr("Friends+"),
         InstanceAccess::Friends => tr("Friends"),
         InstanceAccess::InvitePlus => tr("Invite+"),
-        InstanceAccess::Invite => tr("Invite"),
+        InstanceAccess::Invite => orbiters_i18n::tr_ctx("instance", "Invite"),
         InstanceAccess::GroupPublic => tr("Group Public"),
         InstanceAccess::GroupPlus => tr("Group+"),
         InstanceAccess::Group => tr("Group"),
@@ -169,7 +169,7 @@ fn new_kind_name(access: CreateAccess) -> &'static str {
         CreateAccess::FriendsPlus => tr("Friends+"),
         CreateAccess::Friends => tr("Friends"),
         CreateAccess::InvitePlus => tr("Invite+"),
-        CreateAccess::Invite => tr("Invite"),
+        CreateAccess::Invite => orbiters_i18n::tr_ctx("instance", "Invite"),
     }
 }
 

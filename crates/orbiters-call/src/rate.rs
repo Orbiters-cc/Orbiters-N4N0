@@ -16,6 +16,8 @@ const LOSSY: f64 = 0.04;
 const CLEAN: f64 = 0.02;
 /// How much longer than its best the way there and back may take.
 const SLOWER: Duration = Duration::from_millis(200);
+/// And how much for a look to count as calm: a line that begins to fill is not given more.
+const NEARLY: Duration = Duration::from_millis(80);
 /// Calm looks before it goes up a step: at a call's start (4 s), and once it came down (10 s).
 const CALM_FIRST: u32 = 2;
 const CALM: u32 = 5;
@@ -47,16 +49,19 @@ impl Rate {
     /// measured. What to send at now.
     pub fn look(&mut self, lost: f64, there_and_back: Option<Duration>) -> i32 {
         self.best = self.best.into_iter().chain(there_and_back).min();
-        // One slow answer is chance (a busy computer); a line that fills up gives another, and never the same twice.
-        let now = there_and_back.filter(|&t| self.best.is_some_and(|best| t > best + SLOWER));
+        let slower = |by| there_and_back.filter(|&t| self.best.is_some_and(|best| t > best + by));
+        let filling = slower(NEARLY).is_some();
+        // One slow answer is chance (a busy computer), unless it lately went up; a line that fills up gives another, and never the
+        // same twice.
+        let now = slower(SLOWER);
         let before = std::mem::replace(&mut self.slow, now);
-        let full = now.is_some() && before.is_some() && now != before;
+        let full = now.is_some() && (self.rose || before.is_some() && now != before);
         if lost >= LOSSY || full {
             // What waits in a full line goes soonest at the least.
             self.step = if full { STEPS.len() - 1 } else { (self.step + 1).min(STEPS.len() - 1) };
             self.calm = 0;
             self.patience = if std::mem::take(&mut self.rose) { (self.patience * 2).clamp(CALM_WRONG, MOST_CALM) } else { self.patience.max(CALM) };
-        } else if lost < CLEAN && now.is_none() {
+        } else if lost < CLEAN && !filling {
             self.calm += 1;
             if self.step > 0 && self.calm >= self.patience {
                 self.step -= 1;
@@ -118,14 +123,16 @@ mod tests {
     fn a_line_that_fills_up_takes_fewer_bits() {
         let slow = |ms| Some(Duration::from_millis(ms));
         let mut rate = Rate::default();
-        looks(&mut rate, 4, 0.0);
+        looks(&mut rate, 4 + 30, 0.0);
         assert_eq!(rate.look(0.0, slow(190)), 64_000, "a wireless network's own swing");
         assert_eq!((rate.look(0.0, slow(400)), rate.look(0.0, slow(400)), rate.look(0.0, NEAR)), (64_000, 64_000, 64_000), "one slow answer, seen twice");
         assert_eq!((rate.look(0.0, slow(400)), rate.look(0.0, slow(600))), (64_000, 32_000));
         assert_eq!(rate.look(0.0, None), 32_000, "not measured is not slow");
-        // Slow, it is not asked for more.
+        // Beginning to fill, it is not asked for more; and just after it was, one slow answer is enough.
         let mut rate = Rate::default();
-        assert_eq!((rate.look(0.0, NEAR), rate.look(0.0, slow(400))), (32_000, 32_000));
+        looks(&mut rate, 2, 0.0);
+        assert!((0..5).all(|_| rate.look(0.0, slow(190)) == 48_000));
+        assert_eq!(rate.look(0.0, slow(300)), 32_000);
         // Far away is not slow.
         let mut far = Rate::default();
         assert_eq!((0..4).map(|_| far.look(0.0, slow(350))).last(), Some(64_000));

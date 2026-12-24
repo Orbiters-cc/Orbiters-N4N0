@@ -1065,6 +1065,23 @@ mod lines {
         assert_eq!(last, list.bytes());
     }
     #[test]
+    fn b1_a_playing_helper_looks_for_a_copy_gently() {
+        let p = Pair::new(false);
+        *p.remote.copy.locked() = Some(p.dir.clone());
+        p.remote.search.store(64, Ordering::Relaxed);
+        let look = || {
+            let now = Instant::now();
+            assert!(matches!(p.a.service().call(p.right.id(), Ask::Has([7; 32])), Ok(Answer::Has(true))));
+            now.elapsed()
+        };
+        let free = look();
+        assert!(free < Duration::from_millis(500), "{free:?} without a game");
+        *p.remote.capacity.locked() = Capacity { playing: true, allowed_playing: true, ..Default::default() };
+        // 64 MiB at 64 MiB/s.
+        let playing = look();
+        assert!(playing >= Duration::from_millis(900), "{playing:?} during a game");
+    }
+    #[test]
     fn b3_what_a_removal_left_is_removed() {
         let p = Pair::new(false);
         let left = p.remote.root.join(format!(".discard-{}", uuid::Uuid::new_v4()));

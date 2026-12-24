@@ -117,6 +117,8 @@ pub struct Sandbox {
     /// While this folder is there, the disk is full.
     pub full: Arc<Mutex<Option<PathBuf>>>,
     pub copy: Arc<Mutex<Option<PathBuf>>>,
+    /// How many MiB the search for a copy reads.
+    pub search: Arc<AtomicU64>,
     pub current: Arc<AtomicBool>,
     pub here: AtomicU64,
     pub cancels: AtomicU64,
@@ -145,6 +147,7 @@ impl Sandbox {
             free: Arc::new(AtomicU64::new(u64::MAX)),
             full: Default::default(),
             copy: Default::default(),
+            search: Default::default(),
             current: Arc::new(AtomicBool::new(true)),
             here: Default::default(),
             cancels: Default::default(),
@@ -165,6 +168,7 @@ impl Sandbox {
     }
     pub fn host(self: &Arc<Self>, version: &str) -> Host {
         let copy = self.copy.clone();
+        let search = self.search.clone();
         let free = self.free.clone();
         let full = self.full.clone();
         let current = self.current.clone();
@@ -173,7 +177,7 @@ impl Sandbox {
             key: [6; 32],
             version: version.into(),
             queue: self.clone(),
-            copy: Arc::new(move |_, _| copy.locked().clone()),
+            copy: Arc::new(move |_, stop| (0..search.load(Ordering::Relaxed)).all(|_| !stop()).then(|| copy.locked().clone()).flatten()),
             wake: Arc::new(|| {}),
             current: Arc::new(move || current.load(Ordering::Acquire)),
             free: Arc::new(move |p| if full.locked().as_ref().is_some_and(|f| f.exists()) { Some(1 << 30) } else { orbiters_core::disk::free_space(p).map(|n| n.min(free.load(Ordering::Relaxed))) }),

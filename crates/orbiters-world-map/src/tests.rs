@@ -301,6 +301,17 @@ fn a_world_without_depth_opens_nothing() {
         map.add(&world.depth_frame(&p));
     }
     assert!(!map.blind());
+    // Nor for who stands right at the edge, or at a corner of it.
+    for (x, corner) in [(0.0, -60.0), (0.0, -0.3)] {
+        let mut world = World::edge();
+        world.solids.truncate(1);
+        world.solids[0].lo[0] = corner;
+        let mut map = Map::new([x, 1.6, -2.1]);
+        for k in 0..8 {
+            map.add(&world.depth_frame(&[x, 1.6, -2.1, 0.0, 45.0 * k as f32, 0.0]));
+        }
+        assert!(!map.blind(), "{corner}");
+    }
     assert_eq!(map.at([0.1, 3.0, -6.0]), Kind::Unknown);
     assert_eq!(map.at([-1.9, 2.4, 6.0]), Kind::Free);
 }

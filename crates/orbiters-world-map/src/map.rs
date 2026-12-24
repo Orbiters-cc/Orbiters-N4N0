@@ -268,10 +268,11 @@ impl Map {
     }
 
     /// Whether this world writes no depth for what it draws: much of it reads as nothing where no sky can be, whichever way one looks.
-    /// "Nothing there" is no sky anywhere then, and opens nothing. Past the edge of a place, on some sides only, depth says all the rest.
+    /// "Nothing there" is no sky anywhere then, and opens nothing. Past the edge of a place, on some sides only, depth says all the rest:
+    /// half of the ways for who stands right at it, three quarters at its corner.
     pub fn blind(&self) -> bool {
         let looked = self.low.iter().filter(|[looked, _]| *looked >= LEAST_LOW).count();
-        self.below * 20 >= self.read && 2 * (0..HEADINGS).filter(|h| self.empty(*h)).count() >= looked
+        self.below * 20 >= self.read && 4 * (0..HEADINGS).filter(|h| self.empty(*h)).count() > 3 * looked
     }
 
     /// Whether depth reads nothing under the horizon this way: the place ends there, or draws without depth. No sky there either.

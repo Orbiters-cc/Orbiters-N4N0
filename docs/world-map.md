@@ -11,7 +11,8 @@ the recording under way and the poses they were taken from.
   such a sign; the map can be told of it by something better (`Map::solid`, which then wins), and nothing tells it so today.
 - **"Nothing there"** is sky only over the horizon, and opens no space past the surfaces around it: a door or a window without depth is no way
   out. A way that reads nothing under the horizon either is past the edge of the place: nothing there opens anything, and the camera flies by all
-  the other ways. Where that is so for half of the ways looked at, and for one bin in twenty of all, the world writes no depth.
+  the other ways. Where that is so for more than three quarters of the ways looked at, and for one bin in twenty of all, the world writes
+  no depth.
 - **Where the player stands is free** and inside, whatever depth says. Only the free space joined to them is reachable, so the outside of a
   closed room is never a goal. A camera left on the other side of a wall goes in to the player once, first, and stays.
 

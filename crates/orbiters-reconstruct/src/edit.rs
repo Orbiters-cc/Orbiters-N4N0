@@ -403,20 +403,24 @@ pub fn read_for_view_in_pieces(ply: &Path, progress: crate::export::Progress) ->
     Ok((g, identity, found))
 }
 
-/// The splats every output is made from: the PLY at `ply` without what its edit hides or deletes, how many that left
-/// out, and the [`generation`] applied (what an upload records, and what its share checks again). An edit that cannot
+/// The splats every output is made from: the PLY at `ply` without what its edit hides or deletes and in the lights put
+/// into the capture (crate::lights), how many the edit left out, and the [`generation`] applied (what an upload records, and what its share checks again). An edit that cannot
 /// be applied stops it ([`Found::problem`]).
 pub fn read_edited(ply: &Path) -> anyhow::Result<(Gaussians, usize, String)> {
     let (mut g, _, found) = read_for_view(ply)?;
     if let Some(problem) = found.problem() {
         bail!("{problem}");
     }
-    let Found::Current(edit) = found else { return Ok((g, 0, UNEDITED.into())) };
-    let removed = apply(&mut g, &edit);
-    Ok((g, removed, edit.generation()))
+    let (removed, generation) = match found {
+        Found::Current(edit) => (apply(&mut g, &edit), edit.generation()),
+        _ => (0, UNEDITED.to_string()),
+    };
+    // The lights a person put into it, over what is left (crate::lights).
+    let lights = ply.parent().map(|result| crate::lights::apply(result, &mut g)).unwrap_or_default();
+    Ok((g, removed, generation + &lights))
 }
 
-/// The [`generation`] of a reconstruction with no splat edits.
+/// The [`generation`] of a reconstruction with no splat edits and no lights ([`crate::lights::Lights::tag`] follows either).
 pub const UNEDITED: &str = "unedited";
 
 /// What the outputs of the reconstruction in `result` leave out now, as one word ([`Edit::generation`]), from its edit
@@ -425,11 +429,12 @@ pub const UNEDITED: &str = "unedited";
 /// for [`read_edited`] to say.
 pub fn generation(result: &Path) -> anyhow::Result<String> {
     let path = result.join(rec::EDIT_FILE);
+    let lights = crate::lights::of_result(result).tag();
     match std::fs::read(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UNEDITED.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UNEDITED.to_string() + &lights),
         Err(e) => Err(e).with_context(|| tr!("Its splat edits could not be read ({path})", path = path.display())),
         Ok(bytes) => {
-            Ok(Edit::decode(&bytes).map_err(|e| anyhow::anyhow!("{}", tr!("Its splat edits could not be read ({error}): open its 3D view to discard them.", error = format!("{e:#}"))))?.generation())
+            Ok(Edit::decode(&bytes).map_err(|e| anyhow::anyhow!("{}", tr!("Its splat edits could not be read ({error}): open its 3D view to discard them.", error = format!("{e:#}"))))?.generation() + &lights)
         }
     }
 }

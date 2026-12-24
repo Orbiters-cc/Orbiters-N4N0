@@ -1,7 +1,8 @@
 //! Lining two tracking systems up, from the poses the driver reports to where the second system goes: the steps a person sees,
 //! and keeping it right afterwards with a tracker that stays on the headset. Arithmetic only: no SteamVR, no clock of its own.
 
-use crate::calibrate::{angle, done, exp, fit_late, held_together, length, pairs, quat_mul, rotate, space_at, turn, Fit, Pair, Rigid, Seen};
+use crate::calibrate::{alike, angle, done, exp, fit_late, held_together, length, pairs, quat_mul, rotate, space_at, turn, Fit, Pair, Rigid, Seen};
+use crate::shake::{self, Prior};
 use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,9 +59,41 @@ pub enum Step {
     /// Waiting for two devices, one of each system, that move as one.
     Looking,
     Measuring { done: f64, within: Option<f64>, advice: Advice },
+    /// The other way: each tracker shaken with a controller in the same hand.
+    Shaking(Shaking),
     Failed,
     /// `fresh`: measured in this session.
     Lined { within: f64, fresh: bool },
+}
+
+/// A line-up by shaking, so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shaking {
+    /// The tracker in the hand now.
+    pub held: Option<u32>,
+    /// How much of its shake is done.
+    pub done: f64,
+    /// It slides in the hand.
+    pub loose: bool,
+    /// The trackers shaken, one bit a device index.
+    pub taken: u64,
+    /// What they make together: places in the room are right within this.
+    pub within: Option<f64>,
+    /// What became of the last shake.
+    pub last: Option<Shaken>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shaken {
+    Good,
+    /// The line-up there was fits at least as well: it stays.
+    WasRight,
+    /// The two moved on each other.
+    Loose,
+    /// The tracking of one of them was lost on the way.
+    Lost,
+    /// Too little, or one way only.
+    Little,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,6 +133,34 @@ const ON_HEAD_M: f64 = 0.35;
 /// Without a line-up yet, a headset turned this much in three seconds shows whether a tracker goes with it.
 const TOLD_BY: f64 = 0.9;
 
+/// A shake is found and measured from this much of it on, in seconds.
+const SHAKE_FOUND: f64 = 1.3;
+const SHAKE_LEAST: f64 = 1.1;
+/// Shaken this long without a line-up, it is said why, and begun again.
+const SHAKE_MOST: f64 = 8.0;
+/// Places in the room are right within this once a tracker is taken.
+const SHAKE_ROOM: f64 = 0.014;
+/// How sure a line-up is that was just carried over a jump: radians, metres.
+const AFTER_JUMP: (f64, f64) = (0.07, 0.08);
+
+/// A line-up by shaking under way.
+struct Shakes {
+    /// One tracker is enough, and what was there before is nearly right.
+    quick: bool,
+    prior: Option<Rigid>,
+    found: Option<Found>,
+    since: f64,
+    /// Nothing before this is looked at: it was said of already.
+    from: f64,
+    /// When something last happened.
+    active: f64,
+    system: Option<String>,
+    taken: Vec<Vec<Pair>>,
+    /// The line-up is another since it began.
+    changed: bool,
+    is: Shaking,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Found {
     a: u32,
@@ -135,6 +196,11 @@ pub struct LineUp {
     stepped: Option<(f64, Rigid)>,
     /// The mount is measured from readings after this.
     from: f64,
+    shakes: Option<Shakes>,
+    /// The space before the last jump it was carried over.
+    before_jump: Option<Rigid>,
+    /// The space may lie anywhere: it moved while nothing was seen.
+    adrift: bool,
 }
 
 impl Default for LineUp {
@@ -164,6 +230,9 @@ impl LineUp {
             slipping: 0.0,
             stepped: None,
             from: f64::MIN,
+            shakes: None,
+            before_jump: None,
+            adrift: false,
         }
     }
 
@@ -183,8 +252,16 @@ impl LineUp {
     pub fn needs_poses(&self) -> bool {
         self.measuring() || self.following
     }
+    /// Something is being measured now.
+    pub fn measures(&self) -> bool {
+        self.measuring()
+    }
+    /// The shake under way is the quick one.
+    pub fn quick(&self) -> bool {
+        self.shakes.as_ref().is_some_and(|s| s.quick)
+    }
     fn measuring(&self) -> bool {
-        matches!(self.step, Step::Looking | Step::Measuring { .. })
+        matches!(self.step, Step::Looking | Step::Measuring { .. } | Step::Shaking(_))
     }
 
     pub fn start(&mut self, now: f64) {
@@ -192,12 +269,60 @@ impl LineUp {
         self.found = None;
         self.began = now;
         self.looked = now;
+        self.shakes = None;
         self.step = Step::Looking;
+    }
+
+    /// The other way: each tracker is taken in the hand that holds a controller and shaken. `quick`: one of them, to mend what a
+    /// jump left.
+    pub fn start_shakes(&mut self, now: f64, quick: bool) {
+        self.tracks.clear();
+        self.found = None;
+        let prior = self.kept.as_ref().filter(|_| quick && !self.adrift).map(|k| k.space);
+        self.shakes = Some(Shakes { quick, prior, found: None, since: now, from: now, active: now, system: None, taken: Vec::new(), changed: false, is: Shaking::default() });
+        self.step = Step::Shaking(Shaking::default());
+    }
+
+    /// Enough trackers were shaken.
+    pub fn end_shakes(&mut self) {
+        let Some(shakes) = self.shakes.take() else { return };
+        let nothing = shakes.taken.is_empty() && shakes.is.last != Some(Shaken::WasRight);
+        self.step = if nothing && self.kept.is_none() { Step::Failed } else { self.rest() };
+    }
+
+    /// The headset's space, or the other one, jumped by `by` in its own coordinates: the line-up is carried along.
+    pub fn jumped(&mut self, home: bool, by: &Rigid) {
+        let Some(kept) = self.kept.as_mut() else { return };
+        let space = if home { by.then(&kept.space) } else { kept.space.then(&by.inverse()) };
+        if !space.finite() {
+            return;
+        }
+        self.before_jump = Some(kept.space);
+        kept.space = space;
+        self.said.clear();
+        (self.recentred, self.slipping, self.stepped) = (false, 0.0, None);
+    }
+
+    /// As it was before the last jump.
+    pub fn undo_jump(&mut self) {
+        if let (Some(kept), Some(before)) = (self.kept.as_mut(), self.before_jump.take()) {
+            kept.space = before;
+        }
+    }
+
+    /// Something moved while the headset was not seen: the next shake starts from nothing.
+    pub fn set_adrift(&mut self) {
+        self.adrift = self.kept.is_some();
     }
 
     /// Back to what it was before it was started.
     pub fn cancel(&mut self) {
         self.found = None;
+        if self.shakes.take().is_some_and(|s| s.changed) {
+            if let Some(before) = self.before.take() {
+                self.kept = before;
+            }
+        }
         self.step = self.rest();
     }
 
@@ -277,7 +402,12 @@ impl LineUp {
 
     /// One turn: what is lined up may change, and [`LineUp::moves`] with it.
     pub fn turn(&mut self, now: f64, devices: &[Device]) {
-        if self.measuring() {
+        if self.shakes.is_some() {
+            if now - self.looked >= 0.1 || now < self.looked {
+                self.looked = now;
+                self.shake(now, devices);
+            }
+        } else if self.measuring() {
             if now - self.looked >= 0.2 {
                 self.looked = now;
                 self.measure(now, devices);
@@ -285,6 +415,117 @@ impl LineUp {
         } else if self.following {
             self.keep_following(now, devices);
         }
+    }
+
+    /// The tracker that shakes with a hand, over the last moment.
+    fn shaken(&self, devices: &[Device], s: &Shakes, now: f64) -> Option<Found> {
+        let home = &devices.iter().find(|d| d.kind == Kind::Head)?.system;
+        let recent = |d: &Device| self.since(d.index, s.from.max(now - SHAKE_FOUND - 0.35));
+        let mut best: Option<(f64, Found)> = None;
+        for b in devices.iter().filter(|d| d.system != *home && d.kind != Kind::Fixed && s.is.taken & bit(d.index) == 0 && s.system.as_ref().is_none_or(|x| *x == d.system)) {
+            let theirs = recent(b);
+            for a in devices.iter().filter(|d| d.system == *home && d.kind == Kind::Hand) {
+                let Some((alike, late)) = alike(&recent(a), &theirs, (SHAKE_FOUND * 100.0) as usize - 30) else { continue };
+                if alike > best.map_or(TOGETHER, |x| x.0) {
+                    best = Some((alike, Found { a: a.index, b: b.index, late }));
+                }
+            }
+        }
+        best.map(|(_, f)| f)
+    }
+
+    fn shake(&mut self, now: f64, devices: &[Device]) {
+        let Some(mut s) = self.shakes.take() else { return };
+        if now - s.active > GIVE_UP {
+            self.shakes = Some(s);
+            self.end_shakes();
+            return;
+        }
+        match s.found {
+            None => {
+                if let Some(found) = self.shaken(devices, &s, now) {
+                    (s.found, s.since, s.active) = (Some(found), s.from.max(now - SHAKE_FOUND - 0.35), now);
+                    s.is = Shaking { held: Some(found.b), done: 0.1, loose: false, last: None, ..s.is };
+                }
+            }
+            Some(found) => {
+                if let Some(end) = self.shake_on(now, devices, &mut s, found) {
+                    s.is = Shaking { held: None, done: 0.0, loose: false, last: Some(end), ..s.is };
+                    (s.found, s.from, s.active) = (None, now, now);
+                    let left = devices.iter().any(|d| s.system.as_ref() == Some(&d.system) && d.kind != Kind::Fixed && s.is.taken & bit(d.index) == 0);
+                    if matches!(end, Shaken::Good | Shaken::WasRight) && (s.quick || !left) {
+                        self.shakes = Some(s);
+                        self.end_shakes();
+                        return;
+                    }
+                }
+            }
+        }
+        self.step = Step::Shaking(s.is);
+        self.shakes = Some(s);
+    }
+
+    /// The shake of `found` goes on: how it ended, once it did.
+    fn shake_on(&mut self, now: f64, devices: &[Device], s: &mut Shakes, found: Found) -> Option<Shaken> {
+        let from = s.since.max(now - 6.0);
+        let (a, b) = (self.since(found.a, from), self.since(found.b, from - 0.2));
+        let seen = |t: &[Seen]| t.last().is_some_and(|l| now - l.at < 0.5);
+        if !seen(&a) || !seen(&b) || [found.a, found.b].iter().any(|i| !devices.iter().any(|d| d.index == *i)) {
+            return Some(Shaken::Lost);
+        }
+        let lately = |t: &[Seen]| t[t.partition_point(|x| x.at < now - 1.3)..].to_vec();
+        if alike(&lately(&a), &lately(&b), 90).is_some_and(|(alike, _)| alike < 0.5) {
+            return Some(Shaken::Loose);
+        }
+        let prior = s.prior.map(|space| Prior { space, yaw: AFTER_JUMP.0, place: AFTER_JUMP.1 });
+        let shook = shake::fit_late(&a, &b, found.late, prior.as_ref());
+        let lasted = shook.as_ref().and_then(|(_, p, _)| Some(p.last()?.at - p.first()?.at)).unwrap_or(0.0);
+        // What the readings lost is not counted as shaken.
+        let whole = shook.as_ref().map_or(0.0, |(_, p, _)| p.len() as f64 / a.len().max(1) as f64);
+        if let Some((late, _, shook)) = &shook {
+            s.found = Some(Found { late: *late, ..found });
+            s.is.loose = shook.within > GOOD;
+            s.is.done = (lasted / SHAKE_LEAST).min(SHAKE_ROOM / shook.room).clamp(s.is.done.min(0.9), 0.95);
+        }
+        match shook.filter(|(_, _, k)| lasted >= SHAKE_LEAST && whole > 0.5 && k.within <= GOOD && k.room <= SHAKE_ROOM && !leans(&k.space)) {
+            Some((_, pairs, _)) => Some(self.took(devices, s, found, pairs)),
+            None if now - s.since > SHAKE_MOST => Some(if whole <= 0.5 { Shaken::Lost } else if s.is.loose { Shaken::Loose } else { Shaken::Little }),
+            None => None,
+        }
+    }
+
+    /// One more tracker says where the space is: all of them together do.
+    fn took(&mut self, devices: &[Device], s: &mut Shakes, found: Found, pairs: Vec<Pair>) -> Shaken {
+        let of = |i: u32| devices.iter().find(|d| d.index == i);
+        let (Some(a), Some(b)) = (of(found.a), of(found.b)) else { return Shaken::Lost };
+        s.taken.push(pairs);
+        let groups: Vec<&[Pair]> = s.taken.iter().map(Vec::as_slice).collect();
+        let prior = s.prior.map(|space| Prior { space, yaw: AFTER_JUMP.0, place: AFTER_JUMP.1 });
+        let Some(all) = shake::fit(&groups, prior.as_ref()).filter(|k| k.within <= GOOD * 1.25 && !leans(&k.space)) else {
+            // It says something else than those before it.
+            s.taken.pop();
+            return Shaken::Loose;
+        };
+        let systems = [a.system.clone(), b.system.clone()];
+        s.system = Some(b.system.clone());
+        s.is.taken |= bit(found.b);
+        s.is.within = Some(all.room);
+        // Never worse than what was there.
+        let old = self.kept.as_ref().filter(|k| k.systems == systems);
+        if let Some((false, ..)) = old.and_then(|k| shake::better(&groups, &k.space, &all.space)) {
+            self.adrift = false;
+            return Shaken::WasRight;
+        }
+        let on_head = old.and_then(|k| k.on_head.clone());
+        if !s.changed {
+            s.changed = true;
+            self.before = Some(self.kept.clone());
+        }
+        self.kept = Some(Kept { systems, space: all.space, within: all.room, on_head });
+        self.adrift = false;
+        self.before_jump = None;
+        self.forget_follow();
+        Shaken::Good
     }
 
     fn measure(&mut self, now: f64, devices: &[Device]) {
@@ -573,6 +814,10 @@ fn left(said: &[Said], space: &Rigid, there: [f64; 3]) -> ([f64; 3], [f64; 3], f
     (std::array::from_fn(|k| at[k] - is[k]), middle(&turns), away[(away.len() - 1) * 9 / 10])
 }
 
+fn bit(device: u32) -> u64 {
+    if device < 64 { 1 << device } else { 0 }
+}
+
 fn leans(space: &Rigid) -> bool {
     rotate(space.q, [0.0, 1.0, 0.0])[1] < LEAN.cos()
 }
@@ -593,6 +838,8 @@ fn too_fast(pairs: &[Pair], now: f64) -> bool {
 mod tests {
     use super::*;
     use crate::calibrate::tests::{drawn, truth, Dice};
+
+    mod shake;
 
     fn device(index: u32, kind: Kind, system: &str) -> Device {
         Device { index, kind, system: system.into(), serial: format!("{system}-{index}") }

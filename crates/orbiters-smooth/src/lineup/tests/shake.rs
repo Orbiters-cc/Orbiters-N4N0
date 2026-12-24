@@ -1,0 +1,195 @@
+//! The other way to line up: trackers shaken one after another, and what a jump left mended by one.
+use super::*;
+use crate::calibrate::tests::{truth, Dice};
+use crate::shake::tests::{shaken, Play};
+
+fn dice(seed: u64) -> Dice {
+    let mut dice = Dice(seed * 7919);
+    (0..40).for_each(|_| _ = dice.next());
+    dice
+}
+
+/// The hand (device 1) and `tracker` shaken together from `start` on; the other tracker lies still. When it ends.
+fn shakes(l: &mut LineUp, start: f64, tracker: u32, play: Play, dice: &mut Dice, mut each: impl FnMut(&LineUp, f64)) -> f64 {
+    let (a, b) = shaken(play, u64::from(tracker), dice);
+    let mut all: Vec<(u32, Seen)> = a.iter().map(|s| (1, *s)).chain(b.iter().map(|s| (tracker, *s))).collect();
+    all.extend(a.iter().map(|s| (11 - tracker, Seen { at: s.at, pose: Rigid { t: [2.0, 0.1, 0.0], ..Rigid::IDENTITY } })));
+    all.sort_by(|x, y| x.1.at.total_cmp(&y.1.at));
+    let mut turned = 0.0;
+    for (device, s) in all {
+        let at = start + s.at;
+        l.feed(device, Seen { at, ..s });
+        if at - turned >= 0.01 {
+            turned = at;
+            l.turn(at, &room());
+            each(l, at);
+        }
+    }
+    start + play.seconds
+}
+
+fn now_is(l: &LineUp) -> Shaking {
+    if let Step::Shaking(s) = l.step() { s } else { panic!("{:?}", l.step()) }
+}
+
+#[test]
+fn both_trackers_shaken_one_after_the_other_line_the_room_up() {
+    for seed in 1..=4 {
+        let (mut l, mut dice) = (LineUp::default(), dice(seed));
+        l.start_shakes(0.0, false);
+        let mut first = None;
+        let end = shakes(&mut l, 0.0, 5, Play { seconds: 4.0, hz: 90.0, ..Default::default() }, &mut dice, |l, at| {
+            if first.is_none() && now_is(l).taken != 0 {
+                first = Some(at);
+            }
+        });
+        assert!(first.is_some_and(|t| t < 3.2), "seed {seed}: {first:?}");
+        let s = now_is(&l);
+        assert_eq!((s.taken, s.last, s.held), (1 << 5, Some(Shaken::Good), None), "it waits for the next one, and does not take the same again");
+        assert!(off(&l, &truth().0) < 0.02, "one is a line-up already: {}", off(&l, &truth().0));
+        shakes(&mut l, end + 1.0, 6, Play { seconds: 4.0, at: [-0.4, 0.8, 0.2], ..Default::default() }, &mut dice, |_, _| {});
+        assert!(matches!(l.step(), Step::Lined { fresh: true, .. }), "every tracker is done: {:?}", l.step());
+        println!("seed {seed}: first after {first:?}, off {:.1} mm", off(&l, &truth().0) * 1e3);
+        assert!(off(&l, &truth().0) < 0.012, "{}", off(&l, &truth().0));
+        l.undo();
+        assert_eq!(l.moves(&room()), None, "undo takes all of it off");
+    }
+}
+
+#[test]
+fn one_shaken_is_enough_when_the_person_says_so() {
+    let mut l = LineUp::default();
+    l.start_shakes(0.0, false);
+    shakes(&mut l, 0.0, 5, Play { seconds: 4.0, ..Default::default() }, &mut dice(9), |_, _| {});
+    l.end_shakes();
+    assert!(matches!(l.step(), Step::Lined { .. }) && l.moves(&room()).is_some());
+    let mut none = LineUp::default();
+    none.start_shakes(0.0, false);
+    none.end_shakes();
+    assert_eq!(none.step(), Step::Failed);
+}
+
+#[test]
+fn a_jump_is_carried_undone_and_mended_by_one_shake() {
+    let truth = truth().0;
+    let kept = Kept { systems: ["home".into(), "far".into()], space: truth, within: 0.004, on_head: None };
+    let mut l = LineUp::new(Some(kept));
+    // The headset's space jumps, as measured a little beside it.
+    let jump = Rigid { q: exp([0.0, 0.8, 0.0]), t: [0.7, 0.0, -0.4] };
+    let measured = Rigid { q: exp([0.0, 0.84, 0.0]), t: [0.72, 0.01, -0.42] };
+    l.jumped(true, &measured);
+    let beside = off(&l, &jump.then(&truth));
+    assert!(beside > 0.02 && beside < 0.15, "{beside}");
+    l.undo_jump();
+    assert!(off(&l, &truth) < 1e-9);
+    // The other space jumps: the same place in the room.
+    l.jumped(false, &jump);
+    assert!(off(&l, &truth.then(&jump.inverse())) < 1e-9);
+    l.undo_jump();
+    // Beside it by what a jump leaves, one shake.
+    l.jumped(true, &Rigid { q: exp([0.0, 0.04, 0.0]), t: [0.02, 0.01, -0.02] });
+    l.start_shakes(10.0, true);
+    let mut done = None;
+    shakes(&mut l, 10.0, 6, Play { seconds: 3.0, ..Default::default() }, &mut dice(12), |l, at| {
+        if done.is_none() && matches!(l.step(), Step::Lined { .. }) {
+            done = Some(at - 10.0);
+        }
+    });
+    println!("mended after {done:?}, off {:.1} mm", off(&l, &truth) * 1e3);
+    assert!(done.is_some_and(|t| t < 2.6) && off(&l, &truth) < 0.015, "{done:?} {}", off(&l, &truth));
+}
+
+#[test]
+fn a_room_that_is_right_is_left_as_it_is() {
+    for seed in 20..26 {
+        let kept = Kept { systems: ["home".into(), "far".into()], space: truth().0, within: 0.004, on_head: None };
+        let mut l = LineUp::new(Some(kept.clone()));
+        l.start_shakes(0.0, true);
+        shakes(&mut l, 0.0, 5, Play { seconds: 3.5, ..Default::default() }, &mut dice(seed), |_, _| {});
+        assert!(matches!(l.step(), Step::Lined { .. }), "{:?}", l.step());
+        assert!(off(&l, &truth().0) < 0.006, "seed {seed}: {}", off(&l, &truth().0));
+    }
+}
+
+#[test]
+fn a_bad_shake_says_why_and_changes_nothing() {
+    // It slides in the hand.
+    let mut l = LineUp::default();
+    l.start_shakes(0.0, false);
+    let (a, b) = shaken(Play { seconds: 12.0, ..Default::default() }, 5, &mut dice(3));
+    let mut last = Vec::new();
+    for (i, s) in a.iter().enumerate() {
+        l.feed(1, *s);
+        for o in b.iter().filter(|o| o.at <= s.at && (i == 0 || o.at > a[i - 1].at)) {
+            let slides = Rigid { q: exp([0.1 * (9.0 * o.at).sin(), 0.0, 0.0]), t: [0.05 * (8.0 * o.at).sin(), 0.03 * (5.0 * o.at).cos(), 0.0] };
+            l.feed(5, Seen { at: o.at, pose: o.pose.then(&slides) });
+        }
+        l.turn(s.at, &room());
+        last.extend(now_is(&l).last);
+    }
+    assert!(last.contains(&Shaken::Loose) && !last.contains(&Shaken::Good), "{last:?}");
+    assert_eq!(l.moves(&room()), None);
+    // Its tracking is lost on the way.
+    let mut l = LineUp::default();
+    l.start_shakes(0.0, false);
+    let (mut last, mut gone) = (Vec::new(), false);
+    let (a, b) = shaken(Play { seconds: 4.0, noise: (0.006, 0.02), ..Default::default() }, 5, &mut dice(4));
+    for (i, s) in a.iter().enumerate() {
+        l.feed(1, *s);
+        gone |= now_is(&l).held.is_some();
+        for o in b.iter().filter(|o| !gone && o.at <= s.at && (i == 0 || o.at > a[i - 1].at)) {
+            l.feed(5, *o);
+        }
+        l.turn(s.at, &room());
+        last.extend(now_is(&l).last);
+    }
+    assert!(last.contains(&Shaken::Lost), "{last:?}");
+    assert_eq!(l.moves(&room()), None);
+    // Nobody shakes anything: it ends by itself.
+    let mut l = LineUp::default();
+    l.start_shakes(0.0, false);
+    shakes(&mut l, 0.0, 5, Play { seconds: 0.5, ..Default::default() }, &mut dice(5), |_, _| {});
+    l.turn(70.0, &room());
+    assert_eq!(l.step(), Step::Failed);
+}
+
+/// Readings that jitter by several millimetres, of a hand seen in steps of about `hold` seconds, each system at its own moments.
+fn stepped(hold: f64, noise: (f64, f64), dice: &mut Dice) -> (Vec<Seen>, Vec<Seen>) {
+    let (smooth, _) = shaken(Play { seconds: 6.0, hz: 1000.0, noise: (0.0, 0.0), ..Default::default() }, 0, dice);
+    let mut steps = vec![0.0];
+    while steps[steps.len() - 1] < 6.0 {
+        steps.push(steps[steps.len() - 1] + hold * (0.6 + 0.8 * dice.next()));
+    }
+    let hand = |t: f64| smooth[((steps[steps.partition_point(|x| *x <= t.max(0.0)) - 1] * 1000.0) as usize).min(smooth.len() - 1)].pose;
+    let mut rough = |r: Rigid| Rigid { q: quat_mul(r.q, exp([0; 3].map(|_: i32| dice.bell() * noise.1))), t: r.t.map(|x| x + dice.bell() * noise.0) };
+    let far = |t: f64| truth().0.inverse().then(&hand(t - 0.015)).then(&crate::shake::tests::sits(0).inverse());
+    let a = (0..420).map(|i| f64::from(i) / 72.0).map(|at| Seen { at, pose: rough(hand(at)) }).collect();
+    let b = (0..700).map(|i| f64::from(i) / 120.0 + 0.002).map(|at| Seen { at, pose: rough(far(at)) }).collect();
+    (a, b)
+}
+
+/// Each reading missing its own way says less, not nothing: with nothing to go on it once shook in vain for eight seconds.
+#[test]
+fn rough_readings_take_a_little_longer_and_are_no_worse() {
+    for seed in 1..=4 {
+        let (a, b) = stepped(0.008, (0.004, 0.01), &mut dice(seed));
+        let mut l = LineUp::default();
+        l.start_shakes(0.0, false);
+        let (mut next, mut good) = (0, None);
+        for s in &a {
+            while next < b.len() && b[next].at <= s.at {
+                l.feed(5, b[next]);
+                next += 1;
+            }
+            l.feed(1, *s);
+            l.turn(s.at, &room());
+            assert!(matches!(now_is(&l).last, None | Some(Shaken::Good)), "seed {seed}: {:?}", now_is(&l).last);
+            if now_is(&l).last.is_some() {
+                good = Some(s.at);
+                break;
+            }
+        }
+        println!("seed {seed}: after {good:?}, off {:.1} mm", off(&l, &truth().0) * 1e3);
+        assert!(good.is_some_and(|t| t < 3.5) && off(&l, &truth().0) < 0.02, "seed {seed}: {good:?}");
+    }
+}

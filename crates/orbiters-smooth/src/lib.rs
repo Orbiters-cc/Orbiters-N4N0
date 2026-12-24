@@ -30,7 +30,9 @@ pub mod calibrate;
 mod control;
 #[cfg(feature = "install")]
 pub mod install;
+pub mod jump;
 pub mod lineup;
+pub mod shake;
 pub mod space;
 #[doc(hidden)]
 #[cfg(windows)]

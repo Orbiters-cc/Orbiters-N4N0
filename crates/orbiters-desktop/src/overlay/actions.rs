@@ -10,9 +10,13 @@ pub(super) use sampler::MenuReads;
 pub(crate) use sampler::Quiet as SamplerQuiet;
 mod loading;
 mod health;
+mod saved;
+pub use saved::binding_in_use;
+use saved::keep_saved_bindings_whole;
 pub(super) use health::BindingWatch;
 
 use orbiters_core::locks::*;
+use orbiters_core::settings::SpacePress;
 use orbiters_i18n::tr;
 use orbiters_n4n0::input::{Pad, Pads};
 use orbiters_openvr::input::{ActionHandle, ActionSetHandle, ActiveSet, OVERLAY_GLOBAL_PRIORITY_MIN};
@@ -77,17 +81,23 @@ const ACTIONS: &str = r#"{
     { "name": "/actions/grip/in/value_right", "type": "vector1" },
     { "name": "/actions/small_view/in/stick_left", "type": "vector2" },
     { "name": "/actions/small_view/in/stick_right", "type": "vector2" },
-    { "name": "/actions/space/in/drag_twice_left", "type": "boolean" },
-    { "name": "/actions/space/in/drag_twice_right", "type": "boolean" },
     { "name": "/actions/space/in/drag_left", "type": "boolean", "requirement": "optional" },
     { "name": "/actions/space/in/drag_right", "type": "boolean", "requirement": "optional" },
     { "name": "/actions/space/in/turn_left", "type": "boolean", "requirement": "optional" },
-    { "name": "/actions/space/in/turn_right", "type": "boolean", "requirement": "optional" }
+    { "name": "/actions/space/in/turn_right", "type": "boolean", "requirement": "optional" },
+    { "name": "/actions/buttons/in/grip_left", "type": "boolean" },
+    { "name": "/actions/buttons/in/grip_right", "type": "boolean" },
+    { "name": "/actions/buttons/in/stick_left", "type": "boolean" },
+    { "name": "/actions/buttons/in/stick_right", "type": "boolean" },
+    { "name": "/actions/buttons/in/lower_left", "type": "boolean" },
+    { "name": "/actions/buttons/in/lower_right", "type": "boolean" },
+    { "name": "/actions/buttons/in/upper_left", "type": "boolean" },
+    { "name": "/actions/buttons/in/upper_right", "type": "boolean" }
   ],
   "action_sets": [ { "name": "/actions/walk", "usage": "leftright" }, { "name": "/actions/menu", "usage": "leftright" }, { "name": "/actions/avatar", "usage": "leftright" },
     { "name": "/actions/panel", "usage": "leftright" }, { "name": "/actions/orbit", "usage": "leftright" }, { "name": "/actions/orbit_block", "usage": "leftright" },
     { "name": "/actions/grip", "usage": "leftright" }, { "name": "/actions/small_view", "usage": "leftright" }, { "name": "/actions/orbit_hold", "usage": "leftright" },
-    { "name": "/actions/space", "usage": "leftright" } ],
+    { "name": "/actions/space", "usage": "leftright" }, { "name": "/actions/buttons", "usage": "leftright" } ],
   "localization": [ { "language_tag": "en_US", "/actions/walk": "Walk boost",
     "/actions/walk/in/move_left": "Walking stick (left hand)", "/actions/walk/in/move_right": "Walking stick (right hand)",
     "/actions/menu": "N4N0's menu", "/actions/menu/in/open": "Open N4N0's menu (a press)",
@@ -118,9 +128,13 @@ const ACTIONS: &str = r#"{
     "/actions/small_view": "Stick on a 3D capture or its panel (taken from VRChat while pointing at them)",
     "/actions/small_view/in/stick_left": "Move in a 3D capture, flip captures (left hand)", "/actions/small_view/in/stick_right": "Move in a 3D capture, flip captures (right hand)",
     "/actions/space": "Space drag and turn (turned on in N4N0's VR settings)",
-    "/actions/space/in/drag_twice_left": "Drag your space: press twice and hold (left hand)", "/actions/space/in/drag_twice_right": "Drag your space: press twice and hold (right hand)",
     "/actions/space/in/drag_left": "Drag your space: hold (left hand)", "/actions/space/in/drag_right": "Drag your space: hold (right hand)",
-    "/actions/space/in/turn_left": "Turn your space: hold (left hand)", "/actions/space/in/turn_right": "Turn your space: hold (right hand)" } ]
+    "/actions/space/in/turn_left": "Turn your space: hold (left hand)", "/actions/space/in/turn_right": "Turn your space: hold (right hand)",
+    "/actions/buttons": "The buttons N4N0's VR settings let you choose from",
+    "/actions/buttons/in/grip_left": "Grip (left hand)", "/actions/buttons/in/grip_right": "Grip (right hand)",
+    "/actions/buttons/in/stick_left": "Stick pressed (left hand)", "/actions/buttons/in/stick_right": "Stick pressed (right hand)",
+    "/actions/buttons/in/lower_left": "Lower button (left hand)", "/actions/buttons/in/lower_right": "Lower button (right hand)",
+    "/actions/buttons/in/upper_left": "Upper button (left hand)", "/actions/buttons/in/upper_right": "Upper button (right hand)" } ]
 }"#;
 
 /// What opened N4N0's menu by default in versions before batch 1235, by controller (its left hand; SteamVR's "double" press to `open`). **Nothing does now,
@@ -169,10 +183,10 @@ fn bindings(controller: &str, input: &str, mode: &str) -> String {
     let grip = grip_bindings();
     let small_view = small_view_bindings(input, mode);
     let orbit_hold = orbit_hold_bindings(controller);
-    let space = space_bindings(controller);
+    let buttons = button_bindings(controller, input);
     format!(
         r#"{{ "controller_type": "{controller}", "name": "Orbiters", "description": "Walk boost's sticks; the triggers press on N4N0's screen and the Orbiters panel; the touchpads and sticks reach the avatar; the grips move the Orbiters panel",
-  "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view}, "/actions/orbit_hold": {orbit_hold}, "/actions/space": {space} }} }}"#,
+  "bindings": {{ "/actions/walk": {{ "sources": [ {}, {} ] }}, "/actions/menu": {{ "sources": [ {}, {} ] }}, "/actions/avatar": {{ "sources": [ {avatar} ] }}, "/actions/panel": {panel}, "/actions/orbit": {orbit}, "/actions/orbit_block": {orbit_block}, "/actions/grip": {grip}, "/actions/small_view": {small_view}, "/actions/orbit_hold": {orbit_hold}, "/actions/space": {{ "sources": [] }}, "/actions/buttons": {buttons} }} }}"#,
         source("left"),
         source("right"),
         press("left"),
@@ -248,17 +262,33 @@ fn orbit_hold_bindings(controller: &str) -> String {
     format!(r#"{{ "sources": [ {}, {} ] }}"#, source("left"), source("right"))
 }
 
-/// Each hand's grip drags the space (VR settings, batch 1233): pressed twice and held, which `overlay::space_drag` tells apart, so
-/// that a grip held once stays VRChat's alone. Holds and turns are offered in SteamVR's settings, bound to nothing.
-fn space_bindings(controller: &str) -> String {
+/// The buttons VR settings lets a person choose from (batch 1235), each hand's: all of them are read here, and which one drags
+/// the space and which one turns it is this application's setting, changed without SteamVR. (What is bound to the space's own
+/// actions on SteamVR's page moves it too: nothing is, by default.)
+fn button_bindings(controller: &str, stick: &str) -> String {
     let (mode, input) = match controller {
         "knuckles" => ("grab", "grab"),
         "vive_controller" => ("button", "click"),
         _ => ("trigger", "click"),
     };
-    let source =
-        |hand: &str| format!(r#"{{ "path": "/user/hand/{hand}/input/grip", "mode": "{mode}", "inputs": {{ "{input}": {{ "output": "/actions/space/in/drag_twice_{hand}" }} }} }}"#);
-    format!(r#"{{ "sources": [ {}, {} ] }}"#, source("left"), source("right"))
+    let mut sources = Vec::new();
+    for hand in ["left", "right"] {
+        let mut add = |path: &str, mode: &str, input: &str, what: &str| {
+            sources.push(format!(r#"{{ "path": "/user/hand/{hand}/input/{path}", "mode": "{mode}", "inputs": {{ "{input}": {{ "output": "/actions/buttons/in/{what}_{hand}" }} }} }}"#));
+        };
+        add("grip", mode, input, "grip");
+        add(stick, "button", "click", "stick");
+        let lower = match (controller, hand) {
+            ("knuckles", _) | (_, "right") => Some("a"),
+            ("frame_controller", _) => Some("dpad_down"),
+            _ => Some("x"),
+        };
+        if let Some(lower) = lower.filter(|_| !matches!(controller, "vive_controller" | "holographic_controller")) {
+            add(lower, "button", "click", "lower");
+        }
+        add(menu_button(controller, hand), "button", "click", "upper");
+    }
+    format!(r#"{{ "sources": [ {} ] }}"#, sources.join(", "))
 }
 
 /// Each hand's stick (a wand's trackpad), whole: this set made active at SteamVR's overlay priority takes that stick from VRChat while it moves in a 3D
@@ -330,81 +360,6 @@ const CONTROLLERS: [(&str, &str, &str); 9] = [
     ("pico_controller", "joystick", "joystick"),
     ("frame_controller", "thumbstick", "joystick"),
 ];
-
-/// The application's key, under which SteamVR keeps its settings.
-const APP_KEY_SECTION: &std::ffi::CStr = c"cc.orbiters.n4n0";
-
-/// A binding saved for this application, which SteamVR's own autosave also makes, is used in place of the default ones, and knows nothing of the action sets added since: on 2026-11-07
-/// Enzo's Touch controllers had one from two days before, so `/actions/orbit` was not bound and no panel ever opened in VR, with nothing to say so. So what a saved binding lacks is added to
-/// a copy of it, and the copy becomes the saved one: what the person chose stays. One that cannot be read goes, and the defaults apply. Before the manifest is set, which is when it is read.
-/// The binding SteamVR uses for this application's actions on `controller` (a controller type), for a menu mismatch report: a saved one
-/// (its address) or this application's own.
-pub fn binding_in_use(steamvr: &vr::Client, controller: &str) -> String {
-    let key = std::ffi::CString::new(format!("{controller}_250820_CurrentURL_steamvrinput")).unwrap_or_default();
-    match steamvr.setting_string(APP_KEY_SECTION, &key) {
-        Some(url) if !url.is_empty() => format!("saved: {url}"), // i18n: not shown (a menu mismatch report's line)
-        _ => format!("N4N0's own: bindings_{controller}.json"), // i18n: not shown (a menu mismatch report's line)
-    }
-}
-
-fn keep_saved_bindings_whole(steamvr: &vr::Client, dir: &Path) {
-    use std::ffi::CString;
-    let runtime = vr::runtime_dir();
-    // Every section SteamVR may read for this process: the application's, and its program's name, by which SteamVR knows a connection it does not take for the application.
-    let program = std::env::current_exe().ok().and_then(|exe| exe.file_name().map(|name| format!("system.generated.{}", name.to_string_lossy().to_lowercase())));
-    let mut sections = vec![APP_KEY_SECTION.to_owned()];
-    for name in steamvr.own_application_key().into_iter().chain(program) {
-        if let Ok(name) = CString::new(name) {
-            if !sections.contains(&name) {
-                sections.push(name);
-            }
-        }
-    }
-    for section in &sections {
-    let section: &std::ffi::CStr = section;
-    let other = if section == APP_KEY_SECTION { String::new() } else { format!("{}_", section.to_string_lossy().replace(|c: char| !c.is_ascii_alphanumeric(), "_")) };
-    for (controller, _, _) in CONTROLLERS {
-        let key = |what: &str| CString::new(format!("{controller}_250820_{what}_steamvrinput")).expect("no NUL in these");
-        // The old default presses are taken out of a saved binding once: one bound again after that is the person's. With none saved, all to come are.
-        let done = dir.join(format!("old_openers_gone_{other}{controller}"));
-        let Some(url) = steamvr.setting_string(section, &key("CurrentURL")) else {
-            let _ = std::fs::write(&done, "");
-            continue;
-        };
-        let saved = saved_binding_file(&url, runtime.as_deref()).and_then(|file| std::fs::read_to_string(file).ok());
-        let Ok(ours) = std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))) else { continue };
-        let Some(saved) = saved else {
-            // Only a file that is gone is let go (the default applies); one unreadable for now (a Workshop item not downloaded
-            // yet, a drive not there, a file in use, an address of another kind) stays the person's choice (OVERLAY-3).
-            let autosave = steamvr.setting_string(section, &key("AutosaveURL"));
-            match unreadable_binding(&url, autosave.as_deref(), |p| std::fs::exists(p).ok()) {
-                Unreadable::Gone { autosave_too } => {
-                    super::vr_log::line(&format!("bindings: SteamVR's saved binding for {controller} is a file that is gone: the default one applies")); // i18n: not shown (a log's line)
-                    steamvr.remove_setting(section, &key("CurrentURL"));
-                    if autosave_too {
-                        steamvr.remove_setting(section, &key("AutosaveURL"));
-                    }
-                }
-                Unreadable::Kept(why) => super::vr_log::line(&format!("bindings: SteamVR's saved binding for {controller} cannot be read now ({why}): left as it is")), // i18n: not shown (a log's line)
-            }
-            continue;
-        };
-        let Some(merged) = merged_binding(&saved, &ours, !done.exists()) else {
-            let _ = std::fs::write(&done, "");
-            continue;
-        };
-        let file = dir.join(format!("merged_bindings_{other}{controller}.json"));
-        let Ok(()) = std::fs::write(&file, merged) else { continue };
-        let url = format!("file:///{}", file.to_string_lossy().replace('\\', "/"));
-        log_info!("SteamVR's saved binding for {controller} lacked some of this application's actions: they were added ({url})", controller = controller, url = url);
-        if let Ok(url) = CString::new(url) {
-            steamvr.set_setting_string(section, &key("CurrentURL"), &url);
-            steamvr.set_setting_string(section, &key("AutosaveURL"), &url);
-            let _ = std::fs::write(&done, "");
-        }
-    }
-    }
-}
 
 /// What becomes of a saved binding that could not be read.
 #[derive(Debug, PartialEq)]
@@ -525,7 +480,7 @@ pub(super) fn write_manifest(dir: &Path) -> std::io::Result<PathBuf> {
         std::fs::write(dir.join(format!("bindings_{controller}.json")), bindings(controller, input, mode))?;
     }
     let path = dir.join("actions.json");
-    std::fs::write(&path, ACTIONS)?;
+    std::fs::write(&path, saved::manifest(dir))?;
     Ok(path)
 }
 
@@ -596,6 +551,8 @@ pub struct Actions {
     screen_blocked: [bool; 2],
     /// The hands whose trigger the hand player's controls take from VRChat (batch 1214), said anew every turn.
     player_blocked: [bool; 2],
+    /// Those the play space's card takes, and whether it said so this turn.
+    card_blocked: ([bool; 2], bool),
     // These surfaces can leave the loop entirely. Never let a skipped update renew their override.
     player_reported: bool,
     screen_reported: bool,
@@ -613,8 +570,12 @@ pub struct Actions {
     grips_taken: [bool; 2],
     grip_known: std::cell::Cell<[(bool, Option<std::time::Instant>); 2]>,
     sets: Vec<ActionSetHandle>,
-    /// Each hand's space drag (pressed twice, held) and turn.
-    space: Option<[[ActionHandle; 3]; 2]>,
+    /// Each hand's space drag and turn as SteamVR's own page binds them: held.
+    space: Option<[[ActionHandle; 2]; 2]>,
+    /// The buttons VR settings lets a person choose from ([`SpaceButton::ALL`]'s order), and their set.
+    buttons: Option<(ActionSetHandle, [[ActionHandle; 4]; 2])>,
+    /// A press is waited for, and taken from VRChat meanwhile: it is no jump and no menu.
+    listening: bool,
     /// The manifest could not be loaded: why (said once).
     pub failed: Option<Unavailable>,
     menu_down: bool,
@@ -721,13 +682,15 @@ impl Actions {
         // Every turn of the overlay's loop (some ninety a second): on the stack, as SteamVR's own copy of them is.
         let mut active = [ActiveSet::default(); MOST_SETS];
         let mut count = 0;
-        let own = self.sets.iter().map(|&set| ActiveSet { set, ..Default::default() });
+        let buttons = self.buttons.map(|(set, _)| set);
+        let own = self.sets.iter().filter(|&&set| !(self.listening && self.orbit.is_some() && Some(set) == buttons)).map(|&set| ActiveSet { set, ..Default::default() });
+        let heard = self.orbit.zip(buttons).into_iter().flat_map(|(orbit, set)| blocked_sets(set, orbit.hands, [self.listening; 2]));
         let taken = self.trigger_requests();
         let grips_taken: [bool; 2] = std::array::from_fn(|h| self.grips_taken[h] || self.screen_grips[h]);
         let blocking = self.orbit.into_iter().flat_map(|orbit| blocked_sets(orbit.block, orbit.hands, taken));
         let sticks = self.orbit.zip(self.small_view).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.sticks_taken));
         let grips = self.orbit.zip(self.hold).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, grips_taken));
-        for (slot, set) in active.iter_mut().zip(own.chain(blocking).chain(sticks).chain(grips)) {
+        for (slot, set) in active.iter_mut().zip(own.chain(blocking).chain(sticks).chain(grips).chain(heard)) {
             *slot = set;
             count += 1;
         }
@@ -807,6 +770,11 @@ impl Actions {
         self.player_blocked = blocked;
     }
 
+    /// The same for the play space's card (batch 1235).
+    pub fn set_card_block(&mut self, blocked: [bool; 2]) {
+        self.card_blocked = (blocked, true);
+    }
+
     pub fn player_hidden(&mut self, reason: &str) {
         if self.player_blocked.contains(&true) {
             super::vr_log::line(&format!("trigger release: {reason}, player hands {:?}", self.player_blocked)); // i18n: not shown (diagnostics)
@@ -815,7 +783,7 @@ impl Actions {
     }
 
     fn trigger_requests(&self) -> [bool; 2] {
-        std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h])
+        std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h] || self.card_blocked.0[h])
     }
 
     /// Called after all potential owners, before waiting for another frame. Each owner gives up
@@ -825,6 +793,7 @@ impl Actions {
             self.player_hidden(if scene { "player controls no longer drawing" } else { "dashboard or scene change" }); // i18n: not shown (diagnostics)
         }
         self.player_reported = false;
+        self.card_blocked = (if scene && self.card_blocked.1 { self.card_blocked.0 } else { [false; 2] }, false);
         if !scene || !self.screen_reported {
             if self.screen_blocked.contains(&true) || self.screen_grips.contains(&true) {
                 super::vr_log::line(&format!("trigger release: translation screen not visible, hands {:?}", self.screen_blocked)); // i18n: not shown (diagnostics)
@@ -1044,7 +1013,7 @@ impl Actions {
     }
 
     /// Whether this hand's controller (`device`) points with VRChat's Touch laser, read once per device.
-    fn follows_vrchat(&self, steamvr: &vr::Client, hand: usize, device: u32) -> bool {
+    pub(crate) fn follows_vrchat(&self, steamvr: &vr::Client, hand: usize, device: u32) -> bool {
         let mut kinds = self.laser_kinds.locked();
         match kinds[hand] {
             Some((known, follows)) if known == device => follows,
@@ -1076,14 +1045,20 @@ impl Actions {
         grip.map(|action| input.analog(action).ok().filter(|d| d.active).map(|d| d.x))
     }
 
-    /// The space drag's buttons of each hand (`overlay::space_drag`).
-    pub fn space(&self, steamvr: &vr::Client, on: bool) -> [super::space_drag::Buttons; 2] {
-        let twice = self.sampler.space(on && self.space.is_some());
-        let (true, Some(space), Ok(input)) = (on, self.space, steamvr.input()) else { return Default::default() };
+    /// The space drag's buttons of each hand (`overlay::space_drag`): as VR settings has them, or as SteamVR's page does.
+    pub fn space(&self, steamvr: &vr::Client, chosen: Option<super::space_drag::Chosen>) -> [super::space_drag::Buttons; 2] {
+        let own = self.sampler.space(chosen.filter(|_| self.buttons.is_some()));
+        let (Some(_), Some(space), Ok(input)) = (chosen, self.space, steamvr.input()) else { return own };
         std::array::from_fn(|h| {
-            let [drag, turn] = [space[h][1], space[h][2]].map(|action| input.digital(action).is_ok_and(|d| d.active && d.state));
-            super::space_drag::Buttons { twice: twice[h], drag, turn }
+            let [drag, turn] = space[h].map(|action| input.digital(action).is_ok_and(|d| d.active && d.state));
+            super::space_drag::Buttons { drag: own[h].drag || drag, turn: own[h].turn || turn }
         })
+    }
+
+    /// Waits for a press of one of the buttons to choose from, or stops waiting: the press, once there is one.
+    pub fn listen(&mut self, on: bool) -> Option<SpacePress> {
+        self.listening = on && self.buttons.is_some();
+        self.sampler.listen(self.listening)
     }
 
     /// Each hand's grip held (left, right).
@@ -1125,7 +1100,7 @@ fn blocked_sets(set: ActionSetHandle, hands: [orbiters_openvr::input::InputSourc
 
 /// The sets made active in a turn at most: the six of [`Actions`], the one that takes a trigger from VRChat for
 /// each hand, and the one that takes a stick from it for each hand.
-const MOST_SETS: usize = 14;
+const MOST_SETS: usize = 17;
 
 /// Which hands' sticks are taken from VRChat, while a stick moves in a 3D capture or flips captures (Enzo, 2026-11-15: moving in the small capture "doesn't work
 /// at all" on his Touch controllers, whose sticks also walk and turn in VRChat). The same means and rules as a trigger's ([`super::orbit::block`]):
@@ -1484,7 +1459,7 @@ mod tests {
         assert_eq!(take.step([true, true], [0.6, 0.6], false), [false, false], "nothing shows: free at once");
         let sets: Vec<ActiveSet> = blocked_sets(9, [11, 22], [true, false]).collect();
         assert_eq!(sets, vec![ActiveSet { set: 9, device: 11, priority: OVERLAY_GLOBAL_PRIORITY_MIN + 1 }], "only that hand's stick, at the overlay's priority");
-        assert!(MOST_SETS >= 7 + 2 + 2 + 2, "room for the trigger, stick and grip blocks");
+        assert!(MOST_SETS >= 8 + 2 + 2 + 2 + 2, "room for the trigger, stick and grip blocks");
     }
 
     #[test]
@@ -1503,7 +1478,7 @@ mod tests {
         let declared = manifest["actions"].as_array().unwrap();
         let actions: std::collections::BTreeMap<_, _> = declared.iter().map(|a| (a["name"].as_str().unwrap(), a["type"].as_str().unwrap())).collect();
         assert_eq!(actions.len(), declared.len(), "action names must be unique");
-        assert_eq!(actions.len(), 44);
+        assert_eq!(actions.len(), 50);
         for hand in ["left", "right"] {
             for (set, click) in [("menu", "press"), ("orbit_block", "trigger")] {
                 assert_eq!(actions[format!("/actions/{set}/in/{click}_{hand}").as_str()], "boolean");
@@ -1517,14 +1492,17 @@ mod tests {
             assert_eq!(sources[1]["path"], "/user/hand/right/input/grip");
             assert_eq!(sources[1]["inputs"]["pull"]["output"], "/actions/grip/in/value_right");
         }
-        // Every controller drags the space with each grip pressed twice; holds and turns are offered, bound to nothing.
-        for (controller, _, _) in CONTROLLERS {
+        // Every controller gives the buttons to choose from; SteamVR's own page has the space's holds and turns, bound to nothing.
+        for (controller, stick, _) in CONTROLLERS {
             let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).unwrap()).unwrap();
-            let sources = value["bindings"]["/actions/space"]["sources"].as_array().unwrap();
-            assert_eq!(sources.len(), 2, "{controller}");
-            for (source, hand) in sources.iter().zip(["left", "right"]) {
-                assert_eq!(source["path"], format!("/user/hand/{hand}/input/grip"));
-                assert!(source["inputs"].to_string().contains(&format!("/actions/space/in/drag_twice_{hand}")), "{source}");
+            assert_eq!(value["bindings"]["/actions/space"]["sources"], serde_json::json!([]), "{controller}");
+            let sources = value["bindings"]["/actions/buttons"]["sources"].as_array().unwrap();
+            let each = if matches!(controller, "vive_controller" | "holographic_controller") { 3 } else { 4 };
+            assert_eq!(sources.len(), 2 * each, "{controller}");
+            let paths: std::collections::BTreeSet<_> = sources.iter().map(|s| s["path"].as_str().unwrap()).collect();
+            assert_eq!(paths.len(), sources.len(), "{controller}: no button twice");
+            for hand in ["left", "right"] {
+                assert!(paths.contains(format!("/user/hand/{hand}/input/grip").as_str()) && paths.contains(format!("/user/hand/{hand}/input/{stick}").as_str()));
             }
         }
         // Every controller has the floating panel's lasers (each hand's tip) and grips.

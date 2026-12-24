@@ -25,19 +25,19 @@ impl Default for Rigid {
     }
 }
 
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
-fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
+pub(crate) fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
 }
 pub fn length(a: [f64; 3]) -> f64 {
@@ -52,10 +52,10 @@ pub fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
         a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
     ]
 }
-fn conj(q: [f64; 4]) -> [f64; 4] {
+pub(crate) fn conj(q: [f64; 4]) -> [f64; 4] {
     [q[0], -q[1], -q[2], -q[3]]
 }
-fn unit(q: [f64; 4]) -> [f64; 4] {
+pub(crate) fn unit(q: [f64; 4]) -> [f64; 4] {
     let n = q.iter().map(|x| x * x).sum::<f64>().sqrt();
     if n > 1e-12 { q.map(|x| x / n) } else { [1.0, 0.0, 0.0, 0.0] }
 }
@@ -65,7 +65,7 @@ pub fn rotate(q: [f64; 4], v: [f64; 3]) -> [f64; 3] {
     add(add(v, scale(t, q[0])), cross(u, t))
 }
 /// The turn as an axis times its angle (0 to π).
-fn log(q: [f64; 4]) -> [f64; 3] {
+pub(crate) fn log(q: [f64; 4]) -> [f64; 3] {
     let q = if q[0] < 0.0 { q.map(|x| -x) } else { q };
     let v = [q[1], q[2], q[3]];
     let s = length(v);
@@ -193,10 +193,15 @@ pub struct Pair {
 
 /// The pose at `at` between two readings, `None` outside them or across a gap.
 fn between(track: &[Seen], at: f64) -> Option<Rigid> {
+    between_within(track, at, 0.1)
+}
+
+/// [`between`], across no gap of `most` seconds or longer.
+pub(crate) fn between_within(track: &[Seen], at: f64, most: f64) -> Option<Rigid> {
     let i = track.partition_point(|s| s.at < at);
     let (before, after) = (track.get(i.checked_sub(1)?)?, track.get(i)?);
     let gap = after.at - before.at;
-    (gap < 0.1).then(|| before.pose.toward(&after.pose, if gap > 1e-9 { (at - before.at) / gap } else { 0.0 }))
+    (gap < most).then(|| before.pose.toward(&after.pose, if gap > 1e-9 { (at - before.at) / gap } else { 0.0 }))
 }
 
 /// Turning speeds, a hundred a second from `from` on, 0 where they are not known.
@@ -214,17 +219,22 @@ fn speeds(track: &[Seen], from: f64, count: usize) -> Vec<Option<f64>> {
 /// How alike two devices turn over their common time (1: together), and how late `b` is on `a` (seconds); `None` where they
 /// hardly turned, or were not both seen for long enough.
 pub fn held_together(a: &[Seen], b: &[Seen]) -> Option<(f64, f64)> {
+    alike(a, b, 150)
+}
+
+/// [`held_together`] from `least` hundredths of a second in common on.
+pub fn alike(a: &[Seen], b: &[Seen], least: usize) -> Option<(f64, f64)> {
     const LATE: usize = 12; // hundredths of a second, either way
     let from = a.first()?.at.max(b.first()?.at) + 0.15;
     let to = a.last()?.at.min(b.last()?.at) - 0.15;
     let count = ((to - from) / 0.01) as usize;
-    if to <= from || count < 150 {
+    if to <= from || count < least {
         return None;
     }
     let (fa, fb) = (speeds(a, from, count), speeds(b, from, count));
     let at = |shift: isize| -> Option<f64> {
         let pairs: Vec<(f64, f64)> = (0..count as isize).filter_map(|i| Some((fa[i as usize]?, (*fb.get(usize::try_from(i + shift).ok()?)?)?))).collect();
-        if pairs.len() < 120 {
+        if pairs.len() < least * 4 / 5 {
             return None;
         }
         let n = pairs.len() as f64;
@@ -318,7 +328,7 @@ fn misses(pairs: &[Pair], space: &Rigid, x: [f64; 3]) -> Vec<f64> {
     pairs.iter().map(|p| length(sub(space.apply(p.b.apply(x)), p.a.t))).collect()
 }
 
-fn quantile(mut v: Vec<f64>, part: f64) -> f64 {
+pub(crate) fn quantile(mut v: Vec<f64>, part: f64) -> f64 {
     if v.is_empty() {
         return f64::INFINITY;
     }

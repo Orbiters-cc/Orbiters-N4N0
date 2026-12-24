@@ -126,7 +126,8 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "macos")]
+// (iOS answers statfs as macOS does: a phone must know its free space before it fetches anything.)
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod imp {
     use std::os::unix::ffi::OsStrExt;
 
@@ -155,7 +156,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios", target_os = "linux")))]
 mod imp {
     pub fn free_space(_dir: &std::path::Path) -> Option<u64> {
         None

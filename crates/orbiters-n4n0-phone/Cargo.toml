@@ -1,0 +1,19 @@
+[package]
+name = "orbiters-n4n0-phone"
+description = "Orbiters - N4N0's phone apps, their Rust side: the shared phone core made callable from Swift (iOS) and Kotlin (Android) with UniFFI."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiters-core = { workspace = true }
+orbiters-n4n0 = { workspace = true }
+orbiters-n4n0-mobile = { path = "../orbiters-n4n0-mobile", features = ["link"] }
+anyhow = { workspace = true }
+time = { workspace = true }
+# The bindings; the phone repositories generate the Swift and the Kotlin from the library with the same version.
+uniffi = "0.32"
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

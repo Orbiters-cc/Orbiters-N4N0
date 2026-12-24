@@ -1,0 +1,15 @@
+{
+  "Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.": "Windows blocked the capture part of Orbiters - N4N0: no recordings or 3D pictures on this computer. Settings, About says what can be done.",
+  "Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.": "Windows blocked the 3D picture maker of Orbiters - N4N0: recordings do not become 3D pictures on this computer. Settings, About says what can be done.",
+  "Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.": "Windows blocked N4N0's ears: N4N0 cannot hear you on this computer, typing still works. Settings, About says what can be done.",
+  "Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.": "Windows blocked the call part of Orbiters - N4N0: no calls on this computer. Settings, About says what can be done.",
+  "The capture part ({file}): no recordings and no 3D pictures.": "The capture part ({file}): no recordings and no 3D pictures.",
+  "The 3D picture maker ({file}): recordings do not become 3D pictures.": "The 3D picture maker ({file}): recordings do not become 3D pictures.",
+  "N4N0's ears ({file}): N4N0 does not hear you; typing still works.": "N4N0's ears ({file}): N4N0 does not hear you; typing still works.",
+  "The call part ({file}): no calls.": "The call part ({file}): no calls.",
+  "Blocked": "Blocked",
+  "Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.": "Windows blocked parts of Orbiters - N4N0:\n{parts}\nSettings, About says what can be done.",
+  "Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:": "Smart App Control, or a policy of this computer, lets only programs it recognizes run, and it stopped these parts of Orbiters - N4N0:",
+  "Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start.": "Everything else works. Whoever manages this computer can allow these programs; Orbiters - N4N0 tries them again now and then, and at each start.",
+  "Blocked by Windows": "Blocked by Windows"
+}

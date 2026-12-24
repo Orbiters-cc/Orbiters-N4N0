@@ -1,0 +1,9 @@
+{
+  "SteamVR controls are unavailable. Orbiters will retry automatically.": "SteamVR controls are unavailable. Orbiters will retry automatically.",
+  "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.": "Some menu controls are missing. Check the Orbiters controller bindings in SteamVR.",
+  "No button opens it until you choose one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. The watch on your wrist opens it without one.": "No button opens it until you pick one in SteamVR: controller bindings for Orbiters, Open N4N0's menu. Your wrist watch opens it without one.",
+  "Fast walk paused because the play space could not be verified. Check tracking, then turn Fast walk off and on.": "Zoomies paused because the play space could not be verified. Check tracking, then toggle Zoomies off and back on.",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, floats before you, even with an avatar that has N4N0's screen.": "N4N0's own menu, opened with your wrist watch or a button you bind in SteamVR, floats in front of you even on an avatar that has N4N0's screen.",
+  "N4N0's own menu, opened by the watch on your wrist or a button you choose in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it does not.": "N4N0's own menu, opened with your wrist watch or a button you bind in SteamVR, shows on your avatar's N4N0 screen when it has one, and floats before you when it doesn't.",
+  "Opens the menu (or closes it) as the watch and N4N0 do.": "Opens the menu (or tucks it away) just like the watch and N4N0 do."
+}

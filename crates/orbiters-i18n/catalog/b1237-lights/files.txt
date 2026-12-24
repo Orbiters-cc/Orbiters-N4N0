@@ -1,0 +1,4 @@
+# Batch 2026-12-24: lamps in a 3D capture (Edit in 3D).
+crates/orbiters-desktop/src/pages/editor/lamps.rs
+crates/orbiters-desktop/src/pages/splats/lit.rs
+crates/orbiters-reconstruct/src/lights.rs

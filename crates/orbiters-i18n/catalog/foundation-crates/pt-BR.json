@@ -74,7 +74,7 @@
   "N4N0's speech recogniser did not load: {error}": "O reconhecimento de voz do N4N0 não foi carregado: {error}",
   "Needs {size} of space.": "Precisa de {size} de espaço.",
   "No relay server this computer can use was given: the call cannot start without showing your address.": "Nenhum servidor de retransmissão que este computador possa usar foi fornecido: a chamada não pode começar sem mostrar seu endereço.",
-  "Nothing came from the other side for 15 s: the call dropped.": "Nada chegou do outro lado por 15 s: a chamada caiu.",
+  "Nothing came from the other side for {seconds} s: the call dropped.": "Nada chegou do outro lado por {seconds} s: a chamada caiu.",
   "Nov": "nov",
   "Oct": "out",
   "Only the VRChat account that uploaded it can change its picture.": "Somente a conta do VRChat que fez o upload pode alterar a imagem.",

@@ -387,8 +387,9 @@ impl Drop for Pinned {
     }
 }
 
+/// The sky map that goes with a result's splats: the trained one, or that in what its lamps left of its own light.
 pub fn sky(result: &Path) -> Option<PathBuf> {
-    Some(result.join(reconstruction::SKY_FILE)).filter(|p| p.is_file())
+    orbiters_reconstruct::lights::sky_file(result)
 }
 
 /// The child sends only this fixed vocabulary and a numeric OS code on its

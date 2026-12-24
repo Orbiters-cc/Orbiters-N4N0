@@ -94,7 +94,7 @@ impl fmt::Display for Report {
 
 /// A tone into `call`'s microphone, 20 ms at a time, in real time.
 fn play_tone(call: &Call, hz: f32) -> JoinHandle<()> {
-    let mic = call.mic.clone();
+    let mic = call.ends.mic.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_millis(20));
         let mut n = 0usize;
@@ -109,7 +109,7 @@ fn play_tone(call: &Call, hz: f32) -> JoinHandle<()> {
 
 pub async fn run(listen: Duration) -> anyhow::Result<Report> {
     let (events, mut event_rx) = unbounded_channel();
-    let mut calls = [Call::new(1, Default::default(), false, "127.0.0.1:0", events.clone()).await?, Call::new(2, Default::default(), false, "127.0.0.1:0", events).await?];
+    let mut calls = [Call::new((1, 0), Default::default(), false, "127.0.0.1:0", Default::default(), events.clone()).await?, Call::new((2, 0), Default::default(), false, "127.0.0.1:0", Default::default(), events).await?];
     let started = Instant::now();
     let offer = calls[0].offer().await?;
     let answer = calls[1].answer(offer).await?;
@@ -128,7 +128,7 @@ pub async fn run(listen: Duration) -> anyhow::Result<Report> {
             break Ok(());
         }
         tokio::select! {
-            Some((id, event)) = event_rx.recv() => {
+            Some(((id, _), event)) = event_rx.recv() => {
                 let (me, other) = if id == 1 { (0, 1) } else { (1, 0) };
                 match event {
                     PeerEvent::Candidate(candidate) => calls[other].add_candidates(vec![candidate]).await,
@@ -151,9 +151,9 @@ pub async fn run(listen: Duration) -> anyhow::Result<Report> {
                 // Each side's speaker: what the other sent.
                 for (call, sound) in calls.iter().zip(heard.iter_mut()) {
                     if listening.is_some() {
-                        sound.extend(call.speaker.lock().unwrap().drain(..));
+                        sound.extend(call.ends.speaker.lock().unwrap().drain(..));
                     } else {
-                        call.speaker.lock().unwrap().clear();
+                        call.ends.speaker.lock().unwrap().clear();
                     }
                 }
             }

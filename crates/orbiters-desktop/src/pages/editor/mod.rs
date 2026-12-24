@@ -12,6 +12,7 @@ mod canvas;
 mod controls;
 mod crop;
 pub mod files;
+mod lamps;
 mod layers;
 mod looks;
 mod preview;
@@ -23,6 +24,7 @@ pub(crate) use controls::distance_text;
 
 use super::Job;
 pub use files::Source;
+pub use lamps::LampsAt;
 use orbiters_i18n::{mark, tr};
 use egui::{pos2, vec2, Align2, Color32, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_ui::anim::{self, Spring};
@@ -136,6 +138,8 @@ pub(crate) enum Selected {
     Source(usize),
     /// A layer of a stack (`None`: the whole picture's) by its id.
     Layer(Option<usize>, u32),
+    /// A lamp in a 3D capture ([`lamps`]) by its id.
+    Lamp(u32),
 }
 
 /// The picture, read and scaled for the preview.
@@ -170,11 +174,15 @@ pub struct Live {
     /// A manual focus distance is being set (its slider held), and whether the splats at it are tinted meanwhile.
     pub setting_focus: bool,
     pub show_plane: bool,
+    /// The view's camera now, for a picture of its full size.
+    pub camera: Option<orbiters_reconstruct::camera::Camera>,
+    /// Lamps can be put into it (none: not into this one).
+    pub lamps: Option<LampsAt>,
 }
 
 impl Live {
     fn new() -> Self {
-        Self { slot: None, free: None, asked: None, focus: None, setting_focus: false, show_plane: true }
+        Self { slot: None, free: None, asked: None, focus: None, setting_focus: false, show_plane: true, camera: None, lamps: None }
     }
 }
 

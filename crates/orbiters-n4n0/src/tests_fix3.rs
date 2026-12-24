@@ -654,3 +654,22 @@ fn every_acting_command_passes_the_gate_and_nothing_resolves_whoever_is_signed_i
 
 #[path = "tests_fix4.rs"]
 mod fix4;
+
+/// An N4N0 without its drone has no panel: a question N4N0 asks is never presented there, so a yes said to the avatar answers
+/// nothing, and the window's answers it.
+#[test]
+fn without_the_drone_no_question_counts_as_shown_on_the_avatar() {
+    let (t, n, _vrchat) = started_on(tree_without_drone("avtr_no_drone"));
+    n.refresh_avatar(None, HashMap::new(), 0);
+    *t.app_facts.lock().unwrap() = Some(full());
+    n.publish();
+    model_asks_status(&t, &n, "ask_me", "orbit-a");
+    let question = question_shown(&t).unwrap();
+    // The panel of an avatar that has one shows it whole well within this.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(n.own_stamp(Surface::Avatar).question, None);
+    assert_eq!(question_shown(&t), Some(question), "it waits where it can be read");
+    press_answer(&n, false, Some(question), shown_epoch(&t));
+    assert_eq!(question_shown(&t), None);
+    t.shutdown(&n);
+}

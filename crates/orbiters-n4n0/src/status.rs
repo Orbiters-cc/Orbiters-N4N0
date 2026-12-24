@@ -259,6 +259,9 @@ pub struct N4n0Status {
     pub avatar_id: Option<String>,
     /// The avatar carries the N4N0 prop, with this many text sync values.
     pub prop_sync: Option<u8>,
+    /// Its N4N0 has no drone: no floating N4N0 to show or hide, no panel (an option of N4N0 in My Avatar). False until read.
+    #[serde(default)]
+    pub without_drone: bool,
     /// The avatar's manifest was found: its menu is known by label.
     pub manifest: bool,
     /// The avatar worn was looked at since it loaded: `prop_sync` says whether it has N4N0 (before, nothing does).
@@ -434,7 +437,7 @@ pub enum SignedAs {
 // `overlay/orbit` and `overlay/worlds`, which another change is rewriting, assign and keep them by their own type.
 orbiters_core::parts!(N4n0Status {
     plain: [
-        avatar_id, prop_sync, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
+        avatar_id, prop_sync, without_drone, manifest, avatar_read, controls, face, panel, listening, thinking, afk, confirmations, quota, voice, test_face, test_cycle, test_afk,
         bot, bot_keeps_menu, synced_bits, test_pictures, screen, player, player_open, player_manual_open, player_light, hand, around, screen_open, desktop_mode, menu_request, menu_source, menu_toggle, dictation, photo_countdown, photo_wait, light, states,
         can_drop, card, tracking, tracking_note, suggestion, versions, keys, world_video, photo_note, invite, qr, feedback, input_params, mirror,
         account_epoch, signed_as, conversation,
@@ -653,6 +656,9 @@ pub struct CallView {
     pub number: u64,
     pub name: String,
     pub phase: CallPhase,
+    /// Connected, but its connection went (this computer or the friend's changed networks): another is being made.
+    #[serde(default)]
+    pub connecting_again: bool,
     pub incoming: bool,
     /// When it connected (Unix ms).
     pub connected_at_ms: Option<u64>,

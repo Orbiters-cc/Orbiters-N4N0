@@ -352,6 +352,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("edit3d-depth") {
         return editor::three_d_depth(&mut Offscreen::new()?, &out, &settings, scale);
     }
+    if only.as_deref() == Some("edit3d-lamps") {
+        return editor::three_d_lamps(&mut capture_3d_window::offscreen()?, &out, &settings, scale, vec2(width, height));
+    }
     if only.as_deref() == Some("e2e-cleanup") {
         return e2e_cleanup(&mut Offscreen::new()?, &out, &settings, scale);
     }
@@ -5396,7 +5399,7 @@ fn with_world_notice_switch(snap: &Snapshot, name: Option<&str>, state: crate::c
 fn with_wake_offer(snap: &Snapshot) -> Snapshot {
     use crate::state::{CallPhase, CallView};
     let mut s = snap.clone();
-    s.n4n0.calls.call = Some(CallView { number: 1, name: "Nova Fox".into(), phase: CallPhase::Connected, incoming: false, connected_at_ms: Some(crate::wake_offer::now_ms() - 192_000), muted: false, mic_level: 0.2, remote_level: 0.4 });
+    s.n4n0.calls.call = Some(CallView { number: 1, name: "Nova Fox".into(), phase: CallPhase::Connected, connecting_again: false, incoming: false, connected_at_ms: Some(crate::wake_offer::now_ms() - 192_000), muted: false, mic_level: 0.2, remote_level: 0.4 });
     // Long enough for the frames the harness paints.
     s.n4n0.voice.wake_offer = Some(orbiters_n4n0::status::WakeOffer { id: 1, until_ms: crate::wake_offer::now_ms() + 600_000, for_ms: 1_200_000 });
     s
@@ -5457,6 +5460,7 @@ fn with_calls(snap: &Snapshot, ringing: bool) -> Snapshot {
             name: "Nova Fox".into(),
             phase: CallPhase::Ringing,
             incoming: true,
+            connecting_again: false,
             connected_at_ms: None,
             muted: false,
             mic_level: 0.0,

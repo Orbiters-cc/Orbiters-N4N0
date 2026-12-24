@@ -1026,7 +1026,7 @@ mod tests {
         n4n0.calls = CallsStatus {
             link: CallLink::Linked { account: "usr_1".into() },
             contacts: vec![CallContact { id: "c1".into(), name: "Ada".into() }],
-            call: Some(CallView { number: 3, name: "Ada".into(), phase: CallPhase::Ringing, incoming: true, connected_at_ms: None, muted: false, mic_level: 0.0, remote_level: 0.0 }),
+            call: Some(CallView { number: 3, name: "Ada".into(), phase: CallPhase::Ringing, connecting_again: false, incoming: true, connected_at_ms: None, muted: false, mic_level: 0.0, remote_level: 0.0 }),
             ..Default::default()
         }
         .into();

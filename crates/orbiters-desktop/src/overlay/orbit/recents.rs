@@ -72,7 +72,15 @@ pub(super) struct Recents {
     pub(super) lister: Option<fn(&std::path::Path, &[PathBuf]) -> Vec<LoadedRecent>>,
 }
 
-pub(super) type PicturesAsked = std::sync::Arc<(std::sync::Mutex<Vec<crate::worlds::Picture>>, std::sync::Condvar)>;
+/// The pictures asked for and not begun, what tells the readers of a new one, and how many are begun and not taken in yet ([`Recents::pictures_came`]).
+pub(super) type PicturesAsked = std::sync::Arc<(std::sync::Mutex<Vec<crate::worlds::Picture>>, std::sync::Condvar, std::sync::atomic::AtomicUsize)>;
+
+/// The next picture to read, begun from here on. Counted under the queue's lock: it is never in neither count.
+pub(super) fn begin_next(queue: &mut Vec<crate::worlds::Picture>, begun: &std::sync::atomic::AtomicUsize) -> Option<crate::worlds::Picture> {
+    let picture = queue.pop()?;
+    begun.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(picture)
+}
 
 /// How many threads read pictures. Reading VRChat's for the first time means decoding their PNGs.
 pub(super) const PICTURE_READERS: usize = 2;
@@ -455,9 +463,10 @@ impl Recents {
 
     /// The pictures that came. Says whether any did.
     pub(super) fn pictures_came(&mut self) -> bool {
-        let Some((_, got)) = &self.reader else { return false };
+        let Some((asked, got)) = &self.reader else { return false };
         let mut any = false;
         for (picture, image) in got.try_iter().take(2) {
+            asked.2.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(big) = self.big.as_mut().filter(|b| b.0 == picture) {
                 big.1 = image.map(std::sync::Arc::new);
                 any = true;
@@ -473,6 +482,14 @@ impl Recents {
         any
     }
 
+    /// How many pictures were asked for and are not taken in yet: waiting, being read, or read and waiting for a turn.
+    #[cfg(test)]
+    pub(super) fn pictures_awaited(&self) -> usize {
+        let Some((asked, _)) = &self.reader else { return 0 };
+        let queue = asked.0.locked();
+        queue.len() + asked.2.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// What reads pictures, started the first time. It reads what was asked last first: what is on the page now.
     pub(super) fn reader(&mut self) -> &PicturesAsked {
         &self
@@ -486,7 +503,7 @@ impl Recents {
                         let picture = {
                             let mut queue = asked.0.locked();
                             loop {
-                                if let Some(picture) = queue.pop() {
+                                if let Some(picture) = begin_next(&mut queue, &asked.2) {
                                     break picture;
                                 }
                                 // Those here and the readers alone are left: this is over.

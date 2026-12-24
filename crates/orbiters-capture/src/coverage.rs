@@ -54,8 +54,9 @@ pub struct Coverage {
 pub const BLIND_BELOW_DEG: f32 = 10.0;
 /// The share of the known samples that makes a world blind...
 pub const BLIND_SHARE: f32 = 0.05;
-/// ...when the headings looked at, or half of them at least, read nothing in this share of what lies that far down: past the edge of a
-/// place, on some sides only, it is the open air (the open ground of a world, 2026-12-24: 11 %, all of it on three sides of eight)...
+/// ...when more than three quarters of the headings looked at read nothing in this share of what lies that far down: past the edge of a
+/// place, on some sides only, it is the open air (the open ground of a world, 2026-12-24: 11 %, all of it on three sides of eight; half of
+/// all for who stands right at a straight edge)...
 const EMPTY_SHARE: u64 = 5;
 const HEADINGS: usize = 24;
 /// ...a heading counting once so many samples came from it...
@@ -83,7 +84,7 @@ impl Coverage {
             && self.votes > 0
             && self.blind_below as f32 >= BLIND_SHARE * self.votes as f32
             && looked.clone().count() >= LEAST_LOOKED
-            && 2 * empty >= looked.count()
+            && 4 * empty > 3 * looked.count()
     }
 
     /// Adds a depth frame's known samples: `camera_to_world` and `projection` from its strip, `codes` its decoded
@@ -359,7 +360,7 @@ mod tests {
             blind.add_depth(&m, &p, &layout, gw, &codes);
         }
         assert!(blind.depth_blind(), "{} of {}", blind.blind_below, blind.votes);
-        // The edge of a place: past it, on three sides of eight, nothing, the ground too. All the rest is read (2026-12-24: a picture taken
+        // The edge of a place: past it, for half of the way around, nothing, the ground too. All the rest is read (2026-12-24: a picture taken
         // at the edge of an open ground was told off as one of a world without depth). Facing out only, nobody can say yet.
         let mut edge = Coverage::new();
         for k in (0..8).chain(0..8) {

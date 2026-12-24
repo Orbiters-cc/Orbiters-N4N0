@@ -1,0 +1,17 @@
+{
+  "Import from a file": "Bring in from a file",
+  "What they recorded, added to N4N0; some of them also kept up to date": "What they sniffed out, added to N4N0; some of them also kept up to date",
+  "Import again": "Bring in again",
+  "Import": "Bring in",
+  "Not imported yet": "Not brought in yet",
+  "Not imported yet: {what}": "Not brought in yet: {what}",
+  "Imported once, on {date}: {what}": "Brought in once, on {date}: {what}",
+  "Reading the file…": "Sniffing through the file…",
+  "Imported from {app}: {what}": "Brought in from {app}: {what}",
+  "Imported {what}": "Brought in {what}",
+  "{count} record": "{count} log",
+  "{count} records": "{count} logs",
+  "Choose a file": "Fetch a file",
+  "Nothing to import: it is empty": "Nothing to bring in: it's empty",
+  "Yes, add it": "Yip, add it"
+}

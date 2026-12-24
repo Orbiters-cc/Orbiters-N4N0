@@ -19,9 +19,9 @@
   "{what}, {span}": "{what}, {span}",
   "Imported {what}": "Zaimportowano: {what}",
   "{count} record": "{count} wpis",
-  "{count} records": "wpisy: {count}",
+  "{count} records": "{count} wpisów",
   "Left out: {count} meeting its tool kept by name only.": "Pominięto: {count} spotkanie zapisane przez narzędzie tylko z nazwą.",
-  "Left out: {count} meetings its tool kept by name only.": "Pominięto spotkania zapisane przez narzędzie tylko z nazwą: {count}.",
+  "Left out: {count} meetings its tool kept by name only.": "Pominięto: {count} spotkań zapisanych przez narzędzie tylko z nazwą.",
   "Not imported: it is not a database": "Nie zaimportowano: to nie jest baza danych",
   "Not imported: this database is damaged": "Nie zaimportowano: ta baza jest uszkodzona",
   "Not imported: N4N0 does not know the tool this database is from": "Nie zaimportowano: N4N0 nie zna narzędzia, z którego jest ta baza",
@@ -34,8 +34,11 @@
   "Yes, add it": "Tak, dodaj",
   "Not imported: nothing in it says whose it is": "Nie zaimportowano: nic w niej nie mówi, czyja jest",
   "Left out: {count} entry that does not say whose it is.": "Pominięto: {count} wpis bez informacji, czyj jest.",
-  "Left out: {count} entries that do not say whose they are.": "Pominięto wpisy bez informacji, czyje są: {count}.",
+  "Left out: {count} entries that do not say whose they are.": "Pominięto: {count} wpisów bez informacji, czyje są.",
   "Not imported: it holds more than N4N0 reads from one file": "Nie zaimportowano: zawiera więcej, niż N4N0 czyta z jednego pliku",
   "The last import stopped part way, and its file is gone or was changed. Choose it again.": "Ostatni import zatrzymał się w połowie, a jego pliku już nie ma lub się zmienił. Wybierz go ponownie.",
-  "Nothing imported: another VRChat account came on show meanwhile. Choose the file again for this one.": "Nic nie zaimportowano: w międzyczasie pokazano inne konto VRChat. Wybierz plik ponownie dla tego konta."
+  "Nothing imported: another VRChat account came on show meanwhile. Choose the file again for this one.": "Nic nie zaimportowano: w międzyczasie pokazano inne konto VRChat. Wybierz plik ponownie dla tego konta.",
+  "few\u0004{count} records": "{count} wpisy",
+  "few\u0004Left out: {count} meetings its tool kept by name only.": "Pominięto: {count} spotkania zapisane przez narzędzie tylko z nazwą.",
+  "few\u0004Left out: {count} entries that do not say whose they are.": "Pominięto: {count} wpisy bez informacji, czyje są."
 }

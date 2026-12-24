@@ -77,6 +77,64 @@ The local VRCX and VRCNext mirrors can correct their own rows, even after an unc
 
 Friend locations are sorted before combining adjacent observations of the same instance and applying the display limit. The earlier start and any shared time are kept. A gap longer than four hours, or going somewhere else and coming back, starts a new visit. The rolling social cache and its change rows retain the newest 60 place observations per person. Trimming this cache emits no deletions. The full SQL `places` history and deletion markers remain available to peers returning after an absence. Alerts for one friend with identical text within three minutes appear once, including duplicate entries already on disk.
 
+## Making a 3D view on another computer
+
+The feature runs inside My devices. It requires the same positive offer, sign-in, verified membership, generation and six-minute lease as media. Both ends check the direct path again after every call. Neither a capture nor a request, progress, speed or result goes into the mailbox. The only new link kind is `capture.reconstruct` (0x0500). An older app answers Unknown. The two apps must currently report the same version because the training defaults are compiled into the worker. After changing those defaults, use matching builds on both machines.
+
+### Window and VR controls
+
+Use `Snapshot.devices.reconstruction` (an optional `orbiters_device_reconstruct::Snapshot`). Hide the offer when it is absent. Use the existing device command with the current generation and `devices::Action::Reconstruct(command)`. Device values below are the IDs in `devices.devices`. Resolve their names locally. No peer supplies a local path.
+
+| Command | Effect |
+|---|---|
+| `Estimate(dir)` | For a saved capture in this library with no finished view, ask for a comparison. Match the returned `offer.dir` to the current capture. No job starts. |
+| `Make { dir, target, wait }` | Start one job. Use `Target::Automatic`, `Target::Device(id)` or `Target::Here`. Default to `wait: false`. Use this **instead of** adding that capture to the local queue too. A running, queued or finished local reconstruction has priority. Keep the existing local Now and After VR controls for their explicit scheduling choices. |
+| `Stop(dir)` | Cancel a request, including while waiting for a connection. After a fallback the ordinary queue owns Stop. The serving computer can stop its incoming job too. |
+| `Dismiss(dir)` | Clear the terminal row. No files change. |
+
+- `computers` contains directly reachable devices. With a connection, small status reads run every three seconds. The view changes only when values change. A missing device is offline. `refusal` explains why one cannot take a new job. `capacity` gives the graphics class, measured milliseconds per thousand iterations if known, queue count including the active run, game, permission during play, battery, capture and off flags. The speed sample comes from the last successful run **on that computer**. A result returned by another computer does not train this estimate.
+- `offer.here_seconds` and each `choices[].seconds` estimate time to completion. The remote estimate includes `transfer_seconds`. `fastest` is absent for a tie or when this computer wins. Estimate the number of steps from the worker's usual 100 per keyframe with limits of 3,000 and 30,000. The first estimate tests the link with a 512 KiB direct reply. The estimate counts input bytes unless the peer recognizes the frame records, plus a rough 128 MiB for the first and final output together. Each queued local job adds the estimated cost of 3,000 steps. These guesses cannot predict headset use, unusually large outputs, a memory-limited adapter or how long a pause will last.
+- `jobs` uses the local capture folder on the asking computer. An `incoming` job uses a temporary folder on the worker and names the asking device. Match it to the ordinary queue by folder. Never offer gallery actions on that private folder. States are Preparing, Sending, Queued, Running, Paused, Returning, Waiting(reason), Local(optional reason), Finished, Stopped and Failed(reason). `progress` is in thousandths. `sent` counts input payload bytes transferred, excluding local reuse. `received` includes the first picture. `first` means the early 3D view is available. The final result takes precedence. The snapshot's `error` covers a failed estimate or refusal before admission.
+- Patch `devices.accept_reconstruction` (default true) through the ordinary settings flow to offer this computer. `devices.accept_during_play` defaults to false. Even with it enabled the computer's After VRChat setting, capture priority and GPU protection still apply. New work requires an idle queue and external power. When play begins the existing worker pause and checkpoint path applies.
+
+### Handoff and return
+
+The requester seals its intent with this device's at-rest key before offering anything. A fresh random ID, a content digest covering files and resolved settings, the authenticated endpoint and the app version identify the work. The worker pulls only the frame records (including poses), referenced colour and depth frames, and skeleton poses when needed for wearer removal or portraits. It gets the band mask flag, face training choice, wearer choice and initial eye height. The dataset builds the pixel masks. The worker creates a minimal local session manifest. The original manifest, world and notes, audio, video, OSC logs, edits, checkpoints and unrelated files stay behind.
+
+Both directions use canonical lists in pages of 256 files and reads of at most 768 KiB by index and offset. A peer can read only the files offered to it for this request. All names must match the format of that part, including exact numeric frame names. Inputs are limited to 50,000 entries and 64 GiB, each result to 2 GiB. Free space must cover missing bytes, rounding, and a reserve of 2 GiB on the worker or 256 MiB at home. A matching local media copy supplies individual files only after hash checks. Interrupted files continue at their recorded lengths. A final BLAKE3 check covers every file before use.
+
+The remote queue works in an isolated folder under the device's link data. The requester polls progress about three times a second and fetches the first PLY, sky if present and description while training continues. It checks the original directory identity, current training inputs and local queue again before installation. It moves the prepared directory beside the frame files with a no-replace rename. The report retains the adapter and includes `made_on` (device ID), `computer` when known, `remote_job` and `input_hash`. The library refresh, preview, storage count, sharing state, upload preparation and completion notice follow the local path. Returning work never creates a deleted capture or replaces a finished view. A verified device is trusted to run the requested computation. Hashes and job IDs check transport integrity and attribution, not the mathematical correctness of a GPU's output.
+
+An interrupted request retries a lost link briefly, then returns to the ordinary local queue unless Wait was chosen. Waiting retains the same request and checks again after two seconds. Stop and a deleted or superseded capture never start a replacement job. If an account retires, in-flight work stops and the sealed request is available only to the same device identity on restart. The worker stops after loss of authorization, loss of a direct path or 20 seconds without contact. Its abandoned private data is eligible for cleanup on startup after a day. There is no server copy to recover from.
+
+### Standalone test program
+
+Build `cargo build -p orbiters-device-reconstruct --example remote_3d`. Use the example from the debug target's examples folder (with `.exe` on Windows). Use temporary, unreconstructed copies only. The sender writes the returned view into the supplied copy. The stand-in produces synthetic output, not a reconstruction to keep.
+
+1. Run `remote_3d loopback` for two real direct endpoints and a synthetic capture on one machine. For a real worker use `remote_3d loopback "<capture copy>" "<path to orbiters-reconstruct>"`.
+2. On two computers on a private IPv4 LAN, start `remote_3d serve` or `remote_3d serve "<path to orbiters-reconstruct.exe>"` on the computer with the graphics card. On the other run `remote_3d send "<capture copy>"`. Paste the one-use code from the first console into the second console's standard input. Keep it private. It authorizes this pair of disposable endpoints. Use the same build on both sides. Local discovery uses mDNS and requires local network access. The program has no Orbiters login, relay, production keys or desktop queue.
+3. The sender prints times, byte counters and progress. Check the returned report, PLY and preview in the copy. A real worker needs its normal supporting files. Both endpoints stop after the job or the demo timeout. The example never launches the desktop.
+
+### Engine checks
+
+Run `cargo test -p orbiters-device-reconstruct -- --test-threads=3`. These checks use temporary directories, direct loopback links and a stand-in queue.
+
+| Rule | Evidence in the package tests |
+|---|---|
+| 1. Availability | `refusal_and_space_checked_before_frame_bytes` covers the switch, queue, battery and play. `automatic_counts_both_transfers_and_measured_training` reads the speed. |
+| 2. Capture | `only_the_training_choices_travel`, `resume_only_missing_bytes_and_reject_corrupt_input` and `copies_are_reused_by_content_and_play_pauses_the_job` check settings, hashes, resume and zero input payload on reuse. |
+| 3. Queue | `direct_round_trip` checks the origin, progress and early view. The copy test checks pause and resume. `stop_waits_for_neither_the_gpu_nor_reconnection` checks cancellation. |
+| 4. Return | `direct_round_trip` checks the report, preview, held-out render and publication calls. `stale_deleted_and_changed_inputs_never_publish` checks deletion, replacement, edits and local results. |
+| 5. Recovery | `crash_recovery` exits the process and restarts it. `disconnected_at_each_stage` cuts and reconnects the transport. Both cover request, partial input, training, first view, completed work, partial result and installation. `old_peer_falls_back`, `updates_and_worker_death_come_home`, `direct_link_drops_during_training` and `waiting_survives_revocation_and_restart` check the two recovery policies. |
+| 6. Automatic | `automatic_counts_both_transfers_and_measured_training` exercises the probe, slow link, local tie and remote win. |
+| 7. Access | `expired_lease_current_account_and_roster_are_independent` checks each gate. `hostile_paths_sizes_offsets_and_substituted_replies` checks names, lengths, ranges, job identity and first-view substitution. |
+
+On the starting revision `c0cdf4322`, `cargo test -p orbiters-device-reconstruct direct_round_trip` reported `error: package ID specification 'orbiters-device-reconstruct' did not match any packages`. The first run of the changed-input test exposed `Local(Some(Changed))` instead of `Failed(Changed)`. A stale job now ends without starting a local replacement.
+
+`rejects_a_well_formed_result_from_another_job` initially got `Finished` instead of `Local(Some(Invalid))`. The worker now writes the job ID and input hash into both descriptions before hashing them. The requester checks them before installation. All 17 tests passed on 2026-12-24 in 30.46 seconds.
+
+Sandbox, not the headset. On an Apple silicon Mac, one separate run of `direct_round_trip -- --nocapture` took 1.355 seconds including a one-second stand-in. The payload calls took 24.04 ms for 4,198,912 input bytes and 45.70 ms for 3,110,713 early and final output bytes. Other RPC body bytes across both endpoints totalled 3,166 (0.043% of payload). This excludes transport framing, connection setup and the optional speed probe. In `remote_3d loopback` with 33,559,040 input bytes, the early view became available at 1.017 seconds and installation finished at 1.992 seconds. Neither measurement predicts performance between computers or with a real GPU worker.
+
 ## Unity projects
 
 Project sharing uses the same positive server offer, signed-in member, signed roster and six-minute verification lease as photos. The separate `devices.share_projects` setting defaults to on. Turning off that setting, retiring the actor or signing out stops the worker and disables the handler. Neither catalogue hints nor project data enter the device mailbox. The direct-only `projects.read` RPC (0x0400) serves a catalogue digest, pages of 32 cards, pages of 256 manifest entries, and at most 768 KiB of file ranges per reply. Both ends check the direct path, membership, account, game state and lease. An unsupported request gets the link's ordinary unknown-kind reply. A peer can only request a published revision and file numbers within it.

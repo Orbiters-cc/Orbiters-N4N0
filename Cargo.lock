@@ -5533,6 +5533,7 @@ dependencies = [
  "orbiters-booster",
  "orbiters-contracts",
  "orbiters-core",
+ "orbiters-device-reconstruct",
  "orbiters-home",
  "orbiters-i18n",
  "orbiters-link",
@@ -5582,6 +5583,24 @@ dependencies = [
  "winresource",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "orbiters-device-reconstruct"
+version = "0.3.12"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "orbiters-core",
+ "orbiters-link",
+ "orbiters-pictures",
+ "orbiters-projects",
+ "postcard",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

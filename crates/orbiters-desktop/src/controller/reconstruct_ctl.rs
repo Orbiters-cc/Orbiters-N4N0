@@ -334,7 +334,7 @@ impl Controller {
     /// Starts the reconstruction worker on a session (one at a time, never during a capture).
     fn start_reconstruction(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {
         let root = self.settings().sessions_dir;
-        if !inside(&root, &dir) || !dir.join("manifest.json").is_file() {
+        if (!inside(&root, &dir) && !self.borrowed(&dir)) || !dir.join("manifest.json").is_file() {
             anyhow::bail!("{}", tr("Only sessions inside the sessions folder can be reconstructed."));
         }
         if orbiters_core::bundle::read_manifest(&dir).is_ok_and(|m| m.stats.frames > 0 && m.stats.keyframes == 0) {
@@ -629,27 +629,12 @@ impl Controller {
             }
             ReconstructEvent::Done { report } => {
                 self.mark_reconstruction_over();
-                // Its upload files, prepared once nothing else runs: sharing it is then at once (crate::upload_prep).
-                if let Some(dir) = self.running_reconstruction() {
-                    // What is shared is the result this one replaced: its window offers to update it.
-                    shares::reconstructed(&dir);
-                    crate::upload_prep::queue(dir);
+                if let Some(speed) = orbiters_device_reconstruct::measurement(&report) {
+                    *self.reconstruction_speed.locked() = Some(speed);
                 }
-                let seconds = self.snapshot.locked().reconstruction.as_ref().map_or(0.0, |j| j.seconds);
-                {
-                    use orbiters_core::diagnostics::Fact;
-                    let mut facts = vec![Fact::count("splats", report.gaussians as u64), Fact::seconds("took", seconds as f64)];
-                    facts.extend(report.psnr_held_out.map(|p| Fact::number("dB held out", p as f64))); // i18n: not shown (a diagnostics event)
-                    orbiters_core::diagnostics::event("reconstruction finished", &facts); // i18n: not shown (a diagnostics event)
-                } // i18n: not shown (a diagnostics event)
-                let splats = orbiters_ui::format::integer(report.gaussians as f64);
-                let text = match report.psnr_held_out {
-                    Some(p) => tr!("Reconstruction finished: {splats} splats, {quality} dB on views it never saw.", splats = splats, quality = format!("{p:.1}")),
-                    None => tr!("Reconstruction finished: {splats} splats.", splats = splats),
-                };
-                self.notify(NoticeKind::Success, text);
-                refresh_storage(self);
-                self.bump_library();
+                if let Some(dir) = self.running_reconstruction().filter(|d| !self.borrowed(d)) {
+                    self.finished_view(dir, &report);
+                }
             }
             ReconstructEvent::Error { message } => {
                 if let Some(session) = self.snapshot.locked().reconstruction.as_ref().map(|job| job.session_dir.clone()) {
@@ -661,6 +646,27 @@ impl Controller {
                 self.notify(NoticeKind::Error, tr!("Reconstruction failed: {message}", message = message));
             }
         }
+    }
+
+    pub(super) fn finished_view(self: &Shared, dir: PathBuf, report: &orbiters_core::reconstruction::Report) {
+        bundle::forget_sizes(&dir);
+        shares::reconstructed(&dir);
+        crate::upload_prep::queue(dir);
+        let seconds = report.seconds;
+        {
+            use orbiters_core::diagnostics::Fact;
+            let mut facts = vec![Fact::count("splats", report.gaussians as u64), Fact::seconds("took", seconds as f64)];
+            facts.extend(report.psnr_held_out.map(|p| Fact::number("dB held out", p as f64))); // i18n: not shown (a diagnostics event)
+            orbiters_core::diagnostics::event("reconstruction finished", &facts); // i18n: not shown (a diagnostics event)
+        } // i18n: not shown (a diagnostics event)
+        let splats = orbiters_ui::format::integer(report.gaussians as f64);
+        let text = match report.psnr_held_out {
+            Some(p) => tr!("Reconstruction finished: {splats} splats, {quality} dB on views it never saw.", splats = splats, quality = format!("{p:.1}")),
+            None => tr!("Reconstruction finished: {splats} splats.", splats = splats),
+        };
+        self.notify(NoticeKind::Success, text);
+        refresh_storage(self);
+        self.bump_library();
     }
 
     /// Prepares the next session waiting for its upload files in the background (crate::upload_prep), on the integrated

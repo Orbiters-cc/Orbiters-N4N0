@@ -1,0 +1,22 @@
+[package]
+name = "orbiters-device-reconstruct"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiters-core.workspace = true
+orbiters-link.workspace = true
+orbiters-pictures.workspace = true
+orbiters-projects.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+blake3 = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+orbiters-core = { workspace = true, features = ["test-support"] }

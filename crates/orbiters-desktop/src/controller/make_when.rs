@@ -20,6 +20,9 @@ impl Controller {
 
     /// Whether `dir` waits now, by the choice made for it or by the setting.
     pub(super) fn held(&self, dir: &Path) -> bool {
+        if self.borrowed_held(dir) {
+            return true;
+        }
         match self.chosen_when(dir) {
             None => self.held_for_vrchat(),
             Some(MakeWhen::AfterVr) => self.in_vr() || self.held_for_vrchat(),

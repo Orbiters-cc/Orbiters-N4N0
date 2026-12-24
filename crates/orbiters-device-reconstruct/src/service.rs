@@ -1,0 +1,366 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Key {
+    pub nonce: [u8; 16],
+    pub input: Id,
+}
+#[derive(Serialize, Deserialize)]
+pub enum Ask {
+    Status,
+    Probe,
+    Has(Id),
+    Start(Key, String),
+    Poll(Key),
+    Stop(Key),
+    Page(Key, Part, u32),
+    Bytes(Key, Part, Id, Range),
+}
+#[derive(Serialize, Deserialize)]
+pub enum Answer {
+    Status(Capacity, String),
+    Has(bool),
+    Ack,
+    Poll(Key, Update),
+    Page(Page),
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Update {
+    pub progress: Option<Progress>,
+    pub sent: u64,
+    pub first: Option<Id>,
+    pub result: Option<Id>,
+    pub error: Option<Reason>,
+}
+pub struct Incoming {
+    pub device: DeviceId,
+    pub key: Key,
+    pub dir: PathBuf,
+    pub stop: AtomicBool,
+    pub last: Mutex<Instant>,
+    pub update: Mutex<Update>,
+    pub first: Mutex<Option<Source>>,
+    pub result: Mutex<Option<Source>>,
+}
+impl Incoming {
+    fn touch(&self) {
+        *self.last.locked() = Instant::now()
+    }
+}
+#[derive(Clone, Default)]
+pub struct Exchange(Arc<Mutex<Option<Arc<Service>>>>);
+pub struct Service {
+    pub host: Host,
+    bg: Weak<Background>,
+    pub stopped: AtomicBool,
+    pub peers: Mutex<Vec<DeviceId>>,
+    until: Mutex<Instant>,
+    pub view: Mutex<Snapshot>,
+    pub incoming: Mutex<Option<Arc<Incoming>>>,
+    pub outgoing: Mutex<BTreeMap<PathBuf, Arc<Outgoing>>>,
+    pub speeds: Mutex<BTreeMap<String, u64>>,
+    pub commands: Mutex<Vec<Command>>,
+    #[cfg(test)]
+    pub traffic: Mutex<(u64, u64, Duration)>,
+    thread: Mutex<Option<thread::Thread>>,
+}
+impl Exchange {
+    pub fn handlers(&self, h: Handlers) -> Handlers {
+        let ex = self.clone();
+        let guard = self.clone();
+        h.on_request(RECONSTRUCT, move |from, bytes| {
+            let s = ex.0.locked().clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let s = s.ok_or(Reason::Offline)?;
+                    if !s.valid(from) {
+                        return Err(Reason::Offline);
+                    }
+                    let answer = s.serve(from, postcard::from_bytes(&bytes)?);
+                    if !s.valid(from) {
+                        return Err(Reason::Offline);
+                    }
+                    answer
+                })
+                .await
+                .map_err(|_| "unavailable".to_owned())?
+                .map(Into::into)
+                .map_err(|_| "unavailable".to_owned())
+            }
+        })
+        .guard(RECONSTRUCT, move || guard.0.locked().clone().is_some_and(|s| s.active()))
+    }
+    pub fn turn(&self, bg: &Arc<Background>, peers: Vec<DeviceId>, until: Option<Instant>, host: impl FnOnce() -> Host) {
+        let mut slot = self.0.locked();
+        if let Some(s) = slot.as_ref() {
+            *s.peers.locked() = peers;
+            if let Some(t) = until {
+                *s.until.locked() = t
+            }
+            return;
+        }
+        let s = Arc::new(Service {
+            host: host(),
+            bg: Arc::downgrade(bg),
+            stopped: Default::default(),
+            peers: Mutex::new(peers),
+            until: Mutex::new(until.unwrap_or_else(Instant::now)),
+            view: Default::default(),
+            incoming: Default::default(),
+            outgoing: Default::default(),
+            speeds: Default::default(),
+            commands: Default::default(),
+            #[cfg(test)]
+            traffic: Default::default(),
+            thread: Default::default(),
+        });
+        *slot = Some(s.clone());
+        if thread::Builder::new().name("device-3d".into()).spawn(move || s.run()).is_err() {
+            *slot = None
+        }
+    }
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        self.0.locked().as_ref().map(|s| s.view.locked().clone())
+    }
+    pub fn command(&self, cmd: Command) {
+        let Some(s) = self.0.locked().clone() else { return };
+        if let Command::Stop(dir) = &cmd {
+            if let Some(o) = s.outgoing.locked().get(dir) {
+                o.stop.store(true, Ordering::Release)
+            }
+            if let Some(i) = s.incoming.locked().as_ref().filter(|i| i.dir == *dir) {
+                i.stop.store(true, Ordering::Release)
+            }
+        }
+        s.commands.locked().push(cmd);
+        if let Some(t) = s.thread.locked().as_ref() {
+            t.unpark()
+        };
+    }
+    pub fn stop(&self) {
+        if let Some(s) = self.0.locked().take() {
+            s.stopped.store(true, Ordering::Release);
+            if let Some(t) = s.thread.locked().as_ref() {
+                t.unpark()
+            }
+        }
+    }
+}
+const PROBE: usize = 512 << 10;
+impl Service {
+    pub fn active(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire) && Instant::now() < *self.until.locked() && (self.host.current)()
+    }
+    pub fn valid(&self, d: DeviceId) -> bool {
+        self.active()
+            && self.peers.locked().contains(&d)
+            && self.bg.upgrade().is_some_and(|b| matches!(b.status().borrow().peers.get(&d), Some(PeerPath::Direct { .. })))
+    }
+    pub fn device(&self, name: &str) -> Result<DeviceId> {
+        self.peers.locked().iter().find(|d| peer(**d) == name).copied().ok_or(Reason::Offline)
+    }
+    fn serve(self: &Arc<Self>, d: DeviceId, ask: Ask) -> Result<Vec<u8>> {
+        let handle = |ask: Ask| -> Result<Answer> {
+            match ask {
+                Ask::Status => Ok(Answer::Status(self.capacity(), self.host.version.clone())),
+                Ask::Has(id) => {
+                    if let Some(reason) = self.capacity().refusal() {
+                        return Err(reason);
+                    }
+                    Ok(Answer::Has((self.host.copy)(&id).is_some()))
+                }
+                Ask::Start(key, v) => {
+                    if v != self.host.version {
+                        return Err(Reason::Update);
+                    }
+                    self.accept(d, key)?;
+                    Ok(Answer::Ack)
+                }
+                Ask::Poll(key) => {
+                    let i = self.receiving(d, key)?;
+                    let update = i.update.locked().clone();
+                    Ok(Answer::Poll(key, update))
+                }
+                Ask::Stop(key) => {
+                    self.receiving(d, key)?.stop.store(true, Ordering::Release);
+                    Ok(Answer::Ack)
+                }
+                Ask::Page(key, part, n) => Ok(Answer::Page(self.source(d, key, part)?.page(key, n)?)),
+                _ => Err(Reason::Invalid),
+            }
+        };
+        match ask {
+            Ask::Probe => Ok(vec![0; PROBE]),
+            Ask::Bytes(key, part, hash, r) => {
+                let source = self.source(d, key, part)?;
+                check(source.list.files.get(r.file as usize).is_some_and(|f| f.hash == hash))?;
+                source.read(r)
+            }
+            _ => Ok(postcard::to_stdvec(&handle(ask))?),
+        }
+    }
+    fn receiving(&self, d: DeviceId, key: Key) -> Result<Arc<Incoming>> {
+        let i = self.incoming.locked().clone().filter(|i| i.key == key && i.device == d).ok_or(Reason::Offline)?;
+        i.touch();
+        Ok(i)
+    }
+    fn source(&self, d: DeviceId, key: Key, part: Part) -> Result<Source> {
+        if part == Part::Input {
+            return self
+                .outgoing
+                .locked()
+                .values()
+                .find_map(|o| {
+                    if o.stop.load(Ordering::Acquire) {
+                        return None;
+                    }
+                    o.published.locked().as_ref().filter(|(who, k, _)| *who == d && *k == key).map(|(_, _, s)| s.clone())
+                })
+                .ok_or(Reason::Invalid);
+        }
+        let i = self.receiving(d, key)?;
+        if i.stop.load(Ordering::Acquire) || self.host.queue.capacity().off {
+            return Err(Reason::Off);
+        }
+        let source = if part == Part::First { &i.first } else { &i.result };
+        let result = source.locked().clone();
+        result.ok_or(Reason::Invalid)
+    }
+    pub fn bytes(&self, d: DeviceId, ask: Ask) -> Result<Vec<u8>> {
+        let bytes = postcard::to_stdvec(&ask)?;
+        for _ in 0..6 {
+            if !self.valid(d) {
+                return Err(Reason::Offline);
+            }
+            let bg = self.bg.upgrade().ok_or(Reason::Offline)?;
+            #[cfg(test)]
+            let began = Instant::now();
+            let reply = bg
+                .block_on(|link| async { tokio::time::timeout(Duration::from_secs(5), link.call(d, RECONSTRUCT, &bytes)).await })
+                .map_err(|_| Reason::Offline)?
+                .map_err(|_| Reason::Offline)?;
+            if !self.valid(d) {
+                return Err(Reason::Offline);
+            }
+            match reply {
+                Reply::Ok(data) => {
+                    #[cfg(test)]
+                    {
+                        let mut t = self.traffic.locked();
+                        t.0 += (bytes.len() + data.len()) as u64;
+                        if matches!(ask, Ask::Bytes(..)) {
+                            t.1 += data.len() as u64;
+                            t.2 += began.elapsed();
+                        }
+                    }
+                    return Ok(data.to_vec());
+                }
+                Reply::Ignored | Reply::Version(_) => return Err(Reason::Update),
+                Reply::Busy => thread::sleep(Duration::from_millis(30)),
+                _ => return Err(Reason::Offline),
+            }
+        }
+        Err(Reason::Busy)
+    }
+    pub fn call(&self, d: DeviceId, ask: Ask) -> Result<Answer> {
+        postcard::from_bytes::<Result<Answer>>(&self.bytes(d, ask)?)?
+    }
+    fn capacity(&self) -> Capacity {
+        let mut c = self.host.queue.capacity();
+        if self.incoming.locked().is_some() {
+            c.queue = c.queue.max(1)
+        }
+        c
+    }
+    fn computer(&self, d: DeviceId) -> Computer {
+        let device = peer(d);
+        let mut capacity = Capacity::default();
+        let refusal = match self.call(d, Ask::Status) {
+            Ok(Answer::Status(c, v)) => {
+                capacity = c;
+                if v != self.host.version {
+                    Some(Reason::Update)
+                } else {
+                    c.refusal()
+                }
+            }
+            Ok(_) => Some(Reason::Invalid),
+            Err(e) => Some(e),
+        };
+        Computer { bytes_per_second: self.speeds.locked().get(&device).copied(), device, capacity, refusal }
+    }
+    pub fn estimate(&self, dir: &Path, list: &List) -> Offer {
+        let steps = list.steps() as u64;
+        let local = self.capacity();
+        let time = |c: Capacity| (c.training_seconds() as u64 * steps).div_ceil(DEFAULT_STEPS as u64);
+        let here_seconds = (time(local) + local.training_seconds() as u64 * local.queue.min(1000) as u64) as u32;
+        let mut choices = vec![];
+        let devices = self.peers.locked().clone();
+        for d in devices {
+            let computer = self.computer(d);
+            if computer.refusal.is_some() {
+                continue;
+            }
+            let speed = if let Some(v) = computer.bytes_per_second {
+                v
+            } else {
+                let now = Instant::now();
+                if !matches!(self.bytes(d,Ask::Probe),Ok(b) if b.len()==PROBE) {
+                    continue;
+                }
+                let speed = (PROBE as f64 / now.elapsed().as_secs_f64()).clamp(1., 1e10) as u64;
+                self.speeds.locked().insert(computer.device.clone(), speed);
+                speed
+            };
+            let reused = matches!(self.call(d, Ask::Has(list.frames())), Ok(Answer::Has(true)));
+            // A rough allowance for both PLYs and held-out renders.
+            let bytes = if reused { 0 } else { list.bytes() } + (128 << 20);
+            let transfer_seconds = bytes.div_ceil(speed.max(1)).min(86400) as u32;
+            choices.push(Estimate { device: computer.device, transfer_seconds, seconds: time(computer.capacity) as u32 + transfer_seconds, reused });
+        }
+        choices.sort_by_key(|e| e.seconds);
+        let fastest = choices.first().filter(|e| e.seconds < here_seconds).map(|e| e.device.clone());
+        Offer { dir: dir.into(), bytes: list.bytes(), here_seconds, choices, fastest }
+    }
+    pub fn show(&self, f: impl FnOnce(&mut Snapshot)) {
+        let changed = {
+            let mut v = self.view.locked();
+            let was = v.clone();
+            f(&mut v);
+            *v != was
+        };
+        if changed {
+            (self.host.wake)()
+        }
+    }
+    fn run(self: Arc<Self>) {
+        *self.thread.locked() = Some(thread::current());
+        orbiters_projects::discovery::low_priority();
+        self.recover();
+        let mut next = Instant::now();
+        while !self.stopped.load(Ordering::Acquire) {
+            let commands = std::mem::take(&mut *self.commands.locked());
+            for cmd in commands {
+                self.command(cmd)
+            }
+            if Instant::now() >= next {
+                let peers = self.peers.locked().clone();
+                let computers: Vec<_> = peers.into_iter().filter(|d| self.valid(*d)).map(|d| self.computer(d)).collect();
+                let here = if computers.is_empty() { Capacity::default() } else { self.capacity() };
+                self.show(|v| {
+                    v.here = here;
+                    v.computers = computers
+                });
+                next = Instant::now() + Duration::from_secs(3);
+            }
+            thread::park_timeout(next.saturating_duration_since(Instant::now()));
+        }
+    }
+}
+
+#[cfg(test)]
+impl Exchange {
+    pub fn service(&self) -> Arc<Service> {
+        self.0.locked().clone().unwrap()
+    }
+}

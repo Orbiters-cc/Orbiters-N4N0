@@ -499,6 +499,7 @@ fn label(a: &Action) -> &'static str {
         Action::Forget => "forget", // i18n: not shown (the log)
         Action::Rename(_) => "rename", // i18n: not shown (the log)
         Action::Retry => "retry", // i18n: not shown (the log)
+        Action::Reconstruct(_) => "reconstruction", // i18n: not shown (the log)
         Action::Projects(_) => "projects", // i18n: not shown (the log)
         Action::Pictures(_) => "pictures", // i18n: not shown (the log)
         Action::VrchatAnswer { .. } => "VRChat answer", // i18n: not shown (the log)
@@ -671,6 +672,13 @@ impl Actor {
             Msg::Notes => self.drain_notes(),
             Msg::Inventory(inventory) => self.inventory = Some(inventory),
             // The other devices' pictures (stream P): to the link's pictures, no request to Orbiters, nothing shown busy.
+            Msg::Act(Action::Reconstruct(action)) => {
+                if self.current() {
+                    if let Some(direct) = &self.direct {
+                        direct.reconstruction.command(action);
+                    }
+                }
+            }
             Msg::Act(Action::Projects(action)) => {
                 if self.current() {
                     if let Some(direct) = &self.direct {
@@ -794,7 +802,8 @@ impl Actor {
                 let view = project_ctl.view();
                 view.settings.devices.sync && view.settings.devices.share_projects && active()
             }), Arc::new(move || game.view().vrchat.running));
-            direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current, Arc::new(move || ctl.view().vrchat.running));
+            direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current.clone(), Arc::new(move || ctl.view().vrchat.running));
+            direct.reconstruction_turn(&self.engine, verified, current, self.ctl.clone());
             // Serving the pictures needs the roster verified by this turn's sync (B10).
             if let Some(at) = verified {
                 direct.roster_verified(at);
@@ -1397,7 +1406,7 @@ impl Actor {
                 Action::Remove(d) => id(d).and_then(|d| e.remove(link, &d, now)),
                 Action::Leave => e.leave(link, now),
                 Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
-                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) | Action::Projects(_) => Ok(()),
+                Action::Forget | Action::Rename(_) | Action::Retry | Action::Pictures(_) | Action::Projects(_) | Action::Reconstruct(_) => Ok(()),
                 Action::VrchatAnswer { question, code, account, consent } => {
                     if let (Some(share), Some(scope)) = (&self.share, &scope) {
                         share.answer(scope, question, code, account, *consent);
@@ -1622,6 +1631,7 @@ impl Actor {
             parked: e.parked().iter().map(|(p, why)| crate::devices::Parked { kind: p.kind.clone(), why: why.clone(), about: about(p) }).collect(),
             held_back: self.held_back,
             projects: self.direct.as_ref().and_then(|l| l.projects.snapshot()),
+            reconstruction: self.direct.as_ref().and_then(|l| l.reconstruction.snapshot()),
             pictures: self.direct.as_ref().and_then(|l| l.pictures_view()),
             vrchat_asks: vrchat_asks
                 .into_iter()
@@ -1740,7 +1750,7 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
             Ok(first) => {
                 for msg in std::iter::once(first).chain(rx.try_iter().take(255)) {
                     match &msg {
-                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_)) => {}
+                        Msg::Link(crate::device_link::ToActor::Show) | Msg::Act(Action::Pictures(_) | Action::Projects(_) | Action::Reconstruct(_)) => {}
                         Msg::Sync | Msg::Notes | Msg::Inventory(_) | Msg::Link(_) => pending = true,
                         Msg::Stop | Msg::Resync | Msg::Act(_) => immediate = true,
                     }
@@ -2484,7 +2494,7 @@ impl Controller {
                 }
             }
             // The gallery's asks about the other devices' pictures are not presses: an older view's are dropped quietly.
-            Some(_) if matches!(command.action, Action::Pictures(_) | Action::Projects(_)) => {}
+            Some(_) if matches!(command.action, Action::Pictures(_) | Action::Projects(_) | Action::Reconstruct(_)) => {}
             Some(_) => {
                 drop(rt);
                 self.notify(NoticeKind::Info, tr("Your devices' view changed meanwhile. Look again, then press once more."));

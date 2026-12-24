@@ -252,7 +252,7 @@ impl Watch {
             return Some(noticed);
         }
         if self.waiting.as_ref().is_some_and(|w| w.jump.home && self.went_back(head, w)) {
-            self.missed = self.waiting.take().map(|w| (w.jump.metres, "it went back"));
+            self.missed = self.waiting.take().map(|w| (w.jump.metres, "it went back")); // i18n: not shown (the log)
             self.tracks.values_mut().for_each(|t| t.leaps.clear());
             return None;
         }
@@ -277,11 +277,11 @@ impl Watch {
             }
             let w = self.waiting.take()?;
             if home && self.came_back(head, &w) {
-                self.missed = Some((w.jump.metres, "it was back after a silence"));
+                self.missed = Some((w.jump.metres, "it was back after a silence")); // i18n: not shown (the log)
                 return None;
             }
             if !here {
-                self.missed = Some((w.jump.metres, "nothing came after it"));
+                self.missed = Some((w.jump.metres, "nothing came after it")); // i18n: not shown (the log)
             }
             return here.then_some(Noticed::Jump(w.jump));
         }
@@ -315,11 +315,11 @@ impl Watch {
         let first = self.tracks.get(&head.index)?.leaps.first()?.at;
         let leapt = self.head_leapt(head)?;
         let (by, ..) = piece(&[(head.index, leapt.going, leapt.is)]);
-        self.why = "the headset did not stay";
+        self.why = "the headset did not stay"; // i18n: not shown (the log)
         if self.tracks[&head.index].seen.last().is_none_or(|s| s.at - leapt.at < SETTLED) {
             return None;
         }
-        self.why = "a hand did not go along";
+        self.why = "a hand did not go along"; // i18n: not shown (the log)
         let still_time = self.tracks[&head.index].seen.last().is_some_and(|s| s.at - leapt.at < APART);
         let mut parts = vec![(head.index, leapt.going, leapt.is)];
         // How many of its leaps each device spent on it.
@@ -352,10 +352,10 @@ impl Watch {
         }
         let (most, most_turn) = if parts.len() > 1 { (LEAP, LEAP_TURN) } else { (ALONE, ALONE_TURN) };
         if !leapt.beyond(most, most_turn) {
-            self.why = "the headset alone, and not far";
+            self.why = "the headset alone, and not far"; // i18n: not shown (the log)
             return None;
         }
-        self.why = "they did not go as one piece";
+        self.why = "they did not go as one piece"; // i18n: not shown (the log)
         let whole = Waiting { began: first, ..whole(now, parts, true)? };
         for (i, n) in spent {
             if let Some(track) = self.tracks.get_mut(&i) {

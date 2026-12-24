@@ -51,6 +51,8 @@ struct State {
     marks: Option<(u64, Arc<Vec<u8>>)>,
     /// Lights the next frame draws with, until the thread takes them.
     lit: Option<Lit>,
+    /// The number of the lights the newest frame shows ([`Request::lit`]), and of those it shows with every shadow.
+    shows: (u64, u64),
     quit: bool,
 }
 
@@ -155,6 +157,12 @@ impl Worker {
     /// The number of the lights last handed over.
     pub fn lit(&self) -> u64 {
         self.lit.0
+    }
+
+    /// Whether the newest frame shows the lights handed over last, and whether with every shadow (the screenshot walk times both).
+    pub fn lights_shown(&self) -> (bool, bool) {
+        let (lit, whole) = self.shared.state.locked().shows;
+        (lit >= self.lit.0, whole >= self.lit.0)
     }
 
     /// The version of the marks last handed over.
@@ -268,6 +276,7 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
                 Ok(frame) => {
                     DRAWN.fetch_add(1, Ordering::Relaxed);
                     s.frame = Some((frame, of));
+                    s.shows = (request.lit, request.lit);
                     s.error = None;
                     checks = REDRAW_CHECKS;
                 }

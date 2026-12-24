@@ -161,6 +161,15 @@ impl Viewer {
         self.edit3d.editing.as_mut().map(|e| &mut e.editor)
     }
 
+    /// Whether the view shows the lamps as they are, and whether with every shadow (screenshots time both). On the window's device they are in
+    /// the frame that asks for them.
+    pub fn lamps_shown(&self) -> (bool, bool) {
+        match self.loaded.as_ref().map(|l| &l.source) {
+            Some(Source::Integrated(worker)) => worker.lights_shown(),
+            _ => (true, true),
+        }
+    }
+
     /// Turns the camera about its pivot by `yaw` and `pitch` radians (screenshots shoot two angles).
     pub fn turn(&mut self, yaw: f32, pitch: f32) {
         if let Some(o) = self.orbit.as_mut() {

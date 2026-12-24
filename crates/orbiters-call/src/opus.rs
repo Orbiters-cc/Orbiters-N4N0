@@ -213,7 +213,10 @@ impl Listener {
         }
     }
 
-    pub fn packet(&mut self, sequence: u16, timestamp: u32, payload: &[u8], out: &mut Vec<f32>) {
+    /// Frames of silence given too many, once the voice is back: to be taken from the end of what waits to be played, or each pause
+    /// would leave the voice a little later.
+    #[must_use]
+    pub fn packet(&mut self, sequence: u16, timestamp: u32, payload: &[u8], out: &mut Vec<f32>) -> u32 {
         let silent = payload.len() == 1;
         // Frames since the newest packet, this one's included (none: a late or repeated one).
         let steps = self.newest.map_or(1, |newest| timestamp.wrapping_sub(newest) as i32 / FRAME as i32);
@@ -221,7 +224,7 @@ impl Listener {
             if !silent {
                 self.decoder.packet(sequence, payload, out);
             }
-            return;
+            return 0;
         }
         self.newest = Some(timestamp);
         if self.quiet {
@@ -238,7 +241,7 @@ impl Listener {
             }
             self.decoder.follow(sequence.wrapping_add(1));
             self.quiet = true;
-            return;
+            return 0;
         }
         if std::mem::take(&mut self.quiet) {
             // What was lost since was silence.
@@ -250,9 +253,9 @@ impl Listener {
         if self.ahead > 0 && out.len() >= from + FRAME && out[from..].iter().all(|v| v.abs() < SILENCE) {
             out.truncate(out.len() - FRAME);
             self.ahead -= 1;
-        } else {
-            self.ahead = 0;
+            return 0;
         }
+        std::mem::take(&mut self.ahead)
     }
 }
 
@@ -377,11 +380,14 @@ mod tests {
                 }
                 played = timestamp.wrapping_add(FRAME as u32);
                 if lost != Some(i) {
-                    listener.packet(*sequence, *timestamp, payload, &mut out);
+                    let before = out.len();
+                    let over = listener.packet(*sequence, *timestamp, payload, &mut out) as usize * FRAME;
+                    assert!(out[before - over..before].iter().all(|&v| v == 0.0), "only silence is taken back");
+                    out.drain(before - over..before);
                 }
             }
             let frames = out.len() / FRAME;
-            assert!((600..=602).contains(&frames), "{frames} frames, playing {playing}, lost {lost:?}");
+            assert!((600..=600 + usize::from(lost.is_some())).contains(&frames), "{frames} frames, playing {playing}, lost {lost:?}");
             assert!(out[70 * FRAME..540 * FRAME].iter().all(|v| v.abs() < 0.001));
             let last = &out[out.len() - 40 * FRAME..];
             let rms = (last.iter().map(|v| v * v).sum::<f32>() / last.len() as f32).sqrt();
@@ -412,7 +418,7 @@ mod tests {
             if i % 3 == 0 {
                 listener.silence(&mut out);
             }
-            listener.packet(i as u16, i as u32 * FRAME as u32, p, &mut out);
+            assert_eq!(listener.packet(i as u16, i as u32 * FRAME as u32, p, &mut out), 0);
         }
         assert!((200..=201).contains(&(out.len() / FRAME)), "{}", out.len() / FRAME);
     }

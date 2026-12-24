@@ -16,12 +16,24 @@ const CLEAN: f64 = 0.02;
 const SLOWER: Duration = Duration::from_millis(200);
 /// Calm looks before it goes up a step (10 s).
 const CALM: u32 = 5;
+/// The most of them (2 min), where going up went wrong before: a narrow line is not filled again and again.
+const MOST_CALM: u32 = 60;
 
-#[derive(Default)]
 pub struct Rate {
     step: usize,
     calm: u32,
+    /// Calm looks it waits for now, and whether it went up since it last came down.
+    patience: u32,
+    rose: bool,
     best: Option<Duration>,
+    /// The last time there and back, if it was slow.
+    slow: Option<Duration>,
+}
+
+impl Default for Rate {
+    fn default() -> Self {
+        Self { step: 0, calm: 0, patience: CALM, rose: false, best: None, slow: None }
+    }
 }
 
 impl Rate {
@@ -29,14 +41,21 @@ impl Rate {
     /// measured. What to send at now.
     pub fn look(&mut self, lost: f64, there_and_back: Option<Duration>) -> i32 {
         self.best = self.best.into_iter().chain(there_and_back).min();
-        let slow = there_and_back.zip(self.best).is_some_and(|(now, best)| now > best + SLOWER);
+        // One slow answer is chance (a busy computer); a line that fills up gives another, and never the same twice.
+        let now = there_and_back.filter(|&t| self.best.is_some_and(|best| t > best + SLOWER));
+        let before = std::mem::replace(&mut self.slow, now);
+        let slow = now.is_some() && before.is_some() && now != before;
         if lost >= LOSSY || slow {
             self.step = (self.step + 1).min(STEPS.len() - 1);
             self.calm = 0;
+            if std::mem::take(&mut self.rose) {
+                self.patience = (self.patience * 2).min(MOST_CALM);
+            }
         } else if lost < CLEAN {
             self.calm += 1;
-            if self.calm >= CALM {
-                self.step = self.step.saturating_sub(1);
+            if self.calm >= self.patience && self.step > 0 {
+                self.step -= 1;
+                self.rose = true;
                 self.calm = 0;
             }
         } else {
@@ -64,13 +83,31 @@ mod tests {
         assert_eq!(up, [32_000, 32_000, 32_000, 32_000, 48_000, 48_000, 48_000, 48_000, 48_000, 64_000]);
     }
 
+    /// Up to 64 kbit/s and down again for each try: ever fewer tries.
+    #[test]
+    fn a_line_that_cannot_take_more_is_asked_less_and_less() {
+        let mut rate = Rate::default();
+        rate.look(0.1, NEAR);
+        let tries: Vec<usize> = (0..6)
+            .map(|_| {
+                let calm = (1..).find(|_| rate.look(0.0, NEAR) == 64_000).unwrap();
+                rate.look(0.1, NEAR);
+                calm
+            })
+            .collect();
+        assert_eq!(tries, [5, 10, 20, 40, 60, 60]);
+    }
+
     #[test]
     fn a_line_that_fills_up_takes_fewer_bits() {
         let mut rate = Rate::default();
         rate.look(0.0, NEAR);
         assert_eq!(rate.look(0.0, Some(Duration::from_millis(190))), 64_000, "a wireless network's own swing");
-        assert_eq!(rate.look(0.0, Some(Duration::from_millis(400))), 48_000);
-        assert_eq!(rate.look(0.0, None), 48_000, "not measured is not slow");
+        let slow = |ms| Some(Duration::from_millis(ms));
+        assert_eq!((rate.look(0.0, slow(400)), rate.look(0.0, slow(400)), rate.look(0.0, NEAR)), (64_000, 64_000, 64_000), "one slow answer, seen twice");
+        assert_eq!((rate.look(0.0, slow(400)), rate.look(0.0, slow(600))), (64_000, 48_000));
+        assert_eq!(rate.look(0.0, slow(500)), 32_000);
+        assert_eq!(rate.look(0.0, None), 32_000, "not measured is not slow");
         // Far away is not slow.
         let mut far = Rate::default();
         assert!((0..5).all(|_| far.look(0.0, Some(Duration::from_millis(350))) == 64_000));

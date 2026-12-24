@@ -248,12 +248,13 @@ impl PeerConnectionEventHandler for Handler {
             // When the next frame of a silence the other side only told of is due.
             let mut due = tokio::time::Instant::now();
             loop {
+                let mut over = 0;
                 sound.clear();
                 let event = if listener.quiet() { tokio::time::timeout_at(due, track.poll()).await.ok() } else { Some(track.poll().await) };
                 match event {
                     Some(Some(TrackRemoteEvent::OnRtpPacket(packet))) => {
                         heard_at.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-                        listener.packet(packet.header.sequence_number, packet.header.timestamp, &packet.payload, &mut sound);
+                        over = listener.packet(packet.header.sequence_number, packet.header.timestamp, &packet.payload, &mut sound);
                         due = tokio::time::Instant::now() + FRAME_TIME;
                     }
                     Some(Some(_)) => continue,
@@ -268,6 +269,12 @@ impl PeerConnectionEventHandler for Handler {
                 }
                 Levels::note(&levels.remote, sound.iter().fold(0.0f32, |m, v| m.max(v.abs())));
                 let mut queue = speaker.lock().unwrap();
+                // (What of that silence was played already stays: the voice is that late.)
+                for _ in 0..over as usize * FRAME {
+                    if queue.pop_back_if(|v| *v == 0.0).is_none() {
+                        break;
+                    }
+                }
                 queue.extend(sound.iter().copied());
                 let excess = queue.len().saturating_sub(SPEAKER_MOST);
                 queue.drain(..excess);
@@ -552,7 +559,11 @@ impl Call {
                     let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
                     // Measured on the way itself, every two seconds; 0 before the first answer.
                     let there_and_back = pair_in_use(&report).map(|p| p.current_round_trip_time).filter(|&t| t > 0.0);
-                    bitrate.store(rate.look(lost, there_and_back.map(|t| Duration::from_secs_f64(t.min(60.0)))), Ordering::Relaxed);
+                    let there_and_back = there_and_back.map(|t| Duration::from_secs_f64(t.min(60.0)));
+                    let now = rate.look(lost, there_and_back);
+                    if bitrate.swap(now, Ordering::Relaxed) != now && cfg!(debug_assertions) {
+                        eprintln!("call: now at {} kbit/s (lost {:.1} %, there and back {there_and_back:?})", now / 1000, lost * 100.0); // i18n: not shown (the log)
+                    }
                 }
             }
         }));

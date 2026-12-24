@@ -12,3 +12,4 @@ pub mod format;
 pub mod phone;
 pub mod prefs;
 pub mod signin;
+pub mod vrchat_service;

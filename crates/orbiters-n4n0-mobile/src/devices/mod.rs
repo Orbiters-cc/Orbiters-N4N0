@@ -91,6 +91,16 @@ pub trait Host: Send + Sync + 'static {
     fn metered(&self) -> bool {
         false
     }
+    /// Whether the system lets the app look for the other devices on the local network by multicast (iOS: only with
+    /// Apple's entitlement). Without it they are found through their addresses in the mailbox.
+    fn lan_discovery(&self) -> bool {
+        true
+    }
+    /// Where the other devices' pictures go: a folder the system may empty (the list, thumbnails, what was opened), and
+    /// the person's own (what they chose to keep).
+    fn pictures_dirs(&self) -> (PathBuf, PathBuf) {
+        (self.dir().join("link"), self.dir().join("kept"))
+    }
 }
 
 /// What an actor talks to: Orbiters over HTTPS, or a test's in-memory server.

@@ -637,6 +637,7 @@ impl Panels {
         self.gliding()
             || self.wheel_bounce != 0.0
             || self.facts.tab_slide.is_some()
+            || self.closing_page.as_ref().is_some_and(|page| page.moving())
             || self.list.iter().chain(self.takeover.iter()).any(|p| p.shown && !p.appear.settled())
     }
 

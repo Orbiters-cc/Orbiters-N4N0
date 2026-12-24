@@ -208,3 +208,6 @@ crates/orbiters-core/src/other_tools/tests.rs
 crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs
 # The Unity projects page's tests of what waits for what (batch 1236): made-up projects.
 crates/orbiters-desktop/src/pages/projects/waiting_tests.rs
+# The closing effects' renderer and small pictures (batch 1235): errors for the log and shader names; what is shown is said in `closing_look.rs`.
+crates/orbiters-desktop/src/closing_look/preview.rs
+crates/orbiters-desktop/src/closing_look/render.rs

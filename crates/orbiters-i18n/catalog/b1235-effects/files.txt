@@ -1,0 +1,4 @@
+# Batch 1235: what a menu does as it closes in a headset, chosen in the headset and in Settings.
+crates/orbiters-desktop/src/closing_look.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/closing_sheet.rs
+crates/orbiters-desktop/src/pages/closing_row.rs

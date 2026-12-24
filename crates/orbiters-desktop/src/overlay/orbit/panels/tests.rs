@@ -621,7 +621,7 @@ fn one_tab_row_on_every_page() {
     use orbiters_i18n::{in_language, Language};
     let pages: Vec<(Sheet, &str)> = vec![
         (Sheet::Worlds, "Worlds"), (Sheet::Results, "YouTube"), (Sheet::Menu, "YouTube"), (Sheet::Instances, "Instances"), (Sheet::Pictures, "Media"),
-        (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"),
+        (Sheet::Social, "Socials"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Microphones"), (Sheet::Booster, "Boost FPS"), (Sheet::Closing, "Closing effect"),
         (Sheet::Menu, "Avatar state"), (Sheet::Menu, "QR code"), (Sheet::VideoHistory, "Video history"), (Sheet::AvatarGun, "Avatar gun"),
     ];
     let size = Zone::SheetBack.units().size();
@@ -1322,7 +1322,7 @@ fn only_the_camera_starts_a_recording_and_every_menu_can_stop_one() {
     let idle = facts();
     let recording = Facts { recording: true, recording_seconds: Some(42), capture_busy: true, ..facts() };
     let stopping = Facts { rec_stopping: true, capture_busy: true, ..facts() };
-    let sheets = [Sheet::All, Sheet::Pictures, Sheet::Menu, Sheet::Worlds, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Translate];
+    let sheets = [Sheet::All, Sheet::Pictures, Sheet::Menu, Sheet::Worlds, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Closing, Sheet::Translate];
     let every = |facts: &Facts| -> Vec<(String, Action)> {
         let mut out = Vec::new();
         let zones = Zone::WHEEL.iter().chain(&Zone::QUICK_MENU).chain(&Zone::CAMERA).chain(&[Zone::QmStrip, Zone::WheelHide]);
@@ -1615,7 +1615,7 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
     // Every sheet, with a name it opens with.
     const EVERY_SHEET: &[(Sheet, &str)] = &[
         (Sheet::All, "All tools"), (Sheet::Pictures, "Media"), (Sheet::Menu, "YouTube"), (Sheet::Worlds, "Worlds in 3D"), (Sheet::Instances, "Instances"),
-        (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"),
+        (Sheet::Results, "YouTube"), (Sheet::Settings, "Settings"), (Sheet::Tracking, "VR settings"), (Sheet::Mics, "Your microphones"), (Sheet::Booster, "FPS booster"), (Sheet::Closing, "Closing effect"),
         (Sheet::Translate, "Translation"), (Sheet::VideoHistory, "History"), (Sheet::AvatarGun, "Avatar gun"), (Sheet::PublicAvatars, "Public Avatars"), (Sheet::Social, "Social"),
         (Sheet::ServiceStatus, "VRChat servers"), (Sheet::Footprint, "Footprint"),
     ];

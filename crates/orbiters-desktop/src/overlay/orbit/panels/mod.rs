@@ -46,6 +46,8 @@ pub use share_sheet::{ChooserRow, ChooserView, MakeView, ShareView};
 pub use booster_sheet::{booster_level_at, BoosterFacts, BoosterPick};
 use booster_sheet::{booster_caption, booster_items, draw_booster, draw_booster_cell};
 mod settings_sheet;
+pub mod closing_sheet;
+pub use closing_sheet::ClosingFacts;
 mod mic_sheet;
 pub mod say;
 pub use mic_sheet::{loops_back, picked as mic_picked, MicTile, MicUse};
@@ -1348,6 +1350,7 @@ fn sheet_says(facts: &Facts) -> &'static str {
         Some(Sheet::PublicAvatars) => tr(public_avatars_sheet::OPEN_WHY),
         Some(Sheet::Social) => tr(social_sheet::OPEN_WHY),
         Some(Sheet::Settings) => tr("How these menus lie, move, sound and look."),
+        Some(Sheet::Closing) => tr(if facts.closing.still { crate::closing_look::STILL } else { crate::closing_look::WHY }),
         Some(Sheet::Tracking) => tr("Trackers, headset and space"),
         Some(Sheet::Mics) => tr("Speak: the one that moves is the one hearing you."),
         Some(Sheet::Booster) => tr("Spend what helps your frames. Shows what it really gains."),
@@ -1369,6 +1372,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::Instances) => (icons::CLOCK, tool_tint(Action::Page(Target::Instances))),
         Some(Sheet::Results | Sheet::VideoHistory) => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
         Some(Sheet::Settings) => (icons::GEAR_SIX, look::label()),
+        Some(Sheet::Closing) => (icons::SPARKLE, look::label()),
         Some(Sheet::Mics) => (icons::MICROPHONE, look::label()),
         Some(Sheet::Tracking) => (icons::VIRTUAL_REALITY, tool_tint(Action::Page(Target::Tracking))),
         Some(Sheet::Booster) => (icons::GAUGE, look::label()),
@@ -2153,6 +2157,9 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     }
     if sheet == Sheet::Booster {
         draw_booster(p, facts);
+    }
+    if sheet == Sheet::Closing {
+        closing_sheet::draw_page(p);
     }
     if sheet == Sheet::Translate {
         draw_translate(p, facts);

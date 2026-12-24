@@ -1,1 +1,1 @@
-crates/orbiters-desktop/src/pages/reconstruct_again.rs
+# Batch 1235, reconstruction quality: texts of files other areas cover.

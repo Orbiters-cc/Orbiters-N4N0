@@ -47,13 +47,29 @@ pub enum Reason {
     Changed,
     Stopped,
     Worker,
+    /// The same on the computer that says it, not on the one it speaks with.
+    NoSpaceHere,
+    DiskHere,
+    /// This capture cannot go to another computer: its frames are damaged or beyond the limits.
+    Unusable,
 }
+/// A file is always this computer's.
 impl From<std::io::Error> for Reason {
     fn from(e: std::io::Error) -> Self {
         if e.kind() == std::io::ErrorKind::StorageFull {
-            Self::NoSpace
+            Self::NoSpaceHere
         } else {
-            Self::Disk
+            Self::DiskHere
+        }
+    }
+}
+impl Reason {
+    /// As this computer says what another one told it: "here" is over there.
+    fn told(self) -> Self {
+        match self {
+            Self::NoSpaceHere => Self::NoSpace,
+            Self::DiskHere => Self::Disk,
+            other => other,
         }
     }
 }

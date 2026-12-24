@@ -81,18 +81,21 @@ fn same(a: &Path, b: &Path) -> bool {
 /// Why a computer could not make it, as one plain sentence.
 fn why(reason: Reason) -> &'static str {
     match reason {
-        Reason::Offline => mark("{computer} can no longer be reached."),
+        Reason::Offline => mark("The connection to {computer} was lost."),
         Reason::Update => mark("{computer} runs another version of Orbiters - N4N0."),
         Reason::Off => mark("{computer} does not make 3D views for your other computers."),
         Reason::Busy => mark("{computer} is busy with something else."),
         Reason::Playing => mark("{computer} is in a game."),
         Reason::Battery => mark("{computer} runs on its battery."),
         Reason::NoSpace | Reason::SpaceUnknown => mark("There is not enough free space for it on {computer}."),
-        Reason::Disk => mark("The files could not be written on the way to {computer} or back."),
+        Reason::Disk => mark("{computer} could not read or write the files."),
         Reason::Invalid => mark("What came back from {computer} was damaged."),
         Reason::Changed => mark("The capture changed meanwhile."),
         Reason::Stopped => mark("It was stopped on {computer}."),
         Reason::Worker => mark("{computer} could not make it."),
+        Reason::NoSpaceHere => mark("There is not enough free space for it on this computer."),
+        Reason::DiskHere => mark("This computer could not read or write the files."),
+        Reason::Unusable => mark("This capture cannot be sent to another computer."),
     }
 }
 
@@ -200,6 +203,11 @@ impl Snapshot {
         self.vrchat.runs_here() || self.remote_3d().is_some_and(|r| r.here.playing)
     }
 
+    /// VRChat runs on this very computer: what uses its graphics card now costs the game FPS.
+    pub fn game_here(&self) -> bool {
+        self.vrchat.runs_here() || !orbiters_core::osc::VRCHAT_RUNS_HERE && matches!(self.launcher.game, orbiters_core::launcher::Game::Running(_))
+    }
+
     /// Why it could not start here at once, as far as that still holds.
     fn here_after(&self, dir: &Path) -> Option<Reason> {
         let after = self.offer(dir)?.here_after?;
@@ -293,7 +301,9 @@ impl Snapshot {
             return Some(if self.making(dir) { self.home_again(dir, reason, "") } else { self.not_made(reason, "") });
         };
         match j.state {
-            State::Local(Some(reason)) => Some(self.home_again(dir, reason, &j.device)),
+            // Under way or in line here: not once that was stopped, failed or was taken off the line.
+            State::Local(Some(reason)) if self.making(dir) => Some(self.home_again(dir, reason, &j.device)),
+            State::Local(Some(reason)) => Some(self.not_made(reason, &j.device)),
             State::Failed(reason) => Some(self.not_made(reason, &j.device)),
             _ => None,
         }
@@ -537,13 +547,18 @@ mod tests {
     #[test]
     fn a_failure_is_said_with_what_became_of_it() {
         use Reason::*;
-        for reason in [Offline, Update, Off, Busy, Playing, Battery, SpaceUnknown, NoSpace, Disk, Invalid, Changed, Stopped, Worker] {
+        for reason in [Offline, Update, Off, Busy, Playing, Battery, SpaceUnknown, NoSpace, Disk, Invalid, Changed, Stopped, Worker, NoSpaceHere, DiskHere, Unusable] {
             let mut s = snap();
             job(&mut s, &dir(), false, State::Local(Some(reason)), 0);
+            s.reconstruct_queue.set(vec![dir()]);
             assert!(s.away(&dir()).is_none());
             let said = s.came_home(&dir()).unwrap();
             assert!(said.ends_with("It is made here instead.") && !said.contains('{'), "{said}");
-            assert!(reason == Changed || said.contains("Studio PC"), "{said}");
+            // What went wrong on this computer is never said of the other one.
+            assert_eq!(said.contains("Studio PC"), ![Changed, NoSpaceHere, DiskHere, Unusable].contains(&reason), "{said}");
+            // Its run here was stopped or failed since, or taken off the line.
+            s.reconstruct_queue.set(vec![]);
+            assert!(s.came_home(&dir()).unwrap().ends_with("you can start it again."), "{reason:?}");
             job(&mut s, &dir(), false, State::Failed(reason), 0);
             assert!(s.came_home(&dir()).unwrap().ends_with("you can start it again."));
         }

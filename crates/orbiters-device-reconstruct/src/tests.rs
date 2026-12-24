@@ -446,7 +446,7 @@ fn only_the_training_choices_travel() {
     let dst = temp.path().join("remote");
     fs::create_dir(&dst).unwrap();
     fs::copy(dir.join("frames.bin"), dst.join("frames.bin")).unwrap();
-    b.prepare(&dst, &|| false).unwrap();
+    b.prepare(&dst, &|| false, None).unwrap();
     assert!(orbiters_core::picture::wearer_goes(&dst));
     assert!(!Picture::trains_faces(&dst));
     assert_eq!(orbiters_core::measured::eye_height(&dst, None), Some(1.65));
@@ -468,7 +468,7 @@ fn rejects_a_well_formed_result_from_another_job() {
     v["remote_job"] = serde_json::json!("another");
     v["input_hash"] = serde_json::json!(orbiters_pictures::hex(&[7; 32]));
     fs::write(report, v.to_string()).unwrap();
-    let list = List::output(&root, Part::Result, &|| false).unwrap();
+    let list = List::output(&root, Part::Result, &|| false, None).unwrap();
     let source = Source::new(root, list).unwrap();
     let hash = source.hash;
     *i.result.locked() = Some(source);
@@ -929,11 +929,269 @@ mod review {
         let file = p.local.root.join("bad.request");
         fs::write(&file, b"broken").unwrap();
         p.a.service().recover();
-        assert_eq!(p.a.snapshot().unwrap().error, Some(Reason::Disk));
+        assert_eq!(p.a.snapshot().unwrap().error, Some(Reason::DiskHere));
         assert!(!file.exists());
         p.a.service().view.locked().error = None;
         p.a.service().recover();
         assert_eq!(p.a.snapshot().unwrap().error, None);
+    }
+}
+
+/// The third review (2026-12-24): lines that work badly, and what is left behind.
+mod lines {
+    use super::*;
+    fn ended(p: &Pair, within: u64) -> (State, Duration) {
+        let start = Instant::now();
+        loop {
+            let s = p.a.snapshot().unwrap();
+            if let Some(j) = s.jobs.iter().find(|j| matches!(j.state, State::Finished | State::Stopped | State::Failed(_) | State::Local(_))) {
+                return (j.state, start.elapsed());
+            }
+            assert!(start.elapsed() < Duration::from_secs(within), "still at it after {within} s: {s:?}");
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+    #[test]
+    fn a1_a_slow_line_is_slow_and_nothing_worse() {
+        let p = Pair::new(false);
+        fixture(&p.dir, 800 << 10);
+        *p.a.service().wire.locked() = Some(120_000);
+        p.start(false);
+        assert_eq!(ended(&p, 90).0, State::Finished);
+        assert_eq!(p.local.here.load(Ordering::Relaxed), 0);
+        assert!(p.b.service().speeds.locked()[&peer(p.left.id())] < 200_000, "and it is known to be slow");
+    }
+    #[test]
+    fn a1_a_line_that_brings_nothing_ends_here() {
+        let p = Pair::new(false);
+        *p.a.service().wire.locked() = Some(0);
+        p.start(false);
+        assert_eq!(ended(&p, 60).0, State::Local(Some(Reason::Offline)));
+        assert_eq!((p.b.service().traffic.locked().1, p.local.here.load(Ordering::Relaxed)), (0, 1));
+    }
+    /// The other computer answers all along, and each time it starts anew and fails. With `wait` it goes on, as asked.
+    #[test]
+    fn a1_answers_alone_are_no_progress() {
+        for wait in [false, true] {
+            let p = Pair::new(false);
+            p.remote.hold.store(true, Ordering::Release);
+            let halt = Arc::new(AtomicBool::new(false));
+            let (b, on) = (p.b.clone(), halt.clone());
+            let cutter = thread::spawn(move || {
+                while !on.load(Ordering::Acquire) {
+                    if let Some(i) = b.service().incoming.locked().as_ref() {
+                        i.update.locked().error = Some(Reason::Offline);
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
+            p.start(wait);
+            if wait {
+                p.until(|j| j.state == State::Waiting(Reason::Offline));
+                thread::sleep(Duration::from_secs(5));
+                assert_eq!(p.local.here.load(Ordering::Relaxed), 0);
+                assert!(!matches!(p.a.snapshot().unwrap().jobs[0].state, State::Failed(_) | State::Local(_)));
+            } else {
+                assert_eq!(ended(&p, 20).0, State::Local(Some(Reason::Offline)));
+            }
+            halt.store(true, Ordering::Release);
+            cutter.join().unwrap();
+        }
+    }
+    /// A frame gone after it was listed is this computer's business: the line is fine, and trying again cannot help.
+    #[test]
+    fn a1_a_frame_gone_here_ends_at_once() {
+        for wait in [false, true] {
+            let p = Pair::new(false);
+            *p.a.service().wire.locked() = Some(1 << 20);
+            p.start(wait);
+            p.until(|j| j.sent > 0);
+            fs::remove_file(p.dir.join("keyframes/000001.qoi")).unwrap();
+            let (state, took) = ended(&p, 25);
+            assert_eq!(state, State::Failed(Reason::Changed));
+            assert!(took < Duration::from_secs(12), "{took:?}");
+        }
+    }
+    /// The computer that helps plays: what it sends and what it takes keep to the same limits as on the computer that asks.
+    #[test]
+    fn b1_the_helper_s_own_game_is_spared_too() {
+        let p = Pair::new(false);
+        *p.remote.capacity.locked() = Capacity { playing: true, allowed_playing: true, ..Default::default() };
+        let s = p.b.service();
+        let began = Instant::now() + Duration::from_secs(3600);
+        *s.clock.locked() = Some(began);
+        p.start(false);
+        assert_eq!(ended(&p, 120).0, State::Finished);
+        let (a, b) = (*p.a.service().traffic.locked(), *s.traffic.locked());
+        let seconds = s.clock.locked().unwrap().duration_since(began).as_secs_f64();
+        let mib = (a.1 + b.1) as f64 / (1 << 20) as f64;
+        eprintln!("{mib:.3} MiB in {seconds:.3} counted seconds");
+        assert!(b.1 > 4 << 20 && a.1 > 3_000_000, "both ways count");
+        assert!(mib / seconds <= 10.001 && mib / seconds > 9., "{:.2} MiB/s", mib / seconds);
+    }
+    #[test]
+    fn b1_reads_on_a_playing_helper_are_small() {
+        let p = Pair::new(false);
+        *p.remote.capacity.locked() = Capacity { playing: true, allowed_playing: true, ..Default::default() };
+        let (a, b) = (p.a.service(), p.b.service());
+        let list = List::input(&p.dir, &|| false).unwrap();
+        let source = Source::new(p.dir.clone(), list.clone()).unwrap();
+        let key = Key { input: source.hash, nonce: [1; 16] };
+        let o = Arc::new(Outgoing::default());
+        *o.published.locked() = Some((p.right.id(), key, source));
+        a.outgoing.locked().insert(p.dir.clone(), o);
+        let pull = Pull { service: &b, device: p.left.id(), key, part: Part::Input, role: Role::Helper(key), stop: &|| false };
+        let mut last = 0;
+        pull.fetch(&p.remote.root.join("partial"), &list, |n| {
+            assert!(n - last <= SMALL as u64, "{} bytes at once", n - last);
+            last = n;
+        })
+        .unwrap();
+        assert_eq!(last, list.bytes());
+    }
+    #[test]
+    fn b3_what_a_removal_left_is_removed() {
+        let p = Pair::new(false);
+        let left = p.remote.root.join(format!(".discard-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(left.join("keyframes")).unwrap();
+        fs::write(left.join("keyframes/000000.qoi"), [1; 2048]).unwrap();
+        #[cfg(unix)]
+        {
+            // A link is not one of ours: neither it nor what it points at is touched.
+            std::os::unix::fs::symlink(&p.dir, p.remote.root.join(".discard-link")).unwrap();
+        }
+        p.remote.capacity.locked().capturing = true;
+        p.b.service().sweep();
+        assert!(left.exists(), "nothing on the disk beside a recording");
+        p.remote.capacity.locked().capturing = false;
+        p.b.service().sweep();
+        assert!(!left.exists());
+        assert!(p.dir.join("manifest.json").exists());
+        #[cfg(unix)]
+        assert!(fsx::is_link(&p.remote.root.join(".discard-link")));
+    }
+    fn sparse(dir: &Path, bytes: u64, age: u64) {
+        fs::create_dir_all(dir).unwrap();
+        fs::File::create(dir.join("part")).unwrap().set_len(bytes).unwrap();
+        fs::File::open(dir).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+    }
+    #[test]
+    fn c3_the_newest_part_way_one_stays_while_the_disk_allows() {
+        let p = Pair::new(false);
+        let at = |c: &str| p.remote.root.join(format!("in-{}", c.repeat(64)));
+        let (old, new) = (at("a"), at("b"));
+        let fill = || {
+            sparse(&old, 700 << 20, 600);
+            sparse(&new, 700 << 20, 60);
+        };
+        fill();
+        // A tenth of it is less than either.
+        p.remote.free.store(5 << 30, Ordering::Release);
+        p.b.service().sweep();
+        assert!(!old.exists() && new.exists());
+        p.remote.free.store(3 << 30, Ordering::Release);
+        p.b.service().sweep();
+        assert!(!new.exists(), "the disk no longer allows it");
+        p.remote.free.store(5 << 30, Ordering::Release);
+        sparse(&new, 700 << 20, 90000);
+        p.b.service().sweep();
+        assert!(!new.exists(), "nor does a day");
+    }
+    /// The one kept for its sender never costs another computer its turn.
+    #[test]
+    fn c3_the_kept_one_makes_room() {
+        let p = Pair::new(false);
+        let kept = p.remote.root.join(format!("in-{}", "b".repeat(64)));
+        sparse(&kept, 700 << 20, 60);
+        *p.remote.full.locked() = Some(kept.clone());
+        p.start(false);
+        assert_eq!(ended(&p, 30).0, State::Finished);
+        assert!(!kept.exists());
+    }
+    #[test]
+    fn c4_receipts_end() {
+        let p = Pair::new(false);
+        let root = &p.remote.root;
+        let of = |name: &str, days: u64| {
+            let path = root.join(name);
+            fs::write(&path, b"x").unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86400)).unwrap();
+            path
+        };
+        let gone = [of("old.ended", 31), of("old.bad-1", 31)];
+        let kept = [of("new.ended", 29), of("new.bad-1", 29), of("old.request", 31), of("speed", 31)];
+        p.b.service().sweep();
+        assert!(gone.iter().all(|f| !f.exists()) && kept.iter().all(|f| f.exists()));
+    }
+    #[test]
+    fn c2_an_open_page_reads_the_capture_once() {
+        let p = Pair::new(false);
+        let s = p.a.service();
+        let reads = || s.compared.load(Ordering::Relaxed);
+        let again = || {
+            s.view.locked().offers.clear();
+            p.a.command(Command::Estimate(p.dir.clone()));
+            wait_for(|| p.a.snapshot().unwrap().offer(&p.dir).is_some());
+        };
+        again();
+        again();
+        assert_eq!(reads(), 1, "nothing changed");
+        let first = p.a.snapshot().unwrap().offer(&p.dir).unwrap().bytes;
+        fs::write(p.dir.join("keyframes/000001.qoi"), vec![5; 3 << 20]).unwrap();
+        again();
+        assert_eq!(reads(), 2, "a frame changed");
+        assert!(p.a.snapshot().unwrap().offer(&p.dir).unwrap().bytes > first);
+        // Several at once, on a capture that is not known: one reads.
+        let other = p.dir.with_file_name("other");
+        fixture(&other, 24 << 20);
+        for _ in 0..6 {
+            p.a.command(Command::Estimate(other.clone()));
+        }
+        wait_for(|| p.a.snapshot().unwrap().offer(&other).is_some());
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(reads(), 3);
+    }
+    /// What goes wrong on this computer is said of this computer, and what goes wrong there of that one.
+    #[test]
+    fn c1_a_full_or_failing_disk_is_said_of_its_own_computer() {
+        let p = Pair::new(false);
+        p.local.free.store(1, Ordering::Release);
+        p.start(false);
+        assert_eq!(ended(&p, 30).0, State::Local(Some(Reason::NoSpaceHere)));
+        let q = Pair::new(false);
+        q.remote.free.store(1, Ordering::Release);
+        q.start(false);
+        assert_eq!(ended(&q, 30).0, State::Local(Some(Reason::NoSpace)));
+    }
+    #[test]
+    fn c1_a_capture_that_cannot_go_is_said_so() {
+        let p = Pair::new(false);
+        fs::write(p.dir.join("frames.bin"), b"").unwrap();
+        p.a.command(Command::Estimate(p.dir.clone()));
+        wait_for(|| p.a.snapshot().unwrap().refusal(&p.dir).is_some_and(|r| r.reason == Reason::Unusable));
+        p.start(false);
+        assert_eq!(ended(&p, 20).0, State::Local(Some(Reason::Unusable)));
+    }
+    /// A computer that a job lost, or whose direct path is gone, is offered no longer; reachable again, it is at once.
+    #[test]
+    fn a_computer_out_of_reach_is_not_offered() {
+        let p = Pair::new(false);
+        let offered = || p.a.snapshot().unwrap().computers.iter().any(|c| c.refusal.is_none());
+        wait_for(offered);
+        p.remote.hold.store(true, Ordering::Release);
+        p.start(false);
+        p.until(|j| j.first);
+        p.b.stop();
+        assert_eq!(ended(&p, 30).0, State::Local(Some(Reason::Offline)));
+        assert!(!offered(), "it was lost a moment ago");
+        thread::sleep(Duration::from_secs(4));
+        assert!(!offered());
+        attach(&p.b, &p.right, p.left.id(), &p.remote, "v1");
+        p.right.block_on(|link| async { link.disconnect(p.left.id()) });
+        wait_for(|| p.a.snapshot().unwrap().computers.is_empty() || offered());
+        connect(&p.left, p.right.id());
+        connect(&p.right, p.left.id());
+        wait_for(offered);
     }
 }
 

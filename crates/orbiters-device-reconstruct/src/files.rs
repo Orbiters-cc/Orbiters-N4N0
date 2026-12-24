@@ -15,6 +15,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 pub const DEFAULT_STEPS: u32 = 3000;
 pub const CHUNK: usize = 768 << 10;
 pub const SMALL: usize = 128 << 10;
+/// The least asked for at once, on the slowest line that is still one.
+pub const PIECE_MIN: usize = 16 << 10;
 pub const PLAY_RATE: u64 = 10 << 20;
 const PAGE: usize = 256;
 const INPUT_CAP: u64 = 64 << 30;
@@ -82,7 +84,7 @@ fn allowed(part: Part, name: &str) -> Option<u64> {
 fn plain(root: &Path, path: &Path) -> bool {
     !fsx::is_link(root) && path.ancestors().take_while(|p| *p != root).all(|p| !fsx::is_link(p))
 }
-// Only the asking computer paces local reads. Limit disk bursts even when
+// Pace local reads on whichever computer plays. Limit disk bursts even when
 // rechecking the original capture before publishing a first or final view.
 struct Reader<'a> {
     file: fs::File,
@@ -215,7 +217,7 @@ impl List {
         let settings = Settings { remove, faces, band: manifest.performance.skeleton_frames > 0, eye };
         Self::collect(root, Part::Input, settings, names, stop, gate)
     }
-    pub fn output(root: &Path, part: Part, stop: &dyn Fn() -> bool) -> Result<Self> {
+    pub fn output(root: &Path, part: Part, stop: &dyn Fn() -> bool, gate: Option<&Gate>) -> Result<Self> {
         let mut names = vec![rec::PLY_FILE.to_owned(), rec::SKY_FILE.to_owned()];
         if part == Part::First {
             names.push(rec::FIRST_FILE.into())
@@ -232,7 +234,7 @@ impl List {
                 }
             }
         }
-        Self::collect(root, part, Settings::default(), names, stop, None)
+        Self::collect(root, part, Settings::default(), names, stop, gate)
     }
     fn collect(root: &Path, part: Part, settings: Settings, names: Vec<String>, stop: &dyn Fn() -> bool, gate: Option<&Gate>) -> Result<Self> {
         let mut files = Vec::new();
@@ -254,8 +256,8 @@ impl List {
         list.validate()?;
         Ok(list)
     }
-    pub fn prepare(&self, root: &Path, stop: &dyn Fn() -> bool) -> Result<()> {
-        let names = references(root, stop, None)?;
+    pub fn prepare(&self, root: &Path, stop: &dyn Fn() -> bool, gate: Option<&Gate>) -> Result<()> {
+        let names = references(root, stop, gate)?;
         check(self.files.iter().all(|f| f.rel == SKELETON_FILE || names.binary_search(&f.rel).is_ok()))?;
         // Never send the actual manifest (world, people, video, notes), OSC
         // history or parameter table. Recreate exactly the inputs read by prepare.
@@ -272,6 +274,22 @@ impl List {
         }
         Ok(())
     }
+}
+/// What the files a list is made from look like: names, lengths and times, none read. All that lies directly in the capture, for
+/// the small files beside the frames that change what is made of them.
+pub fn stamp(root: &Path) -> Option<Id> {
+    let mut files = vec![];
+    for name in ["", "keyframes", "depth"] {
+        for entry in fs::read_dir(root.join(name)).into_iter().flatten() {
+            let entry = entry.ok()?;
+            let m = entry.metadata().ok()?;
+            if !m.is_dir() {
+                files.push((name, entry.file_name().to_string_lossy().into_owned(), m.len(), fsx::mtime_ns(&m)));
+            }
+        }
+    }
+    files.sort();
+    Some(*blake3::hash(&postcard::to_stdvec(&files).ok()?).as_bytes())
 }
 impl Source {
     pub fn new(root: PathBuf, list: List) -> Result<Self> {
@@ -293,9 +311,13 @@ impl Source {
     pub fn read(&self, r: Range) -> Result<Vec<u8>> {
         let f = self.list.files.get(r.file as usize).ok_or(Reason::Invalid)?;
         let path = self.root.join(&f.rel);
-        check(r.offset < f.size && plain(&self.root, &path))?;
+        check(r.offset < f.size)?;
+        // It was there, with this length, when it was listed.
+        let same = plain(&self.root, &path) && path.metadata().map_or_else(|e| e.kind() != std::io::ErrorKind::NotFound, |m| m.is_file() && m.len() == f.size);
+        if !same {
+            return Err(Reason::Changed);
+        }
         let mut file = fs::File::open(&path)?;
-        check(file.metadata()?.is_file() && file.metadata()?.len() == f.size)?;
         file.seek(SeekFrom::Start(r.offset))?;
         check(r.len > 0 && r.len as usize <= CHUNK && r.len as u64 <= f.size - r.offset)?;
         let mut out = vec![0; r.len as usize];
@@ -339,7 +361,14 @@ impl<'a> Gate<'a> {
         }
     }
     fn gentle(&self) -> bool {
-        matches!(self.role, Role::Sender(true)) && self.service.host.queue.activity().0
+        !matches!(self.role, Role::Sender(false)) && self.service.host.queue.activity().0
+    }
+    /// Between two chunks of a copy that reads by itself: `stopped`, and that chunk paid for.
+    fn paced(&self) -> bool {
+        if self.gentle() {
+            self.pace_read(1 << 20)
+        }
+        self.stopped()
     }
     // Pace the whole pass, including many small files. A utility thread's
     // short sleep can last much longer than requested. Count that time too,
@@ -446,10 +475,10 @@ impl Pull<'_> {
         }
         let host = &self.service.host;
         let reserve = if self.part == Part::Input { 2 << 30 } else { 256 << 20 };
-        if (host.free)(root).ok_or(Reason::SpaceUnknown)? < missing + reserve + list.files.len() as u64 * 4096 {
-            return Err(Reason::NoSpace);
+        if (host.free)(root).ok_or(Reason::DiskHere)? < missing + reserve + list.files.len() as u64 * 4096 {
+            return Err(Reason::NoSpaceHere);
         }
-        let copy = if self.part == Part::Input { (host.copy)(&list.frames(), &stop) } else { None };
+        let copy = if self.part == Part::Input { (host.copy)(&list.frames(), &|| gate.paced()) } else { None };
         let mut transferred = 0;
         for (i, f) in list.files.iter().enumerate() {
             if stop() {
@@ -463,9 +492,9 @@ impl Pull<'_> {
                     let src = base.join(&f.rel);
                     if plain(base, &src)
                         && src.metadata().is_ok_and(|m| m.is_file() && m.len() == f.size)
-                        && fsx::hash_file_stop(&src, &stop).ok().flatten() == Some(f.hash)
+                        && hash(&src, &stop, Some(&gate)).is_ok_and(|h| h == f.hash)
                     {
-                        if !fsx::copy_new_staged(&src, &path, &stop)? {
+                        if !fsx::copy_new_staged(&src, &path, &|| gate.paced())? {
                             return Err(Reason::Stopped);
                         }
                     }
@@ -482,9 +511,15 @@ impl Pull<'_> {
                         return Err(Reason::Stopped);
                     }
                     let limit = if gate.gentle() { SMALL } else { CHUNK };
-                    let len = (f.size - offset).min(limit as u64) as u32;
-                    let range = Range { file: i as u32, offset, len };
-                    let data = self.service.bytes(self.device, Ask::Bytes(self.key, self.part, f.hash, range))?;
+                    let mut len = 0;
+                    let data = self.service.piece(
+                        self.device,
+                        &mut |n| {
+                            len = n;
+                            Ask::Bytes(self.key, self.part, f.hash, Range { file: i as u32, offset, len })
+                        },
+                        (f.size - offset).min(limit as u64),
+                    )?;
                     if data.is_empty() {
                         thread::sleep(Duration::from_millis(100));
                         continue;
@@ -492,8 +527,8 @@ impl Pull<'_> {
                     if stop() {
                         return Err(Reason::Offline);
                     }
-                    // The sender can enter play between two requests.
-                    check(data.len() == len as usize || (self.part == Part::Input && data.len() == SMALL && len as usize > SMALL))?;
+                    // The other computer can enter play between two requests.
+                    check(data.len() == len as usize || (data.len() == SMALL && len as usize > SMALL))?;
                     out.write_all(&data)?;
                     #[cfg(test)]
                     if offset == 0 && f.size > CHUNK as u64 {
@@ -511,8 +546,8 @@ impl Pull<'_> {
                     fs::remove_file(&path)?;
                     if partial && !retry {
                         retry = true;
-                        if (host.free)(root).ok_or(Reason::SpaceUnknown)? < f.size + reserve {
-                            return Err(Reason::NoSpace);
+                        if (host.free)(root).ok_or(Reason::DiskHere)? < f.size + reserve {
+                            return Err(Reason::NoSpaceHere);
                         }
                         continue;
                     }

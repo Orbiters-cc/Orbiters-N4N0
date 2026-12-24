@@ -1,10 +1,17 @@
 use super::*;
 use orbiters_pictures::{db::Db, hex};
-use std::io::Read;
+use std::{cell::Cell, io::Read};
 
 const POLL: Duration = Duration::from_millis(300);
 const HEARTBEAT: Duration = Duration::from_secs(600);
 const RETRY: Duration = Duration::from_secs(2);
+/// Making it without a cut for this long counts as getting on.
+const STEADY: Duration = Duration::from_secs(10);
+const DAY: Duration = Duration::from_secs(86400);
+/// A receipt, or what could not be read, is of no use to anyone after that.
+const RECEIPT: Duration = Duration::from_secs(30 * 86400);
+/// The free space under which not even the newest part-way input is kept.
+const ROOM: u64 = 4 << 30;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Request {
     dir: PathBuf,
@@ -26,7 +33,7 @@ impl Request {
         host.data.join(format!("{}.request", self.tag()))
     }
     fn save(&self, host: &Host) -> Result<()> {
-        let data = serde_json::to_vec(self).map_err(|_| Reason::Disk)?;
+        let data = serde_json::to_vec(self).map_err(|_| Reason::DiskHere)?;
         fsx::write_atomic(&self.record(host), &Db::in_memory(&host.key).seal("3d", self.tag().as_bytes(), &data))?;
         Ok(())
     }
@@ -67,6 +74,57 @@ pub struct Outgoing {
     pub pressed: bool,
     pub stop: AtomicBool,
     pub published: Mutex<Option<(DeviceId, Key, Source)>>,
+    /// What this computer could not read while it sent: no other line and no other try brings it.
+    pub failed: Mutex<Option<Reason>>,
+}
+/// How long a job that keeps losing the other computer goes on. Only what got further starts it anew: bytes that arrived there or
+/// here, training that advanced. An answer alone does not, or a transfer that fails each time would begin again for ever.
+#[derive(Default)]
+struct Patience {
+    failure: Cell<Option<Instant>>,
+    /// After a restart, until the other computer answered once.
+    starting: Cell<bool>,
+    sent: Cell<u64>,
+    training: Cell<u16>,
+    steady: Cell<Option<Instant>>,
+}
+impl Patience {
+    fn further(&self) {
+        self.failure.set(None)
+    }
+    fn answered(&self) {
+        if self.starting.replace(false) {
+            self.further()
+        }
+    }
+    /// Bytes that crossed in the run there, which counts anew when it starts anew.
+    fn sent(&self, n: u64) {
+        if self.sent.replace(n) != n && n > 0 {
+            self.further()
+        }
+    }
+    fn trained(&self, p: Progress) {
+        if p.permille > self.training.get() {
+            self.training.set(p.permille);
+            self.further()
+        }
+        // A pause or a long step without a number: contact held through it is worth as much.
+        match self.steady.get() {
+            Some(t) if t.elapsed() >= STEADY => self.further(),
+            Some(_) => (),
+            None => self.steady.set(Some(Instant::now())),
+        }
+    }
+    /// Whether that was one failure too many.
+    fn over(&self) -> bool {
+        self.steady.set(None);
+        let first = self.failure.get().unwrap_or_else(Instant::now);
+        self.failure.set(Some(first));
+        first.elapsed() >= if self.starting.get() { Duration::from_secs(30) } else { RETRY }
+    }
+}
+fn aged(path: &Path) -> Duration {
+    path.symlink_metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default()
 }
 impl Service {
     fn row(&self, dir: &Path, incoming: bool, f: impl FnOnce(&mut Job)) {
@@ -92,17 +150,40 @@ impl Service {
     fn refuse(&self, dir: &Path, reason: Reason, make: bool) {
         self.show(|v| v.refused(dir, reason, make))
     }
+    /// What nothing needs any more: folders whose removal was cut off, old receipts, and part-way inputs over the limit. The newest
+    /// of those stays while the disk allows it, or a cut late in a large transfer would lose all of it.
     pub fn sweep(&self) {
-        self.ended.locked().retain(|_, (_, t)| t.elapsed() < Duration::from_secs(86400));
+        self.sweep_inputs(true);
+    }
+    /// Whether that removed an input.
+    fn sweep_inputs(&self, keep: bool) -> bool {
+        self.ended.locked().retain(|_, (_, t)| t.elapsed() < DAY);
         let root = &self.host.data;
-        let Ok(entries) = fs::read_dir(root) else { return };
-        let Some(free) = (self.host.free)(root) else { return };
+        let Ok(entries) = fs::read_dir(root) else { return false };
+        for entry in entries.flatten() {
+            if self.host.queue.transfer_held() {
+                return false;
+            }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if fsx::is_link(&path) {
+                continue;
+            }
+            if name.starts_with(".discard-") {
+                let _ = fs::remove_dir_all(&path);
+            } else if (name.ends_with(".ended") || name.contains(".bad-")) && path.is_file() && aged(&path) >= RECEIPT {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        let Ok(entries) = fs::read_dir(root) else { return false };
+        let Some(free) = (self.host.free)(root) else { return false };
         let limit = (20u64 << 30).min(free / 10);
         let mut dirs = Vec::new();
         let mut total = 0u64;
+        let mut removed = false;
         for entry in entries.flatten() {
             if self.host.queue.transfer_held() {
-                return;
+                return false;
             }
             let path = entry.path();
             if !entry.file_name().to_str().is_some_and(|s| s.starts_with("in-") && s.len() == 67 && s[3..].bytes().all(|b| b.is_ascii_hexdigit()))
@@ -118,11 +199,13 @@ impl Service {
             total = total.saturating_add(size);
         }
         dirs.sort();
-        for (t, path, size) in dirs {
+        let newest = dirs.len().saturating_sub(1);
+        for (n, (t, path, size)) in dirs.into_iter().enumerate() {
             if self.host.queue.transfer_held() {
-                return;
+                break;
             }
-            if total <= limit && t.elapsed().unwrap_or_default() < Duration::from_secs(86400) {
+            let young = t.elapsed().unwrap_or_default() < DAY;
+            if keep && young && (total <= limit || n == newest && free >= ROOM) {
                 break;
             }
             // Serialize the short rename with Start. Never race removal against
@@ -135,9 +218,11 @@ impl Service {
                 }
             }
             if fs::remove_dir_all(trash).is_ok() {
+                removed = true;
                 total = total.saturating_sub(size)
             }
         }
+        removed
     }
     pub fn recover(self: &Arc<Self>) {
         self.sweep();
@@ -159,7 +244,7 @@ impl Service {
                     self.send(r, true)
                 } else {
                     let _ = fsx::rename_new(&path, &path.with_extension(format!("bad-{}", uuid::Uuid::new_v4())));
-                    self.show(|v| v.error = Some(Reason::Disk))
+                    self.show(|v| v.error = Some(Reason::DiskHere))
                 }
             }
         }
@@ -184,20 +269,27 @@ impl Service {
                     self.refuse(&dir, Reason::Changed, false);
                     return;
                 }
+                // An open page asks again and again. One comparison of a capture answers all that came meanwhile.
+                if !self.comparing.locked().insert(dir.clone()) {
+                    return;
+                }
                 let s = self.clone();
-                let _ = thread::Builder::new().name("estimate-3d".into()).spawn(move || {
+                let of = dir.clone();
+                let started = thread::Builder::new().name("estimate-3d".into()).spawn(move || {
                     orbiters_projects::discovery::low_priority();
-                    let stop = || !s.active();
-                    let gate = Gate::new(&s, None, &stop, Role::Sender(false));
-                    let list = if gate.held() { List::sizes(&dir) } else { List::input(&dir, &|| gate.stopped()) };
-                    match list {
+                    let _one = s.turn.locked();
+                    match s.listed(&dir) {
                         Ok(list) => {
                             let offer = s.estimate(&dir, &list);
                             s.show(|v| v.compared(offer))
                         }
                         Err(e) => s.refuse(&dir, e, false),
                     }
+                    s.comparing.locked().remove(&dir);
                 });
+                if started.is_err() {
+                    self.comparing.locked().remove(&of);
+                }
             }
             Command::Make { dir, target, wait } | Command::MakeBackground { dir, target, wait } => {
                 self.show(|v| v.asked_again(&dir));
@@ -214,6 +306,30 @@ impl Service {
                 self.send(r, false)
             }
         }
+    }
+    /// What `dir` would send, for a comparison: read whole once, then again only when a file changed. A capture that is made is
+    /// always read anew.
+    fn listed(&self, dir: &Path) -> Result<Arc<List>> {
+        let stop = || !self.active();
+        let gate = Gate::new(self, None, &stop, Role::Sender(false));
+        if gate.held() {
+            return Ok(Arc::new(List::sizes(dir)?));
+        }
+        let looks = files::stamp(dir);
+        if let Some((_, _, list)) = self.lists.locked().iter().find(|(d, was, _)| d == dir && Some(*was) == looks) {
+            return Ok(list.clone());
+        }
+        #[cfg(test)]
+        self.compared.fetch_add(1, Ordering::Relaxed);
+        let list = Arc::new(List::input(dir, &|| gate.stopped()).map_err(ours)?);
+        let mut lists = self.lists.locked();
+        lists.retain(|(d, ..)| d != dir);
+        if let Some(looks) = looks {
+            lists.push((dir.into(), looks, list.clone()));
+            let over = lists.len().saturating_sub(8);
+            lists.drain(..over);
+        }
+        Ok(list)
     }
     fn send(self: &Arc<Self>, mut r: Request, recovered: bool) {
         let o = Arc::new(Outgoing { pressed: r.pressed, ..Default::default() });
@@ -296,7 +412,7 @@ impl Service {
         if gate.held() {
             self.row(&r.dir, false, |j| j.state = State::Paused);
         }
-        let source = Source::new(r.dir.clone(), List::input_gated(&r.dir, &gate)?)?;
+        let source = Source::new(r.dir.clone(), List::input_gated(&r.dir, &gate).map_err(ours)?)?;
         if r.input.is_some_and(|old| old != source.hash) {
             return Err(Reason::Changed);
         }
@@ -315,8 +431,7 @@ impl Service {
         let key = Key { input: source.hash, nonce: r.nonce };
         #[cfg(test)]
         crate::tests::interrupt("request");
-        let mut failure = None;
-        let mut starting = recovered;
+        let patience = Patience { starting: Cell::new(recovered), ..Default::default() };
         loop {
             if stop() {
                 return Err(Reason::Stopped);
@@ -329,17 +444,19 @@ impl Service {
                     return Err(Reason::Update);
                 }
                 *o.published.locked() = Some((d, key, source.clone()));
-                self.follow(r, d, key, &stop, &mut || {
-                    failure = None;
-                    starting = false;
-                })
+                self.follow(r, o, d, key, &stop, &patience)
             });
             let Err(e) = result else { return Ok(()) };
+            if let Some(ours) = *o.failed.locked() {
+                return Err(ours);
+            }
             if stop() || !matches!(e, Reason::Offline | Reason::Busy | Reason::Playing | Reason::Battery | Reason::Update) {
                 return Err(e);
             }
-            if !r.wait && (e != Reason::Offline || failure.get_or_insert_with(Instant::now).elapsed() >= if starting { Duration::from_secs(30) } else { RETRY })
-            {
+            if e == Reason::Offline {
+                self.lost(name)
+            }
+            if !r.wait && (e != Reason::Offline || patience.over()) {
                 return Err(e);
             }
             self.row(&r.dir, false, |j| j.state = State::Waiting(e));
@@ -349,8 +466,9 @@ impl Service {
             }
         }
     }
-    fn follow(&self, r: &Request, d: DeviceId, key: Key, stop: &dyn Fn() -> bool, good: &mut dyn FnMut()) -> Result<()> {
+    fn follow(&self, r: &Request, o: &Outgoing, d: DeviceId, key: Key, stop: &dyn Fn() -> bool, patience: &Patience) -> Result<()> {
         check(matches!(self.call(d, Ask::Start(key, r.version.clone()))?, Answer::Ack))?;
+        patience.answered();
         let mut first = r.first_is_ours();
         loop {
             if stop() {
@@ -359,9 +477,15 @@ impl Service {
             if !r.unchanged(&self.host) {
                 return Err(Reason::Changed);
             }
+            if let Some(ours) = *o.failed.locked() {
+                return Err(ours);
+            }
             let Answer::Poll(k, u) = self.call(d, Ask::Poll(key))? else { return Err(Reason::Invalid) };
             check(k == key)?;
-            good();
+            patience.sent(u.sent);
+            if let Some(p) = u.progress.filter(|_| u.error.is_none() && u.result.is_none()) {
+                patience.trained(p)
+            }
             if let Some(e) = u.error {
                 return Err(e);
             }
@@ -374,10 +498,10 @@ impl Service {
                 }
             });
             if let Some(hash) = u.result {
-                return self.receive(r, d, key, Part::Result, hash, stop);
+                return self.receive(r, d, key, Part::Result, hash, stop, patience);
             }
             if let Some(hash) = u.first.filter(|_| !first) {
-                self.receive(r, d, key, Part::First, hash, stop)?;
+                self.receive(r, d, key, Part::First, hash, stop, patience)?;
                 #[cfg(test)]
                 crate::tests::interrupt("first");
                 first = true;
@@ -386,7 +510,8 @@ impl Service {
             thread::sleep(POLL);
         }
     }
-    fn receive(&self, r: &Request, d: DeviceId, key: Key, part: Part, hash: Id, stop: &dyn Fn() -> bool) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn receive(&self, r: &Request, d: DeviceId, key: Key, part: Part, hash: Id, stop: &dyn Fn() -> bool, patience: &Patience) -> Result<()> {
         let finished = AtomicBool::new(false);
         thread::scope(|scope| {
             let heartbeat = scope.spawn(|| loop {
@@ -398,19 +523,22 @@ impl Service {
                     break;
                 }
             });
-            let result = self.install(r, d, key, part, hash, stop);
+            let result = self.install(r, d, key, part, hash, stop, patience);
             finished.store(true, Ordering::Release);
             heartbeat.thread().unpark();
             result
         })
     }
-    fn install(&self, r: &Request, d: DeviceId, key: Key, part: Part, hash: Id, stop: &dyn Fn() -> bool) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn install(&self, r: &Request, d: DeviceId, key: Key, part: Part, hash: Id, stop: &dyn Fn() -> bool, patience: &Patience) -> Result<()> {
         let first = part == Part::First;
         let pull = Pull { service: self, device: d, key, part, stop, role: Role::Sender(r.pressed) };
         let list = pull.list(hash)?;
         let name = if first { rec::FIRST_DIR } else { rec::DIR };
         let stage = r.stage();
-        check(!fsx::is_link(&stage))?;
+        if fsx::is_link(&stage) {
+            return Err(Reason::DiskHere);
+        }
         let root = stage.join(hex(&hash));
         let base = self.view.locked().jobs.iter().find(|j| j.dir == r.dir).map_or(0, |j| j.received);
         if !first {
@@ -423,6 +551,7 @@ impl Service {
         let mut received = 0;
         pull.fetch(&root, &list, |n| {
             received = n;
+            patience.further();
             if last.elapsed() >= POLL {
                 self.row(&r.dir, false, |j| j.received = base + n);
                 last = Instant::now()
@@ -435,7 +564,7 @@ impl Service {
         }
         validate_result(&root, first, &r.dir, &gate)?;
         if !r.unchanged(&self.host)
-            || List::input_gated(&r.dir, &gate).map_err(|e| if e == Reason::Stopped { Reason::Offline } else { e })?.digest()? != key.input
+            || List::input_gated(&r.dir, &gate).map_err(|e| if e == Reason::Stopped { Reason::Offline } else { ours(e) })?.digest()? != key.input
         {
             return Err(Reason::Changed);
         }
@@ -488,6 +617,14 @@ impl Service {
     }
 }
 
+/// What is wrong with a list of this computer's own capture is the capture, not what the other one sent.
+fn ours(e: Reason) -> Reason {
+    if e == Reason::Invalid {
+        Reason::Unusable
+    } else {
+        e
+    }
+}
 fn state(p: Progress) -> State {
     if p.finished {
         State::Returning
@@ -636,7 +773,7 @@ impl Service {
                 self.host.queue.cancel(dir);
             }
             if !i.stop.load(Ordering::Acquire)
-                && matches!(e, Reason::Worker | Reason::Stopped | Reason::Invalid | Reason::Disk | Reason::NoSpace | Reason::SpaceUnknown | Reason::Off)
+                && matches!(e, Reason::Worker | Reason::Stopped | Reason::Invalid | Reason::DiskHere | Reason::NoSpaceHere | Reason::Off)
             {
                 self.end(i.device, i.key, e);
             }
@@ -651,7 +788,7 @@ impl Service {
         } else if let Ok(f) = fs::File::open(dir) {
             let _ = f.set_modified(std::time::SystemTime::now());
         }
-        if !matches!(result, Err(Reason::Worker | Reason::Disk | Reason::Invalid | Reason::NoSpace | Reason::SpaceUnknown)) {
+        if !matches!(result, Err(Reason::Worker | Reason::DiskHere | Reason::Invalid | Reason::NoSpaceHere)) {
             self.show(|v| v.jobs.retain(|j| j.dir != *dir));
         }
     }
@@ -662,15 +799,22 @@ impl Service {
         self.row(dir, true, |j| j.total = list.bytes());
         let mut sent = 0;
         let mut last = Instant::now();
-        pull.fetch(dir, &list, |n| {
-            sent = n;
-            if last.elapsed() >= POLL {
-                last = Instant::now();
+        let mut fetch = || {
+            pull.fetch(dir, &list, |n| {
+                sent = n;
+                // Exact for the other computer, which goes on for as long as this grows.
                 i.update.locked().sent = n;
-                self.row(dir, true, |j| j.sent = n);
-            }
-        })?;
-        i.update.locked().sent = sent;
+                if last.elapsed() >= POLL {
+                    last = Instant::now();
+                    self.row(dir, true, |j| j.sent = n);
+                }
+            })
+        };
+        // What is kept of a job that may never come back makes room for one that is here.
+        match fetch() {
+            Err(Reason::NoSpaceHere) if self.sweep_inputs(false) => fetch(),
+            done => done,
+        }?;
         self.row(dir, true, |j| {
             j.sent = sent;
             j.state = State::Queued
@@ -683,7 +827,7 @@ impl Service {
             return Err(Reason::Offline);
         }
         if !rec::dir(dir).join(rec::REPORT_FILE).exists() {
-            list.prepare(dir, &|| gate.stopped())?;
+            list.prepare(dir, &|| gate.stopped(), Some(&gate))?;
             // A single retry reuses verified input. Keep the final failure
             // associated with this key even when the last poll was lost.
             for attempt in 0..=1 {
@@ -709,7 +853,7 @@ impl Service {
         crate::tests::interrupt("trained");
         let root = rec::dir(dir);
         stamp(&root.join(rec::REPORT_FILE), i.key)?;
-        let output = List::output(&root, Part::Result, &|| gate.stopped())?;
+        let output = List::output(&root, Part::Result, &|| gate.stopped(), Some(&gate))?;
         let source = Source::new(root, output)?;
         let hash = source.hash;
         *i.result.locked() = Some(source);
@@ -757,7 +901,8 @@ impl Service {
                 let paused = || stop() || self.host.queue.transfer_held() || self.host.queue.capacity().battery;
                 if !paused() && matches!(self.call(i.device, Ask::ReadyFor(i.key)), Ok(Answer::Ready(true))) {
                     let root = dir.join("early");
-                    if let Ok(source) = pin_first(dir, &root, i.key, &paused) {
+                    let gate = Gate::new(self, None, stop, Role::Helper(i.key));
+                    if let Ok(source) = pin_first(dir, &root, i.key, &paused, &gate) {
                         let hash = source.hash;
                         *i.first.locked() = Some(source);
                         i.update.locked().first = Some(hash);
@@ -784,7 +929,7 @@ fn stamp(path: &Path, key: Key) -> Result<()> {
     fsx::write_atomic(path, &serde_json::to_vec(&v).map_err(|_| Reason::Invalid)?)?;
     Ok(())
 }
-fn pin_first(dir: &Path, root: &Path, key: Key, stop: &dyn Fn() -> bool) -> Result<Source> {
+fn pin_first(dir: &Path, root: &Path, key: Key, stop: &dyn Fn() -> bool, gate: &Gate) -> Result<Source> {
     if root.try_exists()? {
         fs::remove_dir_all(root)?
     }
@@ -799,5 +944,5 @@ fn pin_first(dir: &Path, root: &Path, key: Key, stop: &dyn Fn() -> bool) -> Resu
         }
     }
     stamp(&root.join(rec::FIRST_FILE), key)?;
-    Source::new(root.into(), List::output(root, Part::First, stop)?)
+    Source::new(root.into(), List::output(root, Part::First, stop, Some(gate))?)
 }

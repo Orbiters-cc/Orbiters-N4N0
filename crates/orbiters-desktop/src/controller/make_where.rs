@@ -251,7 +251,7 @@ mod tests {
         until("in line here", || ctl.view().reconstruct_queue.contains(&dir));
         until("the move is over", || ctl.moves.locked().is_empty());
         assert!(ctl.held(&dir) && ctl.running_reconstruction().is_none());
-        assert!(format!("{:?}", ctl.take_notices()).contains("Studio PC can no longer be reached. It is made here once you leave VR."));
+        assert!(format!("{:?}", ctl.take_notices()).contains("The connection to Studio PC was lost. It is made here once you leave VR."));
     }
 
     /// Stopped while on its way there: it does not come back by itself.

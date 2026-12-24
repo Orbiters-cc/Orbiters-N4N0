@@ -114,6 +114,8 @@ pub struct Sandbox {
     pub capacity: Mutex<Capacity>,
     pub root: PathBuf,
     pub free: Arc<AtomicU64>,
+    /// While this folder is there, the disk is full.
+    pub full: Arc<Mutex<Option<PathBuf>>>,
     pub copy: Arc<Mutex<Option<PathBuf>>>,
     pub current: Arc<AtomicBool>,
     pub here: AtomicU64,
@@ -141,6 +143,7 @@ impl Sandbox {
             capacity: Mutex::new(Capacity { class: Class::HighEnd, ..Default::default() }),
             root,
             free: Arc::new(AtomicU64::new(u64::MAX)),
+            full: Default::default(),
             copy: Default::default(),
             current: Arc::new(AtomicBool::new(true)),
             here: Default::default(),
@@ -163,6 +166,7 @@ impl Sandbox {
     pub fn host(self: &Arc<Self>, version: &str) -> Host {
         let copy = self.copy.clone();
         let free = self.free.clone();
+        let full = self.full.clone();
         let current = self.current.clone();
         Host {
             data: self.root.clone(),
@@ -172,7 +176,7 @@ impl Sandbox {
             copy: Arc::new(move |_, _| copy.locked().clone()),
             wake: Arc::new(|| {}),
             current: Arc::new(move || current.load(Ordering::Acquire)),
-            free: Arc::new(move |p| orbiters_core::disk::free_space(p).map(|n| n.min(free.load(Ordering::Relaxed)))),
+            free: Arc::new(move |p| if full.locked().as_ref().is_some_and(|f| f.exists()) { Some(1 << 30) } else { orbiters_core::disk::free_space(p).map(|n| n.min(free.load(Ordering::Relaxed))) }),
         }
     }
 }

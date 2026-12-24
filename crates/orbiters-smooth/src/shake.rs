@@ -1,31 +1,46 @@
-//! Two tracking systems lined up from shakes (batch 1235): a tracker and a controller in one hand, shaken for a second or two.
+//! Two tracking systems lined up from shakes (batches 1235 and 1237): a tracker and a controller in one hand, shaken for a few
+//! seconds.
 //!
-//! The same equation as [`crate::calibrate`]'s, `A = T·B·X`, with less to go on, so everything known is used at once: where the
-//! two are and how they are turned at every moment, that both systems know which way is down, that a tracker in the hand is a
-//! hand's width from the controller, and, after a jump, about where the other space was. Every tracker shaken has its own `X` and
-//! the same `T`, so each more makes `T` better. Least squares by Gauss and Newton, moments that do not fit weighing less;
-//! textbook, nothing from another calibrator's code.
+//! The same equation as [`crate::calibrate`]'s, `A = T·B·X`, but a streamed headset tells `A` badly just when a hand is fast: each
+//! reading comes some milliseconds early or late, the delay wanders, poses are predicted ahead past where the hand turns round,
+//! and smoothed. At three metres a second ten milliseconds are three centimetres, and none of it says anything against `T`. So
+//! that is what is fitted:
 //!
-//! How good it is comes out of the same sums: how far off places in the room may still be ([`Shook::room`]) says when to stop.
+//! - the delay as a line that bends slowly, and by how much more or less the headset's system swings out than the hand does;
+//! - what is left of each reading's own lateness, unknown but the same for its place and its turn: such a reading weighs little
+//!   along its own way and all across it, and all of it where the hand is slow;
+//! - how rough the readings are, measured from this very shake, and moments that fit none of it weighing less.
+//!
+//! Beside it goes what is known: that both systems know which way is down, that a tracker in the hand is a hand's width from the
+//! controller, and, after a jump, about where the other space was. Every tracker shaken has its own `X` and the same `T`, so each
+//! more makes `T` better. Least squares by Gauss and Newton, variances by expectation and maximisation; textbook, nothing from
+//! another calibrator's code.
+//!
+//! How good it is comes out of the same sums, and out of the shake's two halves, each asked alone ([`Shook::room`]).
 
-use crate::calibrate::{angle, between_within, conj, cross, exp, length, quantile, quat_mul, rotate, sub, turn, Pair, Rigid, Seen};
+use crate::calibrate::{add, angle, between_within, conj, cross, exp, length, quantile, quat_mul, rotate, scale, sub, turn, Rigid, Seen};
 
-/// How well a moment is expected to fit: metres, radians.
-const PLACE: f64 = 0.004;
-const TURN: f64 = 0.015;
-/// Both systems' idea of down, apart by about this.
-const DOWN: f64 = 0.012;
+/// Both systems' idea of down, apart by about this (radians).
+const DOWN: f64 = 0.008;
 /// A tracker sits this far from the controller in the same hand, about.
 const REACH: f64 = 0.12;
-/// Moments closer than this in time miss the same way, until it is measured: they count as one.
-const ALONE: f64 = 0.08;
-/// However quiet the readings are, they are never taken for better than this part of what is expected: what is the same in every
-/// moment (a tracker that measures a little small, a system that leans) does not show in them.
-const QUIET: f64 = 0.6;
-/// A moment missing by more than this many times its noise weighs less.
-const SOFT: f64 = 3.0;
-/// A reading is laid between two of the other device no further apart: a shake goes its own way in a longer gap.
-const GAP: f64 = 0.032;
+/// The tracker's readings are laid between two no further apart than this: a shake goes its own way in a longer gap.
+const GAP: f64 = 0.045;
+/// The speed of a moment is measured over this much to either side.
+const STEP: f64 = 0.016;
+/// The delay bends no more often than this (seconds), and by about this much from one bend to the next.
+const BEND: f64 = 0.6;
+const WANDERS: f64 = 0.003;
+/// The delay is this far from where the turning speeds put it, at most about.
+const LATE: f64 = 0.03;
+/// How much further or less far a predicted or smoothed pose swings: seconds squared, times how hard the hand turns round.
+const SWINGS: f64 = 4e-4;
+/// Place and turn are told by filters of their own: apart by about this (seconds).
+const APART: f64 = 0.004;
+/// Moments one shake is measured from, at most.
+const MOMENTS: usize = 420;
+/// Degrees of freedom of what does not fit: a few moments far off weigh little.
+const TAILS: f64 = 5.0;
 
 /// About where the other space was, and how sure that is: radians about the vertical, metres where the hand is.
 #[derive(Clone, Copy, Debug)]
@@ -35,20 +50,149 @@ pub struct Prior {
     pub place: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Shook {
-    pub space: Rigid,
-    /// Where the first device sits on the second, for each tracker shaken.
-    pub mounts: Vec<Rigid>,
-    /// Nine moments in ten fit within this (metres).
-    pub within: f64,
-    /// Places in the room are off by about this at most (metres).
-    pub room: f64,
+/// What the two devices of one shake said, each in its own system.
+#[derive(Clone, Debug, Default)]
+pub struct Shake {
+    a: Vec<Seen>,
+    b: Vec<Seen>,
+    /// About how late `b` is on `a`.
+    late: f64,
 }
 
-/// The two devices at the same moments, `b` read as late as it is.
-pub fn pairs(a: &[Seen], b: &[Seen], late: f64) -> Vec<Pair> {
-    a.iter().filter_map(|s| Some(Pair { at: s.at, a: s.pose, b: between_within(b, s.at + late, GAP)? })).collect()
+impl Shake {
+    /// A pose told again while the hand moved on is no reading: it is left out. Of the rest no more than are needed.
+    pub fn new(a: &[Seen], b: &[Seen], late: f64) -> Self {
+        let mut fresh: Vec<Seen> = Vec::with_capacity(a.len());
+        for s in a {
+            if fresh.last().is_none_or(|l| l.pose != s.pose && s.at - l.at > 1e-4) {
+                fresh.push(*s);
+            }
+        }
+        let every = fresh.len() as f64 / MOMENTS as f64;
+        if every > 1.0 {
+            fresh = (0..MOMENTS).map(|i| fresh[(i as f64 * every) as usize]).collect();
+        }
+        Self { a: fresh, b: b.to_vec(), late }
+    }
+
+    pub fn readings(&self) -> usize {
+        self.a.len()
+    }
+
+    pub fn seconds(&self) -> f64 {
+        self.a.last().zip(self.a.first()).map_or(0.0, |(l, f)| l.at - f.at)
+    }
+
+    /// Its first or its second half.
+    fn half(&self, second: bool) -> Self {
+        let middle = self.a.len() / 2;
+        Self { a: if second { self.a[middle..].to_vec() } else { self.a[..middle].to_vec() }, ..self.clone() }
+    }
+
+    fn thinned(&self, to: usize) -> Self {
+        let every = self.a.len().div_ceil(to).max(1);
+        Self { a: self.a.iter().step_by(every).copied().collect(), ..self.clone() }
+    }
+}
+
+/// How rough one shake's readings are: metres and radians along each axis, seconds, seconds squared.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Noise {
+    pub place: f64,
+    pub turn: f64,
+    /// How far each reading's own lateness goes.
+    pub late: f64,
+    pub swing: f64,
+    /// Neighbours this close in time miss alike and count as one.
+    alone: f64,
+}
+
+/// Before anything is known of them: a streamed headset, shaken hard.
+const EXPECTED: Noise = Noise { place: 0.006, turn: 0.03, late: 0.006, swing: 1.5e-4, alone: 0.05 };
+
+/// How one shake went, as far as it is known: where the first device sits on the second, and how its readings came.
+#[derive(Clone, Debug, PartialEq)]
+struct Hold {
+    mount: Rigid,
+    /// How much further the headset's system swings, in place and turn.
+    swing: [f64; 2],
+    /// Its turns are later than its places by this.
+    apart: f64,
+    /// The delay at every [`BEND`] from the first reading on.
+    late: Vec<f64>,
+    noise: Noise,
+}
+
+/// Unknowns of a hold beside its delay's bends.
+const OWN: usize = 9;
+
+impl Hold {
+    fn new(mount: Rigid, shake: &Shake) -> Self {
+        Self { mount, swing: [0.0; 2], apart: 0.0, late: vec![shake.late; (shake.seconds() / BEND).ceil() as usize + 1], noise: EXPECTED }
+    }
+    /// Between which two bends of the delay `since` the first reading is, and how far on.
+    fn bend(&self, since: f64) -> (usize, f64) {
+        let x = (since / BEND).clamp(0.0, (self.late.len() - 1) as f64);
+        let i = (x as usize).min(self.late.len().saturating_sub(2));
+        (i, x - i as f64)
+    }
+    fn late(&self, since: f64) -> f64 {
+        let (i, part) = self.bend(since);
+        self.late[i] + part * (self.late.get(i + 1).unwrap_or(&self.late[i]) - self.late[i])
+    }
+}
+
+type Six = [f64; 6];
+
+fn six(a: [f64; 3], b: [f64; 3]) -> Six {
+    [a[0], a[1], a[2], b[0], b[1], b[2]]
+}
+fn times(a: &Six, b: &Six) -> f64 {
+    (0..6).map(|i| a[i] * b[i]).sum()
+}
+
+/// One reading against the tracker's at the same moment, as the state has them.
+struct Moment {
+    /// What it misses: place, then turn.
+    miss: Six,
+    /// How place and turn go there, and how hard they turn round.
+    speed: Six,
+    pull: Six,
+    /// The controller where the state has it, and how the tracker and it are turned.
+    is: [f64; 3],
+    q: [f64; 4],
+    whole: [f64; 4],
+    bend: (usize, f64),
+}
+
+#[derive(Clone)]
+struct State {
+    space: Rigid,
+    holds: Vec<Hold>,
+}
+
+fn moments(shake: &Shake, space: &Rigid, hold: &Hold) -> Vec<Moment> {
+    let Some(first) = shake.a.first() else { return Vec::new() };
+    shake
+        .a
+        .iter()
+        .filter_map(|s| {
+            let since = s.at - first.at;
+            let at = s.at + hold.late(since);
+            let [before, b, after] = [at - STEP, at, at + STEP].map(|t| between_within(&shake.b, t, GAP));
+            let [before, b, after] = [before?, b?, after?].map(|p| space.then(&p));
+            let [p, is, n] = [&before, &b, &after].map(|x| x.apply(hold.mount.t));
+            let (to, on) = (turn(before.q, b.q), turn(b.q, after.q));
+            let speed = six(scale(sub(n, p), 0.5 / STEP), scale(add(to, on), 0.5 / STEP));
+            let pull = six(scale(sub(add(p, n), scale(is, 2.0)), 1.0 / (STEP * STEP)), scale(sub(on, to), 1.0 / (STEP * STEP)));
+            let whole = quat_mul(b.q, hold.mount.q);
+            let mut miss = six(sub(is, s.pose.t), turn(s.pose.q, whole));
+            for k in 0..6 {
+                miss[k] += hold.swing[k / 3] * pull[k] + if k > 2 { hold.apart * speed[k] } else { 0.0 };
+            }
+            Some(Moment { miss, speed, pull, is, q: b.q, whole, bend: hold.bend(since) })
+        })
+        .collect()
 }
 
 /// `m·x = y` for a symmetric positive matrix, for several `y`: Cholesky's square root. `None` where it says too little.
@@ -78,55 +222,99 @@ fn solve(m: &[Vec<f64>], ys: &mut [Vec<f64>]) -> Option<()> {
     Some(())
 }
 
-#[derive(Clone)]
-struct State {
-    space: Rigid,
-    mounts: Vec<Rigid>,
-}
-
-/// How rough the readings of one shake are: metres and radians along each axis, how long they miss alike (seconds), and from how
-/// many times that a moment weighs less.
-#[derive(Clone, Copy, Debug)]
-struct Noise {
-    place: f64,
-    turn: f64,
-    alone: f64,
-    soft: f64,
-}
-
-/// Before anything is known of them.
-const EXPECTED: Noise = Noise { place: PLACE, turn: TURN, alone: ALONE, soft: f64::INFINITY };
-
 impl Noise {
-    /// Measured from what each moment misses at `space`. Rough readings that each miss their own way say as much together as few
-    /// good ones; a tracker that gives in the hand misses alike for long, and says little however long it is shaken.
-    fn of(pairs: &[Pair], space: &Rigid, mount: &Rigid) -> Self {
-        let (off, turned): (Vec<_>, Vec<_>) = pairs.iter().map(|p| missed(p, space, mount)).unzip();
-        // Two in three of the lengths of three equal noises are within 1.87 times one of them.
-        let typical = |v: &[[f64; 3]], least: f64| (quantile(v.iter().map(|x| length(*x)).collect(), 0.68) / 1.87).max(least * QUIET);
-        let (place, turn) = (typical(&off, PLACE), typical(&turned, TURN));
-        let gap = seconds(pairs) / pairs.len().max(2) as f64;
-        let quiet = (PLACE / place).max(TURN / turn) * QUIET;
-        let alone = gap * alike(&off, gap).max(alike(&turned, gap)) + ALONE * quiet * quiet;
-        Self { place, turn, alone, soft: SOFT }
+    /// How sure a moment is, each way: its own lateness and swing are taken out of what it says along them.
+    fn sure(&self, m: &Moment) -> Sure {
+        let by: Six = std::array::from_fn(|k| 1.0 / if k < 3 { self.place * self.place } else { self.turn * self.turn });
+        let weigh = |v: &Six| -> Six { std::array::from_fn(|k| v[k] * by[k]) };
+        let (u, w) = (weigh(&m.speed), weigh(&m.pull));
+        let (uu, uw, ww) = (times(&m.speed, &u) + 1.0 / (self.late * self.late), times(&m.speed, &w), times(&m.pull, &w) + 1.0 / (self.swing * self.swing));
+        let whole = 1.0 / (uu * ww - uw * uw);
+        Sure { by, u, w, left: [ww * whole, -uw * whole, uu * whole] }
     }
 }
 
-/// How many neighbouring misses say the same: one, where each is its own.
-fn alike(v: &[[f64; 3]], gap: f64) -> f64 {
-    let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let all = v.iter().map(|x| dot(x, x)).sum::<f64>().max(1e-18);
-    let most = ((0.25 / gap.max(1e-3)) as usize).min(v.len() / 3);
-    1.0 + 2.0 * (1..=most).map(|k| v.iter().zip(&v[k..]).map(|(a, b)| dot(a, b)).sum::<f64>() / all).take_while(|r| *r > 0.05).sum::<f64>()
+/// The inverse of a moment's spread: `by` along each axis, less what its speed and pull leave open.
+struct Sure {
+    by: Six,
+    u: Six,
+    w: Six,
+    /// How sure its own lateness and swing are then.
+    left: [f64; 3],
 }
 
-/// What a moment misses: metres, radians.
-fn missed(p: &Pair, space: &Rigid, mount: &Rigid) -> ([f64; 3], [f64; 3]) {
-    (sub(space.apply(p.b.apply(mount.t)), p.a.t), turn(p.a.q, quat_mul(quat_mul(space.q, p.b.q), mount.q)))
+impl Sure {
+    /// The lateness and the swing a miss is best told by.
+    fn own(&self, miss: &Six) -> [f64; 2] {
+        let (u, w) = (times(&self.u, miss), times(&self.w, miss));
+        [self.left[0] * u + self.left[1] * w, self.left[1] * u + self.left[2] * w]
+    }
+    fn weigh(&self, v: &Six) -> Six {
+        let [late, swing] = self.own(v);
+        std::array::from_fn(|k| self.by[k] * v[k] - late * self.u[k] - swing * self.w[k])
+    }
 }
 
-fn noises(groups: &[&[Pair]], s: &State) -> Vec<Noise> {
-    groups.iter().zip(&s.mounts).map(|(g, m)| Noise::of(g, &s.space, m)).collect()
+impl Hold {
+    /// How rough the readings are, from what they miss: the variances that make them likeliest, a few turns nearer.
+    fn listen(&mut self, all: &[Moment], seconds: f64) {
+        if all.len() < 12 {
+            return;
+        }
+        for _ in 0..4 {
+            let n = &self.noise;
+            let (mut place, mut turned, mut late, mut swing) = (0.0, 0.0, 0.0, 0.0);
+            for m in all {
+                let sure = n.sure(m);
+                let weight = (TAILS + 6.0) / (TAILS + times(&m.miss, &sure.weigh(&m.miss)));
+                let [l, s] = sure.own(&m.miss);
+                let left = sure.left;
+                late += weight * l * l + left[0];
+                swing += weight * s * s + left[2];
+                for k in 0..6 {
+                    let rest = m.miss[k] - l * m.speed[k] - s * m.pull[k];
+                    let open = left[0] * m.speed[k].powi(2) + 2.0 * left[1] * m.speed[k] * m.pull[k] + left[2] * m.pull[k].powi(2);
+                    *(if k < 3 { &mut place } else { &mut turned }) += weight * rest * rest + open;
+                }
+            }
+            let count = all.len() as f64;
+            let root = |sum: f64, of: f64, least: f64, most: f64| (sum / of).sqrt().clamp(least, most);
+            self.noise = Noise {
+                place: root(place, 3.0 * count, 0.001, 0.1),
+                turn: root(turned, 3.0 * count, 0.003, 0.6),
+                late: root(late, count, 0.0005, 0.04),
+                swing: root(swing, count, 1e-5, 1e-3),
+                alone: n.alone,
+            };
+        }
+        // How long neighbours miss alike: a tracker that gives in the hand says little however often it is asked.
+        let n = self.noise;
+        let rest: Vec<Six> = all
+            .iter()
+            .map(|m| {
+                let [l, s] = n.sure(m).own(&m.miss);
+                let far: Six = std::array::from_fn(|k| (m.miss[k] - l * m.speed[k] - s * m.pull[k]) / if k < 3 { n.place } else { n.turn });
+                let long = times(&far, &far).sqrt().max(1e-9);
+                far.map(|x| x * (4.0 / long).min(1.0))
+            })
+            .collect();
+        let gap = seconds / count_of(all);
+        let most = ((0.25 / gap.max(1e-3)) as usize).min(rest.len() / 3);
+        let alike = [0, 3].map(|i| {
+            let of = |a: &Six, b: &Six| (i..i + 3).map(|k| a[k] * b[k]).sum::<f64>();
+            let whole = rest.iter().map(|x| of(x, x)).sum::<f64>().max(1e-18);
+            1.0 + 2.0 * (1..=most).map(|k| rest.iter().zip(&rest[k..]).map(|(a, b)| of(a, b)).sum::<f64>() / whole).take_while(|r| *r > 0.05).sum::<f64>()
+        });
+        let alike = alike[0].max(alike[1]);
+        // What is the same in every moment (a tracker that measures a little small, a system that leans) does not show in them:
+        // however quiet they are, they are not taken for better than a few millimetres.
+        let quiet = (0.0024 / n.place).max(0.009 / n.turn).min(3.0);
+        self.noise.alone = 1.3 * gap * alike + 0.08 * quiet * quiet;
+    }
+}
+
+fn count_of(all: &[Moment]) -> f64 {
+    all.len().max(2) as f64
 }
 
 struct Sums {
@@ -138,6 +326,7 @@ struct Sums {
 impl Sums {
     /// One line of the least squares: what it misses, by which unknowns, and how sure it is.
     fn add(&mut self, miss: f64, by: &[(usize, f64)], weight: f64) {
+        self.cost += weight * miss * miss;
         for (r, a) in by {
             self.y[*r] -= weight * a * miss;
             for (c, b) in by {
@@ -149,59 +338,70 @@ impl Sums {
 
 const AXES: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// The sums at `s`. Unknowns: the space's turn and step (about where the hand is, `there`, so that the two hardly mix), then
-/// each tracker's place and turn on the controller. `noise`: of each group; expected, where there is none.
-fn sums(groups: &[&[Pair]], s: &State, prior: Option<&Prior>, there: [f64; 3], noise: &[Noise]) -> Sums {
-    let n = 6 + 6 * groups.len();
+/// The sums at `s`. Unknowns: the space's turn and step (about where the hand is, `there`, so that the two hardly mix), then those
+/// of each hold.
+fn sums(shakes: &[Shake], s: &State, prior: Option<&Prior>, there: [f64; 3]) -> Sums {
+    let n = 6 + s.holds.iter().map(|h| OWN + h.late.len()).sum::<usize>();
     let mut out = Sums { m: vec![vec![0.0; n]; n], y: vec![0.0; n], cost: 0.0 };
     let here = s.space.apply(there);
-    for (g, pairs) in groups.iter().enumerate() {
-        let mount = &s.mounts[g];
-        let at = 6 + 6 * g;
-        let noise = noise.get(g).unwrap_or(&EXPECTED);
-        let alone = effective(pairs, noise);
-        for p in *pairs {
-            let q = quat_mul(s.space.q, p.b.q);
-            let is = s.space.apply(p.b.apply(mount.t));
-            let (off, turned) = missed(p, &s.space, mount);
-            let far = ((length(off) / noise.place).powi(2) + (length(turned) / noise.turn).powi(2)).sqrt();
-            let weight = alone * if far > noise.soft { (noise.soft / far).powi(2) } else { 1.0 };
-            out.cost += alone * if far > noise.soft { noise.soft.powi(2) * (1.0 + (far / noise.soft).powi(2).ln()) } else { far * far };
-            let arm = sub(is, here);
-            let whole = quat_mul(q, mount.q);
-            for k in 0..3 {
-                // A small turn w moves a place by w × arm.
-                let spin = cross(arm, AXES[k]);
-                let mut by = [(0, 0.0); 9];
-                for j in 0..3 {
-                    by[j] = (j, spin[j]);
-                    by[3 + j] = (3 + j, f64::from(u8::from(j == k)));
-                    by[6 + j] = (at + j, rotate(q, AXES[j])[k]);
+    let mut own = 6;
+    for (shake, hold) in shakes.iter().zip(&s.holds) {
+        let all = moments(shake, &s.space, hold);
+        let alone = (shake.seconds() / hold.noise.alone / count_of(&all)).min(1.0);
+        for m in &all {
+            let sure = hold.noise.sure(m);
+            let miss = sure.weigh(&m.miss);
+            let far = times(&m.miss, &miss);
+            let weight = alone * (TAILS + 6.0) / (TAILS + far);
+            out.cost += alone * (TAILS + 6.0) * (far / TAILS).ln_1p();
+            let arm = sub(m.is, here);
+            let mut by = [(0usize, [0.0; 6]); 17];
+            let still = [0.0; 3];
+            for j in 0..3 {
+                by[j] = (j, six(cross(AXES[j], arm), AXES[j]));
+                by[3 + j] = (3 + j, six(AXES[j], still));
+                by[6 + j] = (own + j, six(rotate(m.q, AXES[j]), still));
+                by[9 + j] = (own + 3 + j, six(still, rotate(m.whole, AXES[j])));
+            }
+            let halves = |v: &Six| ([v[0], v[1], v[2]], [v[3], v[4], v[5]]);
+            by[12] = (own + 6, six(halves(&m.pull).0, still));
+            by[13] = (own + 7, six(still, halves(&m.pull).1));
+            by[14] = (own + 8, six(still, halves(&m.speed).1));
+            let (i, part) = m.bend;
+            by[15] = (own + OWN + i, m.speed.map(|x| x * (1.0 - part)));
+            by[16] = (own + OWN + (i + 1).min(hold.late.len() - 1), m.speed.map(|x| x * part));
+            for (r, a) in &by {
+                out.y[*r] -= weight * times(a, &miss);
+                let a = sure.weigh(a);
+                for (c, b) in &by {
+                    out.m[*r][*c] += weight * times(&a, b);
                 }
-                out.add(off[k], &by, weight / (noise.place * noise.place));
-                for j in 0..3 {
-                    by[j] = (j, f64::from(u8::from(j == k)));
-                    by[3 + j] = (at + 3 + j, rotate(whole, AXES[j])[k]);
-                }
-                out.add(turned[k], &by[..6], weight / (noise.turn * noise.turn));
             }
         }
+        let tight = |x: f64| 1.0 / (x * x);
         for k in 0..3 {
-            out.add(mount.t[k], &[(at + k, 1.0)], 1.0 / (REACH * REACH));
+            out.add(hold.mount.t[k], &[(own + k, 1.0)], tight(REACH));
         }
+        out.add(hold.swing[0], &[(own + 6, 1.0)], tight(SWINGS));
+        out.add(hold.swing[1], &[(own + 7, 1.0)], tight(SWINGS));
+        out.add(hold.apart, &[(own + 8, 1.0)], tight(APART));
+        for (i, late) in hold.late.iter().enumerate() {
+            out.add(late - shake.late, &[(own + OWN + i, 1.0)], tight(LATE));
+            if i > 0 {
+                out.add(late - hold.late[i - 1], &[(own + OWN + i, 1.0), (own + OWN + i - 1, -1.0)], tight(WANDERS));
+            }
+        }
+        own += OWN + hold.late.len();
     }
     let up = rotate(s.space.q, AXES[1]);
     let was = prior.map_or(AXES[1], |p| rotate(p.space.q, AXES[1]));
     for k in [0, 2] {
         let spin = cross(up, AXES[k]);
         out.add(up[k] - was[k], &[(0, spin[0]), (1, spin[1]), (2, spin[2])], 1.0 / (DOWN * DOWN));
-        out.cost += ((up[k] - was[k]) / DOWN).powi(2);
     }
     if let Some(p) = prior {
-        let turned = turn(p.space.q, s.space.q)[1];
-        out.add(turned, &[(1, 1.0)], 1.0 / (p.yaw * p.yaw));
+        out.add(turn(p.space.q, s.space.q)[1], &[(1, 1.0)], 1.0 / (p.yaw * p.yaw));
         let step = sub(here, p.space.apply(there));
-        out.cost += (turned / p.yaw).powi(2) + (length(step) / p.place).powi(2);
         for k in 0..3 {
             out.add(step[k], &[(3 + k, 1.0)], 1.0 / (p.place * p.place));
         }
@@ -209,160 +409,243 @@ fn sums(groups: &[&[Pair]], s: &State, prior: Option<&Prior>, there: [f64; 3], n
     out
 }
 
-/// How much one moment of `pairs` counts, as neighbours miss alike.
-fn effective(pairs: &[Pair], noise: &Noise) -> f64 {
-    if pairs.len() < 2 { 1.0 } else { (seconds(pairs) / noise.alone / pairs.len() as f64).min(1.0) }
-}
-
-fn seconds(pairs: &[Pair]) -> f64 {
-    pairs.last().zip(pairs.first()).map_or(0.0, |(l, f)| l.at - f.at)
-}
-
-fn step(s: &State, there: [f64; 3], d: &[f64]) -> State {
-    let three = |i: usize| [d[i], d[i + 1], d[i + 2]];
+fn step(s: &State, there: [f64; 3], d: &[f64], part: f64) -> State {
+    let three = |i: usize| [d[i] * part, d[i + 1] * part, d[i + 2] * part];
     let here = s.space.apply(there);
     let q = quat_mul(exp(three(0)), s.space.q);
     let to = rotate(q, there);
-    let space = Rigid { q, t: std::array::from_fn(|k| here[k] + d[3 + k] - to[k]) };
-    let mounts = s
-        .mounts
+    let space = Rigid { q, t: sub(add(here, three(3)), to) };
+    let mut own = 6;
+    let holds = s
+        .holds
         .iter()
-        .enumerate()
-        .map(|(g, m)| Rigid { q: quat_mul(m.q, exp(three(9 + 6 * g))), t: std::array::from_fn(|k| m.t[k] + d[6 + 6 * g + k]) })
+        .map(|h| {
+            let i = own;
+            own += OWN + h.late.len();
+            Hold {
+                mount: Rigid { q: quat_mul(h.mount.q, exp(three(i + 3))), t: add(h.mount.t, three(i)) },
+                swing: [h.swing[0] + d[i + 6] * part, h.swing[1] + d[i + 7] * part],
+                apart: h.apart + d[i + 8] * part,
+                // The speeds hold for some milliseconds around: no further at once.
+                late: h.late.iter().enumerate().map(|(k, l)| l + (d[i + OWN + k] * part).clamp(-0.015, 0.015)).collect(),
+                noise: h.noise,
+            }
+        })
         .collect();
-    State { space, mounts }
+    State { space, holds }
 }
 
-fn improve(groups: &[&[Pair]], mut s: State, prior: Option<&Prior>, there: [f64; 3], turns: usize, noise: &[Noise]) -> Option<(State, f64)> {
-    let mut now = sums(groups, &s, prior, there, noise);
+fn improve(shakes: &[Shake], mut s: State, prior: Option<&Prior>, there: [f64; 3], turns: usize) -> Option<(State, Sums)> {
+    let mut now = sums(shakes, &s, prior, there);
     for _ in 0..turns {
         let mut d = [now.y.clone()];
         solve(&now.m, &mut d)?;
-        let turned = length([d[0][0], d[0][1], d[0][2]]);
         // Far from it, the sums are of another place: part of the way.
-        let part = (0.6 / turned.max(1e-9)).min(1.0);
-        let next = step(&s, there, &d[0].iter().map(|x| x * part).collect::<Vec<_>>());
-        let then = sums(groups, &next, prior, there, noise);
-        let done = (now.cost - then.cost).abs() < 1e-7 * now.cost.max(1e-9);
-        (s, now) = (next, then);
+        let mut part = (0.6 / length([d[0][0], d[0][1], d[0][2]]).max(1e-9)).min(1.0);
+        let mut done = true;
+        for _ in 0..4 {
+            let next = step(&s, there, &d[0], part);
+            let then = sums(shakes, &next, prior, there);
+            if then.cost < now.cost {
+                done = now.cost - then.cost < 1e-4 * now.cost.max(1.0);
+                (s, now) = (next, then);
+                break;
+            }
+            part *= 0.35;
+        }
         if done {
             break;
         }
     }
-    (s.space.finite() && s.mounts.iter().all(Rigid::finite) && now.cost.is_finite()).then_some((s, now.cost))
+    (s.space.finite() && s.holds.iter().all(|h| h.mount.finite()) && now.cost.is_finite()).then_some((s, now))
 }
 
 /// How the two sit on each other as orientations, for a space turned like this: any one moment says it, the sums do the rest.
-fn begin(groups: &[&[Pair]], q: [f64; 4]) -> State {
-    let mounts = groups
-        .iter()
-        .map(|g| {
-            let p = &g[g.len() / 2];
-            Rigid { q: quat_mul(conj(quat_mul(q, p.b.q)), p.a.q), t: [0.0; 3] }
-        })
-        .collect();
-    let p = &groups[0][groups[0].len() / 2];
-    let there = rotate(q, p.b.t);
-    State { space: Rigid { q, t: sub(p.a.t, there) }, mounts }
+fn begin(shakes: &[Shake], q: [f64; 4]) -> Option<State> {
+    let middle = |s: &Shake| {
+        let i = s.a.len() / 2;
+        (i..s.a.len()).chain(0..i).find_map(|i| Some((s.a[i].pose, between_within(&s.b, s.a[i].at + s.late, GAP)?)))
+    };
+    let holds = shakes.iter().map(|s| middle(s).map(|(a, b)| Hold::new(Rigid { q: quat_mul(conj(quat_mul(q, b.q)), a.q), t: [0.0; 3] }, s))).collect::<Option<Vec<_>>>()?;
+    let (a, b) = middle(&shakes[0])?;
+    Some(State { space: Rigid { q, t: sub(a.t, rotate(q, b.t)) }, holds })
 }
 
-fn middle(groups: &[&[Pair]]) -> [f64; 3] {
-    let n = groups.iter().map(|g| g.len()).sum::<usize>() as f64;
-    std::array::from_fn(|k| groups.iter().flat_map(|g| g.iter()).map(|p| p.b.t[k]).sum::<f64>() / n)
+/// Where the hand was, in the other space.
+fn hand(shakes: &[Shake]) -> [f64; 3] {
+    let all: Vec<[f64; 3]> = shakes.iter().flat_map(|s| s.b.iter().filter(|b| s.a.first().is_some_and(|f| b.at >= f.at)).map(|b| b.pose.t)).collect();
+    std::array::from_fn(|k| all.iter().map(|t| t[k]).sum::<f64>() / all.len().max(1) as f64)
 }
 
-fn best(groups: &[&[Pair]], prior: Option<&Prior>) -> Option<(State, Vec<Noise>)> {
-    if groups.is_empty() || groups.iter().any(|g| g.len() < 12) {
+fn settle(shakes: &[Shake], start: Option<&State>, prior: Option<&Prior>, there: [f64; 3]) -> Option<(State, Sums)> {
+    if shakes.is_empty() || shakes.iter().any(|s| s.a.len() < 20 || s.b.len() < 20 || s.seconds() < 0.3) {
         return None;
     }
-    let there = middle(groups);
-    let start = match prior {
-        Some(p) => begin(groups, p.space.q),
-        // Which way the other space faces is not known: from eight ways, the one that fits.
-        None => (0..8)
-            .filter_map(|i| improve(groups, begin(groups, exp([0.0, f64::from(i) * std::f64::consts::FRAC_PI_4, 0.0])), None, there, 8, &[]))
-            .min_by(|a, b| a.1.total_cmp(&b.1))?
-            .0,
+    let mut s = match (start, prior) {
+        (Some(s), _) => s.clone(),
+        (None, Some(p)) => begin(shakes, p.space.q)?,
+        (None, None) => {
+            // Which way the other space faces is not known: from eight ways, the one that fits.
+            let few: Vec<Shake> = shakes.iter().map(|s| s.thinned(80)).collect();
+            (0..8)
+                .filter_map(|i| improve(&few, begin(shakes, exp([0.0, f64::from(i) * std::f64::consts::FRAC_PI_4, 0.0]))?, None, there, 6))
+                .min_by(|a, b| a.1.cost.total_cmp(&b.1.cost))?
+                .0
+        }
     };
-    let (rough, _) = improve(groups, start, prior, there, 8, &[])?;
-    let (near, _) = improve(groups, rough.clone(), prior, there, 8, &noises(groups, &rough))?;
-    let noise = noises(groups, &near);
-    Some((improve(groups, near, prior, there, 12, &noise)?.0, noise))
+    let mut out = None;
+    for turns in [6, 4, 4] {
+        let (next, _) = improve(shakes, s, prior, there, turns)?;
+        s = next;
+        for (shake, hold) in shakes.iter().zip(&mut s.holds) {
+            let all = moments(shake, &s.space, hold);
+            if all.len() < 20 {
+                return None;
+            }
+            hold.listen(&all, shake.seconds());
+        }
+        let sums = sums(shakes, &s, prior, there);
+        out = Some((s.clone(), sums));
+    }
+    out
 }
 
-fn misses(groups: &[&[Pair]], s: &State) -> Vec<f64> {
-    groups.iter().zip(&s.mounts).flat_map(|(g, m)| g.iter().map(move |p| length(sub(s.space.apply(p.b.apply(m.t)), p.a.t)))).collect()
-}
+/// Places around the hand, from the feet to over the head, a step away: how far off a space is is said there.
+const AROUND: [[f64; 3]; 5] = [[0.9, -1.1, 0.0], [-0.9, -1.1, 0.0], [0.0, -1.1, 0.9], [0.0, -1.1, -0.9], [0.0, 0.7, 0.0]];
 
-/// The space from the shakes of one or more trackers; `None` where there is too little to say anything.
-pub fn fit(groups: &[&[Pair]], prior: Option<&Prior>) -> Option<Shook> {
-    let (s, noise) = best(groups, prior)?;
-    let there = middle(groups);
-    let within = quantile(misses(groups, &s), 0.9);
-    // What the sums leave open, seen in the room around the hand: from the feet to over the head, a step away.
-    let sums = sums(groups, &s, prior, there, &noise);
+/// What the sums leave open around the hand (metres).
+fn open(sums: &Sums) -> Option<f64> {
     let mut open: Vec<Vec<f64>> = (0..6).map(|i| (0..sums.y.len()).map(|k| f64::from(u8::from(i == k))).collect()).collect();
     solve(&sums.m, &mut open)?;
-    let room = [[0.9, -1.1, 0.0], [-0.9, -1.1, 0.0], [0.0, -1.1, 0.9], [0.0, -1.1, -0.9], [0.0, 0.7, 0.0]]
-        .into_iter()
-        .map(|arm: [f64; 3]| {
-            let mut all = 0.0;
-            for k in 0..3 {
+    let at = |arm: [f64; 3]| -> f64 {
+        (0..3)
+            .map(|k| {
                 let spin = cross(arm, AXES[k]);
-                let by: [f64; 6] = std::array::from_fn(|i| if i < 3 { spin[i] } else { f64::from(u8::from(i - 3 == k)) });
-                all += (0..6).map(|i| (0..6).map(|j| by[i] * open[i][j] * by[j]).sum::<f64>()).sum::<f64>();
-            }
-            all.max(0.0).sqrt()
-        })
-        .fold(0.0, f64::max);
-    (room.is_finite() && within.is_finite()).then_some(Shook { space: s.space, mounts: s.mounts, within, room })
+                let by: Six = std::array::from_fn(|i| if i < 3 { spin[i] } else { f64::from(u8::from(i - 3 == k)) });
+                (0..6).map(|i| (0..6).map(|j| by[i] * open[i][j] * by[j]).sum::<f64>()).sum::<f64>()
+            })
+            .sum::<f64>()
+            .max(0.0)
+            .sqrt()
+    };
+    Some(AROUND.into_iter().map(at).fold(0.0, f64::max)).filter(|x| x.is_finite())
 }
 
-/// One shake with how late `b` is told to a part of a millisecond: at two metres a second, three milliseconds are six millimetres.
-pub fn fit_late(a: &[Seen], b: &[Seen], late: f64, prior: Option<&Prior>) -> Option<(f64, Vec<Pair>, Shook)> {
-    let first = pairs(a, b, late);
-    let (s, noise) = best(&[&first], prior)?;
-    // The misses of the same number of moments: a pairing that loses some is no better for it.
-    let miss = |late: f64| -> f64 {
-        let pairs = pairs(a, b, late);
-        if pairs.len() * 10 < first.len() * 9 {
-            return f64::INFINITY;
-        }
-        improve(&[&pairs], s.clone(), prior, middle(&[&pairs]), 4, &noise).map_or(f64::INFINITY, |(_, cost)| cost / (effective(&pairs, &noise[0]) * pairs.len() as f64))
-    };
-    let mut best = (late, miss(late));
-    for step in [0.016, 0.008, 0.004, 0.002, 0.001, 0.0005] {
-        for to in [best.0 - step, best.0 + step] {
-            let m = miss(to);
-            if m < best.1 {
-                best = (to, m);
-            }
+/// How far two spaces part around the hand (metres).
+fn part(a: &Rigid, b: &Rigid, there: [f64; 3]) -> f64 {
+    let here = a.apply(there);
+    AROUND.into_iter().map(|arm| length(sub(b.apply(a.inverse().apply(add(here, arm))), add(here, arm)))).fold(0.0, f64::max)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shook {
+    pub space: Rigid,
+    /// Where the first device sits on the second, for each tracker shaken.
+    pub mounts: Vec<Rigid>,
+    /// Places in the room are off by about this (metres).
+    pub room: f64,
+    /// How far the spaces that each half of the shake says part (metres), of one shake.
+    pub halves: Option<f64>,
+    /// How far, and by how much of a turn, the tracker sits elsewhere in the second half.
+    pub slid: (f64, f64),
+    /// How rough each shake's readings are.
+    pub noise: Vec<Noise>,
+    /// What the raw poses miss where the hand is slow and where it is fast (metres), of the last shake.
+    pub slow: f64,
+    pub fast: f64,
+    /// The delay, and how far it wandered (seconds), of the last shake.
+    pub late: f64,
+    pub wandered: f64,
+    state: Vec<Hold>,
+}
+
+/// The space from the shakes of one or more trackers; `None` where there is too little to say anything. `near`: what was made of
+/// them before, to go on from.
+pub fn fit(shakes: &[Shake], prior: Option<&Prior>, near: Option<&Shook>) -> Option<Shook> {
+    let there = hand(shakes);
+    let near = near.filter(|n| n.state.len() == shakes.len()).map(|n| {
+        let holds = shakes.iter().zip(&n.state).map(|(s, h)| {
+            let mut late = h.late.clone();
+            // It went on since: the delay goes on as it last was.
+            late.resize((s.seconds() / BEND).ceil() as usize + 1, *h.late.last().unwrap_or(&s.late));
+            Hold { late, ..h.clone() }
+        });
+        State { space: n.space, holds: holds.collect() }
+    });
+    let (s, now) = settle(shakes, near.as_ref(), prior, there)?;
+    let mut room = open(&now)?;
+    let (mut halves, mut slid) = (None, (0.0, 0.0));
+    if let [shake] = shakes {
+        // Each half alone, from the same start.
+        let ask = |second: bool| {
+            let half = [shake.half(second)];
+            let mut hold = s.holds[0].clone();
+            let (n, bends) = (hold.late.len(), (half[0].seconds() / BEND).ceil() as usize + 1);
+            hold.late = if second { hold.late[n.saturating_sub(bends)..].to_vec() } else { hold.late[..bends.min(n)].to_vec() };
+            improve(&half, State { space: s.space, holds: vec![hold] }, prior, there, 5)
+        };
+        if let (Some((x, _)), Some((y, _))) = (ask(false), ask(true)) {
+            let apart = part(&x.space, &y.space, there);
+            let (m, n) = (&x.holds[0].mount, &y.holds[0].mount);
+            slid = (length(sub(m.t, n.t)), angle(m.q, n.q));
+            halves = Some(apart);
+            // Two that each know half as much part by twice what both know together.
+            room = room.max(apart * 0.5);
         }
     }
-    let pairs = pairs(a, b, best.0);
-    let shook = fit(&[&pairs], prior)?;
-    Some((best.0, pairs, shook))
+    let (shake, hold) = shakes.last().zip(s.holds.last())?;
+    let mut raw: Vec<(f64, f64)> = moments(shake, &s.space, hold).iter().map(|m| (length([m.speed[0], m.speed[1], m.speed[2]]), length([m.miss[0], m.miss[1], m.miss[2]]))).collect();
+    raw.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let third = raw.len() / 3;
+    let typical = |r: &[(f64, f64)]| quantile(r.iter().map(|x| x.1).collect(), 0.68);
+    let (least, most) = hold.late.iter().fold((f64::MAX, f64::MIN), |(l, m), x| (l.min(*x), m.max(*x)));
+    Some(Shook {
+        space: s.space,
+        mounts: s.holds.iter().map(|h| h.mount).collect(),
+        room,
+        halves,
+        slid,
+        noise: s.holds.iter().map(|h| h.noise).collect(),
+        slow: typical(&raw[..third]),
+        fast: typical(&raw[raw.len() - third..]),
+        late: hold.late.iter().sum::<f64>() / hold.late.len() as f64,
+        wandered: most - least,
+        state: s.holds,
+    })
 }
 
-/// Whether `new` lines the shakes up better than `old` does, by moments neither was made from: every other quarter of a second
-/// says how the devices sit on each other, the rest is measured. Also how far off (metres) each is.
-pub fn better(groups: &[&[Pair]], old: &Rigid, new: &Rigid) -> Option<(bool, f64, f64)> {
-    let part = |odd: bool| -> Vec<Vec<Pair>> { groups.iter().map(|g| g.iter().filter(|p| ((p.at * 4.0).floor() as i64).rem_euclid(2) == i64::from(odd)).copied().collect()).collect() };
-    let parts = [part(false), part(true)];
-    let held = |space: &Rigid| -> Option<f64> {
-        let prior = Prior { space: *space, yaw: 1e-6, place: 1e-6 };
-        let mut missed = Vec::new();
-        for i in 0..2 {
-            let from: Vec<&[Pair]> = parts[i].iter().map(Vec::as_slice).collect();
-            let to: Vec<&[Pair]> = parts[1 - i].iter().map(Vec::as_slice).collect();
-            let (mut s, _) = best(&from, Some(&prior))?;
-            s.space = *space;
-            missed.extend(misses(&to, &s));
-        }
-        Some(quantile(missed, 0.68))
+impl Shook {
+    /// What a person is told: nine rooms in ten are right within about this (metres).
+    pub fn within(&self) -> f64 {
+        self.room * 1.6
+    }
+
+    /// How far the two spaces part in the room (metres).
+    pub fn parts(&self, other: &Self) -> f64 {
+        // The hand's place there is not known any more: where a hand usually is.
+        part(&self.space, &other.space, self.space.inverse().apply([0.0, 1.2, 0.0]))
+    }
+
+    /// This and what one more tracker said, to go on from.
+    pub fn with(&self, other: &Self) -> Self {
+        let mut both = self.clone();
+        both.mounts.extend(&other.mounts);
+        both.noise.extend(&other.noise);
+        both.state.extend(other.state.iter().cloned());
+        both
+    }
+}
+
+/// Whether what the shakes say speaks against `old`, by more than chance and what every shake misses: else `old` was right.
+pub fn better(shakes: &[Shake], old: &Rigid, new: &Shook) -> Option<bool> {
+    let there = hand(shakes);
+    let cost = |space: &Rigid| {
+        let prior = Prior { space: *space, yaw: 1e-5, place: 1e-5 };
+        // How the tracker sits is asked anew for it.
+        improve(shakes, State { space: *space, holds: new.state.clone() }, Some(&prior), there, 8).map(|(s, _)| sums(shakes, &State { space: *space, ..s }, None, there).cost)
     };
-    let (was, is) = (held(old)?, held(new)?);
-    Some((is < was * 0.92, was, is))
+    let (was, is) = (cost(old)?, cost(&new.space)?);
+    Some(was - is > 14.0)
 }
 
 /// How far two placements part in the room around `there`, a place of the other space.

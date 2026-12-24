@@ -86,8 +86,8 @@ impl Controller {
         s.vrchat.running || s.steamvr.running || s.is_capturing() || self.quitting.load(Ordering::Relaxed)
     }
 
-    /// ... or a 3D view waits for the graphics card: the person's own, or one lent to another of their computers (batch 1236). Asked while it
-    /// trains too: one that came into line as this started saw nothing to stop.
+    /// Something of the person's runs, or a 3D view waits for the graphics card: their own, or one for another of their computers (batch 1236).
+    /// Asked while it trains too: what came into line just as this started found nothing to stop.
     fn better_things(&self) -> bool {
         self.computer_wanted() || !self.reconstruct_queue.locked().is_empty()
     }

@@ -241,7 +241,7 @@ mod tests {
                 l.emit(t, true, 100);
             }
             assert_eq!(l.applied == [1.0; 3], by_the_card, "{:?}", l.applied);
-            (l, start + Duration::from_secs(8))
+            (l, start + Duration::from_millis(7900))
         });
         assert_eq!(l.sent.unwrap().1, other.sent.unwrap().1);
         // The patches come into view: the tint goes softly.

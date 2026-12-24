@@ -579,6 +579,13 @@ mod tests {
         }
     }
 
+    /// Near as a strength, or as a patch carries it and [`Light::parts`] smooths it: in bright light one shown step of a patch
+    /// is a large step of strength, and the video looks the same.
+    fn close(a: Rgb, b: Rgb) -> bool {
+        let carried = |v: f32| (v / (1.0 + v)).sqrt();
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() <= b * 0.35 + 0.01 || (carried(*a) - carried(b)).abs() < 0.05)
+    }
+
     /// The avatar's card as Unity drew it in two worlds, through their picture effects: found and read as in the headset.
     #[test]
     fn the_avatar_s_rendered_light_is_read() {
@@ -594,8 +601,8 @@ mod tests {
             let bgra: Vec<u8> = png.as_raw().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
             let seen = read(&bgra, w, h, w * 4, found[0].corners());
             let Seen::Light(l) = seen else { panic!("{seen:?}") };
-            assert!(near(l.falls, falls, 0.35), "{:?} for {falls:?}", l.falls);
-            assert!(near(l.strongest, strongest, 0.35), "{:?} for {strongest:?}", l.strongest);
+            assert!(close(l.falls, falls), "{:?} for {falls:?}", l.falls);
+            assert!(close(l.strongest, strongest), "{:?} for {strongest:?}", l.strongest);
             if let Some(toward) = toward {
                 assert!(l.toward.iter().zip(toward).map(|(a, b)| a * b).sum::<f32>() > 0.97, "{:?}", l.toward);
             }

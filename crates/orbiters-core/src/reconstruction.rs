@@ -166,11 +166,16 @@ impl Improved {
     }
 }
 
-/// Whether more training can still be tried for a session's result: finished, whole, not the product of it already, not tried in
-/// vain, and nothing of the person's own on it that a new result would take (splats hidden or deleted).
+/// More training needs this many held-out keyframes (about eight times as many in all). Of few views it learns those by heart: with one held
+/// out, twice the steps ended 1.8 to 3.9 dB below the result there was (a Mac, six runs), and one picture is little to judge by; with seven
+/// to nineteen they ended level with it to 3.3 dB above (four captures). In between nothing is measured yet.
+pub const LEAST_TO_IMPROVE: usize = 4;
+
+/// Whether more training can still be tried for a session's result: finished, whole, of enough views, not the product of it already, not
+/// tried in vain, and nothing of the person's own on it that a new result would take (splats hidden or deleted).
 pub fn may_improve(session: &Path) -> bool {
     let result = dir(session);
-    read_report(session).is_some_and(|r| r.improved.is_none() && r.psnr_held_out.is_some())
+    read_report(session).is_some_and(|r| r.improved.is_none() && r.psnr_held_out.is_some() && r.held_out_keyframes.len() >= LEAST_TO_IMPROVE)
         && result.join(PLY_FILE).is_file()
         && marked(&result) == Some(false)
         && !result.join(EDIT_FILE).exists()
@@ -442,9 +447,12 @@ mod tests {
         let result = dir(&session);
         std::fs::create_dir_all(&result).unwrap();
         assert!(!may_improve(&session), "nothing finished");
-        let report = |improved| serde_json::to_vec(&Report { psnr_held_out: Some(25.0), improved, ..Default::default() }).unwrap();
-        std::fs::write(result.join(REPORT_FILE), report(None)).unwrap();
+        let of = |held: i32, improved| serde_json::to_vec(&Report { psnr_held_out: Some(25.0), held_out_keyframes: (0..held).collect(), improved, ..Default::default() }).unwrap();
+        let report = |improved| of(4, improved);
         std::fs::write(result.join(PLY_FILE), b"ply").unwrap();
+        std::fs::write(result.join(REPORT_FILE), of(3, None)).unwrap();
+        assert!(!may_improve(&session), "too few views: it would learn them by heart");
+        std::fs::write(result.join(REPORT_FILE), report(None)).unwrap();
         assert!(may_improve(&session));
         for file in [EDIT_FILE, TRIED_FILE, REPLACING_FILE] {
             std::fs::write(result.join(file), b"{}").unwrap();

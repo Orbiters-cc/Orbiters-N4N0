@@ -386,11 +386,11 @@ pub fn bytes_said(bytes: u64) -> String {
     const MB: f64 = 1024.0 * 1024.0;
     let b = bytes as f64;
     if b >= GB {
-        format!("{:.1} GB", b / GB)
+        orbiters_ui::format::sized(b / GB, 1, 3)
     } else if b >= MB {
-        format!("{:.0} MB", b / MB)
+        orbiters_ui::format::sized(b / MB, 0, 2)
     } else {
-        format!("{:.0} KB", b / 1024.0)
+        orbiters_ui::format::sized(b / 1024.0, 0, 1)
     }
 }
 

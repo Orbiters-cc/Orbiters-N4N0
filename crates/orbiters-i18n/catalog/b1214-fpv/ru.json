@@ -1,0 +1,20 @@
+{
+  "SteamVR is not running.": "SteamVR не запущен.",
+  "The headset's view did not deliver a frame. Make sure SteamVR shows VRChat.": "Вид шлема не дал кадра. Проверь, что SteamVR показывает VRChat.",
+  "The headset's view stopped.": "Вид шлема прервался.",
+  "Saving the video…": "Сохраняем видео…",
+  "Record 1st person video": "Записать видео от 1-го лица",
+  "Video recording is not available on this computer yet.": "Запись видео на этом компьютере пока недоступна.",
+  "Start VRChat first: you record what you see in it": "Сначала запусти VRChat: записывается то, что ты в нём видишь",
+  "What you see in VRChat, with N4N0's menus": "То, что ты видишь в VRChat, с меню N4N0",
+  "What you see in VRChat, without N4N0's menus": "То, что ты видишь в VRChat, без меню N4N0",
+  "N4N0 menus": "Меню N4N0",
+  "What you see in VRChat, as a video. Press again to stop.": "То, что ты видишь в VRChat, на видео. Нажми ещё раз, чтобы остановить.",
+  "What you see in the headset, as a video. Press again to stop.": "То, что ты видишь в шлеме, на видео. Нажми ещё раз, чтобы остановить.",
+  "N4N0's menus in 1st person videos": "Меню N4N0 в видео от 1-го лица",
+  "Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.": "Оставлять меню и панели N4N0 в видео от 1-го лица. Выкл.: только VRChat.",
+  "Show record button in overlay": "Кнопка записи в оверлее",
+  "A record button above N4N0's pages, beside its status, starts and stops a 1st person video.": "Кнопка записи над страницами N4N0, рядом с его состоянием, начинает и останавливает видео от 1-го лица.",
+  "first person video view menus panels overlay": "от первого лица видео вид меню панели оверлей",
+  "record button overlay first person video": "кнопка записи оверлей от первого лица видео"
+}

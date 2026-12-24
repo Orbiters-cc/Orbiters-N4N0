@@ -2,38 +2,48 @@
 
 use orbiters_i18n::{language, mark, tr, Language};
 
-/// A decimal number as this language writes it: a comma in French, Spanish, Portuguese and Polish.
+/// A decimal number as this language writes it: a comma in French, Spanish, Portuguese, Polish, Russian and German.
 fn decimal(number: String) -> String {
     match language() {
-        Language::Fr | Language::Es | Language::PtBr | Language::Pl => number.replace('.', ","),
-        Language::En | Language::Ja | Language::Ko | Language::ZhHans => number,
+        Language::Fr | Language::Es | Language::PtBr | Language::Pl | Language::Ru | Language::De => number.replace('.', ","),
+        Language::En | Language::EnFurry | Language::Ja | Language::Ko | Language::ZhHans => number,
     }
 }
 
-/// What groups thousands in this language. French's and Polish's is a space that does not break.
+/// What groups thousands in this language. French's, Polish's and Russian's is a space that does not break.
 fn thousands() -> char {
     match language() {
-        Language::Fr | Language::Pl => '\u{a0}',
-        Language::Es | Language::PtBr => '.',
-        Language::En | Language::Ja | Language::Ko | Language::ZhHans => ',',
+        Language::Fr | Language::Pl | Language::Ru => '\u{a0}',
+        Language::Es | Language::PtBr | Language::De => '.',
+        Language::En | Language::EnFurry | Language::Ja | Language::Ko | Language::ZhHans => ',',
     }
 }
 
-/// A percentage as this language writes it: with a space that does not break in French and Spanish.
+/// A percentage as this language writes it: with a space that does not break in French, Spanish, Russian and German.
 fn with_percent(number: String) -> String {
     match language() {
-        Language::Fr | Language::Es => format!("{number}\u{a0}%"),
-        Language::En | Language::Ja | Language::PtBr | Language::Ko | Language::Pl | Language::ZhHans => format!("{number}%"),
+        Language::Fr | Language::Es | Language::Ru | Language::De => format!("{number}\u{a0}%"),
+        Language::En | Language::EnFurry | Language::Ja | Language::PtBr | Language::Ko | Language::Pl | Language::ZhHans => format!("{number}%"),
     }
 }
 
-/// Bytes in SI units, one decimal under ten: "8.2 MB", "82 MB". French counts in octets: "8,2 Mo".
+/// The units a size is written in in this language, and what stands before them.
+fn byte_units() -> ([&'static str; 5], char) {
+    let units = match language() {
+        Language::Fr => ["o", "Ko", "Mo", "Go", "To"], // i18n: not shown (how French writes bytes: units, written where they are chosen)
+        Language::Ru => ["Б", "КБ", "МБ", "ГБ", "ТБ"], // i18n: not shown (as above, Russian)
+        _ => ["B", "KB", "MB", "GB", "TB"],
+    };
+    let gap = if matches!(language(), Language::Fr | Language::Ru) { '\u{a0}' } else { ' ' };
+    (units, gap)
+}
+
+/// Bytes in SI units, one decimal under ten: "8.2 MB", "82 MB". French counts in octets: "8,2 Mo", and Russian writes them in its letters: "8,2 МБ".
 pub fn bytes(n: f64) -> String {
     if !n.is_finite() {
         return "–".into();
     }
-    let units = if language() == Language::Fr { ["o", "Ko", "Mo", "Go", "To"] } else { ["B", "KB", "MB", "GB", "TB"] }; // i18n: not shown (how French writes bytes: units, written where they are chosen)
-    let gap = if language() == Language::Fr { '\u{a0}' } else { ' ' };
+    let (units, gap) = byte_units();
     let sign = if n < 0.0 { "-" } else { "" };
     let mut v = n.abs();
     let mut i = 0;
@@ -47,6 +57,13 @@ pub fn bytes(n: f64) -> String {
         v /= 1000.0;
         i += 1;
     }
+}
+
+/// `value` of the unit `power` (0 is bytes, 1 KB, 2 MB, 3 GB, 4 TB) with `digits` decimals, as this language writes it: "3.3 GB",
+/// "3,3 Go". For who counts its units itself; [`bytes`] chooses the unit.
+pub fn sized(value: f64, digits: usize, power: usize) -> String {
+    let (units, gap) = byte_units();
+    format!("{}{gap}{}", decimal(format!("{value:.digits$}")), units[power.min(units.len() - 1)])
 }
 
 /// "1:05" or "1:02:03".
@@ -204,6 +221,9 @@ mod tests {
         in_language(Language::Fr, || assert_eq!((bytes(8_200_000.0), integer(12_480.0), percent(925.0, 1000.0)), ("8,2\u{a0}Mo".to_string(), "12\u{a0}480".to_string(), "92,5\u{a0}%".to_string())));
         in_language(Language::Es, || assert_eq!((bytes(8_200_000.0), integer(12_480.0), percent(925.0, 1000.0)), ("8,2 MB".to_string(), "12.480".to_string(), "92,5\u{a0}%".to_string())));
         in_language(Language::PtBr, || assert_eq!((bytes(8_200_000.0), integer(12_480.0), percent(1000.0, 1000.0)), ("8,2 MB".to_string(), "12.480".to_string(), "100%".to_string())));
+        in_language(Language::De, || assert_eq!((bytes(8_200_000.0), integer(12_480.0), percent(925.0, 1000.0)), ("8,2 MB".to_string(), "12.480".to_string(), "92,5\u{a0}%".to_string())));
+        in_language(Language::Ru, || assert_eq!((bytes(8_200_000.0), integer(12_480.0), percent(925.0, 1000.0)), ("8,2\u{a0}МБ".to_string(), "12\u{a0}480".to_string(), "92,5\u{a0}%".to_string())));
+        in_language(Language::EnFurry, || assert_eq!((bytes(8_200_000.0), integer(12_480.0)), ("8.2 MB".to_string(), "12,480".to_string())));
     }
 
     use super::*;

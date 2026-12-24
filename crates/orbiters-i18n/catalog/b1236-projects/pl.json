@@ -1,4 +1,5 @@
 {
+  "Asking Unity again…": "Ponowne pytanie Unity…",
   "Close Unity on your other projects": "Zamknij Unity w innych projektach",
   "Close Unity yourself": "Zamknij Unity samodzielnie",
   "Connect Unity and continue": "Połącz Unity i kontynuuj",
@@ -7,6 +8,7 @@
   "Continue": "Kontynuuj",
   "Don't add Mixer": "Nie dodawaj Mixer",
   "Everything that can go together is up to date": "Wszystko, co do siebie pasuje, jest aktualne",
+  "If the button says \"Switch and add\", it connects Unity to N4N0's server first.": "Jeśli przycisk ma napis „Switch and add”, najpierw połączy Unity z serwerem N4N0.",
   "In Unity, press \"Add N4N0\" in the small \"Orbiters - N4N0\" window. It opens once Unity has loaded the new packages, which can take a few minutes. This page follows along.": "W Unity naciśnij „Add N4N0” w małym oknie „Orbiters - N4N0”. Otworzy się, gdy Unity wczyta nowe pakiety, co może potrwać kilka minut. Ta strona pokazuje postęp.",
   "In Unity, press \"Add {asset}\" in the small \"Orbiters - N4N0\" window. Take your time: this page goes on once you did. If the window is not there, Ask again opens a new one.": "W Unity naciśnij „Add {asset}” w małym oknie „Orbiters - N4N0”. Nie spiesz się: ta strona ruszy dalej, gdy to zrobisz. Jeśli okna nie ma, Zapytaj ponownie otworzy nowe.",
   "Mixer goes in once this ends: {what}.": "Mixer zostanie dodany, gdy skończy się: {what}.",
@@ -39,6 +41,7 @@
   "Updates every package here once this ends: {what}": "Zaktualizuje tu wszystkie pakiety, gdy skończy się: {what}",
   "Waiting for Unity to close…": "Czekanie na zamknięcie Unity…",
   "Waiting…": "Oczekiwanie…",
+  "{asset} is not on the avatar yet. Press Ask again, then \"Switch and add\" in Unity. If this comes back, close Unity and go on from here.": "{asset} nie ma jeszcze na awatarze. Naciśnij Zapytaj ponownie, a potem „Switch and add” w Unity. Jeśli to wróci, zamknij Unity i kontynuuj stąd.",
   "{name}: not everything was updated": "{name}: nie wszystko zaktualizowano",
   "{package} {version}: {why}": "{package} {version}: {why}"
 }

@@ -1181,6 +1181,18 @@ fn capture_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mut
                 },
             );
         }
+        if crate::away::HERE {
+            widgets::separator(ui);
+            widgets::field(
+                ui,
+                tr("Improve 3D captures while you are away"),
+                Some(tr("After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it.")),
+                48.0,
+                |ui| {
+                    apply |= widgets::toggle(ui, "improve-away", &mut draft.improve_while_away);
+                },
+            );
+        }
     });
     apply
 }

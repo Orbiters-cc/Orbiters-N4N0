@@ -15,11 +15,13 @@ pub struct ReconstructHandle {
 }
 
 impl ReconstructHandle {
-    /// Starts the worker on a session, on the integrated GPU when `integrated`. `on_event` runs on a reader thread for
+    /// Starts the worker on a session, on the integrated GPU when `integrated`, for more training of its finished result when
+    /// `improve` (crate::controller::improve_ctl). `on_event` runs on a reader thread for
     /// every event, `on_exit` once when the worker's output ends.
     pub fn spawn(
         session: &Path,
         integrated: bool,
+        improve: bool,
         on_event: impl Fn(Event) + Send + 'static,
         on_log: impl Fn(String) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
@@ -30,6 +32,9 @@ impl ReconstructHandle {
         cmd.arg(session).arg("--resume");
         if integrated {
             cmd.args(["--gpu", "integrated"]);
+        }
+        if improve {
+            cmd.arg("--improve");
         }
         #[cfg(windows)]
         {
@@ -73,6 +78,11 @@ impl ReconstructHandle {
         let stdin = self.stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
         writeln!(stdin, "{}", orbiters_reconstruct::checkpoint::PAUSE_LINE)?;
         stdin.flush()
+    }
+
+    /// Its process.
+    pub fn id(&self) -> u32 {
+        self.child.id()
     }
 
     pub fn cancel(&mut self) {

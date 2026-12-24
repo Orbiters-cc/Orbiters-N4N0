@@ -1,0 +1,21 @@
+{
+  "A loop of {length}, made in about {time}.": "Зацикленное видео, {length}, готовится около {time}.",
+  "A loop of {length}.": "Зацикленное видео, {length}.",
+  "Click the picture to focus there, or keep a view. The camera goes slowly from one stop to the next, then back to the first.": "Кликни по картинке, чтобы навести туда фокус, или запомни вид. Камера медленно идёт от точки к точке и возвращается к первой.",
+  "Click to focus there · drag to look around · scroll to come closer · WASD to fly": "Клик — фокус · тащи, чтобы осмотреться · прокрутка — ближе · WASD — полёт",
+  "Drag to change their order": "Тащи, чтобы изменить порядок",
+  "Keep this view": "Запомнить вид",
+  "Over the whole window": "На всё окно",
+  "Play the loop": "Проиграть цикл",
+  "Reconstructed: this is its 3D view, and it can be shared": "Реконструировано: это его 3D-вид, им можно поделиться",
+  "Reconstructed: this is its new 3D view": "Реконструировано: это его новый 3D-вид",
+  "Remove this stop": "Убрать эту точку",
+  "Share with people": "Поделиться с людьми",
+  "Stop the loop": "Остановить цикл",
+  "Stops": "Точки",
+  "The next view": "Следующий вид",
+  "The view before": "Предыдущий вид",
+  "What is far away or poorly seen": "То, что далеко или плохо видно",
+  "Your own view": "Свой вид",
+  "{minutes} min {seconds} s": "{minutes} мин {seconds} с"
+}

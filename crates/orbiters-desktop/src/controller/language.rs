@@ -40,6 +40,11 @@ pub(super) fn due(signed_in: Option<bool>, language: Option<&str>, unsent: bool,
     }
 }
 
+/// `language` (a tag kept here) as the account has it: the furry English is this app's own, and goes up as English.
+fn as_account(language: Option<&str>) -> Option<String> {
+    language.map(|tag| orbiters_i18n::normalize(tag).map_or(tag, |l| l.plain().tag()).to_string())
+}
+
 /// How long until [`due`] has something by the clock alone: the next try, with an account (what else it follows wakes it).
 pub(super) fn wait(signed_in: Option<bool>, unsent: bool, since_try: Option<Duration>) -> Option<Duration> {
     let every = if unsent { SEND_EVERY } else { ASK_EVERY };
@@ -106,7 +111,7 @@ impl Controller {
         match what {
             Due::Send(language) => {
                 *tried = Some(Instant::now());
-                match api.set_language(&credential, language.as_deref()) {
+                match api.set_language(&credential, as_account(language.as_deref()).as_deref()) {
                     // Picked again meanwhile: that one still has to go.
                     Ok(_) => {
                         LANGUAGE.answered();
@@ -125,7 +130,8 @@ impl Controller {
                     Ok(answer) => {
                         LANGUAGE.answered();
                         let answer = answer.map(|l| l.tag().to_string());
-                        if answer != language {
+                        // The account says English of the furry one picked here: the same choice.
+                        if answer != as_account(language.as_deref()) {
                             self.update_settings(|s| {
                                 if !s.language_unsent {
                                     s.language = answer;
@@ -158,6 +164,13 @@ mod tests {
         assert_eq!(due(Some(false), Some("ja"), false, false, None), Due::Forget);
         assert_eq!(due(Some(false), None, false, false, None), Due::Nothing);
         assert_eq!(due(Some(false), Some("ja"), true, false, None), Due::Nothing);
+    }
+
+    #[test]
+    fn the_furry_english_is_english_to_the_account() {
+        assert_eq!(as_account(Some("en-x-furry")).as_deref(), Some("en"));
+        assert_eq!(as_account(Some("de")).as_deref(), Some("de"));
+        assert_eq!(as_account(None), None);
     }
 
     #[test]

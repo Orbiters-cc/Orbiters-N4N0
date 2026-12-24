@@ -396,6 +396,9 @@ pub struct CaptureStatus {
     pub error: Option<String>,
     /// Camera positions (Unity world) of the running capture, thinned out.
     pub trail: Vec<[f32; 3]>,
+    /// The last recording was saved with something in it: what `error` says did not stop it.
+    #[serde(default)]
+    pub saved: bool,
     /// Capture started by the Action Menu (OSC) rather than the interface.
     pub from_osc: bool,
     /// What the running capture's depth frames have seen so far, with hints.
@@ -454,6 +457,16 @@ impl NoStrip {
             Self::NotDrawn => mark("N4N0's capture kit and Local User are on, but the capture strip is not in the picture, so there are no keyframes. A world's depth of field or motion blur can wipe it. If it never shows, update N4N0 in My Avatar and upload the avatar again."),
             Self::Unknown => mark("No capture strip in the picture, so there is no camera pose and there are no keyframes. Check that you wear an avatar with N4N0 and that Local User is on in the camera's Mask menu."),
         }
+    }
+
+    /// What to do, in the two short lines the camera's own note has: the whole sentence is cut there before it says so.
+    pub fn note(self) -> &'static str {
+        tr(match self {
+            Self::MaskOff => mark("Turn Local User on in the camera's Mask menu."),
+            Self::NoKit => mark("Your avatar has no capture kit: 3D pictures need an avatar with N4N0."),
+            Self::NotDrawn => mark("N4N0's capture strip is not in the picture: this world may wipe it."),
+            Self::Unknown => mark("Wear an avatar with N4N0, and turn Local User on in the camera's Mask menu."),
+        })
     }
 
     /// The few words the page's tile has room for.
@@ -747,6 +760,9 @@ pub struct ReconstructionJob {
     /// Its first, softer picture can be looked at (orbiters_core::reconstruction::read_first): the run is sharpening it.
     #[serde(default)]
     pub first: bool,
+    /// More training for its finished result, while nobody uses the computer.
+    #[serde(default)]
+    pub improve: bool,
 }
 
 /// The whole run's progress: reading and seeding are short, training is most of it.
@@ -764,7 +780,7 @@ pub(crate) fn overall_progress(j: &ReconstructionJob) -> f32 {
 
 impl ReconstructionJob {
     pub fn new(session_dir: PathBuf, integrated: bool) -> Self {
-        Self { session_dir, stage: Stage::Loading, progress: 0.0, iteration: 0, iterations: 0, gaussians: 0, psnr: None, seconds: 0.0, integrated, paused: false, resuming: false, floor: 0.0, first: false }
+        Self { session_dir, stage: Stage::Loading, progress: 0.0, iteration: 0, iterations: 0, gaussians: 0, psnr: None, seconds: 0.0, integrated, paused: false, resuming: false, floor: 0.0, first: false, improve: false }
     }
 
     /// Where a checkpoint says a paused run stands.
@@ -1059,6 +1075,9 @@ pub struct Snapshot {
     /// Whether VRChat's camera is open, as VRChat last said: `None` when it has not said.
     #[serde(default)]
     pub camera_open_said: Option<bool>,
+    /// VRChat's camera is open, and neither VRChat nor a capture kit tells where it is: a 3D picture first needs it moved a little.
+    #[serde(default)]
+    pub camera_place_unknown: bool,
     /// VRChat's own wrists (left, right) as its OSC last said them (`/tracking/vrsystem/*wrist/pose`: x, y, z, Euler x, y, z in Unity's axes),
     /// and when (`clock::now_ns`): VRChat's camera panel opens by its avatar's left hand and is grabbed from either (overlay `camera_reckon`).
     #[serde(default)]
@@ -1381,7 +1400,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1452,6 +1471,7 @@ impl Snapshot {
             worn_marks: None,
             camera_local_user: None,
             camera_open_said: None,
+            camera_place_unknown: false,
             vrchat_wrists: [None; 2],
             vrchat_wrists_ns: [0; 2],
             vrchat_camera_pose: None,
@@ -1515,6 +1535,7 @@ impl Snapshot {
                 error: None,
                 trail: Vec::new(),
                 from_osc: false,
+                saved: false,
                 coverage: None,
                 photo_3d: false,
                 no_strip: None,

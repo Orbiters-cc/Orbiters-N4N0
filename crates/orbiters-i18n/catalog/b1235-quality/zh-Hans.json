@@ -1,4 +1,11 @@
 {
+  "3D · improved": "3D · 已改进",
+  "After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it.": "键盘和鼠标五分钟没有操作、电脑接通电源且没有游戏运行时，已完成的捕捉会继续训练更久。你一回来它就会停止，只有新版本的测量结果更好时捕捉才会改变。你分享的内容会保持原样，直到你更新它。",
+  "Improve 3D captures while you are away": "在你离开时改进 3D 捕捉",
+  "Improving {percent}%": "正在改进 {percent}%",
   "Not reconstructed yet · no depth frames": "尚未重建 · 没有深度帧",
-  "Recorded without depth frames: its 3D view is made from the photos alone and may be less exact": "录制时没有深度帧：3D 视图仅由照片生成，可能不够精确"
+  "Recorded without depth frames: its 3D view is made from the photos alone and may be less exact": "录制时没有深度帧：3D 视图仅由照片生成，可能不够精确",
+  "improved, {before} dB before": "已改进，之前为 {before} dB",
+  "reconstruction idle away background training quality splats": "重建 空闲 离开 后台 训练 质量 泼溅点",
+  "{name} got better while you were away: {after} dB on views it never saw, {before} dB before.": "{name}在你离开期间变得更好了：在未参与训练的视角上为 {after} dB，之前为 {before} dB。"
 }

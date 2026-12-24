@@ -149,6 +149,8 @@ pub struct Settings {
     pub photo_3d_timer: u32,
     /// Where reconstructions train while VRChat runs.
     pub reconstruct_while_playing: WhilePlaying,
+    /// Finished 3D captures train further while nobody uses this computer, and are replaced only by a better result.
+    pub improve_while_away: bool,
     /// The GPU the window draws on.
     pub window_gpu: WindowGpu,
     /// When the window's 3D view draws on the integrated GPU instead of the window's.
@@ -1222,6 +1224,9 @@ pub struct N4n0Settings {
     /// Calls may go straight between the two computers (a little faster on one network), each side then seeing the
     /// other's addresses. Off, they go through the relay, which shows the friend only its own.
     pub direct_calls: bool,
+    /// A call rings (batch 1237): what the person hears while they call and when they are called, and how loud (0 … 1).
+    pub call_ring: bool,
+    pub call_ring_volume: f32,
     /// N4N0's menu (fast walk, YouTube, calls, a 3D picture): what opens it, the keyboard's letters.
     pub menu: MenuSettings,
     /// The controllers' touchpads and sticks go to the avatar's N4N0 input parameters (contracts `Docs/n4n0-input.md`),
@@ -1410,6 +1415,8 @@ impl Default for N4n0Settings {
             pins: Vec::new(),
             calls: false,
             direct_calls: false,
+            call_ring: true,
+            call_ring_volume: 0.6,
             menu: MenuSettings::default(),
             controller_input: true,
             watch_around: true,
@@ -1507,6 +1514,7 @@ impl Default for Settings {
             photo_3d_mode: PictureMode::default(),
             photo_3d_timer: 0,
             reconstruct_while_playing: WhilePlaying::default(),
+            improve_while_away: true,
             window_gpu: WindowGpu::default(),
             view_gpu: ViewGpu::default(),
             startup: StartupSettings::default(),
@@ -1631,7 +1639,7 @@ impl Settings {
     /// so that what it reports (`tr!` in its messages) reads as the window it reports to does.
     pub fn language_wanted(&self) -> orbiters_i18n::Language {
         let from_settings = self.language.as_deref().and_then(orbiters_i18n::normalize);
-        from_settings.or_else(|| orbiters_i18n::normalize(&computer_locale())).unwrap_or(orbiters_i18n::Language::En)
+        from_settings.or_else(|| orbiters_i18n::Language::of_computer(&computer_locale())).unwrap_or(orbiters_i18n::Language::En)
     }
 
     /// Makes this program speak the language the saved settings ask for ([`Settings::language_wanted`]).

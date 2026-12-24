@@ -1,0 +1,21 @@
+{
+  "A package change of this project is running: Unity opens once it ends.": "Идёт изменение пакетов этого проекта: Unity откроется, когда оно закончится.",
+  "Unity is still closing. Try again in a moment.": "Unity ещё закрывается. Попробуй чуть позже.",
+  "Cancelled: the packages were not changed.": "Отменено: пакеты не изменены.",
+  "Unity is still opening this project: the packages were not changed. Try again once it is open.": "Unity ещё открывает этот проект: пакеты не изменены. Попробуй снова, когда он откроется.",
+  "Cancelled: Unity was not opened.": "Отменено: Unity не открыт.",
+  "A package change of this project is still running: Unity was not opened. Try again once it ends.": "Изменение пакетов этого проекта ещё идёт: Unity не открыт. Попробуй снова, когда оно закончится.",
+  "Close Unity and open again": "Закрыть Unity и открыть снова",
+  "Show Unity's log": "Показать журнал Unity",
+  "Closing Unity and opening the project again…": "Закрываем Unity и открываем проект снова…",
+  "Unity never showed its window, so nothing is lost.": "Unity так и не показал окно, поэтому ничего не потеряно.",
+  "Waiting for Unity to finish opening this project": "Ждём, пока Unity откроет этот проект",
+  "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "Изменение пакетов начнётся автоматически, когда появится окно Unity: если менять пакеты, пока Unity их загружает, он может зависнуть.",
+  "Waiting for the package change to end": "Ждём конца изменения пакетов",
+  "Unity opens this project by itself once the change is over.": "Unity откроет этот проект автоматически, когда изменение закончится.",
+  "Unity looks stuck while opening this project": "Похоже, Unity завис, открывая этот проект",
+  "It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost.": "Уже несколько минут видна только заставка, он не работает и не пишет в журнал. Возможно, он ждёт чего-то медленного; если так и останется, закрой его и открой проект снова. Проект ещё не был открыт, поэтому ничего не потеряно.",
+  "Unity on this project was started again since: nothing was closed.": "Unity с этим проектом с тех пор запущен снова: ничего не закрыто.",
+  "Unity is working again or shows a window now: it was left open.": "Unity снова работает или уже показывает окно: он оставлен открытым.",
+  "{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.": "{path} изменился, пока это изменение пакетов ждало (другая программа, восстановление или копирование): ничего не изменено. Посмотри пакеты ещё раз."
+}

@@ -153,6 +153,14 @@ impl World {
         Self { name: "no depth", no_depth: true, ..Self::closed_room() }
     }
 
+    /// The edge of a place: the ground ends two metres behind the player, and past it there is nothing to read, over or under the horizon.
+    pub fn edge() -> Self {
+        let mut s = Self::open().solids;
+        s[0] = solid([-60.0, -0.5, -2.4], [60.0, 0.0, 60.0]);
+        s.retain(|s| s.hi[2] > -2.4);
+        Self { name: "edge", solids: s, player: [0.2, EYE, -0.4], start: [0.0, EYE, 0.0, 5.0, 180.0, 0.0], no_depth: false }
+    }
+
     /// A furnished room made up from a number: its size, a wall across it with a door or not, boxes and panels (some of them not in the depth
     /// texture), and the player anywhere in it.
     pub fn made_up(seed: u64) -> Self {

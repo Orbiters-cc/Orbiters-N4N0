@@ -19,7 +19,7 @@
   "{size} · {count} accounts": "{size} · 계정 {count}개",
   "A copy of N4N0's database as it is now: your friends' activity, your visits, the people you met, what you imported.": "지금 N4N0 데이터베이스의 사본: 친구의 활동, 내 방문, 만난 사람, 가져온 것.",
   "database backup copy save history sqlite export": "데이터베이스 백업 복사 저장 기록 sqlite 내보내기",
-  "Where database backups go: Documents › Orbiters › Database backups unless you choose another.": "데이터베이스 백업 위치: 따로 고르지 않으면 문서 › Orbiters › Database backups예요.",
+  "Where database backups go: Documents › Orbiters › Database backups unless you choose another.": "데이터베이스 백업 위치: 따로 선택하지 않으면 문서 › Orbiters › Database backups예요.",
   "database backup folder path directory location": "데이터베이스 백업 폴더 경로 디렉터리 위치",
   "By hand, with N4N0 closed: copy a backup's files into its history folder.": "직접 하려면 N4N0를 닫고 백업 파일을 기록 폴더에 복사하세요.",
   "database restore backup history recover": "데이터베이스 복원 백업 기록 복구",

@@ -1482,7 +1482,11 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-point-timer", Facts { pointed: Some(Action::PictureTimer), timer: 10, ..idle.clone() }, false),
         ("orbit-camera-countdown-10-right", Facts { countdown: Some(10), timer: 10, picture_mode: Some(PhotoMode::People), capture_busy: true, ..camera(&|c| c.on_the_right = true) }, true),
         ("orbit-camera-hold-still", Facts { picture_flying: true, picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }, false),
-        ("orbit-camera-moved", Facts { note: Some(crate::overlay::orbit::flight_words(None, Some(crate::overlay::orbit::pose_timer::Moved { most_m: 0.12, walked: false }))), picture_mode: Some(PhotoMode::People), ..idle.clone() }, false),
+        ("orbit-camera-moved", Facts { note: Some(crate::overlay::orbit::flight_words(None, true, None, Some(crate::overlay::orbit::pose_timer::Moved { most_m: 0.12, walked: false }))), picture_mode: Some(PhotoMode::People), ..idle.clone() }, false),
+        // Batch 1235: nothing tells where VRChat's camera is, said before the press; a picture that ended with nothing in it.
+        ("orbit-camera-place-unknown", camera(&|c| c.place_unknown = true), false),
+        ("orbit-camera-place-unknown-right", camera(&|c| (c.place_unknown, c.on_the_right) = (true, true)), true),
+        ("orbit-camera-nothing-saved", Facts { note: Some(crate::overlay::orbit::flight_words(None, false, Some(crate::state::NoStrip::MaskOff), None)), ..idle.clone() }, false),
         ("orbit-camera-no-kit", no_kit(Some(DemoSwitch::Offered)), false),
         ("orbit-camera-no-kit-right", Facts { camera: CameraNow { on_the_right: true, ..no_kit(Some(DemoSwitch::Offered)).camera }, ..no_kit(Some(DemoSwitch::Offered)) }, true),
         ("orbit-camera-no-kit-signed-out", no_kit(None), false),
@@ -1754,6 +1758,7 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Action, CameraNow, CameraQr, DemoSwitch};
     let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, camera: CameraNow { kit: Some(true), ..Default::default() }, ..Default::default() };
     let no_kit = Facts { no_kit: true, camera: CameraNow { kit: Some(false), demo: Some(DemoSwitch::Offered), ..Default::default() }, ..idle.clone() };
+    let place_unknown = Facts { camera: CameraNow { place_unknown: true, ..idle.camera.clone() }, ..idle.clone() };
     let states: Vec<(&str, Facts)> = vec![
         ("idle", idle.clone()),
         ("point-people", Facts { pointed: Some(Action::Picture(PhotoMode::People)), ..idle.clone() }),
@@ -1780,11 +1785,13 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
         ("links-found", Facts { pointed: Some(Action::CameraLinkOpen(0)), camera: CameraNow { links: panels::CameraLinks::Found(sample_links()), ..idle.camera.clone() }, ..idle.clone() }),
         ("links-none", Facts { camera: CameraNow { links: panels::CameraLinks::NoLink(3), ..idle.camera.clone() }, ..idle.clone() }),
         ("links-downloading", Facts { camera: CameraNow { links: panels::CameraLinks::Downloading(0.42), ..idle.camera.clone() }, ..idle.clone() }),
+        ("place-unknown", place_unknown.clone()),
+        ("nothing-saved", Facts { note: Some(crate::overlay::orbit::flight_words(None, false, Some(crate::state::NoStrip::MaskOff), None)), ..idle.clone() }),
         ("links-no-kit", Facts { camera: CameraNow { links: panels::CameraLinks::NoLink(0), ..no_kit.camera.clone() }, ..no_kit.clone() }),
         ("links-no-picture", Facts { camera: CameraNow { links: panels::CameraLinks::NoPicture(orbiters_i18n::tr("No picture from VRChat's camera: choose Stream and turn Spout Stream on in its settings").into()), ..idle.camera.clone() }, ..idle.clone() }),
     ];
     let shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)> =
-        vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone())])];
+        vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone()), ("1080-place-unknown", place_unknown.clone())])];
     desk_camera_states(out, shots)
 }
 

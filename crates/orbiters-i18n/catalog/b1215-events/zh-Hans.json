@@ -20,5 +20,6 @@
   "No event to join right now": "现在没有可加入的活动",
   "None of the events under way has an instance you can join at once. Switch Can join now off to see them all.": "进行中的活动里没有你能立即加入的房间。关闭“现在可加入”查看全部。",
   "Sign in to VRChat to see what you can join": "登录 VRChat 查看你能加入什么",
-  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat 会告知每个活动群组有哪些房间对你开放。请在主页登录，或关闭“现在可加入”查看所有活动。"
+  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat 会告知每个活动群组有哪些房间对你开放。请在主页登录，或关闭“现在可加入”查看所有活动。",
+  "event\u0004Length": "长度"
 }

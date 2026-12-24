@@ -1,22 +1,26 @@
 //! N4N0's calls: the call worker of Orbiters - N4N0 (protocol: `orbiters_core::call`, the call itself:
 //! `contracts/Docs/n4n0-calls.md`). One WebRTC peer connection at a time with one two-way Opus track (48 kHz mono, about
-//! 32 kbit/s, inband FEC); candidates trickle both ways as JSON lines. The microphone and the speaker open once the
+//! 64 kbit/s while someone speaks, inband FEC); candidates trickle both ways as JSON lines. The microphone and the speaker open once the
 //! call connects and close when it ends.
 //!
 //! Every command names its call (the service's number) and every event says which call it is about: a command for a
 //! call that is over does nothing, and the service drops events of calls it ended.
 //!
-//! TURN goes over UDP only (webrtc-rs 0.21 allocates no other way): TURN over TCP or TLS is left out of the servers
-//! the service gives, and a network that blocks UDP makes a call end as `unreachable`.
+//! The relay is reached over UDP, or over TCP or TLS (443 among them) where a network lets no UDP out (`tunnel`). The log
+//! says which way a call went.
 //!
 //! `orbiters-call loopback` connects two calls inside this process over 127.0.0.1, sends a tone each way and checks
 //! what arrives (no sound devices needed). `orbiters-call --no-sound` is the worker without sound devices (tests of the
-//! protocol): its calls send silence and play nothing.
+//! protocol): its calls send silence and play nothing. `--play` and `--record` put files in the devices' place (`files`).
 
 mod call;
+mod files;
 mod loopback;
 mod opus;
 mod protocol;
+mod rate;
+mod reports;
+mod tunnel;
 
 use call::{Call, MicQueue, PeerEvent};
 use orbiters_core::call::{CallCommand, CallEvent, EndReason, IceCandidate, IceServer};
@@ -24,6 +28,7 @@ use orbiters_i18n::tr;
 use orbiters_sound::Duplex;
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -38,7 +43,7 @@ const LOOPBACK_ADDR: &str = "127.0.0.1:0";
 /// A call that has not connected by then is given up (it rings for 30 s at most).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// A connected call that hears nothing for this long is over: the other side always sends (muted, or with its
-/// microphone gone, a packet of a byte or two every 20 ms), so this is a call whose path died without a word.
+/// microphone gone, a packet of a byte at least every second), so this is a call whose path died without a word.
 const SILENT_CALL: Duration = Duration::from_secs(15);
 /// How often levels are sent while connected.
 const LEVELS_EVERY: Duration = Duration::from_millis(200);
@@ -91,6 +96,12 @@ trait Sound: Send {
 impl Sound for Duplex {
     fn trouble(&self) -> Option<String> {
         self.error()
+    }
+}
+
+impl Sound for files::Playing {
+    fn trouble(&self) -> Option<String> {
+        None
     }
 }
 
@@ -170,14 +181,14 @@ impl Worker {
         self.mic_device = mic;
         let servers = protocol::servers(ice_servers);
         if servers.skipped > 0 {
-            eprintln!("call: {} relay URL(s) left out (TURN over TCP or TLS, or unreadable)", servers.skipped);
+            eprintln!("call: {} relay URL(s) left out (STUN over TLS, no credentials, or unreadable)", servers.skipped);
         }
         if relay_only && !servers.relay {
             error(id, tr("No relay server this computer can use was given: the call cannot start without showing your address."));
             emit(&CallEvent::Ended { call: id, reason: EndReason::Failed });
             return;
         }
-        let mut call = match Call::new(id, servers.servers, relay_only, &default_route_addr(), self.events.clone()).await {
+        let mut call = match Call::new(id, servers, relay_only, &default_route_addr(), self.events.clone()).await {
             Ok(call) => call,
             Err(e) => {
                 error(id, tr!("The call could not start: {error}", error = format!("{e:#}")));
@@ -222,8 +233,12 @@ impl Worker {
             close(audio);
         }
         self.audio_error = None;
-        self.connected = None;
+        let connected = self.connected.take();
         if let Some(call) = self.call.take() {
+            if let (Some(since), Some(path)) = (connected, call.path().await) {
+                let (seconds, kb) = (since.elapsed().as_secs(), |bytes: u64| bytes / 1000);
+                eprintln!("call: over after {seconds} s, {}: {} kB sent, {} kB received, {} ms there and back, last at {} kbit/s", path.name, kb(path.sent), kb(path.received), path.round_trip, call.bitrate.load(Ordering::Relaxed) / 1000);
+            }
             call.close().await;
         }
     }
@@ -239,7 +254,7 @@ impl Worker {
                 let call = self.call.as_ref().expect("checked above");
                 if call.relay_only && call.found.relay.load(std::sync::atomic::Ordering::Relaxed) == 0 && self.connected.is_none() {
                     // Waiting longer changes nothing: no relay answered.
-                    error(id, tr("The call relay could not be reached: this network may block calls (UDP)."));
+                    error(id, tr("The call relay could not be reached: this network may block calls."));
                     self.end(EndReason::Unreachable).await;
                 }
             }
@@ -247,6 +262,9 @@ impl Worker {
                 self.connected = Some(Instant::now());
                 emit(&CallEvent::Connected { call: id });
                 let call = self.call.as_mut().expect("checked above");
+                if let Some(path) = call.path().await {
+                    eprintln!("call: connected {}", path.name);
+                }
                 if let Err(e) = call.start_sending().await {
                     error(id, tr!("The call's audio could not be sent: {error}", error = format!("{e:#}")));
                 }
@@ -367,7 +385,7 @@ enum Input {
     StdinClosed,
 }
 
-async fn serve(no_sound: bool) {
+async fn serve(open: Option<Open>) {
     let (inputs, mut input_rx) = unbounded_channel();
     // A thread of its own: tokio's stdin would hold the runtime open at exit.
     let _ = std::thread::Builder::new().name("stdin".into()).spawn(move || {
@@ -396,7 +414,6 @@ async fn serve(no_sound: bool) {
     });
     let (events, mut event_rx) = unbounded_channel();
     let (opened, mut opened_rx) = unbounded_channel();
-    let open: Option<Open> = (!no_sound).then(|| Arc::new(open_audio) as Open);
     let mut worker = Worker { events, opened, call: None, latest: 0, connected: None, mic_device: None, audio: None, audio_error: None, early: None, open };
     let mut ticker = tokio::time::interval(LEVELS_EVERY);
     emit(&CallEvent::Ready);
@@ -451,7 +468,16 @@ fn main() {
             }
         }
     }
-    runtime.block_on(serve(args.iter().any(|a| a == "--no-sound")));
+    let file = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
+    let files = files::Files { play: file("--play"), record: file("--record") };
+    let open: Option<Open> = if files.play.is_some() || files.record.is_some() {
+        Some(Arc::new(move |_, mic, speaker| Ok(Box::new(files.start(mic, speaker)?) as Box<dyn Sound>)))
+    } else if args.iter().any(|a| a == "--no-sound") {
+        None
+    } else {
+        Some(Arc::new(open_audio))
+    };
+    runtime.block_on(serve(open));
     // The stdin thread may still be waiting for a line.
     std::process::exit(0);
 }

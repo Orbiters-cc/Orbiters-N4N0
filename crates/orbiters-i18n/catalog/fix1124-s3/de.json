@@ -1,0 +1,19 @@
+{
+  "Incomplete copy: it was cut short, so this folder is not a project. Delete it and make the copy again, or look into its folder.": "Unvollständige Kopie: Sie brach ab, darum ist dieser Ordner kein Projekt. Lösch sie und kopiere neu, oder sieh in ihren Ordner.",
+  "The copy to {path} failed, and what it had copied was removed": "Das Kopieren nach {path} schlug fehl, und das Kopierte wurde entfernt",
+  "The copy to {path} failed. What it had copied was removed; the folder keeps what was not the copy's: {files}": "Das Kopieren nach {path} schlug fehl. Das Kopierte wurde entfernt; im Ordner bleibt, was nicht zur Kopie gehörte: {files}",
+  "The copy to {path} failed and could not be removed ({why})": "Die Kopie nach {path} schlug fehl und ließ sich nicht entfernen ({why})",
+  "The copy to {path} failed and could not be removed ({why}): it is listed as an incomplete copy": "Die Kopie nach {path} schlug fehl und ließ sich nicht entfernen ({why}): Sie ist als unvollständige Kopie eingetragen",
+  "Copy stopped. The incomplete copy at {path} could not be removed ({why}): it is listed as an incomplete copy.": "Kopieren gestoppt. Die unvollständige Kopie unter {path} ließ sich nicht entfernen ({why}): Sie ist als unvollständige Kopie eingetragen.",
+  "Orbiters cannot prove that {path} is the copy it made: delete that folder yourself.": "Orbiters kann nicht belegen, dass {path} seine eigene Kopie ist: Lösch diesen Ordner selbst.",
+  "The incomplete copy at {path} could not be deleted: {why}": "Die unvollständige Kopie unter {path} ließ sich nicht löschen: {why}",
+  "The incomplete copy at {path} was deleted.": "Die unvollständige Kopie unter {path} wurde gelöscht.",
+  "Delete the incomplete copy…": "Unvollständige Kopie löschen…",
+  "Delete its files": "Dateien löschen",
+  "Deleting the incomplete copy…": "Unvollständige Kopie wird gelöscht…",
+  "Could not record the package change before making it: nothing was changed": "Die Paketänderung ließ sich vorher nicht festhalten: Nichts wurde geändert",
+  "A package change of this project ended halfway (Orbiters closed during it). {problems}": "Eine Paketänderung dieses Projekts blieb auf halbem Weg stehen (Orbiters wurde dabei geschlossen). {problems}",
+  "{name} could not be put back from {from} to {to}: {why}": "{name} ließ sich nicht von {from} auf {to} zurücksetzen: {why}",
+  "{name} may be the new one: what the project had is kept in {path}. Restore installs the version the project's list has.": "{name} ist vielleicht das neue: Was das Projekt hatte, liegt in {path}. Wiederherstellen installiert die Version aus der Liste des Projekts.",
+  "Links that lead nowhere were left out: {files}": "Links ins Leere wurden weggelassen: {files}"
+}

@@ -1,0 +1,15 @@
+{
+  "Menus and headset": "Меню и шлем",
+  "Optimized": "Экономно",
+  "rendering\u0004Normal": "Обычно",
+  "Best look": "Красиво",
+  "Monochrome": "Монохром",
+  "Rendering": "Отрисовка",
+  "Optimized saves the most; Best look adds frost": "«Экономно» бережёт больше всего; «Красиво» добавляет матовое стекло",
+  "Page size": "Размер страниц",
+  "All tools and the other pages": "«Все инструменты» и другие страницы",
+  "Rendering of these pages": "Отрисовка этих страниц",
+  "Optimized cuts memory and frame cost to the minimum by simplifying effects and animations while keeping every feature. Normal keeps the standard look. Best look plays the background as menus open and frosts their bars.": "«Экономно» сводит память и время кадра к минимуму, упрощая эффекты и анимации, но сохраняя все функции. «Обычно» — привычный вид. «Красиво» оживляет фон при открытии меню и делает полосы матовыми.",
+  "optimized normal best look quality blur frosted glass animated background memory ram performance": "экономно обычно красиво качество размытие матовое стекло анимация фон память ОЗУ быстродействие",
+  "Optimized uses the least memory and GPU. Normal keeps the usual look. Best look plays the background and frosts bars.": "«Экономно» тратит меньше всего памяти и видеокарты. «Обычно» — привычный вид. «Красиво» оживляет фон и делает полосы матовыми."
+}

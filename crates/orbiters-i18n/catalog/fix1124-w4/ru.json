@@ -1,0 +1,9 @@
+{
+  "Copy the last errors": "Копировать последние ошибки",
+  "Error log": "Журнал ошибок",
+  "No error in the app's log.": "В журнале приложения нет ошибок.",
+  "Orbiters - N4N0 is installed in {folder}, inside a folder of Creator Companion or ALCOM, and can no longer be updated there. Uninstall it without removing its settings, then install it again in another folder.": "Orbiters - N4N0 установлен в {folder}, внутри папки Creator Companion или ALCOM, и больше не может там обновляться. Удали его, оставив настройки, и установи снова в другую папку.",
+  "When and where something went wrong inside the app, with its error codes. No names, no messages, no sign-in details. It stays on this computer, two weeks at most.": "Когда и где в приложении что-то пошло не так, с кодами ошибок. Без имён, сообщений и данных входа. Остаётся на этом компьютере, не дольше двух недель.",
+  "diagnostics errors problems support folder copy": "диагностика ошибки проблемы поддержка папка копировать",
+  "{folder} is Creator Companion's or ALCOM's own folder: Orbiters puts nothing there. Choose another folder.": "{folder} — папка самого Creator Companion или ALCOM: Orbiters ничего туда не кладёт. Выбери другую папку."
+}

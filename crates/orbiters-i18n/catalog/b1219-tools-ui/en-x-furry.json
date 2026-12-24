@@ -1,0 +1,18 @@
+{
+  "Cancel closing": "Keep awake",
+  "Updating {done}/{total}…": "Refreshing {done}/{total}…",
+  "Updating {name} ({done}/{total})…": "Refreshing {name} ({done}/{total})…",
+  "Updates packages in {count} project": "Refreshes packages in {count} den",
+  "Updates packages in {count} projects": "Refreshes packages in {count} dens",
+  "Updated packages in {count} project": "Refreshed packages in {count} den!",
+  "Updated packages in {count} projects": "Refreshed packages in {count} dens! ^w^",
+  "Projects are already up to date": "Projects are all shiny and up to date",
+  "Updating packages…": "Refreshing packages…",
+  "Ready": "Ready!",
+  "Downloading VRCVideoCacher… {percent}% ({done} / {total})": "Fetching VRCVideoCacher… {percent}% ({done} / {total})",
+  "Downloading VRCVideoCacher…": "Fetching VRCVideoCacher…",
+  "Starting VRCVideoCacher…": "Waking VRCVideoCacher…",
+  "VRCVideoCacher is running and set to start with VRChat.": "VRCVideoCacher is purring and set to start with VRChat.",
+  "Installs VRCVideoCacher to help YouTube playback, starts it, and sets it to start with VRChat.": "Installs VRCVideoCacher to help YouTube playback, starts it up, and sets it to start with VRChat.",
+  "Starts with VRChat": "Wakes with VRChat"
+}

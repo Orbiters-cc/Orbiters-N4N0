@@ -1,0 +1,11 @@
+{
+  "Sign in to VRChat in Settings to see your friends here.": "Melde dich in den Einstellungen bei VRChat an, um deine Freunde hier zu sehen.",
+  "No instance of {name}'s is known yet. Orbiters notes where your friends go from now on.": "Noch keine Instanz von {name} bekannt. Orbiters merkt sich ab jetzt, wohin deine Freunde gehen.",
+  "No VRChat friends known yet: sign in to VRChat in Settings.": "Noch keine VRChat-Freunde bekannt: Melde dich in den Einstellungen bei VRChat an.",
+  "Sign in to VRChat in Settings or start VRChat from Home.": "Melde dich in den Einstellungen bei VRChat an, oder starte VRChat über die Startseite.",
+  "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.": "Orbiters bekommt über deine Anmeldung, ob du erreichbar bist, und gehashte IDs deiner VRChat-Freunde, um Freunde zu finden, die du anrufen kannst. Anrufe laufen über ein Relay, das deine Adresse vor Freunden verbirgt.",
+  "Threads": "Threads",
+  "Memory as Activity Monitor counts it, including compressed memory.": "Speicher, wie ihn die Aktivitätsanzeige zählt, mit komprimiertem Speicher.",
+  "Shares of the whole processor across all cores. Activity Monitor shows 100% for each full core.": "Anteile am ganzen Prozessor über alle Kerne. Die Aktivitätsanzeige zeigt 100 % je vollem Kern.",
+  "Memory as Activity Monitor counts it for each program, alongside total memory in use.": "Speicher je Programm, wie ihn die Aktivitätsanzeige zählt, neben dem insgesamt belegten Speicher."
+}

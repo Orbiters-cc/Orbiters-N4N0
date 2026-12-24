@@ -1,0 +1,7 @@
+{
+  "Retry in {wait}": "Повторить через {wait}",
+  "Trying again in {wait}": "Попробуем снова через {wait}",
+  "{n} min": "{n} мин",
+  "{n} h": "{n} ч",
+  "Sends your last message again, once.": "Отправит твоё последнее сообщение ещё раз."
+}

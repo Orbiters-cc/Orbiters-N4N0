@@ -1,0 +1,7 @@
+{
+  "Pose kept ({addon})": "Поза сохранена ({addon})",
+  "Pose not kept: this avatar has no sitting or lying add-on N4N0 knows": "Поза не сохранена: у этого аватара нет известного N4N0 дополнения для позы сидя или лёжа",
+  "Pose not kept: {addon} on this avatar has no pose like it": "Поза не сохранена: в {addon} на этом аватаре нет похожей",
+  "Pose not kept: chosen before N4N0 was watching. Choose it again to keep it next time": "Поза не сохранена: выбор был до того, как N4N0 начал следить. Выбери её снова, и в следующий раз она сохранится",
+  "Pose not kept: the new avatar did not answer in time": "Поза не сохранена: новый аватар не ответил вовремя"
+}

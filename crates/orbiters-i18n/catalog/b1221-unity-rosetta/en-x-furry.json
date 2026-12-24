@@ -1,0 +1,10 @@
+{
+  "Unity {version} needs Apple’s Rosetta to run {program}.": "Unity {version} calls for Apple’s Rosetta to run {program}.",
+  "Unity {version} needs Apple’s Rosetta": "Unity {version} calls for Apple’s Rosetta",
+  "Unity needs Apple’s Rosetta": "Unity calls for Apple’s Rosetta",
+  "Install it to open {name} automatically.": "Grab it so {name} opens automatically!",
+  "Install Rosetta": "Grab Rosetta",
+  "Installing Rosetta…": "Setting up Rosetta…",
+  "Unity {version} needs Apple’s Rosetta. The project will open automatically.": "Unity {version} calls for Apple’s Rosetta — your project will pop open on its own!",
+  "Unity is waiting for its Package Manager": "Unity is waiting on its Package Manager"
+}

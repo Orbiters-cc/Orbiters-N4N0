@@ -1,0 +1,18 @@
+{
+  "Assistant off": "Ассистент выключен",
+  "Assistant on": "Ассистент включён",
+  "Assistant off: nothing listens": "Ассистент выключен: никто не слушает",
+  "Its assistant is off: open it to turn it back on.": "Ассистент выключен: открой его, чтобы включить снова.",
+  "Press to turn it off: N4N0 stops listening and answering.": "Нажми, чтобы выключить: N4N0 перестанет слушать и отвечать.",
+  "Press to turn it on: N4N0 listens and answers again.": "Нажми, чтобы включить: N4N0 снова будет слушать и отвечать.",
+  "Turn the assistant on": "Включить ассистента",
+  "N4N0 listens and answers again.": "N4N0 снова слушает и отвечает.",
+  "Press to turn it on": "Нажми, чтобы включить",
+  "The assistant is off": "Ассистент выключен",
+  "Turn it on with the button, or the switch on Ask N4N0's tile.": "Включи его кнопкой или переключателем на плитке «Спросить N4N0».",
+  "Assistant off: tap the microphone to turn it on": "Ассистент выключен: коснись микрофона, чтобы включить",
+  "Tap a tile, or call N4N0. The mic turns me off": "Коснись плитки или позови N4N0. Микрофон меня выключает",
+  "Nothing listens, nothing is sent": "Никто не слушает, ничего не отправляется",
+  "assistant\u0004Off": "Выкл",
+  "tile\u0004Assistant off": "Ассистент выключен"
+}

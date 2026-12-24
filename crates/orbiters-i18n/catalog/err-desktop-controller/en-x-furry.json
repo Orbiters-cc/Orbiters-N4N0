@@ -1,0 +1,13 @@
+{
+  "A capture goes to at most {max} friends at a time": "A capture goes to at most {max} frens at a time",
+  "Choose pictures to share.": "Pick snaps to share.",
+  "Choose who to share it with": "Pick who to share it with",
+  "Could not fingerprint this picture": "Could not fingerprint this snap",
+  "Finish the capture first: reconstruction takes the whole GPU.": "Finish the capture first: reconstruction needs the whole GPU.",
+  "It is not on Orbiters any more: share it again to upload it as its 3D view shows it now.": "It is not on Orbiters anymore: share it again to upload it as its 3D view shows it now.",
+  "It is still being recorded: share it once it is saved": "It is still being recorded: share it once it is stashed",
+  "Move VRChat's camera once so Orbiters knows where it is, then try again.": "Wiggle VRChat's camera once so Orbiters corners where it is, then try again.",
+  "No VRChat friends found: sign in to VRChat in Orbiters - N4N0, or use VRCX or VRCNext": "No VRChat frens found: sign in to VRChat in Orbiters - N4N0, or use VRCX or VRCNext",
+  "Only a 3D capture of this computer can be updated.": "Only a 3D capture from this computer can be updated.",
+  "Open your Unity project with Mixer to send the splats to it.": "Open your Unity project with Mixer to send the splats over."
+}

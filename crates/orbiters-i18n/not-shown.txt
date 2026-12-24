@@ -216,6 +216,8 @@ crates/orbiters-desktop/src/pages/projects/waiting_tests.rs
 # The closing effects' renderer and small pictures (batch 1235): errors for the log and shader names; what is shown is said in `closing_look.rs`.
 crates/orbiters-desktop/src/closing_look/preview.rs
 crates/orbiters-desktop/src/closing_look/render.rs
+# The setup's start trace (batch 1236): stages written to a file for whoever measures it.
+crates/orbiters-setup/src/trace.rs
 
 # Batch 1236: the smaller VRChat tools' databases, all SQL, and words for the log.
 crates/orbiters-core/src/foreign.rs

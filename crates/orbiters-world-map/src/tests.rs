@@ -157,6 +157,20 @@ fn a_camera_opened_inside_something_gets_out_of_it() {
     assert!(far > 2.0, "never more than {far} m from the player in {} s, {:?}", e.flown(), e.log);
 }
 
+/// At the edge of a place some sides read as nothing, the ground too: the camera looks at all the rest from many places, and goes out over
+/// the side without a ground no farther than a step.
+#[test]
+fn at_the_edge_of_a_place_the_camera_flies_by_the_sides_that_have_depth() {
+    for (name, seconds, s, poses) in scores(vec![World::edge()]) {
+        assert_eq!(s.in_walls, 0, "{name}, {seconds} s: {s}");
+        let from = World::edge().player;
+        let far = poses.iter().map(|(p, _)| length(sub(place(p), from))).fold(0.0, f32::max);
+        let out = poses.iter().map(|(p, _)| -2.4 - p[2]).fold(f32::MIN, f32::max);
+        assert!(far > 3.0, "{name}, {seconds} s: never more than {far} m from the player");
+        assert!(out < 1.0, "{name}, {seconds} s: {out} m out over nothing");
+    }
+}
+
 /// Depth that says nothing of most of a place leaves it unknown, not seen: the picture goes on for its whole time.
 #[test]
 fn a_picture_goes_on_where_depth_says_little() {
@@ -279,6 +293,27 @@ fn a_world_without_depth_opens_nothing() {
     }
     assert!(map.blind());
     assert_eq!(map.at([0.1, 3.0, 6.0]), Kind::Unknown);
+    // One side of a place that ends there: not this world, but no sky that way either.
+    let mut map = Map::new([0.0, 1.6, 0.0]);
+    for yaw in [0.0, 90.0, 180.0, 270.0] {
+        let p = [0.0, 1.6, 0.0, 0.0, yaw, 0.0];
+        let world = World { player: place(&p), ..World::edge() };
+        map.add(&world.depth_frame(&p));
+    }
+    assert!(!map.blind());
+    // Nor for who stands right at the edge, or at a corner of it.
+    for (x, corner) in [(0.0, -60.0), (0.0, -0.3)] {
+        let mut world = World::edge();
+        world.solids.truncate(1);
+        world.solids[0].lo[0] = corner;
+        let mut map = Map::new([x, 1.6, -2.1]);
+        for k in 0..8 {
+            map.add(&world.depth_frame(&[x, 1.6, -2.1, 0.0, 45.0 * k as f32, 0.0]));
+        }
+        assert!(!map.blind(), "{corner}");
+    }
+    assert_eq!(map.at([0.1, 3.0, -6.0]), Kind::Unknown);
+    assert_eq!(map.at([-1.9, 2.4, 6.0]), Kind::Free);
 }
 
 #[test]

@@ -398,6 +398,11 @@ impl Controller {
                     if !restarting {
                         s.capture.state = CaptureState::Idle;
                         s.capture.from_osc = false;
+                        s.capture.saved = manifest.stats.keyframes > 0;
+                        // With Idle, not after it: the end of a flight is said from this very state.
+                        if why.is_some() && self.no_recording_since(ended) {
+                            s.capture.no_strip = why;
+                        }
                     }
                     // Left out of the folder sizes while it was written (`refresh_storage`): it counts from now.
                     s.storage.used_bytes += manifest.stats.bytes;
@@ -406,14 +411,6 @@ impl Controller {
                 self.bump_library();
                 // Frames, but not one with a pose: no capture, whatever a green "saved" would say, and nothing to reconstruct.
                 if let Some(why) = why {
-                    // Only on this recording: one started since (it took the next number) keeps its own.
-                    self.update_if(|s| {
-                        let ours = self.no_recording_since(ended) && !s.is_capturing();
-                        if ours {
-                            s.capture.no_strip = Some(why);
-                        }
-                        ours
-                    });
                     self.notify(
                         NoticeKind::Error,
                         tr!("No 3D capture: {frames} frames came, none with the capture strip, so there are no keyframes. {reason}", frames = manifest.stats.frames, reason = why.message()),
@@ -639,6 +636,7 @@ impl Controller {
             s.capture.state = if importing { CaptureState::Importing } else { CaptureState::Starting };
             s.capture.live = spout && !importing;
             s.capture.error = None;
+            s.capture.saved = false;
             s.capture.stats = None;
             s.capture.trail.clear();
             self.trail.locked().clear();
@@ -1245,6 +1243,12 @@ impl Controller {
                 self.learn_camera_pose();
             }
         }
+        // Said by the camera's tools before a 3D picture is pressed for, rather than after its countdown.
+        let known = self.camera_pose_known();
+        self.update_if(|s| {
+            let unknown = running && s.camera_open_said == Some(true) && !known;
+            std::mem::replace(&mut s.camera_place_unknown, unknown) != unknown
+        });
     }
 
     /// VRChat's tree says its camera is open while the app has it closed, and no Mode came since the question: an opening whose notification
@@ -1277,11 +1281,11 @@ impl Controller {
         let Some(query) = self.with_osc(|o| o.vrchat_query()).flatten() else { return false };
         let asked = clock::now_ns();
         let read = orbiters_core::osc::vrchat_node_values(query, super::burst::POSE, std::time::Duration::from_millis(500));
-        self.take_tree_camera_pose(read, asked)
+        self.take_camera_pose(read, asked, "VRChat's OSCQuery tree") // i18n: not shown (a log's line)
     }
 
-    /// [`Self::learn_camera_pose`]'s answer, `asked` when the question went: kept unless a pose came over OSC since.
-    pub(super) fn take_tree_camera_pose(&self, read: Option<Vec<OscValue>>, asked: u64) -> bool {
+    /// Where the camera is as `from` told it, `asked` when the question went: kept unless a pose came over OSC since.
+    pub(super) fn take_camera_pose(&self, read: Option<Vec<OscValue>>, asked: u64, from: &str) -> bool {
         let mut osc = self.osc_values.locked();
         if osc.latest.get(super::burst::POSE).is_some_and(|(v, at)| *at >= asked && usable_camera_pose(v)) {
             return true;
@@ -1289,7 +1293,7 @@ impl Controller {
         let Some(pose) = read.filter(|v| usable_camera_pose(v)) else { return false };
         osc.latest.record(super::burst::POSE.to_string(), pose, asked);
         drop(osc);
-        log_info!("camera pose read from VRChat's OSCQuery tree (none received yet)"); // i18n: not shown (diagnostics)
+        log_info!("camera pose read from {from} (none received yet)", from = from); // i18n: not shown (diagnostics)
         true
     }
 

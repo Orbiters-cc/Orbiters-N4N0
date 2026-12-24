@@ -1,0 +1,21 @@
+{
+  "A loop of {length}, made in about {time}.": "Eine Schleife von {length}, fertig in etwa {time}.",
+  "A loop of {length}.": "Eine Schleife von {length}.",
+  "Click the picture to focus there, or keep a view. The camera goes slowly from one stop to the next, then back to the first.": "Klick auf das Bild, um dort zu fokussieren, oder behalte eine Ansicht. Die Kamera geht langsam von Halt zu Halt und dann zurück zum ersten.",
+  "Click to focus there · drag to look around · scroll to come closer · WASD to fly": "Klick fokussiert · ziehen zum Umsehen · scrollen für näher · WASD zum Fliegen",
+  "Drag to change their order": "Zum Umordnen ziehen",
+  "Keep this view": "Ansicht behalten",
+  "Over the whole window": "Über das ganze Fenster",
+  "Play the loop": "Schleife abspielen",
+  "Reconstructed: this is its 3D view, and it can be shared": "Rekonstruiert: Das ist die 3D-Ansicht, sie lässt sich teilen",
+  "Reconstructed: this is its new 3D view": "Rekonstruiert: Das ist die neue 3D-Ansicht",
+  "Remove this stop": "Diesen Halt entfernen",
+  "Share with people": "Mit Leuten teilen",
+  "Stop the loop": "Schleife stoppen",
+  "Stops": "Halte",
+  "The next view": "Nächste Ansicht",
+  "The view before": "Vorige Ansicht",
+  "What is far away or poorly seen": "Was weit weg oder schlecht zu sehen ist",
+  "Your own view": "Deine eigene Ansicht",
+  "{minutes} min {seconds} s": "{minutes} min {seconds} s"
+}

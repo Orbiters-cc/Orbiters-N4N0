@@ -1,0 +1,18 @@
+{
+  "Save or discard your changes first": "Сначала сохрани или отбрось изменения",
+  "Uploads this picture as the avatar's thumbnail on VRChat and keeps the studio's arrangement, then closes": "Загружает эту картинку как миниатюру аватара в VRChat, сохраняет расстановку студии и закрывает",
+  "Save to project": "Сохранить в проект",
+  "Saves this picture in the project and keeps the studio's arrangement, then closes": "Сохраняет эту картинку в проект и расстановку студии, затем закрывает",
+  "Saves the reference sheet in the project and keeps the studio's arrangement, then closes": "Сохраняет референс-лист в проект и расстановку студии, затем закрывает",
+  "Closes the studio without keeping this picture or the changes made since the last save": "Закрывает студию без этой картинки и без изменений после последнего сохранения",
+  "Save PNG": "Сохранить PNG",
+  "Saves the reference sheet at full size (1920 × 1080) where you choose": "Сохраняет референс-лист в полном размере (1920 × 1080) туда, куда ты выберешь",
+  "Save the ref sheet as PNG": "Сохранить референс-лист как PNG",
+  "{avatar} ref sheet": "{avatar}: референс-лист",
+  "Could not write {path}: {error}": "Не удалось записать {path}: {error}",
+  "{count} update": "{count} обновление",
+  "{count} updates": "{count} обновлений",
+  "few\u0004{count} updates": "{count} обновления",
+  "Opens the project's panel, where each update has its own button": "Открывает панель проекта, где у каждого обновления своя кнопка",
+  "Update failed": "Обновить не удалось"
+}

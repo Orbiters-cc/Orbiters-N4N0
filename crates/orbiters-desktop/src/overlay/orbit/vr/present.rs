@@ -562,6 +562,11 @@ pub(super) fn a_menu_comes(sent: &Sent, up: &[Zone]) -> bool {
     WHOLE.iter().any(|z| up.contains(z) && !sent.0.get(z).is_some_and(|t| t.handle != 0 && t.shown.0 == Some(true)))
 }
 
+/// One of VRChat's menus opens, or another in its place: nothing of one that closed plays over it, whether parts of ours show on it or not.
+pub(super) fn vrchat_menu_opens(was: super::buttons::Open, now: super::buttons::Open) -> bool {
+    now != super::buttons::Open::Closed && now != was
+}
+
 /// The parts that go now with the closing effect (`overlay::closing`), of those SteamVR shows, with `up` those that show from now on: a page
 /// closed, the menu closed or hidden. None where another menu takes its place, for a part that comes and goes alone (a bloom, a caption), nor
 /// for the camera's tools.
@@ -965,6 +970,10 @@ mod leaving_tests {
         // Opened while what closed still plays: any whole menu ends it, a part of its own or the camera's tools do not.
         assert!(a_menu_comes(&up(&[]), &[Zone::WheelAll]) && a_menu_comes(&hidden, &[Zone::SheetBack]));
         assert!(!a_menu_comes(&up(&around), &around) && !a_menu_comes(&up(&[]), &[Zone::QmQuit, Zone::CAMERA[0]]));
+        // VRChat's own menu ends it with nothing of ours on it; a menu that closes or stays does not.
+        use super::super::buttons::Open;
+        assert!(vrchat_menu_opens(Open::Closed, Open::Wheel(0)) && vrchat_menu_opens(Open::QuickMenu(0), Open::Wheel(0)));
+        assert!(!vrchat_menu_opens(Open::QuickMenu(0), Open::Closed) && !vrchat_menu_opens(Open::Wheel(1), Open::Wheel(1)));
         let camera = Zone::CAMERA[0];
         assert!(!leaving(&up(&[Zone::WingAll, camera]), &[]).contains(&camera));
         assert_eq!(leaving(&up(&[camera]), &[]), []);

@@ -897,6 +897,14 @@ pub struct VrScreenSettings {
     /// Where it was last left in the play space, as [`FloatingSettings::placement`]. None: it opens before the eyes.
     pub placement: Option<[[f32; 4]; 3]>,
     pub width_m: f32,
+    /// How much it is bent round the person: 0 flat, 1 a little, 2 more.
+    pub bend: u8,
+    /// The monitor it shows, by Windows' name for it. None: the main one.
+    pub monitor: Option<String>,
+    /// It hangs on this hand, not in the room; its place there (in the controller's space) and its size there.
+    pub hand: Option<Hand>,
+    pub hand_placement: Option<[[f32; 4]; 3]>,
+    pub hand_width_m: f32,
 }
 
 impl VrScreenSettings {
@@ -907,11 +915,18 @@ impl VrScreenSettings {
     pub fn width(&self) -> f32 {
         if self.width_m.is_finite() { self.width_m.clamp(Self::WIDTHS[0], Self::WIDTHS[8]) } else { Self::default().width_m }
     }
+
+    /// The same on a hand, where it is smaller.
+    pub const HAND_WIDTHS: [f32; 9] = [0.16, 0.2, 0.25, 0.3, 0.36, 0.43, 0.52, 0.63, 0.75];
+
+    pub fn hand_width(&self) -> f32 {
+        if self.hand_width_m.is_finite() { self.hand_width_m.clamp(Self::HAND_WIDTHS[0], Self::HAND_WIDTHS[8]) } else { Self::default().hand_width_m }
+    }
 }
 
 impl Default for VrScreenSettings {
     fn default() -> Self {
-        Self { button: true, placement: None, width_m: 1.0 }
+        Self { button: true, placement: None, width_m: 1.0, bend: 1, monitor: None, hand: None, hand_placement: None, hand_width_m: 0.36 }
     }
 }
 

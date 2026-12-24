@@ -1,8 +1,9 @@
-//! The computer's screen as moving pictures for SteamVR: Windows Graphics Capture of a monitor, on the overlay's own graphics device, each
+//! The computer's screen as moving pictures for SteamVR: Windows Graphics Capture of a monitor or a window, on the overlay's own graphics device, each
 //! new picture copied once on the graphics card into a texture SteamVR reads itself ([`orbiters_openvr::stream`]). It is asked for a
 //! picture in the overlay's own turns: no thread, no wait, nothing through the processor. Windows that forbid capture come black.
 
-use super::desk::{self, Place};
+use super::desk::Place;
+use super::source::{self, Source};
 use crate::overlay::Presenter;
 use orbiters_openvr::{self as vr, stream::Stream};
 use std::time::{Duration, Instant};
@@ -12,10 +13,10 @@ use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFrameP
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
-use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 
@@ -44,15 +45,22 @@ struct Session {
 }
 
 impl Session {
-    fn open(device: &ID3D11Device, context: &ID3D11DeviceContext, monitor: HMONITOR) -> Result<Self, String> {
+    fn open(device: &ID3D11Device, context: &ID3D11DeviceContext, shown: Source) -> Result<Self, String> {
         crate::hold_the_mta();
         let said = |what: &'static str| move |e: windows::core::Error| format!("{what}: {}", e.message());
         let dxgi: IDXGIDevice = device.cast().map_err(said("DXGI"))?;
         // SAFETY: the DXGI device is alive for the call.
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.and_then(|d| d.cast()).map_err(said("device"))?;
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(said("capture"))?;
-        // SAFETY: a monitor's handle; one that is gone only fails.
-        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor) }.map_err(said("monitor"))?;
+        // SAFETY: a monitor's or a window's handle; one that is gone only fails.
+        let item: GraphicsCaptureItem = unsafe {
+            match shown {
+                Source::Main => interop.CreateForMonitor(HMONITOR(source::main_monitor() as *mut _)),
+                Source::Monitor(m) => interop.CreateForMonitor(HMONITOR(m as *mut _)),
+                Source::Window(w) => interop.CreateForWindow(HWND(w as *mut _)),
+            }
+        }
+        .map_err(said("source"))?;
         let size = item.Size().map_err(said("size"))?;
         let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let heard = gone.clone();
@@ -112,7 +120,9 @@ impl Drop for Session {
 pub struct Feed {
     session: Option<Session>,
     stream: Option<Stream>,
-    monitor: Option<HMONITOR>,
+    source: Source,
+    /// The main monitor as captured: another may become it.
+    main: isize,
     place: Option<Place>,
     placed: Option<Instant>,
     /// SteamVR's frame the last picture went in: one a frame is all that can be seen.
@@ -125,6 +135,20 @@ pub struct Feed {
 }
 
 impl Feed {
+    /// What shows.
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// Another monitor or window is to show: what shows now stays until its first picture.
+    pub fn show(&mut self, source: Source) {
+        if self.source != source {
+            self.source = source;
+            self.session = None;
+            (self.placed, self.failed, self.frame, self.place) = (None, None, None, None);
+        }
+    }
+
     /// Where on the desktop what shows is.
     pub fn place(&self) -> Option<Place> {
         self.place
@@ -168,13 +192,16 @@ impl Feed {
         }
         if self.placed.is_none_or(|at| now.duration_since(at) >= PLACED) {
             self.placed = Some(now);
-            // SAFETY: a plain query.
-            let main = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
-            if self.monitor != Some(main) {
-                self.monitor = Some(main);
+            // What was shown is gone (a window closed, a monitor unplugged): the main monitor, as when it opened.
+            if !source::there(self.source) {
+                self.show(Source::Main);
+                self.placed = Some(now);
+            }
+            let main = source::main_monitor();
+            if self.source == Source::Main && std::mem::replace(&mut self.main, main) != main {
                 self.session = None;
             }
-            self.place = desk::place(main).or(self.place);
+            self.place = source::place(self.source);
         }
         if self.session.as_ref().is_some_and(Session::gone) {
             self.session = None;
@@ -182,9 +209,8 @@ impl Feed {
             return;
         }
         if self.session.is_none() {
-            let Some(monitor) = self.monitor else { return };
             let Some((device, context)) = presenter.d3d11() else { return };
-            match Session::open(&device, &context, monitor) {
+            match Session::open(&device, &context, self.source) {
                 Ok(session) => {
                     self.session = Some(session);
                     self.failed = None;

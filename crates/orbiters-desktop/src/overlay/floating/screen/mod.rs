@@ -1,6 +1,7 @@
 //! This computer's screen in the headset (batch 1237): the button beside the watch opens and closes it. It hangs in the room, nothing round
 //! it; a laser on it is the computer's mouse ([`mouse`], [`desk`]); a grip on it, or a pull on the handle under it ([`bar`]), takes it, and
-//! held, the stick pushes, pulls and sizes it. Let go, it stays there, and opens there the next time.
+//! held, the stick pushes, pulls and sizes it. Let go, it stays there, and opens there the next time. Its buttons also choose the monitor or
+//! the window ([`source`]), open a keyboard ([`keys`]), bend it round the person and hang it on a hand.
 //!
 //! It costs nothing while it is closed: no overlay, no texture, no capture. While nobody looks at it (behind the person, under a menu, the
 //! headset taken off) no picture is taken, and after two seconds the capture ends; the last picture waits ([`capture`]).
@@ -13,16 +14,20 @@ pub mod bar;
 #[cfg(windows)]
 mod capture;
 pub mod desk;
+pub mod keys;
 pub mod mouse;
+pub mod source;
 
 use super::input::{Outcome, Target, PANEL};
 use super::space::{self, Follow, Quad};
 use crate::backend::Ctl;
 use crate::overlay::{vr_log, Presenter, SharedCtx};
-use bar::{Bar, Part};
-use orbiters_core::settings::VrScreenSettings;
+use bar::{Bar, Part, Under};
+use orbiters_core::settings::{Hand, VrScreenSettings};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::anim::Spring;
+use source::Source;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// It is there to be opened: its capture and its mouse are Windows'.
@@ -30,7 +35,7 @@ pub const OFFERED: bool = cfg!(windows);
 
 /// What Settings calls its button on the wrist, and says of it.
 pub const TITLE: &str = orbiters_i18n::mark("Computer screen button");
-pub const WHY: &str = orbiters_i18n::mark("A second button beside the watch shows this computer's screen before you in VR. Your laser is its mouse: pull the trigger to click, hold it still for a right click, push the stick to scroll. Grip the screen to move it; while you hold it, the stick brings it nearer, sends it away and sizes it. Only you see it.");
+pub const WHY: &str = orbiters_i18n::mark("A second button beside the watch shows this computer's screen before you in VR. Your laser is its mouse: pull the trigger to click, hold it still for a right click, push the stick to scroll. Grip the screen to move it; while you hold it, the stick brings it nearer, sends it away and sizes it. Only you see it. The buttons under it choose the monitor or one window, open a keyboard, bend it and hang it on a hand.");
 
 /// Where it is while it shows (tracking space), for live translation to keep out of what it reads, as [`super::stop::PLACED`].
 pub static PLACED: std::sync::Mutex<Option<Quad>> = std::sync::Mutex::new(None);
@@ -65,11 +70,44 @@ pub enum May {
     Private,
 }
 
+/// How much of a full turn its width goes round, for each step of its button.
+pub const BENDS: [f32; 3] = [0.0, 0.05, 0.1];
+/// On a hand it first hangs this far over the controller.
+const OVER_HAND_M: f32 = 0.17;
+/// What the keys type is read again this often while they show (another window, another language, Caps Lock).
+const LABELS_EVERY: Duration = Duration::from_millis(400);
+
+/// What SteamVR was last told of an overlay's place: in the room, or on a controller, which it then moves with the hand at the headset's
+/// own rate.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Told(Option<(Option<u32>, Matrix34, f32)>);
+
+impl Told {
+    fn tell(&mut self, overlay: &vr::Overlay, handle: vr::OverlayHandle, quad: &Quad, on: Option<(u32, Matrix34)>) {
+        let device = on.map(|(d, _)| d);
+        let at = on.map_or(quad.transform, |(_, grip)| space::compose(&space::inverse(&grip), &quad.transform));
+        if self.0.is_some_and(|(d, t, w)| d == device && w == quad.width && space::near(&t, &at, 0.0003, 0.00002)) {
+            return;
+        }
+        let _ = overlay.set_width_in_meters(handle, quad.width);
+        let took = match device {
+            Some(d) => overlay.set_transform_device_relative(handle, d, &at),
+            None => overlay.set_transform_absolute(handle, &at),
+        };
+        self.0 = took.is_ok().then_some((device, at, quad.width));
+    }
+}
+
 /// What of it can be pointed at.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Placed {
     pub screen: Option<Quad>,
     pub bar: Option<Quad>,
+    /// The bar's handle, as [`super::input::Targets::handle`].
+    pub handle: Option<([f32; 4], space::V3)>,
+    /// How much the screen is bent, and the hand it hangs on.
+    pub bend: f32,
+    pub on_hand: Option<usize>,
 }
 
 /// Off Windows nothing is captured ([`OFFERED`]).
@@ -83,6 +121,10 @@ mod capture {
     pub struct Feed;
 
     impl Feed {
+        pub fn source(&self) -> super::source::Source {
+            super::source::Source::Main
+        }
+        pub fn show(&mut self, _source: super::source::Source) {}
         pub fn place(&self) -> Option<Place> {
             None
         }
@@ -108,11 +150,24 @@ pub struct Screen {
     feed: capture::Feed,
     /// Where it is, once the eyes' place is known.
     at: Option<Matrix34>,
-    /// Where it was left the last time.
+    /// Where it was left in the room, and on a hand (in the controller's space).
     left_at: Option<Matrix34>,
+    hand_at: Option<Matrix34>,
+    /// The hand it hangs on, and both controllers as of this turn.
+    on_hand: Option<usize>,
+    grips: [Option<(u32, Matrix34)>; 2],
+    head: Option<Matrix34>,
+    bend: usize,
+    /// The curvature SteamVR was last told.
+    bent: f32,
+    under: Arc<Under>,
+    labelled: Option<Instant>,
+    /// The key held down: the hand that holds it, which, and when it types again.
+    key: Option<(usize, usize, Instant)>,
     width: Follow,
-    /// The width its buttons ask for.
+    /// The width its buttons ask for, and the one it has in the other place (on a hand, or in the room).
     width_to: f32,
+    other_width: f32,
     /// Its height for a width of one.
     tall: f32,
     /// How far from the eyes it is.
@@ -120,14 +175,14 @@ pub struct Screen {
     fade: Follow,
     alpha: f32,
     visible: bool,
-    told: Option<(Matrix34, f32)>,
+    told: Told,
     published: Option<Quad>,
     held: bool,
     closing: bool,
     /// Its buttons show until then.
     bar_until: Option<Instant>,
     greeted: bool,
-    hover: Option<Part>,
+    hover: [Option<Part>; 2],
     mouse: mouse::Mouse,
     hand: desk::Hand,
     acts: Vec<mouse::Act>,
@@ -149,27 +204,41 @@ impl Screen {
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
         let _ = overlay.set_alpha(handle, 0.0);
         vr_log::line("computer screen: opened"); // i18n: not shown (a log's line)
-        let width = settings.width();
+        let on_hand = settings.hand.map(|h| usize::from(h == Hand::Right));
+        let (width, other_width) = if on_hand.is_some() { (settings.hand_width(), settings.width()) } else { (settings.width(), settings.hand_width()) };
+        let kept = |m: Option<[[f32; 4]; 3]>| m.map(|m| Matrix34 { m }).and_then(|m| space::orthonormal(&m));
+        let mut feed = capture::Feed::default();
+        feed.show(source::named(settings.monitor.as_deref()));
         Ok(Self {
             handle,
             bar,
-            feed: Default::default(),
+            feed,
             at: None,
-            left_at: settings.placement.map(|m| Matrix34 { m }).and_then(|m| space::orthonormal(&m)),
+            left_at: kept(settings.placement),
+            hand_at: kept(settings.hand_placement),
+            on_hand,
+            grips: [None; 2],
+            head: None,
+            bend: usize::from(settings.bend).min(BENDS.len() - 1),
+            bent: 0.0,
+            under: Arc::default(),
+            labelled: None,
+            key: None,
             width: Follow::at(width),
             width_to: width,
+            other_width,
             tall: 9.0 / 16.0,
             far: OPENS_M,
             fade: Follow::at(0.0),
             alpha: 0.0,
             visible: false,
-            told: None,
+            told: Told::default(),
             published: None,
             held: false,
             closing: false,
             bar_until: None,
             greeted: false,
-            hover: None,
+            hover: [None; 2],
             mouse: mouse::Mouse::default(),
             hand: desk::Hand::default(),
             acts: Vec::new(),
@@ -214,11 +283,26 @@ impl Screen {
         Quad { transform: at, width: self.width.value, height: self.width.value * self.tall }
     }
 
-    /// One turn, the eyes at `head`, `worn` the headset on the face: its newest picture, where it is, how much of it shows.
+    /// Its sizes where it is now.
+    fn sizes(&self) -> [f32; 9] {
+        if self.on_hand.is_some() { VrScreenSettings::HAND_WIDTHS } else { VrScreenSettings::WIDTHS }
+    }
+
+    /// One turn, the eyes at `head`, the controllers at `grips` (left, right), `worn` the headset on the face: its newest picture, where it is, how much of it shows.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::overlay) fn place(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, head: Option<&Matrix34>, may: May, worn: bool, dt: f32, live: bool, now: Instant) -> Placed {
-        if let (None, Some(head)) = (self.at, head) {
-            self.at = Some(self.left_at.filter(|at| space::in_view(at, head)).unwrap_or_else(|| space::before_eyes(head, OPENS_M, OPENS_BELOW_M)));
+    pub(in crate::overlay) fn place(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, head: Option<&Matrix34>, grips: [Option<(u32, Matrix34)>; 2], may: May, worn: bool, dt: f32, live: bool, now: Instant) -> Placed {
+        self.grips = grips;
+        self.head = head.copied();
+        let rides = self.on_hand.and_then(|h| grips[h]).filter(|_| !self.held);
+        match (rides, head) {
+            (Some((_, grip)), Some(head)) => {
+                let on = *self.hand_at.get_or_insert_with(|| over_hand(&grip, head));
+                self.at = Some(space::compose(&grip, &on));
+            }
+            (None, Some(head)) if self.at.is_none() && self.on_hand.is_none() => {
+                self.at = Some(self.left_at.filter(|at| space::in_view(at, head)).unwrap_or_else(|| space::before_eyes(head, OPENS_M, OPENS_BELOW_M)));
+            }
+            _ => {}
         }
         if live {
             self.width.step(self.width_to, dt, SIZING);
@@ -233,7 +317,8 @@ impl Screen {
         if let Some(head) = head {
             self.far = space::length(space::sub(space::position(&at), space::position(head)));
         }
-        let shows = may == May::Show && !self.closing;
+        // On a hand whose controller is lost it waits for it.
+        let shows = may == May::Show && !self.closing && (self.on_hand.is_none() || self.held || rides.is_some());
         // Its pictures are taken only while they can be seen.
         let seen = shows && worn && head.is_some_and(|h| quad.in_sight(h));
         self.feed.turn(overlay, presenter, self.handle, seen, now);
@@ -250,10 +335,12 @@ impl Screen {
             self.fade = Follow::at(to);
         }
         let alpha = if self.fade.value < 0.01 || !self.feed.shown() { 0.0 } else { self.fade.value.min(1.0) };
-        if alpha > 0.0 && !self.told.is_some_and(|(t, w)| w == quad.width && space::near(&t, &at, 0.0003, 0.00002)) {
-            let _ = overlay.set_width_in_meters(self.handle, quad.width);
-            if overlay.set_transform_absolute(self.handle, &at).is_ok() {
-                self.told = Some((at, quad.width));
+        // On a hand it is small: flat.
+        let bend = if self.on_hand.is_some() { 0.0 } else { BENDS[self.bend] };
+        if alpha > 0.0 {
+            self.told.tell(overlay, self.handle, &quad, rides);
+            if self.bent != bend && overlay.set_curvature(self.handle, bend).is_ok() {
+                self.bent = bend;
             }
         }
         if (alpha - self.alpha).abs() >= 0.01 || (alpha == 0.0) != (self.alpha == 0.0) || (alpha == 1.0) != (self.alpha == 1.0) {
@@ -266,14 +353,15 @@ impl Screen {
         }
         self.publish(self.visible.then_some(quad));
 
-        let wanted = shows && (self.held || self.feed.failing() || self.bar_until.is_some_and(|until| now < until));
-        let bar = self.bar.place(overlay, bar::under(&quad, self.far), wanted, dt, live && may != May::Private);
-        Placed { screen: (shows && self.alpha > 0.5).then_some(quad), bar }
+        let wanted = shows && (self.held || self.feed.failing() || *self.under != Under::Nothing || self.bar_until.is_some_and(|until| now < until));
+        let bar = self.bar.place(overlay, bar::under(&quad, self.far, self.under.px()), rides, wanted, dt, live && may != May::Private);
+        Placed { screen: (shows && self.alpha > 0.5).then_some(quad), bar, handle: bar.map(|b| bar::handle(&b, &self.under)), bend, on_hand: self.on_hand }
     }
 
-    /// What the lasers do on it, `sticks` the sticks of the hands that have it, `dt` seconds after the last turn. Returns whether one of
-    /// its buttons was pressed.
-    pub fn act(&mut self, backend: &Ctl, outcome: &Outcome, held_by: Option<usize>, sticks: [[f32; 2]; 2], dt: f32, now: Instant) -> bool {
+    /// What the lasers do on it, `sticks` the sticks of the hands that have it and `triggers` those held, `dt` seconds after the last turn.
+    /// Returns whether one of its buttons was pressed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn act(&mut self, backend: &Ctl, outcome: &Outcome, held_by: Option<usize>, sticks: [[f32; 2]; 2], triggers: [bool; 2], dt: f32, now: Instant) -> bool {
         let on = |i: usize| matches!(outcome.lasers[i], Some((Target::Surface(PANEL) | Target::Bar, _)));
         let let_go = std::mem::replace(&mut self.held, held_by.is_some()) && held_by.is_none();
         if self.held || on(0) || on(1) {
@@ -285,20 +373,24 @@ impl Screen {
         if let Some(hand) = held_by {
             let [x, _] = resting(sticks[hand]);
             if x != 0.0 {
-                let [least, .., most] = VrScreenSettings::WIDTHS;
+                let [least, .., most] = self.sizes();
                 self.width_to = (self.width.value * (x * GROW * dt).exp()).clamp(least, most);
                 self.width = Follow::at(self.width_to);
             }
         }
-        self.hover = outcome.bar_hover.and_then(Part::at);
-        let pressed = outcome.bar_press.and_then(Part::at);
-        match pressed {
-            Some(Part::Smaller) => self.width_to = stepped(self.width_to, false),
-            Some(Part::Larger) => self.width_to = stepped(self.width_to, true),
-            Some(Part::Close) => self.close(),
-            Some(Part::Handle) | None => {}
+        self.hover = std::array::from_fn(|i| match outcome.lasers[i] {
+            Some((Target::Bar, hit)) => Part::at(hit.uv, &self.under),
+            _ => None,
+        });
+        let pressed = outcome.bar_press.and_then(|uv| Part::at(uv, &self.under));
+        if let Some(part) = pressed {
+            self.press(part, now);
         }
-        if let_go || matches!(pressed, Some(Part::Smaller | Part::Larger)) {
+        self.type_on(triggers, now);
+        if let_go {
+            self.keep_place();
+        }
+        if let_go || matches!(pressed, Some(Part::Smaller | Part::Larger | Part::Bend | Part::Hand | Part::Choice(_))) {
             self.save(backend);
         }
 
@@ -320,13 +412,13 @@ impl Screen {
         };
         self.mouse.step(&laser, now, dt, &mut self.acts);
         if let Some(place) = self.feed.place() {
-            self.hand.act(&place, &self.acts);
+            self.hand.act(self.feed.source(), &place, &self.acts);
         }
         pressed.is_some()
     }
 
     pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>) {
-        let look = bar::Look { hover: self.hover, held: self.held, failing: self.feed.failing() && !self.feed.shown(), language: orbiters_i18n::language() };
+        let look = bar::Look { hover: self.hover, held: self.held, failing: self.feed.failing() && !self.feed.shown(), bend: self.bend, on_hand: self.on_hand.is_some(), under: self.under.clone(), language: orbiters_i18n::language() };
         self.bar.paint(overlay, presenter, shared, look);
     }
 
@@ -335,10 +427,125 @@ impl Screen {
         std::array::from_fn(|i| held_by == Some(i) || matches!(outcome.lasers[i], Some((Target::Surface(PANEL) | Target::Bar, _))))
     }
 
-    fn save(&self, backend: &Ctl) {
-        if let Some(at) = self.at {
-            backend.patch_settings(serde_json::json!({"floating": {"screen": {"placement": at.m, "width_m": self.width_to}}}));
+    /// A button of the bar, a key or a choice pressed.
+    fn press(&mut self, part: Part, now: Instant) {
+        match part {
+            Part::Smaller => self.width_to = stepped(self.width_to, false, self.sizes()),
+            Part::Larger => self.width_to = stepped(self.width_to, true, self.sizes()),
+            Part::Close => self.close(),
+            Part::Bend => self.bend = (self.bend + 1) % BENDS.len(),
+            Part::Hand => {
+                // The hand that presses puts it on the other one.
+                let other = self.hover.iter().position(|h| *h == Some(Part::Hand)).map_or(0, |presses| 1 - presses);
+                self.on_hand = if self.on_hand.is_some() { None } else { Some(other) };
+                std::mem::swap(&mut self.width_to, &mut self.other_width);
+                self.width = Follow::at(self.width_to);
+                match (self.on_hand.and_then(|h| self.grips[h]), self.head) {
+                    // Kept from the other hand it may look away here: it hangs over this one anew.
+                    (Some((_, grip)), Some(head)) => self.hand_at = self.hand_at.filter(|on| faces(&space::compose(&grip, on), &head)),
+                    // Back in the room, where it was left. Without its controller it fades where it is, until that is back.
+                    _ if self.on_hand.is_none() => self.at = None,
+                    _ => {}
+                }
+            }
+            Part::Which => {
+                self.under = Arc::new(match *self.under {
+                    Under::Choices { .. } => Under::Nothing,
+                    _ => Under::Choices { all: source::choices(), now: source::exactly(self.feed.source()) },
+                });
+            }
+            Part::Keyboard => {
+                self.under = Arc::new(match *self.under {
+                    Under::Keys { .. } => Under::Nothing,
+                    _ => {
+                        self.labelled = Some(now);
+                        Under::Keys { labels: keys::labels(&Default::default()), waiting: Default::default() }
+                    }
+                });
+            }
+            Part::Choice(n) => {
+                if let Under::Choices { all, .. } = &*self.under {
+                    if let Some(choice) = all.get(n) {
+                        // A window that is put away has no picture: it comes back, as when it is chosen on the taskbar.
+                        if source::hidden(choice.source) {
+                            source::bring(choice.source);
+                        }
+                        self.feed.show(choice.source);
+                    }
+                }
+                self.under = Arc::default();
+            }
+            Part::Key(n) => {
+                self.strike(n);
+                let hand = self.hover.iter().position(|h| *h == Some(part)).unwrap_or(1);
+                self.key = Some((hand, n, now + keys::REPEATS_AFTER));
+            }
+            Part::Handle => {}
         }
+    }
+
+    /// A key typed.
+    fn strike(&mut self, n: usize) {
+        let (Under::Keys { waiting, .. }, Some(key)) = (Arc::make_mut(&mut self.under), keys::key(n)) else { return };
+        let before = *waiting;
+        keys::tell(&waiting.press(key));
+        if *waiting != before || key == keys::CAPS {
+            self.labelled = None;
+        }
+    }
+
+    /// The key held types again, and the keys say what they type now.
+    fn type_on(&mut self, triggers: [bool; 2], now: Instant) {
+        if !matches!(*self.under, Under::Keys { .. }) {
+            self.key = None;
+            return;
+        }
+        if let Some((hand, n, at)) = self.key {
+            if !triggers[hand] || self.hover[hand] != Some(Part::Key(n)) {
+                self.key = None;
+            } else if now >= at && !keys::key(n).is_some_and(|k| keys::HELD.contains(&k) || k == keys::CAPS) {
+                self.strike(n);
+                self.key = Some((hand, n, now + keys::REPEATS_EVERY));
+            }
+        }
+        if self.labelled.is_none_or(|at| now.duration_since(at) >= LABELS_EVERY) {
+            self.labelled = Some(now);
+            let said = match &*self.under {
+                Under::Keys { labels, waiting } => Some(keys::labels(waiting)).filter(|new| new != labels),
+                _ => None,
+            };
+            if let Some(said) = said {
+                if let Under::Keys { labels, .. } = Arc::make_mut(&mut self.under) {
+                    *labels = said;
+                }
+            }
+        }
+    }
+
+    /// Let go: it stays there, in the room or on its hand.
+    fn keep_place(&mut self) {
+        let Some(at) = self.at else { return };
+        match self.on_hand {
+            Some(h) => {
+                if let Some((_, grip)) = self.grips[h] {
+                    self.hand_at = Some(space::compose(&space::inverse(&grip), &at));
+                }
+            }
+            None => self.left_at = Some(at),
+        }
+    }
+
+    fn save(&self, backend: &Ctl) {
+        let (room, hand) = if self.on_hand.is_some() { (self.other_width, self.width_to) } else { (self.width_to, self.other_width) };
+        backend.patch_settings(serde_json::json!({"floating": {"screen": {
+            "placement": self.left_at.map(|at| at.m),
+            "width_m": room,
+            "bend": self.bend,
+            "monitor": source::name_of(self.feed.source()),
+            "hand": self.on_hand.map(|h| if h == 1 { Hand::Right } else { Hand::Left }),
+            "hand_placement": self.hand_at.map(|at| at.m),
+            "hand_width_m": hand,
+        }}}));
     }
 
     fn publish(&mut self, quad: Option<Quad>) {
@@ -374,9 +581,20 @@ fn resting([x, y]: [f32; 2]) -> [f32; 2] {
     if x.abs() > y.abs() { [past(x), 0.0] } else { [0.0, past(y)] }
 }
 
-/// The next of its sizes from `width`.
-fn stepped(width: f32, larger: bool) -> f32 {
-    let all = VrScreenSettings::WIDTHS;
+/// Over the controller at `grip`, facing the eyes of `head`: in the controller's space.
+fn over_hand(grip: &Matrix34, head: &Matrix34) -> Matrix34 {
+    let at = space::add(space::position(grip), [0.0, OVER_HAND_M, 0.0]);
+    let world = space::facing(at, space::position(head), [0.0, 1.0, 0.0]).unwrap_or_else(|| space::before_eyes(head, 0.5, 0.2));
+    space::compose(&space::inverse(grip), &world)
+}
+
+/// A screen at `at` shows its front to the eyes of `head`, well enough to be read.
+fn faces(at: &Matrix34, head: &Matrix34) -> bool {
+    space::unit(space::sub(space::position(head), space::position(at))).is_some_and(|to| space::dot(space::axis(at, 2), to) > 0.5)
+}
+
+/// The next of its sizes (`all`) from `width`.
+fn stepped(width: f32, larger: bool, all: [f32; 9]) -> f32 {
     let next = if larger { all.into_iter().find(|w| *w > width * 1.02) } else { all.into_iter().rev().find(|w| *w < width * 0.98) };
     next.unwrap_or(width.clamp(all[0], all[all.len() - 1]))
 }
@@ -389,13 +607,26 @@ mod tests {
     fn its_sizes_go_up_and_down_and_end() {
         let mut width = VrScreenSettings::default().width();
         for _ in 0..12 {
-            let next = stepped(width, true);
+            let next = stepped(width, true, VrScreenSettings::WIDTHS);
             assert!(next >= width);
             width = next;
         }
         assert_eq!(width, VrScreenSettings::WIDTHS[8]);
-        assert_eq!(stepped(1.1, false), 1.0, "from between two of them");
-        assert_eq!(stepped(0.4, false), 0.4);
+        assert_eq!(stepped(1.1, false, VrScreenSettings::WIDTHS), 1.0, "from between two of them");
+        assert_eq!(stepped(0.4, false, VrScreenSettings::WIDTHS), 0.4);
+    }
+
+    #[test]
+    fn on_a_hand_it_hangs_over_it_and_faces_the_eyes() {
+        let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+        let grip = space::from_axes([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [-0.2, 1.1, -0.35]);
+        let at = space::compose(&grip, &over_hand(&grip, &head));
+        assert!((space::position(&at)[1] - 1.1 - OVER_HAND_M).abs() < 1e-4);
+        let to_eyes = space::unit(space::sub(space::position(&head), space::position(&at))).unwrap();
+        assert!(space::dot(space::axis(&at, 2), to_eyes) > 0.999);
+        assert!(faces(&at, &head));
+        let turned = space::from_axes([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0], space::position(&at));
+        assert!(!faces(&turned, &head), "its back to the eyes: it is hung anew");
     }
 
     #[test]

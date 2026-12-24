@@ -528,7 +528,7 @@ impl Floating {
         } else {
             screen::May::Show
         };
-        let on_screen = self.screen.as_mut().map(|s| s.place(cx.overlay, cx.presenter, head.as_ref(), may, cx.worn, dt, live, now)).unwrap_or_default();
+        let on_screen = self.screen.as_mut().map(|s| s.place(cx.overlay, cx.presenter, head.as_ref(), [0, 1].map(|i| devices[i].zip(grip(i))), may, cx.worn, dt, live, now)).unwrap_or_default();
         if let Some(mut gone) = self.screen.take_if(|s| s.gone()) {
             gone.destroy(cx.overlay, Some(&mut *cx.presenter));
         }
@@ -577,13 +577,14 @@ impl Floating {
                 let targets = Targets {
                     surfaces,
                     bar: on_screen.bar,
-                    handle: on_screen.bar.map(|bar| (screen::bar::Part::Handle.uv(), space::position(&bar.transform))),
+                    handle: on_screen.handle,
                     watch: watch.map(|q| (watch_hand, q)),
                     strip: strip.map(|q| (watch_hand, q)),
                     prompt,
                     stop,
                     screen_button: screen_button.map(|q| (watch_hand, q)),
-                    bend: 0.0,
+                    panel_on: on_screen.on_hand,
+                    bend: on_screen.bend,
                 };
                 let mut outcome = self.input.step(&head, hands, &targets);
                 if folded {
@@ -956,7 +957,7 @@ impl Floating {
                 self.input.push(by, screen::NEAREST_M, screen::FARTHEST_M);
             }
         }
-        turn.clicked |= screen.act(cx.backend, outcome, held_by, sticks, dt, now);
+        turn.clicked |= screen.act(cx.backend, outcome, held_by, sticks, triggers.map(|t| t.trigger), dt, now);
     }
 
     /// Each hand's laser as this turn's outcome says: from its tip to what it is on.

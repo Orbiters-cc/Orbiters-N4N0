@@ -165,14 +165,34 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     save_png(&path, &over_ground(&both, n * 2, n))?;
     println!("{}", path.display());
     use crate::overlay::floating::screen::bar;
-    let [bw, bh] = bar::PX;
+    use crate::overlay::floating::screen::{keys, source};
+    let mut waiting = keys::Waiting::default();
+    waiting.press(keys::CTRL);
+    let shown = [(1, "1"), (2, "2")].map(|(i, n)| source::Choice { source: source::Source::Monitor(i), name: n.into() });
+    let windows = ["Album of a very long evening with many friends in it", "配信の設定", "Notes"].into_iter().enumerate().map(|(i, n)| source::Choice { source: source::Source::Window(i as isize), name: n.into() });
+    let unders = [
+        ("keys", bar::Under::Keys { labels: keys::plain_labels(), waiting }, bar::Part::Key(20)),
+        ("choices", bar::Under::Choices { all: shown.into_iter().chain(windows).collect(), now: source::Source::Monitor(1) }, bar::Part::Choice(3)),
+    ];
+    for (state, under, on) in unders {
+        let [w, h] = under.px();
+        let look = bar::Look { hover: [None, Some(on)], held: false, failing: false, bend: 1, on_hand: true, under: under.into(), language: orbiters_i18n::Language::En };
+        let mut canvas = Canvas::new(w, h);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| bar::paint(p, &look));
+        }
+        let path = out.join(format!("floating-screen-bar-{state}.png"));
+        save_png(&path, &over_ground(canvas.pixels(), w, h))?;
+        println!("{}", path.display());
+    }
+    let [bw, bh] = bar::Under::Nothing.px();
     let looks = [("rest", None, false, false), ("larger", Some(bar::Part::Larger), false, false), ("held", Some(bar::Part::Handle), true, false)];
     let failing = orbiters_i18n::Language::ALL.map(|language| (language, "failing", None, false, true));
     for (language, state, hover, held, failing) in looks.map(|(s, h, held, f)| (orbiters_i18n::Language::En, s, h, held, f)).into_iter().chain(failing) {
         let mut canvas = Canvas::new(bw, bh);
         orbiters_i18n::in_language(language, || {
             for _ in 0..2 {
-                canvas.paint(0.0, |p| bar::paint(p, &bar::Look { hover, held, failing, language }));
+                canvas.paint(0.0, |p| bar::paint(p, &bar::Look { hover: [None, hover], held, failing, bend: 0, on_hand: false, under: Default::default(), language }));
             }
         });
         let path = out.join(format!("floating-screen-bar-{state}-{}.png", language.tag()));

@@ -56,6 +56,8 @@ pub struct Targets {
     pub stop: Option<Quad>,
     /// The computer screen's button beside the watch, and the hand it is on (the other one presses it, [`super::screen`]).
     pub screen_button: Option<(usize, Quad)>,
+    /// The hand the panel hangs on: the other one uses it.
+    pub panel_on: Option<usize>,
     /// How far the panel is bent round the viewer ([`Quad::bent_hit`]).
     pub bend: f32,
 }
@@ -254,10 +256,11 @@ impl Interaction {
                     }
                 }
             };
-            for s in 0..SURFACES {
+            let own = targets.panel_on == Some(i);
+            for s in (0..SURFACES).filter(|s| !(own && *s == PANEL)) {
                 consider(Target::Surface(s), targets.meet(s, o, d).filter(|hit| hit.uv.iter().all(|x| (0.0..=1.0).contains(x))));
             }
-            consider(Target::Bar, targets.bar.and_then(|q| q.hit(o, d, 0.0)));
+            consider(Target::Bar, targets.bar.filter(|_| !own).and_then(|q| q.hit(o, d, 0.0)));
             consider(Target::Prompt, targets.prompt.and_then(|q| q.hit(o, d, 0.0)));
             consider(Target::Stop, targets.stop.and_then(|q| q.hit(o, d, 0.0)));
             if let Some((_, watch)) = targets.watch.filter(|(on, _)| *on != i) {
@@ -306,13 +309,14 @@ impl Interaction {
                 continue;
             }
             let hand = space::position(&h.grip);
+            let own = targets.panel_on == Some(i);
             let carried = match out.lasers[i] {
                 Some((Target::Surface(s), _)) => targets.surfaces[s].map(|s| s.carries),
                 Some((Target::Bar, _)) => Some(PANEL),
                 _ => None,
             }
-            .or_else(|| targets.handle.filter(|(_, at)| space::length(space::sub(hand, *at)) < HANDLE_REACH_M).map(|_| PANEL))
-            .or_else(|| targets.surfaces.iter().flatten().find(|s| s.quad.nearest(hand).1 < GRAB_REACH_M).map(|s| s.carries));
+            .or_else(|| targets.handle.filter(|_| !own).filter(|(_, at)| space::length(space::sub(hand, *at)) < HANDLE_REACH_M).map(|_| PANEL))
+            .or_else(|| targets.surfaces.iter().enumerate().filter(|(s, _)| !(own && *s == PANEL)).filter_map(|(_, s)| *s).find(|s| s.quad.nearest(hand).1 < GRAB_REACH_M).map(|s| s.carries));
             let at = carried.and_then(|c| Some((c, out.moved[c].or(targets.carried(c).map(|q| q.transform))?)));
             if let Some((carried, at)) = at {
                 self.take(&mut out, i, carried, false, &h, head, at);
@@ -451,6 +455,7 @@ mod tests {
             prompt: None,
             stop: None,
             screen_button: None,
+            panel_on: None,
             bend: 0.0,
         }
     }
@@ -687,6 +692,20 @@ mod tests {
         let mut i = Interaction::default();
         i.step(&head(), [Some(hand(far, on(-0.052, 0.0), false, false)), None], &t);
         assert!(!i.step(&head(), [Some(hand(far, on(-0.052, 0.0), true, false)), None], &t).screen_press);
+    }
+
+    /// Batch 1237: a screen on a hand is the other hand's to use and to take.
+    #[test]
+    fn the_hand_a_panel_hangs_on_neither_points_at_it_nor_takes_it() {
+        let panel = before_eyes(&head(), 1.0, 0.1);
+        let t = Targets { panel_on: Some(1), ..targets(panel) };
+        let at = |x: f32, grab| Some(hand([x, 1.2, -0.2], position(&panel), false, grab));
+        let mut i = Interaction::default();
+        i.step(&head(), [at(-0.2, false), at(0.2, false)], &t);
+        let out = i.step(&head(), [at(-0.2, false), at(0.2, true)], &t);
+        assert!(out.lasers[1].is_none() && out.holding.is_none());
+        assert!(matches!(out.lasers[0], Some((Target::Surface(PANEL), _))));
+        assert_eq!(i.step(&head(), [at(-0.2, true), at(0.2, true)], &t).holding, Some(0));
     }
 
     #[test]

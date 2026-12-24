@@ -2,6 +2,7 @@
 //! monitor shown, whatever the others are and however each is scaled.
 
 use super::mouse::Act;
+use super::source::{self, Source};
 
 /// A monitor's place on the desktop, in its own pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,6 +31,8 @@ impl Place {
 #[derive(Debug, Default)]
 pub struct Hand {
     sent: Option<[i32; 2]>,
+    /// Where the laser points, put there or not.
+    meant: Option<[i32; 2]>,
     /// Turns in a row the pointer was found elsewhere.
     elsewhere: u8,
     /// Our press of the left button is not let go yet.
@@ -58,8 +61,9 @@ impl Hand {
         self.sent.is_some() && self.moved(windows_of::cursor())
     }
 
-    /// Does `acts` on the monitor at `place`.
-    pub fn act(&mut self, place: &Place, acts: &[Act]) {
+    /// Does `acts` on what shows (`shown`), at `place`. On a window lying under another, pointing does nothing; a press brings it to the front
+    /// first, and is dropped where it would still fall on another.
+    pub fn act(&mut self, shown: Source, place: &Place, acts: &[Act]) {
         if acts.is_empty() {
             return;
         }
@@ -68,24 +72,50 @@ impl Hand {
             match *act {
                 Act::Move(uv) => {
                     let at = place.pixel(uv);
-                    if self.sent != Some(at) {
+                    self.meant = Some(at);
+                    if self.sent != Some(at) && (self.down || source::on_top(shown, at)) {
                         self.sent = Some(at);
                         self.elsewhere = 0;
                         told.push(windows_of::Told::To(at));
                     }
                 }
                 Act::Left(down) => {
+                    if down && !self.reach(shown, &mut told) {
+                        continue;
+                    }
                     if down || self.down {
                         told.push(windows_of::Told::Left(down));
                     }
                     self.down = down;
                 }
-                Act::Right => told.extend([windows_of::Told::Right(true), windows_of::Told::Right(false)]),
+                Act::Right => {
+                    if self.reach(shown, &mut told) {
+                        told.extend([windows_of::Told::Right(true), windows_of::Told::Right(false)]);
+                    }
+                }
+                Act::Wheel(_) | Act::Across(_) if !self.meant.is_some_and(|at| self.sent == Some(at) && source::on_top(shown, at)) => {}
                 Act::Wheel(by) => told.push(windows_of::Told::Wheel(by)),
                 Act::Across(by) => told.push(windows_of::Told::Across(by)),
             }
         }
         windows_of::tell(&told);
+    }
+
+    /// A press at the place meant will fall on `shown`, brought to the front if another window is over it.
+    fn reach(&mut self, shown: Source, told: &mut Vec<windows_of::Told>) -> bool {
+        let Some(at) = self.meant else { return false };
+        if !source::on_top(shown, at) {
+            source::bring(shown);
+            if !source::on_top(shown, at) {
+                return false;
+            }
+        }
+        if self.sent != Some(at) {
+            self.sent = Some(at);
+            self.elsewhere = 0;
+            told.push(windows_of::Told::To(at));
+        }
+        true
     }
 }
 
@@ -99,7 +129,7 @@ impl Drop for Hand {
 }
 
 #[cfg(windows)]
-pub use windows_of::place;
+pub use windows_of::{place, RealPixels};
 
 #[cfg(windows)]
 mod windows_of {
@@ -123,10 +153,10 @@ mod windows_of {
     }
 
     /// While it lives this thread counts in real pixels, whatever the process does.
-    struct RealPixels(DPI_AWARENESS_CONTEXT);
+    pub struct RealPixels(DPI_AWARENESS_CONTEXT);
 
     impl RealPixels {
-        fn here() -> Self {
+        pub fn here() -> Self {
             // SAFETY: a plain setting of this thread, put back when this is dropped.
             Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
         }

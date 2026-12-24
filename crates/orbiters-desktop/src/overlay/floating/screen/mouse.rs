@@ -217,6 +217,11 @@ impl Mouse {
         let steps = (self.owed[way] / STEP).trunc() * STEP;
         if steps != 0.0 {
             self.owed[way] -= steps;
+            // The wheel turns what the pointer is on: the laser has it again.
+            self.yields = false;
+            if let Some((_, at)) = self.at {
+                acts.push(Act::Move(inside(at)));
+            }
             acts.push(if way == 1 { Act::Wheel(steps as i32) } else { Act::Across(steps as i32) });
         }
     }

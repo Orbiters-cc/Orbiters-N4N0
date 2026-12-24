@@ -206,3 +206,5 @@ crates/orbiters-core/src/friend_journal_tests.rs
 crates/orbiters-core/src/other_tools/tests.rs
 # The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs
+# The setup's start trace (batch 1236): stages written to a file for whoever measures it.
+crates/orbiters-setup/src/trace.rs

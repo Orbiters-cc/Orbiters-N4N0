@@ -17,7 +17,7 @@ use orbiters_ui::{first_window, format, icons, n4n0_logo, own_look, paint};
 use orbiters_update::{payload::Index, InstallRecord, DISPLAY_NAME, RECORD_FILE};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
 const SIZE: [f32; 2] = first_window::SETUP_SIZE;
@@ -35,6 +35,28 @@ fn size_for(mode: Mode) -> [f32; 2] {
 const TITLE_H: f32 = 40.0;
 /// How long the setup stays, in seconds, once the app it updated is started again, if its window does not come.
 const APP_WINDOW_WITHIN: f64 = 15.0;
+
+/// The app started again after an update.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reopened {
+    Starting,
+    Started,
+    /// It could not be, or a test's sandbox starts none.
+    Not,
+}
+
+impl Reopened {
+    /// Whether the setup's window goes, `for_s` seconds after it began to start the app: once the app's window is on screen (`shown`),
+    /// or at once for an app that goes to the tray or was not started.
+    fn lets_go(self, hidden: bool, for_s: f64, shown: impl FnOnce() -> bool) -> bool {
+        match self {
+            _ if for_s >= APP_WINDOW_WITHIN => true,
+            Self::Not => true,
+            Self::Starting => false,
+            Self::Started => hidden || shown(),
+        }
+    }
+}
 
 /// The channel the setup's choice starts on: what the install there chose, else the default.
 pub(crate) fn initial_channel(existing: Option<&InstallRecord>) -> &'static str {
@@ -209,7 +231,7 @@ struct Setup {
     /// The frames drawn so far, as far as the notice needs them.
     frames: u8,
     /// An update finished and the app is started again: this window stays until the app's is there, or this long at most.
-    opening_app: Option<(f64, Arc<std::sync::atomic::AtomicBool>)>,
+    opening_app: Option<(f64, Arc<Mutex<Reopened>>)>,
     code: Arc<AtomicI32>,
     /// The app's own background behind the window ([`own_look::backdrop`]), its veil, and how it moves ([`Stage`]: the app's rules).
     backdrop: Backdrop,
@@ -407,9 +429,9 @@ impl Setup {
             }
         }
         // An update done and the app started again: this window goes once the app's is there.
-        if let Some((at, started)) = &self.opening_app {
-            let there = started.load(Ordering::Acquire) && (self.args.hidden || first_window::is_shown(None, Some(DISPLAY_NAME)));
-            if there || now - at >= APP_WINDOW_WITHIN {
+        if let Some((at, app)) = &self.opening_app {
+            let app = *app.lock().unwrap_or_else(|p| p.into_inner());
+            if app.lets_go(self.args.hidden, now - at, || first_window::is_shown(None, Some(DISPLAY_NAME))) {
                 self.opening_app = None;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             } else {
@@ -421,12 +443,12 @@ impl Setup {
     /// Starts the app again, on a thread: Windows and the antivirus read the whole new program before it runs, and this window
     /// goes on meanwhile.
     fn open_app(&mut self, ctx: &egui::Context, now: f64) {
-        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.opening_app = Some((now, started.clone()));
+        let app = Arc::new(Mutex::new(Reopened::Starting));
+        self.opening_app = Some((now, app.clone()));
         let (dir, hidden, ctx) = (self.dir.clone(), self.args.hidden, ctx.clone());
         let open = move || {
-            crate::relaunch(&dir, hidden);
-            started.store(true, Ordering::Release);
+            let started = crate::relaunch(&dir, hidden);
+            *app.lock().unwrap_or_else(|p| p.into_inner()) = if started { Reopened::Started } else { Reopened::Not };
             ctx.request_repaint();
         };
         if std::thread::Builder::new().name("open-app".into()).spawn(open.clone()).is_err() {
@@ -1765,6 +1787,20 @@ mod tests {
         let next: Vec<String> = all.take(3).collect();
         assert_eq!(next, [r"C:\Users\Enzo\…\Local\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Orbiters - N4N0"]);
         assert_eq!(shortenings(r"D:\Orbiters").nth(1), Some(r"D:\Orbiters".to_string()), "nothing to leave out: letters next");
+    }
+
+    /// Batch 1236: nothing was on screen between the setup's window and the app's.
+    #[test]
+    fn the_setup_stays_until_the_app_it_started_is_on_screen() {
+        use Reopened::*;
+        assert!(!Starting.lets_go(false, 1.0, || true), "a window seen before the app was started is another's");
+        assert!(!Started.lets_go(false, 1.0, || false));
+        assert!(Started.lets_go(false, 1.0, || true));
+        assert!(Started.lets_go(true, 0.1, || false), "an app started in the tray shows no window");
+        assert!(Not.lets_go(false, 0.1, || false), "nothing to wait for");
+        for app in [Starting, Started, Not] {
+            assert!(app.lets_go(false, APP_WINDOW_WITHIN, || false), "never longer than that");
+        }
     }
 
     #[test]

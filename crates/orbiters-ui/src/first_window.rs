@@ -301,7 +301,8 @@ fn paint(hwnd: HWND, dc: HDC, shown: &Shown) {
         let before = SelectObject(back, bitmap.into());
         fill(back, &r, said.ground);
         let font = CreateFontW(
-            -px(20.0), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"),
+            -px(20.0), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0,
+            w!("Segoe UI"), // i18n: not shown (a font's name)
         );
         let font_before = SelectObject(back, font.into());
         SetBkMode(back, TRANSPARENT);

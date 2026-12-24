@@ -2,6 +2,7 @@
 
     python scripts/start-bench.py --exe <folder or orbiters-desktop.exe> --out <folder> [--runs 20] [--cold 0]
         [--gpu integrated|graphics-card] [--label main] [--page Home] [--settle 2.5] [--seed <folder>] [--max-load 25]
+        [--against <folder or orbiters-desktop.exe>]
 
 Each run is a whole launch, in a sandbox of its own making under `--out` (`--page <page> --sandbox <folder>`: a sandboxed
 service that opens its window as a double-click does, never the installed app, refused while VRChat or SteamVR runs):
@@ -16,12 +17,16 @@ service that opens its window as a double-click does, never the installed app, r
 Warm runs use the same program file and the same sandbox (its settings and caches kept between runs, as on a computer
 that used the app before). `--cold n` adds n runs that each start a fresh copy of the program files (a new path: Windows
 reads and checks the program again, as after an update) in a copy of the warm sandbox (or of `--seed <folder>`); the
-system's file cache is not emptied (that needs administrator rights). A sandbox's very first launch opens no window in
+copy's
+pages are dropped from Windows' file cache first (`drop_cache`), the rest of the system's are not (administrator rights). A sandbox's very first launch opens no window in
 this harness, so the first warm launch is not counted and a first start ever is not measured.
 
 Before each run the processor's load is read over half a second, and the graphics card's (nvidia-smi); a run that would
-start above `--max-load` percent waits (a timing taken while other work ran is not a timing). Writes `<out>/runs.tsv` (one row per run, every stage
-in ms from the window process's birth, plus the launch's total from the service's birth) and prints the median and the
+start above `--max-load` percent waits (a timing taken while other work ran is not a timing). `--against` names another
+build to compare with on a computer that is never quiet: the two take turns, run by run, under the same load, and are
+said apart (the other one as "against", in `<out>/against`). Writes `<out>/runs.tsv` (one row per run, every stage
+in ms from the window process's birth, plus the launch's total from the service's birth; "own": without the sandbox's
+private registry, which the person's own start does not load) and prints the median and the
 worst run of each stage.
 """
 
@@ -247,6 +252,22 @@ def fresh_copy(exe, into):
     return dst
 
 
+def drop_cache(folder):
+    """Windows' cached pages of the files in `folder`, let go: a file opened without buffering, while nothing maps it, has its
+    cached pages written and dropped (no administrator rights needed), so the next start reads the program from the disk and
+    the antivirus looks at it again. A file it cannot open that way keeps its cache."""
+    if not IS_WIN:
+        return
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wt.HANDLE
+    k.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
+    k.CloseHandle.argtypes = [wt.HANDLE]
+    for name in os.listdir(folder):
+        h = k.CreateFileW(os.path.join(folder, name), 0x80000000, 7, None, 3, 0x20000000, None)
+        if h not in (None, wt.HANDLE(-1).value):
+            k.CloseHandle(h)
+
+
 def set_gpu(sandbox, gpu):
     """The window's GPU in the sandbox's settings (`window_gpu`), written before the service reads them."""
     if gpu is None:
@@ -282,6 +303,10 @@ def one_run(exe, sandbox, trace, page, settle, timeout=20.0):
         if visible_at:
             break
         time.sleep(0.0005 if IS_WIN else 0.002)
+    # The window shows before its first frame (batch 1236): it is told to quit once that is there, or never came.
+    while time.time() < end and visible_at and not any(
+            r["role"] == "window" and r["pid"] == win_pid and r["born_us"] / 1e6 >= t_launch - 1.0 for r in read_trace(trace)):
+        time.sleep(0.05)
     time.sleep(settle)
     subprocess.run([exe, "--quit", "--sandbox", sandbox], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=60, **POPEN_KW)
@@ -329,20 +354,27 @@ def main():
     ap.add_argument("--settle", type=float, default=2.5)
     ap.add_argument("--seed")
     ap.add_argument("--max-load", type=float, default=25.0)
+    ap.add_argument("--against")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    exe = program_of(os.path.abspath(a.exe))
+    # Each build: its name, its program, its own folder (its sandboxes).
+    builds = [(a.label or "this", program_of(os.path.abspath(a.exe)), a.out)]
+    if a.against:
+        builds.append(("against", program_of(os.path.abspath(a.against)), os.path.join(a.out, "against")))
+        os.makedirs(builds[1][2], exist_ok=True)
     trace = os.path.join(a.out, "trace.tsv")
     plan = [("warm", i) for i in range(a.runs)] + [("cold", i) for i in range(a.cold)]
     # Warm runs: one sandbox, and one launch first that is not counted (it makes the sandbox's settings).
-    warm_box = mac_safe_sandbox(os.path.join(a.out, "sandbox-warm"))
-    if a.seed and not os.path.exists(warm_box):
-        shutil.copytree(a.seed, warm_box)
+    for _, _, out in builds:
+        warm_box = mac_safe_sandbox(os.path.join(out, "sandbox-warm"))
+        if a.seed and not os.path.exists(warm_box):
+            shutil.copytree(a.seed, warm_box)
     if a.runs:
         plan.insert(0, ("first", 0))
     results = []
     out_rows = open(os.path.join(a.out, "runs.tsv"), "a", encoding="utf-8")
-    for kind, i in plan:
+    for (kind, i), (label, exe, out) in [(step, build) for step in plan for build in builds]:
+        warm_box = mac_safe_sandbox(os.path.join(out, "sandbox-warm"))
         while True:
             busy = busy_host()
             if busy:
@@ -361,7 +393,7 @@ def main():
                 continue
             break
         if kind == "cold":
-            box = mac_safe_sandbox(os.path.join(a.out, f"sandbox-cold-{i}"))
+            box = mac_safe_sandbox(os.path.join(out, f"sandbox-cold-{i}"))
             if os.path.exists(box):
                 shutil.rmtree(box)
             # A used computer's folders (the seed, else the warm runs' sandbox): a fresh sandbox's very first launch
@@ -369,17 +401,21 @@ def main():
             seed = a.seed or (warm_box if os.path.exists(warm_box) else None)
             if seed:
                 shutil.copytree(seed, box, ignore=shutil.ignore_patterns("logs", "*.lock"))
-            program = fresh_copy(exe, os.path.join(a.out, f"bin-cold-{i}-{int(time.time())}"))
+            program = fresh_copy(exe, os.path.join(out, f"bin-cold-{i}-{int(time.time())}"))
+            drop_cache(os.path.dirname(program))
         else:
             box, program = warm_box, exe
         if a.gpu:
             set_gpu(box, a.gpu)
         t_launch, visible_at, service, window = one_run(program, box, trace, a.page, a.settle)
+        if kind == "cold":
+            shutil.rmtree(os.path.dirname(program), ignore_errors=True)
+            shutil.rmtree(box, ignore_errors=True)
         if kind == "first":
-            print("first launch (not counted): visible", None if not visible_at else f"{(visible_at - t_launch) * 1000:.0f} ms after launch", flush=True)
+            print(f"{label} first launch (not counted): visible", None if not visible_at else f"{(visible_at - t_launch) * 1000:.0f} ms after launch", flush=True)
             continue
         if visible_at is None or (IS_WIN and not window):
-            print(f"{kind} {i}: no window trace or no visible window", flush=True)
+            print(f"{label} {kind} {i}: no window trace or no visible window", flush=True)
             continue
         if window:
             born = window["born_us"] / 1e6
@@ -392,22 +428,26 @@ def main():
                 for k, v in service["stages"].items():
                     st["service " + k] = v
                 st["window born after service"] = (born - launch_born) * 1000
+                # A private registry is loaded for a sandbox only: the person's own start has none (seconds, on a busy disk).
+                own = st.get("service sandbox registry", 0) - st.get("service sandbox folders", 0)
+                st["launch to visible, own"] = st["launch to visible"] - own
+                st["launch to presented, own"] = st["launch to presented"] - own
         else:
             st = {"launch to visible": (visible_at - t_launch) * 1000}
             st["visible"] = st["launch to visible"]
         st["load"] = load
         st["gpu load"] = gpu if gpu is not None else -1
-        results.append((kind, st))
-        out_rows.write(f"{a.label}\t{kind}\t{i}\t" + "\t".join(f"{k}={v:.1f}" for k, v in st.items()) + "\n")
+        results.append(((label, kind), st))
+        out_rows.write(f"{label}\t{kind}\t{i}\t" + "\t".join(f"{k}={v:.1f}" for k, v in st.items()) + "\n")
         out_rows.flush()
-        print(f"{kind} {i}: presented {st.get('presented', float('nan')):.0f} ms, visible {st['visible']:.0f} ms, "
+        print(f"{label} {kind} {i}: presented {st.get('presented', float('nan')):.0f} ms, visible {st['visible']:.0f} ms, "
               f"launch to visible {st['launch to visible']:.0f} ms (load {load:.0f} %)", flush=True)
     out_rows.close()
-    for kind in ("warm", "cold"):
-        rows = [st for k, st in results if k == kind]
+    for label, kind in [(label, kind) for kind in ("warm", "cold") for label, _, _ in builds]:
+        rows = [st for k, st in results if k == (label, kind)]
         if not rows:
             continue
-        print(f"\n{kind}: {len(rows)} runs; median / p90 / worst, ms")
+        print(f"\n{label} {kind}: {len(rows)} runs; median / p90 / worst, ms")
         keys = []
         for st in rows:
             for k in st:

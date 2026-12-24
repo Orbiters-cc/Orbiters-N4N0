@@ -84,11 +84,26 @@ mod words;
 pub use words::*;
 
 /// What the gallery's filter takes of its top row, from the buttons on: it is another kind of thing, set apart with a line and a word, in a track of its own.
-const FILTER_ROOM: f32 = 268.0;
+/// Wide enough for the longest word (Russian, French) with the line clear of it and of the buttons.
+const FILTER_ROOM: f32 = 280.0;
 
 /// The filter's track.
 fn filter_track() -> Rect {
     Rect::from_min_max(pos2(1024.0 - 24.0 - 164.0, 8.0), pos2(1024.0 - 24.0, GALLERY_TOP - 8.0))
+}
+
+/// The word before the filter's track, and its size.
+fn filter_word() -> (&'static str, f32) {
+    (tr_ctx("gallery filter", "Show"), 17.5)
+}
+
+/// Where the filter's word ends, and the line that sets it apart: before the word, however long it is in this language.
+fn filter_marks(p: &Painter) -> (f32, f32) {
+    let (word, size) = filter_word();
+    let end = filter_track().left() - 10.0;
+    // The retro look paints it in capitals.
+    let wide = |s: &str| cached_galley(p, s, &look::font(size, weight::MEDIUM), look::muted()).size().x;
+    (end, end - if look::retro() { wide(&word.to_uppercase()) } else { wide(word) } - 12.0)
 }
 
 /// A picture, rounded: it is a picture for the retro look as well.
@@ -2127,8 +2142,9 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
     if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
         let track = filter_track();
         draw_segmented_track(p, track);
-        text(p, pos2(track.left() - 10.0, track.center().y), Align2::RIGHT_CENTER, tr_ctx("gallery filter", "Show"), 17.5, weight::MEDIUM, look::muted());
-        let line = track.left() - 62.0;
+        let (word, size) = filter_word();
+        let (end, line) = filter_marks(p);
+        text(p, pos2(end, track.center().y), Align2::RIGHT_CENTER, word, size, weight::MEDIUM, look::muted());
         p.line_segment([pos2(line, track.top() + 6.0), pos2(line, track.bottom() - 6.0)], Stroke::new(1.5, Color32::from_white_alpha(44)));
     }
     if sheet == Sheet::Settings {

@@ -265,7 +265,7 @@ fn crop_row(ed: &mut Editor, ui: &mut Ui) {
 /// A row that only says something (the picture under a plain picture's layers).
 fn picture_row(ui: &mut Ui, title: &str, glyph: &str, sub: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-    row_text(ui, r, r.left() + 8.0, glyph, theme::fg_3(), title, sub, r.right() - 8.0);
+    row_text(ui, r, r.left() + 8.0, glyph, theme::fg_3(), title, sub, r.right() - 32.0);
     widgets::icon(ui.painter(), pos2(r.right() - 20.0, r.center().y), icons::LOCK_SIMPLE, 13.0, theme::fg_4());
 }
 

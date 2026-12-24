@@ -167,7 +167,7 @@ impl Controller {
                         if ctl.account_on_show().as_deref() == Some(account.as_str()) {
                             ctl.update(|s| {
                                 // What was said of another account goes. A card importing or waiting stays as it is.
-                                let was = if s.db_import.whose == account { std::mem::take(&mut s.db_import) } else { Status::default() };
+                                let was = if s.db_import.whose == account || s.db_import.whose.is_empty() { std::mem::take(&mut s.db_import) } else { Status::default() };
                                 let busy: Vec<Card> = was.cards.into_iter().filter(|c| matches!(c.state, CardState::Importing { .. })).collect();
                                 let mut cards: Vec<Card> = cards.into_iter().filter(|c| !busy.iter().any(|b| b.tool == c.tool)).collect();
                                 cards.extend(busy);
@@ -390,17 +390,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Batch 1236: a smaller tool's database here is offered with what it holds; one that cannot be had is not offered on Home and says why in the
-    /// settings, without being read again at every look; one imported from a file is listed though nothing of it is here.
-    #[test]
-    fn the_smaller_tools_are_offered_refused_and_remembered() {
-        let me = "usr_00000000-1214-4a00-8000-00000000000f";
-        let dir = std::env::temp_dir().join(format!("orbiters-db-import-once-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let conn = hs::open(&dir.join("history.sqlite3")).unwrap();
-        let photon = dir.join("library.db");
-        // VRC PhotoN's own statements.
+    /// VRC PhotoN's database, from its own statements, with one visit of `me`.
+    fn photon_file(conn: &hs::Store, photon: &Path, me: &str) {
         conn.execute_batch(&format!(
             "ATTACH '{}' AS p;
              CREATE TABLE p.worlds (id INTEGER PRIMARY KEY AUTOINCREMENT, world_id TEXT NOT NULL UNIQUE, name TEXT, name_source TEXT, alias TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL);
@@ -413,6 +404,64 @@ mod tests {
             photon.display()
         ))
         .unwrap();
+    }
+
+    /// Batch 1236, the whole way of a picked file: read for the account on show, said in its row and listed, and nothing of it on Home; one that is no
+    /// database says so and leaves what was there; another account on show sees none of it.
+    #[test]
+    fn a_picked_file_comes_into_the_history_of_the_account_on_show() {
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let me = format!("usr_{}", uuid::Uuid::new_v4());
+        let on_show = |id: &str| ctl.update(|s| s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: id.into(), name: "Me".into() });
+        let until = |what: &str, f: &dyn Fn(&Status) -> bool| {
+            let end = Instant::now() + Duration::from_secs(120);
+            while !f(&ctl.view().db_import) {
+                assert!(Instant::now() < end, "waited too long for {what}: {:?}", ctl.view().db_import);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let dir = std::env::temp_dir().join(format!("orbiters-db-import-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, bad) = (dir.join("a copy of something"), dir.join("holiday.db"));
+        photon_file(&hs::open(&dir.join("other.sqlite3")).unwrap(), &file, &me);
+        std::fs::write(&bad, "x".repeat(5000)).unwrap();
+
+        on_show(&me);
+        ctl.db_import(Ask::File(file));
+        until("the import", &|s| matches!(&s.file, Some(FileState::Done { tool: Tool::PhotoN, imported }) if imported.visits == 1));
+        let got = ctl.view().db_import.clone();
+        assert!(got.cards.is_empty());
+        assert_eq!(got.once.iter().map(|o| (o.tool, o.here)).collect::<Vec<_>>(), [(Tool::PhotoN, false)]);
+        let stays = || hs::open_account(&me).unwrap().query_row("SELECT count(*) FROM stays WHERE source = 10", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(stays(), 1);
+        ctl.db_import(Ask::File(bad));
+        until("the refusal", &|s| s.file == Some(FileState::Failed { why: Why::Refused(orbiters_core::foreign::No::NotOne) }));
+        assert_eq!(stays(), 1);
+        // The next look keeps both, and one for another account has neither.
+        ctl.db_import(Ask::Look);
+        until("a look", &|s| s.looked && s.whose == me);
+        assert!(ctl.view().db_import.once.len() == 1 && ctl.view().db_import.file.is_some());
+        let other = format!("usr_{}", uuid::Uuid::new_v4());
+        on_show(&other);
+        ctl.db_import(Ask::Look);
+        until("the other's look", &|s| s.whose == other);
+        assert!(ctl.view().db_import.once.is_empty() && ctl.view().db_import.file.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch 1236: a smaller tool's database here is offered with what it holds; one that cannot be had is not offered on Home and says why in the
+    /// settings, without being read again at every look; one imported from a file is listed though nothing of it is here.
+    #[test]
+    fn the_smaller_tools_are_offered_refused_and_remembered() {
+        let me = "usr_00000000-1214-4a00-8000-00000000000f";
+        let dir = std::env::temp_dir().join(format!("orbiters-db-import-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = hs::open(&dir.join("history.sqlite3")).unwrap();
+        let photon = dir.join("library.db");
+        // VRC PhotoN's own statements.
+        photon_file(&conn, &photon, me);
         let bad = dir.join("vrcm.db");
         std::fs::write(&bad, "not a database at all, only some text that is long enough".repeat(40)).unwrap();
         let done = hi::Imported { at: 5, ..hi::Imported::default() };

@@ -760,6 +760,7 @@ fn call_line(call: &CallView) -> String {
         CallPhase::Calling => tr!("Calling {name}…", name = call.name),
         CallPhase::Ringing => tr!("{name} is calling", name = call.name),
         CallPhase::Connecting => tr("Connecting…").to_string(),
+        CallPhase::Connected if call.connecting_again => tr("Connecting…").to_string(),
         CallPhase::Connected => {
             let since = call.connected_at_ms.map(|t| now_ms().saturating_sub(t) / 1000).unwrap_or(0);
             let time = format!("{}:{:02}", since / 60, since % 60);

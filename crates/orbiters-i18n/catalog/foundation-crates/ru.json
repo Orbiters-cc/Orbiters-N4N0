@@ -74,7 +74,7 @@
   "N4N0's speech recogniser did not load: {error}": "Распознавание речи N4N0 не загрузилось: {error}",
   "Needs {size} of space.": "Нужно {size} места.",
   "No relay server this computer can use was given: the call cannot start without showing your address.": "Не дано сервера звонков, подходящего этому компьютеру: звонок нельзя начать, не раскрыв твой адрес.",
-  "Nothing came from the other side for 15 s: the call dropped.": "С той стороны ничего не было 15 с: звонок прервался.",
+  "Nothing came from the other side for {seconds} s: the call dropped.": "С той стороны ничего не было {seconds} с: звонок прервался.",
   "Nov": "нояб.",
   "Oct": "окт.",
   "Only the VRChat account that uploaded it can change its picture.": "Сменить картинку может только аккаунт VRChat, который это загрузил.",

@@ -220,7 +220,7 @@ pub(super) fn panel(ed: &mut Editor, ui: &mut Ui, id: u32) {
         return;
     }
     let bin = if ed.doc.lights.lamps.len() < MAX_LAMPS { 1.0 } else { 0.0 };
-    if widgets::activated(&button(icons::TRASH, mark("Remove")).danger().show_at(ui, at(bin))) {
+    if widgets::activated_fresh(&button(icons::TRASH, mark("Remove")).danger().show_at(ui, at(bin))) {
         delete_selected(ed);
         return;
     }

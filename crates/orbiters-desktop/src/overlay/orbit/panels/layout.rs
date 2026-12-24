@@ -207,6 +207,7 @@ pub enum Look {
     HeadBack,
     /// VR settings: a button, or a switch ([`space_sheet`]).
     SpaceButton { icon: &'static str, label: &'static str, main: bool },
+    SpaceChoice { label: &'static str, on: bool },
     SpaceSwitch(bool),
     /// A smoothing slider.
     SmoothingBar(Smoothed),
@@ -377,6 +378,10 @@ pub enum Look {
     /// A colour to choose, one of [`SWATCHES`], and the bar of all of them.
     Swatch(usize),
     HueBar,
+    /// The closing effects' page ([`super::closing_sheet`]), and the way to it.
+    ClosingChoice { effect: orbiters_core::settings::ClosingEffect, on: bool },
+    FireSwatch(usize),
+    ClosingOpen,
     /// Over the Instances sheet's rows: what they offer, once.
     VisitHead,
     /// Where the Invite me of the instance the person is in would be.
@@ -1511,10 +1516,14 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             out
         }
         Sheet::Settings => settings_items(facts),
-        Sheet::Tracking if facts.space.strengths => tracking_items(facts),
-        Sheet::Tracking => space_sheet::items(facts),
+        Sheet::Tracking => match facts.space.page {
+            SpacePage::Cards => space_sheet::items(facts),
+            SpacePage::Strengths => tracking_items(facts),
+            SpacePage::Buttons => space_buttons::items(facts),
+        },
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),
+        Sheet::Closing => closing_sheet::items(facts),
         Sheet::Translate => translate_items(facts),
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),

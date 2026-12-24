@@ -2,6 +2,7 @@ use super::{edge, sighting, Engine, Look};
 use crate::geometry::{self, add, scale};
 use crate::ocr::{Line, Reader, Rgba, TextBox};
 use crate::place::{in_box, Pair, Placed};
+use crate::spelling::Spelling;
 use crate::track::{Colours, Sighting};
 
 /// Check the actual rectangle the overlay would draw against the OCR run, including
@@ -33,6 +34,10 @@ fn source_fits(pair: &Pair, b: &TextBox, placed: &Placed) -> bool {
 }
 
 const INK_SIDE: f32 = 0.12;
+/// How much of a line's box is left off above and below where the other eye reads it. The box is half as high again as its letters
+/// ([`crate::runs::RUN_HEIGHT`]). Until batch 1235 it was made another 44 % higher: on a sign with rows close together the other eye was
+/// given three rows at once and read none of them (five pictures from the owner's headset: 7 of 25 lines read passed both eyes).
+const EYE_CROP: f32 = 0.08;
 
 /// The measured surface may be much wider than its projection in one eye.
 /// Allow for every glyph, any spaces between their peaks, and both ink margins.
@@ -54,6 +59,32 @@ fn letters_span_cover(line: &Line, read: &Placed, cover: &Placed) -> bool {
 #[cfg(test)]
 fn ink_box(pair: &Pair, b: &TextBox, colours: Colours) -> TextBox {
     measure_ink(pair, b, colours, false, "", &mut None)
+}
+
+/// The scan lines of one row of text among `found`, those with ink on from it: rows of a sign can stand so close that no scan line
+/// between them is empty (an accent above, a tail below, the box a degree off the text's own slope). Outward from the box's middle,
+/// the ink thins to the row's edge and grows again where the next row begins: the row ends where it was thinnest. Until batch 1235
+/// it went on, and a row 26 px high got a cover of 57 to 170 px, over its neighbours and with the translation as large.
+fn own_rows(ink: &[usize], found: Option<(usize, usize)>) -> Option<(usize, usize)> {
+    let (first, end) = found?;
+    let n = ink.len();
+    let most = *ink[n / 3..(2 * n).div_ceil(3)].iter().max()?;
+    let thin = |k: usize| 3 * ink[k] < most;
+    // From the middle to `last`, going one way.
+    let stop = |order: &mut dyn Iterator<Item = usize>| {
+        let mut thinnest: Option<usize> = None;
+        for k in order {
+            // (The tails of "g" and "p" are wider at their end too, but never as wide as a row is.)
+            if thinnest.is_some() && 5 * ink[k] >= 3 * most { return thinnest; }
+            if thin(k) && thinnest.is_none_or(|t| ink[k] < ink[t]) { thinnest = Some(k); }
+        }
+        None
+    };
+    // (The letters' own middle can be thin too, "二" or "ニ": the search starts at their band's edges.)
+    let (upper, lower) = (n * 5 / 13, n * 8 / 13);
+    let y0 = stop(&mut (first..upper.max(first)).rev()).map_or(first, |t| t + 1);
+    let y1 = stop(&mut (lower.min(end)..end)).unwrap_or(end);
+    (y0 < y1).then_some((y0, y1))
 }
 
 fn measure_ink(pair: &Pair, b: &TextBox, colours: Colours, wider: bool,
@@ -118,7 +149,7 @@ fn measure_ink(pair: &Pair, b: &TextBox, colours: Colours, wider: bool,
         Some((first, end))
     };
     let mut on_search_edge = || if wider { b.clone() } else { measure_ink(pair, b, colours, true, word, body) };
-    let Some((y0, y1)) = extent(&ys, &v) else { return b.clone() };
+    let Some((y0, y1)) = own_rows(&ys, extent(&ys, &v)) else { return b.clone() };
     if y0 == 0 || y1 == ny { return on_search_edge(); }
     let mut xs = vec![0usize; nx];
     for row in samples[y0 * nx..y1 * nx].chunks_exact(nx) {
@@ -343,20 +374,27 @@ pub(super) fn masked_row(b: &TextBox, hidden: &[crate::ocr::Polygon]) -> bool {
     hidden.iter().any(|h| overlaps(&ribbon, &h.0))
 }
 
+/// How much of the letters' height a neighbour's label may lie over, above or below.
+const GRAZE: f32 = 0.15;
+
 /// A mask can split a word even when its centre is beyond the cover.
 fn touches_cover(look: &Look, eye: usize, b: &TextBox) -> bool {
     let pad = (0.4 * b.thickness() / b.length().max(1.0)).min(0.5);
-    let run = [[-pad, 0.1], [1.0 + pad, 0.1], [1.0 + pad, 0.9], [-pad, 0.9]].map(|p| in_box(b, p));
+    // The letters' own band of the run's box: the row above can be translated already, and its label then reaches into the room
+    // round these letters (batch 1235: such rows were never read again).
+    // A label that only grazes them, by less than a sixth of their height, hides nothing the reader needs.
+    let edge = 0.5 * (1.0 - 1.0 / crate::runs::RUN_HEIGHT) + GRAZE / crate::runs::RUN_HEIGHT;
+    let run = [[-pad, edge], [1.0 + pad, edge], [1.0 + pad, 1.0 - edge], [-pad, 1.0 - edge]].map(|p| in_box(b, p));
     look.shown.iter().filter_map(|s| s.outline(&look.pair.views[eye])).any(|cover| overlaps(&run, &cover.0))
 }
 
 /// Check the spelling on the entire measured ink when either OCR run has a
 /// doubtful letter or the strokes extend beyond the box used to recognise it.
-fn whole_word(model: &mut crate::ocr::Recogniser, look: &Look, line: &Line, right: &Line, placed: &Placed, cover: &TextBox) -> anyhow::Result<(String,f32)> {
+fn whole_word(model: &mut crate::ocr::Recogniser, look: &Look, line: &Line, right: &Line, both: &Spelling, placed: &Placed, cover: &TextBox) -> anyhow::Result<(Spelling,f32)> {
     let score = line.confidence.min(right.confidence);
-    let original = || (line.text.clone(), score);
+    let original = || (both.clone(), score);
     let larger = cover.thickness() / crate::runs::RUN_HEIGHT > line.boxed.thickness();
-    if !larger && line.glyphs.iter().chain(&right.glyphs).all(|g| g.2 >= super::SURE) {
+    if !larger && both.surely(super::SURE) {
         return Ok(original());
     }
     let Some(other) = other_eye(&look.pair,cover,placed) else { return Ok(original()) };
@@ -373,12 +411,15 @@ fn whole_word(model: &mut crate::ocr::Recogniser, look: &Look, line: &Line, righ
         let runs = crate::runs::split(&read[0]);
         let [word] = runs.as_slice() else { return Ok(original()) };
         if word.confidence < super::LEAST { return Ok(original()); }
-        words.push((word.text.clone(), word.confidence));
+        words.push((word.letters(), word.confidence));
     }
-    if crate::track::key(&words[0].0) != crate::track::key(&words[1].0) { return Ok(original()); }
+    let mut whole = Spelling::new(&words[0].0);
+    if !whole.join_eye(&words[1].0) { return Ok(original()); }
     let whole_score = words[0].1.min(words[1].1);
     if whole_score <= score { return Ok(original()); }
-    Ok((words.remove(0).0,whole_score))
+    // The first reading's letters count too, where it is the same words.
+    whole.join_eye(&both.letters());
+    Ok((whole,whole_score))
 }
 
 /// A split detector result is not a reading of the whole old line. Give its measured
@@ -451,7 +492,7 @@ pub(super) fn corroborates(engine: &mut Engine, look: &Look, span: &Placed, read
             record.push(([x as f32,y as f32,z,t],spelling.clone(),words[0].confidence,expected.to_owned(),0.,
                 if k == 0 { "disputed span: left / proposed" } else { "disputed span: right / proposed" }));
         }
-        if parts.len() != 1 || parts[0].confidence < super::LEAST || crate::track::key(&spelling) != expected { return Ok(false); }
+        if parts.len() != 1 || parts[0].confidence < super::LEAST || !crate::spelling::same_line(expected, &crate::track::key(&spelling)) { return Ok(false); }
     }
     Ok(true)
 }
@@ -462,16 +503,23 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
     let pair = &look.pair;
     let mut accepted = Vec::new();
     let mut candidates = Vec::new();
+    let rows: Vec<_> = placed.iter().map(|(l, _)| l.boxed.clone()).collect();
     for (line, placed) in placed {
-        if touches_cover(look, 0, &line.boxed) || through_strokes(pair.pictures[0], pair.from[0], &line.boxed) {
-            continue;
-        }
+        // Why a line is given up before the other eye is read (a lab's count).
+        let lost = |engine: &mut Engine, why| if let Some(record) = engine.record_stereo.as_mut() {
+            record.push((line.boxed.bounds(), line.text.clone(), line.confidence, String::new(), 0.0, why));
+        };
+        if touches_cover(look, 0, &line.boxed) { lost(engine, "beside a cover"); continue; }
+        if through_strokes(pair.pictures[0], pair.from[0], &line.boxed) { lost(engine, "strokes run through"); continue; }
+        let why = std::cell::Cell::new("other eye unmatched");
         let project = |p: Placed| {
             if !source_fits(pair, &line.boxed, &p) {
+                why.set("plane leaves its box");
                 return None;
             }
             let right = other_eye(pair, &line.boxed, &p)?;
-            (!touches_cover(look, 1, &right) && crate::place::agrees_at(pair, &line.boxed, &right)).then_some((p, right))
+            if touches_cover(look, 1, &right) { why.set("beside a cover, other eye"); return None; }
+            crate::place::agrees_at(pair, &line.boxed, &right).then_some((p, right))
         };
         // A shared sign plane can fit its neighbours while shearing this line.
         // Try the same centre depth with an eye-parallel rectangle. Both halves
@@ -480,12 +528,15 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
             let plane = crate::place::Plane { point: placed.centre(), normal: geometry::axis(&pair.views[0].eye, 2) };
             project(crate::place::on_plane(&pair.views[0], &line.boxed, &plane, placed.measured)?)
         }) else {
+            lost(engine, if placed.measured { why.get() } else { "other eye unmatched, depth not measured" });
             continue;
         };
         let [x, y] = pair.from[1];
         let area = edge::capture(pair, 1);
-        let pad = 0.25 * right.thickness() / right.length().max(1.0);
-        let corners = [[-pad, -0.22], [1.0 + pad, -0.22], [1.0 + pad, 1.22], [-pad, 1.22]].map(|[a, z]| {
+        // (A column of upright letters is boxed by its letters' width: its neighbours stand further off.)
+        let (side, cut) = if right.vertical { (0.25, -0.22) } else { (0.1, EYE_CROP) };
+        let pad = side * right.thickness() / right.length().max(1.0);
+        let corners = [[-pad, cut], [1.0 + pad, cut], [1.0 + pad, 1.0 - cut], [-pad, 1.0 - cut]].map(|[a, z]| {
             let p = in_box(&right, [a, z]);
             [p[0].clamp(area[0] as f32, (area[0] + area[2] - 1) as f32) - x as f32, p[1].clamp(area[1] as f32, (area[1] + area[3] - 1) as f32) - y as f32]
         });
@@ -525,11 +576,21 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
             // Both eyes use the same glyph-run boundaries. A trailing arrow is
             // outside the word in either eye; a second run is ambiguous here.
             let runs = crate::runs::split(&other);
-            let [other] = runs.as_slice() else { outcome("right glyph runs"); continue };
-            if other.confidence >= super::LEAST && crate::track::key(&other.text) == crate::track::key(&line.text) {
+            if runs.is_empty() { outcome("right glyph runs"); continue }
+            let mut both = Spelling::new(&line.letters());
+            // One unsure letter, or a wide gap, parts a line in one eye and not in the other: its runs together are the line then.
+            let whole = (runs.len() > 1).then(|| Line {
+                confidence: runs.iter().map(|r| r.confidence).fold(1.0, f32::min),
+                text: runs.iter().map(|r| r.text.as_str()).collect(),
+                glyphs: runs.iter().flat_map(|r| r.glyphs.iter().cloned()).collect(),
+                ..other.clone()
+            });
+            let agreed = runs.iter().chain(&whole).find(|r| r.confidence >= super::LEAST && both.join_eye(&r.letters()));
+            if let Some(other) = agreed {
                 let colours = super::colours(pair, &line.boxed);
                 let mut body=None;
                 let cover = measure_ink(pair, &line.boxed, colours, false, &line.text, &mut body);
+                let cover = crate::rows::in_picture(cover, &line.boxed, &rows, &mut body);
                 if continuing_ink(pair.pictures[0], pair.from[0], &cover, colours) {
                     if let Some(other_cover) = other_eye(pair, &cover, placed) {
                         if continuing_ink(pair.pictures[1], pair.from[1], &other_cover, colours) { outcome("continuing ink"); continue; }
@@ -544,10 +605,12 @@ pub(super) fn verify(engine: &mut Engine, look: &Look, placed: Vec<(&Line, Place
                 }
                 if !source_fits(pair, &cover, &fit) { outcome("source projection or depth"); continue; }
                 if !letters_span_cover(line, placed, &fit) { outcome("glyph run does not explain ink"); continue; }
-                let (text, confidence) = whole_word(model, look, line, other, placed, &cover)?;
+                let (both, confidence) = whole_word(model, look, line, other, &both, placed, &cover)?;
+                let text = both.text();
                 let mut s = sighting(look, line, fit, colours);
                 if text == line.text { s.letter_body = body; }
                 s.text = text;
+                s.letters = both.letters();
                 // This is the rectangle already fitted to the visible source. Its ink
                 // margins include the paint feather. A further blind left translation
                 // can put the cover over an icon that is not itself an OCR track.
@@ -606,7 +669,7 @@ mod tests {
                 let fitted=measure_ink(&pair,&rect,colours,false,"Rain",&mut body);
                 assert_eq!(body.unwrap().letter,Some('R'));
                 let mut painter=crate::paint::Painter::default();
-                let plan=painter.world_word("Rain","La pluie",body,fitted.length(),fitted.thickness(),f32::INFINITY,0.,|_,_|[f32::INFINITY;2]).unwrap();
+                let plan=painter.world_word("Rain","La pluie",body,fitted.length(),fitted.thickness(),f32::INFINITY,0.,None,|_,_|[f32::INFINITY;2]).unwrap();
                 let painted=plan.paint(&mut painter,colours);
                 let scale=painted.quad_height/painted.height as f32;
                 let y=fitted.bounds()[1]-painted.top_extra_px as f32*scale;
@@ -646,7 +709,7 @@ mod tests {
                 let look = Look { pair:Pair {pictures:[photo;2],views:[eye;2],from:[[0,0];2]},area:[0,0,photo.width,photo.height],zoom:None,shown:&[] };
                 let placed = Placed {pose:crate::motion::moved_by([0.,0.,-2.]),width:1.,height:0.2,distance:2.,measured:true};
                 let cover = ink_box(&look.pair,&area[0],super::super::colours(&look.pair,&area[0]));
-                let word = whole_word(&mut engine.main,&look,&raw,&raw,&placed,&cover).unwrap();
+                let word = whole_word(&mut engine.main,&look,&raw,&raw,&crate::spelling::Spelling::new(&raw.letters()),&placed,&cover).map(|w| (w.0.text(),w.1)).unwrap();
                 println!("{frame} margin {pad} raw {:?} {:.3} world {word:?}",raw.text,raw.confidence);
                 if word.0.trim() != if frame.starts_with("h10-") { "Il y a" } else { "Twilight" } { missed.push((frame,pad,word)); }
                 total += 1;
@@ -760,6 +823,27 @@ mod tests {
         assert!((23.0..=24.0).contains(&cover.corners[0][0]), "left {:?} crosses the icon or the word", cover.corners[0]);
         assert!(cover.corners[1][0] >= 54.0);
         assert!((29.0..=31.0).contains(&cover.thickness()), "20 pixels of ink plus its measured vertical padding: {cover:?}");
+    }
+
+    #[test]
+    fn a_row_ends_where_the_next_one_begins_though_a_tail_joins_them() {
+        let view = EyeView { eye: IDENTITY, mirror: Mirror::whole_eye([-1.0, 1.0, -1.0, 1.0]), size: [120.0; 2] };
+        let b = TextBox { corners: [[23., 45.], [97., 45.], [97., 75.], [23., 75.]], score: 1.0, vertical: false };
+        // Three rows 20 px high and 5 px apart; a tail and an accent leave no clear scan line between them.
+        let pixels: Vec<_> = (0..120 * 120)
+            .flat_map(|i| {
+                let (x, y) = (i % 120, i / 120);
+                let row = (24..96).contains(&x) && x % 8 < 6 && [25, 50, 75].iter().any(|&t| (t..t + 20).contains(&y));
+                let joined = (40..43).contains(&x) && (25..95).contains(&y);
+                [if row || joined { 255 } else { 0 }; 4]
+            })
+            .collect();
+        let eye = super::super::rgba(120, 120, &pixels);
+        let pair = Pair { pictures: [eye; 2], from: [[0; 2]; 2], views: [view; 2] };
+        let cover = ink_box(&pair, &b, Colours { background: [0; 3], text: [255; 3] });
+        assert!((28.0..=38.0).contains(&cover.thickness()), "20 pixels of ink, half as much again: {cover:?}");
+        let middle = cover.centre()[1];
+        assert!((57.0..=63.0).contains(&middle), "{middle}");
     }
 
     #[test]

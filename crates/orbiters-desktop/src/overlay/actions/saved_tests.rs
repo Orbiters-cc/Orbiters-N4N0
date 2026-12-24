@@ -181,3 +181,23 @@ fn every_controller_s_own_defaults_hold_nothing_chosen() {
         assert_eq!(whole_binding(&ours, &ours, true), None, "{controller}: whole as it is");
     }
 }
+
+/// Batch 1233 bound two presses of each grip to an action of the space's own; they are a setting since batch 1235.
+#[test]
+fn the_grips_let_go_of_the_old_space_drag_and_another_button_keeps_it() {
+    let ours = bindings(TOUCH, "joystick", "joystick");
+    let mut old: Value = serde_json::from_str(&ours).unwrap();
+    old["bindings"].as_object_mut().unwrap().remove("/actions/buttons");
+    let twice = |path: &str, hand: &str| serde_json::json!({ "path": format!("/user/hand/{hand}/input/{path}"), "mode": "button", "inputs": { "click": { "output": format!("/actions/space/in/drag_twice_{hand}") } } });
+    old["bindings"]["/actions/space"] = serde_json::json!({ "sources": [twice("grip", "left"), twice("grip", "right")] });
+    assert!(nothing_chosen(&old.to_string(), &ours), "a copy of the old defaults is no choice");
+    let whole: Value = serde_json::from_str(&whole_binding(&old.to_string(), &ours, true).unwrap()).unwrap();
+    assert_eq!(whole["bindings"]["/actions/space"]["sources"], serde_json::json!([]));
+    assert!(!whole["bindings"]["/actions/buttons"]["sources"].as_array().unwrap().is_empty(), "the buttons to choose from come whole");
+
+    old["bindings"]["/actions/space"] = serde_json::json!({ "sources": [twice("grip", "left"), twice("a", "right")] });
+    let whole: Value = serde_json::from_str(&whole_binding(&old.to_string(), &ours, true).unwrap()).unwrap();
+    let left = whole["bindings"]["/actions/space"]["sources"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["inputs"]["click"]["output"], "/actions/space/in/drag_right", "held, it drags");
+}

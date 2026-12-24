@@ -1169,6 +1169,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             p.text(pos2(left + 34.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
         }
         Look::Segment { icon, label, on } => settings_sheet::draw_segment(p, rect, icon, label, on, hovered, pressed),
+        Look::SpaceChoice { label, on } => space_buttons::draw_choice(p, rect, label, on, hovered, pressed),
         Look::SpaceButton { icon, label, main } => space_sheet::draw_button(p, rect, icon, label, main, hovered, pressed),
         Look::SpaceSwitch(on) => space_sheet::draw_switch(p, rect, on, hovered, pressed),
         Look::SmoothingBar(which) => draw_smoothing_bar(p, rect, which, facts, hovered),
@@ -1188,6 +1189,9 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 p.circle_stroke(rect.center(), rect.width() / 2.0 - 1.0, Stroke::new(3.0, Color32::WHITE));
             }
         }
+        Look::ClosingChoice { effect, on } => closing_sheet::draw_choice(p, rect, effect, on, facts, hovered, pressed),
+        Look::FireSwatch(i) => closing_sheet::draw_swatch(p, rect, i, facts, hovered),
+        Look::ClosingOpen => closing_sheet::draw_open(p, rect, hovered, pressed),
         Look::HueBar => {
             COLOURS.with(|l| l.borrow_mut().push(rect.expand(3.0)));
             const STEPS: usize = 36;

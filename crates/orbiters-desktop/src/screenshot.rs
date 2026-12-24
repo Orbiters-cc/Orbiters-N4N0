@@ -42,6 +42,7 @@ mod gallery_folders;
 mod gallery_assets;
 mod gallery_talk;
 mod projects_panel;
+mod projects_elsewhere;
 mod editor;
 mod capture_background;
 mod splat_export;
@@ -93,7 +94,10 @@ mod b1216_changelog;
 mod b1217_player_light;
 mod b1227_truth;
 mod b1233_vr_settings;
+mod b1235_play_space;
 mod b1229_measure;
+mod b1235_tools;
+mod b1235_effects;
 mod mac_b1221_ui2;
 mod mac_b1222;
 mod b1227_guide;
@@ -455,6 +459,12 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1218_tools_shots(&out);
     }
     // Batch 1233: VR settings' sheet in every state, in the five languages.
+    if only.as_deref() == Some("b1235-closing-sheet") {
+        return b1235_effects::sheets(&out);
+    }
+    if only.as_deref() == Some("b1235-space-sheet") {
+        return b1235_play_space::sheets(&out);
+    }
     if only.as_deref() == Some("b1233-vr-sheet") {
         return b1233_vr_settings::sheets(&out);
     }
@@ -3458,6 +3468,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1229_measure::append(&mut scenarios);
     // Batch 1233: VR settings, its tile and its page in every state.
     b1233_vr_settings::append(&mut scenarios);
+    b1235_play_space::append(&mut scenarios);
     // Second Mac pass of 2026-12-21: Home's Close of the session Home started, in its states.
     mac_b1221_ui2::append(&mut scenarios);
     // Batch 1233: a tick put back over SteamVR's lost switch, and a ticked tool that is gone.
@@ -3509,6 +3520,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     // Batch 1222: the apps that start with VRChat, on a Mac.
     mac_b1222::append(&mut scenarios);
+    projects_elsewhere::append(&mut scenarios);
 
     // Translation on a Mac's desktop: off, macOS not letting the app see the game, the models on their way, a download that failed, and translating. Sample figures.
     #[cfg(target_os = "macos")]
@@ -3534,6 +3546,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             scenarios.push(Scenario { name, page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
         }
     }
+
+    // Batch 1235: the other VRChat tools kept up to date while they are closed.
+    b1235_tools::append(&mut scenarios);
+    b1235_effects::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3828,7 +3844,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_tools::stage(&mut app, sc.name, t) || b1235_effects::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("usage-live") {
                 usage_live::stage(&ctx, &mut app, sc.name);

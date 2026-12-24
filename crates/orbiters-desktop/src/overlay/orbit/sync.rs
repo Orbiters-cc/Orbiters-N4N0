@@ -196,6 +196,7 @@ impl Panels {
                 }
             }
         }
+        self.turn_closing_page(snap);
         // All tools shows the newest of them too.
         let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
         let mut recents_came = false;
@@ -670,6 +671,7 @@ impl Panels {
             view_full: self.facts.view_full,
             opened_picture: None,
             opened_view: None,
+            closing: panels::ClosingFacts { still: self.facts.sheet == Some(Sheet::Closing) && snap.settings.reduce_motion, ..Default::default() },
             recent_making: if self.facts.sheet == Some(Sheet::Pictures) && (snap.reconstruction.is_some() || !snap.reconstruct_queue.is_empty()) {
                 let named = snap.reconstruction.iter().map(|j| &j.session_dir).chain(snap.reconstruct_queue.iter());
                 let tiles = named.filter_map(|dir| self.recents.loaded.iter().find(|r| r.session && !r.has_view && r.key == *dir)?.at);
@@ -700,7 +702,7 @@ impl Panels {
                     crate::appearance::orbit(&snap.settings)
                 };
                 if self.hue_held.is_some() {
-                    (orbit.accent, orbit.retro_color) = (self.facts.orbit.accent, self.facts.orbit.retro_color);
+                    (orbit.accent, orbit.retro_color, orbit.closing_color) = (self.facts.orbit.accent, self.facts.orbit.retro_color, self.facts.orbit.closing_color);
                 }
                 orbit
             },
@@ -852,7 +854,7 @@ impl Panels {
             talk_heard: snap.n4n0.voice.provisional.as_ref().filter(|_| self.n4n0_open()).map(|p| p.text.clone()),
             talk_signing_in: snap.account.state == crate::state::AccountState::SigningIn,
             tracking: snap.n4n0.tracking.as_ref().map(|t| (snap.settings.tracking.enabled, snap.settings.tracking.ms, t.note.clone())),
-            space: if self.facts.sheet == Some(Sheet::Tracking) { panels::SpaceFacts::of(snap, self.space_strengths) } else { Default::default() },
+            space: if self.facts.sheet == Some(Sheet::Tracking) { panels::SpaceFacts::of(snap, self.space_page) } else { Default::default() },
             tracking_note: snap.n4n0.tracking_note.clone(),
             smoothing_held: self.smoothing_held,
             social: if self.facts.sheet != Some(Sheet::Social) {

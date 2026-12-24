@@ -631,7 +631,7 @@ struct Work<'a> {
 }
 
 #[cfg(windows)]
-fn project_lock(project: &Path) -> anyhow::Result<std::fs::File> {
+pub fn project_lock(project: &Path) -> anyhow::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
     crate::disk::create_dir_all(project.join("Temp"))?;
     crate::disk::open(std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0), project.join("Temp/UnityLockfile"))
@@ -641,7 +641,18 @@ fn project_lock(project: &Path) -> anyhow::Result<std::fs::File> {
 /// The project's lock here is a lock on the same file, which also stops Unity if it takes one (`flock` and POSIX locks
 /// meet on the Mac). An editor that has the project open without one is looked for by its command line too.
 #[cfg(unix)]
-fn project_lock(project: &Path) -> anyhow::Result<std::fs::File> {
+pub fn project_lock(project: &Path) -> anyhow::Result<std::fs::File> {
+    let file = sync_lock(project)?;
+    anyhow::ensure!(crate::editor::of(&crate::editor::running(), project, false).is_none(), "{}", tr("Close this project's Unity window before repairing storage"));
+    Ok(file)
+}
+
+#[cfg(windows)]
+pub use project_lock as sync_lock;
+
+/// The sync worker checks its batch-inclusive process sample separately.
+#[cfg(unix)]
+pub fn sync_lock(project: &Path) -> anyhow::Result<std::fs::File> {
     // What the person is told when something else holds the lock; asked for where it is told, so it follows the language of that moment.
     fn held() -> &'static str {
         tr("Close this project's Unity window before repairing storage")
@@ -655,7 +666,6 @@ fn project_lock(project: &Path) -> anyhow::Result<std::fs::File> {
         Err(std::fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported || e.raw_os_error() == Some(libc::ENOTSUP) => {}
         Err(std::fs::TryLockError::Error(e)) => return Err(e).with_context(held),
     }
-    anyhow::ensure!(crate::editor::of(&crate::editor::running(), project, false).is_none(), "{}", held());
     Ok(file)
 }
 

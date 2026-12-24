@@ -1,0 +1,19 @@
+{
+  "Closing effect": "닫힘 효과",
+  "What a menu does as it closes. It is closed at once, whatever you choose.": "메뉴가 닫힐 때의 모습입니다. 무엇을 고르든 메뉴는 바로 닫힙니다.",
+  "Point at an effect to see it play.": "효과를 가리키면 재생됩니다.",
+  "Reduce motion is on: menus close without an effect.": "동작 줄이기가 켜져 있어 메뉴가 효과 없이 닫힙니다.",
+  "The fire's colour": "불꽃 색",
+  "closing effect\u0004None": "없음",
+  "Fire": "불꽃",
+  "Dust": "먼지",
+  "Dissolve": "디졸브",
+  "The menu disappears at once": "메뉴가 바로 사라집니다",
+  "It burns away, in the colour you like": "원하는 색으로 타서 사라집니다",
+  "It breaks into dust the wind takes": "먼지로 부서져 바람에 날립니다",
+  "It comes apart in cells, in your menus' colour": "메뉴 색으로 빛나는 조각으로 흩어집니다",
+  "One of these, or any along the bar.": "이 중 하나, 또는 막대에서 원하는 색을 고르세요.",
+  "Shown when Closing effect is “Fire”": "닫힘 효과가 \"불꽃\"일 때 표시",
+  "close dismiss animation effect fire burn dust wind dissolve cells disappear menu": "닫기 애니메이션 효과 불꽃 타다 먼지 바람 디졸브 조각 사라짐 메뉴",
+  "fire burn flame color colour closing effect": "불꽃 타다 불 색 닫힘 효과"
+}

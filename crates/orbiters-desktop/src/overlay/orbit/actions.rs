@@ -640,6 +640,8 @@ impl Panels {
             panels::Pick::Motion(motion) => serde_json::json!({ "orbit": { "vr_motion": motion } }),
             panels::Pick::Theme(theme) => serde_json::json!({ "orbit": { "theme": theme } }),
             panels::Pick::Rendering(rendering) => serde_json::json!({ "orbit": { "rendering": rendering } }),
+            panels::Pick::Closing(effect) => serde_json::json!({ "orbit": { "closing": effect } }),
+            panels::Pick::FireSwatch(i) => serde_json::json!({ "orbit": { "closing_color": orbiters_core::settings::OrbitSettings::FIRES[i] } }),
             panels::Pick::Pictures(keep) => serde_json::json!({ "orbit": { "retro_pictures": keep } }),
             panels::Pick::Swatch(i) => colour(panels::SWATCHES[i]),
             // Pressed and dragged: see `press`, `hover` and `release`.
@@ -654,10 +656,12 @@ impl Panels {
                     self.backend.vr_space(ask);
                     return;
                 }
-                panels::SpacePick::Strengths(show) => {
-                    self.space_strengths = show;
+                panels::SpacePick::Page(page) => {
+                    self.space_page = page;
                     return;
                 }
+                panels::SpacePick::Preset(preset) => preset.patch(),
+                panels::SpacePick::Press(which, press) => crate::vr_space::buttons::choose(&snap.settings.vr_space, which, press),
                 panels::SpacePick::Drag(on) => serde_json::json!({ "vr_space": { "drag": on } }),
                 panels::SpacePick::Follow(on) => serde_json::json!({ "vr_space": { "follow": on } }),
             },
@@ -752,6 +756,7 @@ impl Panels {
             Sheet::Footprint => Action::Footprint,
             Sheet::FreeSpace => Action::FreeSpace,
             Sheet::Problem => Action::Problem,
+            Sheet::Closing => Action::Closing,
         })
     }
 
@@ -2128,6 +2133,7 @@ impl Panels {
                 self.booster_asking = false;
                 self.open_sheet(Sheet::Booster, mark("FPS booster"), snap);
             }
+            Action::Closing => self.open_sheet(Sheet::Closing, crate::closing_look::TITLE, snap),
             Action::Settings => {
                 self.open_sheet(Sheet::Settings, orbiters_i18n::tr("Settings"), snap);
                 // The sound devices there are, read off this thread: it is COM, and may take a moment.
@@ -2391,7 +2397,7 @@ impl Panels {
                 self.show_hue(colour);
                 self.hue_held = None;
             }
-            let patch = if self.facts.orbit.theme == MenuLook::Retro { serde_json::json!({ "retro_color": colour }) } else { serde_json::json!({ "accent": colour, "accent_own": true }) };
+            let patch = if self.facts.sheet == Some(Sheet::Closing) { serde_json::json!({ "closing_color": colour }) } else if self.facts.orbit.theme == MenuLook::Retro { serde_json::json!({ "retro_color": colour }) } else { serde_json::json!({ "accent": colour, "accent_own": true }) };
             self.backend.patch_settings(serde_json::json!({ "orbit": patch }));
         }
         if self.turning.take().is_some() {

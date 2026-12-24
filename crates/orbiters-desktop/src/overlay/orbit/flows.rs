@@ -3261,7 +3261,7 @@ fn review_slider_releases_round_trip_through_service_with_delayed_state() {
     };
     let snap = turn(&mut panels);
     panels.open_sheet(Sheet::Tracking, "", &snap);
-    panels.space_strengths = true;
+    panels.space_page = super::panels::SpacePage::Strengths;
     turn(&mut panels);
     let unchanged_tracker = backend.view().settings.tracking.ms[2];
     wire.hold(true);
@@ -5197,6 +5197,7 @@ fn back_returns_to_the_screen_each_route_came_from() {
         ("VR settings", Action::Page(Target::Tracking), Sheet::Tracking, false),
         ("Settings", Action::Settings, Sheet::Settings, true),
         ("FPS booster", Action::Booster, Sheet::Booster, false),
+        ("Closing effect", Action::Closing, Sheet::Closing, false),
         ("Translation", Action::Translate, Sheet::Translate, false),
         ("YouTube's history", Action::VideoHistory, Sheet::VideoHistory, false),
         ("Avatar gun", Action::AvatarGun, Sheet::AvatarGun, false),

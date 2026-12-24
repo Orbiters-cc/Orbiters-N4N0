@@ -2192,6 +2192,7 @@ fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], poin
     for (n, video) in facts.videos.iter_mut().enumerate() {
         video.picture = Some(textures[n % textures.len()].id());
     }
+    let _closing = if sheet == panels::Sheet::Closing { super::b1235_effects::pictures(&canvas, &mut facts) } else { Vec::new() };
     if let Some((_, size)) = facts.problem.shot.as_mut() {
         facts.problem.picture = Some(textures[1].id());
         *size = textures[1].size();
@@ -2756,7 +2757,7 @@ fn booster_scenes(out: &std::path::Path, size: egui::Vec2, idle: &Facts) -> anyh
 /// Behaviour regression pictures; event/ack ordering is verified separately in IPC and flow tests.
 pub fn behaviour_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Sheet, Smoothed};
-    let base = Facts { sheet: Some(Sheet::Tracking), space: panels::SpaceFacts { strengths: true, ..Default::default() }, sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
+    let base = Facts { sheet: Some(Sheet::Tracking), space: panels::SpaceFacts { page: panels::SpacePage::Strengths, ..Default::default() }, sheet_title: crate::vr_space::TITLE.into(), tracking: Some((true, [0, 35, 78], String::new())), ..Facts::default() };
     for (name, values, held) in [
         ("held", [0, 35, 78], Some((Smoothed::Device(1), 90))),
         ("released", [0, 90, 78], None),

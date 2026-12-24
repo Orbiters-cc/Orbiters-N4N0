@@ -74,8 +74,9 @@ pub const OPEN: i64 = i64::MAX;
 /// 5 (b1215/optim-db): indexes for the worn avatars by recorder and time, the avatars newest first and the open
 /// memberships (schema.sql's end);
 /// 6 (b1215/misc): `seen_worlds`, the worlds whose details the person looked at in Worlds in 3D;
-/// 7 (b1215/auto): the account's automations and what they did ([`crate::automation_store`]).
-pub(crate) const VERSION: i64 = 7;
+/// 7 (b1215/auto): the account's automations and what they did ([`crate::automation_store`]);
+/// 8 (b1235/databases): `friend_events`, what N4N0 itself saw VRChat say of the friends ([`crate::friend_journal`]).
+pub(crate) const VERSION: i64 = 8;
 
 /// The tables Home's import writes, as version 2 had them (one row, a `source_mask` of the recorders that had it).
 const IMPORT_TABLES: [&str; 6] = ["stays", "met", "watched", "worn", "favorites", "places"]; // i18n: not shown (SQL and the store's own keys)
@@ -1020,6 +1021,27 @@ pub fn open_account(account: &str) -> rusqlite::Result<Connection> {
         crate::log_warn!("history: the earlier presence file could not be taken in ({e})", e = e); // i18n: not shown (the log)
     }
     Ok(conn)
+}
+
+/// The history of `account` for a write that has only `most` to wait for another writer (a quit). One that is as this version keeps it is
+/// opened without waiting for anyone; another is made or brought up to date first, as ever.
+pub fn open_account_within(account: &str, most: std::time::Duration) -> rusqlite::Result<Connection> {
+    let quick = || -> rusqlite::Result<Option<Connection>> {
+        let conn = Connection::open_with_flags(file(account), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        pragmas(&conn)?;
+        conn.busy_timeout(most)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?; // i18n: not shown (SQL)
+        Ok((version == VERSION).then_some(conn))
+    };
+    match quick() {
+        Ok(Some(conn)) => Ok(conn),
+        Err(e) if is_busy(&e) => Err(e),
+        _ => {
+            let conn = open_account(account)?;
+            conn.busy_timeout(most)?;
+            Ok(conn)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

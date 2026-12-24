@@ -201,10 +201,12 @@ const SETTINGS_NAMES: &[&str] = &[
     "avatars-worn.json",
     "avatars-worn-history.json",
     "vrchat-link-asked.json",
+    // Copies of other tools' databases from before N4N0 wrote to them: they cannot be made again, and may be the person's only way back.
+    "other-tools-backups",
 ];
 
 /// Lists of [`install::OWN_LISTS`] that hold the person's choices.
-const SETTINGS_LISTS: &[&str] = &["hidden-projects"];
+const SETTINGS_LISTS: &[&str] = &["hidden-projects", "kept-projects"];
 
 /// Names in the temporary folder that are N4N0's leftovers (prefixes), never another program's.
 const TEMP_PREFIXES: &[&str] = &["orbiters-n4n0-dolly-", "orbiters-share", "orbiters-smooth-", "orbiters-vr-eye-", "orbiters-blend-", "orbiters-uninstall-"];

@@ -727,3 +727,46 @@ fn the_log_says_the_cause_and_never_a_free_text() {
         assert_eq!(cause(&e).plain(), said);
     }
 }
+
+/// What one computer saw of the friends is there for the tools closed on the other, and a peer of before that table keeps it until it is
+/// updated.
+#[test]
+fn the_friends_journal_goes_to_the_other_computers_and_waits_in_one_not_updated_yet() -> anyhow::Result<()> {
+    use orbiters_core::friend_journal::{self as journal, Event, Kind};
+    const FRIEND: &str = "usr_00000000-0000-4000-8000-000000000001";
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+    let (mut a, mut b) = (review_db()?, review_db()?);
+    // The numbers of people differ from a computer to the other.
+    b.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_else')")?;
+    let event = Event { a: "wrld_a:1".into(), b: "World".into(), seconds: 5, was_a: "private".into(), ..Event::new(FRIEND, "Moon", now, Kind::Moved) };
+    journal::keep(&mut a, std::slice::from_ref(&event), now)?;
+    pull_all(&a, &mut b, "a")?;
+    assert_eq!(journal::after(&b, 0, 9)?, [(1, Some(event.clone()))]);
+    // The same row back is no new one.
+    pull_all(&b, &mut a, "b")?;
+    assert_eq!(journal::last(&a), 1);
+    // As a computer of today's version has it: set aside under its kind, taken in by the version that knows it.
+    let mut c = review_db()?;
+    let (k, v): (String, String) = a.query_row("SELECT k,v FROM device_changes WHERE kind='friend_events'", [], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    c.execute("INSERT INTO device_deferred VALUES('friend_events',?,?,1)", [k, v])?;
+    setup(&mut c)?;
+    assert_eq!(journal::after(&c, 0, 9)?, [(1, Some(event))]);
+    Ok(())
+}
+
+#[test]
+fn an_old_journal_row_goes_here_without_a_deletion_for_the_others() -> anyhow::Result<()> {
+    use orbiters_core::friend_journal::{self as journal, Event, Kind};
+    const FRIEND: &str = "usr_00000000-0000-4000-8000-000000000001";
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+    let mut a = review_db()?;
+    let old = now - journal::KEPT_MS - 1000;
+    journal::keep(&mut a, &[Event::new(FRIEND, "Moon", old, Kind::Online)], old)?;
+    journal::keep(&mut a, &[Event::new(FRIEND, "Moon", now, Kind::Offline)], now)?;
+    let generation: String = a.query_row("SELECT generation FROM device_stream", [], |r| r.get(0))?;
+    setup(&mut a)?;
+    assert_eq!(journal::after(&a, 0, 9)?.len(), 1);
+    assert_eq!(a.query_row("SELECT count(*),count(v) FROM device_changes WHERE kind='friend_events'", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?, (1, 1));
+    assert_eq!(a.query_row("SELECT generation FROM device_stream", [], |r| r.get::<_, String>(0))?, generation);
+    Ok(())
+}

@@ -1,0 +1,29 @@
+[package]
+name = "orbiters-project-sync"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiters-projects.workspace = true
+orbiters-pictures.workspace = true
+orbiters-link.workspace = true
+orbiters-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+unicode-normalization = "0.1"
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+blake3 = "1"
+tokio = { version = "1", features = ["rt", "time"] }
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+orbiters-core = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

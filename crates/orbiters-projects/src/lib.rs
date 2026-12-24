@@ -28,6 +28,7 @@ pub mod network;
 mod no_write_tests;
 pub mod own;
 pub mod owned;
+pub mod package_lock;
 pub mod photoshoot;
 pub mod preview;
 mod programs;
@@ -42,6 +43,7 @@ pub mod templates;
 mod theirs;
 pub mod unity6;
 pub mod unity_install;
+pub mod unity_server;
 pub mod updates;
 pub mod vpm;
 mod vpm_http;
@@ -917,4 +919,9 @@ mod write_tests {
         write("m_EditorVersion: 2022.3.22f1\nm_EditorVersionWithRevision: 2022.3.22f1 (887be4894c44)\n");
         assert!(!super::as_it_was(&at, id, &stamp), "another folder");
     }
+}
+
+/// Device publication and apply must also wait for unattended Unity jobs.
+pub fn project_in_use(path: &Path) -> bool {
+    lock_held(&path.join("Temp/UnityLockfile")) || editor::using_project(path)
 }

@@ -36,6 +36,7 @@ impl State {
         if let Some(r) = self.editor_action.take() {
             if let Err(e) = r {
                 self.error = Some(e);
+                self.close_by_hand();
                 // What was asked did not happen: a look, now, says what Unity is doing.
                 for s in self.sessions.values_mut() {
                     if let Session::Closing { pid, .. } | Session::Killing { pid } = s.0 {

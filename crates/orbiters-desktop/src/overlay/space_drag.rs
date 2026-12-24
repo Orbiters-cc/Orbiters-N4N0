@@ -15,10 +15,13 @@
 
 use super::floating::space::{compose, inverse};
 use super::orbit::vr::ButtonRead;
+use super::space_mend::SpaceMend;
 use super::walk::{same_place, PlaySpace, PlaySpaceEvent, Setup};
 use crate::vr_space::Stuck;
+use orbiters_core::settings::SpacePress;
 use orbiters_openvr::input::DigitalData;
 use orbiters_openvr::Matrix34;
+use orbiters_smooth::calibrate::Rigid;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -42,14 +45,18 @@ const PULLED_FOR: Duration = Duration::from_millis(400);
 /// How long the headset says so.
 const SAID_FOR: Duration = Duration::from_secs(6);
 
-/// One hand's buttons now.
+/// What one hand holds now.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Buttons {
-    /// What is bound to "press twice and hold" was, and is held ([`Twice`]).
-    pub twice: bool,
-    /// Bound to "hold".
     pub drag: bool,
     pub turn: bool,
+}
+
+/// The presses that do it, as VR settings has them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chosen {
+    pub grab: SpacePress,
+    pub turn: Option<SpacePress>,
 }
 
 /// Everything a turn needs to know.
@@ -88,6 +95,23 @@ impl Twice {
         let read = data.filter(|d| d.active).map(|d| ButtonRead::from_steamvr(d.state, d.update_time, at));
         self.step(read.is_some_and(|r| r.down), read.map_or(at, |r| r.since));
     }
+}
+
+/// A press as it was chosen: held at once, or twice and held.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pressed {
+    twice: Twice,
+    held: bool,
+    /// Seen up: only then is down a press.
+    up: bool,
+}
+
+impl Pressed {
+    pub fn read(&mut self, data: Option<DigitalData>, twice: bool, at: Instant) {
+        self.twice.read(data, at);
+        self.held = if twice { self.twice.held } else { self.twice.down && self.up };
+        self.up |= !self.twice.down;
+    }
 
     pub fn held(&self) -> bool {
         self.held
@@ -123,8 +147,12 @@ pub struct SpaceDrag {
     grab: Option<Grab>,
     /// The hands must let go before they grab again.
     let_go: bool,
+    /// The room moved along when the headset's own space jumps.
+    pub mend: SpaceMend,
     /// The play space before any drag, while one is in effect.
     home: Option<Setup>,
+    /// Where everyone had it before anything of ours, a drag or a jump put right, was shown; none while nothing of ours is.
+    own: Option<Matrix34>,
     /// The play space as last shown.
     at: Option<Setup>,
     shown: VecDeque<(Instant, Matrix34)>,
@@ -140,7 +168,7 @@ pub struct SpaceDrag {
 
 impl Default for SpaceDrag {
     fn default() -> Self {
-        Self { grab: None, let_go: false, home: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
+        Self { grab: None, let_go: false, mend: SpaceMend::default(), home: None, own: None, at: None, shown: VecDeque::new(), follows: false, moved: None, said: None, looked: None, pull: None, stuck: None }
     }
 }
 
@@ -217,7 +245,7 @@ impl SpaceDrag {
         }
         let wants: [(bool, bool); 2] = std::array::from_fn(|h| {
             let free = !m.blocked[h] && m.hands[h].is_some();
-            (free && (m.buttons[h].twice || m.buttons[h].drag), free && m.buttons[h].turn)
+            (free && m.buttons[h].drag, free && m.buttons[h].turn)
         });
         let how = match wants {
             [(true, _), (true, _)] => Some(How::Both),
@@ -275,6 +303,7 @@ impl SpaceDrag {
             return true;
         }
         let next = grab.from.at_live(&target);
+        self.own.get_or_insert(grab.from.standing);
         let home = self.home.get_or_insert_with(|| grab.from.clone());
         if !next.standing.m.as_flattened().iter().all(|x| x.is_finite()) {
             return false;
@@ -399,13 +428,56 @@ impl SpaceDrag {
         self.moved = Some((apart(here, there), turn.m[0][2].atan2(turn.m[0][0]).to_degrees()));
     }
 
+    /// The headset's own space jumped by `by` and the room was moved along ([`SpaceMend::jumped`]): whether it had to be. Where the
+    /// drag is to put it back to goes along too.
+    pub fn jumped(&mut self, play: &mut dyn PlaySpace, by: &Rigid, now: Instant) -> bool {
+        let own = self.own.or_else(|| play.live_standing());
+        let mended = self.mend.jumped(play, by, now);
+        if mended {
+            self.own = own;
+            self.carry(&super::space_mend::matrix(by));
+        }
+        mended
+    }
+
+    /// The last of those corrections taken back.
+    pub fn undo_jump(&mut self, play: &mut dyn PlaySpace) {
+        match self.mend.undo(play, self.at.as_ref().map(|at| at.standing), self.own) {
+            Some(by) => self.carry(&inverse(&by)),
+            // Not read (the headset is asleep), or someone else's by now.
+            None => return,
+        }
+        if self.home.is_none() && !self.mend.shows() {
+            self.own = None;
+        }
+    }
+
+    fn carry(&mut self, by: &Matrix34) {
+        self.drop_grab();
+        self.shown.clear();
+        for setup in [&mut self.home, &mut self.at].into_iter().flatten() {
+            setup.standing = compose(by, &setup.standing);
+            setup.seated = setup.seated.map(|seated| compose(by, &seated));
+        }
+    }
+
     /// The room where it was before any drag, at once.
     pub fn put_back(&mut self, play: &mut dyn PlaySpace) {
         self.drop_grab();
         self.pull = None;
         self.stuck = None;
         let Some(home) = self.home.take() else { return };
+        let own = self.own;
         self.forget();
+        self.mend.put_back(&home.standing);
+        // With a jump put right under it that stays shown: SteamVR keeps a preview hidden that is shown again in the same moment
+        // (sandbox turn of 2026-12-23), so it goes from one to the other.
+        if own.is_some_and(|own| !same_place(&own, &home.standing)) {
+            self.own = own;
+            play.write(&home);
+            play.show();
+            return;
+        }
         // SteamVR's own setup, as nothing here was ever saved; and what another application showed over it, if that is what was there.
         play.hide();
         play.revert();
@@ -418,6 +490,7 @@ impl SpaceDrag {
 
     fn forget(&mut self) {
         self.home = None;
+        self.own = None;
         self.at = None;
         self.moved = None;
         self.shown.clear();
@@ -433,16 +506,23 @@ impl SpaceDrag {
         if theirs {
             self.stuck = None;
         }
-        if theirs && self.home.is_some() {
+        if theirs && (self.home.is_some() || self.mend.active() || self.own.is_some()) {
             self.forget();
             self.drop_grab();
             play.hide();
+        }
+        if theirs {
+            self.mend.forget();
         }
     }
 
     /// The overlay goes: nothing of the drag stays.
     pub fn end(&mut self, play: &mut dyn PlaySpace) {
         self.put_back(play);
+        if self.mend.active() || self.own.take().is_some() {
+            self.mend.forget();
+            play.hide();
+        }
     }
 
     /// How far the room is from where it was, when that changed enough to be said again.
@@ -482,6 +562,8 @@ mod tests {
         bare: bool,
         /// SteamVR shows no preview.
         deaf: bool,
+        /// Hidden in this turn: what is shown in the same one is not seen.
+        hid: bool,
     }
 
     impl Room {
@@ -510,12 +592,13 @@ mod tests {
             self.working = setup.clone();
         }
         fn show(&mut self) {
-            if !self.deaf {
+            if !self.deaf && !self.hid {
                 self.preview = Some(self.working.clone());
             }
         }
         fn hide(&mut self) {
             self.preview = None;
+            self.hid = true;
         }
         fn live_standing(&mut self) -> Option<Matrix34> {
             (!self.lost).then_some(self.live().standing)
@@ -528,29 +611,33 @@ mod tests {
         now: Instant,
         m: Moment,
         twice: [Twice; 2],
+        /// Pressed twice and held as people do; `m`'s own buttons are held at once.
+        grips: [bool; 2],
     }
 
     impl Person {
         fn new() -> Self {
             let hand = |x: f32| Some(level(0.3, [0.0; 3], [x, 1.2, -0.4]));
             let m = Moment { on: true, blocked: [false; 2], buttons: Default::default(), hands: [hand(-0.3), hand(0.3)], head: Some(level(0.0, [0.0; 3], [0.0, 1.7, 0.0])) };
-            Self { room: Room::new(), drag: SpaceDrag::default(), now: Instant::now(), m, twice: Default::default() }
+            Self { room: Room::new(), drag: SpaceDrag::default(), now: Instant::now(), m, twice: Default::default(), grips: [false; 2] }
         }
         fn turn(&mut self) -> bool {
             self.now += Duration::from_millis(11);
-            // `m` has the grips as they are; the drag is told of two presses, as by the menu sampler.
+            self.room.hid = false;
             let mut m = self.m;
             for h in 0..2 {
-                m.buttons[h].twice = self.twice[h].step(m.buttons[h].twice, self.now);
+                m.buttons[h].drag |= self.twice[h].step(self.grips[h], self.now);
             }
             self.drag.update(&mut self.room, &m, self.now)
         }
         fn turns(&mut self, n: usize) {
-            (0..n).for_each(|_| drop(self.turn()));
+            (0..n).for_each(|_| {
+                self.turn();
+            });
         }
         fn twice(&mut self, h: usize) {
             for down in [true, false, true] {
-                self.m.buttons[h].twice = down;
+                self.grips[h] = down;
                 self.turns(6);
             }
         }
@@ -579,7 +666,7 @@ mod tests {
         assert!(apart(at(&p.room.saved.standing), at(&p.room.live().standing)) > 0.5);
         assert_eq!(p.room.saved, Room::new().saved, "nothing is ever saved");
         // Let go, it stays; grabbed again, it goes on from there.
-        p.m.buttons[0].twice = false;
+        p.grips[0] = false;
         p.turns(40);
         let left = p.room.live().standing;
         p.pull(0, [0.4, 0.0, 0.0]);
@@ -606,10 +693,24 @@ mod tests {
             for (ms, state, ago) in reads {
                 twice.read(read(state, ago), t + Duration::from_millis(ms));
             }
-            assert_eq!(twice.held(), held);
+            assert_eq!(twice.held, held);
             twice.read(None, t + Duration::from_millis(900));
-            assert!(!twice.held(), "a hand no longer seen holds nothing");
+            assert!(!twice.held, "a hand no longer seen holds nothing");
         }
+    }
+
+    #[test]
+    fn a_press_as_chosen_holds_at_once_or_the_second_time() {
+        let t = Instant::now();
+        let read = |state| Some(DigitalData { active: true, state, ..Default::default() });
+        let held = |twice, reads: &[bool]| {
+            let mut p = Pressed::default();
+            reads.iter().enumerate().map(|(i, down)| { p.read(read(*down), twice, t + Duration::from_millis(100 * i as u64)); p.held() }).collect::<Vec<_>>()
+        };
+        assert_eq!(held(false, &[false, true, true, false]), [false, true, true, false]);
+        assert_eq!(held(true, &[false, true, false, true, false]), [false, false, false, true, false]);
+        // The press that chose the button moves nothing until it is let go.
+        assert_eq!(held(false, &[true, true, false, true]), [false, false, false, true]);
     }
 
     /// Squeezed twice at an unhurried hand's pace.
@@ -617,7 +718,7 @@ mod tests {
     fn a_slow_double_press_counts() {
         let mut p = Person::new();
         for down in [true, false, true] {
-            p.m.buttons[0].twice = down;
+            p.grips[0] = down;
             p.turns(20);
         }
         p.pull(0, [0.4, 0.0, 0.0]);
@@ -627,11 +728,11 @@ mod tests {
     #[test]
     fn a_single_press_and_a_still_double_press_move_nothing() {
         let mut p = Person::new();
-        p.m.buttons[0].twice = true;
+        p.grips[0] = true;
         p.turns(4);
         p.pull(0, [0.5, 0.0, 0.0]);
         assert!(p.room.preview.is_none(), "a grip held as VRChat's own grab");
-        p.m.buttons[0].twice = false;
+        p.grips[0] = false;
         p.turns(60);
         p.twice(0);
         p.turns(200);
@@ -645,13 +746,13 @@ mod tests {
         let mut p = Person::new();
         for _ in 0..3 {
             // Held for most of a second, let go for a moment, taken again.
-            p.m.buttons[0].twice = true;
+            p.grips[0] = true;
             p.turns(50);
             p.pull(0, [0.3, 0.2, 0.0]);
-            p.m.buttons[0].twice = false;
+            p.grips[0] = false;
             p.turns(4);
         }
-        p.m.buttons[0].twice = true;
+        p.grips[0] = true;
         p.pull(0, [0.3, 0.0, 0.3]);
         assert!(p.room.preview.is_none(), "nothing was moved");
     }
@@ -678,7 +779,7 @@ mod tests {
         let up = [0, 1, 2].map(|r| p.room.live().standing.m[r][1]);
         assert!((up[1] - 1.0).abs() < 1e-5, "level: {up:?}");
         assert!(apart(wall, p.room.wall()) < 1e-3);
-        p.m.buttons = Default::default();
+        p.grips = [false; 2];
         p.turn();
         let (_, degrees) = p.drag.moved_changed().unwrap().unwrap();
         assert!((degrees.abs() - 1.15f32.to_degrees()).abs() < 4.0, "{degrees}");
@@ -773,7 +874,7 @@ mod tests {
         let mut p = Person::new();
         p.twice(0);
         p.pull(0, [0.5, 0.0, 0.0]);
-        p.m.buttons = Default::default();
+        p.grips = [false; 2];
         p.room.preview = None;
         p.turns(200);
         assert_eq!(p.drag.moved_changed(), Some(None));
@@ -812,13 +913,82 @@ mod tests {
             assert_eq!(p.drag.says(p.now), None, "the view is free again");
             assert_eq!(p.drag.stuck(), Some(Stuck::Refused), "the page still says it");
             // Set up: the next pull moves the room and nothing is left to say.
-            p.m.buttons = Default::default();
+            p.grips = [false; 2];
             p.turns(40);
             p.room.deaf = false;
             p.twice(0);
             p.pull(0, [0.4, 0.0, 0.0]);
             assert_eq!(p.drag.stuck(), None);
         }
+    }
+
+    /// A jump while the room is dragged: the drag stays, and putting it back still ends where the person belongs.
+    #[test]
+    fn a_dragged_room_survives_a_jump_and_its_undo() {
+        for undone_first in [false, true] {
+            jump_while_dragged(undone_first);
+        }
+    }
+
+    fn jump_while_dragged(undone_first: bool) {
+        let mut p = Person::new();
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.grips = [false; 2];
+        for _ in 0..200 {
+            p.turn();
+            p.drag.mend.look(&mut p.room, p.now);
+        }
+        let head = p.m.head.unwrap();
+        let seen = |p: &Person, head: &Matrix34| apply(&inverse(&p.room.live().standing), at(head));
+        let (dragged, own) = (seen(&p, &head), apply(&inverse(&p.room.saved.standing), at(&head)));
+        let by = Rigid { q: orbiters_smooth::calibrate::exp([0.0, 0.9, 0.0]), t: [1.0, 0.0, -0.4] };
+        let jumped = compose(&super::super::space_mend::matrix(&by), &head);
+        assert!(p.drag.jumped(&mut p.room, &by, p.now));
+        assert!(apart(dragged, seen(&p, &jumped)) < 0.01);
+        p.turn();
+        if undone_first {
+            p.drag.undo_jump(&mut p.room);
+            assert!(p.room.preview.is_some(), "the drag stays");
+            p.turn();
+            p.drag.put_back(&mut p.room);
+        } else {
+            p.drag.put_back(&mut p.room);
+            assert!(apart(own, seen(&p, &jumped)) < 0.01, "{own:?} {:?}", seen(&p, &jumped));
+            p.turn();
+            p.drag.undo_jump(&mut p.room);
+        }
+        assert!(p.room.preview.is_none(), "and nothing of ours is left");
+    }
+
+    /// Jumped, and back again: two corrections, each put over the other; the drag after them goes back to the last.
+    #[test]
+    fn a_drag_after_jumps_is_put_back_to_what_they_left() {
+        let mut p = Person::new();
+        let look = |p: &mut Person| (0..200).for_each(|_| {
+            p.turn();
+            p.drag.mend.look(&mut p.room, p.now);
+        });
+        look(&mut p);
+        let by = Rigid { q: orbiters_smooth::calibrate::exp([0.0, 0.6, 0.0]), t: [0.6, 0.0, 0.0] };
+        assert!(p.drag.jumped(&mut p.room, &by, p.now));
+        look(&mut p);
+        let mended = p.room.live().standing;
+        p.twice(0);
+        p.pull(0, [0.5, 0.0, 0.0]);
+        p.grips = [false; 2];
+        p.turns(4);
+        assert!(!same_place(&mended, &p.room.live().standing));
+        p.drag.put_back(&mut p.room);
+        assert!(same_place(&mended, &p.room.live().standing));
+        look(&mut p);
+        assert!(p.drag.jumped(&mut p.room, &Rigid { t: [0.0, 0.0, 0.8], ..by }, p.now));
+        p.turn();
+        p.drag.undo_jump(&mut p.room);
+        assert!(same_place(&mended, &p.room.live().standing), "the first correction stays");
+        p.turn();
+        p.drag.end(&mut p.room);
+        assert!(p.room.preview.is_none());
     }
 
     #[test]

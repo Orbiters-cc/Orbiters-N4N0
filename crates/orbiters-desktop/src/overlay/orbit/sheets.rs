@@ -401,7 +401,7 @@ impl Panels {
             self.mic_meters.get_or_insert_with(crate::audio_devices::Meters::start);
             return;
         } else if target == Target::Tracking {
-            self.space_strengths = false;
+            self.space_page = Default::default();
             self.open_sheet(Sheet::Tracking, title, snap);
         } else {
             self.open_sheet(Sheet::Menu, title, snap);
@@ -637,6 +637,7 @@ impl Panels {
         self.gliding()
             || self.wheel_bounce != 0.0
             || self.facts.tab_slide.is_some()
+            || self.closing_page.as_ref().is_some_and(|page| page.moving())
             || self.list.iter().chain(self.takeover.iter()).any(|p| p.shown && !p.appear.settled())
     }
 

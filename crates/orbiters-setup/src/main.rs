@@ -539,6 +539,23 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
 mod tests {
     use super::*;
 
+    // Also check the Windows removal inventory on non-Windows builders.
+    #[test]
+    fn project_sync_removes_only_its_own_records() {
+        let src = include_str!("install.rs");
+        let list = |name| src.split_once(name).unwrap().1.split_once("];").unwrap().0;
+        let data = list("const OWN_DATA:");
+        let lists = list("const OWN_LISTS:");
+        assert!(data.contains(r#"("link", Kind::Folder)"#));
+        for record in ["kept-projects", "kept-projects-done"] {
+            assert!(data.contains(&format!(r#"("{record}.json", Kind::File)"#)));
+            assert!(lists.contains(&format!(r#""{record}""#)));
+        }
+        for personal in [r#""Unity""#, r#""projects""#, "(conflict)", "(recovered)", ".orbiters-"] {
+            assert!(!data.contains(personal) && !lists.contains(personal));
+        }
+    }
+
     /// The real archive, through the real reader: what the setup installs is what was appended.
     #[cfg(windows)]
     #[test]

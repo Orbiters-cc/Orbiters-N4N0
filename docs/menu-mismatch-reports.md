@@ -18,6 +18,8 @@ Settings › **Beta feedback** › **Menu mismatch buttons** (off by default). W
 - **VR**: a strip on the watch's wrist (Settings › the watch's hand, left by default), beside the watch, along the forearm. It is
   there whenever the switch is on, whatever N4N0's or VRChat's menus do. Press a row like the watch: the other hand's laser or
   fingertip on it, and a pull of its trigger. The row says "Noted" for a moment, with the usual click.
+- While VRChat's camera is open the four fold by themselves, so that they cover neither its panel nor its tools; their handle stays and unfolds them for
+  that time, and once the camera closes they are as they were left.
 - **Desktop mode**: four rows in the bottom left corner of VRChat's window (VRChat's own hints are in its top corners), lifted
   over N4N0's strip under the Quick Menu in squarish windows. A plain click, or **Left Alt + F7 / F8 / F9**, which also works
   while VRChat's wheel holds the pointer at the window's centre.

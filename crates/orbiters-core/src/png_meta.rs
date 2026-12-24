@@ -76,6 +76,7 @@ pub fn clean_sha256(path: &Path) -> std::io::Result<String> {
 
 /// The SHA-256 of the file at `path` and of its copy without metadata ([`clean_sha256`]; none for what is no PNG to copy), from
 /// one reading of it.
+#[cfg(test)]
 pub(crate) fn both_sha256(path: &Path) -> (Option<String>, Option<String>) {
     std::fs::File::open(path).map(both_sha256_from).unwrap_or_default()
 }

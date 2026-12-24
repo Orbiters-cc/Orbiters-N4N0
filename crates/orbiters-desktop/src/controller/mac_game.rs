@@ -509,7 +509,7 @@ fn the_engine_log_directory_has_no_other_personal_reader() {
     assert_eq!(readers, [
         "controller/addon_host/games.rs", "controller/addon_host/mod.rs",
         "controller/launcher/machine.rs", "controller/launcher/machine.rs",
-        "controller/mac_game.rs", "controller/social.rs", "controller/travel.rs",
+        "controller/mac_game.rs", "controller/other_tools.rs", "controller/social.rs", "controller/travel.rs",
         "controller/videos.rs", "controller/vrchat_cache.rs",
         "controller/watchers.rs", "controller/watchers.rs", "controller/watchers.rs",
         "pages/sharing.rs", "state.rs",

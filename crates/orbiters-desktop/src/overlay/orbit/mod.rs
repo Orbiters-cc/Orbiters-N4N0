@@ -2140,9 +2140,10 @@ fn away_words(snap: &Snapshot, note: &Option<(String, String)>, mode: Option<orb
     note.clone().or_else(|| snap.n4n0.photo_wait.map(|wait| panels::wait_words(wait, mode, tr("R, then 6, calls it off")))).or_else(|| snap.n4n0.panel.clone().map(|said| ("N4N0".to_string(), said)))
 }
 
-/// What the end of a flight says: with how far the person went during it, when that shows in a picture of people (Enzo 2026-12-03: "you moved N cm: retake?").
-pub(crate) fn flight_words(error: Option<&str>, moved: Option<pose_timer::Moved>) -> (String, String) {
+/// What the end of a flight says: what stopped it, or, once `saved`, what is wrong with it; else with how far the person went during it, when that shows in a picture of people (Enzo 2026-12-03: "you moved N cm: retake?").
+pub(crate) fn flight_words(error: Option<&str>, saved: bool, moved: Option<pose_timer::Moved>) -> (String, String) {
     match (error, moved.filter(pose_timer::Moved::said)) {
+        (Some(error), _) if saved => (tr("3D picture saved").into(), error.to_string()),
         (Some(error), _) => (tr("The 3D picture stopped").into(), error.to_string()),
         (None, Some(moved)) => (
             if moved.most_m >= pose_timer::MOVED_SAID_M { tr!("3D picture saved, but you moved {cm} cm", cm = moved.cm()) } else { tr("3D picture saved, but you moved").into() },

@@ -204,7 +204,7 @@ pub fn captures_of(sessions_dir: &Path, world_id: &str, uploads: &[(PathBuf, orb
         let Some(world) = manifest.world.as_ref().filter(|w| w.id.as_deref() == Some(world_id)) else { continue };
         let ready = orbiters_core::reconstruction::read_report(&dir).is_some();
         let stats = &manifest.stats;
-        let makes_one = !orbiters_core::cleanup::trimmed(&dir) && stats.depth_frames > 0 && !(stats.frames > 0 && stats.keyframes == 0);
+        let makes_one = !orbiters_core::cleanup::trimmed(&dir) && !(stats.frames > 0 && stats.keyframes == 0);
         let folder = name(&dir);
         let public = uploads.iter().any(|(path, item)| item.public && (*path == dir || name(path) == folder));
         out.push(HereCapture {
@@ -1785,7 +1785,7 @@ mod tests {
         assert_eq!(found.iter().map(|c| (c.key.clone(), c.shareable, c.public)).collect::<Vec<_>>(), [
             (a.to_string_lossy().into_owned(), true, false),
             (b.to_string_lossy().into_owned(), true, false),
-            (no_depth.to_string_lossy().into_owned(), false, false),
+            (no_depth.to_string_lossy().into_owned(), true, false),
         ]);
         assert_eq!(share_here("wrld_a", &found, false).map(|h| h.key), Some(b.to_string_lossy().into_owned()));
         // Shared to friends only: still offered. Shared publicly (recorded where the library was before): not.

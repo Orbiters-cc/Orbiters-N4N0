@@ -71,7 +71,7 @@
   "N4N0's speech recogniser did not load: {error}": "N4N0의 음성 인식기를 불러오지 못했어요: {error}",
   "Needs {size} of space.": "{size}의 공간이 필요해요.",
   "No relay server this computer can use was given: the call cannot start without showing your address.": "이 컴퓨터가 쓸 수 있는 중계 서버를 받지 못했어요. 주소를 드러내지 않고는 통화를 시작할 수 없어요.",
-  "Nothing came from the other side for 15 s: the call dropped.": "15초 동안 상대에게서 아무것도 오지 않아 통화가 끊겼어요.",
+  "Nothing came from the other side for {seconds} s: the call dropped.": "{seconds}초 동안 상대에게서 아무것도 오지 않아 통화가 끊겼어요.",
   "Nov": "11월",
   "Oct": "10월",
   "Only the VRChat account that uploaded it can change its picture.": "업로드한 VRChat 계정만 사진을 바꿀 수 있어요.",

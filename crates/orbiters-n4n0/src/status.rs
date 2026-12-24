@@ -653,6 +653,9 @@ pub struct CallView {
     pub number: u64,
     pub name: String,
     pub phase: CallPhase,
+    /// Connected, but its connection went (this computer or the friend's changed networks): another is being made.
+    #[serde(default)]
+    pub connecting_again: bool,
     pub incoming: bool,
     /// When it connected (Unix ms).
     pub connected_at_ms: Option<u64>,

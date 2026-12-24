@@ -341,6 +341,7 @@ impl Host for TestHost {
             number: 7,
             name: "Kira".into(), // i18n: not shown
             phase: CallPhase::Connected,
+            connecting_again: false,
             incoming: false,
             connected_at_ms: Some(1),
             muted: false,

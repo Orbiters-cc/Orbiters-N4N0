@@ -60,7 +60,10 @@ const SILENCE_MOST: u32 = 20;
 const LOST_MOST: u32 = 1000;
 const FRAME_TIME: Duration = Duration::from_millis(20);
 
-/// What a call tells its owner, tagged with the call's number.
+/// Which connection of which call: the call's number, and how many the call had before this one.
+pub type Tag = (u64, u32);
+
+/// What a call tells its owner, tagged with the connection's [`Tag`].
 #[derive(Debug)]
 pub enum PeerEvent {
     Candidate(IceCandidate),
@@ -126,13 +129,9 @@ impl MicQueue {
     }
 }
 
-pub struct Call {
-    pub id: u64,
-    pub started: Instant,
-    /// Only relay candidates are gathered and given.
-    pub relay_only: bool,
-    /// A TURN server this WebRTC can use was given.
-    pub relay_given: bool,
+/// A call's sound at this end, whichever connection carries it.
+#[derive(Clone, Default)]
+pub struct Ends {
     /// Sound to send. Ignored until the call connects.
     pub mic: Arc<MicQueue>,
     /// Sound heard: mono, 48 kHz.
@@ -140,6 +139,20 @@ pub struct Call {
     pub levels: Arc<Levels>,
     /// Silence goes out instead of the microphone while set.
     pub muted: Arc<AtomicBool>,
+}
+
+/// One connection of a call.
+pub struct Call {
+    pub id: u64,
+    pub round: u32,
+    /// Where its sockets are bound.
+    pub udp_addr: String,
+    pub started: Instant,
+    /// Only relay candidates are gathered and given.
+    pub relay_only: bool,
+    /// A TURN server this WebRTC can use was given.
+    pub relay_given: bool,
+    pub ends: Ends,
     pub found: Arc<Found>,
     /// The relay over TCP or TLS, each where WebRTC was told to find it.
     tunnels: Vec<Tunnel>,
@@ -155,6 +168,8 @@ pub struct Call {
     pub bitrate: Arc<AtomicI32>,
     /// The other side plays silence of its own: it is not sent any.
     sparing: bool,
+    /// The other side can connect this call again.
+    pub again: bool,
     remote_set: bool,
     /// The other side's candidates that came before its description.
     early: Vec<IceCandidate>,
@@ -163,8 +178,8 @@ pub struct Call {
 
 #[derive(Clone)]
 struct Handler {
-    id: u64,
-    events: UnboundedSender<(u64, PeerEvent)>,
+    tag: Tag,
+    events: UnboundedSender<(Tag, PeerEvent)>,
     started: Instant,
     relay_only: bool,
     speaker: Arc<Mutex<VecDeque<f32>>>,
@@ -202,7 +217,7 @@ impl PeerConnectionEventHandler for Handler {
                 // The one m-line (BUNDLE): its mid is "0" as this side writes the offer and as browsers do.
                 candidate.sdp_mid = Some("0".into());
                 candidate.sdp_mline_index = Some(0);
-                let _ = self.events.send((self.id, PeerEvent::Candidate(protocol::candidate(candidate))));
+                let _ = self.events.send((self.tag, PeerEvent::Candidate(protocol::candidate(candidate))));
             }
             Err(e) => eprintln!("call: unusable local candidate: {e}"),
         }
@@ -210,7 +225,7 @@ impl PeerConnectionEventHandler for Handler {
 
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
         if state == RTCIceGatheringState::Complete {
-            let _ = self.events.send((self.id, PeerEvent::Gathered));
+            let _ = self.events.send((self.tag, PeerEvent::Gathered));
         }
     }
 
@@ -221,7 +236,7 @@ impl PeerConnectionEventHandler for Handler {
             RTCPeerConnectionState::Closed if !self.ended.swap(true, Ordering::Relaxed) => PeerEvent::Ended(EndReason::Closed),
             _ => return,
         };
-        let _ = self.events.send((self.id, event));
+        let _ = self.events.send((self.tag, event));
     }
 
     /// Calls carry sound only: a data channel the other side opens is closed at once, so nothing it sends piles up.
@@ -305,11 +320,12 @@ impl Call {
     /// A peer connection with one sendrecv Opus track, its UDP sockets bound on `udp_addr` (`0.0.0.0:0`: every
     /// interface; an address: that interface only). With `relay_only`, only relay candidates are gathered.
     pub async fn new(
-        id: u64,
+        tag: Tag,
         servers: Servers,
         relay_only: bool,
         udp_addr: &str,
-        events: UnboundedSender<(u64, PeerEvent)>,
+        ends: Ends,
+        events: UnboundedSender<(Tag, PeerEvent)>,
     ) -> anyhow::Result<Self> {
         let relay_given = servers.relay;
         let mut ice_servers = servers.servers;
@@ -343,17 +359,15 @@ impl Call {
         let reports = Arc::new(Reports::default());
         let registry = configure_rtcp_reports(Registry::new()).with(Reader::slot(), Reader::new(reports.clone()));
         let started = Instant::now();
-        let speaker = Arc::new(Mutex::new(VecDeque::new()));
-        let levels = Arc::new(Levels::default());
         let found = Arc::new(Found::default());
         let heard_at = Arc::new(AtomicU64::new(0));
         let handler = Handler {
-            id,
+            tag,
             events,
             started,
             relay_only,
-            speaker: speaker.clone(),
-            levels: levels.clone(),
+            speaker: ends.speaker.clone(),
+            levels: ends.levels.clone(),
             found: found.clone(),
             answered,
             heard_at: heard_at.clone(),
@@ -411,14 +425,13 @@ impl Call {
             tokio::spawn(async move { while track.poll().await.is_some() {} })
         };
         Ok(Self {
-            id,
+            id: tag.0,
+            round: tag.1,
+            udp_addr: udp_addr.to_owned(),
             started,
             relay_only,
             relay_given,
-            mic: Arc::new(MicQueue::default()),
-            speaker,
-            levels,
-            muted: Arc::new(AtomicBool::new(false)),
+            ends,
             found,
             tunnels,
             heard_at,
@@ -429,6 +442,7 @@ impl Call {
             reports,
             bitrate: Arc::new(AtomicI32::new(rate::FIRST)),
             sparing: false,
+            again: false,
             remote_set: false,
             early: Vec::new(),
             tasks: vec![drain],
@@ -444,7 +458,7 @@ impl Call {
 
     /// The callee's answer to `offer`, without candidates (they follow as events).
     pub async fn answer(&mut self, offer: String) -> anyhow::Result<String> {
-        self.sparing = protocol::leaves_silence_out(&offer);
+        self.able(&offer);
         self.pc.set_remote_description(RTCSessionDescription::offer(offer)?).await?;
         self.remote_ready().await;
         let answer = self.pc.create_answer(None).await?;
@@ -452,9 +466,15 @@ impl Call {
         self.local_sdp().await
     }
 
+    /// What the other side's description says it can do.
+    fn able(&mut self, sdp: &str) {
+        self.sparing = protocol::leaves_silence_out(sdp);
+        self.again = protocol::connects_again(sdp);
+    }
+
     /// The callee's answer, on the caller's side.
     pub async fn remote_answer(&mut self, sdp: String) -> anyhow::Result<()> {
-        self.sparing = protocol::leaves_silence_out(&sdp);
+        self.able(&sdp);
         self.pc.set_remote_description(RTCSessionDescription::answer(sdp)?).await?;
         self.remote_ready().await;
         Ok(())
@@ -487,9 +507,10 @@ impl Call {
         self.add_candidates(early).await;
     }
 
-    async fn local_sdp(&self) -> anyhow::Result<String> {
+    /// This side's description, for the other side.
+    pub async fn local_sdp(&self) -> anyhow::Result<String> {
         let sdp = self.pc.local_description().await.ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("no local description")))?.sdp;
-        Ok(protocol::with_silence_left_out(protocol::without_candidates(&sdp)))
+        Ok(protocol::with_abilities(protocol::without_candidates(&sdp)))
     }
 
     /// How long nothing was heard from the other side (since `since`, when it connected, at the earliest).
@@ -567,7 +588,7 @@ impl Call {
                 }
             }
         }));
-        let (track, mic, muted, levels) = (self.track.clone(), self.mic.clone(), self.muted.clone(), self.levels.clone());
+        let (track, mic, muted, levels) = (self.track.clone(), self.ends.mic.clone(), self.ends.muted.clone(), self.ends.levels.clone());
         self.tasks.push(tokio::spawn(async move {
             let mut packets = Vec::new();
             let mut sound = Vec::with_capacity(FRAME * 4);
@@ -614,10 +635,15 @@ impl Call {
         Ok(())
     }
 
-    pub async fn close(self) {
-        for task in &self.tasks {
+    /// Nothing more is taken from the microphone for this connection.
+    pub fn stop_sending(&mut self) {
+        for task in self.tasks.drain(..) {
             task.abort();
         }
+    }
+
+    pub async fn close(mut self) {
+        self.stop_sending();
         if let Err(e) = self.pc.close().await {
             eprintln!("call: close: {e}");
         }

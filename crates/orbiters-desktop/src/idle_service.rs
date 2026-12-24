@@ -30,6 +30,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     settings.usage.enabled = false;
     let ctl = Controller::new(settings);
     ctl.start_idle_service();
+    ctl.start_updating();
     ctl.start_bridge();
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };

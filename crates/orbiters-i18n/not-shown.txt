@@ -22,6 +22,11 @@ crates/orbiters-devices-peer
 crates/orbiters-core/src/keystore.rs
 # Recording how the player moves in VRChat, for measuring (batch 1130 M); its one log line is marked.
 crates/orbiters-desktop/src/overlay/world_motion.rs
+# The simulated worlds the live map is tested in: their names, in tables a developer prints.
+crates/orbiters-desktop/src/controller/around/tests.rs
+crates/orbiters-world-map/src/sim.rs
+# The live map's explorer: its log for the developer. The camera's flights over recordings: tests only.
+crates/orbiters-world-map/src/explore.rs
 # The test of Quit over the built programs (batch 1129 A).
 crates/orbiters-desktop/src/quit_tests.rs
 # What AI clients read, not people.
@@ -206,3 +211,10 @@ crates/orbiters-core/src/friend_journal_tests.rs
 crates/orbiters-core/src/other_tools/tests.rs
 # The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs
+# The Unity projects page's tests of what waits for what (batch 1236): made-up projects.
+crates/orbiters-desktop/src/pages/projects/waiting_tests.rs
+# The closing effects' renderer and small pictures (batch 1235): errors for the log and shader names; what is shown is said in `closing_look.rs`.
+crates/orbiters-desktop/src/closing_look/preview.rs
+crates/orbiters-desktop/src/closing_look/render.rs
+# The setup's start trace (batch 1236): stages written to a file for whoever measures it.
+crates/orbiters-setup/src/trace.rs

@@ -43,6 +43,7 @@ pub mod templates;
 mod theirs;
 pub mod unity6;
 pub mod unity_install;
+pub mod unity_server;
 pub mod updates;
 pub mod vpm;
 mod vpm_http;

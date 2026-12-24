@@ -123,6 +123,8 @@ pub enum Gate {
     MacLooks,
     /// The same in the headset alone.
     Headset,
+    /// How menus close in the headset, where this system draws it (Windows).
+    ClosingEffects,
     /// The tiles around VRChat's camera, which need its stream.
     CameraTiles,
     /// The camera's tiles as a headset has them (lining them up, finding the panel in what the eye sees): not on a Mac, which has no headset overlay.
@@ -208,6 +210,7 @@ impl Open {
             Gate::Around => HERE.around(),
             Gate::MacLooks => cfg!(target_os = "macos"),
             Gate::Headset => HERE.vr_overlay,
+            Gate::ClosingEffects => HERE.vr_overlay && crate::closing_look::DRAWN_HERE,
             Gate::CameraTiles => HERE.around() && orbiters_core::here::camera_frames(),
             Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
             Gate::Mismatch => HERE.mismatch_buttons,
@@ -546,6 +549,11 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.rendering", Vr, CARD_AROUND, RENDERING, RENDERING_WHY, mark("optimized normal best look quality blur frosted glass animated background memory ram performance")).gate(Gate::Around).controls(&["orbit-rendering"]),
     e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::Headset).controls(&["orbit-vr-size"]),
     e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::Headset).controls(&["orbit-vr-motion"]),
+    e("vr.closing", Vr, CARD_AROUND, crate::closing_look::TITLE, crate::closing_look::WHY, mark("close dismiss animation effect fire burn dust wind dissolve cells disappear menu")).gate(Gate::ClosingEffects).controls(&["orbit-closing"]),
+    e("vr.closing-color", Vr, CARD_AROUND, crate::closing_look::COLOUR, super::closing_row::COLOUR_WHY, mark("fire burn flame color colour closing effect"))
+        .gate(Gate::ClosingEffects)
+        .needs("vr.closing", |s| (s.settings.orbit.closing != orbiters_core::settings::ClosingEffect::Fire).then_some(super::closing_row::COLOUR_UNMET))
+        .controls(&["orbit-closing-color", "orbit-closing-hue"]),
     e("vr.smoothing-quick-menu", Vr, CARD_AROUND, mark("Smoothing on the Quick Menu"), mark("How softly what is rigid follows your hand: what opens in front of VRChat's menu, always, and the tiles when they match it. About 35 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::Headset).controls(&["orbit-vr-smoothing-quick-menu"]),
     e("vr.smoothing-wheel", Vr, CARD_AROUND, mark("Smoothing on the wheel"), mark("The same around VRChat's Action Menu. About 20 ms lines up with VRChat."), mark("latency smooth jitter")).gate(Gate::Headset).controls(&["orbit-vr-smoothing-wheel"]),
     e("vr.smoothing-reset", Vr, CARD_AROUND, mark("Reset the smoothing"), mark("Puts both smoothings back to the values measured to match VRChat"), mark("default measured smoothing back")).gate(Gate::Headset).controls(&[mark("Reset")]),

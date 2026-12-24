@@ -1498,7 +1498,7 @@ impl Dialog {
         let updating = busy && matches!(self.last, Some(Action::Update));
 
         // Its files are made on this computer when it is shared: beside a game that is said, as where a 3D view is made.
-        let costs = can_share && cx.snap.game_here() && item.is_none() && matches!(self.entry.local, Some(controller::Local::Session(_)));
+        let costs = can_share && cx.snap.share_costs() && item.is_none() && matches!(self.entry.local, Some(controller::Local::Session(_)));
         // The actions this item has.
         let mut actions: Vec<(Act, Button)> = Vec::new();
         if mine {
@@ -2586,7 +2586,7 @@ pub fn morph(ui: &mut Ui, id: Id, right: egui::Pos2, expanded_width: f32, enable
 /// `b`, saying what a press costs the game when it costs it something.
 fn priced(costs: bool, b: Button<'_>) -> Button<'_> {
     if costs {
-        b.hint(tr(crate::overlay::orbit::panels::share_sheet::NOW_COST))
+        b.hint(tr(crate::made_on::NOW_COST))
     } else {
         b
     }

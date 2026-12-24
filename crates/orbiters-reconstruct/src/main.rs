@@ -627,6 +627,9 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     };
     let report = Report {
         improved,
+        // (The computer that asked for it writes these.)
+        computer: None,
+        made_on: None,
         gaussians: outcome.gaussians.len(),
         iterations: outcome.iterations,
         seconds: outcome.seconds,

@@ -196,7 +196,7 @@ pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>, up: Option
     let away = snap.away(dir).map(|a| a.short());
     let open = shares != Some(offer.id) && away.is_none() && !decided(&offer) && can_move(offer.stage);
     let make = open.then(|| snap.helpers(dir).into_iter().next()).flatten().map(|(device, _)| Making { computer: snap.computer_name(&device), device, vr: snap.steamvr.running && !snap.n4n0.desktop_mode, held: snap.sends_later() });
-    Some(OfferCard { confirming: confirming == Some(offer.id) && asks_first, asks_first, make, away, costs: snap.game_here(), offer })
+    Some(OfferCard { confirming: confirming == Some(offer.id) && asks_first, asks_first, make, away, costs: snap.share_costs(), offer })
 }
 
 /// Whether its 3D view is still worth sending elsewhere: not made, nor half made here.
@@ -739,5 +739,25 @@ mod tests {
         assert!(s.game_here());
         s.vrchat.remote = true;
         assert!(!s.game_here(), "on another computer");
+    }
+
+    /// Without another computer the card is the one there always was, in a game and out of it: no question of where, no word of a cost.
+    #[test]
+    fn without_another_computer_the_card_is_as_it_was() {
+        for vr in [false, true] {
+            for playing in [false, true] {
+                let mut s = crate::state::Snapshot::new(Default::default());
+                (s.vrchat.running, s.steamvr.running) = (playing, vr);
+                s.explorer.offer = Some(card(Step::Idle, Step::Idle, true, false).offer);
+                let shown = wanted(&s, None, None, None).unwrap();
+                assert!(shown.make.is_none() && shown.away.is_none() && !shown.costs, "VR {vr}, playing {playing}");
+                assert_eq!(under(&shown), SHARE_PUBLICLY_WHY);
+                assert!(!parts(&shown).iter().any(|(p, _)| matches!(p, Part::There | Part::Here | Part::Later | Part::Shares)));
+                crate::made_on::made_up::with_helpers(&mut s);
+                assert_eq!(wanted(&s, None, None, None).unwrap().costs, playing, "with one, it says so in a game");
+                s.devices.reconstruction.as_mut().unwrap().computers.clear();
+                assert!(!wanted(&s, None, None, None).unwrap().costs);
+            }
+        }
     }
 }

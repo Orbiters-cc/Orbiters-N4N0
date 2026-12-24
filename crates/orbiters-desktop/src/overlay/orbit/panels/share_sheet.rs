@@ -42,7 +42,7 @@ pub const SEE_WHY: &str = mark("Shows it here in 3D, or how far its 3D is.");
 
 /// Its 3D from VR (batch 1235): now or once they leave VR, each with what it costs the game.
 const NOW: &str = mark("Make its 3D now");
-pub const NOW_COST: &str = mark("Your game may lose some FPS");
+pub const NOW_COST: &str = crate::made_on::NOW_COST;
 const NOW_WHY: &str = mark("It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.");
 const AFTER_VR: &str = mark("When I leave VR");
 const AFTER_VR_COST: &str = mark("Costs your game nothing");

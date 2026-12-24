@@ -151,6 +151,9 @@ fn over(state: State) -> bool {
     matches!(state, State::Local(_) | State::Finished | State::Stopped | State::Failed(_))
 }
 
+/// What work of this computer's graphics card may cost a game that runs on it.
+pub const NOW_COST: &str = mark("Your game may lose some FPS");
+
 impl Snapshot {
     /// What is known of the other computers: nothing with device sync off.
     fn remote_3d(&self) -> Option<&remote::Snapshot> {
@@ -206,6 +209,12 @@ impl Snapshot {
     /// VRChat runs on this very computer: what uses its graphics card now costs the game FPS.
     pub fn game_here(&self) -> bool {
         self.vrchat.runs_here() || !orbiters_core::osc::VRCHAT_RUNS_HERE && matches!(self.launcher.game, orbiters_core::launcher::Game::Running(_))
+    }
+
+    /// Whether a share pressed now says what it may cost the game: its files are made on this computer first. Only for somebody with another
+    /// computer: for everybody else the shares look as they did.
+    pub fn share_costs(&self) -> bool {
+        self.game_here() && self.remote_3d().is_some_and(|r| !r.computers.is_empty())
     }
 
     /// Why it could not start here at once, as far as that still holds.

@@ -25,7 +25,7 @@ use orbiters_contracts::qoi;
 use orbiters_core::reconstruction::{self as rec, Event, Report, Stage};
 use orbiters_i18n::tr;
 use orbiters_reconstruct::checkpoint::{self, Extras, Interrupted, Lab, LabStage, Pause};
-use orbiters_reconstruct::{gpu, init, ply, prepare, sky, timing, train};
+use orbiters_reconstruct::{gpu, init, metrics, ply, prepare, sky, timing, train};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -190,6 +190,11 @@ fn args() -> anyhow::Result<Args> {
             _ if a.starts_with("--") => bail!("{}", tr!("unknown option {option}", option = a)),
             _ => session = Some(PathBuf::from(a)),
         }
+    }
+    if improve {
+        // The noise on the means runs as long as relocation does: over twice the steps it scattered what the views hold only
+        // weakly (VRChat Home, the whole dark floor gone soft: SSIM 0.967 to 0.959; without it 0.968 and +0.3 dB).
+        settings.noise = 0.0;
     }
     let times = times.or(improve.then_some(IMPROVE_TIMES));
     Ok(Args { photos, times, improve, resume, lab, first_at, no_first, portrait_boxes, session: session.with_context(|| tr("usage: orbiters-reconstruct <session folder> [--width N] [--iterations N] [--budget N] [--robust T] [--gpu integrated|fastest]"))?, width, settings, budget, device, wearer })
@@ -598,10 +603,10 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     std::fs::write(partial.join(rec::PREVIEW_FILE), qoi::encode(&rgb8(&preview), data.width, data.height, 3))?;
     // Against the result there is, by the same measure on the keyframes neither trained on.
     let improved = if args.improve {
-        match measure_against(dir, &mut gpu, data, prepared.undo.as_ref(), &outcome.held_out, settings.background, psnr_held_out) {
+        match measure_against(dir, &mut gpu, data, prepared.undo.as_ref(), &outcome.held_out, settings.background) {
             Ok(measured) if measured.better() => Some(measured),
             Ok(measured) => {
-                eprintln!("more training: {:.2} dB, {:.2} dB before: the result stays as it was", measured.after, measured.before);
+                eprintln!("more training: {:.2} dB, SSIM {:.4}, softer in {:.3} of a view; {:.2} dB, SSIM {:.4} before: the result stays as it was", measured.after, measured.ssim_after, measured.softer, measured.before, measured.ssim_before);
                 let _ = std::fs::remove_dir_all(&partial);
                 orbiters_core::write_atomic(&rec::dir(dir).join(rec::TRIED_FILE), &serde_json::to_vec_pretty(&measured)?)?;
                 checkpoint::discard(dir);
@@ -660,15 +665,32 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     Ok(Ended::Done(report))
 }
 
-/// The new result's score and that of the one there is, on the keyframes both held out. The device is left with the latter.
-fn measure_against(dir: &Path, gpu: &mut gpu::Gpu, data: &orbiters_reconstruct::dataset::Dataset, undo: Option<&orbiters_reconstruct::aberration::Undo>, held_out: &[usize], background: [f32; 3], new: Option<f32>) -> anyhow::Result<rec::Improved> {
+/// The new result's scores and those of the one there is, on the keyframes both held out. The device is left with the latter.
+fn measure_against(dir: &Path, gpu: &mut gpu::Gpu, data: &orbiters_reconstruct::dataset::Dataset, undo: Option<&orbiters_reconstruct::aberration::Undo>, held_out: &[usize], background: [f32; 3]) -> anyhow::Result<rec::Improved> {
     // (Hidden or deleted splats since it started: they name splats of the result there is.)
     anyhow::ensure!(rec::may_improve(dir), "the result there is is no longer one to replace"); // i18n: not shown (worker log)
     let standing = rec::dir(dir);
     let report = rec::read_report(dir).context("no result to measure against")?; // i18n: not shown (worker log)
     let both: Vec<usize> = held_out.iter().copied().filter(|&i| report.held_out_keyframes.contains(&data.views[i].keyframe)).collect();
     anyhow::ensure!(both.len() * 2 >= held_out.len().max(1), "the result there is was scored on other keyframes"); // i18n: not shown (worker log)
-    let after = if both.len() == held_out.len() { new } else { train::score_held_out(gpu, data, undo, &both, background, |_, _| Ok(()))? };
+    // (SSIM without the aberration, against the realigned keyframe: the same for both.)
+    let score = |gpu: &mut gpu::Gpu| -> anyhow::Result<Option<(f32, f32, Vec<(f32, Vec<f32>, Vec<f32>)>)>> {
+        let (w, h) = (data.width as usize, data.height as usize);
+        let found = std::sync::Mutex::new(vec![(0.0f32, Vec::new(), Vec::new()); data.views.len()]);
+        let psnr = train::score_held_out(gpu, data, undo, &both, background, |i, img| {
+            let truth = &data.views[i].image;
+            let scene = orbiters_reconstruct::wearer::scene(&data.mask, truth);
+            let (_, _, s) = metrics::metrics(img, truth, &scene, w, h);
+            let photo = metrics::detail(|k| [0, 8, 16].map(|c| ((truth[k] >> c) & 255) as f32 / 255.0), &scene, w, h);
+            let render = metrics::detail(|k| [img[k][0], img[k][1], img[k][2]], &scene, w, h);
+            found.lock().unwrap_or_else(|e| e.into_inner())[i] = (s as f32, photo, render);
+            Ok(())
+        })?;
+        let found = found.into_inner().unwrap_or_else(|e| e.into_inner());
+        let ssim = both.iter().map(|&i| found[i].0).sum::<f32>() / both.len().max(1) as f32;
+        Ok(psnr.map(|p| (p, ssim, found)))
+    };
+    let after = score(gpu)?;
     gpu.upload(&ply::read(&standing.join(rec::PLY_FILE))?);
     let sky = standing.join(rec::SKY_FILE);
     if sky.is_file() {
@@ -677,9 +699,10 @@ fn measure_against(dir: &Path, gpu: &mut gpu::Gpu, data: &orbiters_reconstruct::
     } else {
         gpu.set_sky(None)?;
     }
-    let before = train::score_held_out(gpu, data, undo, &both, background, |_, _| Ok(()))?;
-    let (Some(before), Some(after)) = (before, after) else { bail!("no keyframe to measure on") }; // i18n: not shown (worker log)
-    Ok(rec::Improved { before, after })
+    let before = score(gpu)?;
+    let (Some((before, ssim_before, old)), Some((after, ssim_after, new))) = (before, after) else { bail!("no keyframe to measure on") }; // i18n: not shown (worker log)
+    let softer = both.iter().map(|&i| metrics::softer(&new[i].1, &old[i].2, &new[i].2)).fold(0.0, f32::max);
+    Ok(rec::Improved { before, after, ssim_before, ssim_after, softer })
 }
 
 /// Makes the first picture of `snapshot` (what [`run`]'s result does to the final set, less what needs the GPU: what the

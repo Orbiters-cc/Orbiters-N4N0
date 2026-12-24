@@ -94,6 +94,7 @@ mod b1217_player_light;
 mod b1227_truth;
 mod b1233_vr_settings;
 mod b1235_play_space;
+mod b1235_quality;
 mod b1229_measure;
 mod mac_b1221_ui2;
 mod mac_b1222;
@@ -3463,6 +3464,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1233: VR settings, its tile and its page in every state.
     b1233_vr_settings::append(&mut scenarios);
     b1235_play_space::append(&mut scenarios);
+    b1235_quality::append(&mut scenarios);
     // Second Mac pass of 2026-12-21: Home's Close of the session Home started, in its states.
     mac_b1221_ui2::append(&mut scenarios);
     // Batch 1233: a tick put back over SteamVR's lost switch, and a ticked tool that is gone.
@@ -3573,6 +3575,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
                 && !(o == "appearance" && sc.name.starts_with("appearance-"))
                 && !(o == "editor" && sc.name.starts_with("editor-"))
                 && !(o == "kept" && sc.name.starts_with("kept-"))
+                && !(o == "b1235-quality" && sc.name.starts_with("b1235-quality-"))
                 && !(o == "groups" && sc.name.starts_with("groups-"))
                 && !(o == "history" && sc.name.starts_with("history-"))
                 && !(o == "launcher" && sc.name.starts_with("launcher-") && !sc.name.starts_with("launcher-small"))
@@ -3833,7 +3836,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_quality::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("usage-live") {
                 usage_live::stage(&ctx, &mut app, sc.name);

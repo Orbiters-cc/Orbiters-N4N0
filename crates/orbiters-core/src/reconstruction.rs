@@ -140,21 +140,29 @@ pub struct Report {
     pub improved: Option<Improved>,
 }
 
-/// More training measured against the result it was to replace: the mean PSNR (dB) of both on the same keyframes, which
-/// neither run trained on.
+/// More training measured against the result it was to replace: the mean PSNR (dB) and SSIM of both on the same keyframes,
+/// which neither run trained on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Improved {
     pub before: f32,
     pub after: f32,
+    pub ssim_before: f32,
+    pub ssim_after: f32,
+    /// The view that lost most: the share of its places whose fine detail fell to less than half.
+    pub softer: f32,
 }
 
 impl Improved {
     /// Two runs of the same steps differ by about this much, dB: less is no gain.
     pub const LEAST: f32 = 0.1;
+    /// Good runs lose 0 to 0.03 of a view's places to one another, the one with a blurred floor 0.25.
+    pub const SOFTER: f32 = 0.05;
 
+    /// By all three: a dark floor whose planks went soft costs PSNR next to nothing (VRChat Home, twice the steps: +0.19 dB with
+    /// the whole floor blurred, SSIM 0.967 to 0.959), and SSIM little enough for gains elsewhere to hide it.
     pub fn better(&self) -> bool {
-        self.after >= self.before + Self::LEAST
+        self.after >= self.before + Self::LEAST && self.ssim_after >= self.ssim_before && self.softer <= Self::SOFTER
     }
 }
 
@@ -425,7 +433,10 @@ mod tests {
     /// More training is for a finished result as training left it, once.
     #[test]
     fn more_training_is_for_a_finished_result_nobody_changed() {
-        assert!(Improved { before: 25.0, after: 25.2 }.better() && !Improved { before: 25.0, after: 25.05 }.better());
+        let measured = |after, ssim_after| Improved { before: 25.0, after, ssim_before: 0.96, ssim_after, softer: 0.01 };
+        assert!(measured(25.2, 0.961).better() && !measured(25.05, 0.961).better());
+        assert!(!measured(25.2, 0.955).better(), "sharper on the whole, soft where it is dark");
+        assert!(!Improved { softer: 0.2, ..measured(25.2, 0.961) }.better(), "one part of a view went soft");
         let session = std::env::temp_dir().join(format!("orbiters-improve-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&session);
         let result = dir(&session);
@@ -440,7 +451,7 @@ mod tests {
             assert!(!may_improve(&session), "{file}");
             std::fs::remove_file(result.join(file)).unwrap();
         }
-        std::fs::write(result.join(REPORT_FILE), report(Some(Improved { before: 24.0, after: 25.0 }))).unwrap();
+        std::fs::write(result.join(REPORT_FILE), report(Some(Improved { before: 24.0, after: 25.0, ..Default::default() }))).unwrap();
         assert!(!may_improve(&session), "it is the product of more training already");
         std::fs::remove_dir_all(&session).unwrap();
     }

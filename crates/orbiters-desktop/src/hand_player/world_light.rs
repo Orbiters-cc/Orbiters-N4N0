@@ -579,8 +579,10 @@ mod tests {
         }
     }
 
-    /// Near as a strength, or as a patch carries it and [`Light::parts`] smooths it: in bright light one shown step of a patch
-    /// is a large step of strength, and the video looks the same.
+    /// Near as a strength, or as a patch carries it. The patch's own form is the one that counts in bright light: it squeezes
+    /// every strength into one shown range, so a few of 255 steps on the picture are a large step of strength there, and it is
+    /// the form [`Light::parts`] smooths. The look levels off the same way: 3.9 read for a red of 2.7 moves no channel of the
+    /// video by more than 1 of 255 (3 of 255 if every patch were misread so), at its most on black.
     fn close(a: Rgb, b: Rgb) -> bool {
         let carried = |v: f32| (v / (1.0 + v)).sqrt();
         a.iter().zip(b).all(|(a, b)| (a - b).abs() <= b * 0.35 + 0.01 || (carried(*a) - carried(b)).abs() < 0.05)

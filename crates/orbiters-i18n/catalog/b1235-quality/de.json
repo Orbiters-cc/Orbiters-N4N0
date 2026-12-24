@@ -1,4 +1,11 @@
 {
+  "3D · improved": "3D · verbessert",
+  "After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it.": "Nach fünf Minuten ohne Tastatur und Maus, am Stromnetz und ohne laufendes Spiel, trainieren fertige Aufnahmen länger. Das stoppt, sobald du zurück bist, und eine Aufnahme ändert sich nur, wenn die neue Version messbar besser ist. Was du geteilt hast, bleibt, wie es ist, bis du es aktualisierst.",
+  "Improve 3D captures while you are away": "3D-Aufnahmen verbessern, während du weg bist",
+  "Improving {percent}%": "Wird verbessert {percent}%",
   "Not reconstructed yet · no depth frames": "Noch nicht rekonstruiert · keine Tiefenbilder",
-  "Recorded without depth frames: its 3D view is made from the photos alone and may be less exact": "Ohne Tiefenbilder aufgezeichnet: Die 3D-Ansicht entsteht nur aus den Fotos und ist vielleicht weniger genau"
+  "Recorded without depth frames: its 3D view is made from the photos alone and may be less exact": "Ohne Tiefenbilder aufgezeichnet: Die 3D-Ansicht entsteht nur aus den Fotos und ist vielleicht weniger genau",
+  "improved, {before} dB before": "verbessert, vorher {before} dB",
+  "reconstruction idle away background training quality splats": "rekonstruktion leerlauf abwesend hintergrund training qualität splats verbessern",
+  "{name} got better while you were away: {after} dB on views it never saw, {before} dB before.": "{name} ist besser geworden, während du weg warst: {after} dB bei Ansichten, die sie nie gesehen hat, vorher {before} dB."
 }

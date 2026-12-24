@@ -862,6 +862,16 @@ fn a_file_with_a_write_half_done_is_not_read() {
     b.import(&path).unwrap();
 }
 
+/// Whichever step the drive runs full in, all the space that a read of the file needs is said, not what that step wanted.
+#[test]
+fn the_space_wanted_is_said_in_full() {
+    let b = Bench::new();
+    let path = b.file("t.db", &[TIMELINE, &timeline_rows()]);
+    let all = 3 * std::fs::metadata(&path).unwrap().len() + (1 << 30);
+    let got = read(Of { path: &path, account: ME, mine: false, now: NOW, offset: &utc }, &AtomicBool::new(false), |_| Err::<(), _>(No::Space(1)));
+    assert_eq!(got, Err(No::Space(all)));
+}
+
 /// An import cut short goes on with the same content only: with another in its place it says so, once and until a file is picked.
 #[test]
 fn an_import_cut_short_is_bound_to_its_file() {

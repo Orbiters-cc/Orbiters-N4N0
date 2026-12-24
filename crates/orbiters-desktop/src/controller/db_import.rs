@@ -412,6 +412,7 @@ fn order(tool: Tool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_core::locks::Locked as _;
 
     /// Astra #6: a recorder imported once whose import of a grown database was stopped part way goes on, even while its
     /// card is not offered again (the look returned before checking).
@@ -530,7 +531,7 @@ mod tests {
     /// The importer is one for the whole program and reports to the controller that started it: one test at a time, begun when it is idle.
     fn alone() -> std::sync::MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
-        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let one = ONE.locked();
         while QUEUE.lock().unwrap().busy {
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -30,6 +30,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use rusqlite::InterruptHandle;
+use crate::locks::Locked as _;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -173,7 +174,16 @@ pub(crate) struct Of<'a> {
 /// Opens a file, makes of it what its account can import, and gives that to `then`: until `then` is done with it, all of it is within the time
 /// allowed, and ends when `stop` says so.
 pub(crate) fn read<T>(of: Of, stop: &AtomicBool, then: impl FnOnce(Taken) -> Result<T, No>) -> Result<T, No> {
-    watched(stop, PATIENCE, |watch| then(open(of, watch)?))
+    watched(stop, PATIENCE, |watch| then(open(of, watch)?)).map_err(|no| match no {
+        // Whichever step ran out of it: all that is wanted, so that a person knows what to free.
+        No::Space(_) => No::Space(room_for(of.path)),
+        no => no,
+    })
+}
+
+/// The bytes free that a read of the file at `path` needs in the temporary folder: the copy, what is made of it on the way, and what is taken in the end.
+fn room_for(path: &Path) -> u64 {
+    stamps(path).iter().flatten().map(|s| s.0).sum::<u64>().saturating_mul(3).saturating_add(1 << 30)
 }
 
 /// Whether a read is to end.
@@ -187,7 +197,7 @@ struct Watch<'a> {
 impl Watch<'_> {
     /// What SQLite does on `db` ends too when the read is to.
     fn over(&self, db: &Connection) {
-        self.open.lock().unwrap_or_else(|e| e.into_inner()).push(db.get_interrupt_handle());
+        self.open.locked().push(db.get_interrupt_handle());
     }
 
     fn ended(&self) -> Option<No> {
@@ -215,7 +225,7 @@ fn watched<T>(stop: &AtomicBool, patience: Duration, work: impl FnOnce(&Watch) -
             while waits.recv_timeout(Duration::from_millis(50)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
                 if watch.ended().is_some() {
                     // Again and again: between two of its statements there is nothing to break off.
-                    watch.open.lock().unwrap_or_else(|e| e.into_inner()).iter().for_each(InterruptHandle::interrupt);
+                    watch.open.locked().iter().for_each(InterruptHandle::interrupt);
                 }
             }
         });
@@ -305,9 +315,7 @@ fn copied(path: &Path, watch: &Watch) -> Result<Copied, No> {
     if begins(path, 16).map_err(|_| No::Unreadable)? != b"SQLite format 3\0" {
         return Err(No::NotOne);
     }
-    // The copy, what is made of it on the way, and what is taken in the end.
-    let size: u64 = stamps(path).iter().flatten().map(|s| s.0).sum();
-    let need = size.saturating_mul(3).saturating_add(1 << 30);
+    let need = room_for(path);
     if crate::disk::free_space(&std::env::temp_dir()).is_some_and(|free| free < need) {
         return Err(No::Space(need));
     }

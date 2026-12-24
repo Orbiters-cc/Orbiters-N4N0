@@ -1803,6 +1803,11 @@ fn the_smaller_tools_are_imported_when_asked() {
     h.snap.db_import.once = vec![Once { tool: Tool::Albums, here: true, imported: None, refused: Some(No::OtherAccount) }];
     h.settle_a_little();
     assert!(button(&h, "Import").is_none() && button(&h, "Import again").is_none());
+    // Too little free space: how much it needs is said, whether for the copy or for the history.
+    use crate::parts::db_import::Why;
+    for why in [Why::Refused(No::Space(3 << 30)), Why::NoRoom(3 << 30)] {
+        assert!(crate::pages::db_import_card::stopped(why).contains(&crate::controller::vrchat_cache::bytes_said(3 << 30)));
+    }
     // Neither the tool's own database nor a picked file says whose it is: each is asked about, for the account on show only.
     h.snap.db_import.once = vec![Once { tool: Tool::PhotoN, here: true, imported: None, refused: Some(No::Unsaid(Tool::PhotoN)) }];
     h.snap.db_import.file = None;

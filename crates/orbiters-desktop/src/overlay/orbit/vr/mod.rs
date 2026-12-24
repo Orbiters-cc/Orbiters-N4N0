@@ -1635,15 +1635,10 @@ impl OrbitVr {
         self.panels.back_place = Some(sheet_place_at(Zone::SheetBack, page));
         self.panels.view_taken = cx.world_status.small_taken;
         self.panels.set_open(menu, places, cx.snap);
-        // The standalone menu opens on All tools, and its page closed closes it (its close, Back from All tools).
-        if standalone {
-            if !self.standalone.homed {
-                self.panels.open_all_tools(cx.snap);
-                self.standalone.homed = true;
-            } else if !self.panels.sheet_open() {
-                self.standalone.close();
-                super::super::vr_log::line("standalone menu: its page closed, it closes"); // i18n: not shown (a log's line)
-            }
+        // The standalone menu opens on All tools, and its page closed closes it, after the presses below.
+        if standalone && !self.standalone.homed {
+            self.panels.open_all_tools(cx.snap);
+            self.standalone.homed = true;
         }
         if self.panels.is_empty() {
             self.close(&mut cx, true);
@@ -2225,6 +2220,13 @@ impl OrbitVr {
         };
         if self.hole_logged.due(Duration::from_secs(1)) && cx.world_status.small {
             super::super::vr_log::line(&format!("panel: {} small place {:?} world panel status small {} docked {} shown {} stage {:?}", self.panels.hole_report(), turn.small_place.map(|(at, r)| ([at.m[0][3], at.m[1][3], at.m[2][3]], r)), cx.world_status.small, cx.world_status.small_docked, cx.world_status.shown, cx.world_status.stage)); // i18n: not shown (a log's line)
+        }
+        // The standalone menu's page closed closes it (its close, Back from All tools), in the turn it is pressed.
+        if standalone && !self.panels.sheet_open() {
+            self.standalone.close();
+            super::super::vr_log::line("standalone menu: its page closed, it closes"); // i18n: not shown (a log's line)
+            let after = menu_to_show(open, false, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
+            leaves_with_its_page(&mut self.panels, after, cx.snap);
         }
         // Pictures, then each overlay where it goes.
         turn.sheet_presented = self.show(&mut cx, &quads, &placing);

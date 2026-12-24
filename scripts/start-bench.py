@@ -16,7 +16,8 @@ service that opens its window as a double-click does, never the installed app, r
 Warm runs use the same program file and the same sandbox (its settings and caches kept between runs, as on a computer
 that used the app before). `--cold n` adds n runs that each start a fresh copy of the program files (a new path: Windows
 reads and checks the program again, as after an update) in a copy of the warm sandbox (or of `--seed <folder>`); the
-system's file cache is not emptied (that needs administrator rights). A sandbox's very first launch opens no window in
+copy's
+pages are dropped from Windows' file cache first (`drop_cache`), the rest of the system's are not (administrator rights). A sandbox's very first launch opens no window in
 this harness, so the first warm launch is not counted and a first start ever is not measured.
 
 Before each run the processor's load is read over half a second, and the graphics card's (nvidia-smi); a run that would
@@ -247,6 +248,22 @@ def fresh_copy(exe, into):
     return dst
 
 
+def drop_cache(folder):
+    """Windows' cached pages of the files in `folder`, let go: a file opened without buffering, while nothing maps it, has its
+    cached pages written and dropped (no administrator rights needed), so the next start reads the program from the disk and
+    the antivirus looks at it again. A file it cannot open that way keeps its cache."""
+    if not IS_WIN:
+        return
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wt.HANDLE
+    k.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, ctypes.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE]
+    k.CloseHandle.argtypes = [wt.HANDLE]
+    for name in os.listdir(folder):
+        h = k.CreateFileW(os.path.join(folder, name), 0x80000000, 7, None, 3, 0x20000000, None)
+        if h not in (None, wt.HANDLE(-1).value):
+            k.CloseHandle(h)
+
+
 def set_gpu(sandbox, gpu):
     """The window's GPU in the sandbox's settings (`window_gpu`), written before the service reads them."""
     if gpu is None:
@@ -370,11 +387,15 @@ def main():
             if seed:
                 shutil.copytree(seed, box, ignore=shutil.ignore_patterns("logs", "*.lock"))
             program = fresh_copy(exe, os.path.join(a.out, f"bin-cold-{i}-{int(time.time())}"))
+            drop_cache(os.path.dirname(program))
         else:
             box, program = warm_box, exe
         if a.gpu:
             set_gpu(box, a.gpu)
         t_launch, visible_at, service, window = one_run(program, box, trace, a.page, a.settle)
+        if kind == "cold":
+            shutil.rmtree(os.path.dirname(program), ignore_errors=True)
+            shutil.rmtree(box, ignore_errors=True)
         if kind == "first":
             print("first launch (not counted): visible", None if not visible_at else f"{(visible_at - t_launch) * 1000:.0f} ms after launch", flush=True)
             continue

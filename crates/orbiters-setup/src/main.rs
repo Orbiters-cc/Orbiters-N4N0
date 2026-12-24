@@ -27,6 +27,8 @@ mod swap;
 #[cfg(windows)]
 mod system;
 #[cfg(windows)]
+mod trace;
+#[cfg(windows)]
 mod ui;
 #[cfg(windows)]
 mod uninstall;
@@ -150,6 +152,7 @@ fn test_load(running: Option<PathBuf>) {
 #[cfg(windows)]
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    trace::stage("main");
     // A test's sandbox (`ORBITERS_SETUP_SANDBOX`): its private registry before anything reads one.
     if let Err(e) = system::enter_sandbox() {
         eprintln!("the setup sandbox could not open: {e:#}"); // i18n: not shown (a test's log line)
@@ -183,7 +186,15 @@ fn main() {
         orbiters_i18n::pin_language(language);
         orbiters_ui::fonts::prefer_language(language.tag());
     }
+    // An update says so before anything else: what it holds is read next, a hundred megabytes and more.
+    let notice = {
+        let args = Args::parse(raw.iter().cloned());
+        let shows = args.mode == Mode::Update && !args.silent && !args.recover && !args.hidden && !raw.iter().any(|a| a == "--screenshots");
+        shows.then(ui::update_notice).flatten()
+    };
+    trace::stage("notice");
     let payload = payload();
+    trace::stage("payload");
     // For review: every page rendered offscreen.
     if let Some(i) = raw.iter().position(|a| a == "--screenshots") {
         let dir = raw.get(i + 1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("setup-screenshots"));
@@ -207,7 +218,7 @@ fn main() {
     let code = if args.silent {
         silent(&args, payload)
     } else {
-        match ui::run(args.clone(), payload) {
+        match ui::run(args.clone(), payload, notice) {
             Ok(code) => code,
             // No window (no usable graphics): Windows' own message boxes instead.
             Err(e) => {

@@ -9,6 +9,44 @@ use anyhow::Context as _;
 use orbiters_core::app_log::OrLog as _;
 use std::sync::Arc;
 
+const TITLE: &str = "Orbiters - N4N0";
+
+/// The window was shown on its ground, at its place, before its GPU started: it is not placed again.
+#[cfg(windows)]
+static ON_ITS_GROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the window is on screen already, where the person left it.
+#[cfg(windows)]
+pub fn on_its_ground() -> bool {
+    ON_ITS_GROUND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Shows this thread's window, just made, where the person left it, with its plain ground.
+#[cfg(windows)]
+fn show_on_its_ground(ground: egui::Color32, active: bool) {
+    let Some(hwnd) = orbiters_ui::first_window::own_window(TITLE) else { return };
+    let placed = crate::window_place::load().and_then(|p| crate::window_place::fit(&p, &crate::window_place::win::screens()));
+    if let Some(p) = &placed {
+        crate::window_place::win::put(hwnd, &crate::window_place::Placement { maximized: false, ..*p });
+    }
+    orbiters_ui::first_window::show_ground(hwnd, ground, active, placed.is_some_and(|p| p.maximized));
+    ON_ITS_GROUND.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A ground's colour as the service writes it on the window's command line (`--ground 09090b`).
+pub fn ground_word(c: egui::Color32) -> String {
+    format!("{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+/// The ground the service told its window; none from an older service (then the window shows with its first frame).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ground_from_args(args: &[String]) -> Option<egui::Color32> {
+    let at = args.iter().position(|a| a == "--ground")?;
+    let word = args.get(at + 1).filter(|w| w.len() == 6)?;
+    let c = u32::from_str_radix(word, 16).ok()?;
+    Some(egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
+}
+
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
     // The GPU's device first, on a thread, when the service told which GPU (batch 1230 round 2).
@@ -63,7 +101,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let _ = gate.set(client.gate());
     }
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Orbiters - N4N0")
+        .with_title(TITLE)
         .with_app_id("orbiters-desktop")
         .with_inner_size([1280.0, 820.0])
         .with_min_inner_size([1040.0, 700.0])
@@ -107,7 +145,19 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     #[cfg(not(windows))]
     let _ = gate;
     // The start trace's stages of the GPU's start (vendor/egui-wgpu): the first frame shown ends the window's start.
-    wgpu_options.on_stage = Some(Arc::new(|stage| {
+    #[cfg(windows)]
+    let ground = ground_from_args(args);
+    #[cfg(windows)]
+    let active = !args.iter().any(|a| a == "--no-focus");
+    wgpu_options.on_stage = Some(Arc::new(move |stage| {
+        // The window exists and nothing of the GPU does: it shows now, on its ground (batch 1236).
+        #[cfg(windows)]
+        if stage == "painter" { // i18n: not shown (the start trace)
+            if let Some(ground) = ground {
+                show_on_its_ground(ground, active);
+                orbiters_core::start_trace::stage("ground");
+            }
+        }
         if stage == "presented" {
             orbiters_core::start_trace::done("window", stage); // i18n: not shown (the start trace)
         } else {
@@ -150,7 +200,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         crate::usage::forward(backend.clone());
         Ok(Box::new(App::new(cc, backend)))
     });
-    match eframe::run_native("Orbiters - N4N0", options, made) {
+    match eframe::run_native(TITLE, options, made) {
         Ok(()) => Ok(()),
         Err(eframe::Error::Wgpu(err)) => {
             let failure = gpu::classify_startup_error(&err);
@@ -187,7 +237,7 @@ fn gpu_from_args(args: &[String]) -> Option<orbiters_core::settings::WindowGpu> 
 
 #[cfg(test)]
 mod gpu_arg_tests {
-    use super::gpu_from_args;
+    use super::{gpu_from_args, ground_from_args, ground_word};
     use orbiters_core::settings::WindowGpu;
 
     #[test]
@@ -197,5 +247,16 @@ mod gpu_arg_tests {
         assert_eq!(gpu_from_args(&args(&["--gpu", "graphics-card", "--sandbox", "x"])), Some(WindowGpu::GraphicsCard));
         assert_eq!(gpu_from_args(&args(&["--gpu", "other"])), None);
         assert_eq!(gpu_from_args(&args(&["--window"])), None);
+    }
+
+    #[test]
+    fn the_ground_told_is_the_one_read() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let c = egui::Color32::from_rgb(9, 0, 171);
+        assert_eq!(ground_word(c), "0900ab");
+        assert_eq!(ground_from_args(&args(&["--window", "--ground", &ground_word(c)])), Some(c));
+        for not in [&["--ground"][..], &["--ground", "--no-focus"], &["--ground", "12"], &["--window"]] {
+            assert_eq!(ground_from_args(&args(not)), None, "{not:?}");
+        }
     }
 }

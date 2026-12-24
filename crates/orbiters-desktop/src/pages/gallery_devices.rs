@@ -120,6 +120,7 @@ fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
         no_depth: false,
         trimmed: false,
         result: None,
+        improved: false,
         picture,
         size: t.entry.dims,
         layers: Vec::new(),

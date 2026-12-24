@@ -275,6 +275,17 @@ pub struct Header {
     checksum: String,
 }
 
+impl Header {
+    /// It is of more training for a finished result (the worker's `--improve`, whose factor stands in the key), not of a run
+    /// the person asked for.
+    pub fn improves(&self) -> bool {
+        self.key.contains(IMPROVES)
+    }
+}
+
+/// What such a run's settings end with.
+pub const IMPROVES: &str = " improves";
+
 /// A checkpoint read back.
 pub struct Checkpoint {
     pub extras: Extras,

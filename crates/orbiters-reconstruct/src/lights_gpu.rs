@@ -92,6 +92,8 @@ pub struct Relit {
     uniform: wgpu::Buffer,
     maps: wgpu::Buffer,
     gone: wgpu::Buffer,
+    /// What `gone` holds.
+    bits: Vec<u32>,
     view: wgpu::Buffer,
     group: wgpu::BindGroup,
     lamps: wgpu::BindGroup,
@@ -119,17 +121,23 @@ impl Relit {
         };
         let group = bind(&kernels.shade.get_bind_group_layout(0), &[&uniform, params, &skins, &maps, &gone]);
         let lamps = bind(&kernels.lamps.get_bind_group_layout(0), &[&uniform, &view, &maps]);
-        Some(Self { device: device.clone(), queue: queue.clone(), kernels, splats, uniform, maps, gone, view, group, lamps, mapped: Vec::new(), spots: Vec::new() })
+        Some(Self { device: device.clone(), queue: queue.clone(), kernels, splats, uniform, maps, gone, bits: vec![0; splats.div_ceil(32).max(4)], view, group, lamps, mapped: Vec::new(), spots: Vec::new() })
     }
 
     /// Which splats are left out (crate::gpu::Gpu::set_marks's bytes: 2 to 127): they stand in no light's way from the next [`Relit::set`] on.
-    pub fn set_marks(&mut self, marks: &[u8]) {
+    /// Whether that changes anything (a selection alone does not).
+    pub fn set_marks(&mut self, marks: &[u8]) -> bool {
         let mut bits = vec![0u32; self.splats.div_ceil(32).max(4)];
         for (i, _) in marks.iter().take(self.splats).enumerate().filter(|(_, m)| (2..128).contains(*m)) {
             bits[i / 32] |= 1 << (i % 32);
         }
+        if bits == self.bits {
+            return false;
+        }
         self.queue.write_buffer(&self.gone, 0, bytemuck::cast_slice(&bits));
+        self.bits = bits;
         self.mapped.clear();
+        true
     }
 
     /// Lights the splats: only the lamps that moved look around them again.
@@ -274,7 +282,7 @@ mod tests {
         // The plate deleted: its shadow goes with it.
         let plate = 121 * 121 + 121 * 40;
         let marks: Vec<u8> = (0..g.len()).map(|i| if i >= plate { 2 } else { 0 }).collect();
-        relit.set_marks(&marks);
+        assert!(relit.set_marks(&marks) && !relit.set_marks(&marks));
         let mut without = g.clone();
         for o in &mut without.opacity_logits[plate..] {
             *o = -40.0;

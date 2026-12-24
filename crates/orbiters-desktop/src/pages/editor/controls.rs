@@ -4,7 +4,7 @@
 //! words, font (the built-in ones, then this computer's, each shown in itself), size, style and colour. Crop and rotate
 //! has its shapes, straighten, quarter turns and flips.
 
-use super::{glyph, layers, tint, widgets as w, Editor, Selected};
+use super::{glyph, lamps, layers, tint, widgets as w, Editor, Selected};
 use crate::pages::Job;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_i18n::{mark, tr};
@@ -73,12 +73,13 @@ pub(super) fn show(ed: &mut Editor, ui: &mut Ui, rect: Rect) {
             Selected::Crop => crop(ed, ui),
             Selected::Source(i) => source(ed, ui, i),
             Selected::Layer(..) => layer(ed, ui),
+            Selected::Lamp(id) => lamps::panel(ed, ui, id),
         }
         ui.add_space(16.0);
     });
 }
 
-fn header(ui: &mut Ui, glyph: &str, color: Color32, title: &str, sub: &str) {
+pub(super) fn header(ui: &mut Ui, glyph: &str, color: Color32, title: &str, sub: &str) {
     let w = ui.available_width();
     let galley = ui.painter().layout_job(Txt::new(sub, 12.0).color(theme::fg_3()).line_height(17.0).job(w - 46.0));
     let h = 22.0 + galley.size().y + 8.0;
@@ -92,7 +93,7 @@ fn header(ui: &mut Ui, glyph: &str, color: Color32, title: &str, sub: &str) {
     ui.add_space(10.0);
 }
 
-fn paragraph(ui: &mut Ui, text: &str) {
+pub(super) fn paragraph(ui: &mut Ui, text: &str) {
     let g = ui.painter().layout_job(Txt::new(text, 12.0).color(theme::fg_3()).line_height(18.0).job(ui.available_width()));
     let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
     ui.painter().galley(r.min, g, theme::fg_3());
@@ -113,11 +114,15 @@ fn nothing(ed: &mut Editor, ui: &mut Ui) {
     }
     w::label(ui, tr("Start with"));
     let quick = [Kind::Light, Kind::Color, Kind::Comic, Kind::Text];
-    let widths: Vec<f32> = quick.iter().map(|k| Chip::new(k.name()).icon(glyph(*k)).width(ui)).collect();
+    let lamp = lamps::allowed(ed);
+    let widths: Vec<f32> = lamp.then(|| lamps::chip().width(ui)).into_iter().chain(quick.iter().map(|k| Chip::new(k.name()).icon(glyph(*k)).width(ui))).collect();
     let (pos, h) = widgets::flow(&widths, ui.available_width(), widgets::CHIP_H, 8.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let title = ed.title.clone();
-    for ((k, p), cw) in quick.iter().zip(pos).zip(widths) {
+    if lamp && lamps::chip().id_salt("quick-lamp").show_at(ui, Rect::from_min_size(r.min + pos[0], vec2(widths[0], widgets::CHIP_H))).pressed {
+        lamps::add(ed);
+    }
+    for ((k, p), cw) in quick.iter().zip(pos.into_iter().skip(usize::from(lamp))).zip(widths.into_iter().skip(usize::from(lamp))) {
         let cr = Rect::from_min_size(r.min + p, vec2(cw, widgets::CHIP_H));
         if Chip::new(k.name()).icon(glyph(*k)).id_salt(("quick", glyph(*k))).show_at(ui, cr).pressed {
             layers::add(ed, *k, &title);

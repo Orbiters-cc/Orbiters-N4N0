@@ -4,6 +4,7 @@
 //! on the preview and on the full picture. Every field has a default, so an edit saved by an older version opens.
 
 use orbiters_i18n::tr;
+use super::CaptureLights;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,19 +18,34 @@ pub struct Edit {
     pub layers: Vec<Layer>,
     /// The id of the next layer made.
     pub next_id: u32,
+    /// The lamps put into the 3D capture the picture is a view of (Edit in 3D).
+    #[serde(skip_serializing_if = "CaptureLights::is_none")]
+    pub lights: CaptureLights,
 }
 
 impl Default for Edit {
     fn default() -> Self {
-        Self { geometry: Geometry::default(), sources: Vec::new(), layers: Vec::new(), next_id: 1 }
+        Self { geometry: Geometry::default(), sources: Vec::new(), layers: Vec::new(), next_id: 1, lights: CaptureLights::default() }
     }
 }
 
 impl Edit {
-    /// A layer of `effect` with a new id.
-    pub fn layer(&mut self, effect: Effect) -> Layer {
+    /// A new id, for a layer or a lamp.
+    pub fn new_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
+        id
+    }
+
+    /// Puts the capture's `lights` in place of those it has; what is added next has an id none of them has.
+    pub fn set_lights(&mut self, lights: CaptureLights) {
+        self.next_id = lights.lamps.iter().map(|l| l.id.saturating_add(1)).fold(self.next_id, u32::max);
+        self.lights = lights;
+    }
+
+    /// A layer of `effect` with a new id.
+    pub fn layer(&mut self, effect: Effect) -> Layer {
+        let id = self.new_id();
         Layer { id, visible: true, opacity: 1.0, mask: Mask::default(), effect }
     }
 

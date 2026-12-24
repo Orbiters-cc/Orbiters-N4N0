@@ -6,6 +6,7 @@
 //! before, and the window shows the last frame until the next is there.
 
 use orbiters_core::locks::*;
+use super::splats::lit::{Lamps, Lit};
 use super::splats::{Blit, BACKGROUND, REDRAW_CHECKS};
 use eframe::egui_wgpu::{self, wgpu};
 use orbiters_reconstruct::camera::Camera;
@@ -18,7 +19,7 @@ use std::time::Duration;
 pub static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 /// A view of the splats: the camera, how poorly seen and far splats show, the depth of field, the auto focus's pixel
-/// and the version of the marks it draws ([`Worker::set_marks`]).
+/// and the versions of the marks ([`Worker::set_marks`]) and the lights it draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
     pub camera: Camera,
@@ -27,6 +28,8 @@ pub struct Request {
     pub dof: DepthOfField,
     pub probe: Option<[f32; 2]>,
     pub marks: u64,
+    /// Which lights it draws ([`Worker::set_lit`]).
+    pub lit: u64,
 }
 
 /// A drawn frame: RGBA8, encoded sRGB, rows packed.
@@ -45,7 +48,9 @@ struct State {
     /// The auto focus's distance under its probe, as last read back.
     focus: Option<f32>,
     /// Marks the next frame draws with (the selection's, `splats/select.rs`), until the thread takes them.
-    marks: Option<Arc<Vec<u8>>>,
+    marks: Option<(u64, Arc<Vec<u8>>)>,
+    /// Lights the next frame draws with, until the thread takes them.
+    lit: Option<Lit>,
     quit: bool,
 }
 
@@ -99,6 +104,10 @@ pub struct Worker {
     count: u64,
     /// The version of the marks handed over last (those `gpu` was started with: `marks`).
     marks: u64,
+    /// Whether any were handed over: what the renderer was started with, its lights have not seen.
+    marked: bool,
+    /// The lights handed over last, and how many were.
+    lit: (u64, Option<Lit>),
 }
 
 impl Worker {
@@ -108,7 +117,7 @@ impl Worker {
         let shared = Arc::new(Shared::default());
         let (s, ctx) = (shared.clone(), ctx.clone());
         std::thread::Builder::new().name("splats on the integrated GPU".into()).spawn(move || run(&s, &ctx, gpu, &device, &queue)).expect("thread"); // i18n: not shown
-        Self { shared, shown: Arc::default(), last: None, count: 0, marks }
+        Self { shared, shown: Arc::default(), last: None, count: 0, marks, marked: false, lit: (0, None) }
     }
 
     /// Asks for this view, unless it is the one asked last.
@@ -129,10 +138,23 @@ impl Worker {
     /// Draws the splats with `marks` (one byte each: orbiters_reconstruct::gpu::Gpu::set_marks) from the next frame on;
     /// the request naming their `version` draws again.
     pub fn set_marks(&mut self, version: u64, marks: Arc<Vec<u8>>) {
-        if self.marks != version {
-            self.marks = version;
-            self.shared.state.locked().marks = Some(marks);
+        if self.marks != version || !self.marked {
+            (self.marks, self.marked) = (version, true);
+            self.shared.state.locked().marks = Some((version, marks));
         }
+    }
+
+    /// Lights the splats as `lit` says from the next frame on; the request naming their number ([`Worker::lit`]) draws again.
+    pub(super) fn set_lit(&mut self, lit: Option<Lit>) {
+        if lit.is_some() && self.lit.1 != lit {
+            self.lit = (self.lit.0 + 1, lit.clone());
+            self.shared.state.locked().lit = lit;
+        }
+    }
+
+    /// The number of the lights last handed over.
+    pub fn lit(&self) -> u64 {
+        self.lit.0
     }
 
     /// The version of the marks last handed over.
@@ -175,8 +197,11 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
     let mut readback: Option<Readback> = None;
     let mut last: Option<(Request, u64)> = None;
     let mut checks = 0u8;
+    let mut lamps = Lamps::default();
+    let mut lit: Option<Lit> = None;
+    let mut marked: Option<(u64, Arc<Vec<u8>>)> = None;
     loop {
-        let (asked, marks) = {
+        let (asked, marks, new_lit) = {
             let mut s = shared.state.locked();
             let asked = loop {
                 if s.quit {
@@ -194,11 +219,13 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
                     break None;
                 }
             };
-            (asked, s.marks.take())
+            (asked, s.marks.take(), s.lit.take())
         };
         if let Some(m) = marks {
-            gpu.set_marks(&m);
+            gpu.set_marks(&m.1);
+            marked = Some(m);
         }
+        lit = new_lit.or(lit);
         let (request, of) = match (asked, last) {
             (Some(r), _) => r,
             (None, Some(r)) => {
@@ -218,12 +245,14 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
         gpu.dof = request.dof;
         gpu.probe = request.probe;
         let (w, h) = (request.camera.width, request.camera.height);
-        let drawn = gpu.step(&request.camera, BACKGROUND, Target::None, None).and_then(|_| {
+        let lighted = lamps.follow(&mut gpu, lit.as_ref(), marked.as_ref().map(|(v, m)| (*v, m.as_slice())));
+        let drawn = lighted.and_then(|_| gpu.step(&request.camera, BACKGROUND, Target::None, None)).and_then(|_| {
             let r = match readback.take() {
                 Some(r) if r.size == (w, h) => r,
                 _ => Readback::new(device, w, h),
             };
             gpu.present(&r.view);
+            lamps.draw(&request.camera, &r.view);
             let frame = r.read(device, queue);
             readback = Some(r);
             frame
@@ -269,7 +298,7 @@ impl Readback {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -395,7 +424,7 @@ mod tests {
         let Ok((device, queue)) = crate::gpu::integrated_device() else { return };
         let g = wall();
         let camera = Camera::look([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 1.0, 150, 90);
-        let request = Request { camera, confidence: Confidence::default(), far: FarField::default(), dof: DepthOfField::default(), probe: None, marks: 0 };
+        let request = Request { camera, confidence: Confidence::default(), far: FarField::default(), dof: DepthOfField::default(), probe: None, marks: 0, lit: 0 };
 
         // On the window's device, as the paint callback draws.
         let mut window = Gpu::renderer(wd.clone(), wq.clone());

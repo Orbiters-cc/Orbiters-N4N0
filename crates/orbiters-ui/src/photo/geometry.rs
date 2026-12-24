@@ -251,6 +251,12 @@ impl Geometry {
     pub fn source_point(&self, crop: Crop, aspect: f32, u: f32, v: f32) -> [f32; 2] {
         Sampler::new(self, aspect).source(crop, u, v).unwrap_or([-1.0, -1.0])
     }
+
+    /// Where the source point `s` (shares of the source picture) shows, in shares of the frame `crop` (outside 0 to 1: cropped away): the way
+    /// back of [`Geometry::source_point`]. None where a tilt puts it behind the picture.
+    pub fn picture_point(&self, crop: Crop, aspect: f32, s: [f32; 2]) -> Option<[f32; 2]> {
+        Sampler::new(self, aspect).frame(crop, s)
+    }
 }
 
 /// [`Geometry::source_point`] with its warp made once (a picture's every pixel asks).
@@ -283,6 +289,20 @@ impl<'a> Sampler<'a> {
             3 => [1.0 - y, x],
             _ => [x, y],
         })
+    }
+
+    fn frame(&self, crop: Crop, s: [f32; 2]) -> Option<[f32; 2]> {
+        let (tw, th) = (self.warp.tw, self.warp.th);
+        let [x, y] = match self.g.turns % 4 {
+            1 => [1.0 - s[1], s[0]],
+            2 => [1.0 - s[0], 1.0 - s[1]],
+            3 => [s[1], 1.0 - s[0]],
+            _ => s,
+        };
+        let x = if self.g.flip_h { 1.0 - x } else { x };
+        let y = if self.g.flip_v { 1.0 - y } else { y };
+        let p = self.warp.warp([x * tw, y * th])?;
+        (crop.w > 0.0 && crop.h > 0.0).then(|| [(p[0] / tw - crop.x) / crop.w, (p[1] / th - crop.y) / crop.h])
     }
 }
 
@@ -362,6 +382,22 @@ mod tests {
         assert!(close(at(&g, 0.0, 0.0), [1.0, 1.0]));
         assert_eq!(turned_size(1920, 1080, 1), (1080, 1920));
         assert_eq!(Geometry { turns: 3, ..Default::default() }.output_size(1920, 1080), (1080, 1920));
+    }
+
+    #[test]
+    fn a_point_of_the_source_shows_where_the_picture_samples_it() {
+        let crop = Crop { x: 0.2, y: 0.1, w: 0.5, h: 0.6 };
+        for turns in 0..4 {
+            for (flip_h, flip_v) in [(false, false), (true, false), (false, true), (true, true)] {
+                for (straighten, vertical, horizontal) in [(0.0, 0.0, 0.0), (7.0, 0.0, 0.0), (-4.0, 12.0, -9.0)] {
+                    let g = Geometry { turns, flip_h, flip_v, straighten, vertical, horizontal, ..Default::default() };
+                    for q in [[0.5f32, 0.5], [0.1, 0.8], [0.9, 0.3]] {
+                        let back = g.picture_point(crop, 1.6, g.source_point(crop, 1.6, q[0], q[1])).expect("before the picture");
+                        assert!((back[0] - q[0]).abs() < 1e-3 && (back[1] - q[1]).abs() < 1e-3, "{g:?}: {q:?} came back as {back:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

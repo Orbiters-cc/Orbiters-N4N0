@@ -158,10 +158,15 @@ impl Lights {
         orbiters_core::write_atomic(&path, &serde_json::to_vec_pretty(&saved)?).with_context(|| tr!("writing {path}", path = path.display()))
     }
 
+    /// A colour (encoded sRGB) in what stays of the capture's own light.
+    pub fn dimmed(&self, color: [f32; 3]) -> [f32; 3] {
+        let own = self.own_light();
+        if own >= 1.0 { color } else { color.map(|v| encoded(linear(v) * own)) }
+    }
+
     /// `map` in what stays of the capture's own light.
     pub fn sky(&self, map: &SkyMap) -> SkyMap {
-        let own = self.own_light();
-        SkyMap { width: map.width, rgb: map.rgb.par_iter().map(|c| c.map(|v| encoded(linear(v) * own))).collect() }
+        SkyMap { width: map.width, rgb: map.rgb.par_iter().map(|c| self.dimmed(*c)).collect() }
     }
 }
 

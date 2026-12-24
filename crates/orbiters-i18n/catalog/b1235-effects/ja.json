@@ -1,0 +1,18 @@
+{
+  "Closing effect": "閉じるときの効果",
+  "What a menu does as it closes. It is closed at once, whatever you choose.": "メニューが閉じるときの見え方です。どれを選んでも、メニューはすぐに閉じます。",
+  "Reduce motion is on: menus close without an effect.": "「動きを減らす」がオンのため、メニューは効果なしで閉じます。",
+  "The fire's colour": "炎の色",
+  "closing effect\u0004None": "なし",
+  "Fire": "炎",
+  "Dust": "塵",
+  "Dissolve": "ディゾルブ",
+  "The menu disappears at once": "メニューがすぐに消えます",
+  "It burns away, in the colour you like": "好きな色の炎で燃え尽きます",
+  "It breaks into dust the wind takes": "塵になって風に流されます",
+  "It comes apart in cells, in your menus' colour": "メニューの色で光るセルに分かれて消えます",
+  "One of these, or any along the bar.": "この中から、またはバーから好きな色を選べます。",
+  "Shown when Closing effect is “Fire”": "閉じるときの効果が「炎」のときに表示されます",
+  "close dismiss animation effect fire burn dust wind dissolve cells disappear menu": "閉じる アニメーション 効果 炎 燃える 塵 風 ディゾルブ セル 消える メニュー",
+  "fire burn flame color colour closing effect": "炎 燃える 火 色 閉じるときの効果"
+}

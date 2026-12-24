@@ -38,6 +38,8 @@ const KEPT_NEAR_M: f32 = 0.3;
 const KEPT_FAR_M: f32 = 1.6;
 /// The menu closes after this long without a press or a word.
 const IDLE_CLOSE: Duration = Duration::from_secs(120);
+/// What its closing effect needs is kept this long after it closed.
+const CLOSING_KEPT: Duration = Duration::from_secs(20);
 pub struct MenuOverlay {
     handle: vr::OverlayHandle,
     canvas: Canvas,
@@ -71,6 +73,9 @@ pub struct MenuOverlay {
     /// back.
     placed: Option<Matrix34>,
     behind: bool,
+    /// Its picture going, once it closed (batch 1235); `leaving`: its own overlay stays up until that picture is there.
+    pub closing: super::closing::Closing,
+    leaving: bool,
     /// Where it was last let go of, relative to the eyes' level frame then ([`level`]): it opens there again.
     kept: Option<Matrix34>,
     /// The menu is drawn in the retro look (Orbiters - N4N0 › N4N0 › N4N0's menu › Look).
@@ -178,6 +183,8 @@ impl MenuOverlay {
             dictation_seen: None,
             reported: None,
             closed_at: None,
+            closing: super::closing::Closing::new(key, 11),
+            leaving: false,
             standalone: false,
             standalone_asked: None,
             placed: None,
@@ -191,6 +198,7 @@ impl MenuOverlay {
 
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
         self.worlds.destroy(overlay);
+        self.closing.destroy(overlay);
         let _ = overlay.destroy(self.handle);
     }
 
@@ -270,13 +278,23 @@ impl MenuOverlay {
         let effects = self.host.menu.close();
         self.host.effects(effects, snap, backend);
         self.worlds.open = false;
+        // Its picture may burn or fall to dust from here: the menu itself is closed, and its overlay goes once that picture is there.
+        let parts = self.placed.filter(|_| self.shown && !self.behind).map(|at| super::closing::Part { handle: self.handle, at, width_m: WIDTH_M, alpha: 1.0, on: None });
+        self.leaving = match (parts, super::closing::Look::of(&snap.settings)) {
+            (Some(part), Some(look)) => self.closing.begin(overlay, presenter, &[part], WIDTH_M / 704.0, look, Instant::now()),
+            _ => false,
+        };
         if self.shown {
-            let _ = overlay.hide(self.handle);
+            if !self.leaving {
+                let _ = overlay.hide(self.handle);
+            }
             self.shown = false;
         }
         while overlay.poll_event(self.handle).is_some() {}
         self.canvas.release_sw_buffers();
-        presenter.forget(self.handle);
+        if !self.leaving {
+            presenter.forget(self.handle);
+        }
         self.painted = None;
         self.presented = Default::default();
     }
@@ -287,6 +305,13 @@ impl MenuOverlay {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, snap: &Snapshot, backend: &Ctl, button: bool, watch: bool) -> bool {
         let mut clicked = false;
+        if self.closing.step(overlay, presenter, Instant::now()) == super::closing::Now::HideParts && std::mem::take(&mut self.leaving) {
+            let _ = overlay.hide(self.handle);
+            presenter.forget(self.handle);
+        }
+        if self.closed_at.is_some_and(|t| t.elapsed() > CLOSING_KEPT) && !self.host.menu.open {
+            self.closing.rest(overlay, presenter);
+        }
         // (`standalone`: the standalone menu takes what opened this menu; this one stays the host of the 3D worlds' views and their pane.)
         // The service asks for the menu (the wake word alone, a hand on N4N0) or, with N4N0's screen, keeps it.
         let request = snap.n4n0.menu_request;
@@ -504,6 +529,17 @@ impl MenuOverlay {
         }
         if !self.host.menu.open {
             return clicked;
+        }
+        // Open again, it takes its place from its own picture at once.
+        if self.closing.playing() {
+            self.closing.end(overlay, presenter);
+            if std::mem::take(&mut self.leaving) {
+                let _ = overlay.hide(self.handle);
+                presenter.forget(self.handle);
+            }
+        }
+        if super::closing::Look::of(&snap.settings).is_some() {
+            self.closing.prepare(overlay, presenter);
         }
         // A look switched in Orbiters - N4N0: the whole picture again.
         let retro_now = snap.settings.n4n0.menu.look == MenuLook::Retro;

@@ -378,6 +378,10 @@ pub enum Look {
     /// A colour to choose, one of [`SWATCHES`], and the bar of all of them.
     Swatch(usize),
     HueBar,
+    /// The closing effects' page ([`super::closing_sheet`]), and the way to it.
+    ClosingChoice { effect: orbiters_core::settings::ClosingEffect, on: bool },
+    FireSwatch(usize),
+    ClosingOpen,
     /// Over the Instances sheet's rows: what they offer, once.
     VisitHead,
     /// Where the Invite me of the instance the person is in would be.
@@ -1519,6 +1523,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         },
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),
+        Sheet::Closing => closing_sheet::items(facts),
         Sheet::Translate => translate_items(facts),
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),

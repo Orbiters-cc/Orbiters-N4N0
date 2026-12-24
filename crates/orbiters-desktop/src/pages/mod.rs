@@ -5,6 +5,7 @@ pub mod avatar_gun;
 mod beta_feedback;
 mod booster_card;
 mod launch_card;
+mod closing_row;
 mod translate_card;
 mod live_chart;
 pub mod capture;

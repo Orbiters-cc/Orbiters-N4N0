@@ -206,3 +206,6 @@ crates/orbiters-core/src/friend_journal_tests.rs
 crates/orbiters-core/src/other_tools/tests.rs
 # The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs
+# The closing effects' renderer and small pictures (batch 1235): errors for the log and shader names; what is shown is said in `closing_look.rs`.
+crates/orbiters-desktop/src/closing_look/preview.rs
+crates/orbiters-desktop/src/closing_look/render.rs

@@ -57,6 +57,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "vr_log",
         // Batch 1214: what an eye's picture covers (pure), read by the hand player as well as the overlay.
         "eye_mirror",
+        // Batch 1235: how a closing menu's effects look (its shader and small pictures), shown by the window's settings and drawn by the overlay.
+        "closing_look",
         // Batch 1235: a problem reported from the menus (its words, picture and sending), held by the overlay.
         "problem_report",
         // Batch 1220: immediate frame-0 pending state for update buttons (egui + state only).

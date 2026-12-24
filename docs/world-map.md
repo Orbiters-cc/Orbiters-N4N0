@@ -41,5 +41,5 @@ everywhere, poses in walls or outside, overlap between neighbouring pictures, sp
 --ignored --nocapture` prints them. They check the logic of a flight, not VRChat.
 The planner's constants came from a search over rooms 1 to 12, and were judged on rooms 13 to 24.
 
-`BY_THE_MAP` in `controller/world_map.rs` off: pictures of the world and scans fly as they did before the map (`around.rs`,
-`scan/rings.rs`).
+Two switches in `controller/world_map.rs`: `BY_THE_MAP` off, pictures of the world fly as before the map (`around.rs`); `SCANS_BY_THE_MAP` off, as it
+is until a scan by the map was seen in VRChat, scans fly their rings (`scan/rings.rs`).

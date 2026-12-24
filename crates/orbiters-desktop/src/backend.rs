@@ -156,7 +156,7 @@ pub trait Backend: Send + Sync {
     /// Takes pictures in this VRChat among several on this computer (`None`: the person's own).
     fn choose_vrchat(&self, _pid: Option<u32>) {}
     fn start_test_capture(&self);
-    /// VRChat's camera looks around and flies to what it has not seen yet, then the recording is reconstructed.
+    /// VRChat's camera flies around where it stands, at three heights, then the recording is reconstructed.
     fn scan(&self) {}
     fn import_raw_capture(&self, dir: PathBuf);
     /// Changes only the fields in `patch` ([`Settings::diff`], [`Settings::patched`]), on the settings as they are when

@@ -1,4 +1,4 @@
-//! Scan's flight before the live map (`world_map::BY_THE_MAP` off): three rings around the starting point, kept clear of what the
+//! Scan's flight before the live map (`world_map::SCANS_BY_THE_MAP` off): three rings around the starting point, kept clear of what the
 //! coverage map (orbiters-capture's coverage) says is in the way: at eye height looking out, high looking in and down at the middle,
 //! low looking out and a little up.
 

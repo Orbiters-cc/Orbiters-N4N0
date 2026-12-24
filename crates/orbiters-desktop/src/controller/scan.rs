@@ -1,8 +1,8 @@
 //! Scan: a recording during which VRChat's camera (`/usercamera/Pose`, as for a 3D picture) flies a path planned for
 //! reconstruction, then comes back where it was. First a slow turn looking a little down, so the depth frames show what
-//! is near; then by the live map of the place (controller/world_map.rs): through free space joined to the player, to where
-//! the most is still unseen or was seen from one side only, until little new is left. The reconstruction starts once the
-//! recording is saved.
+//! is near; then three rings around where it started (scan/rings.rs) or, with `world_map::SCANS_BY_THE_MAP` on, by the live
+//! map of the place: through free space joined to the player, to where the most is still unseen or was seen from one side
+//! only, until little new is left. The reconstruction starts once the recording is saved.
 
 use orbiters_core::locks::*;
 use super::{world_map, NoticeKind, Shared};
@@ -148,7 +148,7 @@ impl super::Controller {
             let flown = ctl.flight_begins(owner);
             let mut done = fly(&look_around(pose));
             let session = ctl.snapshot.locked().capture.session_dir.clone();
-            if done && !world_map::BY_THE_MAP {
+            if done && !world_map::SCANS_BY_THE_MAP {
                 // A coverage map with the look-around's depth in it (the worker sends one a second).
                 std::thread::sleep(Duration::from_millis(1200));
                 let map = ctl.snapshot.locked().capture.coverage.clone();

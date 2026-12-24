@@ -8,8 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-/// Off: a picture of the world and a scan fly as they did before the map (around.rs, scan/rings.rs).
+/// Off: a picture of the world flies as it did before the map (around.rs).
 pub(super) const BY_THE_MAP: bool = true;
+/// Off: a scan flies its rings, as before the map (scan/rings.rs). On once a scan by the map was seen in VRChat.
+pub(super) const SCANS_BY_THE_MAP: bool = false;
 /// The next piece is planned this long before the last one ends: a plan takes a few hundredths of a second, and more on a busy computer.
 const LEAD: Duration = Duration::from_millis(150);
 /// How often it looks for new depth frames: they come a few times in each piece.

@@ -188,6 +188,26 @@ header and the sections' pills, and the choice of the project the docked panel s
 pressed again. Hiding the project shown moves the panel on (a sheet slides away). VCC and ALCOM keep listing them;
 nothing in the projects changes.
 
+## Projects on the person's other computers
+
+`pages/projects/elsewhere.rs` puts the rows of `devices::Status.projects` (docs/devices-sync.md, "Unity projects") on the page. It shows nothing without another computer, with "Unity projects" off in Settings, My devices, or while the account has no device sync.
+
+- Each project is one card. A row whose project has a folder here (`local`) in this computer's scan becomes a mark on that project's card and a line in its panel. Any other row becomes a card after the person's own, one for each project id however many computers have it. A project held here in a folder the scan does not name is not offered again.
+- A project here whose files are the same as another computer's (`matching`), and that the service does not know as the same project, gets the row too: "Keep the two the same" sends `Reconnect`.
+- The lists and the cards' pictures are made on a worker when the rows, the scan or the computers' names change. Cards that arrive while the page is open go after those already there, and the page's scroll anchor keeps the first row in view in place. While "Found on this computer" is in view they go under it instead, in "On your other computers", until the next visit.
+- `elsewhere/words.rs` is the one table of what each state says and offers: a title, a sentence, its actions, and the switch for a project that is here. A question between versions has one button for each version and "Keep both", each with a line saying what happens to the other version; none is the main one, and Enter does not choose. Several computers that ask about the same project are one question.
+- "Not now" under a big change only puts the question off (`later`, in memory): nothing is sent, so nothing changes and following stays on. The line keeps the counts and "Make the change". It asks again after the app starts, or for the next change once this one is gone. The counts are said for Assets and ProjectSettings together first, then for Packages.
+- A question open on the other computer (`restore_on`, a package conflict with `waiting_for`) says to answer it there. An ended choice (`choice_ended`), a file saved beside and a recovered version stay as a line with a close button (`Dismiss`).
+- A project that several computers have shows the one it was asked from while that is tried, then one that is on, and one that stopped or failed after those. Anything `requested` for a project that is not here can be stopped.
+- An open panel is not pushed down: a computer's line that arrives later than half a second after the opening waits for the next opening (the card says it meanwhile), and the line is as tall during an update as before it.
+- `UseLocal`, `UseRemote`, `TakeCurrent` and `PublishRestored` are sent once: the service settles every computer of that project. `KeepBoth` is sent for each.
+- `paused_by` says who turned it off: only that computer has the switch. `error_device` says where the file or package of an error is.
+- Get it here is off while the size or the free space is unknown, or `free_bytes` is under `required_bytes`. While VRChat runs the service reads no space: it can be asked for and starts afterwards.
+- A project whose packages another computer keeps up to date (`keepers`) says so in its line.
+- When a copy arrives, its open panel becomes the project's ordinary panel.
+
+The scenes are `projects-elsewhere*` and `devices-projects` (`screenshot/projects_elsewhere.rs`).
+
 ## Right-click menus
 
 A right press on a project card or on a project found on the computer opens its menu (`menus.rs`, through

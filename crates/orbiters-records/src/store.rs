@@ -24,6 +24,9 @@ const TABLES: &[Table] = &[
     Table { name: "device_social", keys: "person,event", fields: "activity" },
     Table { name: "device_visits", keys: "world,at", fields: "name,instance" },
     Table { name: "device_plays", keys: "canonical", fields: "played" },
+    // What another of the person's computers saw of the friends, for the tools closed here (orbiters_core::other_tools). A peer of an
+    // earlier version keeps these rows as they are until it is updated (device_deferred).
+    Table { name: "friend_events", keys: "user_idx,at,kind", fields: "seconds,name,a,b,was_a,was_b,more" },
 ];
 
 fn array(cols: &str, prefix: &str) -> String {
@@ -214,6 +217,8 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
     }
     replay_deferred(&tx)?;
     trim_places(&tx)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    trim_friend_events(&tx, now - orbiters_core::friend_journal::KEPT_MS)?;
     checkpoint(&tx, None)?;
     tx.commit()?;
     Ok(())
@@ -439,6 +444,23 @@ fn replay_deferred(tx: &Connection) -> Result<()> {
             }
         }
     }
+    tx.execute("UPDATE device_stream SET applying=0", [])?; // i18n: not shown (SQL)
+    Ok(())
+}
+
+// The friends' journal is read within days: what is older goes on each computer by itself, without a network deletion. The newest change
+// stays, as the watermark is its number.
+pub(crate) fn trim_friend_events(tx: &Connection, before: i64) -> Result<()> {
+    if !tx.query_row("SELECT EXISTS(SELECT 1 FROM friend_events WHERE at<?)", [before], |r| r.get::<_, bool>(0))? { // i18n: not shown (SQL)
+        return Ok(());
+    }
+    tx.execute("UPDATE device_stream SET applying=1", [])?; // i18n: not shown (SQL)
+    tx.execute(
+        "DELETE FROM device_changes WHERE kind='friend_events' AND v IS NOT NULL AND seq<(SELECT max(seq) FROM device_changes) -- i18n: not shown (SQL)
+        AND k IN (SELECT json_array(u.vrc_id,e.at,e.kind) FROM friend_events e JOIN users u ON u.id=e.user_idx WHERE e.at<?)",
+        [before],
+    )?;
+    tx.execute("DELETE FROM friend_events WHERE at<?", [before])?; // i18n: not shown (SQL)
     tx.execute("UPDATE device_stream SET applying=0", [])?; // i18n: not shown (SQL)
     Ok(())
 }

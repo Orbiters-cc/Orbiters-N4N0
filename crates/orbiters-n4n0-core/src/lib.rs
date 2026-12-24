@@ -7,6 +7,7 @@ pub mod captures;
 pub mod context;
 pub mod controls;
 pub mod drops;
+pub mod eye_crop;
 pub mod feedback;
 pub mod intents;
 pub mod local_paths;

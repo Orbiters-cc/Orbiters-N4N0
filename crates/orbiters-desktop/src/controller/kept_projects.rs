@@ -7,6 +7,7 @@ use super::Shared;
 use orbiters_core::locks::*;
 use orbiters_i18n::{tr, tr_n};
 use orbiters_projects::keep::{self, Done};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -19,10 +20,14 @@ const FIRST: Duration = Duration::from_secs(60);
 /// Projects named in one notification.
 const NAMED: usize = 3;
 
-/// `orbiters-desktop --keep-projects`: one round, then gone.
+/// `orbiters-desktop --keep-projects`: one round, then gone. The service says on its input which projects are not this computer's
+/// to update now (kept the same on several computers, and another one keeps them): nothing said, none.
 pub fn run() -> anyhow::Result<()> {
     orbiters_projects::discovery::low_priority();
-    let done = keep::run()?;
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut said)?;
+    let not_ours: Vec<PathBuf> = if said.trim().is_empty() { vec![] } else { serde_json::from_str(&said)? };
+    let done = keep::run(&not_ours)?;
     if !done.is_empty() {
         let failed = done.iter().filter(|d| d.failed.is_some()).count();
         orbiters_core::log_info!("kept projects: {n} updated, {failed} not", n = done.len() - failed, failed = failed); // i18n: not shown (the log)
@@ -93,7 +98,7 @@ impl super::Controller {
             if due(any, turned, last.map(|t| t.elapsed())) {
                 last = Some(Instant::now());
                 let from = orbiters_projects::discovery::now();
-                match start() {
+                match start(&keep::kept_now().into_iter().filter(|p| !ctl.may_update_packages(p)).collect::<Vec<_>>()) {
                     Ok(c) => {
                         child = Some((c, from));
                         return Step::Wait(Some(RUNNING));
@@ -117,16 +122,24 @@ impl super::Controller {
     }
 }
 
-fn start() -> anyhow::Result<Child> {
+fn start(not_ours: &[PathBuf]) -> anyhow::Result<Child> {
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("--keep-projects").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.arg("--keep-projects").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW and BELOW_NORMAL_PRIORITY_CLASS: nobody waits for it.
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
-    Ok(crate::children::start(&mut cmd, "kept projects", crate::children::Tie::Job)?) // i18n: not shown (a process's role, in the log)
+    let mut child = crate::children::start(&mut cmd, "kept projects", crate::children::Tie::Job)?; // i18n: not shown (a process's role, in the log)
+    // It waits for the list before anything else; one that cannot be told does nothing.
+    let told = child.stdin.take().map(|mut input| std::io::Write::write_all(&mut input, &serde_json::to_vec(not_ours).unwrap_or_default()));
+    if !matches!(told, Some(Ok(()))) {
+        let _ = child.kill();
+        let _ = child.wait();
+        anyhow::bail!("the round could not be told which projects are its own"); // i18n: not shown (the log)
+    }
+    Ok(child)
 }
 
 #[cfg(test)]

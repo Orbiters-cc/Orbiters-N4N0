@@ -260,8 +260,29 @@ fn state_key(name: &str) -> String {
     format!("log:{name}")
 }
 
+/// What a log of this computer was read up to: the stay it left open, and the time it covers.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ReadLog {
+    pub open: Option<(i64, String, String)>,
+    /// Its last line with a time (Unix seconds).
+    pub last_at: i64,
+    /// When the file was made (0: not known).
+    pub made: i64,
+}
+
+/// The logs read into `conn` that are this account's (`open`: the stay's start, world and instance).
+pub(crate) fn read_logs(conn: &Connection) -> Vec<ReadLog> {
+    let Ok(mut q) = conn.prepare("SELECT val FROM meta WHERE key GLOB 'log:*'") else { return Vec::new() }; // i18n: not shown (SQL)
+    let Ok(rows) = q.query_map([], |r| r.get::<_, String>(0)) else { return Vec::new() };
+    rows.flatten()
+        .filter_map(|v| serde_json::from_str::<FileState>(&v).ok())
+        .filter(|s| !s.theirs && s.last_at > 0)
+        .map(|s| ReadLog { open: s.stay.map(|o| (o.start, o.world, o.instance)), last_at: s.last_at, made: s.made })
+        .collect()
+}
+
 /// The VRChat logs in `dir`, oldest first (their names carry the time the run began).
-fn logs(dir: &Path) -> Vec<(String, std::path::PathBuf, std::fs::Metadata)> {
+pub(crate) fn logs(dir: &Path) -> Vec<(String, std::path::PathBuf, std::fs::Metadata)> {
     let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<_> = read
         .flatten()

@@ -726,6 +726,8 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("vpm", Kind::Folder),
     ("project-sizes.json", Kind::File),
     ("hidden-projects.json", Kind::File),
+    ("kept-projects.json", Kind::File),
+    ("kept-projects-done.json", Kind::File),
     ("unity-cache-folders.json", Kind::File),
     // Batch 1235: the projects kept up to date by themselves, and what each one's last round did.
     ("kept-projects.json", Kind::File),
@@ -778,7 +780,12 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     // The hand player's picture quality and where it was held, and the app's own copy of VRCVideoCacher.
     ("hand-player-quality.txt", Kind::File),
     ("hand-player-places.json", Kind::File),
+    // Batch 1235: its width as stretched, and which part of its window is the picture.
+    ("hand-player-width.json", Kind::File),
+    ("hand-player-window.json", Kind::File),
     ("VRCVideoCacher", Kind::Folder),
+    // Batch 1235: the copies of VRCX's, VRCX-0's and VRCNext's databases, and what was written into them (`other_tools::backup`, `notes`).
+    ("other-tools-backups", Kind::Folder),
 ];
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged
@@ -1448,6 +1455,9 @@ pub(crate) mod tests {
             "unity-projects.json.4312-0.tmp",
             "unity-scenes.json",
             "unity-folders.bin",
+            "kept-projects.json",
+            "kept-projects-done.previous.json",
+            "link/test/projects/book",
             "project-copies/0123.json",
             "project-stage/0123.lock",
             "unity6-trials.journal",
@@ -1473,7 +1483,7 @@ pub(crate) mod tests {
         let failed = remove_own_data(&root, &["orbiters-desktop".into()]);
         assert_eq!(failed.len(), 1, "{failed:?}");
         assert!(failed[0].contains("hidden-projects.json") && root.join("hidden-projects.json/inside").is_dir());
-        for gone in ["vrchat-session.bin", "vrchat-session.bin.prev", "usage", "menu-reports", "orbit-vr-tune.json", "unity-projects.json", "project-pictures", "avatar-thumbnails", "world-thumbnails", "package-icons", "vpm", "unity-gallery.json", "unity-gallery.previous.json", "unity-gallery.lock", "unity-gallery.damaged-0123abcd.json", "unity-gallery-shared.json", "unity-projects.json.4312-0.tmp", "unity-scenes.json", "unity-folders.bin", "project-copies", "project-stage", "unity6-trials.journal", "unity6-logs", "group-drafts", "logs/perf.jsonl", "logs/shares.log", "logs/perf-report-20261119.json", "logs/orbiters-desktop.log", "logs/orbiters-desktop.old.log", "logs/vr-test-frames"] {
+        for gone in ["vrchat-session.bin", "vrchat-session.bin.prev", "usage", "menu-reports", "orbit-vr-tune.json", "unity-projects.json", "project-pictures", "avatar-thumbnails", "world-thumbnails", "package-icons", "vpm", "unity-gallery.json", "unity-gallery.previous.json", "unity-gallery.lock", "unity-gallery.damaged-0123abcd.json", "unity-gallery-shared.json", "unity-projects.json.4312-0.tmp", "unity-scenes.json", "unity-folders.bin", "kept-projects.json", "kept-projects-done.previous.json", "link", "project-copies", "project-stage", "unity6-trials.journal", "unity6-logs", "group-drafts", "logs/perf.jsonl", "logs/shares.log", "logs/perf-report-20261119.json", "logs/orbiters-desktop.log", "logs/orbiters-desktop.old.log", "logs/vr-test-frames"] {
             assert!(std::fs::symlink_metadata(root.join(gone)).is_err(), "{gone} left");
         }
         for kept in ["account.json", "Avatars/avtr_a.json", "Mixer/inbox.json", "booster/journal.json", "logs/toolkit.log", "VCC/settings.json", "unity-gallery.txt", "unity-gallery-of-mine.json"] {
@@ -1495,6 +1505,7 @@ pub(crate) mod tests {
             ("logs", "by name (OWN_LOGS)"),
             ("group-kills", "a test's"),
             ("hand-place-tests", "a test's"),
+            ("window-crop-tests", "a test's"),
             ("vr-idle-bench", "a measurement's, never the app's"),
             ("link-e2e-served", "a test's"),
             ("notice-switch-tests", "a test's"),

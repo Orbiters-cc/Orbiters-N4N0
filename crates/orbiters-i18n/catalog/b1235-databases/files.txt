@@ -1,0 +1,3 @@
+# Batch 1235 databases: Settings' card of the other VRChat tools kept up to date while they are closed; its entries in the settings'
+# registry (another area's file).
+crates/orbiters-desktop/src/pages/other_tools_card.rs

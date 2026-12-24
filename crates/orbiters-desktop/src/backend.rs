@@ -176,6 +176,8 @@ pub trait Backend: Send + Sync {
     fn clean_up(&self, trim: Vec<PathBuf>, delete: Vec<PathBuf>);
     /// Trains splats from a session in the reconstruction worker, after the ones waiting before it.
     fn reconstruct(&self, dir: PathBuf);
+    /// Makes a session's 3D now, or once the person leaves VR (only the panels ask it: the stand-ins of tests need not answer).
+    fn reconstruct_when(&self, _dir: PathBuf, _when: crate::state::MakeWhen) {}
     fn stop_reconstruction(&self);
     /// Takes a waiting session off the reconstruction list.
     fn unqueue_reconstruction(&self, dir: PathBuf);
@@ -251,6 +253,8 @@ pub trait Backend: Send + Sync {
     fn watch_quick_clean(&self) {}
     /// Home's "Import database" cards: look for the recorders, import one, close a finished card (controller/db_import.rs).
     fn db_import(&self, _ask: crate::parts::db_import::Ask) {}
+    /// The other VRChat tools whose databases are kept up to date: look for them, put a copy back (controller/other_tools.rs).
+    fn other_tools(&self, _ask: crate::parts::other_tools::Ask) {}
     /// Linking VRChat accounts: Yes, Not now, Don't ask again, Confirm, Unlink, Primary (controller/vrchat_link.rs).
     fn vrchat_link(&self, _ask: crate::parts::vrchat_link::Ask) {}
     /// VRChat's pictures moved to `destination` from `shown`, VRChat's folder as the surface showed it (controller/move_pictures.rs).
@@ -486,6 +490,10 @@ impl Backend for Remote {
         self.0.send(&ToService::Reconstruct { dir });
     }
 
+    fn reconstruct_when(&self, dir: PathBuf, when: crate::state::MakeWhen) {
+        self.0.send(&ToService::ReconstructWhen { dir, when });
+    }
+
     fn stop_reconstruction(&self) {
         self.0.send(&ToService::StopReconstruction);
     }
@@ -670,6 +678,9 @@ impl Backend for Remote {
     }
     fn db_import(&self, ask: crate::parts::db_import::Ask) {
         self.0.send(&ToService::DbImport { ask });
+    }
+    fn other_tools(&self, ask: crate::parts::other_tools::Ask) {
+        self.0.send(&ToService::OtherTools { ask });
     }
     fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
         self.0.send(&ToService::VrchatLink { ask });
@@ -873,6 +884,10 @@ impl Backend for Local {
         self.report(self.ctl.reconstruct(dir));
     }
 
+    fn reconstruct_when(&self, dir: PathBuf, when: crate::state::MakeWhen) {
+        self.report(self.ctl.reconstruct_when(dir, when));
+    }
+
     fn stop_reconstruction(&self) {
         self.ctl.stop_reconstruction();
     }
@@ -1019,6 +1034,9 @@ impl Backend for Local {
     }
     fn db_import(&self, ask: crate::parts::db_import::Ask) {
         self.ctl.db_import(ask);
+    }
+    fn other_tools(&self, ask: crate::parts::other_tools::Ask) {
+        self.ctl.other_tools(ask);
     }
     fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
         self.ctl.vrchat_link(ask);

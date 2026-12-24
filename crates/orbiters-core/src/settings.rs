@@ -45,6 +45,62 @@ pub struct QuickCleanChoice {
     pub age_days: u32,
 }
 
+/// One switch for each of the other VRChat tools ([`crate::other_tools`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OtherToolsSettings {
+    pub vrcx: bool,
+    pub vrcx0: bool,
+    pub vrcnext: bool,
+    /// When each was turned on (Unix milliseconds): one moment for every VRChat account.
+    pub vrcx_since: i64,
+    pub vrcx0_since: i64,
+    pub vrcnext_since: i64,
+}
+
+impl OtherToolsSettings {
+    pub fn of(&self, tool: crate::other_tools::Tool) -> bool {
+        use crate::other_tools::Tool;
+        match tool {
+            Tool::Vrcx => self.vrcx,
+            Tool::Vrcx0 => self.vrcx0,
+            Tool::Vrcnext => self.vrcnext,
+            Tool::N4n0 => false,
+        }
+    }
+
+    /// Turns `tool` on or off at `now` (Unix milliseconds); one that is on already stays on since when it was.
+    pub fn set(&mut self, tool: crate::other_tools::Tool, on: bool, now: i64) {
+        use crate::other_tools::Tool;
+        let (switch, since) = match tool {
+            Tool::Vrcx => (&mut self.vrcx, &mut self.vrcx_since),
+            Tool::Vrcx0 => (&mut self.vrcx0, &mut self.vrcx0_since),
+            Tool::Vrcnext => (&mut self.vrcnext, &mut self.vrcnext_since),
+            Tool::N4n0 => return,
+        };
+        if !on || !*switch || *since <= 0 {
+            *since = if on { now } else { 0 };
+        }
+        *switch = on;
+    }
+
+    /// Since when `tool` is on (0: it is off, or nobody said when).
+    pub fn since(&self, tool: crate::other_tools::Tool) -> i64 {
+        use crate::other_tools::Tool;
+        match tool {
+            _ if !self.of(tool) => 0,
+            Tool::Vrcx => self.vrcx_since,
+            Tool::Vrcx0 => self.vrcx0_since,
+            Tool::Vrcnext => self.vrcnext_since,
+            Tool::N4n0 => 0,
+        }
+    }
+
+    pub fn any(&self) -> bool {
+        crate::other_tools::TOOLS.iter().any(|t| self.of(*t))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -176,6 +232,10 @@ pub struct Settings {
     pub groups_graph_3d: bool,
     /// Where Settings' database backups go; `None`: Documents › Orbiters › Database backups (batch 1215).
     pub db_backup_dir: Option<PathBuf>,
+    /// The other VRChat tools whose databases N4N0 keeps up to date while they are closed (batch 1235). Off until turned on: they are
+    /// other programs' files.
+    #[serde(default)]
+    pub other_tools: OtherToolsSettings,
     /// The VR motion recorder (the desktop app's `flight.rs`, `<logs>/flight`): the headset's, controllers' and VRChat camera's
     /// movements for looking into a VR problem. Off unless turned on in Settings (owner's decision 2026-12-14), existing installs too.
     pub flight_recorder: bool,
@@ -216,6 +276,8 @@ pub struct DevicesSettings {
     /// Keep a local copy of all media, even when it has never been opened.
     #[serde(default)]
     pub keep_copies: bool,
+    /// Allow direct Unity catalogue and project transfers.
+    pub share_projects: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
@@ -224,7 +286,7 @@ pub struct DevicesSettings {
 
 impl Default for DevicesSettings {
     fn default() -> Self {
-        Self { sync: true, name: String::new(), keep_copies: false, hide_at_vrchat: false }
+        Self { sync: true, name: String::new(), keep_copies: false, share_projects: true, hide_at_vrchat: false }
     }
 }
 
@@ -832,14 +894,92 @@ impl Default for TrackingSettings {
     }
 }
 
-/// VR settings' own switches (batch 1233): both off until asked for.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// VR settings' own switches (batch 1233): off until asked for, but what mends a jump.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VrSpaceSettings {
-    /// The play space dragged and turned with the hands (the buttons are SteamVR's bindings).
+    /// The play space dragged and turned with the hands.
     pub drag: bool,
     /// The trackers kept lined up by one fixed to the headset.
     pub follow: bool,
+    /// A play space that jumps is put back.
+    pub mend: bool,
+    /// What drags it.
+    pub grab: SpacePress,
+    /// What turns it with one hand; both hands that drag turn it as well.
+    pub turn: Option<SpacePress>,
+}
+
+impl Default for VrSpaceSettings {
+    fn default() -> Self {
+        Self { drag: false, follow: false, mend: true, grab: SpacePress::default(), turn: None }
+    }
+}
+
+/// A controller's button, by where it is: what it is called there is another matter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceButton {
+    #[default]
+    Grip,
+    /// The stick (a wand's trackpad) pressed in.
+    Stick,
+    /// A, X.
+    Lower,
+    /// B, Y; a wand's menu button.
+    Upper,
+}
+
+impl SpaceButton {
+    pub const ALL: [Self; 4] = [Self::Grip, Self::Stick, Self::Lower, Self::Upper];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceHand {
+    #[default]
+    Either,
+    Left,
+    Right,
+}
+
+impl SpaceHand {
+    pub const ALL: [Self; 3] = [Self::Either, Self::Left, Self::Right];
+
+    /// `hand`: 0 left, 1 right.
+    pub fn has(self, hand: usize) -> bool {
+        match self {
+            Self::Either => true,
+            Self::Left => hand == 0,
+            Self::Right => hand == 1,
+        }
+    }
+}
+
+/// A button held to move the space: held at once, or pressed twice and held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpacePress {
+    pub button: SpaceButton,
+    pub twice: bool,
+    pub hand: SpaceHand,
+}
+
+impl Default for SpacePress {
+    fn default() -> Self {
+        Self { button: SpaceButton::Grip, twice: true, hand: SpaceHand::Either }
+    }
+}
+
+impl SpacePress {
+    pub const fn new(button: SpaceButton, twice: bool, hand: SpaceHand) -> Self {
+        Self { button, twice, hand }
+    }
+
+    /// One press would be both.
+    pub fn meets(&self, other: &Self) -> bool {
+        self.button == other.button && (0..2).any(|h| self.hand.has(h) && other.hand.has(h))
+    }
 }
 
 /// [`TrackingSettings`] as a file may hold them: in milliseconds, or as the index of Off, Low, Medium and High that
@@ -1356,6 +1496,7 @@ impl Default for Settings {
             photos_card_size: 1.0,
             groups_graph_3d: false,
             db_backup_dir: None,
+            other_tools: OtherToolsSettings::default(),
             picture_folders: Vec::new(),
             status_details_open: false,
             sounds: SoundSettings::default(),
@@ -1814,6 +1955,17 @@ mod tests {
             assert_eq!(restored.keep_pose(), on);
             assert_eq!(restored.carry_parameters, ["Tail", "Go/Horizon"]);
         }
+    }
+
+    #[test]
+    fn project_sharing_defaults_on_and_an_explicit_off_survives_reload() {
+        let mut settings: DevicesSettings = serde_json::from_str(r#"{"keep_copies":true}"#).unwrap();
+        assert!(settings.share_projects);
+        settings.share_projects = false;
+        let saved = serde_json::to_string(&settings).unwrap();
+        let reloaded: DevicesSettings = serde_json::from_str(&saved).unwrap();
+        assert!(!reloaded.share_projects);
+        assert!(reloaded.sync && reloaded.keep_copies);
     }
 
     /// The owner, 2026-12-03: every installed version reaches the new builds with its settings. `tests/old-settings/<version>.json`

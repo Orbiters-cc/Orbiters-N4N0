@@ -43,6 +43,48 @@ pub struct Sighting {
     pub mirror: bool,
     pub room: Option<[f32; 3]>,
     pub hands: [Option<(Matrix34, bool)>; 2],
+    /// How far it can be off for what moved while it was drawn: in the left hand's space, the right's, and the room's.
+    pub doubts: [Doubt; 3],
+}
+
+/// How far a sighting can be off for what moved while it was drawn: meters and degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Doubt {
+    pub m: f32,
+    pub deg: f32,
+}
+
+/// The eye and the hands at one moment.
+#[derive(Clone, Copy, Debug)]
+struct Then {
+    eye: Matrix34,
+    hands: [Option<Matrix34>; 2],
+}
+
+/// How far the screen seen at `world`, had it been drawn at `then`, would be elsewhere had it been drawn at one of `others` (the earliest and the latest it
+/// can have been): in each hand's space, and in the room's. Farther away, the eye reads its depth and its turn less well.
+fn doubts(world: &Matrix34, then: &Then, others: &[Then; 2]) -> [Doubt; 3] {
+    use crate::space::{compose, inverse, length, position};
+    let before_eye = compose(&inverse(&then.eye), world);
+    let past = (length(position(&before_eye)) - 0.7).max(0.0);
+    let mut out = [Doubt { m: past * 0.004, deg: past * 0.6 }; 3];
+    for other in others {
+        let there = compose(&other.eye, &before_eye);
+        for (k, d) in out.iter_mut().enumerate() {
+            let (a, b) = match k {
+                2 => (*world, there),
+                h => match (then.hands[h], other.hands[h]) {
+                    (Some(a), Some(b)) => (compose(&inverse(&a), world), compose(&inverse(&b), &there)),
+                    // Not tracked all along: it says nothing in this hand.
+                    _ => { d.m = d.m.max(1.0); continue; }
+                },
+            };
+            let (m, deg) = apart(&a, &b);
+            d.m = d.m.max(m);
+            d.deg = d.deg.max(deg);
+        }
+    }
+    out
 }
 
 /// How far a sighting may stray from a rigid rectangle and still place the video (tangent units: about 0.6° at the eye).
@@ -723,6 +765,9 @@ mod reader {
                     let mut misses = 0u32;
                     let mut counts = [0u32; 4]; // polls, fresh window frames, window solves, mirror solves
                     let mut calibrated = None::<([f32; 2], Mirror)>;
+                    // What the scene says the window shows: the tag alone says it only while no video of ours lies on it.
+                    let mut scene = super::super::window_crop::WindowCrop::new(raw);
+                    let mut searching = false;
                     let mut trying_since = None::<Instant>;
                     let mut last_log = None::<Instant>;
                     let mut last_eye = None::<Instant>;
@@ -732,8 +777,8 @@ mod reader {
                         let began = Instant::now();
                         let (aims, hands, epoch, viewer) = a.locked().clone();
                         if generation != epoch {
+                            // (What the window shows of the eye does not change with the world or the avatar: it stays known.)
                             generation = epoch;
-                            calibrated = None;
                             calibration = Calibration::default();
                             pairing = Pairing::default();
                             misses = 0;
@@ -763,6 +808,8 @@ mod reader {
                             let mut source_name = "window";
                             let mut captured = began;
                             let mut read_poses = |at: Instant, mid_s: f32| {
+                                let then = |poses: &[Pose; MAX_DEVICES]| Then { eye: screen_pose::then(&poses[0].device_to_absolute, &eye_to_head),
+                                    hands: hands.map(|d| d.map(|d| d as usize).filter(|&d| d < MAX_DEVICES && poses[d].pose_is_valid).map(|d| poses[d].device_to_absolute)) };
                                 let read = |out: &mut [Pose; MAX_DEVICES], ago: f32| head.poses_at(-(ago + at.elapsed().as_secs_f32()), out);
                                 if read(&mut early, DRAWN_EARLIEST_S) && read(&mut mid, mid_s) && read(&mut late, DRAWN_LATEST_S) && mid[0].pose_is_valid {
                                     Some((screen_pose::then(&mid[0].device_to_absolute, &eye_to_head),
@@ -770,27 +817,42 @@ mod reader {
                                         hands.map(|d| {
                                             let d = d? as usize;
                                             (d < MAX_DEVICES && mid[d].pose_is_valid).then(|| (mid[d].device_to_absolute, stable(&early[d], &mid[d], &late[d], HAND_STILL_DEG, HAND_STILL_M)))
-                                        })))
+                                        }),
+                                        (then(&mid), [then(&early), then(&late)])))
                                 } else { None }
                             };
                             let mut poses = None;
                             let mut paired_image = None;
                             if window.frames.as_ref().is_none_or(|f| !f.alive()) {
                                 calibrated = None;
+                                scene.gone();
                                 calibration = Calibration::default();
                                 pairing = Pairing::default();
                             }
+                            // Its place asked again, or not known yet: what the window shows is looked at again too.
+                            let lost = aims.iter().all(|a| a.prior.is_none());
+                            if lost && !searching {
+                                scene.again();
+                            }
+                            searching = lost;
                             counts[0] += 1;
                             if let Some((luma, whole, at, bgra, stride)) = window.read(&reader, began) {
                                 counts[1] += 1;
                                 let initial = Mirror::window(raw, whole[0] / whole[1], share, moved);
+                                scene.window(whole);
+                                if scene.turn() {
+                                    crate::vr_log::line(&format!("hand player: what the window shows of the eye, from the scene: {:?}", scene.known())); // i18n: not shown (diagnostics)
+                                }
                                 poses = read_poses(at, 0.045);
-                                if let Some((eye, steady, ..)) = poses {
+                                if let Some((eye, steady, _, (_, [early, late]))) = poses {
                                     captured = at - Duration::from_millis(45);
                                     if calibrated.as_ref().is_some_and(|(size, _)| *size != whole) {
                                         calibrated = None;
                                         calibration = Calibration::default();
                                         pairing = Pairing::default();
+                                    }
+                                    if let Some(crop) = scene.known() {
+                                        calibrated = Some((whole, crop));
                                     }
                                     let has_prior = aims.iter().any(|a| a.prior.is_some());
                                     let eye_due = !viewer || last_eye.is_none_or(|t| began.duration_since(t) >= Duration::from_millis(if has_prior { 400 } else { 200 }));
@@ -816,6 +878,14 @@ mod reader {
                                                 stages[5] += u32::from(calibrated.is_some());
                                             }
                                             paired_image = Some((picture, image, tags));
+                                        }
+                                    }
+                                    let turned = apart(&early.eye, &late.eye).1;
+                                    if steady && scene.due(began, turned) {
+                                        let eye_now = paired_image.as_ref().map(|(p, ..): &(orbiters_openvr::mirror::EyePicture, Luma, Vec<quad5::Found>)| (p.rgba.clone(), [p.width as usize, p.height as usize]))
+                                            .or_else(|| reader.read_part(source, Eye::Left, None).ok().map(|p| { let size = [p.width as usize, p.height as usize]; (p.rgba, size) }));
+                                        if let Some((rgba, size)) = eye_now {
+                                            scene.measure(began, at, turned, luma.pixels.clone(), [luma.width, luma.height], rgba, size, &initial);
                                         }
                                     }
                                     // Even a zero residual cannot validate an assumed crop origin.
@@ -900,7 +970,7 @@ mod reader {
                                 counts = [0; 4];
                                 stages = [0; 6];
                             }
-                            if let Some((_, steady, hands)) = poses {
+                            if let Some((_, steady, hands, (mid, others))) = poses {
                                 let request = a.locked();
                                 if request.2 != epoch { continue; }
                                 if !surround.is_empty() {
@@ -915,7 +985,7 @@ mod reader {
                                 drop(request);
                                 for ((key, world, _, width, confirmed), room) in found.into_iter().zip(rooms) {
                                     seen.retain(|(k, _)| *k != key);
-                                    seen.push((key, Sighting { width, world, at: captured, steady, confirmed, mirror: source_name == "mirror", hands, room }));
+                                    seen.push((key, Sighting { width, world, at: captured, steady, confirmed, mirror: source_name == "mirror", hands, room, doubts: doubts(&world, &mid, &others) }));
                                 }
                             }
                         }
@@ -1296,6 +1366,28 @@ mod recovery_tests {
         assert_eq!(light.adapt(last.at, Some(last.rgb), false), Some([1.; 3]));
     }
 
+    /// What was still says it exactly; a hand that moved, and a head that turned, by as much as they did.
+    #[test]
+    fn a_sighting_is_doubted_by_what_moved() {
+        let turned = |yaw: f32, at: [f32; 3]| {
+            let (s, c) = yaw.sin_cos();
+            M { m: [[c, 0.0, s, at[0]], [0.0, 1.0, 0.0, at[1]], [-s, 0.0, c, at[2]]] }
+        };
+        let at = |x: f32, deg: f32| { let mut m = turned(deg.to_radians(), [x, 1.4, 0.0]); m.m[2][3] = 0.0; m };
+        let then = |eye: M, x: f32| Then { eye, hands: [Some(at(x, 0.0)), None] };
+        let world = turned(0.0, [0.1, 1.3, -0.6]);
+        let still = then(at(0.0, 0.0), 0.2);
+        let d = doubts(&world, &still, &[still, still]);
+        assert!(d[0].m < 1e-5 && d[2].m < 1e-5 && d[0].deg < 0.1, "{d:?}");
+        assert!(d[1].m >= 1.0, "a hand not tracked says nothing");
+        let d = doubts(&world, &still, &[then(at(0.0, 0.0), 0.17), then(at(0.0, 0.0), 0.21)]);
+        assert!((d[0].m - 0.03).abs() < 1e-4 && d[2].m < 1e-5, "{d:?}");
+        let d = doubts(&world, &still, &[then(at(0.0, 2.0), 0.2), still]);
+        assert!((d[2].m - 0.021).abs() < 0.002 && (d[2].deg - 2.0).abs() < 0.05, "{d:?}");
+        let far = doubts(&turned(0.0, [0.0, 1.4, -3.0]), &still, &[still, still]);
+        assert!(far[2].m > 0.005 && far[2].deg > 1.0, "{far:?}");
+    }
+
     #[test]
     fn room_sample() {
         let start = Instant::now();
@@ -1308,6 +1400,7 @@ mod recovery_tests {
             mirror: false,
             room: Some([0.; 3]),
             hands: [None; 2],
+            doubts: Default::default(),
         };
         assert_eq!(sight.fresh_room(start, 0.9), None);
         for hz in [72, 90, 120] {

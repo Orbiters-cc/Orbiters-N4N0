@@ -56,6 +56,8 @@ pub struct Status {
     /// Pictures of the other devices (experimental, stream P): `None` while it does not run.
     #[serde(default)]
     pub pictures: Option<PicturesView>,
+    #[serde(default)]
+    pub projects: Option<orbiters_project_sync::Snapshot>,
     /// Devices asking to use this one's VRChat sign-in, waiting for the person (sync 1130 S).
     #[serde(default)]
     pub vrchat_asks: Vec<VrchatAsk>,
@@ -329,6 +331,7 @@ pub enum Action {
     Retry,
     /// The other devices' pictures (stream P): never changes the account, never refused for an older view.
     Pictures(PictureAction),
+    Projects(orbiters_project_sync::Command),
     /// The person's answer to the question shown (sync 1130 S): its id (one device's one request, for one VRChat account), and
     /// the answer. A press made on an older question answers nothing.
     /// It names the question's id AND the code and account the question showed: a press made on anything else answers nothing.

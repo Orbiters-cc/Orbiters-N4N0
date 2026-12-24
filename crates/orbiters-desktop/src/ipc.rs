@@ -442,6 +442,11 @@ pub enum ToService {
         dir: PathBuf,
     },
     StopReconstruction,
+    /// Makes a session's 3D now, or once the person leaves VR.
+    ReconstructWhen {
+        dir: PathBuf,
+        when: crate::state::MakeWhen,
+    },
     /// Takes a session off the reconstruction waiting list.
     Unqueue {
         dir: PathBuf,
@@ -570,6 +575,10 @@ pub enum ToService {
     /// Home's "Import database" cards (batch 1214).
     DbImport {
         ask: crate::parts::db_import::Ask,
+    },
+    /// Settings' card of the other VRChat tools (batch 1235).
+    OtherTools {
+        ask: crate::parts::other_tools::Ask,
     },
     /// A press about linking VRChat accounts (b1203: Home, its popup, Settings).
     VrchatLink {
@@ -1844,6 +1853,7 @@ pub(crate) mod tests {
         s.vrchat_wrists_ns = [7, 0];
         s.vrchat_camera_pose = Some([-8.5, 0.9, 6.9, 60.0, 68.0, 0.0]);
         s.vrchat_camera_pose_ns = 9;
+        s.vrchat_camera_flying = true;
         s.vrchat_camera_smooth = Some(true);
         s.vrchat_camera_level = Some(false);
         s.vrchat_world_moved_ns = 11;
@@ -1944,6 +1954,9 @@ pub(crate) mod tests {
             looked: true,
             cards: vec![crate::parts::db_import::Card { tool: crate::parts::db_import::Tool::Vrcx, state: crate::parts::db_import::CardState::Importing { done: 1, total: 2 } }],
         };
+        s.other_tools = crate::parts::other_tools::Status {
+            rows: vec![crate::parts::other_tools::Row { tool: crate::parts::other_tools::Tool::Vrcnext, standing: crate::parts::other_tools::Standing::Open, last: Some((5, 6)), first: Some(7), newest: None, copies: 8, restored: None }],
+        };
         s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_plan: 2, rows: vec![crate::parts::quick_clean::Row { id: "recordings".into(), bytes: 9, ..Default::default() }], ..Default::default() };
         s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };
         s.vrchat_link = crate::parts::vrchat_link::Status { read: true, open: true, max: 5, ..Default::default() };
@@ -1969,6 +1982,7 @@ pub(crate) mod tests {
             view_restored_until_s: 15,
         };
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
+        s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s
     }
 

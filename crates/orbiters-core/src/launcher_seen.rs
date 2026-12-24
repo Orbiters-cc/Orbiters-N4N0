@@ -203,6 +203,61 @@ pub fn runs(exe: &str) -> Option<bool> {
     }
 }
 
+/// The programs running for anyone on this computer, each with its number; only names are read.
+#[cfg(windows)]
+pub(crate) fn programs() -> Option<Vec<(u32, String)>> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    // SAFETY: a snapshot closed below, read with an entry of the size it says.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        let mut names = Vec::new();
+        while more {
+            let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+            names.push((entry.th32ProcessID, String::from_utf16_lossy(&entry.szExeFile[..length])));
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(snapshot);
+        // A list without anything is a list that could not be read.
+        (!names.is_empty()).then_some(names)
+    }
+}
+
+/// The command line of the program `pid` (none: Windows does not give it).
+#[cfg(windows)]
+pub(crate) fn command_line(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(process: HANDLE, class: u32, into: *mut core::ffi::c_void, length: u32, needed: *mut u32) -> i32;
+    }
+    const COMMAND_LINE: u32 = 60;
+    // A UNICODE_STRING (length in bytes, room, pointer) and its text after it, in one buffer of ours.
+    let mut buffer = vec![0u64; 16_384];
+    let bytes = std::mem::size_of_val(&buffer[..]);
+    // SAFETY: the handle is closed here; the buffer is aligned and its length is given.
+    let status = unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut needed = 0;
+        let status = NtQueryInformationProcess(process, COMMAND_LINE, buffer.as_mut_ptr().cast(), bytes as u32, &mut needed);
+        let _ = CloseHandle(process);
+        status
+    };
+    if status < 0 {
+        return None;
+    }
+    let length = (buffer[0] & 0xFFFF) as usize;
+    let from = usize::try_from(buffer[1]).ok()?.checked_sub(buffer.as_ptr() as usize)?;
+    if from % 2 != 0 || length % 2 != 0 || from.checked_add(length)? > bytes {
+        return None;
+    }
+    // SAFETY: inside the buffer and aligned, as just checked.
+    let text = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>().add(from).cast::<u16>(), length / 2) };
+    Some(String::from_utf16_lossy(text))
+}
+
 /// A query of an app's table, `None` when the table or a column is not there (an older version of that app: nothing to
 /// read, not "busy"); `Err` when the database could not be read now.
 fn prepared<'a>(db: &'a rusqlite::Connection, sql: &str) -> Result<Option<rusqlite::Statement<'a>>, ()> {

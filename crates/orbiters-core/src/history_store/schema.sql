@@ -81,3 +81,17 @@ CREATE TABLE IF NOT EXISTS automation_log (
     request TEXT PRIMARY KEY, at INTEGER NOT NULL, rule INTEGER NOT NULL, entry TEXT NOT NULL
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS automation_log_at ON automation_log (at);
+-- Store version 8 (b1235/databases): what VRChat itself told N4N0 of the friends while the account was signed in here (friend_journal):
+-- `at` in Unix milliseconds, `kind` is friend_journal::Kind. Never a row read from another tool's database, which `sessions` and `places` may
+-- hold as N4N0's own (their list can come from one). `seq` is this computer's order of arrival, also for what device sync brings later: what
+-- other_tools has dealt with is one number. Kept 30 days.
+CREATE TABLE IF NOT EXISTS friend_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, user_idx INTEGER NOT NULL, at INTEGER NOT NULL, kind INTEGER NOT NULL,
+    seconds INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL DEFAULT '', a TEXT NOT NULL DEFAULT '', b TEXT NOT NULL DEFAULT '',
+    was_a TEXT NOT NULL DEFAULT '', was_b TEXT NOT NULL DEFAULT '', more TEXT NOT NULL DEFAULT '',
+    UNIQUE (user_idx, at, kind)
+);
+-- The visits other_tools has dealt with, for each tool (`what` is the visit's start and world): one the person deletes there does not come back.
+CREATE TABLE IF NOT EXISTS other_tools_done (
+    tool INTEGER NOT NULL, what TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tool, what)
+) WITHOUT ROWID;

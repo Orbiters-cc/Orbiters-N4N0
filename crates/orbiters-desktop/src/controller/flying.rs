@@ -64,6 +64,17 @@ impl Controller {
         said.or_else(|| self.osc_values.locked().latest.get(FLYING).and_then(|(v, _)| v.first().map(OscValue::truthy)))
     }
 
+    /// Whether the pose VRChat sends is its lens flying apart from its panel: a flight of ours, or Flying as VRChat last said it. Asked at every
+    /// pose VRChat sends: nothing is read from its tree, and a flight just beginning (it holds its state while it asks VRChat) is one.
+    pub(super) fn lens_away(&self) -> bool {
+        let ours = match self.flight.try_lock() {
+            Ok(flight) => flight.is_some_and(|f| !f.owed),
+            Err(std::sync::TryLockError::Poisoned(flight)) => flight.get_ref().is_some_and(|f| !f.owed),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        };
+        ours || self.osc_values.locked().latest.get(FLYING).and_then(|(v, _)| v.first().map(OscValue::truthy)) == Some(true)
+    }
+
     /// `owner`'s flight sends no further pose. Nothing when another flight has the camera by now: that one's end does it. A
     /// recording that is not a flight does not matter: the lens stays where it is.
     fn flight_over(&self, owner: u64) {

@@ -203,7 +203,7 @@ impl Harness {
         // The other VRChat tools here, each with a copy of its database.
         {
             use crate::parts::other_tools::{Row, Standing, Status, Tool};
-            snap.other_tools = Status { rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
+            snap.other_tools = Status { called: String::new(), rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcx0Nanashi, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
         }
         Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None, notice: None }
     }
@@ -260,7 +260,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
+const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.

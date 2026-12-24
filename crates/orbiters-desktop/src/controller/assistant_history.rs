@@ -32,7 +32,7 @@ fn sources(h: &History, read: &[Source]) -> (Value, Vec<&'static str>) {
     let missing = [Source::Vrcx, Source::VrcNext]
         .into_iter()
         .filter(|s| match s {
-            Source::Vrcx => !read.contains(&Source::Vrcx) && !read.contains(&Source::Vrcx0),
+            Source::Vrcx => !read.iter().any(|r| matches!(r, Source::Vrcx | Source::Vrcx0 | Source::Other(orbiters_core::history_store::Source::Vrcx0Nanashi))),
             other => !read.contains(other),
         })
         .map(Source::key)

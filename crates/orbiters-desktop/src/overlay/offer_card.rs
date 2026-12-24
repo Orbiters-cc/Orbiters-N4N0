@@ -332,10 +332,11 @@ fn short(words: &str) -> &str {
 
 /// What sharing it publicly would earn, for the line on its button.
 fn earns(offer: &Offer) -> Option<String> {
-    if offer.would_earn.is_some_and(|points| points <= 0.0) {
-        return Some(short(NOTHING_LEFT).into());
+    match offer.would_earn? {
+        points if points <= 0.0 => Some(short(NOTHING_LEFT).into()),
+        points if points != 1.0 => Some(orbiters_i18n::fill(short(mark("+{points} Explorer points")), &[("points", &orbiters_ui::format::points(points))])),
+        _ => crate::overlay::orbit::panels::share_sheet::would_earn_words(offer),
     }
-    crate::overlay::orbit::panels::share_sheet::would_earn_words(offer)
 }
 
 /// Words at the largest of `sizes` that fits `room`, else the smallest cut.

@@ -9,6 +9,7 @@
 //! n4n0-devices-peer keystore --dir D [--store auto|file|memory|keychain|secret-service|dpapi] [--keychain F --keychain-password-file P]
 //! n4n0-devices-peer run --dir D --server http://127.0.0.1:PORT --token-file T --env development --member N --name NAME
 //!                       [--store ...] [--link] [--bind network|loopback|loopback4] [--inbound unknown|allowed|blocked] [--pictures FOLDER]
+//!                       [--rate BYTES]   (what it sends a second at most: a slow computer, for a transfer to cut)
 //! n4n0-devices-peer ctl --dir D [--wait SECONDS] <command words>
 //! ```
 //!
@@ -813,6 +814,9 @@ impl Peer {
             _ => Inbound::Unknown,
         };
         config.inbound = Arc::new(move |_| inbound);
+        if let Some(rate) = self.opts.get("rate") {
+            config.limits.upload_bytes_per_sec = Some(rate.parse()?);
+        }
         if self.opts.get("lan").map(String::as_str) == Some("off") {
             config.lan_discovery = false;
         }

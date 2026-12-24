@@ -311,9 +311,11 @@ removing the project or closing N4N0 ends it with nothing asked. Each turn is no
 so a Unity started before it is known later as well, by its start time.
 
 Toolkit 0.5.32 and later turns the switch in its own question ("Switch and add"). With that version installed and Unity open on
-the project, the request goes straight to it on either system: nothing is closed, nothing turned from outside. An open Unity does
-not say which Toolkit it has loaded; one that has an older one than is installed refuses in the old words, is remembered (by its
-process) and gets the close-and-open way. A result with `"reason": "other-server"` is shown on its request with **Ask again**;
+the project, the request goes straight to it on either system: nothing is closed, nothing turned from outside. The
+Toolkits from 0.5.33 on write the version an editor has loaded at each load (`UserSettings/Orbiters/toolkit.json`); when that file is
+the open Unity's own (its process, not one before it with the same number) it decides, not the version installed. Without it,
+one that has an older Toolkit than is installed refuses in the old words, is remembered (by its process) and gets the
+close-and-open way. A result with `"reason": "other-server"` is shown on its request with **Ask again**;
 nothing is sent again by itself. In tests, harnesses and sandboxes the switch is a file of the run's own folders.
 
 ## Package updates

@@ -1,0 +1,18 @@
+{
+  "Take a picture of the code": "コードを撮影してください",
+  "With VRChat's camera, as any picture. One with a web code goes to the Recycle Bin after.": "VRChatのカメラでいつもどおり撮影します。ウェブのコードが写った写真は、その後ごみ箱に入ります。",
+  "Reading your picture…": "写真を読み取っています…",
+  "Its code is offered here before anything opens.": "何かが開く前に、読み取ったコードをここに表示します。",
+  "No QR code in that picture": "その写真にQRコードはありません",
+  "It stays in your folder. Take another, closer to the code.": "写真はフォルダーに残ります。コードに近づいてもう一度撮影してください。",
+  "That picture stays in your folder. The next one is read too.": "その写真はフォルダーに残ります。次の写真も読み取ります。",
+  "Takes a picture with VRChat's camera and reads the code in it. A picture with a web code goes to the Recycle Bin, unless you keep it.": "VRChatのカメラで撮影し、写っているコードを読み取ります。ウェブのコードが写った写真は、残すことを選ばない限りごみ箱に入ります。",
+  "QR code in your picture": "写真の中のQRコード",
+  "Keep the picture": "写真を残す",
+  "It stays where VRChat saved it.": "VRChatが保存した場所に残ります。",
+  "This picture goes to the Recycle Bin in a moment.": "この写真はまもなくごみ箱に入ります。",
+  "The picture stays in your folder.": "写真はフォルダーに残ります。",
+  "The picture is in the Recycle Bin.": "写真はごみ箱にあります。",
+  "The picture could not go to the Recycle Bin: it stays in your folder.": "写真をごみ箱に移動できませんでした。フォルダーに残ります。",
+  "Orbiters could not read VRChat's log, which says which pictures are new.": "新しい写真を判別するためのVRChatのログを読み取れませんでした。"
+}

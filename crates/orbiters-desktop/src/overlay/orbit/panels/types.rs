@@ -113,6 +113,8 @@ pub enum Action {
     CameraLinkOpen(usize),
     /// The links' list put away.
     CameraLinksClose,
+    /// "Keep the picture" a QR code was read in, rather than to the Recycle Bin.
+    CameraPictureKeep,
     /// Quick normal video recording (.mp4) from VRChat's camera (or desktop window): starts or stops.
     CameraVideo,
     /// "Record 1st person video" beside VRChat's camera (batch 1233): starts one, or stops it.
@@ -1131,6 +1133,9 @@ pub struct CameraNow {
     pub qr: CameraQr,
     /// Its Links button's read (batch 1215).
     pub links: CameraLinks,
+    /// The QR code button reads the person's pictures, not the camera's stream (batch 1237); the picture the links shown come from.
+    pub qr_by_pictures: bool,
+    pub picture: Option<crate::controller::camera_tools::ScannedPicture>,
     /// The page a code opened, over the camera.
     pub web: Option<WebPage>,
     /// The tiles are on the camera's right: what they say lines up on that side.
@@ -1248,6 +1253,8 @@ pub enum CameraQr {
     Unclear,
     /// Looking: a code was read that holds no web link.
     NotALink,
+    /// Looking in the pictures the person takes.
+    Pictures(crate::controller::camera_tools::ByPicture),
 }
 
 /// What the camera's Links button is doing (batch 1215).

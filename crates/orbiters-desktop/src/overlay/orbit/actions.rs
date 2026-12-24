@@ -1305,6 +1305,12 @@ impl Panels {
                 self.backend.camera_links(false);
                 self.camera_dirty();
             }
+            Action::CameraPictureKeep => {
+                if let Some(picture) = self.facts.camera.picture {
+                    self.backend.camera_picture_keep(picture.id);
+                }
+                self.camera_dirty();
+            }
             // A link picked: the service opens it as a QR code's link (`Qr::Found`, which [`Panels::follow`] opens over the camera or in the browser).
             Action::CameraLinkOpen(i) => {
                 if let Some(link) = panels::links_picker::links(&self.facts).get(i) {

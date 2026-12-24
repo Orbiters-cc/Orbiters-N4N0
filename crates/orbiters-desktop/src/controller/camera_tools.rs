@@ -1,8 +1,11 @@
 //! Camera-scoped consumers. No browser or shared QR page actions run here.
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+use super::picture_scan::{Scan, Stays, Taken, KEEP_FOR, POLL, SCAN_FOR, WRITTEN_WITHIN};
 use super::{Controller, Shared};
+use orbiters_i18n::mark;
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 #[cfg(not(test))]
 use std::sync::atomic::AtomicBool;
 
@@ -28,6 +31,46 @@ pub enum Qr {
     Seen(orbiters_n4n0::QrGlimpse),
     /// Still looking: a code was read but holds no web link (Wi-Fi, text, an app's link): said, not opened.
     NotALink,
+    /// Looking in the pictures the person takes instead ([`by_pictures`]).
+    Pictures(ByPicture),
+}
+
+/// How the look for a code in the person's pictures goes (batch 1237, [`super::picture_scan`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ByPicture {
+    /// The next picture taken is read.
+    #[default]
+    Take,
+    Reading,
+    /// The last one has no code: it stays; the next is read.
+    NoCode,
+    /// The last one's code holds no web link: it stays too.
+    NotALink,
+}
+
+/// The picture a code was read in, and where it goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScannedPicture {
+    pub id: u64,
+    pub fate: Fate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fate {
+    /// To the Recycle Bin in a moment, unless kept ([`super::picture_scan::KEEP_FOR`]).
+    Going,
+    /// On its way: too late to keep it from here.
+    Moving,
+    Kept,
+    InTheBin,
+    /// It could not go, or was no longer the picture that was read.
+    Stays,
+}
+
+/// Whether the QR code button reads the pictures the person takes with VRChat's camera (the owner: an avatar without N4N0), not its stream: not while
+/// something records, which has the stream on already.
+pub fn by_pictures(snap: &crate::state::Snapshot) -> bool {
+    cfg!(windows) && snap.worn_kit == Some(false) && snap.capture.state == crate::state::CaptureState::Idle && snap.video_rec.state == crate::state::VideoRecState::Idle
 }
 /// The camera's Links button (batch 1215): one read of what the camera sees, on a press; the links in it, for the person to pick
 /// one. Nothing opens without that pick, and what opens goes the QR code's way ([`Controller::camera_link_open`]).
@@ -70,10 +113,13 @@ pub struct Status {
     pub links: Links,
     #[serde(default)]
     pub links_generation: u64,
+    /// The picture the links shown were read in, when they come from one ([`Qr::Pictures`]).
+    #[serde(default)]
+    pub picture: Option<ScannedPicture>,
 }
 impl Default for Status {
     fn default() -> Self {
-        Self { qr: Qr::Off, demo: Demo::Idle, demo_avatar: DEMO_AVATAR.map(str::to_owned), qr_generation: 0, links: Links::Off, links_generation: 0 }
+        Self { qr: Qr::Off, demo: Demo::Idle, demo_avatar: DEMO_AVATAR.map(str::to_owned), qr_generation: 0, links: Links::Off, links_generation: 0, picture: None }
     }
 }
 
@@ -144,6 +190,10 @@ impl Controller {
         if self.view().camera_open_said != Some(true) || !values.iter().any(|(p,v)|p==super::CAMERA_MODE && matches!(v,orbiters_core::osc::OscValue::Int(m) if *m != 0)) {
             self.release_camera_stream(1); self.update(|s|s.camera_tools.qr=Qr::NoStream); return;
         }
+        if by_pictures(&self.view()) {
+            self.release_camera_stream(1);
+            return self.scan_pictures();
+        }
         if !self.acquire_camera_stream(1, &values) { self.update(|s|s.camera_tools.qr=Qr::NoStream); return; }
         let generation = self.view().camera_tools.qr_generation;
         let weak = std::sync::Arc::downgrade(self);
@@ -169,6 +219,140 @@ impl Controller {
         }
     }
 
+    /// The look for a code in the person's pictures: one is taken now, as they pressed, and every new one VRChat takes is read, until one has a
+    /// link, they stop, VRChat's camera closes, or [`SCAN_FOR`].
+    fn scan_pictures(self: &Shared) {
+        let generation = self.view().camera_tools.qr_generation;
+        let set = move |ctl: &Shared, to: Qr| {
+            let mut set = false;
+            ctl.update(|s| {
+                if s.camera_tools.qr_generation == generation && matches!(s.camera_tools.qr, Qr::Looking | Qr::Pictures(_)) {
+                    s.camera_tools.qr = to.clone();
+                    set = true;
+                }
+            });
+            set
+        };
+        set(self, Qr::Pictures(ByPicture::Take));
+        #[cfg(not(test))]
+        let folders = orbiters_core::visited::screenshot_dirs_with(&[]);
+        #[cfg(test)]
+        let folders: Vec<_> = self.test_pictures.lock().unwrap().iter().map(|(pictures, _)| pictures.clone()).collect();
+        let log = self.view().vrchat.world.log_file.clone();
+        let weak = std::sync::Arc::downgrade(self);
+        let run = move || {
+            let mut scan = match log.and_then(|log| Scan::begin(&folders, &orbiters_core::now_local_for_names()[..7], &log)) {
+                Some(scan) => scan,
+                None => {
+                    if let Some(ctl) = weak.upgrade() {
+                        set(&ctl, Qr::Error(mark("Orbiters could not read VRChat's log, which says which pictures are new.").into()));
+                    }
+                    return;
+                }
+            };
+            // What was there is known: the picture of this press is new.
+            if let Some(ctl) = weak.upgrade() {
+                let _ = ctl.with_osc(|o| o.send("/usercamera/Capture", vec![rosc::OscType::Bool(true)]));
+            }
+            let began = Instant::now();
+            // Named by VRChat's log and not whole on the disk yet.
+            let mut waiting: Vec<(std::path::PathBuf, Instant)> = Vec::new();
+            loop {
+                std::thread::sleep(POLL);
+                let Some(ctl) = weak.upgrade() else { return };
+                let view = ctl.view();
+                if view.camera_tools.qr_generation != generation || !matches!(view.camera_tools.qr, Qr::Pictures(_)) {
+                    return;
+                }
+                if began.elapsed() >= SCAN_FOR {
+                    set(&ctl, Qr::Off);
+                    return;
+                }
+                waiting.extend(scan.named().into_iter().map(|path| (path, Instant::now())));
+                let mut later = Vec::new();
+                for (path, since) in std::mem::take(&mut waiting) {
+                    let taken = match scan.is_new(&path) {
+                        Ok(()) => {
+                            set(&ctl, Qr::Pictures(ByPicture::Reading));
+                            scan.read(&path)
+                        }
+                        Err(Stays::Gone) => None,
+                        Err(_) => continue,
+                    };
+                    match taken {
+                        None if since.elapsed() < WRITTEN_WITHIN => later.push((path, since)),
+                        None => {
+                            set(&ctl, Qr::Pictures(ByPicture::Take));
+                        }
+                        Some(taken) if taken.links.is_empty() => {
+                            set(&ctl, Qr::Pictures(if taken.code { ByPicture::NotALink } else { ByPicture::NoCode }));
+                        }
+                        Some(taken) => {
+                            // Stopped while it was read: nothing is offered, and the picture stays.
+                            if set(&ctl, Qr::Off) {
+                                ctl.offer_picture(&taken, generation);
+                                drop(ctl);
+                                Self::picture_goes(&weak, generation, &taken, &scan);
+                            }
+                            return;
+                        }
+                    }
+                }
+                waiting = later;
+            }
+        };
+        std::thread::Builder::new().name("camera-pictures".into()).spawn(run).or_log("a thread could not be started");
+    }
+
+    /// The links of a picture's codes are offered as the Links button's are; which opens is the person's to pick.
+    fn offer_picture(&self, taken: &Taken, id: u64) {
+        let links: Vec<_> = taken.links.iter().map(|url| {
+            let link = orbiters_n4n0_core::links::ReadLink { url: url.clone(), read: String::new() };
+            orbiters_n4n0_core::links::ReadLink { read: link.host().to_string(), url: link.url }
+        }).collect();
+        orbiters_core::log_info!("camera pictures: {n} codes read ({hosts})", n = links.len(), hosts = links.iter().map(|l| l.host()).collect::<Vec<_>>().join(", ")); // i18n: not shown (a log's line)
+        self.update(|s| {
+            s.camera_tools.links_generation += 1;
+            s.camera_tools.links = Links::Found(links);
+            s.camera_tools.picture = Some(ScannedPicture { id, fate: Fate::Going });
+        });
+    }
+
+    /// [`KEEP_FOR`] later that picture goes to the Recycle Bin, unless it was kept; whatever became of the note meanwhile.
+    fn picture_goes(weak: &std::sync::Weak<Controller>, id: u64, taken: &Taken, scan: &Scan) {
+        let until = Instant::now() + if cfg!(test) { Duration::from_millis(600) } else { KEEP_FOR };
+        while Instant::now() < until {
+            std::thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
+        }
+        // Orbiters ends meanwhile: it stays.
+        let Some(ctl) = weak.upgrade() else { return };
+        let mut goes = false;
+        ctl.update(|s| if let Some(p) = s.camera_tools.picture.as_mut().filter(|p| p.id == id && p.fate == Fate::Going) {
+            p.fate = Fate::Moving;
+            goes = true;
+        });
+        if !goes {
+            return;
+        }
+        #[cfg(not(test))]
+        let went = taken.go(scan, super::video_rec::recycle);
+        #[cfg(test)]
+        let went = {
+            let bin = ctl.test_pictures.lock().unwrap().as_ref().map(|(_, bin)| bin.clone()).expect("a folder for the bin");
+            taken.go(scan, |path| Ok(std::fs::rename(path, bin.join(path.file_name().unwrap()))?))
+        };
+        ctl.update(|s| if let Some(p) = s.camera_tools.picture.as_mut().filter(|p| p.id == id) {
+            p.fate = if went { Fate::InTheBin } else { Fate::Stays };
+        });
+    }
+
+    /// "Keep the picture": while its note still says it will go.
+    pub fn camera_picture_keep(&self, id: u64) {
+        self.update(|s| if let Some(p) = s.camera_tools.picture.as_mut().filter(|p| p.id == id && p.fate == Fate::Going) {
+            p.fate = Fate::Kept;
+        });
+    }
+
     /// The camera's Links button: `active`, one read of what VRChat's camera sees now (its stream switched on for it as the QR code's
     /// scan does, and put back after); not, the links shown go (and a read under way is forgotten).
     pub fn camera_links(self: &Shared, active: bool) {
@@ -177,6 +361,10 @@ impl Controller {
             s.camera_tools.links_generation += 1;
             generation = s.camera_tools.links_generation;
             s.camera_tools.links = if active { Links::Reading } else { Links::Off };
+            if active {
+                // These links come from the camera, not from the last picture (whose way goes on: [`Controller::picture_goes`]).
+                s.camera_tools.picture = s.camera_tools.picture.filter(|p| matches!(p.fate, Fate::Going | Fate::Moving));
+            }
         });
         if !active {
             self.release_camera_stream(super::STREAM_OWNER_LINKS);

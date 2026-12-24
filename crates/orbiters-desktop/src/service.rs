@@ -720,6 +720,7 @@ impl Service {
             ToService::ViewVideo { from_vr } => ctl.start_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
             ToService::CameraLinks { active } => ctl.camera_links(active),
+            ToService::CameraPictureKeep { id } => ctl.camera_picture_keep(id),
             ToService::CameraLinkOpen { url } => {
                 ctl.camera_link_open(&url);
             }

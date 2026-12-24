@@ -901,6 +901,7 @@ impl Panels {
             Qr::Seen(orbiters_n4n0::QrGlimpse::Cut(side)) => panels::CameraQr::Cut(*side),
             Qr::Seen(orbiters_n4n0::QrGlimpse::Unclear) => panels::CameraQr::Unclear,
             Qr::NotALink => panels::CameraQr::NotALink,
+            Qr::Pictures(how) => panels::CameraQr::Pictures(*how),
             // Found: its page opens over the camera, and the scan stops.
             Qr::Off | Qr::Found { .. } => panels::CameraQr::Off,
         };
@@ -938,6 +939,8 @@ impl Panels {
             demo,
             qr,
             links,
+            qr_by_pictures: crate::controller::camera_tools::by_pictures(snap),
+            picture: tools.picture,
             web,
             on_the_right: self.camera_right,
             share,
@@ -1053,7 +1056,7 @@ impl Panels {
     /// is not kept for nothing). One that failed is started again at most every [`camera_web::SPARE_AGAIN_AFTER`].
     pub(super) fn keep_spare_web(&mut self, snap: &Snapshot) {
         use crate::controller::camera_tools::Qr;
-        let looking = !self.facts.desktop && snap.camera_open_said == Some(true) && matches!(snap.camera_tools.qr, Qr::Looking | Qr::Seen(_) | Qr::NotALink);
+        let looking = !self.facts.desktop && snap.camera_open_said == Some(true) && matches!(snap.camera_tools.qr, Qr::Looking | Qr::Seen(_) | Qr::NotALink | Qr::Pictures(_));
         if !looking && self.web_ahead.is_none() {
             self.web_spare = None;
             return;

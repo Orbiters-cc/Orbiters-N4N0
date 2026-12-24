@@ -1,0 +1,18 @@
+{
+  "Take a picture of the code": "Сфотографируйте код",
+  "With VRChat's camera, as any picture. One with a web code goes to the Recycle Bin after.": "Камерой VRChat, как обычно. Снимок с веб-кодом затем отправится в корзину.",
+  "Reading your picture…": "Чтение снимка…",
+  "Its code is offered here before anything opens.": "Код появится здесь, прежде чем что-либо откроется.",
+  "No QR code in that picture": "На этом снимке нет QR-кода",
+  "It stays in your folder. Take another, closer to the code.": "Он остаётся в вашей папке. Сделайте ещё один, ближе к коду.",
+  "That picture stays in your folder. The next one is read too.": "Этот снимок остаётся в вашей папке. Следующий тоже будет прочитан.",
+  "Takes a picture with VRChat's camera and reads the code in it. A picture with a web code goes to the Recycle Bin, unless you keep it.": "Делает снимок камерой VRChat и читает код на нём. Снимок с веб-кодом отправляется в корзину, если вы его не оставите.",
+  "QR code in your picture": "QR-код на вашем снимке",
+  "Keep the picture": "Оставить снимок",
+  "It stays where VRChat saved it.": "Он останется там, где его сохранил VRChat.",
+  "This picture goes to the Recycle Bin in a moment.": "Этот снимок сейчас отправится в корзину.",
+  "The picture stays in your folder.": "Снимок остаётся в вашей папке.",
+  "The picture is in the Recycle Bin.": "Снимок в корзине.",
+  "The picture could not go to the Recycle Bin: it stays in your folder.": "Не удалось отправить снимок в корзину: он остаётся в вашей папке.",
+  "Orbiters could not read VRChat's log, which says which pictures are new.": "Orbiters не удалось прочитать журнал VRChat, где указано, какие снимки новые."
+}

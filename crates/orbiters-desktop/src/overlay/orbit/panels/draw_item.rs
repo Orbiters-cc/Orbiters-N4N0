@@ -653,7 +653,9 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
         Look::FramingCropToggle => framing_picker::draw_crop_toggle(p, rect, facts.camera.crop_to_guide, facts.camera.framing.is_active(), hovered, pressed),
         Look::CameraOrb(_) | Look::CameraArc(_) | Look::CameraChip(_) => camera_cluster::draw(p, item, facts, hovered, pressed),
         Look::CameraLinks => draw_links_tile(p, rect, &facts.camera.links, hovered, pressed),
-        Look::LinksCard => links_picker::draw_card(p, rect),
+        Look::LinksCard => links_picker::draw_card(p, rect, facts),
+        Look::LinksPicture => links_picker::draw_picture(p, rect, facts),
+        Look::PictureKeep => links_picker::draw_keep(p, rect, hovered, pressed),
         Look::LinkRow(i) => links_picker::draw_row(p, rect, links_picker::links(facts).get(i), hovered, pressed),
         Look::CameraQr => {
             let looking = facts.camera.qr != CameraQr::Off;

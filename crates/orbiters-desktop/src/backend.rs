@@ -105,6 +105,8 @@ pub trait Backend: Send + Sync {
     fn camera_links(&self, _active: bool) {}
     /// One of the links the camera read, picked: opened as a QR code's link.
     fn camera_link_open(&self, _url: String) {}
+    /// "Keep the picture" a QR code was read in.
+    fn camera_picture_keep(&self, _id: u64) {}
     fn switch_demo_avatar(&self) {}
     /// Wears `avatar` for the VRChat account `account` (a card of N4N0's answers, the person's press): VRChat's own select,
     /// as the demo avatar's switch makes it ([`controller::Controller::wear_avatar`]).
@@ -353,6 +355,7 @@ impl Backend for Remote {
     fn camera_qr(&self, active: bool) { self.0.send(&ToService::CameraQr { active }); }
     fn camera_links(&self, active: bool) { self.0.send(&ToService::CameraLinks { active }); }
     fn camera_link_open(&self, url: String) { self.0.send(&ToService::CameraLinkOpen { url }); }
+    fn camera_picture_keep(&self, id: u64) { self.0.send(&ToService::CameraPictureKeep { id }); }
     fn window_rest(&self, offer: Option<crate::state::RestOffer>) { self.0.send(&ToService::WindowRest { offer }); }
     fn window_rest_shown(&self, id: Option<u64>) { self.0.send(&ToService::WindowRestShown { id }); }
     fn keep_window_open(&self, id: u64) { self.0.send(&ToService::KeepWindowOpen { id }); }
@@ -781,6 +784,7 @@ impl Backend for Local {
     }
     fn camera_qr(&self, active: bool) { self.ctl.camera_qr(active); }
     fn camera_links(&self, active: bool) { self.ctl.camera_links(active); }
+    fn camera_picture_keep(&self, id: u64) { self.ctl.camera_picture_keep(id); }
     fn camera_link_open(&self, url: String) {
         self.ctl.camera_link_open(&url);
     }

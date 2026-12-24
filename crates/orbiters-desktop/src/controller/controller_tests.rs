@@ -735,6 +735,96 @@ fn the_links_button_reads_once_and_a_pick_opens_as_a_qr_code_s_link() {
     ctl.shutdown();
 }
 
+/// Batch 1237 (the owner: "scan qrcode by taking pics ... look at the pic to read the qrcode and then delete it"): on an avatar without N4N0 the QR code
+/// button takes a picture and leaves the camera's mode alone; a picture without a code stays and the scan goes on; one with a code ends it, its site is
+/// offered and nothing opens by itself; the picture goes to the bin after its note, or stays when it is kept; stopped, or with the camera closed, no
+/// picture is read.
+#[cfg(windows)]
+#[test]
+fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
+    use camera_tools::{ByPicture, Fate, Links, Qr};
+    use picture_scan::tests::{name, picture, Place};
+    let place = Place::new("controller");
+    // The month the scan lists is today's.
+    let month = place.pictures.join(&orbiters_core::now_local_for_names()[..7]);
+    std::fs::create_dir_all(&month).unwrap();
+    let (ctl, socket) = review_controller();
+    *ctl.test_pictures.lock().unwrap() = Some((place.pictures.clone(), place.bin.clone()));
+    ctl.update(|s| {
+        s.worn_kit = Some(false);
+        s.vrchat.world.set(WorldState { log_file: Some(place.log.clone()), ..Default::default() });
+    });
+    let wait = |what: &str, done: &dyn Fn(&camera_tools::Status) -> bool| {
+        let began = std::time::Instant::now();
+        while !done(&ctl.view().camera_tools) {
+            assert!(began.elapsed() < Duration::from_secs(20), "{what}: {:?}", ctl.view().camera_tools);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let take = |second: u32, text: Option<&str>| {
+        let path = month.join(name(second));
+        picture(text).save(&path).unwrap();
+        place.say(&path);
+        path
+    };
+    let fate = |tools: &camera_tools::Status| tools.picture.map(|p| p.fate);
+    ctl.camera_qr(true);
+    assert_eq!(ctl.view().camera_tools.qr, Qr::Pictures(ByPicture::Take));
+    let sent = received(&socket, Duration::from_millis(700));
+    assert!(sent.contains(&("/usercamera/Capture".into(), rosc::OscType::Bool(true))), "the press takes one: {sent:?}");
+    assert!(!sent.iter().any(|(path, _)| path == CAMERA_MODE || path == CAMERA_STREAMING), "the camera stays as it is: {sent:?}");
+    let without = take(1, None);
+    wait("no code", &|t| t.qr == Qr::Pictures(ByPicture::NoCode));
+    let with = take(2, Some("https://orbiters.cc/w/a"));
+    wait("a code", &|t| matches!(t.links, Links::Found(_)));
+    let view = ctl.view();
+    assert_eq!(view.camera_tools.qr, Qr::Off, "the scan is over, and nothing opened");
+    let Links::Found(links) = &view.camera_tools.links else { unreachable!() };
+    assert_eq!((links[0].shown(), links[0].url.as_str()), ("orbiters.cc", "https://orbiters.cc/w/a"));
+    assert!(with.exists(), "not before its note was read");
+    // Opened meanwhile: the picture goes all the same.
+    assert!(ctl.camera_link_open("https://orbiters.cc/w/a"));
+    wait("the bin", &|t| fate(t) == Some(Fate::InTheBin));
+    assert!(!with.exists() && place.bin.join(name(2)).exists() && without.exists());
+    // Another, kept.
+    ctl.camera_qr(true);
+    std::thread::sleep(Duration::from_millis(400));
+    let kept = take(3, Some("https://orbiters.cc/w/b"));
+    wait("a code", &|t| fate(t) == Some(Fate::Going));
+    ctl.camera_picture_keep(ctl.view().camera_tools.picture.unwrap().id);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(kept.exists());
+    assert_eq!(fate(&ctl.view().camera_tools), Some(Fate::Kept));
+    // Stopped, then with the camera closed: what is taken after is not read.
+    for close in [false, true] {
+        ctl.camera_qr(true);
+        std::thread::sleep(Duration::from_millis(400));
+        if close {
+            ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(0)])], clock::now_ns());
+        } else {
+            ctl.camera_qr(false);
+        }
+        let after = take(4 + u32::from(close), Some("https://orbiters.cc/w/c"));
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(after.exists());
+        assert_eq!(ctl.view().camera_tools.qr, Qr::Off);
+        assert_ne!(fate(&ctl.view().camera_tools), Some(Fate::Going));
+    }
+    ctl.shutdown();
+}
+
+/// With N4N0 on the avatar, while it is not known, or while something records, the camera's stream is read as before.
+#[test]
+fn pictures_are_read_only_for_an_avatar_without_n4n0() {
+    let mut snap = Snapshot::new(Settings::default());
+    for (kit, by) in [(None, false), (Some(true), false), (Some(false), cfg!(windows))] {
+        snap.worn_kit = kit;
+        assert_eq!(camera_tools::by_pictures(&snap), by, "{kit:?}");
+    }
+    snap.capture.state = CaptureState::Recording;
+    assert!(!camera_tools::by_pictures(&snap));
+}
+
 #[test]
 fn review_qr_close_and_cancel_restore_without_reopening_or_a_late_stream_toggle() {
     let (ctl,socket)=review_controller();

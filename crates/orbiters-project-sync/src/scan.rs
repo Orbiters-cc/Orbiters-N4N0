@@ -245,6 +245,25 @@ pub fn read_named(root: &Path, cache: Option<&[Source]>, stop: Stop<'_>, item: &
     Ok(sources)
 }
 
+/// The payload names a file by where it really is. What is in the project is named from `root` as it was given.
+fn from_root(root: &Path) -> Result<impl Fn(PathBuf) -> PathBuf + '_> {
+    let real = real(root)?;
+    Ok(move |path: PathBuf| match path.strip_prefix(&real) {
+        Ok(rest) => root.join(rest),
+        Err(_) => path,
+    })
+}
+
+/// Where a folder really is, as the payload writes it: without the `\\?\` Windows puts before a drive.
+fn real(root: &Path) -> Result<PathBuf> {
+    let path = root.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(rest) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")).filter(|p| p.as_bytes().get(1) == Some(&b':')) {
+        return Ok(rest.into());
+    }
+    Ok(path)
+}
+
 /// The receiver already owns the project's Unity lock. Probing that same lock
 /// on Windows would report the receiver itself as an editor.
 fn read_locked(
@@ -267,6 +286,7 @@ fn read_locked(
     }
     let mut set = Vec::with_capacity(payload.items.len());
     use templates::SharedItem::*;
+    let from_root = from_root(root)?;
     while let Some((path, what)) = payload.items.pop_first() {
         let (p, what) = (&path, &what);
         if stop() {
@@ -286,7 +306,7 @@ fn read_locked(
                 (PathBuf::new(), None, Some(b.clone()))
             }
             File(origin) => {
-                let path = payload.source(origin);
+                let path = from_root(payload.source(origin));
                 let st = stamp(&path)?;
                 let was = get(&entry.file.rel);
                 entry.file.hash = if let Some(c) = was.as_ref().filter(|c| st.time != 0 && c.0.as_ref() == Some(&st)) {
@@ -320,7 +340,7 @@ fn read_locked(
         }
         if rel(p)? != s.entry.file.rel
             || !match what {
-                File(o) => s.path == after.source(o) && s.stamp.is_some(),
+                File(o) => s.path == from_root(after.source(o)) && s.stamp.is_some(),
                 Dir => s.entry.dir,
                 Made(b) => Some(b) == s.made.as_ref() && s.local.as_deref() == Some(fs::read(root.join(p))?.as_slice()),
             }
@@ -345,6 +365,7 @@ pub fn verify_named(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mu
 }
 fn verify_tree(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mut Exclusions, _applying: bool) -> Result<()> {
     let payload = portable(root, stop)?;
+    let from_root = from_root(root)?;
     *excluded = payload.excluded;
     if payload.items.len() != cache.len()
         || !payload.nowhere.is_empty()
@@ -363,7 +384,7 @@ fn verify_tree(root: &Path, cache: &[Source], stop: Stop<'_>, excluded: &mut Exc
         let s = by_name.remove(rel(p)?.as_str()).ok_or(Reason::Changed)?;
         match item {
             Dir if s.entry.dir && s.path == root.join(p) => (),
-            File(o) if s.stamp.is_some() && s.path == payload.source(o) => {
+            File(o) if s.stamp.is_some() && s.path == from_root(payload.source(o)) => {
                 if let Err(e) = s.check() {
                     // A change to Windows archive/hidden attributes alone
                     // advances ChangeTime. Re-hash before accepting the bytes.
@@ -460,9 +481,8 @@ pub fn persistent(path: &Path) -> Result<()> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::*;
-        let path: Vec<_> = dir.as_os_str().encode_wide().chain([0]).collect();
+        let path = journal::wide(dir);
         let mut root = vec![0u16; path.len().max(260) + 2];
         let mut ty = [0u16; 64];
         // SAFETY: NUL terminated input, both output buffers have the given lengths.

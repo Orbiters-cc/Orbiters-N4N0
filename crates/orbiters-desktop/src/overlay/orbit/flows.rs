@@ -4926,6 +4926,24 @@ fn the_camera_s_tools_say_to_move_it_before_a_picture_is_pressed_for() {
     assert_eq!(first(&person), move_it);
 }
 
+/// A flight that ends with nothing in it is not "saved": the note says why there is no picture.
+#[test]
+fn a_3d_picture_with_nothing_in_it_is_not_said_to_be_saved() {
+    use crate::state::{CaptureState, NoStrip};
+    for saved in [false, true] {
+        let (mut person, _) = at_the_desktop_camera();
+        let capture = &mut Arc::make_mut(&mut person.snap).capture;
+        (capture.photo_3d, capture.state) = (true, CaptureState::Recording);
+        person.turns(2);
+        let capture = &mut Arc::make_mut(&mut person.snap).capture;
+        (capture.state, capture.saved, capture.no_strip) = (CaptureState::Idle, saved, (!saved).then_some(NoStrip::MaskOff));
+        person.turns(2);
+        let (title, line) = person.panels.facts.note.clone().expect("the end of a flight is said");
+        assert_eq!(title, if saved { "3D picture saved" } else { "The 3D picture stopped" });
+        assert_eq!(line == NoStrip::MaskOff.message(), !saved, "{line}");
+    }
+}
+
 /// On the desktop nothing may lie on the camera's picture: a code found opens its page in the person's browser, once for that scan, and no page shows over the
 /// camera. In a headset the page still opens over it (`a_code_found_beside_the_camera_opens_its_page_over_it_once`).
 #[test]

@@ -399,6 +399,10 @@ impl Controller {
                         s.capture.state = CaptureState::Idle;
                         s.capture.from_osc = false;
                         s.capture.saved = manifest.stats.keyframes > 0;
+                        // With Idle, not after it: the end of a flight is said from this very state.
+                        if why.is_some() && self.no_recording_since(ended) {
+                            s.capture.no_strip = why;
+                        }
                     }
                     // Left out of the folder sizes while it was written (`refresh_storage`): it counts from now.
                     s.storage.used_bytes += manifest.stats.bytes;
@@ -407,14 +411,6 @@ impl Controller {
                 self.bump_library();
                 // Frames, but not one with a pose: no capture, whatever a green "saved" would say, and nothing to reconstruct.
                 if let Some(why) = why {
-                    // Only on this recording: one started since (it took the next number) keeps its own.
-                    self.update_if(|s| {
-                        let ours = self.no_recording_since(ended) && !s.is_capturing();
-                        if ours {
-                            s.capture.no_strip = Some(why);
-                        }
-                        ours
-                    });
                     self.notify(
                         NoticeKind::Error,
                         tr!("No 3D capture: {frames} frames came, none with the capture strip, so there are no keyframes. {reason}", frames = manifest.stats.frames, reason = why.message()),

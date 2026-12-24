@@ -627,6 +627,24 @@ fn capture_reserves_an_active_video_stream_and_respects_the_final_camera_query()
     ctl.shutdown();
 }
 
+/// The same state that says a recording is over says whether anything was saved of it, and why not.
+#[test]
+fn a_recording_without_a_keyframe_is_over_and_not_saved_at_once() {
+    let ctl = super::Controller::new(orbiters_core::settings::Settings::default());
+    for keyframes in [3, 0] {
+        ctl.update(|s| {
+            s.capture.state = CaptureState::Recording;
+            s.capture.no_strip = None;
+        });
+        let mut manifest = Box::<orbiters_contracts::manifest::SessionManifest>::default();
+        (manifest.stats.frames, manifest.stats.keyframes) = (40, keyframes);
+        ctl.on_worker_event(WorkerEvent::Stopped { session_dir: PathBuf::new(), manifest, reason: "stopped".into() });
+        let capture = ctl.view().capture.clone();
+        assert_eq!((&capture.state, capture.saved, capture.no_strip.is_some()), (&CaptureState::Idle, keyframes > 0, keyframes == 0));
+    }
+    ctl.shutdown();
+}
+
 #[test]
 fn review_photo_qr_stream_is_shared_and_restored() {
     let (ctl,socket)=review_controller();

@@ -5554,6 +5554,7 @@ dependencies = [
  "orbiters-version",
  "orbiters-video",
  "orbiters-web",
+ "orbiters-world-map",
  "parking_lot",
  "png",
  "qrcode",
@@ -6028,6 +6029,13 @@ dependencies = [
  "windows 0.62.2",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "orbiters-world-map"
+version = "0.3.12"
+dependencies = [
+ "orbiters-contracts",
 ]
 
 [[package]]

@@ -1059,13 +1059,13 @@ fn quiet_row(ui: &mut Ui, cx: &mut Cx) {
         let tw = t.desired_width(ui);
         let test_at = Rect::from_min_size(pos2(rect.right() - tw, rect.top() + 2.0), vec2(tw, 32.0));
         test = t.show_at(ui, test_at).clicked();
-        // The camera looks around, then circles at three heights, looking in and out: views a walk never gives.
+        // The camera looks around, then flies to what it has not seen yet: views a walk never gives.
         let s = Button::new(tr("Scan"))
             .icon(icons::PATH)
             .variant(Variant::Ghost)
             .size(Size::Sm)
             .enabled(snap.vrchat.running)
-            .hint(tr("VRChat's camera looks around, then circles where it stands at three heights, looking in and out (about a minute); the recording is then reconstructed in 3D"));
+            .hint(tr("VRChat's camera looks around, then flies through open space to what it has not seen yet (up to a minute); the recording is then reconstructed in 3D"));
         let sw = s.desired_width(ui);
         let sr = Rect::from_min_size(pos2(test_at.left() - 8.0 - sw, rect.top() + 2.0), vec2(sw, 32.0));
         scan = s.show_at(ui, sr).clicked();

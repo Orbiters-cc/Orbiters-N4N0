@@ -326,7 +326,7 @@
   "VRChat's camera flies, then comes back where it was": "VRChatのカメラが動いて、元の位置に戻ります",
   "VRChat's camera goes around the people here, then comes back where it was": "VRChatのカメラがここにいる人の周りを回り、元の位置に戻ります",
   "VRChat's camera goes through the place, then comes back where it was": "VRChatのカメラが場所の中を進み、元の位置に戻ります",
-  "VRChat's camera looks around, then circles where it stands at three heights, looking in and out (about a minute); the recording is then reconstructed in 3D": "VRChatのカメラが周囲を見渡したあと、3つの高さでその場をぐるりと回り、内側と外側を撮ります（約1分）。録画はそのあと3Dに再構築されます",
+  "VRChat's camera looks around, then flies through open space to what it has not seen yet (up to a minute); the recording is then reconstructed in 3D": "VRChatのカメラが周囲を見渡したあと、空いた空間を通って、まだ見ていない場所へ飛んで撮ります（最長約1分）。録画はそのあと3Dに再構築されます",
   "VRChat's camera: Stream mode, Spout Stream on": "VRChatのカメラ：Streamモード、Spout Streamオン",
   "VRChat's stream camera": "VRChatのStream Camera",
   "View in 3D": "3Dで見る",

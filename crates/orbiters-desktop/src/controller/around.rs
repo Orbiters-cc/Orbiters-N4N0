@@ -44,12 +44,9 @@
 
 use super::dolly::axes;
 use orbiters_contracts::depth::{self, DepthLayout};
-use orbiters_contracts::frame_record::{record_flags, FrameRecord, RECORD_SIZE};
-use orbiters_contracts::strip::flags;
-use orbiters_contracts::manifest::{depth_file, DEPTH_DIR, FRAMES_FILE};
 use orbiters_core::settings::{Photo3dLength, PictureMode};
+use orbiters_world_map::recording::LiveDepth;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 
 mod crowd;
 pub use crowd::{aimed_at, Crowd, Look};
@@ -295,6 +292,15 @@ impl LeftOut {
 }
 
 impl Seen {
+    /// Takes in what a recording under way has had since the last call.
+    pub fn read(&mut self, live: &mut LiveDepth) {
+        live.each(|record, layout, codes| {
+            if let Some(frame) = SeenFrame::new(&record.camera_to_world, &record.projection, layout, codes) {
+                self.add(frame);
+            }
+        });
+    }
+
     /// A frame's evidence, unless a frame from the same place looking the same way already gave it: the picture's pause
     /// makes dozens of those, whose votes would all be one.
     pub fn add(&mut self, mut frame: SeenFrame) {
@@ -445,60 +451,6 @@ const LINE_STEP: f32 = 0.2;
 const ABOVE_GROUND_LEAST: f32 = 0.4;
 /// ...and at most this: anything lower is another floor.
 const ABOVE_GROUND_MOST: f32 = 3.0;
-
-/// Reads the depth frames of a recording under way: each one's record reaches `frames.bin` once its file is written
-/// (orbiters_core::bundle flushes it then).
-pub struct LiveDepth {
-    dir: PathBuf,
-    read: u64,
-    layout: Option<DepthLayout>,
-    /// Colour frames so far, and when the first and the last came, seconds.
-    colour: (usize, f32, f32),
-}
-
-impl LiveDepth {
-    pub fn new(dir: &Path) -> Self {
-        Self { dir: dir.to_path_buf(), read: 0, layout: None, colour: (0, 0.0, 0.0) }
-    }
-
-    /// Colour frames a second, once there are enough to say: what a sweep's time is worth in views.
-    pub fn colour_rate(&self) -> Option<f32> {
-        let (n, first, last) = self.colour;
-        (n >= 10 && last - first > 0.3).then(|| (n - 1) as f32 / (last - first))
-    }
-
-    /// Takes what has come since the last call into `seen`.
-    pub fn poll(&mut self, seen: &mut Seen) {
-        use std::io::{Read as _, Seek as _, SeekFrom};
-        let Ok(mut file) = std::fs::File::open(self.dir.join(FRAMES_FILE)) else { return };
-        let mut bytes = Vec::new();
-        if file.seek(SeekFrom::Start(self.read)).is_err() || file.read_to_end(&mut bytes).is_err() {
-            return;
-        }
-        let whole = bytes.len() - bytes.len() % RECORD_SIZE;
-        self.read += whole as u64;
-        for chunk in bytes[..whole].chunks_exact(RECORD_SIZE) {
-            let Ok(record) = FrameRecord::from_bytes(chunk) else { continue };
-            if record.has(record_flags::STRIP_OK) && flags::kind(record.strip_flags) == flags::KIND_COLOUR && flags::face(record.strip_flags) == 0 {
-                let t = record.capture_time_ns as f32 / 1e9;
-                self.colour = (self.colour.0 + 1, if self.colour.0 == 0 { t } else { self.colour.1 }, t);
-            }
-            if !record.has(record_flags::STRIP_OK) || !record.has(record_flags::DEPTH) || record.depth_index < 0 {
-                continue;
-            }
-            let path = self.dir.join(DEPTH_DIR).join(orbiters_core::bundle::depth_file(record.depth_index));
-            let Ok(data) = std::fs::read(path) else { continue };
-            let Ok(file) = depth_file::read_for_frame(&data, record.width, record.height) else { continue };
-            if self.layout.as_ref().is_none_or(|l| (l.width, l.height) != (record.width, record.height)) {
-                self.layout = DepthLayout::new(record.width, record.height);
-            }
-            let Some(layout) = &self.layout else { continue };
-            if let Some(frame) = SeenFrame::new(&record.camera_to_world, &record.projection, layout, &file.codes) {
-                seen.add(frame);
-            }
-        }
-    }
-}
 
 /// Someone a 3D picture goes around.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1059,6 +1011,11 @@ impl Split {
         };
         Self { people, room: total - people }
     }
+}
+
+/// What a picture of the world has left to fly after `looks` opening turns, seconds: more turns than one come off it, down to a second.
+pub fn seconds_after_looks(length: Photo3dLength, looks: usize) -> f32 {
+    (Split::of(length, PictureMode::World, 0).room - (looks.max(1) - 1) as f32 * LOOK_S).max(1.0)
 }
 
 /// The sweeps a group gets in `seconds`: each at least [`LEAST_SWEEP_S`], the whole body first.

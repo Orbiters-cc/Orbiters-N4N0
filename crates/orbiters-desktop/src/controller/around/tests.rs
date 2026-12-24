@@ -4,9 +4,12 @@
 //! are drawn by casting rays through the voxels.
 
 use super::*;
+use orbiters_contracts::frame_record::{record_flags, FrameRecord, RECORD_SIZE};
+use orbiters_contracts::manifest::{depth_file, DEPTH_DIR, FRAMES_FILE};
 use orbiters_core::keyframes::KeyframeSelector;
 use orbiters_core::settings::{KeyframeSettings, Settings};
 use std::collections::HashSet;
+use std::path::Path;
 
 const P11: f32 = 2.2857;
 const P00: f32 = 1.2857;
@@ -124,6 +127,58 @@ fn fly_for(room: &Room, start: Pose, length: Photo3dLength, mode: PictureMode, p
         pieces.push(piece);
     }
     pieces
+}
+
+/// A frame's bins as the map takes them.
+fn for_the_map(f: &SeenFrame, projection: [f32; 4]) -> orbiters_world_map::DepthFrame {
+    let samples = (0..4 * BINS_X * BINS_Y).filter_map(|i| {
+        let (x, y) = (i % (2 * BINS_X), i / (2 * BINS_X));
+        let z = f.bins[y / 2 * BINS_X + x / 2];
+        (!z.is_nan()).then_some(([(x as f32 + 0.5) / (2 * BINS_X) as f32, (y as f32 + 0.5) / (2 * BINS_Y) as f32], z))
+    });
+    orbiters_world_map::DepthFrame::new([f.right, f.up, f.forward], f.eye, projection, samples)
+}
+
+/// A picture of the world as it flies, by the map, after the frames `seen` has of its opening turn.
+fn fly_by_map(room: &Room, start: Pose, length: Photo3dLength, hips: Option<V>, eye_height: Option<f32>, seen: &mut Seen) -> Vec<Piece> {
+    let projection = [P00, P11, 0.0, 0.0];
+    let frames: Vec<_> = seen.frames.iter().map(|f| for_the_map(f, projection)).collect();
+    let limits = orbiters_world_map::Limits::picture(seconds_after_looks(length, 1));
+    let mut explorer = super::super::world_map::explorer(start, hips, eye_height, limits, RATE, &frames);
+    let mut pieces = Vec::new();
+    while let Some(poses) = explorer.next() {
+        for p in poses.iter().step_by(11) {
+            let frame = draw_frame(&room.voxels, p);
+            explorer.map.add(&for_the_map(&frame, projection));
+            seen.add(frame);
+        }
+        pieces.push(Piece { poses, rig: true });
+    }
+    pieces
+}
+
+/// The real room by the map: inside nothing, in one smooth line, and no less of the place seen than by the flight before it.
+#[test]
+fn by_the_map_the_real_room_is_seen_as_well_and_no_wall_is_entered() {
+    let room = room();
+    for length in [Photo3dLength::Standard, Photo3dLength::Full] {
+        let mut seen = after_look(&room, START);
+        let people = start_people(&seen);
+        fly_for(&room, START, length, PictureMode::World, &people, &mut seen);
+        let before = surface_seen(&seen);
+        let mut seen = after_look(&room, START);
+        let pieces = fly_by_map(&room, START, length, Some(HIPS), Some(EYE_HEIGHT), &mut seen);
+        let (poses, by_map) = (poses_of(&pieces), surface_seen(&seen));
+        println!("{length:?}: voxels of surface seen: {by_map} by the map, {before} before");
+        let inside = poses.iter().filter(|p| in_something(&room.voxels, place(p), people[0].head)).count();
+        assert_eq!(inside, 0, "{length:?}: of {} poses", poses.len());
+        let mut from = START;
+        for p in &poses {
+            assert!(length_of(p, &from) < 0.12 && (p[4] - from[4]).abs() < 7.0, "{length:?}: {from:?} -> {p:?}");
+            from = *p;
+        }
+        assert!(by_map * 100 > before * 95, "{length:?}: {by_map} by the map, {before} before");
+    }
 }
 
 fn start_people(seen: &Seen) -> Vec<Person> {
@@ -376,17 +431,17 @@ fn depth_frames_are_read_as_they_are_written() {
     bytes.extend_from_slice(&record(record_flags::STRIP_OK | record_flags::DEPTH, 0).to_bytes()[..100]);
     std::fs::write(&file, &bytes).unwrap();
     let (mut live, mut seen) = (LiveDepth::new(&dir), Seen::default());
-    live.poll(&mut seen);
+    seen.read(&mut live);
     assert!(seen.frames.is_empty(), "half a record waits");
     let mut bytes = colour.to_vec();
     bytes.extend_from_slice(&record(record_flags::STRIP_OK | record_flags::DEPTH, 0).to_bytes());
     std::fs::write(&file, &bytes).unwrap();
-    live.poll(&mut seen);
+    seen.read(&mut live);
     assert_eq!(seen.frames.len(), 1);
     assert_eq!(seen.at([0.0, 1.5, 1.5], EYE_MARGIN), Clear::Free);
     assert_eq!(seen.at([0.0, 1.5, 3.0], EYE_MARGIN), Clear::Surface);
     assert_eq!(seen.at([0.0, 1.5, 4.0], EYE_MARGIN), Clear::Unknown);
-    live.poll(&mut seen);
+    seen.read(&mut live);
     assert_eq!(seen.frames.len(), 1, "read once");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -722,6 +777,41 @@ fn flights_over_his_recordings() {
     assert!(flown > 0);
 }
 
+/// A world picture by the map beside the one before it, in real recorded places: `ORBITERS_SESSIONS=<folder> cargo test
+/// by_the_map_in_recorded_places -- --ignored --nocapture`.
+#[test]
+#[ignore = "reads real sessions"]
+fn by_the_map_in_recorded_places() {
+    let sessions = std::path::PathBuf::from(std::env::var("ORBITERS_SESSIONS").unwrap());
+    let mut names: Vec<_> = std::fs::read_dir(&sessions).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("frames.bin").is_file()).collect();
+    names.sort();
+    // The newest: a minute's worth.
+    for (n, dir) in names.iter().rev().take(24).enumerate() {
+        let Some(rec) = recorded(dir) else { continue };
+        if rec.room.start_frames.len() < 3 || rec.hips.is_none() {
+            continue;
+        }
+        let start_seen = || {
+            let mut seen = Seen::default();
+            rec.room.start_frames.iter().for_each(|f| seen.add(f.clone()));
+            seen
+        };
+        for length in [Photo3dLength::Standard, Photo3dLength::Full] {
+            let told = |pieces: &[Piece], seen: &Seen| {
+                let poses = poses_of(pieces);
+                let inside = poses.iter().filter(|p| in_something(&rec.room.voxels, place(p), rec.hips.unwrap())).count();
+                format!("surface {} with the rig {} inside {inside} of {}", surface_seen(seen), surface_with_rig(&rec.room, pieces, seen), poses.len())
+            };
+            let mut seen = start_seen();
+            let before = fly_for(&rec.room, rec.start, length, PictureMode::World, &[], &mut seen);
+            let before = told(&before, &seen);
+            let mut seen = start_seen();
+            let by_map = fly_by_map(&rec.room, rec.start, length, rec.hips, rec.eye_height, &mut seen);
+            println!("PLACE {n} {length:?} | before {before} | by the map {}", told(&by_map, &seen));
+        }
+    }
+}
+
 /// What a real session's depth frames said along a line as they came: `S` surface, `F` free, `.` unknown. For a flight that went
 /// somewhere it should not have: `SESSION=<folder> AT=x,y,z,x,y,z HIPS=x,y,z EYE=h cargo test replay_a_session -- --ignored --nocapture`.
 #[test]
@@ -732,7 +822,7 @@ fn replay_a_session() {
     let (line, hips, eye) = (nums("AT"), nums("HIPS"), nums("EYE")[0]);
     let mut live = LiveDepth::new(&dir);
     let mut all = Seen::default();
-    live.poll(&mut all);
+    all.read(&mut live);
     let mut seen = Seen { left_out: Some(LeftOut { hips: [hips[0], hips[1], hips[2]], eye_height: eye }), ..Seen::default() };
     let (a, b) = ([line[0], line[1], line[2]], [line[3], line[4], line[5]]);
     let steps = 40;

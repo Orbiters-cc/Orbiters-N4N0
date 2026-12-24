@@ -287,7 +287,7 @@
   "VRChat's camera flies, then comes back where it was": "VRChat 카메라가 비행한 다음 원래 위치로 돌아와요",
   "VRChat's camera goes around the people here, then comes back where it was": "VRChat 카메라가 여기 있는 사람들 주위를 돈 다음 원래 위치로 돌아와요",
   "VRChat's camera goes through the place, then comes back where it was": "VRChat 카메라가 장소를 지나간 다음 원래 위치로 돌아와요",
-  "VRChat's camera looks around, then circles where it stands at three heights, looking in and out (about a minute); the recording is then reconstructed in 3D": "VRChat 카메라가 주위를 둘러본 다음 제자리에서 세 가지 높이로 돌며 안팎을 촬영해요(약 1분). 녹화는 이후 3D로 재구성돼요",
+  "VRChat's camera looks around, then flies through open space to what it has not seen yet (up to a minute); the recording is then reconstructed in 3D": "VRChat 카메라가 주위를 둘러본 다음 열린 공간을 지나 아직 보지 못한 곳으로 날아가며 촬영해요(최대 1분). 녹화는 이후 3D로 재구성돼요",
   "VRChat's camera: Stream mode, Spout Stream on": "VRChat 카메라: Stream 모드, Spout Stream 켬",
   "VRChat's stream camera": "VRChat의 스트림 카메라",
   "View in 3D": "3D로 보기",

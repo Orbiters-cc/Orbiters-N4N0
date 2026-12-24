@@ -148,11 +148,6 @@ impl CodesHost {
         self.thread.is_some()
     }
 
-    /// Marks show.
-    pub fn showing(&self) -> bool {
-        self.slots.iter().any(|s| s.visible)
-    }
-
     /// What the stall log says it was doing.
     pub fn doing(&self) -> String {
         format!("codes in view: {} marks", self.marks.all().len()) // i18n: not shown (a log's line)

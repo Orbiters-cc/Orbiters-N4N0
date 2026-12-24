@@ -182,7 +182,7 @@ fn half_a_line_and_half_a_picture_wait() {
     let place = Place::new("half");
     let mut scan = place.scan();
     let path = place.month().join(name(1));
-    let line = format!("2026.12.24 16:02:03 Debug      -  [VRC Camera] Took screenshot to: {}\r\n", path.display());
+    let line = format!("2026.12.24 16:02:03 Debug      -  [VRC Camera] Took screenshot to: {}\r\n", path.display()); // i18n: not shown (a test's)
     let mut log = std::fs::OpenOptions::new().append(true).open(&place.log).unwrap();
     let (first, second) = line.split_at(line.len() - 9);
     log.write_all(first.as_bytes()).unwrap();

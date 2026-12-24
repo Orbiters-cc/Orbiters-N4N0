@@ -5068,7 +5068,7 @@ fn a_code_in_a_picture_is_offered_with_its_picture_s_way() {
         });
         assert!(person.panels.web.is_none() && person.panels.opened_in_browser.is_empty(), "nothing opens by itself");
         assert!(person.find(Action::CameraLinkOpen(0)).is_some());
-        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("QR code in your picture")));
+        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("QR code found")));
         assert!(person.press(Action::CameraPictureKeep).clicked);
         assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("keep 7"));
         for fate in [Fate::Kept, Fate::InTheBin, Fate::Stays, Fate::Moving] {

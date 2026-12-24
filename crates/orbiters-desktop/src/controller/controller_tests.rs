@@ -861,7 +861,8 @@ fn a_picture_for_the_scan_gives_the_person_s_stream_back() {
     ctl.camera_picture_take();
     let modes: Vec<_> = received(&socket, Duration::from_secs(8)).into_iter()
         .filter_map(|(path, v)| match v { rosc::OscType::Int(m) if path == CAMERA_MODE => Some(m), _ => None }).collect();
-    assert_eq!(modes, [1, 2]);
+    // Stream mode as it was before the scan, Photo mode for the picture, and back.
+    assert_eq!(modes, [2, 1, 2]);
     assert_eq!(ctl.view().camera_tools.qr, camera_tools::Qr::Pictures(camera_tools::ByPicture::Take), "it can be asked for again");
     ctl.shutdown();
 }

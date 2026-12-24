@@ -7,7 +7,7 @@ use orbiters_core::locks::*;
 use orbiters_qr::{Corners, Looks};
 use orbiters_translate::geometry::{self, compose, EyeView, Mirror, M34};
 use orbiters_translate::ocr::{Rgba, TextBox};
-use orbiters_translate::place::{fit_plane, measure, on_plane, Pair, Placed};
+use orbiters_translate::place::{fit_plane, measure, on_plane, Pair, Placed, Plane};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -55,19 +55,47 @@ pub(super) fn spots(pair: &Pair, codes: &[Corners], up: geometry::V3) -> Vec<Opt
     codes.iter().map(|at| placed(pair, at.map(|p| [p[0] + from[0], p[1] + from[1]])).map(|p| Spot::of(&p, up))).collect()
 }
 
-/// A code with these corners in the left eye (from its top left, clockwise), on the plane its two sides' depths tell across and down.
+/// How a flat square with these four corners in an eye's picture is turned, as that picture alone tells (where its sides close in on each
+/// other), and as far away as the points measured on it (`depths`) say, together. The two eyes' depths alone, four points a few
+/// centimetres apart, turned a poster at two metres by up to 28 degrees (the made-up room, batch 1237).
+fn seen_square(view: &EyeView, corners: &Corners, depths: &[geometry::V3]) -> Option<Plane> {
+    use geometry::{add, cross, dot, norm, normalized, ray_plane, scale, sub};
+    let eye = geometry::origin(&view.eye);
+    let [a, b, c, d] = corners.map(|at| view.ray(at).1);
+    // Its corners lie along the four rays, and a + c = b + d: the last three's distances for the first's of 1.
+    let whole = dot(b, cross(d, c));
+    if whole.abs() < 1e-9 {
+        return None;
+    }
+    let far = [dot(a, cross(d, c)) / whole, -dot(b, cross(d, a)) / whole, dot(b, cross(a, c)) / whole];
+    if !far.iter().all(|f| (0.2..5.0).contains(f)) {
+        return None;
+    }
+    let (b, d) = (scale(b, far[0]), scale(d, far[2]));
+    let normal = normalized(cross(sub(d, a), sub(b, a)));
+    let normal = if dot(normal, a) > 0.0 { scale(normal, -1.0) } else { normal };
+    let times: Vec<f32> = depths.iter().filter_map(|p| {
+        let away = sub(*p, eye);
+        Some(norm(away) / ray_plane([0.0; 3], normalized(away), a, normal)?)
+    }).filter(|t| t.is_finite() && *t > 0.0).collect();
+    (!times.is_empty()).then(|| Plane { point: add(eye, scale(a, times.iter().sum::<f32>() / times.len() as f32)), normal })
+}
+
+/// A code with these corners in the left eye (from its top left, clockwise): turned as its square is seen, else as its two sides' depths tell,
+/// across and down.
 fn placed(pair: &Pair, [tl, tr, br, bl]: Corners) -> Option<Placed> {
     let upright = TextBox { corners: [tl, tr, br, bl], score: 1.0, vertical: false };
     let sideways = TextBox { corners: [tr, br, bl, tl], score: 1.0, vertical: false };
     let (across, down) = (measure(pair, &upright).halves, measure(pair, &sideways).halves);
-    let on = |points: &[geometry::V3]| {
-        let plane = fit_plane(points, geometry::origin(&pair.views[0].eye))?;
+    let on = |plane: Option<Plane>| {
+        let plane = plane?;
         // A code is square: anything else is a plane told wrong.
         on_plane(&pair.views[0], &upright, &plane, true).filter(|p| p.distance < FURTHEST_M && (1.0 / UNEVEN..UNEVEN).contains(&(p.width / p.height.max(1e-4))))
     };
     let both: Vec<_> = across.into_iter().chain(down).flatten().collect();
-    // Failing the four depths, one pair of them, its other way facing the eye.
-    on(&both).or_else(|| on(&across?)).or_else(|| on(&down?))
+    let fit = |points: &[geometry::V3]| fit_plane(points, geometry::origin(&pair.views[0].eye));
+    // Failing the square and the four depths, one pair of them, its other way facing the eye.
+    on(seen_square(&pair.views[0], &upright.corners, &both)).or_else(|| on(fit(&both))).or_else(|| on(fit(&across?))).or_else(|| on(fit(&down?)))
 }
 
 /// The eyes' views with the head at `head`.

@@ -186,7 +186,7 @@ fn live_event(state: &mut Qr, event: orbiters_n4n0::QrSeen, asked: bool) {
 /// VRChat's camera in Photo mode (`/usercamera/Mode`).
 const PHOTO_MODE: i32 = 1;
 
-/// VRChat's camera taken out of its stream for a picture ([`Controller::lend_camera`]).
+/// VRChat's camera taken out of its stream for a picture ([`Controller::camera_for_picture`]).
 struct Lent {
     mode: i32,
     streaming: bool,
@@ -336,7 +336,7 @@ impl Controller {
                 }
                 if wanted && lent.is_none() {
                     set(&ctl, Qr::Pictures(ByPicture::Reading));
-                    lent = ctl.lend_camera(generation);
+                    lent = ctl.camera_for_picture(generation);
                     if lent.is_none() {
                         set(&ctl, Qr::Pictures(ByPicture::Take));
                     }
@@ -401,7 +401,7 @@ impl Controller {
 
     /// Takes a picture with VRChat's camera for scan `generation`. The camera takes none in Stream mode, which the live reading needs: it goes back to
     /// the mode it was in first (Photo mode, if that was Stream), until [`Controller::take_camera_back`]. `None`: none was taken.
-    fn lend_camera(self: &Shared, generation: u64) -> Option<Lent> {
+    fn camera_for_picture(self: &Shared, generation: u64) -> Option<Lent> {
         let values = self.camera_values();
         let now = values.iter().find_map(|(p, v)| match v { OscValue::Int(m) if p == CAMERA_MODE => Some(*m), _ => None });
         let live = now.is_none_or(|mode| mode == STREAM_MODE);

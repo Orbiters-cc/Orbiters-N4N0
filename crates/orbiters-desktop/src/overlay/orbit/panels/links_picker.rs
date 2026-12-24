@@ -14,7 +14,7 @@ use orbiters_ui::{icons, widgets};
 pub const TITLE: &str = mark("Links in view");
 pub const PICK: &str = mark("Pick one to open it.");
 /// The same list for a picture's codes (batch 1237), and what is said under it of the picture.
-pub const PICTURE_TITLE: &str = mark("QR code in your picture");
+pub const PICTURE_TITLE: &str = mark("QR code found");
 pub const KEEP: &str = mark("Keep the picture");
 
 /// What the note says of the picture's way.

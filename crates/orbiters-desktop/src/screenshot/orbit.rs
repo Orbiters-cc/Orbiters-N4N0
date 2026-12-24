@@ -1753,7 +1753,7 @@ fn picture_scan_states(no_kit: &Facts) -> Vec<(&'static str, Facts)> {
 }
 
 /// `--only b1237-qr`: codes marked in the headset's view, near and far, one pointed at; and the QR code read from pictures, beside the camera in a headset
-/// and on the desktop, in four languages.
+/// and on the desktop, in every language.
 pub(super) fn b1237_qr_shots(out: &Path) -> anyhow::Result<()> {
     use crate::overlay::codes::marks;
     use crate::overlay::floating::space;
@@ -1768,7 +1768,7 @@ pub(super) fn b1237_qr_shots(out: &Path) -> anyhow::Result<()> {
         if dark { [20, 20, 20, 255] } else { [236, 236, 232, 255] }
     }).collect();
     let mut eye = Eye::seeing([1600, 1200], &ground, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
-    let places = [([-0.75, 1.55, -1.6], 0.35_f32, "orbiters.cc", false), ([0.35, 1.6, -1.6], 0.35, "discord.gg", true), ([2.2, 1.9, -6.0], 0.6, "a-very-long-name-of-a-place.example.org", false)];
+    let places = [([-0.75, 1.55, -1.6], 0.35_f32, "orbiters.cc", false), ([0.35, 1.6, -1.6], 0.35, "discord.gg", true), ([-0.4, 3.4, -6.0], 0.6, "a-very-long-name-of-a-place.example.org", false)];
     for (at, wide, host, pointed) in places {
         let pose = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], at);
         let paper = wide * (n + 8) as f32 / n as f32;
@@ -1786,14 +1786,17 @@ pub(super) fn b1237_qr_shots(out: &Path) -> anyhow::Result<()> {
         eye.quad(&Quad { transform: pose, width, height: width * marks::PX[1] as f32 / marks::PX[0] as f32 }, canvas.pixels(), marks::PX, 1.0);
     }
     eye.save(out, "b1237-codes-in-view")?;
-    for (lang, tag) in [(orbiters_i18n::Language::En, "en"), (orbiters_i18n::Language::Fr, "fr"), (orbiters_i18n::Language::De, "de"), (orbiters_i18n::Language::Ja, "ja")] {
+    for lang in orbiters_i18n::Language::ALL {
         orbiters_i18n::set_language(lang);
-        let dir = out.join(tag);
+        let dir = out.join(lang.tag());
         std::fs::create_dir_all(&dir)?;
         let no_kit = Facts { recent: recent(), n4n0: true, no_kit: true, vr_close: true, camera: panels::CameraNow { kit: Some(false), demo: Some(panels::DemoSwitch::Offered), ..Default::default() }, ..Default::default() };
         for (name, facts) in picture_scan_states(&no_kit) {
             camera_state(name, &dir, &facts, false)?;
         }
+        let no_kit = Facts { desktop: true, vr_close: false, ..no_kit };
+        let states = picture_scan_states(&no_kit).into_iter().map(|(name, facts)| (name.trim_start_matches("orbit-camera-"), facts)).collect();
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, states)])?;
     }
     orbiters_i18n::set_language(orbiters_i18n::Language::En);
     Ok(())

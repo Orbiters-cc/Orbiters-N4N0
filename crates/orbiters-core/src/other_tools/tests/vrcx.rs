@@ -317,7 +317,7 @@ fn a_visit_whose_beginning_vrcx_missed_is_made_whole() {
 #[test]
 fn vrcx0_goes_on_from_its_place_in_the_log_and_gets_what_it_is_past() {
     let mut b = Bench::new(Tool::Vrcx0);
-    b.db().execute_batch("INSERT INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', '{\"x\":1}')").unwrap();
+    b.db().execute_batch("INSERT INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', '{\"cursor\":{\"file_name\":\"output_log.txt\"}}')").unwrap();
     let lines = two_visits(&mut b);
     b.logs = vec![(T / 1000, (T + 45 * MIN) / 1000)];
     // Another computer's, the day before this computer's log began.
@@ -332,7 +332,7 @@ fn vrcx0_goes_on_from_its_place_in_the_log_and_gets_what_it_is_past() {
     b.now += HOUR;
     assert_eq!(b.wrote(), 4);
     assert_eq!(game_log(&b), [3, 6, 1]);
-    assert_eq!(b.rows("SELECT world_id FROM gamelog_location WHERE id > 0"), ["'wrld_b'"]);
+    assert_eq!(b.count("gamelog_location WHERE id < 1"), 0);
     read_on(&b, &lines, 0);
     assert_eq!(game_log(&b), [3, 6, 1]);
     assert_eq!(b.count("owners"), 1);

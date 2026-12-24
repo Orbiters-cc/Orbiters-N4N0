@@ -1343,7 +1343,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
                         .variant(if replaces { Variant::Secondary } else { Variant::Primary })
                         .enabled(blocked.is_none())
                         .width(side.width());
-                    if let Some(h) = blocked {
+                    if let Some(h) = blocked.or(again::note(session.manifest.stats.depth_frames == 0)) {
                         b = b.hint(h);
                     }
                     if b.show_at(&mut cu, full(y)).clicked() && blocked.is_none() {

@@ -102,7 +102,8 @@ impl Offer {
 
 pub const VIEW_ONLY: &str = mark("3D view only: its capture files were deleted, so there is nothing left to reconstruct from");
 pub const CLEANING: &str = mark("Its capture files are being deleted, so there is nothing left to reconstruct from");
-pub const NO_DEPTH: &str = mark("This session has no depth frames: record with the capture kit's depth frames on");
+/// Not a reason against it (batch 1235): the worker finds depth in the photos.
+pub const NO_DEPTH: &str = mark("Recorded without depth frames: its 3D view is made from the photos alone and may be less exact");
 pub const NO_KEYFRAMES: &str = mark("Recorded without the capture strip: nothing to make 3D from");
 pub const RECORDING: &str = mark("It is still being recorded: stop the capture first");
 
@@ -144,10 +145,12 @@ pub fn offer(f: &Facts<'_>, snap: &Snapshot) -> Offer {
     if f.no_keyframes {
         return blocked(tr(NO_KEYFRAMES), tr("no keyframes"));
     }
-    if f.no_depth {
-        return blocked(tr(NO_DEPTH), tr("no depth frames"));
-    }
     Offer::Start { again }
+}
+
+/// What its button's hint says of a capture that can start, if anything.
+pub fn note(no_depth: bool) -> Option<&'static str> {
+    no_depth.then(|| tr(NO_DEPTH))
 }
 
 /// [`offer`] of a card or window's entry; none on what cannot be reconstructed from this computer at all.
@@ -353,16 +356,13 @@ mod tests {
         assert_eq!(offer_of(&matched_to_someone_elses, &snap()), None);
     }
 
-    /// Disabled with why: no depth frames, no keyframes, capture files deleted or going, still being recorded.
+    /// Disabled with why: no keyframes, capture files deleted or going, still being recorded.
     #[test]
     fn it_says_why_it_cannot_be_reconstructed() {
         let reason = |o: Option<Offer>| match o {
             Some(Offer::Blocked { reason, .. }) => reason,
             other => panic!("not blocked: {other:?}"),
         };
-        let mut e = entry();
-        e.no_depth = true;
-        assert_eq!(reason(offer_of(&e, &snap())), NO_DEPTH);
         let mut e = entry();
         e.no_keyframes = true;
         assert_eq!(reason(offer_of(&e, &snap())), NO_KEYFRAMES);
@@ -462,7 +462,8 @@ mod tests {
             reconstruction: None,
             damaged: None,
         };
-        assert!(matches!(offer(&Facts::of_session(&s), &snap()), Offer::Blocked { again: false, reason: NO_DEPTH, .. }));
+        assert_eq!(offer(&Facts::of_session(&s), &snap()), Offer::Start { again: false }, "photos are enough");
+        assert_eq!(note(Facts::of_session(&s).no_depth), Some(NO_DEPTH), "and its button says what that means");
     }
 
     /// What a button says follows the language where it is asked, and the English a test or a log reads stays the key.

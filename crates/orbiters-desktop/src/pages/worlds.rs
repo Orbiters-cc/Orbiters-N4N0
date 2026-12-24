@@ -1255,7 +1255,7 @@ fn session_row(ui: &mut Ui, cx: &Cx, rect: Rect, s: &SessionSummary, tex: Option
             None => (tr!("Splats ready · {count}", count = splats), theme::fg_2()),
         }
     } else if st.depth_frames == 0 {
-        (tr("No depth frames: cannot be reconstructed").to_string(), theme::fg_4())
+        (tr("Not reconstructed yet · no depth frames").to_string(), theme::fg_3())
     } else {
         (tr("Not reconstructed yet").to_string(), theme::fg_3())
     };
@@ -1320,7 +1320,7 @@ fn session_row(ui: &mut Ui, cx: &Cx, rect: Rect, s: &SessionSummary, tex: Option
                 _ => None,
             };
             let mut button = Button::new(offer.label()).icon(icons::MAGIC_WAND).variant(Variant::Secondary).enabled(blocked.is_none()).width(b.width());
-            if let Some(h) = blocked {
+            if let Some(h) = blocked.or(super::reconstruct_again::note(s.manifest.stats.depth_frames == 0)) {
                 button = button.hint(h);
             }
             if button.id_salt(salt).show_at(ui, b).clicked() && blocked.is_none() {

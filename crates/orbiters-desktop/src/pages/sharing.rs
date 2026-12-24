@@ -1507,7 +1507,7 @@ impl Dialog {
                     Some(Offer::Blocked { reason, .. }) => (tr("Reconstruct to share"), false, Some(tr(reason))),
                     Some(Offer::Running { .. } | Offer::Waiting { .. } | Offer::Away { .. }) => (tr("Reconstructing…"), false, None),
                     Some(Offer::Paused { .. }) => (tr("Reconstruction paused"), false, None),
-                    _ => (tr("Reconstruct to share"), true, None),
+                    _ => (tr("Reconstruct to share"), true, again::note(self.entry.no_depth)),
                 };
                 let mut b = Button::new(label).icon(icons::MAGIC_WAND).variant(Variant::Primary).enabled(can);
                 if let Some(h) = hint {

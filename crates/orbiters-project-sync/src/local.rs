@@ -45,7 +45,9 @@ impl Rules {
                                     cache
                                         .binary_search_by(|s| s.entry.file.rel.as_str().cmp(&format!("Packages/{name}/package.json")))
                                         .ok()
-                                        .is_some_and(|i| cache[i].path.starts_with(p.join("Library")))
+                                        .map(|i| &cache[i].path)
+                                        // Unity's own folder may be kept on another disk.
+                                        .is_some_and(|at| !at.as_os_str().is_empty() && !at.starts_with(p.join("Packages")))
                                 }),
                             travelling: travelling.into(),
                         });

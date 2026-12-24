@@ -219,7 +219,7 @@ impl Sim {
             let newest: Option<i64> = ["gamelog_location", "gamelog_join_leave"].iter().filter_map(|t| db.query_row(&format!("SELECT created_at FROM {t} ORDER BY id DESC LIMIT 1"), [], |r| r.get::<_, String>(0)).ok()).max().as_deref().and_then(parse).map(|t| t - self.off);
             if let Some(n) = newest.filter(|n| now - n < 24 * HOUR) { reads_from = n; }
             if self.tool() == Tool::Vrcx0 {
-                if let Ok(at) = db.query_row("SELECT value FROM configs WHERE key = 'config:vrcx_gamelogreplaycheckpoint'", [], |r| r.get::<_, String>(0)) { reads_from = at.parse().unwrap(); }
+                if let Ok(at) = db.query_row("SELECT value FROM configs WHERE key = 'config:vrcx_gamelogreplaycheckpoint'", [], |r| r.get::<_, String>(0)) { reads_from = serde_json::from_str::<serde_json::Value>(&at).unwrap()["cursor"]["at"].as_i64().unwrap(); }
             }
         }
         let (signed_in, long) = (self.r.p(0.8), self.r.p(0.7));
@@ -246,7 +246,7 @@ impl Sim {
         } else {
             self.tool_log(&db, t.reads_from, now);
             t.reads_from = now;
-            if self.tool() == Tool::Vrcx0 { t.db.execute("INSERT OR REPLACE INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', ?)", [now.to_string()]).unwrap(); }
+            if self.tool() == Tool::Vrcx0 { t.db.execute("INSERT OR REPLACE INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', ?)", [serde_json::json!({"cursor": {"file_name": "log", "at": now}}).to_string()]).unwrap(); }
         }
         t.db.execute_batch("COMMIT").unwrap();
     }

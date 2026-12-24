@@ -89,7 +89,8 @@ pub struct Portrait {
     pub y1: f32,
     /// How far it is from the camera, metres (from the box's width, a head being about [`HEAD`] across).
     pub distance: f32,
-    /// Its view's game time.
+    /// How late its view counts ([`Picker`]), seconds: its game time, or, of the wearer's head, how differently they held it
+    /// from its best moment ([`wearer_views`]).
     pub time: f32,
     /// A head known not to have moved: all its views count alike, whenever they were taken ([`Picker`]).
     pub still: bool,
@@ -651,8 +652,7 @@ fn wearer_still(session: &Path) -> Option<[f32; 3]> {
     if !still {
         return None;
     }
-    let height = crate::ground::eye_height(session, None).unwrap_or(crate::ground::EYE_HEIGHT);
-    Some([hips[0], hips[1] + (1.0 - crate::ground::HIPS_PER_EYE_HEIGHT) * height, hips[2]])
+    Some(above(session, hips))
 }
 
 /// How far the hips may wander, metres, and the head bone turn, degrees, for an avatar to count as still.
@@ -661,6 +661,102 @@ const STILL_DEG: f32 = 3.0;
 /// A head within this of the still wearer's is the wearer's, metres (its place comes from boxes on a muzzle, and from
 /// an eye height rather than bones).
 const WEARER_M: f32 = 0.5;
+
+/// How the wearer held their head while a view was taken.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    hips: [f32; 3],
+    head: [f32; 4],
+    eye: Option<[f32; 4]>,
+}
+
+/// Degrees between two rotations.
+fn degrees(a: &[f32; 4], b: &[f32; 4]) -> f32 {
+    2.0 * (0..4).map(|k| a[k] * b[k]).sum::<f32>().abs().min(1.0).acos().to_degrees()
+}
+
+/// Per game time, how the wearer held their head, from the session's skeleton band (the frame nearest in time).
+fn held(session: &Path, times: &[f32]) -> Option<Vec<Held>> {
+    use orbiters_contracts::performance::{self, skeleton_frames};
+    /// `HumanBodyBones.Head` and `LeftEye`.
+    const HEAD_BONE: usize = 10;
+    const EYE_BONE: usize = 21;
+    let frames = skeleton_frames::read(&std::fs::read(session.join(performance::SKELETON_FILE)).ok()?).ok()?;
+    let frames: Vec<(f32, Held)> = frames.iter().filter_map(|f| Some((f.game_time, Held { hips: f.hips, head: f.rotations[HEAD_BONE]?, eye: f.rotations[EYE_BONE] }))).collect();
+    if frames.is_empty() {
+        return None;
+    }
+    Some(times.iter().map(|t| frames.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())).map_or(frames[0].1, |f| f.1)).collect())
+}
+
+/// How differently two moments hold the head, in [`MOMENT`]s: at 1, a view of the one counts for a factor of e less among the
+/// steps on the other. 3° of the head move a lid 4 mm; the eyes' own turning shows in the eyes only.
+fn unlike(a: &Held, b: &Held) -> f32 {
+    let hips = (0..3).map(|k| (a.hips[k] - b.hips[k]).powi(2)).sum::<f32>().sqrt();
+    let eyes = a.eye.zip(b.eye).map_or(0.0, |(x, y)| degrees(&x, &y));
+    degrees(&a.head, &b.head) / 3.0 + hips / 0.015 + eyes / 20.0
+}
+
+/// The least share of the tile steps the wearer's own head gets: it is their picture, and a world may hang full of faces.
+const WEARER_SHARE: f32 = 0.5;
+/// A view nobody looked for a face in shows the wearer's as one this near to it (degrees, seen from the head) did.
+const SAME_SIDE_DEG: f32 = 20.0;
+
+/// The views of the wearer's head, `mine` among the detections (their boxes on it), each with how late it counts: by how the
+/// head was held rather than by the clock. The best moment is the one whose like have the most pixels of the face: a capture
+/// that opens on a poster and comes to its subject after three seconds spends its steps on the subject as it looks then. Views the
+/// detector was not given are found from where the head is.
+fn wearer_views(data: &Dataset, cameras: &[Camera], held: &[Held], head: [f32; 3], mine: &[Detection]) -> Vec<Portrait> {
+    let away = |c: &Camera| {
+        let p = c.position();
+        let d: [f32; 3] = std::array::from_fn(|k| p[k] - head[k]);
+        (dot(d, d).sqrt(), normalize(d))
+    };
+    let mut sizes: Vec<(f32, f32)> = mine.iter().map(|d| (((d.b[2] - d.b[0]) / cameras[d.view].fx * away(&cameras[d.view]).0), ((d.b[3] - d.b[1]) / cameras[d.view].fy * away(&cameras[d.view]).0))).collect();
+    if sizes.is_empty() {
+        return Vec::new();
+    }
+    sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (across, tall) = sizes[sizes.len() / 2];
+    let looked: Vec<usize> = detected_views(cameras.len());
+    let sides: Vec<[f32; 3]> = mine.iter().map(|d| away(&cameras[d.view]).1).collect();
+    let mut out: Vec<Portrait> = mine.iter().map(|d| with_margin(d.view, &data.views[d.view], d.b, data.width, data.height)).collect();
+    for (i, c) in cameras.iter().enumerate() {
+        let (distance, side) = away(c);
+        if looked.binary_search(&i).is_ok() || !sides.iter().any(|s| dot(*s, side) >= SAME_SIDE_DEG.to_radians().cos()) {
+            continue;
+        }
+        let Some((u, v, _)) = c.project(head) else { continue };
+        let (w, h) = (across / distance * c.fx / 2.0, tall / distance * c.fy / 2.0);
+        let b = [u - w, v - h, u + w, v + h];
+        if b[0] >= 0.0 && b[1] >= 0.0 && b[2] <= data.width as f32 && b[3] <= data.height as f32 {
+            out.push(with_margin(i, &data.views[i], b, data.width, data.height));
+        }
+    }
+    let worth = |m: &Portrait| out.iter().map(|p| p.weight() * (-unlike(&held[p.view], &held[m.view])).exp()).sum::<f32>();
+    let Some(best) = out.iter().max_by(|a, b| worth(a).total_cmp(&worth(b))).map(|p| p.view) else { return out };
+    for p in &mut out {
+        p.time = unlike(&held[p.view], &held[best]) * MOMENT;
+    }
+    out
+}
+
+/// Where the wearer's head stands: above their hips by what the rest of the eye height leaves
+/// ([`crate::ground::HIPS_PER_EYE_HEIGHT`]).
+fn above(session: &Path, hips: [f32; 3]) -> [f32; 3] {
+    let height = crate::ground::eye_height(session, None).unwrap_or(crate::ground::EYE_HEIGHT);
+    [hips[0], hips[1] + (1.0 - crate::ground::HIPS_PER_EYE_HEIGHT) * height, hips[2]]
+}
+
+/// The detections on the wearer's head: its ray passes `near` it, and the box is a head's size there.
+fn on_wearer(d: &Detection, camera: &Camera, near: [f32; 3]) -> bool {
+    let (o, u) = ray(camera, &d.b);
+    let to: [f32; 3] = std::array::from_fn(|k| near[k] - o[k]);
+    let along = dot(to, u);
+    let off = (dot(to, to) - along * along).max(0.0).sqrt();
+    let size = (d.b[2] - d.b[0]) / camera.fx * along;
+    along > 0.0 && off <= WEARER_M * 0.7 && size > HEAD / 2.5 && size < HEAD * 2.5
+}
 
 /// What a detection pass found, for the log and the report.
 #[derive(Debug, Default)]
@@ -671,6 +767,8 @@ pub struct Found {
     pub heads: usize,
     /// Of them, known not to have moved.
     pub still: usize,
+    /// Views of the wearer's own head, when they moved ([`wearer_views`]).
+    pub wearer: usize,
     pub seconds: f32,
     /// The detector's file and runtime were there.
     pub ran: bool,
@@ -699,11 +797,23 @@ pub fn find(data: &Dataset) -> Found {
         }
     }
     let cameras: Vec<Camera> = data.views.iter().map(|v| v.camera).collect();
-    let groups = heads(&detections, &cameras);
+    let wearer = wearer_still(&data.dir);
     found.keyframes = data.views.len();
     found.detections = detections.len();
-    found.heads = groups.len();
-    let wearer = wearer_still(&data.dir);
+    // The wearer's own head first, when they moved: where it is and how they held it is known, whatever else has a face.
+    let times: Vec<f32> = data.views.iter().map(|v| v.game_time).collect();
+    let mut own = Vec::new();
+    if let Some(held) = wearer.is_none().then(|| held(&data.dir, &times)).flatten() {
+        let mine: Vec<Detection> = detections.iter().copied().filter(|d| on_wearer(d, &cameras[d.view], above(&data.dir, held[d.view].hips))).collect();
+        if let Some(head) = centre(&mine, &cameras).filter(|_| mine.len() >= 2) {
+            detections.retain(|d| !mine.contains(d));
+            own = wearer_views(data, &cameras, &held, head, &mine);
+            found.heads += 1;
+            found.wearer = own.len();
+        }
+    }
+    let groups = heads(&detections, &cameras);
+    found.heads += groups.len();
     for group in &groups {
         let still = wearer.is_some_and(|w| centre(group, &cameras).is_some_and(|c| (0..3).map(|k| (c[k] - w[k]).powi(2)).sum::<f32>().sqrt() <= WEARER_M));
         found.still += still as usize;
@@ -711,8 +821,23 @@ pub fn find(data: &Dataset) -> Found {
             found.portraits.push(Portrait { still, ..with_margin(d.view, &data.views[d.view], d.b, data.width, data.height) });
         }
     }
+    share(&mut own, &mut found.portraits);
+    found.portraits.extend(own);
     found.seconds = start.elapsed().as_secs_f32();
     found
+}
+
+/// Has the wearer's views count at least [`WEARER_SHARE`] among all of them, beside the others from their own first moment on.
+fn share(own: &mut [Portrait], others: &mut [Portrait]) {
+    let first = others.iter().map(|p| p.time).fold(f32::INFINITY, f32::min);
+    others.iter_mut().for_each(|p| p.time -= first);
+    let sum = |list: &[Portrait]| list.iter().map(|p| p.weight() * if p.still { 1.0 } else { (-p.time / MOMENT).exp() }).sum::<f32>();
+    let (a, b) = (sum(own), sum(others));
+    if a > 0.0 && b > 0.0 && a < WEARER_SHARE * (a + b) {
+        // (A shift in time is a factor on the weight.)
+        let factor = WEARER_SHARE / (1.0 - WEARER_SHARE) * b / a;
+        own.iter_mut().for_each(|p| p.time -= MOMENT * factor.ln());
+    }
 }
 
 #[cfg(test)]
@@ -840,6 +965,32 @@ mod tests {
             (share(&[Portrait { still: true, ..at(100.0, 0.0) }, Portrait { still: true, ..at(100.0, 5.0) }], 1.0) - 0.5).abs() < 0.02,
             "a still head: all alike"
         );
+    }
+
+    /// A hall of posters, then the wearer: their views get their share, the best held ones the most of it.
+    #[test]
+    fn the_wearers_head_gets_its_share_by_how_it_was_held() {
+        let p = |size: f32, time: f32| Portrait { view: 0, x0: 0.0, y0: 0.0, x1: size, y1: size, distance: 1.0, time, still: false };
+        let mut own = vec![p(200.0, 0.0), p(200.0, 2.0)];
+        let mut others: Vec<Portrait> = (0..20).map(|i| p(300.0, 100.0 + i as f32 * 0.05)).collect();
+        share(&mut own, &mut others);
+        let all: Vec<Portrait> = own.iter().chain(&others).copied().collect();
+        let picker = Picker::new(&all, MOMENT);
+        let mut rng = fastrand::Rng::with_seed(1);
+        let picks: Vec<usize> = (0..20_000).map(|_| picker.pick(&mut rng)).collect();
+        let of = |r: std::ops::Range<usize>| picks.iter().filter(|p| r.contains(p)).count() as f32 / picks.len() as f32;
+        assert!((of(0..2) - WEARER_SHARE).abs() < 0.02 && of(0..1) > 6.0 * of(1..2), "{} {}", of(0..2), of(0..1));
+        // Already more than their share: left alone.
+        let mut own = vec![p(400.0, 0.0); 8];
+        share(&mut own, &mut [p(100.0, 3.0)]);
+        assert_eq!(own[0].time, 0.0);
+    }
+
+    #[test]
+    fn a_head_is_as_unlike_as_it_turned() {
+        let turned = |deg: f32| [0.0, (deg / 2.0).to_radians().sin(), 0.0, (deg / 2.0).to_radians().cos()];
+        let held = |deg: f32| Held { hips: [0.0, 1.0, 0.0], head: turned(deg), eye: None };
+        assert!(unlike(&held(0.0), &held(0.0)) < 0.02 && (unlike(&held(0.0), &held(6.0)) - 2.0).abs() < 0.05);
     }
 
     #[test]

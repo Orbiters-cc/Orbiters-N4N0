@@ -3060,6 +3060,8 @@ mod tests {
         let mut core = Core::new(None, Box::new(Echo), Reader { target: "en".into(), reads: vec![] });
         let placed = Placed { pose: quad.pose, width: quad.width, height: quad.height, measured: false, distance: 2.0 };
         core.tracker.tracks.push(Followed {
+            spelling: Default::default(),
+            vouched: false,
             source_strokes: None,
             mirror_delay_step: 0,
             inconclusive_opening: None,

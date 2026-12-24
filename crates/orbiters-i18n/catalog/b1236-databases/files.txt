@@ -1,0 +1,2 @@
+# Batch 1236: the setup's uninstall choice says that the copies of the other tools' databases go with settings and sign-ins
+# (crates/orbiters-setup/src/ui.rs is another area's file).

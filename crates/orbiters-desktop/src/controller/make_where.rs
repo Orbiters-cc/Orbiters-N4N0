@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::made_on::Where;
-use orbiters_device_reconstruct::{Command as Remote, Target};
+use orbiters_device_reconstruct::{Command as Remote, Reason, Target};
 
 /// How long a worker or another computer may take to let go of a capture, and how long the link may take to show it took one.
 const LETS_GO: Duration = Duration::from_secs(20);
@@ -118,6 +118,10 @@ impl Controller {
         if target == Target::Here {
             return self.queue_reconstruction(dir.to_path_buf()).map(|_| ());
         }
+        let there = match &target {
+            Target::Device(id) => Some(id.clone()),
+            _ => None,
+        };
         // Then off this one: its worker gone, and nothing of its first picture left for the link to take for its own.
         self.let_go(dir);
         let free = || {
@@ -126,15 +130,21 @@ impl Controller {
         };
         if until(LETS_GO, &free) {
             let dir_there = dir.to_path_buf();
+            let refused = || self.view().refused(dir).is_some();
+            let before = refused();
             self.remote(if pressed { Remote::Make { dir: dir_there, target, wait: false } } else { Remote::MakeBackground { dir: dir_there, target, wait: false } });
             // Taken: it has a row, or is through already.
-            if until(TAKES_IT, &|| self.view().making(dir) || orbiters_core::reconstruction::read_report(dir).is_some() || self.has_row(dir)) {
+            let taken = || self.view().making(dir) || orbiters_core::reconstruction::read_report(dir).is_some() || self.has_row(dir);
+            if until(TAKES_IT, &|| taken() || (refused() && !before)) && taken() {
                 return Ok(());
             }
         }
-        // The connection to it went, or it would not take it: as if it had been asked for here.
+        // The connection to it went, or the capture could not be sent: made here, once no game needs this computer.
         if latest() {
-            self.queue_reconstruction(dir.to_path_buf())?;
+            self.make_here_instead(dir.to_path_buf())?;
+            let snap = self.view();
+            let reason = snap.refused(dir).unwrap_or(Reason::Offline);
+            self.notify(NoticeKind::Info, snap.home_again(dir, reason, there.as_deref().unwrap_or_default()));
         }
         Ok(())
     }
@@ -224,6 +234,24 @@ mod tests {
         assert_eq!(ctl.make_fastest(dir.clone(), true).unwrap(), Goes::Away(Some("Studio PC".into())));
         until("in line here", || ctl.view().reconstruct_queue.contains(&dir));
         until("the move is over", || ctl.moves.locked().is_empty());
+    }
+
+    /// The same in VR: it is never made beside the game, whatever the setting, and says once why and when.
+    #[test]
+    fn in_vr_a_computer_that_never_takes_it_leaves_it_for_later() {
+        let (_data, ctl, dir) = capture();
+        ctl.update(|s| {
+            with_helpers(s);
+            measured(s, &dir, 300, 40);
+            s.capture.state = CaptureState::Idle;
+            s.vrchat.running = true;
+            s.steamvr.running = true;
+        });
+        ctl.make_fastest(dir.clone(), true).unwrap();
+        until("in line here", || ctl.view().reconstruct_queue.contains(&dir));
+        until("the move is over", || ctl.moves.locked().is_empty());
+        assert!(ctl.held(&dir) && ctl.running_reconstruction().is_none());
+        assert!(format!("{:?}", ctl.take_notices()).contains("Studio PC can no longer be reached. It is made here once you leave VR."));
     }
 
     /// Stopped while on its way there: it does not come back by itself.

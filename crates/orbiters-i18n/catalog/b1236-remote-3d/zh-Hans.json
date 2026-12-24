@@ -14,6 +14,8 @@
   "It goes there once your capture is over.": "捕捉结束后会发送过去。",
   "It goes to {computer} once this computer is free.": "这台电脑空闲后会发送到 {computer}。",
   "It is made here instead.": "改为在这里制作。",
+  "It is made here once VRChat is closed.": "VRChat 关闭后会在这里制作。",
+  "It is made here once you leave VR.": "你退出 VR 后会在这里制作。",
   "It is made on this computer.": "在这台电脑上制作。",
   "It was stopped on {computer}.": "已在 {computer} 上停止。",
   "Its 3D view is coming back from {computer}.": "正在从 {computer} 取回 3D 视图。",

@@ -37,14 +37,22 @@ impl Pair {
     fn start(&self, wait: bool) {
         self.a.command(Command::Make { dir: self.dir.clone(), target: Target::Device(peer(self.right.id())), wait })
     }
+    /// The limit is on standing still: a busy machine takes its time, and that is no fault.
     fn until(&self, what: impl Fn(&Job) -> bool) -> Job {
         let start = Instant::now();
+        let mut moved = start;
+        let mut last = Snapshot::default();
         loop {
             let s = self.a.snapshot().unwrap();
             if let Some(job) = s.jobs.iter().find(|j| what(j)) {
                 return job.clone();
             }
-            assert!(start.elapsed() < Duration::from_secs(18), "source {s:?}, worker {:?}", self.b.snapshot());
+            if s != last {
+                moved = Instant::now();
+                last = s.clone();
+            }
+            let still = moved.elapsed() < Duration::from_secs(18) && start.elapsed() < Duration::from_secs(180);
+            assert!(still, "source {s:?}, worker {:?}", self.b.snapshot());
             thread::sleep(Duration::from_millis(25));
         }
     }
@@ -625,8 +633,8 @@ mod review {
         *p.local.capacity.locked() = Capacity { playing: true, measured_ms: Some(1), ..Default::default() };
         let s = p.a.service();
         p.a.command(Command::Estimate(p.dir.clone()));
-        wait_for(|| p.a.snapshot().unwrap().offer.is_some());
-        let offer = p.a.snapshot().unwrap().offer.unwrap();
+        wait_for(|| p.a.snapshot().unwrap().offer(&p.dir).is_some());
+        let offer = p.a.snapshot().unwrap().offer(&p.dir).unwrap().clone();
         assert_eq!(offer.fastest, Some(peer(p.right.id())));
         assert_eq!(offer.here_after, Some(Reason::Playing));
         assert_eq!(offer.transfer_after, None);
@@ -639,33 +647,35 @@ mod review {
         p.until(|j| j.state == State::Finished);
         assert!(p.local.capacity.locked().playing);
     }
+    /// The bytes are counted on the schedule's own clock: what goes there, the first picture and the result share the one cap,
+    /// however slow the machine that runs this is.
     #[test]
     fn pressed_during_play_shares_a_cap_with_both_returns() {
         let p = Pair::new(false);
-        fixture(&p.dir, 16 << 20);
         p.local.capacity.locked().playing = true;
-        let start = Instant::now();
+        let began = counted(&p);
         p.start(false);
-        let began = p.until(|j| j.sent > 0 || !matches!(j.state, State::Preparing | State::Sending));
-        eprintln!("first transfer after {:?} ({:?}, {} sent)", start.elapsed(), began.state, began.sent);
-        assert!(began.sent > 0);
-        let early = p.until(|j| j.first || matches!(j.state, State::Finished | State::Local(_) | State::Failed(_)));
-        assert!(early.first);
-        eprintln!("first view after {:?}, input {:?}", start.elapsed(), *p.b.service().traffic.locked());
         let job = p.until(|j| matches!(j.state, State::Finished | State::Paused | State::Local(_) | State::Failed(_)));
-        eprintln!("return {:?}", *p.a.service().traffic.locked());
         assert_eq!(job.state, State::Finished);
         assert_eq!(*p.local.published.locked(), [true, false]);
         let (a, b) = (*p.a.service().traffic.locked(), *p.b.service().traffic.locked());
         assert_eq!((b.1, a.1), (job.sent, job.received));
-        assert!(b.1 > 32 << 20 && a.1 > 3_000_000);
-        let seconds = (a.2 + b.2).as_secs_f64();
-        let mib = (a.1 + b.1) as f64 / (1 << 20) as f64;
-        eprintln!("{mib:.3} MiB in {seconds:.3}s active requests, {:.2} MiB/s, wall {:?}", mib / seconds, start.elapsed());
-        assert!(seconds >= 3. && mib / seconds <= 10.);
-        for (_, n, elapsed) in [a, b] {
-            assert!(n as f64 / elapsed.as_secs_f64() <= (10 << 20) as f64);
-        }
+        assert!(b.1 > 4 << 20 && a.1 > 3_000_000, "both ways count");
+        capped(&p, began, a.1 + b.1);
+    }
+    /// Starts the upload schedule's clock of the computer that asks: it stands still but for what the schedule waits.
+    fn counted(p: &Pair) -> Instant {
+        // Past whatever the schedule holds already.
+        let began = Instant::now() + Duration::from_secs(3600);
+        *p.a.service().clock.locked() = Some(began);
+        began
+    }
+    fn capped(p: &Pair, began: Instant, bytes: u64) {
+        let seconds = p.a.service().clock.locked().unwrap().duration_since(began).as_secs_f64();
+        let mib = bytes as f64 / (1 << 20) as f64;
+        eprintln!("{mib:.3} MiB in {seconds:.3} counted seconds, {:.2} MiB/s", mib / seconds);
+        assert!(mib / seconds <= 10.001, "over the cap");
+        assert!(mib / seconds > 9., "and it does not wait for nothing");
     }
     #[test]
     fn pressed_during_play_simultaneous_upload_and_first_share_one_budget() {
@@ -688,15 +698,74 @@ mod review {
             total
         };
         p.local.capacity.locked().playing = true;
-        let start = Instant::now();
+        let began = counted(&p);
         let n = thread::scope(|scope| {
             let up = scope.spawn(|| read(&b, p.left.id(), &input));
             let down = read(&a, p.right.id(), &first);
             down + up.join().unwrap()
         });
-        let elapsed = start.elapsed().as_secs_f64();
-        eprintln!("simultaneous input and first: {n} bytes in {elapsed:.3}s, {:.2} MiB/s", n as f64 / elapsed / (1 << 20) as f64);
-        assert!(n as f64 / elapsed <= (10 << 20) as f64);
+        capped(&p, began, n as u64);
+    }
+    /// Chosen to spare the game: however the other computer drops it, it comes home exactly once and says why, for the host to
+    /// hold until the game is over.
+    #[test]
+    fn during_play_every_end_there_comes_home_once() {
+        let play = |p: &Pair| p.local.capacity.locked().playing = true;
+        let home = |p: &Pair, why: Reason| {
+            p.until(|j| j.state == State::Local(Some(why)));
+            assert_eq!(p.local.here.load(Ordering::Acquire), 1, "{why:?}");
+            assert!(p.local.published.locked().iter().all(|first| *first), "{why:?}: no result");
+        };
+        let p = Pair::new(false);
+        play(&p);
+        p.remote.capacity.locked().off = true;
+        p.start(false);
+        home(&p, Reason::Off);
+        let under_way = || {
+            let p = Pair::new(false);
+            play(&p);
+            p.remote.hold.store(true, Ordering::Release);
+            p.start(false);
+            p.until(|j| j.first);
+            p
+        };
+        let p = under_way();
+        p.remote.fail.store(true, Ordering::Release);
+        home(&p, Reason::Worker);
+        let p = under_way();
+        let dir = p.b.service().incoming.locked().as_ref().unwrap().dir.clone();
+        p.b.command(Command::Stop(dir));
+        home(&p, Reason::Stopped);
+        let p = under_way();
+        p.b.stop();
+        home(&p, Reason::Offline);
+    }
+    /// Two captures at once: each keeps its own comparison and its own refusal, and a later one of the other changes neither.
+    #[test]
+    fn offers_and_refusals_stay_with_their_capture() {
+        let p = Pair::new(false);
+        let (good, gone) = (p.dir.clone(), p.dir.with_file_name("gone"));
+        let other = p.dir.with_file_name("other");
+        fixture(&other, 1 << 20);
+        for dir in [&good, &other, &gone] {
+            p.a.command(Command::Estimate(dir.clone()));
+        }
+        let now = || p.a.snapshot().unwrap();
+        wait_for(|| now().offer(&good).is_some() && now().offer(&other).is_some() && now().refusal(&gone).is_some());
+        assert!(now().offer(&good).unwrap().bytes > now().offer(&other).unwrap().bytes);
+        assert_eq!(now().refusal(&gone), Some(&Refusal { dir: gone.clone(), reason: Reason::Changed, make: false }));
+        // A refused Make stays explained on its own capture while the other one is compared again and made.
+        p.a.command(Command::Make { dir: gone.clone(), target: Target::Device(peer(p.right.id())), wait: false });
+        wait_for(|| now().refusal(&gone).is_some_and(|r| r.make));
+        p.a.command(Command::Estimate(gone.clone()));
+        p.a.command(Command::Estimate(good.clone()));
+        p.start(false);
+        p.until(|j| j.state == State::Finished);
+        assert_eq!(now().refusals, [Refusal { dir: gone.clone(), reason: Reason::Changed, make: true }]);
+        assert!(now().offer(&gone).is_none() && now().offer(&other).is_some() && now().error.is_none());
+        assert!(now().jobs.iter().all(|j| j.dir == good));
+        p.a.command(Command::Dismiss(gone.clone()));
+        wait_for(|| now().refusals.is_empty());
     }
     #[test]
     fn pressed_during_play_waits_for_recording_and_helper() {

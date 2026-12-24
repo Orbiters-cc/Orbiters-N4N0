@@ -74,6 +74,9 @@ pub struct Service {
     pub commands: Mutex<Vec<Command>>,
     #[cfg(test)]
     pub traffic: Mutex<(u64, u64, Duration)>,
+    /// The upload schedule's clock, where a test keeps it: it moves only as the schedule waits.
+    #[cfg(test)]
+    pub clock: Mutex<Option<Instant>>,
     thread: Mutex<Option<thread::Thread>>,
 }
 impl Exchange {
@@ -128,6 +131,8 @@ impl Exchange {
             commands: Default::default(),
             #[cfg(test)]
             traffic: Default::default(),
+            #[cfg(test)]
+            clock: Default::default(),
             thread: Default::default(),
         });
         *slot = Some(s.clone());
@@ -337,11 +342,25 @@ impl Service {
         let usual = orbiters_link::Limits::default().upload_bytes_per_sec.unwrap_or(40 << 20);
         let rate = if playing { PLAY_RATE.min(usual as u64) } else { usual as u64 };
         let mut next = self.upload.locked();
-        let now = Instant::now();
-        *next = (*next).max(now) + Duration::from_secs_f64(bytes as f64 / rate as f64);
-        let delay = next.saturating_duration_since(now);
+        *next = (*next).max(self.now()) + Duration::from_secs_f64(bytes as f64 / rate as f64);
+        let at = *next;
         drop(next);
-        thread::sleep(delay);
+        self.wait_until(at);
+    }
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = *self.clock.locked() {
+            return now;
+        }
+        Instant::now()
+    }
+    fn wait_until(&self, at: Instant) {
+        #[cfg(test)]
+        if let Some(now) = self.clock.locked().as_mut() {
+            *now = at.max(*now);
+            return;
+        }
+        thread::sleep(at.saturating_duration_since(Instant::now()));
     }
     fn receiving(&self, d: DeviceId, key: Key) -> Result<Arc<Incoming>> {
         let i = self.incoming.locked().clone().filter(|i| i.key == key && i.device == d).ok_or(Reason::Offline)?;

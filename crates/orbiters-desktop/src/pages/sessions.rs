@@ -703,13 +703,18 @@ fn waits_for_vr(snap: &crate::state::Snapshot) -> bool {
     snap.steamvr.running && snap.reconstruction.as_ref().is_some_and(|j| snap.chosen_when(&j.session_dir) == Some(crate::state::MakeWhen::AfterVr))
 }
 
+/// Another computer was to make the one on show for the game's sake, and did not (batch 1236).
+fn waits_for_game(snap: &crate::state::Snapshot) -> bool {
+    snap.playing_here() && snap.reconstruction.as_ref().is_some_and(|j| snap.chosen_when(&j.session_dir) == Some(crate::state::MakeWhen::AfterGame))
+}
+
 /// Why a paused reconstruction waits and when it goes on, as a sentence.
 pub(crate) fn pause_why(snap: &crate::state::Snapshot) -> &'static str {
     if snap.is_capturing() {
         tr("A capture needs the graphics card. It continues when the capture ends.")
     } else if waits_for_vr(snap) {
         tr("You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.")
-    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat {
+    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) {
         tr("VRChat is running. It continues once VRChat closes or the headset has been off a minute.")
     } else {
         tr("It continues in a moment.")
@@ -722,7 +727,7 @@ pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
         tr("continues after the capture")
     } else if waits_for_vr(snap) {
         tr("continues once you leave VR")
-    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat {
+    } else if snap.vrchat.running && snap.settings.reconstruct_while_playing == orbiters_core::settings::WhilePlaying::AfterVrchat || waits_for_game(snap) {
         tr("continues when VRChat closes")
     } else {
         tr("continues in a moment")
@@ -1214,9 +1219,10 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             (icons::CPU, tr_ctx("stat tile", "Depth frames"), format::integer(st.depth_frames as f64), None),
         ];
         let mw = (main.width() - 36.0) / 4.0;
+        let tight = minis_tight(&cp, mw, minis.iter().map(|m| m.1));
         for (i, (glyph, label, value, sub)) in minis.iter().enumerate() {
             let r = Rect::from_min_size(pos2(main.left() + i as f32 * (mw + 12.0), main.top()), vec2(mw, 78.0));
-            mini_stat(&cp, r, glyph, label, value, sub.as_deref());
+            mini_stat(&cp, r, glyph, label, value, sub.as_deref(), tight);
         }
         let map = Rect::from_min_max(pos2(main.left(), main.top() + 78.0 + 16.0), main.max);
         let job = cx.snap.run_of(&session.dir);
@@ -1518,10 +1524,19 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     }
 }
 
-pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, value: &str, sub: Option<&str>) {
+/// Whether one of a row's labels does not fit beside its icon in a box `width` wide: the whole row then has plain ones, without icons.
+pub(super) fn minis_tight<'a>(p: &egui::Painter, width: f32, mut labels: impl Iterator<Item = &'a str>) -> bool {
+    labels.any(|label| p.layout_job(Txt::caps(label).job(f32::INFINITY)).size().x > width - 32.0 - 10.0)
+}
+
+pub(super) fn mini_stat(p: &egui::Painter, r: Rect, glyph: &str, label: &str, value: &str, sub: Option<&str>, tight: bool) {
     widgets::frame(p, r, 16.0, theme::surface_soft());
-    widgets::icon(p, pos2(r.left() + 19.0, r.top() + 20.0), glyph, 14.0, theme::fg_4());
-    widgets::text(p, pos2(r.left() + 32.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    if tight {
+        widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::new(label, 10.5).color(theme::fg_3()), r.width() - 16.0);
+    } else {
+        widgets::icon(p, pos2(r.left() + 19.0, r.top() + 20.0), glyph, 14.0, theme::fg_4());
+        widgets::text(p, pos2(r.left() + 32.0, r.top() + 20.0), Align2::LEFT_CENTER, &Txt::caps(label));
+    }
     widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 44.0), Align2::LEFT_CENTER, &Txt::new(value, 18.0).weight(weight::SEMIBOLD), r.width() - 24.0);
     if let Some(sub) = sub {
         widgets::text_truncated(p, pos2(r.left() + 12.0, r.top() + 64.0), Align2::LEFT_CENTER, &Txt::new(sub, 11.0).color(theme::fg_3()), r.width() - 24.0);

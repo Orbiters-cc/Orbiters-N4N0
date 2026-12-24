@@ -165,7 +165,7 @@ fn main() {
             return;
         }
         let snap = a.snapshot().unwrap();
-        assert!(snap.error.is_none(), "{:?}", snap.error);
+        assert!(snap.error.is_none() && snap.refusals.is_empty(), "{:?} {:?}", snap.error, snap.refusals);
         if let Some(job) = snap.jobs.first() {
             if last.as_ref() != Some(job) {
                 println!(

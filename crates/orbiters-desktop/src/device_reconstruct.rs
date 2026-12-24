@@ -178,7 +178,7 @@ impl Queue for Desktop {
         cleanup::session_folder(&s.settings.sessions_dir, dir) && !self.ctl.cleaning(dir) && self.ctl.cleanup_blocked(dir).is_none()
     }
     fn here(&self, dir: &Path) -> Result<()> {
-        self.ctl.queue_reconstruction(dir.into()).map(|_| ()).map_err(|_| Reason::Worker)
+        self.ctl.make_here_instead(dir.into()).map_err(|_| Reason::Worker)
     }
     fn enqueue(&self, dir: &Path, _from: &str) -> Result<()> {
         {
@@ -341,6 +341,79 @@ mod review_remote_3d {
         ctl.unqueue_reconstruction(&borrowed);
         assert_eq!(desktop.pause(&borrowed), Err(Reason::Stopped));
         assert_eq!(desktop.progress(&borrowed), Err(Reason::Stopped));
+    }
+    /// Sent away so that the game keeps its FPS, it comes back in each of the four ways: refused, failed, stopped there, out of reach. With the
+    /// setting that makes them beside the game, it still waits for the end of VR, or of the game on a screen, and says so; outside a game
+    /// nothing holds it, and a press on "Now" since is the person's word.
+    #[test]
+    fn what_comes_home_waits_for_the_end_of_the_game() {
+        use crate::{made_on::made_up, state::MakeWhen};
+        use orbiters_core::settings::WhilePlaying;
+        use orbiters_device_reconstruct::State;
+        for reason in [Reason::Off, Reason::Worker, Reason::Stopped, Reason::Offline] {
+            let root = std::env::temp_dir().join(format!("remote-home-{}", uuid::Uuid::new_v4()));
+            let dir = root.join("Palm Point");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+            let home = |set: &dyn Fn(&mut Snapshot), now: bool| {
+                let ctl = Controller::new(Settings { sessions_dir: root.clone(), reconstruct_while_playing: WhilePlaying::GraphicsCard, ..Default::default() });
+                ctl.update(|s| {
+                    made_up::with_helpers(s);
+                    made_up::job(s, &dir, false, State::Local(Some(reason)), 0);
+                    set(s);
+                });
+                if now {
+                    ctl.choose_when(&dir, Some(MakeWhen::Now));
+                }
+                let desktop = Desktop { ctl: ctl.clone(), speed: root.join("speed"), last: Mutex::default(), class: Default::default() };
+                desktop.here(&dir).unwrap();
+                ctl
+            };
+            let vr = |s: &mut Snapshot| {
+                s.vrchat.running = true;
+                s.steamvr.running = true;
+            };
+            let ctl = home(&vr, false);
+            assert!(ctl.running_reconstruction().is_none() && ctl.held(&dir) && !ctl.after_vr_due(), "{reason:?}");
+            assert_eq!(*ctl.view().reconstruct_queue, vec![dir.clone()]);
+            assert!(ctl.view().came_home(&dir).unwrap().ends_with("It is made here once you leave VR."), "{reason:?}");
+            ctl.update(|s| (s.steamvr.running, s.vrchat.running) = (false, false));
+            assert!(ctl.after_vr_due() && !ctl.held(&dir), "{reason:?}: its turn");
+
+            // On a screen: until the game is closed.
+            let ctl = home(
+                &|s| {
+                    s.vrchat.running = true;
+                    if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+                        s.launcher.game = orbiters_core::launcher::Game::Running(orbiters_core::launcher::LaunchMode::Desktop);
+                    }
+                    s.devices.reconstruction.as_mut().unwrap().here.playing = true;
+                },
+                false,
+            );
+            assert!(ctl.running_reconstruction().is_none() && ctl.held(&dir) && !ctl.after_vr_due(), "{reason:?}");
+            assert!(ctl.view().came_home(&dir).unwrap().ends_with("It is made here once VRChat is closed."), "{reason:?}");
+            ctl.update(|s| {
+                s.vrchat.running = false;
+                s.launcher.game = Default::default();
+            });
+            assert!(ctl.after_vr_due() && !ctl.held(&dir), "{reason:?}: its turn");
+
+            // Outside a game, and asked for now since (a capture under way keeps it in line for the test).
+            for (set, now) in [(&(|_: &mut Snapshot| {}) as &dyn Fn(&mut Snapshot), false), (&vr, true)] {
+                let ctl = home(
+                    &|s| {
+                        set(s);
+                        s.capture.state = CaptureState::Recording;
+                    },
+                    now,
+                );
+                assert!(!ctl.held(&dir), "{reason:?}, now: {now}");
+                assert_eq!(*ctl.view().reconstruct_queue, vec![dir.clone()]);
+                assert!(ctl.view().came_home(&dir).unwrap().ends_with("It is made here instead."));
+            }
+            std::fs::remove_dir_all(&root).unwrap();
+        }
     }
     #[test]
     fn c5_start_failure_hides_private_folder() {

@@ -196,9 +196,52 @@ pub struct Job {
 pub struct Snapshot {
     pub here: Capacity,
     pub computers: Vec<Computer>,
-    pub offer: Option<Offer>,
+    /// The latest comparison of each capture, the newest last.
+    pub offers: Vec<Offer>,
     pub jobs: Vec<Job>,
+    /// What could not even begin, by capture, until it is asked for again.
+    pub refusals: Vec<Refusal>,
+    /// What belongs to no capture: a kept request that cannot be read.
     pub error: Option<Reason>,
+}
+/// Why a command about one capture was not taken. A job that began says so in its own row instead.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    pub dir: PathBuf,
+    pub reason: Reason,
+    /// Its 3D view was asked for. Otherwise only the comparison was.
+    pub make: bool,
+}
+/// Comparisons and refusals kept: a long evening of captures, not a whole library.
+const KEPT: usize = 32;
+impl Snapshot {
+    pub fn offer(&self, dir: &Path) -> Option<&Offer> {
+        self.offers.iter().find(|o| o.dir == dir)
+    }
+    pub fn refusal(&self, dir: &Path) -> Option<&Refusal> {
+        self.refusals.iter().find(|r| r.dir == dir)
+    }
+    pub(crate) fn compared(&mut self, offer: Offer) {
+        self.refusals.retain(|r| r.make || r.dir != offer.dir);
+        self.offers.retain(|o| o.dir != offer.dir);
+        self.offers.push(offer);
+        let over = self.offers.len().saturating_sub(KEPT);
+        self.offers.drain(..over);
+    }
+    pub(crate) fn refused(&mut self, dir: &Path, reason: Reason, make: bool) {
+        // The old comparison was of what is no longer so.
+        self.offers.retain(|o| o.dir != dir);
+        if !make && self.refusal(dir).is_some_and(|r| r.make) {
+            return;
+        }
+        self.refusals.retain(|r| r.dir != dir);
+        self.refusals.push(Refusal { dir: dir.into(), reason, make });
+        let over = self.refusals.len().saturating_sub(KEPT);
+        self.refusals.drain(..over);
+    }
+    pub(crate) fn asked_again(&mut self, dir: &Path) {
+        self.refusals.retain(|r| r.dir != dir)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Target {

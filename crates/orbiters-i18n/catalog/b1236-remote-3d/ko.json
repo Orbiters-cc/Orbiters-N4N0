@@ -14,6 +14,8 @@
   "It goes there once your capture is over.": "캡처가 끝나면 그쪽으로 보내요.",
   "It goes to {computer} once this computer is free.": "이 컴퓨터가 한가해지면 {computer}(으)로 보내요.",
   "It is made here instead.": "대신 여기서 만들어요.",
+  "It is made here once VRChat is closed.": "VRChat을 닫으면 여기서 만들어요.",
+  "It is made here once you leave VR.": "VR을 끝내면 여기서 만들어요.",
   "It is made on this computer.": "이 컴퓨터에서 만들어요.",
   "It was stopped on {computer}.": "{computer}에서 중지됐어요.",
   "Its 3D view is coming back from {computer}.": "{computer}에서 3D 보기를 받고 있어요.",

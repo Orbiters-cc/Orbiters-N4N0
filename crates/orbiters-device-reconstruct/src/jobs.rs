@@ -89,8 +89,8 @@ impl Service {
             f(v.jobs.iter_mut().find(|j| j.dir == dir).unwrap())
         })
     }
-    fn error(&self, e: Reason) {
-        self.show(|v| v.error = Some(e))
+    fn refuse(&self, dir: &Path, reason: Reason, make: bool) {
+        self.show(|v| v.refused(dir, reason, make))
     }
     pub fn sweep(&self) {
         self.ended.locked().retain(|_, (_, t)| t.elapsed() < Duration::from_secs(86400));
@@ -159,7 +159,7 @@ impl Service {
                     self.send(r, true)
                 } else {
                     let _ = fsx::rename_new(&path, &path.with_extension(format!("bad-{}", uuid::Uuid::new_v4())));
-                    self.error(Reason::Disk)
+                    self.show(|v| v.error = Some(Reason::Disk))
                 }
             }
         }
@@ -170,9 +170,10 @@ impl Service {
         }
         let pressed = matches!(cmd, Command::Make { .. });
         match cmd {
-            Command::Dismiss(dir) => {
-                self.show(|v| v.jobs.retain(|j| j.dir != dir || !matches!(j.state, State::Stopped | State::Finished | State::Local(_) | State::Failed(_))))
-            }
+            Command::Dismiss(dir) => self.show(|v| {
+                v.asked_again(&dir);
+                v.jobs.retain(|j| j.dir != dir || !matches!(j.state, State::Stopped | State::Finished | State::Local(_) | State::Failed(_)))
+            }),
             Command::Stop(dir) => {
                 if let Some(o) = self.outgoing.locked().get(&dir) {
                     o.stop.store(true, Ordering::Release)
@@ -180,7 +181,7 @@ impl Service {
             }
             Command::Estimate(dir) => {
                 if !self.host.queue.available(&dir) {
-                    self.error(Reason::Changed);
+                    self.refuse(&dir, Reason::Changed, false);
                     return;
                 }
                 let s = self.clone();
@@ -192,24 +193,22 @@ impl Service {
                     match list {
                         Ok(list) => {
                             let offer = s.estimate(&dir, &list);
-                            s.show(|v| {
-                                v.offer = Some(offer);
-                                v.error = None
-                            })
+                            s.show(|v| v.compared(offer))
                         }
-                        Err(e) => s.error(e),
+                        Err(e) => s.refuse(&dir, e, false),
                     }
                 });
             }
             Command::Make { dir, target, wait } | Command::MakeBackground { dir, target, wait } => {
+                self.show(|v| v.asked_again(&dir));
                 let Ok(identity) = owned::id_of(&dir) else {
-                    self.error(Reason::Changed);
+                    self.refuse(&dir, Reason::Changed, true);
                     return;
                 };
                 let r =
                     Request { pressed, dir, identity, nonce: *uuid::Uuid::new_v4().as_bytes(), target, wait, input: None, version: self.host.version.clone() };
                 if !r.unchanged(&self.host) {
-                    self.error(Reason::Changed);
+                    self.refuse(&r.dir, Reason::Changed, true);
                     return;
                 }
                 self.send(r, false)
@@ -305,7 +304,7 @@ impl Service {
         if r.target == Target::Automatic {
             let offer = self.estimate(&r.dir, &source.list);
             r.target = offer.fastest.clone().map_or(Target::Here, Target::Device);
-            self.show(|v| v.offer = Some(offer));
+            self.show(|v| v.compared(offer));
         }
         let Target::Device(name) = &r.target else { return Err(Reason::Stopped) };
         r.save(&self.host)?;

@@ -194,11 +194,11 @@ pub fn where_row(ui: &mut Ui, cx: &Cx<'_>, dir: &Path, offer: Offer) -> bool {
     }
     // Compared as each capture opens (the frames are counted, and the way to the other computers is timed), and again while it stays open: the
     // link looks at the other computers only a minute after each time.
-    let asked = Id::unique("made-where-asked");
+    let asked = Id::unique("made-where-asked").with(dir);
     let now = ui.input(|i| i.time);
-    let last = ui.ctx().data(|d| d.get_temp::<(PathBuf, f64)>(asked)).filter(|(of, _)| of == dir).map(|(_, at)| at);
-    if last.map_or(cx.snap.wants_estimate(dir), |at| now - at > ASKS_AGAIN && matches!(offer, Offer::Start { .. }) && !cx.snap.helpers(dir).is_empty()) {
-        ui.ctx().data_mut(|d| d.insert_temp(asked, (dir.to_path_buf(), now)));
+    let last = ui.ctx().data(|d| d.get_temp::<f64>(asked));
+    if last.map_or(cx.snap.can_compare(dir), |at| now - at > ASKS_AGAIN && matches!(offer, Offer::Start { .. }) && !cx.snap.helpers(dir).is_empty()) {
+        ui.ctx().data_mut(|d| d.insert_temp(asked, now));
         cx.ctl.devices(devices::Command { generation: cx.snap.devices.generation, action: devices::Action::Reconstruct(orbiters_device_reconstruct::Command::Estimate(dir.to_path_buf())) });
     }
     let said = cx.snap.came_home(dir);

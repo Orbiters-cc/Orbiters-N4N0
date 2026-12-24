@@ -66,6 +66,11 @@ fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, roo
     };
     let mut home = away(State::Local(Some(Reason::Offline)), 0);
     home.reconstruct_queue.set(vec![main.clone()]);
+    // Chosen elsewhere from VR: made here once they leave it.
+    let mut home_later = home.clone();
+    home_later.steamvr.running = true;
+    home_later.reconstruct_when.set(vec![(main.clone(), crate::state::MakeWhen::AfterVr)]);
+    home.vrchat.running = false;
     let mut alone = base.clone();
     alone.devices.reconstruction.as_mut().unwrap().computers.clear();
     let mut here = base.clone();
@@ -96,6 +101,7 @@ fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, roo
             ("there", away(State::Running, 420)),
             ("waiting", away(State::Waiting(Reason::Offline), 420)),
             ("home", home.clone()),
+            ("home-later", home_later.clone()),
             ("failed", away(State::Failed(Reason::NoSpace), 0)),
         ] {
             ctl.set_snapshot(snap);
@@ -123,7 +129,7 @@ fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, roo
         super::capture_actions::key(&mut run, egui::Key::Escape)?;
         run.wait(0.4)?;
         // A session's details.
-        for (state, dir, snap) in [("choice", &main, base.clone()), ("there", &main, away(State::Running, 420)), ("home", &main, home.clone()), ("made", &made, base.clone())] {
+        for (state, dir, snap) in [("choice", &main, base.clone()), ("there", &main, away(State::Running, 420)), ("home", &main, home.clone()), ("home-later", &main, home_later.clone()), ("made", &made, base.clone())] {
             ctl.set_snapshot(snap);
             run.app.sessions_mut().open_session(&ctx, dir.clone(), Rect::from_min_size(pos2(264.0, 160.0), vec2(300.0, 265.0)));
             run.wait(1.4)?;

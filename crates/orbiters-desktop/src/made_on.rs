@@ -154,6 +154,16 @@ impl Snapshot {
         self.devices.reconstruction.as_ref().filter(|_| self.settings.devices.sync)
     }
 
+    /// The link's comparison for `dir`, of the captures compared so far.
+    fn offer(&self, dir: &Path) -> Option<&remote::Offer> {
+        self.remote_3d()?.offers.iter().find(|o| same(&o.dir, dir))
+    }
+
+    /// Why the 3D view of `dir`, asked for on another computer, could not even set out.
+    pub fn refused(&self, dir: &Path) -> Option<Reason> {
+        self.remote_3d()?.refusals.iter().find(|r| r.make && same(&r.dir, dir)).map(|r| r.reason)
+    }
+
     /// The name of one of the person's computers.
     pub fn computer_name(&self, id: &str) -> String {
         let name = self.devices.devices.iter().find(|d| d.id == id).map(|d| d.name.trim()).filter(|n| !n.is_empty());
@@ -167,7 +177,7 @@ impl Snapshot {
     /// The computers that can take a 3D view now, the fastest first: how long each would need, the way there and back included once measured.
     pub fn helpers(&self, dir: &Path) -> Vec<(String, u32)> {
         let Some(r) = self.remote_3d() else { return Vec::new() };
-        let offer = r.offer.as_ref().filter(|o| same(&o.dir, dir));
+        let offer = self.offer(dir);
         let mut able: Vec<_> = r
             .computers
             .iter()
@@ -186,13 +196,13 @@ impl Snapshot {
         self.capture.state != crate::state::CaptureState::Idle || self.video_rec.state != crate::state::VideoRecState::Idle || self.remote_3d().is_some_and(|r| r.here.capturing)
     }
 
-    fn playing_here(&self) -> bool {
+    pub(crate) fn playing_here(&self) -> bool {
         self.vrchat.runs_here() || self.remote_3d().is_some_and(|r| r.here.playing)
     }
 
     /// Why it could not start here at once, as far as that still holds.
     fn here_after(&self, dir: &Path) -> Option<Reason> {
-        let after = self.remote_3d()?.offer.as_ref().filter(|o| same(&o.dir, dir))?.here_after?;
+        let after = self.offer(dir)?.here_after?;
         let holds = match after {
             Reason::Playing => self.playing_here(),
             Reason::Busy => self.sends_later() || self.reconstruction.is_some() || !self.reconstruct_queue.is_empty(),
@@ -209,7 +219,7 @@ impl Snapshot {
         if self.playing_here() {
             return if asked { Where::On(best.clone()) } else { Where::Here };
         }
-        let offer = r.offer.as_ref().filter(|o| same(&o.dir, dir));
+        let offer = self.offer(dir);
         // This computer is taken, the other is not.
         if self.here_after(dir).is_some() && !self.sends_later() {
             return Where::On(best.clone());
@@ -278,13 +288,35 @@ impl Snapshot {
 
     /// Why another computer did not make the 3D view of `dir`, and what became of it: while it is made here instead, or once nothing makes it.
     pub fn came_home(&self, dir: &Path) -> Option<String> {
-        let j = self.remote_3d()?.jobs.iter().find(|j| !j.incoming && same(&j.dir, dir))?;
-        let (reason, then) = match j.state {
-            State::Local(Some(reason)) => (reason, tr("It is made here instead.")),
-            State::Failed(reason) => (reason, tr("Its 3D view was not made: you can start it again.")),
-            _ => return None,
+        let Some(j) = self.remote_3d()?.jobs.iter().find(|j| !j.incoming && same(&j.dir, dir)) else {
+            let reason = self.refused(dir)?;
+            return Some(if self.making(dir) { self.home_again(dir, reason, "") } else { self.not_made(reason, "") });
         };
-        Some(format!("{} {then}", fill(tr(why(reason)), &[("computer", &self.computer_name(&j.device))])))
+        match j.state {
+            State::Local(Some(reason)) => Some(self.home_again(dir, reason, &j.device)),
+            State::Failed(reason) => Some(self.not_made(reason, &j.device)),
+            _ => None,
+        }
+    }
+
+    /// Why the computer `device` did not make it, and that this one does: at once, or when the game it was to spare is over.
+    pub fn home_again(&self, dir: &Path, reason: Reason, device: &str) -> String {
+        use crate::state::MakeWhen;
+        let started = self.reconstruction.as_ref().is_some_and(|j| same(&j.session_dir, dir) && !j.paused);
+        let then = match self.chosen_when(dir).filter(|_| !started) {
+            Some(MakeWhen::AfterVr) if self.steamvr.running => tr("It is made here once you leave VR."),
+            Some(MakeWhen::AfterGame) if self.playing_here() => tr("It is made here once VRChat is closed."),
+            _ => tr("It is made here instead."),
+        };
+        self.because(reason, device, then)
+    }
+
+    fn not_made(&self, reason: Reason, device: &str) -> String {
+        self.because(reason, device, tr("Its 3D view was not made: you can start it again."))
+    }
+
+    fn because(&self, reason: Reason, device: &str, then: &str) -> String {
+        format!("{} {then}", fill(tr(why(reason)), &[("computer", &self.computer_name(device))]))
     }
 
     /// The one line where a 3D view can be made, and the other ways. None without another computer able to: nothing of it shows.
@@ -302,7 +334,7 @@ impl Snapshot {
         if self.making(dir) {
             return Some(Plan { line: self.came_home(dir).unwrap_or_else(|| tr("It is made on this computer.").into()), ways: helpers.iter().map(|(id, _)| on(id)).collect() });
         }
-        let measured = self.remote_3d().and_then(|r| r.offer.as_ref()).filter(|o| same(&o.dir, dir));
+        let measured = self.offer(dir);
         let seconds = |id: &str| measured?.choices.iter().find(|c| c.device == id).map(|c| rough(c.seconds));
         let at_home = measured.map(|o| rough(o.here_seconds));
         let chosen = match self.where_made(dir, true) {
@@ -336,9 +368,14 @@ impl Snapshot {
         Some(Plan { line, ways })
     }
 
+    /// Whether another computer could make it, and nothing makes it yet.
+    pub fn can_compare(&self, dir: &Path) -> bool {
+        !self.helpers(dir).is_empty() && !self.making(dir)
+    }
+
     /// Whether the comparison for `dir` is worth asking for: another computer could make it, and it was not measured for this capture yet.
     pub fn wants_estimate(&self, dir: &Path) -> bool {
-        !self.helpers(dir).is_empty() && !self.making(dir) && !self.remote_3d().and_then(|r| r.offer.as_ref()).is_some_and(|o| same(&o.dir, dir))
+        self.can_compare(dir) && self.offer(dir).is_none()
     }
 }
 
@@ -367,7 +404,8 @@ pub mod made_up {
     pub fn measured(s: &mut Snapshot, dir: &Path, here: u32, studio: u32) {
         let choice = |id: &str, seconds| Estimate { device: id.into(), transfer_seconds: 6, seconds, reused: false };
         let r = s.devices.reconstruction.as_mut().unwrap();
-        r.offer = Some(Offer { dir: dir.into(), bytes: 180 << 20, here_after: None, transfer_after: None, here_seconds: here, choices: vec![choice(LAPTOP, 200), choice(STUDIO, studio)], fastest: Some(STUDIO.into()) });
+        r.offers.retain(|o| o.dir != dir);
+        r.offers.push(Offer { dir: dir.into(), bytes: 180 << 20, here_after: None, transfer_after: None, here_seconds: here, choices: vec![choice(LAPTOP, 200), choice(STUDIO, studio)], fastest: Some(STUDIO.into()) });
     }
 
     pub fn job(s: &mut Snapshot, dir: &Path, incoming: bool, state: State, progress: u16) {
@@ -444,7 +482,7 @@ mod tests {
     fn the_line_says_from_when_each_could_start() {
         let mut s = snap();
         measured(&mut s, &dir(), 42, 38);
-        s.devices.reconstruction.as_mut().unwrap().offer.as_mut().unwrap().here_after = Some(Reason::Playing);
+        s.devices.reconstruction.as_mut().unwrap().offers[0].here_after = Some(Reason::Playing);
         assert_eq!(s.plan(&dir()).unwrap().line, "Here, about 45 s · on Studio PC about 40 s", "the game is closed since");
         s.devices.reconstruction.as_mut().unwrap().here.playing = true;
         assert_eq!(s.plan(&dir()).unwrap().line, "On Studio PC now, about 40 s · here once VRChat is closed");
@@ -452,7 +490,7 @@ mod tests {
         assert_eq!(s.plan(&dir()).unwrap().line, "On Studio PC now, about 40 s · here when you leave VR");
         let r = s.devices.reconstruction.as_mut().unwrap();
         r.here.playing = false;
-        r.offer.as_mut().unwrap().here_after = Some(Reason::Busy);
+        r.offers[0].here_after = Some(Reason::Busy);
         s.reconstruct_queue.set(vec![PathBuf::from("C:/Sessions/another")]);
         assert_eq!(s.where_made(&dir(), false), Where::On(STUDIO.into()));
         assert_eq!(s.plan(&dir()).unwrap().line, "On Studio PC now, about 40 s · here after the others");
@@ -514,6 +552,41 @@ mod tests {
             job(&mut s, &dir(), false, state, 0);
             assert_eq!(s.came_home(&dir()), None, "{state:?}");
         }
+    }
+
+    /// Chosen elsewhere for the game's sake, it is made here only once that is over, and says when; under way since, it says so.
+    #[test]
+    fn beside_a_game_it_says_when_it_is_made_here() {
+        use crate::state::{MakeWhen, ReconstructionJob};
+        let mut s = snap();
+        job(&mut s, &dir(), false, State::Local(Some(Reason::Worker)), 0);
+        s.reconstruct_queue.set(vec![dir()]);
+        s.reconstruct_when.set(vec![(dir(), MakeWhen::AfterVr)]);
+        s.steamvr.running = true;
+        assert_eq!(s.came_home(&dir()).unwrap(), "Studio PC could not make it. It is made here once you leave VR.");
+        assert_eq!(s.plan(&dir()).unwrap().line, s.came_home(&dir()).unwrap());
+        s.reconstruction = Some(ReconstructionJob::new(dir(), false));
+        assert!(s.came_home(&dir()).unwrap().ends_with("It is made here instead."));
+        s.reconstruction = None;
+        s.steamvr.running = false;
+        s.reconstruct_when.set(vec![(dir(), MakeWhen::AfterGame)]);
+        s.devices.reconstruction.as_mut().unwrap().here.playing = true;
+        assert_eq!(s.came_home(&dir()).unwrap(), "Studio PC could not make it. It is made here once VRChat is closed.");
+    }
+
+    /// Two captures at once: each has its own numbers, and what one was refused for shows on that one alone.
+    #[test]
+    fn two_captures_never_mix() {
+        let other = PathBuf::from("C:/Sessions/Lantern Pier");
+        let mut s = snap();
+        measured(&mut s, &dir(), 300, 38);
+        measured(&mut s, &other, 42, 38);
+        assert_eq!(s.plan(&dir()).unwrap().line, "On Studio PC, about 40 s · here about 5 min");
+        assert_eq!(s.plan(&other).unwrap().line, "Here, about 45 s · on Studio PC about 40 s");
+        let r = s.devices.reconstruction.as_mut().unwrap();
+        r.refusals = vec![remote::Refusal { dir: other.clone(), reason: Reason::Changed, make: true }, remote::Refusal { dir: dir(), reason: Reason::Disk, make: false }];
+        assert_eq!(s.came_home(&other).unwrap(), "The capture changed meanwhile. Its 3D view was not made: you can start it again.");
+        assert_eq!(s.came_home(&dir()), None, "a comparison that failed is no 3D view that did");
     }
 
     /// The computer that helps knows for whom, and never takes the job for one of its own captures.

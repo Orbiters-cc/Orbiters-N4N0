@@ -2855,7 +2855,8 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     // The tiles on the camera's right: the row follows them.
     let facts = Facts { camera: CameraNow { share: Some(states[0].1.clone()), on_the_right: true, ..idle.camera.clone() }, ..idle.clone() };
     camera_state(&format!("explorer-vr-idle-right-{lang}"), out, &facts, true)?;
-    // Desktop mode, over a real frame with the panel found as the desktop finds it.
+    // Desktop mode, over a real frame with the panel found as the desktop finds it. Without the "make-" states: on a screen the row has
+    // nothing of where or when its 3D view is made (`CameraShare::view` gives that in a headset only; the window beside it asks).
     {
         use crate::overlay::orbit::detect;
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
@@ -2864,7 +2865,7 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
         let panel = detect::camera_panel_in(&bgra, w, h).ok_or_else(|| anyhow::anyhow!("no camera panel found"))?;
         let desk = Facts { desktop: true, vr_close: false, ..idle.clone() };
-        for (state, view, pointed) in states.iter().filter(|(s, _, _)| !s.starts_with("chooser")) {
+        for (state, view, pointed) in states.iter().filter(|(s, _, _)| !s.starts_with("chooser") && !s.starts_with("make-")) {
             let facts = Facts { camera: CameraNow { share: Some(view.clone()), ..desk.camera.clone() }, pointed: *pointed, ..desk.clone() };
             let mut image = frame.as_raw().clone();
             for placed in zones::camera_on_screen(panel, vec2(w as f32, h as f32)) {

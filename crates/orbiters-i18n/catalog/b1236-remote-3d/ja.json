@@ -14,6 +14,8 @@
   "It goes there once your capture is over.": "キャプチャが終わったら送ります。",
   "It goes to {computer} once this computer is free.": "このコンピューターが空いたら{computer}に送ります。",
   "It is made here instead.": "代わりにここで作ります。",
+  "It is made here once VRChat is closed.": "VRChatを閉じたら、ここで作ります。",
+  "It is made here once you leave VR.": "VRを終えたら、ここで作ります。",
   "It is made on this computer.": "このコンピューターで作ります。",
   "It was stopped on {computer}.": "{computer}で停止されました。",
   "Its 3D view is coming back from {computer}.": "{computer}から3Dビューを受け取っています。",

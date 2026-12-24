@@ -3,7 +3,7 @@
 //! there. A visit of History's timeline flies into the world's page, where pictures are picked and shared on the Orbiters
 //! Map explorer, along with a session's 3D preview. Uploads run in the tray service.
 
-use super::sessions::{badge, cover_uv, mini_stat, overall_progress, stage_label, thumb_shape};
+use super::sessions::{badge, cover_uv, mini_stat, minis_tight, overall_progress, stage_label, thumb_shape};
 use super::{Cx, Job};
 use crate::controller;
 use crate::state::{UploadKind, UploadState, UploadStatus};
@@ -788,9 +788,10 @@ fn detail(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
                     ),
                 ];
                 let mw = (w - 48.0) / 5.0;
+                let tight = minis_tight(cu.painter(), mw, minis.iter().map(|m| m.1));
                 for (i, (glyph, label, value, sub)) in minis.iter().enumerate() {
                     let r = Rect::from_min_size(pos2(stats_r.left() + i as f32 * (mw + 12.0), stats_r.top()), vec2(mw, 78.0));
-                    mini_stat(cu.painter(), r, glyph, label, value, sub.as_deref());
+                    mini_stat(cu.painter(), r, glyph, label, value, sub.as_deref(), tight);
                 }
                 ui.add_space(32.0);
 

@@ -777,10 +777,14 @@ fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, re
         .collect()
 }
 
+/// How far round its line a label is reckoned to reach, of the lower of the two lines' heights (the ruler, batch 1235: at 0.35 the sure
+/// title of a poster hid the row under it before that one was read; 114 lines shown against 117 and 118).
+const LABEL_REACH: f32 = 0.8;
+
 /// Whether one of `others` (bounds in the picture) is so near `row` that a label on `row` reaches it.
 pub(crate) fn beside(row: [f32; 4], others: &[[f32; 4]]) -> bool {
     others.iter().any(|o| {
-        let near = 0.35 * (row[3] - row[1]).min(o[3] - o[1]);
+        let near = LABEL_REACH * (row[3] - row[1]).min(o[3] - o[1]);
         row[0] - near < o[2] && o[0] < row[2] + near && row[1] - near < o[3] && o[1] < row[3] + near
     })
 }
@@ -1187,6 +1191,14 @@ mod tests {
 
     /// The few tall letters of a Latin line, and those that hang below it, are its own: nothing of it is left uncovered (the stand-in's German sign showed the tops of its
     /// "D", "B", "h" and "l" over "The bar is closed today.").
+    #[test]
+    fn a_label_reaches_the_row_below_and_not_the_next_sign() {
+        let title = [100.0, 100.0, 400.0, 150.0];
+        assert!(beside(title, &[[120.0, 180.0, 380.0, 220.0]]), "the row below, 30 px away");
+        assert!(!beside(title, &[[120.0, 260.0, 380.0, 300.0]]), "a line further down");
+        assert!(!beside(title, &[[500.0, 100.0, 700.0, 150.0]]), "another sign on its right");
+    }
+
     #[test]
     fn tall_letters_are_a_lines_own() {
         for text in ["Die Bar ist heute geschlossen", "toucher aux tableaux", "enqête près ajouré", "出口は左側です", "ありがとうございます"] {

@@ -535,7 +535,7 @@ fn n11_what_no_log_here_tells_is_written_at_once_and_where_vrcx_reads_on_stays()
     for tool in [Tool::Vrcx, Tool::Vrcx0] {
         let mut b = Bench::new(tool);
         if tool == Tool::Vrcx0 {
-            b.db().execute_batch("INSERT INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', '{\"x\":1}')").unwrap();
+            b.db().execute_batch("INSERT INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', '{\"cursor\":{\"file_name\":\"output_log.txt\"}}')").unwrap();
         }
         b.db().execute_batch(&format!("INSERT INTO gamelog_location (created_at, location, world_id, time) VALUES ('{}', 'wrld_c:1', 'wrld_c', 60000)", iso(T + 20 * HOUR))).unwrap();
         // Of before the tool's newest row, of after it, and one of here it will read.
@@ -547,8 +547,11 @@ fn n11_what_no_log_here_tells_is_written_at_once_and_where_vrcx_reads_on_stays()
         b.now = T + 25 * HOUR;
         let d = b.pass();
         assert_eq!((d.wrote, d.standing), (4, Standing::Waits(Wait::Reads)), "{tool:?}");
-        assert_eq!(b.rows("SELECT location FROM gamelog_location ORDER BY id DESC LIMIT 1"), ["'wrld_c:1'"], "{tool:?}: the last row is the tool's");
-        assert_eq!(b.rows("SELECT count(*) FROM gamelog_location WHERE id < 1"), ["2"]);
+        if tool == Tool::Vrcx {
+            assert_eq!(b.rows("SELECT location FROM gamelog_location ORDER BY id DESC LIMIT 1"), ["'wrld_c:1'"], "the last row is the tool's");
+        }
+        // VRCX-0 has its place in the log: its rows say nothing about that, and it deletes ordinary numbers only.
+        assert_eq!(b.count("gamelog_location WHERE id < 1"), if tool == Tool::Vrcx { 2 } else { 0 });
     }
 }
 

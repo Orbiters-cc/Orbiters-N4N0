@@ -85,11 +85,19 @@ pub enum Glimpse {
     Unclear,
 }
 
+/// A code's corners in a picture's pixels: top-left, top-right, bottom-right, bottom-left as the code stands.
+pub type Corners = [[f32; 2]; 4];
+
+/// The most codes one look tells apart ([`read_every`]).
+pub const MOST_CODES: usize = 3;
+
 /// What one look at a picture found.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reading {
     /// The texts of the codes read.
     pub codes: Vec<String>,
+    /// Where each of them is, in the picture's pixels ([`Looks::read`]: the frame's), when its reader said.
+    pub at: Vec<Option<Corners>>,
     /// None read: whether a code is in view all the same.
     pub glimpse: Option<Glimpse>,
     /// And where: a closer look there may read it ([`closer`]).
@@ -120,18 +128,76 @@ pub const PASSES: [Pass; 5] = [Pass::Zxing, Pass::Rows, Pass::RowsInverted, Pass
 pub const PASSES_BEFORE_ZXING: [Pass; 4] = [Pass::Rows, Pass::RowsInverted, Pass::Square, Pass::SquareInverted];
 
 /// ZXing's QR reader on a grey picture: the code's text, if it read one.
-fn zxing(width: usize, height: usize, grey: &[u8]) -> Option<String> {
+fn zxing(width: usize, height: usize, grey: &[u8]) -> Option<(String, Option<Corners>)> {
     use rxing::{common::HybridBinarizer, BinaryBitmap, DecodeHints, Luma8Source, Reader};
     let source = Luma8Source::new_with_slice(&grey[..width * height], width as u32, height as u32).ok()?;
     let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(source));
     let hints = DecodeHints { TryHarder: Some(true), AlsoInverted: Some(true), ..Default::default() };
     // zxing-cpp's detector first (rounded and dotted finders, a grid from every alignment pattern), then ZXing's own.
-    rxing::qrcode::cpp_port::QrReader
-        .decode_with_hints(&mut bitmap, &hints)
-        .or_else(|_| rxing::qrcode::QRCodeReader::new().decode_with_hints(&mut bitmap, &hints))
-        .ok()
-        .map(|r| r.getText().to_string())
-        .filter(|t| !t.is_empty())
+    let points = |r: &rxing::RXingResult| r.getPoints().iter().map(|p| [p.x, p.y]).collect::<Vec<[f32; 2]>>();
+    let read = match rxing::qrcode::cpp_port::QrReader.decode_with_hints(&mut bitmap, &hints) {
+        // Its detector gives the four corners: top-left, top-right, bottom-left, bottom-right.
+        Ok(r) => (r.getText().to_string(), <Corners>::try_from(points(&r)).ok().map(|[tl, tr, bl, br]| [tl, tr, br, bl])),
+        Err(_) => {
+            let r = rxing::qrcode::QRCodeReader::new().decode_with_hints(&mut bitmap, &hints).ok()?;
+            (r.getText().to_string(), corners_of(&points(&r)))
+        }
+    };
+    Some(read).filter(|(t, _)| !t.is_empty())
+}
+
+/// The corners from the middles of a code's three finders (bottom-left, top-left, top-right), as ZXing's own detector gives
+/// them: they lie three and a half modules inside a code of about 30.
+fn corners_of(points: &[[f32; 2]]) -> Option<Corners> {
+    let &[bl, tl, tr, ..] = points else { return None };
+    let along = |k: usize| (tr[k] - tl[k]) * 3.5 / 23.0;
+    let down = |k: usize| (bl[k] - tl[k]) * 3.5 / 23.0;
+    let at = |p: [f32; 2], x: f32, y: f32| [p[0] + along(0) * x + down(0) * y, p[1] + along(1) * x + down(1) * y];
+    let br = [bl[0] + tr[0] - tl[0], bl[1] + tr[1] - tl[1]];
+    Some([at(tl, -1.0, -1.0), at(tr, 1.0, -1.0), at(br, 1.0, 1.0), at(bl, -1.0, 1.0)])
+}
+
+/// [`read`], then again with each code read painted out, until none is left ([`MOST_CODES`] at most): ZXing reads one code
+/// of a picture. A look at a picture with no code costs no more than [`read`].
+pub fn read_every(width: usize, height: usize, grey: &[u8], edges: bool) -> Reading {
+    let mut all = read(width, height, grey, edges);
+    if all.codes.is_empty() {
+        return all;
+    }
+    let mut left = grey.to_vec();
+    while all.codes.len() < MOST_CODES {
+        for corners in all.at.iter().flatten() {
+            paint_out(width, height, &mut left, corners);
+        }
+        // One whose place is unknown cannot be painted out: it would be read again.
+        if all.at.iter().any(Option::is_none) {
+            break;
+        }
+        let more = read_with(width, height, &left, false, &[Pass::Zxing]);
+        let Some(text) = more.codes.first().filter(|_| more.at.first().is_some_and(|at| !all.at.contains(at))) else { break };
+        all.codes.push(text.clone());
+        all.at.push(more.at[0]);
+    }
+    all
+}
+
+/// `corners`' quadrilateral in one grey.
+fn paint_out(width: usize, height: usize, grey: &mut [u8], corners: &Corners) {
+    let (xs, ys) = (corners.map(|c| c[0]), corners.map(|c| c[1]));
+    let from = |v: [f32; 4]| v.into_iter().fold(f32::MAX, f32::min).floor().max(0.0) as usize;
+    let to = |v: [f32; 4], most: usize| (v.into_iter().fold(f32::MIN, f32::max).ceil().max(0.0) as usize).min(most);
+    for y in from(ys)..to(ys, height) {
+        for x in from(xs)..to(xs, width) {
+            let p = [x as f32 + 0.5, y as f32 + 0.5];
+            let sides = std::array::from_fn::<bool, 4, _>(|k| {
+                let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0.0
+            });
+            if sides == [true; 4] || sides == [false; 4] {
+                grey[y * width + x] = 128;
+            }
+        }
+    }
 }
 
 /// The codes in a grey picture (`width` × `height`, one byte a pixel), and when there are none whether one is in view.
@@ -150,7 +216,11 @@ pub fn read_with(width: usize, height: usize, grey: &[u8], edges: bool, passes: 
     macro_rules! decode {
         ($prepared:expr) => {{
             let mut prepared = $prepared;
-            prepared.detect_grids().into_iter().filter_map(|grid| grid.decode().ok().map(|(_, text)| text)).collect::<Vec<String>>()
+            prepared
+                .detect_grids()
+                .into_iter()
+                .filter_map(|grid| grid.decode().ok().map(|(_, text)| (text, Some(grid.bounds.map(|p| [p.x as f32, p.y as f32])))))
+                .collect::<Vec<(String, Option<Corners>)>>()
         }};
     }
     let mut classes: Option<Vec<i8>> = None;
@@ -166,7 +236,8 @@ pub fn read_with(width: usize, height: usize, grey: &[u8], edges: bool, passes: 
             Pass::Zxing => zxing(width, height, grey).into_iter().collect(),
         };
         if !codes.is_empty() {
-            return Reading { codes, glimpse: None, near: None };
+            let (codes, at) = codes.into_iter().unzip();
+            return Reading { codes, at, glimpse: None, near: None };
         }
     }
     let classes = classes.unwrap_or_else(|| classify(width, height, grey));
@@ -178,7 +249,7 @@ pub fn read_with(width: usize, height: usize, grey: &[u8], edges: bool, passes: 
     let seen = all.iter().filter_map(|(dark, fs)| glimpse(width, height, &classes, *dark, edges, &fs.iter().filter(clear).copied().collect::<Vec<_>>())).min_by_key(|(g, _)| rank(g));
     // Where to look closer may rest on any: a look wasted costs a third of a second, a small code missed costs the code.
     let near = seen.map(|(_, near)| near).or_else(|| all.iter().find_map(|(dark, fs)| glimpse(width, height, &classes, *dark, edges, fs)).map(|(_, near)| near));
-    Reading { codes: Vec::new(), glimpse: seen.map(|(g, _)| g), near }
+    Reading { codes: Vec::new(), at: Vec::new(), glimpse: seen.map(|(g, _)| g), near }
 }
 
 /// Where in a picture a code was glimpsed: the rectangle its finders and what lies between them take, and the size of
@@ -192,23 +263,28 @@ pub struct Near {
     pub module: f32,
 }
 
-/// A grey copy of the part of `frame` around `near` (in the frame's pixels), at the frame's full detail, twice as large
-/// again when its modules are still under four pixels: a small code glimpsed in a shrunk copy is read there. At most
-/// [`MOST_WIDTH`] wide and high.
-pub fn closer(frame: &Pixels<'_>, near: &Near) -> (usize, usize, Vec<u8>) {
+/// The part of a frame [`closer`] copies (x, y, width, height), and how much larger the copy is.
+fn closer_part(width: usize, height: usize, near: &Near) -> Option<([usize; 4], f32)> {
     // The code reaches past its finders by about four modules; a margin of as many again.
     let margin = near.module * 8.0;
     let x0 = (near.x0 - margin).max(0.0) as usize;
     let y0 = (near.y0 - margin).max(0.0) as usize;
-    let x1 = ((near.x1 + margin).max(0.0) as usize).min(frame.width);
-    let y1 = ((near.y1 + margin).max(0.0) as usize).min(frame.height);
+    let x1 = ((near.x1 + margin).max(0.0) as usize).min(width);
+    let y1 = ((near.y1 + margin).max(0.0) as usize).min(height);
     if x1 <= x0 + 21 || y1 <= y0 + 21 {
-        return (0, 0, Vec::new());
+        return None;
     }
-    let module = near.module;
     let (w, h) = (x1 - x0, y1 - y0);
     // Enlarged twice (modules under four pixels), or shrunk to fit.
-    let scale = (if module < 4.0 { 2.0f32 } else { 1.0 }).min(MOST_WIDTH as f32 / w.max(h) as f32);
+    let scale = (if near.module < 4.0 { 2.0f32 } else { 1.0 }).min(MOST_WIDTH as f32 / w.max(h) as f32);
+    Some(([x0, y0, w, h], scale))
+}
+
+/// A grey copy of the part of `frame` around `near` (in the frame's pixels), at the frame's full detail, twice as large
+/// again when its modules are still under four pixels: a small code glimpsed in a shrunk copy is read there. At most
+/// [`MOST_WIDTH`] wide and high.
+pub fn closer(frame: &Pixels<'_>, near: &Near) -> (usize, usize, Vec<u8>) {
+    let Some(([x0, y0, w, h], scale)) = closer_part(frame.width, frame.height, near) else { return (0, 0, Vec::new()) };
     let (gw, gh) = (((w as f32 * scale) as usize).max(1), ((h as f32 * scale) as usize).max(1));
     let (r, b) = if frame.bgra { (2, 0) } else { (0, 2) };
     let luma = |x: usize, y: usize| -> f32 {
@@ -599,12 +675,19 @@ pub struct Looks {
     near_middle: Option<Near>,
     /// What the last whole look glimpsed.
     pub glimpse: Option<Glimpse>,
+    /// Every code of the picture, not the first alone ([`read_every`]).
+    every: bool,
 }
 
 impl Looks {
     /// Looks that try only `passes` (comparisons).
     pub fn with_passes(passes: &'static [Pass]) -> Self {
         Self { passes: Some(passes), ..Default::default() }
+    }
+
+    /// Looks that tell every code apart, for marking each where it is.
+    pub fn every() -> Self {
+        Self { every: true, ..Default::default() }
     }
 
     /// The next look.
@@ -630,8 +713,17 @@ impl Looks {
     /// Reads a copy made by [`Looks::copy`].
     pub fn read(&mut self, copy: &Grey) -> Reading {
         self.count += 1;
-        let reading = read_with(copy.width, copy.height, &copy.grey, copy.look == Look::Whole, self.passes.unwrap_or(&PASSES));
+        let edges = copy.look == Look::Whole;
+        let mut reading = if self.every { read_every(copy.width, copy.height, &copy.grey, edges) } else { read_with(copy.width, copy.height, &copy.grey, edges, self.passes.unwrap_or(&PASSES)) };
         let (fw, fh) = copy.frame;
+        let (x0, y0, times) = match copy.look {
+            Look::Whole => (0.0, 0.0, fw as f32 / copy.width.max(1) as f32),
+            Look::Middle => ((fw / 4) as f32, (fh / 4) as f32, (fw / 2) as f32 / copy.width.max(1) as f32),
+            Look::Closer(near) => closer_part(fw, fh, &near).map_or((0.0, 0.0, 1.0), |([x, y, ..], scale)| (x as f32, y as f32, 1.0 / scale)),
+        };
+        for corner in reading.at.iter_mut().flatten().flatten() {
+            *corner = [x0 + corner[0] * times, y0 + corner[1] * times];
+        }
         // From the copy's pixels to the frame's.
         let to_frame = |near: Near, x: f32, y: f32, step: f32| Near { x0: x + near.x0 * step, y0: y + near.y0 * step, x1: x + near.x1 * step, y1: y + near.y1 * step, module: near.module * step };
         match copy.look {

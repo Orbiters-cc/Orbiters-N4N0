@@ -221,6 +221,22 @@ pub fn withdraw(project: &Path, id: &str) -> anyhow::Result<bool> {
     }
 }
 
+/// Takes back the requests for the same item on the same avatar that Unity has not answered, before `new` is written: pressed
+/// again, the question is asked once, not once per press.
+pub fn withdraw_earlier(project: &Path, new: &Request) -> anyhow::Result<()> {
+    let Ok(files) = std::fs::read_dir(requests(project)) else { return Ok(()) };
+    for file in files.flatten() {
+        let name = file.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")).filter(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == *id)) else { continue };
+        let Some(old) = std::fs::read(file.path()).ok().and_then(|b| serde_json::from_slice::<Request>(&b).ok()) else { continue };
+        let items = |r: &Request| r.items.iter().map(|i| (i.kind.clone(), i.asset_id)).collect::<Vec<_>>();
+        if old.id == id && old.id != new.id && old.avatar.id == new.avatar.id && items(&old) == items(new) {
+            withdraw(project, id)?;
+        }
+    }
+    Ok(())
+}
+
 /// The same request asked again under a new id (a question Unity lost, as it did on 2026-12-02 when its window opened just before
 /// a script reload): the old one taken back first, unless Unity answered it meanwhile (then none: it is followed instead).
 pub fn ask_again(project: &Path, old: &Request, handoff: &crate::unity6::authority::Handoff) -> anyhow::Result<Option<Request>> {

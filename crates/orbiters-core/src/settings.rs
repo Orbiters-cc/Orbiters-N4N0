@@ -595,6 +595,25 @@ impl CameraToolsOn {
     }
 }
 
+/// What a menu does as it closes in a headset (batch 1235, the owner: "instead of just disapearing"): `overlay::closing`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosingEffect {
+    /// It disappears, as it always did.
+    #[default]
+    None,
+    /// It burns away, in [`OrbitSettings::closing_color`].
+    Fire,
+    /// It breaks into dust the wind takes.
+    Dust,
+    /// It comes apart into cells behind a line of light, in the menus' accent.
+    Cells,
+}
+
+impl ClosingEffect {
+    pub const ALL: [Self; 4] = [Self::None, Self::Fire, Self::Dust, Self::Cells];
+}
+
 /// What opens the tool lit around VRChat's wheel on a Mac, where the mouse is pushed to it with no key held and a click is VRChat's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -711,9 +730,16 @@ pub struct OrbitSettings {
     pub hidden_wheel: bool,
     /// Social's friends list shows only the friends who run Orbiters - N4N0 with their VRChat account linked (batch 1213): those every N4N0 feature works with.
     pub friends_with_n4n0: bool,
+    /// What a menu does as it closes in a headset, and the colour of its fire.
+    pub closing: ClosingEffect,
+    pub closing_color: [u8; 3],
 }
 
 impl OrbitSettings {
+    /// The fire's own colour until one is chosen, and the ones offered beside it.
+    pub const FIRE: [u8; 3] = [255, 110, 28];
+    pub const FIRES: [[u8; 3]; 7] = [Self::FIRE, [255, 48, 64], [255, 70, 190], [160, 90, 255], [50, 125, 255], [30, 215, 205], [70, 225, 90]];
+
     pub const WHEEL_REST_MS: std::ops::RangeInclusive<u32> = 400..=1500;
 
     /// How long a rest opens a tool, in seconds.
@@ -822,7 +848,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false }
+        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false, closing: ClosingEffect::None, closing_color: Self::FIRE }
     }
 }
 
@@ -2116,6 +2142,10 @@ mod tests {
     #[test]
     fn following_vrchat_frame_timing_is_off_unless_turned_on() {
         assert!(!OrbitSettings::default().camera_frame_clock);
+        // Batch 1235: menus disappear as they did until an effect is chosen.
+        assert_eq!((OrbitSettings::default().closing, OrbitSettings::default().closing_color), (ClosingEffect::None, OrbitSettings::FIRE));
+        let chosen: OrbitSettings = serde_json::from_str(r#"{ "closing": "cells", "closing_color": [1, 2, 3] }"#).unwrap();
+        assert_eq!((chosen.closing, chosen.closing_color), (ClosingEffect::Cells, [1, 2, 3]));
         let saved: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_tiles": true } })).unwrap();
         assert!(!saved.orbit.camera_frame_clock);
         let on: Settings = serde_json::from_value(serde_json::json!({ "orbit": { "camera_frame_clock": true } })).unwrap();

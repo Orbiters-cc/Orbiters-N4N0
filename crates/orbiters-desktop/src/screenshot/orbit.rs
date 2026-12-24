@@ -2192,6 +2192,7 @@ fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], poin
     for (n, video) in facts.videos.iter_mut().enumerate() {
         video.picture = Some(textures[n % textures.len()].id());
     }
+    let _closing = if sheet == panels::Sheet::Closing { super::b1235_effects::pictures(&canvas, &mut facts) } else { Vec::new() };
     if let Some((_, size)) = facts.problem.shot.as_mut() {
         facts.problem.picture = Some(textures[1].id());
         *size = textures[1].size();

@@ -237,6 +237,14 @@ fn unity_processes(system: &mut sysinfo::System) -> Vec<Process> {
         .collect()
 }
 
+/// When the process `pid` started, in seconds since the epoch.
+pub(crate) fn started(pid: u32) -> Option<u64> {
+    let mut system = sysinfo::System::new();
+    let pid = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, sysinfo::ProcessRefreshKind::nothing().without_tasks());
+    system.process(pid).map(|p| p.start_time())
+}
+
 /// The Unity editors open now.
 pub fn running() -> Vec<Editor> {
     editors(false)
@@ -634,6 +642,9 @@ mod tests {
         let empty = start_stand_in(&program, temp.path(), &[]);
 
         let editors = seen(|e| of(e, &avatar, false).is_some() && of(e, &world, false).is_some());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        assert!(super::started(dock.id()).is_some_and(|at| at <= now + 1 && at + 60 > now), "when it started, by the same clock");
+        assert_eq!(super::started(u32::MAX - 1), None);
         assert_eq!(of(&editors, &avatar, false).map(|e| e.pid), Some(started.id()));
         assert_eq!(of(&editors, &world, false).map(|e| e.pid), Some(dock.id()));
         assert_eq!(of(&editors, &other, false), None);

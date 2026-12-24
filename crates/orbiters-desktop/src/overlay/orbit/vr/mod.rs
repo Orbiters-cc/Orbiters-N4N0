@@ -190,6 +190,12 @@ pub struct OrbitVr {
     cluster_held: [Option<(Zone, super::Action)>; 2],
     camera_plane_now: Option<Plane>,
     camera_tools_were: Option<orbiters_core::settings::CameraToolsOn>,
+    /// The picture of a menu that closed, going (batch 1235); the parts whose overlays stay up until it is there, and all it is of.
+    closing: crate::overlay::closing::Closing,
+    leaving: Vec<Zone>,
+    left: Vec<Zone>,
+    /// The controller the wheel's ring rides, and where it was when the ring was last placed.
+    ring_on: Option<(u32, Matrix34)>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
     camera_parts_seen: HashMap<Zone, Matrix34>,
     camera_flights: HashMap<Zone, Flight>,
@@ -471,6 +477,10 @@ impl OrbitVr {
             cluster_held: [None; 2],
             camera_plane_now: None,
             camera_tools_were: None,
+            closing: crate::overlay::closing::Closing::new(&format!("{key}.orbit"), SORT_ORDER + 2),
+            leaving: Vec::new(),
+            left: Vec::new(),
+            ring_on: None,
             camera_parts_seen: HashMap::new(),
             camera_flights: HashMap::new(),
             smooth: None,
@@ -648,6 +658,7 @@ impl OrbitVr {
         // The worlds' pictures stay (12 MB at most): a menu opened again shows them in its first frame (batch 1233).
         self.panels.evict_idle_caches(true);
         self.give_back_hidden(cx.overlay, cx.presenter);
+        self.closing.rest(cx.overlay, cx.presenter);
         #[cfg(windows)]
         if let Some((_, gpu)) = self.gpu_sheet.as_mut() {
             gpu.clear_all_textures();
@@ -658,6 +669,7 @@ impl OrbitVr {
 
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
         self.space_card.destroy(overlay);
+        self.closing.destroy(overlay);
         for handle in self.handles.values() {
             let _ = overlay.destroy(*handle);
         }
@@ -746,7 +758,7 @@ impl OrbitVr {
     pub fn animating(&self) -> bool {
         // The held camera's tools are placed once each refresh just after its vsync (batch 1227 B): each turn's placing is for the very
         // next display, the moment their carrier's offset is reckoned for.
-        self.panels.animating() || self.camera_carried()
+        self.panels.animating() || self.camera_carried() || self.closing.playing()
     }
 
     /// The held camera's tools are being placed beside VRChat's panel: one turn each refresh just after its vsync, also in Optimized
@@ -839,7 +851,8 @@ impl OrbitVr {
         self.buttons = MenuButtons::default();
     }
 
-    pub fn update(&mut self, cx: Cx<'_, '_>) -> Turn {
+    pub fn update(&mut self, mut cx: Cx<'_, '_>) -> Turn {
+        self.closing_turn(&mut cx);
         let camera_opened=cx.snap.camera_open_said==Some(true) && self.camera_was!=Some(true);
         let held=cx.world_status.small_taken;
         let social = |vr: &Self| vr.last_shown && vr.panels.facts.sheet == Some(super::panels::Sheet::Social);
@@ -992,7 +1005,7 @@ impl OrbitVr {
             self.standalone_ask = None;
             // Free at once, whatever is held.
             if self.last_shown || self.block.blocked() != [false; 2] || self.grip_block.blocked() != [false; 2] {
-                self.close(&mut cx);
+                self.close(&mut cx, false);
             }
             self.camera_search = CameraSearch::default();
             self.camera_pause(&mut cx);
@@ -1413,7 +1426,7 @@ impl OrbitVr {
         }
         if menu.is_none() && self.panels.is_empty() {
             if self.last_shown {
-                self.close(&mut cx);
+                self.close(&mut cx, true);
             }
             self.stuck.beat(false);
             self.maybe_evict_idle(&mut cx, now);
@@ -1435,7 +1448,7 @@ impl OrbitVr {
         let devices = [device(ControllerRole::LeftHand), device(ControllerRole::RightHand)];
         let Some(head) = head else {
             // Lost the headset's pose: nothing to place by, nothing shown.
-            self.close(&mut cx);
+            self.close(&mut cx, false);
             self.stuck.beat(false);
             return Turn::default();
         };
@@ -1459,6 +1472,10 @@ impl OrbitVr {
         };
         // A hand out of tracking for a moment: the parts stay where it was.
         self.plane = plane.or(self.plane);
+        self.ring_on = match open {
+            Open::Wheel(hand) if !standalone => devices[hand].map(|d| (d, poses[d as usize].device_to_absolute)),
+            _ => None,
+        };
         let grips = if self.tune.align && cx.input_read { cx.actions.grabs(cx.steamvr) } else { [false; 2] };
         if !standalone {
             self.align(open, grips, &devices, &poses, menu_size);
@@ -1626,7 +1643,7 @@ impl OrbitVr {
             }
         }
         if self.panels.is_empty() {
-            self.close(&mut cx);
+            self.close(&mut cx, true);
             self.stuck.beat(false);
             // A capture held in a hand with every menu down is a moment of its own.
             let held = if cx.world_status.small_taken { "no-menu small-taken" } else { "no-menu" };
@@ -2590,6 +2607,14 @@ impl OrbitVr {
             };
             Some((panel.zone, wanted))
         });
+        let parts: Vec<_> = parts.collect();
+        // "None" asks for none of it.
+        if self.closing.playing() || crate::overlay::closing::Look::of(&cx.snap.settings).is_some() {
+            let showing: Vec<Zone> = parts.iter().filter(|(_, w)| matches!(w, Wanted::Shown { .. })).map(|(z, _)| *z).collect();
+            self.leave_with_effect(cx, &showing);
+        }
+        let going = self.leaving_as_they_are();
+        let parts = parts.into_iter().filter(|(z, _)| !going.iter().any(|(g, _)| g == z)).chain(going.iter().copied());
         for zone in tell_parts(cx.overlay, &mut self.sent, &self.handles, parts) {
             if matches!(zone, Zone::CameraPeople | Zone::CameraWorld | Zone::CameraQr) {
                 super::super::vr_log::line(&format!("camera first shown: ns={}, zone={:?}, provisional={}", orbiters_core::clock::now_ns(), zone, self.camera_looks < CAMERA_LOOKS_TO_SHOW || self.camera_follow.awaiting_confirmation() || !self.camera_follow.settled() || !self.camera_scale_measured())); // i18n: not shown (diagnostics)
@@ -2611,6 +2636,72 @@ impl OrbitVr {
         cx.actions.set_block([false; 2]);
     }
 
+    /// The menu's parts that show and are not `up` any more go with the effect chosen, if one is and they are a menu closed. Also gets ready
+    /// for that while a menu is up, and lets the effect go where its menu is back.
+    fn leave_with_effect(&mut self, cx: &mut Cx<'_, '_>, up: &[Zone]) {
+        if self.closing.playing() && (self.left.iter().any(|z| up.contains(z)) || a_menu_comes(&self.sent, up)) {
+            self.closing.end(cx.overlay, cx.presenter);
+            // Those not up again are hidden with the rest of this turn.
+            self.leaving.clear();
+            self.left.clear();
+        }
+        let Some(look) = crate::overlay::closing::Look::of(&cx.snap.settings) else { return };
+        let gone: Vec<Zone> = leaving(&self.sent, up).into_iter().filter(|z| !self.leaving.contains(z)).collect();
+        if gone.is_empty() {
+            if up.iter().any(|z| !Zone::CAMERA.contains(z)) {
+                self.closing.prepare(cx.overlay, cx.presenter);
+            }
+            return;
+        }
+        let parts: Vec<_> = gone
+            .iter()
+            .filter_map(|z| {
+                let told = self.sent.0.get(z)?;
+                Some(crate::overlay::closing::Part { handle: told.handle, at: told.transform.0?, width_m: told.width.0?, alpha: told.alpha.0?, on: self.ring_on })
+            })
+            .collect();
+        // What another closing left up goes now.
+        for zone in std::mem::take(&mut self.leaving) {
+            self.hide_part(cx.overlay, zone);
+        }
+        let unit = self.plane.map_or(super::standalone::UNIT_M, |p| p.unit);
+        if self.closing.begin(cx.overlay, cx.presenter, &parts, unit, look, Instant::now()) {
+            self.left.clone_from(&gone);
+            self.leaving = gone;
+        } else {
+            self.left.clear();
+        }
+    }
+
+    /// The closed parts whose overlays stay up until their picture is in their place, as SteamVR shows them.
+    fn leaving_as_they_are(&self) -> Vec<(Zone, Wanted)> {
+        self.leaving
+            .iter()
+            .filter_map(|z| {
+                let told = self.sent.0.get(z)?;
+                Some((*z, Wanted::Shown { width: told.width.0?, transform: told.transform.0?, alpha: told.alpha.0? }))
+            })
+            .collect()
+    }
+
+    fn hide_part(&mut self, overlay: &vr::Overlay, zone: Zone) {
+        if let Some(handle) = self.handles.get(&zone) {
+            tell_part(overlay, &mut self.sent, zone, *handle, Wanted::Hidden);
+        }
+    }
+
+    /// The closing effect's turn: its next picture, and the closed parts' overlays down once its first is there.
+    fn closing_turn(&mut self, cx: &mut Cx<'_, '_>) {
+        if self.closing.step(cx.overlay, cx.presenter, Instant::now()) == crate::overlay::closing::Now::HideParts {
+            for zone in std::mem::take(&mut self.leaving) {
+                self.hide_part(cx.overlay, zone);
+            }
+        }
+        if !self.closing.playing() {
+            self.left.clear();
+        }
+    }
+
     /// Everything down and the trigger free, at once.
     /// "Grab to drag" ends: the tools stay where they are, for the avatar worn.
     fn let_go_of_the_tools(&mut self) {
@@ -2620,7 +2711,16 @@ impl OrbitVr {
         }
     }
 
-    fn close(&mut self, cx: &mut Cx<'_, '_>) {
+    /// `with_effect`: closed by the person, not gone with the headset, the dashboard or a loading world: its picture may burn, all the rest is
+    /// as at once as without.
+    fn close(&mut self, cx: &mut Cx<'_, '_>, with_effect: bool) {
+        if with_effect {
+            self.leave_with_effect(cx, &[]);
+        } else {
+            self.closing.end(cx.overlay, cx.presenter);
+            self.leaving.clear();
+            self.left.clear();
+        }
         #[cfg(windows)]
         self.panels.video_visibility(cx.snap, true, false);
         self.sheet.leave();
@@ -2637,7 +2737,8 @@ impl OrbitVr {
         self.grip_was = [false; 2];
         self.panels.set_open(None, Vec::new(), cx.snap);
         self.panels.menu_turn(cx.snap);
-        tell_parts(cx.overlay, &mut self.sent, &self.handles, std::iter::empty());
+        let going = self.leaving_as_they_are();
+        tell_parts(cx.overlay, &mut self.sent, &self.handles, going.into_iter());
         self.give_back_camera_parts(cx, &[]);
         self.camera_jelly.clear();
         for hand in 0..2 {

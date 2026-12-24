@@ -59,6 +59,7 @@ pub mod qm_buttons;
 mod page_painter;
 pub mod retro;
 pub mod sheet_view;
+mod closing_page;
 #[cfg(target_os = "macos")]
 pub mod live_layer;
 mod clip;
@@ -312,6 +313,8 @@ pub struct Panels {
     /// A capture to open on the gallery as soon as the list has it, and since when ([`Panels::show_capture`]).
     to_show: Option<(PathBuf, Instant)>,
     view_texture: Option<TextureHandle>,
+    /// The closing effects' page, while it is open.
+    closing_page: Option<closing_page::ClosingPage>,
     view_plate: Vec<[f32; 2]>,
     turning: Option<Pos2>,
     /// A colour being chosen along the bar: seen at once, saved when let go, and when it last showed.
@@ -776,6 +779,7 @@ impl Panels {
             view_frame: None,
             view_state: None,
             view_texture: None,
+            closing_page: None,
             view_plate: Vec::new(),
             turning: None,
             hue_held: None,
@@ -1511,6 +1515,7 @@ impl Panels {
             // Here, not at the next `follow`: no turn follows with no menu up, and a menu closed over a 3D picture kept its GPU device,
             // its splats and its threads (280 MB of graphics memory) until the next menu opened (batch 1233).
             self.stop_sheet_view();
+            self.closing_page = None;
             self.facts.sheet = None;
             // The menu went: nothing of Worlds' page turns or loads behind it (the desktop's loop no longer calls `follow` with no menu up).
             if let Some(worlds) = self.stage.worlds.as_mut() {
@@ -1864,6 +1869,15 @@ impl Panels {
     /// `colour` from the bar, as the colour of the look chosen, for now.
     fn show_hue(&mut self, colour: [u8; 3]) {
         let mut orbit = self.facts.orbit;
+        if self.facts.sheet == Some(Sheet::Closing) {
+            // The fire's: this page alone shows it.
+            self.facts.orbit.closing_color = colour;
+            self.hue_held = Some((colour, Instant::now()));
+            if let Some(panel) = self.takeover.as_mut() {
+                panel.dirty = true;
+            }
+            return;
+        }
         if orbit.theme == MenuLook::Retro {
             orbit.retro_color = colour;
         } else {

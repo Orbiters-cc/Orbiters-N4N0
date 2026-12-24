@@ -443,6 +443,36 @@ impl OverlayTextures {
         self.hand_over(overlay, handle, picture)
     }
 
+    /// Renders the next picture of `handle` and waits for nothing: it is given at a [`OverlayTextures::settle`], also to an overlay that
+    /// does not show yet ([`OverlayTextures::shown`] says when it has one).
+    pub fn render_ahead(
+        &mut self,
+        handle: OverlayHandle,
+        width: u32,
+        height: u32,
+        render: impl FnOnce(&ID3D11Texture2D) -> Result<(), String>,
+    ) -> Result<(), PresentError> {
+        // SAFETY: a plain query of the device.
+        if let Err(e) = unsafe { self.device.GetDeviceRemovedReason() } {
+            return Err(PresentError::DeviceLost(format!("the overlay's graphics device was lost: {e}"))); // i18n: not shown (the overlay writes it to its log and falls back on raw pixels)
+        }
+        let picture = self.rendered(handle, width, height, |_, _, texture| render(texture))?;
+        let slot = self.slots.get_mut(&handle).expect("made before its picture");
+        slot.coming.truncate(WAITING - 1);
+        slot.coming.push(picture);
+        Ok(())
+    }
+
+    /// What `handle` shows, as SteamVR was given it (never written again), and whether a newer picture is on its way.
+    pub fn shown(&self, handle: OverlayHandle) -> (Option<&ID3D11Texture2D>, bool) {
+        self.slots.get(&handle).map_or((None, false), |s| (s.shown.as_ref(), !s.coming.is_empty()))
+    }
+
+    /// SteamVR takes textures by their handles and makes no copies of them: of each size it copied, it keeps some until the process ends.
+    pub fn uncopied(&self) -> bool {
+        !self.copied
+    }
+
     /// Forgets the textures of an overlay that was destroyed: what it showed goes at a [`OverlayTextures::settle`] soon after, since the
     /// frame SteamVR is making may still have it.
     pub fn forget(&mut self, handle: OverlayHandle) {

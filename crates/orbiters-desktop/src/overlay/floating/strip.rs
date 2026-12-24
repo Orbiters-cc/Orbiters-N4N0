@@ -5,7 +5,8 @@
 //! pressed for a moment. A press reports; "Menu should be off" and "Wrong menu showing" then also put it right ([`crate::mismatch::Kind::helps`]).
 //! Over its rows (where Enzo drew it, img 08), pressed as a row, an X closes it for this VRChat session (batch 1216 [13], [`crate::mismatch::Closed`]), and the
 //! arrow beside the X folds it into one small handle just over the watch, which unfolds it again (batch 1235, Enzo: "so I can have it without being too
-//! annoying"); folded or not is remembered ([`orbiters_core::settings::MismatchSettings::folded`]), here and on the desktop alike.
+//! annoying"); folded or not is remembered ([`orbiters_core::settings::MismatchSettings::folded`]), here and on the desktop alike. While VRChat's camera
+//! is open it folds by itself ([`Folding`]): its rows lay over the camera's panel and our tools round it (batch 1235, seen in the VR sandbox).
 //!
 //! Why the wrist and not "a corner of the screen" as on the desktop: a headset has no corner that stays out of the way, a band fixed in
 //! the view would be over the world all the time and in the way of VRChat's own menus, which open in front; the wrist is always one glance
@@ -93,6 +94,58 @@ pub fn handle_rect() -> Rect {
     Rect::from_center_size(pos2(PX[0] as f32 / 2.0, PX[1] as f32 - PAD - CLOSE / 2.0), vec2(HANDLE_W, CLOSE))
 }
 
+/// The handle alone as a target, folded, the whole strip at `whole`: the empty picture above it stops no laser on its way to what lies behind.
+pub fn handle_quad(whole: &Quad) -> Quad {
+    let (r, unit) = (handle_reach(), WIDTH_M / PX[0] as f32);
+    let (c, middle) = (r.center(), pos2(PX[0] as f32 / 2.0, PX[1] as f32 / 2.0));
+    let to = [(c.x - middle.x) * unit, (middle.y - c.y) * unit, 0.0];
+    Quad { transform: space::offset(&whole.transform, to), width: r.width() * unit, height: r.height() * unit }
+}
+
+/// A point of [`handle_quad`] (0 to 1 from its top left) as one of the whole strip's.
+pub fn from_handle(uv: [f32; 2]) -> [f32; 2] {
+    let r = handle_reach();
+    [(r.left() + uv[0] * r.width()) / PX[0] as f32, (r.top() + uv[1] * r.height()) / PX[1] as f32]
+}
+
+/// Where the handle is pressed: a little wider than it is painted, as a row's place is.
+fn handle_reach() -> Rect {
+    handle_rect().expand2(vec2(20.0, PAD))
+}
+
+/// Whether the strip is folded now. As chosen, except while VRChat's camera is open: it is folded then, and its handle unfolds it for as long as the camera
+/// stays, without a word to the settings; the camera gone, it is as it was chosen again.
+#[derive(Debug, Default)]
+pub struct Folding {
+    camera: Option<Instant>,
+    /// Unfolded by the person since this camera opened.
+    unfolded: bool,
+}
+
+/// The camera said closed for less than this is the same camera: opened again at once, what the person unfolded stays so.
+const SAME_CAMERA: Duration = Duration::from_millis(1500);
+
+impl Folding {
+    /// This turn's answer: `chosen` as the settings have it, `camera` VRChat's camera is open.
+    pub fn step(&mut self, chosen: bool, camera: bool, now: Instant) -> bool {
+        if camera {
+            self.camera = Some(now);
+        } else if self.camera.is_some_and(|t| now.saturating_duration_since(t) >= SAME_CAMERA) {
+            *self = Self::default();
+        }
+        if self.camera.is_some() { !self.unfolded } else { chosen }
+    }
+
+    /// The arrow or the handle was pressed while it was `folded`: what to keep in the settings, nothing while the camera is open.
+    pub fn press(&mut self, folded: bool) -> Option<bool> {
+        if self.camera.is_some() {
+            self.unfolded = folded;
+            return None;
+        }
+        Some(!folded)
+    }
+}
+
 /// Its X's middle, as (u, v).
 #[cfg(test)]
 pub fn close_middle() -> [f32; 2] {
@@ -113,8 +166,7 @@ fn close_dot() -> egui::Pos2 {
 pub fn hit_at(uv: [f32; 2], folded: bool) -> Option<Hit> {
     let at = pos2(uv[0] * PX[0] as f32, uv[1] * PX[1] as f32);
     if folded {
-        // A little wider than it is painted, as a row's place is.
-        return handle_rect().expand2(vec2(20.0, PAD)).contains(at).then_some(Hit::Fold);
+        return handle_reach().contains(at).then_some(Hit::Fold);
     }
     if close_rect().contains(at) {
         return Some(Hit::Close);
@@ -383,6 +435,49 @@ mod tests {
         assert!(all < 0.05 * (PX[0] * PX[1]) as f32, "small: {all}");
         let mm = |px: f32| px * WIDTH_M / PX[0] as f32 * 1000.0;
         assert!(mm(handle.height()) >= 20.0 && mm(handle.width()) >= 40.0, "large enough for a laser or a fingertip");
+    }
+
+    /// Batch 1235: the unfolded rows lay over VRChat's camera panel and our tools round it. The camera open, the strip is its handle; the person can
+    /// still unfold it there, and neither that nor the camera changes what was chosen for afterwards.
+    #[test]
+    fn it_folds_by_itself_while_the_camera_is_open() {
+        let (t, ms) = (Instant::now(), Duration::from_millis);
+        for chosen in [false, true] {
+            let mut f = Folding::default();
+            assert_eq!(f.step(chosen, false, t), chosen);
+            assert!(f.step(chosen, true, t + ms(10)), "the camera opened");
+            assert_eq!(f.press(true), None, "nothing kept");
+            assert!(!f.step(chosen, true, t + ms(20)), "unfolded by hand there");
+            assert!(!f.step(chosen, false, t + ms(30)), "said closed for a moment: the same camera");
+            assert!(!f.step(chosen, true, t + ms(40)));
+            assert_eq!(f.press(false), None);
+            assert!(f.step(chosen, true, t + ms(50)), "and folded by hand");
+            assert_eq!(f.press(true), None);
+            assert_eq!(f.step(chosen, false, t + ms(40 + 1600)), chosen, "the camera gone: as chosen");
+            assert!(f.step(chosen, true, t + ms(3000)), "another camera folds it again");
+        }
+        let mut f = Folding::default();
+        assert_eq!((f.press(false), f.press(true)), (Some(true), Some(false)), "without the camera a press is a choice");
+    }
+
+    /// Folded, a laser meets the handle and nothing of the empty picture over it, where the camera's own buttons may be.
+    #[test]
+    fn folded_only_its_handle_stops_a_laser() {
+        let at = Matrix34 { m: [[1.0, 0.0, 0.0, 0.2], [0.0, 1.0, 0.0, 1.1], [0.0, 0.0, 1.0, -0.4]] };
+        let whole = Quad { transform: at, width: WIDTH_M, height: height_m() };
+        let small = handle_quad(&whole);
+        let hit = |quad: &Quad, uv: [f32; 2]| {
+            let on = space::apply(&whole.transform, [(uv[0] - 0.5) * whole.width, (0.5 - uv[1]) * whole.height, 0.0]);
+            quad.hit(add(on, [0.0, 0.0, 0.5]), [0.0, 0.0, -1.0], 0.0)
+        };
+        let middle = handle_rect().center();
+        let uv = [middle.x / PX[0] as f32, middle.y / PX[1] as f32];
+        let back = from_handle(hit(&small, uv).expect("on its handle").uv);
+        assert!((back[0] - uv[0]).abs() < 1e-3 && (back[1] - uv[1]).abs() < 1e-3, "{back:?} for {uv:?}");
+        assert_eq!(hit_at(back, true), Some(Hit::Fold));
+        for i in 0..Kind::ALL.len() - 1 {
+            assert!(hit(&whole, [0.5, row_middle(i)]).is_some() && hit(&small, [0.5, row_middle(i)]).is_none(), "row {i}");
+        }
     }
 
     use space::{add, axis, cross, dot, from_axes, position, scale, sub, unit, V3};

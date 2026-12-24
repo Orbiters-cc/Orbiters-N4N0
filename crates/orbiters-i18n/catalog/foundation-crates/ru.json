@@ -138,7 +138,7 @@
   "The VRChat sound is not recorded: {error}": "Звук VRChat не записывается: {error}",
   "The call could not start: {error}": "Не удалось начать звонок: {error}",
   "The call did not connect.": "Звонок не соединился.",
-  "The call relay could not be reached: this network may block calls (UDP).": "Сервер звонков недоступен: возможно, эта сеть блокирует звонки (UDP).",
+  "The call relay could not be reached: this network may block calls.": "Сервер звонков недоступен: возможно, эта сеть блокирует звонки.",
   "The call's answer could not be used: {error}": "Ответ на звонок не подошёл: {error}",
   "The call's audio could not be sent: {error}": "Не удалось отправить звук звонка: {error}",
   "The call's sound could not start: {error}": "Не удалось запустить звук звонка: {error}",

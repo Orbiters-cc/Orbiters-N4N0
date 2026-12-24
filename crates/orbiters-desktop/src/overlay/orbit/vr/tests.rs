@@ -2994,3 +2994,15 @@ fn menu_button_sequences_end_in_vrchats_state() {
         assert_eq!(run(&mut b, t0, &[(hand, 100, 1000), (other, 500, 600)], 1200), Open::QuickMenu(other));
     }
 }
+
+/// The one door of the sandbox's inlet: the computer screen's words never reach the panels, whether menus are up or not (12-25: with them down
+/// they did, and nothing in the turn opened the screen), and the panels' own words come through as they were.
+#[test]
+fn the_screens_words_are_not_the_panels() {
+    for word in ["screen right button trigger", "screen right at 0.5 0.5", "screen nonsense", "screen off"] {
+        assert_eq!(for_the_panels(word), None, "{word}");
+    }
+    for word in ["CloseSheet", "notice take", "Hide", "screenshot"] {
+        assert_eq!(for_the_panels(word).as_deref(), Some(word));
+    }
+}

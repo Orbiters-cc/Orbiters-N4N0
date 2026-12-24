@@ -918,7 +918,12 @@ pub(super) fn sandbox_press_asked() -> Option<String> {
         .as_ref()?;
     let mut buf = [0u8; 256];
     let (n, _) = socket.recv_from(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf[..n]).trim().to_owned())
+    for_the_panels(String::from_utf8_lossy(&buf[..n]).trim())
+}
+
+/// What the inlet leaves for the panels to press, whichever of their turns reads it (menus up or down): the computer screen's words are its own.
+pub(super) fn for_the_panels(name: &str) -> Option<String> {
+    (!crate::overlay::floating::screen::stand_in::ask(name)).then(|| name.to_owned())
 }
 
 /// The VR sandbox's `notice <part>` (batch 1215): what a press on that part of the world notice up now asks, sent as the band sends it.

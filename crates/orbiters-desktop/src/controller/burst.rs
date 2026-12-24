@@ -555,7 +555,7 @@ impl super::Controller {
                             ctl.hold_rig(true);
                         });
                         if flying {
-                            world_map::run(&mut explorer, &mut live, RATE_HZ, |poses| fly(poses, rigged));
+                            world_map::run(&mut explorer, live, RATE_HZ, |poses| fly(poses, rigged));
                         }
                         told.push(format!("by the map: {} depth frames in it, {:.1} s flown", explorer.map.frames, explorer.flown())); // i18n: not shown
                         told.append(&mut explorer.log);

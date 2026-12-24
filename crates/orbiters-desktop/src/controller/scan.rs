@@ -152,7 +152,7 @@ impl super::Controller {
                 let mut depth = Vec::new();
                 live.each(|record, layout, codes| depth.extend(recording::depth_frame(record, layout, codes)));
                 let mut explorer = world_map::explorer(pose, ctl.hips_now(), eye_height, Limits::scan(EXPLORE_S), RATE_HZ, &depth);
-                done = world_map::run(&mut explorer, &mut live, RATE_HZ, fly);
+                done = world_map::run(&mut explorer, live, RATE_HZ, fly);
             }
             {
                 // The camera goes back where it was, also after a scan stopped early, unless another recording

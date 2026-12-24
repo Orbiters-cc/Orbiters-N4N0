@@ -4,7 +4,7 @@
 //! counted apart). Each picture is stood in the room and seen by both eyes, the head never quite still, and read look after look
 //! as the overlay reads the world.
 //! `cargo run --release --example translate_ruler -- <folder> [--only a,b] [--looks 10] [--depth 2.5] [--target fr] [--lines]
-//! [--pictures <folder>]`. Needs `ORBITERS_TRANSLATE_MODELS` and `ORBITERS_ONNXRUNTIME`. The translator is a stand-in.
+//! [--sightings] [--pictures <folder>]`. Needs `ORBITERS_TRANSLATE_MODELS` and `ORBITERS_ONNXRUNTIME`. The translator is a stand-in.
 
 use orbiters_translate::core::{Core, Reader, Scene};
 use orbiters_translate::geometry::{self, EyeView, Mirror, M34, V3};
@@ -49,7 +49,8 @@ impl Label {
         u > -0.2 * h && u < l + 0.2 * h && v.abs() < 0.6 * h
     }
     fn is(&self, text: &str, p: [f32; 2]) -> bool {
-        self.near(p) && alike(&self.text, text) >= READS_AS
+        // (Capitals read for small letters of the same shape are the same words.)
+        self.near(p) && alike(&self.text.to_lowercase(), &text.to_lowercase()) >= READS_AS
     }
 }
 
@@ -166,6 +167,17 @@ fn main() -> anyhow::Result<()> {
             if has("--trace") {
                 println!("LOOK {k} area {area:?} zoom {zoom:?} retry {} {ms:.0} ms: find {:.0} read {:.0} place {:.0}", retry.is_some(), timings.detect, timings.read, timings.place);
                 for s in read.world.iter().flatten() { println!("    seen {:?} {:.2} at {:.3?} {:.3} x {:.3} measured {}", s.text, s.confidence, s.placed.centre(), s.placed.width, s.placed.height, s.placed.measured); }
+            }
+            // Every two-eye reading, for choosing how sure is sure: look, right / wrong / other, confidence, share of its letters
+            // under 80 %, its letters' height in the eye (pixels).
+            if has("--sightings") {
+                for s in read.world.iter().flatten().filter(|s| needs_translating(&s.text, &target, &[])) {
+                    let Some(p) = rest.project(s.placed.centre()) else { continue };
+                    let verdict = if labels.iter().any(|l| l.is(&s.text, p)) { "right" } else if labels.iter().any(|l| l.at.is_some() && l.near(p)) { "wrong" } else { "other" };
+                    let unsure = s.letters.iter().filter(|l| l.1 < 0.8).count() as f32 / s.letters.len().max(1) as f32;
+                    let px = s.placed.height / 1.5 / (RAW[0][1] - RAW[0][0]) * size[0] / s.placed.distance.max(0.1);
+                    println!("SIGHT {name} {k} {verdict} {:.3} {unsure:.2} {px:.0} {:?}", s.confidence, s.text);
+                }
             }
             // As the overlay paces its looks.
             let taken = now;

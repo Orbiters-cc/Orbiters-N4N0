@@ -777,6 +777,14 @@ fn placements<'a>(look: &Look, lines: &'a [Line], clipped: &mut Vec<TextBox>, re
         .collect()
 }
 
+/// Whether one of `others` (bounds in the picture) is so near `row` that a label on `row` reaches it.
+pub(crate) fn beside(row: [f32; 4], others: &[[f32; 4]]) -> bool {
+    others.iter().any(|o| {
+        let near = 0.35 * (row[3] - row[1]).min(o[3] - o[1]);
+        row[0] - near < o[2] && o[0] < row[2] + near && row[1] - near < o[3] && o[1] < row[3] + near
+    })
+}
+
 fn sighting(look: &Look, l: &Line, p: Placed, colours: Colours) -> Sighting {
     Sighting {
         text: l.text.clone(),

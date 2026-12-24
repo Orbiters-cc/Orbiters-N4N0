@@ -228,7 +228,7 @@ impl Painter {
     }
 
     /// `room`: how long the label may be (metres from the source's start) before it covers the next line on its row.
-    pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32, room: f32, leading: f32) -> Painted {
+    pub(crate) fn paint_world(&mut self, text: &str, colours: Colours, width: f32, height: f32, room: f32, leading: f32, em: Option<f32>) -> Painted {
         // On a vertical run each source letter is at most one column wide.
         // Using the height of the whole column made a single Latin glyph fill it.
         let world_letters = (width / height.max(1e-4)).min(1.0);
@@ -249,6 +249,8 @@ impl Painter {
         let start = if first.mesh_bounds.height() > 0.0 {
             letter_height * (letter_height / first.mesh_bounds.height()).clamp(0.7, 1.7)
         } else { letter_height };
+        // (Never larger than the rows of its sign are written.)
+        let start = em.map_or(start, |em| start.min(em * px_per_m)).max(1.0);
         let margin = box_h * 0.18;
         let (mut size, mut quad_w, mut quad_h) = (start, box_w, box_h);
         let mut wrap = f32::INFINITY;
@@ -478,7 +480,7 @@ mod tests {
         for k in 0..120 {
             let height = 0.012 + 0.0007 * k as f32;
             let text = format!("Join the official group with the button below {k}");
-            let world = p.paint_world(&text, c, 0.27, height, 0.4, 0.0);
+            let world = p.paint_world(&text, c, 0.27, height, 0.4, 0.0, None);
             assert!(words(&world) > 50, "cover {k} in the world has no words");
             let flat = p.paint(&text, c, 0.27, height);
             assert!(words(&flat) > 50, "flat cover {k} has no words");
@@ -519,7 +521,7 @@ mod tests {
         let mut painter = Painter::default();
         let colours = Colours { background: [0; 3], text: [255; 3] };
         for word in ["A", "A considerably longer translation"] {
-            let draw = |p: &mut Painter, lead| p.paint_world(word, colours, 0.30, 0.10, 2., lead);
+            let draw = |p: &mut Painter, lead| p.paint_world(word, colours, 0.30, 0.10, 2., lead, None);
             let original = draw(&mut painter, 0.);
             let guard = draw(&mut painter, 0.02);
             assert!(guard.leading_px > 0);
@@ -573,7 +575,7 @@ mod tests {
     fn even_a_column_or_a_cached_large_translation_fits_the_current_source() {
         let mut p = Painter::default();
         let c = Colours { background: [30;3], text: [230;3] };
-        let texture = p.paint_world("An unexpectedly long translated phrase", c, 0.035, 0.24, f32::INFINITY, 0.0);
+        let texture = p.paint_world("An unexpectedly long translated phrase", c, 0.035, 0.24, f32::INFINITY, 0.0, None);
         for (w, h) in [(0.035, 0.24), (0.008, 0.04)] {
             let [width,height] = texture.world_size(w,h);
             assert!(width <= w * LONGER + 1e-6 && height <= h * WORLD_ROWS + 1e-6);
@@ -588,8 +590,8 @@ mod tests {
         let mut p = Painter::default();
         let c = Colours { background: [20, 30, 60], text: [230; 3] };
         let (w, h) = (0.24, 0.115);
-        let free = p.paint_world("Pensée", c, w, h, f32::INFINITY, 0.0);
-        let tight = p.paint_world("Pensée", c, w, h, w, 0.0);
+        let free = p.paint_world("Pensée", c, w, h, f32::INFINITY, 0.0, None);
+        let tight = p.paint_world("Pensée", c, w, h, w, 0.0, None);
         let [free_w, free_h] = free.world_size(w, h);
         let [tight_w, tight_h] = tight.world_size(w, h);
         assert!((free_h - h).abs() < 0.01 * h && (tight_h - h).abs() < 0.01 * h, "{free_h} {tight_h}");
@@ -645,7 +647,7 @@ mod tests {
         let mut p = Painter::default();
         let c = Colours { background: [0;3], text: [255;3] };
         for (w,h) in [(0.035,0.24),(4.5,0.04)] {
-            let texture = p.paint_world("Many more words than the original inscription", c, w, h, f32::INFINITY, 0.0);
+            let texture = p.paint_world("Many more words than the original inscription", c, w, h, f32::INFINITY, 0.0, None);
             let [qw,qh] = texture.world_size(w,h);
             assert!(qw + 1e-5 >= w && qh + 1e-5 >= h, "source {w} x {h}, cover {qw} x {qh}");
         }

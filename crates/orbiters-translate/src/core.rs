@@ -476,7 +476,7 @@ pub struct Core {
     /// leading): kept while the translation and the source's shape stay, so a line settled keeps its size and place whatever
     /// neighbours a later look sees round it (round 4, the sandbox: "La pluie" went small on its own box after a turn, when a look
     /// saw a neighbour nearer than the one before, and back).
-    laid: HashMap<u64, (String, f32, Option<crate::paint::WordLayout>, f32, f32)>,
+    laid: HashMap<u64, (String, f32, Option<crate::paint::WordLayout>, f32, f32, Option<f32>)>,
     /// The chains of the lines shown for the first time since the caller last took them.
     pub chains: Vec<Chain>,
     /// A line newly followed is translated again even when its text was translated before (development builds, to
@@ -655,6 +655,18 @@ impl Core {
             // The rows known: those of this look, and those followed (a label must not cover the next row, whichever look found it).
             let followed: Vec<_> = self.tracker.tracks.iter().filter(|t| t.world_source).map(|t| t.placed).collect();
             crate::rows::part(&mut sightings.iter_mut().map(|s| (&mut s.placed, &mut s.letter_body)).collect::<Vec<_>>(), &followed);
+        }
+        if self.tracker.world_reads {
+            // A line right beside one not surely read yet waits for the closer look: its label would lie on the edge of that one.
+            let view = &look.pair.views[0];
+            let sure = |b: &crate::ocr::TextBox| sightings.iter().any(|s| s.confidence >= crate::track::FIRST_SURE
+                && view.project(s.placed.centre()).is_some_and(|c| crate::ocr::Polygon(b.corners.to_vec()).contains(c)));
+            let weak: Vec<_> = unread.iter().filter(|b| !sure(b)).map(|b| b.bounds()).collect();
+            self.tracker.wait = sightings.iter().filter(|s| {
+                let c = s.placed.corners().map(|p| view.project(p));
+                let [Some(a), Some(b), Some(c), Some(d)] = c else { return true };
+                pipeline::beside(crate::ocr::Polygon(vec![a, b, c, d]).bounds(), &weak)
+            }).map(|s| s.placed.centre()).collect();
         }
         if timings.crop_retry {
             let uncovered: Vec<_> = timings.verified_rows.iter().copied().chain(timings.focused_row).filter_map(|id| self.tracker.get(id)).collect();
@@ -872,13 +884,25 @@ impl Core {
             };
             wanted.push((t.id, t.world_source, translation.to_owned(), t.colours, cover, room, t.leading_room, &t.text,t.ink_bounded,t.letter_body));
         }
-        for (id, world_source, translation, colours, mut placed, room, leading,source,bounded,body) in wanted {
+        // One size for the rows of a list, then the size the tightest of them has room for.
+        let sized: Vec<_> = wanted.iter().map(|w| (w.4, (w.1 && w.8).then(|| self.painter.source_em(w.7, w.9, w.4.width, w.4.height)).flatten())).collect();
+        let sizes = crate::rows::one_size(&sized);
+        let level: Vec<_> = sized.iter().zip(&sizes).filter_map(|(r, (group, em))| Some((r.0, *group, (*em)?))).collect();
+        // (All of them first: the room round a row is what its neighbours' own letters leave.)
+        let mut letters = HashMap::new();
+        for (w, (group, em)) in wanted.iter_mut().zip(&sizes) {
+            let Some(em) = *em else { continue };
+            crate::rows::level(&mut w.4, &mut w.9, em, level.iter().filter(|r| r.1 == *group).map(|r| (&r.0, r.2)));
+            letters.insert(w.0, crate::place::Placed { height: crate::rows::LETTERS_OF_EM * em, ..w.4 });
+        }
+        for ((id, world_source, translation, colours, mut placed, room, leading,source,bounded,body), (_, em)) in wanted.into_iter().zip(sizes) {
             let aspect = placed.width / placed.height.max(1e-4);
-            let kept = self.laid.get(&id).filter(|k| k.0 == translation && (k.1 - aspect).abs() <= 0.15 * aspect).map(|k| (k.2.clone(), k.3, k.4));
+            let kept = self.laid.get(&id).filter(|k| k.0 == translation && (k.1 - aspect).abs() <= 0.15 * aspect && em.zip(k.5).is_none_or(|(a, b)| (a - b).abs() <= 0.1 * b)).map(|k| (k.2.clone(), k.3, k.4));
             let (layout, room, leading) = if let Some(kept) = kept { kept } else {
             let layout = if world_source && bounded && (body.is_some() || placed.width>=placed.height) {
-                let plan=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,|lead,run| {
+                let plan=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,em,|lead,run| {
                     let sources = self.tracker.tracks.iter().filter(|t| t.id != id).map(|t| {
+                        if let Some(letters) = letters.get(&t.id) { return *letters; }
                         let mut ink = t.placed;
                         // measure_ink symmetrically pads the original strokes
                         // to RUN_HEIGHT; this background is free for a descender.
@@ -898,7 +922,7 @@ impl Core {
                 plan
             } else {None};
             if self.tracker.world_reads {
-                self.laid.insert(id, (translation.clone(), aspect, layout.clone(), room, leading));
+                self.laid.insert(id, (translation.clone(), aspect, layout.clone(), room, leading, em));
             }
             (layout, room, leading)
             };
@@ -919,7 +943,7 @@ impl Core {
             }));
             if fresh {
                 let painted = Arc::new(if let Some(layout)=layout { layout.paint(&mut self.painter,colours) } else if self.tracker.world_reads {
-                    self.painter.paint_world(&translation, colours, placed.width, placed.height, room, leading)
+                    self.painter.paint_world(&translation, colours, placed.width, placed.height, room, leading, em)
                 } else {
                     let rooms = rooms.unwrap_or([Room::ANY; 2]);
                     let fit = self.painter.paint_within(&translation, colours, placed.width, placed.height, &rooms);

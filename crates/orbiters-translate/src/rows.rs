@@ -79,14 +79,65 @@ pub(crate) fn part(rows: &mut [(&mut Placed, &mut Option<LetterBody>)], followed
 /// `row` kept off the other rows of its sign, as known in the room: one look finds this row, another the next.
 fn in_room<'a>(row: &mut Placed, body: &mut Option<LetterBody>, others: impl Iterator<Item = &'a Placed>) {
     let half = |p: &Placed| 0.5 * p.height / RUN_HEIGHT;
-    let near = others.filter_map(|o| on_its_sign(row, o).filter(|[along, _]| along.abs() < 0.5 * (row.width + o.width)).map(|[_, down]| (down, half(o))));
+    let own = half(row);
+    trim(row, body, own, others.map(|o| (o, half(o))));
+}
+
+/// The rows of a list whose size is known better than from the height each was measured at ([`one_size`]): their labels end halfway
+/// between them, else one measured two rows high covers half the words of the next. The nearest row is cut off first: the middle of a
+/// row measured with the one above is too high, and the row below, held against that, would take its letters' lower half.
+pub(crate) fn level<'a>(row: &mut Placed, body: &mut Option<LetterBody>, em: f32, others: impl Iterator<Item = (&'a Placed, f32)>) {
+    let half = |em: f32| 0.5 * LETTERS_OF_EM * em;
+    let others: Vec<_> = others.filter_map(|(o, em)| on_its_sign(row, o).map(|[_, down]| (o, half(em), down))).collect();
+    let nearest = others.iter().filter(|o| o.2.abs() > 1.2 * half(em).min(o.1)).min_by(|a, b| a.2.abs().total_cmp(&b.2.abs()));
+    if let Some(&(_, other, down)) = nearest {
+        let (end, edge) = (0.5 * row.height, down.abs() - other);
+        if edge < 1.3 * half(em) && edge < end && end + edge >= 2.2 * half(em) {
+            keep(row, body, if down < 0.0 { [-edge, end] } else { [-end, edge] });
+        }
+    }
+    trim(row, body, half(em), others.iter().map(|o| (o.0, o.1)));
+}
+
+/// How high letters are, of their font's size.
+pub(crate) const LETTERS_OF_EM: f32 = 0.85;
+
+fn trim<'a>(row: &mut Placed, body: &mut Option<LetterBody>, half: f32, others: impl Iterator<Item = (&'a Placed, f32)>) {
+    let near = others.filter_map(|(o, half)| on_its_sign(row, o).filter(|[along, _]| along.abs() < 0.5 * (row.width + o.width)).map(|[_, down]| (down, half)));
     let tall = row.height;
-    let Some(kept) = own_part([-0.5 * tall, 0.5 * tall], half(row), near) else { return };
+    if let Some(kept) = own_part([-0.5 * tall, 0.5 * tall], half, near) { keep(row, body, kept); }
+}
+
+/// `row` cut to the part between `kept`, down from its middle.
+fn keep(row: &mut Placed, body: &mut Option<LetterBody>, kept: [f32; 2]) {
+    let tall = row.height;
     body_within(body, kept.map(|v| v / tall + 0.5));
     let (up, down) = (axis(&row.pose, 1), 0.5 * (kept[0] + kept[1]));
     for i in 0..3 { row.pose[i][3] -= up[i] * down; }
     row.height = kept[1] - kept[0];
 }
+
+/// The size each row is written at, from the size measured for it: rows one above the other on a sign and nearly as large are as
+/// large (their middle one). Each measure errs its own way, and a list came out in letters of three sizes.
+pub(crate) fn one_size(rows: &[(Placed, Option<f32>)]) -> Vec<(usize, Option<f32>)> {
+    let mut group: Vec<usize> = (0..rows.len()).collect();
+    for i in 0..rows.len() {
+        for k in 0..i {
+            let ((a, Some(x)), (b, Some(y))) = (&rows[i], &rows[k]) else { continue };
+            if x.max(*y) > ALIKE * x.min(*y) || !next_to(a, b) { continue; }
+            let (from, to) = (group[i], group[k]);
+            for g in &mut group { if *g == from { *g = to; } }
+        }
+    }
+    (0..rows.len()).map(|i| {
+        let mut sizes: Vec<f32> = (0..rows.len()).filter(|k| group[*k] == group[i]).filter_map(|k| rows[k].1).collect();
+        sizes.sort_by(f32::total_cmp);
+        (group[i], rows[i].1.map(|_| sizes[(sizes.len() - 1) / 2]))
+    }).collect()
+}
+
+/// Rows whose sizes measured differ by less than this are written alike.
+const ALIKE: f32 = 1.35;
 
 #[cfg(test)]
 mod tests {
@@ -109,6 +160,25 @@ mod tests {
         assert!(body.is_some_and(|b| b.top < 0.25 && b.bottom > 0.9), "its letters are where they were: {body:?}");
         // A line alone, or beside another on the same row, keeps what was measured.
         assert_eq!(in_picture(row(6.0, 45.0), &rows[1], &rows[1..2], &mut body).corners, row(6.0, 45.0).corners);
+    }
+
+    #[test]
+    fn the_rows_of_a_list_take_one_size_and_its_title_keeps_its_own() {
+        let row = |y: f32, size: f32| (Placed { pose: moved_by([0.0, y, -2.5]), width: 0.4, height: 1.5 * size, measured: true, distance: 2.5 }, Some(size));
+        let rows = [row(0.12, 0.09), row(0.0, 0.04), row(-0.05, 0.05), row(-0.10, 0.045), row(-1.0, 0.041)];
+        let sizes: Vec<_> = one_size(&rows).into_iter().map(|r| r.1.unwrap()).collect();
+        assert_eq!(sizes, [0.09, 0.045, 0.045, 0.045, 0.041]);
+    }
+
+    #[test]
+    fn a_row_of_a_list_measured_with_the_one_above_covers_its_own_letters_and_not_that_ones() {
+        // Rows 0.05 apart in letters 0.034 high. The one at 0 was measured from the top of the row above to its own bottom.
+        let row = |y: f32, height: f32| Placed { pose: moved_by([0.0, y, -2.5]), width: 0.4, height, measured: true, distance: 2.5 };
+        let (above, below, mut tall) = (row(0.05, 0.05), row(-0.05, 0.05), row(0.022, 0.09));
+        level(&mut tall, &mut None, 0.04, [(&above, 0.04), (&below, 0.04)].into_iter());
+        let (top, bottom) = (tall.centre()[1] + 0.5 * tall.height, tall.centre()[1] - 0.5 * tall.height);
+        assert!(top < 0.034 && top > 0.015, "leaves the row above its letters, and covers its own: {top}");
+        assert!(bottom < -0.017 && bottom > -0.034, "and so at the other end: {bottom}");
     }
 
     #[test]

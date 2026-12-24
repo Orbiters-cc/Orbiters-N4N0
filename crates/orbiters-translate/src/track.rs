@@ -28,9 +28,13 @@ pub struct Clear {
 }
 
 /// A line of the room no look read more surely than this, in both eyes, is as often another line: it is not shown yet.
-const WORLD_SURE: f32 = 0.78;
+const WORLD_SURE: f32 = 0.8;
 /// Read at least this surely, one look at a row is enough beside a settled row of its sign.
 const VOUCHED_SURE: f32 = 0.85;
+/// Read this surely in both eyes, a line of at least [`FIRST_LETTERS`] letters is shown after one look (the ruler, batch 1235: of 103
+/// such first readings one was wrong, three letters long; of the 21 less sure ones seven were).
+pub(crate) const FIRST_SURE: f32 = 0.97;
+const FIRST_LETTERS: usize = 4;
 
 /// Looks in a row a line may be missed where it should be seen before it can go.
 pub const MISSES: u32 = 2;
@@ -187,8 +191,8 @@ pub struct Track {
     pub id: u64,
     /// What its looks read, joined (a world row).
     pub spelling: crate::spelling::Spelling,
-    /// Read once, surely in both eyes, right by a settled row of the same sign: the sign stands still, so the row is settled
-    /// too. The neighbour's label can hide it from the next look on.
+    /// One look was enough: both eyes read it alike and very surely, or surely and right by a settled row of its sign (the sign
+    /// stands still then, and the neighbour's label can hide this row from the next look on).
     pub vouched: bool,
     /// The text as read (the best read so far), and its key for the translation cache.
     pub text: String,
@@ -362,6 +366,7 @@ impl Track {
     /// again by: batch 1206's near board kept such twins of "Chairs" and "Pickups" beside the board for minutes), nor for a
     /// single letter (the board's sliders read once as "三", shown as "3" for minutes): read twice, they are drawn.
     pub fn settled(&self) -> bool {
+        if self.world_source && crate::spelling::not_a_language(&self.key) { return false; }
         self.vouched || (self.sightings >= 2 && (!self.world_source || self.confidence >= WORLD_SURE)) || (!self.world_source && self.placed.measured && !self.born_moving && self.key.chars().filter(|c| !c.is_whitespace()).count() > 1)
     }
 }
@@ -435,6 +440,8 @@ pub fn blend(a: &Placed, b: &Placed, t: f32) -> Placed {
 #[derive(Default)]
 pub struct Tracker {
     pub(crate) world_reads: bool,
+    /// Where this look read lines whose label would lie on the edge of one not surely read yet: they wait for the second look.
+    pub(crate) wait: Vec<V3>,
     pub tracks: Vec<Track>,
     next: u64,
     // Invisible, previously established rows. A new complete stereo read can reuse the ID immediately.
@@ -575,6 +582,17 @@ impl Tracker {
             }
         };
         let mut sightings = sightings;
+        // The end of a line that a label or the edge of the part read cuts off is no line of its own ("d posters"): the line waits for a
+        // look that reads it whole.
+        if self.world_reads {
+            sightings.retain(|s| !self.tracks.iter().any(|t| t.world_source && {
+                let d = sub(s.placed.centre(), t.placed.centre());
+                let along = geometry::dot(d, geometry::axis(&t.placed.pose, 0));
+                let across = (geometry::dot(d, d) - along * along).max(0.0).sqrt();
+                along.abs() < 0.5 * t.placed.width && across < 0.5 * t.placed.height.min(s.placed.height)
+                    && s.placed.width < 0.85 * t.placed.width && crate::spelling::piece_of(&s.text, &t.key)
+            }));
+        }
         for s in &sightings {
             let k = key(&s.text);
             let radius = 0.03 + 0.02 * s.placed.distance;
@@ -916,8 +934,17 @@ impl Tracker {
         }
         keep.extend(fresh);
         if self.world_reads {
-            let stands = |t: &Track| t.world_source && t.placed.measured && !t.born_moving;
+            let stands = |t: &Track| t.world_source && t.placed.measured && !t.born_moving && !t.needs_still;
             let settled: Vec<_> = keep.iter().filter(|t| stands(t) && t.sightings >= 2 && t.settled()).map(|t| (t.placed, t.first, t.last_seen)).collect();
+            // Not where the look can have been placed wrong: a line known already is read elsewhere in it (or that is a second sign), or a
+            // settled row right beside was not read with it.
+            let known: Vec<_> = keep.iter().filter(|t| t.first < now).map(|t| t.key.clone()).chain(self.dormant.iter().map(|t| t.key.clone())).collect();
+            let astray = keep.iter().any(|t| t.first == now && known.iter().any(|k| same_line(k, &t.key)));
+            for t in keep.iter_mut().filter(|t| !astray && stands(t) && !t.settled() && t.first == now && t.confidence >= FIRST_SURE) {
+                t.vouched = t.key.chars().filter(|c| c.is_alphanumeric()).count() >= FIRST_LETTERS
+                    && !self.wait.iter().any(|p| geometry::norm(sub(*p, t.placed.centre())) < 0.3 * t.placed.height)
+                    && !settled.iter().any(|(p, _, last)| *last < now && crate::rows::next_to(p, &t.placed));
+            }
             for t in keep.iter_mut().filter(|t| stands(t) && !t.settled() && t.confidence >= VOUCHED_SURE) {
                 // (Read in one look with it: a look placed wrong shows the whole sign beside itself.)
                 t.vouched = settled.iter().any(|(p, first, last)| (*first == t.last_seen || *last == t.last_seen) && crate::rows::next_to(p, &t.placed));
@@ -1359,19 +1386,58 @@ mod tests {
         // The label of the first row hides the second from the second look on.
         let after = |second: Sighting| {
             let mut t = Tracker { world_reads: true, ..Default::default() };
-            t.update(0.0, vec![row("Semi-Auto", 0.0, 1.0), second], &|_| Seen::Open);
+            t.update(0.0, vec![row("Semi-Auto", 0.0, 0.95), second], &|_| Seen::Open);
             assert!(t.tracks.iter().all(|t| !t.settled()), "nothing is shown after one look");
             t.update(1.0, vec![row("Semi-Auto", 0.0, 1.0)], &|_| Seen::Masked);
             t.tracks.iter().any(|t| t.key == "Poker table" && t.settled())
         };
-        assert!(after(row("Poker table", -0.08, 0.97)));
+        assert!(after(row("Poker table", -0.08, 0.95)));
         assert!(!after(row("Poker table", -0.08, 0.8)), "not surely read");
-        assert!(!after(row("Poker table", -0.6, 0.97)), "not beside it");
+        assert!(!after(row("Poker table", -0.6, 0.95)), "not beside it");
         // A row read in another look than its neighbour: that look can have been placed wrong.
         let mut t = Tracker { world_reads: true, ..Default::default() };
         for at in [0.0, 1.0] { t.update(at, vec![row("Semi-Auto", 0.0, 1.0)], &|_| Seen::Open); }
         t.update(2.0, vec![row("Poker table", -0.08, 0.97)], &|_| Seen::Masked);
         assert!(t.tracks.iter().any(|t| t.key == "Poker table" && !t.settled()));
+    }
+
+    #[test]
+    fn a_line_both_eyes_read_very_surely_is_shown_after_one_look() {
+        let row = |word: &str, x: f32, sure: f32| { let mut s = seen_at(word, [x, 0.0, -2.5]); s.confidence = sure; s };
+        let shown = |t: &Tracker, word: &str| t.tracks.iter().any(|t| t.key == word && t.settled());
+        let mut t = Tracker { world_reads: true, ..Default::default() };
+        t.update(0.0, vec![row("Drawing room", 0.0, 0.99), row("Kitchen", 1.0, 0.93), row("F可能", 2.0, 0.99)], &|_| Seen::Open);
+        assert!(shown(&t, "Drawing room"), "sure");
+        assert!(!shown(&t, "Kitchen"), "less sure: the second look");
+        assert!(!shown(&t, "F可能"), "a piece of a line is read as surely as a line");
+        // A look placed wrong shows the known line elsewhere: nothing new in it is taken at once.
+        t.update(1.0, vec![row("Drawing room", 3.0, 0.99), row("Garage door", 4.0, 0.99)], &|_| Seen::Away);
+        assert!(!shown(&t, "Garage door"));
+        assert_eq!(t.tracks.iter().filter(|t| t.settled()).count(), 1);
+        // A line whose letters cannot all be right waits, however often it is read so.
+        let mut t = Tracker { world_reads: true, ..Default::default() };
+        for at in [0.0, 1.0, 2.0] { t.update(at, vec![row("半自動ポーカ一桌", 0.0, 0.99)], &|_| Seen::Open); }
+        assert!(t.tracks.iter().all(|t| !t.settled()));
+        // Nor in a look taken while moving.
+        let mut t = Tracker { world_reads: true, moving: true, ..Default::default() };
+        t.update(0.0, vec![row("Drawing room", 0.0, 0.99)], &|_| Seen::Open);
+        assert!(t.tracks.iter().all(|t| !t.settled()));
+    }
+
+    #[test]
+    fn the_uncovered_end_of_a_followed_line_is_no_line_of_its_own() {
+        let row = |word: &str, x: f32, width: f32| { let mut s = seen_at(word, [x, 0.0, -2.5]); s.placed.width = width; s.placed.height = 0.1; s.confidence = 0.99; s };
+        let mut t = Tracker { world_reads: true, ..Default::default() };
+        let mut whole = row("Simple exhibition with only avatars and posters", 0.0, 0.82);
+        whole.confidence = 0.7;
+        t.update(0.0, vec![whole], &|_| Seen::Open);
+        for at in [0.5, 1.0] { t.update(at, vec![row("d posters", 0.27, 0.28)], &|_| Seen::Masked); }
+        assert_eq!(t.tracks.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), ["Simple exhibition with only avatars and posters"]);
+        // The same words on the next row are another line.
+        let mut next = row("posters", 0.27, 0.28);
+        next.placed.pose[1][3] -= 0.12;
+        t.update(1.5, vec![next], &|_| Seen::Masked);
+        assert_eq!(t.tracks.len(), 2);
     }
 
     #[test]

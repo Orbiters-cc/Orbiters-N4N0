@@ -39,6 +39,23 @@ fn as_katakana(c: char) -> Option<char> {
     })
 }
 
+/// A line with kana and a Chinese character Japanese does not have ("半自動ポーカ一桌", for 卓): some of its letters were surely misread
+/// (of five such readings of the owner's pictures four were wrong elsewhere too). It waits for a clearer look.
+pub fn not_a_language(text: &str) -> bool {
+    text.chars().any(kana) && {
+        let characters: String = text.chars().filter(|c| ideograph(*c) && *c != '々').collect();
+        encoding_rs::SHIFT_JIS.encode(&characters).2
+    }
+}
+
+/// Whether `text` is plainly a part of `whole`: at most four fifths of it, three letters or more, the same letters in a row.
+pub fn piece_of(text: &str, whole: &str) -> bool {
+    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).map(fold).collect::<String>();
+    let (text, whole) = (bare(text), bare(whole));
+    let long = text.chars().count();
+    long >= 3 && 5 * long <= 4 * whole.chars().count() && whole.contains(&text)
+}
+
 /// Letters drawn alike are written as their neighbours ask: a "一" inside a katakana word is its long mark, a "力" its "カ"; the
 /// Chinese form 对 on a line with kana is the Japanese 対. A translator given "ポ一カ一" has no word to translate.
 pub fn tidy(letters: &mut [&mut char]) {
@@ -301,6 +318,12 @@ mod tests {
         let mut letters: Vec<char> = s.chars().collect();
         tidy(&mut letters.iter_mut().collect::<Vec<_>>());
         letters.into_iter().collect()
+    }
+
+    #[test]
+    fn a_kana_line_with_a_character_japanese_lacks_was_misread() {
+        for misread in ["半自動ポーカ一桌", "·5楼刀八手型义力ご構成されています。"] { assert!(not_a_language(misread), "{misread}"); }
+        for fine in ["半自動ポーカー卓", "背中のDJブースは手元に移動可能。", "佐々木さん", "中文桌子", "Exit", "·カラー８種"] { assert!(!not_a_language(fine), "{fine}"); }
     }
 
     #[test]

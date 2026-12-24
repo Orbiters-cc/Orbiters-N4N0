@@ -669,7 +669,7 @@ mod tests {
                 let fitted=measure_ink(&pair,&rect,colours,false,"Rain",&mut body);
                 assert_eq!(body.unwrap().letter,Some('R'));
                 let mut painter=crate::paint::Painter::default();
-                let plan=painter.world_word("Rain","La pluie",body,fitted.length(),fitted.thickness(),f32::INFINITY,0.,|_,_|[f32::INFINITY;2]).unwrap();
+                let plan=painter.world_word("Rain","La pluie",body,fitted.length(),fitted.thickness(),f32::INFINITY,0.,None,|_,_|[f32::INFINITY;2]).unwrap();
                 let painted=plan.paint(&mut painter,colours);
                 let scale=painted.quad_height/painted.height as f32;
                 let y=fitted.bounds()[1]-painted.top_extra_px as f32*scale;

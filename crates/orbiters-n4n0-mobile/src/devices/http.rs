@@ -81,6 +81,7 @@ impl Connector for Orbiters {
             .header("Authorization", format!("Bearer {}", id.token))
             .header("Accept", "text/event-stream")
             .header("X-Orbiters-Device-Session", session)
+            .header("X-Orbiters-Devices", "2.5")
             .body(())?;
         let response = agent(None).run(request)?;
         anyhow::ensure!(response.status().as_u16() == 200, "the stream answered {}", response.status().as_u16());
@@ -197,6 +198,7 @@ mod tests {
         let request = server.join().unwrap().to_ascii_lowercase();
         assert!(request.starts_with("get /n4n0/devices/events "), "{request}");
         assert!(request.contains("x-orbiters-device-session: session-1"));
+        assert!(request.contains("x-orbiters-devices: 2.5"), "the server refuses a client that names no protocol");
         assert!(request.contains("authorization: bearer stand-in"));
     }
 

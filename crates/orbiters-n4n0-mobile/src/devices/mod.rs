@@ -1,15 +1,18 @@
-//! My devices on a phone (the desktop's `controller/devices.rs`, protocol v2, contracts `Docs/n4n0-devices.md`): this app
+//! My devices on a phone (the desktop's `controller/devices.rs`, protocol 2.5, contracts `Docs/n4n0-devices.md`): this app
 //! among the member's other Orbiters apps. One actor thread owns the account's [`Engine`] (its verified device log, key
 //! ring, mailbox and durable outbox), its connection and its sealed file; the app only sends it messages and reads its
 //! [`View`].
 //!
-//! What a phone is in this: a device like the others for the list, pairing, and what the others received (invites,
-//! requests, friend alerts, things put away); it is not a source of them (no VRChat session here), and it only talks
-//! while the app is in front — a phone's system suspends it otherwise ([`Devices::foreground`]).
+//! What a phone is in this: a device like the others for the list and what the others received (invites, requests, friend
+//! alerts, things put away); it is not a source of them (no VRChat session here), and it only talks while the app is in
+//! front: a phone's system suspends it otherwise ([`Devices::foreground`]).
 //!
-//! Off until switched on ([`Prefs::sync`]). While it is off, or while Orbiters does not offer it to the member (its
-//! gate: `GET /n4n0/devices/capability`), no key is made and nothing is kept on the phone. The device key and the
-//! account's keys are in a file sealed by the phone's key store ([`Host::store`]: the same trait as the computers').
+//! Signed in to Orbiters is enough to join: the first device begins the member's devices, the next ones are added by one
+//! that is there ([`Engine::automatic`]), and each says who joined. On until switched off ([`Prefs::sync`]). While it is
+//! off, or while Orbiters does not offer it to the member (its gate: `GET /n4n0/devices/capability`), no key is made and
+//! nothing is kept on the phone. A device that was removed stays out until the person starts it again
+//! ([`Action::Forget`]). The device key and the account's keys are in a file sealed by the phone's key store
+//! ([`Host::store`]: the same trait as the computers').
 
 pub mod http;
 #[cfg(feature = "link")]
@@ -18,15 +21,14 @@ pub mod direct;
 mod tests;
 
 use orbiters_core::keystore::{self, KeyStore, Seen};
-use orbiters_sync::engine::{Change, Engine, Role, State as Kept, Status as Standing};
+use orbiters_sync::engine::{Change, Engine, State as Kept, Status as Standing};
 use orbiters_sync::keys::DeviceKey;
 use orbiters_sync::log::Ctx;
-use orbiters_sync::pairing::Session;
-use orbiters_sync::server::{Fail, GrantOp, Server};
+use orbiters_sync::server::{Fail, Server};
 use orbiters_sync::DeviceId;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -39,8 +41,12 @@ const INVITE_TTL: u64 = 3 * DAY_MS;
 const LONG_TTL: u64 = 29 * DAY_MS;
 /// A catch-up at least this often, whatever the stream says.
 const TICK: Duration = Duration::from_secs(60);
-/// While a pairing is going on, or Orbiters did not answer: sooner.
+/// While this phone joins, or Orbiters did not answer: sooner.
 const TICK_BUSY: Duration = Duration::from_secs(3);
+/// The longest wait between two tries while Orbiters does not answer or asks to slow down.
+const RETRY_MOST: Duration = Duration::from_secs(300);
+/// What one turn sends at most (the first writes of a new device are many).
+const WRITES_A_TURN: usize = 3;
 const CAPABILITY_EVERY: Duration = Duration::from_secs(3600);
 /// An invite older than this when it reaches the phone is listed, not announced.
 const FRESH_MS: i64 = 10 * 60 * 1000;
@@ -120,17 +126,20 @@ pub trait Connector: Send + Sync + 'static {
     fn follow(&self, id: &Identity, session: &str, still: &dyn Fn() -> bool, each: &dyn Fn()) -> anyhow::Result<()>;
 }
 
-/// The phone's own switches, in a file of its own in the settings' folder (the desktop's `settings.devices.sync`,
-/// `settings.devices.name`, `experimental.device_link`, `experimental.device_pictures`): all off until chosen.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The phone's own choices, in a file of its own in the settings' folder (the desktop's `settings.devices`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    /// Named as on the desktop: earlier builds wrote `sync: false` for everybody, which was no choice.
+    #[serde(rename = "automatic_sync")]
     pub sync: bool,
     pub name: String,
-    /// The direct link between the member's devices (experimental).
-    pub link: bool,
-    /// The other devices' pictures over the direct link (experimental; needs `link`).
-    pub pictures: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { sync: true, name: String::new() }
+    }
 }
 
 impl Prefs {
@@ -163,10 +172,8 @@ pub enum State {
     Absent,
     SignedOut,
     Connecting,
-    /// The member has no devices yet: this one can be the first (with the emailed code).
-    NoLog,
-    /// The member has devices and this one is not among them.
-    Outside,
+    /// Not among the member's devices yet: one of them, once it is on, adds this phone by itself.
+    Joining,
     Member,
     Removed,
     Mismatch,
@@ -186,42 +193,6 @@ pub struct Shown {
     pub link: Option<String>,
     /// Reached on a direct path now.
     pub direct: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Joining {
-    pub sid: String,
-    pub approver: Option<String>,
-    pub code: Option<String>,
-    pub confirmed: bool,
-    pub broken: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Request {
-    pub sid: String,
-    pub id: String,
-    pub name: String,
-    pub platform: String,
-    pub code: Option<String>,
-    pub comparing: bool,
-    pub added: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ResetView {
-    pub name: String,
-    pub short_id: String,
-    /// Unix ms.
-    pub effective_at: u64,
-    pub own: bool,
-    pub genesis: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CodeOp {
-    Genesis,
-    Reset,
 }
 
 /// An invite or an invite request another device received.
@@ -252,19 +223,14 @@ pub struct AlertRow {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct View {
     pub state: State,
-    /// Whether Orbiters offers My devices to the account signed in (`None`: not known yet). The section shows when it
-    /// does, or while the switch is on (so it can always be turned off).
+    /// Whether Orbiters offers My devices to the account signed in (`None`: not known yet). Nothing of it shows
+    /// otherwise.
     pub offered: Option<bool>,
     pub on: bool,
     pub this_id: String,
     pub this_name: String,
     pub devices: Vec<Shown>,
-    pub joining: Option<Joining>,
-    pub requests: Vec<Request>,
-    pub reset: Option<ResetView>,
-    pub code_for: Option<CodeOp>,
     pub not_synced: usize,
-    pub paused: bool,
     pub busy: bool,
     /// The last press that failed, in plain words, numbered so that each shows once.
     pub trouble: Option<(u64, String)>,
@@ -272,9 +238,6 @@ pub struct View {
     pub alerts: Vec<AlertRow>,
     /// Boops and notifications put away on any device (a count: their ids say nothing to a person).
     pub put_away: usize,
-    /// The direct link's switches and state.
-    pub link_on: bool,
-    pub pictures_on: bool,
     /// The link, in words, while it runs ("2 devices reached directly").
     pub link_line: Option<String>,
     #[cfg(feature = "link")]
@@ -285,17 +248,8 @@ pub struct View {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Switch(bool),
-    RequestCode(CodeOp),
-    EnterCode(CodeOp, String),
-    Join,
-    Compare(String),
-    /// The pairing and the very code shown.
-    SameCode { sid: String, code: String },
-    Add { sid: String, code: String },
-    Cancel(String),
     Remove(String),
     Leave,
-    AnswerReset { accept: bool, genesis: String },
     /// Out of a stopped or removed state: a new key, nothing kept of this account here.
     Forget,
     Rename(String),
@@ -304,8 +258,6 @@ pub enum Action {
     HideInvite(String),
     /// Stop a friend alert on every device.
     StopAlert(String),
-    SwitchLink(bool),
-    SwitchPictures(bool),
     #[cfg(feature = "link")]
     Pictures(direct::PictureAction),
 }
@@ -318,8 +270,12 @@ enum Msg {
     /// The stream opened again: the next read is whole.
     Resync,
     Foreground(bool),
+    /// The direct link's state or a picture changed: only the view.
     #[cfg(feature = "link")]
     Direct,
+    /// The direct link has something for the mailbox.
+    #[cfg(feature = "link")]
+    Link,
     Stop,
 }
 
@@ -331,12 +287,12 @@ pub struct Devices {
 }
 
 impl Devices {
-    /// Starts the actor (idle until an identity is given and the switch is on).
+    /// Starts the actor (idle until an identity is given).
     pub fn start(host: Arc<dyn Host>, connector: Arc<dyn Connector>, prefs_file: PathBuf) -> Arc<Devices> {
         let (tx, rx) = mpsc::channel();
         let view = Arc::new(Mutex::new(View::default()));
         let prefs = Prefs::load_from(&prefs_file);
-        let mut actor = Actor { host, connector, prefs_file, prefs, identity: None, account: None, offered: None, offered_at: None, foreground: true, view: view.clone(), tx: tx.clone(), trouble: None, troubles: 0, busy: false };
+        let mut actor = Actor { host, connector, prefs_file, prefs, identity: None, account: None, offered: None, offered_at: None, foreground: true, view: view.clone(), tx: tx.clone(), trouble: None, troubles: 0, busy: false, turned: None };
         actor.show();
         let thread = std::thread::Builder::new().name("devices".into()).spawn(move || run(actor, rx)).ok();
         Arc::new(Devices { tx, view, thread: Mutex::new(thread) })
@@ -385,9 +341,9 @@ struct Account {
     path: PathBuf,
     seen: Arc<Mutex<Option<Seen>>>,
     unsaved: Arc<AtomicBool>,
-    offers: Vec<Session>,
-    code_for: Option<CodeOp>,
     unreachable: bool,
+    /// Turns that failed one after the other: the next one waits longer.
+    failures: u32,
     /// Said once each.
     told: Vec<String>,
     /// The stream's thread goes on while this is true.
@@ -413,6 +369,8 @@ struct Actor {
     trouble: Option<(u64, String)>,
     troubles: u64,
     busy: bool,
+    /// When the last whole turn was.
+    turned: Option<Instant>,
 }
 
 pub(crate) fn unix_ms() -> u64 {
@@ -421,14 +379,6 @@ pub(crate) fn unix_ms() -> u64 {
 
 fn b64(bytes: &[u8]) -> String {
     orbiters_sync::ids::b64u(bytes)
-}
-
-fn sid_of(text: &str) -> Option<[u8; 16]> {
-    orbiters_sync::ids::from_b64u(text).ok()?.try_into().ok()
-}
-
-fn hash_of(text: &str) -> Option<[u8; 32]> {
-    orbiters_sync::ids::from_b64u(text).ok()?.try_into().ok()
 }
 
 fn key_of(text: &str) -> Option<DeviceKey> {
@@ -457,11 +407,6 @@ pub fn platform_name(platform: &str) -> &'static str {
     }
 }
 
-/// "482913" as "482 913".
-pub fn spaced(code: &str) -> String {
-    format!("{} {}", code.get(..3).unwrap_or(""), code.get(3..).unwrap_or(""))
-}
-
 /// What a friend alert waits for, as a person says it (the desktop's `When`, by its wire names).
 fn when_words(when: &str) -> &'static str {
     match when {
@@ -485,16 +430,7 @@ pub fn fail_text(f: &Fail) -> String {
         Fail::Stopped => "This phone could not keep the change. Free some space and try again.",
         Fail::Conflict(_) => "Your devices changed meanwhile. Try again.",
         Fail::Refused(code) => match code.as_str() {
-            "grant" => "This code is wrong or expired. Ask for a new one.",
-            "no_email" => "Add an email address to your Orbiters account first: the confirmation code is sent there.",
-            "email_unavailable" => "The confirmation email can't be sent right now. Try again later.",
             "rate_limited" => "Too many tries at once. Wait a moment and try again.",
-            "log_exists" => "You already have devices. Add this phone from one of them.",
-            "no_log" => "You have no devices yet. Add this phone as your first device.",
-            "not_joinable" => "This phone can't be added with its current key. Press Start again on this phone first.",
-            "pairing_paused" => "Too many pairings stopped this hour. Wait a while before trying again.",
-            "pairing_order" | "pairing_failed" | "pairing_required" => "This pairing changed while you compared codes, so it was stopped. Start again.",
-            "reset_changed" => "Another start over was asked meanwhile. Look at it again before you answer.",
             "outbox_full" => "Too many changes wait to reach your other devices. They are kept until Orbiters can be reached.",
             "key_cloned" => "Another copy of this phone writes to your devices (a restored backup). This one writes nothing more: set it up again with Start again on this phone.",
             "devices_full" => "Your devices can't take one more. Remove one first, or start over if many devices came and went.",
@@ -502,13 +438,6 @@ pub fn fail_text(f: &Fail) -> String {
         },
     }
     .to_string()
-}
-
-fn grant(op: CodeOp) -> GrantOp {
-    match op {
-        CodeOp::Genesis => GrantOp::Genesis,
-        CodeOp::Reset => GrantOp::Reset,
-    }
 }
 
 /// The file of an account's devices on this phone.
@@ -578,9 +507,8 @@ impl Account {
             path,
             seen,
             unsaved,
-            offers: Vec::new(),
-            code_for: None,
             unreachable: false,
+            failures: 0,
             told: Vec::new(),
             following: None,
             verified: None,
@@ -667,12 +595,13 @@ impl Actor {
         }
     }
 
-    /// One turn: the offer, then (switched on and offered) the log and keys, the mailbox, pairings, what waits, what the
-    /// other devices changed.
+    /// One turn: the offer, then (offered, and not switched off) the log and keys, the mailbox, joining, what waits, what
+    /// the other devices changed.
     fn turn(&mut self) {
         if !self.foreground {
             return;
         }
+        self.turned = Some(Instant::now());
         self.ask_offered();
         let wanted = self.prefs.sync && self.offered == Some(true) && self.identity.is_some();
         if !wanted {
@@ -688,7 +617,7 @@ impl Actor {
             match Account::open(&*self.host, &*self.connector, &identity, &self.name()) {
                 Ok(a) => self.account = Some(a),
                 Err(why) => {
-                    *self.view.lock().unwrap() = View { state: State::Unavailable(why), offered: self.offered, on: true, link_on: self.prefs.link, pictures_on: self.prefs.pictures, trouble: self.trouble.clone(), ..Default::default() };
+                    *self.view.lock().unwrap() = View { state: State::Unavailable(why), offered: self.offered, on: true, trouble: self.trouble.clone(), ..Default::default() };
                     return self.host.changed();
                 }
             }
@@ -698,15 +627,18 @@ impl Actor {
         let a = self.account.as_mut().expect("opened above");
         let now = unix_ms();
         let was = a.engine.st.status;
+        let before = a.engine.roster();
         let reading = Instant::now();
         let result = (|| -> Result<(), Fail> {
             a.engine.sync(&mut *a.link, now)?;
-            a.engine.pair_advance(&mut *a.link, now)?;
-            a.engine.flush(&mut *a.link, now)
+            a.engine.automatic(&mut *a.link, &name, platform, now)?;
+            a.engine.flush_batch(&mut *a.link, now, WRITES_A_TURN)
         })();
+        let limited = matches!(&result, Err(Fail::Refused(c)) if c == "rate_limited");
         match &result {
             Ok(()) => {
                 a.unreachable = false;
+                a.failures = 0;
                 a.verified = Some(reading);
             }
             // The gate was withdrawn: asked again at once, and nothing more is done until it answers yes.
@@ -719,26 +651,31 @@ impl Actor {
                     return self.show();
                 }
             }
-            Err(Fail::Unreachable) => a.unreachable = true,
-            Err(f) => eprintln!("devices: a turn ended early ({f})"),
+            Err(Fail::Unreachable) => {
+                a.unreachable = true;
+                a.failures += 1;
+            }
+            Err(f) => {
+                a.failures += 1;
+                eprintln!("devices: a turn ended early ({f})");
+            }
         }
         let a = self.account.as_mut().expect("still there");
-        if a.engine.ready() {
+        if a.engine.ready() && !limited {
             // What this device is called, about itself.
             let me = a.engine.id().to_string();
             let body = json!({ "name": name, "platform": platform });
             if !a.engine.effective("device", &me).is_some_and(|r| !r.deleted && r.body == body) {
                 let _ = a.engine.write(&Engine::op_id(), "device", &me, body, false, LONG_TTL, now);
             }
-            if let Ok(offers) = a.engine.offers(&mut *a.link) {
-                a.offers = offers;
+            if let Err(f) = a.engine.flush_batch(&mut *a.link, now, WRITES_A_TURN) {
+                if matches!(&f, Fail::Refused(c) if c == "rate_limited") {
+                    a.failures += 1;
+                }
             }
-            let _ = a.engine.flush(&mut *a.link, now);
-        } else {
-            a.offers.clear();
         }
         self.apply_effects(now);
-        self.tell(was);
+        self.tell(was, &before);
         self.follow();
         #[cfg(feature = "link")]
         self.direct_turn(now);
@@ -790,26 +727,17 @@ impl Actor {
         }
     }
 
-    /// Said once each: a device asking to join, a start over waiting, this phone removed, stopped or replaced.
-    fn tell(&mut self, was: Standing) {
+    /// Said once each: a device that joined, this phone removed, stopped or replaced.
+    fn tell(&mut self, was: Standing, before: &BTreeSet<DeviceId>) {
         let Some(a) = self.account.as_mut() else { return };
         let mut said: Vec<Notice> = Vec::new();
-        for s in &a.offers {
-            said.push(Notice {
-                id: format!("ask:{}", b64(&s.id)),
-                title: "A new device asks to join".into(),
-                body: format!("{} ({}) asks to join your devices. Compare its code in Settings, My devices, before adding it.", clean_name(&s.name), platform_name(&s.platform)),
-            });
-        }
-        if let Some(p) = &a.engine.st.pending_reset {
-            let own = a.engine.st.own_genesis.as_ref().is_some_and(|(g, _)| g.hash(&a.engine.ctx) == p.genesis);
-            if !own {
-                let name = if p.name.is_empty() { p.by.to_string()[..6].to_string() } else { clean_name(&p.name) };
-                said.push(Notice {
-                    id: format!("reset:{}", b64(&p.genesis)),
-                    title: "Someone asked to reset your devices".into(),
-                    body: format!("{name} asked to reset your devices. If that was not you, press This was not me in Settings, My devices, and change your Orbiters password."),
-                });
+        if was == Standing::Member && a.engine.ready() {
+            let names = a.names();
+            for id in a.engine.roster().difference(before) {
+                // Its name may still be on its way: the pairing that added it carried it too.
+                let paired = || a.engine.st.pairings.iter().find(|p| p.new_device == *id).map(|p| clean_name(&p.name)).filter(|n| !n.is_empty());
+                let name = if names.contains_key(&id.to_string()) { a.name_of(&names, id) } else { paired().unwrap_or_else(|| a.name_of(&names, id)) };
+                said.push(Notice { id: format!("joined:{id}"), title: "My devices".into(), body: format!("{name} joined your devices. You can remove it in Settings under My devices.") });
             }
         }
         let now = a.engine.st.status;
@@ -824,18 +752,11 @@ impl Actor {
                 said.push(Notice { id: format!("state:{now:?}"), title: "My devices".into(), body: text.into() });
             }
         }
-        // A request that went away takes its notification with it.
-        let asks: Vec<String> = said.iter().filter(|n| n.id.starts_with("ask:")).map(|n| n.id.clone()).collect();
-        let gone: Vec<String> = a.told.iter().filter(|k| k.starts_with("ask:") && !asks.contains(k)).cloned().collect();
-        a.told.retain(|k| !gone.contains(k));
         for notice in said {
             if !a.told.contains(&notice.id) {
                 a.told.push(notice.id.clone());
                 self.host.notify(notice);
             }
-        }
-        for key in gone {
-            self.host.withdraw(&key);
         }
     }
 
@@ -890,19 +811,6 @@ impl Actor {
                 }
                 return self.turn();
             }
-            Action::SwitchLink(on) => {
-                self.prefs.link = *on;
-                if !on {
-                    self.prefs.pictures = false;
-                }
-                self.save_prefs();
-                return self.turn();
-            }
-            Action::SwitchPictures(on) => {
-                self.prefs.pictures = *on && self.prefs.link;
-                self.save_prefs();
-                return self.turn();
-            }
             Action::Rename(name) => {
                 self.prefs.name = clean_name(name);
                 self.save_prefs();
@@ -911,6 +819,7 @@ impl Actor {
             Action::Retry => {
                 self.offered_at = None;
                 if let Some(a) = self.account.as_mut() {
+                    a.failures = 0;
                     a.engine.resync();
                 }
                 return self.turn();
@@ -922,28 +831,16 @@ impl Actor {
             self.picture_action(p.clone());
             return self.show();
         }
-        let name = self.name();
-        let platform = self.host.platform();
         let Some(a) = self.account.as_mut() else { return };
         self.busy = true;
         let now = unix_ms();
         let id = |text: &str| text.parse::<DeviceId>().map_err(|_| Fail::Refused("bad_request".into()));
-        let sid = |text: &str| sid_of(text).ok_or(Fail::Refused("bad_request".into()));
-        let mut code_for = a.code_for;
         let result = {
             let link = &mut *a.link;
             let e = &mut a.engine;
             match &action {
-                Action::RequestCode(op) => e.request_code(link, grant(*op)).map(|_| code_for = Some(*op)),
-                Action::EnterCode(op, code) => e.genesis(link, grant(*op), code.trim(), now).map(|_| code_for = None),
-                Action::Join => e.pair_open(link, &name, platform, now),
-                Action::Compare(s) => sid(s).and_then(|s| e.pair_compare(link, &s, now)),
-                Action::SameCode { sid: s, code } => sid(s).and_then(|s| e.pair_same_code(link, &s, code)),
-                Action::Add { sid: s, code } => sid(s).and_then(|s| e.pair_add(link, &s, code, now)),
-                Action::Cancel(s) => sid(s).and_then(|s| e.pair_cancel(link, &s, now)),
                 Action::Remove(d) => id(d).and_then(|d| e.remove(link, &d, now)),
                 Action::Leave => e.leave(link, now),
-                Action::AnswerReset { accept, genesis } => hash_of(genesis).ok_or(Fail::Refused("bad_request".into())).and_then(|g| e.answer_reset(link, *accept, &g)),
                 Action::HideInvite(invite) => {
                     // As the desktop writes a hide: a tombstone that names the VRChat account the invite was shown under.
                     // Hidden in Orbiters on every device; a phone hides nothing at VRChat itself.
@@ -960,7 +857,6 @@ impl Actor {
                 _ => Ok(()),
             }
         };
-        a.code_for = code_for;
         if action == Action::Forget {
             self.forget();
         }
@@ -1002,7 +898,7 @@ impl Actor {
     }
 
     fn make_view(&mut self) -> View {
-        let base = View { offered: self.offered, on: self.prefs.sync, this_name: self.name(), link_on: self.prefs.link, pictures_on: self.prefs.pictures, trouble: self.trouble.clone(), busy: self.busy, ..Default::default() };
+        let base = View { offered: self.offered, on: self.prefs.sync, this_name: self.name(), trouble: self.trouble.clone(), busy: self.busy, ..Default::default() };
         if self.identity.is_none() {
             return View { state: State::SignedOut, ..base };
         }
@@ -1013,7 +909,6 @@ impl Actor {
             return View { state: State::Off, ..base };
         }
         let Some(a) = self.account.as_mut() else { return View { state: State::Connecting, ..base } };
-        let now = unix_ms();
         let names = a.names();
         let me = a.engine.id();
         let state = if a.engine.cloned() {
@@ -1029,8 +924,7 @@ impl Actor {
                 Standing::Mismatch => State::Mismatch,
                 Standing::Replaced => State::Replaced,
                 Standing::Outside if a.verified.is_none() => State::Connecting,
-                Standing::Outside if a.engine.st.log_exists => State::Outside,
-                Standing::Outside => State::NoLog,
+                Standing::Outside => State::Joining,
             }
         };
         let devices: Vec<Shown> = a
@@ -1046,23 +940,6 @@ impl Actor {
                 Shown { id: d.to_string(), name: a.name_of(&names, &d), platform: names.get(&d.to_string()).map(|(_, p)| p.clone()).unwrap_or_default(), link, direct }
             })
             .collect();
-        let joining = a.engine.st.pairings.iter().rev().find(|p| p.role == Role::New && !p.done).map(|p| Joining { sid: b64(&p.sid), approver: p.approver.map(|d| a.name_of(&names, &d)), code: p.code(), confirmed: p.pressed, broken: p.broken });
-        let mut requests: Vec<Request> = a
-            .engine
-            .st
-            .pairings
-            .iter()
-            .filter(|p| p.role == Role::Approver && !p.done && !p.broken)
-            .map(|p| Request { sid: b64(&p.sid), id: p.new_device.to_string(), name: clean_name(&p.name), platform: p.platform.clone(), code: p.code(), comparing: p.transcript.is_none(), added: p.pressed })
-            .collect();
-        requests.extend(a.offers.iter().filter(|s| !requests.iter().any(|r| r.sid == b64(&s.id))).map(|s| Request { sid: b64(&s.id), id: s.new_device.to_string(), name: clean_name(&s.name), platform: s.platform.clone(), code: None, comparing: false, added: false }).collect::<Vec<_>>());
-        let reset = a.engine.st.pending_reset.as_ref().map(|p| ResetView {
-            name: clean_name(&p.name),
-            short_id: p.by.to_string()[..6].to_string(),
-            effective_at: p.effective_at,
-            own: a.engine.st.own_genesis.as_ref().is_some_and(|(g, _)| g.hash(&a.engine.ctx) == p.genesis),
-            genesis: b64(&p.genesis),
-        });
         let member = a.engine.member();
         let mut invites: Vec<InviteRow> = if member { a.engine.records("invite").into_iter().filter(|r| !r.deleted).filter_map(|r| invite_row(&r.source, &r.body)).collect() } else { Vec::new() };
         invites.sort_by(|x, y| y.received_at.cmp(&x.received_at).then_with(|| x.id.cmp(&y.id)));
@@ -1090,12 +967,7 @@ impl Actor {
             state,
             this_id: me.to_string(),
             devices,
-            joining,
-            requests,
-            reset,
-            code_for: a.code_for,
             not_synced: a.engine.st.outbox.len() + a.engine.st.parked.len(),
-            paused: !a.engine.may_pair(now),
             invites,
             alerts,
             put_away,
@@ -1104,6 +976,20 @@ impl Actor {
             pictures,
             ..base
         }
+    }
+
+    /// The wait ran out. While the direct link runs, only how the other devices are reached is looked at again: Orbiters is
+    /// asked at its own pace, and at once when its stream or the link says so.
+    fn tick(&mut self) {
+        #[cfg(feature = "link")]
+        {
+            let settled = self.account.as_ref().is_some_and(|a| a.direct.is_some() && a.failures == 0 && a.engine.ready() && a.engine.st.outbox.is_empty() && a.following.is_some());
+            if settled && self.foreground && self.turned.is_some_and(|t| t.elapsed() < TICK) {
+                self.direct_turn(unix_ms());
+                return self.show();
+            }
+        }
+        self.turn();
     }
 
     /// How soon the next turn comes when nothing asks for one.
@@ -1115,12 +1001,17 @@ impl Actor {
             // Not known whether it is offered yet: asked again soon.
             return if self.identity.is_some() && self.offered.is_none() { Duration::from_secs(20) } else { TICK };
         };
-        let pairing = a.engine.st.pairings.iter().any(|p| !p.done && !p.broken) || !a.offers.is_empty();
+        // Orbiters did not answer, or asked to slow down: longer each time.
+        if a.failures > 0 {
+            return TICK_BUSY.saturating_mul(1 << a.failures.min(7)).min(RETRY_MOST);
+        }
         #[cfg(feature = "link")]
         let linking = a.direct.is_some();
         #[cfg(not(feature = "link"))]
         let linking = false;
-        if pairing || a.unreachable || a.following.is_none() || linking {
+        let joining = !a.engine.stopped() && !a.engine.ready() && a.engine.st.status == Standing::Outside;
+        let backlog = a.engine.ready() && !a.engine.st.outbox.is_empty();
+        if joining || backlog || (a.engine.member() && a.following.is_none()) || linking {
             TICK_BUSY
         } else {
             TICK
@@ -1152,7 +1043,7 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
         let msg = match rx.recv_timeout(actor.wait()) {
             Ok(m) => m,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                actor.turn();
+                actor.tick();
                 continue;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -1201,6 +1092,11 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
                 }
                 #[cfg(feature = "link")]
                 Msg::Direct => {
+                    actor.show();
+                }
+                #[cfg(feature = "link")]
+                Msg::Link => {
+                    actor.direct_turn(unix_ms());
                     actor.show();
                 }
             }

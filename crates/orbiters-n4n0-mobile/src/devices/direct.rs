@@ -1,16 +1,16 @@
 //! The direct link between the member's devices on a phone (`orbiters-link`: iroh, no relay) and the other devices'
-//! pictures over it (`orbiters-pictures`), both experimental and off until switched on ([`super::Prefs`]).
+//! pictures over it (`orbiters-pictures`): with My devices, while the app is in front.
 //!
-//! A phone is a READER: it holds no VRChat pictures and serves nothing (its slot has no holder, so every request is
-//! answered "not ready" and no byte leaves). Picture bytes, thumbnails included, come only over a direct path
-//! (`PeerPath::Direct`): with none, nothing is fetched and the tile says so. Nothing goes through Orbiters or any relay.
-//! The link lives while the app is in front; the system suspends it otherwise.
+//! A phone is a READER: it holds nothing the others ask for. It answers their question about its index with an empty one
+//! (they would ask again and again otherwise), for as long as it lately verified who the member's devices are, and no
+//! file leaves it. Picture bytes, thumbnails included, come only over a direct path (`PeerPath::Direct`): with none,
+//! nothing is fetched and the tile says so. Nothing goes through Orbiters or any relay.
 
 use super::{clean_name, Actor};
 use orbiters_link::{Background, BlobSource, Config, FetchReason, Handlers, NetworkCost, PeerPath, Peers, Signalling};
 use orbiters_pictures::client::{self, Arrived, ClientError};
 use orbiters_pictures::db::Db;
-use orbiters_pictures::holder::Slot;
+use orbiters_pictures::holder::{Holder, Slot, Thumbnailer};
 use orbiters_pictures::remote::RemoteStore;
 use orbiters_pictures::{Entry, Kind};
 use orbiters_sync::engine::Engine;
@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+/// How long after the member's devices were last verified this phone still answers them (the desktop's `SERVE_GRACE`).
+const SERVE_GRACE: Duration = Duration::from_secs(360);
 const DIAL_TTL_MS: u64 = 10 * 60 * 1000;
 /// The newest pictures the phone lists.
 const TILES_MOST: usize = 300;
@@ -44,6 +46,15 @@ impl Peers for Roster {
     }
 }
 
+/// The phone's own index is empty: there is never a thumbnail to make.
+struct NoThumbs;
+
+impl Thumbnailer for NoThumbs {
+    fn thumbnail(&self, _: &Path, _: Kind) -> Option<Vec<u8>> {
+        None
+    }
+}
+
 enum Ask {
     Publish(Vec<u8>),
     Dial([u8; 32], u8),
@@ -53,11 +64,13 @@ enum Ask {
 struct Mail {
     records: Records,
     asks: Arc<Mutex<Vec<Ask>>>,
+    asked: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Signalling for Mail {
     fn publish(&self, payload: &[u8]) -> Result<(), String> {
         self.asks.lock().unwrap().push(Ask::Publish(payload.to_vec()));
+        (self.asked)();
         Ok(())
     }
     fn read_all(&self) -> Result<Vec<(orbiters_link::DeviceId, Vec<u8>, u64)>, String> {
@@ -65,6 +78,7 @@ impl Signalling for Mail {
     }
     fn ask_to_dial(&self, to: orbiters_link::DeviceId, alpn: &'static [u8]) -> Result<(), String> {
         self.asks.lock().unwrap().push(Ask::Dial(*to.as_bytes(), orbiters_link::wire::alpn_code(alpn)));
+        (self.asked)();
         Ok(())
     }
 }
@@ -182,7 +196,7 @@ struct Pictures {
     reading: Arc<AtomicBool>,
 }
 
-/// The link of one account, while this phone is a member and the switch is on.
+/// The link of one account, while this phone is a member and the app is in front.
 pub struct Side {
     bg: Arc<Background>,
     roster: Arc<Roster>,
@@ -194,10 +208,20 @@ pub struct Side {
     names: BTreeMap<String, String>,
     pictures: Option<Pictures>,
     woke: Arc<dyn Fn() + Send + Sync>,
+    slot: Slot,
+    holder: Arc<Holder>,
+}
+
+impl Drop for Side {
+    fn drop(&mut self) {
+        self.slot.revoke();
+        self.slot.set(None);
+        self.holder.stop();
+    }
 }
 
 impl Side {
-    fn start(host: &Arc<dyn super::Host>, engine: &Engine, woke: Arc<dyn Fn() + Send + Sync>) -> Result<Side, String> {
+    fn start(host: &Arc<dyn super::Host>, engine: &Engine, woke: Arc<dyn Fn() + Send + Sync>, asked: Arc<dyn Fn() + Send + Sync>) -> Result<Side, String> {
         let (cache, _) = host.pictures_dirs();
         let key = engine.key().to_bytes();
         let mut config = Config::new(*key, cache.join("blobs"));
@@ -211,13 +235,20 @@ impl Side {
         let roster = Arc::new(Roster { ids: RwLock::new(Vec::new()), lan_key: RwLock::new(None) });
         let records: Records = Arc::new(Mutex::new(Vec::new()));
         let asks = Arc::new(Mutex::new(Vec::new()));
-        let mail = Arc::new(Mail { records: records.clone(), asks: asks.clone() });
-        // A slot with no holder: this phone answers every picture request "not ready" and serves no byte.
+        let mail = Arc::new(Mail { records: records.clone(), asks: asks.clone(), asked });
+        // An index with nothing in it, answered once the devices are verified (`direct_turn`).
+        std::fs::create_dir_all(&cache).map_err(|e| format!("The direct link could not start: {e}"))?;
+        let own = Db::open(&cache.join("own.db"), &blake3::derive_key("orbiters-n4n0-mobile 2026-12-24 own pictures", &key[..])).map_err(|e| format!("The direct link could not start: {e}"))?;
+        let (holder, _) = Holder::start(Arc::new(own), &cache.join("own"), Arc::new(NoThumbs));
         let slot = Slot::default();
+        slot.set(Some(holder.clone()));
         let source: Arc<dyn BlobSource> = Arc::new(slot.clone());
         let handlers = slot.handlers(Handlers::new());
-        let bg = Background::start(config, roster.clone(), mail, source, Arc::new(Cost(host.clone())), handlers).map_err(|e| format!("The direct link could not start: {e}"))?;
-        Ok(Side { bg: Arc::new(bg), roster, records, asks, epoch: None, dials_done: HashMap::new(), reached_at: None, names: BTreeMap::new(), pictures: None, woke })
+        let bg = Background::start(config, roster.clone(), mail, source, Arc::new(Cost(host.clone())), handlers).map_err(|e| {
+            holder.stop();
+            format!("The direct link could not start: {e}")
+        })?;
+        Ok(Side { bg: Arc::new(bg), roster, records, asks, epoch: None, dials_done: HashMap::new(), reached_at: None, names: BTreeMap::new(), pictures: None, woke, slot, holder })
     }
 
     fn start_pictures(&mut self, host: &Arc<dyn super::Host>, engine: &Engine) -> Result<(), String> {
@@ -425,11 +456,10 @@ impl Side {
 }
 
 impl Actor {
-    /// The link's turn, after the mailbox's: started or stopped as the switches and the membership say, then what it asked
+    /// The link's turn, after the mailbox's: started or stopped as the membership says, then what it asked
     /// of the mailbox, the roster and the others' addresses, calls back asked of this phone, and the pictures' indexes.
     pub(super) fn direct_turn(&mut self, now: u64) {
-        let wanted = self.prefs.link && self.foreground;
-        let pictures_wanted = self.prefs.pictures;
+        let wanted = self.foreground;
         let host = self.host.clone();
         let tx = self.tx.clone();
         let Some(a) = self.account.as_mut() else { return };
@@ -439,10 +469,14 @@ impl Actor {
         }
         if a.direct.is_none() {
             let woke: Arc<dyn Fn() + Send + Sync> = {
-                let tx = Mutex::new(tx);
+                let tx = Mutex::new(tx.clone());
                 Arc::new(move || drop(tx.lock().unwrap().send(super::Msg::Direct)))
             };
-            match Side::start(&host, &a.engine, woke) {
+            let asked: Arc<dyn Fn() + Send + Sync> = {
+                let tx = Mutex::new(tx);
+                Arc::new(move || drop(tx.lock().unwrap().send(super::Msg::Link)))
+            };
+            match Side::start(&host, &a.engine, woke, asked) {
                 Ok(side) => a.direct = Some(side),
                 Err(why) => {
                     eprintln!("devices: {why}");
@@ -453,12 +487,13 @@ impl Actor {
         }
         let engine = &mut a.engine;
         let Some(side) = a.direct.as_mut() else { return };
-        if pictures_wanted && side.pictures.is_none() {
+        if let Some(verified) = a.verified {
+            side.slot.authorize_from(verified, SERVE_GRACE);
+        }
+        if side.pictures.is_none() {
             if let Err(why) = side.start_pictures(&host, engine) {
                 eprintln!("devices: {why}");
             }
-        } else if !pictures_wanted {
-            side.pictures = None;
         }
         // What the link asked of the mailbox.
         let asks: Vec<Ask> = std::mem::take(&mut *side.asks.lock().unwrap());
@@ -473,7 +508,7 @@ impl Actor {
                 }
             }
         }
-        let _ = engine.flush(&mut *a.link, now);
+        let _ = engine.flush_batch(&mut *a.link, now, super::WRITES_A_TURN);
         // The roster (this device's verified log, nothing else), the LAN key, the others' addresses.
         let me = engine.id();
         let ids: Vec<orbiters_link::DeviceId> = engine.roster().iter().filter(|d| **d != me).filter_map(link_id).collect();

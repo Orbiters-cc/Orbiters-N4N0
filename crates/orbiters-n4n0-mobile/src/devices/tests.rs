@@ -1,5 +1,5 @@
 //! Two phones and a computer's stand-in against the in-memory reference server (`orbiters_sync::mem`): the real engine,
-//! the real sealed files (a memory key holder), no network.
+//! the real sealed files (a memory key holder), no network. The devices join each other as the apps do: by themselves.
 
 use super::*;
 use orbiters_core::keystore::{Keyed, MemoryHolder};
@@ -93,7 +93,7 @@ fn actor(host: Arc<Phone>, fake: Arc<Fake>, on: bool, member: u64) -> Actor {
     let (tx, _rx) = mpsc::channel();
     // The receiver is dropped: the actor's own sends go nowhere, as with an app that is quitting.
     let prefs_file = host.dir.join("devices-phone.json");
-    let mut a = Actor { host, connector: fake, prefs_file, prefs: Prefs { sync: on, ..Default::default() }, identity: Some(identity(member)), account: None, offered: None, offered_at: None, foreground: true, view: Arc::default(), tx, trouble: None, troubles: 0, busy: false };
+    let mut a = Actor { host, connector: fake, prefs_file, prefs: Prefs { sync: on, ..Default::default() }, identity: Some(identity(member)), account: None, offered: None, offered_at: None, foreground: true, view: Arc::default(), tx, trouble: None, troubles: 0, busy: false, turned: None };
     a.turn();
     a
 }
@@ -108,63 +108,46 @@ fn fake() -> Arc<Fake> {
     Arc::new(Fake { srv, offered: AtomicBool::new(true), reachable: AtomicBool::new(true) })
 }
 
-/// The first device, with the code "emailed" to it.
-fn first(a: &mut Actor, fake: &Fake, member: u64) {
-    assert_eq!(view(a).state, State::NoLog);
-    a.act(Action::RequestCode(CodeOp::Genesis));
-    assert_eq!(view(a).code_for, Some(CodeOp::Genesis));
-    let me: DeviceId = view(a).this_id.parse().unwrap();
-    let code = fake.srv.code(&ctx(member), GrantOp::Genesis, &me).expect("a code was sent");
-    a.act(Action::EnterCode(CodeOp::Genesis, code));
+/// The first device of the member: there by itself, with nothing pressed.
+fn first(a: &mut Actor) {
     assert_eq!(view(a).state, State::Member, "{:?}", view(a).trouble);
 }
 
-/// `new` joins `old`'s devices: the request, both comparing the same six digits, Same code, Add.
-fn pair(old: &mut Actor, new: &mut Actor) -> String {
-    new.turn();
-    assert_eq!(view(new).state, State::Outside);
-    new.act(Action::Join);
-    old.turn();
-    let request = view(old).requests.first().cloned().expect("the request shows on the member");
-    assert_eq!(request.code, None);
-    old.act(Action::Compare(request.sid.clone()));
-    for _ in 0..4 {
-        new.turn();
-        old.turn();
-    }
-    let joining = view(new).joining.expect("the pairing shows on the new device");
-    let request = view(old).requests.first().cloned().unwrap();
-    let code = joining.code.clone().expect("a code on the new device");
-    assert_eq!(request.code.as_deref(), Some(code.as_str()), "both show the same six digits");
-    assert_eq!(code.len(), 6);
-    new.act(Action::SameCode { sid: joining.sid.clone(), code: code.clone() });
-    old.act(Action::Add { sid: request.sid.clone(), code: code.clone() });
-    for _ in 0..4 {
+/// `new` joins `old`'s devices with nothing pressed on either.
+fn joins(old: &mut Actor, new: &mut Actor) {
+    for _ in 0..6 {
         new.turn();
         old.turn();
     }
     assert_eq!(view(new).state, State::Member, "{:?}", view(new).trouble);
-    code
 }
 
 #[test]
-fn off_by_default_and_nothing_is_kept_until_switched_on() {
+fn on_until_switched_off_and_off_makes_nothing() {
     let d = temp("off");
     let f = fake();
+    assert_eq!(Prefs::default(), Prefs { sync: true, name: String::new() });
+    // Earlier builds wrote `sync: false` whether anybody chose it or not: no choice. The new name is one.
+    let kept = d.join("kept.json");
+    std::fs::write(&kept, r#"{"sync":false,"name":"Pocket","link":true}"#).unwrap();
+    assert_eq!(Prefs::load_from(&kept), Prefs { sync: true, name: "Pocket".into() });
+    let off = Prefs { sync: false, name: String::new() };
+    off.save_to(&kept).unwrap();
+    assert_eq!(Prefs::load_from(&kept), off);
+
     let p = phone(&d, "a");
     let mut a = actor(p.clone(), f.clone(), false, 7);
     let v = view(&a);
     assert_eq!(v.state, State::Off);
     assert_eq!(v.offered, Some(true), "the offer is asked whatever the switch says");
     assert!(!p.dir.exists(), "no key, no file while it is off");
-    assert_eq!(Prefs::default(), Prefs { sync: false, name: String::new(), link: false, pictures: false });
     a.act(Action::Switch(true));
-    assert_eq!(view(&a).state, State::NoLog);
+    assert_eq!(view(&a).state, State::Member, "the first device needs nobody");
     assert!(file_of(&p.dir, &identity(7)).exists());
-    assert!(Prefs::load_from(&p.dir.join("devices-phone.json")).sync, "the switch is kept");
-    // Off again: nothing runs, and what was kept stays for the next time.
+    // Off again: nothing runs, the choice is kept, and what was kept stays for the next time.
     a.act(Action::Switch(false));
     assert_eq!(view(&a).state, State::Off);
+    assert!(!Prefs::load_from(&p.dir.join("devices-phone.json")).sync, "the choice is kept");
     assert!(file_of(&p.dir, &identity(7)).exists());
     let _ = std::fs::remove_dir_all(d);
 }
@@ -178,7 +161,7 @@ fn not_offered_by_orbiters_shows_nothing_and_keeps_nothing() {
     let a = actor(p.clone(), f.clone(), true, 7);
     assert_eq!(view(&a).state, State::Absent);
     assert_eq!(view(&a).offered, Some(false));
-    assert!(!p.dir.exists(), "the switch is on, Orbiters says no: no key is made");
+    assert!(!p.dir.exists(), "Orbiters says no: no key is made");
     // Not reachable is not a no: not known, nothing made either.
     let g = fake();
     g.reachable.store(false, Ordering::SeqCst);
@@ -191,57 +174,41 @@ fn not_offered_by_orbiters_shows_nothing_and_keeps_nothing() {
 }
 
 #[test]
-fn two_phones_pair_with_the_same_code_and_see_each_other() {
-    let d = temp("pair");
+fn a_second_device_joins_by_itself_and_the_first_says_so_once() {
+    let d = temp("join");
     let f = fake();
     let (pa, pb) = (phone(&d, "Ada's iPhone"), phone(&d, "Ada's iPad"));
     let mut a = actor(pa.clone(), f.clone(), true, 7);
-    first(&mut a, &f, 7);
+    first(&mut a);
     let mut b = actor(pb.clone(), f.clone(), true, 7);
-    pair(&mut a, &mut b);
-    a.turn();
-    b.turn();
-    a.turn();
+    assert_eq!(view(&b).state, State::Joining, "until the first one's next turn");
+    joins(&mut a, &mut b);
     let (va, vb) = (view(&a), view(&b));
     assert_eq!(va.devices.len(), 1);
     assert_eq!(va.devices[0].name, "Ada's iPad");
     assert_eq!(va.devices[0].platform, "ios");
     assert_eq!(vb.devices[0].name, "Ada's iPhone");
-    assert!(va.joining.is_none() && va.requests.is_empty() && vb.joining.is_none());
-    // The member was told once that a device asked to join.
-    let asks: Vec<_> = pa.notices.lock().unwrap().iter().filter(|n| n.id.starts_with("ask:")).cloned().collect();
-    assert_eq!(asks.len(), 1);
-    assert!(asks[0].body.contains("Ada's iPad (iPhone) asks to join"), "{}", asks[0].body);
-    assert!(pa.withdrawn.lock().unwrap().iter().any(|k| k.starts_with("ask:")), "and its notification went once it was added");
+    let said: Vec<_> = pa.notices.lock().unwrap().clone();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].body, "Ada's iPad joined your devices. You can remove it in Settings under My devices.");
+    assert!(pb.notices.lock().unwrap().is_empty(), "the one that joined is told nothing");
     let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]
-fn a_press_on_another_code_than_the_one_shown_adds_nobody() {
-    let d = temp("wrong");
+fn it_waits_longer_while_orbiters_does_not_answer() {
+    let d = temp("wait");
     let f = fake();
     let mut a = actor(phone(&d, "a"), f.clone(), true, 7);
-    first(&mut a, &f, 7);
-    let mut b = actor(phone(&d, "b"), f.clone(), true, 7);
-    b.act(Action::Join);
+    first(&mut a);
+    a.account.as_mut().unwrap().failures = 1;
+    let once = a.wait();
+    a.account.as_mut().unwrap().failures = 4;
+    assert!(a.wait() > once);
+    a.account.as_mut().unwrap().failures = 90;
+    assert_eq!(a.wait(), RETRY_MOST);
     a.turn();
-    let sid = view(&a).requests[0].sid.clone();
-    a.act(Action::Compare(sid.clone()));
-    for _ in 0..4 {
-        b.turn();
-        a.turn();
-    }
-    let code = view(&b).joining.unwrap().code.unwrap();
-    let other = if code == "000000" { "000001".to_string() } else { "000000".to_string() };
-    b.act(Action::SameCode { sid: view(&b).joining.unwrap().sid, code: other.clone() });
-    a.act(Action::Add { sid, code: other });
-    for _ in 0..3 {
-        b.turn();
-        a.turn();
-    }
-    assert_ne!(view(&b).state, State::Member);
-    assert!(view(&a).devices.is_empty());
-    assert!(view(&a).trouble.is_some(), "the person is told");
+    assert_eq!(a.account.as_ref().unwrap().failures, 0, "one that worked starts it over");
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -262,9 +229,9 @@ fn what_another_device_received_shows_here_is_announced_once_and_is_put_away_eve
     let f = fake();
     let (pa, pb) = (phone(&d, "PC"), phone(&d, "Phone"));
     let mut a = actor(pa.clone(), f.clone(), true, 7);
-    first(&mut a, &f, 7);
+    first(&mut a);
     let mut b = actor(pb.clone(), f.clone(), true, 7);
-    pair(&mut a, &mut b);
+    joins(&mut a, &mut b);
     let server_now_s = 1_800_000_000;
     computer_writes(&mut a, server_now_s);
     b.turn();
@@ -301,9 +268,9 @@ fn an_old_invite_is_listed_and_not_announced() {
     let f = fake();
     let pb = phone(&d, "Phone");
     let mut a = actor(phone(&d, "PC"), f.clone(), true, 7);
-    first(&mut a, &f, 7);
+    first(&mut a);
     let mut b = actor(pb.clone(), f.clone(), true, 7);
-    pair(&mut a, &mut b);
+    joins(&mut a, &mut b);
     computer_writes(&mut a, 1_800_000_000 - 3600);
     b.turn();
     assert_eq!(view(&b).invites.len(), 1);
@@ -317,9 +284,9 @@ fn removed_by_another_device_it_keeps_what_it_had_and_start_again_makes_a_new_ke
     let f = fake();
     let pb = phone(&d, "Phone");
     let mut a = actor(phone(&d, "PC"), f.clone(), true, 7);
-    first(&mut a, &f, 7);
+    first(&mut a);
     let mut b = actor(pb.clone(), f.clone(), true, 7);
-    pair(&mut a, &mut b);
+    joins(&mut a, &mut b);
     a.turn();
     let phone_id = view(&a).devices[0].id.clone();
     a.act(Action::Remove(phone_id.clone()));
@@ -327,10 +294,18 @@ fn removed_by_another_device_it_keeps_what_it_had_and_start_again_makes_a_new_ke
     b.turn();
     assert_eq!(view(&b).state, State::Removed);
     assert!(pb.notices.lock().unwrap().iter().any(|n| n.body.contains("no longer among your devices")));
+    // It stays out however often it turns: it never comes back by itself.
+    for _ in 0..4 {
+        b.turn();
+        a.turn();
+    }
+    assert_eq!(view(&b).state, State::Removed);
+    assert!(view(&a).devices.is_empty());
     b.act(Action::Forget);
     let v = view(&b);
-    assert_eq!(v.state, State::Outside, "a new device that may ask to join again");
+    assert_eq!(v.state, State::Joining, "started again by the person: a new device");
     assert_ne!(v.this_id, phone_id, "with a new key");
+    joins(&mut a, &mut b);
     let _ = std::fs::remove_dir_all(d);
 }
 
@@ -340,7 +315,7 @@ fn the_key_survives_a_restart_and_a_locked_store_never_makes_a_new_one() {
     let f = fake();
     let p = phone(&d, "Phone");
     let mut a = actor(p.clone(), f.clone(), true, 7);
-    first(&mut a, &f, 7);
+    first(&mut a);
     let id = view(&a).this_id.clone();
     drop(a);
     // The store refuses (locked): said, nothing made, the file untouched.
@@ -356,9 +331,8 @@ fn the_key_survives_a_restart_and_a_locked_store_never_makes_a_new_one() {
     assert_eq!(view(&c).this_id, id, "the same device after a restart");
     // Another account on the same phone has its own file and sees nothing of the first.
     let mut other = actor(p.clone(), f.clone(), true, 8);
-    assert_eq!(view(&other).state, State::NoLog);
     assert_ne!(view(&other).this_id, id);
-    first(&mut other, &f, 8);
+    first(&mut other);
     assert!(view(&other).devices.is_empty() && view(&other).invites.is_empty());
     let _ = std::fs::remove_dir_all(d);
 }
@@ -369,7 +343,7 @@ fn a_file_sealed_by_another_key_is_an_error_and_is_never_replaced() {
     let f = fake();
     let p = phone(&d, "Phone");
     let mut a = actor(p.clone(), f.clone(), true, 7);
-    first(&mut a, &f, 7);
+    first(&mut a);
     drop(a);
     let path = file_of(&p.dir, &identity(7));
     let before = std::fs::read(&path).unwrap();
@@ -387,7 +361,7 @@ fn the_gate_withdrawn_stops_it_and_removes_nothing() {
     let f = fake();
     let p = phone(&d, "Phone");
     let mut a = actor(p.clone(), f.clone(), true, 7);
-    first(&mut a, &f, 7);
+    first(&mut a);
     f.offered.store(false, Ordering::SeqCst);
     a.act(Action::Retry);
     assert_eq!(view(&a).state, State::Absent);
@@ -404,9 +378,9 @@ fn nothing_is_asked_while_the_app_is_not_in_front() {
     let d = temp("background");
     let f = fake();
     let mut a = actor(phone(&d, "PC"), f.clone(), true, 7);
-    first(&mut a, &f, 7);
+    first(&mut a);
     let mut b = actor(phone(&d, "Phone"), f.clone(), true, 7);
-    pair(&mut a, &mut b);
+    joins(&mut a, &mut b);
     b.foreground = false;
     computer_writes(&mut a, 1_800_000_000);
     b.turn();
@@ -424,12 +398,11 @@ fn the_thread_takes_presses_and_stops() {
     let p = phone(&d, "Phone");
     let devices = Devices::start(p.clone(), f.clone(), p.dir.join("devices-phone.json"));
     devices.set_identity(Some(identity(7)));
-    devices.act(Action::Switch(true));
     let until = Instant::now() + Duration::from_secs(10);
-    while devices.view().state != State::NoLog && Instant::now() < until {
+    while devices.view().state != State::Member && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(devices.view().state, State::NoLog);
+    assert_eq!(devices.view().state, State::Member);
     devices.set_identity(None);
     let until = Instant::now() + Duration::from_secs(10);
     while devices.view().state != State::SignedOut && Instant::now() < until {
@@ -441,8 +414,7 @@ fn the_thread_takes_presses_and_stops() {
 }
 
 #[test]
-fn names_and_codes_as_shown() {
-    assert_eq!(spaced("482913"), "482 913");
+fn names_as_shown() {
     assert_eq!(clean_name("  Ada's\u{7} iPhone\n"), "Ada's iPhone");
     assert_eq!(clean_name(&"x".repeat(100)).len(), 64);
     assert_eq!(platform_name("ios"), "iPhone");

@@ -22,8 +22,8 @@ pub const REPORT_FILE: &str = "report.json";
 /// held one of its files): its parts may come from two runs until the marker goes. Nothing is shared from it meanwhile
 /// (night2, the verifier); the next reconstruction replaces the folder.
 pub const REPLACING_FILE: &str = "replacing";
-/// A render of the first held-out keyframe (QOI, RGB). With splat edits ([`EDIT_FILE`]) it is drawn again without the
-/// splats they remove, so that every picture of the capture (its card, its uploads, a drag out of the app) matches its
+/// A render of the first keyframe ([`Report::preview_keyframe`]; QOI, RGB). With splat edits ([`EDIT_FILE`]) it is drawn again without the
+/// splats they remove, and with lamps in their light, so that every picture of the capture (its card, its uploads, a drag out of the app) matches its
 /// shared files; the worker's own render waits aside ([`trained_preview_file`]) until the edits are undone.
 pub const PREVIEW_FILE: &str = "preview.qoi";
 
@@ -38,6 +38,12 @@ pub fn trained_preview_file(ply_hash: u64) -> String {
 pub fn is_trained_preview_file(name: &str) -> bool {
     name.strip_prefix("preview.trained-").and_then(|r| r.strip_suffix(".qoi")).is_some_and(|h| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
+/// Which lamps [`PREVIEW_FILE`] was drawn again with (orbiters_reconstruct::lights::Lights::tag): there only while it shows some, so that
+/// a picture that shows others than the capture has is drawn again.
+pub const PREVIEW_LIGHTS_FILE: &str = "preview.lights";
+/// The capture's card in its lamps (QOI, RGB): the frame of the session's own picture drawn from the splats, there only while the capture
+/// has lamps ([`crate::bundle::read_thumbnail`] gives it instead of the recorded one, which stays as it is).
+pub const CARD_FILE: &str = "card.qoi";
 /// The splats hidden or deleted in the 3D view (orbiters_reconstruct::edit): beside [`PLY_FILE`], which is never
 /// rewritten, and applied wherever the splats leave the app (the VRChat trees, the web preview, the pictures). A new
 /// reconstruction replaces the folder and its edits with it: they name splats of the PLY they were made on.
@@ -103,6 +109,9 @@ pub struct Report {
     /// Mean PSNR (dB) over a sample of the training keyframes.
     pub psnr_train: f32,
     pub held_out_keyframes: Vec<i32>,
+    /// The keyframe [`PREVIEW_FILE`] is a render of. `None` in an older result: the first one, or before 2026-11-06 the first held out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_keyframe: Option<i32>,
     pub width: u32,
     pub height: u32,
     pub adapter: String,
@@ -166,11 +175,16 @@ impl Improved {
     }
 }
 
-/// Whether more training can still be tried for a session's result: finished, whole, not the product of it already, not tried in
-/// vain, and nothing of the person's own on it that a new result would take (splats hidden or deleted).
+/// More training needs this many held-out keyframes (about eight times as many in all). Of few views it learns those by heart: with one held
+/// out, twice the steps ended 1.8 to 3.9 dB below the result there was (a Mac, six runs), and one picture is little to judge by; with seven
+/// to nineteen they ended level with it to 3.3 dB above (four captures). In between nothing is measured yet.
+pub const LEAST_TO_IMPROVE: usize = 4;
+
+/// Whether more training can still be tried for a session's result: finished, whole, of enough views, not the product of it already, not
+/// tried in vain, and nothing of the person's own on it that a new result would take (splats hidden or deleted).
 pub fn may_improve(session: &Path) -> bool {
     let result = dir(session);
-    read_report(session).is_some_and(|r| r.improved.is_none() && r.psnr_held_out.is_some())
+    read_report(session).is_some_and(|r| r.improved.is_none() && r.psnr_held_out.is_some() && r.held_out_keyframes.len() >= LEAST_TO_IMPROVE)
         && result.join(PLY_FILE).is_file()
         && marked(&result) == Some(false)
         && !result.join(EDIT_FILE).exists()
@@ -442,9 +456,12 @@ mod tests {
         let result = dir(&session);
         std::fs::create_dir_all(&result).unwrap();
         assert!(!may_improve(&session), "nothing finished");
-        let report = |improved| serde_json::to_vec(&Report { psnr_held_out: Some(25.0), improved, ..Default::default() }).unwrap();
-        std::fs::write(result.join(REPORT_FILE), report(None)).unwrap();
+        let of = |held: i32, improved| serde_json::to_vec(&Report { psnr_held_out: Some(25.0), held_out_keyframes: (0..held).collect(), improved, ..Default::default() }).unwrap();
+        let report = |improved| of(4, improved);
         std::fs::write(result.join(PLY_FILE), b"ply").unwrap();
+        std::fs::write(result.join(REPORT_FILE), of(3, None)).unwrap();
+        assert!(!may_improve(&session), "too few views: it would learn them by heart");
+        std::fs::write(result.join(REPORT_FILE), report(None)).unwrap();
         assert!(may_improve(&session));
         for file in [EDIT_FILE, TRIED_FILE, REPLACING_FILE] {
             std::fs::write(result.join(file), b"{}").unwrap();

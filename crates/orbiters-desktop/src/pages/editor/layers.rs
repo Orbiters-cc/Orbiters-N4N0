@@ -4,7 +4,7 @@
 //! dragged up or down its own stack to move it, removed by its bin. Add opens the kinds of layer; a new one goes over
 //! the layer chosen, in its stack.
 
-use super::{glyph, tint, widgets as w, Editor, Selected};
+use super::{glyph, lamps, tint, widgets as w, Editor, Selected};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_i18n::{mark, tr, tr_ctx, tr_n};
 use orbiters_ui::anim::{self, Spring};
@@ -13,7 +13,7 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, Size};
 use orbiters_ui::icons;
 
-const ROW_H: f32 = 46.0;
+pub(super) const ROW_H: f32 = 46.0;
 
 /// A row being dragged to another place in its stack.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +52,7 @@ pub(super) fn show(ed: &mut Editor, ui: &mut Ui, rect: Rect, title: &str) {
         if ed.doc.sources.is_empty() {
             stack_rows(ed, ui, None, 0.0);
             if ed.live.is_some() {
+                lamps::rows(ed, ui);
                 picture_row(ui, tr("The 3D view"), icons::CUBE, tr("Drawn live as you move around"));
             } else {
                 picture_row(ui, tr("The picture"), icons::IMAGE, tr("Never changed: saving makes a copy"));
@@ -97,11 +98,17 @@ fn add_grid(ed: &mut Editor, ui: &mut Ui, open: f32, title: &str) {
     let cols = 2usize;
     let tile_h = 50.0;
     let rows = Kind::ALL.len().div_ceil(cols);
-    let full_h = rows as f32 * (tile_h + 6.0) + 30.0;
+    // A lamp first where one can be put: it lights the place, the layers under it go over the picture.
+    let lamp_h = if lamps::allowed(ed) { tile_h + 8.0 } else { 0.0 };
+    let full_h = lamp_h + rows as f32 * (tile_h + 6.0) + 30.0;
     let (r, _) = ui.allocate_exact_size(vec2(w, full_h * open), Sense::hover());
     let mut gu = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(r.min, vec2(w, full_h))).id_salt("editor-add-grid"));
     gu.set_clip_rect(r.intersect(ui.clip_rect()));
     gu.multiply_opacity(open);
+    if lamp_h > 0.0 {
+        lamps::add_tile(ed, &mut gu, Rect::from_min_size(r.min, vec2(w, tile_h)));
+    }
+    let top = r.top() + lamp_h;
     let target = match ed.selected {
         Selected::Layer(s, _) => s,
         Selected::Source(i) => Some(i),
@@ -111,10 +118,10 @@ fn add_grid(ed: &mut Editor, ui: &mut Ui, open: f32, title: &str) {
         Some(s) => tr!("Adds to {name}", name = s.name),
         None => tr("Adds to the whole picture").to_string(),
     };
-    widgets::text(gu.painter(), pos2(r.left() + 4.0, r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(to, 11.5).color(theme::fg_3()));
+    widgets::text(gu.painter(), pos2(r.left() + 4.0, top + 10.0), Align2::LEFT_CENTER, &Txt::new(to, 11.5).color(theme::fg_3()));
     let tw = (w - 6.0) / cols as f32;
     for (i, kind) in Kind::ALL.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(r.left() + (i % cols) as f32 * (tw + 6.0), r.top() + 24.0 + (i / cols) as f32 * (tile_h + 6.0)), vec2(tw, tile_h));
+        let cell = Rect::from_min_size(pos2(r.left() + (i % cols) as f32 * (tw + 6.0), top + 24.0 + (i / cols) as f32 * (tile_h + 6.0)), vec2(tw, tile_h));
         let id = ed.id.with(("add", i));
         let resp = gu.interact(cell, id, Sense::click());
         let hover = anim::toggle(gu.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
@@ -164,6 +171,9 @@ pub(super) fn add(ed: &mut Editor, kind: Kind, title: &str) {
 
 /// Removes the chosen layer; the one under it (or over) is chosen next.
 pub(super) fn delete_selected(ed: &mut Editor) {
+    if matches!(ed.selected, Selected::Lamp(_)) {
+        return lamps::delete_selected(ed);
+    }
     let Selected::Layer(stack, id) = ed.selected else { return };
     let list = ed.doc.stack_mut(stack);
     let Some(i) = list.iter().position(|l| l.id == id) else { return };
@@ -198,7 +208,7 @@ pub(super) fn nudge_selected(ed: &mut Editor, by: i64) {
 }
 
 /// The background and press of a row; true when pressed.
-fn row_frame(ui: &mut Ui, id: Id, r: Rect, selected: bool, sense: Sense) -> egui::Response {
+pub(super) fn row_frame(ui: &mut Ui, id: Id, r: Rect, selected: bool, sense: Sense) -> egui::Response {
     let resp = ui.interact(r, id, sense);
     let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered(), Spring::SNAPPY);
     let chosen = anim::toggle(ui.ctx(), id.with("chosen"), selected, Spring::SOFT);
@@ -212,7 +222,7 @@ fn row_frame(ui: &mut Ui, id: Id, r: Rect, selected: bool, sense: Sense) -> egui
 
 /// An icon tile and two lines of text in a row.
 #[allow(clippy::too_many_arguments)]
-fn row_text(ui: &Ui, r: Rect, left: f32, glyph: &str, color: egui::Color32, title: &str, sub: &str, right: f32) {
+pub(super) fn row_text(ui: &Ui, r: Rect, left: f32, glyph: &str, color: egui::Color32, title: &str, sub: &str, right: f32) {
     let p = ui.painter();
     let tile = Rect::from_center_size(pos2(left + 14.0, r.center().y), vec2(28.0, 28.0));
     p.rect_filled(tile, theme::radius(9.0), theme::alpha(color, 0.16));
@@ -290,7 +300,7 @@ pub(super) fn source_name(name: &str) -> String {
     }
 }
 
-fn eye(ui: &mut Ui, id: Id, at: egui::Pos2, visible: &mut bool) {
+pub(super) fn eye(ui: &mut Ui, id: Id, at: egui::Pos2, visible: &mut bool) {
     let r = Rect::from_center_size(at, vec2(28.0, 28.0));
     let resp = IconButton::new(if *visible { icons::EYE } else { icons::EYE_SLASH }, if *visible { tr_ctx("the eye", "Hide") } else { tr_ctx("the eye", "Show") }).size(28.0, 14.0).id_salt(id).show_at(ui, r);
     if widgets::activated(&resp) {

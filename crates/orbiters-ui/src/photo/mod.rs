@@ -11,6 +11,7 @@
 //! comic's tones, black point) is done on the encoded values, as a picture is seen.
 
 pub mod blur;
+pub mod capture_lights;
 pub mod edit;
 pub mod effects;
 pub mod geometry;
@@ -21,6 +22,7 @@ pub mod sketch;
 pub mod text;
 pub mod tone;
 
+pub use capture_lights::{CaptureLamp, CaptureLights};
 pub use edit::*;
 
 use rayon::prelude::*;

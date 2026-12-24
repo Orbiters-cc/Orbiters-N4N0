@@ -1,0 +1,19 @@
+{
+  "Lamp": "Lâmpada",
+  "Lamp {n}": "Lâmpada {n}",
+  "Lights the place itself": "Ilumina o próprio lugar",
+  "8 lamps are the most": "No máximo 8 lâmpadas",
+  "A light in the 3D capture: what is near it brightens, and what stands in its way casts a shadow.": "Uma luz na captura 3D: o que está perto fica mais claro, e o que fica no caminho projeta uma sombra.",
+  "{strength}, reaches {distance}": "{strength}, alcança {distance}",
+  "Remove this lamp": "Remover esta lâmpada",
+  "Drag its ring over the view to move it. Hold Shift and drag up for farther, down for nearer.": "Arraste o anel dela sobre a visualização para movê-la. Segure Shift e arraste para cima para afastar, para baixo para aproximar.",
+  "Lamps cannot light this capture: {error}": "As lâmpadas não podem iluminar esta captura: {error}",
+  "Reading the shapes in the capture…": "Lendo as formas da captura…",
+  "The capture's own light": "Luz própria da captura",
+  "Reach": "Alcance",
+  "Distance from you": "Distância até você",
+  "Casts shadows": "Projeta sombras",
+  "Lens flare": "Reflexo de lente",
+  "The flare hides when something stands before the lamp. In the headset and in exported files, it is a wider glow around it.": "O reflexo some quando algo fica na frente da lâmpada. No headset e em arquivos exportados, ele é um brilho mais largo ao redor dela.",
+  "The lamps could not be saved: {error}": "Não foi possível salvar as lâmpadas: {error}"
+}

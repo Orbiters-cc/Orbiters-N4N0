@@ -10,7 +10,8 @@
 //!   computer was written after it, the visits after it are VRCX's to write. Else whole visits are written, oldest first: the newest row is
 //!   then the end of a finished visit, and VRCX reads on from there without a gap and without a line twice.
 //! - VRCX-0 also keeps the place in the log file where it stopped, and goes on there whatever its rows say, however long ago that was. So
-//!   a visit after its newest row that a log file of this computer tells is left to it.
+//!   a visit after its newest row that a log file of this computer tells is left to it. Its rows then say nothing about where it reads on, so ours
+//!   get ordinary numbers: it deletes only those above 0.
 //! - **A visit older than the newest row**, or one no log of this computer tells, is never read by either. As a new row it would be the last by
 //!   number: VRCX would go back to it and read everything since again, what the person deleted with it. So its rows get numbers under
 //!   those the tools give, which begin at 1: the last row stays what it was, and so does the place they read on from.
@@ -205,6 +206,25 @@ fn newest(db: &Connection) -> rusqlite::Result<Option<i64>> {
     Ok(newest.as_deref().and_then(parse))
 }
 
+/// The newest row of the game log by its date, of the times this computer's logs tell of: what VRCX-0 wrote from them. Our rows have ordinary
+/// numbers there, and a visit of another computer says nothing about how far it has read.
+fn newest_logged(job: &Job) -> rusqlite::Result<Option<i64>> {
+    let mut newest: Option<String> = None;
+    for t in GAME_LOG {
+        let mut q = job.db.prepare(&format!("SELECT created_at FROM {t} WHERE created_at BETWEEN ?1 AND ?2 AND id > 0 ORDER BY created_at DESC LIMIT 1"))?; // i18n: not shown (SQL)
+        for (from, to) in job.logs {
+            newest = newest.max(q.query_row([iso((from - 60) * 1000), iso((to + 60) * 1000)], |r| r.get(0)).optional()?);
+        }
+    }
+    Ok(newest.as_deref().and_then(parse))
+}
+
+/// Whether VRCX-0 has its place in the log saved. What it cannot read it does not go by (`GameLogProcessor::new`).
+fn resumes(job: &Job) -> rusqlite::Result<bool> {
+    let place = if job.tool == Tool::Vrcx0 { setting(job.db, "config:vrcx_gamelogreplaycheckpoint")? } else { String::new() }; // i18n: not shown (a key)
+    Ok(serde_json::from_str::<serde_json::Value>(&place).is_ok_and(|v| v["cursor"]["file_name"].is_string())) // i18n: not shown (keys)
+}
+
 /// Whether the tool has this visit under a start of its own: one in the same instance that lasted at the same time. Right after each other are
 /// two visits.
 fn has(job: &Job, stay: &Stay) -> rusqlite::Result<bool> {
@@ -264,10 +284,10 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
         plan.wait(Wait::GameLogOff);
         return Ok(());
     }
-    let newest = newest(job.db)?;
-    let resumes = job.tool == Tool::Vrcx0 && !setting(job.db, "config:vrcx_gamelogreplaycheckpoint")?.is_empty(); // i18n: not shown (a key)
+    let resumes = resumes(job)?;
+    let newest = if resumes { newest_logged(job)? } else { newest(job.db)? };
     let reads_on = resumes || newest.is_some_and(|t| job.now - t < FORGETS_MS + MARGIN_MS && job.logs.iter().any(|(_, to)| to * 1000 > t));
-    // Each with whether it becomes the row the tool reads on from.
+    // Each with whether it gets the next ordinary numbers, and so becomes the row VRCX reads on from.
     let mut chosen: Vec<(&Stay, bool)> = Vec::new();
     // What the tool's reading on must not step over: the visit after the last one written so.
     let mut next = job.open_stay().map_or(i64::MAX, |(start, _)| start);
@@ -291,7 +311,7 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
         chosen.push((stay, !reads_on && newest.is_none_or(|t| stay.start * 1000 > t)));
     }
     for (stay, last) in chosen.iter_mut() {
-        *last = *last && stay.end < next;
+        *last = resumes || (*last && stay.end < next);
     }
     if stays.len() == super::MOST_STAYS && !plan.done.is_empty() {
         plan.more = true;
@@ -320,10 +340,6 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
             plan.more = true;
             break;
         }
-        let at = iso(stay.start * 1000);
-        let name = plain_name(&job.world_name(&stay.name, &stay.location));
-        let number = if last { Value::Null } else { Value::Integer(under[0].take(job.db, GAME_LOG[0], 1)?) };
-        plan.entry(&location, owned(vec![number, text(at.as_str()), text(&*stay.location), text(&*stay.world), text(name), Value::Integer((stay.end - stay.start) * 1000)]));
         // In the order the log tells them, so that the last row of each table is the newest.
         let mut lines: Vec<(i64, u8, Vec<Value>)> = Vec::new();
         for m in job.met(stay)? {
@@ -336,6 +352,23 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
             lines.push((when, 1, vec![text(iso(when * 1000)), text(url), text(&*stay.location)]));
         }
         lines.sort_by_key(|(when, order, _)| (*when, *order));
+        // In a table without a row of the tool's own, ours is the last whatever its number: newer than where the tool reads on from, it would
+        // make it step over what is between. It waits until the tool is past it.
+        if !last && reads_on {
+            let of = |video: bool| lines.iter().filter(|(_, order, _)| (*order == 1) == video).map(|(when, ..)| *when).max();
+            let mut leads = false;
+            for (table, when) in [(GAME_LOG[0], Some(stay.start)), (GAME_LOG[1], of(false)), (GAME_LOG[4], of(true))] {
+                leads |= when.is_some_and(|when| newest.is_none_or(|t| when * 1000 > t)) && !job.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id > 0)"), [], |r| r.get(0))?; // i18n: not shown (SQL)
+            }
+            if leads {
+                plan.wait(Wait::Reads);
+                continue;
+            }
+        }
+        let at = iso(stay.start * 1000);
+        let name = plain_name(&job.world_name(&stay.name, &stay.location));
+        let number = if last { Value::Null } else { Value::Integer(under[0].take(job.db, GAME_LOG[0], 1)?) };
+        plan.entry(&location, owned(vec![number, text(at.as_str()), text(&*stay.location), text(&*stay.world), text(name), Value::Integer((stay.end - stay.start) * 1000)]));
         let count = |video: bool| lines.iter().filter(|(_, order, _)| (*order == 1) == video).count() as i64;
         let of = [count(false), count(true)];
         let mut numbers: [Option<i64>; 2] = [None, None];

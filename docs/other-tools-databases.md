@@ -34,8 +34,8 @@ VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables diffe
   (never when there is nothing to write). Over 8 MB it goes first without holding anyone up (SQLite's passive checkpoint), given up within
   250 ms when the tool starts; then emptying the log takes a moment. See the times below.
 - **Checked first.** `PRAGMA quick_check` before the first write ever. It reads the whole file: at half speed, never beside VRChat (the card says it
-  waits), and given up when the tool or VRChat starts. It is noted at once, whatever comes of the write; a damaged database is not read again
-  until its file is another.
+  waits), and given up when the tool or VRChat starts. It is noted at once, whatever comes of the write; a damaged database
+  (one of 0 bytes is one too) is not read again until its file is another.
 - **A full drive**, of the database itself: said as that, and tried again once there is more room, or after ten minutes. Under 16 MB free nothing is begun.
 - **Copied first**, with SQLite's backup (what the log holds included), only if its size and 2 GB more are free, in N4N0's local data,
   `other-tools-backups`. The copy from before N4N0 first wrote (`…-first-<day>`) is kept for good. Then one before the first write of each later
@@ -110,9 +110,15 @@ No feed table has a unique constraint: the check for the same moment is N4N0's o
 - a visit older than the newest row, or one no log here tells, gets numbers **under** the tool's (0 and below). With a normal number it would do harm:
   VRCX takes the row with the highest number as where it stopped. From an older one it reads the log again from there: lines the person deleted come back,
   and if it is more than 24 hours old it begins at now, and what happened in between is lost. The lists by date show such a visit in its place; the
-  Sessions list, which goes by number, shows it at its end;
+  Sessions list, which goes by number, shows it at its end. "Last seen" and the other lists by number do the same: each later visit gets lower
+  numbers, so of someone VRCX knows only from such visits it shows the oldest as the last;
+- in a table without a row of VRCX's own (it never logged a video, say), a number under its own is the last one all the same. A visit that would put
+  such a row after VRCX's newest waits until VRCX is past it;
 - VRCX-0 keeps its place in the log file (`config:vrcx_gamelogreplaycheckpoint`, `crates/application-game/src/game_log/processor.rs`) and goes
-  on there however old: with one, visits after it that a log here tells are left to it.
+  on there however old: with one, visits after it that a log here tells are left to it. Its rows then say nothing about where it reads on
+  (`resume_from` sets the date it reads from to the place's own), so ours get ordinary numbers: VRCX-0 deletes entries only if their number is above 0
+  (`gameLogPersistenceRepository.ts`, `mutations.rs`). How far it has read is its newest row by date within the times this computer's logs
+  tell of. A place it cannot read counts as none, for VRCX-0 too.
 
 `gamelogdisabled` set: no game log is written, and the card says so.
 
@@ -172,8 +178,11 @@ VRCNext missed 295 of 18,205 friends' events and 15 of 1,509 visits, all from ar
 
 Known, and left:
 
-- A clock hours wrong. A visit in whose middle it is set right can be in VRCNext twice. If Orbiters ended while the clock was ahead, entries
-  deleted in VRCNext before the clock was right and Orbiters back can be written again. People of two visits that got the same time can be mixed up.
+- VRCX-0 without a place in the log saved (it saves one when it first reads a log): visits with a number under its own cannot be deleted there,
+  it says "deleted" and they are still there. The same goes for those written so before it had one.
+- A clock hours wrong. What is noted of when a tool ran is cut back to now once the clock is right. A visit in whose middle it is set right can
+  be in VRCNext twice. If Orbiters ended while the clock was ahead, entries deleted in VRCNext before the clock was right and Orbiters back can
+  be written again. People of two visits that got the same time can be mixed up.
 - Orbiters ended in the middle of a write, and the file changed before it was back in that account (also by N4N0's own write for another account): that one
   piece is taken as written, and may be missing.
 - Without device sync the journal keeps a month. Device sync turned on later brings older rows again; those not in the tool then are written.

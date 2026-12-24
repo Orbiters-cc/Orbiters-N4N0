@@ -920,7 +920,7 @@ impl Setup {
                     ui.add_space(12.0);
                 }
                 card(ui, |ui| {
-                    widgets::field(ui, tr("Settings and sign-ins"), Some(&format!("{} · {}", size(Part::Settings), tr("Kept, the app finds them again if you install it later."))), 48.0, |ui| {
+                    widgets::field(ui, tr("Settings and sign-ins"), Some(&format!("{} · {}", size(Part::Settings), tr("Kept, the app finds them again if you install it later. This includes its copies of the databases of VRCX, VRCX-0 and VRCNext."))), 48.0, |ui| {
                         widgets::toggle(ui, "remove-settings", &mut choices.settings);
                     });
                     widgets::separator(ui);

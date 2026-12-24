@@ -3,7 +3,8 @@
 //! would briefly return every protected trigger to the game.
 use super::{ActiveSet, ActionHandle, Orbit, MOST_SETS};
 use crate::overlay::orbit::vr::{ButtonRead, MenuButtons};
-use crate::overlay::space_drag::Twice;
+use crate::overlay::space_drag::{Buttons, Chosen, Pressed};
+use orbiters_core::settings::{SpaceButton, SpaceHand, SpacePress};
 use orbiters_openvr::input::{DigitalData, Input, InputSource};
 use orbiters_openvr::{HeadPoseSource, Pose, MAX_DEVICES};
 use orbiters_core::locks::Locked;
@@ -157,9 +158,50 @@ struct State {
     quiet: Option<Quiet>,
     /// The two-tap sensor as last read while quiet.
     tap_seen: Option<bool>,
-    /// Each hand's press of the space drag, while it is on: read here, as the moment between two presses is shorter than a
-    /// drawn frame of a busy computer.
-    space: Option<[Twice; 2]>,
+    /// Each hand's press that drags the space and the one that turns it, while they are on: read here, as the moment between two
+    /// presses is shorter than a drawn frame of a busy computer.
+    space: Option<(Chosen, [[Pressed; 2]; 2])>,
+    listen: Option<Listen>,
+}
+
+/// A press is waited for, to be the one that drags or turns.
+#[derive(Default)]
+struct Listen {
+    /// What was up since the waiting began: a button held then is no choice.
+    ready: [[bool; 4]; 2],
+    down: [[bool; 4]; 2],
+    first: Option<(usize, usize, Instant)>,
+    heard: Option<SpacePress>,
+}
+
+/// How long a second press is waited for before the first is one that is held.
+const SECOND_WITHIN: Duration = Duration::from_millis(550);
+
+impl Listen {
+    fn read(&mut self, down: [[Option<bool>; 4]; 2], at: Instant) {
+        for h in 0..2 {
+            for b in 0..4 {
+                let is = down[h][b].unwrap_or(false);
+                let pressed = is && !self.down[h][b] && self.ready[h][b];
+                self.ready[h][b] |= down[h][b] == Some(false);
+                self.down[h][b] = is;
+                if !pressed || self.heard.is_some() {
+                    continue;
+                }
+                match self.first {
+                    Some((hand, button, _)) if (hand, button) == (h, b) => self.heard = Some(press(h, b, true)),
+                    _ => self.first = Some((h, b, at)),
+                }
+            }
+        }
+        if let Some((h, b, _)) = self.first.filter(|(_, _, t)| self.heard.is_none() && at.saturating_duration_since(*t) > SECOND_WITHIN) {
+            self.heard = Some(press(h, b, false));
+        }
+    }
+}
+
+fn press(hand: usize, button: usize, twice: bool) -> SpacePress {
+    SpacePress::new(SpaceButton::ALL[button], twice, if hand == 0 { SpaceHand::Left } else { SpaceHand::Right })
 }
 
 #[derive(Clone, Copy)]
@@ -170,7 +212,7 @@ pub(super) struct Handles {
     pub open: Option<ActionHandle>,
     pub tap: Option<ActionHandle>,
     pub sticks: Option<[ActionHandle; 2]>,
-    pub space: Option<[ActionHandle; 2]>,
+    pub buttons: Option<[[ActionHandle; 4]; 2]>,
 }
 
 impl State {
@@ -209,10 +251,17 @@ impl State {
             self.edge(h, action.and_then(&mut read))
         });
         let open = self.edge(2, keys.open.and_then(&mut read));
-        if let Some((twice, keys)) = self.space.as_mut().zip(keys.space) {
-            for (twice, key) in twice.iter_mut().zip(keys) {
-                twice.read(read(key), at);
+        if let Some(((chosen, pressed), keys)) = self.space.as_mut().zip(keys.buttons) {
+            for (h, pressed) in pressed.iter_mut().enumerate() {
+                for (pressed, of) in pressed.iter_mut().zip([Some(chosen.grab), chosen.turn]) {
+                    if let Some(of) = of.filter(|p| p.hand.has(h)) {
+                        pressed.read(read(keys[h][of.button as usize]), of.twice, at);
+                    }
+                }
             }
+        }
+        if let Some((listen, keys)) = self.listen.as_mut().zip(keys.buttons) {
+            listen.read(keys.map(|hand| hand.map(|key| read(key).filter(|d| d.active).map(|d| d.state))), at);
         }
         self.fault = fault;
         Frame { triggers, open }
@@ -339,13 +388,22 @@ impl Sampler {
         self.shared.locked().menu.last_edge()
     }
 
-    /// Each hand's grip pressed twice and held, from now on read while `on`.
-    pub fn space(&self, on: bool) -> [bool; 2] {
+    /// Each hand's `chosen` presses, held: read from now on, or no more.
+    pub fn space(&self, chosen: Option<Chosen>) -> [Buttons; 2] {
         let mut state = self.shared.locked();
-        if on != state.space.is_some() {
-            state.space = on.then(Default::default);
+        if chosen != state.space.map(|(is, _)| is) {
+            state.space = chosen.map(|chosen| (chosen, Default::default()));
         }
-        state.space.map_or([false; 2], |s| s.map(|t| t.held()))
+        state.space.map_or_else(Default::default, |(_, hands)| hands.map(|[drag, turn]| Buttons { drag: drag.held(), turn: turn.held() }))
+    }
+
+    /// Waits for a press while `on`, and gives it once.
+    pub fn listen(&self, on: bool) -> Option<SpacePress> {
+        let mut state = self.shared.locked();
+        if on != state.listen.is_some() {
+            state.listen = on.then(Default::default);
+        }
+        state.listen.as_mut().and_then(|l| l.heard.take())
     }
 
     pub fn menu_reads(&self) -> MenuReads {
@@ -367,6 +425,30 @@ impl Drop for Sampler {
 mod tests {
     use super::*;
     use crate::overlay::orbit::vr::Open;
+
+    #[test]
+    fn a_press_waited_for_is_heard_once_held_or_twice() {
+        let t = Instant::now();
+        let at = |ms| t + Duration::from_millis(ms);
+        let none = [[Some(false); 4]; 2];
+        let with = |h: usize, b: usize| { let mut d = none; d[h][b] = Some(true); d };
+        // Held as the waiting begins (the press that asked for it): no choice until it is let go.
+        let mut l = Listen::default();
+        l.read(with(1, 1), at(0));
+        l.read(with(1, 1), at(700));
+        assert_eq!(l.heard, None);
+        l.read(none, at(710));
+        l.read(with(1, 1), at(800));
+        l.read(none, at(860));
+        assert_eq!(l.heard, None, "a second press may come");
+        l.read(none, at(1400));
+        assert_eq!(l.heard.take(), Some(SpacePress::new(SpaceButton::Stick, false, SpaceHand::Right)));
+        let mut l = Listen::default();
+        for (ms, d) in [(0, none), (20, with(0, 0)), (90, none), (240, with(0, 0))] {
+            l.read(d, at(ms));
+        }
+        assert_eq!(l.heard, Some(SpacePress::new(SpaceButton::Grip, true, SpaceHand::Left)));
+    }
 
     #[test]
     fn held_triggers_and_open_stay_quiet_after_input_reconnects() {

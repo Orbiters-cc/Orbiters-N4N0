@@ -362,6 +362,20 @@ impl Panels {
         host.dirty = true;
     }
 
+    /// The 3D of the capture in folder `dir`, asked for from VR (batch 1235): now, once the person leaves VR, or not.
+    pub(super) fn make_3d(&mut self, dir: std::path::PathBuf, make: panels::Make, snap: &Snapshot) {
+        use crate::state::MakeWhen;
+        // As the waiting line and the run under way name it.
+        let running = snap.reconstruction.as_ref().map(|j| &j.session_dir).filter(|d| d.file_name() == dir.file_name());
+        let dir = running.or_else(|| snap.reconstruct_queue.iter().find(|d| d.file_name() == dir.file_name())).cloned().unwrap_or(dir);
+        match make {
+            panels::Make::Now => self.backend.reconstruct_when(dir, MakeWhen::Now),
+            panels::Make::AfterVr => self.backend.reconstruct_when(dir, MakeWhen::AfterVr),
+            panels::Make::Stop if running.is_some() => self.backend.stop_reconstruction(),
+            panels::Make::Stop => self.backend.unqueue_reconstruction(dir),
+        }
+    }
+
     /// The VR sandbox's `type <words>` (batch 1213): a search on N4N0's YouTube page as its keyboard's letters then Search ask
     /// for it, only while a page of the menu is up. Whether a search was asked.
     pub(in crate::overlay) fn sandbox_search(&mut self, words: &str, snap: &Snapshot) -> bool {
@@ -387,7 +401,7 @@ impl Panels {
             self.mic_meters.get_or_insert_with(crate::audio_devices::Meters::start);
             return;
         } else if target == Target::Tracking {
-            self.space_strengths = false;
+            self.space_page = Default::default();
             self.open_sheet(Sheet::Tracking, title, snap);
         } else {
             self.open_sheet(Sheet::Menu, title, snap);
@@ -926,6 +940,7 @@ impl Panels {
             line_up: self.camera_line_up,
             line_up_result: self.line_up_result,
             reposition: self.camera_reposition,
+            dragging: self.camera_dragging,
             tools_on: self.camera_tools_on(snap),
             more: self.camera_more,
             engine_video: snap.video_recording() && orbiters_core::here::camera_frames(),
@@ -1027,6 +1042,14 @@ impl Panels {
         }
         if shown.is_none() {
             self.reposition_asked = false;
+        }
+    }
+
+    /// A hand holds the camera's tools ("Grab to drag"), or let them go.
+    pub(in crate::overlay) fn camera_dragging_state(&mut self, dragging: bool) {
+        if dragging != self.camera_dragging {
+            self.camera_dragging = dragging;
+            self.camera_dirty();
         }
     }
 

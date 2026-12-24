@@ -1,0 +1,22 @@
+{
+  "Grab to drag": "つかんで移動",
+  "Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.": "トリガーかグリップを押したまま手を動かすと、ツール全体がついてきます。このアバター用に保存されます。",
+  "Make its 3D now": "今すぐ3Dを作る",
+  "Your game may lose some FPS": "ゲームのFPSが少し下がることがあります",
+  "It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.": "ゲームが使っていないグラフィックスカードの力と、そのメモリを数GB使います。1分間まったく空きがなければ、VRを終えるまで待ちます。",
+  "When I leave VR": "VRを終えたら",
+  "Costs your game nothing": "ゲームに影響しません",
+  "It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.": "VRを終えるか、ヘッドセットを外して1分たつと始まります。それまでゲームに影響しません。",
+  "Stop making its 3D": "3D作成をやめる",
+  "Its 3D is not made. The recording stays: you can start again.": "3Dは作られません。録画は残るので、また始められます。",
+  "Make 3D": "3Dを作る",
+  "After VR": "VR後",
+  "Its 3D is being made. The buttons on it change when, or stop it.": "3Dを作成中です。上のボタンで時期を変えたり、やめたりできます。",
+  "It has no 3D yet. The buttons on it make it.": "まだ3Dがありません。上のボタンで作れます。",
+  "3D at {percent}%, goes on after VR": "3D {percent}%、VR後に続行",
+  "3D once you leave VR": "VRを終えたら3D",
+  "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "この3DビューはVRを終えたら作られます。そのとき、またはヘッドセットを外して1分たつと、続きから進みます。",
+  "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "VRを終えたら作るよう選びました。そのとき、またはヘッドセットを外して1分たつと続きます。",
+  "continues once you leave VR": "VRを終えたら続行",
+  "Back to the video": "動画に戻る"
+}

@@ -185,6 +185,7 @@ pub fn visible_state_changed(before: &Snapshot, after: &Snapshot, shows_resource
         s.vrchat_wrists_ns = [0; 2];
         s.vrchat_camera_pose = None;
         s.vrchat_camera_pose_ns = 0;
+        s.vrchat_camera_flying = false;
         s.vrchat_camera_smooth = None;
         s.vrchat_camera_level = None;
         s.vrchat_world_moved_ns = 0;

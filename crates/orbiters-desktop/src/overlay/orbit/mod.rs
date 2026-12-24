@@ -16,6 +16,8 @@ pub mod camera_reposition;
 pub mod camera_session;
 pub mod camera_track;
 pub mod camera_web;
+pub mod panel_spot;
+pub mod tools_drag;
 pub mod vrchat_grip;
 pub mod detect;
 pub mod faces;
@@ -325,7 +327,7 @@ pub struct Panels {
     /// The FPS booster's sheet: its Details page, its one question, and the stop a press is held on.
     booster_details: bool,
     /// VR settings' sheet shows its smoothing sliders.
-    space_strengths: bool,
+    space_page: panels::SpacePage,
     booster_asking: bool,
     booster_held: Option<orbiters_booster::Level>,
     /// The wheel's keys show.
@@ -569,6 +571,7 @@ pub struct Panels {
     camera_tools_held: Option<(orbiters_core::settings::CameraToolsOn, Instant)>,
     /// Reposition, where it can be done, what it shows ([`super::vr`] says), and whether it was pressed since [`Panels::take_reposition`].
     camera_reposition: Option<camera_reposition::Shown>,
+    camera_dragging: bool,
     reposition_asked: bool,
     dismiss_camera: bool,
     /// The page a code found beside the camera opened over it, and which of the camera's scans found it.
@@ -781,7 +784,7 @@ impl Panels {
             keep_pose_held: None,
             smoothing_held: None,
             booster_details: false,
-            space_strengths: false,
+            space_page: Default::default(),
             booster_asking: false,
             booster_held: None,
             key_caps: false,
@@ -884,6 +887,7 @@ impl Panels {
             video_last_shown: None,
             camera_tools_held: None,
             camera_reposition: None,
+            camera_dragging: false,
             reposition_asked: false,
             dismiss_camera: false,
             web: None,

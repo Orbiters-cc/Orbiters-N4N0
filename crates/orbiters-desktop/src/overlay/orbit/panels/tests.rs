@@ -852,10 +852,16 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
     // On a screen, none (a capture turns on the sheet there).
     assert!(acts_on(&Facts { desktop: true, ..pointed.clone() }, 1).is_empty());
     // Not a 3D picture, or several of one place: none.
-    for kind in [RecentKind::NoView, RecentKind::Picture] {
-        let other = Facts { recent: [Recent { dir: PathBuf::from("x"), kind, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..base.clone() };
-        assert!(acts_on(&other, 0).is_empty(), "{kind:?}");
-    }
+    let one_of = |kind| Facts { recent: [Recent { dir: PathBuf::from("x"), kind, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..base.clone() };
+    assert!(acts_on(&one_of(RecentKind::Picture), 0).is_empty());
+    // A recording with no 3D yet: what makes it, now or once they leave VR, and what stops it once it is asked for (batch 1235).
+    let recording = one_of(RecentKind::NoView);
+    let make = |f: &Facts| acts_on(f, 0).into_iter().map(|a| a.0).collect::<Vec<_>>();
+    assert_eq!(make(&recording), [TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)]);
+    assert_eq!(make(&Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }), [TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr), TileAct::Make(Make::Stop)]);
+    assert!(make(&Facts { desktop: true, ..recording.clone() }).is_empty(), "on a screen the window makes it");
+    let costs = |make| caption(Action::Tile(0, TileAct::Make(make)), &recording).unwrap().1;
+    assert!(costs(Make::Now).contains("graphics card") && costs(Make::AfterVr).contains("costs your game nothing"));
     let several = Facts { recent: [Recent { dir: PathBuf::from("x"), count: 3, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..base.clone() };
     assert!(acts_on(&several, 0).is_empty());
     // Scrolled so that the tile's top is under the toolbar: only the buttons whole in view.
@@ -1399,6 +1405,7 @@ fn lining_up_stays_in_reach_and_offers_reset_while_under_way() {
 fn reposition_is_the_round_button_and_says_what_its_press_came_to() {
     use super::super::camera_reposition::{Missed, Shown};
     use crate::overlay::orbit::zones::Zone;
+    use orbiters_core::settings::CameraToolsOn;
     let size = Zone::CameraAct.units().size();
     let with = |shown: Option<Shown>, line_up: LineUp, right: bool| Facts { camera: CameraNow { kit: Some(true), line_up, on_the_right: right, reposition: shown, ..Default::default() }, ..facts() };
     for right in [false, true] {
@@ -1421,7 +1428,22 @@ fn reposition_is_the_round_button_and_says_what_its_press_came_to() {
         let cluster = items(Zone::CameraReposition, Zone::CameraReposition.units().size(), &with(Some(Shown::Idle), LineUp::Again, right));
         assert_eq!(cluster.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraReposition]);
         assert!(needed(Zone::CameraReposition, &with(Some(Shown::Idle), LineUp::Again, right)));
-        assert!(!needed(Zone::CameraReposition, &with(None, LineUp::Again, right)), "not where it cannot measure");
+        // Where it cannot measure, and where the avatar has no N4N0: "Grab to drag" is there (batch 1235), and "Update", small, only where an
+        // update would bring Reposition.
+        let action = |zone: Zone, facts: &Facts| needed(zone, facts).then(|| items(zone, zone.units().size(), facts)[0].action);
+        for (shown, middle, small) in [
+            (None, Action::CameraDrag, None),
+            (Some(Shown::NoMarks), Action::CameraDrag, Some(Action::CameraReposition)),
+            (Some(Shown::Missed(Missed::NoMarks)), Action::CameraDrag, Some(Action::CameraReposition)),
+            (Some(Shown::Idle), Action::CameraReposition, Some(Action::CameraDrag)),
+            (Some(Shown::Measuring), Action::CameraReposition, Some(Action::CameraDrag)),
+        ] {
+            let facts = with(shown, LineUp::Again, right);
+            assert_eq!((action(Zone::CameraReposition, &facts), action(Zone::CameraDrag, &facts)), (Some(middle), small), "{shown:?}");
+        }
+        // Above a hand: Center in the middle, and the tools can be dragged there too.
+        let above = Facts { camera: CameraNow { tools_on: CameraToolsOn::LeftHand, ..with(Some(Shown::NoMarks), LineUp::Again, right).camera }, ..facts() };
+        assert_eq!((action(Zone::CameraReposition, &above), action(Zone::CameraDrag, &above)), (Some(Action::CameraToolsOn(CameraToolsOn::Camera)), Some(Action::CameraDrag)));
         // While lining up by hand: Done and Reset only.
         let on = items(Zone::CameraAct, size, &with(Some(Shown::Idle), LineUp::On, right));
         assert_eq!(on.iter().map(|i| i.action).collect::<Vec<_>>(), vec![Action::CameraLineUp, Action::CameraLineUpReset]);
@@ -1783,12 +1805,12 @@ fn what_each_control_says_is_painted_inside_it_in_every_language() {
                         check(&at(&format!("Media's video {what}")), &controls, &texts, page, &mut failures);
                     }
                     // VR settings: its cards, and the smoothing's rows, their names before their sliders, their values after them, one off.
-                    for strengths in [false, true] {
-                        let space = SpaceFacts { strengths, status: crate::vr_space::SpaceStatus { moved: Some((1.4, 30.0)), ..Default::default() }, ..Default::default() };
+                    for on_page in [SpacePage::Cards, SpacePage::Strengths, SpacePage::Buttons] {
+                        let space = SpaceFacts { page: on_page, status: crate::vr_space::SpaceStatus { moved: Some((1.4, 30.0)), ..Default::default() }, ..Default::default() };
                         let facts = Facts { desktop, sheet: Some(Sheet::Tracking), sheet_title: "VR settings".into(), tracking: Some((true, [0, 35, 78], "Smoothing your devices now".into())), space, ..base.clone() };
                         let controls = sheet_items(Sheet::Tracking, &facts);
                         let texts = painted_texts(page, |p| paint_sheet(p, Sheet::Tracking, &facts, None, None));
-                        check(&at(&format!("VR settings, strengths {strengths}")), &controls, &texts, page, &mut failures);
+                        check(&at(&format!("VR settings, {on_page:?}")), &controls, &texts, page, &mut failures);
                     }
                     let facts = Facts { desktop, sheet: Some(Sheet::Results), sheet_title: "YouTube".into(), ..base.clone() };
                     let controls = sheet_items(Sheet::Results, &facts);
@@ -1879,6 +1901,7 @@ fn the_camera_cluster_s_words_fit_in_every_language_and_state() {
         ("reposition missed NotDrawn".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NotDrawn)))),
         ("reposition missed NoMarksSeen".into(), camera(&|c| c.reposition = Some(super::super::camera_reposition::Shown::Missed(super::super::camera_reposition::Missed::NoMarksSeen)))),
         ("right hand".into(), camera(&|c| c.tools_on = CameraToolsOn::RightHand)),
+        ("dragging".into(), camera(&|c| c.dragging = true)),
     ];
     for state in [TranslateState::Starting, TranslateState::LoadingTranslator, TranslateState::Aim { camera: true }, TranslateState::Looking, TranslateState::Translating(2)] {
         states.push((format!("translate {state:?}"), translating(state)));
@@ -2024,7 +2047,7 @@ fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
     let gallery = Facts { opened: None, ..being_made.clone() };
     let says = |facts: &Facts| caption(Action::Capture(0), facts).expect("its caption").1;
     assert_ne!(says(&gallery), says(&Facts { recent_making: Vec::new(), ..gallery.clone() }), "a press opens it, and it says so");
-    assert_eq!(says(&Facts { desktop: false, ..gallery.clone() }), says(&Facts { desktop: false, recent_making: Vec::new(), ..gallery }), "a headset's as it was");
+    assert_ne!(says(&Facts { desktop: false, ..gallery.clone() }), says(&Facts { desktop: false, recent_making: Vec::new(), ..gallery }), "in a headset its own buttons are for the making: when, or stop");
 
     let headset = facts(RecentKind::Capture, false);
     assert!(!sheet_items(Sheet::Pictures, &headset).iter().any(|i| matches!(i.action, Action::ShareOpened | Action::SeeInApp | Action::FullView)));

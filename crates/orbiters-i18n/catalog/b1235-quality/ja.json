@@ -1,7 +1,7 @@
 {
   "3D · improved": "3D · 改善済み",
-  "After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it.": "キーボードとマウスの操作が5分間なく、電源に接続され、ゲームが動いていないとき、完成したキャプチャーをさらに学習させます。戻るとすぐに止まり、新しい結果の測定値が良いときだけキャプチャーが置き換わります。共有したものは、更新するまでそのままです。",
-  "Improve 3D captures while you are away": "離席中に3Dキャプチャーを改善する",
+  "After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it.": "キーボードとマウスの操作が5分間なく、電源に接続され、ゲームが動いていないとき、完成したキャプチャをさらに学習させます。戻るとすぐに止まり、新しい結果の測定値が良いときだけキャプチャが置き換わります。共有したものは、更新するまでそのままです。",
+  "Improve 3D captures while you are away": "離席中に3Dキャプチャを改善する",
   "Improving {percent}%": "改善中 {percent}%",
   "Not reconstructed yet · no depth frames": "未再構築 · 深度フレームなし",
   "Recorded without depth frames: its 3D view is made from the photos alone and may be less exact": "深度フレームなしで記録：3Dビューは写真だけから作られるため、精度が下がることがあります",

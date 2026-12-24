@@ -1,0 +1,13 @@
+{
+  "Quitting VR…": "Closing VR…",
+  "Press the menu button to cancel": "Press the menu button to cancel",
+  "VRChat is still open: close it yourself": "VRChat is still open: close it yourself",
+  "SteamVR is still open: close it yourself": "SteamVR is still open: close it yourself",
+  "Quitting cancelled": "Quitting cancelled",
+  "VR closed": "VR tucked in",
+  "Quitting is taking too long": "Quitting is taking too long",
+  "The view is back. Look at your computer's screen.": "The view is back. Check your computer's screen.",
+  "Quit everything was cancelled: nothing was closed.": "Quit everything was cancelled: nothing was closed.",
+  "Cancelled: VRChat had already been asked to close. SteamVR stays open.": "Cancelled: VRChat had already been asked to close. SteamVR stays open.",
+  "Press to cancel": "Tap to cancel"
+}

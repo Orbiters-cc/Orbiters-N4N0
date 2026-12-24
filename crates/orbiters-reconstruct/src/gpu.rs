@@ -26,6 +26,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
+mod apple_kernels;
+
 const GRAD2D: usize = 10;
 /// [`Gpu::birth_stats`]: colour steps record each Gaussian's positional gradient and blended colour error, depth steps
 /// its distance from the measured surface (shaders/param_grads.wgsl).
@@ -338,6 +340,7 @@ struct SortTrain {
 struct Training {
     sums: GradientSums,
     sort_train: Option<SortTrain>,
+    masked: Option<apple_kernels::MaskedRaster>,
     /// One pixel a thread (16×16 reference and 8×8 specialised 2-warp kernels) and two pixels a thread on 16×16 tiles.
     backward: wgpu::ComputePipeline,
     backward_blocks: wgpu::ComputePipeline,
@@ -865,6 +868,7 @@ type BindKey = (wgpu::ComputePipeline, Vec<(u32, wgpu::Buffer)>);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackwardKind {
     Full,
+    MaskedColor,
     Color,
     Depth,
     DepthStats,
@@ -1277,7 +1281,8 @@ impl Gpu {
             && info.subgroup_min_size == 32
             && info.subgroup_max_size == 32
             && adapter.limits().max_compute_workgroup_storage_size >= 28672;
-        if sort8 {
+        let apple = apple_kernels::candidate(&info, &adapter);
+        if sort8 || apple {
             features |= wgpu::Features::SUBGROUP_BARRIER;
         }
         let desc = wgpu::DeviceDescriptor { label: Some("orbiters-reconstruct"), required_features: features, required_limits: adapter.limits(), ..Default::default() };
@@ -1318,6 +1323,9 @@ impl Gpu {
         let name = format!("{} ({:?}, {}{})", info.name, info.backend, sums.name(), if low_priority { ", low priority" } else { "" });
         let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12, sort8);
         gpu.errors = errors;
+        if apple {
+            gpu.enable_apple_kernels(options.sum_lanes);
+        }
         gpu.integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
         gpu.wgpu_adapter = Some(adapter);
         if profile {
@@ -1607,6 +1615,7 @@ impl Gpu {
         let mut pipe = |module: &'static str, entry: &'static str| pipes.remove(&(module, entry)).expect("a kernel of kernel_sources");
         let training = sums.map(|sums| Training {
             sums,
+            masked: None,
             sort_train: sort8.then(|| SortTrain {
                 count: pipe("sort train", "count_blocks8"),
                 scan_hist_digits: pipe("sort train", "scan_hist_digits"),
@@ -2903,7 +2912,7 @@ impl Gpu {
     }
 
     /// The forward for a colour step that walks no pixel its mask leaves out, where the nested one runs.
-    fn forward_masked(&self, tile8: bool) -> Option<&wgpu::ComputePipeline> {
+    fn forward_scene(&self, tile8: bool) -> Option<&wgpu::ComputePipeline> {
         let t = self.k.training.as_ref().filter(|_| self.nested_forward)?;
         #[cfg(test)]
         if self.forward_whole {
@@ -3050,6 +3059,13 @@ impl Gpu {
         }
         self.section("project");
         let training_split = split && self.k.training.is_some();
+        // Both sorts finish in values[0]. The masked pair uses values[1] for 24-bit IDs
+        // plus four quadrant bits. Keep stats, small tiles and viewer work unchanged.
+        let masked = training_split && !tile8 && self.nested_forward && !self.reference_backward
+            && matches!(target, Target::Color { .. }) && frame.confidence[2] == 0.0 && n <= 1 << 24
+            && self.k.training.as_ref().is_some_and(|t| t.masked.is_some());
+        #[cfg(test)]
+        let masked = masked && !self.forward_whole;
         let single_pass = pipelined.is_some()
             && training_split
             && self.governor.is_none()
@@ -3192,7 +3208,9 @@ impl Gpu {
                 let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
                 self.dispatch_indirect_in(&mut pass, &self.k.ranges, &bind, 8);
             }
-            {
+            if let (true, LossPrep::Color { mask, .. }) = (masked, &loss_prep) {
+                self.forward_masked(&mut pass, &proj, &values, &ranges, &out_color, &out_state, mask, tiles);
+            } else {
                 let t = self.k.training.as_ref().expect("training");
                 let forward = match (tile8, self.nested_forward, depth_step) {
                     (true, true, true) => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
@@ -3202,7 +3220,7 @@ impl Gpu {
                     (false, false, _) => &self.k.forward,
                 };
                 let over = [(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)];
-                match (self.forward_masked(tile8), &loss_prep) {
+                match (self.forward_scene(tile8), &loss_prep) {
                     (Some(forward), LossPrep::Color { mask, .. }) => {
                         let bind = self.bind_cached(forward, &[over[0], over[1], over[2], over[3], over[4], over[5], (6, mask)]);
                         self.dispatch_in(&mut pass, forward, &bind, tiles);
@@ -3249,12 +3267,13 @@ impl Gpu {
             }
             if train {
                 let kind = match (colour_step, frame.confidence[2] as u32) {
+                    (true, 0) if masked => BackwardKind::MaskedColor,
                     (true, 0) => BackwardKind::Color,
                     (false, 0) => BackwardKind::Depth,
                     (false, 2) => BackwardKind::DepthStats,
                     _ => BackwardKind::Full,
                 };
-                self.backward_in_pass(&mut pass, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
+                self.backward_in_pass(&mut pass, &proj, &values[usize::from(masked)], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
                 if lr.is_some() && colour_step {
                     self.sky_step_in_pass(&mut pass, &out_state, &d_pixel, (cam.width * cam.height) as usize);
                 }
@@ -3508,22 +3527,28 @@ impl Gpu {
         }
         let colour_step = matches!(target, Target::Color { .. });
         let depth_step = matches!(target, Target::Depth { .. });
-        let forward = match self.k.training.as_ref() {
-            Some(t) if tile8 && self.nested_forward && depth_step => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
-            Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
-            Some(t) if tile8 => &t.forward8,
-            Some(t) if self.nested_forward => &t.forward_nested,
-            _ => &self.k.forward,
-        };
-        let over = [(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)];
-        match (self.forward_masked(tile8), mask.as_ref().filter(|_| colour_step)) {
-            (Some(forward), Some(mask)) => {
-                let bind = self.bind_cached(forward, &[over[0], over[1], over[2], over[3], over[4], over[5], (6, mask)]);
-                self.dispatch(&mut enc, forward, &bind, tiles);
-            }
-            _ => {
-                let bind = self.bind_cached(forward, &over);
-                self.dispatch(&mut enc, forward, &bind, tiles);
+        let scene_mask = mask.as_ref().filter(|_| colour_step);
+        if let (true, Some(mask)) = (masked, scene_mask) {
+            let mut pass = self.pass(&mut enc);
+            self.forward_masked(&mut pass, &proj, &values, &ranges, &out_color, &out_state, mask, tiles);
+        } else {
+            let forward = match self.k.training.as_ref() {
+                Some(t) if tile8 && self.nested_forward && depth_step => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
+                Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
+                Some(t) if tile8 => &t.forward8,
+                Some(t) if self.nested_forward => &t.forward_nested,
+                _ => &self.k.forward,
+            };
+            let over = [(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)];
+            match (self.forward_scene(tile8), scene_mask) {
+                (Some(forward), Some(mask)) => {
+                    let bind = self.bind_cached(forward, &[over[0], over[1], over[2], over[3], over[4], over[5], (6, mask)]);
+                    self.dispatch(&mut enc, forward, &bind, tiles);
+                }
+                _ => {
+                    let bind = self.bind_cached(forward, &over);
+                    self.dispatch(&mut enc, forward, &bind, tiles);
+                }
             }
         }
         if !depth_step {
@@ -3599,12 +3624,13 @@ impl Gpu {
         if train {
             enc = self.pace(enc, 1)?;
             let kind = match (colour_step, frame.confidence[2] as u32) {
+                (true, 0) if masked => BackwardKind::MaskedColor,
                 (true, 0) => BackwardKind::Color,
                 (false, 0) => BackwardKind::Depth,
                 (false, 2) => BackwardKind::DepthStats,
                 _ => BackwardKind::Full,
             };
-            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
+            self.backward_into(&mut enc, &proj, &values[usize::from(masked)], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
             if lr.is_some() && colour_step {
                 self.sky_step(&mut enc, &out_state, &d_pixel, (cam.width * cam.height) as usize);
             }
@@ -3769,6 +3795,7 @@ impl Gpu {
             (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
             (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
             (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (_, false, BackwardKind::MaskedColor) => (&t.masked.as_ref().expect("masked forward").backward, true),
             (true, false, BackwardKind::Full) => (&t.backward8, true),
             (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
             (false, false, _) => (&t.backward_blocks, true),
@@ -3852,6 +3879,7 @@ impl Gpu {
             (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
             (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
             (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (_, false, BackwardKind::MaskedColor) => (&t.masked.as_ref().expect("masked forward").backward, true),
             (true, false, BackwardKind::Full) => (&t.backward8, true),
             (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
             (false, false, _) => (&t.backward_blocks, true),
@@ -5541,6 +5569,67 @@ mod tests {
         }
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn apple_mask_matches_plain_colour_and_gradients() {
+        let mut gpu = Gpu::new().expect("Metal");
+        assert!(gpu.k.training.as_ref().unwrap().masked.is_some(), "Apple raster not selected");
+        gpu.nested_forward = true;
+        let (g, cam) = scene(5000, 723, 437, 57);
+        gpu.upload(&g);
+        let rgba = vec![0xffaabbcc; (cam.width * cam.height) as usize];
+        gpu.set_mask(cam.width, cam.height, &vec![1.0; rgba.len()]).unwrap();
+        let run = |gpu: &mut Gpu| {
+            let target = Target::Color { rgba: &rgba, scene_pixels: rgba.len() as f32, weight: 1.0, ssim: 0.2, robust: 0.0 };
+            gpu.step(&cam, [0.1; 3], target, None).unwrap();
+            let state = gpu.read::<[u32; 2]>(&gpu.image.as_ref().unwrap().out_state, rgba.len()).unwrap();
+            (gpu.read_image().unwrap(), state, gpu.read_grads().unwrap())
+        };
+        let first = run(&mut gpu);
+        let fast = run(&mut gpu);
+        let n = gpu.read::<u32>(&gpu.total_out, 2).unwrap()[1] as usize;
+        let sort = gpu.sort.as_ref().unwrap();
+        let packed = gpu.read::<u32>(&sort.values[1], n).unwrap();
+        assert!(packed.iter().any(|&v| (1..15).contains(&(v >> 24))), "no partial mask");
+        gpu.k.training.as_mut().unwrap().masked = None;
+        let plain = run(&mut gpu);
+        for (color, state, grads) in [first, fast] {
+            assert!(color == plain.0 && state == plain.1, "changed image, T or last entry");
+            for (i, (&a, &b)) in grads.iter().zip(&plain.2).enumerate() {
+                assert!((a - b).abs() <= 1e-6 + 1e-4 * b.abs(), "gradient {i}: {a} vs {b}");
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn apple_sort_matches_fallback_order_and_image() {
+        let mut gpu = Gpu::new().expect("Metal");
+        assert!(gpu.k.training.as_ref().unwrap().sort_train.is_some(), "Apple radix not selected");
+        let (mut g, cam) = scene(18_000, 723, 437, 85);
+        // Equal depths crossing block boundaries, long tile lists and incomplete tiles.
+        for _ in 0..2100 {
+            g.push(cam.unproject(721.5, 433.0, 3.0), [-4.5; 3], [1.0, 0.0, 0.0, 0.0], -2.0, [0.5; 3]);
+        }
+        gpu.nested_forward = true;
+        gpu.upload(&g);
+        let run = |gpu: &mut Gpu| {
+            gpu.step(&cam, [0.1; 3], Target::None, None).unwrap();
+            let n = gpu.read::<u32>(&gpu.total_out, 2).unwrap()[1] as usize;
+            let sort = gpu.sort.as_ref().unwrap();
+            assert!(n > 2048 && n <= sort.cap);
+            let keys = gpu.read::<u32>(&sort.keys[0], n).unwrap();
+            let ids = gpu.read::<u32>(&sort.values[0], n).unwrap();
+            assert!(keys.iter().zip(&ids).is_sorted());
+            (keys, ids, gpu.read_image().unwrap(), gpu.read_transmittance().unwrap())
+        };
+        let fast = run(&mut gpu);
+        gpu.k.training.as_mut().unwrap().sort_train = None;
+        gpu.sort = None;
+        let generic = run(&mut gpu);
+        assert!(fast == generic, "changed keys, IDs, image or transmittance");
+    }
+
     /// The two projection paths must still produce identical sorted entries.
     #[test]
     fn training_and_viewers_sort_alike() {
@@ -6848,6 +6937,12 @@ mod tests {
                 gpu.set_mask(w, h, &mask).expect("mask");
                 gpu.step(&cam, [0.2; 3], Target::Color { rgba: &target, scene_pixels: 1e4, weight: 1.0, ssim, robust }, None).expect("masked step");
                 left.push((gpu.read_d_pixel().expect("gradient"), gpu.read_grads().expect("gradients")));
+                if !gpu.forward_whole {
+                    // Whichever kernel ran (Apple's for plain steps on tiles of 16): a masked pixel blended nothing.
+                    let state = gpu.read::<[u32; 2]>(&gpu.image.as_ref().expect("image").out_state, mask.len()).expect("state");
+                    assert!(state.iter().zip(&mask).all(|(s, m)| *m > 0.0 || f32::from_bits(s[0]) == 1.0), "tiles of 8 {tile8}, ssim {ssim}: a masked pixel was walked");
+                    assert!(state.iter().zip(&mask).any(|(s, m)| *m > 0.0 && f32::from_bits(s[0]) < 0.9));
+                }
             }
             let (a, b) = (&left[0], &left[1]);
             assert!(a.0.iter().flatten().zip(b.0.iter().flatten()).all(|(a, b)| a == b), "tiles of 8 {tile8}, ssim {ssim}, robust {robust}");
@@ -6941,7 +7036,14 @@ mod tests {
     /// CPU-copied `sub_grid` / `tile_target` + `tile_mask` bit-for-bit across all `(ssim, robust)` loss modes.
     #[test]
     fn resident_target_view_matches_cpu_crop_and_stride() {
+        // Nested as training runs it: its forward reads the same mask as the loss, at the same place.
+        resident_views_match(false);
+        resident_views_match(true);
+    }
+
+    fn resident_views_match(nested: bool) {
         let Some(mut gpu) = devices().into_iter().next() else { return };
+        gpu.nested_forward = nested;
         let (fw, fh) = (128u32, 96u32);
         let (g, full_cam) = scene(1500, fw, fh, 606);
         gpu.upload(&g);
@@ -6979,7 +7081,7 @@ mod tests {
             gpu.resident_view = Some(ResidentView { index: 0, ox, oy, stride, src_width: fw, src_height: fh, mask_full: false });
             gpu.step(&stride_cam, bg, Target::Color { rgba: &[], scene_pixels: scene_s, weight: 1.0, ssim, robust }, None).expect("res stride");
             let res_dp = gpu.read_d_pixel().expect("res dp");
-            assert_eq!(res_dp, cpu_dp, "stride ResidentView differed for ssim={ssim} robust={robust}");
+            assert_eq!(res_dp, cpu_dp, "stride ResidentView differed for ssim={ssim} robust={robust} nested={nested}");
         }
 
         // 2. Portrait crop with full-frame mask (mask_full = true).
@@ -7001,7 +7103,7 @@ mod tests {
             gpu.resident_view = Some(ResidentView { index: 0, ox: pox, oy: poy, stride: 1, src_width: fw, src_height: fh, mask_full: true });
             gpu.step(&tile_cam, bg, Target::Color { rgba: &[], scene_pixels: scene_p, weight: 1.0, ssim, robust }, None).expect("res crop");
             let res_dp = gpu.read_d_pixel().expect("res dp");
-            assert_eq!(res_dp, cpu_dp, "crop ResidentView differed for ssim={ssim} robust={robust}");
+            assert_eq!(res_dp, cpu_dp, "crop ResidentView differed for ssim={ssim} robust={robust} nested={nested}");
         }
     }
 }

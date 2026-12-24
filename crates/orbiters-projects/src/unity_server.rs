@@ -103,6 +103,37 @@ pub fn unseen_by(project: &Path, wanted: Server) -> bool {
     started.and_then(|at| read_by(at, &turns)).is_some_and(|server| server != wanted)
 }
 
+/// The first Toolkit whose own question in Unity turns the switch ("Switch and add"): what an open Unity can do and nobody
+/// outside it (contracts, `Docs/project-setup.md`).
+pub const TOOLKIT_SWITCHES: &str = "0.5.32";
+
+/// The editors (project, process) whose Toolkit refused a request the old way although a newer one is on disk: not loaded yet.
+static OLD_TOOLS: std::sync::Mutex<Vec<(PathBuf, u32)>> = std::sync::Mutex::new(Vec::new());
+
+/// The Unity `pid` of `project` still runs a Toolkit that does not turn the switch, whatever is installed.
+pub fn note_old_tools(project: &Path, pid: u32) {
+    let mut old = OLD_TOOLS.lock().unwrap_or_else(|e| e.into_inner());
+    old.retain(|(p, _)| p != project);
+    old.push((project.into(), pid));
+}
+
+/// Whether the Unity open on `project` turns the switch itself when a request needs it: by the Toolkit installed. An open Unity
+/// does not say which one it has loaded; one that turns out older refuses, and is noted ([`note_old_tools`]).
+pub fn switches_itself(project: &Path) -> bool {
+    let version = crate::photoshoot::lifecycle::toolkit_version(project);
+    if !version.is_some_and(|v| crate::photoshoot::lifecycle::version_at_least(&v, TOOLKIT_SWITCHES)) {
+        return false;
+    }
+    let refused = OLD_TOOLS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, _)| p == project).map(|(_, pid)| *pid);
+    refused.is_none_or(|pid| crate::editor::of(&crate::editor::running(), project, false).is_some_and(|e| e.pid != pid))
+}
+
+/// The server whose API is `api`, as a result names it.
+pub fn of_api(api: &str) -> Option<Server> {
+    let same = |a: &str| a.trim().trim_end_matches('/').to_lowercase();
+    [Server::Production, Server::Development].into_iter().find(|s| same(s.api()) == same(api))
+}
+
 /// The server Toolkit names as Unity's own when it refuses a request made for the other one: its answer's text, the only sign
 /// of it in the versions people have (0.5: "Orbiters - N4N0 uses the production server but Unity's Orbiters tools use the
 /// development one: …").
@@ -214,6 +245,24 @@ mod tests {
         assert_eq!((current(), other_than(Server::Production), other_than(Server::Development)), (Some(Server::Development), Some(Server::Development), None));
         switch(Server::Production).unwrap();
         assert_eq!(other_than(Server::Production), None);
+    }
+
+    #[test]
+    fn the_toolkit_installed_says_whether_unity_turns_the_switch() {
+        let project = tempfile::tempdir().unwrap();
+        let p = project.path();
+        assert!(!switches_itself(p), "none");
+        let toolkit = p.join("Packages/orbiters.toolkit");
+        std::fs::create_dir_all(&toolkit).unwrap();
+        for (package, yes) in [(r#"{"version":"0.5.31"}"#, false), (r#"{"version":"0.5.32-beta.1"}"#, false), ("{ half", false), (r#"{"version":"new"}"#, false), (r#"{"version":"0.5.32"}"#, true), (r#"{"version":"0.6.0"}"#, true)] {
+            std::fs::write(toolkit.join("package.json"), package).unwrap();
+            assert_eq!(switches_itself(p), yes, "{package}");
+        }
+        // It refused the old way: installed, not loaded.
+        note_old_tools(p, 10);
+        assert!(!switches_itself(p));
+        assert_eq!(of_api("https://api.orbiters.cc"), Some(Server::Production));
+        assert_eq!((of_api(Server::Development.api()), of_api("https://example.com")), (Some(Server::Development), None));
     }
 
     #[test]

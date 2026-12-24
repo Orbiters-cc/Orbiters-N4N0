@@ -308,7 +308,13 @@ request written once in between. On Windows the switch is turned at the press, s
 counts too, and other projects' Unity may stay open; on a Mac the other projects' are closed first, by the person. When
 Unity cannot be asked to close, the person closes it and the page goes on. Cancel, keeping Unity open at its save question,
 removing the project or closing N4N0 ends it with nothing asked. Each turn is noted (`Unity/orbiters-server-turned.json`),
-so a Unity started before it is known later as well, by its start time. In tests, harnesses and sandboxes the switch is a file of the run's own folders.
+so a Unity started before it is known later as well, by its start time.
+
+Toolkit 0.5.32 and later turns the switch in its own question ("Switch and add"). With that version installed and Unity open on
+the project, the request goes straight to it on either system: nothing is closed, nothing turned from outside. An open Unity does
+not say which Toolkit it has loaded; one that has an older one than is installed refuses in the old words, is remembered (by its
+process) and gets the close-and-open way. A result with `"reason": "other-server"` is shown on its request with **Ask again**;
+nothing is sent again by itself. In tests, harnesses and sandboxes the switch is a file of the run's own folders.
 
 ## Package updates
 

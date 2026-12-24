@@ -66,7 +66,7 @@ impl State {
                     ..Default::default()
                 });
             }
-            "projects-n4n0-continue" | "projects-setup-other-server" | "projects-setup-other-server-again" | "projects-setup-other-server-open" | "projects-setup-other-project" | "projects-setup-close-yourself" | "projects-setup-long-wait" | "projects-setup-stopped" => {
+            "projects-n4n0-continue" | "projects-setup-other-server" | "projects-setup-other-server-again" | "projects-setup-other-server-open" | "projects-setup-other-project" | "projects-setup-close-yourself" | "projects-setup-switch-there" | "projects-setup-refused-there" | "projects-setup-long-wait" | "projects-setup-stopped" => {
                 let why = tr("Nothing was changed: the project's packages are as they were").to_string();
                 let mut flow = Flow::stopped(first.clone(), first.avatars[0].clone(), None, why);
                 flow.acknowledged = true;
@@ -82,6 +82,25 @@ impl State {
                     }
                     "projects-setup-other-server-open" => {
                         flow.unity.other = Some(Server::Development);
+                        self.sessions.insert(first.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
+                    }
+                    "projects-setup-switch-there" => {
+                        flow.request = Some("00000000-0000-4000-8000-000000000001".into());
+                        flow.unity.itself = true;
+                        self.sessions.insert(first.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
+                    }
+                    "projects-setup-refused-there" => {
+                        flow.sent = orbiters_projects::setup::request(first.avatars[0].clone(), 29, Server::Production.api(), "0").ok();
+                        flow.result = Some(orbiters_projects::setup::ResultFile {
+                            schema: 1,
+                            id: String::new(),
+                            status: orbiters_projects::setup::Status::Failed,
+                            message: String::new(),
+                            finished_utc: String::new(),
+                            installed: vec![],
+                            reason: Some(orbiters_projects::setup::OTHER_SERVER.into()),
+                            unity_server: Some(Server::Development.api().into()),
+                        });
                         self.sessions.insert(first.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
                     }
                     "projects-setup-close-yourself" => {

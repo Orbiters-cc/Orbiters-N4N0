@@ -1,4 +1,5 @@
 {
+  "Asking Unity again…": "Unityにもう一度確認しています…",
   "Close Unity on your other projects": "ほかのプロジェクトのUnityを閉じてください",
   "Close Unity yourself": "Unityを自分で閉じてください",
   "Connect Unity and continue": "Unityを接続して続ける",
@@ -7,6 +8,7 @@
   "Continue": "続ける",
   "Don't add Mixer": "Mixerを追加しない",
   "Everything that can go together is up to date": "一緒に使えるものはすべて最新です",
+  "If the button says \"Switch and add\", it connects Unity to N4N0's server first.": "ボタンが「Switch and add」の場合は、先にUnityをN4N0のサーバーに接続します。",
   "In Unity, press \"Add N4N0\" in the small \"Orbiters - N4N0\" window. It opens once Unity has loaded the new packages, which can take a few minutes. This page follows along.": "Unityの小さな「Orbiters - N4N0」ウィンドウで「Add N4N0」を押してください。Unityが新しいパッケージを読み込むと開きます。数分かかることがあります。このページにも進み具合が表示されます。",
   "In Unity, press \"Add {asset}\" in the small \"Orbiters - N4N0\" window. Take your time: this page goes on once you did. If the window is not there, Ask again opens a new one.": "Unityの小さな「Orbiters - N4N0」ウィンドウで「Add {asset}」を押してください。急がなくて大丈夫です。押すとこのページが先に進みます。ウィンドウがない場合は「もう一度確認」で新しく開きます。",
   "Mixer goes in once this ends: {what}.": "これが終わるとMixerを追加します: {what}。",
@@ -39,6 +41,7 @@
   "Updates every package here once this ends: {what}": "これが終わると、ここのすべてのパッケージを更新します: {what}",
   "Waiting for Unity to close…": "Unityが閉じるのを待っています…",
   "Waiting…": "待機中…",
+  "{asset} is not on the avatar yet. Press Ask again, then \"Switch and add\" in Unity. If this comes back, close Unity and go on from here.": "{asset}はまだアバターに付いていません。「もう一度確認」を押し、Unityで「Switch and add」を押してください。またこの表示になる場合は、Unityを閉じてここから続けてください。",
   "{name}: not everything was updated": "{name}: 一部は更新されませんでした",
   "{package} {version}: {why}": "{package} {version}: {why}"
 }

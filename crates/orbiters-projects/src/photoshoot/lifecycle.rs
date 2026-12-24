@@ -42,14 +42,19 @@ pub fn startup_wait(since_start: Duration, since_output: Duration) -> Duration {
 /// Also accepts an in-tree development checkout whose `PhotoshootRemote.cs` is already present.
 pub fn check_toolkit_package(project: &Path) -> PackageStatus {
     let pkg_root = project.join("Packages").join(TOOLKIT_PACKAGE);
-    let installed = read_package_version(&pkg_root.join("package.json"))
-        .or_else(|| read_locked_version(&project.join("Packages/vpm-manifest.json"), TOOLKIT_PACKAGE));
+    let installed = toolkit_version(project);
     let has_remote_entry = pkg_root.join("Editor/Photoshoot/PhotoshootRemote.cs").is_file();
     match installed {
         Some(v) if version_at_least(&v, MIN_TOOLKIT_VERSION) || has_remote_entry => PackageStatus::Ready { version: v },
         Some(v) => PackageStatus::Outdated { installed: v, required: MIN_TOOLKIT_VERSION },
         None => PackageStatus::Missing { required: MIN_TOOLKIT_VERSION },
     }
+}
+
+/// The Toolkit in the project's folder, else the one its list locks.
+pub fn toolkit_version(project: &Path) -> Option<String> {
+    read_package_version(&project.join("Packages").join(TOOLKIT_PACKAGE).join("package.json"))
+        .or_else(|| read_locked_version(&project.join("Packages/vpm-manifest.json"), TOOLKIT_PACKAGE))
 }
 
 fn read_package_version(path: &Path) -> Option<String> {

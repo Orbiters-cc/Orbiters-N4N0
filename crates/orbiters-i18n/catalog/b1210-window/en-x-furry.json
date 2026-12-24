@@ -1,0 +1,22 @@
+{
+  "VRChat FPS": "VRChat FPS",
+  "On the desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR, in VR only.": "On desktop, N4N0's loop is this window's own frame time; VRChat's frame time and FPS are measured by SteamVR in VR only.",
+  "Memory as Task Manager counts it: each program's private memory, beside the whole computer's memory in use.": "Memory as Task Manager counts it: each program's private memory beside the whole computer's memory in use.",
+  "frame time FPS graph CPU GPU processor graphics card memory RAM live": "frame time FPS graph CPU GPU processor graphics card memory RAM live",
+  "Manual 3D pic": "Manual 3D snap",
+  "Walk around with VRChat's camera; Orbiters makes a 3D picture of what it saw.": "Trot around with VRChat's camera; Orbiters crafts a 3D snap of everything it saw.",
+  "Turn the timer off, or take a manual 3D pic.": "Flip the timer off, or grab a manual 3D snap.",
+  "In VR, open VRChat's camera: Manual 3D pic is beside it.": "In VR, open VRChat's camera: Manual 3D snap sits right beside it.",
+  "3D pictures, Manual 3D pic and the QR code beside VRChat's camera. In a headset they appear where VRChat opens it and move with the hand that holds it; in desktop mode, at the left of its panel.": "3D snaps, Manual 3D snap and the QR code beside VRChat's camera. In a headset they pop up where VRChat opens it and tag along with your paw; on desktop, to the left of its panel.",
+  "camera tiles 3D picture QR manual record": "camera tiles 3D picture snap QR manual record",
+  "Left hand ring": "Left paw ring",
+  "Right hand ring": "Right paw ring",
+  "N4N0's tools around the Action Menu you open with your left hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "N4N0's tools around the Action Menu you open with your left paw in VR. Off, VRChat's Action Menu opens there on its own.",
+  "N4N0's tools around the Action Menu you open with your right hand in VR. Off, VRChat's Action Menu opens there as usual, without them.": "N4N0's tools around the Action Menu you open with your right paw in VR. Off, VRChat's Action Menu opens there on its own.",
+  "Shown when Around the Action Menu's wheel is on": "Shown when Around the Action Menu's wheel is on",
+  "Action Menu wheel ring radial overlay left hand": "Action Menu wheel ring radial overlay left hand paw",
+  "Action Menu wheel ring radial overlay right hand": "Action Menu wheel ring radial overlay right hand paw",
+  "Start with Manual 3D pic beside VRChat's camera": "Start with Manual 3D snap beside VRChat's camera",
+  "No pictures to send yet": "No snaps to send yet",
+  "Your VRChat pictures show here. A 3D picture can't go with an invite.": "Your VRChat snaps show up here. A 3D snap can't ride with an invite."
+}

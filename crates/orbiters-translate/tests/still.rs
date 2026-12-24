@@ -153,7 +153,7 @@ fn translations_stay_put_while_the_head_moves() {
         let sightings = placed
             .into_iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: p, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), letters: vec![], confidence: 0.99, placed: p, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         tracker.update(k as f64 * 0.5, sightings, &|_| Seen::Open);
         assert_eq!(tracker.tracks.len(), LINES.len(), "look {k}: one track a line, no duplicates");
@@ -181,6 +181,8 @@ fn our_own_translations_are_masked_and_known_as_covered() {
     assert!(outline.contains(b.centre()) && b.corners.iter().all(|c| outline.contains(*c)), "the whole line is under its translation's outline");
     let look = Look { pair, area: [0, 0, SIZE[0], SIZE[1]], shown: &shown, zoom: None };
     let mut track = orbiters_translate::track::Track {
+        spelling: Default::default(),
+        vouched: false,
         source_strokes: None,
         mirror_delay_step: 0,
         inconclusive_opening: None,
@@ -383,7 +385,7 @@ fn lines_are_asked_once_in_a_batch_and_painted_once_translated() {
         let sightings = placed
             .iter()
             .enumerate()
-            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), confidence: 0.99, placed: *p, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
+            .map(|(i, p)| orbiters_translate::track::Sighting { text: LINES[i].into(), letters: vec![], confidence: 0.99, placed: *p, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: orbiters_translate::track::Colours { background: [235, 228, 210], text: [20; 3] }, context: vec![], in_eye: [0.0; 3] })
             .collect();
         core.tracker.update(k as f64 * 0.1, sightings, &|_| Seen::Open);
         let s = core.after_look(k as f64 * 0.1, gaze, Default::default());
@@ -1126,7 +1128,7 @@ fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
         let mut core = Core::new(None, Box::new(FixtureTranslations(French,Default::default())), Reader { target: "fr".into(), reads: vec![] });
         let mut retry = None;
         for n in 1..=8 {
-            let areas = pipeline::world_read_areas([size; 2], retry);
+            let areas = pipeline::world_read_areas(&[view; 2], retry);
             let crops = areas.map(|a| eye.crop(a));
             let pair = Pair { pictures: [crops[0].view(), crops[1].view()], from: areas.map(|a| [a[0], a[1]]), views: [view; 2] };
             let look = Look { pair, area: areas[0], shown: &[], zoom: None };
@@ -1178,7 +1180,7 @@ fn wide_and_offset_words_on_a_stationary_board(engine: &mut pipeline::Engine) {
     let mut attempts = 0;
     for n in 1..=12 {
         attempts += usize::from(retry.is_some());
-        let areas = pipeline::world_read_areas([size; 2], retry);
+        let areas = pipeline::world_read_areas(&[view; 2], retry);
         let crops = areas.map(|a| eye.crop(a));
         let pair = Pair { pictures: [crops[0].view(), crops[1].view()], from: areas.map(|a| [a[0], a[1]]), views: [view; 2] };
         let look = Look { pair, area: areas[0], shown: &[], zoom: None };
@@ -1331,6 +1333,7 @@ fn registered_rows_cover_the_visible_blue_strokes_after_the_recorded_turn() {
                 row[3] -= row[0] * 0.5 * (quad - width);
             }
             orbiters_translate::track::Sighting {
+                letters: vec![],
                 text: word.into(),
                 confidence: 1.,
                 ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None,
@@ -1566,7 +1569,7 @@ fn a_panel_s_labels_are_all_translated_and_stay_while_the_person_moves() {
         let head = head_at(0.35 * swing, 7.0 * swing);
         let views = views(&head);
         let pictures = render(&views, std::slice::from_ref(&panel));
-        let look = Look { pair: pair(&pictures, views), area: pipeline::world_read_areas([SIZE; 2], None)[0], shown: &shown, zoom: None };
+        let look = Look { pair: pair(&pictures, views), area: pipeline::world_read_areas(&views, None)[0], shown: &shown, zoom: None };
         let (read, timings) = engine.read_world(&look).unwrap();
         let gaze = (geometry::origin(&head), scale(geometry::axis(&head, 2), -1.0));
         let scene = core.follow(now, &look, read, timings, gaze);
@@ -1643,8 +1646,8 @@ fn labels_stay_three_minutes_before_a_restless_head() {
             next_look = now + 1.7;
             // As the overlay does it: a look's checks, the urgent ones first, none while the head turns fast.
             opened.clear();
-            let area = core.tracker.tracks.iter().any(|t| t.urgent(now)).then(|| last_area(&core, &eyes, now)).flatten().unwrap_or(pipeline::world_read_areas([SIZE; 2], None)[0]);
-            let areas = pipeline::world_read_areas([SIZE; 2], Some(area));
+            let area = core.tracker.tracks.iter().any(|t| t.urgent(now)).then(|| last_area(&core, &eyes, now)).flatten().unwrap_or(pipeline::world_read_areas(&eyes, None)[0]);
+            let areas = pipeline::world_read_areas(&eyes, Some(area));
             if speed <= 70.0 {
                 let (wanted, _) = pipeline::source_checks(&core.tracker.tracks, &shown, &eyes, areas, now);
                 let (urgent, others): (Vec<u64>, Vec<u64>) = wanted.into_iter().partition(|id| core.tracker.get(*id).is_some_and(|t| t.urgent(now)));
@@ -1788,7 +1791,7 @@ fn replay_rest_sources(turns: &[&str]) {
                 let photo = pictures[0].view();
                 let pair = Pair { views:eyes,pictures:[photo;2],from:[[origin[0],origin[1]],[origin[0]-790,origin[1]]] };
                 let look = Look { pair,area:[origin[0],origin[1],photo.width,photo.height],shown:&[],zoom:None };
-                let row = orbiters_translate::track::Sighting { text: "twitter.com/SumeruVRC".into(), confidence:1., placed:source,
+                let row = orbiters_translate::track::Sighting { text: "twitter.com/SumeruVRC".into(), letters: vec![], confidence:1., placed:source,
                     colours:pipeline::colours(&look.pair,&boxed), ink_bounded:true, leading_room:0., letter_body:None, clear:None,
                     context:pipeline::context(&look,&source).unwrap_or_default(),in_eye:source.centre() };
                 for now in [0.,1.5,3.] {

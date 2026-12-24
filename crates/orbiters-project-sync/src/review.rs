@@ -887,3 +887,6 @@ mod second;
 
 #[path = "third.rs"]
 mod third;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod windows;

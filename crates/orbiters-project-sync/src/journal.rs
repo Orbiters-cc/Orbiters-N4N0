@@ -480,9 +480,8 @@ impl Job {
         }
         #[cfg(windows)]
         if self.old.is_none() {
-            use std::os::windows::ffi::OsStrExt;
             use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_NORMAL};
-            let name: Vec<_> = self.dest.as_os_str().encode_wide().chain([0]).collect();
+            let name = wide(&self.dest);
             // SAFETY: the published directory still has its staging identity.
             if !owned::is_same(&self.dest, self.staged) || unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_NORMAL) } == 0 {
                 return Err(Reason::Disk);
@@ -731,13 +730,24 @@ fn retry<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     op()
 }
 
+/// A path for Windows' own calls: with its end, and past 260 characters in the spelling that has no such limit.
+#[cfg(windows)]
+pub fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut text: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if text.len() >= 240 && text.get(1) == Some(&(b':' as u16)) {
+        text.iter_mut().filter(|c| **c == b'/' as u16).for_each(|c| *c = b'\\' as u16);
+        text.splice(0..0, r"\\?\".encode_utf16());
+    }
+    text.push(0);
+    text
+}
+
 /// A durable rename of the sealed record must precede every project move.
 /// Require write-through on both volumes, including the final project move.
 #[cfg(windows)]
 pub fn move_windows(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::*;
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
     let (a, b) = (wide(from), wide(to));
     let flags = MOVEFILE_WRITE_THROUGH | if replace { MOVEFILE_REPLACE_EXISTING } else { 0 };
     retry(|| {
@@ -753,9 +763,8 @@ pub fn move_windows(from: &Path, to: &Path, replace: bool) -> std::io::Result<()
 fn reveal(_path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_NORMAL};
-        let name: Vec<_> = _path.as_os_str().encode_wide().chain([0]).collect();
+        let name = wide(_path);
         // SAFETY: name is a live NUL terminated buffer.
         if unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_NORMAL) } == 0 {
             return Err(Reason::Disk);
@@ -777,9 +786,8 @@ pub fn private_dir(parent: &Path) -> Result<PathBuf> {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
-        let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+        let name = wide(&path);
         // SAFETY: NUL terminated, held until SetFileAttributesW returns.
         if unsafe { SetFileAttributesW(name.as_ptr(), FILE_ATTRIBUTE_HIDDEN) } == 0 {
             return Err(Reason::Disk);

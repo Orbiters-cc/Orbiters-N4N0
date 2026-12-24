@@ -141,6 +141,34 @@ pub struct Ends {
     pub muted: Arc<AtomicBool>,
 }
 
+/// Neither side sending for this long: the time there and back measured meanwhile is WebRTC's own wait (`rate`).
+const STILL: Duration = Duration::from_millis(100);
+
+/// The longest time without a packet, sent or heard.
+struct Flow(Mutex<(Instant, Duration)>);
+
+impl Flow {
+    fn new(now: Instant) -> Self {
+        Self(Mutex::new((now, Duration::ZERO)))
+    }
+
+    fn touch(&self) {
+        self.at(Instant::now());
+    }
+
+    fn at(&self, now: Instant) {
+        let mut flow = self.0.lock().unwrap();
+        flow.1 = flow.1.max(now.saturating_duration_since(flow.0));
+        flow.0 = now;
+    }
+
+    /// It, since the last time this was asked.
+    fn stood_still(&self) -> Duration {
+        let flow = &mut *self.0.lock().unwrap();
+        std::mem::take(&mut flow.1).max(flow.0.elapsed())
+    }
+}
+
 /// One connection of a call.
 pub struct Call {
     pub id: u64,
@@ -158,6 +186,7 @@ pub struct Call {
     tunnels: Vec<Tunnel>,
     /// When the other side was last heard (an RTP packet), in ms after `started`.
     heard_at: Arc<AtomicU64>,
+    flow: Arc<Flow>,
     pc: Arc<dyn PeerConnection>,
     track: Arc<TrackLocalStaticRTP>,
     sender: Arc<dyn RtpSender>,
@@ -187,6 +216,7 @@ struct Handler {
     found: Arc<Found>,
     answered: Answered,
     heard_at: Arc<AtomicU64>,
+    flow: Arc<Flow>,
     connected: Arc<AtomicBool>,
     ended: Arc<AtomicBool>,
 }
@@ -250,7 +280,7 @@ impl PeerConnectionEventHandler for Handler {
         if track.kind().await != RtpCodecKind::Audio {
             return;
         }
-        let (speaker, levels, heard_at, started) = (self.speaker.clone(), self.levels.clone(), self.heard_at.clone(), self.started);
+        let (speaker, levels, heard_at, flow, started) = (self.speaker.clone(), self.levels.clone(), self.heard_at.clone(), self.flow.clone(), self.started);
         tokio::spawn(async move {
             let mut listener = match Listener::new() {
                 Ok(d) => d,
@@ -269,6 +299,7 @@ impl PeerConnectionEventHandler for Handler {
                 match event {
                     Some(Some(TrackRemoteEvent::OnRtpPacket(packet))) => {
                         heard_at.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        flow.touch();
                         over = listener.packet(packet.header.sequence_number, packet.header.timestamp, &packet.payload, &mut sound);
                         due = tokio::time::Instant::now() + FRAME_TIME;
                     }
@@ -361,6 +392,7 @@ impl Call {
         let started = Instant::now();
         let found = Arc::new(Found::default());
         let heard_at = Arc::new(AtomicU64::new(0));
+        let flow = Arc::new(Flow::new(started));
         let handler = Handler {
             tag,
             events,
@@ -371,6 +403,7 @@ impl Call {
             found: found.clone(),
             answered,
             heard_at: heard_at.clone(),
+            flow: flow.clone(),
             connected: Arc::new(AtomicBool::new(false)),
             ended: Arc::new(AtomicBool::new(false)),
         };
@@ -435,6 +468,7 @@ impl Call {
             found,
             tunnels,
             heard_at,
+            flow,
             pc,
             track,
             sender,
@@ -566,12 +600,12 @@ impl Call {
         let bitrate = self.bitrate.clone();
         let sent = Arc::new(AtomicU32::new(0));
         self.tasks.push(tokio::spawn({
-            let (pc, reports, bitrate, sent) = (self.pc.clone(), self.reports.clone(), bitrate.clone(), sent.clone());
+            let (pc, reports, bitrate, sent, flow) = (self.pc.clone(), self.reports.clone(), bitrate.clone(), sent.clone(), self.flow.clone());
             async move {
                 let mut rate = Rate::default();
                 loop {
                     tokio::time::sleep(rate::EVERY).await;
-                    let lost = reports.take();
+                    let (lost, paused) = (reports.take(), flow.stood_still() > STILL);
                     if sent.swap(0, Ordering::Relaxed) < rate::ENOUGH {
                         // Silent: one packet lost of two says nothing.
                         continue;
@@ -581,14 +615,15 @@ impl Call {
                     // Measured on the way itself, every two seconds; 0 before the first answer.
                     let there_and_back = pair_in_use(&report).map(|p| p.current_round_trip_time).filter(|&t| t > 0.0);
                     let there_and_back = there_and_back.map(|t| Duration::from_secs_f64(t.min(60.0)));
-                    let now = rate.look(lost, there_and_back);
+                    let now = rate.look(lost, there_and_back, paused);
                     if bitrate.swap(now, Ordering::Relaxed) != now && cfg!(debug_assertions) {
                         eprintln!("call: now at {} kbit/s (lost {:.1} %, there and back {there_and_back:?})", now / 1000, lost * 100.0); // i18n: not shown (the log)
                     }
                 }
             }
         }));
-        let (track, mic, muted, levels) = (self.track.clone(), self.ends.mic.clone(), self.ends.muted.clone(), self.ends.levels.clone());
+        let (track, flow, mic, muted, levels) =
+            (self.track.clone(), self.flow.clone(), self.ends.mic.clone(), self.ends.muted.clone(), self.ends.levels.clone());
         self.tasks.push(tokio::spawn(async move {
             let mut packets = Vec::new();
             let mut sound = Vec::with_capacity(FRAME * 4);
@@ -622,6 +657,9 @@ impl Call {
                     packets.push(rtp::Packet { header: header.clone(), payload: Bytes::copy_from_slice(sent.data) });
                 });
                 sent.fetch_add(packets.len() as u32, Ordering::Relaxed);
+                if !packets.is_empty() {
+                    flow.touch();
+                }
                 for packet in packets.drain(..) {
                     if let Err(e) = track.write_rtp(packet).await {
                         // Once is enough (a closing connection refuses every packet).
@@ -653,6 +691,20 @@ impl Call {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_longest_stillness_is_told_once() {
+        let start = Instant::now() - Duration::from_secs(1);
+        let flow = Flow::new(start);
+        for ms in [20, 40, 540, 560, 1000] {
+            flow.at(start + Duration::from_millis(ms));
+        }
+        assert_eq!(flow.stood_still(), Duration::from_millis(500));
+        flow.touch();
+        assert!(flow.stood_still() < STILL);
+        flow.at(start);
+        assert!(flow.stood_still() >= Duration::from_secs(1), "still going on");
+    }
 
     /// N4N-19: a sender that stalled sends no more than a moment of silence when it goes on, and then as much as time passes.
     #[test]

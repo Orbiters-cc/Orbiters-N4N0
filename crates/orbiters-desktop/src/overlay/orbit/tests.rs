@@ -288,18 +288,22 @@ fn a_row_s_picture_is_the_one_there_is_now() {
 
 #[test]
 fn the_end_of_a_flight_is_said_either_way() {
-    assert_eq!(flight_words(None, true, None).0, "3D picture saved");
-    let failed = flight_words(Some("no frames"), false, None);
+    assert_eq!(flight_words(None, true, None, None).0, "3D picture saved");
+    let failed = flight_words(Some("no frames"), false, None, None);
     assert!(failed.0.contains("stopped") && failed.1 == "no frames");
     // How far the person went: said past 5 cm, or when VRChat saw the avatar go; a little sway is not.
     let moved = |m: f32, walked| Some(pose_timer::Moved { most_m: m, walked });
-    assert_eq!(flight_words(None, true, moved(0.02, false)).0, "3D picture saved");
-    assert_eq!(flight_words(None, true, moved(0.123, false)).0, "3D picture saved, but you moved 12 cm");
-    assert!(flight_words(None, true, moved(0.123, false)).1.contains("press 3D of people again"));
-    assert_eq!(flight_words(None, true, moved(0.0, true)).0, "3D picture saved, but you moved");
-    assert!(flight_words(Some("no frames"), false, moved(0.3, true)).0.contains("stopped"), "what stopped it goes first");
+    assert_eq!(flight_words(None, true, None, moved(0.02, false)).0, "3D picture saved");
+    assert_eq!(flight_words(None, true, None, moved(0.123, false)).0, "3D picture saved, but you moved 12 cm");
+    assert!(flight_words(None, true, None, moved(0.123, false)).1.contains("press 3D of people again"));
+    assert_eq!(flight_words(None, true, None, moved(0.0, true)).0, "3D picture saved, but you moved");
+    assert!(flight_words(Some("no frames"), false, None, moved(0.3, true)).0.contains("stopped"), "what stopped it goes first");
     // A warning during a picture that was saved stopped nothing.
-    assert_eq!(flight_words(Some("little depth"), true, None), ("3D picture saved".to_string(), "little depth".to_string()));
+    assert_eq!(flight_words(Some("little depth"), true, None, None), ("3D picture saved".to_string(), "little depth".to_string()));
+    // Nothing in it: not saved, and why.
+    let why = crate::state::NoStrip::MaskOff;
+    assert_eq!(flight_words(None, false, Some(why), moved(0.3, true)), ("The 3D picture stopped".to_string(), why.message().to_string()));
+    assert_eq!(flight_words(None, false, None, None).0, "The 3D picture stopped", "ended before its first frame");
 }
 
 #[test]

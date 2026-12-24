@@ -176,6 +176,8 @@ pub trait Backend: Send + Sync {
     fn clean_up(&self, trim: Vec<PathBuf>, delete: Vec<PathBuf>);
     /// Trains splats from a session in the reconstruction worker, after the ones waiting before it.
     fn reconstruct(&self, dir: PathBuf);
+    /// Makes a session's 3D now, or once the person leaves VR (only the panels ask it: the stand-ins of tests need not answer).
+    fn reconstruct_when(&self, _dir: PathBuf, _when: crate::state::MakeWhen) {}
     fn stop_reconstruction(&self);
     /// Takes a waiting session off the reconstruction list.
     fn unqueue_reconstruction(&self, dir: PathBuf);
@@ -484,6 +486,10 @@ impl Backend for Remote {
 
     fn reconstruct(&self, dir: PathBuf) {
         self.0.send(&ToService::Reconstruct { dir });
+    }
+
+    fn reconstruct_when(&self, dir: PathBuf, when: crate::state::MakeWhen) {
+        self.0.send(&ToService::ReconstructWhen { dir, when });
     }
 
     fn stop_reconstruction(&self) {
@@ -871,6 +877,10 @@ impl Backend for Local {
 
     fn reconstruct(&self, dir: PathBuf) {
         self.report(self.ctl.reconstruct(dir));
+    }
+
+    fn reconstruct_when(&self, dir: PathBuf, when: crate::state::MakeWhen) {
+        self.report(self.ctl.reconstruct_when(dir, when));
     }
 
     fn stop_reconstruction(&self) {

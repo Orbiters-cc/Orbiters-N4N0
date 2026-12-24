@@ -1018,6 +1018,60 @@ fn the_main_menu_on_avatars_takes_the_parts_away_and_the_press_that_closes_it_op
     assert_eq!(run_span(&mut b, t0, &[(0, 97_000, 97_120)], 96_000, 97_400), Open::QuickMenu(0));
 }
 
+/// Batch 1235, the ghost: a press on a tile of VRChat's Quick Menu that opens its Main Menu takes ours away on the next turn, before its log says a word; its
+/// log then confirms it, and the short press that closes the Main Menu opens nothing.
+#[test]
+fn a_press_on_a_tile_that_opens_the_main_menu_takes_the_parts_away_at_once() {
+    let t0 = Instant::now();
+    let mut b = fresh(t0);
+    assert_eq!(run(&mut b, t0, &[(0, 100, 230)], 1000), Open::QuickMenu(0));
+    b.vrchat_got_a_click(at(t0, 1000));
+    b.main_menu_pressed();
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true));
+    b.log_silent(true, at(t0, 1600));
+    assert!(b.main_menu(), "its log has had no time to say so");
+    assert!(b.held_still_said(true, at(t0, 1900), false));
+    b.log_silent(true, at(t0, 9000));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true), "said by its log: no silence takes it back");
+    assert_eq!(run_span(&mut b, t0, &[(0, 10_000, 10_120)], 9500, 10_400), Open::Closed, "it closed the Main Menu");
+    assert_eq!(run_span(&mut b, t0, &[(0, 12_000, 12_120)], 11_000, 12_400), Open::QuickMenu(0));
+}
+
+/// It pressed something else after all: VRChat's log, which tells of its Main Menu, says nothing, and the Quick Menu the person opened has its parts again.
+/// Where the log cannot tell, they stay away; with nothing up, a press opens nothing.
+#[test]
+fn a_press_taken_for_the_main_menu_is_taken_back_when_the_log_says_nothing() {
+    let t0 = Instant::now();
+    let mut b = fresh(t0);
+    run(&mut b, t0, &[(1, 100, 230)], 1000);
+    b.main_menu_pressed();
+    b.log_silent(false, at(t0, 8000));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, true), "its log cannot tell: away is better than unasked");
+    b.log_silent(true, at(t0, 8000));
+    assert_eq!((b.open(), b.main_menu()), (Open::QuickMenu(1), false));
+    // The menu button pressed meanwhile closed that Quick Menu: nothing comes back.
+    let mut b = fresh(t0);
+    run(&mut b, t0, &[(1, 100, 230)], 1000);
+    b.main_menu_pressed();
+    assert_eq!(run_span(&mut b, t0, &[(1, 1500, 1600)], 1100, 1800), Open::Closed);
+    b.log_silent(true, at(t0, 8000));
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, false));
+    let mut b = fresh(t0);
+    b.main_menu_pressed();
+    assert_eq!((b.open(), b.main_menu()), (Open::Closed, false), "no Quick Menu, no tile of it");
+}
+
+/// VRChat's log read five times a second: its line's whole second, narrowed by the read before it that did not have it.
+#[test]
+fn a_line_of_the_log_is_no_older_than_the_read_before_it() {
+    let now = Instant::now() + Duration::from_secs(10);
+    assert_eq!(log_line_end(None, None, now), log_second_end(None, now));
+    let after = now - Duration::from_millis(200);
+    let end = log_line_end(None, Some(after), now);
+    assert!(end >= log_second_end(None, now).min(now + Duration::from_secs(1)) && end <= now + Duration::from_secs(1));
+    assert!(end - Duration::from_secs(1) >= after - LOG_KEPT_BACK, "the second it is taken in begins no sooner than that read");
+}
+
 /// VRChat holds the player still for more than its Main Menu (batch 1235: its camera flying, for a quarter of an hour in the owner's logs, and what a
 /// world does): with nothing seen that opens the Main Menu, the Quick Menu's parts stay.
 #[test]
@@ -2011,6 +2065,25 @@ fn the_camera_tools_show_at_once_and_the_panel_is_still_measured() {
     assert!(!done.looking(), "the picture is read a few seconds at most");
 }
 
+/// Batch 1235, row 31: on an avatar without N4N0's marks the tools opened spread over VRChat's panel and stayed so for 19 s, at a kept fit that
+/// was 107 mm off. They wait for the eyes' picture to say where the panel is, half a second at most, and the slow outline reader looks only when
+/// that said nothing.
+#[test]
+fn without_marks_the_tools_wait_for_the_picture_to_show_the_panel() {
+    let now = Instant::now();
+    let ms = Duration::from_millis;
+    let opened = Measuring { opened: Some(now), kept: true, awaiting_spot: true, ..Default::default() };
+    assert!(!opened.shown_at(now, false, false) && !opened.shown_at(now + ms(400), false, false), "not at a fit nothing checked");
+    assert!(!opened.looking());
+    assert!(opened.shown_at(now + super::super::panel_spot::WAIT, false, false), "no panel seen: shown at the best estimate");
+    assert!(opened.shown_at(now + ms(50), true, false), "a hand took it: shown where it goes");
+    let mut seen = opened.clone();
+    seen.outline_placed();
+    assert!(seen.shown_at(now + ms(90), false, false) && !seen.looking());
+    let none = Measuring { awaiting_spot: false, ..opened };
+    assert!(none.shown_at(now + ms(90), false, false) && none.looking(), "the eyes cannot be read: as before");
+}
+
 /// Enzo (F17): the page a code opened lies over the camera's top edge and never in front of the camera: in its plane over a camera held upright, stood up over
 /// one lying flat, and over one tilted back.
 #[test]
@@ -2169,6 +2242,32 @@ fn a_laser_from_below_reads_each_part_where_it_is_drawn() {
         let on_flat = flat_hit(&forward, flat, from, aim).unwrap();
         assert!((on_flat.uv[1] - 0.5).abs() * forward.height > 0.0133, "{degrees}: the one plane is off by more than a chip: {:?}", on_flat.uv);
     }
+}
+
+/// Batch 1235, the sandbox: a hand no higher than the camera points VRChat's laser flat over it. A button rises 8 mm to meet the laser: read where it
+/// had risen to, a small one lost the laser again at once, and a large one before it, once lit, kept a laser that had gone on to the small one. Read
+/// where it lies unraised, a button is hit where it was aimed at, whichever way the laser came.
+#[test]
+fn a_button_that_rises_keeps_the_laser_and_covers_no_other() {
+    let at = |p: V3| space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], p);
+    let raised = |q: &Quad| Quad { transform: space::offset(&q.transform, [0.0, 0.0, LIFT_M]), ..*q };
+    let small = Quad { transform: at([0.0, 1.3, -0.4]), width: 0.022, height: 0.022 };
+    let large = Quad { transform: at([0.0, 1.27, -0.4]), width: 0.030, height: 0.030 };
+    for degrees in [60.0_f32, 70.0, 80.0, 84.0] {
+        let (s, c) = degrees.to_radians().sin_cos();
+        let aim = [0.0, s, -c];
+        let from = space::sub(space::position(&small.transform), space::scale(aim, 0.3));
+        assert!(small.hit(from, aim, 0.0).is_some() && large.hit(from, aim, 0.0).is_none(), "{degrees}: at rest");
+        assert!(raised(&small).hit(from, aim, 0.0).is_none(), "{degrees}: where it rose to, the laser misses it");
+        let read = unraised(raised(&small), &small).hit(from, aim, 0.0).expect("taken");
+        assert!((read.uv[0] - 0.5).abs() < 1e-3 && (read.uv[1] - 0.5).abs() < 1e-3, "{degrees}: {:?}", read.uv);
+        assert!(unraised(raised(&large), &large).hit(from, aim, 0.0).is_none(), "{degrees}: the large one is still lit from before");
+    }
+    // Followed with a lag, only what it rose by is taken back: what else it is off by stays, and one behind its place is not brought forward.
+    let lags = Quad { transform: space::offset(&small.transform, [0.01, 0.0, 0.003]), ..small };
+    assert_eq!(space::position(&unraised(lags, &small).transform), [0.01, 1.3, -0.4]);
+    let behind = Quad { transform: space::offset(&small.transform, [0.0, 0.0, -0.004]), ..small };
+    assert_eq!(unraised(behind, &small), behind);
 }
 
 /// Batch 1207: a frame whose pose read is inactive keeps the hand's last good laser for LASER_HOLD, with its age, so a press made then is
@@ -2608,6 +2707,48 @@ fn the_camera_s_tools_show_beside_the_quick_menu_without_covering_it() {
     let over = laid(&camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.05, -0.46]));
     assert!(over.len() < cluster, "{over:?}");
     // The opening keeps the Quick Menu (the companion's state) - see the_camera_opening_closes_the_wheel_and_keeps_the_quick_menu.
+}
+
+/// Batch 1235, "Grab to drag": every tool over the camera goes with the drag as one, what lies on VRChat's picture stays on the picture; and a
+/// drag made while the panel's place was only guessed takes the picture's frame along, since that is where the person saw it.
+#[test]
+fn dragged_tools_go_as_one_and_the_picture_s_frame_stays_on_the_picture() {
+    use crate::overlay::orbit::camera_reckon::{then, undone};
+    use orbiters_core::settings::CameraToolsOn;
+    let head = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.6, 0.0]);
+    let camera = camera_at([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.2, -0.6]);
+    let from = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.1, 1.2, -0.4]);
+    let (s, c) = 0.2f32.sin_cos();
+    let to = space::from_axes([c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0], [0.16, 1.27, -0.38]);
+    for known in [true, false] {
+        let mut drag = crate::overlay::orbit::tools_drag::ToolsDrag::default();
+        if known {
+            drag.confirmed();
+        }
+        drag.begin(CameraToolsOn::Camera, 1, false, &from, &camera.frame);
+        drag.follow(CameraToolsOn::Camera, &camera.frame, [None, Some(to)]);
+        drag.end();
+        let on = |frame: Matrix34| Some(Plane { frame, unit: camera.unit });
+        let (picture, tools) = (on(drag.picture(&camera.frame)), on(drag.placed(CameraToolsOn::Camera, &camera.frame)));
+        let by_hand = then(&to, &undone(&from));
+        for placed in camera_places(false, CameraToolsOn::Camera) {
+            if placed.zone == Zone::CameraCaption {
+                continue; // It turns to face who reads it.
+            }
+            let lies = |plane: Plane| camera_part_quad(&placed, &plane, None, &head, None).transform;
+            let is = lies(camera_plane_for(placed.zone, on(camera.frame), picture, tools).unwrap());
+            let still = lies(camera);
+            let stays = matches!(placed.zone, Zone::CameraLineUp | Zone::CameraPattern) || (known && on_the_picture(placed.zone));
+            // The page stands up from the camera's edge by its own tilt: only its foot is carried.
+            if matches!(placed.zone, Zone::CameraWeb | Zone::CameraWebBar | Zone::CameraChooser | Zone::CameraFramingPicker | Zone::CameraLinkList) {
+                continue;
+            }
+            let want = if stays { still } else { then(&by_hand, &still) };
+            let off = space::length(space::sub(space::position(&is), space::position(&want)));
+            assert!(off < 1e-3, "{:?} (known {known}): {:.1} mm from where the hand took it", placed.zone, off * 1000.0);
+        }
+        assert_eq!(drag.aside(CameraToolsOn::Camera), known);
+    }
 }
 
 /// Batch 1206: SteamVR has 128 overlay slots for everyone (slots.rs). The Quick Menu's parts, a page and the camera's all up together stay

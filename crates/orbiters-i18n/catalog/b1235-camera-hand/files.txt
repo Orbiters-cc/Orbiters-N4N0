@@ -1,0 +1,6 @@
+# Batch 2026-12-23: "Grab to drag", the camera tools moved by hand (its button lives in overlay/orbit/panels/camera_cluster.rs, covered by b1206-camera-layout).
+crates/orbiters-desktop/src/overlay/orbit/tools_drag.rs
+# "Make its 3D now" / "When I leave VR" (row 23): overlay/orbit/panels/{share_sheet,caption,gallery_draw}.rs, overlay/orbit/recents.rs, controller/reconstruct_ctl.rs and pages/sessions.rs are covered by their own.
+crates/orbiters-desktop/src/controller/make_when.rs
+# The hand player's own search (row 18).
+crates/orbiters-desktop/src/overlay/orbit/vr/hand_search.rs

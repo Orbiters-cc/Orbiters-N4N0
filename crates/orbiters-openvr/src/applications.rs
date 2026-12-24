@@ -214,11 +214,34 @@ impl Client {
 
     /// Whether the application `key` runs, as SteamVR knows it.
     pub fn application_runs(&self, key: &str) -> bool {
+        self.application_process(key).is_some()
+    }
+
+    /// The process the application `key` runs in, as SteamVR knows it.
+    pub fn application_process(&self, key: &str) -> Option<u32> {
         type F = unsafe extern "system" fn(*const c_char) -> u32;
-        let Ok(table) = self.applications() else { return false };
+        let table = self.applications().ok()?;
         let key = c_text(key);
         // SAFETY: IVRApplications_007 entry 12 is GetApplicationProcessId.
-        unsafe { entry::<F>(table, 12)(key.as_ptr()) != 0 }
+        Some(unsafe { entry::<F>(table, 12)(key.as_ptr()) }).filter(|pid| *pid != 0)
+    }
+
+    /// The keys of the applications SteamVR knows.
+    pub fn application_keys(&self) -> Vec<String> {
+        type Count = unsafe extern "system" fn() -> u32;
+        type Key = unsafe extern "system" fn(u32, *mut c_char, u32) -> i32;
+        let Ok(table) = self.applications() else { return Vec::new() };
+        // SAFETY: IVRApplications_007 entry 3 is GetApplicationCount.
+        let count = unsafe { entry::<Count>(table, 3)() }.min(4096);
+        (0..count)
+            .filter_map(|i| {
+                let mut text = [0u8; 512];
+                // SAFETY: entry 4 is GetApplicationKeyByIndex; the buffer's size is what is passed.
+                let error = unsafe { entry::<Key>(table, 4)(i, text.as_mut_ptr().cast(), text.len() as u32) };
+                let key = std::ffi::CStr::from_bytes_until_nul(&text).ok()?.to_string_lossy().into_owned();
+                (error == 0 && !key.is_empty()).then_some(key)
+            })
+            .collect()
     }
 
     /// Whether SteamVR starts the application `key` with itself (it knows it and starts it).

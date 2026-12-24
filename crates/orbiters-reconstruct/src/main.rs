@@ -5,7 +5,7 @@
 //!     [--regularise-unseen] [--adam-restart] [--filter-3d S] [--cleanup]
 //!     [--sources opacity|gradient|error|confidence] [--sources-by-opacity] [--split footprint|long-axis|long-axis-on-depth]
 //!     [--noise λ | --no-noise] [--no-noise-gate] [--noise-visible] [--noise-dead-max share] [--depth-births share]
-//!     [--nested-forward | --flat-forward] [--gpu-profile] [--resume] [--pause-at step,…] [--pause-in loading|seeding|finish|saving]
+//!     [--nested-forward | --flat-forward] [--gpu-profile] [--seed N] [--resume] [--pause-at step,…] [--pause-in loading|seeding|finish|saving]
 //! ```
 //!
 //! Prints one [`Event`] per line on stdout for the app and writes the session's `reconstruction/` folder: the splats
@@ -87,6 +87,11 @@ fn args() -> anyhow::Result<Args> {
                     _ => bail!("--wearer takes auto, keep or remove"),
                 }
             }
+            // Lab: training's random numbers (the order of the views, relocation, and seeds along rays where depth gave too
+            // few) from N instead of the usual 1. Which depth seeds are kept has a fixed seed of its own (crate::init) and
+            // stays. A GPU's sums differ between two runs of one seed too: compare averages over seeds, not pairs. A
+            // checkpoint of another seed does not fit (`settings_key`): the run starts over rather than mix the two.
+            "--seed" => settings.seed = number("--seed")?,
             "--iterations" => settings.iterations = number("--iterations")? as u32,
             "--budget" => budget = Some(number("--budget")? as usize),
             "--robust" => settings.robust = it.next().context("--robust needs a value")?.parse().context("--robust takes a number (0–1)")?,
@@ -191,6 +196,7 @@ fn leave_early(session: &Path) -> ! {
 /// on the graphics card and back. Whether the wearer leaves is, as the session says it now (`wearer.json` may have changed since
 /// the pause): a run trained with them in the picture cannot go on as one without them, nor the other way round.
 fn settings_key(args: &Args) -> String {
+    // (The seed is in it, with every other setting.)
     let wearer_leaves = args.wearer.goes(&args.session);
     format!("{:?} width {} budget {:?} boxes {:?} wearer leaves {wearer_leaves}", args.settings, args.width, args.budget, args.portrait_boxes)
 }
@@ -254,6 +260,9 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         checkpoint::discard(dir);
         None
     };
+    if args.resume && header.is_none() && args.settings.seed != train::Settings::default().seed {
+        eprintln!("no checkpoint of seed {} with these settings: starting over", args.settings.seed);
+    }
     if header.is_none() {
         // A run from the start has no first picture yet: one an earlier run left is not of this one.
         checkpoint::discard_first(dir);
@@ -952,6 +961,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--seed`: a run without it is the one it always was, and a checkpoint made with another seed is not gone on from.
+    #[test]
+    fn the_usual_seed_is_one_and_another_makes_another_checkpoint() {
+        let usual = train::Settings::default();
+        assert_eq!(usual.seed, 1);
+        let key = |settings: &train::Settings| format!("{settings:?}");
+        assert_ne!(key(&usual), key(&train::Settings { seed: 2, ..usual.clone() }), "the key of a checkpoint holds the seed");
+    }
 
     /// RECONSTRUCT-10: a paced run's report says how it was paced and what waiting cost; an unpaced one says nothing, and
     /// a report without the field (older runs) still reads.

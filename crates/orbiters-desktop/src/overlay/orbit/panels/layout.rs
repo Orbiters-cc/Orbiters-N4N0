@@ -34,7 +34,7 @@ pub fn needed(zone: Zone, facts: &Facts) -> bool {
     let camera = &facts.camera;
     match zone {
         // The headset's (batch 1206); Record is the desktop's column's alone, behind the timer's "…" in a headset.
-        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => !facts.desktop,
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand | Zone::CameraDrag => !facts.desktop,
         Zone::CameraClose => !facts.desktop || (cfg!(target_os = "macos") && facts.mac),
         Zone::CameraRecord => facts.desktop,
         Zone::WheelStop | Zone::QmStop => stop_shown(facts),
@@ -207,6 +207,7 @@ pub enum Look {
     HeadBack,
     /// VR settings: a button, or a switch ([`space_sheet`]).
     SpaceButton { icon: &'static str, label: &'static str, main: bool },
+    SpaceChoice { label: &'static str, on: bool },
     SpaceSwitch(bool),
     /// A smoothing slider.
     SmoothingBar(Smoothed),
@@ -455,6 +456,7 @@ pub enum Look {
     ShareDismiss,
     /// The picture just taken, in 3D on the sheet.
     ShareSee,
+    ShareMake(Make),
     ShareQuestion,
     /// "Share 3D capture" ([`share_here`]): the tile, its question, its two answers.
     ShareHere,
@@ -575,7 +577,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
         Zone::CameraScan => vec![Item { action: Action::Idle, rect: whole, look: Look::Scan }],
         Zone::CameraTimer => vec![Item { action: Action::PictureTimer, rect: whole, look: Look::CameraTimer }],
         // A headset's alone (batch 1206, `camera_cluster::items`).
-        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand => Vec::new(),
+        Zone::CameraLength | Zone::CameraLeftHand | Zone::CameraReposition | Zone::CameraRightHand | Zone::CameraDrag => Vec::new(),
         Zone::CameraCount => vec![Item { action: Action::Idle, rect: whole, look: Look::CameraCount }],
         // All of it is what a laser drags (`vr.rs`): the press is not a button's.
         Zone::CameraLineUp => vec![Item { action: Action::Idle, rect: whole, look: Look::LineUp }],
@@ -1510,8 +1512,11 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             out
         }
         Sheet::Settings => settings_items(facts),
-        Sheet::Tracking if facts.space.strengths => tracking_items(facts),
-        Sheet::Tracking => space_sheet::items(facts),
+        Sheet::Tracking => match facts.space.page {
+            SpacePage::Cards => space_sheet::items(facts),
+            SpacePage::Strengths => tracking_items(facts),
+            SpacePage::Buttons => space_buttons::items(facts),
+        },
         Sheet::Mics => mic_items(facts),
         Sheet::Booster => booster_items(facts),
         Sheet::Translate => translate_items(facts),

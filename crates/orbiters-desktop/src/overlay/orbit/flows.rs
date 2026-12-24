@@ -3261,7 +3261,7 @@ fn review_slider_releases_round_trip_through_service_with_delayed_state() {
     };
     let snap = turn(&mut panels);
     panels.open_sheet(Sheet::Tracking, "", &snap);
-    panels.space_strengths = true;
+    panels.space_page = super::panels::SpacePage::Strengths;
     turn(&mut panels);
     let unchanged_tracker = backend.view().settings.tracking.ms[2];
     wire.hold(true);

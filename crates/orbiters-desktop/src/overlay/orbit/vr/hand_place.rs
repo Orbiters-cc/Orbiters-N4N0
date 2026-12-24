@@ -7,11 +7,12 @@
 //! count: a place on the hand goes with the avatar. A screen resting in the room is never kept (it depends on the world and
 //! where the avatar arrived in it).
 //!
-//! A kept place that the eye finds wrong moves to the seen place without a jump ([`Settle`]): a glide when it is near, a
-//! fade out and in when it is far. Then the seen place is kept in its stead.
+//! A place that the eye finds wrong, kept or not, moves to the seen place without a jump ([`Settle`]). Then the seen place is
+//! kept in its stead.
 
 use super::hand_screen::Rest;
 use crate::hand_player::screen_watch::apart;
+use crate::overlay::floating::space;
 use orbiters_openvr::Matrix34;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -23,12 +24,10 @@ pub(super) const EYE_TOLERANCE: f32 = 0.02;
 const KEPT_MAX: usize = 64;
 /// Kept places are written at most this often (and when the screen closes or its place is searched again).
 const WRITE_EVERY: Duration = Duration::from_secs(5);
-/// A seen place this near the kept one is reached by a glide; farther, by a fade.
-pub(super) const GLIDE_MAX_M: f32 = 0.06;
-const GLIDE_MAX_DEG: f32 = 15.0;
+/// A corrected place is reached in about this long, starting and ending softly; one so small that it should not be noticed, in twice that.
 pub(super) const GLIDE: Duration = Duration::from_millis(250);
-pub(super) const FADE_OUT: Duration = Duration::from_millis(120);
-pub(super) const FADE_IN: Duration = Duration::from_millis(120);
+const TINY_M: f32 = 0.006;
+const TINY_DEG: f32 = 1.0;
 /// A sighting this near the shown place confirms it (the anchor's own dead band is 5 mm / 0.8 degrees).
 const AGREES_M: f32 = 0.005;
 const AGREES_DEG: f32 = 1.0;
@@ -153,30 +152,57 @@ fn write(path: &std::path::Path, bytes: &[u8]) {
     }
 }
 
-/// How a kept place that the eye finds elsewhere moves there: what is drawn, and how opaque.
+/// How a corrected place is reached (batch 1235, row 16): the picture moves there softly in about a quarter of a second, never by a jump or by going away
+/// and coming back. What is missing is kept in the screen's own space, so that the hand, or a step, still moves it at once.
 #[derive(Default)]
 pub(super) struct Settle {
-    /// A kept place was shown since the place was last forgotten: every move of the anchor's place is glided or faded.
-    active: bool,
     /// A kept place shows and no sighting has confirmed it yet.
     provisional: bool,
-    /// The place the anchor gave at the last turn.
-    last: Option<Rest>,
-    /// What was drawn at the last turn.
-    drawn: Option<Rest>,
-    glide: Option<(Rest, Instant)>,
-    fade: Option<(Rest, Instant)>,
+    /// From the place to what is drawn: meters, and a turn (an axis as long as its angle); and how fast each goes.
+    off: [[f32; 3]; 2],
+    speed: [[f32; 3]; 2],
+    tiny: bool,
+    at: Option<Instant>,
 }
 
-fn smooth(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    t * t * (3. - 2. * t)
+fn size(v: [f32; 3]) -> f32 {
+    v.iter().map(|x| x * x).sum::<f32>().sqrt()
+}
+
+/// The turn of `m`, as an axis as long as its angle.
+fn turn_of(m: &Matrix34) -> [f32; 3] {
+    let r = &m.m;
+    let axis = [r[2][1] - r[1][2], r[0][2] - r[2][0], r[1][0] - r[0][1]];
+    let sin = size(axis) / 2.0;
+    let cos = (r[0][0] + r[1][1] + r[2][2] - 1.0) / 2.0;
+    if sin < 1e-6 {
+        // None, or half a turn round: that is no correction but another screen, taken as it is.
+        return [0.0; 3];
+    }
+    axis.map(|x| x / (2.0 * sin) * sin.atan2(cos))
+}
+
+fn placed(at: [f32; 3], turn: [f32; 3]) -> Matrix34 {
+    let angle = size(turn);
+    let mut m = Matrix34::IDENTITY;
+    if angle > 1e-6 {
+        let [x, y, z] = turn.map(|v| v / angle);
+        let (s, c) = angle.sin_cos();
+        let k = 1.0 - c;
+        m.m[0] = [c + x * x * k, x * y * k - z * s, x * z * k + y * s, 0.0];
+        m.m[1] = [y * x * k + z * s, c + y * y * k, y * z * k - x * s, 0.0];
+        m.m[2] = [z * x * k - y * s, z * y * k + x * s, c + z * z * k, 0.0];
+    }
+    for i in 0..3 {
+        m.m[i][3] = at[i];
+    }
+    m
 }
 
 impl Settle {
     /// A kept place shows from now.
-    pub(super) fn seeded(&mut self, rest: Rest) {
-        *self = Self { active: true, provisional: true, last: Some(rest), drawn: Some(rest), glide: None, fade: None };
+    pub(super) fn seeded(&mut self) {
+        *self = Self { provisional: true, ..Self::default() };
     }
 
     /// A kept place shows, not yet confirmed by the eye.
@@ -184,66 +210,54 @@ impl Settle {
         self.provisional
     }
 
-    /// The place to draw at `now` and its opacity, from the anchor's place `rest`. A move of the anchor's place while a kept
-    /// place shows is a correction: glided or faded, never a jump. `agrees`: a sighting at this turn agreed with `rest`.
-    pub(super) fn draw(&mut self, now: Instant, rest: Option<Rest>, agrees: bool) -> (Option<Rest>, f32) {
-        if !self.active {
-            self.last = rest;
-            self.drawn = rest;
-            return (rest, 1.);
+    /// The place was corrected from `before` to `after`: what is drawn stays where it is for now, and goes there from there.
+    pub(super) fn corrected(&mut self, before: &Rest, after: &Rest) {
+        if !before.same_kind(after) {
+            return;
         }
+        let drawn = space::compose(before.local(), &placed(self.off[0], self.off[1]));
+        let off = space::compose(&space::inverse(after.local()), &drawn);
+        self.off = [space::position(&off), turn_of(&off)];
+        self.tiny = size(self.off[0]) < TINY_M && size(self.off[1]).to_degrees() < TINY_DEG;
+    }
+
+    /// Whether it is still on its way.
+    pub(super) fn moving(&self) -> bool {
+        self.off != [[0.0; 3]; 2]
+    }
+
+    /// The place to draw at `now`, the anchor's place being `rest`. `agrees`: a sighting at this turn agreed with it.
+    pub(super) fn draw(&mut self, now: Instant, rest: Option<Rest>, agrees: bool) -> Option<Rest> {
+        let since = self.at.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.05));
         let Some(to) = rest else {
-            *self = Self::default();
-            return (None, 1.);
+            *self = Self { at: self.at, ..Self::default() };
+            return None;
         };
-        if let Some(from) = self.last.filter(|from| from.same_kind(&to)) {
-            let (m, deg) = apart(from.local(), to.local());
-            if m > 0.0005 || deg > 0.05 {
-                let start = self.drawn.filter(|d| d.same_kind(&to)).unwrap_or(from);
-                let (gap, turn) = apart(start.local(), to.local());
-                if self.fade.is_some() {
-                    // Still fading: it comes in at the newest place.
-                } else if gap <= GLIDE_MAX_M && turn <= GLIDE_MAX_DEG {
-                    self.glide = Some((start, now));
-                } else {
-                    self.glide = None;
-                    self.fade = Some((start, now));
-                }
-            }
-        } else {
-            // Another hand took it: the anchor's own hand-over applies.
-            *self = Self::default();
-            self.last = Some(to);
-            self.drawn = Some(to);
-            return (Some(to), 1.);
-        }
-        self.last = Some(to);
-        if agrees && self.glide.is_none() && self.fade.is_none() {
+        if agrees {
             self.provisional = false;
         }
-        let (drawn, alpha) = if let Some((old, start)) = self.fade {
-            let t = now.saturating_duration_since(start);
-            if t < FADE_OUT {
-                (old, 1. - t.as_secs_f32() / FADE_OUT.as_secs_f32())
-            } else if t < FADE_OUT + FADE_IN {
-                (to, (t - FADE_OUT).as_secs_f32() / FADE_IN.as_secs_f32())
-            } else {
-                self.fade = None;
-                (to, 1.)
+        if !self.moving() {
+            return Some(to);
+        }
+        // Drawn to it as by a spring that does not swing past: 95 % of the way in [`GLIDE`].
+        let quick = 4.74 / GLIDE.as_secs_f32() * if self.tiny { 0.5 } else { 1.0 };
+        let left = (-quick * since).exp();
+        for (off, speed) in self.off.iter_mut().zip(&mut self.speed) {
+            for (x, v) in off.iter_mut().zip(speed) {
+                let pull = *v + quick * *x;
+                (*x, *v) = ((*x + pull * since) * left, (*v - quick * pull * since) * left);
             }
-        } else if let Some((from, start)) = self.glide {
-            let t = now.saturating_duration_since(start).as_secs_f32() / GLIDE.as_secs_f32();
-            if t >= 1. {
-                self.glide = None;
-                (to, 1.)
-            } else {
-                (from.toward(&to, smooth(t)), 1.)
-            }
-        } else {
-            (to, 1.)
-        };
-        self.drawn = Some(drawn);
-        (Some(drawn), alpha)
+        }
+        if size(self.off[0]) < 0.0002 && size(self.off[1]).to_degrees() < 0.02 {
+            self.off = [[0.0; 3]; 2];
+            self.speed = [[0.0; 3]; 2];
+            return Some(to);
+        }
+        let pose = space::compose(to.local(), &placed(self.off[0], self.off[1]));
+        Some(match to {
+            Rest::Room(_) => Rest::Room(pose),
+            Rest::Hand(h, _) => Rest::Hand(h, pose),
+        })
     }
 }
 
@@ -335,39 +349,88 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    fn turned(deg: f32, x: f32) -> Matrix34 {
+        placed([x, 0.1, 0.0], [0.0, deg.to_radians(), 0.0])
+    }
+
+    /// Near or far, by a kept place or not: it goes there in a quarter of a second, softly at both ends, and never past it.
     #[test]
-    fn a_near_correction_glides_a_far_one_fades_and_neither_jumps() {
+    fn a_correction_moves_the_picture_there_and_never_jumps() {
         let t0 = Instant::now();
-        for (gap, fades) in [(0.02, false), (0.15, true)] {
-            let mut s = Settle::default();
-            s.seeded(Rest::Hand(1, pose(0.0)));
-            let mut prev: Option<(Matrix34, f32)> = None;
-            let mut max_step = 0f32;
-            let mut faded = false;
-            for i in 0..60 {
-                let now = t0 + Duration::from_millis(11 * i);
-                let rest = if i < 10 { pose(0.0) } else { pose(gap) };
-                let (drawn, alpha) = s.draw(now, Some(Rest::Hand(1, rest)), i > 40);
-                let drawn = *drawn.unwrap().local();
-                faded |= alpha < 0.05;
-                if let Some((p, a)) = prev {
-                    // A move only counts where it is seen in both pictures.
-                    if a > 0.05 && alpha > 0.05 { max_step = max_step.max(apart(&p, &drawn).0); }
+        for hz in [72.0f32, 90.0, 120.0] {
+            for (gap, deg) in [(0.004, 0.5), (0.02, 2.0), (0.15, 0.0), (0.43, 6.0), (0.0, 19.0)] {
+                let mut s = Settle::default();
+                let (from, to) = (Rest::Hand(1, turned(deg, gap)), Rest::Hand(1, turned(0.0, 0.0)));
+                assert_eq!(s.draw(t0, Some(from), false), Some(from));
+                s.corrected(&from, &to);
+                let mut last = *from.local();
+                let (mut most, mut there) = ([0f32; 2], None);
+                for i in 1..200u64 {
+                    let after = i as f32 / hz;
+                    let drawn = *s.draw(t0 + Duration::from_secs_f32(after), Some(to), false).unwrap().local();
+                    let (step, turn) = apart(&last, &drawn);
+                    most = [most[0].max(step), most[1].max(turn)];
+                    if i == 1 {
+                        assert!(step <= gap * 0.03 + 1e-5, "{gap} m at {hz} Hz: starts by {step} m");
+                    }
+                    let (m, d) = apart(&drawn, to.local());
+                    if there.is_none() && m <= gap * 0.06 + 1e-4 && d <= deg * 0.06 + 0.05 {
+                        there = Some((after * 1000.0) as u64);
+                    }
+                    last = drawn;
                 }
-                prev = Some((drawn, alpha));
+                println!("{gap} m, {deg} deg at {hz} Hz: there after {there:?} ms, at most {:.1} mm and {:.2} deg a picture", most[0] * 1000.0, most[1]);
+                assert!(most[0] <= gap * 0.11 + 1e-5 && most[1] <= deg * 0.11 + 0.05, "a jump of {most:?}");
+                let within = if gap < TINY_M && deg < TINY_DEG { 300..=620 } else { 180..=300 };
+                assert!(there.is_some_and(|t| within.contains(&t)), "{gap} m: {there:?} ms");
+                assert_eq!(last, *to.local(), "it ends exactly there");
+                assert!(!s.moving());
             }
-            assert_eq!(faded, fades, "gap {gap}");
-            assert!(max_step < 0.005, "gap {gap}: a step of {max_step} m in one picture");
-            assert_eq!(prev.unwrap().0, pose(gap), "it ends at the seen place");
-            assert!(!s.provisional(), "confirmed");
         }
     }
 
+    /// Corrected again on the way, and carried by a step meanwhile: no jump either, and the step is taken at once.
     #[test]
-    fn without_a_kept_place_the_anchor_s_place_is_drawn_as_is() {
+    fn a_second_correction_and_a_step_on_the_way() {
+        let t0 = Instant::now();
         let mut s = Settle::default();
+        let mut to = Rest::Room(turned(0.0, 0.0));
+        s.draw(t0, Some(Rest::Room(turned(4.0, 0.2))), false);
+        s.corrected(&Rest::Room(turned(4.0, 0.2)), &to);
+        let mut last = turned(4.0, 0.2);
+        for i in 1..100u64 {
+            let mut step = 0.0;
+            if i == 8 {
+                let next = Rest::Room(turned(-1.0, 0.03));
+                s.corrected(&to, &next);
+                to = next;
+            }
+            if i == 12 {
+                // A step of a metre: the room's place moves by it, not eased.
+                let mut p = *to.local();
+                p.m[2][3] += 1.0;
+                to = Rest::Room(p);
+                step = 1.0;
+            }
+            let drawn = *s.draw(t0 + Duration::from_millis(11 * i), Some(to), false).unwrap().local();
+            let mut expected = last;
+            expected.m[2][3] += step;
+            assert!(apart(&expected, &drawn).0 < 0.025, "turn {i}: {} m", apart(&expected, &drawn).0);
+            last = drawn;
+        }
+        assert_eq!(last, *to.local());
+    }
+
+    #[test]
+    fn a_kept_place_is_confirmed_by_a_sighting_and_another_hand_s_is_taken_as_it_is() {
         let now = Instant::now();
-        assert_eq!(s.draw(now, Some(Rest::Hand(0, pose(0.0))), false), (Some(Rest::Hand(0, pose(0.0))), 1.));
-        assert_eq!(s.draw(now, Some(Rest::Hand(0, pose(0.1))), false), (Some(Rest::Hand(0, pose(0.1))), 1.), "main's own correction");
+        let mut s = Settle::default();
+        s.seeded();
+        assert!(s.provisional());
+        assert_eq!(s.draw(now, Some(Rest::Hand(0, pose(0.0))), true), Some(Rest::Hand(0, pose(0.0))));
+        assert!(!s.provisional(), "confirmed");
+        s.corrected(&Rest::Hand(0, pose(0.0)), &Rest::Room(pose(0.4)));
+        assert_eq!(s.draw(now, Some(Rest::Room(pose(0.4))), false), Some(Rest::Room(pose(0.4))));
+        assert_eq!(s.draw(now, None, false), None);
     }
 }

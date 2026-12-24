@@ -184,6 +184,11 @@ pub struct Settings {
     /// start, then at least this many steps apart while relocation scatters them, and once when it has ended.
     /// [`ORDER_ONCE`]: only at the start; 0: never. The noise is drawn by index, so another order is another draw of it,
     /// as another seed is.
+    ///
+    /// Every 1000 steps on a Mac, never elsewhere until measured there. On an M3, a run of 13,300 steps (641,000
+    /// Gaussians at its end) took 3.6 % less GPU work (3.0 to 4.1, eight pairs), the sorts half a second of its 257, with
+    /// pictures the same (+0.01 dB held-out, −0.09 to +0.11); one of 3,000 steps gained nothing (0.6 %, 0.0 to 1.2).
+    /// Ordered only at the start, relocation had undone it (0.4 %).
     pub memory_order: u32,
     /// The noise moves only the Gaussians the step's view shows (Brush weights its noise by visibility): dense Adam
     /// steps every Gaussian every step, and on a long walk a faint Gaussian no view of the moment constrains wanders
@@ -311,7 +316,7 @@ impl Default for Settings {
             noise: NOISE,
             noise_gate: true,
             nested_forward: true,
-            memory_order: 0,
+            memory_order: if cfg!(target_vendor = "apple") { 1000 } else { 0 },
             noise_visible: false,
             noise_dead_max: NOISE_DEAD_MAX,
             depth_births: 0.0,

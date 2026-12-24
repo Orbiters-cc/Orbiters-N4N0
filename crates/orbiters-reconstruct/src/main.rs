@@ -633,6 +633,7 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         psnr_held_out,
         psnr_train: outcome.psnr_train,
         held_out_keyframes: outcome.held_out.iter().map(|&i| data.views[i].keyframe).collect(),
+        preview_keyframe: Some(data.views[0].keyframe),
         width: data.width,
         height: data.height,
         adapter: gpu.adapter.clone(),
@@ -866,6 +867,7 @@ fn replace_files(out: &Path, partial: &Path) -> anyhow::Result<()> {
         Err(e) => return Err(e).with_context(|| tr!("writing {path}", path = marker.display())),
     };
     let mut gone = vec![rec::EDIT_FILE.to_string()];
+    gone.extend([rec::PREVIEW_LIGHTS_FILE, rec::CARD_FILE].into_iter().filter(|f| out.join(f).exists()).map(str::to_string));
     for e in std::fs::read_dir(out).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         if rec::is_trained_preview_file(&name) {
@@ -903,6 +905,10 @@ fn replace_files(out: &Path, partial: &Path) -> anyhow::Result<()> {
         if rec::is_trained_preview_file(&e.file_name().to_string_lossy()) {
             let _ = retry(|| std::fs::remove_file(e.path()));
         }
+    }
+    // (The new picture is as the worker drew it: the app draws it again in the capture's lamps.)
+    for f in [rec::PREVIEW_LIGHTS_FILE, rec::CARD_FILE].into_iter().filter(|f| out.join(f).exists()) {
+        let _ = retry(|| std::fs::remove_file(out.join(f)));
     }
     // The sky map goes with the splats it was trained with: a result without one leaves none behind.
     let sky = out.join(rec::SKY_FILE);
@@ -1219,6 +1225,8 @@ mod tests {
             result(&dir, rec::DIR, "old", "r0");
             std::fs::write(rec::dir(&dir).join(rec::EDIT_FILE), "edits of old").unwrap();
             std::fs::write(rec::dir(&dir).join(&trained), "old's own picture").unwrap();
+            std::fs::write(rec::dir(&dir).join(rec::PREVIEW_LIGHTS_FILE), "-l0").unwrap();
+            std::fs::write(rec::dir(&dir).join(rec::CARD_FILE), "old's card").unwrap();
             result(&dir, rec::PARTIAL_DIR, "new", "r1");
             let held = held_open.then(|| std::fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(rec::dir(&dir).join(rec::PREVIEW_FILE)).unwrap());
             replace(&dir, &dir.join(rec::PARTIAL_DIR)).expect("replaced");
@@ -1226,6 +1234,7 @@ mod tests {
             assert_eq!(read(&dir, rec::PLY_FILE), "new");
             assert!(!rec::dir(&dir).join(rec::EDIT_FILE).exists(), "held open: {held_open}");
             assert!(!rec::dir(&dir).join(&trained).exists(), "held open: {held_open}");
+            assert!(!rec::dir(&dir).join(rec::PREVIEW_LIGHTS_FILE).exists() && !rec::dir(&dir).join(rec::CARD_FILE).exists(), "held open: {held_open}");
             recover(&dir);
         }
         std::fs::remove_dir_all(&dir).unwrap();

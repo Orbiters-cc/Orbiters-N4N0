@@ -17,7 +17,7 @@
 //!
 //! Lamps ([`super::lit`]) light the place itself: they are the capture's, not the picture's. They come with the edit, so undo has them, and are
 //! kept with the capture (`capture-lights.json`) each time a change to them is done; the 3D view, the headset and the files made of the
-//! capture show them from then on.
+//! capture show them from then on, and its picture once the mode is left ([`select::redraw_picture`]).
 
 use orbiters_core::locks::*;
 use super::super::editor::{files, Editor, LampsAt, LiveAsk};
@@ -319,6 +319,9 @@ pub(super) fn show(v: &mut Viewer, ui: &mut Ui, rect: Rect) -> Option<bool> {
         // As its file has it: an old copy's lamps were its own.
         if let Some(l) = v.loaded.as_mut().filter(|_| allowed) {
             l.lights.set(&lit::load(&v.session));
+            if let Some(e) = l.edits.as_mut() {
+                e.lamps_kept();
+            }
         }
         return Some(true);
     }

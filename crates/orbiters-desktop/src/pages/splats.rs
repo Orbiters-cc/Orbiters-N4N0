@@ -21,7 +21,8 @@ pub(super) mod lit;
 mod select;
 
 use orbiters_core::locks::*;
-pub use select::{discard_edits, pictures};
+pub use select::{discard_edits, drawn, pictures};
+pub(super) use select::redraw_picture;
 pub(crate) use edit3d::lens_of;
 
 use super::splat_worker::{Request, Worker};
@@ -197,6 +198,8 @@ pub struct Viewer {
     pub session: PathBuf,
     title: String,
     loading: Option<Job<Result<Loaded, String>>>,
+    /// Edit in 3D ([`edit3d`]). Before the splats: dropped first, its lamps are saved when their picture is drawn.
+    edit3d: edit3d::State,
     loaded: Option<Loaded>,
     error: Option<String>,
     orbit: Option<Orbit>,
@@ -223,8 +226,6 @@ pub struct Viewer {
     saved: Option<PathBuf>,
     still_error: Option<String>,
     editor: Option<super::editor::Editor>,
-    /// Edit in 3D ([`edit3d`]).
-    edit3d: edit3d::State,
     /// Select splats ([`select`]).
     select: select::State,
     /// Export… ([`super::splat_export`]): the dialog over the view.

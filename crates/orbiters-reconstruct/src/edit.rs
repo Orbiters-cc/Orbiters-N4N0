@@ -711,12 +711,13 @@ fn whole_picture(bytes: &[u8]) -> bool {
 /// keeping the worker's own render aside the first time, under that PLY's name
 /// (orbiters_core::reconstruction::trained_preview_file): written whole and checked before the preview is replaced,
 /// so a backup cut short (a crash, a full disk) is never taken for one. Backups of other PLYs (an earlier
-/// reconstruction's) go.
-pub fn write_picture(result: &Path, ply: Identity, qoi: &[u8]) -> anyhow::Result<()> {
+/// reconstruction's) go. `lights`: the tag of the lights it was drawn in (none: empty), kept beside it.
+pub fn write_picture(result: &Path, ply: Identity, qoi: &[u8], lights: &str) -> anyhow::Result<()> {
     let preview = result.join(rec::PREVIEW_FILE);
     let trained = result.join(rec::trained_preview_file(ply.hash));
     let kept = std::fs::read(&trained).ok().filter(|b| whole_picture(b));
-    if kept.is_none() {
+    // (One drawn in lights is not the worker's: a capture that had no picture keeps none aside.)
+    if kept.is_none() && picture_lights(result).is_empty() {
         if let Ok(bytes) = std::fs::read(&preview) {
             ensure!(whole_picture(&bytes), "{}", tr!("{path} is damaged: nothing to keep aside", path = preview.display()));
             orbiters_core::write_atomic(&trained, &bytes).with_context(|| tr!("keeping {path}", path = trained.display()))?;
@@ -724,7 +725,51 @@ pub fn write_picture(result: &Path, ply: Identity, qoi: &[u8]) -> anyhow::Result
         }
     }
     remove_other_backups(result, Some(ply));
-    orbiters_core::write_atomic(&preview, qoi).with_context(|| tr!("writing {path}", path = preview.display()))
+    orbiters_core::write_atomic(&preview, qoi).with_context(|| tr!("writing {path}", path = preview.display()))?;
+    // Last: cut short here, the picture is drawn once more.
+    let lit = result.join(rec::PREVIEW_LIGHTS_FILE);
+    if lights.is_empty() { gone(&lit) } else { orbiters_core::write_atomic(&lit, lights.as_bytes()).with_context(|| tr!("writing {path}", path = lit.display())) }
+}
+
+fn gone(file: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| tr!("removing {path}", path = file.display())),
+        _ => Ok(()),
+    }
+}
+
+/// The capture's card in its lights ([`rec::CARD_FILE`]), or none: the session's own picture again. Written before [`write_picture`],
+/// whose tag says that both are done.
+pub fn write_card(result: &Path, qoi: Option<&[u8]>) -> anyhow::Result<()> {
+    let card = result.join(rec::CARD_FILE);
+    match qoi {
+        Some(qoi) => orbiters_core::write_atomic(&card, qoi).with_context(|| tr!("writing {path}", path = card.display())),
+        None => gone(&card),
+    }
+}
+
+/// The lights the capture's picture in `result` was drawn in, as their tag: empty as the worker drew it.
+pub fn picture_lights(result: &Path) -> String {
+    std::fs::read_to_string(result.join(rec::PREVIEW_LIGHTS_FILE)).unwrap_or_default()
+}
+
+/// Whether the capture's picture in `result` shows other lights than the capture has now (lamps put in, changed or taken out, or
+/// a new reconstruction since): it is to be drawn again, or with no lights nor edits the worker's put back. A few small files read.
+pub fn picture_behind(result: &Path) -> bool {
+    if !result.join(rec::PLY_FILE).is_file() {
+        return false;
+    }
+    let (now, shown) = (crate::lights::of_result(result).tag(), picture_lights(result));
+    let kept_aside = || std::fs::read_dir(result).into_iter().flatten().flatten().any(|e| rec::is_trained_preview_file(&e.file_name().to_string_lossy()));
+    now != shown || (now.is_empty() && !result.join(rec::EDIT_FILE).exists() && kept_aside())
+}
+
+/// The worker's own picture of the PLY `ply`, RGBA: the one kept aside, else the one in its place.
+pub fn recorded_picture(result: &Path, ply: Identity) -> Option<(u32, u32, Vec<u8>)> {
+    [rec::trained_preview_file(ply.hash), rec::PREVIEW_FILE.to_string()].iter().find_map(|f| {
+        let (h, rgba) = orbiters_contracts::qoi::decode_rgba_max(&std::fs::read(result.join(f)).ok()?, PICTURE_PIXELS).ok()?;
+        Some((h.width, h.height, rgba))
+    })
 }
 
 /// The worker's own picture of the PLY `ply` back in its place once nothing is edited (a damaged backup is refused,
@@ -732,9 +777,16 @@ pub fn write_picture(result: &Path, ply: Identity, qoi: &[u8]) -> anyhow::Result
 pub fn restore_picture(result: &Path, ply: Option<Identity>) -> anyhow::Result<()> {
     remove_other_backups(result, ply);
     let Some(ply) = ply else { return Ok(()) };
+    write_card(result, None)?;
     let trained = result.join(rec::trained_preview_file(ply.hash));
     let bytes = match std::fs::read(&trained) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Drawn in lights with none to keep aside: there was none, and the recording's own stands in again.
+            if !picture_lights(result).is_empty() {
+                gone(&result.join(rec::PREVIEW_FILE))?;
+            }
+            return gone(&result.join(rec::PREVIEW_LIGHTS_FILE));
+        }
         r => r.with_context(|| tr!("reading {path}", path = trained.display()))?,
     };
     if !whole_picture(&bytes) {
@@ -742,6 +794,7 @@ pub fn restore_picture(result: &Path, ply: Option<Identity>) -> anyhow::Result<(
         bail!("{}", tr!("the worker's picture kept aside ({path}) was damaged: the picture there stays", path = trained.display()));
     }
     orbiters_core::write_atomic(&result.join(rec::PREVIEW_FILE), &bytes)?;
+    gone(&result.join(rec::PREVIEW_LIGHTS_FILE))?;
     std::fs::remove_file(&trained)?;
     Ok(())
 }
@@ -757,24 +810,33 @@ fn remove_other_backups(result: &Path, ply: Option<Identity>) {
     }
 }
 
-/// The camera the worker drew the preview from (crate's `main`: the first held-out keyframe, else the first keyframe of
-/// the session's size), at the training's size as the report gives it; None when the records do not say.
-pub fn preview_camera(session: &Path) -> Option<crate::camera::Camera> {
-    use orbiters_core::contracts::frame_record::record_flags;
+/// The cameras the worker may have drawn the preview from, the likeliest first, at the training's size as the report gives it: the one
+/// the report names, or for an older result the first keyframe of that size and the first held out (which it was until 2026-11-06;
+/// [`recorded_picture`] tells them apart). None when the records do not say.
+pub fn preview_cameras(session: &Path) -> Vec<crate::camera::Camera> {
+    cameras_of_preview(session).unwrap_or_default()
+}
+
+fn cameras_of_preview(session: &Path) -> Option<Vec<crate::camera::Camera>> {
+    use orbiters_core::contracts::{frame_record::record_flags, strip::flags};
     let report = rec::read_report(session)?;
     let records = orbiters_core::bundle::read_records(session).ok()?;
-    let keyframes: Vec<_> =
-        records.iter().filter(|r| r.has(record_flags::KEYFRAME) && r.has(record_flags::STRIP_OK) && r.keyframe_index >= 0 && r.width > 0).collect();
+    // (A rig's face is no view of the picture.)
+    let face = |r: &orbiters_core::contracts::frame_record::FrameRecord| flags::kind(r.strip_flags) == flags::KIND_RIG && flags::face(r.strip_flags) != 0;
+    let mut keyframes: Vec<_> =
+        records.iter().filter(|r| r.has(record_flags::KEYFRAME) && r.has(record_flags::STRIP_OK) && r.keyframe_index >= 0 && r.width > 0 && !face(r)).collect();
+    keyframes.sort_by_key(|r| r.keyframe_index);
     let fits = |r: &&&orbiters_core::contracts::frame_record::FrameRecord| {
         let f = r.width / report.width.max(1);
         f >= 1 && r.width / f == report.width && r.height / f == report.height
     };
-    let record = match report.held_out_keyframes.first() {
-        Some(&k) => keyframes.iter().find(|r| r.keyframe_index == k).filter(fits)?,
-        None => keyframes.iter().find(fits)?,
+    let of = |k: i32| keyframes.iter().find(|r| r.keyframe_index == k).filter(fits);
+    let mut found = match report.preview_keyframe {
+        Some(k) => vec![of(k)?],
+        None => keyframes.iter().find(fits).into_iter().chain(report.held_out_keyframes.first().and_then(|k| of(*k))).collect(),
     };
-    let factor = record.width / report.width;
-    Some(crate::camera::Geometry::new(record.width, record.height, factor).camera(&record.camera_to_world, &record.projection))
+    found.dedup_by_key(|r| r.keyframe_index);
+    Some(found.into_iter().map(|r| crate::camera::Geometry::new(r.width, r.height, r.width / report.width).camera(&r.camera_to_world, &r.projection)).collect())
 }
 
 #[cfg(test)]
@@ -1057,8 +1119,8 @@ mod tests {
         let ply = Identity { bytes: 100, hash: 7 };
         let trained = dir.join(rec::trained_preview_file(7));
         std::fs::write(dir.join(rec::PREVIEW_FILE), qoi(1)).unwrap();
-        write_picture(&dir, ply, &qoi(2)).unwrap();
-        write_picture(&dir, ply, &qoi(3)).unwrap();
+        write_picture(&dir, ply, &qoi(2), "").unwrap();
+        write_picture(&dir, ply, &qoi(3), "").unwrap();
         assert_eq!(std::fs::read(dir.join(rec::PREVIEW_FILE)).unwrap(), qoi(3));
         assert_eq!(std::fs::read(&trained).unwrap(), qoi(1), "the worker's, not an edited one");
         restore_picture(&dir, Some(ply)).unwrap();
@@ -1066,7 +1128,7 @@ mod tests {
         assert!(!trained.exists());
         // A backup cut short: taken again from the preview, never restored as is.
         std::fs::write(&trained, &qoi(1)[..10]).unwrap();
-        write_picture(&dir, ply, &qoi(2)).unwrap();
+        write_picture(&dir, ply, &qoi(2), "").unwrap();
         assert_eq!(std::fs::read(&trained).unwrap(), qoi(1), "the cut-short backup replaced by a whole one");
         std::fs::write(&trained, &qoi(1)[..10]).unwrap();
         assert!(restore_picture(&dir, Some(ply)).is_err(), "damaged: refused");
@@ -1078,7 +1140,7 @@ mod tests {
         assert!(!other.exists());
         assert_eq!(std::fs::read(dir.join(rec::PREVIEW_FILE)).unwrap(), qoi(2));
         // Discard: the edit goes, the PLY's own backup comes back.
-        write_picture(&dir, ply, &qoi(4)).unwrap();
+        write_picture(&dir, ply, &qoi(4), "").unwrap();
         let mut edit = Edit::new(1, ply);
         edit.marks[0] = DELETED;
         edit.save(&dir).unwrap();
@@ -1087,6 +1149,42 @@ mod tests {
         assert!(!dir.join(rec::EDIT_FILE).exists() && !trained.exists());
         assert!(rec::is_trained_preview_file(&rec::trained_preview_file(u64::MAX)) && !rec::is_trained_preview_file("preview.trained.qoi"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Lamps put into a capture leave its picture behind until it is drawn in them; taken out, the worker's comes back; one that had
+    /// none has none again.
+    #[test]
+    fn the_picture_follows_the_lamps() {
+        let session = temp("picture-lights");
+        let result = session.join(rec::DIR);
+        std::fs::create_dir_all(&result).unwrap();
+        let ply = Identity { bytes: 3, hash: 7 };
+        std::fs::write(result.join(rec::PLY_FILE), b"ply").unwrap();
+        for recorded in [true, false] {
+            if recorded {
+                std::fs::write(result.join(rec::PREVIEW_FILE), qoi(1)).unwrap();
+            }
+            assert!(!picture_behind(&result));
+            let mut lights = crate::lights::Lights { own: 0.5, ..Default::default() };
+            lights.save(&session).unwrap();
+            assert!(picture_behind(&result));
+            write_card(&result, Some(&qoi(2))).unwrap();
+            write_picture(&result, ply, &qoi(2), &lights.tag()).unwrap();
+            assert_eq!(orbiters_core::bundle::read_thumbnail(&session).unwrap().2[0], 2, "the card in its lamps");
+            assert!(!picture_behind(&result) && picture_state(&result) == PictureState::Unedited);
+            lights.own = 0.4;
+            lights.save(&session).unwrap();
+            assert!(picture_behind(&result), "changed since");
+            write_picture(&result, ply, &qoi(3), &lights.tag()).unwrap();
+            assert_eq!(recorded_picture(&result, ply).unwrap().2[0], if recorded { 1 } else { 3 });
+            crate::lights::Lights::default().save(&session).unwrap();
+            assert!(picture_behind(&result), "taken out");
+            restore_picture(&result, Some(ply)).unwrap();
+            assert!(!picture_behind(&result) && orbiters_core::bundle::read_thumbnail(&session).is_none());
+            assert_eq!(std::fs::read(result.join(rec::PREVIEW_FILE)).ok(), recorded.then(|| qoi(1)));
+            let _ = std::fs::remove_file(result.join(rec::PREVIEW_FILE));
+        }
+        std::fs::remove_dir_all(&session).ok();
     }
 
     /// The generation: one word for what leaves the outputs, the same for the same removals whatever else changed (the

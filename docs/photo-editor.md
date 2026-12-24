@@ -367,8 +367,11 @@ view, the headset, its cards, exports, uploads and Mixer's copy all have them.
 - **Saved** as `capture-lights.json` in the capture's folder each time a change is let go of (none without lamps). It is not in the
   reconstruction's folder: lamps are places in the world, and stay when it is reconstructed again. What a share or an export records of its
   edits (`edit::generation`) counts them.
-- **Not lit**: the capture's still picture in the gallery (`preview.qoi`) stays as it was made. A picture saved in Edit in 3D keeps its own
-  lamps; opening it again shows them, and changes the capture's only when they are changed.
+- **The still pictures** (`splats/select.rs`, `redraw_picture`): once Edit in 3D is left, the capture's picture (`preview.qoi`) and its card
+  (`card.qoi`, the frame of the session's own picture) are drawn in the lamps, so a card looks the same still and live. The worker's picture
+  waits aside and the session's own is never touched: without lamps both come back. `preview.lights` says which lamps they show; after a new
+  reconstruction they are drawn again when the capture is next opened or its card goes live.
+- A picture saved in Edit in 3D keeps its own lamps; opening it again shows them, and changes the capture's only when they are changed.
 - **Checked**: `cargo test -p orbiters-reconstruct lights`, `cargo test -p orbiters-ui capture_lights`, `cargo test -p orbiters-desktop
   lamps lit`. Screenshots: `--only edit3d-lamps --sessions <a copy>`: `edit3d-lamps-off`, `-add`, `-one`, `-flare`, `-three`, `-turned`,
   `-saved`, `-view`, with what a frame takes.

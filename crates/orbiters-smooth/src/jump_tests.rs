@@ -425,3 +425,45 @@ fn a_jump_told_too_far_at_first_is_still_one() {
     }
     assert!(bad.is_empty(), "\n{bad}");
 }
+
+/// Nothing comes from the headset and its hands for a moment, at any time after a jump: it is told all the same, once.
+#[test]
+fn a_silence_after_a_jump_does_not_hide_it() {
+    let (space, _) = truth();
+    let devices = room();
+    let place = |i: u32| Rigid { t: [[0.0, 1.65, 0.0], [-0.25, 1.1, -0.3], [0.25, 1.2, -0.45]][i as usize], ..Rigid::IDENTITY };
+    let mut bad = Vec::new();
+    for from in 1..30 {
+        for long in [0.05, 0.13, 0.16] {
+            let from = 8.0 + 0.02 * f64::from(from);
+            let (mut watch, mut said, mut last) = (Watch::default(), Vec::new(), 0.0);
+            for step in 0..600 {
+                let now = f64::from(step) * 0.02;
+                let at = (now * 72.0).floor() / 72.0;
+                if !(from..from + long).contains(&at) {
+                    last = at;
+                }
+                let seen = |i: u32| Some(if i < 3 { Seen { at: last, pose: thrown(last).then(&place(i)) } } else { Seen { at: now, pose: space.inverse().then(&Rigid { t: [0.1 * f64::from(i) - 0.6, 0.9, 0.1], ..Rigid::IDENTITY }) } });
+                said.extend(watch.turn(now, &devices, seen, Some(&space)));
+            }
+            if !matches!(said[..], [Noticed::Jump(j)] if j.home && left(&j, &thrown(9.0)) < 0.02) || watch.missed().is_some() {
+                bad.push(format!("silent for {long} s from {:.2} s after it: {} said", from - 8.0, said.len()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} of 87: {bad:#?}", bad.len());
+}
+
+/// A headset that loses itself alone is no jump, and the log says why.
+#[test]
+fn a_leap_that_is_no_jump_says_why() {
+    let (space, _) = truth();
+    let (devices, mut watch, mut why) = (room(), Watch::default(), Vec::new());
+    for step in 0..600 {
+        let now = f64::from(step) * 0.02;
+        let place = |i: u32| Rigid { t: [f64::from(i) * 0.3, 1.2, if i == 0 && now > 8.0 { 0.6 } else { 0.0 }], ..Rigid::IDENTITY };
+        assert_eq!(watch.turn(now, &devices, |i| Some(Seen { at: now, pose: if i < 3 { place(i) } else { space.inverse().then(&place(i)) } }), Some(&space)), None);
+        why.extend(watch.missed());
+    }
+    assert!(matches!(why[..], [(m, "a hand did not go along")] if (m - 0.6).abs() < 0.01), "{why:?}");
+}

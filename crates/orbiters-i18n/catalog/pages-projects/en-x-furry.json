@@ -1,5 +1,5 @@
 {
-  "3D capture shared": "3D capture shared :3",
+  "3D capture shared": "3D capture shared! ^w^",
   "3D preview": "3D preview",
   "3D preview unreadable": "3D preview unreadable",
   "A copy of the project, beside it or anywhere you choose": "A fresh copy of the project, right beside it or wherever you like",
@@ -356,7 +356,7 @@
   "This project is not listed anymore.": "This project isn't in the list anymore.",
   "This project's Library is already on another disk ({path}), and that is the one running low. Free some space there.": "This project's Library is already on another disk ({path}), and that's the one running low. Free some space there.",
   "This project's Library is already on another disk, and that is the one running low. Free some space there.": "This project's Library is already on another disk, and that's the one running low. Free some space there.",
-  "This scene has too little light of its own to show it (no sun or a very dim one, and an ambient light that is black or that Unity had not computed yet), so it is shown in the studio light": "This scene is too dim on its own to show clearly (no sun or a very faint one, and ambient light that's black or not baked yet), so it's shown under studio light",
+  "This scene has too little light of its own to show it (no sun or a very dim one, and an ambient light that is black or that Unity had not computed yet), so it is shown in the studio light": "This scene is too dim on its own to show clearly (no sun or a very faint one, and ambient light that's black or that Unity hasn't baked yet), so it's shown under studio light",
   "This takes a moment and can no longer be cancelled.": "This takes a moment and can no longer be cancelled.",
   "Toolkit": "Toolkit",
   "Try another name, or clear the search.": "Try another name, or clear the sniff.",

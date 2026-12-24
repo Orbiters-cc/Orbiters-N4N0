@@ -172,7 +172,7 @@ impl App {
         #[cfg(windows)]
         {
             let placed = crate::window_place::load().and_then(|p| crate::window_place::fit(&p, &crate::window_place::win::screens()));
-            if let Some(p) = &placed {
+            if let Some(p) = placed.as_ref().filter(|_| !crate::window::on_its_ground()) {
                 crate::window_place::win::put(app.hwnd, p);
             }
             app.place = crate::window_place::Tracker::from(placed);

@@ -868,6 +868,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, capture: &mut crate::pa
                 no_depth: false,
                 trimmed: false,
                 result: None,
+                improved: false,
                 picture: None,
                 size: (meta.width > 0 && meta.height > 0).then_some([meta.width, meta.height]),
                 layers: Vec::new(),

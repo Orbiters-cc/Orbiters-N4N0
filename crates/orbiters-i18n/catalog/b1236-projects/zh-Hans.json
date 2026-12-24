@@ -1,4 +1,5 @@
 {
+  "Asking Unity again…": "正在重新询问 Unity…",
   "Close Unity on your other projects": "请关闭其他项目的 Unity",
   "Close Unity yourself": "请自行关闭 Unity",
   "Connect Unity and continue": "连接 Unity 并继续",
@@ -7,6 +8,7 @@
   "Continue": "继续",
   "Don't add Mixer": "不添加 Mixer",
   "Everything that can go together is up to date": "能一起使用的都已是最新",
+  "If the button says \"Switch and add\", it connects Unity to N4N0's server first.": "如果按钮显示“Switch and add”，它会先将 Unity 连接到 N4N0 的服务器。",
   "In Unity, press \"Add N4N0\" in the small \"Orbiters - N4N0\" window. It opens once Unity has loaded the new packages, which can take a few minutes. This page follows along.": "在 Unity 的“Orbiters - N4N0”小窗口中按“Add N4N0”。Unity 加载完新软件包后窗口会打开，可能需要几分钟。此页面会同步显示进度。",
   "In Unity, press \"Add {asset}\" in the small \"Orbiters - N4N0\" window. Take your time: this page goes on once you did. If the window is not there, Ask again opens a new one.": "在 Unity 的“Orbiters - N4N0”小窗口中按“Add {asset}”。不用着急：按下后此页面会继续。如果没有看到窗口，按“重新询问”会打开新的。",
   "Mixer goes in once this ends: {what}.": "此操作结束后添加 Mixer：{what}。",
@@ -39,6 +41,7 @@
   "Updates every package here once this ends: {what}": "此操作结束后更新这里的所有软件包：{what}",
   "Waiting for Unity to close…": "正在等待 Unity 关闭…",
   "Waiting…": "等待中…",
+  "{asset} is not on the avatar yet. Press Ask again, then \"Switch and add\" in Unity. If this comes back, close Unity and go on from here.": "{asset} 还没有在虚拟形象上。按“重新询问”，然后在 Unity 中按“Switch and add”。如果再次出现此提示，请关闭 Unity 并从这里继续。",
   "{name}: not everything was updated": "{name}：未全部更新",
   "{package} {version}: {why}": "{package} {version}：{why}"
 }

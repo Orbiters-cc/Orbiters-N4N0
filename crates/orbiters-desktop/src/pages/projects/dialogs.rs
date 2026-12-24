@@ -897,6 +897,13 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                     tr("Close Unity on your other projects").to_string(),
                     tr!("Unity is open on {projects} too, and would undo the change. Save and close it: adding {asset} goes on by itself then.", projects = others.join(", "), asset = what),
                 )
+            } else if state.unity_asks_itself() && !flow.is_some_and(|f| f.unity.reopening) {
+                (
+                    Tone::Info,
+                    Some(icons::LINK_SIMPLE),
+                    if test { tr("Orbiters in Unity is connected to the test server") } else { tr("Orbiters in Unity is not connected to the test server") }.to_string(),
+                    tr!("{asset} is not on the avatar yet. Press Ask again, then \"Switch and add\" in Unity. If this comes back, close Unity and go on from here.", asset = what),
+                )
             } else if flow.is_some_and(|f| f.unity.reopening && f.unity.by_hand) {
                 (
                     Tone::Info,
@@ -1016,6 +1023,9 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             (tone, icon, headline.to_string(), message)
         }
     };
+    // Unity's own window turns its server: said where its answer is waited for.
+    let itself = matches!(s, Stage::Confirm | Stage::Lost) && state.flow.as_ref().is_some_and(|f| f.unity.itself);
+    let message = if itself { format!("{message} {}", tr("If the button says \"Switch and add\", it connects Unity to N4N0's server first.")) } else { message };
     // The state at the top: a big tinted disc whose icon pops in when the state changes.
     let w = ui.available_width();
     let g = ui.painter().layout_job(Txt::new(&message, 13.0).color(theme::fg_2()).line_height(20.0).job(w - 100.0));
@@ -1214,17 +1224,22 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             if reopening {
                 show_unity(state, ui);
             }
-            let words = if reopening {
+            let there = !reopening && state.unity_asks_itself();
+            let words = if there {
+                tr("Ask again")
+            } else if reopening {
                 tr("Waiting for Unity to close…")
             } else if restart {
                 tr("Restart Unity and continue")
             } else {
                 tr("Connect Unity and continue")
             };
-            let b = Button::new(words).icon(if restart { icons::ARROW_CLOCKWISE } else { icons::LINK_SIMPLE }).variant(Variant::Primary).enabled(!reopening && !state.running()).id_salt("setup-other-server").show(ui);
+            let b = Button::new(words).icon(if there { icons::ARROW_COUNTER_CLOCKWISE } else if restart { icons::ARROW_CLOCKWISE } else { icons::LINK_SIMPLE }).variant(Variant::Primary).enabled(!reopening && !state.running()).id_salt("setup-other-server").show(ui);
             state.anchors.insert("setup-other-server".into(), b.rect);
             if widgets::activated(&b) {
-                if restart {
+                if there {
+                    state.ask_there(&ctx);
+                } else if restart {
                     state.reopen_for_setup(&ctx);
                 } else {
                     state.switch_unity(&ctx);
@@ -1313,7 +1328,7 @@ mod setup_stage_tests {
         let mut f = flow(t0 + Duration::from_secs(200));
         assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(250)), Stage::Confirm);
         // Unity's own answer always wins; a request removed with no answer is said as such.
-        f.result = Some(setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Declined, message: String::new(), finished_utc: String::new(), installed: vec![] });
+        f.result = Some(setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Declined, message: String::new(), finished_utc: String::new(), installed: vec![], reason: None, unity_server: None });
         assert_eq!(stage_of(Some(&f), t0), Stage::Declined);
         let mut f = flow(t0);
         f.progress = Some(setup::Progress::Gone);

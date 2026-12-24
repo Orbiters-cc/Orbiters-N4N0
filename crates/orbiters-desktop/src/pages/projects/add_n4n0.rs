@@ -37,12 +37,14 @@ pub(super) struct Unity {
     pub by_hand: bool,
     /// The switch is turned with every Unity closed ([`unity_server::WITH_UNITY_CLOSED`]).
     pub closed_first: bool,
+    /// Its Toolkit is asked, and turns the switch itself once the person says so there ([`unity_server::switches_itself`]).
+    pub itself: bool,
     /// Taken back by the person, or the project is gone: what runs for it asks nothing any more.
     pub given_up: Arc<AtomicBool>,
 }
 impl Default for Unity {
     fn default() -> Self {
-        Self { other: None, switched: false, front: false, reopening: false, leaving: None, by_hand: false, closed_first: unity_server::WITH_UNITY_CLOSED, given_up: Default::default() }
+        Self { other: None, switched: false, front: false, reopening: false, leaving: None, by_hand: false, closed_first: unity_server::WITH_UNITY_CLOSED, itself: false, given_up: Default::default() }
     }
 }
 impl Unity {
@@ -64,14 +66,34 @@ pub(super) fn opposite(server: Server) -> Server {
 impl Flow {
     /// The server Unity is on when it is not N4N0's: known before asking, or from Toolkit's answer.
     pub(super) fn other_server(&self) -> Option<Server> {
-        let said = self.result.as_ref().filter(|r| r.status == setup::Status::Failed).and_then(|r| unity_server::said_unity_server(&r.message));
+        let failed = self.result.as_ref().filter(|r| r.status == setup::Status::Failed);
+        let said = failed.and_then(|r| if self.refused_there() { self.unity_said(r) } else { unity_server::said_unity_server(&r.message) });
         said.or(self.unity.other.filter(|_| self.result.is_none()))
+    }
+
+    /// Unity's own words for it (Toolkit 0.5.32 and later): it can turn the switch itself, asked again.
+    pub(super) fn refused_there(&self) -> bool {
+        self.result.as_ref().is_some_and(|r| r.status == setup::Status::Failed && r.reason.as_deref() == Some(setup::OTHER_SERVER))
+    }
+
+    /// The server such an answer names; one it does not name well is the other one than was asked for.
+    fn unity_said(&self, result: &setup::ResultFile) -> Option<Server> {
+        let asked = self.sent.as_ref().and_then(|r| unity_server::of_api(&r.server));
+        let unity = result.unity_server.as_deref().and_then(unity_server::of_api);
+        unity.filter(|u| Some(*u) != asked).or_else(|| asked.map(opposite))
     }
 }
 
 /// Asks Unity for `item` (N4N0 when none) on `avatar`, whose project has My Avatar and Toolkit: the request written, unless
-/// Unity's tools are on another server than `server` (nothing is written then: Unity would refuse it once accepted).
+/// Unity's tools are on another server than `server` (nothing is written then: Unity would refuse it once accepted). A Unity open
+/// with a Toolkit that turns the switch itself is asked all the same: the person answers there.
 pub(super) fn ask(project: Project, avatar: Avatar, item: Option<ItemUpdate>, server: Server, leave: Handoff, switched: bool) -> anyhow::Result<Flow> {
+    let open = orbiters_projects::unity_open(&project.path);
+    ask_with(open, project, avatar, item, server, leave, switched)
+}
+
+/// [`ask`], Unity open on the project or not.
+pub(super) fn ask_with(unity_open: bool, project: Project, avatar: Avatar, item: Option<ItemUpdate>, server: Server, leave: Handoff, switched: bool) -> anyhow::Result<Flow> {
     let request = match &item {
         Some(u) => {
             let wanted = setup::Item { kind: "gallery".into(), asset_id: u.asset_id, version: Some(u.to.clone()), name: u.name.clone() };
@@ -83,6 +105,8 @@ pub(super) fn ask(project: Project, avatar: Avatar, item: Option<ItemUpdate>, se
     let unseen = unity_server::unseen_by(&project.path, server);
     let switched = switched || unseen;
     let other = unity_server::other_than(server).or_else(|| unseen.then(|| opposite(server)));
+    let itself = other.is_some() && unity_open && unity_server::switches_itself(&project.path);
+    let other = other.filter(|_| !itself);
     if other.is_none() {
         // Pressed before and not answered: asked once, not once per press.
         setup::withdraw_earlier(&project.path, &request)?;
@@ -90,7 +114,6 @@ pub(super) fn ask(project: Project, avatar: Avatar, item: Option<ItemUpdate>, se
     } else {
         leave.still(&project.path).map_err(|why| anyhow::anyhow!("{why}"))?;
     }
-    let unity_open = orbiters_projects::unity_open(&project.path);
     let sent = other.is_none().then_some(request);
     Ok(Flow {
         project,
@@ -102,7 +125,7 @@ pub(super) fn ask(project: Project, avatar: Avatar, item: Option<ItemUpdate>, se
         acknowledged: false,
         warning: leave.warning,
         update: item,
-        unity: Unity { other, switched, front: unity_open && sent.is_some(), ..Unity::default() },
+        unity: Unity { other, switched, itself, front: unity_open && sent.is_some(), ..Unity::default() },
         sent,
         progress: None,
         since: Instant::now(),
@@ -139,6 +162,31 @@ impl State {
             unity_server::switch(server)?;
             ask_unless(&given_up, project, avatar, item, server)
         });
+    }
+
+    /// Unity said it is on the other server, and its Toolkit can change that: asked once more, on the person's press only.
+    pub(super) fn ask_there(&mut self, ctx: &egui::Context) {
+        if self.running() {
+            return;
+        }
+        let Some((flow, other)) = self.flow.as_mut().and_then(|f| f.other_server().map(|other| (f, other))) else { return };
+        let (project, avatar, item) = (flow.project.clone(), flow.avatar.clone(), flow.update.clone());
+        flow.unity.given_up = Default::default();
+        let given_up = flow.unity.given_up.clone();
+        self.task(ctx, tr("Asking Unity again…"), move || ask_unless(&given_up, project, avatar, item, opposite(other)));
+    }
+
+    /// The way on is a press in Unity's own window, which is open.
+    pub(super) fn unity_asks_itself(&self) -> bool {
+        self.flow.as_ref().is_some_and(|f| f.refused_there() && self.session(&f.project.path).open())
+    }
+
+    /// Unity's answer came: a refusal in an older Toolkit's words, with a newer one installed, is a Unity that has not loaded it.
+    pub(super) fn note_refusal(&self) {
+        let Some(f) = self.flow.as_ref().filter(|f| f.other_server().is_some() && !f.refused_there()) else { return };
+        if let Some(pid) = self.session(&f.project.path).pid() {
+            unity_server::note_old_tools(&f.project.path, pid);
+        }
     }
 
     /// Unity has to be closed, and opened again, for its server to change: the one open on this project always.

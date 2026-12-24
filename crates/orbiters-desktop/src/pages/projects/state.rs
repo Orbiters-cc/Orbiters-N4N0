@@ -82,7 +82,7 @@ pub(super) struct Flow {
 impl Flow {
     /// An Update & upload, or N4N0 being added, that stopped before Unity was asked anything: ended, failed, saying `why` (ST12).
     pub(super) fn stopped(project: Project, avatar: Avatar, update: Option<super::gallery_card::ItemUpdate>, why: String) -> Self {
-        let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new() };
+        let result = setup::ResultFile { schema: 1, id: String::new(), status: setup::Status::Failed, message: why, finished_utc: String::new(), installed: Vec::new(), reason: None, unity_server: None };
         Self { project, avatar, request: None, unity_open: false, result: Some(result), packages_only: false, warning: None, acknowledged: false, update, sent: None, progress: None, since: Instant::now(), unity: Default::default() }
     }
 
@@ -1373,6 +1373,7 @@ impl State {
                             now => f.progress = Some(now),
                         }
                         self.n4n0_checked = None;
+                        self.note_refusal();
                         self.setup_moved(ctx, cx);
                     }
                 }
@@ -2151,7 +2152,7 @@ impl State {
                 status,
                 message: message.into(),
                 finished_utc: "2026-10-29T10:00:00Z".into(),
-                installed: vec![],
+                installed: vec![], reason: None, unity_server: None,
             }),
             packages_only,
             warning: None,
@@ -2312,7 +2313,7 @@ impl State {
                         status,
                         message: message.into(),
                         finished_utc: "2026-12-11T10:00:00Z".into(),
-                        installed: vec![],
+                        installed: vec![], reason: None, unity_server: None,
                     }),
                     packages_only: false,
                     acknowledged: false,

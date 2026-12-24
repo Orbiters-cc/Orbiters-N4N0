@@ -1,4 +1,5 @@
 {
+  "Asking Unity again…": "Nouvelle demande à Unity…",
   "Close Unity on your other projects": "Ferme Unity sur tes autres projets",
   "Close Unity yourself": "Ferme Unity toi-même",
   "Connect Unity and continue": "Connecter Unity et continuer",
@@ -7,6 +8,7 @@
   "Continue": "Continuer",
   "Don't add Mixer": "Ne pas ajouter Mixer",
   "Everything that can go together is up to date": "Tout ce qui peut aller ensemble est à jour",
+  "If the button says \"Switch and add\", it connects Unity to N4N0's server first.": "Si le bouton dit « Switch and add », il connecte d’abord Unity au serveur de N4N0.",
   "In Unity, press \"Add N4N0\" in the small \"Orbiters - N4N0\" window. It opens once Unity has loaded the new packages, which can take a few minutes. This page follows along.": "Dans Unity, clique sur « Add N4N0 » dans la petite fenêtre « Orbiters - N4N0 ». Elle s’ouvre une fois qu’Unity a chargé les nouveaux packages, ce qui peut prendre quelques minutes. Cette page suit l’avancement.",
   "In Unity, press \"Add {asset}\" in the small \"Orbiters - N4N0\" window. Take your time: this page goes on once you did. If the window is not there, Ask again opens a new one.": "Dans Unity, clique sur « Add {asset} » dans la petite fenêtre « Orbiters - N4N0 ». Prends ton temps : cette page continue une fois que c’est fait. Si la fenêtre n’est pas là, Demander de nouveau en ouvre une autre.",
   "Mixer goes in once this ends: {what}.": "Mixer sera ajouté une fois ceci terminé : {what}.",
@@ -39,6 +41,7 @@
   "Updates every package here once this ends: {what}": "Met à jour tous les packages ici une fois ceci terminé : {what}",
   "Waiting for Unity to close…": "En attente de la fermeture d’Unity…",
   "Waiting…": "En attente…",
+  "{asset} is not on the avatar yet. Press Ask again, then \"Switch and add\" in Unity. If this comes back, close Unity and go on from here.": "{asset} n’est pas encore sur l’avatar. Clique sur Demander de nouveau, puis sur « Switch and add » dans Unity. Si cela revient, ferme Unity et continue d’ici.",
   "{name}: not everything was updated": "{name} : tout n’a pas été mis à jour",
   "{package} {version}: {why}": "{package} {version} : {why}"
 }

@@ -944,7 +944,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 32] = [
+const DEPENDENT: [&str; 34] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
@@ -955,6 +955,8 @@ const DEPENDENT: [&str; 32] = [
     "account.explorer-points",
     "n4n0.afk-message",
     "n4n0.direct-calls",
+    "n4n0.call-ring",
+    "n4n0.call-ring-volume",
     "n4n0.player-light-strength",
     "vr.wheel-left",
     "vr.wheel-right",
@@ -994,6 +996,17 @@ type DepState = (&'static str, fn(&mut Harness), Option<&'static str>);
 
 fn signed_in(h: &mut Harness) {
     h.snap.account.state = AccountState::SignedIn { username: "TestMember".into() };
+}
+
+/// The states of what shows under Calls.
+fn under_calls() -> Vec<DepState> {
+    vec![
+        ("calls open, on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = true; }, None),
+        ("calls open, off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = false; }, Some("Shown when Calls is on")),
+        // Not open to this account: Calls is on and greyed, nothing to turn on.
+        ("not open to the account, Calls on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = true; }, Some("Coming soon: calls aren't open for your account yet")),
+        ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
+    ]
 }
 
 /// Every dependency, in each of its states: the account's (signed in, out, offline, expired), calls not open to this
@@ -1060,16 +1073,9 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
             ],
         ),
         ("n4n0.afk-message", vec![("AFK on", |h| h.snap.settings.n4n0.afk_message_enabled = true, None), ("AFK off", |h| h.snap.settings.n4n0.afk_message_enabled = false, Some("Shown when AFK message is on"))]),
-        (
-            "n4n0.direct-calls",
-            vec![
-                ("calls open, on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = true; }, None),
-                ("calls open, off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = false; }, Some("Shown when Calls is on")),
-                // Not open to this account: Calls is on and greyed, nothing to turn on.
-                ("not open to the account, Calls on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = true; }, Some("Coming soon: calls aren't open for your account yet")),
-                ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
-            ],
-        ),
+        ("n4n0.direct-calls", under_calls()),
+        ("n4n0.call-ring", under_calls()),
+        ("n4n0.call-ring-volume", under_calls()),
         (
             "n4n0.player-light-strength",
             vec![
@@ -1723,7 +1729,7 @@ fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure
     let asked = |h: &Harness| h.recorder.other_tools.lock().unwrap().iter().filter(|a| **a != Ask::Look).copied().collect::<Vec<_>>();
     let spot = |h: &Harness, key: &str| h.state.seen_controls.iter().find(|(_, k, _)| k == key).map(|(_, _, r)| r.center()).unwrap_or_else(|| panic!("{key}"));
     let mut h = Harness::new();
-    h.size = vec2(1280.0, 3400.0);
+    h.size = vec2(1280.0, 3600.0);
     h.snap.other_tools.rows.truncate(1);
     h.open("capture");
     assert_eq!(*h.recorder.other_tools.lock().unwrap(), [Ask::Look], "looked for once a visit");

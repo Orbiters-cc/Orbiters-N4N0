@@ -789,6 +789,7 @@ impl State {
             no_depth: false,
             trimmed: false,
             result: None,
+            improved: false,
             picture: None,
             size: Some([1920, 1080]),
             layers: Vec::new(),

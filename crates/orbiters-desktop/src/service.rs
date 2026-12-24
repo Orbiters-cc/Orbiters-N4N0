@@ -17,7 +17,6 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-#[cfg(not(windows))]
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -273,7 +272,7 @@ impl Service {
                 return; // Still starting.
             }
         }
-        if let Some(child) = start_window(&self.exe, &self.endpoint, self.ctl.view().settings.window_gpu) {
+        if let Some(child) = start_window(&self.exe, &self.endpoint, &self.ctl.view().settings) {
             *window = Some((child, Instant::now()));
         }
     }
@@ -562,7 +561,7 @@ impl Service {
     fn restart_into(&self, setup: &std::path::Path, dir: &std::path::Path) {
         let window_open = self.links.locked().iter().any(|l| l.role == Role::Window);
         match controller::update::start_setup(setup, dir, !window_open) {
-            Ok(()) => self.quit(),
+            Ok(_) => self.quit(),
             Err(e) => {
                 let blocked = orbiters_core::app_log::Word(if controller::update::blocked_by_windows(&e) { "Windows blocked its setup" } else { "its setup" }); // i18n: not shown (the log)
                 log_warn!("the update could not start: {blocked}: {e}", blocked = blocked, e = e);
@@ -1433,6 +1432,15 @@ fn make_capture_folders(folders: &[(Word, &std::path::Path)]) -> Vec<String> {
     told
 }
 
+/// [`make_capture_folders`] on a thread: what could not be made, once the disk answered.
+fn made_beside(sessions: PathBuf, raw: PathBuf) -> mpsc::Receiver<Vec<String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new().name("capture-folders".into()).spawn(move || {
+        let _ = tx.send(make_capture_folders(&[(Word("the recordings folder"), &sessions), (Word("the raw captures folder"), &raw)])); // i18n: not shown (the log)
+    }).or_log("a thread could not be started");
+    rx
+}
+
 /// Lets a process we start or signal take the foreground (Windows keeps background processes from stealing it).
 fn allow_foreground(pid: u32) {
     #[cfg(windows)]
@@ -1443,15 +1451,16 @@ fn allow_foreground(pid: u32) {
     let _ = pid;
 }
 
-/// Starts the window process, linked to the service at `endpoint`, drawing on `gpu` (the settings' choice, said on its command
-/// line so that it starts its GPU while it links: batch 1230).
-fn start_window(exe: &std::path::Path, endpoint: &Endpoint, gpu: orbiters_core::settings::WindowGpu) -> Option<Child> {
+/// Starts the window process, linked to the service at `endpoint`, drawing on the GPU `settings` choose (said on its command
+/// line so that it starts its GPU while it links: batch 1230), its ground in their colour from the moment it exists (batch 1236).
+fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings) -> Option<Child> {
     let mut cmd = Command::new(exe);
     cmd.arg("--window").args(endpoint.args()).stdin(Stdio::null());
-    cmd.arg("--gpu").arg(match gpu {
+    cmd.arg("--gpu").arg(match settings.window_gpu {
         orbiters_core::settings::WindowGpu::IntegratedGpu => "integrated",
         orbiters_core::settings::WindowGpu::GraphicsCard => "graphics-card",
     });
+    cmd.arg("--ground").arg(crate::window::ground_word(crate::appearance::plain_ground(&settings.appearance)));
     // A sandboxed service's window works over its folder, and does not take the foreground from the person.
     if let Some(root) = crate::children::sandboxed_service() {
         cmd.arg("--sandbox").arg(root).arg("--no-focus");
@@ -1471,6 +1480,86 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, gpu: orbiters_core::
             log_warn!("could not start the window: {e}", e = e);
             None
         }
+    }
+}
+
+/// How long the window waits for the rest of the service's start before it is linked all the same.
+const LINK_WITHIN: Duration = Duration::from_millis(1500);
+/// How long the start waits for what an interrupted move of a shared project left ([`crate::device_projects::recover`]).
+const RECOVERY_WITHIN: Duration = Duration::from_secs(1);
+/// How long the start waits for the disk of the capture folders ([`made_beside`]).
+const FOLDERS_WITHIN: Duration = Duration::from_secs(1);
+/// How long the word that an update is being installed waits for its setup's window.
+#[cfg(windows)]
+const SETUP_WINDOW_WITHIN: Duration = Duration::from_secs(20);
+
+/// Lets the window (and every other client) link: once, by whoever comes first of the end of the start and [`LINK_WITHIN`]. A
+/// step of the start that waits for the disk, the antivirus or a lock then holds up what it does, never the window (2026-12-23).
+struct Door {
+    service: Arc<Service>,
+    listener: Mutex<Option<TcpListener>>,
+}
+
+impl Door {
+    fn open(&self) -> std::io::Result<()> {
+        let listener = self.listener.locked().take();
+        listener.map_or(Ok(()), |listener| self.service.accept(listener))
+    }
+
+    /// Opens it `within` that long unless what is returned is dropped before (the start is over, and opens it itself).
+    fn open_within(self: &Arc<Self>, within: Duration) -> mpsc::Sender<()> {
+        let (over, wait) = mpsc::channel::<()>();
+        let door = self.clone();
+        std::thread::Builder::new().name("link-door".into()).spawn(move || {
+            if wait.recv_timeout(within) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let after = orbiters_core::app_log::Word(orbiters_core::start_trace::last().unwrap_or_default());
+                log_warn!("start: still busy after {after}: the window is linked meanwhile", after = after); // i18n: not shown (the log)
+                door.open().or_log("the window could not be let in"); // i18n: not shown (the log)
+            }
+        }).or_log("a thread could not be started");
+        over
+    }
+}
+
+/// Runs `work` on a thread and waits for it `within` that long at most; whether it is over. Past it, it goes on by itself.
+fn at_most(name: &'static str, within: Duration, work: impl FnOnce() + Send + 'static) -> bool {
+    let (over, wait) = mpsc::channel::<()>();
+    let started = std::thread::Builder::new().name(name.into()).spawn(move || {
+        work();
+        let _ = over.send(());
+    });
+    started.or_log("a thread could not be started");
+    let done = wait.recv_timeout(within).is_ok();
+    if !done {
+        log_warn!("start: {name} was not over in time: the start goes on", name = orbiters_core::app_log::Word(name)); // i18n: not shown (the log)
+    }
+    done
+}
+
+/// The word that an update is being installed, on screen from before its setup is checked until the setup's own window is there
+/// (batch 1236: a start used to show nothing meanwhile, 5 to 14 s on the owner's computer).
+#[cfg(windows)]
+fn update_notice() -> Option<orbiters_ui::first_window::Notice> {
+    let settings = Settings::load();
+    crate::language::follow(&settings);
+    let look = orbiters_ui::look::Tokens::of(&crate::appearance::look(&settings.appearance));
+    let title = tr("Updating Orbiters - N4N0").to_string();
+    orbiters_ui::first_window::Notice::show(orbiters_ui::first_window::Said {
+        text: title.clone(),
+        title,
+        size: orbiters_ui::first_window::SETUP_SIZE,
+        ground: look.ink_950,
+        words: look.fg,
+        accent: look.accent,
+    })
+}
+
+/// Waits for the window of the setup just started, or its end.
+#[cfg(windows)]
+fn until_setup_shows(setup: &mut Child) {
+    let began = Instant::now();
+    while began.elapsed() < SETUP_WINDOW_WITHIN && matches!(setup.try_wait(), Ok(None)) && !orbiters_ui::first_window::is_shown(Some(setup.id()), None) {
+        std::thread::sleep(Duration::from_millis(15));
     }
 }
 
@@ -1526,10 +1615,24 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
 
     // An update that was ready when the app last quit installs now, before anything runs; its setup starts the app
     // again once done.
-    if let Some((setup, dir)) = controller::update::pending_setup() {
+    #[cfg(windows)]
+    let mut notice = None;
+    let found = || {
+        #[cfg(windows)]
+        if !hidden {
+            notice = update_notice();
+        }
+    };
+    if let Some((setup, dir)) = controller::update::pending_setup(found) {
         require_idle_host()?;
         match controller::update::start_setup(&setup, &dir, hidden) {
-            Ok(()) => return Ok(()),
+            #[cfg(windows)]
+            Ok(Some(mut child)) if notice.is_some() => {
+                allow_foreground(child.id());
+                until_setup_shows(&mut child);
+                return Ok(());
+            }
+            Ok(_) => return Ok(()),
             // Windows blocking it (production 12-13, os 4551) is noted: the app says so once it runs (controller/update.rs).
             Err(e) => {
                 let blocked = orbiters_core::app_log::Word(if controller::update::setup_refused(&e) { "Windows blocked its setup" } else { "its setup" }); // i18n: not shown (the log)
@@ -1537,6 +1640,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             }
         }
     }
+
+    #[cfg(windows)]
+    drop(notice);
 
     // (a sandbox's service never touches the person's own launch agent: it would name the test's program)
     #[cfg(target_os = "macos")]
@@ -1548,7 +1654,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // Diagnostics turned off and the app ended before the settings were saved: off still (the turn off is kept on disk at
     // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
     settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
-    let unmade = make_capture_folders(&[(Word("the recordings folder"), &settings.sessions_dir), (Word("the raw captures folder"), &settings.raw_captures_dir)]); // i18n: not shown (the log)
+    // (beside the start: a disk that sleeps or a network drive that is gone answers after seconds)
+    let folders = made_beside(settings.sessions_dir.clone(), settings.raw_captures_dir.clone());
     // The VR motion recorder readied above writes only if Settings › In the headset says so (off by default).
     crate::flight::set_wanted(settings.flight_recorder);
     // A calibration check is never carried over from an earlier run (it shows a card in the headset): on only from Settings.
@@ -1558,19 +1665,36 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
     let exe = std::env::current_exe()?;
-    let early_window = if hidden { None } else { start_window(&exe, &endpoint, settings.window_gpu).map(|child| (child, Instant::now())) };
+    let early_window = if hidden { None } else { start_window(&exe, &endpoint, &settings).map(|child| (child, Instant::now())) };
     orbiters_core::start_trace::stage("window started"); // i18n: not shown (the start trace)
     // (the window process reaches nothing of VRChat or SteamVR: the scan is waited for before the controller, which does)
     require_idle_host()?;
     if crate::children::sandboxed_service().is_none() {
-        std::thread::Builder::new().name("project-recovery".into()).spawn(crate::device_projects::recover)?
-            .join().map_err(|_| anyhow::anyhow!("project recovery"))?; // i18n: not shown (diagnostic)
+        // (its own lock keeps the account's worker off the same files if it goes on past its time)
+        at_most("project-recovery", RECOVERY_WITHIN, crate::device_projects::recover); // i18n: not shown (a thread's name)
     }
+    let unmade = folders.recv_timeout(FOLDERS_WITHIN);
     orbiters_core::start_trace::stage("settings");
     let ctl = Controller::new(settings);
     orbiters_core::start_trace::stage("controller");
-    for told in unmade {
-        ctl.notify(NoticeKind::Warning, told);
+    let service = Service::around(ctl.clone(), endpoint, exe);
+    // A restart comes back on the page the window showed: the window opens on it once linked (set before it can link).
+    if !hidden {
+        if let Some(page) = page {
+            *service.page_for_window.locked() = Some(format!("window:{page}"));
+        }
+    }
+    let door = Arc::new(Door { service: service.clone(), listener: Mutex::new(Some(listener)) });
+    let starting = door.open_within(LINK_WITHIN);
+    match unmade {
+        Ok(told) => told.into_iter().for_each(|told| ctl.notify(NoticeKind::Warning, told)),
+        Err(_) => {
+            log_warn!("start: the capture folders' disk has not answered yet: the start goes on"); // i18n: not shown (the log)
+            let ctl = ctl.clone();
+            std::thread::Builder::new().name("folders-told".into()).spawn(move || {
+                folders.recv().into_iter().flatten().for_each(|told| ctl.notify(NoticeKind::Warning, told));
+            }).or_log("a thread could not be started");
+        }
     }
     // What an earlier run of the FPS booster left comes back before anything else starts.
     if crate::children::sandboxed_service().is_none() {
@@ -1588,7 +1712,6 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
 
     #[cfg(not(windows))]
     let (quit_tx, quit_rx) = mpsc::channel();
-    let service = Service::around(ctl, endpoint, exe);
     let window_started = early_window.is_some();
     if let Some((child, started)) = early_window {
         service.adopt_window(child, started);
@@ -1648,19 +1771,15 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             },
         );
     }
-    // A restart comes back on the page the window showed: the window opens on it once linked (set before it can link).
-    if !hidden {
-        if let Some(page) = page {
-            *service.page_for_window.locked() = Some(format!("window:{page}"));
-        }
-    }
-    service.accept(listener)?;
+    drop(starting);
+    door.open()?;
     orbiters_core::start_trace::stage("listening");
     // The window started above could not be: once more, as a second launch would.
     if !hidden && !window_started {
         service.show_window();
     }
     orbiters_core::start_trace::done("service", "ready"); // i18n: not shown (the start trace)
+    service.ctl.start_updating();
 
     service.keep()?;
 
@@ -2301,6 +2420,49 @@ pub(crate) mod tests {
         let service = Service::around(Controller::new(Settings::default()), endpoint, PathBuf::new());
         service.accept(listener).unwrap();
         service
+    }
+
+    /// A service whose start is not over, and its door.
+    fn door_of_a_start() -> (Arc<Service>, Arc<Door>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = Endpoint { port: listener.local_addr().unwrap().port(), token: uuid::Uuid::new_v4().simple().to_string() };
+        let service = Service::around(Controller::new(Settings::default()), endpoint, PathBuf::new());
+        let door = Arc::new(Door { service: service.clone(), listener: Mutex::new(Some(listener)) });
+        (service, door)
+    }
+
+    /// 2026-12-23: a start stuck in one of its steps kept its window from linking for 4 min 42 s.
+    #[test]
+    fn a_start_that_is_stuck_links_its_window_all_the_same() {
+        let (service, door) = door_of_a_start();
+        let stuck = door.open_within(Duration::from_millis(50));
+        let _window = linked(&service, Role::Window);
+        // The start ends after all: the door is open already.
+        drop(stuck);
+        door.open().unwrap();
+    }
+
+    #[test]
+    fn a_start_that_ends_in_time_opens_the_door_itself() {
+        let (_service, door) = door_of_a_start();
+        drop(door.open_within(Duration::from_millis(50)));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(door.listener.locked().is_some(), "nobody opened it before the start did");
+        door.open().unwrap();
+        assert!(door.listener.locked().is_none());
+    }
+
+    #[test]
+    fn a_step_past_its_time_goes_on_by_itself() {
+        let (let_go, held) = mpsc::channel::<()>();
+        let (over, done) = mpsc::channel::<()>();
+        assert!(!at_most("test-step", Duration::from_millis(50), move || {
+            let _ = held.recv();
+            let _ = over.send(());
+        }));
+        let_go.send(()).unwrap();
+        done.recv_timeout(Duration::from_secs(10)).expect("its work was done in the end");
+        assert!(at_most("test-step", Duration::from_secs(10), || {}));
     }
 
     /// A client of `role` linked to `service`.

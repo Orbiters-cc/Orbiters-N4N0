@@ -428,3 +428,93 @@ fn a_unity_never_opened_again_is_only_waited_for() {
     r.see(None);
     r.goes_on_once();
 }
+
+/// Toolkit 0.5.32 and later turns the switch in Unity's own window: a Unity open with it is asked straight away, nothing is closed
+/// and nothing turned from outside, on a Mac as on Windows. An older or unreadable one, or a closed Unity: as before.
+#[test]
+fn an_open_unity_that_turns_its_server_itself_is_asked_there() {
+    use orbiters_projects::unity6::authority;
+    let _one = one_switch();
+    let (temp, project, avatar) = made_up("there");
+    let toolkit = project.path.join("Packages/orbiters.toolkit");
+    std::fs::create_dir_all(&toolkit).unwrap();
+    let requests = || std::fs::read_dir(project.path.join("UserSettings/Orbiters/SetupRequests")).into_iter().flatten().count();
+    orbiters_projects::unity_server::switch(Server::Development).unwrap();
+    let ask = |open: bool, package: &str| {
+        std::fs::write(toolkit.join("package.json"), package).unwrap();
+        let leave = authority::upload(&orbiters_projects::data_dir(), &project.path).unwrap();
+        super::add_n4n0::ask_with(open, project.clone(), avatar.clone(), None, Server::Production, leave, false).unwrap()
+    };
+    for (open, package) in [(true, r#"{"version":"0.5.31"}"#), (true, "{ half"), (false, r#"{"version":"0.5.32"}"#)] {
+        let flow = ask(open, package);
+        assert_eq!(stage_of(Some(&flow), Instant::now()), Stage::OtherServer, "{open} {package}");
+        assert_eq!((flow.unity.itself, requests()), (false, 0), "{open} {package}");
+    }
+    let flow = ask(true, r#"{"version":"0.5.32"}"#);
+    assert_eq!(stage_of(Some(&flow), Instant::now()), Stage::Confirm);
+    assert!(flow.unity.itself && flow.unity.front, "said, and Unity brought forward");
+    assert_eq!((requests(), unitys()), (1, Some(Server::Development)), "asked once, the switch left to Unity");
+    ask(true, r#"{"version":"0.5.32"}"#);
+    assert_eq!(requests(), 1, "pressed again: still one");
+    std::fs::remove_dir_all(&temp).unwrap();
+}
+
+fn refused(message: &str, reason: Option<&str>, unity: Option<&str>) -> orbiters_projects::setup::ResultFile {
+    let result = serde_json::json!({"schema":1,"id":"","status":"failed","message":message,"finishedUtc":"","reason":reason,"unityServer":unity});
+    serde_json::from_value(result).unwrap()
+}
+
+/// Such a Unity still on the other server says so with a reason: shown on that request, with the press that asks again. Nothing
+/// is sent by itself, nothing closed; with Unity closed meanwhile, the way is the one of a closed Unity.
+#[test]
+fn a_refusal_for_the_other_server_is_shown_and_never_sent_again_by_itself() {
+    let mut r = Reopen::new("refused-there", true, true);
+    let f = r.h.state.flow.as_mut().unwrap();
+    f.unity.other = None;
+    f.sent = orbiters_projects::setup::request(f.avatar.clone(), 29, Server::Production.api(), "0").ok();
+    f.result = Some(refused("said in Unity's words", Some("other-server"), Some(Server::Development.api())));
+    assert_eq!((stage_of(Some(f), Instant::now()), f.other_server()), (Stage::OtherServer, Some(Server::Development)));
+    f.result = Some(refused("", Some("other-server"), Some("not an address")));
+    assert_eq!(f.other_server(), Some(Server::Development), "the other one than was asked for");
+    for _ in 0..20 {
+        r.see(Some(10));
+    }
+    assert!(r.quiet(), "no request by itself");
+    assert!(r.h.state.unity_asks_itself());
+    r.press();
+    assert!(matches!(r.h.state.session(&r.path), orbiters_projects::editor::Session::Open { pid: 10 }), "not closed");
+    assert_eq!(unitys(), Some(Server::Development), "not turned from outside");
+    r.see(None);
+    assert!(!r.h.state.unity_asks_itself() && r.quiet());
+    let ctx = r.h.ctx.clone();
+    r.h.state.fixture = false;
+    r.h.state.switch_unity(&ctx);
+    r.h.state.fixture = true;
+    r.goes_on_once();
+    // A reason not known here is only its message.
+    let f = r.h.state.flow.as_mut().unwrap();
+    f.result = Some(refused("The avatar is not in the project any more.", Some("another"), None));
+    assert_eq!(stage_of(Some(f), Instant::now()), Stage::Failed);
+}
+
+/// Toolkit updated on disk while Unity was open, not loaded: the request sent there is refused the old way. That leads to closing
+/// Unity and opening it again, not to asking the same Unity once more.
+#[test]
+fn a_toolkit_installed_and_not_loaded_leads_to_opening_unity_again() {
+    let mut r = Reopen::new("not-loaded", true, false);
+    let toolkit = r.path.join("Packages/orbiters.toolkit");
+    std::fs::create_dir_all(&toolkit).unwrap();
+    std::fs::write(toolkit.join("package.json"), r#"{"version":"0.5.32"}"#).unwrap();
+    assert!(orbiters_projects::unity_server::switches_itself(&r.path), "by what is installed");
+    let f = r.h.state.flow.as_mut().unwrap();
+    f.unity.other = None;
+    f.unity.itself = true;
+    f.result = Some(refused("Orbiters - N4N0 uses the production server but Unity's Orbiters tools use the development one: switch them to production (Orbiters settings) and ask again.", None, None));
+    r.h.state.note_refusal();
+    assert!(!orbiters_projects::unity_server::switches_itself(&r.path), "that Unity is not asked again");
+    assert!(!r.h.state.unity_asks_itself());
+    r.press();
+    assert!(matches!(r.h.state.session(&r.path), orbiters_projects::editor::Session::Closing { pid: 10, .. }));
+    r.see(None);
+    r.goes_on_once();
+}

@@ -14,6 +14,8 @@ pub mod blur;
 pub mod dialog;
 pub mod faces;
 pub mod feedback;
+#[cfg(windows)]
+pub mod first_window;
 pub mod fonts;
 pub mod format;
 pub mod front;

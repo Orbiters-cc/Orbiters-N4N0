@@ -763,6 +763,7 @@ pub(super) fn picture_entry(key: String, name: String, p: &community::Picture, d
         no_depth: false,
         trimmed: false,
         result: None,
+        improved: false,
         picture: source(p, false, development, stand_ins),
         size: (p.width > 0 && p.height > 0).then_some([p.width, p.height]),
         layers: Vec::new(),

@@ -958,6 +958,7 @@ impl Panels {
             framing_open: self.camera_framing_open,
             aspect,
             osc_off: panels::osc_off_of(snap),
+            place_unknown: snap.camera_place_unknown,
         }
     }
 

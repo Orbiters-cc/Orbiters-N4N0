@@ -1168,6 +1168,8 @@ pub struct CameraNow {
     pub aspect: f32,
     /// OSC is off where the camera tools need it (batch 1227 D): said under them, and over VRChat's wheel, with how to turn it on.
     pub osc_off: Option<OscOff>,
+    /// Nothing tells where VRChat's camera is: a 3D picture needs it moved a little first.
+    pub place_unknown: bool,
 }
 
 pub use crate::osc_off::{osc_off_of, osc_off_short, osc_off_state, osc_off_words, OscOff};

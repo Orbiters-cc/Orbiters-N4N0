@@ -90,10 +90,7 @@ impl super::Controller {
             let eye_height = osc.latest.get("/avatar/eyeheight").and_then(|(v, _)| super::burst::floats(v).first().copied());
             (pose, smooth, eye_height)
         };
-        let Some(pose) = pose else {
-            anyhow::bail!("{}", tr("Move VRChat's camera once so Orbiters knows where it is, then try again."));
-        };
-        let pose: [f32; 6] = pose.try_into().expect("six values");
+        let pose = self.pose_to_begin(pose)?;
         // The recording this scan started, its number issued with the start, its flag set under the start gate when the
         // start is accepted: everything the scan does later is for it alone (C-2, verify-controller).
         // Its flag taken back by the start itself if it fails once accepted (a refused request clears nothing).
@@ -114,6 +111,12 @@ impl super::Controller {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            let session = ctl.snapshot.locked().capture.session_dir.clone();
+            let Some(pose) = pose.or_else(|| ctl.pose_of_recording(owner, session.as_deref(), super::burst::POSE_WAIT)) else {
+                ctl.say_move_the_camera(owner);
+                ctl.give_up_start_of(owner, || ctl.scan.locked().recording = false);
+                return;
+            };
             std::thread::sleep(SETTLE);
             let send = |address: &str, args: Vec<rosc::OscType>| {
                 let _ = ctl.with_osc(|o| o.send(address, args));

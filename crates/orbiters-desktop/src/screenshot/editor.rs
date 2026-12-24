@@ -816,16 +816,22 @@ pub(super) fn three_d_lamps(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
     if let Some(l) = std::fs::read_to_string(run.app.sessions_mut().open_dir().unwrap_or_default().join(orbiters_reconstruct::lights::FILE)).ok() {
         println!("saved with the capture: {} bytes", l.len());
     }
+    let closed = std::time::SystemTime::now();
     run.click(tr("Close the editor"), 10.0)?;
     run.until("the 3D view", 20.0, |run| run.app.sessions_mut().viewer_mut().is_some_and(|v| !v.editing()))?;
     run.wait(1.0)?;
     run.shoot(out, "edit3d-lamps-view")?;
     // The capture's picture and card in the lamps.
     let dir = run.app.sessions_mut().open_dir().unwrap_or_default();
-    let card = orbiters_core::reconstruction::result_dir(&dir).join(orbiters_core::reconstruction::CARD_FILE);
-    let began = std::time::Instant::now();
-    run.until("the card in the lamps", 60.0, |_| card.is_file())?;
-    println!("the picture and the card in the lamps: {:.2} s", began.elapsed().as_secs_f32());
+    let result = orbiters_core::reconstruction::result_dir(&dir);
+    let tag = orbiters_reconstruct::lights::Lights::load(&dir).tag();
+    // (The picture is written after the card: both are there once it says whose lamps it shows. Timed by the file, from the click:
+    // the shot above takes its own time.)
+    run.until("the picture and the card in the lamps", 60.0, |_| orbiters_reconstruct::edit::picture_lights(&result) == tag)?;
+    let written = std::fs::metadata(result.join(orbiters_core::reconstruction::PREVIEW_FILE)).and_then(|m| m.modified()).ok();
+    if let Some(took) = written.and_then(|at| at.duration_since(closed).ok()) {
+        println!("the picture and the card in the lamps: {:.2} s after the editor was closed", took.as_secs_f32());
+    }
     run.app.sessions_mut().close_viewer();
     run.wait(1.5)?;
     run.shoot(out, "edit3d-lamps-detail")?;

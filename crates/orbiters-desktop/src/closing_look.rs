@@ -4,6 +4,7 @@
 #[cfg(windows)]
 mod dxbc;
 pub mod layout;
+pub mod moves;
 #[cfg(windows)]
 pub mod preview;
 #[cfg(windows)]

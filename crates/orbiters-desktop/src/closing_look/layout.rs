@@ -5,9 +5,12 @@ use crate::space;
 use orbiters_core::settings::ClosingEffect;
 use orbiters_openvr::Matrix34;
 
-/// Room round the picture, in units: left, top, right, bottom.
-pub fn margin(effect: ClosingEffect) -> [f32; 4] {
+/// Room round the picture, in units: left, top, right, bottom. `carried`: it rides a hand, and what flies off it lags to any side
+/// ([`super::moves::reach`]).
+pub fn margin(effect: ClosingEffect, carried: bool) -> [f32; 4] {
     match effect {
+        ClosingEffect::Fire if carried => [110.0, 130.0, 110.0, 100.0],
+        ClosingEffect::Dust if carried => [135.0, 150.0, 230.0, 135.0],
         ClosingEffect::None => [0.0; 4],
         ClosingEffect::Fire => [40.0, 110.0, 40.0, 16.0],
         ClosingEffect::Dust => [16.0, 110.0, 170.0, 50.0],
@@ -47,6 +50,8 @@ pub struct Plane {
     pub picture: [u32; 2],
     pub target: [u32; 2],
     pub offset: [u32; 2],
+    /// The largest of them: where it goes the plane goes.
+    pub lead: usize,
     /// Pixels a unit.
     pub sharp: f32,
     /// The picture's corner in the whole menu, in units.
@@ -94,13 +99,14 @@ pub fn planes(parts: &[Shown], unit_m: f32, effect: ClosingEffect) -> (Vec<Plane
     for (own, corner) in &boxes {
         whole = [whole[0].min(corner[0]), whole[1].min(corner[1]), whole[2].max(corner[0] + own[2] - own[0]), whole[3].max(corner[1] + own[3] - own[1])];
     }
-    let room = margin(effect);
     let planes = groups
         .iter()
         .zip(&boxes)
         .map(|((first, with), (own, corner))| {
             let size_u = [(own[2] - own[0]) / unit_m, (own[3] - own[1]) / unit_m];
-            let first = &parts[*first];
+            let lead = *first;
+            let first = &parts[lead];
+            let room = margin(effect, first.device.is_some());
             let full = (size_u[0] + room[0] + room[2]) * (size_u[1] + room[1] + room[3]);
             // Pixels a metre: the largest part's own, so that it is shown as it was.
             let own_sharp = first.px[0] as f32 / first.width_m;
@@ -125,6 +131,7 @@ pub fn planes(parts: &[Shown], unit_m: f32, effect: ClosingEffect) -> (Vec<Plane
                 picture,
                 target,
                 offset: [room[0], room[1]],
+                lead,
                 sharp,
                 corner: [(corner[0] - whole[0]) / unit_m, (corner[1] - whole[1]) / unit_m],
                 at: space::compose(&first.at, &moved(middle[0], -middle[1])).m,

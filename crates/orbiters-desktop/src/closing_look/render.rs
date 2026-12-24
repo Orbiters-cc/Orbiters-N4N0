@@ -3,6 +3,7 @@
 
 use super::dxbc;
 use super::layout::Plane;
+use super::moves::{Flow, MOMENTS};
 use orbiters_core::settings::ClosingEffect;
 use windows::core::BOOL;
 use windows::Win32::Graphics::Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP};
@@ -21,13 +22,22 @@ const EMBERS: u32 = 130;
 
 /// `Params` of the shader.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Params {
     size: [f32; 4],
     place: [f32; 4],
     field: [f32; 4],
     time: [f32; 4],
     color: [f32; 4],
+    lean: [f32; 4],
+    moved: [[f32; 4]; 2 * MOMENTS],
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        let Flow { moved, lean } = Flow::default();
+        Self { size: [0.0; 4], place: [0.0; 4], field: [0.0; 4], time: [0.0; 4], color: [0.0; 4], lean, moved }
+    }
 }
 
 /// One frame of an effect: how far it is, and how it looks.
@@ -40,6 +50,8 @@ pub struct Moment {
     pub length: f32,
     /// No two closings are alike.
     pub seed: f32,
+    /// How the hand moves the menu.
+    pub flow: Flow,
 }
 
 /// A picture the shaders read.
@@ -212,6 +224,8 @@ impl Renderer {
             field: [plane.corner[0], plane.corner[1], menu[0], menu[1]],
             time: [moment.at, moment.length, kind, across as f32],
             color: [r, g, b, GRAIN],
+            lean: moment.flow.lean,
+            moved: moment.flow.moved,
         };
         let view = self.begin(target, plane.target)?;
         self.bind(&params, picture, &self.vs_picture, &self.ps_picture, false)?;
@@ -282,7 +296,9 @@ impl Renderer {
 mod tests {
     use super::super::layout::{margin, Plane};
     use super::super::length;
+    use super::super::moves::tests::{moved, UNIT};
     use super::*;
+    use orbiters_openvr::Matrix34;
     use windows::core::{s, w, Interface, HRESULT, PCSTR};
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP};
@@ -382,13 +398,14 @@ mod tests {
         }
     }
 
-    fn plane_for(effect: ClosingEffect, picture: [u32; 2], sharp: f32) -> Plane {
-        let [l, t, r, b] = margin(effect).map(|v| (v * sharp).ceil() as u32);
+    fn plane_for(effect: ClosingEffect, picture: [u32; 2], sharp: f32, carried: bool) -> Plane {
+        let [l, t, r, b] = margin(effect, carried).map(|v| (v * sharp).ceil() as u32);
         Plane {
             parts: vec![(0, [0.0, 0.0, picture[0] as f32, picture[1] as f32])],
             picture,
             target: [picture[0] + l + r, picture[1] + t + b],
             offset: [l, t],
+            lead: 0,
             sharp,
             corner: [0.0; 2],
             at: [[0.0; 4]; 3],
@@ -406,10 +423,10 @@ mod tests {
         let menu: Vec<u8> = (0..size[0] * size[1]).flat_map(|i| [(i % 200) as u8, 90, 160, 255]).collect();
         let picture = Picture::of(r.device(), &r.texture(size, Some(&menu)).unwrap()).unwrap();
         for effect in [ClosingEffect::Fire, ClosingEffect::Dust, ClosingEffect::Cells] {
-            let plane = plane_for(effect, size, 1.0);
+            let plane = plane_for(effect, size, 1.0, false);
             let target = r.texture(plane.target, None).unwrap();
             let at = |at: f32| {
-                let moment = Moment { effect, color: [255, 110, 28], at, length: length(effect), seed: 3.0 };
+                let moment = Moment { effect, color: [255, 110, 28], at, length: length(effect), seed: 3.0, flow: Flow::default() };
                 r.draw(&plane, [size[0] as f32, size[1] as f32], &picture, &moment, &target).unwrap();
                 read(&r, &target)
             };
@@ -431,6 +448,110 @@ mod tests {
         }
     }
 
+    /// A menu's middle `t` seconds after it closed, on a hand that does each of these, and what it does.
+    const HANDS: [(&str, fn(f32) -> Matrix34); 6] = [
+        ("still", |_| pose(0.0, 0.0, 0.0)),
+        ("left", |t| pose(-0.7 * t, 0.0, 0.0)),
+        ("right", |t| pose(0.7 * t, 0.0, 0.0)),
+        ("up", |t| pose(0.0, 0.6 * t, 0.0)),
+        ("turning", |t| pose(-0.35 * (1.0 - (2.0 * t).cos()), 0.35 * (2.0 * t).sin(), 2.0 * t)),
+        // There and back within half a second, three metres a second at most.
+        ("swung", |t| pose(0.24 * (12.6 * t).sin(), 0.0, 0.0)),
+    ];
+
+    fn pose(x: f32, y: f32, turned: f32) -> Matrix34 {
+        let (s, c) = turned.sin_cos();
+        Matrix34 { m: [[c, -s, 0.0, x], [s, c, 0.0, y], [0.0, 0.0, 1.0, 0.0]] }
+    }
+
+    /// On a hand that is still an effect is what it is in the room; on one that moves, what flies off streams away against the movement, and
+    /// whatever the swing nothing reaches the picture's edge.
+    #[test]
+    fn what_flies_off_streams_against_the_hand_and_stays_in_the_picture() {
+        let (device, context, _) = device();
+        let r = Renderer::new(device, context).unwrap();
+        let size = [360u32, 240];
+        let menu: Vec<u8> = (0..size[0] * size[1]).flat_map(|i| [(i % 200) as u8, 90, 160, 255]).collect();
+        let picture = Picture::of(r.device(), &r.texture(size, Some(&menu)).unwrap()).unwrap();
+        for effect in [ClosingEffect::Fire, ClosingEffect::Dust, ClosingEffect::Cells] {
+            let plane = plane_for(effect, size, 1.0, true);
+            let target = r.texture(plane.target, None).unwrap();
+            let draw = |at: f32, flow: Flow| {
+                r.draw(&plane, [size[0] as f32, size[1] as f32], &picture, &Moment { effect, color: [255, 110, 28], at, length: length(effect), seed: 3.0, flow }, &target).unwrap();
+                read(&r, &target).1
+            };
+            let [w, h] = plane.target;
+            for n in 1..8 {
+                let at = length(effect) * n as f32 / 8.0;
+                // The middle of all there is, right and down.
+                let middle = |rgba: &[u8]| {
+                    let (mut x, mut y, mut all) = (0.0f64, 0.0f64, 0.0f64);
+                    for (i, p) in rgba.chunks_exact(4).enumerate() {
+                        let a = f64::from(p[3]);
+                        (x, y, all) = (x + a * (i as u32 % w) as f64, y + a * (i as u32 / w) as f64, all + a);
+                    }
+                    [x / all.max(1.0), y / all.max(1.0)]
+                };
+                let room = draw(at, Flow::default());
+                let mut middles = std::collections::HashMap::new();
+                for (hand, path) in HANDS {
+                    let flow = moved(path, 72.0, at).flow(effect, 0.0, UNIT);
+                    let rgba = draw(at, flow);
+                    if hand == "still" || effect == ClosingEffect::Cells {
+                        assert!(rgba == room, "{effect:?} on a hand that is {hand}, at {at}: as in the room");
+                    }
+                    let edge = (0..w * h).filter(|i| [0, w - 1].contains(&(i % w)) || [0, h - 1].contains(&(i / w))).map(|i| rgba[i as usize * 4 + 3]).max().unwrap();
+                    assert!(edge <= 2, "{effect:?} {hand} at {at}: cut at the edge, {edge}");
+                    middles.insert(hand, middle(&rgba));
+                }
+                if effect == ClosingEffect::Dust && (3..7).contains(&n) {
+                    let m = |hand: &str| middles[hand];
+                    assert!(m("left")[0] > m("still")[0] + 1.0 && m("right")[0] < m("still")[0] - 1.0 && m("up")[1] > m("still")[1] + 1.0, "at {at}: {middles:?}");
+                }
+            }
+        }
+    }
+
+
+    /// Films of a menu closing on a moving hand: `ORBITERS_CLOSING_FILM`, `ORBITERS_CLOSING_MENU` and `ORBITERS_CLOSING_SHARP` as below. Frames as raw
+    /// RGBA, and in `hands.txt` each film's size, count, sharpness and where the picture's middle is at each frame (units right, units down, turned).
+    #[test]
+    #[ignore = "writes films; run by name"]
+    fn films_on_a_hand() {
+        use std::fmt::Write as _;
+        use std::io::Write as _;
+        let out = std::path::PathBuf::from(std::env::var("ORBITERS_CLOSING_FILM").expect("ORBITERS_CLOSING_FILM"));
+        let image = image::open(std::env::var("ORBITERS_CLOSING_MENU").expect("ORBITERS_CLOSING_MENU")).unwrap().to_rgba8();
+        let sharp: f32 = std::env::var("ORBITERS_CLOSING_SHARP").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
+        let (device, context, _) = device();
+        let r = Renderer::new(device, context).unwrap();
+        let size = [image.width(), image.height()];
+        let rgba: Vec<u8> = image.pixels().flat_map(|p| [p[0], p[1], p[2]].map(|c| (u32::from(c) * u32::from(p[3]) / 255) as u8).into_iter().chain([p[3]])).collect();
+        let picture = Picture::of(r.device(), &r.texture(size, Some(&rgba)).unwrap()).unwrap();
+        let mut films = String::new();
+        for effect in [ClosingEffect::Fire, ClosingEffect::Dust, ClosingEffect::Cells] {
+            let plane = plane_for(effect, size, sharp, true);
+            let target = r.texture(plane.target, None).unwrap();
+            for (hand, path) in HANDS {
+                let count = (length(effect) * 72.0).ceil() as u32 + 1;
+                let name = format!("{effect:?}-{hand}").to_lowercase();
+                let mut file = std::io::BufWriter::new(std::fs::File::create(out.join(format!("{name}.rgba"))).unwrap());
+                write!(films, "{name} {} {} {count} {sharp} {} {}", plane.target[0], plane.target[1], plane.offset[0], plane.offset[1]).unwrap();
+                for n in 0..count {
+                    let at = n as f32 / 72.0;
+                    let flow = moved(path, 72.0, at).flow(effect, 0.0, UNIT);
+                    let color = if effect == ClosingEffect::Fire { [255, 110, 28] } else { [51, 142, 247] };
+                    r.draw(&plane, [size[0] as f32 / sharp, size[1] as f32 / sharp], &picture, &Moment { effect, color, at, length: length(effect), seed: 3.0, flow }, &target).unwrap();
+                    file.write_all(&read(&r, &target).1).unwrap();
+                    let m = path(at).m;
+                    write!(films, " {:.2},{:.2},{:.4}", m[0][3] / UNIT, -m[1][3] / UNIT, m[1][0].atan2(m[0][0])).unwrap();
+                }
+                films.push('\n');
+            }
+        }
+        std::fs::write(out.join("hands.txt"), films).unwrap();
+    }
+
     /// Films, and what each effect costs: `ORBITERS_CLOSING_FILM` is the folder, `ORBITERS_CLOSING_MENU` a menu's picture (PNG), `ORBITERS_CLOSING_GPU` a
     /// card's name. Frames as raw RGBA: `<effect>-<fps>.rgba`, whose size and count are in `films.txt`; the milliseconds in `cost.txt`.
     #[test]
@@ -449,11 +570,11 @@ mod tests {
         let picture = Picture::of(r.device(), &r.texture(size, Some(&rgba)).unwrap()).unwrap();
         let (mut films, mut cost) = (String::new(), format!("{card}, {}x{} at {sharp}\n", size[0], size[1]));
         for effect in [ClosingEffect::Fire, ClosingEffect::Dust, ClosingEffect::Cells] {
-            let plane = plane_for(effect, size, sharp);
+            let plane = plane_for(effect, size, sharp, std::env::var_os("ORBITERS_CLOSING_CARRIED").is_some());
             let target = r.texture(plane.target, None).unwrap();
             let draw = |at: f32| {
                 let color = if effect == ClosingEffect::Fire { [255, 110, 28] } else { [51, 142, 247] };
-                r.draw(&plane, [size[0] as f32 / sharp, size[1] as f32 / sharp], &picture, &Moment { effect, color, at, length: length(effect), seed: 3.0 }, &target).unwrap();
+                r.draw(&plane, [size[0] as f32 / sharp, size[1] as f32 / sharp], &picture, &Moment { effect, color, at, length: length(effect), seed: 3.0, flow: Flow::default() }, &target).unwrap();
             };
             if std::env::var_os("ORBITERS_CLOSING_COST_ONLY").is_none() {
                 for fps in [72u32, 30] {

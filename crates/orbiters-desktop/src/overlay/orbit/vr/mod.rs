@@ -88,6 +88,8 @@ pub use camera::{camera_marks_withdrawn, grips_verified, marks_confirmed, Measur
 pub(super) use camera::CameraSearch;
 use camera::*;
 mod present;
+mod riding;
+use riding::Riding;
 pub use present::{compose_sheet, page_row, SheetPicture};
 pub(super) use present::{compose_part, compose_part_cut, compose_part_cut_parallel, part_shows};
 use present::*;
@@ -196,8 +198,9 @@ pub struct OrbitVr {
     left: Vec<Zone>,
     /// The menu open at the closing effect's last turn.
     effect_open: Open,
-    /// The controller the wheel's ring rides, and where it was when the ring was last placed.
-    ring_on: Option<(u32, Matrix34)>,
+    /// The parts that ride a hand, while an effect is chosen: kept for them to go on riding it as they close; and those closing now.
+    riding: Riding,
+    going: Riding,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
     camera_parts_seen: HashMap<Zone, Matrix34>,
     camera_flights: HashMap<Zone, Flight>,
@@ -483,7 +486,8 @@ impl OrbitVr {
             leaving: Vec::new(),
             left: Vec::new(),
             effect_open: Open::Closed,
-            ring_on: None,
+            riding: Riding::default(),
+            going: Riding::default(),
             camera_parts_seen: HashMap::new(),
             camera_flights: HashMap::new(),
             smooth: None,
@@ -1475,10 +1479,6 @@ impl OrbitVr {
         };
         // A hand out of tracking for a moment: the parts stay where it was.
         self.plane = plane.or(self.plane);
-        self.ring_on = match open {
-            Open::Wheel(hand) if !standalone => devices[hand].map(|d| (d, poses[d as usize].device_to_absolute)),
-            _ => None,
-        };
         let grips = if self.tune.align && cx.input_read { cx.actions.grabs(cx.steamvr) } else { [false; 2] };
         if !standalone {
             self.align(open, grips, &devices, &poses, menu_size);
@@ -1775,6 +1775,27 @@ impl OrbitVr {
                 Placing::At(space::compose(&smooth, &on_hand))
             })
             .collect();
+        // What rides the hand rides it on as it closes with an effect.
+        if crate::overlay::closing::Look::of(&cx.snap.settings).is_some() {
+            if let (Some((_, device)), Some((_, smooth)), Some((frame, unit))) = (hand_now, self.smooth.as_ref(), on_this_hand) {
+                let ms = if menu == Some(Around::Wheel) { settings.vr_smoothing_wheel_ms } else { settings.vr_smoothing_quick_menu_ms };
+                self.riding.turn(device, *smooth, ms.max(0.0) / 1000.0, now);
+                for ((p, place), (lies, back)) in self.panels.all().zip(&placing).zip(&lies) {
+                    let sheet = matches!(p.zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
+                    let Placing::At(at) = place else { continue };
+                    if aligning || (sheet && from_wheel) || Zone::CAMERA.contains(&p.zone) {
+                        continue;
+                    }
+                    let on_hand = Plane { frame, unit }.quad(lies, *back, near(p.zone, sheet_up)).transform;
+                    let c = p.placed.rect.center();
+                    let spring = self.jelly.get(&p.zone).filter(|_| springy && !sheet).map(|j| (*j, (c.x.hypot(c.y) * unit / 0.25).min(1.0)));
+                    self.riding.part(p.zone, on_hand, spring, *at, now);
+                }
+            } else {
+                // Those that are up lie in the room now; those that are not may be closing in this very turn.
+                self.riding.off(self.panels.all().map(|p| p.zone));
+            }
+        }
         // A hand's own button disappears on arrival. It still finishes its clock
         // even when there was no destination panel to call camera_placing for it.
         self.camera_flights.retain(|_, flight| seconds - flight.start < FLIGHT_S);
@@ -2649,20 +2670,21 @@ impl OrbitVr {
             self.left.clear();
         }
         let Some(look) = crate::overlay::closing::Look::of(&cx.snap.settings) else { return };
-        let gone: Vec<Zone> = leaving(&self.sent, up).into_iter().filter(|z| !self.leaving.contains(z)).collect();
+        let mut gone: Vec<Zone> = leaving(&self.sent, up).into_iter().filter(|z| !self.leaving.contains(z)).collect();
+        // Each with where SteamVR shows it.
+        let part = |z: &Zone| {
+            let told = self.sent.0.get(z)?;
+            let on = self.riding.device().filter(|_| self.riding.rides(*z));
+            Some(crate::overlay::closing::Part { handle: told.handle, at: told.transform.0?, width_m: told.width.0?, alpha: told.alpha.0?, on })
+        };
+        gone.retain(|z| part(z).is_some());
+        let parts: Vec<_> = gone.iter().filter_map(part).collect();
         if gone.is_empty() {
             if up.iter().any(|z| !Zone::CAMERA.contains(z)) {
                 self.closing.prepare(cx.overlay, cx.presenter);
             }
             return;
         }
-        let parts: Vec<_> = gone
-            .iter()
-            .filter_map(|z| {
-                let told = self.sent.0.get(z)?;
-                Some(crate::overlay::closing::Part { handle: told.handle, at: told.transform.0?, width_m: told.width.0?, alpha: told.alpha.0?, on: self.ring_on })
-            })
-            .collect();
         // What another closing left up goes now.
         for zone in std::mem::take(&mut self.leaving) {
             self.hide_part(cx.overlay, zone);
@@ -2670,21 +2692,41 @@ impl OrbitVr {
         let unit = self.plane.map_or(super::standalone::UNIT_M, |p| p.unit);
         if self.closing.begin(cx.overlay, cx.presenter, &parts, unit, look, Instant::now()) {
             self.left.clone_from(&gone);
+            self.going = self.riding.of(&gone);
             self.leaving = gone;
+            // It moves in this turn too, as it would have open.
+            self.ride_on(cx);
         } else {
             self.left.clear();
         }
     }
 
-    /// The closed parts whose overlays stay up until their picture is in their place, as SteamVR shows them.
+    /// The closed parts whose overlays stay up until their picture is in their place, as SteamVR shows them, and still on their hand.
     fn leaving_as_they_are(&self) -> Vec<(Zone, Wanted)> {
         self.leaving
             .iter()
             .filter_map(|z| {
                 let told = self.sent.0.get(z)?;
-                Some((*z, Wanted::Shown { width: told.width.0?, transform: told.transform.0?, alpha: told.alpha.0? }))
+                Some((*z, Wanted::Shown { width: told.width.0?, transform: self.going.at(*z).or(told.transform.0)?, alpha: told.alpha.0? }))
             })
             .collect()
+    }
+
+    /// What closed goes on with the hand it was on, by the way the open menu goes there: its pictures, and its own overlays until those are there.
+    fn ride_on(&mut self, cx: &mut Cx<'_, '_>) {
+        let Some(device) = self.going.device() else { return };
+        let now = Instant::now();
+        let mut ahead = [Pose::default(); MAX_DEVICES];
+        cx.steamvr.predicted_poses(Universe::Standing, cx.prediction + 2.0 * cx.frame, &mut ahead);
+        let hand = ahead.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+        self.going.step(hand.as_ref(), now.duration_since(self.born).as_secs_f32(), now);
+        for (zone, wanted) in self.leaving_as_they_are() {
+            if let Some(handle) = self.handles.get(&zone) {
+                tell_part(cx.overlay, &mut self.sent, zone, *handle, wanted);
+            }
+        }
+        let (left, going) = (&self.left, &self.going);
+        self.closing.follow(cx.overlay, now, |n| going.at(*left.get(n)?));
     }
 
     fn hide_part(&mut self, overlay: &vr::Overlay, zone: Zone) {
@@ -2703,6 +2745,9 @@ impl OrbitVr {
                 self.hide_part(cx.overlay, zone);
             }
         }
+        if self.closing.playing() {
+            self.ride_on(cx);
+        }
         if self.closing.step(cx.overlay, cx.presenter, Instant::now()) == crate::overlay::closing::Now::HideParts {
             for zone in std::mem::take(&mut self.leaving) {
                 self.hide_part(cx.overlay, zone);
@@ -2710,6 +2755,7 @@ impl OrbitVr {
         }
         if !self.closing.playing() {
             self.left.clear();
+            self.going.clear();
         }
     }
 

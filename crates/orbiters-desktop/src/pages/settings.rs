@@ -1375,7 +1375,7 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "floating-watch", &mut draft.floating.watch);
             },
         );
-        use crate::overlay::floating::screen;
+        use crate::computer_screen as screen;
         if screen::OFFERED {
             widgets::separator(ui);
             widgets::field(ui, tr(screen::TITLE), Some(tr(screen::WHY)), 48.0, |ui| {

@@ -21,6 +21,7 @@ pub mod source;
 use super::input::{Outcome, Target, PANEL};
 use super::space::{self, Follow, Quad};
 use crate::backend::Ctl;
+pub use crate::computer_screen::OFFERED;
 use crate::overlay::{vr_log, Presenter, SharedCtx};
 use bar::{Bar, Part, Under};
 use orbiters_core::settings::{Hand, VrScreenSettings};
@@ -28,13 +29,6 @@ use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::anim::Spring;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// It is there to be opened: its capture and its mouse are Windows'.
-pub const OFFERED: bool = cfg!(windows);
-
-/// What Settings calls its button on the wrist, and says of it.
-pub const TITLE: &str = orbiters_i18n::mark("Computer screen button");
-pub const WHY: &str = orbiters_i18n::mark("A second button beside the watch shows this computer's screen before you in VR. Your laser is its mouse: pull the trigger to click, hold it still for a right click, push the stick to scroll. Grip the screen to move it; while you hold it, the stick brings it nearer, sends it away and sizes it. Only you see it. The buttons under it choose the monitor or one window, open a keyboard, bend it and hang it on a hand.");
 
 /// Where it is while it shows (tracking space), for live translation to keep out of what it reads, as [`super::stop::PLACED`].
 pub static PLACED: std::sync::Mutex<Option<Quad>> = std::sync::Mutex::new(None);
@@ -357,6 +351,13 @@ impl Screen {
         }
         self.publish(self.visible.then_some(quad));
 
+        // What cannot be captured now is said under the buttons, unless something else is open there.
+        let no_picture = self.feed.failing() && !self.feed.shown();
+        match *self.under {
+            Under::Nothing if no_picture => self.under = Arc::new(Under::Failing),
+            Under::Failing if !no_picture => self.under = Arc::default(),
+            _ => {}
+        }
         let wanted = shows && (self.held || self.feed.failing() || *self.under != Under::Nothing || self.bar_until.is_some_and(|until| now < until));
         let bar = self.bar.place(overlay, bar::under(&quad, self.far, self.under.px()), rides, wanted, dt, live && may != May::Private);
         Placed { screen: (shows && self.alpha > 0.5).then_some(quad), bar, handle: bar.map(|b| bar::handle(&b, &self.under)), bend, on_hand: self.on_hand }
@@ -430,7 +431,7 @@ impl Screen {
     }
 
     pub(in crate::overlay) fn paint(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>) {
-        let look = bar::Look { hover: self.hover, held: self.held, failing: self.feed.failing() && !self.feed.shown(), bend: self.bend, on_hand: self.on_hand.is_some(), under: self.under.clone(), language: orbiters_i18n::language() };
+        let look = bar::Look { hover: self.hover, held: self.held, bend: self.bend, on_hand: self.on_hand.is_some(), under: self.under.clone(), language: orbiters_i18n::language() };
         self.bar.paint(overlay, presenter, shared, look);
     }
 

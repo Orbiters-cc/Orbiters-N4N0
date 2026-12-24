@@ -214,7 +214,7 @@ impl Open {
             Gate::Around => HERE.around(),
             Gate::MacLooks => cfg!(target_os = "macos"),
             Gate::Headset => HERE.vr_overlay,
-            Gate::ComputerScreen => HERE.steam_vr && crate::overlay::floating::screen::OFFERED,
+            Gate::ComputerScreen => HERE.steam_vr && crate::computer_screen::OFFERED,
             Gate::ClosingEffects => HERE.vr_overlay && crate::closing_look::DRAWN_HERE,
             Gate::CameraTiles => HERE.around() && orbiters_core::here::camera_frames(),
             Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
@@ -576,10 +576,10 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.dashboard", Vr, CARD_HEADSET, mark("SteamVR dashboard tab"), mark("Orbiters as a tab in SteamVR's dashboard while SteamVR runs."), mark("SteamVR overlay dashboard tab")).gate(Gate::SteamVr).controls(&["perf-overlay"]),
     e("vr.watch-hand", Vr, CARD_HEADSET, mark("Watch on"), mark("The wrist the watch is on."), mark("wrist hand left right"))
         .gate(Gate::SteamVr)
-        .needs("vr.watch", |s| (!s.settings.floating.watch && !(crate::overlay::floating::screen::OFFERED && s.settings.floating.screen.button)).then_some(mark("Shown when Orbiters watch is on"))).controls(&["floating-watch-hand"]),
+        .needs("vr.watch", |s| (!s.settings.floating.watch && !(crate::computer_screen::OFFERED && s.settings.floating.screen.button)).then_some(mark("Shown when Orbiters watch is on"))).controls(&["floating-watch-hand"]),
     e("vr.watch", Vr, CARD_HEADSET, mark("Orbiters watch"), mark("The N4N0 mark on a wrist in VR, shown as you turn the wrist to look at it. Point at it with the other hand and pull the trigger once: N4N0's menu opens before you (or on your avatar's N4N0 screen), used with your controllers' lasers while VRChat keeps them; pull again to close it. Grip it to move it. The Orbiters panel floats beside you from the SteamVR tab's Float button."), mark("wrist watch hand left right"))
         .gate(Gate::SteamVr).controls(&["floating-watch"]),
-    e("vr.computer-screen", Vr, CARD_HEADSET, crate::overlay::floating::screen::TITLE, crate::overlay::floating::screen::WHY, mark("desktop monitor window mouse pointer virtual screen overlay"))
+    e("vr.computer-screen", Vr, CARD_HEADSET, crate::computer_screen::TITLE, crate::computer_screen::WHY, mark("desktop monitor window mouse pointer virtual screen overlay"))
         .gate(Gate::ComputerScreen).controls(&["floating-screen"]),
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))

@@ -1,4 +1,5 @@
 # This computer's screen in the headset: its button on the wrist, its buttons under it.
+crates/orbiters-desktop/src/computer_screen.rs
 crates/orbiters-desktop/src/overlay/floating/screen/bar.rs
 crates/orbiters-desktop/src/overlay/floating/screen/mod.rs
 crates/orbiters-desktop/src/overlay/floating/screen/capture.rs

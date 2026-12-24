@@ -33,6 +33,8 @@ const SAID_H: f32 = 64.0;
 const UNDER: f32 = 14.0;
 /// Said when the program pointed at runs as administrator: Windows keeps every press of a program that does not from it.
 pub const REFUSED: &str = orbiters_i18n::mark("This program runs as administrator: Windows keeps your clicks and keys from it");
+/// Said while what was chosen cannot be captured.
+const NO_PICTURE: &str = orbiters_i18n::mark("No picture yet");
 /// Metres of the play space for a pixel, a metre away: a disc is then about 2.5 degrees wide.
 const METRES: f32 = 0.044 / DISC;
 /// Over the screen (5), under Orbiters' menus (10 to 16).
@@ -103,7 +105,7 @@ impl Part {
     pub fn at([u, v]: [f32; 2], under: &Under) -> Option<Part> {
         let p: Pos2 = pos2(u * WIDE as f32, v * under.px()[1] as f32);
         let more: Box<dyn Iterator<Item = Part>> = match under {
-            Under::Nothing | Under::Refused => Box::new(std::iter::empty()),
+            Under::Nothing | Under::Failing | Under::Refused => Box::new(std::iter::empty()),
             Under::Keys { .. } => Box::new((0..keys::count()).map(Part::Key)),
             Under::Choices { all, .. } => Box::new((0..all.len()).map(Part::Choice)),
         };
@@ -119,6 +121,8 @@ pub enum Under {
     Nothing,
     Keys { labels: Labels, waiting: Waiting },
     Choices { all: Vec<Choice>, now: Source },
+    /// Nothing can be captured now ([`NO_PICTURE`]).
+    Failing,
     /// Why a press did nothing ([`REFUSED`]).
     Refused,
 }
@@ -130,7 +134,7 @@ impl Under {
             Under::Nothing => 0.0,
             Under::Keys { .. } => UNDER + keys::ROWS.len() as f32 * KEY,
             Under::Choices { all, .. } => UNDER + all.len().div_ceil(2) as f32 * CHOICE_H,
-            Under::Refused => UNDER + SAID_H,
+            Under::Failing | Under::Refused => UNDER + SAID_H,
         };
         [WIDE, (ROW + more).ceil() as u32]
     }
@@ -176,8 +180,6 @@ pub struct Look {
     pub hover: [Option<Part>; 2],
     /// The screen is held.
     pub held: bool,
-    /// The screen cannot be captured now: said in the handle's place.
-    pub failing: bool,
     /// How much it is bent (a step of [`super::BENDS`]), and whether it is on a hand.
     pub bend: usize,
     pub on_hand: bool,
@@ -273,11 +275,7 @@ pub fn paint(p: &egui::Painter, look: &Look) {
         let ink = if set { theme::accent() } else if on { theme::fg() } else { theme::fg_2() };
         if part == Part::Handle {
             p.rect_filled(r, r.height() / 2.0, ground(on || look.held));
-            if look.failing {
-                words(p, r.shrink2(vec2(16.0, 0.0)), orbiters_i18n::tr("No picture yet"), &[26.0, 24.0, 22.0, 20.0, 18.0, 16.0], theme::fg_2());
-            } else {
-                p.rect_filled(Rect::from_center_size(r.center(), vec2(84.0, 10.0)), 5.0, if look.held { theme::accent() } else { ink });
-            }
+            p.rect_filled(Rect::from_center_size(r.center(), vec2(84.0, 10.0)), 5.0, if look.held { theme::accent() } else { ink });
             continue;
         }
         p.circle_filled(r.center(), DISC / 2.0, ground(on));
@@ -297,8 +295,8 @@ pub fn paint(p: &egui::Painter, look: &Look) {
     }
     match &*look.under {
         Under::Nothing => {}
-        Under::Refused => {
-            let said = orbiters_i18n::tr(REFUSED);
+        Under::Failing | Under::Refused => {
+            let said = orbiters_i18n::tr(if *look.under == Under::Failing { NO_PICTURE } else { REFUSED });
             let all = Rect::from_min_size(pos2(0.0, ROW + UNDER), vec2(WIDE as f32, SAID_H));
             let size = crate::mismatch::fitting(p, said, &[26.0, 24.0, 22.0, 20.0, 18.0], all.width() - 56.0);
             // As wide as its words.
@@ -343,14 +341,16 @@ fn words(p: &egui::Painter, r: Rect, words: &str, sizes: &[f32], ink: egui::Colo
     }
 }
 
-/// The screen seen from above, flat or bent as it is.
+/// The screen, flat or bent as it is: its sides, nearer, are taller.
 fn bent(p: &egui::Painter, c: Pos2, bend: usize, ink: egui::Color32) {
-    let deep = [0.0, 9.0, 18.0][bend.min(2)];
-    let points = (0..=16).map(|i| {
-        let t = i as f32 / 8.0 - 1.0;
-        c + vec2(t * 21.0, deep * (t * t - 0.5))
-    });
-    p.add(egui::Shape::line(points.collect(), egui::Stroke::new(5.0, ink)));
+    let deep = [0.0, 6.0, 11.0][bend.min(2)];
+    let edge = |up: f32| {
+        (0..=16).map(move |i| {
+            let t = up * (i as f32 / 8.0 - 1.0);
+            c + vec2(t * 20.0, -up * (13.0 + deep * (t * t - 0.6)))
+        })
+    };
+    p.add(egui::Shape::closed_line(edge(1.0).chain(edge(-1.0)).collect(), egui::Stroke::new(3.5, ink)));
 }
 
 enum Face {
@@ -386,9 +386,9 @@ fn face(key: keys::Key) -> Face {
 mod tests {
     use super::*;
 
-    fn unders() -> [Under; 4] {
+    fn unders() -> [Under; 5] {
         let all = (0..super::super::source::MOST).map(|i| Choice { source: Source::Window(i as isize), name: i.to_string() }).collect();
-        [Under::Nothing, Under::Keys { labels: keys::plain_labels(), waiting: Waiting::default() }, Under::Choices { all, now: Source::Main }, Under::Refused]
+        [Under::Nothing, Under::Keys { labels: keys::plain_labels(), waiting: Waiting::default() }, Under::Choices { all, now: Source::Main }, Under::Failing, Under::Refused]
     }
 
     #[test]
@@ -398,7 +398,7 @@ mod tests {
             let all = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
             let mut parts: Vec<Part> = Part::ROW.map(|(p, _)| p).to_vec();
             match &under {
-                Under::Nothing | Under::Refused => {}
+                Under::Nothing | Under::Failing | Under::Refused => {}
                 Under::Keys { .. } => parts.extend((0..keys::count()).map(Part::Key)),
                 Under::Choices { all, .. } => parts.extend((0..all.len()).map(Part::Choice)),
             }

@@ -194,6 +194,8 @@ pub struct OrbitVr {
     closing: crate::overlay::closing::Closing,
     leaving: Vec<Zone>,
     left: Vec<Zone>,
+    /// The menu open at the closing effect's last turn.
+    effect_open: Open,
     /// The controller the wheel's ring rides, and where it was when the ring was last placed.
     ring_on: Option<(u32, Matrix34)>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
@@ -480,6 +482,7 @@ impl OrbitVr {
             closing: crate::overlay::closing::Closing::new(&format!("{key}.orbit"), SORT_ORDER + 2),
             leaving: Vec::new(),
             left: Vec::new(),
+            effect_open: Open::Closed,
             ring_on: None,
             camera_parts_seen: HashMap::new(),
             camera_flights: HashMap::new(),
@@ -2692,6 +2695,14 @@ impl OrbitVr {
 
     /// The closing effect's turn: its next picture, and the closed parts' overlays down once its first is there.
     fn closing_turn(&mut self, cx: &mut Cx<'_, '_>) {
+        let open = self.buttons.open();
+        // Also where our parts are hidden on the menu that opens, and nothing of ours says so (seen in VR: the wheel with its ring hidden).
+        if vrchat_menu_opens(std::mem::replace(&mut self.effect_open, open), open) && self.closing.playing() {
+            self.closing.end(cx.overlay, cx.presenter);
+            for zone in std::mem::take(&mut self.leaving) {
+                self.hide_part(cx.overlay, zone);
+            }
+        }
         if self.closing.step(cx.overlay, cx.presenter, Instant::now()) == crate::overlay::closing::Now::HideParts {
             for zone in std::mem::take(&mut self.leaving) {
                 self.hide_part(cx.overlay, zone);

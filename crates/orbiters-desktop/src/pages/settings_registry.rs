@@ -149,6 +149,8 @@ pub enum Gate {
     Play,
     /// What the performance report measures.
     Performance,
+    /// Whether this computer is left alone can be told (crate::away).
+    Away,
     /// The app starts by itself.
     Autostart,
     /// The app has an icon in the tray, and VRChat runs on this computer.
@@ -223,6 +225,7 @@ impl Open {
             Gate::VrSound => HERE.steam_vr && HERE.sound,
             Gate::Play => HERE.vrchat_runs && HERE.starts_vrchat,
             Gate::Performance => HERE.performance,
+            Gate::Away => crate::away::HERE,
             Gate::Autostart => HERE.autostart,
             Gate::Tray => HERE.vrchat_runs && HERE.tray,
             Gate::NotVrchatHere => !HERE.vrchat_runs,
@@ -600,6 +603,7 @@ pub static ENTRIES: &[Entry] = &[
     e("capture.split", Capture, mark("Capture"), mark("New session on world change"), mark("Each VRChat world gets its own session while you record."), mark("split session world")).gate(Gate::Camera).controls(&["split"]),
     e("capture.spout", Capture, mark("Capture"), mark("Spout sender"), mark("Leave empty to pick VRChat's Stream camera automatically."), mark("Spout source stream video input")).gate(Gate::Camera).controls(&["spout-source", "spout-sender", mark("Save")]),
     e("capture.reconstruct-while", Capture, mark("Capture"), mark("Reconstruct while VRChat runs"), mark("On the graphics card training gives way to VRChat's frames; the processor's integrated GPU leaves the game alone but is about 40 times slower."), mark("reconstruction GPU graphics card integrated training splats")).gate(Gate::VrchatHere).controls(&["while-playing"]),
+    e("capture.improve-away", Capture, mark("Capture"), mark("Improve 3D captures while you are away"), mark("After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it."), mark("reconstruction idle away background training quality splats")).gate(Gate::Away).controls(&["improve-away"]),
     // Video recording (Windows).
     e("capture.video-folder", Capture, mark("Video recording"), mark("Videos folder"), mark("Where quick video recordings are saved."), mark("video mp4 folder directory save")).gate(Gate::VideoRecording).controls(&[mark("Change")]),
     e("capture.video-resolution", Capture, mark("Video recording"), mark("Resolution"), mark("Maximum video size. Source keeps the camera’s cropped resolution."), mark("video resolution 1080p 720p source size")).gate(Gate::VideoRecording).controls(&["video-resolution"]),

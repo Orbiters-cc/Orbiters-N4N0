@@ -232,6 +232,7 @@ impl State {
                     no_depth: false,
                     trimmed: false,
                     result: None,
+                    improved: false,
                     picture,
                     size: (p.width > 0 && p.height > 0).then_some([p.width, p.height]),
                     layers: Vec::new(),

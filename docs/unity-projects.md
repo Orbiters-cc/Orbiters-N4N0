@@ -307,7 +307,7 @@ project's is asked to close as its close button does (its own save question; it 
 request written once in between. On Windows the switch is turned at the press, so a Unity the person opens again by hand
 counts too, and other projects' Unity may stay open; on a Mac the other projects' are closed first, by the person. When
 Unity cannot be asked to close, the person closes it and the page goes on. Cancel, keeping Unity open at its save question,
-removing the project or closing N4N0 ends it with nothing asked. Each turn is noted (`Unity/orbiters-server-turned.json`),
+removing the project or closing N4N0 ends it with nothing asked. Each turn is noted (`unity-server-turned.json`),
 so a Unity started before it is known later as well, by its start time. In tests, harnesses and sandboxes the switch is a file of the run's own folders.
 
 ## Package updates

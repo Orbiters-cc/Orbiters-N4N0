@@ -34,38 +34,11 @@ pub enum Source {
     // own (`orbiters_records`).
     /// A fork of VRCX-0 with its own folder.
     Vrcx0Nanashi = 4,
-    // Only imported ([`crate::foreign`]).
-    Vrcm = 5,
-    Vrcaa = 6,
-    ActivityTools = 7,
-    Timeline = 8,
-    Albums = 9,
-    PhotoN = 10,
+    // 5 to 10 are kept for the smaller tools: rows with a number this version does not know wait in `device_deferred`.
 }
 
 impl Source {
-    pub const ALL: [Source; 11] = [
-        Source::N4n0,
-        Source::Vrcx,
-        Source::Vrcx0,
-        Source::Vrcnext,
-        Source::Vrcx0Nanashi,
-        Source::Vrcm,
-        Source::Vrcaa,
-        Source::ActivityTools,
-        Source::Timeline,
-        Source::Albums,
-        Source::PhotoN,
-    ];
-
-    /// Whether its data only comes in by an import the person asks for: its database is never kept up with, nor written to.
-    pub fn import_only(self) -> bool {
-        self as i64 >= Source::Vrcm as i64
-    }
-
-    pub fn from_key(key: &str) -> Option<Source> {
-        Self::ALL.into_iter().find(|s| s.key() == key)
-    }
+    pub const ALL: [Source; 5] = [Source::N4n0, Source::Vrcx, Source::Vrcx0, Source::Vrcnext, Source::Vrcx0Nanashi];
 
     pub fn from_i64(v: i64) -> Option<Source> {
         Self::ALL.into_iter().find(|s| *s as i64 == v)
@@ -79,12 +52,6 @@ impl Source {
             Source::Vrcx0 => "vrcx0",     // i18n: not shown (a key)
             Source::Vrcnext => "vrcnext", // i18n: not shown (a key)
             Source::Vrcx0Nanashi => "vrcx0nanashi", // i18n: not shown (a key)
-            Source::Vrcm => "vrcm", // i18n: not shown (a key)
-            Source::Vrcaa => "vrcaa", // i18n: not shown (a key)
-            Source::ActivityTools => "activitytools", // i18n: not shown (a key)
-            Source::Timeline => "vrctimeline", // i18n: not shown (a key)
-            Source::Albums => "vrcalbums", // i18n: not shown (a key)
-            Source::PhotoN => "vrcphoton", // i18n: not shown (a key)
         }
     }
 
@@ -94,7 +61,7 @@ impl Source {
             Source::Vrcx => sources.vrcx = true,
             Source::Vrcx0 => sources.vrcx0 = true,
             Source::Vrcnext => sources.vrcnext = true,
-            _ => sources.others |= 1 << self as i64,
+            Source::Vrcx0Nanashi => sources.others |= 1 << self as i64,
         }
     }
 }
@@ -747,8 +714,7 @@ fn apply_external_if(conn: &mut Connection, account: &str, source: Source, ext: 
     }
     // Rows are corrected only within the time this read covers: older ones the recorder no longer has (trimmed, or a
     // read that starts later) stay.
-    // A tool only imported may be imported from another of its files the next time: what this one does not say was said by that one.
-    let cover = ext.uptime.first().filter(|_| !source.import_only()).zip(ext.uptime.last()).map(|(a, b)| (a.start, b.end));
+    let cover = ext.uptime.first().zip(ext.uptime.last()).map(|(a, b)| (a.start, b.end));
     let mut rows = 0usize;
     for (table, want) in [("sessions", &sessions), ("members", &members), ("unknown", &unknown)] {
         rows += replace_rows(&tx, table, "user_idx", src, want, cover)?;
@@ -762,7 +728,6 @@ fn apply_external_if(conn: &mut Connection, account: &str, source: Source, ext: 
 /// Reconcile the current recorder's covered rows. Never erase or shorten an
 /// interval from another device using the same recorder type.
 fn replace_rows(tx: &rusqlite::Transaction<'_>, table: &str, key_col: &str, src: i64, want: &HashMap<(i64, i64), i64>, cover: Option<(i64, i64)>) -> rusqlite::Result<usize> {
-    let longest = Source::from_i64(src).is_some_and(Source::import_only);
     let mut have: HashMap<(i64, i64), i64> = HashMap::new();
     {
         let mut q = tx.prepare(&format!("SELECT {key_col}, start_at, end_at FROM {table} WHERE source = ?1"))?; // i18n: not shown (SQL)
@@ -799,7 +764,7 @@ fn replace_rows(tx: &rusqlite::Transaction<'_>, table: &str, key_col: &str, src:
         }
         let mut put = tx.prepare(&format!("INSERT INTO {table} ({key_col}, source, start_at, end_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO UPDATE SET end_at=excluded.end_at"))?; // i18n: not shown (SQL)
         for (k, e) in want.iter().filter(|(k, e)| have.get(k) != Some(e)) {
-            if have.get(k).is_some_and(|old| old > e) && (longest || from_peer(k)?) {
+            if have.get(k).is_some_and(|old| old > e) && from_peer(k)? {
                 continue;
             }
             rows += put.execute(params![k.0, src, k.1, e])?;

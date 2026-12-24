@@ -33,6 +33,11 @@ const COMES_IN_MS: i64 = 60_000;
 /// The tables VRCX reads its newest row from.
 const GAME_LOG: [&str; 6] = ["gamelog_location", "gamelog_join_leave", "gamelog_portal_spawn", "gamelog_event", "gamelog_video_play", "gamelog_resource_load"]; // i18n: not shown (SQL)
 
+/// A line of a visit: when (Unix seconds), its place among those of the same second, and the row's values from the second key column on.
+type Line = (i64, u8, Vec<Value>);
+/// The place of a video, after who comes in and before who leaves.
+const VIDEO: u8 = 1;
+
 const ONLINE_OFFLINE: u8 = 0;
 const GPS: u8 = 1;
 const STATUS: u8 = 2;
@@ -240,11 +245,62 @@ fn resumes(job: &Job) -> rusqlite::Result<bool> {
     Ok(serde_json::from_str::<serde_json::Value>(&place).is_ok_and(|v| v["cursor"]["file_name"].is_string())) // i18n: not shown (keys)
 }
 
+/// Which rows of the game log are the account's own, as a condition. VRCX-0 and its fork keep whose each is (`owners`) and show an account its
+/// own and those of nobody, from before they kept it (`owner_id IN (0, …)` in all their queries): another account's say nothing of this one's.
+fn own_rows(job: &Job) -> String {
+    if !super::like_vrcx0(job.tool) {
+        return "1".into();
+    }
+    let id = crate::vrchat_accounts::vrcx_owner_row_id(job.db, job.account).unwrap_or(0);
+    format!("owner_id IN (0, {id})") // i18n: not shown (SQL)
+}
+
+/// What the fork keeps in `event_discriminator` for a row that is not at a whole second (`legacy_event_discriminator` in its
+/// `migrations/epoch_seconds.rs`); empty for one that is.
+fn within_second(ms: i64) -> String {
+    use sha2::{Digest, Sha256};
+    if ms % 1000 == 0 { String::new() } else { Sha256::digest(iso(ms)).iter().map(|b| format!("{b:02x}")).collect() }
+}
+
+/// How many milliseconds after its seconds a visit is written, so that no row of it has the key of another account's: two accounts in one
+/// instance see the same person come in the same second, and the tables take such a row once. N4N0 knows the second only, so this says nothing wrong.
+fn beside_others(job: &Job, stay: &Stay, lines: &[Line]) -> rusqlite::Result<i64> {
+    if !super::like_vrcx0(job.tool) {
+        return Ok(0);
+    }
+    let fork = job.tool == Tool::Vrcx0Nanashi;
+    let (own, more) = (own_rows(job), if fork { " AND event_discriminator = ?4" } else { " AND ?4 = ''" }); // i18n: not shown (SQL)
+    let taken = |table: &str, first: &str, second: &str, ms: i64, values: [&Value; 2]| -> rusqlite::Result<bool> {
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM main.{table} WHERE created_at = ?1 AND {first} = ?2 AND {second} = ?3{more} AND NOT {own})"); // i18n: not shown (SQL)
+        job.db.prepare_cached(&sql)?.query_row(rusqlite::params![when(job, ms), values[0], values[1], if fork { within_second(ms) } else { String::new() }], |r| r.get(0))
+    };
+    let location = text(&*stay.location);
+    let mut aside = 0;
+    'next: loop {
+        if taken(GAME_LOG[0], "location", "location", stay.start * 1000 + aside, [&location, &location])? { // i18n: not shown (SQL)
+            aside += 1;
+            continue;
+        }
+        for (at, order, values) in lines {
+            let there = if *order == VIDEO {
+                taken(GAME_LOG[4], "video_url", "video_url", at * 1000 + aside, [&values[0], &values[0]])? // i18n: not shown (SQL)
+            } else {
+                taken(GAME_LOG[1], "type", "display_name", at * 1000 + aside, [&values[0], &values[1]])? // i18n: not shown (SQL)
+            };
+            if there {
+                aside += 1;
+                continue 'next;
+            }
+        }
+        return Ok(aside);
+    }
+}
+
 /// Whether the tool has this visit under a start of its own: one in the same instance that lasted at the same time. Right after each other are
 /// two visits.
 fn has(job: &Job, stay: &Stay) -> rusqlite::Result<bool> {
     let (from, to) = (stay.start * 1000, stay.end * 1000);
-    let mut q = job.db.prepare_cached("SELECT created_at, time FROM gamelog_location WHERE world_id = ?1 AND location = ?2")?; // i18n: not shown (SQL)
+    let mut q = job.db.prepare_cached(&format!("SELECT created_at, time FROM gamelog_location WHERE world_id = ?1 AND location = ?2 AND {}", own_rows(job)))?; // i18n: not shown (SQL)
     let mut rows = q.query([&stay.world, &stay.location])?;
     while let Some(r) = rows.next()? {
         let Some(at) = r.get::<_, Option<String>>(0)?.as_deref().and_then(parse) else { continue };
@@ -261,7 +317,7 @@ fn has(job: &Job, stay: &Stay) -> rusqlite::Result<bool> {
 /// Whether the tool wrote the beginning of this visit once: the account's own coming in is there, or that of those who were there already. Its
 /// place not being there then was the person's doing (they delete it by itself). Lines of later on alone say only that the tool was opened meanwhile.
 fn had(job: &Job, stay: &Stay) -> rusqlite::Result<bool> {
-    let mut q = job.db.prepare_cached("SELECT created_at, coalesce(user_id, '') = ?2 OR (?3 <> '' AND display_name = ?3) FROM gamelog_join_leave WHERE location = ?1 AND type = 'OnPlayerJoined'")?; // i18n: not shown (SQL)
+    let mut q = job.db.prepare_cached(&format!("SELECT created_at, coalesce(user_id, '') = ?2 OR (?3 <> '' AND display_name = ?3) FROM gamelog_join_leave WHERE location = ?1 AND type = 'OnPlayerJoined' AND {}", own_rows(job)))?; // i18n: not shown (SQL)
     let mut rows = q.query([stay.location.as_str(), job.account, job.me])?;
     while let Some(r) = rows.next()? {
         let Some(at) = r.get::<_, Option<String>>(0)?.as_deref().and_then(parse) else { continue };
@@ -336,11 +392,22 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
     }
     let mut under = [Under(None), Under(None), Under(None)];
     // VRCX-0 knows whose row it is: its number for the account, made as it makes it.
-    let (column, owner) = if super::like_vrcx0(job.tool) { (", owner_id", ", (SELECT id FROM owners WHERE user_id = ?)") } else { ("", "") }; // i18n: not shown (SQL)
+    let fork = job.tool == Tool::Vrcx0Nanashi;
+    let (column, owner) = match job.tool {
+        Tool::Vrcx0Nanashi => (", event_discriminator, owner_id", ", ?, (SELECT id FROM owners WHERE user_id = ?)"), // i18n: not shown (SQL)
+        Tool::Vrcx0 => (", owner_id", ", (SELECT id FROM owners WHERE user_id = ?)"), // i18n: not shown (SQL)
+        _ => ("", ""),
+    };
     if super::like_vrcx0(job.tool) {
         plan.put(&"INSERT OR IGNORE INTO main.owners (user_id) VALUES (?)".into(), vec![text(job.account)]); // i18n: not shown (SQL)
     }
-    let owned = |mut v: Vec<Value>| {
+    // A row at `ms`, its number before it and whose it is behind it.
+    let row = |number: Value, ms: i64, rest: Vec<Value>| {
+        let mut v = vec![number, self::when(job, ms)];
+        v.extend(rest);
+        if fork {
+            v.push(text(within_second(ms)));
+        }
         if super::like_vrcx0(job.tool) {
             v.push(text(job.account));
         }
@@ -356,21 +423,21 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
             break;
         }
         // In the order the log tells them, so that the last row of each table is the newest.
-        let mut lines: Vec<(i64, u8, Vec<Value>)> = Vec::new();
+        let mut lines: Vec<Line> = Vec::new();
         for m in job.met(stay)? {
             let left = (m.start + m.seconds).min(stay.end);
             for (when, order, word, time) in [(m.start, 0, "OnPlayerJoined", 0), (left, 2, "OnPlayerLeft", (left - m.start) * 1000)] { // i18n: not shown (the tool's own value)
-                lines.push((when, order, vec![self::when(job, when * 1000), text(word), text(&*m.name), text(&*stay.location), text(&*m.user_id), Value::Integer(time)]));
+                lines.push((when, order, vec![text(word), text(&*m.name), text(&*stay.location), text(&*m.user_id), Value::Integer(time)]));
             }
         }
         for (when, url) in job.videos(stay)? {
-            lines.push((when, 1, vec![self::when(job, when * 1000), text(url), text(&*stay.location)]));
+            lines.push((when, VIDEO, vec![text(url), text(&*stay.location)]));
         }
         lines.sort_by_key(|(when, order, _)| (*when, *order));
         // In a table without a row of the tool's own, ours is the last whatever its number: newer than where the tool reads on from, it would
         // make it step over what is between. It waits until the tool is past it.
         if !last && reads_on {
-            let of = |video: bool| lines.iter().filter(|(_, order, _)| (*order == 1) == video).map(|(when, ..)| *when).max();
+            let of = |video: bool| lines.iter().filter(|(_, order, _)| (*order == VIDEO) == video).map(|(when, ..)| *when).max();
             let mut leads = false;
             for (table, when) in [(GAME_LOG[0], Some(stay.start)), (GAME_LOG[1], of(false)), (GAME_LOG[4], of(true))] {
                 leads |= when.is_some_and(|when| newest.is_none_or(|t| when * 1000 > t)) && !job.db.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id > 0)"), [], |r| r.get(0))?; // i18n: not shown (SQL)
@@ -380,10 +447,11 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
                 continue;
             }
         }
+        let aside = beside_others(job, stay, &lines)?;
         let name = plain_name(&job.world_name(&stay.name, &stay.location));
         let number = if last { Value::Null } else { Value::Integer(under[0].take(job.db, GAME_LOG[0], 1)?) };
-        plan.entry(&location, owned(vec![number, self::when(job, stay.start * 1000), text(&*stay.location), text(&*stay.world), text(name), Value::Integer((stay.end - stay.start) * 1000)]));
-        let count = |video: bool| lines.iter().filter(|(_, order, _)| (*order == 1) == video).count() as i64;
+        plan.entry(&location, row(number, stay.start * 1000 + aside, vec![text(&*stay.location), text(&*stay.world), text(name), Value::Integer((stay.end - stay.start) * 1000)]));
+        let count = |video: bool| lines.iter().filter(|(_, order, _)| (*order == VIDEO) == video).count() as i64;
         let of = [count(false), count(true)];
         let mut numbers: [Option<i64>; 2] = [None, None];
         if !last {
@@ -391,13 +459,13 @@ fn visits(job: &Job, plan: &mut Plan) -> rusqlite::Result<()> {
                 numbers[i] = Some(under[i + 1].take(job.db, table, of[i])?);
             }
         }
-        for (_, order, values) in lines {
-            let video_line = order == 1;
+        for (when, order, values) in lines {
+            let video_line = order == VIDEO;
             let number = numbers[usize::from(video_line)].as_mut().map_or(Value::Null, |n| {
                 *n += 1;
                 Value::Integer(*n - 1)
             });
-            plan.entry(if video_line { &video } else { &join }, owned(std::iter::once(number).chain(values).collect()));
+            plan.entry(if video_line { &video } else { &join }, row(number, when * 1000 + aside, values));
         }
         plan.done.push(stay.what());
     }

@@ -3,7 +3,7 @@
 //! clock that is wrong for a while, the app's own data lost or put back. Written first by the second review.
 //!
 //! `cargo test --release -p orbiters-core --lib -- --ignored --nocapture random_days`. It prints its seed. `R_SEED` (the first), `R_ROUNDS`, `R_SECS`
-//! (stop after), `R_THREADS`, `R_ONLY=vrcx|vrcx0|vrcnext`, `R_SHOW=1` (what happens), and to leave something out: `R_DELETE=0`, `R_CLOCK=0`,
+//! (stop after), `R_THREADS`, `R_ONLY=vrcx|vrcx0|nanashi|vrcnext`, `R_SHOW=1` (what happens), and to leave something out: `R_DELETE=0`, `R_CLOCK=0`,
 //! `R_BACK=0` (copies put back), `R_LOSE=0` (the app's data), `R_KILL=0` (Orbiters ended in a write).
 //!
 //! What must hold: no row twice, no row of the tool's changed, nothing the person deleted back, nothing a copy took out written again, the totals

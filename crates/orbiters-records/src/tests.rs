@@ -776,7 +776,7 @@ fn an_old_journal_row_goes_here_without_a_deletion_for_the_others() -> anyhow::R
 #[test]
 fn rows_of_the_newer_tools_go_under_a_kind_an_older_version_sets_aside() -> anyhow::Result<()> {
     let (mut a, mut b) = (review_db()?, review_db()?);
-    a.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_x'); INSERT INTO stays VALUES(1,'w',1,30,'W','1'),(1,'w',5,30,'W','1'),(2,'w',10,60,'W','1'); INSERT INTO sessions VALUES(1,5,10,20); INSERT INTO met VALUES(1,10,8,45,'X')")?;
+    a.execute_batch("INSERT INTO users(vrc_id) VALUES('usr_x'); INSERT INTO stays VALUES(1,'w',1,30,'W','1'),(1,'w',4,30,'W','1'),(2,'w',4,60,'W','1'); INSERT INTO sessions VALUES(1,4,10,20); INSERT INTO met VALUES(1,10,4,45,'X')")?;
     let sent = serde_json::to_value(page(&a, &cursor(&b, "a", "usr_me")?)?)?;
     let kinds: Vec<(&str, &str)> = sent["rows"].as_array().unwrap().iter().map(|c| (c["kind"].as_str().unwrap(), c["k"].as_str().unwrap())).filter(|(k, _)| *k != "users").collect();
     for (kind, k) in &kinds {
@@ -789,12 +789,12 @@ fn rows_of_the_newer_tools_go_under_a_kind_an_older_version_sets_aside() -> anyh
     pull_all(&a, &mut b, "a")?;
     let count = |db: &Connection, sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
     assert_eq!(count(&b, "SELECT count(*) FROM stays")?, 3);
-    assert_eq!(count(&b, "SELECT count(*) FROM sessions WHERE source = 5")? + count(&b, "SELECT count(*) FROM met WHERE source = 8")?, 2);
+    assert_eq!(count(&b, "SELECT count(*) FROM sessions WHERE source = 4")? + count(&b, "SELECT count(*) FROM met WHERE source = 4")?, 2);
     assert_eq!(count(&b, "SELECT count(*) FROM device_deferred")?, 0);
     // There and back is nothing new, and a deletion goes the same way.
     pull_all(&b, &mut a, "b")?;
     assert_eq!(count(&a, "SELECT count(*) FROM stays")?, 3);
-    b.execute_batch("DELETE FROM stays WHERE source = 10")?;
+    b.execute_batch("DELETE FROM stays WHERE source = 4 AND start_at = 2")?;
     pull_all(&b, &mut a, "b")?;
     assert_eq!(count(&a, "SELECT count(*) FROM stays")?, 2);
     Ok(())
@@ -808,12 +808,12 @@ fn rows_of_a_tool_not_known_yet_wait_for_the_update() -> anyhow::Result<()> {
     for i in 0..700 {
         add.execute(["other:stays", &format!("[{i},\"w\",99]"), "[30,\"W\",\"1\"]"])?;
     }
-    add.execute(["other:stays", "[1,\"w\",6]", "[30,\"W\",\"1\"]"])?;
-    add.execute(["other:stays", "[999,\"w\",6]", "[30,\"W\",\"1\"]"])?;
+    add.execute(["other:stays", "[1,\"w\",4]", "[30,\"W\",\"1\"]"])?;
+    add.execute(["other:stays", "[999,\"w\",4]", "[30,\"W\",\"1\"]"])?;
     add.execute(["other:nothing", "[1]", "[1]"])?;
     drop(add);
     setup(&mut c)?;
-    assert_eq!(c.query_row("SELECT group_concat(start_at) FROM (SELECT start_at FROM stays WHERE source = 6 ORDER BY 1)", [], |r| r.get::<_, String>(0))?, "1,999");
+    assert_eq!(c.query_row("SELECT group_concat(start_at) FROM (SELECT start_at FROM stays WHERE source = 4 ORDER BY 1)", [], |r| r.get::<_, String>(0))?, "1,999");
     assert_eq!(c.query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0))?, 2);
     assert_eq!(c.query_row("SELECT count(*) FROM device_deferred", [], |r| r.get::<_, i64>(0))?, 701);
     // One that comes now is set aside too, and the page goes on.

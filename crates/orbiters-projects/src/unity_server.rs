@@ -103,6 +103,78 @@ pub fn unseen_by(project: &Path, wanted: Server) -> bool {
     started.and_then(|at| read_by(at, &turns)).is_some_and(|server| server != wanted)
 }
 
+/// The first Toolkit whose own question in Unity turns the switch ("Switch and add"): what an open Unity can do and nobody
+/// outside it (contracts, `Docs/project-setup.md`).
+pub const TOOLKIT_SWITCHES: &str = "0.5.32";
+
+/// `UserSettings/Orbiters/toolkit.json`: the Toolkit an editor has loaded, written at each of its loads by Toolkit 0.5.33 and
+/// later (never among the setup requests: an older Toolkit takes any JSON there for one).
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Loaded {
+    schema: u32,
+    version: String,
+    pid: u32,
+    started_utc: String,
+}
+
+/// The version the editor `pid`, a process started at `started` (seconds since the epoch), says it has loaded. None when `record`
+/// is not that editor's: another process, one before it that had its number, another schema, or not readable.
+fn loaded_by(record: &[u8], pid: u32, started: u64) -> Option<String> {
+    let said: Loaded = serde_json::from_slice(record.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(record)).ok()?;
+    let at = time::OffsetDateTime::parse(&said.started_utc, &time::format_description::well_known::Rfc3339).ok()?.unix_timestamp();
+    // (The system's start of a process and Unity's own clock differ by a moment.)
+    (said.schema == 1 && said.pid == pid && at + 2 >= started as i64).then_some(said.version)
+}
+
+fn record_of(project: &Path) -> Option<Vec<u8>> {
+    std::fs::read(project.join("UserSettings/Orbiters/toolkit.json")).ok()
+}
+
+/// An editor whose Toolkit refused a request the old way although a newer one is on disk, and what the project said of it then.
+struct OldTools {
+    project: PathBuf,
+    pid: u32,
+    record: Option<Vec<u8>>,
+}
+static OLD_TOOLS: std::sync::Mutex<Vec<OldTools>> = std::sync::Mutex::new(Vec::new());
+
+/// The Unity `pid` of `project` still runs a Toolkit that does not turn the switch, whatever is installed.
+pub fn note_old_tools(project: &Path, pid: u32) {
+    let mut old = OLD_TOOLS.lock().unwrap_or_else(|e| e.into_inner());
+    old.retain(|o| o.project != project);
+    old.push(OldTools { project: project.into(), pid, record: record_of(project) });
+}
+
+/// Whether the Unity open on `project` turns the switch itself when a request needs it: by the Toolkit it says it has loaded, else
+/// by the one installed. One that turns out older refuses, and is noted ([`note_old_tools`]).
+pub fn switches_itself(project: &Path) -> bool {
+    let editors = crate::editor::running();
+    let editor = crate::editor::of(&editors, project, false).map(|e| (e.pid, crate::editor::started(e.pid)));
+    switches_in(project, editor)
+}
+
+/// [`switches_itself`] for the editor open on `project`: its process, and when that started.
+fn switches_in(project: &Path, editor: Option<(u32, Option<u64>)>) -> bool {
+    let new_enough = |v: String| crate::photoshoot::lifecycle::version_at_least(&v, TOOLKIT_SWITCHES);
+    let record = record_of(project);
+    let loaded = editor.and_then(|(pid, started)| loaded_by(record.as_deref()?, pid, started?));
+    if let Some(old) = OLD_TOOLS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|o| o.project == project) {
+        // Until another editor is open on it, or this one loaded its tools again and says which.
+        let same = editor.is_none_or(|(pid, _)| pid == old.pid);
+        if same && (loaded.is_none() || record == old.record) {
+            return false;
+        }
+    }
+    loaded.or_else(|| crate::photoshoot::lifecycle::toolkit_version(project)).is_some_and(new_enough)
+}
+
+/// The server whose API is `api`, as a result names it.
+pub fn of_api(api: &str) -> Option<Server> {
+    let same = |a: &str| a.trim().trim_end_matches('/').to_lowercase();
+    [Server::Production, Server::Development].into_iter().find(|s| same(s.api()) == same(api))
+}
+
 /// The server Toolkit names as Unity's own when it refuses a request made for the other one: its answer's text, the only sign
 /// of it in the versions people have (0.5: "Orbiters - N4N0 uses the production server but Unity's Orbiters tools use the
 /// development one: …").
@@ -214,6 +286,84 @@ mod tests {
         assert_eq!((current(), other_than(Server::Production), other_than(Server::Development)), (Some(Server::Development), Some(Server::Development), None));
         switch(Server::Production).unwrap();
         assert_eq!(other_than(Server::Production), None);
+    }
+
+    #[test]
+    fn the_toolkit_installed_says_whether_unity_turns_the_switch() {
+        let project = tempfile::tempdir().unwrap();
+        let p = project.path();
+        assert!(!switches_itself(p), "none");
+        let toolkit = p.join("Packages/orbiters.toolkit");
+        std::fs::create_dir_all(&toolkit).unwrap();
+        for (package, yes) in [(r#"{"version":"0.5.31"}"#, false), (r#"{"version":"0.5.32-beta.1"}"#, false), ("{ half", false), (r#"{"version":"new"}"#, false), (r#"{"version":"0.5.32"}"#, true), (r#"{"version":"0.6.0"}"#, true)] {
+            std::fs::write(toolkit.join("package.json"), package).unwrap();
+            assert_eq!(switches_itself(p), yes, "{package}");
+        }
+        // It refused the old way: installed, not loaded.
+        note_old_tools(p, 10);
+        assert!(!switches_itself(p));
+        assert_eq!(of_api("https://api.orbiters.cc"), Some(Server::Production));
+        assert_eq!((of_api(Server::Development.api()), of_api("https://example.com")), (Some(Server::Development), None));
+    }
+
+    /// What the open Unity says it has loaded decides, when it is that Unity's word; else what is installed, as before.
+    #[test]
+    fn the_toolkit_an_open_unity_has_loaded_decides_over_the_one_installed() {
+        const STARTED: u64 = 1_798_099_200; // 2026-12-24T08:00:00Z
+        let temp = tempfile::tempdir().unwrap();
+        let p = temp.path();
+        let toolkit = p.join("Packages/orbiters.toolkit");
+        std::fs::create_dir_all(&toolkit).unwrap();
+        let install = |v: &str| std::fs::write(toolkit.join("package.json"), format!(r#"{{"version":"{v}"}}"#)).unwrap();
+        let file = p.join("UserSettings/Orbiters/toolkit.json");
+        std::fs::create_dir_all(p.join("UserSettings/Orbiters/SetupRequests")).unwrap();
+        let say = |schema: u32, version: &str, pid: u32, at: &str| {
+            std::fs::write(&file, serde_json::json!({"schema": schema, "version": version, "pid": pid, "startedUtc": at}).to_string()).unwrap()
+        };
+        let unity = Some((10, Some(STARTED)));
+        let after = "2026-12-24T08:00:30.1234567Z";
+
+        install("0.5.33");
+        say(1, "0.5.31", 10, after);
+        assert!(!switches_in(p, unity), "installed, not loaded: closed and opened again at once");
+        install("0.5.31");
+        say(1, "0.5.33", 10, after);
+        assert!(switches_in(p, unity), "loaded, whatever is on disk by now");
+        say(1, "0.5.33", 10, "2026-12-24T07:59:59Z");
+        assert!(switches_in(p, unity), "the two clocks a moment apart");
+
+        // Not that Unity's word, either way: by what is installed.
+        for (installed, said, yes) in [("0.5.32", "0.5.31", true), ("0.5.31", "0.5.33", false)] {
+            install(installed);
+            let same = |why: &str, editor| assert_eq!(switches_in(p, editor), yes, "{installed}: {why}");
+            say(1, said, 11, after);
+            same("another process", unity);
+            say(1, said, 10, "2026-12-24T07:00:00Z");
+            same("a process before it that had its number", unity);
+            say(2, said, 10, after);
+            same("another schema", unity);
+            say(1, said, 10, "this morning");
+            same("no time", unity);
+            say(1, said, 10, after);
+            same("the start of the process not known", Some((10, None)));
+            same("no Unity", None);
+            std::fs::write(&file, "{ half").unwrap();
+            same("not readable", unity);
+            // Among the requests it is nobody's word.
+            say(1, said, 10, after);
+            std::fs::rename(&file, p.join("UserSettings/Orbiters/SetupRequests/toolkit.json")).unwrap();
+            same("missing", unity);
+        }
+
+        // Refused the old way all the same: not asked again, until it loaded its tools again.
+        install("0.5.33");
+        say(1, "0.5.33", 10, after);
+        note_old_tools(p, 10);
+        assert!(!switches_in(p, unity));
+        say(1, "0.5.33", 10, "2026-12-24T08:10:00Z");
+        assert!(switches_in(p, unity), "loaded since");
+        std::fs::remove_file(&file).unwrap();
+        assert!(!switches_in(p, unity) && switches_in(p, Some((12, Some(STARTED)))), "another Unity");
     }
 
     #[test]

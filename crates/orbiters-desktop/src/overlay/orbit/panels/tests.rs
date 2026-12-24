@@ -1482,6 +1482,24 @@ fn reposition_is_the_round_button_and_says_what_its_press_came_to() {
 
 /// Enzo (F16): the camera's two 3D pictures are greyed and say why where the avatar has no capture kit; not known yet says nothing. Batch
 /// 1209: the two kit tiles show then alone, beside them (the demo avatar, Add N4N0 to my avatar), and the line names both ways.
+/// Why a 3D picture ended with nothing in it is whole on the camera note's two lines, in every language: the page's own sentence is cut there
+/// before it says what to do (seen on the pictures of 2026-12-24).
+#[test]
+fn what_stopped_a_3d_picture_is_whole_on_the_camera_s_note() {
+    use crate::state::NoStrip;
+    let font = look::font(12.0, weight::MEDIUM);
+    let room = crate::overlay::orbit::zones::Zone::CameraCaption.units().width() - 24.0;
+    let lines = |words: &str| (measure_wrapped(words, &font, room) / measure_wrapped("Ag", &font, room)).round();
+    for lang in orbiters_i18n::Language::ALL {
+        orbiters_i18n::in_language(lang, || {
+            for why in [NoStrip::MaskOff, NoStrip::NoKit, NoStrip::NotDrawn, NoStrip::Unknown] {
+                assert!(lines(why.note()) <= 2.0, "{lang:?} {why:?}: {}", why.note());
+            }
+            assert!(lines(NoStrip::MaskOff.message()) > 2.0, "{lang:?}: the page's sentence is the one that does not fit");
+        });
+    }
+}
+
 #[test]
 fn the_camera_says_when_the_avatar_has_no_kit_and_offers_its_two_ways() {
     use crate::overlay::orbit::zones::Zone;

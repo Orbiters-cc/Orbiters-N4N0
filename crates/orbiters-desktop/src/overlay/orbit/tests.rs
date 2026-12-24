@@ -302,7 +302,7 @@ fn the_end_of_a_flight_is_said_either_way() {
     assert_eq!(flight_words(Some("little depth"), true, None, None), ("3D picture saved".to_string(), "little depth".to_string()));
     // Nothing in it: not saved, and why.
     let why = crate::state::NoStrip::MaskOff;
-    assert_eq!(flight_words(None, false, Some(why), moved(0.3, true)), ("The 3D picture stopped".to_string(), why.message().to_string()));
+    assert_eq!(flight_words(None, false, Some(why), moved(0.3, true)), ("The 3D picture stopped".to_string(), why.note().to_string()));
     assert_eq!(flight_words(None, false, None, None).0, "The 3D picture stopped", "ended before its first frame");
 }
 

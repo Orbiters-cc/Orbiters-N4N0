@@ -1,0 +1,6 @@
+{
+  "Hold time for the wheel menu": "Hold time for the wheel menu",
+  "How long VRChat's menu button is held for its Action Menu (the wheel) rather than its Quick Menu. VRChat publishes no figure: if the wheel's tiles show when VRChat opened its Quick Menu, raise it; the other way round, lower it.": "How long VRChat's menu button is held for the Action Menu (wheel) instead of the Quick Menu. VRChat shares no official number: if wheel tiles pop up when VRChat opened its Quick Menu, bump it up; if the opposite happens, nudge it down.",
+  "long press hold action menu wheel quick menu button delay": "long press hold action menu wheel quick menu button delay",
+  "{about} By default {seconds}.": "{about} By default {seconds}."
+}

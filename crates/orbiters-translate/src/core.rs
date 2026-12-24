@@ -476,7 +476,7 @@ pub struct Core {
     /// leading): kept while the translation and the source's shape stay, so a line settled keeps its size and place whatever
     /// neighbours a later look sees round it (round 4, the sandbox: "La pluie" went small on its own box after a turn, when a look
     /// saw a neighbour nearer than the one before, and back).
-    laid: HashMap<u64, (String, f32, Option<crate::paint::WordLayout>, f32, f32)>,
+    laid: HashMap<u64, (String, f32, Option<crate::paint::WordLayout>, f32, f32, Option<f32>)>,
     /// The chains of the lines shown for the first time since the caller last took them.
     pub chains: Vec<Chain>,
     /// A line newly followed is translated again even when its text was translated before (development builds, to
@@ -641,18 +641,39 @@ impl Core {
         }
         let needed = |s: &str| language::needs_translating(s, &self.reader.target, &self.reader.reads);
         self.tracker.world_reads = world.is_some();
+        // What a closer look may read better: not what the reader surely understands, nor a stray letter.
+        let mut unread: Vec<_> = if world.is_some() {
+            lines.iter().filter(|l| l.text.chars().filter(|c| c.is_alphanumeric()).count() > 1 && (l.confidence < 0.85 || needed(&l.text))).map(|l| l.boxed.clone()).collect()
+        } else { Vec::new() };
         let mut sightings = if let Some(verified) = world {
             crate::addresses::exclude_fragments(&mut self.address_rows, now, look, &lines, verified)
         } else {
             let lines: Vec<_> = lines.into_iter().filter(|l| needed(&l.text)).collect();
             pipeline::place_lines(look, &lines, &mut clipped, &mut crop_requests)
         };
+        if self.tracker.world_reads {
+            // The rows known: those of this look, and those followed (a label must not cover the next row, whichever look found it).
+            let followed: Vec<_> = self.tracker.tracks.iter().filter(|t| t.world_source).map(|t| t.placed).collect();
+            crate::rows::part(&mut sightings.iter_mut().map(|s| (&mut s.placed, &mut s.letter_body)).collect::<Vec<_>>(), &followed);
+        }
+        if self.tracker.world_reads {
+            // A line right beside one not surely read yet waits for the closer look: its label would lie on the edge of that one.
+            let view = &look.pair.views[0];
+            let sure = |b: &crate::ocr::TextBox| sightings.iter().any(|s| s.confidence >= crate::track::FIRST_SURE
+                && view.project(s.placed.centre()).is_some_and(|c| crate::ocr::Polygon(b.corners.to_vec()).contains(c)));
+            let weak: Vec<_> = unread.iter().filter(|b| !sure(b)).map(|b| b.bounds()).collect();
+            self.tracker.wait = sightings.iter().filter(|s| {
+                let c = s.placed.corners().map(|p| view.project(p));
+                let [Some(a), Some(b), Some(c), Some(d)] = c else { return true };
+                pipeline::beside(crate::ocr::Polygon(vec![a, b, c, d]).bounds(), &weak)
+            }).map(|s| s.placed.centre()).collect();
+        }
         if timings.crop_retry {
             let uncovered: Vec<_> = timings.verified_rows.iter().copied().chain(timings.focused_row).filter_map(|id| self.tracker.get(id)).collect();
             // A line whole in the part an ordinary look reads is as good here: this look replaced one. Left out before
             // 0.3.17-nightly.34, every look for a cut line cost the whole sign a reading (8 of 24 looks in the owner's
             // minute at a panel, 6 of them for nothing at all).
-            let ordinary = pipeline::world_read_areas([0, 1].map(|k: usize| look.pair.views[k].size.map(|x| x as u32)), None);
+            let ordinary = pipeline::world_read_areas(&look.pair.views, None);
             let cut = sightings.iter().filter(|s| self.crop_retries.wanted(&s.placed)).count();
             sightings.retain(|s| self.crop_retries.wanted(&s.placed) || pipeline::whole_source(&s.placed, &look.pair.views, ordinary) || uncovered.iter().any(|t|
                 geometry::norm(geometry::sub(t.placed.centre(), s.placed.centre())) < 0.5 * t.placed.height.max(s.placed.height)
@@ -705,7 +726,7 @@ impl Core {
         let followed = self.tracker.update_with_other_words(now, wanted, &other, &seen);
         for t in self.tracker.tracks.iter_mut().filter(|t| t.world_source && t.settled() && t.last_seen == now
             && (t.source_strokes.is_none() || timings.verified_rows.contains(&t.id))) {
-            if let Some((_,placed)) = confirmed.iter().filter(|(k,p)| *k == t.key && crate::track::occupies_row(&t.placed,p))
+            if let Some((_,placed)) = confirmed.iter().filter(|(k,p)| crate::track::occupies_row(&t.placed,p) && crate::spelling::same_line(k, &t.key))
                 .min_by(|(_,a),(_,b)| geometry::norm(geometry::sub(a.centre(),t.placed.centre()))
                     .total_cmp(&geometry::norm(geometry::sub(b.centre(),t.placed.centre())))) {
                 if let Some(reference) = pipeline::SourceStrokes::read(look,placed) {
@@ -713,6 +734,10 @@ impl Core {
                 }
             }
         }
+        let followed_now: Vec<_> = self.tracker.tracks.iter().filter(|t| t.world_source && t.settled())
+            .filter_map(|t| { let c = t.placed.corners().map(|p| look.pair.views[0].project(p)); let [Some(a), Some(b), Some(c), Some(d)] = c else { return None }; Some(crate::ocr::Polygon(vec![a, b, c, d])) }).collect();
+        unread.retain(|b| !followed_now.iter().any(|t| t.contains(b.centre())));
+        timings.unread = unread;
         for id in &inconclusive {
             if let Some(t) = self.tracker.tracks.iter_mut().find(|t| t.id == *id) {
                 t.found_empty(now,geometry::origin(&look.pair.views[0].eye));
@@ -859,13 +884,25 @@ impl Core {
             };
             wanted.push((t.id, t.world_source, translation.to_owned(), t.colours, cover, room, t.leading_room, &t.text,t.ink_bounded,t.letter_body));
         }
-        for (id, world_source, translation, colours, mut placed, room, leading,source,bounded,body) in wanted {
+        // One size for the rows of a list, then the size the tightest of them has room for.
+        let sized: Vec<_> = wanted.iter().map(|w| (w.4, (w.1 && w.8).then(|| self.painter.source_em(w.7, w.9, w.4.width, w.4.height)).flatten())).collect();
+        let sizes = crate::rows::one_size(&sized);
+        let level: Vec<_> = sized.iter().zip(&sizes).filter_map(|(r, (group, em))| Some((r.0, *group, (*em)?))).collect();
+        // (All of them first: the room round a row is what its neighbours' own letters leave.)
+        let mut letters = HashMap::new();
+        for (w, (group, em)) in wanted.iter_mut().zip(&sizes) {
+            let Some(em) = *em else { continue };
+            crate::rows::level(&mut w.4, &mut w.9, em, level.iter().filter(|r| r.1 == *group).map(|r| (&r.0, r.2)));
+            letters.insert(w.0, crate::place::Placed { height: crate::rows::LETTERS_OF_EM * em, ..w.4 });
+        }
+        for ((id, world_source, translation, colours, mut placed, room, leading,source,bounded,body), (_, em)) in wanted.into_iter().zip(sizes) {
             let aspect = placed.width / placed.height.max(1e-4);
-            let kept = self.laid.get(&id).filter(|k| k.0 == translation && (k.1 - aspect).abs() <= 0.15 * aspect).map(|k| (k.2.clone(), k.3, k.4));
+            let kept = self.laid.get(&id).filter(|k| k.0 == translation && (k.1 - aspect).abs() <= 0.15 * aspect && em.zip(k.5).is_none_or(|(a, b)| (a - b).abs() <= 0.1 * b)).map(|k| (k.2.clone(), k.3, k.4));
             let (layout, room, leading) = if let Some(kept) = kept { kept } else {
             let layout = if world_source && bounded && (body.is_some() || placed.width>=placed.height) {
-                let plan=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,|lead,run| {
+                let plan=self.painter.world_word(source,&translation,body,placed.width,placed.height,room,leading,em,|lead,run| {
                     let sources = self.tracker.tracks.iter().filter(|t| t.id != id).map(|t| {
+                        if let Some(letters) = letters.get(&t.id) { return *letters; }
                         let mut ink = t.placed;
                         // measure_ink symmetrically pads the original strokes
                         // to RUN_HEIGHT; this background is free for a descender.
@@ -885,7 +922,7 @@ impl Core {
                 plan
             } else {None};
             if self.tracker.world_reads {
-                self.laid.insert(id, (translation.clone(), aspect, layout.clone(), room, leading));
+                self.laid.insert(id, (translation.clone(), aspect, layout.clone(), room, leading, em));
             }
             (layout, room, leading)
             };
@@ -906,7 +943,7 @@ impl Core {
             }));
             if fresh {
                 let painted = Arc::new(if let Some(layout)=layout { layout.paint(&mut self.painter,colours) } else if self.tracker.world_reads {
-                    self.painter.paint_world(&translation, colours, placed.width, placed.height, room, leading)
+                    self.painter.paint_world(&translation, colours, placed.width, placed.height, room, leading, em)
                 } else {
                     let rooms = rooms.unwrap_or([Room::ANY; 2]);
                     let fit = self.painter.paint_within(&translation, colours, placed.width, placed.height, &rooms);
@@ -1215,7 +1252,7 @@ mod tests {
         pose[0][3] = 3.0 * a.sin();
         pose[1][3] = 1.6;
         pose[2][3] = -3.0 * a.cos();
-        Sighting { text: text.into(), confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
+        Sighting { text: text.into(), letters: vec![], confidence: 0.95, placed: Placed { pose, width: 0.3, height: 0.06, measured: true, distance: 3.0 }, ink_bounded: false, leading_room: 0.0, letter_body: None, clear: None, colours: Colours { background: [250; 3], text: [0; 3] }, context: vec![], in_eye: [0.0; 3] }
     }
 
     fn gaze(degrees: f32) -> (V3, V3) {

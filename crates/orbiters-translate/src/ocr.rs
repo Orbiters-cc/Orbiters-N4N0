@@ -85,6 +85,14 @@ pub struct Line {
     pub glyphs: Vec<(String, [f32; 2], f32)>,
 }
 
+impl Line {
+    /// Its letters and how sure each is.
+    pub fn letters(&self) -> Vec<crate::spelling::Letter> {
+        if self.glyphs.is_empty() { return crate::spelling::letters_of(&self.text, self.confidence); }
+        self.glyphs.iter().flat_map(|(t, _, p)| t.chars().map(|c| (c, *p))).collect()
+    }
+}
+
 /// The recognisers: one reads Chinese, Japanese, English and most Latin-script languages; Korean and Cyrillic have
 /// their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -623,11 +631,22 @@ impl Recogniser {
                 // A step is `w / t` pixels of the batch's crops; this crop is `width(box)` of them.
                 let along = |step: f32| (step * w as f32 / t as f32 / width(&boxes[i]) as f32).clamp(0.0, 1.0);
                 let glyphs = glyphs.into_iter().map(|g| (g.text, [along(g.steps[0] as f32), along(g.steps[1] as f32 + 1.0)], g.p)).collect();
+                let (text, glyphs) = if self.reader == Reader::Main { tidied(text, glyphs) } else { (text, glyphs) };
                 out[i] = Some(Line { boxed: boxes[i].clone(), text, confidence, reader: self.reader, glyphs });
             }
         }
         Ok(out.into_iter().flatten().collect())
     }
+}
+
+/// The letters as their words ask for them ([`crate::spelling::tidy`]).
+fn tidied(text: String, mut glyphs: Vec<(String, [f32; 2], f32)>) -> (String, Vec<(String, [f32; 2], f32)>) {
+    let Some(mut letters) = glyphs.iter().map(|g| { let mut c = g.0.chars(); c.next().filter(|_| c.next().is_none()) }).collect::<Option<Vec<char>>>() else { return (text, glyphs) };
+    let before = letters.clone();
+    crate::spelling::tidy(&mut letters.iter_mut().collect::<Vec<_>>());
+    if letters == before { return (text, glyphs); }
+    for (g, c) in glyphs.iter_mut().zip(&letters) { g.0 = c.to_string(); }
+    (letters.iter().collect::<String>().trim().to_string(), glyphs)
 }
 
 /// The width a box is read at: its length at the recogniser's height.

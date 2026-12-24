@@ -3,6 +3,11 @@ use super::{text_colour, world_box_pixels, Colours, Painted, Painter, LETTERS_IN
 use crate::track::LetterBody;
 use std::sync::Arc;
 
+/// The smallest words between two rows, against the original's letters.
+const LEAST_BETWEEN: f32 = 0.5;
+/// Letters measured taller than their line's length makes them by more than this took in something else than the line.
+const NARROW: f32 = 1.3;
+
 #[derive(Clone)]
 pub(crate) struct WordLayout {
     galley: Arc<egui::Galley>,
@@ -65,6 +70,22 @@ fn baseline(line: &egui::Galley) -> f32 {
 }
 
 impl Painter {
+    /// How large the source is written, as the size of our font (its em, metres), from the height its letters were measured at and from
+    /// its length. The length is the surer one: the ink of close or slanted rows runs together, never their ends.
+    pub(crate) fn source_em(&self, source: &str, body: Option<LetterBody>, width: f32, height: f32) -> Option<f32> {
+        let family = orbiters_ui::fonts::family(500.);
+        let layout = |word: &str| self.ctx.fonts_mut(|f| f.layout(word.to_owned(), egui::FontId::new(128., family.clone()), egui::Color32::PLACEHOLDER, f32::INFINITY));
+        let reference = layout(&body.and_then(|b| b.letter).map_or_else(|| source.to_owned(), |c| c.to_string()));
+        let run = layout(source);
+        if width < height || !reference.mesh_bounds.is_finite() || run.size().x < 1. { return None; }
+        let margin = 0.5 * (1. - LETTERS_IN_BOX);
+        let [top, bottom] = body.map_or([margin, 1. - margin], |b| [b.top, b.bottom]);
+        let by_height = (bottom - top) * height * 128. / reference.mesh_bounds.height().max(1.);
+        let by_length = width * 128. / run.size().x;
+        // (Letters drawn narrower than ours are as tall as measured.)
+        Some(if by_height > NARROW * by_length { by_length } else { by_height })
+    }
+
     /// The limits callback gives the space above/below this source rectangle for
     /// the candidate width. Each smaller candidate checks its own footprint.
     pub(crate) fn world_word(
@@ -76,6 +97,7 @@ impl Painter {
         height: f32,
         room: f32,
         leading: f32,
+        em: Option<f32>,
         limits: impl Fn(f32, f32) -> [f32; 2],
     ) -> Option<WordLayout> {
         let box_h = world_box_pixels(width, height);
@@ -95,9 +117,10 @@ impl Painter {
         }
         let margin = 0.5 * (1. - LETTERS_IN_BOX);
         let [top, bottom] = body.map_or([margin, 1. - margin], |b| [b.top, b.bottom]);
-        let ratio = (bottom - top) * box_h / reference.mesh_bounds.height().max(1.);
+        let ratio = em.map_or((bottom - top) * box_h / reference.mesh_bounds.height().max(1.), |em| em * px_per_m / 128.);
         let nominal = (128. * ratio).max(1.);
-        let anchor = top * box_h + (baseline(&reference) - reference.mesh_bounds.top()) * ratio;
+        // (Letters smaller than what was measured: in the middle of it.)
+        let anchor = 0.5 * (top + bottom) * box_h + (baseline(&reference) - reference.mesh_bounds.center().y) * ratio;
         let max_w = (room * px_per_m).clamp(box_w, MOST_PIXELS);
         let side = 0.18 * box_h;
         let feather = (box_h * 0.06).max(2.);
@@ -117,7 +140,7 @@ impl Painter {
             let fits = g.size().x + side <= max_w
                 && ink_top >= 1. - upto
                 && ink_end <= box_h + beyond - 1.
-                && g.mesh_bounds.height() <= box_h * LETTERS_IN_BOX + natural_descent;
+                && (em.is_some() || g.mesh_bounds.height() <= box_h * LETTERS_IN_BOX + natural_descent);
             let extend_top = (feather - ink_top).ceil().min(upto).max(0.);
             let extend_end = (ink_end + feather - box_h).ceil().min(beyond).max(0.);
             (
@@ -139,7 +162,8 @@ impl Painter {
         if fits {
             return Some(full);
         }
-        let (mut lo, mut hi) = (1., nominal);
+        // (Smaller than that, it is not read any more: it goes on the line's own box instead.)
+        let (mut lo, mut hi) = ((LEAST_BETWEEN * nominal).max(1.), nominal);
         let (fits, mut best) = candidate(lo);
         if !fits {
             return None;
@@ -167,30 +191,32 @@ mod tests {
         let colours = Colours { background: [0; 3], text: [255; 3] };
         let body = Some(LetterBody { letter: Some('H'), top: 1. / 6., bottom: 5. / 6. });
         let run = |p: &mut Painter, below| {
-            let layout = p.world_word("Hall", "Happy", body, 0.28, 0.12, 1.0, 0., |_, _| [f32::INFINITY, below]).unwrap();
+            let layout = p.world_word("Hall", "Happy", body, 0.28, 0.12, 1.0, 0., None, |_, _| [f32::INFINITY, below]).unwrap();
             let ink_baseline = layout.origin_y + baseline(&layout.galley) - layout.top_extra as f32;
             let size = layout.size;
             (layout.paint(p, colours), size, ink_baseline)
         };
         let (free, large, b0) = run(&mut painter, f32::INFINITY);
-        let (crowded, small, b1) = run(&mut painter, -0.009);
+        let (crowded, small, b1) = run(&mut painter, -0.005);
         assert!(small < large && free.font_descent_px >= crowded.font_descent_px);
         assert!((b0 - b1).abs() < 0.001, "font origin must place both runs on the original baseline");
         let last = |p: &Painted| {
             p.rgba.chunks_exact(4 * p.width as usize).rposition(|r| r.chunks_exact(4).any(|px| px[0] > 128)).unwrap() as f32 + 1. - p.top_extra_px as f32
         };
-        let ceiling = 72. - 0.009 * (72. / 0.12);
+        let ceiling = 72. - 0.005 * (72. / 0.12);
         assert!(last(&free) > ceiling && last(&crowded) < ceiling);
         assert!(crowded.quad_width >= 0.28 && crowded.quad_height >= 0.12);
+        // A neighbour that leaves room for letters a third as large only (until batch 1235 it was painted so): not readable, so it is for the line's own box to take the words.
+        assert!(painter.world_word("Hall", "Happy", body, 0.28, 0.12, 1.0, 0., None, |_, _| [f32::INFINITY, -0.009]).is_none());
     }
 
     #[test]
     fn a_lowercase_only_source_sets_the_x_height_of_its_translation() {
         let p = Painter::default();
         let extent = Some(LetterBody { letter: Some('x'), top: 1. / 6., bottom: 5. / 6. });
-        let x = p.world_word("xxx", "xxxxx", extent, 0.35, 0.12, 1., 0., |_, _| [f32::INFINITY; 2]).unwrap();
+        let x = p.world_word("xxx", "xxxxx", extent, 0.35, 0.12, 1., 0., None, |_, _| [f32::INFINITY; 2]).unwrap();
         let cap =
-            p.world_word("XXX", "XXXXX", Some(LetterBody { letter: Some('X'), ..extent.unwrap() }), 0.35, 0.12, 1., 0., |_, _| [f32::INFINITY; 2]).unwrap();
+            p.world_word("XXX", "XXXXX", Some(LetterBody { letter: Some('X'), ..extent.unwrap() }), 0.35, 0.12, 1., 0., None, |_, _| [f32::INFINITY; 2]).unwrap();
         assert!(x.size > cap.size, "the same observed x-height corresponds to a larger font size than cap height");
         assert!((x.galley.mesh_bounds.height() - cap.galley.mesh_bounds.height()).abs() <= 2.);
     }

@@ -59,6 +59,8 @@ struct Args {
     /// (`reconstruction.first-<step>`) beside the result; `--no-first`: none at all.
     first_at: Option<Vec<f32>>,
     no_first: bool,
+    /// The recorded depth is checked against the photos.
+    photos: bool,
 }
 
 fn args() -> anyhow::Result<Args> {
@@ -70,6 +72,7 @@ fn args() -> anyhow::Result<Args> {
     let mut device = gpu::DeviceOptions::default();
     let mut portrait_boxes = None;
     let mut wearer = orbiters_reconstruct::prepare::WearerOut::Auto;
+    let mut photos = true;
     let mut resume = false;
     let mut lab = Lab::default();
     let mut first_at = None;
@@ -161,6 +164,8 @@ fn args() -> anyhow::Result<Args> {
             "--gpu-profile" => device.profile = true,
             "--nested-forward" => settings.nested_forward = true,
             "--flat-forward" => settings.nested_forward = false,
+            // Lab: the recorded depth as it came, not checked against the photos (orbiters_reconstruct::photodepth).
+            "--no-photo-depth" => photos = false,
             "--resume" => resume = true,
             "--first-at" => first_at = Some(it.next().context("--first-at needs steps")?.split(',').map(str::parse).collect::<Result<_, _>>().context("--first-at takes numbers")?),
             "--no-first" => no_first = true,
@@ -172,7 +177,7 @@ fn args() -> anyhow::Result<Args> {
             _ => session = Some(PathBuf::from(a)),
         }
     }
-    Ok(Args { resume, lab, first_at, no_first, portrait_boxes, session: session.with_context(|| tr("usage: orbiters-reconstruct <session folder> [--width N] [--iterations N] [--budget N] [--robust T] [--gpu integrated|fastest]"))?, width, settings, budget, device, wearer })
+    Ok(Args { photos, resume, lab, first_at, no_first, portrait_boxes, session: session.with_context(|| tr("usage: orbiters-reconstruct <session folder> [--width N] [--iterations N] [--budget N] [--robust T] [--gpu integrated|fastest]"))?, width, settings, budget, device, wearer })
 }
 
 fn rgb8(img: &[[f32; 4]]) -> Vec<u8> {
@@ -289,7 +294,7 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     let device = std::thread::spawn(move || timing::section("2 device", None, || gpu::Gpu::with_options(device_options)));
     // Within the memory budget; depth that says nothing becomes unknown, the world's chromatic aberration leaves the
     // keyframes.
-    let prepared = timing::section("1 prepare", None, || prepare::prepare(dir, &prepare::Options { width: args.width, wearer: args.wearer, ..Default::default() }, |p| stage(Stage::Loading, p)))?;
+    let prepared = timing::section("1 prepare", None, || prepare::prepare(dir, &prepare::Options { width: args.width, wearer: args.wearer, photos: args.photos.then(Default::default), ..Default::default() }, |p| stage(Stage::Loading, p)))?;
     for line in prepared.describe() {
         eprintln!("{line}");
     }
@@ -368,7 +373,7 @@ fn run(args: Args) -> anyhow::Result<Ended> {
             // are dead.
             let few = budget / 10;
             if seeded.len() < few {
-                if seeded.is_empty() {
+                if seeded.is_empty() || data.loaded.depth_frames == 0 {
                     eprintln!("{}", prepared.nothing_to_seed());
                 }
                 let from_depth = seeded.len();
@@ -468,7 +473,7 @@ fn run(args: Args) -> anyhow::Result<Ended> {
             scope.spawn(move || {
                 let mut found = timing::section("1b faces parallel", None, || orbiters_reconstruct::portraits::find(data));
                 if found.ran {
-                    eprintln!("faces: {} heads ({} known still), {} of {} boxes in {} keyframes kept, {:.2} s", found.heads, found.still, found.portraits.len(), found.detections, found.keyframes, found.seconds);
+                    eprintln!("faces: {} heads ({} known still), {} views of the wearer's, {} views from {} boxes in {} keyframes, {:.2} s", found.heads, found.still, found.wearer, found.portraits.len(), found.detections, found.keyframes, found.seconds);
                 }
                 found.portraits.retain(in_scene);
                 *boxes = found.portraits;
@@ -582,7 +587,8 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         keyframes_total: data.loaded.keyframes,
         keyframes_used: data.views.len(),
         depth_frames_total: data.loaded.depth_frames,
-        depth_frames_used: data.depth_views.len(),
+        // (Those made from the photos were not recorded.)
+        depth_frames_used: if prepared.photos.is_some_and(|p| p.made > 0) { 0 } else { data.depth_views.len() },
         chromatic_aberration: prepared.undo.as_ref().map(|u| u.intensity),
         depth_samples: prepared.depth.as_ref().map(|f| f.samples),
         depth_unknown: prepared.depth.as_ref().map(|f| f.unknown_samples),

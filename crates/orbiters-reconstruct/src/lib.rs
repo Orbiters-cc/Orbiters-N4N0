@@ -22,6 +22,7 @@ pub mod ground;
 pub mod init;
 pub mod metrics;
 pub mod ply;
+pub mod photodepth;
 pub mod portraits;
 pub mod prepare;
 pub mod priority;

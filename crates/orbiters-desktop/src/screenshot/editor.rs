@@ -635,6 +635,127 @@ pub(super) fn three_d_depth(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
     Ok(())
 }
 
+/// `--only edit3d-lamps`: lamps put into the first reconstructed capture of `--sessions` (a copy of one: they are saved into its folder), in a
+/// window of `--width` and `--height`: nothing chosen (`edit3d-lamps-off`), the add list (`-add`), a first lamp with its panel (`-one`), its
+/// lens flare and panel scrolled down (`-flare`), three of them (`-three`) from another side (`-turned`), the picture saved (`-saved`), and the 3D view after leaving (`-view`). Prints what a frame takes standing still, with a lamp dragged
+/// and with one's strength changed.
+pub(super) fn three_d_lamps(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &Path, settings: &orbiters_core::settings::Settings, scale: f32, size: egui::Vec2) -> anyhow::Result<()> {
+    use super::{controller, idle_snapshot, Controller, Ctl, Local, Run};
+    use orbiters_i18n::tr;
+    let pictures = out.join("editor-pictures");
+    std::fs::create_dir_all(&pictures)?;
+    std::env::set_var("ORBITERS_EDITOR_PICTURES", &pictures);
+    std::env::set_var("ORBITERS_EDITOR_LOOKS", out);
+    let ctl = Controller::new(settings.clone());
+    let sessions = controller::list_sessions(&settings.sessions_dir);
+    ctl.set_snapshot(idle_snapshot(settings, &sessions));
+    let backend: Ctl = std::sync::Arc::new(Local::new(ctl));
+    let handles = crate::gpu::Handles::of_offscreen(gpu);
+    let mut run = Run::new(gpu, backend, scale);
+    run.size = size;
+    run.app.set_gpu(handles.clone());
+    let t = run.time();
+    run.app.set_page(Page::Sessions, t);
+    run.until("the session list", 30.0, |run| run.app.sessions_mut().loaded())?;
+    let ctx = run.ctx.clone();
+    run.app.sessions_mut().open_first(&ctx, egui::Rect::from_min_size(egui::pos2(264.0, 160.0), egui::vec2(300.0, 265.0)));
+    anyhow::ensure!(run.app.sessions_mut().open_dir().is_some(), "no session in {}", settings.sessions_dir.display());
+    run.wait(1.0)?;
+    run.app.sessions_mut().open_viewer(&ctx, &handles, false);
+    run.until("the 3D view's splats", 120.0, |run| run.app.sessions_mut().viewer_loaded())?;
+    run.wait(0.6)?;
+    run.click(tr("Edit in 3D"), 20.0)?;
+    run.until("Edit in 3D", 20.0, |run| run.app.sessions_mut().viewer_mut().is_some_and(|v| v.editing()))?;
+    let began = std::time::Instant::now();
+    let ready = |run: &mut Run| run.app.sessions_mut().viewer_mut().and_then(|v| v.editing_mut()).and_then(|e| e.live_mut().and_then(|l| l.lamps.clone())).is_some_and(|l| l.ready || l.error.is_some());
+    run.until("the capture's surfaces", 120.0, ready)?;
+    println!("the capture's surfaces: {:.2} s", began.elapsed().as_secs_f32());
+    run.wait(1.0)?;
+    run.shoot(out, "edit3d-lamps-off")?;
+    let stage = |run: &mut Run, f: &dyn Fn(&mut Editor)| {
+        if let Some(e) = run.app.sessions_mut().viewer_mut().and_then(|v| v.editing_mut()) {
+            f(e);
+        }
+    };
+    stage(&mut run, &|e: &mut Editor| e.show_add());
+    run.wait(0.8)?;
+    run.shoot(out, "edit3d-lamps-add")?;
+    stage(&mut run, &|e: &mut Editor| {
+        e.stage_lamp();
+    });
+    run.wait(1.0)?;
+    run.shoot(out, "edit3d-lamps-one")?;
+    // What a frame takes: standing still, a lamp dragged (it looks around itself again), only its strength changed.
+    type Change = dyn Fn(&mut orbiters_ui::photo::CaptureLamp, f32);
+    let changes: [(&str, &Change); 3] = [("standing still", &|_, _| {}), ("a lamp dragged", &|l, k| l.at[0] += 0.01 * k), ("its strength changed", &|l, k| l.strength = 0.5 + 0.004 * k)];
+    // Held, as a slider is: a change let go of is written to the disk.
+    let button = |pressed| egui::Event::PointerButton { pos: egui::pos2(2.0, 2.0), button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    run.frame(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0)), button(true)], false)?;
+    for (what, change) in changes {
+        let mut ms: Vec<f32> = Vec::new();
+        for i in 0..40 {
+            let k = if i % 2 == 0 { 1.0 } else { -1.0 };
+            stage(&mut run, &|e: &mut Editor| {
+                if let Some(l) = e.edit_mut().lights.lamps.first_mut() {
+                    change(l, k);
+                }
+            });
+            let t = std::time::Instant::now();
+            run.frame(Vec::new(), false)?;
+            ms.push(t.elapsed().as_secs_f32() * 1000.0);
+        }
+        ms.sort_by(f32::total_cmp);
+        println!("a frame with {what}: {:.1} ms (middle), {:.1} ms (most)", ms[ms.len() / 2], ms[ms.len() - 1]);
+    }
+    run.frame(vec![button(false)], false)?;
+    stage(&mut run, &|e: &mut Editor| {
+        if let Some(l) = e.edit_mut().lights.lamps.first_mut() {
+            (l.flare, l.strength) = (0.7, 0.5);
+        }
+    });
+    // Down its panel, on its right.
+    let over = egui::pos2(size.x - 140.0, size.y * 0.6);
+    run.frame(vec![egui::Event::PointerMoved(over)], false)?;
+    for _ in 0..12 {
+        run.frame(vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -3.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() }], false)?;
+    }
+    run.wait(1.0)?;
+    run.shoot(out, "edit3d-lamps-flare")?;
+    stage(&mut run, &|e: &mut Editor| {
+        for flare in [0.0, 0.4] {
+            if let Some(l) = e.stage_lamp() {
+                l.flare = flare;
+            }
+        }
+    });
+    run.wait(1.0)?;
+    run.shoot(out, "edit3d-lamps-three")?;
+    if let Some(v) = run.app.sessions_mut().viewer_mut() {
+        v.turn(0.5, -0.08);
+    }
+    run.wait(1.0)?;
+    run.shoot(out, "edit3d-lamps-turned")?;
+    if let Some(v) = run.app.sessions_mut().viewer_mut() {
+        v.turn(-0.5, 0.08);
+    }
+    let before = crate::pages::editor::saved();
+    run.click(tr("Save picture"), 10.0)?;
+    run.until("the picture saved", 120.0, |_| crate::pages::editor::saved() > before)?;
+    run.wait(0.8)?;
+    run.shoot(out, "edit3d-lamps-saved")?;
+    if let Some(l) = std::fs::read_to_string(run.app.sessions_mut().open_dir().unwrap_or_default().join(orbiters_reconstruct::lights::FILE)).ok() {
+        println!("saved with the capture: {} bytes", l.len());
+    }
+    run.click(tr("Close the editor"), 10.0)?;
+    run.until("the 3D view", 20.0, |run| run.app.sessions_mut().viewer_mut().is_some_and(|v| !v.editing()))?;
+    run.wait(1.0)?;
+    run.shoot(out, "edit3d-lamps-view")?;
+    for e in walk(&pictures) {
+        println!("{}", e.display());
+    }
+    Ok(())
+}
+
 /// Every file under `dir`.
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

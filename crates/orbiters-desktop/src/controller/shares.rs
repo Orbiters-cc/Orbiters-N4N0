@@ -621,6 +621,7 @@ impl LocalRevision {
                 let read = [
                     dir.join(orbiters_core::explicit::FILE),
                     dir.join(orbiters_core::picture::FILE),
+                    dir.join(orbiters_reconstruct::lights::FILE),
                     result.join(orbiters_core::reconstruction::REPORT_FILE),
                     result.join(orbiters_core::reconstruction::EDIT_FILE),
                 ]

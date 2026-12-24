@@ -102,7 +102,7 @@ pub fn session_for_mixer_with(session: &Path, exports: &Path, requests: &Path) -
         }
     }
     let partial_guard = Partial(partial.clone());
-    let sky = result.join(rec::SKY_FILE);
+    let sky = orbiters_reconstruct::lights::sky_file(&result).unwrap_or_else(|| result.join(rec::SKY_FILE));
     let picture = orbiters_reconstruct::edit::picture_state(&result).preview_ok().then(|| result.join(rec::PREVIEW_FILE)).filter(|p| p.is_file());
     let small = [session.join(orbiters_core::contracts::manifest::MANIFEST_FILE), session.join(orbiters_core::contracts::manifest::FRAMES_FILE), sky.clone()];
     let needed = 1024 + kept.len() as u64 * 92 + small.iter().chain(picture.iter()).filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum::<u64>();

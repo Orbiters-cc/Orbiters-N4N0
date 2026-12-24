@@ -129,8 +129,10 @@ impl Small {
     fn make(dir: &Path) -> anyhow::Result<Self> {
         let result = reconstruction::result_dir(dir);
         let (g, _, _) = edit::read_edited(&result.join(reconstruction::PLY_FILE))?;
-        let sky_file = result.join(reconstruction::SKY_FILE);
-        let sky = if sky_file.is_file() { Some(smaller(SkyMap::read(&sky_file)?)) } else { None };
+        let sky = match orbiters_reconstruct::lights::sky_file(&result) {
+            Some(file) => Some(smaller(SkyMap::read(&file)?)),
+            None => None,
+        };
         let p = views::pictured(dir).ok_or_else(|| anyhow::anyhow!("no picture of its own"))?; // i18n: not shown
         let (all, _) = views::recorded(dir)?;
         let v = all.get(p.index).copied().ok_or_else(|| anyhow::anyhow!("no such view"))?; // i18n: not shown

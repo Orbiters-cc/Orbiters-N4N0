@@ -957,6 +957,14 @@ pub fn read_local(dir: &std::path::Path, progress: &Progress) -> anyhow::Result<
     let (v, ground) = crate::views::eye_level(dir, &g, &views[start]);
     let depth = crate::views::depth_ahead(&g, &v);
     let target = [v.position[0] + v.forward[0] * depth, v.position[1] + v.forward[1] * depth, v.position[2] + v.forward[2] * depth];
+    // The lamps put into it (Edit in 3D), once where it opens is known: that is the place's, not theirs.
+    let mut sky = sky;
+    if !first {
+        orbiters_reconstruct::lights::apply(&result, &mut g);
+        let lights = orbiters_reconstruct::lights::of_result(&result);
+        sky = sky.map(|map| if lights.own_light() < 1.0 { lights.sky(&map) } else { map });
+        progress.check()?;
+    }
     let flip = |p: [f32; 3]| [p[0], p[1], -p[2]];
     let mut capture = Capture::new(g, sky, StartView { position: flip(v.position), target: flip(target), floor: Some(ground.floor), eye_height: Some(ground.eye_height) });
     capture.first = first;

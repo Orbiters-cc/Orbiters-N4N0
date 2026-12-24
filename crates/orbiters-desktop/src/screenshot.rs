@@ -352,6 +352,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("edit3d-depth") {
         return editor::three_d_depth(&mut Offscreen::new()?, &out, &settings, scale);
     }
+    if only.as_deref() == Some("edit3d-lamps") {
+        return editor::three_d_lamps(&mut capture_3d_window::offscreen()?, &out, &settings, scale, vec2(width, height));
+    }
     if only.as_deref() == Some("e2e-cleanup") {
         return e2e_cleanup(&mut Offscreen::new()?, &out, &settings, scale);
     }

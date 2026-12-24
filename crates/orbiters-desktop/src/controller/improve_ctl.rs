@@ -25,6 +25,8 @@ pub(super) struct Away {
     looked: Option<Instant>,
     free: u32,
     sought: Option<Instant>,
+    /// Nobody was here and something else stood in the way: said in the log, once.
+    said: bool,
 }
 
 impl Away {
@@ -45,7 +47,13 @@ impl Away {
         self.looked = Some(Instant::now());
         let worker = ctl.reconstruction.locked().as_ref().filter(|r| r.improve).map(|r| r.handle.id());
         let ours: Vec<u32> = worker.into_iter().chain([std::process::id()]).collect();
-        let free = !ctl.computer_wanted() && self.watch.look(&ours, worker.is_some()).is_some_and(|l| l.free());
+        let look = if ctl.computer_wanted() { None } else { self.watch.look(&ours) };
+        let free = look.is_some_and(|l| l.free());
+        if let Some(l) = look.filter(|l| !l.free() && !self.said) {
+            log_info!("nobody here for {:?}, but no more training of 3D captures now: on mains {}, full screen {}, graphics card {} % busy", l.since_input, l.mains, l.full_screen, l.gpu.unwrap_or(-1.0)); // i18n: not shown (a log's line)
+            self.said = true;
+        }
+        self.said &= look.is_some() && !free;
         if !free {
             self.free = 0;
             ctl.stop_improving();

@@ -1,7 +1,8 @@
 //! Whether nobody uses this computer now: what lets a finished 3D capture train on in the background
 //! (crate::controller::improve_ctl). Read from the system's own answers: the time since the last key or movement, the power
 //! it runs on, whether a program fills the screen (a film, a game, a presentation), and what other programs take of the
-//! graphics card and the processor. Nothing is hooked, recorded or kept.
+//! graphics card. The processor is not asked: the worker needs little of it and never goes above other programs there
+//! (orbiters_reconstruct::priority), so a computer that compiles all night still improves its captures. Nothing is hooked, recorded or kept.
 
 use std::time::Duration;
 
@@ -10,9 +11,9 @@ pub const HERE: bool = cfg!(any(windows, target_os = "macos"));
 
 /// How long without a key or a movement before the person counts as away.
 pub const AWAY: Duration = Duration::from_secs(5 * 60);
-/// What other programs may take, percent, and still leave the computer free: a page or a player at rest, not a render.
+/// What other programs may take of the graphics card, percent, and still leave the computer free: a page or a player at rest, not a
+/// render.
 const BUSY_GPU: f32 = 15.0;
-const BUSY_CPU: f32 = 40.0;
 
 /// What the system says of itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,14 +23,12 @@ pub struct Look {
     pub full_screen: bool,
     /// Percent, what other programs take of the busiest graphics engine; `None` where it is not known.
     pub gpu: Option<f32>,
-    /// Percent of all cores; `None` where it is not known, or while our own work is in it.
-    pub cpu: Option<f32>,
 }
 
 impl Look {
     /// Nobody is here, and nothing else works. `None`s do not stand in the way.
     pub fn free(&self) -> bool {
-        self.since_input >= AWAY && self.mains && !self.full_screen && self.gpu.is_none_or(|p| p < BUSY_GPU) && self.cpu.is_none_or(|p| p < BUSY_CPU)
+        self.since_input >= AWAY && self.mains && !self.full_screen && self.gpu.is_none_or(|p| p < BUSY_GPU)
     }
 }
 
@@ -59,19 +58,6 @@ fn full_screen() -> bool {
     use windows::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
     // SAFETY: takes nothing, returns a number.
     matches!(unsafe { SHQueryUserNotificationState() }, Ok(QUNS_BUSY | QUNS_PRESENTATION_MODE | QUNS_RUNNING_D3D_FULL_SCREEN))
-}
-
-/// (idle, all) of every core together since the start, 100 ns.
-#[cfg(windows)]
-fn cpu_times() -> Option<(u64, u64)> {
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::System::Threading::GetSystemTimes;
-    let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
-    // SAFETY: out-parameters on the stack.
-    unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
-    let n = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
-    // (The kernel's time holds the idle time.)
-    Some((n(idle), n(kernel) + n(user)))
 }
 
 #[cfg(target_os = "macos")]
@@ -115,22 +101,15 @@ fn full_screen() -> bool {
     false
 }
 
-#[cfg(not(windows))]
-fn cpu_times() -> Option<(u64, u64)> {
-    None
-}
-
-/// Looks every few seconds; the graphics card's counters are open only while someone is away long enough to ask.
+/// Looks every few seconds; the graphics card's counters are open only while nobody has been here long enough to ask.
 #[derive(Default)]
 pub struct Watch {
     gpu: Option<crate::perf::gpu::Gpu>,
-    cpu: Option<(u64, u64)>,
 }
 
 impl Watch {
-    /// `ours`: this app's processes, whose use does not count; `working`: one of them trains, so the processor's use is
-    /// ours. `None`: the person is here (nothing else was read).
-    pub fn look(&mut self, ours: &[u32], working: bool) -> Option<Look> {
+    /// `ours`: this app's processes, whose use does not count. `None`: the person is here (nothing else was read).
+    pub fn look(&mut self, ours: &[u32]) -> Option<Look> {
         let since_input = since_input().filter(|t| *t >= AWAY);
         let Some(since_input) = since_input else {
             *self = Self::default();
@@ -148,10 +127,7 @@ impl Watch {
             }
             others.into_values().fold(0.0, f32::max)
         });
-        let times = cpu_times();
-        let cpu = self.cpu.zip(times).filter(|(a, b)| !working && b.1 > a.1).map(|(a, b)| 100.0 * (1.0 - (b.0 - a.0) as f32 / (b.1 - a.1) as f32));
-        self.cpu = times;
-        Some(Look { since_input, mains: mains(), full_screen: full_screen(), gpu, cpu })
+        Some(Look { since_input, mains: mains(), full_screen: full_screen(), gpu })
     }
 }
 
@@ -161,15 +137,14 @@ mod tests {
 
     #[test]
     fn free_only_with_nobody_here_and_nothing_else_at_work() {
-        let free = Look { since_input: AWAY, mains: true, full_screen: false, gpu: Some(3.0), cpu: Some(6.0) };
+        let free = Look { since_input: AWAY, mains: true, full_screen: false, gpu: Some(3.0) };
         assert!(free.free());
-        assert!(Look { gpu: None, cpu: None, ..free }.free(), "what the system does not say does not stand in the way");
+        assert!(Look { gpu: None, ..free }.free(), "what the system does not say does not stand in the way");
         for busy in [
             Look { since_input: AWAY - Duration::from_secs(1), ..free },
             Look { mains: false, ..free },
             Look { full_screen: true, ..free },
             Look { gpu: Some(60.0), ..free },
-            Look { cpu: Some(90.0), ..free },
         ] {
             assert!(!busy.free(), "{busy:?}");
         }

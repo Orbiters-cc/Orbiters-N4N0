@@ -264,6 +264,9 @@ fn run(args: Args) -> anyhow::Result<Ended> {
     let run_start = std::time::Instant::now();
     let dir = &args.session;
     // Above normal while VRChat is closed, out of its way while it runs (orbiters_reconstruct::priority).
+    if args.improve {
+        orbiters_reconstruct::priority::unhurried();
+    }
     orbiters_reconstruct::priority::govern();
     // A swap an earlier run stopped in the middle of: its previous result is back in place first.
     recover(dir);

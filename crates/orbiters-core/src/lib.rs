@@ -15,6 +15,9 @@ pub mod community;
 pub mod diagnostics;
 pub mod disk;
 mod dpapi;
+/// Where a phone keeps VRChat's session sealed.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub use dpapi::set_phone_store;
 pub mod explicit;
 pub mod explorer;
 pub mod frame_progress;

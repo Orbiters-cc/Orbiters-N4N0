@@ -1,6 +1,6 @@
 //! Current-user protection shared by VRChat's session store and [`crate::sealed`]'s files (what was said to N4N0, the
 //! bridge's keys): Windows' DPAPI, on the Mac a key the login keychain keeps, on Linux a key in a file of the person's (see
-//! each [`crypt`]). Elsewhere there is none.
+//! each [`crypt`]). On a phone, the store its app gives at start ([`set_phone_store`]); without one, nothing is sealed.
 #[cfg(windows)]
 pub(crate) fn crypt(data: &[u8], entropy: &[u8], encrypt: bool) -> anyhow::Result<Vec<u8>> {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
@@ -24,9 +24,43 @@ pub(crate) fn crypt(data: &[u8], entropy: &[u8], encrypt: bool) -> anyhow::Resul
     }
 }
 
+/// The phone's own store (the iPhone's Keychain, the Android Keystore): only its app can reach it.
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-pub(crate) fn crypt(_: &[u8], _: &[u8], _: bool) -> anyhow::Result<Vec<u8>> {
-    anyhow::bail!("{}", orbiters_i18n::tr("VRChat session storage requires Windows DPAPI"))
+static PHONE_STORE: std::sync::OnceLock<std::sync::Arc<dyn crate::keystore::KeyStore>> = std::sync::OnceLock::new();
+
+/// Seals VRChat's session with `store` from now on: once, at the phone app's start, before a session is read.
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub fn set_phone_store(store: std::sync::Arc<dyn crate::keystore::KeyStore>) -> anyhow::Result<()> {
+    PHONE_STORE.set(store).map_err(|_| anyhow::anyhow!("the session's store was given already")) // i18n: not shown (a mistake in the program's start-up)
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub(crate) fn crypt(data: &[u8], entropy: &[u8], encrypt: bool) -> anyhow::Result<Vec<u8>> {
+    with_store(PHONE_STORE.get().map(|s| &**s), data, entropy, encrypt)
+}
+
+/// `data` sealed or opened by `store`, `entropy` telling its use from others'. Never written as it is when there is no store.
+#[cfg(any(test, not(any(windows, target_os = "macos", target_os = "linux"))))]
+fn with_store(store: Option<&dyn crate::keystore::KeyStore>, data: &[u8], entropy: &[u8], encrypt: bool) -> anyhow::Result<Vec<u8>> {
+    let store = store.ok_or_else(|| anyhow::anyhow!("no store for the session on this phone"))?; // i18n: not shown (the log)
+    Ok(if encrypt { store.seal(data, entropy)? } else { store.open(data, entropy)? })
+}
+
+#[cfg(test)]
+mod phone_tests {
+    use super::with_store;
+    use crate::keystore::{Keyed, MemoryHolder};
+
+    #[test]
+    fn a_phone_seals_with_its_own_store_and_never_without_one() {
+        let store = Keyed::new(MemoryHolder::default());
+        let sealed = with_store(Some(&store), b"made-up cookie", b"session", true).unwrap();
+        assert!(!sealed.windows(6).any(|w| w == b"cookie"));
+        assert_eq!(with_store(Some(&store), &sealed, b"session", false).unwrap(), b"made-up cookie");
+        assert!(with_store(Some(&store), &sealed, b"another use", false).is_err());
+        assert!(with_store(Some(&Keyed::new(MemoryHolder::default())), &sealed, b"session", false).is_err(), "another phone's key");
+        assert!(with_store(None, b"made-up cookie", b"session", true).is_err(), "no store: refused, not written as it is");
+    }
 }
 
 /// What DPAPI does on Windows, on the Mac: AES-256-GCM under a key made the first time it is needed, `entropy` counted

@@ -12,6 +12,10 @@ use vrc_get_vpm::{PackageCollection, PackageInfo, UnityProject, VersionSelector}
 
 /// Versions tried per package, newest first, before it is said to have none it can take.
 const TRIES: usize = 8;
+/// Versions of a package held back tried with the others changing too.
+const TOGETHER: usize = 3;
+/// How often Update all looks again in one project: an update may free the next.
+const ROUNDS: usize = 6;
 
 /// One package's change in a plan: from its installed version to another (`from` none: added as a dependency; `to`
 /// none: removed).
@@ -157,19 +161,24 @@ impl CardProject<'_> {
     }
 
     /// `(has_any_update, has_batch_plan_update)`: whether any locked package has a newer version, and whether at least
-    /// one non-SDK package can be updated automatically by "Update all" without moving the VRChat SDK.
+    /// one non-SDK package can be updated automatically by "Update all" without moving the VRChat SDK (alone, or with the
+    /// others it goes with, as [`Updates::all`] has it).
     pub async fn update_flags(&self, prerelease: bool) -> (bool, bool) {
         let unity = self.project.unity_version();
         let names = HashMap::new();
         let mut locked: Vec<(String, vrc_get_vpm::version::Version)> = self.project.locked_packages().map(|l| (l.name().to_string(), l.version().clone())).collect();
         locked.sort_by(|a, b| a.0.cmp(&b.0));
         let mut any = false;
+        let mut held = vec![];
         for (name, current) in &locked {
             let selector = VersionSelector::latest_for(Some(unity), prerelease);
             let mut candidates: Vec<PackageInfo<'_>> =
                 self.packages.find_packages(name).filter(|p| p.version() > current && selector.satisfies(p.package_json())).collect();
             candidates.sort_by(|a, b| b.version().cmp(a.version()));
             candidates.dedup_by(|a, b| a.version() == b.version());
+            if !is_sdk(name) && !candidates.is_empty() {
+                held.push(name.clone());
+            }
             for candidate in candidates.iter().take(TRIES) {
                 if let Ok(steps) = attempt(&self.project, self.packages, &[*candidate], prerelease, &names).await {
                     if !is_sdk(name) && steps.iter().any(|s| is_sdk(&s.name)) {
@@ -181,6 +190,11 @@ impl CardProject<'_> {
                     }
                     break;
                 }
+            }
+        }
+        for name in &held {
+            if together(&self.project, self.packages, &[], name, prerelease).await.is_some() {
+                return (true, true);
             }
         }
         (any, false)
@@ -311,6 +325,9 @@ async fn search(project: &UnityProject, packages: &impl PackageCollection, prere
     }
     if !first_only {
         out.all = plan(project, packages, &out.updates, prerelease, &names, alone).await;
+        if alone.is_none() {
+            join(project, packages, &mut out, prerelease).await;
+        }
     }
     out
 }
@@ -344,6 +361,53 @@ async fn plan(project: &UnityProject, packages: &impl PackageCollection, updates
     // The packages asked for first, in the list's order, then what they bring along.
     out.steps.sort_by_key(|s| (out.targets.iter().position(|(n, _)| *n == s.name).unwrap_or(usize::MAX), s.name.clone()));
     out
+}
+
+/// Adds to Update all the packages that only go in together: tools that each take only the Toolkit they came with hold one
+/// another back, and one at a time none of them has an update (batch 1236).
+async fn join(project: &UnityProject, packages: &impl PackageCollection, out: &mut Updates, prerelease: bool) {
+    for held in &out.held {
+        if is_sdk(&held.name) || out.all.steps.iter().any(|s| s.name == held.name && s.to.as_deref() == Some(held.version.as_str())) {
+            continue;
+        }
+        // What is in the plan stays in it, at the version it has there.
+        let Some(joined) = together(project, packages, &out.all.targets, &held.name, prerelease).await else { continue };
+        let kept = out.all.steps.iter().all(|s| joined.steps.iter().any(|j| j.name == s.name && !older(&j.to, &s.to)));
+        if kept && joined.steps.len() > out.all.steps.len() {
+            out.all.targets = joined.install;
+            out.all.steps = joined.steps.into_iter().map(|s| Step { why: None, ..s }).collect();
+        }
+    }
+    let all = &mut out.all;
+    let targets = all.targets.clone();
+    all.left_out.retain(|n| !targets.iter().any(|(t, _)| t == n));
+    all.steps.sort_by_key(|s| (targets.iter().position(|(n, _)| *n == s.name).unwrap_or(usize::MAX), s.name.clone()));
+    let reached = |name: &str, version: &str| all.steps.iter().any(|s| s.name == name && s.to.as_deref() == Some(version));
+    out.held.retain(|h| !reached(&h.name, &h.version));
+}
+
+fn older(a: &Option<String>, b: &Option<String>) -> bool {
+    let version = |v: &Option<String>| v.as_deref().and_then(|v| v.parse::<vrc_get_vpm::version::Version>().ok());
+    version(a) < version(b)
+}
+
+/// The newest versions of `name` tried with others changing too ([`crate::coherent`]), beside `chosen`: only what moves
+/// nothing back, takes nothing away and leaves the VRChat SDK where it is.
+async fn together(project: &UnityProject, packages: &impl PackageCollection, chosen: &[(String, String)], name: &str, prerelease: bool) -> Option<crate::coherent::Plan> {
+    let current = project.get_locked(name)?.version().clone();
+    let selector = VersionSelector::latest_for(Some(project.unity_version()), prerelease);
+    let mut versions: Vec<_> = packages.find_packages(name).filter(|p| p.version() > &current && selector.satisfies(p.package_json())).map(|p| p.version().clone()).collect();
+    versions.sort_by(|a, b| b.cmp(a));
+    versions.dedup();
+    for version in versions.iter().take(TOGETHER) {
+        let mut asked: Vec<(String, String)> = chosen.iter().filter(|(n, _)| n != name).cloned().collect();
+        asked.push((name.to_string(), version.to_string()));
+        let plan = crate::coherent::solve_with(project, packages, &asked, &[], prerelease).await;
+        if plan.solved() && !plan.steps.iter().any(|s| is_sdk(&s.name) || s.to.is_none() || (s.from.is_some() && older(&s.to, &s.from))) {
+            return Some(plan);
+        }
+    }
+    None
 }
 
 /// What installing `requested` changes, as the version list installs it (`vpm::change`), or why it cannot.
@@ -428,15 +492,87 @@ pub struct BatchProgress {
     pub name: String,
 }
 
+/// A project [`apply_all`] did not finish: which, and why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Failed {
+    pub path: std::path::PathBuf,
+    pub name: String,
+    pub why: String,
+}
+
+/// What stays behind in a project though it has a newer version: another package holds it, or it needs a newer VRChat SDK.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Left {
+    pub path: std::path::PathBuf,
+    pub held: Vec<Held>,
+}
+
 /// Summary returned when [`apply_all`] finishes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BatchSummary {
+    /// Projects something was updated in.
     pub updated: usize,
     pub skipped: usize,
-    pub failed: Vec<(String, String)>,
+    pub failed: Vec<Failed>,
+    pub left: Vec<Left>,
 }
 
-/// Sequentially updates every project in `projects` (`(path, name)`) through [`check`] and [`crate::vpm::change`],
+/// What [`update_all`] did in one project.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub changed: bool,
+    pub held: Vec<Held>,
+    /// Why it stopped before everything was updated.
+    pub stopped: Option<String>,
+}
+
+/// Update all in the project at `path`: its plan made now, on the packages as they are, applied, and looked at again until
+/// nothing is left that goes in. One press is the whole of it: an update may free another, and a plan another change
+/// overtook is made again rather than applied or given up.
+pub async fn update_all(root: &Path, path: &Path, prerelease: bool) -> Applied {
+    let mut out = Applied::default();
+    // What was refused last: the plan, and the packages it was made on.
+    let mut tried = None;
+    let mut failed: Option<String> = None;
+    for _ in 0..ROUNDS {
+        let made_on = crate::vpm::Approved::list(path);
+        let checked = match check(root, path).await {
+            Ok(c) => c,
+            Err(e) => {
+                out.stopped = Some(format!("{e:#}"));
+                return out;
+            }
+        };
+        if let Some(why) = checked.skipped {
+            out.stopped = Some(why);
+            return out;
+        }
+        let Updates { held, all, .. } = checked.get(prerelease).clone();
+        out.held = held.into_iter().filter(|h| !is_sdk(&h.name)).collect();
+        if all.targets.is_empty() {
+            return out;
+        }
+        // The same plan refused twice on the same packages is refused for good. Overtaken by another change, it is made again on
+        // what that change left, and may well name the same versions.
+        let plan = (all.targets.clone(), made_on);
+        if failed.is_some() && tried.as_ref() == Some(&plan) {
+            break;
+        }
+        let names = all.targets.iter().map(|(n, v)| (n.clone(), Some(v.clone()))).collect();
+        match crate::vpm::change(root, path, crate::vpm::Change::Install { names, prerelease }).await {
+            Ok(()) => {
+                out.changed = true;
+                failed = None;
+            }
+            Err(e) => failed = Some(format!("{e:#}")),
+        }
+        tried = Some(plan);
+    }
+    out.stopped = failed;
+    out
+}
+
+/// Sequentially updates every project in `projects` (`(path, name)`) through [`update_all`],
 /// respecting each project's locks, authority rules, and rollback journal. A failure in one project is recorded and
 /// never aborts or corrupts the remaining projects.
 pub async fn apply_all(
@@ -449,22 +585,17 @@ pub async fn apply_all(
     let mut summary = BatchSummary::default();
     for (i, (path, name)) in projects.iter().enumerate() {
         on_progress(BatchProgress { index: i + 1, total, path: path.clone(), name: name.clone() });
-        let checked = match check(root, path).await {
-            Ok(c) => c,
-            Err(e) => {
-                summary.failed.push((name.clone(), format!("{e:#}")));
-                continue;
-            }
-        };
-        let targets = &checked.get(prerelease).all.targets;
-        if targets.is_empty() {
-            summary.skipped += 1;
-            continue;
+        let done = update_all(root, path, prerelease).await;
+        if done.changed {
+            summary.updated += 1;
         }
-        let names: Vec<(String, Option<String>)> = targets.iter().map(|(n, v)| (n.clone(), Some(v.clone()))).collect();
-        match crate::vpm::change(root, path, crate::vpm::Change::Install { names, prerelease }).await {
-            Ok(()) => summary.updated += 1,
-            Err(e) => summary.failed.push((name.clone(), format!("{e:#}"))),
+        match done.stopped {
+            Some(why) => summary.failed.push(Failed { path: path.clone(), name: name.clone(), why }),
+            None if !done.changed => summary.skipped += 1,
+            None => {}
+        }
+        if !done.held.is_empty() {
+            summary.left.push(Left { path: path.clone(), held: done.held });
         }
     }
     summary

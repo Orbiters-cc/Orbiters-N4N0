@@ -440,6 +440,7 @@ mod window_rest;
 mod world_anchor;
 mod world_captures;
 mod world_feedback;
+mod world_map;
 pub mod world_favorites;
 pub mod vrchat_service;
 pub mod vrchat_cache;
@@ -689,6 +690,8 @@ impl Controller {
 
     /// The loops that follow what goes on (a test starts these alone: nothing listens, hooks or is started).
     fn start_loops(self: &Shared) {
+        // (stages of the start trace: a step that waits is named in the log, `start_trace::SLOW`)
+        use orbiters_core::start_trace::stage;
         let ctl_weak = Arc::downgrade(self);
         let account_dir = orbiters_core::account::account_path(orbiters_core::account::Server::current())
             .and_then(|p| p.parent().map(Path::to_path_buf));
@@ -716,27 +719,30 @@ impl Controller {
         self.friend_watch_load();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
         self.start_account_with(folders_watched);
+        stage("account loops"); // i18n: not shown (the start trace)
         crate::language::follow(&self.settings());
         self.start_language();
         self.start_vrchat_login();
         self.start_vrchat_kept();
         self.start_groups_explore();
+        stage("sign-in loops"); // i18n: not shown (the start trace)
         self.start_launcher();
         self.start_n4n0();
         self.start_perf();
+        stage("game loops"); // i18n: not shown (the start trace)
         self.start_calls();
         self.start_social_messages();
         self.start_other_tools();
         self.start_avatar_gun();
         self.start_devices();
+        stage("device loops"); // i18n: not shown (the start trace)
         // Every end of a VRChat session told to the diagnostics, whatever the switches say (sync 1130 S).
         self.start_vrchat_diagnostics();
         self.start_shared_view();
-        self.start_release_notes();
         self.start_cache_sweep();
-        self.start_updates();
         self.start_kept_projects();
         self.start_vrchat_service();
+        stage("last loops"); // i18n: not shown (the start trace)
     }
 
     /// The interface's context, repainted on every change.

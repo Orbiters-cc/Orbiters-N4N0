@@ -517,7 +517,7 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
     run.shoot(out, "again-view-only-hint")?;
     close_window(&mut run)?;
     open_window(&mut run, &no_depth)?;
-    anyhow::ensure!(on(&run, "Reconstruct to share") == Some(false), "no depth frames: nothing to make a 3D view from");
+    anyhow::ensure!(on(&run, "Reconstruct to share") == Some(true), "without depth frames, from the photos");
     anyhow::ensure!(on(&run, "Edit").is_none(), "no 3D view to edit yet");
     run.shoot(out, "again-no-depth")?;
     close_window(&mut run)?;

@@ -62,6 +62,10 @@ impl Painter {
         support_transparent_backbuffer: bool,
         options: RendererOptions,
     ) -> Self {
+        // Orbiters - N4N0 (batch 1236): the window exists, and nothing of the GPU does.
+        if let Some(on_stage) = &config.on_stage {
+            on_stage("painter");
+        }
         let instance = config.wgpu_setup.new_instance().await;
         // Orbiters - N4N0 (batch 1230): the start trace's stages.
         if let Some(on_stage) = &config.on_stage {

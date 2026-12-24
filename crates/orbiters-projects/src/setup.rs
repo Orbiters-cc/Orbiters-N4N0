@@ -42,7 +42,15 @@ pub struct ResultFile {
     pub finished_utc: String,
     #[serde(default)]
     pub installed: Vec<Installed>,
+    /// Why it failed, for a failure this app can put right (Toolkit 0.5.32 and later): [`OTHER_SERVER`], or one not known here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// With [`OTHER_SERVER`], the API Unity's tools are set to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unity_server: Option<String>,
 }
+/// The [`ResultFile::reason`] of a request made for another server than the one Unity's tools are on.
+pub const OTHER_SERVER: &str = "other-server";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installed {
@@ -219,6 +227,22 @@ pub fn withdraw(project: &Path, id: &str) -> anyhow::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Takes back the requests for the same item on the same avatar that Unity has not answered, before `new` is written: pressed
+/// again, the question is asked once, not once per press.
+pub fn withdraw_earlier(project: &Path, new: &Request) -> anyhow::Result<()> {
+    let Ok(files) = std::fs::read_dir(requests(project)) else { return Ok(()) };
+    for file in files.flatten() {
+        let name = file.file_name();
+        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")).filter(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == *id)) else { continue };
+        let Some(old) = std::fs::read(file.path()).ok().and_then(|b| serde_json::from_slice::<Request>(&b).ok()) else { continue };
+        let items = |r: &Request| r.items.iter().map(|i| (i.kind.clone(), i.asset_id)).collect::<Vec<_>>();
+        if old.id == id && old.id != new.id && old.avatar.id == new.avatar.id && items(&old) == items(new) {
+            withdraw(project, id)?;
+        }
+    }
+    Ok(())
 }
 
 /// The same request asked again under a new id (a question Unity lost, as it did on 2026-12-02 when its window opened just before

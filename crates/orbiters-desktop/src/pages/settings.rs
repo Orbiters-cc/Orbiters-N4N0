@@ -1375,7 +1375,14 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "floating-watch", &mut draft.floating.watch);
             },
         );
-        if draft.floating.watch {
+        use crate::computer_screen as screen;
+        if screen::OFFERED {
+            widgets::separator(ui);
+            widgets::field(ui, tr(screen::TITLE), Some(tr(screen::WHY)), 48.0, |ui| {
+                apply |= widgets::toggle(ui, "floating-screen", &mut draft.floating.screen.button);
+            });
+        }
+        if draft.floating.watch || (screen::OFFERED && draft.floating.screen.button) {
             widgets::separator(ui);
             use orbiters_core::settings::Hand;
             let wrists = [SegOption::new(Hand::Left, tr("Left wrist")), SegOption::new(Hand::Right, tr("Right wrist"))];
@@ -2878,6 +2885,12 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
         widgets::separator(ui);
         widgets::field(ui, tr("Reposition on grab"), Some(tr("With N4N0 on your avatar, the tools follow VRChat's camera once it is seen moving with your hand and line up on its marks while you hold it and for a few seconds after you put it down. A grip that doesn't pick it up never moves them.")), 48.0, |ui| {
             *apply |= widgets::toggle(ui, "orbit-camera-grab-reposition", &mut orbit.camera_grab_reposition);
+        });
+    }
+    if orbiters_core::here::HERE.eye_picture {
+        widgets::separator(ui);
+        widgets::field(ui, tr("QR codes in view"), Some(tr("In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.")), 48.0, |ui| {
+            *apply |= widgets::toggle(ui, "orbit-codes-in-view", &mut orbit.codes_in_view);
         });
     }
     if let Some(why) = snap.orbit.camera_note.as_ref().filter(|_| orbit.camera_tiles) {

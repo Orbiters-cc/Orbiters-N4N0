@@ -1526,6 +1526,7 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-links-none", camera(&|c| c.links = panels::CameraLinks::NoLink(0)), false),
         ("orbit-camera-links-no-kit", Facts { pointed: Some(Action::CameraLinks), ..no_kit(Some(DemoSwitch::Offered)) }, false),
     ];
+    let states: Vec<_> = states.into_iter().chain(picture_scan_states(&no_kit(Some(DemoSwitch::Offered))).into_iter().map(|(name, facts)| (name, facts, false))).collect();
     let only_translate = std::env::var_os("ORBIT_ONLY_TRANSLATE").is_some();
     for (name, facts, right) in &states {
         if only_translate && !name.contains("translate") && *name != "orbit-camera-idle" {
@@ -1727,6 +1728,80 @@ fn sample_links() -> Vec<orbiters_n4n0_core::links::ReadLink> {
     orbiters_n4n0_core::links::links_in(&["Join our Discord: discord.gg/", "orbiters-club", "Website orbiters.cc/w/silent-dawn", "Group vrc.group/ORBT.1234"])
 }
 
+/// The QR code read from a picture on an avatar without N4N0 (batch 1237): before the press, waiting for a picture, one without a code, and the code's
+/// site with where its picture goes.
+fn picture_scan_states(no_kit: &Facts) -> Vec<(&'static str, Facts)> {
+    use crate::controller::camera_tools::{ByPicture, Fate, ScannedPicture};
+    use panels::{Action, CameraLinks, CameraNow, CameraQr};
+    let with = |change: &dyn Fn(&mut CameraNow)| {
+        let mut facts = no_kit.clone();
+        facts.camera.qr_by_pictures = true;
+        change(&mut facts.camera);
+        facts
+    };
+    let code = |fate| with(&|c| {
+        c.links = CameraLinks::Found(vec![orbiters_n4n0_core::links::ReadLink { url: "https://orbiters.cc/w/silent-dawn".into(), read: "orbiters.cc".into() }]);
+        c.picture = Some(ScannedPicture { id: 1, fate });
+    });
+    vec![
+        ("orbit-camera-pictures-point", Facts { pointed: Some(Action::CameraQr), ..with(&|_| {}) }),
+        ("orbit-camera-pictures-take", with(&|c| c.qr = CameraQr::Pictures(ByPicture::Take))),
+        ("orbit-camera-pictures-no-code", with(&|c| c.qr = CameraQr::Pictures(ByPicture::NoCode))),
+        ("orbit-camera-pictures-code", Facts { pointed: Some(Action::CameraPictureKeep), ..code(Fate::Going) }),
+        ("orbit-camera-pictures-bin", code(Fate::InTheBin)),
+    ]
+}
+
+/// `--only b1237-qr`: codes marked in the headset's view, near and far, one pointed at; and the QR code read from pictures, beside the camera in a headset
+/// and on the desktop, in every language.
+pub(super) fn b1237_qr_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::overlay::codes::marks;
+    use crate::overlay::floating::space;
+    let ground = image::RgbImage::from_pixel(1920, 1080, image::Rgb([18, 34, 40]));
+    let code = qrcode::QrCode::new(b"https://orbiters.cc/w/silent-dawn")?;
+    let (n, colors) = (code.width(), code.to_colors());
+    // A poster: the code and its quiet border.
+    let side = (n + 8) as u32 * 8;
+    let poster: Vec<u8> = (0..side * side).flat_map(|i| {
+        let (x, y) = (((i % side) / 8) as usize, ((i / side) / 8) as usize);
+        let dark = (4..n + 4).contains(&x) && (4..n + 4).contains(&y) && colors[(y - 4) * n + x - 4] == qrcode::Color::Dark;
+        if dark { [20, 20, 20, 255] } else { [236, 236, 232, 255] }
+    }).collect();
+    let mut eye = Eye::seeing([1600, 1200], &ground, [0.0, 1.6, 0.0], VR_SHOT_HALF_FOV);
+    let places = [([-0.75, 1.55, -1.6], 0.35_f32, "orbiters.cc", false), ([0.35, 1.6, -1.6], 0.35, "discord.gg", true), ([-0.4, 3.4, -6.0], 0.6, "a-very-long-name-of-a-place.example.org", false)];
+    for (at, wide, host, pointed) in places {
+        let pose = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], at);
+        let paper = wide * (n + 8) as f32 / n as f32;
+        eye.quad(&Quad { transform: pose, width: paper, height: paper }, &poster, [side, side], 1.0);
+        let tall = marks::tall(wide, space::length(space::sub(at, [0.0, 1.6, 0.0])));
+        let mut canvas = Canvas::new(marks::PX[0], marks::PX[1]);
+        let mut layout = marks::layout(tall, 4.0);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| {
+                layout = marks::layout(tall, marks::long(p, host));
+                marks::paint(p, &layout, host, pointed);
+            });
+        }
+        let (pose, width) = layout.overlay(&pose, wide);
+        eye.quad(&Quad { transform: pose, width, height: width * marks::PX[1] as f32 / marks::PX[0] as f32 }, canvas.pixels(), marks::PX, 1.0);
+    }
+    eye.save(out, "b1237-codes-in-view")?;
+    for lang in orbiters_i18n::Language::ALL {
+        orbiters_i18n::set_language(lang);
+        let dir = out.join(lang.tag());
+        std::fs::create_dir_all(&dir)?;
+        let no_kit = Facts { recent: recent(), n4n0: true, no_kit: true, vr_close: true, camera: panels::CameraNow { kit: Some(false), demo: Some(panels::DemoSwitch::Offered), ..Default::default() }, ..Default::default() };
+        for (name, facts) in picture_scan_states(&no_kit) {
+            camera_state(name, &dir, &facts, false)?;
+        }
+        let no_kit = Facts { desktop: true, vr_close: false, ..no_kit };
+        let states = picture_scan_states(&no_kit).into_iter().map(|(name, facts)| (name.trim_start_matches("orbit-camera-"), facts)).collect();
+        desk_camera_states(&dir, vec![("panel-bright-station.jpg", None, states)])?;
+    }
+    orbiters_i18n::set_language(orbiters_i18n::Language::En);
+    Ok(())
+}
+
 /// `--only b1215-link` (batch 1215): the camera's Links button pointed, reading, getting the reader, its links listed and none
 /// read, in a headset (`orbit-camera-links-*`) and beside the desktop camera (`orbit-desk-camera-*`), in `en`, `fr` and `ja`.
 pub(super) fn b1215_link_shots(out: &Path) -> anyhow::Result<()> {
@@ -1790,6 +1865,8 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
         ("links-no-kit", Facts { camera: CameraNow { links: panels::CameraLinks::NoLink(0), ..no_kit.camera.clone() }, ..no_kit.clone() }),
         ("links-no-picture", Facts { camera: CameraNow { links: panels::CameraLinks::NoPicture(orbiters_i18n::tr("No picture from VRChat's camera: choose Stream and turn Spout Stream on in its settings").into()), ..idle.camera.clone() }, ..idle.clone() }),
     ];
+    // Batch 1237: the QR code read from a picture, on an avatar without N4N0.
+    let states: Vec<_> = states.into_iter().chain(picture_scan_states(&no_kit).into_iter().map(|(name, facts)| (name.trim_start_matches("orbit-camera-"), facts))).collect();
     let shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)> =
         vec![("panel-bright-station.jpg", None, states.clone()), ("panel-corridor.jpg", Some((1920, 1080)), vec![("1080-idle", idle.clone()), ("1080-recording", states[6].1.clone()), ("1080-place-unknown", place_unknown.clone())])];
     desk_camera_states(out, shots)

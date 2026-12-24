@@ -29,6 +29,32 @@ const TABLES: &[Table] = &[
     Table { name: "friend_events", keys: "user_idx,at,kind", fields: "seconds,name,a,b,was_a,was_b,more" },
 ];
 
+/// Rows of the recorders numbered above [`FIRST`] travel under a kind of their own. A peer of a version that knows only those up to it
+/// refuses a whole page with such a number under the table's name, and its history would stop there; under a kind it does not know, it keeps
+/// the row aside (device_deferred) until it is updated.
+const OTHER: &str = "other:"; // i18n: not shown (a kind)
+/// The last recorder every version with device sync knows: VRCNext.
+const FIRST: i64 = 3;
+
+/// The number of the recorder in a row's key, for a table that has one.
+fn recorder(t: &Table, k: &str) -> Option<i64> {
+    let at = t.keys.split(',').position(|c| c == "source")?;
+    serde_json::from_str::<Vec<serde_json::Value>>(k).ok()?.get(at)?.as_i64()
+}
+
+/// The kind a change goes under to another computer.
+fn sent_as(c: &Change) -> Option<String> {
+    let t = TABLES.iter().find(|t| t.name == c.kind)?;
+    recorder(t, &c.k).filter(|n| *n > FIRST).map(|_| format!("{OTHER}{}", c.kind))
+}
+
+/// The table a change of another computer is for: none when this version does not know it, or its recorder.
+fn table_of(c: &Change) -> Option<&'static Table> {
+    let (name, other) = c.kind.strip_prefix(OTHER).map_or((c.kind.as_str(), false), |n| (n, true));
+    let t = TABLES.iter().find(|t| t.name == name)?;
+    (!other || recorder(t, &c.k).is_none_or(|n| orbiters_core::history_store::Source::from_i64(n).is_some())).then_some(t)
+}
+
 fn array(cols: &str, prefix: &str) -> String {
     let names = cols
         .split(',')
@@ -289,7 +315,10 @@ pub(crate) fn page(db: &Connection, q: &Ask) -> Result<Page> {
     let mut size = 0;
     let mut more = false;
     for row in stmt.query_map([after], |r| Ok(Change { seq: r.get(0)?, kind: r.get(1)?, k: r.get(2)?, v: r.get(3)?, rev: r.get(4)? }))? {
-        let change = row?;
+        let mut change = row?;
+        if let Some(kind) = sent_as(&change) {
+            change.kind = kind;
+        }
         size += serde_json::to_vec(&change)?.len() + 1;
         if size > 510 * 1024 || rows.len() == 512 {
             ensure!(!rows.is_empty(), "record too large"); // i18n: not shown (SQL or diagnostic)
@@ -312,7 +341,7 @@ fn decode(cols: &str, raw: &str) -> Result<Vec<Value>> {
             Ok(match name {
                 "at" | "start_at" | "end_at" | "source" | "kind" | "together" | "seconds" | "last_online_at" | "updated_at" => {
                     let n = v.as_i64().ok_or_else(|| anyhow::anyhow!("expected integer"))?; // i18n: not shown (SQL or diagnostic)
-                    ensure!(name != "source" || (0..=3).contains(&n));
+                    ensure!(name != "source" || orbiters_core::history_store::Source::from_i64(n).is_some());
                     Value::Integer(n)
                 }
                 _ => Value::Text(v.as_str().ok_or_else(|| anyhow::anyhow!("expected text"))?.to_string()), // i18n: not shown (SQL or diagnostic)
@@ -395,7 +424,7 @@ pub(crate) fn apply(db: &mut Connection, peer: &str, q: &Ask, page: Page) -> Res
 // Unknown kinds advance the peer cursor atomically with a durable copy. Never
 // interpret peer-supplied names as SQL or forward an unvalidated record.
 fn accept(tx: &Connection, c: &Change) -> Result<()> {
-    if !TABLES.iter().any(|t| t.name == c.kind) {
+    let Some(table) = table_of(c) else {
         tx.execute(
             "INSERT INTO device_deferred(kind,k,v,rev) VALUES(?,?,?,?) -- i18n: not shown (SQL)
             ON CONFLICT(kind,k) DO UPDATE SET v=excluded.v,rev=excluded.rev
@@ -403,7 +432,9 @@ fn accept(tx: &Connection, c: &Change) -> Result<()> {
             params![c.kind, c.k, c.v, c.rev],
         )?;
         return Ok(());
-    }
+    };
+    // Kept here under the table's own name, whatever it came under.
+    let c = &Change { seq: c.seq, kind: table.name.to_string(), k: c.k.clone(), v: c.v.clone(), rev: c.rev };
     let prior: Option<(i64, Option<String>)> =
         tx.query_row("SELECT rev,v FROM device_changes WHERE kind=?1 AND k=?2", params![c.kind, c.k], |r| Ok((r.get(0)?, r.get(1)?))).optional()?; // i18n: not shown (SQL or diagnostic)
     if let Some((rev, v)) = prior {
@@ -429,16 +460,22 @@ fn replay_deferred(tx: &Connection) -> Result<()> {
         return Ok(());
     }
     tx.execute("UPDATE device_stream SET applying=1", [])?; // i18n: not shown (SQL)
-    let mut stmt = tx.prepare("SELECT kind,k,v,rev FROM device_deferred WHERE kind=? LIMIT 512")?; // i18n: not shown (SQL)
-    for t in TABLES {
+    let mut stmt = tx.prepare("SELECT kind,k,v,rev FROM device_deferred WHERE kind=?1 AND k>?2 ORDER BY k LIMIT 512")?; // i18n: not shown (SQL)
+    for kind in TABLES.iter().flat_map(|t| [t.name.to_string(), format!("{OTHER}{}", t.name)]) {
+        let mut after = String::new();
         loop {
             let rows = stmt
-                .query_map([t.name], |r| Ok(Change { seq: 0, kind: r.get(0)?, k: r.get(1)?, v: r.get(2)?, rev: r.get(3)? }))?
+                .query_map([&kind, &after], |r| Ok(Change { seq: 0, kind: r.get(0)?, k: r.get(1)?, v: r.get(2)?, rev: r.get(3)? }))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if rows.is_empty() {
                 break;
             }
             for c in rows {
+                after.clone_from(&c.k);
+                // A recorder of a version still newer than this one waits on.
+                if table_of(&c).is_none() {
+                    continue;
+                }
                 accept(tx, &c)?;
                 tx.execute("DELETE FROM device_deferred WHERE kind=? AND k=?", params![c.kind, c.k])?; // i18n: not shown (SQL)
             }

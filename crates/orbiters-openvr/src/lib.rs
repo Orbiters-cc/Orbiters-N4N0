@@ -23,6 +23,8 @@ pub mod stand_in;
 pub mod seen;
 #[cfg(windows)]
 pub mod mirror;
+#[cfg(windows)]
+pub mod stream;
 #[cfg(not(windows))]
 #[path = "mirror_absent.rs"]
 pub mod mirror;
@@ -1121,6 +1123,14 @@ impl Overlay<'_> {
         type F = unsafe extern "system" fn(u64, f32) -> i32;
         // SAFETY: entry 22 is SetOverlayWidthInMeters.
         overlay_result(unsafe { entry::<F>(self.table, 22)(handle, width) })
+    }
+
+    /// How far the overlay bends round the viewer: 0 flat, 1 a closed cylinder (its width is the arc's length).
+    pub fn set_curvature(&self, handle: OverlayHandle, curvature: f32) -> Result<(), i32> {
+        calls::count(calls::Call::Placement);
+        type F = unsafe extern "system" fn(u64, f32) -> i32;
+        // SAFETY: entry 24 is SetOverlayCurvature (openvr_capi.h: after SetOverlayWidthInMeters 22, GetOverlayWidthInMeters 23).
+        overlay_result(unsafe { entry::<F>(self.table, 24)(handle, curvature) })
     }
 
     pub fn set_sort_order(&self, handle: OverlayHandle, order: u32) -> Result<(), i32> {

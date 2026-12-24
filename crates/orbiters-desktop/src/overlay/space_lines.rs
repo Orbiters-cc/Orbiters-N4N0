@@ -364,7 +364,11 @@ impl Engine {
         let used = self.given.is_some();
         let space = self.line.kept().filter(|_| used).map(|k| k.space);
         let seen = |i: u32| block.seen(i).filter(|s| now - s.at < 1.0);
-        let jump = match self.watch.turn(now, devices, seen, space.as_ref()) {
+        let noticed = self.watch.turn(now, devices, seen, space.as_ref());
+        if let Some((metres, why)) = self.watch.missed() {
+            log_info!("the headset leapt {cm:.0} cm, taken for no jump: {why}", cm = metres * 100.0, why = why); // i18n: not shown (the log)
+        }
+        let jump = match noticed {
             Some(jump::Noticed::Jump(j)) => {
                 // One followed by a tracker on the headset is put right by that tracker.
                 if used && self.line.follow().is_none() {

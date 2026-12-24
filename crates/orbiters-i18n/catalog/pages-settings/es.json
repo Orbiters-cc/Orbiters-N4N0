@@ -660,5 +660,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "«Nano, ponme mi sudadera.» «Nano, planea una noche de películas el sábado.» «Nano, guarda este video.»",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "«{avatar}» no tiene N4N0: agrégalo desde la galería de My Avatar",
   "…or after it turns this much.": "…o cuando gira esto.",
-  "…or after this long, whatever happens.": "…o después de este tiempo, pase lo que pase."
+  "…or after this long, whatever happens.": "…o después de este tiempo, pase lo que pase.",
+  "QR codes in view": "Códigos QR a la vista",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "Con un visor, los códigos QR que miras se marcan donde están, con el sitio que abre cada uno. Apunta a uno y aprieta el gatillo para abrir su página; nada se abre solo.",
+  "qr code scan always on poster link world highlight": "código qr escanear siempre activo cartel enlace mundo resaltar"
 }

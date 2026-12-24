@@ -17,10 +17,15 @@
 pub mod http;
 #[cfg(feature = "link")]
 pub mod direct;
+#[cfg(feature = "link")]
+pub mod media;
+#[cfg(all(test, feature = "link"))]
+mod media_tests;
 #[cfg(test)]
 mod tests;
 
 use orbiters_core::keystore::{self, KeyStore, Seen};
+use orbiters_core::locks::Locked as _;
 use orbiters_sync::engine::{Change, Engine, State as Kept, Status as Standing};
 use orbiters_sync::keys::DeviceKey;
 use orbiters_sync::log::Ctx;
@@ -102,10 +107,23 @@ pub trait Host: Send + Sync + 'static {
     fn lan_discovery(&self) -> bool {
         true
     }
-    /// Where the other devices' pictures go: a folder the system may empty (the list, thumbnails, what was opened), and
-    /// the person's own (what they chose to keep).
-    fn pictures_dirs(&self) -> (PathBuf, PathBuf) {
+    /// Where the computers' photos and videos go: a folder the system may empty (the list, thumbnails, what was opened),
+    /// and the person's own (what they chose to keep).
+    fn media_dirs(&self) -> (PathBuf, PathBuf) {
         (self.dir().join("link"), self.dir().join("kept"))
+    }
+    /// The space left where `at` is.
+    fn free_space(&self, at: &Path) -> Option<u64> {
+        orbiters_core::disk::free_space(at)
+    }
+    /// What the media may take of the phone.
+    #[cfg(feature = "link")]
+    fn media_limits(&self) -> media::Limits {
+        media::Limits::default()
+    }
+    /// The media changed ([`Devices::media`]): often, while thumbnails come.
+    fn media_changed(&self) {
+        self.changed();
     }
 }
 
@@ -134,11 +152,13 @@ pub struct Prefs {
     #[serde(rename = "automatic_sync")]
     pub sync: bool,
     pub name: String,
+    /// The computers' photos and videos may use mobile data.
+    pub mobile_data: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { sync: true, name: String::new() }
+        Self { sync: true, name: String::new(), mobile_data: false }
     }
 }
 
@@ -240,8 +260,7 @@ pub struct View {
     pub put_away: usize,
     /// The link, in words, while it runs ("2 devices reached directly").
     pub link_line: Option<String>,
-    #[cfg(feature = "link")]
-    pub pictures: Option<direct::PicturesView>,
+    pub mobile_data: bool,
 }
 
 /// A press.
@@ -258,8 +277,8 @@ pub enum Action {
     HideInvite(String),
     /// Stop a friend alert on every device.
     StopAlert(String),
-    #[cfg(feature = "link")]
-    Pictures(direct::PictureAction),
+    /// The computers' photos and videos may use mobile data, or not.
+    MobileData(bool),
 }
 
 enum Msg {
@@ -270,9 +289,6 @@ enum Msg {
     /// The stream opened again: the next read is whole.
     Resync,
     Foreground(bool),
-    /// The direct link's state or a picture changed: only the view.
-    #[cfg(feature = "link")]
-    Direct,
     /// The direct link has something for the mailbox.
     #[cfg(feature = "link")]
     Link,
@@ -283,6 +299,8 @@ enum Msg {
 pub struct Devices {
     tx: mpsc::Sender<Msg>,
     view: Arc<Mutex<View>>,
+    #[cfg(feature = "link")]
+    media: Arc<Mutex<Option<Arc<media::Media>>>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -292,14 +310,23 @@ impl Devices {
         let (tx, rx) = mpsc::channel();
         let view = Arc::new(Mutex::new(View::default()));
         let prefs = Prefs::load_from(&prefs_file);
-        let mut actor = Actor { host, connector, prefs_file, prefs, identity: None, account: None, offered: None, offered_at: None, foreground: true, view: view.clone(), tx: tx.clone(), trouble: None, troubles: 0, busy: false, turned: None };
+        #[cfg(feature = "link")]
+        let media: Arc<Mutex<Option<Arc<media::Media>>>> = Arc::default();
+        let mobile_data = Arc::new(AtomicBool::new(prefs.mobile_data));
+        let mut actor = Actor { mobile_data, #[cfg(feature = "link")] media: media.clone(), host, connector, prefs_file, prefs, identity: None, account: None, offered: None, offered_at: None, foreground: true, view: view.clone(), tx: tx.clone(), trouble: None, troubles: 0, busy: false, turned: None };
         actor.show();
         let thread = std::thread::Builder::new().name("devices".into()).spawn(move || run(actor, rx)).ok();
-        Arc::new(Devices { tx, view, thread: Mutex::new(thread) })
+        Arc::new(Devices { tx, view, #[cfg(feature = "link")] media, thread: Mutex::new(thread) })
+    }
+
+    /// The computers' photos and videos, while this phone is one of the member's devices.
+    #[cfg(feature = "link")]
+    pub fn media(&self) -> Option<Arc<media::Media>> {
+        self.media.locked().clone()
     }
 
     pub fn view(&self) -> View {
-        self.view.lock().unwrap().clone()
+        self.view.locked().clone()
     }
 
     /// Who is signed in to Orbiters on the phone now (`None`: nobody).
@@ -319,7 +346,7 @@ impl Devices {
     /// Ends the actor and waits for it (tests, quitting).
     pub fn stop(&self) {
         let _ = self.tx.send(Msg::Stop);
-        if let Some(t) = self.thread.lock().unwrap().take() {
+        if let Some(t) = self.thread.locked().take() {
             let _ = t.join();
         }
     }
@@ -352,9 +379,16 @@ struct Account {
     verified: Option<Instant>,
     #[cfg(feature = "link")]
     direct: Option<direct::Side>,
+    #[cfg(feature = "link")]
+    media: Option<Arc<media::Media>>,
 }
 
 struct Actor {
+    /// [`Prefs::mobile_data`], where the link and the media read it.
+    mobile_data: Arc<AtomicBool>,
+    /// What [`Devices::media`] gives: the account's.
+    #[cfg(feature = "link")]
+    media: Arc<Mutex<Option<Arc<media::Media>>>>,
     host: Arc<dyn Host>,
     connector: Arc<dyn Connector>,
     prefs_file: PathBuf,
@@ -448,7 +482,7 @@ fn file_of(dir: &Path, id: &Identity) -> PathBuf {
 
 fn write_file(store: &dyn KeyStore, path: &Path, key: &DeviceKey, ctx: &Ctx, st: &Kept, seen: &Mutex<Option<Seen>>) -> anyhow::Result<()> {
     let file = File { key: b64(key.to_bytes().as_ref()), env: ctx.env.clone(), member: ctx.member, state: st.clone() };
-    let mut version = seen.lock().unwrap();
+    let mut version = seen.locked();
     // Written only over the version this actor read or wrote: a file put back meanwhile is never written over.
     *version = Some(keystore::write(store, path, &file, LABEL, *version)?);
     Ok(())
@@ -514,6 +548,8 @@ impl Account {
             verified: None,
             #[cfg(feature = "link")]
             direct: None,
+            #[cfg(feature = "link")]
+            media: None,
         })
     }
 
@@ -617,7 +653,7 @@ impl Actor {
             match Account::open(&*self.host, &*self.connector, &identity, &self.name()) {
                 Ok(a) => self.account = Some(a),
                 Err(why) => {
-                    *self.view.lock().unwrap() = View { state: State::Unavailable(why), offered: self.offered, on: true, trouble: self.trouble.clone(), ..Default::default() };
+                    *self.view.locked() = View { state: State::Unavailable(why), offered: self.offered, on: true, trouble: self.trouble.clone(), ..Default::default() };
                     return self.host.changed();
                 }
             }
@@ -816,6 +852,12 @@ impl Actor {
                 self.save_prefs();
                 return self.turn();
             }
+            Action::MobileData(on) => {
+                self.prefs.mobile_data = *on;
+                self.mobile_data.store(*on, Ordering::SeqCst);
+                self.save_prefs();
+                return self.show();
+            }
             Action::Retry => {
                 self.offered_at = None;
                 if let Some(a) = self.account.as_mut() {
@@ -825,11 +867,6 @@ impl Actor {
                 return self.turn();
             }
             _ => {}
-        }
-        #[cfg(feature = "link")]
-        if let Action::Pictures(p) = &action {
-            self.picture_action(p.clone());
-            return self.show();
         }
         let Some(a) = self.account.as_mut() else { return };
         self.busy = true;
@@ -872,7 +909,7 @@ impl Actor {
     /// file this actor read or wrote is removed; when it cannot be, nothing is reset and the person is told.
     fn forget(&mut self) {
         let Some(a) = self.account.take() else { return };
-        let seen = *a.seen.lock().unwrap();
+        let seen = *a.seen.locked();
         let path = a.path.clone();
         drop(a);
         if let Some(seen) = seen {
@@ -885,9 +922,14 @@ impl Actor {
     }
 
     fn show(&mut self) {
+        // The account went (switched off, signed out): so does its media, from the interface too.
+        #[cfg(feature = "link")]
+        if self.account.as_ref().is_none_or(|a| a.media.is_none()) && self.media.locked().take().is_some() {
+            self.host.media_changed();
+        }
         let view = self.make_view();
         let changed = {
-            let mut v = self.view.lock().unwrap();
+            let mut v = self.view.locked();
             let changed = *v != view;
             *v = view;
             changed
@@ -898,7 +940,7 @@ impl Actor {
     }
 
     fn make_view(&mut self) -> View {
-        let base = View { offered: self.offered, on: self.prefs.sync, this_name: self.name(), trouble: self.trouble.clone(), busy: self.busy, ..Default::default() };
+        let base = View { offered: self.offered, on: self.prefs.sync, mobile_data: self.prefs.mobile_data, this_name: self.name(), trouble: self.trouble.clone(), busy: self.busy, ..Default::default() };
         if self.identity.is_none() {
             return View { state: State::SignedOut, ..base };
         }
@@ -957,10 +999,7 @@ impl Actor {
         alerts.sort_by(|x, y| x.name.to_lowercase().cmp(&y.name.to_lowercase()).then_with(|| x.source.cmp(&y.source)));
         let put_away = if member { a.engine.records("dismissed").into_iter().filter(|r| !r.deleted).count() } else { 0 };
         #[cfg(feature = "link")]
-        let (link_line, pictures) = match a.direct.as_ref() {
-            Some(s) => (Some(s.words()), s.pictures_view()),
-            None => (None, None),
-        };
+        let link_line = a.direct.as_ref().map(|s| s.words());
         #[cfg(not(feature = "link"))]
         let link_line = None;
         View {
@@ -972,8 +1011,6 @@ impl Actor {
             alerts,
             put_away,
             link_line,
-            #[cfg(feature = "link")]
-            pictures,
             ..base
         }
     }
@@ -1085,14 +1122,13 @@ fn run(mut actor: Actor, rx: mpsc::Receiver<Msg>) {
                             #[cfg(feature = "link")]
                             {
                                 a.direct = None;
+                                if let Some(m) = &a.media {
+                                    m.set_link(None);
+                                }
                             }
                         }
                     }
                     turn = front;
-                }
-                #[cfg(feature = "link")]
-                Msg::Direct => {
-                    actor.show();
                 }
                 #[cfg(feature = "link")]
                 Msg::Link => {

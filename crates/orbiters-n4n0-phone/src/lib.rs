@@ -9,6 +9,7 @@
 pub mod bridge;
 pub mod devices;
 pub mod keys;
+pub mod media;
 pub mod view;
 
 uniffi::setup_scaffolding!("n4n0_core");

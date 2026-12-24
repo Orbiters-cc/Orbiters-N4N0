@@ -33,3 +33,5 @@ link = ["devices", "dep:orbiters-link", "dep:orbiters-pictures", "dep:blake3"]
 [dev-dependencies]
 # The two-device tests use the in-memory reference server.
 orbiters-sync = { workspace = true, features = ["fake"] }
+# The media tests hold files of their own.
+tempfile = "3"

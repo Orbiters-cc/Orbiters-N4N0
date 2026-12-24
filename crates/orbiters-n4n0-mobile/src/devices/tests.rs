@@ -84,16 +84,12 @@ fn identity(member: u64) -> Identity {
     Identity { api: "http://test.invalid".into(), env: "development".into(), member, token: "t".into() }
 }
 
-fn ctx(member: u64) -> Ctx {
-    Ctx { env: "development".into(), member }
-}
-
 /// An actor driven by hand (no thread): the test decides when each turn happens.
 fn actor(host: Arc<Phone>, fake: Arc<Fake>, on: bool, member: u64) -> Actor {
     let (tx, _rx) = mpsc::channel();
     // The receiver is dropped: the actor's own sends go nowhere, as with an app that is quitting.
     let prefs_file = host.dir.join("devices-phone.json");
-    let mut a = Actor { host, connector: fake, prefs_file, prefs: Prefs { sync: on, ..Default::default() }, identity: Some(identity(member)), account: None, offered: None, offered_at: None, foreground: true, view: Arc::default(), tx, trouble: None, troubles: 0, busy: false, turned: None };
+    let mut a = Actor { mobile_data: Arc::default(), #[cfg(feature = "link")] media: Arc::default(), host, connector: fake, prefs_file, prefs: Prefs { sync: on, ..Default::default() }, identity: Some(identity(member)), account: None, offered: None, offered_at: None, foreground: true, view: Arc::default(), tx, trouble: None, troubles: 0, busy: false, turned: None };
     a.turn();
     a
 }
@@ -126,12 +122,12 @@ fn joins(old: &mut Actor, new: &mut Actor) {
 fn on_until_switched_off_and_off_makes_nothing() {
     let d = temp("off");
     let f = fake();
-    assert_eq!(Prefs::default(), Prefs { sync: true, name: String::new() });
+    assert_eq!(Prefs::default(), Prefs { sync: true, name: String::new(), mobile_data: false });
     // Earlier builds wrote `sync: false` whether anybody chose it or not: no choice. The new name is one.
     let kept = d.join("kept.json");
     std::fs::write(&kept, r#"{"sync":false,"name":"Pocket","link":true}"#).unwrap();
-    assert_eq!(Prefs::load_from(&kept), Prefs { sync: true, name: "Pocket".into() });
-    let off = Prefs { sync: false, name: String::new() };
+    assert_eq!(Prefs::load_from(&kept), Prefs { sync: true, name: "Pocket".into(), mobile_data: false });
+    let off = Prefs { sync: false, ..Default::default() };
     off.save_to(&kept).unwrap();
     assert_eq!(Prefs::load_from(&kept), off);
 
@@ -289,10 +285,16 @@ fn removed_by_another_device_it_keeps_what_it_had_and_start_again_makes_a_new_ke
     joins(&mut a, &mut b);
     a.turn();
     let phone_id = view(&a).devices[0].id.clone();
+    #[cfg(feature = "link")]
+    let media = super::direct::media_dirs(&*b.host, &b.account.as_ref().unwrap().engine);
+    #[cfg(feature = "link")]
+    assert!(b.media.lock().unwrap().is_some() && media.cache.is_dir() && media.ledger.is_dir());
     a.act(Action::Remove(phone_id.clone()));
     assert!(view(&a).devices.is_empty());
     b.turn();
     assert_eq!(view(&b).state, State::Removed);
+    #[cfg(feature = "link")]
+    assert!(b.media.lock().unwrap().is_none() && !media.cache.exists() && !media.ledger.exists(), "the computers' photos and videos are forgotten with them");
     assert!(pb.notices.lock().unwrap().iter().any(|n| n.body.contains("no longer among your devices")));
     // It stays out however often it turns: it never comes back by itself.
     for _ in 0..4 {

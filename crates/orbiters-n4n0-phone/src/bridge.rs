@@ -1,11 +1,13 @@
 //! The core as Swift and Kotlin see it: [`start`] gives an [`N4n0`] to draw and press; [`Device`] is what the phone does
 //! for it.
 
-use crate::devices::{self, DevicesView, PhoneHost, PicturesList};
+use crate::devices::{self, DevicesView, PhoneHost};
 use crate::keys;
+use crate::media::{self, MediaFilter, MediaItem, MediaStorage, MediaView};
 use crate::view::{self, ViewState};
 use orbiters_core::account::{self, CredentialStore, Server};
 use orbiters_core::keystore::KeyStore;
+use orbiters_core::locks::Locked as _;
 use orbiters_core::osc::{Discovery, Sighting};
 use orbiters_n4n0::status::StateAction;
 use orbiters_n4n0_mobile::app::{AccountState, Action, Config, Core};
@@ -48,6 +50,9 @@ const CONFIG: Config = Config {
 pub trait Device: Send + Sync {
     /// The snapshot changed: ask for [`N4n0::view`] (on the main thread, at leisure; several may come as one).
     fn changed(&self);
+    /// The photos and videos changed: ask for [`N4n0::media_view`], and again for the rows on screen when its `tick` is
+    /// another one. Often while thumbnails come; several may come as one.
+    fn media_changed(&self);
     fn open_url(&self, url: String) -> bool;
     fn copy_text(&self, text: String);
     /// The language and region (`fr-FR`).
@@ -75,7 +80,7 @@ pub trait Device: Send + Sync {
     fn withdraw(&self, id: String);
     /// The network costs the person money (cellular, a hotspot marked so).
     fn metered(&self) -> bool;
-    /// The folder the person sees of the app's: where a picture they keep goes.
+    /// The folder the person sees of the app's: where a photo or video they keep goes.
     fn documents_dir(&self) -> String;
     /// Android: whether the app runs without battery restrictions (none: cannot tell, or not Android).
     fn battery_unrestricted(&self) -> Option<bool>;
@@ -265,7 +270,7 @@ pub fn start(device: Arc<dyn Device>, files: String, cache: String) -> Arc<N4n0>
                 return;
             }
             let identity = identity_of(&core);
-            let mut last = last.lock().unwrap();
+            let mut last = last.locked();
             if last.as_ref() != Some(&identity) {
                 *last = Some(identity.clone());
                 my.set_identity(identity);
@@ -490,24 +495,79 @@ impl N4n0 {
         self.devices.act(my_devices::Action::StopAlert(source));
     }
 
-    /// The other devices' pictures (none while this phone is not one of them).
-    pub fn pictures_view(&self) -> Option<PicturesList> {
-        devices::pictures(&self.devices.view())
+    // ---- Media: the computers' photos and videos ----
+    //
+    // Each of these reads a store on the phone: quick, but better off the main thread.
+
+    /// What there is; none while this phone is not one of the member's devices.
+    pub fn media_view(&self) -> Option<MediaView> {
+        self.devices.media().map(|m| media::view(&m.summary()))
     }
 
-    /// These pictures are on screen: their thumbnails are wanted.
-    pub fn pictures_seen(&self, ids: Vec<String>) {
-        self.devices.act(my_devices::Action::Pictures(my_devices::direct::PictureAction::Seen(ids)));
+    /// How many rows `filter` shows.
+    pub fn media_count(&self, filter: MediaFilter) -> u32 {
+        self.devices.media().map_or(0, |m| m.count(&filter.into()) as u32)
     }
 
-    /// Fetches the original to look at it.
-    pub fn picture_open(&self, id: String) {
-        self.devices.act(my_devices::Action::Pictures(my_devices::direct::PictureAction::Open(id)));
+    /// The rows from `offset`: a screen or two at a time (200 at most).
+    pub fn media_page(&self, filter: MediaFilter, offset: u32, count: u32) -> Vec<MediaItem> {
+        self.devices.media().map(|m| m.page(&filter.into(), offset as usize, count as usize).into_iter().map(media::item).collect()).unwrap_or_default()
     }
 
-    /// Fetches the original and keeps it in the person's folder.
-    pub fn picture_keep(&self, id: String) {
-        self.devices.act(my_devices::Action::Pictures(my_devices::direct::PictureAction::Keep(id)));
+    /// Where an item is among `filter`'s rows now.
+    pub fn media_index(&self, filter: MediaFilter, id: String) -> Option<u32> {
+        self.devices.media()?.index_of(&filter.into(), &id).map(|n| n as u32)
+    }
+
+    /// The items on screen, all of them each time it changes: their thumbnails are fetched, and no others.
+    pub fn media_visible(&self, ids: Vec<String>) {
+        if let Some(m) = self.devices.media() {
+            m.visible(&ids);
+        }
+    }
+
+    /// The person looks at this item: it is fetched if it is not here. `sure`: they said yes to its question.
+    pub fn media_open(&self, id: String, sure: bool) {
+        if let Some(m) = self.devices.media() {
+            m.open_item(&id, sure);
+        }
+    }
+
+    /// They look at none now.
+    pub fn media_close(&self) {
+        if let Some(m) = self.devices.media() {
+            m.close_item();
+        }
+    }
+
+    /// Kept in the person's folder, fetched first if it is not here.
+    pub fn media_keep(&self, id: String, sure: bool) {
+        if let Some(m) = self.devices.media() {
+            m.keep(&id, sure);
+        }
+    }
+
+    /// Stops fetching it.
+    pub fn media_cancel(&self, id: String) {
+        if let Some(m) = self.devices.media() {
+            m.cancel(&id);
+        }
+    }
+
+    /// The space media takes on this phone.
+    pub fn media_storage(&self) -> Option<MediaStorage> {
+        self.devices.media().map(|m| media::storage(&m.storage()))
+    }
+
+    /// Frees the thumbnails and what was opened. What the person kept stays.
+    pub fn media_clear(&self) {
+        if let Some(m) = self.devices.media() {
+            m.clear();
+        }
+    }
+
+    pub fn media_set_mobile_data(&self, on: bool) {
+        self.devices.act(my_devices::Action::MobileData(on));
     }
 
     /// A developer's launch (debug builds): My devices talks to a test server on the computer beside it as a test
@@ -549,6 +609,7 @@ pub(crate) mod tests {
 
     impl Device for FakeDevice {
         fn changed(&self) {}
+        fn media_changed(&self) {}
         fn open_url(&self, _: String) -> bool {
             false
         }

@@ -69,8 +69,12 @@ impl Host for PhoneHost {
 
     /// The list, thumbnails and what was opened go in the app's cache (the system may empty it); what the person keeps goes in
     /// the folder the person sees of the app's.
-    fn pictures_dirs(&self) -> (PathBuf, PathBuf) {
+    fn media_dirs(&self) -> (PathBuf, PathBuf) {
         (self.cache.join("my-devices"), self.documents.clone())
+    }
+
+    fn media_changed(&self) {
+        self.device.media_changed();
     }
 }
 
@@ -148,6 +152,8 @@ pub struct DevicesView {
     pub alerts: Vec<AlertItem>,
     pub put_away: u32,
     pub link_line: Option<String>,
+    /// The computers' photos and videos may use mobile data.
+    pub mobile_data: bool,
 }
 
 fn short(id: &str) -> String {
@@ -237,87 +243,8 @@ pub fn view(v: &View, now_ms: u64) -> DevicesView {
         alerts: v.alerts.iter().map(|a| AlertItem { source: a.source.clone(), name: a.name.clone(), line: if a.every { format!("Every time {} {}", a.name, a.when) } else { format!("When {} {}", a.name, a.when) } }).collect(),
         put_away: v.put_away as u32,
         link_line: v.link_line.clone(),
+        mobile_data: v.mobile_data,
     }
-}
-
-/// A picture of another device.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct PictureItem {
-    pub id: String,
-    pub name: String,
-    /// "Test world · Studio PC".
-    pub line: String,
-    /// "2.4 MB".
-    pub size: String,
-    pub reachable: bool,
-    pub thumb: Option<String>,
-    pub state: PictureStatus,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum PictureStatus {
-    There,
-    /// How much came, out of a hundred.
-    Fetching { percent: u8 },
-    Failed { why: String },
-    Here { path: String, kept: bool },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct PictureDevice {
-    pub name: String,
-    pub line: String,
-    pub direct: bool,
-}
-
-/// The other devices' pictures; none while this phone is not one of them.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct PicturesList {
-    pub items: Vec<PictureItem>,
-    /// "12 pictures on your other devices", or why there are none to see.
-    pub line: String,
-    pub devices: Vec<PictureDevice>,
-}
-
-pub fn size_words(bytes: u64) -> String {
-    match bytes {
-        0..=999 => format!("{bytes} B"),
-        1_000..=999_999 => format!("{} KB", bytes / 1000),
-        _ => format!("{:.1} MB", bytes as f64 / 1_000_000.0),
-    }
-}
-
-pub fn pictures(v: &View) -> Option<PicturesList> {
-    let p = v.pictures.as_ref()?;
-    let line = match (p.total, p.devices.iter().any(|d| d.2)) {
-        (0, false) => "None of your other devices is reached directly right now. Pictures only travel on a direct connection.".to_string(),
-        (0, true) => "No pictures on your other devices yet.".to_string(),
-        (1, _) => "1 picture on your other devices".to_string(),
-        (n, _) if n > p.tiles.len() || p.truncated => format!("The newest {} of your other devices' pictures", p.tiles.len()),
-        (n, _) => format!("{n} pictures on your other devices"),
-    };
-    Some(PicturesList {
-        items: p
-            .tiles
-            .iter()
-            .map(|t| PictureItem {
-                id: t.id.clone(),
-                name: t.name.clone(),
-                line: if t.world.is_empty() { t.device.clone() } else { format!("{} · {}", t.world, t.device) },
-                size: size_words(t.bytes),
-                reachable: t.reachable,
-                thumb: t.thumb.clone(),
-                state: match &t.state {
-                    core::direct::PictureState::There => PictureStatus::There,
-                    core::direct::PictureState::Fetching { done, total } => PictureStatus::Fetching { percent: if *total == 0 { 0 } else { (done.saturating_mul(100) / total).min(100) as u8 } },
-                    core::direct::PictureState::Failed(why) => PictureStatus::Failed { why: why.clone() },
-                    core::direct::PictureState::Here { path, kept } => PictureStatus::Here { path: path.clone(), kept: *kept },
-                },
-            })
-            .collect(),
-        line,
-        devices: p.devices.iter().map(|(name, line, direct)| PictureDevice { name: name.clone(), line: line.clone(), direct: *direct }).collect(),
-    })
 }
 
 /// The computer an Android emulator runs on, as the emulator sees it.
@@ -383,21 +310,6 @@ mod tests {
         assert_eq!(v.alerts[0].line, "Every time Jun Okabe comes online");
         assert_eq!((v.trouble_id, v.trouble.as_deref()), (3, Some("Try again.")));
         assert_eq!(view(&View { state: State::Joining, ..Default::default() }, 0).line, "Joining your devices…");
-    }
-
-    #[test]
-    fn pictures_in_words() {
-        use orbiters_n4n0_mobile::devices::direct::{PictureState, PictureTile, PicturesView};
-        assert_eq!(pictures(&View::default()), None, "nothing while it does not run");
-        assert_eq!((size_words(512), size_words(48_000), size_words(2_440_000)), ("512 B".into(), "48 KB".into(), "2.4 MB".into()));
-        let none = View { pictures: Some(PicturesView { devices: vec![("Desk".into(), "Offline".into(), false)], ..Default::default() }), ..Default::default() };
-        assert!(pictures(&none).unwrap().line.contains("only travel on a direct connection"));
-        let tile = PictureTile { id: "ab".into(), name: "VRChat_1.png".into(), world: "Test world".into(), taken: 1, bytes: 2_440_000, device: "Desk".into(), reachable: true, thumb: None, state: PictureState::Fetching { done: 1, total: 4 } };
-        let some = View { pictures: Some(PicturesView { tiles: vec![tile], total: 1, truncated: false, devices: vec![("Desk".into(), "On your network".into(), true)] }), ..Default::default() };
-        let list = pictures(&some).unwrap();
-        assert_eq!(list.line, "1 picture on your other devices");
-        assert_eq!((list.items[0].line.as_str(), list.items[0].size.as_str()), ("Test world · Desk", "2.4 MB"));
-        assert_eq!(list.items[0].state, PictureStatus::Fetching { percent: 25 });
     }
 
     #[test]

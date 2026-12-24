@@ -894,14 +894,92 @@ impl Default for TrackingSettings {
     }
 }
 
-/// VR settings' own switches (batch 1233): both off until asked for.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// VR settings' own switches (batch 1233): off until asked for, but what mends a jump.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VrSpaceSettings {
-    /// The play space dragged and turned with the hands (the buttons are SteamVR's bindings).
+    /// The play space dragged and turned with the hands.
     pub drag: bool,
     /// The trackers kept lined up by one fixed to the headset.
     pub follow: bool,
+    /// A play space that jumps is put back.
+    pub mend: bool,
+    /// What drags it.
+    pub grab: SpacePress,
+    /// What turns it with one hand; both hands that drag turn it as well.
+    pub turn: Option<SpacePress>,
+}
+
+impl Default for VrSpaceSettings {
+    fn default() -> Self {
+        Self { drag: false, follow: false, mend: true, grab: SpacePress::default(), turn: None }
+    }
+}
+
+/// A controller's button, by where it is: what it is called there is another matter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceButton {
+    #[default]
+    Grip,
+    /// The stick (a wand's trackpad) pressed in.
+    Stick,
+    /// A, X.
+    Lower,
+    /// B, Y; a wand's menu button.
+    Upper,
+}
+
+impl SpaceButton {
+    pub const ALL: [Self; 4] = [Self::Grip, Self::Stick, Self::Lower, Self::Upper];
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceHand {
+    #[default]
+    Either,
+    Left,
+    Right,
+}
+
+impl SpaceHand {
+    pub const ALL: [Self; 3] = [Self::Either, Self::Left, Self::Right];
+
+    /// `hand`: 0 left, 1 right.
+    pub fn has(self, hand: usize) -> bool {
+        match self {
+            Self::Either => true,
+            Self::Left => hand == 0,
+            Self::Right => hand == 1,
+        }
+    }
+}
+
+/// A button held to move the space: held at once, or pressed twice and held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpacePress {
+    pub button: SpaceButton,
+    pub twice: bool,
+    pub hand: SpaceHand,
+}
+
+impl Default for SpacePress {
+    fn default() -> Self {
+        Self { button: SpaceButton::Grip, twice: true, hand: SpaceHand::Either }
+    }
+}
+
+impl SpacePress {
+    pub const fn new(button: SpaceButton, twice: bool, hand: SpaceHand) -> Self {
+        Self { button, twice, hand }
+    }
+
+    /// One press would be both.
+    pub fn meets(&self, other: &Self) -> bool {
+        self.button == other.button && (0..2).any(|h| self.hand.has(h) && other.hand.has(h))
+    }
 }
 
 /// [`TrackingSettings`] as a file may hold them: in milliseconds, or as the index of Off, Low, Medium and High that

@@ -1,0 +1,56 @@
+# The play space in VR
+
+What *VR settings* does to SteamVR's spaces, and what it leaves alone. The code: `overlay/space_*.rs` and `vr_space/` in
+`orbiters-desktop`, `lineup.rs`, `shake.rs` and `jump.rs` in `orbiters-smooth`, and the driver, `orbiters-smooth-driver`.
+
+## Three things that move
+
+| What | Where it is done | Kept |
+| --- | --- | --- |
+| The trackers' line-up with the headset | N4N0's SteamVR driver moves each pose of the second tracking system | `vr-space.json` in N4N0's configuration folder |
+| Dragging and turning the space | SteamVR's play space, as a preview that is never saved | until SteamVR ends |
+| A jump put right | the line-up is carried along; where the headset's own space jumped, the play space too, as the same kind of preview | the line-up only |
+
+Whatever ends N4N0 ends all three: the driver passes poses on untouched once its owner is gone.
+
+## Two ways to calibrate, one engine
+
+*Start calibrating*: a controller and a tracker in one hand, slow figure eights. *Shake each tracker*: each is taken in the hand
+with a controller and shaken for one to two seconds; every further one makes the result more exact. Both compare how the two
+devices turned and moved, find how much later one is than the other, and solve for where the second system lies in the first.
+A shake is refused, with the reason, when the two moved on each other, when either was not seen, or when it was too little to
+tell. A line-up that is there already is replaced only by one that fits the new shake better.
+
+*Quick calibration*, offered after a jump, is one such shake.
+
+## Jumps
+
+Watched for only with two tracking systems, with *Correct sudden jumps* on, with no other calibrator, and with nothing being
+measured. A jump is every device of one system going by the same rigid motion between two readings, faster than people move,
+while the other system's do not. A recentre that SteamVR itself takes into its play space is what the person asked for: the
+trackers are carried along with it, the play space is left where SteamVR put it. What happens while the headset is off cannot be measured: it is said,
+and quick calibration is offered.
+
+## Beside Space Calibrator
+
+Space Calibrator's driver, and its forks', moves poses too, after ours. While it is on N4N0 holds nothing, unless its own
+calibration is being tried. Then what the other driver adds is measured at moments the trackers are still, from what our driver
+saw and what SteamVR shows, and its inverse goes over ours: only N4N0's is left. Nothing of the other program is read, asked or
+changed; *Undo* lets go, and its correction is there again. What is tried is not written down.
+
+### Disable Space Calibrator
+
+Only on that press. What is changed:
+
+1. SteamVR's settings (`steamvr.vrsettings`, through SteamVR's own interface): `enable` in the section `driver_<name>` becomes
+   `false` for each driver whose name contains `spacecal` or `calibrat` and is on. SteamVR does not load it at its next start.
+2. SteamVR's list of applications: *start with SteamVR* is turned off for the applications whose key contains the same.
+3. Such an application that runs is asked to close, and ended if it has not within four seconds.
+4. Until SteamVR restarts its driver may go on adding what it last added: that is held aside as above.
+
+Nothing is uninstalled, and none of its own files, registry values or profiles are read or written.
+
+What 1 and 2 were before is written to `vr-space-other.json` in N4N0's configuration folder first; if it cannot be written, or
+SteamVR refuses the first change, nothing is changed. *Turn Space Calibrator on again* puts both back as they were (a switch that was not there is
+removed again), removes the file, and starts the application if it ran and its driver is still loaded; otherwise it is back at
+SteamVR's next start. Turned on in SteamVR itself, it is on: the file is dropped.

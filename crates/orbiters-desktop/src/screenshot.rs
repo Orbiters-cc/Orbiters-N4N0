@@ -94,6 +94,7 @@ mod b1216_changelog;
 mod b1217_player_light;
 mod b1227_truth;
 mod b1233_vr_settings;
+mod b1235_play_space;
 mod b1229_measure;
 mod b1235_tools;
 mod mac_b1221_ui2;
@@ -457,6 +458,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1218_tools_shots(&out);
     }
     // Batch 1233: VR settings' sheet in every state, in the five languages.
+    if only.as_deref() == Some("b1235-space-sheet") {
+        return b1235_play_space::sheets(&out);
+    }
     if only.as_deref() == Some("b1233-vr-sheet") {
         return b1233_vr_settings::sheets(&out);
     }
@@ -3460,6 +3464,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1229_measure::append(&mut scenarios);
     // Batch 1233: VR settings, its tile and its page in every state.
     b1233_vr_settings::append(&mut scenarios);
+    b1235_play_space::append(&mut scenarios);
     // Second Mac pass of 2026-12-21: Home's Close of the session Home started, in its states.
     mac_b1221_ui2::append(&mut scenarios);
     // Batch 1233: a tick put back over SteamVR's lost switch, and a ticked tool that is gone.

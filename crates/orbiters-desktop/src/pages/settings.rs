@@ -254,6 +254,8 @@ struct Asked {
     free_space: bool,
     want_log: bool,
     quit: bool,
+    /// The page that tells the Orbiters team, on this kind.
+    feedback: Option<orbiters_core::feedback::Kind>,
 }
 
 /// The sub-tabs are a side list while the cards keep this much beside it: below, a row of tabs over the content.
@@ -495,6 +497,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
 
     if asked.free_space {
         cx.go = Some(super::Go::FreeSpace);
+    }
+    if let Some(kind) = asked.feedback {
+        cx.go = Some(super::Go::Feedback(kind));
     }
     if asked.want_log {
         state.log_open = !state.log_open;
@@ -1099,6 +1104,10 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             if here.mismatch_buttons {
                 apply |= place(&mut m, c, 2, mark("Beta feedback"), |ui| super::beta_feedback::card(ui, cx, 2, &mut state.beta, draft));
             }
+            place(&mut m, c, 3, registry::CARD_FEEDBACK, |ui| {
+                asked.feedback = asked.feedback.or(feedback_card(ui, cx, 3));
+                false
+            });
         }
         Group::App => {
             apply |= place(&mut m, c, 1, mark("Interface"), |ui| interface_card(ui, cx, 1, draft));
@@ -1615,6 +1624,34 @@ fn video_card(ui: &mut Ui, cx: &Cx, index: usize, ctx: &egui::Context, draft: &m
         });
     });
     apply
+}
+
+/// The door to Home's page that tells the Orbiters team; the kind pressed.
+fn feedback_card(ui: &mut Ui, cx: &Cx, index: usize) -> Option<orbiters_core::feedback::Kind> {
+    use orbiters_core::feedback::Kind;
+    let mut pressed = None;
+    section(ui, cx, index, icons::CHAT_TEARDROP_TEXT, tr(registry::CARD_FEEDBACK), None, |ui| {
+        let problem = Button::new(tr("Report a problem")).icon(icons::BUG).size(Size::Sm);
+        let idea = Button::new(tr("Send an idea")).icon(icons::LIGHTBULB).size(Size::Sm);
+        // Beside the words where there is room for both, else under each other.
+        let (a, b) = (problem.desired_width(ui), idea.desired_width(ui));
+        let beside = ui.available_width() >= a + b + 8.0 + 24.0 + 200.0;
+        widgets::field(ui, tr("Tell the Orbiters team"), Some(tr("An idea, a problem with the app, or anything else you want to say")), if beside { a + b + 8.0 } else { a.max(b) }, |ui| {
+            let rect = ui.max_rect();
+            let (at_a, at_b) = if beside {
+                (pos2(rect.left(), rect.center().y - 16.0), pos2(rect.left() + a + 8.0, rect.center().y - 16.0))
+            } else {
+                (pos2(rect.right() - a, rect.center().y - 34.0), pos2(rect.right() - b, rect.center().y + 2.0))
+            };
+            if problem.show_at(ui, Rect::from_min_size(at_a, vec2(a, 32.0))).clicked() {
+                pressed = Some(Kind::Problem);
+            }
+            if idea.show_at(ui, Rect::from_min_size(at_b, vec2(b, 32.0))).clicked() {
+                pressed = Some(Kind::Idea);
+            }
+        });
+    });
+    pressed
 }
 
 /// What N4N0 shares of how VRChat runs, and of how the app is used.

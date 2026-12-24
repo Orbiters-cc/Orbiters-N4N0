@@ -1,0 +1,3 @@
+# Tell the Orbiters team: an idea, a problem or anything else, written in the window (batch 1237), and the door to it in Settings.
+crates/orbiters-core/src/feedback.rs
+crates/orbiters-desktop/src/pages/home/feedback.rs

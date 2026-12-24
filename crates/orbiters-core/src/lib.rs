@@ -21,6 +21,7 @@ pub mod frame_progress;
 pub mod folder_watch;
 pub mod picture;
 pub mod features;
+pub mod feedback;
 pub mod gallery_talk;
 pub mod event_form;
 pub mod event_sources;

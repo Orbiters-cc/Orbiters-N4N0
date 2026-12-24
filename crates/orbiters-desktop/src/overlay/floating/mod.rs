@@ -63,6 +63,8 @@ pub struct Cx<'a, 'o> {
     pub in_game: bool,
     /// The headset is on the face (not known: it is).
     pub worn: bool,
+    /// The QR codes marked in the world, as they show ([`crate::overlay::codes`]).
+    pub codes: [Option<crate::overlay::codes::Target>; input::CODES],
     /// Cached `[LeftHand, RightHand]` controller device indices for this turn.
     pub controllers: [Option<u32>; 2],
     /// Cached `steamvr.time_since_vsync()` for this turn.
@@ -99,6 +101,9 @@ pub struct Turn {
     pub stop_translating: bool,
     /// The hands on the computer's screen: their sticks are wanted from VRChat (their triggers and grips are [`Floating::screen_block`]'s).
     pub screen_hands: [bool; 2],
+    /// The marked QR code a laser is on, and the one that was pressed: its page is to open.
+    pub code_pointed: Option<u64>,
+    pub code_pressed: Option<u64>,
 }
 
 /// The mouse events the lasers make for N4N0's menu's overlays (surfaces [`MENU`] onwards): moves, the button down and
@@ -495,7 +500,9 @@ impl Floating {
             s.set_face(recording_face(&cx.snap.video_rec).unwrap_or(stop::Face::Translating));
         }
         let button_on = settings.screen.button && self.screen_button.is_some();
-        if !settings.watch && !button_on && self.screen.is_none() && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on {
+        // (None shows under SteamVR's dashboard or a menu: [`crate::overlay::codes`].)
+        let codes_on = cx.codes.iter().any(Option::is_some);
+        if !settings.watch && !button_on && self.screen.is_none() && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on && !codes_on {
             if !self.resting {
                 self.rest(cx.overlay, cx.presenter, cx.backend);
             }
@@ -550,8 +557,8 @@ impl Floating {
         }
 
         // Who points at what.
-        self.reachable = watch.is_some() || screen_button.is_some() || (self.screen.is_some() && cx.worn) || strip.is_some() || prompt.is_some() || stop.is_some() || self.input.holding().is_some();
-        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || screen_button.is_some() || on_screen.screen.is_some() || on_screen.bar.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || !cx.menu.is_empty());
+        self.reachable = watch.is_some() || screen_button.is_some() || (self.screen.is_some() && cx.worn) || strip.is_some() || prompt.is_some() || stop.is_some() || codes_on || self.input.holding().is_some();
+        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || screen_button.is_some() || on_screen.screen.is_some() || on_screen.bar.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || codes_on || !cx.menu.is_empty());
         // A hand on the screen has its trigger and grip read through what takes them from VRChat.
         let (taken_triggers, taken_grips) = cx.actions.desk_block();
         let mut held = [HandNow::default(); 2];
@@ -581,6 +588,7 @@ impl Floating {
                     screen_button: screen_button.map(|q| (watch_hand, q)),
                     panel_on: on_screen.on_hand,
                     bend: on_screen.bend,
+                    codes: cx.codes.map(|c| c.map(|c| c.quad)),
                 };
                 screen::stand_in::lend(&mut hands, &targets, self.screen.as_ref().map(screen::Screen::under), now);
                 for i in 0..2 {
@@ -627,6 +635,10 @@ impl Floating {
             clicked = true;
             turn.toggle_menu = true;
         }
+        // A QR code marked in the world: its page is the caller's to open.
+        let code = |at: Option<usize>| at.and_then(|c| cx.codes[c]).map(|c| c.mark);
+        (turn.code_pointed, turn.code_pressed) = (code(outcome.code_hover), code(outcome.code_press));
+        clicked |= turn.code_pressed.is_some();
         // The recording's Stop: the video ends and is saved.
         if outcome.stop_press && recording.is_some() {
             clicked = true;
@@ -975,6 +987,7 @@ impl Floating {
                     Target::Prompt => targets.prompt?.transform,
                     Target::Stop => targets.stop?.transform,
                     Target::Screen => targets.screen_button?.1.transform,
+                    Target::Code(c) => targets.codes[c]?.transform,
                 };
                 Some(laser::Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(head), end: hit.point, surface, pressed: h.trigger })
             });

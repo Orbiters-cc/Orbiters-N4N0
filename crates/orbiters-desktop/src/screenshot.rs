@@ -500,6 +500,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1213_footprint_shots(&out);
     }
     // Batch 1215: the camera's Links button and its list, in a headset and on the desktop, in English, French and Japanese.
+    if only.as_deref() == Some("b1237-qr") {
+        return orbit::b1237_qr_shots(&out);
+    }
     if only.as_deref() == Some("b1215-link") {
         return orbit::b1215_link_shots(&out);
     }

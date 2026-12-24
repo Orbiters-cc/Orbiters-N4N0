@@ -2971,11 +2971,17 @@ impl crate::backend::Backend for Heard {
     fn camera_qr(&self, active: bool) {
         self.camera.lock().unwrap().push(if active { "qr on" } else { "qr off" }.into());
     }
+    fn camera_picture_take(&self) {
+        self.camera.lock().unwrap().push("picture".into());
+    }
     fn camera_links(&self, active: bool) {
         self.camera.lock().unwrap().push(if active { "links on" } else { "links off" }.into());
     }
     fn camera_link_open(&self, url: String) {
         self.camera.lock().unwrap().push(format!("open {url}"));
+    }
+    fn camera_picture_keep(&self, id: u64) {
+        self.camera.lock().unwrap().push(format!("keep {id}"));
     }
     fn start_capture(&self) {}
     fn stop_capture(&self) {}
@@ -5022,6 +5028,55 @@ fn the_camera_s_links_button_lists_what_it_read_and_opens_a_pick_as_a_code() {
     set(&mut person, &|s| s.camera_tools.links = Links::NoLink { lines: 0 });
     person.turns(3);
     assert_eq!(super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0), Some(orbiters_i18n::tr("No text in view").to_string()));
+}
+
+/// Batch 1237: on an avatar without N4N0 the QR code button reads the pictures taken, and says so before and while it does; the code's site is
+/// listed as a link read is, with where the picture goes and "Keep the picture", which goes to the service; once it cannot be kept, only the words stay.
+#[test]
+fn a_code_in_a_picture_is_offered_with_its_picture_s_way() {
+    use crate::controller::camera_tools::{ByPicture, Fate, Links, Qr, ScannedPicture};
+    use orbiters_n4n0_core::links::ReadLink;
+    let headset = || { let (mut person, heard) = Person::heard(); person.around = Some(Around::Camera); (person, heard) };
+    for desktop in [false, true] {
+        let (mut person, heard) = if desktop { at_the_desktop_camera() } else { headset() };
+        let set = |person: &mut Person, change: &dyn Fn(&mut Snapshot)| {
+            let mut snap = (*person.snap).clone();
+            change(&mut snap);
+            person.snap = Arc::new(snap);
+            person.turns(3);
+        };
+        let said = |person: &Person| super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0);
+        set(&mut person, &|s| { s.camera_open_said = Some(true); s.worn_kit = Some(false); });
+        let caption = |person: &Person| super::panels::caption(Action::CameraQr, &person.panels.facts).unwrap().1;
+        assert_eq!(caption(&person).contains(orbiters_i18n::tr("Recycle Bin")), cfg!(windows), "said before the press");
+        // Live first, as ever; a press while it looks takes a picture.
+        set(&mut person, &|s| { s.camera_tools.qr = Qr::Looking; s.camera_tools.qr_pictures = true; });
+        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("Looking for a QR code…")));
+        set(&mut person, &|s| s.camera_tools.qr = Qr::Pictures(ByPicture::Take));
+        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("Take a picture of the code")));
+        assert!(person.press(Action::CameraQr).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("picture"), "a second press takes one");
+        // A scan that reads no pictures is stopped by it, as before.
+        set(&mut person, &|s| { s.camera_tools.qr = Qr::Looking; s.camera_tools.qr_pictures = false; });
+        assert!(person.press(Action::CameraQr).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("qr off"));
+        set(&mut person, &|s| {
+            s.camera_tools.qr = Qr::Off;
+            s.camera_tools.links = Links::Found(vec![ReadLink { url: "https://orbiters.cc/w/a".into(), read: "orbiters.cc".into() }]);
+            s.camera_tools.links_generation = 1;
+            s.camera_tools.picture = Some(ScannedPicture { id: 7, fate: Fate::Going });
+        });
+        assert!(person.panels.web.is_none() && person.panels.opened_in_browser.is_empty(), "nothing opens by itself");
+        assert!(person.find(Action::CameraLinkOpen(0)).is_some());
+        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("QR code found")));
+        assert!(person.press(Action::CameraPictureKeep).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("keep 7"));
+        for fate in [Fate::Kept, Fate::InTheBin, Fate::Stays, Fate::Moving] {
+            set(&mut person, &|s| s.camera_tools.picture = Some(ScannedPicture { id: 7, fate }));
+            assert!(person.find(Action::CameraPictureKeep).is_none(), "{fate:?}: nothing to choose any more");
+            assert!(person.find(Action::CameraLinkOpen(0)).is_some());
+        }
+    }
 }
 
 /// Batch 1215, on the desktop (Enzo: "Don't put the link detection button in the QRcode one, but next to it"): the Links button is a tile of its

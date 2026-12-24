@@ -332,10 +332,14 @@ pub enum ToService {
     /// "Record 1st person video": starts one if none records; never a stop (REC-05).
     ViewVideo { from_vr: bool },
     CameraQr { active: bool },
+    /// A picture taken with VRChat's camera for the QR code scan under way.
+    CameraPictureTake,
     /// The camera's Links button: one read of what the camera sees (`active`), or the links shown put away.
     CameraLinks { active: bool },
     /// One of the links the camera read, picked: opened as a QR code's link.
     CameraLinkOpen { url: String },
+    /// "Keep the picture": the one a QR code was read in does not go to the Recycle Bin.
+    CameraPictureKeep { id: u64 },
     /// The window's offer to close to the tray (`crate::window_rest`), or none any more.
     WindowRest { offer: Option<crate::state::RestOffer> },
     /// The offer the VR band shows now (`None`: none: hidden by SteamVR's dashboard, replaced by "Talk with N4N0?").

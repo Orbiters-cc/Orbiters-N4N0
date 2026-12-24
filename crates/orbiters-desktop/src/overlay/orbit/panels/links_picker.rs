@@ -5,6 +5,7 @@
 use super::look::Tiles as _;
 use super::{fit, look, Action, Facts, Item, Look};
 use egui::{pos2, vec2, Align2, Color32, Painter, Rect, Stroke};
+use crate::controller::camera_tools::Fate;
 use orbiters_i18n::{mark, tr};
 use orbiters_n4n0_core::links::ReadLink;
 use orbiters_ui::theme::{self, weight};
@@ -12,6 +13,19 @@ use orbiters_ui::{icons, widgets};
 
 pub const TITLE: &str = mark("Links in view");
 pub const PICK: &str = mark("Pick one to open it.");
+/// The same list for a picture's codes (batch 1237), and what is said under it of the picture.
+pub const PICTURE_TITLE: &str = mark("QR code found");
+pub const KEEP: &str = mark("Keep the picture");
+
+/// What the note says of the picture's way.
+pub fn fate_words(fate: Fate) -> &'static str {
+    match fate {
+        Fate::Going | Fate::Moving => mark("This picture goes to the Recycle Bin in a moment."),
+        Fate::Kept => mark("The picture stays in your folder."),
+        Fate::InTheBin => mark("The picture is in the Recycle Bin."),
+        Fate::Stays => mark("The picture could not go to the Recycle Bin: it stays in your folder."),
+    }
+}
 
 /// The place over the camera in a headset (410 wide): four rows and the head, from the camera's top edge up.
 pub const VR_TALL: f32 = 300.0;
@@ -22,6 +36,10 @@ const PAD: f32 = 12.0;
 const HEAD: f32 = 44.0;
 const GAP: f32 = 6.0;
 const CLOSE: f32 = 26.0;
+/// The note of the picture: beside its button where there is room, over it where not.
+fn note_tall(wide: bool) -> f32 {
+    if wide { 34.0 } else { 62.0 }
+}
 
 fn row_tall(wide: bool) -> f32 {
     if wide { 52.0 } else { 62.0 }
@@ -36,9 +54,9 @@ pub fn links(facts: &Facts) -> &[ReadLink] {
 }
 
 /// The card's place in a part `w` x `h`: as tall as its rows, against the camera (its foot in a headset, its top on a screen).
-fn card(w: f32, h: f32, rows: usize, desktop: bool) -> Rect {
+fn card(w: f32, h: f32, rows: usize, note: bool, desktop: bool) -> Rect {
     let wide = w >= 320.0;
-    let tall = (PAD + HEAD + rows as f32 * (row_tall(wide) + GAP) - GAP + PAD).min(h);
+    let tall = (PAD + HEAD + rows as f32 * (row_tall(wide) + GAP) - GAP + PAD + if note { note_tall(wide) + GAP } else { 0.0 }).min(h);
     if desktop { Rect::from_min_size(pos2(0.0, 0.0), vec2(w, tall)) } else { Rect::from_min_size(pos2(0.0, h - tall), vec2(w, tall)) }
 }
 
@@ -49,24 +67,60 @@ pub fn picker_items(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
         return Vec::new();
     }
     let wide = w >= 320.0;
-    let card = card(w, h, found.len(), facts.desktop);
+    let picture = facts.camera.picture;
+    let card = card(w, h, found.len(), picture.is_some(), facts.desktop);
     let mut out = vec![Item { action: Action::Idle, rect: card, look: Look::LinksCard }];
     out.push(Item { action: Action::CameraLinksClose, rect: Rect::from_min_size(pos2(card.right() - PAD - CLOSE, card.top() + PAD), vec2(CLOSE, CLOSE)), look: Look::Close });
     for (i, _) in found.iter().enumerate() {
         let top = card.top() + PAD + HEAD + i as f32 * (row_tall(wide) + GAP);
         out.push(Item { action: Action::CameraLinkOpen(i), rect: Rect::from_min_size(pos2(card.left() + PAD, top), vec2(card.width() - 2.0 * PAD, row_tall(wide))), look: Look::LinkRow(i) });
     }
+    if let Some(picture) = picture {
+        let note = Rect::from_min_max(pos2(card.left() + PAD, card.bottom() - PAD - note_tall(wide)), pos2(card.right() - PAD, card.bottom() - PAD));
+        // The words take the button's place once there is nothing left to choose.
+        let keep = match (picture.fate == Fate::Going, wide) {
+            (false, _) => None,
+            (true, true) => Some(Rect::from_min_max(pos2(note.right() - KEEP_WIDE, note.top() + 2.0), pos2(note.right(), note.bottom() - 2.0))),
+            (true, false) => Some(Rect::from_min_max(pos2(note.left(), note.bottom() - 28.0), note.right_bottom())),
+        };
+        let words = match keep {
+            Some(keep) if wide => Rect::from_min_max(note.min, pos2(keep.left() - 10.0, note.bottom())),
+            Some(keep) => Rect::from_min_max(note.min, pos2(note.right(), keep.top() - 4.0)),
+            None => note,
+        };
+        out.push(Item { action: Action::Idle, rect: words, look: Look::LinksPicture });
+        out.extend(keep.map(|rect| Item { action: Action::CameraPictureKeep, rect, look: Look::PictureKeep }));
+    }
     out
 }
 
+const KEEP_WIDE: f32 = 150.0;
+
+/// Where the picture goes, on two lines at most.
+pub fn draw_picture(p: &Painter, rect: Rect, facts: &Facts) {
+    let Some(picture) = facts.camera.picture else { return };
+    let font = look::font(11.0, weight::REGULAR);
+    let mut job = egui::text::LayoutJob::simple(tr(fate_words(picture.fate)).to_string(), font, look::muted(), rect.width());
+    job.wrap.max_rows = 2;
+    let words = p.layout_job(job);
+    p.galley(pos2(rect.left(), rect.center().y - words.size().y / 2.0), words, look::muted());
+}
+
+pub fn draw_keep(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
+    let fill = if pressed { look::tile_down() } else if hovered { theme::mix(look::tile(), look::accent(), 0.3) } else { look::tile() };
+    p.tile_filled(rect, look::radius(look::TILE_RADIUS), fill);
+    let font = look::font(12.0, weight::SEMIBOLD);
+    p.text(rect.center(), Align2::CENTER_CENTER, fit(p, tr(KEEP), &font, rect.width() - 12.0), font, look::label());
+}
+
 /// The card and its head: the title, and what to do.
-pub fn draw_card(p: &Painter, rect: Rect) {
+pub fn draw_card(p: &Painter, rect: Rect, facts: &Facts) {
     let round = look::radius(look::CARD_RADIUS);
     p.tile_filled(rect, round, look::opaque());
     p.tile_stroke(rect.shrink(0.5), round, Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Middle);
     let room = rect.width() - 2.0 * PAD - CLOSE - 6.0;
     let title = look::font(14.0, weight::BOLD);
-    p.text(pos2(rect.left() + PAD, rect.top() + PAD + 9.0), Align2::LEFT_CENTER, fit(p, tr(TITLE), &title, room), title, look::label());
+    p.text(pos2(rect.left() + PAD, rect.top() + PAD + 9.0), Align2::LEFT_CENTER, fit(p, tr(if facts.camera.picture.is_some() { PICTURE_TITLE } else { TITLE }), &title, room), title, look::label());
     let hint = look::font(11.0, weight::REGULAR);
     p.text(pos2(rect.left() + PAD, rect.top() + PAD + 27.0), Align2::LEFT_CENTER, fit(p, tr(PICK), &hint, room), hint, look::muted());
 }

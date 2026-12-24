@@ -575,5 +575,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "\"Nano, 후드티 입혀 줘.\" \"Nano, 토요일에 영화의 밤 계획해 줘.\" \"Nano, 이 동영상 저장해 줘.\"",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "\"{avatar}\"에 N4N0이 없어요: My Avatar의 갤러리에서 추가하세요",
   "…or after it turns this much.": "…또는 이만큼 돌아간 뒤.",
-  "…or after this long, whatever happens.": "…또는 무슨 일이 있든 이만큼 지난 뒤."
+  "…or after this long, whatever happens.": "…또는 무슨 일이 있든 이만큼 지난 뒤.",
+  "QR codes in view": "시야의 QR 코드",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "헤드셋에서 바라보는 QR 코드가 있는 자리에 열리는 사이트와 함께 표시됩니다. 하나를 가리키고 트리거를 당기면 페이지가 열리며, 저절로 열리는 것은 없습니다.",
+  "qr code scan always on poster link world highlight": "QR 코드 스캔 항상 켜짐 포스터 링크 월드 강조"
 }

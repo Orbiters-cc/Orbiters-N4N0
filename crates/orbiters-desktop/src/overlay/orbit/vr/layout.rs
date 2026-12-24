@@ -608,6 +608,13 @@ pub(super) fn camera_plane_for(zone: Zone, believed: Option<Plane>, picture: Opt
 /// How high over the controller the cluster's foot floats when it rides a hand (batch 1206): clear of the hand and of what it holds.
 pub const CAMERA_OVER_HAND_M: f32 = 0.07;
 
+/// A code's page and its bar standing by themselves (`OrbitVr::web_stands`): as over the camera, about their own middle.
+pub fn page_places() -> [Placed; 2] {
+    let (bar, page) = (zones::in_units(Zone::CameraWebBar), zones::in_units(Zone::CameraWeb));
+    let middle = bar.rect.union(page.rect).center().to_vec2();
+    [bar, page].map(|p| Placed { rect: p.rect.translate(-middle), ..p })
+}
+
 /// The cluster's plane above a hand: its foot [`CAMERA_OVER_HAND_M`] over the controller, facing the eyes, upright; in the camera's units, so
 /// that the buttons are as large as over the camera.
 pub fn camera_hand_plane(grip: &Matrix34, head: &Matrix34, unit: f32) -> Option<Plane> {

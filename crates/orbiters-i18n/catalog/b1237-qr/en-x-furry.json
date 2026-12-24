@@ -1,0 +1,19 @@
+{
+  "Take a picture of the code": "Snap a picture of the code",
+  "Press “{button}”. A picture with a web code goes to the Recycle Bin after.": "Boop “{button}”. A picture with a web code hops into the Recycle Bin after.",
+  "Reading your picture…": "Sniffing your picture…",
+  "Its code is offered here before anything opens.": "Its code is offered here before anything opens.",
+  "No QR code in that picture": "No QR code in that picture",
+  "It stays in your folder. Take another, closer to the code.": "It stays in your folder. Pad a bit closer and take another.",
+  "That picture stays in your folder. The next one is read too.": "That picture stays in your folder. The next one gets sniffed too.",
+  "Point the camera at a code, or take a picture of it: that one goes to the Recycle Bin after.": "Point the camera at a code, or snap a picture of it: that one hops into the Recycle Bin after.",
+  "QR code found": "QR code found",
+  "Keep the picture": "Keep the picture",
+  "It stays where VRChat saved it.": "It stays where VRChat saved it.",
+  "This picture goes to the Recycle Bin in a moment.": "This picture hops into the Recycle Bin in a moment.",
+  "The picture stays in your folder.": "The picture stays in your folder.",
+  "The picture is in the Recycle Bin.": "The picture is in the Recycle Bin.",
+  "The picture could not go to the Recycle Bin: it stays in your folder.": "The picture could not go to the Recycle Bin: it stays in your folder.",
+  "Take a picture": "Snap a picture",
+  "Takes one with VRChat's camera and reads it. Orbiters looks for two minutes, or until a code is read.": "Takes one with VRChat's camera and sniffs it. Orbiters looks for two minutes, or until a code is read."
+}

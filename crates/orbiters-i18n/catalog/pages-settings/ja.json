@@ -660,5 +660,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "「Nano、パーカーを着せて」「Nano、土曜に映画の夜を計画して」「Nano、この動画を保存して」",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "「{avatar}」にN4N0がいません：My Avatarのギャラリーから追加してください",
   "…or after it turns this much.": "…またはこの角度だけ回転したとき。",
-  "…or after this long, whatever happens.": "…または何があってもこの時間が経ったとき。"
+  "…or after this long, whatever happens.": "…または何があってもこの時間が経ったとき。",
+  "QR codes in view": "視界のQRコード",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "ヘッドセットで、見ているQRコードの場所に、開くサイトの名前つきで印を表示します。印を指してトリガーを引くと、そのページが開きます。自動で開くことはありません。",
+  "qr code scan always on poster link world highlight": "QRコード スキャン 常時 ポスター リンク ワールド 強調"
 }

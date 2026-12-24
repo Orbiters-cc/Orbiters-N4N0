@@ -1432,6 +1432,15 @@ fn make_capture_folders(folders: &[(Word, &std::path::Path)]) -> Vec<String> {
     told
 }
 
+/// [`make_capture_folders`] on a thread: what could not be made, once the disk answered.
+fn made_beside(sessions: PathBuf, raw: PathBuf) -> mpsc::Receiver<Vec<String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new().name("capture-folders".into()).spawn(move || {
+        let _ = tx.send(make_capture_folders(&[(Word("the recordings folder"), &sessions), (Word("the raw captures folder"), &raw)])); // i18n: not shown (the log)
+    }).or_log("a thread could not be started");
+    rx
+}
+
 /// Lets a process we start or signal take the foreground (Windows keeps background processes from stealing it).
 fn allow_foreground(pid: u32) {
     #[cfg(windows)]
@@ -1478,6 +1487,8 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings)
 const LINK_WITHIN: Duration = Duration::from_millis(1500);
 /// How long the start waits for what an interrupted move of a shared project left ([`crate::device_projects::recover`]).
 const RECOVERY_WITHIN: Duration = Duration::from_secs(1);
+/// How long the start waits for the disk of the capture folders ([`made_beside`]).
+const FOLDERS_WITHIN: Duration = Duration::from_secs(1);
 /// How long the word that an update is being installed waits for its setup's window.
 #[cfg(windows)]
 const SETUP_WINDOW_WITHIN: Duration = Duration::from_secs(20);
@@ -1643,7 +1654,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     // Diagnostics turned off and the app ended before the settings were saved: off still (the turn off is kept on disk at
     // once, orbiters_core::diagnostics::spool::veto), until the person turns them on.
     settings.diagnostics.enabled = orbiters_core::diagnostics::enabled_at_start(&orbiters_core::paths::logs_dir(), settings.diagnostics.enabled);
-    let unmade = make_capture_folders(&[(Word("the recordings folder"), &settings.sessions_dir), (Word("the raw captures folder"), &settings.raw_captures_dir)]); // i18n: not shown (the log)
+    // (beside the start: a disk that sleeps or a network drive that is gone answers after seconds)
+    let folders = made_beside(settings.sessions_dir.clone(), settings.raw_captures_dir.clone());
     // The VR motion recorder readied above writes only if Settings › In the headset says so (off by default).
     crate::flight::set_wanted(settings.flight_recorder);
     // A calibration check is never carried over from an earlier run (it shows a card in the headset): on only from Settings.
@@ -1661,6 +1673,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         // (its own lock keeps the account's worker off the same files if it goes on past its time)
         at_most("project-recovery", RECOVERY_WITHIN, crate::device_projects::recover); // i18n: not shown (a thread's name)
     }
+    let unmade = folders.recv_timeout(FOLDERS_WITHIN);
     orbiters_core::start_trace::stage("settings");
     let ctl = Controller::new(settings);
     orbiters_core::start_trace::stage("controller");
@@ -1673,8 +1686,15 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     }
     let door = Arc::new(Door { service: service.clone(), listener: Mutex::new(Some(listener)) });
     let starting = door.open_within(LINK_WITHIN);
-    for told in unmade {
-        ctl.notify(NoticeKind::Warning, told);
+    match unmade {
+        Ok(told) => told.into_iter().for_each(|told| ctl.notify(NoticeKind::Warning, told)),
+        Err(_) => {
+            log_warn!("start: the capture folders' disk has not answered yet: the start goes on"); // i18n: not shown (the log)
+            let ctl = ctl.clone();
+            std::thread::Builder::new().name("folders-told".into()).spawn(move || {
+                folders.recv().into_iter().flatten().for_each(|told| ctl.notify(NoticeKind::Warning, told));
+            }).or_log("a thread could not be started");
+        }
     }
     // What an earlier run of the FPS booster left comes back before anything else starts.
     if crate::children::sandboxed_service().is_none() {

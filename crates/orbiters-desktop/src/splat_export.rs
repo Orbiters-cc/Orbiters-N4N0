@@ -359,6 +359,9 @@ pub fn export_with(session: &Path, format: Format, dest: &Path, progress: &Progr
         return Err(Failure::Failed(tr("its 3D view hides or deletes every splat: show some again in Select splats to export them").into()));
     }
     progress.go_on()?;
+    // The lamps put into it: in the splats' colours, and themselves a few splats more.
+    let applied = applied + &orbiters_reconstruct::lights::apply(&result, &mut g);
+    progress.go_on()?;
     let encoding = encode::Encoding::new(&g, format.encoding()).map_err(|e| Failure::Failed(format!("{e:#}")))?;
     progress.go_on()?;
     let needed = encoding.bytes + ROOM_KEPT;

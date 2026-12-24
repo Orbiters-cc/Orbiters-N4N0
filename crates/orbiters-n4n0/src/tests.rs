@@ -341,6 +341,7 @@ impl Host for TestHost {
             number: 7,
             name: "Kira".into(), // i18n: not shown
             phase: CallPhase::Connected,
+            connecting_again: false,
             incoming: false,
             connected_at_ms: Some(1),
             muted: false,
@@ -4574,4 +4575,112 @@ fn manual_action_menu_player_open_detects_hand_player_and_bumps_counter() {
     assert!(view.prop_sync.is_some());
     assert!(view.player && view.player_open && view.player_manual_open == 1);
     t.shutdown(&n);
+}
+
+/// VRChat's tree for an avatar whose N4N0 has no drone (Orbiters Toolkit's option): the text channel and the hand player, neither
+/// the bot, nor its panel, nor the screen.
+fn tree_without_drone(id: &str) -> serde_json::Value {
+    let mut tree = avatar_tree(id);
+    let parameters = tree["CONTENTS"]["parameters"]["CONTENTS"].as_object_mut().unwrap();
+    for gone in [params::TEXT_VISIBLE, params::STATE] {
+        assert!(parameters.remove(&gone.replace('/', "_")).is_some());
+    }
+    let open = crate::runtime::PLAYER_OPEN;
+    parameters.insert(open.replace('/', "_"), json!({ "FULL_PATH": format!("{PARAMETERS_PREFIX}{open}"), "TYPE": "T", "VALUE": [false] }));
+    tree
+}
+
+/// N4N0 without its drone: it is N4N0, with its hand player, and nothing it says goes to a panel nobody would see: neither a
+/// message (whose sender is told why), nor the AFK message, nor the face.
+#[test]
+fn without_the_drone_nothing_goes_to_a_panel() {
+    // The AFK message is on, for the avatar with a panel below as well.
+    let away = |tree| {
+        let (input, query) = vrchat(tree);
+        let mut settings = Settings::default();
+        settings.osc.vrchat_port = input.local_addr().unwrap().port();
+        (settings.n4n0.afk_message_enabled, settings.n4n0.afk_message) = (true, "brb, tea".into());
+        let (t, n) = n4n0(settings);
+        t.start_osc();
+        t.set_vrchat_query(query);
+        n.start();
+        n.refresh_avatar(None, HashMap::new(), 0);
+        (t, n, input)
+    };
+    let shows = |sent: &[Message]| sent.iter().any(|(a, v)| *a == parameter(params::TEXT_VISIBLE) && *v == OscType::Bool(true));
+    let (t, n, with_panel) = away(avatar_tree("avtr_n4n0_test"));
+    n.command(Command::TestAfk { on: true });
+    let sent = received(&with_panel, Duration::from_millis(1500));
+    assert!(shows(&sent), "with a panel it shows: {sent:?}");
+    t.shutdown(&n);
+    let (t, n, vrchat) = away(tree_without_drone("avtr_no_drone"));
+    let s = t.view();
+    assert_eq!((s.prop_sync, s.player, s.without_drone, s.bot), (Some(8), true, true, None));
+    received(&vrchat, Duration::from_millis(1200));
+    n.command(Command::Say { text: "Hello".into() });
+    n.command(Command::TestAfk { on: true });
+    let sent = received(&vrchat, Duration::from_millis(1500));
+    assert!(!shows(&sent), "{sent:?}");
+    assert!(!sent.iter().any(|(a, _)| *a == parameter(params::STATE)), "{sent:?}");
+    assert_eq!(t.view().panel, None);
+    assert!(t.notices().iter().any(|(_, said)| said == crate::NO_PANEL), "{:?}", t.notices());
+    t.shutdown(&n);
+}
+
+/// The same avatar with the drone, before or after the option: the panel, the face and the status as they always were.
+#[test]
+fn with_the_drone_all_is_as_before_the_option() {
+    let (t, n, vrchat) = n4n0_with_vrchat();
+    assert!(!t.view().without_drone);
+    n.command(Command::Say { text: "Hello".into() });
+    let sent = received(&vrchat, Duration::from_millis(1500));
+    assert!(sent.contains(&(parameter(params::TEXT_VISIBLE), OscType::Bool(true))), "{sent:?}");
+    assert!(sent.contains(&(parameter(params::STATE), OscType::Int(3))), "{sent:?}");
+    // Its owner puts on an avatar without the drone, then this one again.
+    let (_, query) = self::vrchat(tree_without_drone("avtr_no_drone"));
+    t.set_vrchat_query(query);
+    n.on_avatar("avtr_no_drone".into());
+    n.refresh_avatar(Some("avtr_no_drone".into()), HashMap::new(), 0);
+    assert!(t.view().without_drone);
+    n.on_avatar("avtr_n4n0_test".into());
+    assert!(!n.n4n0.lock().unwrap().without_drone, "not known yet: as an avatar with it");
+    t.shutdown(&n);
+}
+
+/// The runtime of an avatar read to have N4N0 with 8 text values, with or without the drone.
+fn runtime_with_text(without_drone: bool) -> crate::runtime::N4n0Runtime {
+    let mut rt = crate::runtime::N4n0Runtime::default();
+    rt.sender = Some(TextSender::new(8, Duration::from_millis(100)));
+    rt.without_drone = without_drone;
+    rt
+}
+
+/// Found without its drone after something was shown: that was seen by nobody, and a question on it was asked nowhere.
+#[test]
+fn a_question_on_a_panel_that_is_not_there_was_not_shown() {
+    let mut rt = runtime_with_text(false);
+    rt.presented = vec![Surface::Avatar, Surface::Window];
+    rt.show_question(1, "Shall I?");
+    assert_eq!(rt.take_panel_question(), Some(1), "with a panel, or before it is known: on its way there");
+    rt.show_question(1, "Shall I?");
+    rt.read_drone(true);
+    assert_eq!(rt.take_panel_question(), None);
+    assert_eq!(rt.presented, [Surface::Window]);
+    rt.show_question(2, "And this?");
+    assert_eq!(rt.take_panel_question(), None);
+    assert!(rt.panel().is_none() && rt.sender.as_ref().is_some_and(|s| s.current_text().is_none()));
+}
+
+/// What N4N0 takes of the avatar's 256 bits, with and without the drone and the light.
+#[test]
+fn the_synced_bits_say_what_the_avatar_has() {
+    for (without_drone, light, bits) in [(false, false, 87), (false, true, 100), (true, false, 76), (true, true, 89)] {
+        let mut rt = runtime_with_text(without_drone);
+        // An N4N0 without the drone has no screen, so no version of it.
+        rt.screen_version_seen = (!without_drone).then_some(contract::SCREEN_PLAYER);
+        if light {
+            rt.params.insert(params::LIGHT.to_string());
+        }
+        assert_eq!(rt.synced_bits(), Some((bits, None)), "without the drone {without_drone}, light {light}");
+    }
 }

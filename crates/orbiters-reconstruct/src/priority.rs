@@ -142,11 +142,7 @@ pub fn vrchat() -> bool {
 /// Threads to decode keyframes on: every core (up to 16), but few while VRChat runs and in a run nobody waits for.
 pub fn loading_threads() -> usize {
     let all = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(16);
-    #[cfg(windows)]
-    if imp::vrchat() || is_unhurried() {
-        return all.min(VRCHAT_LOADING_THREADS);
-    }
-    all
+    if vrchat() || is_unhurried() { all.min(VRCHAT_LOADING_THREADS) } else { all }
 }
 
 /// Runs `f`, and the parallel work it starts (rayon), on [`loading_threads`] threads rather than every core.

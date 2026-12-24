@@ -107,10 +107,28 @@ pub enum CallCommand {
         call: u64,
         on: bool,
     },
+    /// Call `call`, connected, is connected again beside the connection it has: its next `round` ([`CallEvent::Lost`]).
+    Again {
+        call: u64,
+        round: u32,
+        step: AgainCommand,
+    },
     Hangup {
         call: u64,
     },
     Quit,
+}
+
+/// What makes a connected call's next connection. The first one's commands, without what the call already knows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgainCommand {
+    /// Answered with [`AgainEvent::Offer`].
+    Offer { ice_servers: Vec<IceServer> },
+    /// Answered with [`AgainEvent::Answer`].
+    Answer { offer: String, ice_servers: Vec<IceServer> },
+    RemoteAnswer { sdp: String },
+    Candidates { candidates: Vec<IceCandidate> },
 }
 
 impl CallCommand {
@@ -126,6 +144,7 @@ impl CallCommand {
             | Self::RemoteAnswer { call, .. }
             | Self::Candidates { call, .. }
             | Self::Mute { call, .. }
+            | Self::Again { call, .. }
             | Self::Hangup { call } => Some(*call),
             Self::Quit => None,
         }
@@ -175,6 +194,17 @@ pub enum CallEvent {
         mic: f32,
         remote: f32,
     },
+    /// A connected call needs another connection: this computer changed networks, or nothing comes from the other side any
+    /// more. Only when the other side can be connected again; said again every few seconds until it is, or the call ends.
+    Lost {
+        call: u64,
+    },
+    /// Of the connection [`CallCommand::Again`] makes.
+    Again {
+        call: u64,
+        round: u32,
+        step: AgainEvent,
+    },
     Ended {
         call: u64,
         reason: EndReason,
@@ -185,6 +215,16 @@ pub enum CallEvent {
         call: u64,
         message: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgainEvent {
+    Offer { sdp: String },
+    Answer { sdp: String },
+    Candidate { candidate: IceCandidate },
+    /// The call goes over it now; the one before is closed.
+    Connected,
 }
 
 impl CallEvent {
@@ -234,6 +274,8 @@ mod tests {
         assert_eq!(command(&offer.to_line()), offer);
         assert_eq!(offer.call(), Some(3));
         assert_eq!(CallCommand::Quit.call(), None);
+        let again = CallCommand::Again { call: 3, round: 1, step: AgainCommand::RemoteAnswer { sdp: "v=0".into() } };
+        assert_eq!((command(&again.to_line()), again.call()), (again, Some(3)));
         let events = [
             CallEvent::Ready,
             CallEvent::Offer { call: 1, sdp: "v=0".into() },
@@ -243,6 +285,9 @@ mod tests {
             },
             CallEvent::Connected { call: 1 },
             CallEvent::Levels { call: 1, mic: 0.5, remote: 0.25 },
+            CallEvent::Lost { call: 1 },
+            CallEvent::Again { call: 1, round: 2, step: AgainEvent::Offer { sdp: "v=0".into() } },
+            CallEvent::Again { call: 1, round: 2, step: AgainEvent::Connected },
             CallEvent::Ended { call: 1, reason: EndReason::Unreachable },
             CallEvent::Error { call: 0, message: "no".into() },
         ];

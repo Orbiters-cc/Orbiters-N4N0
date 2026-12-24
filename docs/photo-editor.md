@@ -187,6 +187,7 @@ time; the eye at the top shows the view without them while held.
   3D** in its top bar while the capture is there: it opens the capture's 3D view where the camera was, with the
   display settings it had, in Edit in 3D with the copy's layers and crop.
 - **Depth of field** (a Blur layer's "Depth of field" switch, offered in Edit in 3D): see [below](#depth-of-field).
+- **Lamps** (first in Add, offered in Edit in 3D for a capture of this computer): see [below](#lamps).
 - **Looks** (the sparkle button left of Save, in both editors, `editor/looks.rs`): the layers kept under a name ("Look
   1"…, in `looks.json` in the settings folder; the crop is the picture's own and is not kept), applied over the layers
   of another picture or of the 3D view, removed from the same list.
@@ -344,6 +345,36 @@ background's tiles, `appearance::shape_row`). Saved as `"shape": "hexagon"` and 
   `-auto` (the dot in the middle, 14 m on Palm Point: the posts in front blurred), `-auto-moved` (the dot on a near
   post, 4.6 m: the pergolas blurred), `-manual-near` (1.5 m), `-manual-far` (25 m), `-lens-hexagon`, `-lens-star` (1.5 m, full aperture), `-plane` (6 m
   tinted), `-saved`.
+
+## Lamps
+
+Edit in 3D puts up to eight lamps into the capture itself (`orbiters_reconstruct::lights`, `lights_gpu`; the editor's part is
+`pages/editor/lamps.rs`, the view's `pages/splats/lit.rs`). They light the place, not the picture of it: they are the capture's, and the 3D
+view, the headset, its cards, exports, uploads and Mixer's copy all have them.
+
+- **Each lamp** has a place, a colour, a strength, a reach, shadows (with how soft their edges are) and a lens flare (off at first). The
+  capture's own light is a slider over them: the first lamp turns it down to 70 % in the same step to undo, the last one out turns it up
+  again.
+- **Moving one**: its ring on the view is dragged across it at the depth it has; with Shift, up is farther and down nearer. The panel has its
+  distance as a slider too.
+- **How a splat is lit**: a splat has one colour, so the light is written into the colours once for each change and a frame costs what it did.
+  Its surface's direction is its shortest axis, averaged with its neighbours' and turned to the cameras that recorded it; how sure that is
+  says how much light it takes, so that fog of badly recorded splats stays dark. Shadows come from a map of distances around each lamp (512
+  texels across, octahedral).
+- **Two of the same**: the processor's (`lights.rs`) for everything made from a capture, the GPU's (`shaders/lights.wgsl`) for the view while a
+  lamp is dragged; a test holds them together. In the view a lamp's body, glow and flare are one small pass over the picture, and hide where
+  the lamp's map says something stands before it. In what is made from the capture a lamp is a few round splats, its flare a wider one.
+- **Saved** as `capture-lights.json` in the capture's folder each time a change is let go of (none without lamps). It is not in the
+  reconstruction's folder: lamps are places in the world, and stay when it is reconstructed again. What a share or an export records of its
+  edits (`edit::generation`) counts them.
+- **The still pictures** (`splats/select.rs`, `redraw_picture`): once Edit in 3D is left, the capture's picture (`preview.qoi`) and its card
+  (`card.qoi`, the frame of the session's own picture) are drawn in the lamps, so a card looks the same still and live. The worker's picture
+  waits aside and the session's own is never touched: without lamps both come back. `preview.lights` says which lamps they show; after a new
+  reconstruction they are drawn again when the capture is next opened or its card goes live.
+- A picture saved in Edit in 3D keeps its own lamps; opening it again shows them, and changes the capture's only when they are changed.
+- **Checked**: `cargo test -p orbiters-reconstruct lights`, `cargo test -p orbiters-ui capture_lights`, `cargo test -p orbiters-desktop
+  lamps lit`. Screenshots: `--only edit3d-lamps --sessions <a copy>`: `edit3d-lamps-off`, `-add`, `-one`, `-flare`, `-three`, `-turned`,
+  `-saved`, `-view`, with what a frame takes.
 
 ## Not done or simplified
 

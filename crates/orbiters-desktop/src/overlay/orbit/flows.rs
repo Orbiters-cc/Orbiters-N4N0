@@ -5619,8 +5619,10 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
     person.turns_until_at_rest(name);
     // What arrives late (the gallery's pictures, a worker's last part) is in before counting starts.
     let began = Instant::now();
-    while person.panels.stage.painter.busy() {
-        assert!(began.elapsed() < AT_REST_HANG, "{name}: the page worker never went idle");
+    // The pictures too (batch 1235, 2026-12-24): they were not waited for, and on a starved computer one came among the turns counted.
+    while person.panels.stage.painter.busy() || person.panels.recents.pictures_awaited() > 0 {
+        let awaited = person.panels.recents.pictures_awaited();
+        assert!(began.elapsed() < AT_REST_HANG, "{name}: the page worker never went idle, or {awaited} pictures never came");
         std::thread::sleep(Duration::from_millis(2));
         person.turn();
     }
@@ -5644,6 +5646,27 @@ fn left_at_rest_draws_nothing(name: &str, around: Option<Around>, page: Option<A
     let wakes = super::WAKES.with(|w| w.borrow().iter().take(40).cloned().collect::<Vec<_>>().join("\n  "));
     assert_eq!((passes, handed.as_slice()), (0, &[][..]), "{name} (page worker {worker}): {IDLE_TURNS} turns at rest drew {passes} egui passes and handed SteamVR {handed:?}; what woke it:\n  {wakes}");
     assert!(!person.panels.animating(), "{name}: nothing moves, so the loop is not paced as if it did");
+}
+
+/// A picture asked for is awaited from the moment it is asked to the turn that takes it in, a failed one too: what a test at rest waits for.
+#[test]
+fn a_picture_is_awaited_until_a_turn_takes_it_in() {
+    use super::recents::{begin_next, PicturesAsked};
+    use orbiters_core::locks::*;
+    let mut person = Person::new();
+    let recents = &mut person.panels.recents;
+    assert_eq!(recents.pictures_awaited(), 0, "nothing asked");
+    let asked: PicturesAsked = Default::default();
+    let (give, got) = std::sync::mpsc::sync_channel(4);
+    recents.reader = Some((asked.clone(), got));
+    asked.0.locked().extend(["one", "two"].map(|p| crate::worlds::Picture::Session(p.into())));
+    assert_eq!(recents.pictures_awaited(), 2, "asked");
+    let picture = begin_next(&mut asked.0.locked(), &asked.2).unwrap();
+    assert_eq!(recents.pictures_awaited(), 2, "one being read");
+    give.send((picture, None)).unwrap();
+    assert_eq!(recents.pictures_awaited(), 2, "read, and no turn has taken it in");
+    recents.pictures_came();
+    assert_eq!(recents.pictures_awaited(), 1, "the other one is left");
 }
 
 /// What Orbiters uses, at reading `i`: never quite the same, though the usage pill over a sheet says the same whole percents.

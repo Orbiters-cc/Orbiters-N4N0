@@ -94,12 +94,19 @@ pub fn without_candidates(sdp: &str) -> String {
 /// Says in a description that whoever wrote it plays silence of its own while told so (`opus::Listener`). A line WebRTC does
 /// not know is passed over, and an earlier version's answer never repeats it.
 const LEAVES_SILENCE_OUT: &str = "a=x-orbiters-silence:left-out";
+/// Says that whoever wrote it can connect the call again while it is on (`main`, a change of network).
+const CONNECTS_AGAIN: &str = "a=x-orbiters-again:1";
 
-pub fn with_silence_left_out(mut sdp: String) -> String {
+/// `sdp` with what this version can do and WebRTC has no word for.
+pub fn with_abilities(mut sdp: String) -> String {
     if !sdp.ends_with('\n') {
         sdp.push_str("\r\n");
     }
-    sdp + LEAVES_SILENCE_OUT + "\r\n"
+    sdp + LEAVES_SILENCE_OUT + "\r\n" + CONNECTS_AGAIN + "\r\n"
+}
+
+pub fn connects_again(sdp: &str) -> bool {
+    sdp.lines().any(|line| line.trim() == CONNECTS_AGAIN)
 }
 
 pub fn leaves_silence_out(sdp: &str) -> bool {
@@ -111,11 +118,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn who_leaves_silence_out_says_so() {
+    fn what_this_version_can_do_is_said() {
         let sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n";
-        assert!(!leaves_silence_out(sdp));
-        let said = with_silence_left_out(sdp.into());
-        assert!(leaves_silence_out(&said) && said.starts_with(sdp) && said.ends_with("\r\n"));
+        assert!(!leaves_silence_out(sdp) && !connects_again(sdp));
+        let said = with_abilities(sdp.into());
+        assert!(leaves_silence_out(&said) && connects_again(&said) && said.starts_with(sdp) && said.ends_with("\r\n"));
     }
 
     #[test]

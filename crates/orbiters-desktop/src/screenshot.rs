@@ -42,6 +42,7 @@ mod gallery_folders;
 mod gallery_assets;
 mod gallery_talk;
 mod projects_panel;
+mod made_on;
 mod projects_elsewhere;
 mod editor;
 mod capture_background;
@@ -315,6 +316,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("language-live") {
         return language_live::walk(&mut Offscreen::new()?, &out, &settings, scale);
+    }
+    if only.as_deref() == Some("made-on") {
+        return made_on::walk(&mut Offscreen::new()?, &out, &settings, scale);
     }
     if only.as_deref() == Some("first-picture") {
         return first_picture::walk(&mut Offscreen::new()?, &out, &settings, scale);
@@ -3517,6 +3521,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1222: the apps that start with VRChat, on a Mac.
     mac_b1222::append(&mut scenarios);
     projects_elsewhere::append(&mut scenarios);
+    made_on::append(&mut scenarios);
 
     // Translation on a Mac's desktop: off, macOS not letting the app see the game, the models on their way, a download that failed, and translating. Sample figures.
     #[cfg(target_os = "macos")]

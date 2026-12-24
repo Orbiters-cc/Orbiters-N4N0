@@ -426,6 +426,8 @@ fn status(
                 (if job.paused { "paused" } else { "reconstructing" }, Some(if job.iterations > 0 { job.iteration as f32 / job.iterations as f32 } else { 0.0 }))
             } else if snapshot.reconstruct_queue.iter().any(|d| same_path(d, dir)) {
                 ("waiting", None)
+            } else if let Some(away) = snapshot.away(dir) {
+                ("reconstructing", Some(away.fraction))
             } else if s.reconstruction.is_some() {
                 ("ready", None)
             } else {
@@ -498,7 +500,7 @@ impl super::Controller {
     pub(super) fn world_import_saved(self: &Shared, session: Option<PathBuf>) {
         let Some(import) = self.world_captures.locked().importing.take() else { return };
         let answered = match session {
-            Some(dir) => match self.queue_reconstruction(dir.clone()) {
+            Some(dir) => match self.make_fastest(dir.clone(), false).map(|goes| goes == super::make_where::Goes::Waits) {
                 Ok(false) => answer(&import.request, "import", true, tr("Imported: it is being reconstructed."), Some(dir)),
                 Ok(true) => answer(&import.request, "import", true, tr!("Imported: its reconstruction starts {when}.", when = tr(self.reconstruction_waits_for())), Some(dir)),
                 Err(e) => answer(&import.request, "import", false, tr!("Imported, not reconstructed: {error}", error = e), Some(dir)),

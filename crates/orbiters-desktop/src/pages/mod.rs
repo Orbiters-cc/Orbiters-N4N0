@@ -57,6 +57,7 @@ pub mod settings;
 mod settings_n4n0;
 pub mod settings_sounds;
 mod settings_devices;
+mod settings_device_captures;
 mod settings_device_pictures;
 mod settings_device_projects;
 pub mod settings_registry;

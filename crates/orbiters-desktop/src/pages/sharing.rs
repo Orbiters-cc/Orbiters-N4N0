@@ -183,6 +183,8 @@ pub struct Dialog {
     again_button: Rect,
     /// What can be asked about this result's wearer and what was done about them, read once per result (its creation time).
     wearer: Option<(Option<String>, Option<orbiters_core::picture::WearerRow>, Option<&'static str>)>,
+    /// The other computer its 3D view was made on, read with it.
+    made_on: Option<String>,
     /// Edit on a 3D capture: its 3D view to open in Edit in 3D (it takes the window's GPU, known when it is drawn).
     edit_3d: bool,
     /// The library as last seen, and its session read again when that changes: a reconstruction that finished while the
@@ -279,6 +281,7 @@ impl Dialog {
             again: None,
             again_button: Rect::NOTHING,
             wearer: None,
+            made_on: None,
             edit_3d: false,
             library: None,
             session_job: Job::default(),
@@ -823,7 +826,7 @@ impl Dialog {
     /// that has a GPU to draw them.
     fn viewable(&self, cx: &Cx) -> Option<std::path::PathBuf> {
         let Some(controller::Local::Session(dir)) = self.entry.local.as_ref().filter(|_| !self.fixture_active && cx.gpu.is_some()) else { return None };
-        let first = || cx.snap.reconstruction.as_ref().is_some_and(|j| &j.session_dir == dir && j.first);
+        let first = || cx.snap.run_of(dir).is_some_and(|j| j.first);
         (self.entry.ready || first()).then(|| dir.clone())
     }
 
@@ -858,7 +861,7 @@ impl Dialog {
             }
         }
         if let Some(v) = self.viewer.as_mut() {
-            v.follow_run(cx.snap.reconstruction.as_ref());
+            v.follow_run(cx.snap);
         }
     }
 
@@ -1305,7 +1308,7 @@ impl Dialog {
         // reconstruction: how far it got.
         let offer = again::offer_of(&self.entry, cx.snap);
         let rebuilt = match offer {
-            Some(Offer::Running { fraction, .. } | Offer::Paused { fraction, .. }) => Some(fraction),
+            Some(Offer::Running { fraction, .. } | Offer::Paused { fraction, .. } | Offer::Away { fraction }) => Some(fraction),
             _ => None,
         };
         let running = anim::toggle(ui.ctx(), Id::unique(("capture-window-busy", &self.entry.key)), busy || rebuilt.is_some(), Spring::SOFT).clamp(0.0, 1.0);
@@ -1403,12 +1406,13 @@ impl Dialog {
         }
         // Beside what shows its 3D view, what makes it again: while it has one, and while a run goes on (a capture without
         // one has Reconstruct to share among its actions).
-        if let Some(o) = offer.filter(|o| self.entry.ready || matches!(o, Offer::Running { .. } | Offer::Paused { .. } | Offer::Waiting { .. })) {
+        if let Some(o) = offer.filter(|o| self.entry.ready || matches!(o, Offer::Running { .. } | Offer::Paused { .. } | Offer::Away { .. } | Offer::Waiting { .. })) {
             let (glyph, hint, pressed_does) = match o {
                 Offer::Start { .. } => (icons::MAGIC_WAND, tr("Trains a new 3D view from its frames: it replaces this one once it is done"), Some(Act::Reconstruct)),
                 Offer::Blocked { reason, .. } => (icons::MAGIC_WAND, tr(reason), None),
                 Offer::Running { .. } => (icons::X, tr("Stops it: the 3D view stays as it is"), Some(Act::StopReconstruct)),
                 Offer::Paused { .. } => (icons::X, tr("Stops it, and what it has done so far goes: the 3D view stays as it is"), Some(Act::StopReconstruct)),
+                Offer::Away { .. } => (icons::X, tr("Stops it on the other computer too"), Some(Act::Unqueue)),
                 Offer::Waiting { hint } => (icons::X, tr(hint), Some(Act::Unqueue)),
             };
             let b = Button::new(o.label()).icon(glyph).variant(Variant::Glass).size(Size::Sm).enabled(pressed_does.is_some()).hint(hint).id_salt("capture-window-again");
@@ -1501,7 +1505,7 @@ impl Dialog {
             } else if !self.entry.ready && matches!(self.entry.local, Some(controller::Local::Session(_))) {
                 let (label, can, hint) = match offer {
                     Some(Offer::Blocked { reason, .. }) => (tr("Reconstruct to share"), false, Some(tr(reason))),
-                    Some(Offer::Running { .. } | Offer::Waiting { .. }) => (tr("Reconstructing…"), false, None),
+                    Some(Offer::Running { .. } | Offer::Waiting { .. } | Offer::Away { .. }) => (tr("Reconstructing…"), false, None),
                     Some(Offer::Paused { .. }) => (tr("Reconstruction paused"), false, None),
                     _ => (tr("Reconstruct to share"), true, None),
                 };
@@ -1611,10 +1615,16 @@ impl Dialog {
         // A result the wearer was taken out of says so, and any result of this computer can be made again with or without them.
         if let (true, true, Some(controller::Local::Session(dir))) = (mine, self.entry.ready, &self.entry.local) {
             if self.wearer.as_ref().is_none_or(|(of, _, _)| *of != self.entry.result) {
-                let line = orbiters_core::reconstruction::read_report(dir).as_ref().and_then(orbiters_core::picture::wearer_line);
+                let report = orbiters_core::reconstruction::read_report(dir);
+                let line = report.as_ref().and_then(orbiters_core::picture::wearer_line);
+                self.made_on = report.and_then(|r| r.computer);
                 self.wearer = Some((self.entry.result.clone(), orbiters_core::picture::wearer_row(dir), line));
             }
             let (_, row, line) = self.wearer.clone().expect("just read");
+            if let Some(computer) = &self.made_on {
+                ui.add_space(12.0);
+                paragraph(ui, &tr!("3D view made on {computer}.", computer = computer), 12.0, theme::fg_3(), w);
+            }
             if let Some(line) = line {
                 ui.add_space(14.0);
                 feedback::banner(ui, Id::unique(("capture-wearer", &self.entry.key)), Tone::Info, line, false);
@@ -1702,6 +1712,12 @@ impl Dialog {
                 ui.add_space(6.0);
                 paragraph(ui, tr("You can close this window: it carries on. Its 3D view stays as it is until the new one is ready."), 11.5, theme::fg_4(), w);
             }
+            Some(Offer::Away { fraction }) => {
+                if let Some(away) = self.entry.local.as_ref().and_then(|l| cx.snap.away(l.path())) {
+                    ui.add_space(14.0);
+                    working_part(ui, &away.short(), Some(fraction));
+                }
+            }
             Some(Offer::Paused { fraction, why }) => {
                 ui.add_space(14.0);
                 paused_part(ui, &tr!("Paused · {percent}% kept", percent = format!("{:.0}", fraction * 100.0)), fraction);
@@ -1717,6 +1733,13 @@ impl Dialog {
                 paragraph(ui, &tr!("{reason}.", reason = tr(reason)), 12.0, theme::fg_3(), w);
             }
             _ => {}
+        }
+        // Where its first 3D view is made, on one line, with the other ways.
+        if let (false, Some(offer), Some(controller::Local::Session(dir))) = (self.entry.ready, offer, self.entry.local.clone()) {
+            ui.scope(|ui| {
+                ui.add_space(12.0);
+                again::where_row(ui, cx, &dir, offer);
+            });
         }
         let panel = self.panel();
         let key = (panel as u8, self.panel_key.1);

@@ -91,7 +91,8 @@ impl Controller {
     pub fn reconstruct(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {
         // Splat edits name splats of the result they were made on, so a finished run replaces them with it; every press
         // that can lose them asks first (pages::reconstruct_again).
-        if self.queue_reconstruction(dir)? {
+        // Where that is clearly faster, on another of the person's computers (batch 1236): its card says so.
+        if self.make_fastest(dir, true)? == make_where::Goes::Waits {
             self.notify(NoticeKind::Info, tr!("Waiting its turn: the reconstruction starts {when}.", when = tr(self.reconstruction_waits_for())));
         }
         Ok(())
@@ -194,7 +195,7 @@ impl Controller {
         };
         if let Some(says) = says {
             if self.pause_reconstruction() {
-                self.notify(NoticeKind::Info, says);
+                self.say_of(&dir, NoticeKind::Info, says);
             }
         }
     }
@@ -209,8 +210,9 @@ impl Controller {
     /// none of this: the worker is asked, and frees the GPU in about a third of a second on its own.
     pub(crate) fn capture_takes_the_gpu(&self) {
         crate::upload_prep::pause();
+        let dir = self.running_reconstruction();
         if self.pause_reconstruction() {
-            self.notify(NoticeKind::Info, tr("Reconstruction paused: a capture started. It continues from where it was when the capture ends."));
+            self.say_of(&dir.unwrap_or_default(), NoticeKind::Info, tr("Reconstruction paused: a capture started. It continues from where it was when the capture ends."));
         }
     }
 
@@ -414,6 +416,21 @@ impl Controller {
         self.reconstruction.locked().as_ref().map(|r| r.dir.clone())
     }
 
+    /// Says how the run of `dir` goes, unless it is one made here for another computer: that one says it, and nothing pops up in a game here.
+    fn say_of(&self, dir: &Path, kind: NoticeKind, text: impl Into<String>) {
+        if !self.borrowed(dir) {
+            self.notify(kind, text);
+        }
+    }
+
+    /// Whether `dir` is a session whose frames are there to make a 3D view from.
+    pub(super) fn can_reconstruct(&self, dir: &Path) -> anyhow::Result<()> {
+        if !inside(&self.settings().sessions_dir, dir) || !dir.join("manifest.json").is_file() {
+            anyhow::bail!("{}", tr("Only sessions inside the sessions folder can be reconstructed."));
+        }
+        self.ensure_frames_kept(dir, &cleanup::admission())
+    }
+
     /// Reconstructs `dir` after the sessions already waiting (now when nothing runs and nothing records). Whether it
     /// has to wait.
     pub fn queue_reconstruction(self: &Shared, dir: PathBuf) -> anyhow::Result<bool> {
@@ -435,8 +452,16 @@ impl Controller {
         Ok(self.running_reconstruction().as_ref() != Some(&dir))
     }
 
-    /// Takes a session off the waiting list; what a pause kept of it goes too: it was asked not to go on.
+    /// Takes a session off the waiting list, or off the other computer that makes it; what a pause kept of it goes too: it was asked not to go on.
     pub fn unqueue_reconstruction(self: &Shared, dir: &Path) {
+        if self.stop_lent(dir) {
+            return;
+        }
+        self.call_back(dir);
+        self.leave_the_line(dir);
+    }
+
+    pub(super) fn leave_the_line(self: &Shared, dir: &Path) {
         self.change_queue(|q| q.retain(|d| d != dir));
         self.choose_when(dir, None);
         self.forget_paused(dir);
@@ -491,7 +516,7 @@ impl Controller {
                 Ok(()) => return,
                 Err(e) => {
                     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.notify(NoticeKind::Error, tr!("{name} was not reconstructed: {error}", name = name, error = e));
+                    self.say_of(&dir, NoticeKind::Error, tr!("{name} was not reconstructed: {error}", name = name, error = e));
                     self.choose_when(&dir, None);
                     self.forget_paused(&dir);
                 }
@@ -546,7 +571,7 @@ impl Controller {
                     }
                 });
                 if over {
-                    self.notify(NoticeKind::Info, tr("The paused reconstruction could not continue from where it was (N4N0 was updated, or its file was damaged): it starts over."));
+                    self.say_of(&self.running_reconstruction().unwrap_or_default(), NoticeKind::Info, tr("The paused reconstruction could not continue from where it was (N4N0 was updated, or its file was damaged): it starts over."));
                 }
             }
             ReconstructEvent::Resumed { iteration, iterations, gaussians, psnr, seconds } => {
@@ -597,7 +622,7 @@ impl Controller {
                     } else {
                         tr!("The reconstruction's progress could not be kept ({message}). It starts over when it can.", message = message)
                     };
-                    self.notify(NoticeKind::Warning, text);
+                    self.say_of(&self.running_reconstruction().unwrap_or_default(), NoticeKind::Warning, text);
                 }
             }
             // Its first picture is there: the capture opens in 3D while it sharpens (batch 1231).
@@ -643,7 +668,7 @@ impl Controller {
                 self.mark_reconstruction_over();
                 // A closed list of reasons: the worker's message itself may name folders, worlds and captures.
                 orbiters_core::diagnostics::event("reconstruction failed", &[orbiters_core::diagnostics::Fact::word("reason", orbiters_core::diagnostics::reconstruction_reason(&message))]); // i18n: not shown (a diagnostics event, masked)
-                self.notify(NoticeKind::Error, tr!("Reconstruction failed: {message}", message = message));
+                self.say_of(&self.running_reconstruction().unwrap_or_default(), NoticeKind::Error, tr!("Reconstruction failed: {message}", message = message));
             }
         }
     }
@@ -727,7 +752,7 @@ impl Controller {
         if let Some(r) = ended {
             if !r.told {
                 orbiters_core::diagnostics::event("reconstruction: the worker stopped unexpectedly", &[]); // i18n: not shown (a diagnostics event)
-                self.notify(NoticeKind::Error, tr("The reconstruction worker stopped unexpectedly."));
+                self.say_of(&r.dir, NoticeKind::Error, tr("The reconstruction worker stopped unexpectedly."));
             }
             // Stopped, or crashed (what it would go on from may be why): the next run starts over.
             if r.stopped || !r.told {
@@ -776,6 +801,11 @@ impl Controller {
         anyhow::ensure!(!self.cleaning(dir) && !cleanup::reserved_in(&cleanup::admission(), dir), "{}", tr("This session is being cleaned up: try again once that is done."));
         // Waiting or paused, it no longer goes on.
         self.unqueue_reconstruction(dir);
+        // On its way to another computer, its files are being read: that ends first.
+        let since = Instant::now();
+        while self.view().away(dir).is_some() && since.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         move_to_bin(dir)?;
         refresh_storage(self);
         self.bump_library();

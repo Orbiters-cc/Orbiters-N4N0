@@ -1,0 +1,237 @@
+//! Where the 3D view of a capture is made, and moving one between this computer's line and another of the person's computers
+//! ([`crate::made_on`] says where; docs/devices-sync.md has the link's side). A capture is in one place at a time: what is under way in the one is
+//! over before the other starts, and the latest press wins.
+
+use super::*;
+use crate::made_on::Where;
+use orbiters_device_reconstruct::{Command as Remote, Target};
+
+/// How long a worker or another computer may take to let go of a capture, and how long the link may take to show it took one.
+const LETS_GO: Duration = Duration::from_secs(20);
+const TAKES_IT: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(5) };
+const LOOKS: Duration = Duration::from_millis(50);
+
+/// Where a 3D view goes, once asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Goes {
+    /// It is being made here now.
+    Now,
+    /// It waits its turn here.
+    Waits,
+    /// To another computer: its name, unless the link still compares.
+    Away(Option<String>),
+}
+
+/// What a capture just saved says when its 3D view is made on another computer.
+pub(super) fn taken(computer: Option<&str>) -> String {
+    match computer {
+        Some(computer) => tr!("Capture saved: its 3D view is made on {computer}.", computer = computer),
+        None => tr("Capture saved: its 3D view is made on your fastest computer.").into(),
+    }
+}
+
+impl Controller {
+    /// Makes the 3D view of `dir` on the fastest computer when that is clearly faster, else here. `asked`: the person pressed for it.
+    pub(super) fn make_fastest(self: &Shared, dir: PathBuf, asked: bool) -> anyhow::Result<Goes> {
+        let snap = self.view();
+        // What it has already or is under way stays this computer's: a view made again replaces one, which only this computer does.
+        let to = if snap.making(&dir) || orbiters_core::reconstruction::read_report(&dir).is_some() { Where::Here } else { snap.where_made(&dir, asked) };
+        if let Some(away) = snap.away(&dir) {
+            return Ok(Goes::Away(Some(away.computer).filter(|_| !away.device.is_empty())));
+        }
+        let target = match to {
+            Where::Here => return self.queue_reconstruction(dir).map(|waits| if waits { Goes::Waits } else { Goes::Now }),
+            Where::Fastest => Target::Automatic,
+            Where::On(id) => Target::Device(id),
+        };
+        let name = match &target {
+            Target::Device(id) => Some(snap.computer_name(id)),
+            _ => None,
+        };
+        self.can_reconstruct(&dir)?;
+        self.move_reconstruction(dir, target);
+        Ok(Goes::Away(name))
+    }
+
+    /// The person's own choice: on the computer `device`, or here (none).
+    pub fn reconstruct_on(self: &Shared, dir: PathBuf, device: Option<String>) -> anyhow::Result<()> {
+        self.can_reconstruct(&dir)?;
+        self.move_reconstruction(dir, device.map_or(Target::Here, Target::Device));
+        Ok(())
+    }
+
+    fn remote(self: &Shared, command: Remote) {
+        self.devices_command(crate::devices::Command { generation: self.view().devices.generation, action: crate::devices::Action::Reconstruct(command) });
+    }
+
+    /// Another computer's work on `dir` is over, if any was under way: whoever asks for it here next has it to themselves.
+    pub(super) fn call_back(self: &Shared, dir: &Path) {
+        self.moves.locked().remove(dir);
+        if self.view().away(dir).is_some() {
+            self.remote(Remote::Stop(dir.to_path_buf()));
+        }
+    }
+
+    /// The latest move asked for `dir`: an earlier one still waiting its turn gives way to it.
+    fn move_reconstruction(self: &Shared, dir: PathBuf, target: Target) {
+        static MOVES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mine = MOVES.fetch_add(1, Ordering::Relaxed);
+        self.moves.locked().insert(dir.clone(), mine);
+        let ctl = self.clone();
+        orbiters_core::threads::start("make-3d-where", move || {
+            let latest = || !ctl.quitting.load(Ordering::Relaxed) && ctl.moves.locked().get(&dir) == Some(&mine);
+            let moved = ctl.moved(&dir, target, &latest);
+            if latest() {
+                ctl.moves.locked().remove(&dir);
+                if let Err(e) = moved {
+                    ctl.notify(NoticeKind::Warning, tr!("Its 3D view cannot be made: {error}", error = e));
+                }
+            }
+        });
+    }
+
+    fn moved(self: &Shared, dir: &Path, target: Target, latest: &dyn Fn() -> bool) -> anyhow::Result<()> {
+        let until = |limit: Duration, done: &dyn Fn() -> bool| {
+            let since = Instant::now();
+            while latest() && since.elapsed() < limit {
+                if done() {
+                    return true;
+                }
+                std::thread::sleep(LOOKS);
+            }
+            latest() && done()
+        };
+        // Off the other computer first.
+        if self.view().away(dir).is_some() {
+            self.remote(Remote::Stop(dir.to_path_buf()));
+            anyhow::ensure!(until(LETS_GO, &|| self.view().away(dir).is_none()) || !latest(), "{}", tr("The other computer did not let go of it: try again."));
+        }
+        if !latest() {
+            return Ok(());
+        }
+        self.remote(Remote::Dismiss(dir.to_path_buf()));
+        if target == Target::Here {
+            return self.queue_reconstruction(dir.to_path_buf()).map(|_| ());
+        }
+        // Then off this one: its worker gone, and nothing of its first picture left for the link to take for its own.
+        self.let_go(dir);
+        let free = || {
+            let s = self.view();
+            self.running_reconstruction().as_deref() != Some(dir) && !s.making(dir) && !orbiters_core::reconstruction::first_dir(dir).is_dir()
+        };
+        if until(LETS_GO, &free) {
+            self.remote(Remote::Make { dir: dir.to_path_buf(), target, wait: false });
+            // Taken: it has a row, or is through already.
+            if until(TAKES_IT, &|| self.view().making(dir) || orbiters_core::reconstruction::read_report(dir).is_some() || self.has_row(dir)) {
+                return Ok(());
+            }
+        }
+        // The connection to it went, or it would not take it: as if it had been asked for here.
+        if latest() {
+            self.queue_reconstruction(dir.to_path_buf())?;
+        }
+        Ok(())
+    }
+
+    fn has_row(&self, dir: &Path) -> bool {
+        self.view().devices.reconstruction.as_ref().is_some_and(|r| r.jobs.iter().any(|j| !j.incoming && j.dir == dir))
+    }
+
+    /// This computer's run or place in line for `dir` ends; its worker goes by itself.
+    fn let_go(self: &Shared, dir: &Path) {
+        if self.reconstruction.locked().as_ref().is_some_and(|r| r.dir == dir) {
+            self.stop_reconstruction();
+        }
+        self.leave_the_line(dir);
+    }
+
+    /// Stops the 3D view made here for another computer, wherever it stands: that one goes on by itself.
+    pub(super) fn stop_lent(self: &Shared, dir: &Path) -> bool {
+        if self.view().lent(dir).is_none() && !self.borrowed(dir) {
+            return false;
+        }
+        if self.reconstruction.locked().as_ref().is_some_and(|r| r.dir == dir) {
+            self.stop_reconstruction();
+        } else if self.view().reconstruct_queue.iter().any(|d| d == dir) {
+            // Off the line, the link sees that nothing makes it, and says so to the one that asked.
+            self.change_queue(|q| q.retain(|d| d != dir));
+        } else {
+            self.remote(Remote::Stop(dir.to_path_buf()));
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::made_on::made_up::{measured, with_helpers, STUDIO};
+
+    fn capture() -> (tempfile::TempDir, Shared, PathBuf) {
+        let data = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.sessions_dir = data.path().to_path_buf();
+        let ctl = Controller::new(settings);
+        let dir = data.path().join("Palm Point");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+        // A capture under way: whatever joins the line stays in it.
+        ctl.update(|s| s.capture.state = CaptureState::Recording);
+        (data, ctl, dir)
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let since = Instant::now();
+        while !done() {
+            assert!(since.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Without device sync, a press and a capture's own start both do what they did: this computer's line.
+    #[test]
+    fn without_another_computer_it_is_made_here() {
+        let (_data, ctl, dir) = capture();
+        assert_eq!(ctl.make_fastest(dir.clone(), true).unwrap(), Goes::Waits);
+        assert_eq!(*ctl.view().reconstruct_queue, vec![dir]);
+        assert!(ctl.moves.locked().is_empty());
+    }
+
+    /// The link gone right after the press (no actor to take it): it is made here, never lost.
+    #[test]
+    fn a_computer_that_never_takes_it_leaves_it_to_this_one() {
+        let (_data, ctl, dir) = capture();
+        ctl.update(|s| {
+            with_helpers(s);
+            measured(s, &dir, 300, 40);
+        });
+        assert_eq!(ctl.make_fastest(dir.clone(), true).unwrap(), Goes::Away(Some("Studio PC".into())));
+        until("in line here", || ctl.view().reconstruct_queue.contains(&dir));
+        until("the move is over", || ctl.moves.locked().is_empty());
+    }
+
+    /// Stopped while on its way there: it does not come back by itself.
+    #[test]
+    fn stop_ends_a_move_too() {
+        let (_data, ctl, dir) = capture();
+        ctl.update(with_helpers);
+        ctl.reconstruct_on(dir.clone(), Some(STUDIO.into())).unwrap();
+        ctl.unqueue_reconstruction(&dir);
+        std::thread::sleep(TAKES_IT * 3);
+        assert!(ctl.view().reconstruct_queue.is_empty(), "stopped is stopped");
+    }
+
+    /// A view made again replaces the one it has, which only this computer does.
+    #[test]
+    fn a_view_made_again_is_made_here() {
+        let (_data, ctl, dir) = capture();
+        ctl.update(|s| {
+            with_helpers(s);
+            measured(s, &dir, 300, 40);
+        });
+        let made = orbiters_core::reconstruction::dir(&dir);
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join(orbiters_core::reconstruction::REPORT_FILE), "{}").unwrap();
+        assert_eq!(ctl.make_fastest(dir, true).unwrap(), Goes::Waits);
+    }
+}

@@ -132,6 +132,11 @@ pub struct Report {
     /// Graphics memory when the run sized itself (RECONSTRUCT-17); `None` where it was not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemorySeen>,
+    /// Made on another of the person's computers: its name then, and its id. `None`: here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_on: Option<String>,
 }
 
 /// Graphics memory as a run saw it when it sized itself, MB: what the driver let this process still take (the figure

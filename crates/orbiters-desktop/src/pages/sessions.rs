@@ -499,7 +499,7 @@ fn show_library(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
     }
     if let Some(v) = state.viewer.as_mut() {
-        v.follow_run(cx.snap.reconstruction.as_ref());
+        v.follow_run(cx.snap);
         let integrated = super::splats::on_integrated(cx);
         let window = ctx.content_rect();
         let rect = Rect::from_min_max(pos2(window.left(), window.top() + crate::pages::TITLE_H), window.max);
@@ -724,7 +724,9 @@ pub(crate) fn pause_short(snap: &crate::state::Snapshot) -> &'static str {
 
 /// What a card's badge says of a run on show.
 pub(crate) fn job_badge(j: &ReconstructionJob, snap: &crate::state::Snapshot) -> (String, Color32) {
-    if j.paused {
+    if let Some(away) = snap.away(&j.session_dir) {
+        (away.short(), if j.paused { theme::fg_2() } else { theme::accent() })
+    } else if j.paused {
         (tr!("Paused {percent}% · {reason}", percent = format!("{:.0}", overall_progress(j) * 100.0), reason = pause_short(snap)), theme::fg_2())
     } else if j.first {
         // Its first picture opens already: what is left makes it sharper (batch 1231).
@@ -745,7 +747,7 @@ pub(crate) fn job_bar(j: &ReconstructionJob) -> Color32 {
 
 /// The reconstruction: its preview (a render of a keyframe it never trained on) with its scores, or the run's
 /// progress over the previous result.
-fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<&Report>, job: Option<&ReconstructionJob>, why: &str) {
+fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<&Report>, job: Option<&ReconstructionJob>, away: Option<&crate::made_on::Away>, why: &str) {
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     widgets::frame(&p, rect, theme::TILE_RADIUS, theme::surface_soft());
     if let Some(t) = tex {
@@ -756,7 +758,10 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
     }
     if let Some(j) = job {
         let c = rect.center();
-        let title = if j.paused {
+        let elsewhere = away.map(|a| a.short());
+        let title = if let Some(words) = &elsewhere {
+            words
+        } else if j.paused {
             tr("Paused")
         } else if j.resuming {
             tr("Continuing from where it paused")
@@ -770,7 +775,9 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
         if f > 0.001 {
             p.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * f).max(6.0), 6.0)), theme::radius(3.0), job_bar(j));
         }
-        let detail = if j.paused {
+        let detail = if let Some(away) = away {
+            away.sentence()
+        } else if j.paused {
             let percent = format!("{:.0}", overall_progress(j) * 100.0);
             if j.gaussians > 0 {
                 tr!("{percent}% · {count} splats, kept", percent = percent, count = format::integer(j.gaussians as f64))
@@ -793,7 +800,7 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
             format!("{:.0}%", overall_progress(j) * 100.0)
         };
         widgets::text(&p, pos2(c.x, c.y + 24.0), Align2::CENTER_CENTER, &Txt::new(detail, 12.0).color(theme::fg_3()));
-        if j.paused {
+        if j.paused && away.is_none() {
             widgets::text(&p, pos2(c.x, c.y + 44.0), Align2::CENTER_CENTER, &Txt::new(why, 12.0).color(theme::fg_2()));
         }
         return;
@@ -867,7 +874,8 @@ fn session_card(ui: &mut Ui, cx: &Cx, i: usize, s: &SessionSummary, rect: Rect, 
     );
     let w =
         badge(&p, ui, pos2(thumb.left() + 12.0, thumb.top() + 12.0), &format::duration(s.manifest.stats.duration_s), theme::black(0.55), theme::fg_2(), false);
-    let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == s.dir);
+    let job = cx.snap.run_of(&s.dir);
+    let job = job.as_ref();
     let cleaning = cx.snap.cleanup.as_ref().is_some_and(|j| j.of(&s.dir).is_some());
     let splats = match job {
         Some(j) => Some(job_badge(j, cx.snap)),
@@ -1203,7 +1211,8 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             mini_stat(&cp, r, glyph, label, value, sub.as_deref());
         }
         let map = Rect::from_min_max(pos2(main.left(), main.top() + 78.0 + 16.0), main.max);
-        let job = cx.snap.reconstruction.as_ref().filter(|j| j.session_dir == session.dir);
+        let job = cx.snap.run_of(&session.dir);
+        let job = job.as_ref();
         // A run of this session starting brings its progress up.
         if job.is_some() && !d.reconstructing {
             d.view = View::Splats;
@@ -1234,7 +1243,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             }
             View::Splats => {
                 let tex = preview(ctx, d, &session);
-                splats_view(&cu, map, tex.as_ref(), session.reconstruction.as_ref(), job, pause_why(cx.snap));
+                splats_view(&cu, map, tex.as_ref(), session.reconstruction.as_ref(), job, cx.snap.away(&session.dir).as_ref(), pause_why(cx.snap));
                 // Its first picture opens too while it sharpens (batch 1231).
                 let first = session.reconstruction.is_none() && job.is_some_and(|j| j.first);
                 if ((session.reconstruction.is_some() && job.is_none()) || first) && cx.gpu.is_some() {
@@ -1259,7 +1268,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         }
 
         let c = &session.manifest.capture;
-        let rows = [
+        let mut rows = vec![
             (tr("Captured"), super::local_time(&session.manifest.created_utc)),
             (tr("Source"), if c.source_name.is_empty() { c.source.clone() } else { c.source_name.clone() }),
             (tr("Resolution"), if c.width > 0 { format!("{}×{}", c.width, c.height) } else { "–".into() }),
@@ -1274,12 +1283,14 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             (tr("Size"), format::bytes(session.size_bytes as f64)),
             (tr("Format"), tr!("session v{version} · contracts {contracts}", version = session.manifest.version, contracts = session.manifest.contracts_version)),
         ];
+        // Made on another of the person's computers: which.
+        rows.extend(session.reconstruction.as_ref().and_then(|r| r.computer.clone()).map(|computer| (tr("3D view made on"), computer)));
         let info = Rect::from_min_size(side.min, vec2(side.width(), 16.0 * 2.0 + rows.len() as f32 * 22.0));
         widgets::card(&cp, info, 16.0);
         for (i, (k, v)) in rows.iter().enumerate() {
             let y = info.top() + 16.0 + 11.0 + i as f32 * 22.0;
             widgets::text(&cp, pos2(info.left() + 16.0, y), Align2::LEFT_CENTER, &Txt::new(*k, 12.5).color(theme::fg_3()));
-            widgets::text_truncated(&cp, pos2(info.right() - 16.0, y), Align2::RIGHT_CENTER, &Txt::new(v, 12.5), info.width() - 120.0);
+            widgets::text_truncated(&cp, pos2(info.right() - 16.0, y), Align2::RIGHT_CENTER, &Txt::new(v, 12.5), info.width() - 132.0);
         }
         let mut y = info.bottom() + 12.0;
         let full = |y: f32| Rect::from_min_size(pos2(side.left(), y), vec2(side.width(), 40.0));
@@ -1302,6 +1313,11 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
                 Offer::Paused { why, .. } => {
                     if Button::new(offer.label()).icon(icons::X).variant(Variant::Secondary).hint(why).width(side.width()).show_at(&mut cu, full(y)).clicked() {
                         cx.ctl.stop_reconstruction();
+                    }
+                }
+                Offer::Away { .. } => {
+                    if Button::new(offer.label()).icon(icons::X).variant(Variant::Secondary).width(side.width()).show_at(&mut cu, full(y)).clicked() {
+                        cx.ctl.unqueue_reconstruction(session.dir.clone());
                     }
                 }
                 Offer::Waiting { hint } => {
@@ -1331,6 +1347,13 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             }
         }
         y += 52.0;
+        // Where its first 3D view is made, on one line, with the other ways.
+        if session.reconstruction.is_none() && !view_only {
+            let mut wu = cu.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(side.left() + 4.0, y - 4.0), side.max)).id_salt("made-where"));
+            if super::reconstruct_again::where_row(&mut wu, cx, &session.dir, offer) {
+                y = wu.min_rect().bottom() + 12.0;
+            }
+        }
         // With or without the wearer (orbiters_core::picture::wearer_row), once there is a result to redo.
         if matches!(offer, super::reconstruct_again::Offer::Start { .. }) {
             let dir = &session.dir;

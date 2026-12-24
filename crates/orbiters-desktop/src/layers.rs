@@ -27,6 +27,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "space", "window_frames", "window_place",
         // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
         "vr_space",
+        // Batch 1236: where a 3D view is made, read from the state alone, for the service, the window and the menus.
+        "made_on",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)

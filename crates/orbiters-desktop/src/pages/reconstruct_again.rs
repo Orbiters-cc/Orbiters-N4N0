@@ -15,9 +15,12 @@
 
 use super::Cx;
 use crate::controller::shares::{self, Entry, Local};
+use crate::devices;
+use crate::made_on::Where;
 use crate::state::Snapshot;
 use egui::{pos2, Id, Rect, Ui};
 use orbiters_core::bundle::SessionSummary;
+use orbiters_core::reconstruction;
 use orbiters_core::shares::Item;
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::dialog::{self, Dialog, Part};
@@ -74,6 +77,8 @@ pub enum Offer {
     Running { fraction: f32, stage: &'static str },
     /// It paused with this much kept, and goes on by itself: why and when, as a sentence.
     Paused { fraction: f32, why: &'static str },
+    /// Another of the person's computers makes it, and this much of it is done ([`Snapshot::away`] has the words).
+    Away { fraction: f32 },
     /// It waits its turn, and for what.
     Waiting { hint: &'static str },
 }
@@ -84,14 +89,14 @@ impl Offer {
         match self {
             Offer::Start { again: true } | Offer::Blocked { again: true, .. } => tr("Reconstruct again"),
             Offer::Start { again: false } | Offer::Blocked { again: false, .. } => tr("Reconstruct"),
-            Offer::Running { .. } | Offer::Paused { .. } => tr("Stop reconstruction"),
+            Offer::Running { .. } | Offer::Paused { .. } | Offer::Away { .. } => tr("Stop reconstruction"),
             Offer::Waiting { .. } => tr("Waiting · cancel"),
         }
     }
 
     /// The new result is on its way: what is shared or exported now would be the one going away.
     pub fn running(self) -> bool {
-        matches!(self, Offer::Running { .. } | Offer::Paused { .. })
+        matches!(self, Offer::Running { .. } | Offer::Paused { .. } | Offer::Away { .. })
     }
 }
 
@@ -121,6 +126,9 @@ pub fn offer(f: &Facts<'_>, snap: &Snapshot) -> Offer {
             tr("Starts in a moment")
         };
         return Offer::Waiting { hint };
+    }
+    if let Some(away) = snap.away(f.dir) {
+        return Offer::Away { fraction: away.fraction };
     }
     let again = f.reconstructed;
     let blocked = |reason, short| Offer::Blocked { again, reason, short };
@@ -161,10 +169,69 @@ pub fn press(ctx: &egui::Context, cx: &mut Cx<'_>, dir: &Path, title: &str, remo
 
 /// Starts it (in its turn), and says so when it starts now: a capture waiting has the service say what for.
 fn started(ctx: &egui::Context, cx: &mut Cx<'_>, dir: &Path) {
-    if cx.snap.reconstruction.is_none() && !cx.snap.is_capturing() {
+    let elsewhere = cx.snap.where_made(dir, true) != Where::Here && reconstruction::read_report(dir).is_none();
+    // (Made elsewhere, its line says where at once.)
+    if !elsewhere && cx.snap.reconstruction.is_none() && !cx.snap.is_capturing() {
         cx.toasts.push(ctx, orbiters_ui::toast::Kind::Info, tr("Reconstruction started: its card shows how far it got, and its 3D view stays until the new one is ready."));
     }
     cx.ctl.reconstruct(dir.to_path_buf());
+}
+
+/// The other ways at most, on the line.
+const WAYS: usize = 3;
+/// Past this much of a run here, moving it would lose more than it gains.
+const TOO_FAR: f32 = 0.5;
+
+/// Under what makes the first 3D view of `dir`: where it is made and how long that takes, what went wrong elsewhere, and the other ways one
+/// press away. Nothing at all without another computer able to. Whether it drew something.
+pub fn where_row(ui: &mut Ui, cx: &Cx<'_>, dir: &Path, offer: Offer) -> bool {
+    if matches!(offer, Offer::Blocked { .. } | Offer::Start { again: true }) {
+        return false;
+    }
+    // Compared once for each capture opened: the frames are counted, and the way to the other computers is timed.
+    let asked = Id::unique("made-where-asked");
+    if cx.snap.wants_estimate(dir) && ui.ctx().data(|d| d.get_temp::<PathBuf>(asked)).as_deref() != Some(dir) {
+        ui.ctx().data_mut(|d| d.insert_temp(asked, dir.to_path_buf()));
+        cx.ctl.devices(devices::Command { generation: cx.snap.devices.generation, action: devices::Action::Reconstruct(orbiters_device_reconstruct::Command::Estimate(dir.to_path_buf())) });
+    }
+    let said = cx.snap.came_home(dir);
+    let plan = cx.snap.plan(dir);
+    if said.is_none() && plan.is_none() {
+        return false;
+    }
+    let w = ui.available_width();
+    let line = |ui: &mut Ui, words: &str, color| {
+        let galley = ui.painter().layout_job(Txt::new(words, 12.0).color(color).line_height(17.0).job(w));
+        let (r, _) = ui.allocate_exact_size(egui::vec2(w, galley.size().y), egui::Sense::hover());
+        ui.painter().galley(r.min, galley, color);
+    };
+    if let Some(said) = &said {
+        line(ui, said, theme::WARN);
+        ui.add_space(4.0);
+    }
+    let Some(plan) = plan else { return true };
+    // While it is made here, why it came back says so already.
+    if said.is_none() || matches!(offer, Offer::Start { .. }) {
+        line(ui, &plan.line, theme::fg_3());
+    }
+    if matches!(offer, Offer::Running { fraction, .. } | Offer::Paused { fraction, .. } if fraction >= TOO_FAR) {
+        return true;
+    }
+    ui.add_space(6.0);
+    let mut pressed = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+        for (n, way) in plan.ways.iter().take(WAYS).enumerate() {
+            let b = Button::new(way.label.as_str()).icon(icons::DESKTOP).variant(Variant::Secondary).size(widgets::Size::Sm).id_salt(("made-where", n));
+            if widgets::activated(&b.show(ui)) {
+                pressed = Some(way.device.clone());
+            }
+        }
+    });
+    if let Some(device) = pressed {
+        cx.ctl.reconstruct_on(dir.to_path_buf(), device);
+    }
+    true
 }
 
 /// Every question gets springs of its own.
@@ -353,6 +420,25 @@ mod tests {
         assert_eq!(hint(&waiting), "Starts after the reconstructions before it");
         waiting.capture.state = CaptureState::Recording;
         assert_eq!(hint(&waiting), "Starts when the capture ends");
+    }
+
+    /// Made on another computer: how far, the stop, and nothing exported or shared from under it; made here once it came home.
+    #[test]
+    fn a_run_on_another_computer_is_offered_as_one_here() {
+        use crate::made_on::made_up;
+        use orbiters_device_reconstruct::{Reason, State};
+        let mut first = entry();
+        first.ready = false;
+        let mut s = snap();
+        made_up::with_helpers(&mut s);
+        assert_eq!(offer_of(&first, &s), Some(Offer::Start { again: false }));
+        made_up::job(&mut s, Path::new(DIR), false, State::Running, 500);
+        let offered = offer_of(&first, &s).unwrap();
+        assert!(matches!(offered, Offer::Away { .. }) && offered.running());
+        assert_eq!(offered.label(), "Stop reconstruction");
+        made_up::job(&mut s, Path::new(DIR), false, State::Local(Some(Reason::Offline)), 0);
+        *s.reconstruct_queue = vec![PathBuf::from(DIR)];
+        assert!(matches!(offer_of(&first, &s), Some(Offer::Waiting { .. })));
     }
 
     /// A session of the list says what its entry says.

@@ -206,3 +206,6 @@ crates/orbiters-core/src/friend_journal_tests.rs
 crates/orbiters-core/src/other_tools/tests.rs
 # The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs
+# Making 3D views on another of the member's computers (batch 1236): names of graphics cards and errors for the log; the window
+# says its own words (crates/orbiters-desktop/src/made_on.rs).
+crates/orbiters-device-reconstruct

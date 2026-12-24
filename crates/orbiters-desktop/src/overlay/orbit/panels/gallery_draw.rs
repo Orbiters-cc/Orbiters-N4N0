@@ -152,7 +152,9 @@ pub(super) fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
 pub fn tile_acts(facts: &Facts, n: usize) -> Vec<TileAct> {
     let Some(recent) = facts.recent.get(n) else { return Vec::new() };
     if !facts.desktop && recent.kind == RecentKind::NoView && recent.count <= 1 {
-        let mut acts = vec![TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)];
+        // Another of the person's computers first, where one can (batch 1236).
+        let away = facts.make_away.as_ref().map(|(key, _)| TileAct::Make(Make::Away(*key)));
+        let mut acts: Vec<_> = away.into_iter().chain([TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)]).collect();
         acts.extend(making(facts, n).map(|_| TileAct::Make(Make::Stop)));
         return acts;
     }
@@ -192,8 +194,9 @@ pub fn tile_act_rects(rect: Rect, count: usize) -> Vec<Rect> {
 }
 
 /// A tile button's words.
-pub(super) fn tile_act_words(act: TileAct) -> &'static str {
-    match act {
+pub(super) fn tile_act_words(act: TileAct, facts: &Facts) -> std::borrow::Cow<'static, str> {
+    let words = match act {
+        TileAct::Make(Make::Away(_)) => return orbiters_i18n::tr!("On {computer}", computer = facts.make_away.as_ref().map_or("", |(_, name)| name)).into(),
         TileAct::Around => tr("Around me"),
         TileAct::Small => tr("Small view"),
         TileAct::Share => tr(share_sheet::SHARE_TO),
@@ -201,7 +204,8 @@ pub(super) fn tile_act_words(act: TileAct) -> &'static str {
         TileAct::Make(Make::Now) => tr("Make 3D"),
         TileAct::Make(Make::AfterVr) => tr("After VR"),
         TileAct::Make(Make::Stop) => tr("Stop"),
-    }
+    };
+    words.into()
 }
 
 /// A 3D picture's button over its tile: a dark pill on the picture, its icon and words; the way it shows now lit in the accent; the
@@ -210,12 +214,14 @@ pub(super) fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, fac
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, GALLERY_TOP), pos2(1024.0, 576.0)));
     let showing = tile_showing(facts, n);
     let later = facts.recent_later.contains(&n);
+    let away = facts.recent_away.contains(&n);
     let lit = match act {
         TileAct::Around => showing && !facts.view_small,
         TileAct::Small => showing && facts.view_small,
         // Which of the two it is to be, once it is one.
-        TileAct::Make(Make::Now) => making(facts, n).is_some() && !later,
-        TileAct::Make(Make::AfterVr) => making(facts, n).is_some() && later,
+        TileAct::Make(Make::Now) => making(facts, n).is_some() && !later && !away,
+        TileAct::Make(Make::AfterVr) => making(facts, n).is_some() && later && !away,
+        TileAct::Make(Make::Away(_)) => away,
         _ => false,
     };
     let fill = if lit {
@@ -245,7 +251,7 @@ pub(super) fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, fac
     }
     let font = look::font(15.0, weight::BOLD);
     let room = rect.width() - 46.0 - 12.0;
-    let galley = fit_galley(&clip, tile_act_words(act), &font, room, ink);
+    let galley = fit_galley(&clip, &tile_act_words(act, facts), &font, room, ink);
     let wide = galley.size().x;
     let left = rect.center().x - (wide + 26.0) / 2.0;
     widgets::icon(&clip, pos2(left + 9.0, rect.center().y), glyph, 18.0, ink);

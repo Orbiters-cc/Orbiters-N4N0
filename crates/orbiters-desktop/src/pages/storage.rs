@@ -40,8 +40,7 @@ pub struct Overview {
 pub fn busy(s: &SessionSummary, snap: &Snapshot) -> bool {
     let c = &snap.capture;
     (c.state != CaptureState::Idle && c.session_dir.as_ref() == Some(&s.dir))
-        || snap.reconstruction.as_ref().is_some_and(|j| j.session_dir == s.dir)
-        || snap.reconstruct_queue.contains(&s.dir)
+        || snap.making(&s.dir)
         || snap.cleanup.as_ref().is_some_and(|j| j.of(&s.dir).is_some())
 }
 

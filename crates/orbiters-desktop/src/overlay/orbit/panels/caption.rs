@@ -255,7 +255,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 TileAct::Hide => tr("The 3D picture showing goes."),
                 TileAct::Make(make) => return Some((format!("{} · {}", tr(share_sheet::make_words(make)), title), tr(share_sheet::make_why(make)).into())),
             };
-            (format!("{} · {}", tile_act_words(act), title), says.into())
+            (format!("{} · {}", tile_act_words(act, facts), title), says.into())
         }
         Action::SmallView(true) => (tr_ctx("view", "Small").into(), tr("Before you: grip it to take it, its hand's stick zooms.").into()),
         Action::SmallView(false) => (tr("Around you").into(), tr("Stand in it again.").into()),

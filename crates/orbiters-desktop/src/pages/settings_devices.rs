@@ -141,6 +141,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
             State::Member => {
                 member(ui, cx, status, ui_state, &send);
                 super::settings_device_projects::row(ui, cx, status);
+                super::settings_device_captures::rows(ui, cx, status);
                 super::settings_device_pictures::rows(ui, cx, status, &send);
             }
             State::Removed => stopped(ui, status, ui_state, tr("No longer among your devices"), tr(REMOVED), &send),

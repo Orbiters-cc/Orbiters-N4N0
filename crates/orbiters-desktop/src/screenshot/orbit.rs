@@ -2241,6 +2241,10 @@ fn tile_scenes(out: &Path, facts: &Facts) -> anyhow::Result<()> {
     page("orbit-pictures-tile-make", &recording, Some(Action::Tile(0, TileAct::Make(panels::Make::Now))))?;
     page("orbit-pictures-tile-making", &Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }, Some(Action::Tile(0, TileAct::Make(panels::Make::AfterVr))))?;
     page("orbit-pictures-tile-make-later", &Facts { recent_making: vec![(0, None)], recent_later: vec![0], ..recording.clone() }, Some(Action::Tile(0, TileAct::Make(panels::Make::Stop))))?;
+    // Another of the person's computers can make it, and makes it (batch 1236).
+    let elsewhere = Facts { make_away: Some((9, "Studio PC".into())), ..recording.clone() };
+    page("orbit-pictures-tile-elsewhere", &elsewhere, Some(Action::Tile(0, TileAct::Make(panels::Make::Away(9)))))?;
+    page("orbit-pictures-tile-made-elsewhere", &Facts { recent_making: vec![(0, Some(0.42))], recent_away: vec![0], ..elsewhere }, None)?;
     let showing = Facts { view_dir: Some(PathBuf::from("Sky Dream")), view_small: true, view_showing: true, ..facts.clone() };
     page("orbit-pictures-tile-showing", &showing, None)?;
     page("orbit-pictures-tile-showing-pointed", &Facts { gallery_pointed: Some(0), ..showing.clone() }, Some(Action::Tile(0, TileAct::Hide)))?;
@@ -2794,7 +2798,13 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     let offer = |would: Option<f64>, public: Step, people: Step| Offer { id: 7, key: "C:/Sessions/2026-11-19_21-04-10".into(), world_id: "wrld_sample".into(), would_earn: would, until_ms: u64::MAX, public, people, stage: Default::default(), fresh: false, off_until_ms: 0 };
     let share = |offer: Offer, confirming: bool, chooser: Option<ChooserView>| ShareView { offer, confirming, asks_first: true, chooser, make: None };
     // Its 3D under the share buttons (batch 1235).
-    let its_3d = |making: Option<Option<f32>>, later: bool| ShareView { make: Some(panels::MakeView { making, later }), ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None) };
+    let its_3d = |making: Option<Option<f32>>, later: bool| ShareView { make: Some(panels::MakeView { making, later, away: None }), ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None) };
+    // Another computer first (batch 1236).
+    let there = orbiters_i18n::tr!("On {computer} · {percent}", computer = "Studio PC", percent = orbiters_ui::format::percent(0.42, 1.0));
+    let elsewhere = |making, computer: &str, words: Option<String>| ShareView {
+        make: Some(panels::MakeView { making, later: false, away: Some(panels::MakeAway { key: 9, computer: computer.into(), words }) }),
+        ..share(offer(Some(1.0), Step::Idle, Step::Idle), false, None)
+    };
     let done = |earned: Option<f64>, nothing: Option<Nothing>, after: Option<Explorer>, reached: Option<Title>| Step::Done(Done { people: 0, earned, nothing, after, reached });
     let names = ["Nova Fox", "Pixel Moth", "Sora Lantern", "Kite Runner", "Juniper", "Echo Vale", "Mika Drift", "Orbit Cat"];
     let rows = |chosen: &[usize], here: &[usize]| {
@@ -2813,6 +2823,9 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         ("make-not-asked", its_3d(None, false), None),
         ("make-now", its_3d(Some(Some(0.42)), false), Some(Action::ShareMake(7, panels::Make::AfterVr))),
         ("make-after-vr", its_3d(Some(None), true), Some(Action::ShareMake(7, panels::Make::Now))),
+        ("make-elsewhere", elsewhere(None, "Studio PC", None), Some(Action::ShareMake(7, panels::Make::Away(9)))),
+        ("make-elsewhere-long", elsewhere(None, "Living room comput…", None), None),
+        ("make-there", elsewhere(Some(Some(0.42)), "Studio PC", Some(there.clone())), None),
         ("idle-half", share(offer(Some(0.5), Step::Idle, Step::Idle), false, None), Some(Action::SharePublic(7))),
         ("idle-full", share(offer(Some(0.0), Step::Idle, Step::Idle), false, None), None),
         ("confirm", share(offer(Some(1.0), Step::Idle, Step::Idle), true, None), Some(Action::ShareConfirm(7))),
@@ -2891,7 +2904,8 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
         use crate::controller::explorer::OfferStage;
         use crate::overlay::offer_card::{OfferCard, Part};
         let fresh = |public: Step, people: Step, stage: OfferStage| Offer { stage, fresh: true, ..offer(Some(1.0), public, people) };
-        let card = |offer: Offer, asks_first: bool, confirming: bool| OfferCard { offer, asks_first, confirming };
+        let card = |offer: Offer, asks_first: bool, confirming: bool| OfferCard { offer, asks_first, confirming, make: None, away: None };
+        let make = |computer: &str, vr: bool| Some(crate::overlay::offer_card::Making { device: "studio".into(), computer: computer.into(), vr });
         let waiting = Step::Busy { making: true, sent: None };
         let cases = [
             ("saved", card(fresh(Step::Idle, Step::Idle, OfferStage::Saved), true, false), None),
@@ -2900,6 +2914,10 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
             ("waiting", card(fresh(waiting.clone(), Step::Idle, OfferStage::Reconstructing(None)), false, false), Some(Part::Public)),
             ("sending", card(fresh(Step::Busy { making: false, sent: Some(0.6) }, Step::Idle, OfferStage::Ready), false, false), None),
             ("shared", card(fresh(done(Some(1.0), None, None, None), Step::Idle, OfferStage::Ready), false, false), Some(Part::Close)),
+            ("where", OfferCard { make: make("Studio PC", true), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(None)), true, false) }, None),
+            ("where-pointed", OfferCard { make: make("Living room comput…", true), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Saved), true, false) }, Some(Part::There)),
+            ("where-screen", OfferCard { make: make("Studio PC", false), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(Some(0.12))), true, false) }, Some(Part::Shares)),
+            ("there", OfferCard { away: Some(there.clone()), ..card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(Some(0.42))), true, false) }, None),
             ("off-pointed", card(fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(None)), false, false), Some(Part::Off)),
             ("off-said", card(Offer { off_until_ms: u64::MAX, ..fresh(Step::Idle, Step::Idle, OfferStage::Reconstructing(None)) }, false, false), None),
         ];

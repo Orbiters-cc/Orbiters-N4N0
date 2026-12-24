@@ -34,6 +34,13 @@ impl Controller {
 
     /// Makes the 3D of `dir`, now or once the person leaves VR; or moves one under way or in line there. Where it stands is kept.
     pub fn reconstruct_when(self: &Shared, dir: PathBuf, when: MakeWhen) -> anyhow::Result<()> {
+        // Here, then: off the computer that makes it, before this one's line has it.
+        if self.view().away(&dir).is_some() {
+            self.reconstruct_on(dir.clone(), None)?;
+            self.choose_when(&dir, Some(when));
+            return Ok(());
+        }
+        self.moves.locked().remove(&dir);
         self.choose_when(&dir, Some(when));
         if when == MakeWhen::Now {
             // A minute without progress held them all: asked again, it tries again.

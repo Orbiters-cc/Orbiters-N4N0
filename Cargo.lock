@@ -5430,6 +5430,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
+ "webpki-roots 1.0.10",
  "webrtc",
  "winresource",
 ]

@@ -20,7 +20,7 @@ pub fn acquire(project: &Path) -> io::Result<File> {
 fn acquire_file(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT};
-    File::options().write(true).create(true).truncate(false).share_mode(0).custom_flags((FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).0).open(path)
+    crate::disk::open(File::options().write(true).create(true).truncate(false).share_mode(0).custom_flags((FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT).0), path)
 }
 
 /// Whether "Keep up to date" is on for this project on this computer ([`crate::keep`]). Manual updates ignore this.

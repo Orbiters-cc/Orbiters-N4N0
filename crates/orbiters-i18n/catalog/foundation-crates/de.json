@@ -138,7 +138,7 @@
   "The VRChat sound is not recorded: {error}": "VRChats Ton wird nicht aufgenommen: {error}",
   "The call could not start: {error}": "Der Anruf konnte nicht starten: {error}",
   "The call did not connect.": "Der Anruf kam nicht zustande.",
-  "The call relay could not be reached: this network may block calls (UDP).": "Der Anrufserver war nicht erreichbar: Dieses Netzwerk blockiert vielleicht Anrufe (UDP).",
+  "The call relay could not be reached: this network may block calls.": "Der Anrufserver war nicht erreichbar: Dieses Netzwerk blockiert vielleicht Anrufe.",
   "The call's answer could not be used: {error}": "Die Antwort auf den Anruf war nicht nutzbar: {error}",
   "The call's audio could not be sent: {error}": "Der Ton des Anrufs ließ sich nicht senden: {error}",
   "The call's sound could not start: {error}": "Der Ton des Anrufs konnte nicht starten: {error}",

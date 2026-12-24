@@ -66,7 +66,7 @@ fn rgb(hex: u32) -> Color32 {
 }
 
 /// A hue (degrees) at full saturation, a little softened.
-fn hue(degrees: f32) -> Color32 {
+pub fn hue(degrees: f32) -> Color32 {
     let h = degrees.rem_euclid(360.0) / 60.0;
     let x = 1.0 - (h % 2.0 - 1.0).abs();
     let (r, g, b) = match h as u32 {

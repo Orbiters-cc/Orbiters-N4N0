@@ -99,7 +99,7 @@ impl Shaking {
 
     pub fn view(&self) -> View {
         let good = matches!(self.last, Some(Shaken::Good | Shaken::WasRight));
-        let hold = tr("Take a tracker in the same hand as a controller, hold both tightly, and shake them for a second or two.");
+        let hold = tr("Take a tracker in the same hand as a controller, hold both tightly, and shake them for a few seconds.");
         let (title, line): (&str, String) = match (&self.held, self.last) {
             (Some(_), _) if self.loose => (tr("Hold them tighter together"), tr("They are moving apart in your hand.").into()),
             (Some(role), _) => (tr("Keep shaking"), orbiters_i18n::tr!("{tracker}: turn your wrist while you shake.", tracker = tracker_name(role))),

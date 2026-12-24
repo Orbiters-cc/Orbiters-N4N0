@@ -6,11 +6,16 @@
 //! the GPU from the time since it closed ([`render`]). The menu's own overlays stay up only until the first of those pictures is there (some
 //! milliseconds), so nothing blinks between the two; one that is not there in time is not waited for, and the menu disappears.
 //! A menu that opens again takes its place back at once ([`Closing::end`]).
+//!
+//! What rode a hand rides it on: its owner says each turn where each part would be were it still open ([`Closing::follow`]), the picture goes
+//! there, and what flies off it is drawn against that movement ([`moves`]).
 
 #[cfg(windows)]
 use crate::closing_look::render;
-use crate::closing_look::{color_of, layout, length};
+use crate::closing_look::{color_of, layout, length, moves};
 use super::Presenter;
+#[cfg(windows)]
+use crate::space;
 use orbiters_core::settings::{ClosingEffect, Settings};
 use orbiters_openvr::{self as vr, Matrix34};
 use std::time::{Duration, Instant};
@@ -45,8 +50,8 @@ pub struct Part {
     pub at: Matrix34,
     pub width_m: f32,
     pub alpha: f32,
-    /// The controller it rides, and where that was when the part was last placed.
-    pub on: Option<(u32, Matrix34)>,
+    /// The controller it rides.
+    pub on: Option<u32>,
 }
 
 /// What the menu's owner does after a turn of [`Closing::step`].
@@ -62,6 +67,9 @@ pub enum Now {
 struct Playing {
     look: Look,
     planes: Vec<(layout::Plane, render::Picture)>,
+    /// For each plane that rides a hand: its place on the part that leads it, and how it moved since the menu closed.
+    rides: Vec<Option<(Matrix34, moves::Moves)>>,
+    unit_m: f32,
     menu: [f32; 2],
     seed: f32,
     asked: Instant,
@@ -168,6 +176,8 @@ impl Closing {
         false
     }
 
+    pub(super) fn follow(&mut self, _: &vr::Overlay, _: Instant, _: impl Fn(usize) -> Option<Matrix34>) {}
+
     pub(super) fn step(&mut self, _: &vr::Overlay, _: &mut Presenter, _: Instant) -> Now {
         Now::Same
     }
@@ -237,16 +247,27 @@ impl Closing {
         }
         let mut pictures = Vec::with_capacity(parts.len());
         let mut shown = Vec::with_capacity(parts.len());
-        for part in parts {
+        // Which of `parts` each is.
+        let mut given = Vec::with_capacity(parts.len());
+        for (n, part) in parts.iter().enumerate() {
             let Some(texture) = gpu.shown(part.handle).0 else { continue };
             let picture = render::Picture::of(renderer.device(), texture)?;
-            shown.push(layout::Shown { at: part.at, width_m: part.width_m, px: picture.size(), device: part.on.map(|(device, _)| device) });
+            given.push(n);
+            shown.push(layout::Shown { at: part.at, width_m: part.width_m, px: picture.size(), device: part.on });
             pictures.push((picture, part.alpha));
         }
         let (planes, menu) = layout::planes(&shown, unit_m, look.effect);
         if planes.is_empty() {
             return Ok(false);
         }
+        let mut planes = planes;
+        let rides = planes
+            .iter_mut()
+            .map(|plane| {
+                plane.lead = given[plane.lead];
+                plane.device.map(|_| (space::compose(&space::inverse(&parts[plane.lead].at), &Matrix34 { m: plane.at }), moves::Moves::default()))
+            })
+            .collect();
         let planes = planes.into_iter().map(|plane| renderer.flat(&plane, &pictures).map(|picture| (plane, picture))).collect::<Result<Vec<_>, _>>()?;
         while self.handles.len() < planes.len() {
             if !self.more(overlay) {
@@ -256,16 +277,10 @@ impl Closing {
         for ((plane, _), handle) in planes.iter().zip(&self.handles) {
             let _ = overlay.set_width_in_meters(*handle, plane.width_m);
             let _ = overlay.set_alpha(*handle, 1.0);
-            let at = Matrix34 { m: plane.at };
-            // On a hand it goes on riding it, as the menu did.
-            let on = plane.device.and_then(|d| parts.iter().find_map(|p| p.on.filter(|(device, _)| *device == d)));
-            let _ = match on {
-                Some((device, hand)) => overlay.set_transform_device_relative(*handle, device, &super::floating::space::compose(&super::floating::space::inverse(&hand), &at)),
-                None => overlay.set_transform_absolute(*handle, &at),
-            };
+            let _ = overlay.set_transform_absolute(*handle, &Matrix34 { m: plane.at });
         }
         let seed = orbiters_core::clock::now_ns() as u32 % 4096;
-        self.playing = Some(Playing { look, planes, menu, seed: seed as f32, asked: now, since: None, drawn: now, pictures: 0 });
+        self.playing = Some(Playing { look, planes, rides, unit_m, menu, seed: seed as f32, asked: now, since: None, drawn: now, pictures: 0 });
         if !self.draw(presenter, 0.0, now) {
             self.end(overlay, presenter);
             return Ok(false);
@@ -278,8 +293,11 @@ impl Closing {
         let (Some(renderer), Some(gpu), Some(playing)) = (self.renderer.as_ref(), presenter.gpu.as_mut(), self.playing.as_mut()) else { return false };
         playing.drawn = now;
         playing.pictures += 1;
-        let moment = render::Moment { effect: playing.look.effect, color: playing.look.color, at, length: length(playing.look.effect), seed: playing.seed };
-        for ((plane, picture), handle) in playing.planes.iter().zip(&self.handles) {
+        let began = playing.since.map_or(0.0, |since| since.saturating_duration_since(playing.asked).as_secs_f32());
+        for (((plane, picture), ride), handle) in playing.planes.iter().zip(&playing.rides).zip(&self.handles) {
+            let effect = playing.look.effect;
+            let flow = ride.as_ref().map(|(_, moves)| moves.flow(effect, began, playing.unit_m)).unwrap_or_default();
+            let moment = render::Moment { effect, color: playing.look.color, at, length: length(effect), seed: playing.seed, flow };
             let drawn = gpu.render_ahead(*handle, plane.target[0], plane.target[1], |target| renderer.draw(plane, playing.menu, picture, &moment, target));
             if let Err(e) = drawn {
                 super::vr_log::line(&format!("closing effect: {e}")); // i18n: not shown (a log's line)
@@ -287,6 +305,22 @@ impl Closing {
             }
         }
         true
+    }
+
+    /// Where each of the parts it was begun with would be now, were the menu open (none: it stands in the room): its pictures go there, at every
+    /// turn, whether or not there is a new one to show. Before [`Closing::step`].
+    pub(super) fn follow(&mut self, overlay: &vr::Overlay, now: Instant, part: impl Fn(usize) -> Option<Matrix34>) {
+        let Some(playing) = self.playing.as_mut() else { return };
+        let at = now.saturating_duration_since(playing.asked).as_secs_f32();
+        for (((plane, _), ride), handle) in playing.planes.iter().zip(&mut playing.rides).zip(&self.handles) {
+            let (Some((on, moves)), Some(lead)) = (ride.as_mut(), part(plane.lead)) else { continue };
+            if at <= 0.0 {
+                continue;
+            }
+            let pose = space::compose(&lead, on);
+            let _ = overlay.set_transform_absolute(*handle, &pose);
+            moves.add(at, &pose);
+        }
     }
 
     /// A turn of the overlay's loop.

@@ -279,5 +279,6 @@
   "The instance could not be made: {e}": "Die Instanz ließ sich nicht erstellen: {e}",
   "The VRChat on this computer is not known to be yours: its log cannot be read.": "Ob das VRChat auf diesem Computer deins ist, ist unklar: Sein Log ist nicht lesbar.",
   "The 3D view stopped. Show it again.": "Die 3D-Ansicht stoppte. Zeig sie noch einmal.",
+  "tile\u0004Around me": "Um mich",
   "instance\u0004Invite": "Einladung"
 }

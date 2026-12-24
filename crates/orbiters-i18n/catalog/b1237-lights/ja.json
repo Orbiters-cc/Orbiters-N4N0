@@ -1,0 +1,19 @@
+{
+  "Lamp": "ランプ",
+  "Lamp {n}": "ランプ {n}",
+  "Lights the place itself": "場所そのものを照らします",
+  "8 lamps are the most": "ランプは8個までです",
+  "A light in the 3D capture: what is near it brightens, and what stands in its way casts a shadow.": "3Dキャプチャの中の明かりです。近くのものは明るくなり、光をさえぎるものは影を落とします。",
+  "{strength}, reaches {distance}": "{strength}、{distance}まで届く",
+  "Remove this lamp": "このランプを削除",
+  "Drag its ring over the view to move it. Hold Shift and drag up for farther, down for nearer.": "ビュー上のリングをドラッグすると動かせます。Shiftを押しながら上にドラッグすると遠く、下にドラッグすると近くなります。",
+  "Lamps cannot light this capture: {error}": "ランプでこのキャプチャを照らせません: {error}",
+  "Reading the shapes in the capture…": "キャプチャの形を読み取り中…",
+  "The capture's own light": "キャプチャ自体の明るさ",
+  "Reach": "届く距離",
+  "Distance from you": "あなたからの距離",
+  "Casts shadows": "影を落とす",
+  "Lens flare": "レンズフレア",
+  "The flare hides when something stands before the lamp. In the headset and in exported files, it is a wider glow around it.": "ランプの前に何かがあると、フレアは隠れます。ヘッドセットと書き出したファイルでは、ランプの周りの広い光になります。",
+  "The lamps could not be saved: {error}": "ランプを保存できませんでした: {error}"
+}

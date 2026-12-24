@@ -420,6 +420,17 @@ fn longer_before(before: &[u8]) -> bool {
     }
 }
 
+/// Whether what comes right after a version makes it a longer one: a digit, a dot, or a dash with a letter or a digit
+/// (`-dev.3`). A dash with anything else is the next literal, packed there: the Mac's call program reads
+/// `0.3.17-nightly.61--play`.
+fn longer_after(after: &[u8]) -> bool {
+    match after.first() {
+        Some(b'0'..=b'9' | b'.') => true,
+        Some(b'-') => after.get(1).is_some_and(u8::is_ascii_alphanumeric),
+        _ => false,
+    }
+}
+
 /// Whether `bytes` hold `version` as a whole version: not as the start of a longer one (0.3.6-dev.1 in 0.3.6-dev.16,
 /// 0.3.7 in 0.3.7-dev.3) nor as the end of one (0.3.6 in 10.3.6). A letter may touch it: the compiler packs string
 /// literals end to end (the capture worker's reads `0.3.6-dev.16o…`). So may a number that no version's could be the start of: `127.0.0.1:0` packed before 0.3.11-dev.10 in
@@ -433,7 +444,7 @@ fn says_version(bytes: &[u8], version: &str) -> bool {
     bytes.windows(needle.len()).enumerate().any(|(at, w)| {
         w == needle
             && !longer_before(&bytes[..at])
-            && !bytes.get(at + needle.len()).is_some_and(|a| matches!(a, b'0'..=b'9' | b'.' | b'-'))
+            && !longer_after(&bytes[at + needle.len()..])
     })
 }
 
@@ -568,6 +579,7 @@ mod tests {
         assert!(says_version(b"\x000.3.6-dev.16oneshot", "0.3.6-dev.16"), "a packed literal beside it");
         assert!(says_version(b"e0.3.6-dev.16\xc1", "0.3.6-dev.16"));
         assert!(says_version(b"IVRDriverLog_001\x000.3.11-dev.11+d\x02", "0.3.11-dev.11"), "a literal that starts with + packed after it (the driver's, 2026-11-25)");
+        assert!(says_version(b"\x000.3.17-nightly.61--play\x00", "0.3.17-nightly.61"), "a literal that starts with dashes packed after it (the Mac's call program, 2026-12-24)");
         assert!(!says_version(b"\x000.3.6-dev.15\x00", "0.3.6-dev.16"), "the version before");
         assert!(!says_version(b"\x000.3.6-dev.16\x00", "0.3.6-dev.1"), "a prefix of a longer one");
         assert!(!says_version(b"\x000.3.6-dev.1\x00", "0.3.6-dev.10"));

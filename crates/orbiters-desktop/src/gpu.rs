@@ -556,11 +556,16 @@ pub mod testing {
     /// fails, naming `what`, instead of waiting for ever.
     pub fn device(what: &str) -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
         let held = lock();
+        let (device, queue) = fresh(what)?;
+        Some((device, queue, held))
+    }
+
+    /// [`device`]'s, of an instance of its own, beside one the test holds the GPU with.
+    pub fn fresh(what: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: backends(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
         use orbiters_reconstruct::gpu::block_on_within;
         let adapter = block_on_within(&format!("{what}: the GPU adapter"), SET_UP, instance.request_adapter(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
-        let (device, queue) = block_on_within(&format!("{what}: the GPU device"), SET_UP, adapter.request_device(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
-        Some((device, queue, held))
+        block_on_within(&format!("{what}: the GPU device"), SET_UP, adapter.request_device(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()
     }
 }
 

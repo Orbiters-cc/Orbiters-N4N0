@@ -1,0 +1,2 @@
+# Batch 2026-12-24: an avatar whose N4N0 has no floating N4N0 and no panel. Its texts are in orbiters-n4n0's runtime.rs and in
+# pages/n4n0.rs and pages/settings_n4n0.rs, covered by other areas.

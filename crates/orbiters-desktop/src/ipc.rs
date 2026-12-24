@@ -1849,6 +1849,7 @@ pub(crate) mod tests {
         s.world_favorites.read = true;
         s.public_avatars.equip = Some(crate::controller::public_avatars::Equip { id: "avtr_x".into(), name: "Paper Fox".into(), state: crate::controller::public_avatars::EquipState::Busy, serial: 2, previous: None, undo_of: None, account: None });
         s.camera_open_said = Some(false);
+        s.camera_place_unknown = true;
         s.vrchat_wrists = [Some([0.1, 1.2, -0.3, 10.0, 20.0, 30.0]), None];
         s.vrchat_wrists_ns = [7, 0];
         s.vrchat_camera_pose = Some([-8.5, 0.9, 6.9, 60.0, 68.0, 0.0]);
@@ -1881,6 +1882,7 @@ pub(crate) mod tests {
         o.test_afk = true;
         o.bot = Some(false);
         o.bot_keeps_menu = true;
+        o.without_drone = true;
         o.player = true;
         o.player_open = true;
         o.player_manual_open = 2;

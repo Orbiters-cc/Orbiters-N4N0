@@ -14,6 +14,9 @@ pub struct Request {
     wait: bool,
     input: Option<Id>,
     version: String,
+    // A restart is a background resume, even for an originally explicit job.
+    #[serde(skip)]
+    pressed: bool,
 }
 impl Request {
     fn tag(&self) -> String {
@@ -61,6 +64,7 @@ impl Request {
 }
 #[derive(Default)]
 pub struct Outgoing {
+    pub pressed: bool,
     pub stop: AtomicBool,
     pub published: Mutex<Option<(DeviceId, Key, Source)>>,
 }
@@ -164,6 +168,7 @@ impl Service {
         if !(self.host.current)() {
             return;
         }
+        let pressed = matches!(cmd, Command::Make { .. });
         match cmd {
             Command::Dismiss(dir) => {
                 self.show(|v| v.jobs.retain(|j| j.dir != dir || !matches!(j.state, State::Stopped | State::Finished | State::Local(_) | State::Failed(_))))
@@ -181,8 +186,9 @@ impl Service {
                 let s = self.clone();
                 let _ = thread::Builder::new().name("estimate-3d".into()).spawn(move || {
                     orbiters_projects::discovery::low_priority();
-                    let gate = Gate { service: &s, peer: None, stop: &|| !s.active(), helper: false, checked: Default::default() };
-                    let list = if s.host.queue.transfer_held() { List::sizes(&dir) } else { List::input(&dir, &|| gate.stopped()) };
+                    let stop = || !s.active();
+                    let gate = Gate::new(&s, None, &stop, Role::Sender(false));
+                    let list = if gate.held() { List::sizes(&dir) } else { List::input(&dir, &|| gate.stopped()) };
                     match list {
                         Ok(list) => {
                             let offer = s.estimate(&dir, &list);
@@ -195,12 +201,13 @@ impl Service {
                     }
                 });
             }
-            Command::Make { dir, target, wait } => {
+            Command::Make { dir, target, wait } | Command::MakeBackground { dir, target, wait } => {
                 let Ok(identity) = owned::id_of(&dir) else {
                     self.error(Reason::Changed);
                     return;
                 };
-                let r = Request { dir, identity, nonce: *uuid::Uuid::new_v4().as_bytes(), target, wait, input: None, version: self.host.version.clone() };
+                let r =
+                    Request { pressed, dir, identity, nonce: *uuid::Uuid::new_v4().as_bytes(), target, wait, input: None, version: self.host.version.clone() };
                 if !r.unchanged(&self.host) {
                     self.error(Reason::Changed);
                     return;
@@ -210,7 +217,7 @@ impl Service {
         }
     }
     fn send(self: &Arc<Self>, mut r: Request, recovered: bool) {
-        let o = Arc::new(Outgoing::default());
+        let o = Arc::new(Outgoing { pressed: r.pressed, ..Default::default() });
         {
             let mut active = self.outgoing.locked();
             if active.contains_key(&r.dir) {
@@ -286,20 +293,11 @@ impl Service {
             return Err(Reason::Stopped);
         }
         let stop = || o.stop.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) || !(self.host.current)();
-        let gate = Gate { service: self, peer: None, stop: &stop, helper: false, checked: Default::default() };
-        if self.host.queue.transfer_held() {
-            if r.target == Target::Automatic {
-                let offer = self.estimate(&r.dir, &List::sizes(&r.dir)?);
-                r.target = offer.fastest.clone().map_or(Target::Here, Target::Device);
-                self.show(|v| v.offer = Some(offer));
-                if r.target == Target::Here {
-                    return Err(Reason::Stopped);
-                }
-                r.save(&self.host)?;
-            }
+        let gate = Gate::new(self, None, &stop, Role::Sender(r.pressed));
+        if gate.held() {
             self.row(&r.dir, false, |j| j.state = State::Paused);
         }
-        let source = Source::new(r.dir.clone(), List::input(&r.dir, &|| gate.stopped())?)?;
+        let source = Source::new(r.dir.clone(), List::input_gated(&r.dir, &gate)?)?;
         if r.input.is_some_and(|old| old != source.hash) {
             return Err(Reason::Changed);
         }
@@ -409,7 +407,7 @@ impl Service {
     }
     fn install(&self, r: &Request, d: DeviceId, key: Key, part: Part, hash: Id, stop: &dyn Fn() -> bool) -> Result<()> {
         let first = part == Part::First;
-        let pull = Pull { service: self, device: d, key, part, stop };
+        let pull = Pull { service: self, device: d, key, part, stop, role: Role::Sender(r.pressed) };
         let list = pull.list(hash)?;
         let name = if first { rec::FIRST_DIR } else { rec::DIR };
         let stage = r.stage();
@@ -432,13 +430,13 @@ impl Service {
             }
         })?;
         self.row(&r.dir, false, |j| j.received = base + received);
-        let gate = Gate { service: self, peer: Some(d), stop, helper: false, checked: Default::default() };
+        let gate = Gate::new(self, Some(d), stop, Role::Sender(r.pressed));
         if gate.stopped() {
             return Err(Reason::Offline);
         }
-        validate_result(&root, first, &r.dir)?;
+        validate_result(&root, first, &r.dir, &gate)?;
         if !r.unchanged(&self.host)
-            || List::input(&r.dir, &|| gate.stopped()).map_err(|e| if e == Reason::Stopped { Reason::Offline } else { e })?.digest()? != key.input
+            || List::input_gated(&r.dir, &gate).map_err(|e| if e == Reason::Stopped { Reason::Offline } else { e })?.digest()? != key.input
         {
             return Err(Reason::Changed);
         }
@@ -502,7 +500,7 @@ fn state(p: Progress) -> State {
         State::Running
     }
 }
-fn validate_result(root: &Path, first: bool, dir: &Path) -> Result<()> {
+fn validate_result(root: &Path, first: bool, dir: &Path, gate: &Gate) -> Result<()> {
     let ply = fs::File::open(root.join(rec::PLY_FILE))?;
     let size = ply.metadata()?.len();
     let mut head = vec![];
@@ -567,10 +565,10 @@ fn validate_result(root: &Path, first: bool, dir: &Path) -> Result<()> {
     let mut seen = std::collections::BTreeSet::new();
     for &k in &report.held_out_keyframes {
         check(k >= 0 && seen.insert(k) && dir.join("keyframes").join(orbiters_core::bundle::keyframe_file(k)).is_file())?;
-        let bytes = fs::read(held.join(format!("{k:06}.qoi"))).map_err(|_| Reason::Invalid)?;
+        let bytes = gate.image(&held.join(format!("{k:06}.qoi"))).map_err(|_| Reason::Invalid)?;
         check(orbiters_core::contracts::qoi::decode_rgba_sized(&bytes, report.width, report.height).is_ok())?;
     }
-    let preview = fs::read(root.join(rec::PREVIEW_FILE))?;
+    let preview = gate.image(&root.join(rec::PREVIEW_FILE))?;
     check(orbiters_core::contracts::qoi::decode_rgba_sized(&preview, report.width, report.height).is_ok())
 }
 
@@ -660,7 +658,7 @@ impl Service {
     }
     fn train(&self, i: &Incoming, stop: &dyn Fn() -> bool) -> Result<()> {
         let dir = &i.dir;
-        let pull = Pull { service: self, device: i.device, key: i.key, part: Part::Input, stop };
+        let pull = Pull { service: self, device: i.device, key: i.key, part: Part::Input, stop, role: Role::Helper(i.key) };
         let list = pull.list(i.key.input)?;
         self.row(dir, true, |j| j.total = list.bytes());
         let mut sent = 0;
@@ -681,12 +679,12 @@ impl Service {
         if stop() {
             return Err(Reason::Stopped);
         }
-        let gate = Gate { service: self, peer: Some(i.device), stop, helper: true, checked: Default::default() };
+        let gate = Gate::new(self, Some(i.device), stop, Role::Helper(i.key));
         if gate.stopped() {
             return Err(Reason::Offline);
         }
         if !rec::dir(dir).join(rec::REPORT_FILE).exists() {
-            list.prepare(dir)?;
+            list.prepare(dir, &|| gate.stopped())?;
             // A single retry reuses verified input. Keep the final failure
             // associated with this key even when the last poll was lost.
             for attempt in 0..=1 {
@@ -758,7 +756,7 @@ impl Service {
             }
             if p.first && !p.paused && i.first.locked().is_none() {
                 let paused = || stop() || self.host.queue.transfer_held() || self.host.queue.capacity().battery;
-                if !paused() && matches!(self.call(i.device, Ask::Ready), Ok(Answer::Ready(true))) {
+                if !paused() && matches!(self.call(i.device, Ask::ReadyFor(i.key)), Ok(Answer::Ready(true))) {
                     let root = dir.join("early");
                     if let Ok(source) = pin_first(dir, &root, i.key, &paused) {
                         let hash = source.hash;

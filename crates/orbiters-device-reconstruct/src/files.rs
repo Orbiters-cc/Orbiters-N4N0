@@ -3,13 +3,19 @@
 use super::*;
 use orbiters_core::{
     bundle,
-    contracts::{frame_record::record_flags as flags, manifest::SessionManifest, performance::SKELETON_FILE},
+    contracts::{
+        frame_record::{record_flags as flags, FrameRecord, RECORD_SIZE},
+        manifest::SessionManifest,
+        performance::SKELETON_FILE,
+    },
     picture,
 };
 use std::io::{Read, Seek, SeekFrom, Write};
 
 pub const DEFAULT_STEPS: u32 = 3000;
 pub const CHUNK: usize = 768 << 10;
+pub const SMALL: usize = 128 << 10;
+pub const PLAY_RATE: u64 = 10 << 20;
 const PAGE: usize = 256;
 const INPUT_CAP: u64 = 64 << 30;
 const RESULT_CAP: u64 = 2 << 30;
@@ -52,6 +58,7 @@ pub struct Source {
 pub struct Range {
     pub file: u32,
     pub offset: u64,
+    pub len: u32,
 }
 
 fn numbered(name: &str, dir: &str, ext: &str) -> bool {
@@ -75,19 +82,53 @@ fn allowed(part: Part, name: &str) -> Option<u64> {
 fn plain(root: &Path, path: &Path) -> bool {
     !fsx::is_link(root) && path.ancestors().take_while(|p| *p != root).all(|p| !fsx::is_link(p))
 }
-fn references(root: &Path) -> Result<Vec<String>> {
+// Only the asking computer paces local reads. Limit disk bursts even when
+// rechecking the original capture before publishing a first or final view.
+struct Reader<'a> {
+    file: fs::File,
+    gate: Option<&'a Gate<'a>>,
+}
+impl Read for Reader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some(gate) = self.gate.filter(|gate| gate.gentle()) else {
+            return self.file.read(buf);
+        };
+        let limit = buf.len().min(SMALL);
+        let n = self.file.read(&mut buf[..limit])?;
+        if n != 0 {
+            gate.pace_read(n);
+        }
+        Ok(n)
+    }
+}
+fn hash(path: &Path, stop: &dyn Fn() -> bool, gate: Option<&Gate>) -> Result<Id> {
+    let reader = Reader { file: fs::File::open(path)?, gate };
+    fsx::hash_reader_stop(reader, stop)?.ok_or(Reason::Stopped)
+}
+fn references(root: &Path, stop: &dyn Fn() -> bool, gate: Option<&Gate>) -> Result<Vec<String>> {
     if !plain(root, &root.join("frames.bin")) || root.join("frames.bin").metadata()?.len() > 256 << 20 {
         return Err(Reason::Invalid);
     }
     let mut names = vec!["frames.bin".to_owned()];
-    let records = bundle::read_records(root).map_err(|_| Reason::Invalid)?;
-    for r in records.iter().filter(|r| r.has(flags::STRIP_OK)) {
-        check((1..=16384).contains(&r.width) && (1..=16384).contains(&r.height) && r.width as u64 * r.height as u64 <= 64 << 20)?;
-        if r.has(flags::KEYFRAME) && r.keyframe_index >= 0 {
-            names.push(format!("keyframes/{}", bundle::keyframe_file(r.keyframe_index)))
+    // Same handling of damaged and incomplete records as bundle::read_records.
+    let mut records = Reader { file: fs::File::open(root.join("frames.bin"))?, gate };
+    let mut left = records.file.metadata()?.len() as usize / RECORD_SIZE * RECORD_SIZE;
+    let mut buf = vec![0; SMALL / RECORD_SIZE * RECORD_SIZE];
+    while left != 0 {
+        if stop() {
+            return Err(Reason::Stopped);
         }
-        if r.has(flags::DEPTH) && r.depth_index >= 0 {
-            names.push(format!("depth/{}", bundle::depth_file(r.depth_index)))
+        let n = left.min(buf.len());
+        records.read_exact(&mut buf[..n])?;
+        left -= n;
+        for r in buf[..n].as_chunks::<RECORD_SIZE>().0.iter().filter_map(|b| FrameRecord::from_bytes(b).ok()).filter(|r| r.has(flags::STRIP_OK)) {
+            check((1..=16384).contains(&r.width) && (1..=16384).contains(&r.height) && r.width as u64 * r.height as u64 <= 64 << 20)?;
+            if r.has(flags::KEYFRAME) && r.keyframe_index >= 0 {
+                names.push(format!("keyframes/{}", bundle::keyframe_file(r.keyframe_index)))
+            }
+            if r.has(flags::DEPTH) && r.depth_index >= 0 {
+                names.push(format!("depth/{}", bundle::depth_file(r.depth_index)))
+            }
         }
     }
     names.sort();
@@ -150,6 +191,12 @@ impl List {
         Ok(Self { part: Part::Input, settings: Settings::default(), files })
     }
     pub fn input(root: &Path, stop: &dyn Fn() -> bool) -> Result<Self> {
+        Self::read_input(root, stop, None)
+    }
+    pub fn input_gated(root: &Path, gate: &Gate) -> Result<Self> {
+        Self::read_input(root, &|| gate.stopped(), Some(gate))
+    }
+    fn read_input(root: &Path, stop: &dyn Fn() -> bool, gate: Option<&Gate>) -> Result<Self> {
         if stop() {
             return Err(Reason::Stopped);
         }
@@ -157,7 +204,7 @@ impl List {
             check(!fsx::is_link(&root.join(name)))?;
         }
         let manifest = bundle::read_manifest(root).map_err(|_| Reason::Changed)?;
-        let mut names = references(root)?;
+        let mut names = references(root, stop, gate)?;
         let remove = picture::wearer_goes(root);
         let faces = picture::Picture::trains_faces(root);
         let mut eye = None;
@@ -166,7 +213,7 @@ impl List {
             eye = orbiters_core::measured::eye_height(root, None).filter(|n| (0.05..50.).contains(n));
         }
         let settings = Settings { remove, faces, band: manifest.performance.skeleton_frames > 0, eye };
-        Self::collect(root, Part::Input, settings, names, stop)
+        Self::collect(root, Part::Input, settings, names, stop, gate)
     }
     pub fn output(root: &Path, part: Part, stop: &dyn Fn() -> bool) -> Result<Self> {
         let mut names = vec![rec::PLY_FILE.to_owned(), rec::SKY_FILE.to_owned()];
@@ -185,9 +232,9 @@ impl List {
                 }
             }
         }
-        Self::collect(root, part, Settings::default(), names, stop)
+        Self::collect(root, part, Settings::default(), names, stop, None)
     }
-    fn collect(root: &Path, part: Part, settings: Settings, names: Vec<String>, stop: &dyn Fn() -> bool) -> Result<Self> {
+    fn collect(root: &Path, part: Part, settings: Settings, names: Vec<String>, stop: &dyn Fn() -> bool, gate: Option<&Gate>) -> Result<Self> {
         let mut files = Vec::new();
         for rel in names {
             if stop() {
@@ -200,15 +247,15 @@ impl List {
             }
             let meta = path.metadata()?;
             check(meta.is_file() && meta.len() <= allowed(part, &rel).ok_or(Reason::Invalid)?)?;
-            let hash = fsx::hash_file_stop(&path, stop)?.ok_or(Reason::Stopped)?;
+            let hash = hash(&path, stop, gate)?;
             files.push(FileRef { rel, size: meta.len(), hash });
         }
         let list = Self { part, settings, files: Manifest::of(files).files };
         list.validate()?;
         Ok(list)
     }
-    pub fn prepare(&self, root: &Path) -> Result<()> {
-        let names = references(root)?;
+    pub fn prepare(&self, root: &Path, stop: &dyn Fn() -> bool) -> Result<()> {
+        let names = references(root, stop, None)?;
         check(self.files.iter().all(|f| f.rel == SKELETON_FILE || names.binary_search(&f.rel).is_ok()))?;
         // Never send the actual manifest (world, people, video, notes), OSC
         // history or parameter table. Recreate exactly the inputs read by prepare.
@@ -250,7 +297,8 @@ impl Source {
         let mut file = fs::File::open(&path)?;
         check(file.metadata()?.is_file() && file.metadata()?.len() == f.size)?;
         file.seek(SeekFrom::Start(r.offset))?;
-        let mut out = vec![0; (f.size - r.offset).min(CHUNK as u64) as usize];
+        check(r.len > 0 && r.len as usize <= CHUNK && r.len as u64 <= f.size - r.offset)?;
+        let mut out = vec![0; r.len as usize];
         file.read_exact(&mut out)?;
         Ok(out)
     }
@@ -261,28 +309,83 @@ pub struct Pull<'a> {
     pub device: DeviceId,
     pub key: Key,
     pub part: Part,
+    pub role: Role,
     pub stop: &'a dyn Fn() -> bool,
 }
 /// Recheck the local policy on every chunk, including during hashes and
 /// copies. A peer can withhold a range immediately. Check its policy during
 /// long disk-only stretches too, without an RPC per disk read.
 pub struct Gate<'a> {
-    pub service: &'a Service,
+    service: &'a Service,
     pub peer: Option<DeviceId>,
     pub stop: &'a dyn Fn() -> bool,
-    pub helper: bool,
-    pub checked: std::cell::Cell<Option<Instant>>,
+    pub role: Role,
+    checked: std::cell::Cell<Option<Instant>>,
+    next_read: std::cell::Cell<Option<Instant>>,
 }
-impl Gate<'_> {
+#[derive(Clone, Copy)]
+pub enum Role {
+    Sender(bool),
+    Helper(Key),
+}
+impl<'a> Gate<'a> {
+    pub fn new(service: &'a Service, peer: Option<DeviceId>, stop: &'a dyn Fn() -> bool, role: Role) -> Self {
+        Self { service, peer, stop, role, checked: Default::default(), next_read: Default::default() }
+    }
+    pub fn held(&self) -> bool {
+        match self.role {
+            Role::Sender(pressed) => self.service.sender_held(pressed),
+            Role::Helper(_) => self.service.host.queue.transfer_held() || self.service.host.queue.capacity().battery,
+        }
+    }
+    fn gentle(&self) -> bool {
+        matches!(self.role, Role::Sender(true)) && self.service.host.queue.activity().0
+    }
+    // Pace the whole pass, including many small files. A utility thread's
+    // short sleep can last much longer than requested. Count that time too,
+    // with at most one short burst of credit and no credit for idle time.
+    fn pace_read(&self, bytes: usize) {
+        let now = Instant::now();
+        let base = self.next_read.get().filter(|t| now.saturating_duration_since(*t) < Duration::from_millis(16)).unwrap_or(now);
+        let next = base + Duration::from_secs_f64(bytes as f64 / (64 << 20) as f64);
+        self.next_read.set(Some(next));
+        let delay = next.saturating_duration_since(now);
+        // Yield at most a MiB apart, while still checking policy on every
+        // small read. Even sched_yield can cost tens of ms at utility QoS.
+        if delay >= Duration::from_millis(15) {
+            thread::sleep(delay);
+        }
+    }
+    pub fn image(&self, path: &Path) -> Result<Vec<u8>> {
+        let file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        check(len <= 64 << 20)?;
+        let mut reader = Reader { file, gate: Some(self) };
+        let mut data = Vec::with_capacity(len as usize);
+        let mut buf = vec![0; SMALL];
+        while data.len() < len as usize {
+            if self.stopped() {
+                return Err(Reason::Offline);
+            }
+            let n = (len as usize - data.len()).min(SMALL);
+            reader.read_exact(&mut buf[..n])?;
+            data.extend_from_slice(&buf[..n]);
+        }
+        Ok(data)
+    }
     pub fn stopped(&self) -> bool {
         loop {
             if (self.stop)() {
                 return true;
             }
-            if !self.service.host.queue.transfer_held() && (!self.helper || !self.service.host.queue.capacity().battery) {
+            if !self.held() {
                 if let Some(d) = self.peer {
                     if self.checked.get().is_none_or(|t| t.elapsed() >= Duration::from_millis(250)) {
-                        match self.service.call(d, Ask::Ready) {
+                        let ask = match self.role {
+                            Role::Helper(key) => Ask::ReadyFor(key),
+                            Role::Sender(_) => Ask::Ready,
+                        };
+                        match self.service.call(d, ask) {
                             Ok(Answer::Ready(true)) => self.checked.set(Some(Instant::now())),
                             Ok(Answer::Ready(false)) => {
                                 thread::sleep(Duration::from_millis(100));
@@ -324,7 +427,7 @@ impl Pull<'_> {
         Ok(list)
     }
     pub fn fetch(&self, root: &Path, list: &List, mut tick: impl FnMut(u64)) -> Result<()> {
-        let gate = Gate { service: self.service, peer: Some(self.device), stop: self.stop, helper: self.part == Part::Input, checked: Default::default() };
+        let gate = Gate::new(self.service, Some(self.device), self.stop, self.role);
         let stop = || gate.stopped();
         if stop() {
             return Err(Reason::Offline);
@@ -378,7 +481,9 @@ impl Pull<'_> {
                     if stop() {
                         return Err(Reason::Stopped);
                     }
-                    let range = Range { file: i as u32, offset };
+                    let limit = if gate.gentle() { SMALL } else { CHUNK };
+                    let len = (f.size - offset).min(limit as u64) as u32;
+                    let range = Range { file: i as u32, offset, len };
                     let data = self.service.bytes(self.device, Ask::Bytes(self.key, self.part, f.hash, range))?;
                     if data.is_empty() {
                         thread::sleep(Duration::from_millis(100));
@@ -387,7 +492,8 @@ impl Pull<'_> {
                     if stop() {
                         return Err(Reason::Offline);
                     }
-                    check(data.len() as u64 == (f.size - offset).min(CHUNK as u64))?;
+                    // The sender can enter play between two requests.
+                    check(data.len() == len as usize || (self.part == Part::Input && data.len() == SMALL && len as usize > SMALL))?;
                     out.write_all(&data)?;
                     #[cfg(test)]
                     if offset == 0 && f.size > CHUNK as u64 {
@@ -401,7 +507,7 @@ impl Pull<'_> {
                     out.sync_all()?
                 }
                 drop(out);
-                if fsx::hash_file_stop(&path, &stop)?.ok_or(Reason::Stopped)? != f.hash {
+                if hash(&path, &stop, Some(&gate))? != f.hash {
                     fs::remove_file(&path)?;
                     if partial && !retry {
                         retry = true;

@@ -77,6 +77,9 @@ fn battery() -> bool {
     #[cfg(not(any(windows, target_os = "macos")))]
     false
 }
+fn recording(s: &Snapshot) -> bool {
+    s.capture.state != CaptureState::Idle || s.video_rec.state != state::VideoRecState::Idle
+}
 impl Controller {
     pub(super) fn borrowed(&self, dir: &Path) -> bool {
         self.borrowed_reconstruction.locked().as_deref() == Some(dir)
@@ -90,6 +93,7 @@ impl Controller {
         // A runnable local job always goes first, even when a borrowed
         // checkpoint was put at the front by capture_takes_the_gpu.
         self.borrowed_parking.load(Ordering::Acquire)
+            || recording(&s)
             || battery()
             || s.reconstruct_queue.iter().any(|d| d != dir && !self.held(d))
             || !devices.sync
@@ -102,14 +106,18 @@ impl Queue for Desktop {
     fn retiring(&self) -> bool {
         !self.ctl.quitting.load(Ordering::Acquire)
     }
+    fn activity(&self) -> (bool, bool) {
+        let s = self.ctl.view();
+        (s.vrchat.runs_here() || self.ctl.game_on_this_mac(), recording(&s))
+    }
     fn transfer_held(&self) -> bool {
         let s = self.ctl.view();
-        s.is_capturing() || ((s.vrchat.runs_here() || self.ctl.game_on_this_mac()) && !s.settings.devices.accept_during_play)
+        recording(&s) || ((s.vrchat.runs_here() || self.ctl.game_on_this_mac()) && !s.settings.devices.accept_during_play)
     }
     fn local_hold(&self, dir: &Path) -> Option<Reason> {
         if self.ctl.held(dir) || (self.ctl.game_on_this_mac() && self.ctl.view().settings.reconstruct_while_playing == WhilePlaying::AfterVrchat) {
             Some(Reason::Playing)
-        } else if self.ctl.is_capturing() || self.capacity().queue > 0 {
+        } else if recording(&self.ctl.view()) || self.capacity().queue > 0 {
             Some(Reason::Busy)
         } else {
             None
@@ -162,7 +170,7 @@ impl Queue for Desktop {
             allowed_playing: setting.accept_during_play && s.settings.reconstruct_while_playing != WhilePlaying::AfterVrchat,
             off: !setting.accept_reconstruction || !setting.sync,
             battery: battery(),
-            capturing: s.is_capturing(),
+            capturing: recording(&s),
         }
     }
     fn available(&self, dir: &Path) -> bool {
@@ -297,6 +305,23 @@ mod review_remote_3d {
         let borrowed = root.join("in-private-worker-id");
         *ctl.borrowed_reconstruction.locked() = Some(borrowed.clone());
         (ctl, borrowed)
+    }
+    #[test]
+    fn recording_holds_both_directions_through_saving() {
+        let (ctl, borrowed) = setup();
+        let desktop = Desktop { ctl: ctl.clone(), speed: borrowed.join("speed"), last: Mutex::default(), class: Default::default() };
+        use state::VideoRecState;
+        for status in [VideoRecState::Starting, VideoRecState::Recording, VideoRecState::Stopping] {
+            ctl.update(|s| s.video_rec.state = status);
+            assert!(desktop.activity().1 && desktop.transfer_held() && desktop.capacity().capturing);
+        }
+        ctl.update(|s| {
+            s.video_rec.state = VideoRecState::Idle;
+            s.capture.state = CaptureState::Stopping;
+        });
+        assert!(desktop.activity().1 && desktop.transfer_held());
+        ctl.update(|s| s.capture.state = CaptureState::Idle);
+        assert!(!desktop.activity().1 && !desktop.transfer_held());
     }
     #[test]
     fn b8_own_capture_goes_before_paused_borrowed_work() {

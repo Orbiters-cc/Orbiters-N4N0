@@ -209,14 +209,29 @@ pub enum Target {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     Estimate(PathBuf),
-    Make { dir: PathBuf, target: Target, wait: bool },
+    Make {
+        dir: PathBuf,
+        target: Target,
+        wait: bool,
+    },
     Stop(PathBuf),
     Dismiss(PathBuf),
+    /// An automatic start without a press. Wait for play to finish.
+    MakeBackground {
+        dir: PathBuf,
+        target: Target,
+        wait: bool,
+    },
 }
 
 /// The host always owns queue admission, pause policy and local library events.
 pub trait Queue: Send + Sync {
     fn capacity(&self) -> Capacity;
+    /// Hot path on the asking computer. Independent of permission to help.
+    fn activity(&self) -> (bool, bool) {
+        let c = self.capacity();
+        (c.playing, c.capturing)
+    }
     fn transfer_held(&self) -> bool {
         let c = self.capacity();
         c.capturing || (c.playing && !c.allowed_playing)

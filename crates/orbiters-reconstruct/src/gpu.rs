@@ -27,6 +27,7 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 mod apple_kernels;
+mod order;
 
 const GRAD2D: usize = 10;
 /// [`Gpu::birth_stats`]: colour steps record each Gaussian's positional gradient and blended colour error, depth steps
@@ -364,6 +365,7 @@ struct Training {
     relocate_adjust: wgpu::ComputePipeline,
     relocate_copy: wgpu::ComputePipeline,
     relocate_spawn: wgpu::ComputePipeline,
+    reorder: wgpu::ComputePipeline,
     squared_error: wgpu::ComputePipeline,
     /// The largest weights (the PLY's seen statistics), and whether they reach a threshold (fading).
     visibility: wgpu::ComputePipeline,
@@ -1203,6 +1205,7 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("project_backward", &[common, read, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward.wgsl")], &["main"]),
             source("project_backward adam", &[common, read, adam_catchup, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward_adam.wgsl")], &["main", "main_lazy", "adam_flush"]),
             source("relocate", &[include_str!("shaders/relocate.wgsl")], &["classify", "adjust", "copy", "spawn"]),
+            source("reorder", &[include_str!("shaders/reorder.wgsl")], &["main"]),
             source("raster visibility", &[common, raster, include_str!("shaders/raster_visibility.wgsl")], &["visibility", "visibility_over"]),
             source("raster contribution", &[common, raster, include_str!("shaders/raster_contribution.wgsl")], &["contribution"]),
             source("contribution fold", &[include_str!("shaders/contribution_fold.wgsl")], &["main"]),
@@ -1643,6 +1646,7 @@ impl Gpu {
             relocate_adjust: pipe("relocate", "adjust"),
             relocate_copy: pipe("relocate", "copy"),
             relocate_spawn: pipe("relocate", "spawn"),
+            reorder: pipe("reorder", "main"),
             squared_error: pipe("loss", "squared_error"),
             visibility: pipe("raster visibility", "visibility"),
             visibility_over: pipe("raster visibility", "visibility_over"),
@@ -5628,6 +5632,72 @@ mod tests {
         gpu.sort = None;
         let generic = run(&mut gpu);
         assert!(fast == generic, "changed keys, IDs, image or transmittance");
+    }
+
+    /// Another order of the set is the same set: every array moves as one, a step's optimiser state included, and the
+    /// picture stays but for the last bits (and, between two Gaussians at one depth, which is in front).
+    #[test]
+    fn another_order_is_the_same_set() {
+        for mut gpu in devices() {
+            let (w, h) = (240u32, 150u32);
+            let (g, cam) = scene(3000, w, h, 71);
+            gpu.upload(&g);
+            let mask = vec![1.0; (w * h) as usize];
+            gpu.set_mask(w, h, &mask).expect("mask");
+            let mut rng = fastrand::Rng::with_seed(72);
+            let rgba: Vec<u32> = (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect();
+            let lr = LearningRates { means: 1e-4, log_scales: 5e-3, rotations: 1e-3, opacity: 5e-2, colors: 2.5e-3 };
+            for _ in 0..5 {
+                gpu.step(&cam, [0.1; 3], Target::Color { rgba: &rgba, scene_pixels: (w * h) as f32, weight: 1.0, ssim: 0.2, robust: 0.0 }, Some(lr)).expect("step");
+            }
+            gpu.update_filter_3d(&[cam], 0.2).expect("filter");
+            let kept = |gpu: &Gpu| (gpu.training_state().expect("state"), gpu.read::<f32>(&gpu.splats.as_ref().unwrap().filter, gpu.count).expect("filter"));
+            let picture = |gpu: &mut Gpu| {
+                gpu.step(&cam, [0.1; 3], Target::None, None).expect("render");
+                gpu.read_image().expect("image")
+            };
+            let (before, shown) = (kept(&gpu), picture(&mut gpu));
+            let means: Vec<[f32; 3]> = before.0.params.chunks(PACKED).map(|p| [p[0], p[1], p[2]]).collect();
+            let order = order::along_curve(&means);
+            assert!(order.iter().enumerate().any(|(i, o)| i != *o as usize));
+            gpu.order_by_place().expect("order");
+            let after = kept(&gpu);
+            let moved = |name: &str, was: &[f32], now: &[f32]| {
+                let words = was.len() / means.len();
+                assert!(was.iter().any(|v| *v != 0.0), "{name} says nothing");
+                assert_eq!(was.len(), now.len(), "{name}");
+                for (i, o) in order.iter().enumerate() {
+                    let (a, b) = (&was[*o as usize * words..][..words], &now[i * words..][..words]);
+                    assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()), "{name} of {i}, before {o}");
+                }
+            };
+            moved("parameters", &before.0.params, &after.0.params);
+            moved("first moments", &before.0.m1, &after.0.m1);
+            moved("second moments", &before.0.m2, &after.0.m2);
+            moved("statistics", &before.0.stats, &after.0.stats);
+            moved("3D filter", &before.1, &after.1);
+            let worst = picture(&mut gpu).iter().flatten().zip(shown.iter().flatten()).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(worst < 1e-4, "{}: another picture by {worst}", gpu.adapter);
+        }
+    }
+
+    #[test]
+    fn the_curve_names_every_gaussian_once_and_keeps_neighbours_together() {
+        let mut rng = fastrand::Rng::with_seed(73);
+        let mut means: Vec<[f32; 3]> = (0..20_000).map(|_| std::array::from_fn(|_| rng.f32() * 20.0 - 10.0)).collect();
+        means[7] = [f32::NAN, 1.0, f32::INFINITY];
+        means[8] = [-5e3, 5e3, 0.0];
+        let order = order::along_curve(&means);
+        let mut all = order.clone();
+        all.sort_unstable();
+        assert!(all.into_iter().eq(0..means.len() as u32), "no permutation");
+        let step = |order: &mut dyn Iterator<Item = usize>| {
+            let at: Vec<[f32; 3]> = order.map(|i| means[i]).filter(|m| m.iter().all(|v| v.abs() <= 10.0)).collect();
+            at.windows(2).map(|w| (0..3).map(|a| (w[0][a] - w[1][a]).powi(2)).sum::<f32>().sqrt()).sum::<f32>() / at.len() as f32
+        };
+        let (curve, random) = (step(&mut order.iter().map(|i| *i as usize)), step(&mut (0..means.len())));
+        assert!(curve < random / 8.0, "{curve} m a step along the curve, {random} m before");
+        assert!(order::along_curve(&[]).is_empty() && order::along_curve(&[[f32::NAN; 3]; 2]) == [0, 1]);
     }
 
     /// The two projection paths must still produce identical sorted entries.

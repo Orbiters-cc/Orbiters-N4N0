@@ -180,6 +180,11 @@ pub struct Settings {
     /// large sessions faster and none slower, quality within noise (the SOTA lab's reports/gpu-stacks.md). Changes
     /// nothing on D3D12 (the flattened forward there: FXC compiles the nested one slowly). `--flat-forward` turns it off.
     pub nested_forward: bool,
+    /// Keeps the Gaussians in the order they lie in space (gpu/order.rs), which the device's caches like: ordered at the
+    /// start, then at least this many steps apart while relocation scatters them, and once when it has ended.
+    /// [`ORDER_ONCE`]: only at the start; 0: never. The noise is drawn by index, so another order is another draw of it,
+    /// as another seed is.
+    pub memory_order: u32,
     /// The noise moves only the Gaussians the step's view shows (Brush weights its noise by visibility): dense Adam
     /// steps every Gaussian every step, and on a long walk a faint Gaussian no view of the moment constrains wanders
     /// for thousands of steps. Off: on Silent Dawn, without the budget rule, it lost 0.44 dB held-out and 0.60 dB on
@@ -306,6 +311,7 @@ impl Default for Settings {
             noise: NOISE,
             noise_gate: true,
             nested_forward: true,
+            memory_order: 0,
             noise_visible: false,
             noise_dead_max: NOISE_DEAD_MAX,
             depth_births: 0.0,
@@ -317,6 +323,8 @@ impl Default for Settings {
     }
 }
 
+/// [`Settings::memory_order`] for the start of the run alone.
+pub const ORDER_ONCE: u32 = u32::MAX;
 /// Opacity under which a Gaussian counts as dead and gets relocated.
 const DEAD: f32 = 0.005;
 /// Most copies of one Gaussian per relocation (the binomial sums lose precision past this).
@@ -705,6 +713,9 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
     let first_set = match (&seeds, &steps, &trained) {
         (Some(g), ..) => {
             gpu.upload(g);
+            if settings.memory_order > 0 {
+                gpu.order_by_place()?;
+            }
             g.len()
         }
         (_, Some(s), _) => {
@@ -816,6 +827,8 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
         fade_again = s.fade_again;
     }
     drop(steps);
+    // The step the set was last ordered at (Settings::memory_order), and whether relocation has moved it since.
+    let (mut ordered_at, mut scattered) = (from_step, false);
     // With --gpu-profile, sample the actual training mix, including the cropped and rig cameras.
     // Readbacks are outside the GPU timestamps. Never use a profiled run for wall time.
     let sample_steps = gpu.profiler.is_some() && std::env::var_os("RECONSTRUCT_STEP_PROFILE").is_some();
@@ -1097,6 +1110,11 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             (first.send)(snapshot);
         }
         rounds.advance(gpu, settings, it, relocate_until, scored, extent, &filter_cams)?;
+        // Between two relocation rounds, as a plan on its way names Gaussians by index.
+        if scattered && rounds.weights.is_none() && rounds.plan.is_none() && (it > relocate_until || it - ordered_at >= settings.memory_order) {
+            crate::timing::section("4d4 memory order", Some(&dev), || gpu.order_by_place())?;
+            (ordered_at, scattered) = (it, false);
+        }
         if it % settings.relocate_every == 0 && it >= 500 && it <= relocate_until {
             // The last round's plan must land before the next round reads the set (rare: rounds are 100 steps apart).
             if let Some(h) = rounds.plan.take() {
@@ -1114,6 +1132,7 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
                     }
                     None => Vec::new(),
                 };
+                scattered = settings.memory_order > 0 && settings.memory_order != ORDER_ONCE;
                 rounds.weights = Some((it, gpu.request_relocation_weights(settings.max_radius, scored)?, spawns));
             }
         } else if it % 100 == 0 && it + 100 <= iterations {

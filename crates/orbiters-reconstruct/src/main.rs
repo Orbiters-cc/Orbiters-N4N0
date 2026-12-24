@@ -163,6 +163,11 @@ fn args() -> anyhow::Result<Args> {
             // back after each step, which waits for it: the run is slower, the shares are what to read.
             "--gpu-profile" => device.profile = true,
             "--nested-forward" => settings.nested_forward = true,
+            // Lab: the Gaussians' order in memory (train::Settings::memory_order): 0, `once`, or the steps between two.
+            "--memory-order" => {
+                let v = it.next().context("--memory-order needs a value")?;
+                settings.memory_order = if v == "once" { train::ORDER_ONCE } else { v.parse().context("--memory-order takes 0, once or a number of steps")? };
+            }
             "--flat-forward" => settings.nested_forward = false,
             // Lab: the recorded depth as it came, not checked against the photos (orbiters_reconstruct::photodepth).
             "--no-photo-depth" => photos = false,

@@ -39,7 +39,7 @@
   "Ask by voice or by typing": "Chat by voice or keyboard — paw's choice!",
   "Ask to share something a friend shared with you: their answer shows up here.": "Ask to share something a fren shared with you: their reply pops up here.",
   "Assistant": "Sidekick",
-  "Assistant off: N4N0 is a tool without AI": "Assistant off: N4N0 is a pure tool with no AI",
+  "Assistant off: N4N0 is a tool without AI": "Sidekick off: N4N0 is a pure tool with no AI",
   "Automatic": "Auto-sniff",
   "Avatar's screen": "Avatar's display",
   "Being recorded or reconstructed: they stay": "Currently recording or reconstructing: these stay put",
@@ -519,5 +519,6 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, stash this video.”",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "“{avatar}” doesn't wear N4N0 yet — add it from My Avatar's gallery",
   "…or after it turns this much.": "…or once it spins this far.",
-  "…or after this long, whatever happens.": "…or once this much time ticks by, either way."
+  "…or after this long, whatever happens.": "…or once this much time ticks by, either way.",
+  "OSC off": "OSC napping"
 }

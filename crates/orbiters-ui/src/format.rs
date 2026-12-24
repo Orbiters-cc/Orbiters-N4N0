@@ -27,17 +27,23 @@ fn with_percent(number: String) -> String {
     }
 }
 
-/// Bytes in SI units, one decimal under ten: "8.2 MB", "82 MB". French counts in octets: "8,2 Mo", and Russian writes them in its letters: "8,2 МБ".
-pub fn bytes(n: f64) -> String {
-    if !n.is_finite() {
-        return "–".into();
-    }
+/// The units a size is written in in this language, and what stands before them.
+fn byte_units() -> ([&'static str; 5], char) {
     let units = match language() {
         Language::Fr => ["o", "Ko", "Mo", "Go", "To"], // i18n: not shown (how French writes bytes: units, written where they are chosen)
         Language::Ru => ["Б", "КБ", "МБ", "ГБ", "ТБ"], // i18n: not shown (as above, Russian)
         _ => ["B", "KB", "MB", "GB", "TB"],
     };
     let gap = if matches!(language(), Language::Fr | Language::Ru) { '\u{a0}' } else { ' ' };
+    (units, gap)
+}
+
+/// Bytes in SI units, one decimal under ten: "8.2 MB", "82 MB". French counts in octets: "8,2 Mo", and Russian writes them in its letters: "8,2 МБ".
+pub fn bytes(n: f64) -> String {
+    if !n.is_finite() {
+        return "–".into();
+    }
+    let (units, gap) = byte_units();
     let sign = if n < 0.0 { "-" } else { "" };
     let mut v = n.abs();
     let mut i = 0;
@@ -51,6 +57,13 @@ pub fn bytes(n: f64) -> String {
         v /= 1000.0;
         i += 1;
     }
+}
+
+/// `value` of the unit `power` (0 is bytes, 1 KB, 2 MB, 3 GB, 4 TB) with `digits` decimals, as this language writes it: "3.3 GB",
+/// "3,3 Go". For who counts its units itself; [`bytes`] chooses the unit.
+pub fn sized(value: f64, digits: usize, power: usize) -> String {
+    let (units, gap) = byte_units();
+    format!("{}{gap}{}", decimal(format!("{value:.digits$}")), units[power.min(units.len() - 1)])
 }
 
 /// "1:05" or "1:02:03".

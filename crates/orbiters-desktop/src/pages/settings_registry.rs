@@ -927,7 +927,7 @@ pub fn search(query: &str, open: &Open) -> Vec<Found> {
             let place = format!("{} {}", fold(e.group.title()), fold(e.shown_card()));
             let about = fold(tr(e.about));
             let keywords = if e.keywords.is_empty() { String::new() } else { fold(tr(e.keywords)) };
-            let english = if english_too { fold(&format!("{} {} {} {}", e.title, e.card, e.group.english(), e.keywords)) } else { String::new() };
+            let english = if english_too { fold(&format!("{} {} {} {} {}", e.title, e.card, e.group.english(), e.about, e.keywords)) } else { String::new() };
             let mut score = 0u32;
             let mut by_keyword = false;
             for w in &words {
@@ -1092,6 +1092,21 @@ mod tests {
         }
     }
 
+    /// The furry English renames things (Friends are Frens there): its words and the plain English ones both find a setting.
+    #[test]
+    fn what_plain_english_finds_the_furry_english_finds_too() {
+        let plain: Vec<(&str, Vec<&str>)> = ["friends", "history", "save", "pictures", "language"].into_iter().map(|w| (w, in_language(Language::En, || ids(w)))).collect();
+        in_language(Language::EnFurry, || {
+            for (word, found) in &plain {
+                let here = ids(word);
+                assert!(!found.is_empty() && found.iter().all(|id| here.contains(id)), "{word}: {found:?}, here {here:?}");
+            }
+            for word in ["frens", "stash", "pawprint", "snaps", "lingo"] {
+                assert!(!ids(word).is_empty(), "{word} finds nothing");
+            }
+        });
+    }
+
     #[test]
     fn marks_land_on_the_text_as_written() {
         let w = words("demarrage");
@@ -1114,7 +1129,8 @@ mod tests {
                     assert_ne!(tr(e.keywords), e.keywords, "{language:?}: {} has no keywords of its own", e.id);
                 }
                 for g in Group::ALL {
-                    assert_ne!(g.title(), g.english(), "{language:?}: {g:?}");
+                    // "Overlay & VR" is German as it stands.
+                    assert!(g.title() != g.english() || (language == Language::De && g.english() == "Overlay & VR"), "{language:?}: {g:?}");
                 }
             });
         }

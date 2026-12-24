@@ -989,7 +989,7 @@ fn create_access_name(a: CreateAccess) -> &'static str {
         CreateAccess::FriendsPlus => tr("Friends+"),
         CreateAccess::Friends => tr("Friends"),
         CreateAccess::InvitePlus => tr("Invite+"),
-        CreateAccess::Invite => tr("Invite"),
+        CreateAccess::Invite => orbiters_i18n::tr_ctx("instance", "Invite"),
     }
 }
 

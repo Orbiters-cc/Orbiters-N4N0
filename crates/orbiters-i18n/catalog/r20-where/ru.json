@@ -23,7 +23,7 @@
   "Who can join the new instance": "Кто может зайти в новый инстанс",
   "The places you visit most will show up here.": "Здесь появятся места, где ты бываешь чаще всего.",
   "Orbiters - N4N0's service did not answer: try again.": "Служба Orbiters - N4N0 не ответила: попробуй снова.",
-  "{name} · new {kind} instance": "{name} · новый инстанс «{kind}»",
+  "{name} · new {kind} instance": "{name} · новый: {kind}",
   "Last visited": "Последнее посещение",
   "Often visited": "Частые посещения",
   "New · {kind}": "Новый · {kind}",

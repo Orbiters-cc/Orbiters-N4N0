@@ -1816,7 +1816,9 @@ fn head_name_end(facts: &Facts) -> f32 {
 /// The composer's parts: what a message goes with and a picture (a friend's), the field, the microphone, Send.
 fn composer_rects(f: &SocialFacts) -> (Option<[Rect; 3]>, Rect, Rect, Rect) {
     let y = BAR_TOP + (BAR_H - BUTTON_H) / 2.0;
-    let send = r(PANE_R - 7.0 - 116.0, y, 116.0, BUTTON_H);
+    // As wide as its word needs: "Отправить" is longer than what 116 points hold.
+    let send_w = (measure(tr_ctx("social", "Send"), &look::font(15.5, weight::BOLD)) + 50.0).clamp(116.0, 160.0);
+    let send = r(PANE_R - 7.0 - send_w, y, send_w, BUTTON_H);
     // N4N0's: the old Ask page's large microphone, first and wide (a laser finds it at once); a friend's: dictation, beside Send.
     let mic = if f.open == SocialKey::N4n0 { r(PANE_X + 7.0, y - 2.0, 236.0, BUTTON_H + 4.0) } else { r(send.left() - 6.0 - BUTTON_H, y, BUTTON_H, BUTTON_H) };
     let kind = matches!(f.open, SocialKey::Person(_)).then(|| {

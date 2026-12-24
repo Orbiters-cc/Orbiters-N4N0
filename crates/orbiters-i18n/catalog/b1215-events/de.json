@@ -20,5 +20,6 @@
   "No event to join right now": "Gerade kein Event zum Beitreten",
   "None of the events under way has an instance you can join at once. Switch Can join now off to see them all.": "Kein laufendes Event hat eine Instanz, der du sofort beitreten kannst. Schalte Jetzt offen aus, um alle zu sehen.",
   "Sign in to VRChat to see what you can join": "Melde dich bei VRChat an, um zu sehen, wo du beitreten kannst",
-  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat sagt, welche Instanzen der Gruppe eines Events dir offenstehen. Melde dich auf der Startseite an, oder schalte Jetzt offen aus, um alle Events zu sehen."
+  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat sagt, welche Instanzen der Gruppe eines Events dir offenstehen. Melde dich auf der Startseite an, oder schalte Jetzt offen aus, um alle Events zu sehen.",
+  "event\u0004Length": "Dauer"
 }

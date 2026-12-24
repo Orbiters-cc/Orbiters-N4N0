@@ -34,7 +34,7 @@
   "Every public VRChat world, from Orbiters": "Все публичные миры VRChat, от Orbiters",
   "Favorite worlds in VRChat to find them here": "Добавь миры в избранное в VRChat, и они будут здесь",
   "Favorites": "Избранное",
-  "Featured": "Рекомендуемые",
+  "Featured": "Подборка",
   "Featured worlds": "Рекомендуемые миры",
   "Few have one yet. Search any world above, or look through these": "Пока они есть у немногих. Ищи любой мир выше или посмотри эти",
   "Few worlds have a 3D capture yet": "3D-снимок пока есть у немногих миров",
@@ -214,7 +214,7 @@
   "Friends+": "Друзья+",
   "Friends": "Друзья",
   "Invite+": "По приглашению+",
-  "Invite": "По приглашению",
+  "Invite": "Пригласить",
   "Group Public": "Группа, публичный",
   "Group+": "Группа+",
   "Group": "Группа",
@@ -283,5 +283,6 @@
   "VRChat could not be started there: {error}": "Не удалось запустить VRChat там: {error}",
   "The instance could not be made: {e}": "Не удалось создать инстанс: {e}",
   "The VRChat on this computer is not known to be yours: its log cannot be read.": "Неизвестно, твой ли VRChat на этом компьютере: его журнал не читается.",
-  "The 3D view stopped. Show it again.": "3D-вид остановился. Покажи его снова."
+  "The 3D view stopped. Show it again.": "3D-вид остановился. Покажи его снова.",
+  "instance\u0004Invite": "По приглашению"
 }

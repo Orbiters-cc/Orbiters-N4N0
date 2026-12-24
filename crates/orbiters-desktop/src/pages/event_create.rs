@@ -1124,7 +1124,7 @@ impl Creator {
             mini_label_inline(ui, tr("Starts"));
             self.time_input(ui, "start");
             ui.add_space(12.0);
-            mini_label_inline(ui, tr("Length"));
+            mini_label_inline(ui, orbiters_i18n::tr_ctx("event", "Length"));
             let mut chosen: i64 = if self.custom_length || !standard { 0 } else { length };
             let labels: Vec<String> = ef::DURATIONS.iter().map(|m| orbiters_i18n::tr!("{count} h", count = m / 60)).collect();
             let mut options: Vec<widgets::SegOption<i64>> = ef::DURATIONS.iter().zip(&labels).map(|(m, l)| widgets::SegOption::new(*m, l.as_str())).collect();

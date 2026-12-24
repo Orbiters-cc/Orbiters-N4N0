@@ -34,7 +34,7 @@
   "few\u0004{count} alerts": "{count} оповещения",
   "{name} is in a public instance": "{name} в публичном инстансе",
   "{name} is in a world you can join or ask about": "{name} в мире, куда можно зайти или попроситься",
-  "{name} is in blue ({status})": "{name}: синий статус ({status})",
+  "{name} is in blue ({status})": "{name}: синий ({status})",
   "{name} is in green ({status})": "{name}: зелёный статус ({status})",
   "{name} is in orange ({status})": "{name}: оранжевый статус ({status})",
   "{name} is in red ({status})": "{name}: красный статус ({status})",

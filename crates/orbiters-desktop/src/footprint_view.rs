@@ -217,9 +217,9 @@ pub fn speech_switch(snap: &Snapshot) -> String {
 /// Memory in words: "179 MB", "1.0 GB".
 pub fn mb(mb: f32) -> String {
     if mb >= 1000.0 {
-        format!("{:.1} GB", mb / 1024.0)
+        orbiters_ui::format::sized(f64::from(mb) / 1024.0, 1, 3)
     } else {
-        format!("{:.0} MB", mb.max(0.0))
+        orbiters_ui::format::sized(f64::from(mb).max(0.0), 0, 2)
     }
 }
 

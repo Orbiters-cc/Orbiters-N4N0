@@ -20,5 +20,6 @@
   "No event to join right now": "Сейчас зайти некуда",
   "None of the events under way has an instance you can join at once. Switch Can join now off to see them all.": "Ни у одного из идущих событий нет инстанса, куда можно зайти сразу. Выключи «Можно зайти сейчас», чтобы увидеть все.",
   "Sign in to VRChat to see what you can join": "Войди в VRChat, чтобы видеть, куда можно зайти",
-  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat сообщает, какие инстансы группы события открыты для тебя. Войди на главной или выключи «Можно зайти сейчас», чтобы увидеть все события."
+  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat сообщает, какие инстансы группы события открыты для тебя. Войди на главной или выключи «Можно зайти сейчас», чтобы увидеть все события.",
+  "event\u0004Length": "Длится"
 }

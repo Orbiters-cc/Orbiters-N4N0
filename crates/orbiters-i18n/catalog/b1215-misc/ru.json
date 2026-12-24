@@ -25,7 +25,7 @@
   "By hand, with N4N0 closed: copy a backup's files into its history folder.": "Вручную, при закрытом N4N0: скопируй файлы копии в его папку истории.",
   "database restore backup history recover": "база данных восстановить резервная копия история вернуть",
   "dev mode": "режим разработки",
-  "Development environment: the Orbiters server on this computer, not orbiters.cc. Settings › App & updates › About turns it off.": "Среда разработки: сервер Orbiters на этом компьютере, а не orbiters.cc. Выключается в «Настройки › Приложение и обновления › О программе».",
+  "Development environment: the Orbiters server on this computer, not orbiters.cc. Settings › App & updates › About turns it off.": "Среда разработки: сервер Orbiters на этом компьютере, а не orbiters.cc. Выключается в «Настройки › Приложение и обновления › Информация».",
   "Orbiters on Discord": "Orbiters в Discord",
   "Card size: {percent} %": "Размер карточек: {percent} %",
   "Not visited yet": "Ещё без посещений",

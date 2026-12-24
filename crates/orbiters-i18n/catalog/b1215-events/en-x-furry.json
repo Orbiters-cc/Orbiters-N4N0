@@ -19,5 +19,6 @@
   "VRChat is asked about each live event's group, a few seconds apart.": "Checking VRChat for each live event's pack, spaced a few seconds apart.",
   "No event to join right now": "No event to hop into right now",
   "None of the events under way has an instance you can join at once. Switch Can join now off to see them all.": "None of the live events have an instance you can hop right into. Flip Can hop in now off to see them all.",
-  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat tells which instances of each event's pack are open to you. Sign in from Den, or flip Can hop in now off to see every event."
+  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat tells which instances of each event's pack are open to you. Sign in from Den, or flip Can hop in now off to see every event.",
+  "event\u0004Length": "Span"
 }

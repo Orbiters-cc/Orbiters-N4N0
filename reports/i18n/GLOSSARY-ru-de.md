@@ -68,6 +68,12 @@ Made with the first Russian and German texts (batch 1236). `GLOSSARY.md` holds w
 | processor, graphics card, GPU memory | процессор, видеокарта, видеопамять | Prozessor, Grafikkarte, Grafikspeicher |
 | memory (RAM) | память | Arbeitsspeicher |
 | backup, sync, device | резервная копия, синхронизация, устройство | Sicherung, Synchronisierung, Gerät |
+| About (settings, a group, an avatar) | Информация | Info |
+| Auto-Accept requests | Автоприём запросов | Auto-Annahme |
+| Live | Live | Live |
+| Invite (a button), Invite (kind of instance) | Пригласить, По приглашению | Einladen, Einladung |
+| Invite me | Позови меня | Lad mich ein |
+| framing | кадр | Rahmen |
 | add-on | дополнение | Add-on |
 | performance rank: Excellent, Good, Medium, Poor, Very Poor | Отлично, Хорошо, Средне, Плохо, Очень плохо | Exzellent, Gut, Mittel, Schlecht, Sehr schlecht |
 | VRChat status: Join Me, Active, Ask Me, Do Not Disturb | Заходи ко мне, В сети, Спроси меня, Не беспокоить | Komm dazu, Aktiv, Frag mich, Nicht stören |

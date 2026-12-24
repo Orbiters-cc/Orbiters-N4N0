@@ -292,7 +292,7 @@
   "What the world's video player plays now": "What the world's video player is spinning",
   "What this computer plays, and its volume": "What this PC is playing, plus its volume",
   "Where VRChat runs": "Where VRChat purrs",
-  "Without a VRChat here, the test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Without VRChat here, the test pattern records a generated image through the capture worker to test the whole path. Appears in Free up space, not among your snaps.",
+  "Without a VRChat here, the test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Without VRChat here, the test pattern records a generated image through the capture worker to test the whole path. Appears in Sweep up space, not among your snaps.",
   "Worlds you join in VRChat show here, newest first.": "Worlds you hop into in VRChat gather here, freshest first.",
   "Writing the file… {percent}%": "Writing file… {percent}%",
   "Written": "Jotted",
@@ -365,5 +365,6 @@
   "Three buttons, on your wrist in VR and in a corner of VRChat's window on the desktop, to press when N4N0's menus do not match VRChat's; each press keeps a report on this computer, never what you type or say.": "Three buttons on your wrist in VR and in a corner of VRChat's desktop window to tap when N4N0's menus disagree with VRChat's; each tap saves a report locally, never what you type or say.",
   "no answer": "no reply",
   "VRChat's camera comes to a Mac with Obelisk's engine 0.1.16 or later, and Use VRChat's mouse and camera on in Settings, Overlay & VR. Captures made elsewhere open here, in Photos & captures.": "VRChat's camera comes to a Mac with Obelisk's engine 0.1.16 or later and Use VRChat's mouse and camera on in Settings, Overlay & VR. Captures made elsewhere open right here in Photos & captures.",
-  "Ready: a capture is tagged with the world you are in": "Ready: captures get tagged with the world you're in"
+  "Ready: a capture is tagged with the world you are in": "Ready: captures get tagged with the world you're in",
+  "OSC off": "OSC napping"
 }

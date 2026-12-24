@@ -523,7 +523,7 @@ mod tests {
         for language in Language::TRANSLATED {
             in_language(language, || {
                 for label in labels(&facts) {
-                    assert!(!english.contains(&label) || ["Retro", "Monochrome", "Normal"].contains(&label.as_str()), "{label} in {language:?}");
+                    assert!(!english.contains(&label) || ["Retro", "Monochrome", "Normal", "Modern"].contains(&label.as_str()), "{label} in {language:?}");
                 }
                 for word in words(&facts) {
                     assert!(!english_words.contains(&word) || ["Layout", "Retro"].contains(&word.as_str()), "{word} in {language:?}");

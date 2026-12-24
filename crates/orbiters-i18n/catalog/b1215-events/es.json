@@ -20,5 +20,6 @@
   "No event to join right now": "Ningún evento al que unirse ahora",
   "None of the events under way has an instance you can join at once. Switch Can join now off to see them all.": "Ninguno de los eventos en curso tiene una instancia a la que puedas unirte ya. Desactiva Abiertos para ti para verlos todos.",
   "Sign in to VRChat to see what you can join": "Inicia sesión en VRChat para ver a qué puedes unirte",
-  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat indica qué instancias del grupo de cada evento están abiertas para ti. Inicia sesión en Inicio o desactiva Abiertos para ti para ver todos los eventos."
+  "VRChat tells which instances of each event's group are open to you. Sign in on Home, or switch Can join now off to see every event.": "VRChat indica qué instancias del grupo de cada evento están abiertas para ti. Inicia sesión en Inicio o desactiva Abiertos para ti para ver todos los eventos.",
+  "event\u0004Length": "Longitud"
 }

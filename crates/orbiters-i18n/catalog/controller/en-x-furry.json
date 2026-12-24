@@ -251,5 +251,6 @@
   "This version was taken back because of a problem. {why}": "This version was pulled back due to a problem. {why}",
   "Version {version} is no longer for this install: Orbiters looks for updates again.": "Version {version} is no longer for this install: Orbiters is sniffing for updates again.",
   "Version {version} is not installed: the settings could not be kept aside first ({error}).": "Version {version} is not installed: settings could not be backed up first ({error}).",
-  "Not every update channel could be checked ({error}). Orbiters - N4N0 looks again in a few minutes.": "Not every update channel could be checked ({error}). Orbiters - N4N0 checks again in a few minutes."
+  "Not every update channel could be checked ({error}). Orbiters - N4N0 looks again in a few minutes.": "Not every update channel could be checked ({error}). Orbiters - N4N0 checks again in a few minutes.",
+  "OSC off": "OSC napping"
 }

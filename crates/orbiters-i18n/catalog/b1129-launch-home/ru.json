@@ -21,7 +21,7 @@
   "Display": "Экран",
   "Extra arguments": "Дополнительные аргументы",
   "Frames per second at most. On the desktop VRChat's own is 90; in VR, the headset's refresh.": "Наибольшее число кадров в секунду. На рабочем столе у VRChat это 90, в VR — частота шлема.",
-  "Glass prisms in flowing light": "Стеклянные призмы в текучем свете",
+  "Glass prisms in flowing light": "Стеклянные призмы",
   "Home's VRChat profile, chosen above and under the Play buttons.": "Профиль VRChat для главной, выбирается выше и под кнопками «Играть».",
   "How Play starts VRChat on the profile chosen. Applies at its next start.": "Как «Играть» запускает VRChat с выбранным профилем. Действует со следующего запуска.",
   "How Windows shares the processor with VRChat. High can take time from SteamVR and make the headset stutter.": "Как Windows делит процессор с VRChat. Высокий может отнять время у SteamVR, и в шлеме будут рывки.",

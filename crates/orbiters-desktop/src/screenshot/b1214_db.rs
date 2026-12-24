@@ -22,7 +22,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let base = scenarios[0].snapshot.clone();
     let with = |cards: Vec<Card>| {
         let mut s = base.clone();
-        s.db_import = Status { looked: true, cards };
+        s.db_import = Status { looked: true, cards, ..Status::default() };
         s
     };
     scenarios.push(scene(

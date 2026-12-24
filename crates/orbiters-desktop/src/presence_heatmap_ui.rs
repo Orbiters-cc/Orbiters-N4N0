@@ -403,6 +403,7 @@ pub fn sources_label(sources: Sources) -> String {
     if sources.vrcnext {
         parts.push("VRCNext"); // i18n: not shown (brand name)
     }
+    parts.extend(orbiters_core::history_import::names_of(sources.others));
     parts.join(" · ")
 }
 

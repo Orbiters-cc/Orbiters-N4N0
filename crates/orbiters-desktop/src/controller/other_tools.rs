@@ -1,4 +1,4 @@
-//! The other VRChat tools on this computer (VRCX, VRCX-0, VRCNext), kept up to date while they are closed (batch 1235, owner: "as long as
+//! The other VRChat tools on this computer (VRCX and its forks, VRCX-0, VRCX-0-Nanashi, VRCNext), kept up to date while they are closed (batch 1235, owner: "as long as
 //! Orbiters N4N0 is open, all the others will stay up to date"). One thread of low priority, a pass a minute over the tools whose switch is
 //! on ([`orbiters_core::other_tools::Keeper`]: with nothing new it does not open their databases); no thread at all while every switch is
 //! off or none of the tools is here, which is every Mac without them.
@@ -30,6 +30,13 @@ enum Msg {
 
 /// The thread's ear, while it runs.
 static EAR: Mutex<Option<Sender<Msg>>> = Mutex::new(None);
+/// For the screenshots: as if the thread were there, and nobody listens.
+pub(crate) fn never_looks() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::mem::forget(rx);
+    *EAR.locked() = Some(tx);
+}
+
 /// A pass is under way.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -77,6 +84,8 @@ struct Held {
     keeper: ot::Keeper,
     said: HashMap<i64, &'static str>,
     restored: HashMap<i64, Restored>,
+    /// What VRCX's file here is of, as of the last look of a person.
+    called: Option<String>,
 }
 
 impl Held {
@@ -239,8 +248,11 @@ impl Controller {
             rows.push(row(store, f, standing, held.restored.get(&id).copied()));
         }
         // For the account on show then only.
-        if super::social::any_account_of(&self.view()) == Some(account.as_str()) && self.view().other_tools.rows != rows {
-            self.update(|s| s.other_tools = Status { rows });
+        let here = rows.iter().any(|r| r.tool == Tool::Vrcx);
+        let called = if here { held.called.get_or_insert_with(orbiters_core::vrchat_accounts::vrcx_called).clone() } else { String::new() };
+        let status = Status { rows, called };
+        if super::social::any_account_of(&self.view()) == Some(account.as_str()) && self.view().other_tools != status {
+            self.update(|s| s.other_tools = status);
         }
         !found.is_empty() && self.view().settings.other_tools.any()
     }
@@ -250,7 +262,9 @@ fn run(ctl: &std::sync::Weak<Controller>, rx: &Receiver<Msg>, first: Duration) {
     let mut held = Held::default();
     let mut wait = first;
     loop {
-        let restore = match rx.recv_timeout(wait) {
+        let heard = rx.recv_timeout(wait);
+        let asked = matches!(heard, Ok(Msg::Now));
+        let restore = match heard {
             Ok(Msg::Now) | Err(RecvTimeoutError::Timeout) => None,
             Ok(Msg::Restore(tool, which)) => Some((tool, which)),
             Err(RecvTimeoutError::Disconnected) => return,
@@ -259,6 +273,9 @@ fn run(ctl: &std::sync::Weak<Controller>, rx: &Receiver<Msg>, first: Duration) {
         let Some(ctl) = ctl.upgrade() else { return };
         if ctl.quitting.load(Ordering::Relaxed) {
             return;
+        }
+        if asked {
+            held.called = None;
         }
         if ctl.other_tools_pass(&mut held, restore) {
             continue;

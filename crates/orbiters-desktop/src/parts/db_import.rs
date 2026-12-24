@@ -1,7 +1,7 @@
 //! `controller::db_import`'s part of the state, and what a surface asks of it (below the service: `layers`).
 //!
 //! Home's "Import database" cards (batch 1214): one card for each recorder found on this computer (VRCX, VRCX-0,
-//! VRCNext) whose history of the followed VRChat account is not in the app's own yet, or grew a lot since it was imported.
+//! VRCX-0-Nanashi, VRCNext) whose history of the followed VRChat account is not in the app's own yet, or grew a lot since it was imported.
 
 pub use orbiters_core::history_import::{Imported, Preview};
 pub use orbiters_core::history_store::Source as Tool;
@@ -37,12 +37,15 @@ pub struct Card {
     pub state: CardState,
 }
 
-/// The cards, in the order VRCX-0, VRCX, VRCNext.
+/// The cards, in the order VRCX-0, VRCX-0-Nanashi, VRCX, VRCNext.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     /// Whether the recorders were looked for since the app started.
     pub looked: bool,
     pub cards: Vec<Card>,
+    /// What the program is called that VRCX's file here is of ([`super::other_tools::name`]).
+    #[serde(default)]
+    pub called: String,
 }
 
 /// A surface's press.

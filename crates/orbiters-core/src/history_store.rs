@@ -30,10 +30,15 @@ pub enum Source {
     Vrcx = 1,
     Vrcx0 = 2,
     Vrcnext = 3,
+    // From here on, a number a version of before 0.3.18 does not know: such rows go to another of the person's computers under a kind of their
+    // own (`orbiters_records`).
+    /// A fork of VRCX-0 with its own folder.
+    Vrcx0Nanashi = 4,
+    // 5 to 10 are kept for the smaller tools: rows with a number this version does not know wait in `device_deferred`.
 }
 
 impl Source {
-    pub const ALL: [Source; 4] = [Source::N4n0, Source::Vrcx, Source::Vrcx0, Source::Vrcnext];
+    pub const ALL: [Source; 5] = [Source::N4n0, Source::Vrcx, Source::Vrcx0, Source::Vrcnext, Source::Vrcx0Nanashi];
 
     pub fn from_i64(v: i64) -> Option<Source> {
         Self::ALL.into_iter().find(|s| *s as i64 == v)
@@ -46,15 +51,17 @@ impl Source {
             Source::Vrcx => "vrcx",       // i18n: not shown (a key)
             Source::Vrcx0 => "vrcx0",     // i18n: not shown (a key)
             Source::Vrcnext => "vrcnext", // i18n: not shown (a key)
+            Source::Vrcx0Nanashi => "vrcx0nanashi", // i18n: not shown (a key)
         }
     }
 
-    fn mark(self, sources: &mut Sources) {
+    pub(crate) fn mark(self, sources: &mut Sources) {
         match self {
             Source::N4n0 => sources.n4n0 = true,
             Source::Vrcx => sources.vrcx = true,
             Source::Vrcx0 => sources.vrcx0 = true,
             Source::Vrcnext => sources.vrcnext = true,
+            Source::Vrcx0Nanashi => sources.others |= 1 << self as i64,
         }
     }
 }
@@ -789,11 +796,7 @@ pub struct MirrorReport {
 pub fn detected(account: &str) -> Vec<(Source, PathBuf)> {
     let mut out = Vec::new();
     for (variant, path) in vrchat_accounts::vrcx_dbs() {
-        let src = match variant {
-            vrchat_accounts::VrcxVariant::Vrcx => Source::Vrcx,
-            vrchat_accounts::VrcxVariant::Vrcx0 => Source::Vrcx0,
-        };
-        out.push((src, path));
+        out.push((variant.stored(), path));
     }
     if let Some(path) = vrchat_accounts::vrcnext_dir().and_then(|dir| vrchat_accounts::vrcnext_db_for_account(&dir, account)) {
         if path.is_file() {
@@ -914,6 +917,7 @@ pub fn merge_raw(mut a: PersonPresenceRaw, b: PersonPresenceRaw) -> PersonPresen
         vrcx: a.sources.vrcx || b.sources.vrcx,
         vrcx0: a.sources.vrcx0 || b.sources.vrcx0,
         vrcnext: a.sources.vrcnext || b.sources.vrcnext,
+        others: a.sources.others | b.sources.others,
     };
     a
 }

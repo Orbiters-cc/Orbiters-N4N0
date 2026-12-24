@@ -171,6 +171,8 @@ pub fn vrcx(db: &Path) -> Option<LauncherState> {
 pub fn vrcx_now(db: &Path) -> Result<Option<LauncherState>, Busy> {
     let variant = if db.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("VRCX-0.sqlite3")) {
         crate::vrchat_accounts::VrcxVariant::Vrcx0
+    } else if db.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("VRCX-0-Nanashi.sqlite3")) {
+        crate::vrchat_accounts::VrcxVariant::Vrcx0Nanashi
     } else {
         crate::vrchat_accounts::VrcxVariant::Vrcx
     };
@@ -318,7 +320,7 @@ pub fn read_now() -> Result<LauncherState, Busy> {
     }
     let mut state = choose_many(candidates)?;
     // VRCX / VRCX-0 copies take the worlds VRCNext knows too (their `cache_world` is often empty).
-    if matches!(state.source, Source::Database { app: DatabaseApp::Vrcx | DatabaseApp::Vrcx0, .. }) {
+    if matches!(state.source, Source::Database { app: DatabaseApp::Vrcx | DatabaseApp::Vrcx0 | DatabaseApp::Vrcx0Nanashi, .. }) {
         if let Some(db) = crate::vrchat_accounts::vrcnext_dir().and_then(|d| crate::vrchat_accounts::open(&d.join("VRCNData.db"))) {
             let worlds = crate::launcher_seen::worlds_in(&db, true, &crate::launcher_seen::named_worlds(&state));
             crate::launcher_seen::fill_places(&mut state, &worlds);
@@ -333,9 +335,10 @@ pub fn profile_of(app: DatabaseApp, account: &str, id: &str) -> Option<(String, 
     let links = |text: String| serde_json::from_str::<Vec<String>>(&text).unwrap_or_default().into_iter().filter(|l| l.starts_with("https://")).take(8).collect::<Vec<_>>();
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
     match app {
-        DatabaseApp::Vrcx | DatabaseApp::Vrcx0 => {
+        DatabaseApp::Vrcx | DatabaseApp::Vrcx0 | DatabaseApp::Vrcx0Nanashi => {
             let db_path = match app {
                 DatabaseApp::Vrcx0 => crate::vrchat_accounts::vrcx0_db()?,
+                DatabaseApp::Vrcx0Nanashi => crate::vrchat_accounts::nanashi_db()?,
                 _ => crate::vrchat_accounts::vrcx_db()?,
             };
             let db = crate::vrchat_accounts::open(&db_path)?;

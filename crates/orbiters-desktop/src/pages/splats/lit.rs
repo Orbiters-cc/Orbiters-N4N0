@@ -52,8 +52,8 @@ impl PartialEq for Lit {
 #[derive(Default)]
 pub(in crate::pages) struct Lamps {
     relit: Option<Relit>,
-    /// Its renderer is on another device than the window's ([`Lamps::apart`]).
-    apart: bool,
+    /// Its renderer is on another device than the window's ([`Lamps::apart`]), and makes its kernels itself.
+    apart: Option<Making>,
     shown: Option<Lit>,
     /// The version of the marks they fall by.
     marks: Option<u64>,
@@ -61,25 +61,88 @@ pub(in crate::pages) struct Lamps {
     sky: Option<f32>,
     /// The place they could not be put in (the splats are not its): not tried at every frame.
     refused: Option<Arc<Place>>,
+    /// There are lights to show and no kernels for them yet.
+    waiting: bool,
+    /// It was asked for a view before: the first one has its lights, however long they take.
+    begun: bool,
+}
+
+/// The kernels of a renderer on a device of its own.
+enum Making {
+    No,
+    /// On a thread, so that the view goes on meanwhile.
+    Now(std::thread::JoinHandle<Kernels>),
+    Made(Arc<Kernels>),
+}
+
+impl Making {
+    /// The kernels, once made: started here, and waited for only with `wait`.
+    fn get(&mut self, device: &wgpu::Device, wait: bool) -> anyhow::Result<Option<Arc<Kernels>>> {
+        if matches!(self, Self::No) {
+            let device = device.clone();
+            *self = Self::Now(std::thread::Builder::new().name("lamps on the integrated GPU".into()).spawn(move || Kernels::new(&device))?); // i18n: not shown
+        }
+        if matches!(self, Self::Now(job) if wait || job.is_finished()) {
+            if let Self::Now(job) = std::mem::replace(self, Self::No) {
+                let kernels = job.join().map_err(|_| anyhow::anyhow!("{}", orbiters_i18n::tr("it stopped unexpectedly")))?;
+                *self = Self::Made(Arc::new(kernels));
+            }
+        }
+        Ok(if let Self::Made(k) = self { Some(k.clone()) } else { None })
+    }
 }
 
 impl Lamps {
     /// Of a renderer on another device than the window's (the integrated GPU), which makes kernels of its own. Said, not looked at: devices
     /// compare by a number each instance of wgpu counts for itself, so two on two graphics cards can be "equal".
+    ///
+    /// That GPU is slow, too: a change shows at once and its shadows a lamp at a time after it ([`Lamps::due`]).
     pub(in crate::pages) fn apart() -> Self {
-        Self { apart: true, ..Default::default() }
+        Self { apart: Some(Making::No), ..Default::default() }
+    }
+
+    /// The lights last asked for are not in the splats yet: the kernels are still being made.
+    pub(in crate::pages) fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// Something of the lights is still to be done, now or soon.
+    pub(in crate::pages) fn behind(&self) -> bool {
+        self.waiting || self.relit.as_ref().is_some_and(Relit::behind)
+    }
+
+    /// Something of the lights can be done now: the view is worth drawing again.
+    pub(in crate::pages) fn due(&self) -> bool {
+        if self.waiting {
+            return !matches!(&self.apart, Some(Making::Now(job)) if !job.is_finished());
+        }
+        self.behind()
     }
 
     /// Lights `gpu`'s splats as `lit` says, `marks` (their version and themselves) left out of the light's way. Whether the picture changed.
     pub(in crate::pages) fn follow(&mut self, gpu: &mut Gpu, lit: Option<&Lit>, marks: Option<(u64, &[u8])>) -> anyhow::Result<bool> {
+        let first = !std::mem::replace(&mut self.begun, true);
+        self.waiting = false;
         let Some(lit) = lit else { return Ok(false) };
         let known = |p: &Option<Arc<Place>>| p.as_ref().is_some_and(|p| Arc::ptr_eq(p, &lit.place));
         if self.relit.is_none() {
-            if lit.lights.changes_nothing() || known(&self.refused) {
+            if known(&self.refused) {
                 return Ok(false);
             }
             let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
-            let kernels = if self.apart { Arc::new(Kernels::new(&device)) } else { lit.place.kernels.clone() };
+            let nothing = lit.lights.changes_nothing();
+            // The place is read once Edit in 3D opens: the kernels are made from then on, before the first lamp.
+            let kernels = match self.apart.as_mut() {
+                Some(making) => making.get(&device, first && !nothing)?,
+                None => Some(lit.place.kernels.clone()),
+            };
+            if nothing {
+                return Ok(false);
+            }
+            let Some(kernels) = kernels else {
+                self.waiting = true;
+                return Ok(false);
+            };
             self.relit = Relit::new(&device, &queue, kernels, gpu, &lit.place.surface);
             if self.relit.is_none() {
                 self.refused = Some(lit.place.clone());
@@ -92,9 +155,17 @@ impl Lamps {
             again |= relit.set_marks(m);
         }
         if !again {
-            return Ok(false);
+            let behind = relit.behind();
+            if behind {
+                relit.go_on();
+            }
+            return Ok(behind);
         }
-        relit.set(&lit.lights);
+        if self.apart.is_some() && !first {
+            relit.set_soon(&lit.lights);
+        } else {
+            relit.set(&lit.lights);
+        }
         let own = lit.lights.own_light();
         if let Some(map) = lit.place.sky.as_ref().filter(|_| self.sky.unwrap_or(1.0) != own) {
             let turned;
@@ -233,29 +304,41 @@ mod tests {
     use super::*;
 
     /// A renderer on another device than the window's lights its splats as the window's does (both devices are the first of their instance, so
-    /// they compare as equal: the integrated GPU's view died on the first lamp). Opens two GPU devices.
+    /// they compare as equal: the integrated GPU's view died on the first lamp), a lamp added to a view already shown too. Opens three GPU devices.
     #[test]
     fn a_renderer_on_another_device_has_kernels_of_its_own() {
         use crate::gpu::testing;
         let Some((device, queue, _gpu)) = testing::device("a_renderer_on_another_device_has_kernels_of_its_own") else { return };
-        let Some(other) = testing::fresh("the other device") else { return };
+        let (Some(other), Some(third)) = (testing::fresh("the other device"), testing::fresh("a third device")) else { return };
         let mut g = Gaussians::default();
         for i in 0..400 {
             g.push([(i % 20) as f32 * 0.1 - 1.0, (i / 20) as f32 * 0.1 - 1.0, 3.0], [(0.08f32).ln(); 3], [1.0, 0.0, 0.0, 0.0], 4.0, [0.5; 3]);
         }
         let place = Arc::new(Place::new(Path::new("no such capture"), &g, None, &device));
+        let unlit = Lit { place: place.clone(), lights: Arc::default() };
         let lit = Lit { place, lights: Arc::new(Lights { own: 0.3, lamps: vec![Lamp { at: [0.0, 0.0, 2.0], color: [255, 0, 0], ..Default::default() }] }) };
         let camera = Camera::look([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 1.0, 64, 64);
-        let pictures = [((device, queue), Lamps::default()), (other, Lamps::apart())].map(|((device, queue), mut lamps)| {
+        let pictures = [((device, queue), Lamps::default(), false), (other, Lamps::apart(), false), (third, Lamps::apart(), true)].map(|((device, queue), mut lamps, shown)| {
             let mut gpu = Gpu::renderer(device, queue);
             gpu.upload(&g);
             let own = shoot(&mut gpu, &lamps, &camera, DepthOfField::default()).unwrap();
-            assert!(lamps.follow(&mut gpu, Some(&lit), None).unwrap());
+            if shown {
+                assert!(!lamps.follow(&mut gpu, Some(&unlit), None).unwrap(), "nothing to light yet");
+                let began = std::time::Instant::now();
+                while !lamps.follow(&mut gpu, Some(&lit), None).unwrap() || lamps.behind() {
+                    assert!(began.elapsed().as_secs() < 60, "lit in the end");
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            } else {
+                assert!(lamps.follow(&mut gpu, Some(&lit), None).unwrap() && !lamps.behind(), "lit from the first frame");
+            }
             (own, shoot(&mut gpu, &lamps, &camera, DepthOfField::default()).unwrap())
         });
-        let [(own, window), (_, apart)] = &pictures;
+        let [(own, window), (_, apart), (_, later)] = &pictures;
         assert!(own.pixels != window.pixels, "the lamp shows");
-        assert!(window.pixels.iter().zip(&apart.pixels).all(|(a, b)| a.abs_diff(*b) <= 2), "the same on both");
+        for other in [apart, later] {
+            assert!(window.pixels.iter().zip(&other.pixels).all(|(a, b)| a.abs_diff(*b) <= 2), "the same on each");
+        }
     }
 
     /// Edit in 3D's lights and the saved ones are the same fields, names and defaults: each reads what the other writes.

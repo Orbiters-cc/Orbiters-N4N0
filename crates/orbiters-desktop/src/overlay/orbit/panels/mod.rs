@@ -1333,6 +1333,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         Sheet::PublicAvatars => tr(public_avatars_sheet::HOW).to_string(),
         Sheet::Social => tr("Press someone on the left, then write at the foot.").to_string(),
         Sheet::All => tr("Point at a tile to read what it does.").to_string(),
+        Sheet::Closing if !facts.closing.still => tr(crate::closing_look::HOW).to_string(),
         _ => return None,
     })
 }
@@ -2159,7 +2160,7 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
         draw_booster(p, facts);
     }
     if sheet == Sheet::Closing {
-        closing_sheet::draw_page(p);
+        closing_sheet::draw_page(p, facts);
     }
     if sheet == Sheet::Translate {
         draw_translate(p, facts);

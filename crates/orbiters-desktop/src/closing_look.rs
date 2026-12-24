@@ -17,6 +17,8 @@ pub const DRAWN_HERE: bool = cfg!(windows);
 
 pub const TITLE: &str = mark("Closing effect");
 pub const WHY: &str = mark("What a menu does as it closes. It is closed at once, whatever you choose.");
+/// Under VRChat's tab row, on the headset's page.
+pub const HOW: &str = mark("Point at an effect to see it play.");
 /// Instead of it with Reduce motion.
 pub const STILL: &str = mark("Reduce motion is on: menus close without an effect.");
 pub const COLOUR: &str = mark("The fire's colour");

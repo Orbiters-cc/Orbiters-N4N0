@@ -69,6 +69,8 @@ struct Playing {
     since: Option<Instant>,
     /// When the picture under way was drawn.
     drawn: Instant,
+    /// Pictures drawn of it so far.
+    pictures: u32,
 }
 
 pub struct Closing {
@@ -135,6 +137,19 @@ impl Closing {
     pub(super) fn end(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter) {
         #[cfg(windows)]
         if let Some(playing) = self.playing.take() {
+            // One line for each effect: whether it was seen, how soon and how long (less than its length: another menu took its place).
+            super::vr_log::line(&match playing.since {
+                Some(since) => format!(
+                    "closing effect: {:?}, planes {}, first picture after {} ms, {} pictures, ended at {:.2} s of {:.2}", // i18n: not shown (a log's line)
+                    playing.look.effect,
+                    playing.planes.len(),
+                    since.saturating_duration_since(playing.asked).as_millis(),
+                    playing.pictures,
+                    since.elapsed().as_secs_f32(),
+                    length(playing.look.effect),
+                ),
+                None => format!("closing effect: {:?}, ended before its first picture", playing.look.effect), // i18n: not shown (a log's line)
+            });
             for handle in self.handles.iter().take(playing.planes.len()) {
                 let _ = overlay.hide(*handle);
                 presenter.forget(*handle);
@@ -250,7 +265,7 @@ impl Closing {
             };
         }
         let seed = orbiters_core::clock::now_ns() as u32 % 4096;
-        self.playing = Some(Playing { look, planes, menu, seed: seed as f32, asked: now, since: None, drawn: now });
+        self.playing = Some(Playing { look, planes, menu, seed: seed as f32, asked: now, since: None, drawn: now, pictures: 0 });
         if !self.draw(presenter, 0.0, now) {
             self.end(overlay, presenter);
             return Ok(false);
@@ -262,6 +277,7 @@ impl Closing {
     fn draw(&mut self, presenter: &mut Presenter, at: f32, now: Instant) -> bool {
         let (Some(renderer), Some(gpu), Some(playing)) = (self.renderer.as_ref(), presenter.gpu.as_mut(), self.playing.as_mut()) else { return false };
         playing.drawn = now;
+        playing.pictures += 1;
         let moment = render::Moment { effect: playing.look.effect, color: playing.look.color, at, length: length(playing.look.effect), seed: playing.seed };
         for ((plane, picture), handle) in playing.planes.iter().zip(&self.handles) {
             let drawn = gpu.render_ahead(*handle, plane.target[0], plane.target[1], |target| renderer.draw(plane, playing.menu, picture, &moment, target));

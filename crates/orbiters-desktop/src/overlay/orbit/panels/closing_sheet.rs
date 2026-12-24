@@ -4,7 +4,7 @@
 use super::*;
 use orbiters_core::settings::{ClosingEffect, OrbitSettings};
 use super::space_sheet::lines;
-use crate::closing_look::{name, says, COLOUR, TITLE};
+use crate::closing_look::{name, says, COLOUR, STILL, TITLE, WHY};
 use orbiters_i18n::tr;
 
 const X: f32 = 20.0;
@@ -54,8 +54,13 @@ pub(super) fn items(facts: &Facts) -> Vec<Item> {
     out
 }
 
-/// The card of the fire's colour, under the choices.
-pub(super) fn draw_page(p: &Painter) {
+/// What the page is, over the choices (the tabs over it say only "All tools"), and the card of the fire's colour under them.
+pub(super) fn draw_page(p: &Painter, facts: &Facts) {
+    let (title, font) = (tr(TITLE), look::font(18.0, weight::SEMIBOLD));
+    let at = pos2(X + 4.0, TOP / 2.0 + 2.0);
+    let end = p.text(at, Align2::LEFT_CENTER, title, font, look::label()).right() + 12.0;
+    let (words, font) = fitted(p, tr(if facts.closing.still { STILL } else { WHY }), 14.5, weight::MEDIUM, X + WIDE - end, 11.0);
+    p.text(pos2(end, at.y + 1.0), Align2::LEFT_CENTER, words, font, look::muted());
     let card = r(X, COLOUR_TOP, WIDE, COLOUR_H);
     let fill = if look::retro() { look::header() } else { theme::alpha(theme::ink_850(), 0.82) };
     p.tile_filled(card, look::radius(look::CARD_RADIUS), fill);

@@ -1,6 +1,7 @@
 {
   "Closing effect": "닫힘 효과",
   "What a menu does as it closes. It is closed at once, whatever you choose.": "메뉴가 닫힐 때의 모습입니다. 무엇을 고르든 메뉴는 바로 닫힙니다.",
+  "Point at an effect to see it play.": "효과를 가리키면 재생됩니다.",
   "Reduce motion is on: menus close without an effect.": "동작 줄이기가 켜져 있어 메뉴가 효과 없이 닫힙니다.",
   "The fire's colour": "불꽃 색",
   "closing effect\u0004None": "없음",

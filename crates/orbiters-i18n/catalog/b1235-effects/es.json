@@ -1,6 +1,7 @@
 {
   "Closing effect": "Efecto al cerrar",
   "What a menu does as it closes. It is closed at once, whatever you choose.": "Lo que hace un menú al cerrarse. Se cierra al instante, elijas lo que elijas.",
+  "Point at an effect to see it play.": "Señala un efecto para verlo en acción.",
   "Reduce motion is on: menus close without an effect.": "Reducir el movimiento está activado: los menús se cierran sin efecto.",
   "The fire's colour": "Color del fuego",
   "closing effect\u0004None": "Ninguno",

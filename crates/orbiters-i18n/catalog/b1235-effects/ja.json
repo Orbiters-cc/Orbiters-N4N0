@@ -1,6 +1,7 @@
 {
   "Closing effect": "閉じるときの効果",
   "What a menu does as it closes. It is closed at once, whatever you choose.": "メニューが閉じるときの見え方です。どれを選んでも、メニューはすぐに閉じます。",
+  "Point at an effect to see it play.": "効果をポイントすると再生されます。",
   "Reduce motion is on: menus close without an effect.": "「動きを減らす」がオンのため、メニューは効果なしで閉じます。",
   "The fire's colour": "炎の色",
   "closing effect\u0004None": "なし",

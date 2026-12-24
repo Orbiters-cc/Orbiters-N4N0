@@ -105,11 +105,13 @@ float4 fire(float2 p, float2 px) {
     float far_ = (P_field.w - p.y) * 0.88 + p.x * 0.30 - burnt_to(t);
     float rough = fuel_rough() * 0.94;
     float4 own = picture_at(px);
+    // Moved up, flames hang below the edge as well: as far as this.
+    float hang = min(max(P_lean.y, 0.0) * 1.1, 80.0);
     if (far_ > rough + 75.0) return own;
-    if (far_ < -rough - 14.0) return 0.0;
+    if (far_ < -rough - 14.0 - hang) return 0.0;
     float left = fuel(p) - burnt_to(t);
     if (left > 75.0) return own;
-    if (left < -14.0) return 0.0;
+    if (left < -14.0 - hang) return 0.0;
     float4 c = own;
     float heat = 0.0;
     float live = 0.35 + 1.3 * noise(p / 27.0 + float2(0.0, t * 3.0), 15);
@@ -132,16 +134,36 @@ float4 fire(float2 p, float2 px) {
     heat *= own.a;
     // Flames stand on the edge and reach up over what is not burnt yet (and over the menu's top), torn as they rise.
     float sway = (noise(float2(p.x / 30.0, p.y / 44.0 + t * 5.0), 21) - 0.5) * 40.0;
-    // The hand's movement bends them back, more the higher they are; moved up they are pressed down, moved down they stretch.
-    float x = p.x + sway * saturate(left / 40.0) - P_lean.x * saturate(left / 55.0);
+    // The hand's movement bends them back, more the higher they are, and fans them; moved up they are pressed down, moved down they stretch.
+    // How high is taken from the edge's large shape: along its small ones the flames would curl round them.
+    float high = (P_field.w - p.y) * 0.88 + p.x * 0.30 + (noise(p / 150.0, 11) - 0.5) * fuel_rough() - burnt_to(t);
+    float x = p.x + sway * saturate(left / 40.0) - P_lean.x * clamp(high / 42.0, 0.0, 1.4);
     float tall = 9.0 + 74.0 * pow(noise(float2(x / 21.0, t * 4.2), 22), 1.6);
-    tall = min(tall * clamp(1.0 - P_lean.y / 70.0, 0.45, 1.6), 84.0);
+    tall = min(tall * clamp(1.0 - P_lean.y / 70.0, 0.45, 1.7) * (1.0 + abs(P_lean.x) / 110.0), 84.0);
     float up = max(left, 0.0) / tall;
     if (up < 1.0 && left > -3.0) {
         float foot = picture_at(px + float2(x - p.x, max(left, 0.0) * 1.05 + 2.0) * P_place.z).a;
+        // Blown out over the menu's side, it is there only as long as the side burns where it comes from.
+        float out_ = max(-p.x, p.x - P_field.z);
+        if (out_ > 0.0 && abs(P_lean.x) > 1.0) {
+            float2 from_ = float2(clamp(p.x, 0.0, P_field.z), p.y + out_ * 42.0 / abs(P_lean.x));
+            foot *= 1.0 - smoothstep(20.0, 55.0, fuel(from_) - burnt_to(t));
+        }
         float tongue = noise(float2(x / 6.5, p.y / 30.0 + t * 11.0), 23) * 0.62 + noise(float2(x / 14.0, p.y / 46.0 + t * 7.0), 24) * 0.38;
         float body = smoothstep(0.30 + 0.42 * up, 0.62 + 0.42 * up, tongue + 0.16 * (1.0 - up));
         heat += foot * body * (1.0 - up) * (1.0 - up) * 3.6;
+    }
+    // Moved up, the fire trails below what still burns.
+    float under = max(-left, 0.0);
+    if (hang > 1.0 && left < 0.0 && under < hang) {
+        x = p.x + sway * saturate(under / 40.0) - P_lean.x * clamp(-high / 42.0, 0.0, 1.4);
+        float low = under / max(hang * (0.35 + 0.65 * noise(float2(x / 21.0, t * 4.2), 25)), 1.0);
+        if (low < 1.0) {
+            float foot = picture_at(px + float2(x - p.x, -(under * 1.05 + 2.0)) * P_place.z).a;
+            float tongue = noise(float2(x / 6.5, p.y / 30.0 - t * 11.0), 23) * 0.62 + noise(float2(x / 14.0, p.y / 46.0 - t * 7.0), 24) * 0.38;
+            float body = smoothstep(0.30 + 0.42 * low, 0.62 + 0.42 * low, tongue + 0.16 * (1.0 - low));
+            heat += foot * body * (1.0 - low) * (1.0 - low) * 3.6 * saturate(hang / 20.0);
+        }
     }
     return lit(c, glow(heat * (1.0 - smoothstep(P_time.y * 0.9, P_time.y, t))), 0.80);
 }
@@ -251,9 +273,9 @@ float4 on_target(float2 px) {
 }
 
 // Nothing is cut at the target's edge: it is gone before.
-float before_edge(float2 px) {
+float before_edge(float2 px, float long_) {
     float2 at = px + P_place.xy;
-    float d = min(min(at.x, at.y), min(P_size.x - at.x, P_size.y - at.y)) / P_place.z;
+    float d = min(min(at.x, at.y), min(P_size.x - at.x, P_size.y - at.y)) / P_place.z - long_;
     return smoothstep(1.0, 14.0, d);
 }
 
@@ -299,7 +321,7 @@ Grain vs_grain(uint v : SV_VertexID, uint n : SV_InstanceID) {
         // Smaller as it goes, no two alike, a few of them flakes.
         float flake = 1.0 + 0.9 * step(0.94, more.x);
         float size = P_color.w * 0.56 * lerp(1.0, (0.50 + 0.38 * more.y) * flake, smoothstep(0.0, 0.35, k)) * (1.0 - 0.45 * smoothstep(0.55, 1.0, k));
-        float left = (1.0 - smoothstep(0.62, 1.0, k)) * before_edge(px) * before_end();
+        float left = (1.0 - smoothstep(0.62, 1.0, k)) * before_edge(px, 0.0) * before_end();
         // Its colour turns to ash, light enough to be seen before a dark world.
         float grey = dot(color.rgb, float3(0.3, 0.55, 0.15));
         float3 ash = lerp(grey.xxx, float3(0.52, 0.47, 0.43) * color.a, 0.60) * (0.62 + 0.75 * more.z);
@@ -313,6 +335,10 @@ Grain vs_grain(uint v : SV_VertexID, uint n : SV_InstanceID) {
     // An ember: it comes off where the fire passes, rises, sways and dies.
     float4 own = chance4(int2(n, 7), 61);
     float4 more = chance4(int2(n, 8), 62);
+    // The hand's movement fans the fire: more come off, and live longer.
+    float fanned = saturate(length(P_lean.xy) / 60.0);
+    float there = n < 130u ? 1.0 : saturate((fanned * 100.0 - (float)(n - 130u)) / 10.0);
+    if (there <= 0.0) return nowhere();
     float2 middle = own.xy * P_size.zw;
     float2 p = P_field.xy + middle / P_place.z;
     if (picture_at(middle).a < 0.3) return nowhere();
@@ -320,7 +346,7 @@ Grain vs_grain(uint v : SV_VertexID, uint n : SV_InstanceID) {
     float past = burnt_to(t) - fuel(p);
     float pace = (burnt_to(t) - burnt_to(t - 0.05)) / 0.05;
     float age = past / max(pace, 1.0);
-    float life = 0.10 + 0.26 * own.z * own.z;
+    float life = (0.10 + 0.26 * own.z * own.z) * (1.0 + 0.6 * fanned);
     if (age <= 0.0 || age >= life) return nowhere();
     float k = age / life;
     float phase = own.w * 6.283;
@@ -329,12 +355,14 @@ Grain vs_grain(uint v : SV_VertexID, uint n : SV_InstanceID) {
     float2 px = middle + (up * age + lag) * P_place.z;
     float2 way = normalize(up + float2(34.0 * cos(phase + age * 17.0), 0.0) + 1.6 * lag / max(age, 0.03));
     float size = (0.85 + 1.25 * more.z * more.z) * (1.0 - 0.55 * k);
-    float2 along = way * corner.y * size * 1.9 + float2(-way.y, way.x) * corner.x * size;
+    // Some are streaks along their way, as long as they are fast.
+    float streak = min(length(lag) / max(age, 0.05) * 0.012, 9.0) * smoothstep(0.35, 0.85, more.w);
+    float2 along = way * corner.y * (size * 1.9 + streak) + float2(-way.y, way.x) * corner.x * size;
     float flicker = 0.65 + 0.35 * sin(phase * 3.0 + t * 58.0);
     g.at = on_target(px + along * 2.0 * P_place.z);
     g.off = corner * 2.0;
     g.from_ = 0.0;
-    g.look = float2(2.0, (1.0 - smoothstep(0.7, 1.0, k)) * before_edge(px) * before_end());
+    g.look = float2(2.0, (1.0 - smoothstep(0.7, 1.0, k)) * before_edge(px, 2.0 * streak) * before_end() * there);
     g.color = float4((14.0 * (1.0 - k) * (1.0 - k) + 1.0) * flicker, 0.0, 0.0, 0.0);
     return g;
 }

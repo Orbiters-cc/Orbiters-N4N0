@@ -1791,6 +1791,15 @@ impl OrbitVr {
                     let spring = self.jelly.get(&p.zone).filter(|_| springy && !sheet).map(|j| (*j, (c.x.hypot(c.y) * unit / 0.25).min(1.0)));
                     self.riding.part(p.zone, on_hand, spring, *at, now);
                 }
+            } else if let (Some((device, frame)), true) = (self.standalone.held().and_then(|hand| devices[hand]).zip(self.standalone.frame()), standalone && !aligning) {
+                // The standalone menu, held: its parts lie on its frame, which goes with the hand.
+                self.riding.turn_held(device, self.standalone, &frame, now);
+                let back_to = space::inverse(&frame);
+                for ((p, place), (quad, _)) in self.panels.all().zip(&placing).zip(&quads) {
+                    if matches!(place, Placing::Room) && !Zone::CAMERA.contains(&p.zone) {
+                        self.riding.part(p.zone, space::compose(&back_to, &quad.transform), None, quad.transform, now);
+                    }
+                }
             } else {
                 // Those that are up lie in the room now; those that are not may be closing in this very turn.
                 self.riding.off(self.panels.all().map(|p| p.zone));
@@ -2717,8 +2726,16 @@ impl OrbitVr {
         let Some(device) = self.going.device() else { return };
         let now = Instant::now();
         let mut ahead = [Pose::default(); MAX_DEVICES];
-        cx.steamvr.predicted_poses(Universe::Standing, cx.prediction + 2.0 * cx.frame, &mut ahead);
-        let hand = ahead.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+        let hand = if let Some(menu) = self.going.held() {
+            // As it is carried while open ([`Standalone::carry`]).
+            cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut ahead);
+            let pose = |d: u32| ahead.get(d as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
+            let hands = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).and_then(pose));
+            pose(0).filter(|head| menu.carry(hands, head)).and_then(|_| menu.frame())
+        } else {
+            cx.steamvr.predicted_poses(Universe::Standing, cx.prediction + 2.0 * cx.frame, &mut ahead);
+            ahead.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute)
+        };
         self.going.step(hand.as_ref(), now.duration_since(self.born).as_secs_f32(), now);
         for (zone, wanted) in self.leaving_as_they_are() {
             if let Some(handle) = self.handles.get(&zone) {

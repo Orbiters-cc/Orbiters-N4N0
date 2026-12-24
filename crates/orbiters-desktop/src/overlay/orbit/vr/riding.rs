@@ -4,6 +4,7 @@
 
 use super::layout::{character, Jelly, Smooth};
 use crate::overlay::floating::space;
+use crate::overlay::orbit::standalone::Standalone;
 use crate::overlay::orbit::zones::Zone;
 use orbiters_openvr::Matrix34;
 use std::collections::HashMap;
@@ -32,6 +33,8 @@ pub(super) struct Riding {
     device: Option<u32>,
     eased: Option<(Eased, Instant)>,
     parts: HashMap<Zone, Part>,
+    /// The standalone menu a hand holds: its frame is what the parts ride, in the hand's stead.
+    held: Option<Standalone>,
 }
 
 impl Riding {
@@ -44,6 +47,18 @@ impl Riding {
         self.parts.retain(|_, p| std::mem::take(&mut p.fresh));
         self.device = Some(device);
         self.eased = Some(((smooth, constant), now));
+        self.held = None;
+    }
+
+    /// A turn of the standalone menu while the hand whose controller is `device` holds it. Its parts are told in its frame.
+    pub(super) fn turn_held(&mut self, device: u32, menu: Standalone, frame: &Matrix34, now: Instant) {
+        self.turn(device, Smooth::at(frame), 0.0, now);
+        self.held = Some(menu);
+    }
+
+    /// The standalone menu these ride, if they do.
+    pub(super) fn held(&mut self) -> Option<&mut Standalone> {
+        self.held.as_mut()
     }
 
     pub(super) fn part(&mut self, zone: Zone, on_hand: Matrix34, spring: Option<(Jelly, f32)>, at: Matrix34, now: Instant) {
@@ -110,6 +125,38 @@ mod tests {
 
     fn on_hand(x: f32) -> Matrix34 {
         Matrix34 { m: [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.05], [0.0, 0.0, 1.0, -0.02]] }
+    }
+
+    /// The standalone menu closed while a hand holds it goes on as that hand would carry it open, its parts in their places on it.
+    #[test]
+    fn a_held_menu_that_closes_goes_on_with_the_hand_that_holds_it() {
+        let head = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, 0.0]] };
+        let (start, dt) = (Instant::now(), 1.0 / 72.0);
+        let mut open = Standalone::default();
+        assert!(open.ask(crate::overlay::orbit::standalone::Ask::Open, &head));
+        open.grip([true, false], [true, false], [Some(hand(0.0)), None], &head);
+        assert_eq!(open.held(), Some(0));
+        open.carry([Some(hand(dt)), None], &head);
+        let frame = open.frame().unwrap();
+        let mut riding = Riding::default();
+        riding.turn_held(4, open, &frame, start);
+        for (zone, x) in [(Zone::SheetBack, 0.0), (Zone::WingAll, 0.3)] {
+            riding.part(zone, on_hand(x), None, space::compose(&frame, &on_hand(x)), start);
+        }
+        let mut going = riding.of(&[Zone::SheetBack, Zone::WingAll]);
+        for n in 2..40 {
+            let hands = [Some(hand(n as f32 * dt)), None];
+            open.carry(hands, &head);
+            let menu = going.held().unwrap();
+            menu.carry(hands, &head);
+            let to = menu.frame();
+            going.step(to.as_ref(), n as f32 * dt, start + Duration::from_secs_f32(n as f32 * dt));
+            for (zone, x) in [(Zone::SheetBack, 0.0), (Zone::WingAll, 0.3)] {
+                assert!(space::near(&going.at(zone).unwrap(), &space::compose(&open.frame().unwrap(), &on_hand(x)), 0.0002, 1e-4), "{zone:?} at {n}");
+            }
+        }
+        riding.turn(4, Smooth::at(&frame), 0.0, start);
+        assert!(riding.held().is_none(), "on a hand again");
     }
 
     /// The parts of a closed menu go where the open one's would have, turn by turn, whatever the rate: a tile on its spring, a page smoothed.

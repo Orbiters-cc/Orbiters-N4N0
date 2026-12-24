@@ -9,7 +9,7 @@ use orbiters_openvr::Matrix34;
 /// ([`super::moves::reach`]).
 pub fn margin(effect: ClosingEffect, carried: bool) -> [f32; 4] {
     match effect {
-        ClosingEffect::Fire if carried => [110.0, 130.0, 110.0, 100.0],
+        ClosingEffect::Fire if carried => [195.0, 185.0, 195.0, 195.0],
         ClosingEffect::Dust if carried => [135.0, 150.0, 230.0, 135.0],
         ClosingEffect::None => [0.0; 4],
         ClosingEffect::Fire => [40.0, 110.0, 40.0, 16.0],
@@ -18,10 +18,23 @@ pub fn margin(effect: ClosingEffect, carried: bool) -> [f32; 4] {
     }
 }
 
+/// As [`margin`], but only what the menu itself and its flames need: no more than this is reckoned pixel by pixel, the rest is for what flies off.
+pub fn flames(effect: ClosingEffect, lean: [f32; 2]) -> [f32; 4] {
+    match effect {
+        // They bend by 1.4 times the lean at most, and sway by some units; below they hang by 1.1 times it.
+        ClosingEffect::Fire => {
+            let (x, down) = (lean[0] * 1.4, lean[1].max(0.0) * 1.1);
+            [40.0 + (-x).max(0.0), 110.0, 40.0 + x.max(0.0), 16.0 + down]
+        }
+        ClosingEffect::Dust => [0.0; 4],
+        _ => margin(effect, false),
+    }
+}
+
 /// More planes than these go without an effect: a menu has two or three.
 pub const MOST_PLANES: usize = 4;
 /// At most as many pixels for one picture with its room: past it, it is drawn smaller (a page at the largest sharpness with a wing).
-pub const MOST_PIXELS: f32 = 4.5e6;
+pub const MOST_PIXELS: f32 = 6.0e6;
 /// Two parts are in one plane when the second is within this of the first's, in metres, and turned from it by less than this (a cosine).
 const SAME_PLANE_M: f32 = 0.008;
 const SAME_WAY: f32 = 0.9995;

@@ -693,6 +693,100 @@ struct Panel {
     frame: usize,
     sample: usize,
     plane: [f32; 3],
+    /// Which of the flat surfaces it is on.
+    flat: usize,
+}
+
+/// How far samples may lie off a surface's plane to say where it is, and to be of it all the same, metres: a depth found in
+/// photos is off by a few centimetres, at a distance by more.
+const OFF: f32 = 0.04;
+const NEAR: f32 = 0.25;
+/// A flat surface has at least so many points.
+const FLAT: usize = 24;
+
+/// How many keyframes are asked how a surface looks at one place.
+const PHOTOS: usize = 5;
+
+/// A flat surface found in the moved samples.
+struct Flat {
+    at: [f32; 3],
+    front: [f32; 3],
+    /// Where on it samples lie, in cells of 10 cm.
+    cells: std::collections::HashSet<[i32; 3]>,
+}
+
+impl Flat {
+    fn cell(p: [f32; 3]) -> [i32; 3] {
+        p.map(|x| (x / 0.1).floor() as i32)
+    }
+
+    /// How far before the plane a point lies.
+    fn off(&self, p: [f32; 3]) -> f32 {
+        (0..3).map(|k| (p[k] - self.at[k]) * self.front[k]).sum()
+    }
+
+    /// The point of the surface before or behind which `p` lies, if it is one of its own.
+    fn onto(&self, p: [f32; 3]) -> Option<[f32; 3]> {
+        let off = self.off(p);
+        let q: [f32; 3] = std::array::from_fn(|k| p[k] - off * self.front[k]);
+        let c = Self::cell(q);
+        (off.abs() < NEAR && (0..27).any(|k| self.cells.contains(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1]))).then_some(q)
+    }
+}
+
+/// The flat surfaces the points lie on, the largest first. What lies close before or behind one and faces the same way is the
+/// same surface, measured less well.
+fn flats(points: &[Panel]) -> Vec<Flat> {
+    use crate::camera::{cross, normalize};
+    let on = |q: &Panel, at: [f32; 3], n: [f32; 3]| {
+        let d: [f32; 3] = std::array::from_fn(|k| q.at[k] - at[k]);
+        dot(d, n).abs() < OFF && dot(q.front, n) > 0.9 && dot(d, d) < 9.0
+    };
+    let mut left: Vec<&Panel> = points.iter().collect();
+    let mut out: Vec<Flat> = Vec::new();
+    while left.len() >= FLAT {
+        let seeds: Vec<&Panel> = left.iter().step_by(left.len().div_ceil(64)).copied().collect();
+        // (Of as many, the first: the same from run to run.)
+        let counts: Vec<usize> = seeds.par_iter().map(|s| left.iter().filter(|q| on(q, s.at, s.front)).count()).collect();
+        let Some(best) = (0..seeds.len()).max_by_key(|&k| (counts[k], std::cmp::Reverse(k))).filter(|&k| counts[k] >= FLAT) else { break };
+        let (mut n, mut at) = (seeds[best].front, seeds[best].at);
+        // Least squares of the height over the plane, from the points on it, and again from those on the better one.
+        for _ in 0..4 {
+            let of: Vec<[f32; 3]> = left.iter().filter(|q| on(q, at, n)).map(|q| q.at).collect();
+            if of.len() < FLAT {
+                break;
+            }
+            let m = of.len() as f32;
+            let mean: [f32; 3] = std::array::from_fn(|k| of.iter().map(|p| p[k] - at[k]).sum::<f32>() / m + at[k]);
+            let u = normalize(cross(n, if n[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] }));
+            let v = cross(n, u);
+            let (mut uu, mut uv, mut vv, mut ud, mut vd) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for p in &of {
+                let d: [f32; 3] = std::array::from_fn(|k| p[k] - mean[k]);
+                let (a, b, h) = (dot(d, u), dot(d, v), dot(d, n));
+                uu += a * a;
+                uv += a * b;
+                vv += b * b;
+                ud += a * h;
+                vd += b * h;
+            }
+            at = mean;
+            let det = uu * vv - uv * uv;
+            if det > 1e-3 * uu * vv {
+                let (a, b) = ((ud * vv - vd * uv) / det, (vd * uu - ud * uv) / det);
+                n = normalize(std::array::from_fn(|k| n[k] - a * u[k] - b * v[k]));
+            }
+        }
+        let mut flat = Flat { at, front: n, cells: Default::default() };
+        let cells: Vec<[i32; 3]> = left.iter().filter(|q| on(q, at, n)).map(|q| Flat::cell(std::array::from_fn(|k| q.at[k] - flat.off(q.at) * n[k]))).collect();
+        if cells.len() < FLAT {
+            break;
+        }
+        flat.cells.extend(cells);
+        left.retain(|q| !(dot(q.front, n) > 0.8 && flat.onto(q.at).is_some()));
+        out.push(flat);
+    }
+    out
 }
 
 /// Pixels across a cell of the maps of what lies in front of what.
@@ -818,7 +912,7 @@ fn one_sided(data: &mut Dataset, held_out: &[usize], marks: &[Vec<Mark>], planes
             let radius = d.grid.spacing * d.grid.step(sample) as f32 / 2.0 * d.depth[sample] / d.camera.fx;
             let key = at.map(|x| (x / 0.04).floor() as i32);
             if points.get(&key).is_none_or(|q| q.radius > radius) {
-                points.insert(key, Panel { at, front: [0.0; 3], radius, frame, sample, plane: [0.0; 3] });
+                points.insert(key, Panel { at, front: [0.0; 3], radius, frame, sample, plane: [0.0; 3], flat: 0 });
             }
         }
     }
@@ -950,6 +1044,72 @@ fn one_sided(data: &mut Dataset, held_out: &[usize], marks: &[Vec<Mark>], planes
         sum
     };
     let fronts: Vec<([f32; 3], [f32; 3], f32)> = points.iter().map(|q| (q.at, q.front, q.radius)).collect();
+    let mut flats = flats(&points);
+    // The depths a plane goes through are a centimetre or two off, all the same way at times; the photos say to a few
+    // millimetres where it is: there, what one shows of it is what the others show.
+    let sharpen = |flat: &mut Flat| {
+        let on: Vec<&Panel> = points.iter().filter(|q| dot(q.front, flat.front) > 0.8 && flat.onto(q.at).is_some()).collect();
+        let mut count: HashMap<usize, usize> = HashMap::new();
+        on.iter().for_each(|q| *count.entry(firsts[q.frame]).or_default() += 1);
+        let mut views: Vec<(usize, usize)> = count.into_iter().map(|(view, n)| (n, view)).collect();
+        views.sort_unstable_by(|a, b| b.cmp(a));
+        let some: Vec<&Panel> = on.iter().step_by(on.len().div_ceil(300).max(1)).copied().collect();
+        let score = |at: [f32; 3], n: [f32; 3]| -> (f32, usize) {
+            some.par_iter()
+                .map(|q| {
+                    let mut sum = (0.0f32, 0usize);
+                    let d = &depth_views[q.frame];
+                    let (c, Some(first)) = (&d.camera, smalls[firsts[q.frame]].as_ref()) else { return sum };
+                    let side: [f32; 3] = std::array::from_fn(|a| dot(c.r[a], n));
+                    let far = dot(n, at) + dot(side, c.t);
+                    let plane = side.map(|x| x / far);
+                    let pixel = d.grid.pixels[q.sample];
+                    let ray = [(pixel[0] - c.cx) / c.fx, (pixel[1] - c.cy) / c.fy];
+                    let w = plane[0] * ray[0] + plane[1] * ray[1] + plane[2];
+                    if w <= 0.05 {
+                        return sum;
+                    }
+                    let step = [spacing / c.fx, spacing / c.fy];
+                    let slope = [plane[0] / w * step[0], plane[1] / w * step[1]];
+                    let Some((a, contrast)) = Source::new(first, c).patch(ray, w, step, slope) else { return sum };
+                    if contrast < p.contrast {
+                        return sum;
+                    }
+                    for small in views.iter().take(PHOTOS + 3).filter(|(_, v)| *v != firsts[q.frame]).filter_map(|(_, v)| smalls[*v].as_ref()) {
+                        if let Some((b, _)) = Source::new(small, c).patch(ray, w, step, slope) {
+                            // (What stands before it in one of the photos says nothing, wherever the plane is.)
+                            sum.0 += a.iter().zip(&b).map(|(x, y)| x * y).sum::<f32>().max(0.3);
+                            sum.1 += 1;
+                        }
+                    }
+                    sum
+                })
+                .reduce(|| (0.0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+        };
+        let mean = |(sum, n): (f32, usize)| if n < 50 { 0.0 } else { sum / n as f32 };
+        let (mut at, mut n) = (flat.at, flat.front);
+        let u = crate::camera::normalize(crate::camera::cross(n, if n[1].abs() < 0.9 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] }));
+        let v = crate::camera::cross(n, u);
+        let (mut best, mut by) = (mean(score(at, n)), 0.02f32);
+        while by > 0.001 {
+            let mut better = false;
+            for (off, a, b) in [(by, 0.0, 0.0), (-by, 0.0, 0.0), (0.0, by, 0.0), (0.0, -by, 0.0), (0.0, 0.0, by), (0.0, 0.0, -by)] {
+                let to: [f32; 3] = std::array::from_fn(|k| at[k] + off * n[k]);
+                let turned = crate::camera::normalize(std::array::from_fn(|k| n[k] + a * u[k] + b * v[k]));
+                let s = mean(score(to, turned));
+                if s > best + 1e-4 {
+                    (at, n, best, better) = (to, turned, s, true);
+                }
+            }
+            if !better {
+                by /= 2.0;
+            }
+        }
+        // (Where its samples lie, on the plane as it is now.)
+        *flat = Flat { at, front: n, cells: Default::default() };
+        flat.cells = on.iter().map(|q| Flat::cell(std::array::from_fn(|k| q.at[k] - flat.off(q.at) * n[k]))).collect();
+    };
+    flats.iter_mut().for_each(sharpen);
     let one: Vec<Panel> = points
         .into_iter()
         .filter(|q| {
@@ -960,6 +1120,12 @@ fn one_sided(data: &mut Dataset, held_out: &[usize], marks: &[Vec<Mark>], planes
             stats.two_sided += usize::from(!only && shown >= 8);
             stats.veiled += usize::from(!only && hidden >= 8 && hidden > 3 * shown && area >= p.panel);
             only
+        })
+        // (On the surface itself, for what is painted from two samples side by side to meet.)
+        .filter_map(|mut q| {
+            q.flat = flats.iter().position(|f| dot(q.front, f.front) > 0.8 && f.onto(q.at).is_some())?;
+            (q.at, q.front) = (flats[q.flat].onto(q.at)?, flats[q.flat].front);
+            Some(q)
         })
         .collect();
     if one.is_empty() {
@@ -997,8 +1163,18 @@ fn one_sided(data: &mut Dataset, held_out: &[usize], marks: &[Vec<Mark>], planes
         map
     };
     let (mask, width, factor) = (&data.mask, data.width as usize, spacing as usize);
+    // The keyframes most of a surface was found from.
+    let photos: Vec<Vec<usize>> = (0..flats.len())
+        .map(|k| {
+            let mut count: HashMap<usize, usize> = HashMap::new();
+            one.iter().filter(|q| q.flat == k).for_each(|q| *count.entry(firsts[q.frame]).or_default() += 1);
+            let mut of: Vec<(usize, usize)> = count.into_iter().map(|(view, n)| (n, view)).collect();
+            of.sort_unstable_by(|a, b| b.cmp(a));
+            of.into_iter().take(PHOTOS).map(|(_, view)| view).collect()
+        })
+        .collect();
     // What camera `c` would see at pixel (`x`, `y`) if `q`'s surface had a back that looks like its front: the keyframe it was
-    // found from says.
+    // found from says, or the others when it has something else there than they do (somebody stood before it).
     let look = |views: &[View], q: &Panel, c: &Camera, x: f32, y: f32| -> Option<u32> {
         let (eye, ahead) = (c.position(), c.unproject(x, y, 1.0));
         let ray: [f32; 3] = std::array::from_fn(|k| ahead[k] - eye[k]);
@@ -1007,18 +1183,37 @@ fn one_sided(data: &mut Dataset, held_out: &[usize], marks: &[Vec<Mark>], planes
         if !(t > 0.0 && (0..3).map(|k| (p[k] - q.at[k]).powi(2)).sum::<f32>() < 0.04) {
             return None;
         }
-        let from = &views[firsts[q.frame]];
-        let (u, v, _) = from.camera.project(p)?;
-        if !(u >= 0.0 && v >= 0.0 && u < (width - 1) as f32 && v < (from.image.len() / width - 1) as f32) {
-            return None;
+        let of = |view: usize| -> Option<[f32; 3]> {
+            let from = &views[view];
+            let (u, v, _) = from.camera.project(p)?;
+            if !(u >= 0.0 && v >= 0.0 && u < (width - 1) as f32 && v < (from.image.len() / width - 1) as f32) {
+                return None;
+            }
+            let (fu, fv, at) = (u.fract(), v.fract(), v as usize * width + u as usize);
+            let corners = [(at, (1.0 - fu) * (1.0 - fv)), (at + 1, fu * (1.0 - fv)), (at + width, (1.0 - fu) * fv), (at + width + 1, fu * fv)];
+            if corners.iter().any(|&(i, _)| mask[i] <= 0.5 || crate::wearer::is_out(from.image[i])) {
+                return None;
+            }
+            Some([0, 8, 16].map(|shift| corners.iter().map(|&(i, w)| (from.image[i] >> shift & 0xFF) as f32 * w).sum::<f32>()))
+        };
+        let own = of(firsts[q.frame]);
+        let mut all = [[0.0f32; 3]; PHOTOS];
+        let mut n = 0;
+        for c in photos[q.flat].iter().filter_map(|&view| of(view)) {
+            all[n] = c;
+            n += 1;
         }
-        let (fu, fv, at) = (u.fract(), v.fract(), v as usize * width + u as usize);
-        let corners = [(at, (1.0 - fu) * (1.0 - fv)), (at + 1, fu * (1.0 - fv)), (at + width, (1.0 - fu) * fv), (at + width + 1, fu * fv)];
-        if corners.iter().any(|&(i, _)| mask[i] <= 0.5 || crate::wearer::is_out(from.image[i])) {
-            return None;
-        }
-        let channel = |shift: u32| (corners.iter().map(|&(i, w)| (from.image[i] >> shift & 0xFF) as f32 * w).sum::<f32>().round() as u32) << shift;
-        Some(0xFF00_0000 | channel(0) | channel(8) | channel(16))
+        let middle: [f32; 3] = std::array::from_fn(|k| {
+            let mut of: [f32; PHOTOS] = std::array::from_fn(|i| all[i][k]);
+            of[..n].sort_unstable_by(f32::total_cmp);
+            of[n / 2]
+        });
+        let c = match own {
+            Some(own) if n < 3 || own.iter().zip(&middle).all(|(a, b)| (a - b).abs() < 40.0) => own,
+            _ if n > 0 => middle,
+            _ => return None,
+        };
+        Some(0xFF00_0000 | c[0].round() as u32 | (c[1].round() as u32) << 8 | (c[2].round() as u32) << 16)
     };
     // The pixels of a view that change, and to what (alpha 0: left out).
     let through = |views: &[View], v: &View, mask: Option<&[f32]>| -> Vec<(u32, u32)> {

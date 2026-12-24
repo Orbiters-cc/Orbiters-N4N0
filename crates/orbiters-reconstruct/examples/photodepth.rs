@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
     println!("{:?}", photodepth::apply(data, &held_out, &photodepth::Params::default()));
     let (Some(out), every) = (args.get(1).map(PathBuf::from), args.get(2).map_or(Ok(10), |n| n.parse::<usize>())?) else { return Ok(()) };
     std::fs::create_dir_all(&out)?;
-    // The keyframes most was left out of, a third as large, what was left out in red.
+    // The keyframes most was left out of, a third as large, what was left out in red, what was painted as it is trained on.
     let left = |k: usize| whole[k].iter().zip(&data.views[k].image).filter(|(a, b)| a != b).count();
     let mut most: Vec<(usize, usize)> = (0..whole.len()).map(|k| (left(k), k)).filter(|q| q.0 > 0).collect();
     most.sort_by(|a, b| b.cmp(a));
@@ -30,7 +30,8 @@ fn main() -> anyhow::Result<()> {
         for i in (0..w * h).map(|i| i / w * 3 * data.width as usize + i % w * 3) {
             let p = whole[k][i];
             let c = [p as u8, (p >> 8) as u8, (p >> 16) as u8];
-            rgb.extend(if p != data.views[k].image[i] { [c[0] / 2 + 127, c[1] / 2, c[2] / 2] } else { c });
+            let now = data.views[k].image[i];
+            rgb.extend(if p == now { c } else if now >> 24 == 0 { [c[0] / 2 + 127, c[1] / 2, c[2] / 2] } else { [now as u8, (now >> 8) as u8, (now >> 16) as u8] });
         }
         let mut enc = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(out.join(format!("out-{k:04}.png")))?), w as u32, h as u32);
         enc.set_color(png::ColorType::Rgb);

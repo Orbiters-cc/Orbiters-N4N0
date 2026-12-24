@@ -550,7 +550,8 @@ impl Job<'_> {
             .collect()
     }
 
-    /// A world's name as N4N0 last knew it, for a row made before the name came.
+    /// A world's name as N4N0 itself last saw it, for a row made before the name came. One that came in from another tool, or from a file somebody made,
+    /// is not passed on: what is written into a tool's database is what N4N0 recorded.
     fn world_name(&self, given: &str, location: &str) -> String {
         if !given.is_empty() || !location.starts_with("wrld_") {
             return given.to_string();
@@ -562,7 +563,7 @@ impl Job<'_> {
         let name: String = self
             .store
             .query_row(
-                "SELECT name FROM (SELECT name, start_at AS at FROM stays WHERE world = ?1 AND name <> '' UNION ALL SELECT b, at / 1000 FROM friend_events WHERE a >= ?1 || ':' AND a < ?1 || ';' AND b <> '') ORDER BY at DESC LIMIT 1", // i18n: not shown (SQL)
+                "SELECT name FROM (SELECT name, start_at AS at FROM stays WHERE source = 0 AND world = ?1 AND name <> '' UNION ALL SELECT b, at / 1000 FROM friend_events WHERE a >= ?1 || ':' AND a < ?1 || ';' AND b <> '') ORDER BY at DESC LIMIT 1", // i18n: not shown (SQL)
                 [world],
                 |r| r.get(0),
             )

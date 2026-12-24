@@ -138,7 +138,7 @@
   "The VRChat sound is not recorded: {error}": "VRChatの音声を記録できません：{error}",
   "The call could not start: {error}": "通話を開始できませんでした：{error}",
   "The call did not connect.": "通話に接続できませんでした。",
-  "The call relay could not be reached: this network may block calls (UDP).": "通話の中継サーバーに接続できませんでした。このネットワークでは通話(UDP)がブロックされている可能性があります。",
+  "The call relay could not be reached: this network may block calls.": "通話の中継サーバーに接続できませんでした。このネットワークでは通話がブロックされている可能性があります。",
   "The call's answer could not be used: {error}": "通話の応答を使用できませんでした：{error}",
   "The call's audio could not be sent: {error}": "通話の音声を送信できませんでした：{error}",
   "The call's sound could not start: {error}": "通話の音声を開始できませんでした：{error}",

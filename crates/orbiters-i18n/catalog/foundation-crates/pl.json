@@ -135,7 +135,7 @@
   "The VRChat sound is not recorded: {error}": "Dźwięk VRChat nie jest nagrywany: {error}",
   "The call could not start: {error}": "Nie udało się rozpocząć rozmowy: {error}",
   "The call did not connect.": "Rozmowa się nie połączyła.",
-  "The call relay could not be reached: this network may block calls (UDP).": "Nie można połączyć się z przekaźnikiem rozmów: ta sieć może blokować rozmowy (UDP).",
+  "The call relay could not be reached: this network may block calls.": "Nie można połączyć się z przekaźnikiem rozmów: ta sieć może blokować rozmowy.",
   "The call's answer could not be used: {error}": "Nie można użyć odpowiedzi na rozmowę: {error}",
   "The call's audio could not be sent: {error}": "Nie udało się wysłać dźwięku rozmowy: {error}",
   "The call's sound could not start: {error}": "Nie udało się uruchomić dźwięku rozmowy: {error}",

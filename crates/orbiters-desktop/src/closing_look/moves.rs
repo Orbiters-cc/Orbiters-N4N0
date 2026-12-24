@@ -15,14 +15,24 @@ const CHANGE_OVER: f32 = 0.06;
 /// Faster than this (metres a second) counts as this: a pose that jumped is no swing.
 const FASTEST: f32 = 3.0;
 /// Flames lean by this much of the menu's speed (seconds) and of its change of speed (seconds squared), and at most this far, in units.
-const LEAN: [f32; 2] = [0.07, 0.004];
-const LEAN_MOST: f32 = 42.0;
+const LEAN: [f32; 2] = [0.14, 0.006];
+const LEAN_MOST: f32 = 75.0;
+/// A lean of about this many units is halved, and less hardly shows: tracking trembles, and a hand is never quite still.
+const LEAN_FROM: f32 = 6.0;
 
 /// How quickly the air slows what flies off, a second.
 fn drag(effect: ClosingEffect) -> f32 {
     match effect {
         ClosingEffect::Dust => 9.0,
-        _ => 5.0,
+        _ => 14.0,
+    }
+}
+
+/// What flies off lags by this many times the way the menu made without it: an ember lives a third of a second, too short for the bare way to show.
+fn stream(effect: ClosingEffect) -> f32 {
+    match effect {
+        ClosingEffect::Fire => 1.6,
+        _ => 1.0,
     }
 }
 
@@ -30,7 +40,7 @@ fn drag(effect: ClosingEffect) -> f32 {
 pub fn reach(effect: ClosingEffect) -> f32 {
     match effect {
         ClosingEffect::Dust => 120.0,
-        _ => 90.0,
+        _ => 180.0,
     }
 }
 
@@ -115,7 +125,7 @@ impl Moves {
             return flow;
         }
         let back = space::inverse(&Matrix34 { m: now.pose });
-        let drag = drag(effect);
+        let (drag, stream) = (drag(effect), stream(effect));
         let long = (now.at - began).max(0.0);
         for n in 0..MOMENTS - 1 {
             let at = began + long * n as f32 / (MOMENTS - 1) as f32;
@@ -125,7 +135,7 @@ impl Moves {
             let r = space::compose(&back, &there).m;
             let rows = [[r[0][0] - 1.0, -r[0][1], r[0][3] / unit_m, 0.0], [-r[1][0], r[1][1] - 1.0, -r[1][3] / unit_m, 0.0]];
             if rows.iter().flatten().all(|v| v.is_finite()) {
-                (flow.moved[2 * n], flow.moved[2 * n + 1]) = (rows[0], rows[1]);
+                (flow.moved[2 * n], flow.moved[2 * n + 1]) = (rows[0].map(|v| v * stream), rows[1].map(|v| v * stream));
             }
         }
         // The last moment is now: what lets go now has not moved.
@@ -137,7 +147,7 @@ impl Moves {
         let lean: [f32; 2] = std::array::from_fn(|i| -(speed[i] * LEAN[0] + change[i] * LEAN[1]));
         let far = lean[0].hypot(lean[1]);
         if far.is_finite() {
-            let k = 1.0 / (1.0 + (far / LEAN_MOST).powi(2)).sqrt();
+            let k = far / (far + LEAN_FROM) / (1.0 + (far / LEAN_MOST).powi(2)).sqrt();
             (flow.lean[0], flow.lean[1]) = (lean[0] * k, lean[1] * k);
         }
         flow

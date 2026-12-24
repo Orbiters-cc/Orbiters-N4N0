@@ -385,6 +385,16 @@ pub const TRANSLATION_READS: &str = if HERE.eye_picture {
 pub const ROW_WHERE: &str = mark("Where it shows");
 pub const ROW_HELD: &str = mark("Held parameters");
 
+/// Why a row under Calls is not there: Calls off, or not open to this account (greyed then, whatever it is set to: turning it
+/// on is no way to the row).
+fn calls_off(s: &crate::state::Snapshot) -> Option<&'static str> {
+    if s.n4n0.calls.coming_soon() {
+        Some(super::n4n0::CALLS_SOON_SUB)
+    } else {
+        (!s.settings.n4n0.calls).then_some(mark("Shown when Calls is on"))
+    }
+}
+
 /// Every setting, in the order of the page.
 pub static ENTRIES: &[Entry] = &[
     // Accounts.
@@ -466,14 +476,13 @@ pub static ENTRIES: &[Entry] = &[
     e("n4n0.player-adapt-light", N4n0, crate::hand_player::SETTINGS_TITLE, super::settings_n4n0::ADAPT_LIGHT, super::settings_n4n0::ADAPT_LIGHT_WHY, super::settings_n4n0::ADAPT_LIGHT_WORDS).gate(Gate::Headset).controls(&["n4n0-player-adapt-light"]),
     e("n4n0.calls", N4n0, mark("Calls"), mark("Calls"), CALLS_PRIVACY, mark("call voice friends relay phone")).rows(&[mark("Calls"), CALLS_SOON]).controls(&["n4n0-calls"]),
     e("n4n0.direct-calls", N4n0, mark("Calls"), mark("Direct calls"), mark("Connect straight to the friend when your networks allow it: a little faster, but each of you sees the other's IP address."), mark("IP address peer direct faster"))
-        .needs("n4n0.calls", |s| {
-            // Not open to this account: Calls is greyed whatever it is set to; turning it on is no way to Direct calls.
-            if s.n4n0.calls.coming_soon() {
-                Some(super::n4n0::CALLS_SOON_SUB)
-            } else {
-                (!s.settings.n4n0.calls).then_some(mark("Shown when Calls is on"))
-            }
-        }).controls(&["n4n0-direct-calls"]),
+        .needs("n4n0.calls", calls_off).controls(&["n4n0-direct-calls"]),
+    e("n4n0.call-ring", N4n0, mark("Calls"), super::settings_n4n0::CALL_RING, super::settings_n4n0::CALL_RING_ABOUT, mark("ringtone ring call sound volume mute"))
+        .needs("n4n0.calls", calls_off)
+        .controls(&["n4n0-call-ring", "n4n0-call-ring-play", mark("Play")]),
+    e("n4n0.call-ring-volume", N4n0, mark("Calls"), super::settings_n4n0::CALL_RING_VOLUME, mark("How loud a call rings."), mark("ringtone ring call sound volume mute"))
+        .needs("n4n0.calls", calls_off)
+        .controls(&["n4n0-call-ring-volume"]),
     e("n4n0.avatar-gun", N4n0, super::avatar_gun::TITLE, super::avatar_gun::WHO, super::avatar_gun::WHO_WHY, super::avatar_gun::KEYWORDS)
         .gate(Gate::AvatarGunChanged)
         .controls(&["avatar-gun-allow"]),

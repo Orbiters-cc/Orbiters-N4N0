@@ -1,0 +1,7 @@
+{
+  "Ring sounds": "呼び出し音",
+  "What you hear while you call a friend, and when a friend calls you. A friend's call stays silent while Windows' Do not disturb is on or your VRChat status is Do not disturb.": "フレンドに発信しているときと、フレンドから着信したときに鳴る音です。Windowsの応答不可がオンのとき、またはVRChatのステータスが取り込み中のときは、着信音は鳴りません。",
+  "Ring volume": "呼び出し音の音量",
+  "How loud a call rings.": "通話の呼び出し音の大きさです。",
+  "ringtone ring call sound volume mute": "着信音 呼び出し音 通話 音 音量 ミュート"
+}

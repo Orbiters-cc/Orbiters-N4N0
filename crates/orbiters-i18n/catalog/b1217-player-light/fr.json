@@ -5,7 +5,7 @@
   "Needs an N4N0 with video lighting and Light enabled in My Avatar.": "Il faut un N4N0 avec éclairage vidéo et Lumière activée dans Mon avatar.",
   "This avatar cannot light the room. In My Avatar, update N4N0, enable Light and upload the avatar again.": "Cet avatar ne peut pas éclairer la pièce. Dans Mon avatar, mets N4N0 à jour, active Lumière et renvoie ton avatar.",
   "N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.": "La lumière de N4N0 est allumée dans ta couleur et le reste : éteins-la dans le menu de N4N0 pour les couleurs de la vidéo.",
-  "Match the light around": "Suivre la lumière autour",
+  "Match the world's light": "Suivre la lumière du monde",
   "In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.": "En VR, la luminosité et la teinte de la vidéo suivent la lumière du monde autour de l'écran, pour qu'elle fasse partie du lieu.",
   "brightness tint dim dark world natural blend": "luminosité teinte atténuer sombre monde naturel fondu",
   "Light strength": "Intensité de la lumière",

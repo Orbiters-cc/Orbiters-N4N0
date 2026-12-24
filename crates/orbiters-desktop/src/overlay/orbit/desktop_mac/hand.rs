@@ -135,7 +135,7 @@ impl Surface {
         }
         let window = self.panel.as_mut().unwrap();
         let same = self.previous.as_ref().is_some_and(|(old, _)| old.same(&frame));
-        self.light.adapt(now, card.room, false);
+        self.light.adapt(now, card.room, false, false);
         if !same && matches!(frame, Picture::Movie(_)) {
             let (w, h, p) = frame.pixels();
             self.light.picture(now, p, w as usize, h as usize);

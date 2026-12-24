@@ -42,6 +42,8 @@ pub struct Sighting {
     pub confirmed: bool,
     pub mirror: bool,
     pub room: Option<[f32; 3]>,
+    /// The light its card says it stands in (the game's window only: the eye shows our picture over it).
+    pub light: super::world_light::Seen,
     pub hands: [Option<(Matrix34, bool)>; 2],
     /// How far it can be off for what moved while it was drawn: in the left hand's space, the right's, and the room's.
     pub doubts: [Doubt; 3],
@@ -797,6 +799,7 @@ mod reader {
                             let _capture = orbiters_core::frame_progress::doing(orbiters_core::frame_progress::Work::Capture);
                             let mut found = Vec::new();
                             let mut rooms = Vec::new();
+                            let mut lights = Vec::new();
                             let mut surround = Vec::new();
                             let project = |width, world: &Matrix34, whole, crop: &Mirror, eye: &Matrix34| {
                                 let mut corners = [[0.0; 2]; 4];
@@ -891,6 +894,8 @@ mod reader {
                                     // Even a zero residual cannot validate an assumed crop origin.
                                     // Use the mirror directly until both projections agree.
                                     if let Some((_, crop)) = &calibrated {
+                                        // Where the marks put each card on the picture: nearer than its solved pose says.
+                                        let marked: Vec<_> = cards.iter().map(|f| (card_key(f), f.corners())).collect();
                                         found = place_cards(&luma, whole, crop, &eye, &aims, true, cards);
                                         let sample = |width, world: &Matrix34| {
                                             project(width, world, whole, crop, &eye).and_then(|corners| {
@@ -898,8 +903,10 @@ mod reader {
                                                     .map(|[b, g, r]| [r, g, b])
                                             })
                                         };
-                                        for (_, world, _, width, _) in &found {
+                                        for (key, world, _, width, _) in &found {
                                             rooms.push(sample(*width, world));
+                                            let corners = marked.iter().find(|(k, _)| k == key).map(|(_, c)| *c).or_else(|| project(*width, world, whole, crop, &eye));
+                                            lights.push(corners.map_or(Default::default(), |c| super::super::world_light::read(bgra, whole[0] as usize, whole[1] as usize, stride, c)));
                                         }
                                         for aim in &aims {
                                             if !found.iter().any(|(key, ..)| *key == aim.key) {
@@ -983,9 +990,11 @@ mod reader {
                                 }
                                 let mut seen = s.locked();
                                 drop(request);
-                                for ((key, world, _, width, confirmed), room) in found.into_iter().zip(rooms) {
+                                // (None were read from the mirror.)
+                                lights.resize(found.len(), super::super::world_light::Seen::Nothing);
+                                for (((key, world, _, width, confirmed), room), light) in found.into_iter().zip(rooms).zip(lights) {
                                     seen.retain(|(k, _)| *k != key);
-                                    seen.push((key, Sighting { width, world, at: captured, steady, confirmed, mirror: source_name == "mirror", hands, room, doubts: doubts(&world, &mid, &others) }));
+                                    seen.push((key, Sighting { width, world, at: captured, steady, confirmed, mirror: source_name == "mirror", hands, room, light, doubts: doubts(&world, &mid, &others) }));
                                 }
                             }
                         }
@@ -1354,7 +1363,7 @@ mod recovery_tests {
                 });
             }
             let room = last.and_then(|s| s.fresh(LOCAL_VIDEO, now, 0.6));
-            if let Some(rgb) = light.adapt(now, room, true) {
+            if let Some(rgb) = light.adapt(now, room, true, false) {
                 tint = rgb;
             }
         }
@@ -1363,7 +1372,7 @@ mod recovery_tests {
         assert!(last.fresh(LOCAL_VIDEO, last.at, 0.9).is_none());
         assert!(last.fresh(5, last.at, 0.6).is_none());
         assert!(last.fresh(LOCAL_VIDEO, last.at + Duration::from_secs(1), 0.6).is_none());
-        assert_eq!(light.adapt(last.at, Some(last.rgb), false), Some([1.; 3]));
+        assert_eq!(light.adapt(last.at, Some(last.rgb), false, false), Some([1.; 3]));
     }
 
     /// What was still says it exactly; a hand that moved, and a head that turned, by as much as they did.
@@ -1399,6 +1408,7 @@ mod recovery_tests {
             confirmed: false,
             mirror: false,
             room: Some([0.; 3]),
+            light: Default::default(),
             hands: [None; 2],
             doubts: Default::default(),
         };
@@ -1408,7 +1418,7 @@ mod recovery_tests {
             let mut tint = [1.; 3];
             for i in 0..=hz * 90 {
                 let now = start + Duration::from_secs_f32(i as f32 / hz as f32);
-                if let Some(c) = l.adapt(now, sight.fresh_room(now, 0.6), true) {
+                if let Some(c) = l.adapt(now, sight.fresh_room(now, 0.6), true, false) {
                     tint = c;
                 }
                 if i == hz {

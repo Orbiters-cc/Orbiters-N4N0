@@ -107,13 +107,14 @@ impl Lighting {
 
     /// The compositor multiplies the texture without a second full-frame copy.
     /// Keep a readable floor and a weak colour cast, even beside saturated neon.
-    pub fn adapt(&mut self, now: Instant, room: Option<Rgb>, enabled: bool) -> Option<Rgb> {
+    /// `by_the_card`: the card says its light and the picture is painted in it ([`super::recolour`]): no tint on top.
+    pub fn adapt(&mut self, now: Instant, room: Option<Rgb>, enabled: bool, by_the_card: bool) -> Option<Rgb> {
         let dt = self.last.replace(now).map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32().min(0.1));
         approach(&mut self.room, room.unwrap_or([0.45; 3]), dt, 1.2, 0.32);
         let level = luma(self.room);
         let target = self.room.map(|v| (0.50 + level * 0.82 + (v - level) * 0.16).clamp(0.48, 1.0));
         if enabled {
-            approach(&mut self.tint, if room.is_some() { target } else { [1.; 3] }, dt, 0.7, 0.24);
+            approach(&mut self.tint, if room.is_some() && !by_the_card { target } else { [1.; 3] }, dt, 0.7, 0.24);
         } else {
             self.tint = [1.0; 3];
         }
@@ -206,7 +207,7 @@ mod tests {
             let mut l = Lighting::default();
             for tick in 0..80 {
                 let t = start + Duration::from_millis(100 * tick);
-                l.adapt(t, Some([room; 3]), true);
+                l.adapt(t, Some([room; 3]), true, false);
                 l.frame = Some((t, [0.8, 0.4, 0.2]));
                 l.emit(t, true, strength);
             }
@@ -226,6 +227,35 @@ mod tests {
         assert_eq!(run(200, 1.0).0, run(100, 1.0).0);
     }
 
+    /// A card that says its light: the picture is painted in it, so no tint comes on top; the video's light on the room is
+    /// as ever.
+    #[test]
+    fn a_card_that_says_its_light_takes_the_tint_off_the_picture_only() {
+        let start = Instant::now();
+        let [(mut l, mut t), (other, _)] = [false, true].map(|by_the_card| {
+            let mut l = Lighting::default();
+            for tick in 0..80 {
+                let t = start + Duration::from_millis(100 * tick);
+                l.adapt(t, Some([0.1, 0.05, 0.05]), true, by_the_card);
+                l.frame = Some((t, [0.8, 0.4, 0.2]));
+                l.emit(t, true, 100);
+            }
+            assert_eq!(l.applied == [1.0; 3], by_the_card, "{:?}", l.applied);
+            (l, start + Duration::from_secs(8))
+        });
+        assert_eq!(l.sent.unwrap().1, other.sent.unwrap().1);
+        // The patches come into view: the tint goes softly.
+        let before = l.applied[0];
+        t += Duration::from_millis(11);
+        l.adapt(t, Some([0.1, 0.05, 0.05]), true, true);
+        assert!(l.applied[0] - before < 0.02);
+        for _ in 0..500 {
+            t += Duration::from_millis(11);
+            l.adapt(t, Some([0.1, 0.05, 0.05]), true, true);
+        }
+        assert!(l.applied.iter().all(|c| *c > 0.99), "{:?}", l.applied);
+    }
+
     #[test]
     fn bright_rooms_keep_the_picture_bright_and_need_less_spill() {
         let start = Instant::now();
@@ -233,13 +263,13 @@ mod tests {
             let mut l = Lighting::default();
             for tick in 0..100 {
                 let t = start + Duration::from_millis(100 * tick);
-                l.adapt(t, Some([level; 3]), true);
+                l.adapt(t, Some([level; 3]), true, false);
                 l.picture(t, &[255; 4], 1, 1);
                 l.emit(t, true, 100);
             }
             let result = (l.applied[0], l.spill[0]);
             if level == 0.0 {
-                assert_eq!(l.adapt(start + Duration::from_secs(11), None, false), Some([1.0; 3]));
+                assert_eq!(l.adapt(start + Duration::from_secs(11), None, false, false), Some([1.0; 3]));
             }
             result
         };
@@ -257,7 +287,7 @@ fn dim_video_clears_the_avatar_shader_threshold_even_without_a_room_reading() {
         let mut light = Lighting::default();
         for i in 0..60 {
             let at = start + Duration::from_millis(i * 100);
-            light.adapt(at, room, true);
+            light.adapt(at, room, true, false);
             light.picture(at, &[32, 48, 64, 255], 1, 1);
             light.emit(at, true, 100);
         }

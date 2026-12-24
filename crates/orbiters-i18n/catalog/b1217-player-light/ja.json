@@ -5,7 +5,7 @@
   "Needs an N4N0 with video lighting and Light enabled in My Avatar.": "動画照明に対応した N4N0 で、マイアバターのライトを有効にしてください。",
   "This avatar cannot light the room. In My Avatar, update N4N0, enable Light and upload the avatar again.": "このアバターでは部屋を照らせません。マイアバターで N4N0 を更新し、ライトを有効にしてからアバターを再アップロードしてください。",
   "N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.": "N4N0のライトはあなたの色で点いたままです。動画の色にするにはN4N0のメニューでオフにしてください。",
-  "Match the light around": "周りの光に合わせる",
+  "Match the world's light": "ワールドの光に合わせる",
   "In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.": "VRでは、動画の明るさと色合いが画面周りのワールドの光に合わせて変わり、その場に溶け込みます。",
   "brightness tint dim dark world natural blend": "明るさ 色合い 暗く 暗い ワールド 自然 なじむ",
   "Light strength": "ライトの強さ",

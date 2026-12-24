@@ -332,8 +332,9 @@ fn light_strength_words(v: f32) -> String {
     if v.round() <= 0.0 { tr("Off").to_string() } else { format!("{v:.0} %") }
 }
 
-/// Hand player: the screen's picture follows the light around it (owner's V6, V7).
-pub const ADAPT_LIGHT: &str = mark("Match the light around");
+/// Hand player: the screen's picture follows the light around it (owner's V6, V7), as its card says it or, from an avatar
+/// without that, as the picture around the screen shows it.
+pub const ADAPT_LIGHT: &str = mark("Match the world's light");
 pub const ADAPT_LIGHT_WHY: &str = mark("In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.");
 pub const ADAPT_LIGHT_WORDS: &str = mark("brightness tint dim dark world natural blend");
 

@@ -4,7 +4,7 @@
   "Needs an N4N0 with video lighting and Light enabled in My Avatar.": "Needs an N4N0 with video lighting and Light switched on in My Avatar.",
   "This avatar cannot light the room. In My Avatar, update N4N0, enable Light and upload the avatar again.": "This avatar can't light the room yet. In My Avatar, update N4N0, flip Light on and re-upload your avatar.",
   "N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.": "N4N0's light is set to your custom colour and stays there: turn it off in N4N0's menu to use the video's colours *wags tail*",
-  "Match the light around": "Match ambient light",
+  "Match the world's light": "Match world light",
   "In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.": "In VR, the video's glow and tint match the lighting of the world around the screen so it blends right in ^-^",
   "Light strength": "Glow power",
   "How strongly the video lights the people and things in front of the screen. The picture itself stays the same.": "How strongly the video illuminates furries and props in front of the screen. The picture itself stays unchanged.",

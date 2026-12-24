@@ -6,6 +6,7 @@
 //!   again at the same place when its address stops working.
 //! - [`view`]: the window's player (the picture and its controls).
 //! - [`quad5`]: finding hand player screens (their N4N0-Quad5 card) in a picture.
+//! - [`world_light`]: the light the card stands in, read from it, and the video in that light ([`recolour`] paints it).
 
 #[cfg(windows)]
 pub mod bench;
@@ -14,6 +15,7 @@ pub mod light;
 pub mod mac_pipe;
 pub mod quad5;
 pub mod quality;
+pub mod recolour;
 pub mod resolve;
 pub mod said;
 pub mod screen_pose;
@@ -24,6 +26,7 @@ pub mod still;
 pub mod test_page;
 pub mod tools;
 pub mod view;
+pub mod world_light;
 
 use orbiters_core::locks::*;
 use orbiters_i18n::tr;

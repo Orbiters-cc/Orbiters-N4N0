@@ -8,6 +8,7 @@
 use super::hand_controls::{Bar, Control, Shows};
 use super::hand_eyes::Eyes;
 use super::hand_screen::{FOLLOW, SIGHTING_HOLDS};
+use crate::hand_player::recolour::Viewed;
 use crate::hand_player::{volume_of_slider, Phase, Session};
 use crate::ipc::N4n0Command;
 use crate::overlay::floating::laser::Laser;
@@ -157,6 +158,7 @@ pub(super) struct HandWatch {
     uploads: (u64, u64),
     reported: Option<Instant>,
     lighting: crate::hand_player::light::Lighting,
+    recolour: crate::hand_player::recolour::Recolour,
     last_turn: Option<Instant>,
 }
 
@@ -179,6 +181,7 @@ impl HandWatch {
             uploads: (0, 0),
             reported: None,
             lighting: Default::default(),
+            recolour: Default::default(),
             last_turn: None,
         }
     }
@@ -221,6 +224,7 @@ impl HandWatch {
         self.declined.clear();
         self.shown = None;
         self.lighting = Default::default();
+        self.recolour = Default::default();
         self.alpha = 0.;
         self.visible = false;
         self.frame = 0;
@@ -275,6 +279,8 @@ impl HandWatch {
         if self.following.is_none() && !ours && !menus_up {
             let fresh = |n: &Nearby| eyes.seen(n.tag).filter(|(_, at)| at.elapsed() < SIGHTING_HOLDS).map(|(pose, _)| distance(&pose));
             if let Some(n) = pick(&around.nearby, fresh, &self.declined) {
+                // Another card, elsewhere: its light is not the last one's.
+                self.recolour = Default::default();
                 self.following = Some(Following { id: n.id.clone(), tag: n.tag, session: None, seen: eyes.seen(n.tag), placed_width: eyes.sighting(u16::from(n.tag)).map(|s| s.width), mirror: eyes.sighting(u16::from(n.tag)).is_some_and(|s| s.mirror), since: now, synced: now, jumped: None, rate: 1.0, volume: -1.0 });
                 self.say(cx.backend, Some(n.id.clone()));
             }
@@ -290,6 +296,7 @@ impl HandWatch {
             follow(f, watching.as_ref(), slider, muted, f.seen.map_or(AUTO_WITHIN, |(pose, _)| distance(&pose)));
             if before != f.session.as_ref().map(|s| s.opened) {
                 self.frame = 0;
+                self.recolour.restart();
                 self.uploads = (0, 0);
                 self.reported = Some(now);
             }
@@ -324,21 +331,27 @@ impl HandWatch {
             let _ = cx.overlay.set_transform_absolute(handle, &shown);
         }
         let room = self.following.as_ref().and_then(|f| eyes.room(u16::from(f.tag), now, width));
-        if let Some(tint) = self.lighting.adapt(now, room, cx.snap.settings.n4n0.player_adapt_light) {
+        if let Some(tint) = self.lighting.adapt(now, room, cx.snap.settings.n4n0.player_adapt_light, self.recolour.by_the_card()) {
             let _ = cx.overlay.set_color(handle, tint);
         }
         // Pictures only while they show: under a menu, or the screen not seen, none is drawn, copied or uploaded.
         if let Some(s) = self.following.as_mut().and_then(|f| f.session.as_mut()) {
             s.set_shown(has_picture && target.is_some() && !ours && !menus_up);
         }
-        if let Some(frame) = self.following.as_ref().and_then(|f| f.session.as_ref())
+        if let Some(seen) = self.following.as_ref().and_then(|f| eyes.sighting(u16::from(f.tag))) {
+            self.recolour.seen(seen.at, &seen.light);
+        }
+        let from = self.shown.map(|pose| Viewed::new(&pose, head, width)).unwrap_or_default();
+        if let Some(next) = self.following.as_ref().and_then(|f| f.session.as_ref())
             .filter(|_| has_picture && target.is_some() && !ours && !menus_up)
-            .and_then(|s| s.frame_after(self.frame)) {
-            if cx.presenter.show_part(cx.overlay, handle, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height]) {
+            .and_then(|s| self.recolour.next(now, cx.snap.settings.n4n0.player_adapt_light, from, self.frame, |after| s.frame_after(after))) {
+            let frame = next.frame().clone();
+            if cx.presenter.show_part(cx.overlay, handle, next.rgba(), frame.width, frame.height, [0, 0, frame.width, frame.height]) {
                 self.frame = frame.serial;
                 self.uploads.0 += 1;
                 self.uploads.1 += frame.rgba.len() as u64;
             }
+            self.recolour.shown(next);
         }
         if self.alpha > 0.0 && self.shown.is_some() && self.frame > 0 && !menus_up && has_picture && !ours {
             let _ = cx.overlay.set_alpha(handle, self.alpha);

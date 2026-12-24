@@ -1,5 +1,5 @@
 //! Batch 1217 V5-V7 (appended to the scenario list): Settings > N4N0 > Hand player's two light switches.
-//! - `b1217-player-light`: as they come (Light the room off, Match the light around on);
+//! - `b1217-player-light`: as they come (Light the room off, Match the world's light on);
 //! - `b1217-player-light-no-light`: Light the room on, the avatar's N4N0 has the hand player but no Light option;
 //! - `b1217-player-light-strength`: Light the room on, its Light strength slider at 140 %;
 //! - `b1217-player-light-strength-off`: the same slider at zero, said Off (the light goes out);

@@ -7,7 +7,8 @@
 //! stop, the world's video or ours (the world's stops ours), smaller, larger, the sound, N4N0's YouTube page and close. A
 //! trigger on them is the controls', not VRChat's.
 //!
-//! Video frames are submitted intact. The game window supplies uncovered cards.
+//! Video frames are submitted at their own size, in the world's light where the card says it
+//! ([`crate::hand_player::world_light`]). The game window supplies uncovered cards.
 //! A dropped screen rests in the room. A held screen rides the controller at display rate.
 //! See [`super::hand_anchor`] for the independent checks against the game picture.
 
@@ -18,6 +19,7 @@ use super::hand_eyes::{Aim, Eyes};
 use super::hand_search::{Ask, Playing, Search};
 use super::hand_stretch::Stretch;
 use crate::hand_player::screen_watch::{self, NO_WORLD_VIDEO};
+use crate::hand_player::recolour::Viewed;
 use crate::hand_player::said::Said;
 use crate::hand_player::{slider_of_volume, volume_of_slider, Session};
 use crate::ipc::N4n0Command;
@@ -215,6 +217,7 @@ pub(super) struct HandScreen {
     /// The frame shown last.
     frame: u64,
     lighting: crate::hand_player::light::Lighting,
+    recolour: crate::hand_player::recolour::Recolour,
     visible: bool,
     /// A press asked by the VR sandbox's inlet (`hand <control>`), done at the next turn.
     asked: Option<Control>,
@@ -286,6 +289,7 @@ impl HandScreen {
             placed: None,
             frame: 0,
             lighting: Default::default(),
+            recolour: Default::default(),
             visible: false,
             asked: None,
             over_screen: false,
@@ -323,6 +327,7 @@ impl HandScreen {
         self.attached_video = Some(video_id.to_string());
         // The new video counts its pictures from the start (`StreamPlayer::frame_after` takes an older count too).
         self.frame = 0;
+        self.recolour.restart();
         self.still_shown = false;
         self.mine = true;
         self.open = true;
@@ -461,6 +466,7 @@ impl HandScreen {
             self.hide(overlay);
         }
         self.lighting = Default::default();
+        self.recolour = Default::default();
         if let Some(h) = self.handle { let _ = overlay.set_color(h, [1.; 3]); }
         Some(instance)
     }
@@ -767,6 +773,9 @@ impl HandScreen {
                 *visible = false;
             }
         };
+        if let Some(seen) = card.and_then(|k| eyes.sighting(k)) {
+            self.recolour.seen(seen.at, &seen.light);
+        }
         if self.mine {
             // From the press to the first moving picture, the video's still picture with what is happening over it.
             if self.frame == 0 && !self.still_shown && !menus_up {
@@ -783,11 +792,16 @@ impl HandScreen {
             }
             // Under the search it is shown small, there; this one takes the newest again as the search is put away.
             let covered = self.search.as_ref().is_some_and(|s| !s.ends && s.up());
-            if let Some(frame) = self.session.as_ref().filter(|_| !covered).and_then(|s| s.frame_after(self.frame)) {
-                if cx.snap.settings.n4n0.player_room_light && cx.snap.n4n0.player_light {
+            let from = self.placed.zip(head).map(|(pose, head)| Viewed::new(&pose, space::position(&head), wide)).unwrap_or_default();
+            let next = self.session.as_ref().filter(|_| !covered)
+                .and_then(|s| self.recolour.next(now, cx.snap.settings.n4n0.player_adapt_light, from, self.frame, |after| s.frame_after(after)));
+            if let Some(next) = next {
+                let frame = next.frame().clone();
+                // The room takes the video's own colours, not those the room gave it.
+                if frame.serial != self.frame && cx.snap.settings.n4n0.player_room_light && cx.snap.n4n0.player_light {
                     self.lighting.picture(now, &frame.rgba, frame.width as usize, frame.height as usize);
                 }
-                if cx.presenter.show_part(cx.overlay, handle, &frame.rgba, frame.width, frame.height, [0, 0, frame.width, frame.height]) {
+                if cx.presenter.show_part(cx.overlay, handle, next.rgba(), frame.width, frame.height, [0, 0, frame.width, frame.height]) {
                     if self.frame == 0 {
                         if let Some(session) = self.session.as_ref() {
                             crate::overlay::vr_log::line(&format!("hand player: first texture after {} ms, positioned {}", session.opened.elapsed().as_millis(), positioned)); // i18n: not shown (timing)
@@ -795,6 +809,7 @@ impl HandScreen {
                     }
                     self.frame = frame.serial;
                 }
+                self.recolour.shown(next);
             }
             // Do not show an unplaced overlay at the origin, or hide and show
             // it again in the same frame when a controller drops out.
@@ -828,12 +843,13 @@ impl HandScreen {
             if self.message.take().is_some() {
                 // Shown again from the first picture of whatever comes next.
                 self.frame = 0;
+                self.recolour.restart();
             }
             show(cx.overlay, &mut self.visible, false);
         }
         let room = card.and_then(|k| eyes.room(k, now, width));
         let settings = &cx.snap.settings.n4n0;
-        if let Some(tint) = self.lighting.adapt(now, room, self.mine && settings.player_adapt_light) {
+        if let Some(tint) = self.lighting.adapt(now, room, self.mine && settings.player_adapt_light, self.recolour.by_the_card()) {
             let _ = cx.overlay.set_color(handle, tint);
         }
         let lit = self.visible && self.placed.is_some() && settings.player_room_light && self.mine && cx.snap.n4n0.player_light && self.session.as_ref().is_some_and(|s| !s.paused());

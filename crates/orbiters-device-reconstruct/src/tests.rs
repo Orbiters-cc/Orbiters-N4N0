@@ -254,7 +254,12 @@ fn hostile_paths_sizes_offsets_and_substituted_replies() {
     bad.files[0].size = u64::MAX;
     assert_eq!(bad.validate(), Err(Reason::Invalid));
     let src = Source::new(p.dir.clone(), list).unwrap();
-    for range in [Range { file: u32::MAX, offset: 0 }, Range { file: 0, offset: u64::MAX }] {
+    for range in [
+        Range { len: 1, file: u32::MAX, offset: 0 },
+        Range { len: 1, file: 0, offset: u64::MAX },
+        Range { len: u32::MAX, file: 0, offset: 0 },
+        Range { len: 0, file: 0, offset: 0 },
+    ] {
         assert_eq!(src.read(range), Err(Reason::Invalid));
     }
     p.remote.hold.store(true, Ordering::Relaxed);
@@ -382,7 +387,7 @@ fn resume_only_missing_bytes_and_reject_corrupt_input() {
     let partial = p.remote.root.join("partial");
     let halt = AtomicBool::new(false);
     let stop = || halt.load(Ordering::Acquire);
-    let pull = Pull { service: &s, device: p.left.id(), key, part: Part::Input, stop: &stop };
+    let pull = Pull { service: &s, device: p.left.id(), key, part: Part::Input, role: Role::Helper(key), stop: &stop };
     let mut before = 0;
     assert_eq!(
         pull.fetch(&partial, &list, |n| {
@@ -433,7 +438,7 @@ fn only_the_training_choices_travel() {
     let dst = temp.path().join("remote");
     fs::create_dir(&dst).unwrap();
     fs::copy(dir.join("frames.bin"), dst.join("frames.bin")).unwrap();
-    b.prepare(&dst).unwrap();
+    b.prepare(&dst, &|| false).unwrap();
     assert!(orbiters_core::picture::wearer_goes(&dst));
     assert!(!Picture::trains_faces(&dst));
     assert_eq!(orbiters_core::measured::eye_height(&dst, None), Some(1.65));
@@ -556,7 +561,7 @@ mod review {
         *o.published.locked() = Some((p.right.id(), key, source));
         p.a.service().outgoing.locked().insert(p.dir.clone(), o);
         let bg = p.b.service();
-        let pull = Pull { service: &bg, device: p.left.id(), key, part: Part::Input, stop: &|| false };
+        let pull = Pull { service: &bg, device: p.left.id(), key, part: Part::Input, role: Role::Helper(key), stop: &|| false };
         let mut start = None;
         pull.fetch(&p.remote.root.join("partial"), &list, |n| {
             if start.is_none() && n >= CHUNK as u64 {
@@ -624,13 +629,139 @@ mod review {
         let offer = p.a.snapshot().unwrap().offer.unwrap();
         assert_eq!(offer.fastest, Some(peer(p.right.id())));
         assert_eq!(offer.here_after, Some(Reason::Playing));
-        assert_eq!(offer.transfer_after, Some(Reason::Playing));
+        assert_eq!(offer.transfer_after, None);
+        assert_eq!(offer.choices[0].transfer_seconds, 14);
         assert!(s.speeds.locked().is_empty());
+        s.speeds.locked().insert(peer(p.right.id()), 100 << 20);
+        assert_eq!(s.estimate(&p.dir, &List::sizes(&p.dir).unwrap()).choices[0].transfer_seconds, 14);
+        s.speeds.locked().clear();
         p.a.command(Command::Make { dir: p.dir.clone(), target: Target::Automatic, wait: false });
+        p.until(|j| j.state == State::Finished);
+        assert!(p.local.capacity.locked().playing);
+    }
+    #[test]
+    fn pressed_during_play_shares_a_cap_with_both_returns() {
+        let p = Pair::new(false);
+        fixture(&p.dir, 16 << 20);
+        p.local.capacity.locked().playing = true;
+        let start = Instant::now();
+        p.start(false);
+        let began = p.until(|j| j.sent > 0 || !matches!(j.state, State::Preparing | State::Sending));
+        eprintln!("first transfer after {:?} ({:?}, {} sent)", start.elapsed(), began.state, began.sent);
+        assert!(began.sent > 0);
+        let early = p.until(|j| j.first || matches!(j.state, State::Finished | State::Local(_) | State::Failed(_)));
+        assert!(early.first);
+        eprintln!("first view after {:?}, input {:?}", start.elapsed(), *p.b.service().traffic.locked());
+        let job = p.until(|j| matches!(j.state, State::Finished | State::Paused | State::Local(_) | State::Failed(_)));
+        eprintln!("return {:?}", *p.a.service().traffic.locked());
+        assert_eq!(job.state, State::Finished);
+        assert_eq!(*p.local.published.locked(), [true, false]);
+        let (a, b) = (*p.a.service().traffic.locked(), *p.b.service().traffic.locked());
+        assert_eq!((b.1, a.1), (job.sent, job.received));
+        assert!(b.1 > 32 << 20 && a.1 > 3_000_000);
+        let seconds = (a.2 + b.2).as_secs_f64();
+        let mib = (a.1 + b.1) as f64 / (1 << 20) as f64;
+        eprintln!("{mib:.3} MiB in {seconds:.3}s active requests, {:.2} MiB/s, wall {:?}", mib / seconds, start.elapsed());
+        assert!(seconds >= 3. && mib / seconds <= 10.);
+        for (_, n, elapsed) in [a, b] {
+            assert!(n as f64 / elapsed.as_secs_f64() <= (10 << 20) as f64);
+        }
+    }
+    #[test]
+    fn pressed_during_play_simultaneous_upload_and_first_share_one_budget() {
+        let p = active();
+        let a = p.a.service();
+        let b = p.b.service();
+        let i = b.incoming.locked().clone().unwrap();
+        let first = i.first.locked().clone().unwrap();
+        let input = a.outgoing.locked()[&p.dir].published.locked().as_ref().unwrap().2.clone();
+        let read = |s: &Service, d: DeviceId, src: &Source| {
+            let (index, f) = src.list.files.iter().enumerate().max_by_key(|(_, f)| f.size).unwrap();
+            let len = f.size.min(CHUNK as u64) as u32;
+            let mut total = 0;
+            for _ in 0..80 {
+                let range = Range { file: index as u32, offset: 0, len };
+                let data = s.bytes(d, Ask::Bytes(i.key, src.list.part, f.hash, range)).unwrap();
+                assert_eq!(data.len(), SMALL.min(len as usize));
+                total += data.len();
+            }
+            total
+        };
+        p.local.capacity.locked().playing = true;
+        let start = Instant::now();
+        let n = thread::scope(|scope| {
+            let up = scope.spawn(|| read(&b, p.left.id(), &input));
+            let down = read(&a, p.right.id(), &first);
+            down + up.join().unwrap()
+        });
+        let elapsed = start.elapsed().as_secs_f64();
+        eprintln!("simultaneous input and first: {n} bytes in {elapsed:.3}s, {:.2} MiB/s", n as f64 / elapsed / (1 << 20) as f64);
+        assert!(n as f64 / elapsed <= (10 << 20) as f64);
+    }
+    #[test]
+    fn pressed_during_play_waits_for_recording_and_helper() {
+        let p = Pair::new(false);
+        *p.local.capacity.locked() = Capacity { playing: true, capturing: true, ..Default::default() };
+        p.remote.capacity.locked().playing = true;
+        p.start(true);
         p.until(|j| j.state == State::Paused);
+        assert!(p.a.service().outgoing.locked()[&p.dir].published.locked().is_none());
+        p.local.capacity.locked().capturing = false;
+        p.until(|j| j.state == State::Waiting(Reason::Playing));
+        assert_eq!(p.b.service().traffic.locked().1, 0);
         assert!(p.remote.start_time().is_none());
+        p.remote.capacity.locked().playing = false;
+        p.until(|j| j.state == State::Finished);
+    }
+    #[test]
+    fn unpressed_during_play_waits_even_when_helping_is_allowed() {
+        let p = Pair::new(false);
+        *p.local.capacity.locked() = Capacity { playing: true, allowed_playing: true, ..Default::default() };
+        p.a.command(Command::MakeBackground { dir: p.dir.clone(), target: Target::Device(peer(p.right.id())), wait: false });
+        p.until(|j| j.state == State::Paused);
+        thread::sleep(Duration::from_millis(450));
+        assert_eq!(p.b.service().traffic.locked().1, 0);
+        assert!(p.a.service().outgoing.locked()[&p.dir].published.locked().is_none());
         p.local.capacity.locked().playing = false;
-        assert_eq!(settled(&p), State::Finished);
+        p.until(|j| j.state == State::Finished);
+    }
+    #[test]
+    fn pressed_during_play_does_not_authorize_another_job() {
+        let p = active();
+        let a = p.a.service();
+        let b = p.b.service();
+        let i = b.incoming.locked().clone().unwrap();
+        let input = a.outgoing.locked()[&p.dir].published.locked().as_ref().unwrap().2.clone();
+        let other = Key { nonce: [7; 16], input: input.hash };
+        let o = Arc::new(Outgoing::default());
+        *o.published.locked() = Some((p.right.id(), other, input.clone()));
+        a.outgoing.locked().insert(p.dir.with_file_name("background"), o);
+        *p.local.capacity.locked() = Capacity { playing: true, allowed_playing: true, ..Default::default() };
+        let ready = |k| matches!(b.call(p.left.id(), Ask::ReadyFor(k)), Ok(Answer::Ready(true)));
+        let get = |k| b.bytes(p.left.id(), Ask::Bytes(k, Part::Input, input.list.files[0].hash, Range { file: 0, offset: 0, len: 10 })).unwrap();
+        assert!(ready(i.key) && !ready(other));
+        assert_eq!(get(i.key).len(), 10);
+        assert!(get(other).is_empty());
+        p.local.capacity.locked().capturing = true;
+        assert!(!ready(i.key) && get(i.key).is_empty());
+        p.local.capacity.locked().capturing = false;
+        p.local.capacity.locked().playing = false;
+        assert!(ready(other));
+        assert_eq!(get(other).len(), 10);
+    }
+    #[test]
+    fn unpressed_during_play_after_a_restart() {
+        let p = active();
+        p.a.stop();
+        thread::sleep(Duration::from_millis(550));
+        *p.local.capacity.locked() = Capacity { playing: true, allowed_playing: true, ..Default::default() };
+        attach(&p.a, &p.left, p.right.id(), &p.local, "v1");
+        p.until(|j| j.state == State::Paused);
+        assert!(p.a.service().outgoing.locked()[&p.dir].published.locked().is_none());
+        p.local.capacity.locked().playing = false;
+        p.remote.hold.store(false, Ordering::Release);
+        p.until(|j| j.state == State::Finished);
+        assert_eq!(p.remote.attempts.load(Ordering::Acquire), 1);
     }
     #[test]
     fn b4_retired_default_goes_home() {

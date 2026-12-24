@@ -1,4 +1,8 @@
 use super::*;
+use std::sync::{
+    mpsc::{sync_channel, SyncSender},
+    OnceLock,
+};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Key {
@@ -16,6 +20,8 @@ pub enum Ask {
     Page(Key, Part, u32),
     Bytes(Key, Part, Id, Range),
     Ready,
+    // Check permission for this sender and this job only.
+    ReadyFor(Key),
 }
 #[derive(Serialize, Deserialize)]
 pub enum Answer {
@@ -63,6 +69,7 @@ pub struct Service {
     pub speeds: Mutex<BTreeMap<String, u64>>,
     pub(super) measured: Mutex<BTreeMap<String, Instant>>,
     upload: Mutex<Instant>,
+    reader: OnceLock<SyncSender<(Source, Range, SyncSender<Result<Vec<u8>>>)>>,
     pub ended: Mutex<BTreeMap<([u8; 32], [u8; 16], Id), (Reason, Instant)>>,
     pub commands: Mutex<Vec<Command>>,
     #[cfg(test)]
@@ -116,6 +123,7 @@ impl Exchange {
             speeds: Default::default(),
             measured: Default::default(),
             upload: Mutex::new(Instant::now()),
+            reader: Default::default(),
             ended: Default::default(),
             commands: Default::default(),
             #[cfg(test)]
@@ -209,6 +217,10 @@ impl Service {
     fn serve(self: &Arc<Self>, d: DeviceId, ask: Ask) -> Result<Vec<u8>> {
         let handle = |ask: Ask| -> Result<Answer> {
             match ask {
+                Ask::ReadyFor(key) => {
+                    let (_, pressed) = self.input(d, key)?;
+                    Ok(Answer::Ready(!self.sender_held(pressed)))
+                }
                 Ask::Ready => Ok(Answer::Ready(!self.host.queue.transfer_held())),
                 Ask::Status => Ok(Answer::Status(self.capacity(), self.host.version.clone())),
                 Ask::Has(id) => {
@@ -255,58 +267,102 @@ impl Service {
         };
         match ask {
             Ask::Probe => {
-                if self.throttle(PROBE) {
+                if self.throttle(PROBE, None) {
                     Ok(vec![0; PROBE])
                 } else {
                     Ok(vec![])
                 }
             }
-            Ask::Bytes(key, part, hash, r) => {
-                let source = self.source(d, key, part)?;
-                check(source.list.files.get(r.file as usize).is_some_and(|f| f.hash == hash))?;
-                let file = &source.list.files[r.file as usize];
-                check(r.offset < file.size)?;
-                // Empty is a hold, never file data. Do not keep a link handler
-                // occupied through a game or a capture.
-                if !self.throttle((file.size - r.offset).min(CHUNK as u64) as usize) {
+            Ask::Bytes(key, part, hash, mut r) => {
+                let (source, sender) = if part == Part::Input {
+                    let (input, pressed) = self.input(d, key)?;
+                    (input, Some(pressed))
+                } else {
+                    (self.source(d, key, part)?, None)
+                };
+                let file = source.list.files.get(r.file as usize).ok_or(Reason::Invalid)?;
+                check(file.hash == hash && r.offset < file.size && r.len > 0 && r.len as usize <= CHUNK && r.len as u64 <= file.size - r.offset)?;
+                let gentle = sender == Some(true) && self.host.queue.activity().0;
+                if gentle {
+                    r.len = r.len.min(SMALL as u32);
+                }
+                // Empty is a hold. Re-evaluate the size and rate when play starts.
+                if !self.throttle(r.len as usize, sender) || (sender.is_some() && self.host.queue.activity().0 && !gentle) {
                     return Ok(vec![]);
                 }
-                source.read(r)
+                if gentle {
+                    self.read_playing(source, r)
+                } else {
+                    source.read(r)
+                }
             }
             _ => Ok(postcard::to_stdvec(&handle(ask))?),
         }
     }
-    fn throttle(&self, bytes: usize) -> bool {
-        if self.host.queue.transfer_held() {
+    // Never lower the priority of a shared Tokio blocking thread. Start a
+    // single utility reader on demand, released with this account service.
+    fn read_playing(&self, source: Source, r: Range) -> Result<Vec<u8>> {
+        let tx = self.reader.get_or_init(|| {
+            let (tx, rx) = sync_channel::<(Source, Range, SyncSender<Result<Vec<u8>>>)>(1);
+            let _ = thread::Builder::new().name("read-3d".into()).spawn(move || {
+                orbiters_projects::discovery::low_priority();
+                for (src, range, reply) in rx {
+                    let _ = reply.send(src.read(range));
+                }
+            });
+            tx
+        });
+        let (reply, rx) = sync_channel(1);
+        tx.send((source, r, reply)).map_err(|_| Reason::Disk)?;
+        rx.recv().map_err(|_| Reason::Disk)?
+    }
+    pub fn sender_held(&self, pressed: bool) -> bool {
+        let (playing, capturing) = self.host.queue.activity();
+        capturing || playing && !pressed
+    }
+    fn throttle(&self, bytes: usize, sender: Option<bool>) -> bool {
+        let held = || match sender {
+            Some(pressed) => self.sender_held(pressed),
+            None => self.host.queue.transfer_held(),
+        };
+        if held() {
             return false;
         }
-        let rate = orbiters_link::Limits::default().upload_bytes_per_sec.unwrap_or(40 << 20);
+        let playing = sender.is_some() && self.host.queue.activity().0;
+        self.reserve(bytes, playing);
+        !held() && (playing || sender.is_none() || !self.host.queue.activity().0)
+    }
+    // One schedule per computer, across all concurrent jobs and directions.
+    fn reserve(&self, bytes: usize, playing: bool) {
+        let usual = orbiters_link::Limits::default().upload_bytes_per_sec.unwrap_or(40 << 20);
+        let rate = if playing { PLAY_RATE.min(usual as u64) } else { usual as u64 };
         let mut next = self.upload.locked();
         let now = Instant::now();
         *next = (*next).max(now) + Duration::from_secs_f64(bytes as f64 / rate as f64);
         let delay = next.saturating_duration_since(now);
         drop(next);
         thread::sleep(delay);
-        !self.host.queue.transfer_held()
     }
     fn receiving(&self, d: DeviceId, key: Key) -> Result<Arc<Incoming>> {
         let i = self.incoming.locked().clone().filter(|i| i.key == key && i.device == d).ok_or(Reason::Offline)?;
         i.touch();
         Ok(i)
     }
+    fn input(&self, d: DeviceId, key: Key) -> Result<(Source, bool)> {
+        self.outgoing
+            .locked()
+            .values()
+            .find_map(|o| {
+                if o.stop.load(Ordering::Acquire) {
+                    return None;
+                }
+                o.published.locked().as_ref().filter(|(who, k, _)| *who == d && *k == key).map(|(_, _, s)| (s.clone(), o.pressed))
+            })
+            .ok_or(Reason::Invalid)
+    }
     fn source(&self, d: DeviceId, key: Key, part: Part) -> Result<Source> {
         if part == Part::Input {
-            return self
-                .outgoing
-                .locked()
-                .values()
-                .find_map(|o| {
-                    if o.stop.load(Ordering::Acquire) {
-                        return None;
-                    }
-                    o.published.locked().as_ref().filter(|(who, k, _)| *who == d && *k == key).map(|(_, _, s)| s.clone())
-                })
-                .ok_or(Reason::Invalid);
+            return self.input(d, key).map(|(s, _)| s);
         }
         let i = self.receiving(d, key)?;
         if i.stop.load(Ordering::Acquire) || self.host.queue.capacity().off {
@@ -323,7 +379,24 @@ impl Service {
                 return Err(Reason::Offline);
             }
             let bg = self.bg.upgrade().ok_or(Reason::Offline)?;
+            #[cfg(test)]
             let began = Instant::now();
+            // The helper has its own upload limit. Pay for both early and
+            // finished replies here before requesting any bytes during play.
+            if let Ask::Bytes(key, Part::First | Part::Result, _, range) = &ask {
+                let (_, pressed) = self.input(d, *key)?;
+                let (playing, capturing) = self.host.queue.activity();
+                if capturing || playing && (!pressed || range.len as usize > SMALL) {
+                    return Ok(vec![]);
+                }
+                if playing {
+                    self.reserve(range.len as usize, true);
+                    if self.sender_held(pressed) {
+                        return Ok(vec![]);
+                    }
+                }
+            }
+            let on_wire = Instant::now();
             let reply = bg
                 .block_on(|link| async { tokio::time::timeout(Duration::from_secs(5), link.call(d, RECONSTRUCT, &bytes)).await })
                 .map_err(|_| Reason::Offline)?
@@ -343,7 +416,7 @@ impl Service {
                         }
                     }
                     if matches!(ask, Ask::Bytes(..)) && data.len() >= 64 << 10 {
-                        self.measure(peer(d), data.len(), began.elapsed());
+                        self.measure(peer(d), data.len(), on_wire.elapsed());
                     }
                     return Ok(data.to_vec());
                 }
@@ -396,7 +469,7 @@ impl Service {
         let time = |c: Capacity| (c.training_seconds() as u64 * steps).div_ceil(DEFAULT_STEPS as u64);
         let here_seconds = (time(local) + local.training_seconds() as u64 * local.queue.min(1000) as u64) as u32;
         let mut choices = vec![];
-        let transfer_after = self.host.queue.transfer_held().then_some(if local.capturing { Reason::Busy } else { Reason::Playing });
+        let transfer_after = local.capturing.then_some(Reason::Busy);
         let devices = self.peers.locked().clone();
         for d in devices {
             let computer = self.computer(d);
@@ -405,10 +478,10 @@ impl Service {
             }
             let speed = if let Some(v) = computer.bytes_per_second {
                 v
-            } else if transfer_after.is_some() {
+            } else if local.playing || transfer_after.is_some() {
                 // No probe while transfers are held. Give a rough number and
                 // leave bytes_per_second absent until a measurement exists.
-                10 << 20
+                PLAY_RATE
             } else {
                 let now = Instant::now();
                 if !matches!(self.bytes(d,Ask::Probe),Ok(b) if b.len()==PROBE) {
@@ -416,6 +489,7 @@ impl Service {
                 }
                 self.measure(computer.device.clone(), PROBE, now.elapsed())
             };
+            let speed = if local.playing { speed.min(PLAY_RATE) } else { speed };
             let reused = transfer_after.is_none() && list.frames() != [0; 32] && matches!(self.call(d, Ask::Has(list.frames())), Ok(Answer::Has(true)));
             // A rough allowance for both PLYs and held-out renders.
             let bytes = if reused { 0 } else { list.bytes() } + (128 << 20);
@@ -454,7 +528,7 @@ impl Service {
                         choice = Some(Instant::now());
                         next = Instant::now()
                     }
-                    Command::Dismiss(_) | Command::Make { .. } => choice = None,
+                    Command::Dismiss(_) | Command::Make { .. } | Command::MakeBackground { .. } => choice = None,
                     _ => (),
                 }
                 self.command(cmd)

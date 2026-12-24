@@ -28,5 +28,14 @@
   "Not imported: its tool keeps names without VRChat's ids, so two people of one name could not be told apart": "インポートしませんでした：このツールは VRChat の ID なしで名前だけを記録するため、同じ名前の人を区別できません",
   "Not imported: {app}'s database is only read where {app} keeps it": "インポートしませんでした：{app} のデータベースは {app} が保存している場所でのみ読み込みます",
   "Not imported: it is another VRChat account's": "インポートしませんでした：別の VRChat アカウントのものです",
-  "Nothing to import: it is empty": "インポートするものがありません：空です"
+  "Nothing to import: it is empty": "インポートするものがありません：空です",
+  "Nothing in this {app} database says whose it is. Add it to {name}'s history?": "この {app} のデータベースには、誰のものか書かれていません。{name} の履歴に追加しますか？",
+  "Nothing in this {app} database says whose it is. Add it to your history?": "この {app} のデータベースには、誰のものか書かれていません。あなたの履歴に追加しますか？",
+  "Yes, add it": "はい、追加する",
+  "Not imported: nothing in it says whose it is": "インポートしませんでした：誰のものか書かれていません",
+  "Left out: {count} entry that does not say whose it is.": "除外：誰のものか書かれていない記録 {count} 件。",
+  "Left out: {count} entries that do not say whose they are.": "除外：誰のものか書かれていない記録 {count} 件。",
+  "Not imported: it holds more than N4N0 reads from one file": "インポートしませんでした：N4N0 が 1 つのファイルから読み込める量を超えています",
+  "The last import stopped part way, and its file is gone or was changed. Choose it again.": "前回のインポートは途中で止まり、そのファイルはなくなったか変更されています。もう一度選んでください。",
+  "Nothing imported: another VRChat account came on show meanwhile. Choose the file again for this one.": "何もインポートしていません：その間に別の VRChat アカウントの表示に変わりました。このアカウント用にファイルをもう一度選んでください。"
 }

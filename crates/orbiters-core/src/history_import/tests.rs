@@ -471,7 +471,7 @@ fn the_card_says_what_the_database_holds_and_comes_back_only_when_it_grew_notabl
     let fx = Fixture::new("preview");
     let path = fx.dir.join("VRCX.sqlite3");
     vrcx_db(&path, 20, 0);
-    let p = preview(Source::Vrcx, &path, ME).unwrap();
+    let p = preview(Source::Vrcx, &path, ME, &AtomicBool::new(false)).unwrap();
     assert_eq!(p.people, 2);
     assert_eq!(p.first_at, 1_780_000_000 - 86_400, "the earliest time, not the first row");
     assert!(p.last_at >= 1_780_000_000 + 19 * 86_400);
@@ -602,4 +602,28 @@ fn the_history_s_reads_by_recorder_use_their_indexes_in_the_same_order() {
     let order: Vec<(i64, String)> = avatars_worn(&conn, Source::Vrcx).into_iter().map(|(at, a)| (at, a.id)).collect();
     let ids: Vec<(i64, &str)> = order.iter().map(|(at, id)| (*at, id.as_str())).collect();
     assert_eq!(ids, [(70, "avtr_m"), (50, "avtr_a"), (50, "avtr_q"), (50, "avtr_z"), (10, "avtr_b")]);
+}
+
+/// Asked for one tool with the database of another: refused before anything of it is in the history.
+#[test]
+fn another_tools_database_is_refused_before_the_first_write() {
+    let t = Fixture::new("other-tool");
+    let path = t.dir.join("vrcm.db");
+    let me = "usr_00000000-0000-4000-8000-0000000000ff";
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TABLE worlds (id INTEGER PRIMARY KEY, world_id TEXT, name TEXT);
+             CREATE TABLE sessions (id INTEGER PRIMARY KEY, started_at INTEGER, ended_at INTEGER, world_id INTEGER, instance_id TEXT);
+             CREATE TABLE session_players (id INTEGER PRIMARY KEY, session_id INTEGER, user_id TEXT, display_name TEXT, joined_at INTEGER, left_at INTEGER);
+             INSERT INTO worlds VALUES (1, 'wrld_00000000-0000-4000-8000-000000000001', 'One');
+             INSERT INTO sessions VALUES (1, 1790000000, 1790003600, 1, '1');
+             INSERT INTO session_players VALUES (1, 1, '{me}', 'Me', 1790000000, 1790003600);"
+        ))
+        .unwrap();
+    let mut store = t.store();
+    let got = import(&mut store, me, Source::Vrcm, &path, 1_790_100_000, &AtomicBool::new(false), &mut |_, _| {});
+    assert_eq!(got, Err(Failed::Refused(No::Unknown)));
+    let n = |t: &str| store.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!((n("stays"), n("met"), imported(&store, Source::PhotoN), unfinished(&store, Source::PhotoN)), (0, 0, None, false));
 }

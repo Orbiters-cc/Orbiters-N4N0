@@ -28,5 +28,14 @@
   "Not imported: its tool keeps names without VRChat's ids, so two people of one name could not be told apart": "未导入：该工具只保存名字而没有 VRChat ID，无法区分同名的人",
   "Not imported: {app}'s database is only read where {app} keeps it": "未导入：{app} 的数据库只会在 {app} 存放它的位置读取",
   "Not imported: it is another VRChat account's": "未导入：它属于另一个 VRChat 账号",
-  "Nothing to import: it is empty": "没有可导入的内容：它是空的"
+  "Nothing to import: it is empty": "没有可导入的内容：它是空的",
+  "Nothing in this {app} database says whose it is. Add it to {name}'s history?": "这个 {app} 数据库里没有写明它是谁的。要加入 {name} 的历史记录吗？",
+  "Nothing in this {app} database says whose it is. Add it to your history?": "这个 {app} 数据库里没有写明它是谁的。要加入你的历史记录吗？",
+  "Yes, add it": "是的，加入",
+  "Not imported: nothing in it says whose it is": "未导入：里面没有写明它是谁的",
+  "Left out: {count} entry that does not say whose it is.": "未导入：{count} 条没有写明是谁的记录。",
+  "Left out: {count} entries that do not say whose they are.": "未导入：{count} 条没有写明是谁的记录。",
+  "Not imported: it holds more than N4N0 reads from one file": "未导入：内容超过了 N4N0 从单个文件读取的上限",
+  "The last import stopped part way, and its file is gone or was changed. Choose it again.": "上次导入中途停止，而它的文件已不在或已被更改。请重新选择。",
+  "Nothing imported: another VRChat account came on show meanwhile. Choose the file again for this one.": "未导入任何内容：期间显示的 VRChat 账号已切换。请为当前账号重新选择文件。"
 }

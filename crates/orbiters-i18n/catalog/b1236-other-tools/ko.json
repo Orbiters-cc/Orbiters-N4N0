@@ -28,5 +28,14 @@
   "Not imported: its tool keeps names without VRChat's ids, so two people of one name could not be told apart": "가져오지 않았어요: 이 도구는 VRChat ID 없이 이름만 저장해서 이름이 같은 두 사람을 구분할 수 없어요",
   "Not imported: {app}'s database is only read where {app} keeps it": "가져오지 않았어요: {app}의 데이터베이스는 {app}이(가) 보관하는 위치에서만 읽어요",
   "Not imported: it is another VRChat account's": "가져오지 않았어요: 다른 VRChat 계정의 것이에요",
-  "Nothing to import: it is empty": "가져올 것이 없어요: 비어 있어요"
+  "Nothing to import: it is empty": "가져올 것이 없어요: 비어 있어요",
+  "Nothing in this {app} database says whose it is. Add it to {name}'s history?": "이 {app} 데이터베이스에는 누구의 것인지 적혀 있지 않아요. {name} 님의 기록에 추가할까요?",
+  "Nothing in this {app} database says whose it is. Add it to your history?": "이 {app} 데이터베이스에는 누구의 것인지 적혀 있지 않아요. 내 기록에 추가할까요?",
+  "Yes, add it": "네, 추가할게요",
+  "Not imported: nothing in it says whose it is": "가져오지 않았어요: 누구의 것인지 적혀 있지 않아요",
+  "Left out: {count} entry that does not say whose it is.": "제외됨: 누구의 것인지 적혀 있지 않은 항목 {count}개.",
+  "Left out: {count} entries that do not say whose they are.": "제외됨: 누구의 것인지 적혀 있지 않은 항목 {count}개.",
+  "Not imported: it holds more than N4N0 reads from one file": "가져오지 않았어요: N4N0가 파일 하나에서 읽는 양보다 많아요",
+  "The last import stopped part way, and its file is gone or was changed. Choose it again.": "지난번 가져오기가 도중에 멈췄고, 그 파일이 없어졌거나 바뀌었어요. 다시 선택하세요.",
+  "Nothing imported: another VRChat account came on show meanwhile. Choose the file again for this one.": "아무것도 가져오지 않았어요: 그사이 다른 VRChat 계정이 표시되었어요. 이 계정용으로 파일을 다시 선택하세요."
 }

@@ -79,6 +79,8 @@ fn berlin(utc: i64) -> i32 {
 struct Bench {
     dir: PathBuf,
     store: hs::Store,
+    /// The person said that the files are theirs.
+    mine: bool,
 }
 
 impl Drop for Bench {
@@ -94,7 +96,7 @@ impl Bench {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = hs::open(&dir.join("own.sqlite3")).unwrap();
-        Bench { dir, store }
+        Bench { dir, store, mine: false }
     }
 
     /// A file of whatever name with these statements.
@@ -114,7 +116,19 @@ impl Bench {
     }
 
     fn import_at(&mut self, path: &Path, offset: &dyn Fn(i64) -> i32) -> Result<(Source, Imported), Failed> {
-        hi::import_file_in(&mut self.store, ME, path, NOW, &AtomicBool::new(false), offset, &mut |_, _| {})
+        let file = self.picked(path);
+        hi::import_foreign(&mut self.store, ME, hi::Where::Picked(&file), NOW, &AtomicBool::new(false), offset, &mut |_, _| {})
+    }
+
+    /// The import of a file that is ended after its first rows, as by a quit.
+    fn cut_short(&mut self, path: &Path) {
+        let (file, stop) = (self.picked(path), AtomicBool::new(false));
+        let got = hi::import_foreign(&mut self.store, ME, hi::Where::Picked(&file), NOW, &stop, &utc, &mut |_, _| stop.store(true, Ordering::Relaxed));
+        assert_eq!(got.unwrap_err(), Failed::Stopped);
+    }
+
+    fn picked(&self, path: &Path) -> hi::Picked {
+        hi::Picked { path: path.into(), mine: self.mine, again: false }
     }
 
     fn refused(&mut self, path: &Path) -> No {
@@ -165,6 +179,11 @@ impl Bench {
     fn everything(&self) -> Vec<Vec<String>> {
         ["stays", "met", "places", "sessions", "watched", "members", "unknown", "observed", "users"].iter().map(|t| self.rows(&format!("SELECT * FROM {t} ORDER BY 1, 2, 3, 4"))).collect()
     }
+}
+
+/// What a file is made into, for the tests that look at that itself.
+fn open(path: &Path, account: &str, now: i64, stop: &AtomicBool, offset: &dyn Fn(i64) -> i32) -> Result<Taken, No> {
+    read(Of { path, account, mine: true, now, offset }, stop, Ok)
 }
 
 const PLACE: &str = "7~region(eu)";
@@ -230,6 +249,7 @@ fn vrcaa() {
     let ann = who(1);
     let row = |kind: i32, at: i64, world: &str| format!("INSERT INTO feed (type, feedId, friendId, friendName, worldId, travelDestination, feedTimestamp) VALUES ({kind}, 'x{at}', '{ann}', 'Ann', '{world}', 'Bar (7) public', {at});");
     let mut b = Bench::new();
+    b.mine = true;
     // An hour east of UTC, as the phone and this computer were.
     let shown = T + 3600;
     let path = b.file("vrcaa.db", &[VRCAA, &format!("INSERT INTO location_history VALUES ('{W}', 'Bar');"), &row(0, shown, ""), &row(2, shown + 5 * MIN, W), &row(3, shown + 6 * MIN, ""), &row(1, shown + 30 * MIN, ""), &row(99, shown, "")]);
@@ -243,6 +263,7 @@ fn vrcaa() {
 fn vrchat_activity_tools() {
     let row = |kind: i32, at: &str, more: &str| format!("INSERT INTO ActivityLogs (ActivityType, Timestamp, UserName, WorldID, WorldName, Url) VALUES ({kind}, '{at}', {more});");
     let mut b = Bench::new();
+    b.mine = true;
     let path = b.file(
         "VRChatActivityLog.db",
         &[
@@ -320,6 +341,7 @@ fn an_import_may_be_repeated() {
     assert_eq!((b.stays(), b.everything()), (now, was));
     // Another file of the tool with other days: both are there.
     let other = b.file("c.db", &[TIMELINE, &format!("INSERT INTO WorldVisits VALUES (1, '{V}', 'Hill', '{V}:3', '{}', NULL, 0);", clock(T - 90 * 86_400))]);
+    b.mine = true;
     b.import(&other).unwrap();
     assert_eq!(b.stays().len(), 4);
 }
@@ -330,6 +352,7 @@ fn what_several_recorders_saw_is_one_entry() {
     let mut b = Bench::new();
     for (name, sql) in [("t", [TIMELINE, timeline_rows().as_str()]), ("a", [ALBUMS, albums_rows(ME).as_str()]), ("p", [PHOTON, photon_rows().as_str()]), ("x", [ACTIVITY_TOOLS, format!("INSERT INTO ActivityLogs (ActivityType, Timestamp, WorldID, WorldName) VALUES (0, '{}', '{W}:{PLACE}', 'Bar');", clock(T + 1)).as_str()])] {
         let path = b.file(name, &sql);
+        b.mine = name == "x";
         b.import(&path).unwrap();
     }
     b.store.execute_batch(&format!("INSERT INTO stays (start_at, world, source, seconds, name, instance) VALUES ({T}, '{W}', 1, 1800, 'Bar', '{PLACE}')")).unwrap();
@@ -470,6 +493,7 @@ fn what_is_not_taken_is_said() {
 #[test]
 fn a_hostile_file_runs_nothing_and_brings_nothing_odd() {
     let mut b = Bench::new();
+    b.mine = true;
     // Views in the place of tables, which would run what they say: such a table is not there.
     let endless = "CREATE VIEW feed AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT 0 AS type, '' AS feedId, '' AS friendId, '' AS friendName, '' AS worldId, i AS feedTimestamp FROM n";
     let p = b.file("view", &[endless]);
@@ -497,13 +521,13 @@ fn a_hostile_file_runs_nothing_and_brings_nothing_odd() {
         format!("(17, '{W}', char(8238) || 'Na' || char(10) || 'me' || char(0) || printf('%.500c', 'x'), '{W}:17', '{}', '{}', 0)", clock(T), clock(T - 60)),
         format!("(18, '{W}', 'Too long', '{W}:18', '{}', '{}', 0)", clock(T - 400 * 86_400), clock(T)),
     ];
-    let people = format!("INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) VALUES (17, 'Me', '{ME}', '{0}', NULL), (18, 'Me', '{ME}', '{0}', NULL), (17, 'x', 'usr_''; DROP TABLE stays; --', '{0}', NULL), (17, 'Back in time', '{1}', '{0}', '{2}'), (99, 'Nowhere', '{1}', '{0}', NULL)", clock(T + 60), who(1), clock(T));
+    let people = format!("INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) VALUES (17, 'Me', '{ME}', '{0}', NULL), (18, 'Me', '{ME}', '{3}', NULL), (17, 'x', 'usr_''; DROP TABLE stays; --', '{0}', NULL), (17, 'Back in time', '{1}', '{0}', '{2}'), (99, 'Nowhere', '{1}', '{0}', NULL)", clock(T + 60), who(1), clock(T), clock(T - 400 * 86_400));
     let p = b.file("values", &[TIMELINE, &format!("INSERT INTO WorldVisits VALUES {}", bad.join(", ")), &people]);
     b.import(&p).unwrap();
     let stays = b.stays();
     assert_eq!(stays.len(), 2, "{stays:?}");
     assert_eq!(stays[0], format!("8 | -{} | -1 | Too long | W | 18", 400 * 86_400));
-    assert_eq!(stays[1], format!("8 | 0 | -1 | Name{} | W | 17", "x".repeat(NAME - 4)));
+    assert_eq!(stays[1], format!("8 | 60 | -1 | Name{} | W | 17", "x".repeat(NAME - 4)));
     assert_eq!((b.met().len(), b.places().len()), (0, 1));
 }
 
@@ -575,7 +599,8 @@ fn a_file_its_tool_has_open_is_read() {
 fn an_import_can_be_stopped_and_a_picked_file_starts_again() {
     let mut b = Bench::new();
     let path = b.file("t.db", &[TIMELINE, &timeline_rows()]);
-    let got = hi::import_file_in(&mut b.store, ME, &path, NOW, &AtomicBool::new(true), &utc, &mut |_, _| {});
+    let file = b.picked(&path);
+    let got = hi::import_foreign(&mut b.store, ME, hi::Where::Picked(&file), NOW, &AtomicBool::new(true), &utc, &mut |_, _| {});
     assert_eq!(got.unwrap_err(), Failed::Stopped);
     assert_eq!(b.stays().len(), 0);
     b.import(&path).unwrap();
@@ -596,6 +621,275 @@ fn they_are_found_where_they_keep_their_files() {
     assert_eq!(found_in(None, None), []);
 }
 
+/// Somebody who came into the owner's world for two minutes picks the owner's file: theirs is these two minutes, whom they met in them, and what
+/// played then. Nothing of the hour around them.
+#[test]
+fn a_guest_gets_only_the_time_they_were_there() {
+    let (ann, ben) = (who(1), who(2));
+    let c = clock;
+    // The owner is there for an hour, this account from the 20th minute to the 22nd; Ann the whole time, Ben after the guest left.
+    let timeline = format!(
+        "INSERT INTO WorldVisits VALUES (1, '{W}', 'Bar', '{W}:{PLACE}', '{0}', '{1}', 0);
+        INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) VALUES (1, 'Owner', '{ELSE}', '{0}', '{1}'), (1, 'Ann', '{ann}', '{0}', '{1}'), (1, 'Guest', '{ME}', '{2}', '{3}'), (1, 'Ben', '{ben}', '{4}', '{1}');
+        INSERT INTO VideoRecords (DetectedAt, Url, Title, WorldVisitId) VALUES ('{5}', 'https://example.com/before', '', 1), ('{6}', 'https://example.com/during', '', 1), ('{4}', 'https://example.com/after', '', 1);",
+        c(T), c(T + 60 * MIN), c(T + 20 * MIN), c(T + 22 * MIN), c(T + 30 * MIN), c(T + 5 * MIN), c(T + 21 * MIN)
+    );
+    let z = |at: i64| format!("{}.000 +00:00", clock(at));
+    let albums = format!(
+        "INSERT INTO VRChatWorldJoinLogModels (id, worldId, worldName, worldInstanceId, joinDateTime) VALUES ('a', '{W}', 'Bar', '{PLACE}', '{0}');
+        INSERT INTO VRChatPlayerJoinLogModels (id, playerId, playerName, joinDateTime) VALUES ('1', '{ELSE}', 'Owner', '{0}'), ('2', '{ann}', 'Ann', '{0}'), ('3', '{ME}', 'Guest', '{2}'), ('4', '{ben}', 'Ben', '{4}');
+        INSERT INTO VRChatPlayerLeaveLogModels (id, playerId, playerName, leaveDateTime) VALUES ('1', '{ME}', 'Guest', '{3}'), ('2', '{ELSE}', 'Owner', '{1}'), ('3', '{ann}', 'Ann', '{1}'), ('4', '{ben}', 'Ben', '{1}');",
+        z(T), z(T + 60 * MIN), z(T + 20 * MIN), z(T + 22 * MIN), z(T + 30 * MIN)
+    );
+    let photon = format!(
+        "INSERT INTO worlds VALUES (1, '{W}', 'Bar', NULL, NULL, '', '');
+        INSERT INTO sessions VALUES (1, 'l', {0}, {1}, 1, '{PLACE}');
+        INSERT INTO session_players (session_id, user_id, display_name, joined_at, left_at) VALUES (1, '{ELSE}', 'Owner', {0}, {1}), (1, '{ann}', 'Ann', {0}, {1}), (1, '{ME}', 'Guest', {2}, {3}), (1, '{ben}', 'Ben', {4}, {1});",
+        T, T + 60 * MIN, T + 20 * MIN, T + 22 * MIN, T + 30 * MIN
+    );
+    for (n, tables, rows) in [(8, TIMELINE, timeline), (9, ALBUMS, albums), (10, PHOTON, photon)] {
+        let mut b = Bench::new();
+        let path = b.file("f", &[tables, &rows]);
+        b.import(&path).unwrap();
+        assert_eq!(b.stays(), [format!("{n} | 1200 | 120 | Bar | W | {PLACE}")]);
+        assert_eq!(b.met(), [format!("{n} | 01 | 1200 | 120 | Ann"), format!("{n} | ee | 1200 | 120 | Owner")]);
+        assert_eq!(b.places().len(), 2, "{:?}", b.places());
+        if n == 8 {
+            assert_eq!(b.rows("SELECT url FROM watched"), ["https://example.com/during"]);
+        }
+    }
+}
+
+/// The order of the rows of one visit tells the two halves of an autumn night apart, for the people and the videos as for the visits.
+#[test]
+fn the_repeated_hour_within_a_visit_goes_by_the_order() {
+    let mut b = Bench::new();
+    let (ann, ben, cleo) = (who(1), who(2), who(3));
+    let day = |h: &str| format!("2026-10-25 {h}:00");
+    let sql = format!(
+        "INSERT INTO WorldVisits VALUES (1, '{W}', 'Bar', '{W}:1', '{0}', '{1}', 0);
+        INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) VALUES (1, 'Me', '{ME}', '{0}', '{1}'), (1, 'Ann', '{ann}', '{2}', '{1}'), (1, 'Ben', '{ben}', '{3}', '{1}'), (1, 'Cleo', '{cleo}', '{4}', '{5}');
+        INSERT INTO VideoRecords (DetectedAt, Url, Title, WorldVisitId) VALUES ('{2}', 'https://example.com/1', '', 1), ('{3}', 'https://example.com/2', '', 1);",
+        day("01:30"), day("04:00"), day("02:57"), day("02:03"), day("02:10"), day("02:20")
+    );
+    let path = b.file("t.db", &[TIMELINE, &sql]);
+    b.import_at(&path, &berlin).unwrap();
+    assert_eq!(b.rows("SELECT strftime('%H:%M', at, 'unixepoch') FROM watched ORDER BY url"), ["00:57", "01:03"]);
+    assert_eq!(b.rows("SELECT name, strftime('%H:%M', start_at, 'unixepoch'), seconds / 60 FROM met ORDER BY name"), ["Ann | 00:57 | 123", "Ben | 01:03 | 117", "Cleo | 01:10 | 10"]);
+}
+
+/// Tables without the constraints their tool gives them: worlds that share a number, visits that share one.
+#[test]
+fn rows_that_share_a_number_do_not_multiply() {
+    let mut b = Bench::new();
+    let loose = "CREATE TABLE worlds (id INTEGER, world_id TEXT, name TEXT); CREATE TABLE sessions (id INTEGER, started_at INTEGER, ended_at INTEGER, world_id INTEGER, instance_id TEXT); CREATE TABLE session_players (id INTEGER, session_id INTEGER, user_id TEXT, display_name TEXT, joined_at INTEGER, left_at INTEGER);";
+    let ten = "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9)";
+    let rows = format!(
+        "{ten} INSERT INTO worlds SELECT 1, 'wrld_00000000-0000-4000-8000-' || printf('%012x', i), 'World ' || i FROM n;
+        {ten} INSERT INTO sessions SELECT i, {T} + i * 100, {T} + i * 100 + 50, 1, '1' FROM n;
+        {ten} INSERT INTO session_players SELECT i, i, '{ME}', 'Me', {T} + i * 100, {T} + i * 100 + 50 FROM n;"
+    );
+    let path = b.file("p", &[loose, &rows]);
+    b.import(&path).unwrap();
+    assert_eq!(b.rows("SELECT count(*), count(DISTINCT world) FROM stays"), ["10 | 1"]);
+}
+
+/// A clock that was wrong by some minutes is allowed for, not more.
+#[test]
+fn what_is_dated_ahead_of_now_stays_out() {
+    let mut b = Bench::new();
+    let row = |id: i64, at: i64| format!("INSERT INTO sessions VALUES ({id}, 'l', {at}, NULL, 1, '{id}'); INSERT INTO session_players (session_id, user_id, display_name, joined_at) VALUES ({id}, '{ME}', 'Me', {at});");
+    let path = b.file("p", &[PHOTON, &format!("INSERT INTO worlds VALUES (1, '{W}', 'Bar', NULL, NULL, '', '');"), &row(1, NOW - 60), &row(2, NOW + 2 * MIN), &row(3, NOW + 10 * MIN), &row(4, NOW + 20 * 3600)]);
+    b.import(&path).unwrap();
+    assert_eq!(b.rows("SELECT instance FROM stays ORDER BY start_at"), ["1", "2"]);
+    // A phone's clock on the wall, east of UTC, reads later than UTC does: that is no time ahead.
+    let path = b.file("v", &[VRCAA, &format!("INSERT INTO feed (type, friendId, friendName, feedTimestamp) VALUES (0, '{0}', 'Ann', {1}), (1, '{0}', 'Ann', {2})", who(1), NOW + 9 * 3600 - 1200, NOW + 9 * 3600 - 600)]);
+    b.mine = true;
+    b.import_at(&path, &|_| 9 * 3600).unwrap();
+    assert_eq!(b.rows(&format!("SELECT start_at - {NOW}, end_at - {NOW} FROM sessions")), ["-1200 | -600"]);
+}
+
+/// The file picked is read, whatever its name, and nothing is left beside it: not even the index SQLite makes for a log.
+#[test]
+fn the_file_itself_is_read_and_nothing_is_made_beside_it() {
+    let mut b = Bench::new();
+    let path = b.file("t.db", &["PRAGMA journal_mode = WAL", TIMELINE]);
+    let tool = Connection::open(&path).unwrap();
+    tool.execute_batch(&timeline_rows()).unwrap();
+    // Taken as somebody copies it: the database and its log.
+    let folder = b.dir.join("from a phone #1 100% ?");
+    std::fs::create_dir_all(&folder).unwrap();
+    for end in ["", "-wal"] {
+        std::fs::copy(b.dir.join(format!("t.db{end}")), folder.join(format!("t.db{end}"))).unwrap();
+    }
+    let there = || {
+        let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| (e.file_name(), std::fs::read(e.path()).unwrap())).collect();
+        names.sort();
+        names
+    };
+    let was = there();
+    let mut seen = false;
+    let file = b.picked(&folder.join("t.db"));
+    let got = hi::import_foreign(&mut b.store, ME, hi::Where::Picked(&file), NOW, &AtomicBool::new(false), &utc, &mut |_, _| seen |= folder.join("t.db-shm").exists());
+    got.unwrap();
+    assert_eq!(b.stays().len(), 2, "what is in the log only");
+    assert_eq!(there(), was);
+    assert!(!seen);
+    // A name with a sign that separates folders elsewhere.
+    #[cfg(not(windows))]
+    {
+        let mut b = Bench::new();
+        std::fs::create_dir_all(b.dir.join("a")).unwrap();
+        b.file("a/b.db", &[TIMELINE, &timeline_rows()]);
+        let path = b.file("a\\b.db", &[PHOTON, &photon_rows()]);
+        assert_eq!(b.import(&path).unwrap().0, Source::PhotoN);
+    }
+}
+
+/// Asked to stop, nothing more is read, whatever the file is.
+#[test]
+fn a_read_that_is_to_stop_does_nothing_more() {
+    let b = Bench::new();
+    let path = b.file("unknown", &["CREATE TABLE notes (text TEXT)"]);
+    assert_eq!(open(&path, ME, NOW, &AtomicBool::new(true), &utc).err(), Some(No::Stopped));
+}
+
+/// What does not say whose it is stays out and is counted, or is asked about when that is all there is; it comes in once the person said that it is
+/// theirs, unless something in the file says that it is another account's.
+#[test]
+fn what_does_not_say_whose_it_is_is_asked_about() {
+    let nobody = format!(
+        "INSERT INTO WorldVisits VALUES (21, '{V}', 'Whose?', '{V}:2', '{0}', NULL, 0); INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt) VALUES (21, 'Old log', '', '{0}');
+        INSERT INTO VideoRecords (DetectedAt, Url, WorldVisitId) VALUES ('{0}', 'https://example.com/loose', NULL);",
+        clock(T + 3600)
+    );
+    let files = [
+        (Source::Vrcaa, VRCAA, format!("INSERT INTO feed (type, friendId, friendName, feedTimestamp) VALUES (0, '{0}', 'Ann', {T}), (1, '{0}', 'Ann', {T} + 600)", who(1))),
+        (Source::ActivityTools, ACTIVITY_TOOLS, format!("INSERT INTO ActivityLogs (ActivityType, Timestamp, WorldID, WorldName) VALUES (0, '{}', '{W}:1', 'Bar')", clock(T))),
+        (Source::Timeline, TIMELINE, nobody.clone()),
+        (Source::Albums, ALBUMS, format!("INSERT INTO VRChatWorldJoinLogModels (id, worldId, worldName, worldInstanceId, joinDateTime) VALUES ('a', '{W}', 'Bar', '1', '{0} +00:00'); INSERT INTO VRChatPlayerJoinLogModels (id, playerName, joinDateTime) VALUES ('1', 'Ann', '{0} +00:00')", clock(T))),
+        (Source::PhotoN, PHOTON, format!("INSERT INTO worlds VALUES (1, '{W}', 'Bar', NULL, NULL, '', ''); INSERT INTO sessions VALUES (1, 'l', {T}, NULL, 1, '1')")),
+    ];
+    for (source, tables, rows) in files {
+        let mut b = Bench::new();
+        let path = b.file("f", &[tables, &rows]);
+        assert_eq!(b.refused(&path), No::Unsaid(source));
+        b.mine = true;
+        assert_eq!(b.import(&path).unwrap().1.unsaid, 0, "{source:?}");
+        assert_eq!(b.stays().len() + b.sessions().len(), 1, "{source:?}");
+    }
+    // Beside what is known to be theirs.
+    let mut b = Bench::new();
+    let path = b.file("some", &[TIMELINE, &timeline_rows(), &nobody]);
+    assert_eq!(b.import(&path).unwrap().1.unsaid, 2);
+    assert_eq!((b.rows("SELECT count(*) FROM stays WHERE name = 'Whose?'"), b.rows("SELECT count(*) FROM watched")), (vec!["0".into()], vec!["1".into()]));
+    // Another account's visit in it: then that they say so does not do.
+    let mut b = Bench::new();
+    b.mine = true;
+    let path = b.file("others", &[TIMELINE, &nobody, &timeline_rows().replace(ME, ELSE)]);
+    assert_eq!(b.refused(&path), No::OtherAccount);
+}
+
+/// The times somebody was in a visit, from their comings and goings.
+#[test]
+fn the_times_of_ones_own() {
+    let span = |from, to, by| Span { from, to, by };
+    // The whole visit; from the middle to its end; longer than it.
+    assert_eq!(spans(100, Some(200), &[(100, Some(200))]), [span(100, Some(200), Some(200))]);
+    assert_eq!(spans(100, Some(200), &[(150, None)]), [span(150, Some(200), Some(200))]);
+    assert_eq!(spans(100, Some(200), &[(50, Some(300))]), [span(100, Some(200), Some(200))]);
+    // Twice, the first time without a word of leaving: gone before the second, when is not known.
+    assert_eq!(spans(100, Some(200), &[(110, None), (150, Some(170))]), [span(110, None, Some(150)), span(150, Some(170), Some(170))]);
+    // The two overlap: one.
+    assert_eq!(spans(100, Some(200), &[(110, Some(160)), (150, Some(170))]), [span(110, Some(170), Some(170))]);
+    // A visit without an end, and a coming after the end.
+    assert_eq!(spans(100, None, &[(110, None)]), [span(110, None, None)]);
+    assert_eq!(spans(100, Some(200), &[(200, None)]), []);
+}
+
+/// The time allowed, and a quit, end whatever is under way: a statement of SQLite's without end, and work of our own between two of them.
+#[test]
+fn a_read_ends_with_its_time_and_with_the_app() {
+    let endless = |watch: &Watch| {
+        let db = Connection::open_in_memory().unwrap();
+        watch.over(&db);
+        db.query_row("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n", [], |r| r.get::<_, i64>(0)).map_err(|e| no(&e))
+    };
+    let ours = |watch: &Watch| -> Result<i64, No> {
+        loop {
+            watch.goes_on()?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let (never, short) = (AtomicBool::new(false), Duration::from_millis(100));
+    assert_eq!(watched(&never, short, endless), Err(No::TooMuch));
+    assert_eq!(watched(&never, short, ours), Err(No::TooMuch));
+    // What was done when the time was over is not used either.
+    assert_eq!(watched(&never, short, |_| { std::thread::sleep(short * 2); Ok(1) }), Err(No::TooMuch));
+    for turn in 0..2 {
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(short);
+                stop.store(true, Ordering::Relaxed);
+            });
+            let got = if turn == 0 { watched(&stop, PATIENCE, endless) } else { watched(&stop, PATIENCE, ours) };
+            assert_eq!(got, Err(No::Stopped));
+        });
+    }
+    // And there is an end to how much is taken.
+    let got = watched(&never, PATIENCE, |watch| {
+        let mut out = Out::new(ME, NOW * 1000, watch).unwrap();
+        out.goes_on()?;
+        out.letters = MOST_TEXT + 1;
+        assert_eq!(out.goes_on(), Err(No::TooMuch));
+        (out.letters, out.kept) = (0, MOST_ROWS + 1);
+        out.goes_on()
+    });
+    assert_eq!(got, Err(No::TooMuch));
+}
+
+/// A write of its tool that was begun and is in neither the file nor its log: the file is not read as it is.
+#[test]
+fn a_file_with_a_write_half_done_is_not_read() {
+    let mut b = Bench::new();
+    let path = b.file("t.db", &[TIMELINE, &timeline_rows()]);
+    let journal = b.dir.join("t.db-journal");
+    std::fs::write(&journal, [&[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7][..], &[0; 504]].concat()).unwrap();
+    assert_eq!(b.refused(&path), No::Unreadable);
+    // One that is over stays behind with nothing at its head.
+    std::fs::write(&journal, [0; 512]).unwrap();
+    b.import(&path).unwrap();
+}
+
+/// An import cut short goes on with the same content only: with another in its place it says so, once and until a file is picked.
+#[test]
+fn an_import_cut_short_is_bound_to_its_file() {
+    let mut b = Bench::new();
+    let path = b.file("t.db", &[TIMELINE, &timeline_rows()]);
+    let again = |b: &mut Bench, file: &hi::Picked| hi::import_foreign(&mut b.store, ME, hi::Where::Picked(file), NOW, &AtomicBool::new(false), &utc, &mut |_, _| {});
+    b.cut_short(&path);
+    let (files, gone) = hi::interrupted(&b.store);
+    assert_eq!((files.len(), files[0].path.as_path(), files[0].again, gone), (1, path.as_path(), true, false));
+    // The tool's own database has nothing to go on with, whatever else is imported from it.
+    assert!(!hi::unfinished(&b.store, Source::Timeline));
+    again(&mut b, &files[0]).unwrap();
+    assert_eq!((b.stays().len(), hi::interrupted(&b.store)), (2, (vec![], false)));
+    // Now with another in its place: another tool's, and the same tool's with other content.
+    for other in [[PHOTON.to_string(), photon_rows()], [TIMELINE.to_string(), timeline_rows().replace("A song", "Another")]] {
+        let mut b = Bench::new();
+        let path = b.file("t.db", &[TIMELINE, &timeline_rows()]);
+        b.cut_short(&path);
+        let (was, files) = (b.everything(), hi::interrupted(&b.store).0);
+        b.file("t.db", &[&other[0], &other[1]]);
+        assert_eq!(again(&mut b, &files[0]).unwrap_err(), Failed::Refused(No::Gone));
+        assert_eq!((b.everything(), hi::interrupted(&b.store)), (was, (vec![], true)), "nothing of the other file came in");
+        // Picked by the person, it is what they want.
+        b.import(&path).unwrap();
+        assert_eq!(hi::interrupted(&b.store), (vec![], false));
+    }
+}
+
 /// `cargo test -p orbiters-core --release --lib foreign::tests::a_million_rows -- --ignored --nocapture`
 #[test]
 #[ignore = "a timing, for a person to read"]
@@ -608,6 +902,7 @@ fn a_million_rows() {
         b.file("t.db", &[TIMELINE, "BEGIN", &format!("{} INSERT INTO WorldVisits SELECT i + 1, '{W}', 'Bar', '{W}:' || i, datetime({start} + i * 1200, 'unixepoch'), datetime({start} + i * 1200 + 1100, 'unixepoch'), 0 FROM n", count(100_000)), &format!("INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) SELECT Id, 'Me', '{ME}', JoinedAt, LeftAt FROM WorldVisits"), &format!("{} INSERT INTO PlayerSessions (WorldVisitId, DisplayName, UserId, JoinedAt, LeftAt) SELECT i % 100000 + 1, 'Friend ' || i, {user}, datetime({start} + i % 100000 * 1200 + 60, 'unixepoch'), datetime({start} + i % 100000 * 1200 + 900, 'unixepoch') FROM n", count(900_000)), "COMMIT"]),
         b.file("v.db", &[VRCAA, "BEGIN", &format!("{} INSERT INTO feed (type, feedId, friendId, friendName, worldId, feedTimestamp) SELECT (i / 3000) % 2, i, {user}, 'Friend', '{W}', {start} + i * 100 FROM n", count(1_000_000)), "COMMIT"]),
     ];
+    b.mine = true;
     for path in files {
         let began = Instant::now();
         let taken = open(&path, ME, NOW, &AtomicBool::new(false), &crate::presence_history::local_offsets(NOW)).unwrap();

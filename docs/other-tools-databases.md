@@ -64,7 +64,8 @@ VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables diffe
   the quit, which N4N0 waits for to be sure.
 - **Only what N4N0 recorded.** Friends: `friend_events`, written only from the list of the account signed in to N4N0 while it follows VRChat
   (`sessions` and `places` cannot be used: the list they are made from can be a tool's copy). Visits, people, videos: rows whose `source` is
-  N4N0. Device sync carries both from the person's other computers. Rows an import brought are never written.
+  N4N0. Device sync carries both from the person's other computers. Rows an import brought are never written, nor is anything of them looked up for a row
+  of ours: a world's name comes only from N4N0's own visits (`Job::world_name`), a person's from VRChat's friend list or N4N0's own log.
 - **A visit is written once it is over.** One of this computer goes on while VRChat runs or its log is not read to the end, however long the log is
   silent. One of another computer is over 30 minutes after its last sign when a later visit is known, else after a day.
 - **From the switch on.** The moment is the setting's, one for every account. Off, or a copy put back: every account starts anew. What happened before is
@@ -153,8 +154,12 @@ with none found (a portable copy), "VRCX". A version of the tables N4N0 does not
 - times are whole Unix seconds in INTEGER columns (`crates/persistence/src/migrations/epoch_seconds.rs`), written so by N4N0 too. Read through temporary views
   that give them VRCX's form (`vrchat_accounts::readable_times`): nothing in the file changes;
 - `event_discriminator` tells rows of one second apart; `user_version` is 2, `databaseVersion` 18;
-- triggers raise a revision when a row is changed or deleted. N4N0 only adds rows. These triggers and no others are allowed;
-- the pointer to a moved folder still has VRCX-0's name (`VRCX-0.data-dir.json`), looked for in its own folder;
+- triggers raise a revision when a row of the game log is changed or deleted (`migrations/`), and three more, `config_local_change_*`, made when it starts
+  (`config/repository.rs` L80-118), note when a setting changed. N4N0 only adds rows and changes no setting. These triggers and no others are allowed. A new file
+  has the first and gets the others at its first start, so each may be missing. It has more, for its sync between computers, on tables N4N0 does not write.
+  All the statements of VRCX, its forks, VRCX-0 and VRCNext that make something were gone through for the same: none of them makes a trigger;
+- the pointer to a moved folder still has VRCX-0's name (`VRCX-0.data-dir.json`), looked for in its own folder. When the folder it names is not there (a drive
+  taken out), the tool does not start, and N4N0 finds no database: never the one in the usual place, which is an old one. The same for VRCX-0;
 - it shares `vrcx-0-logger` and `vrcx-0-headless` with VRCX-0: while one of them runs, both tools count as running.
 
 ## VRCNext
@@ -252,21 +257,39 @@ name could not be told apart, and names change.
 - VRCTimeline's entries made by hand (`IsManual`).
 - VRCAA has the world and no instance: no "seen there" entry is made of it.
 - Of status, avatar, bio and name changes only the moment is used: the friend was seen then, and the tool was watching.
-- A row with an id, a place or a time that is not one, or dated before VRChat or after now.
+- A row with an id, a place or a time that is not one, or dated before VRChat or more than five minutes after now (a clock that was a little wrong).
+- What does not say whose it is (below). The card says how much.
 
-**Whose it is.** VRCM writes the account. In VRCTimeline, Albums and PhotoN the person is among the people of each visit: a visit whose people have ids and the
-account is not among them is another account's, and stays out; a file with only such visits is refused. VRCAA and VRChatActivityTools do not say whose they are:
-they go to the account on show, whose name the row says before anything is picked (a VRCAA file that has this account among the friends is refused).
+**Whose it is.** VRCM writes the account. VRCTimeline, Albums and PhotoN write who was in each visit, the person included, but not which of them kept the file.
+So of each visit the account on show has only the time it was there itself, by its own coming and going, and of the others and the videos what lies in that time:
+a guest of two minutes gets two minutes of the owner's hour. A visit whose people have ids and the account is not among them is another account's, and stays out;
+a file with only such visits is refused.
+
+What says nothing of whose it is stays out: a visit whose people have no ids, a video of no visit, the game log in a VRCM export of two accounts, and all of VRCAA and
+VRChatActivityTools. When a file has nothing else, the card asks whether it belongs to the account on show, by name, and only a yes brings it in. That yes
+does not help against what the file does say: with a visit of another account in it, or this account among a VRCAA file's friends, it stays out.
+
+The account is the one on show when the file window opens. Another one on show when the file is chosen: nothing is imported, and the card asks for it again.
 
 **Local times.** They are placed by the rules this computer's time zone had on that day, each with its own summer time:
 
-- the hour an autumn night has twice: the first one, unless the row before it is later than that, then the second;
+- the hour an autumn night has twice: the first one, unless the row before it is later than that, then the second. People and videos of a VRCTimeline visit go by
+  the order within the visit and by when it began;
 - the hour a spring night skips: moved on by an hour;
 - made in another zone (a phone on a journey, a computer moved since): these times are off by the difference. Nothing in the file tells.
 
-**A file from someone else.** Opened read only, with views and triggers of its own never run, extensions and `ATTACH` off, no text over 1 MB, `quick_check`
-first, one read transaction, at most 20 minutes, and stopped when the app quits. It is read into a database of its own in the temporary folder, checked value by
-value, then imported. Needed free: the file's size and 1 GB there.
+**A file from someone else.** A copy of it with its write-ahead log is read, in a folder of its own in the temporary folder that goes afterwards (one left by a
+crash, a day later). So nothing is made beside the file, no name of a file can be taken for another's address, and nobody changes it meanwhile: a copy during which it
+changed is made again, and after four tries, or with a write half done (`-journal`), it cannot be read now. The copy is opened read only, with views and triggers
+of its own never run, `ATTACH` off, no text over 1 MB, all from before the first query; then `quick_check`. It is read into a database of its own, checked
+value by value, then imported. Needed free there: three times the file's size and 1 GB.
+
+Rows that share a number count once (the first). At most 3 million entries, 256 MB of text and 50,000 people in one visit are taken, else nothing. All of it, the copy
+and N4N0's own work included, may take 20 minutes and ends at once when the app quits.
+
+**An import that was cut short** goes on by itself: a tool's own database from its place, a picked file from its path, for the account it was for, and only when what is read
+is the same as the first time (a digest of the rows). Otherwise the card says that the file is gone or was changed, until one is picked. It is noted apart from the
+tool's own database (`import_file:<tool>`), so the one never goes on in the place of the other. That a file is of the right tool is known before the first row is written.
 
 **Known, and left**
 
@@ -276,6 +299,7 @@ value, then imported. Needed free: the file's size and 1 GB there.
 - Device sync: rows of these tools travel under a kind of their own. A computer whose Orbiters is older sets them aside and takes them in once it is updated.
 
 Tests: `foreign/tests.rs`, from each tool's own CREATE statements: a file of each kind, imported twice; both nights of summer time; another account's; names only;
-views that never end, computed columns of gigabytes, 900 files damaged at random; a million rows (debug build: VRCTimeline, 120 MB, 22 s in all; VRCAA, 111 MB, 7 s).
+views that never end, computed columns of gigabytes, 900 files damaged at random; a guest's two minutes; files that say nothing of whose they are; the ends of a read; an
+import cut short; a million rows (debug build, a busy computer: VRCTimeline, 120 MB, 36 s in all; VRCAA, 111 MB, 10 s).
 
 **Left out**: VRC Friend Connect.

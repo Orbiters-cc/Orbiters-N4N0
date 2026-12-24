@@ -68,6 +68,19 @@ pub fn nameless(n: u64) -> Option<String> {
     (n > 0).then(|| tr_n_grouped("Left out: {count} meeting its tool kept by name only.", "Left out: {count} meetings its tool kept by name only.", n))
 }
 
+/// What does not say whose it is: how much stayed out.
+pub fn unsaid(n: u64) -> Option<String> {
+    (n > 0).then(|| tr_n_grouped("Left out: {count} entry that does not say whose it is.", "Left out: {count} entries that do not say whose they are.", n))
+}
+
+/// Asks whether a database that does not say whose it is belongs into the history on show (`name`: that account's).
+pub fn whose(app: &str, name: Option<&str>) -> String {
+    match name {
+        Some(name) => tr!("Nothing in this {app} database says whose it is. Add it to {name}'s history?", app = app, name = name),
+        None => tr!("Nothing in this {app} database says whose it is. Add it to your history?", app = app),
+    }
+}
+
 pub fn came_in(i: &Imported) -> String {
     held(i.people, i.visits, i.rows, i.first_at, i.last_at)
 }
@@ -81,6 +94,9 @@ pub fn refusal(no: No) -> String {
         No::NamesOnly => tr("Not imported: its tool keeps names without VRChat's ids, so two people of one name could not be told apart").into(),
         No::Theirs(of) => tr!("Not imported: {app}'s database is only read where {app} keeps it", app = orbiters_core::history_import::app_name(of)),
         No::OtherAccount => tr("Not imported: it is another VRChat account's").into(),
+        No::Unsaid(_) => tr("Not imported: nothing in it says whose it is").into(),
+        No::TooMuch => tr("Not imported: it holds more than N4N0 reads from one file").into(),
+        No::Gone => tr("The last import stopped part way, and its file is gone or was changed. Choose it again.").into(),
         No::Nothing => tr("Nothing to import: it is empty").into(),
         No::Space(needed) => tr!("Stopped: it needs {size} free on this drive", size = bytes_said(needed)),
         No::Unreadable | No::Stopped => tr("Stopped: its database could not be read. Close it, then try again").into(),
@@ -94,6 +110,7 @@ pub fn stopped(why: Why) -> String {
         Why::Unreadable => refusal(No::Unreadable),
         Why::Store => tr("Stopped: the history could not be written. Try again").into(),
         Why::Refused(no) => refusal(no),
+        Why::OtherShown => tr("Nothing imported: another VRChat account came on show meanwhile. Choose the file again for this one.").into(),
     }
 }
 

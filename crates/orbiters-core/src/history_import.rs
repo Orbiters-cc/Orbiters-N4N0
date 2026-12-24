@@ -22,12 +22,12 @@ use crate::history_store::{self as hs, Source};
 use crate::my_history as mh;
 use crate::presence_history as ph;
 use crate::social;
-use crate::foreign::No;
+use crate::foreign::{self, No};
 use crate::vrchat_accounts::{self, ReadOnlyDb};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Rows written in one transaction.
@@ -90,6 +90,8 @@ pub struct Preview {
     pub bytes: u64,
     /// Meetings its tool wrote without an id, which stay out.
     pub nameless: u64,
+    /// Entries that do not say whose they are, which stay out.
+    pub unsaid: u64,
     /// Nothing of it can be imported, and why.
     pub refused: Option<No>,
 }
@@ -113,6 +115,30 @@ pub struct Imported {
     pub millis: u64,
     /// Meetings its tool wrote without an id, which stayed out.
     pub nameless: u64,
+    /// Entries that do not say whose they are, which stayed out.
+    pub unsaid: u64,
+}
+
+/// A file the person picked, of a tool that is only imported.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picked {
+    pub path: PathBuf,
+    /// They said it is this account's, when nothing in it does.
+    pub mine: bool,
+    /// Its import was cut short and goes on: with the very same content, or not at all.
+    pub again: bool,
+}
+
+/// How far the import of a picked file came. Beside the marker of the tool's own database (`import_run:`), which is another file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Cut {
+    /// What was read, for this account ([`in_order`]), and how many rows of it are in.
+    sig: String,
+    done: usize,
+    /// None any more: the file was gone or another, which is said until one is picked.
+    file: Option<Picked>,
 }
 
 /// Why an import stopped.
@@ -164,33 +190,42 @@ fn text_at(db: &Connection, sql: &str) -> Option<i64> {
 
 /// What the database at `path` holds for `account`: a few counts and its earliest and latest times (the tools' rows are
 /// not in time order: VRCNext keeps what it took over from VRCX after its own).
-pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
-    let mut p = Preview { bytes: size_with_wal(path), ..Preview::default() };
-    let db = if src.import_only() {
+pub fn preview(src: Source, path: &Path, account: &str, stop: &AtomicBool) -> Option<Preview> {
+    let p = Preview { bytes: size_with_wal(path), ..Preview::default() };
+    if src.import_only() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let taken = match crate::foreign::open(path, account, now, &AtomicBool::new(false), &ph::local_offsets(now)) {
-            Ok(taken) if taken.source == src => taken,
+        let of = foreign::Of { path, account, mine: false, now, offset: &ph::local_offsets(now) };
+        let got = foreign::read(of, stop, |taken| {
+            if taken.source != src {
+                return Err(No::Unknown);
+            }
+            let p = Preview { nameless: taken.nameless, unsaid: taken.unsaid, ..p.clone() };
+            counted(&taken.db, src, account, p).ok_or(No::Unreadable)
+        });
+        return match got {
             // It may be read the next time.
-            Err(No::Unreadable | No::Space(_) | No::Stopped) => return None,
-            other => return Some(Preview { refused: Some(other.err().unwrap_or(No::Unknown)), ..p }),
+            Err(No::Unreadable | No::Space(_) | No::Stopped) => None,
+            Err(no) => Some(Preview { refused: Some(no), ..p }),
+            Ok(p) => Some(p),
         };
-        p.nameless = taken.nameless;
-        ReadOnlyDb::from(taken.db)
-    } else {
-        vrchat_accounts::open_in_place(path).or_else(|| vrchat_accounts::open_copy_with_room(path).ok())?
-    };
+    }
+    let db = vrchat_accounts::open_in_place(path).or_else(|| vrchat_accounts::open_copy_with_room(path).ok())?;
+    counted(&db, src, account, p)
+}
+
+fn counted(db: &Connection, src: Source, account: &str, mut p: Preview) -> Option<Preview> {
     let mut times = Vec::new();
     match src {
         Source::Vrcnext => {
-            p.people = scalar(&db, "SELECT COUNT(DISTINCT friend_id) FROM friend_events WHERE type IN ('friend_online', 'friend_offline')").unwrap_or(0) as u64; // i18n: not shown (SQL)
-            p.visits = scalar(&db, "SELECT COUNT(*) FROM events WHERE type = 'instance_join'").unwrap_or(0) as u64; // i18n: not shown (SQL)
+            p.people = scalar(db, "SELECT COUNT(DISTINCT friend_id) FROM friend_events WHERE type IN ('friend_online', 'friend_offline')").unwrap_or(0) as u64; // i18n: not shown (SQL)
+            p.visits = scalar(db, "SELECT COUNT(*) FROM events WHERE type = 'instance_join'").unwrap_or(0) as u64; // i18n: not shown (SQL)
             for table in ["friend_events", "events", "event_players"] {
-                p.rows += scalar(&db, &format!("SELECT COUNT(*) FROM {table}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
+                p.rows += scalar(db, &format!("SELECT COUNT(*) FROM {table}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
             }
-            times.extend(text_at(&db, "SELECT MIN(timestamp) FROM friend_events")); // i18n: not shown (SQL)
-            times.extend(text_at(&db, "SELECT MIN(timestamp) FROM events")); // i18n: not shown (SQL)
-            times.extend(text_at(&db, "SELECT MAX(timestamp) FROM friend_events")); // i18n: not shown (SQL)
-            times.extend(text_at(&db, "SELECT MAX(timestamp) FROM events")); // i18n: not shown (SQL)
+            times.extend(text_at(db, "SELECT MIN(timestamp) FROM friend_events")); // i18n: not shown (SQL)
+            times.extend(text_at(db, "SELECT MIN(timestamp) FROM events")); // i18n: not shown (SQL)
+            times.extend(text_at(db, "SELECT MAX(timestamp) FROM friend_events")); // i18n: not shown (SQL)
+            times.extend(text_at(db, "SELECT MAX(timestamp) FROM events")); // i18n: not shown (SQL)
         }
         _ => {
             let prefix = vrchat_accounts::vrcx_table_prefix(account);
@@ -198,24 +233,24 @@ pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
                 return None;
             }
             let feed = format!("\"{prefix}_feed_online_offline\"");
-            p.people = scalar(&db, &format!("SELECT COUNT(DISTINCT user_id) FROM {feed}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
+            p.people = scalar(db, &format!("SELECT COUNT(DISTINCT user_id) FROM {feed}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
             // The owner's own visits: VRCX-0 keeps several accounts' in one table (`owner_id`), as `my_history` reads them.
             // Only stays in a world, as the import keeps them (not the rows of travelling or of being offline).
-            let owner = if vrchat_accounts::table_has_column(&db, "gamelog_location", "owner_id") {
-                match vrchat_accounts::vrcx_owner_row_id(&db, account) {
+            let owner = if vrchat_accounts::table_has_column(db, "gamelog_location", "owner_id") {
+                match vrchat_accounts::vrcx_owner_row_id(db, account) {
                     Some(id) => format!(" AND owner_id IN (0, {id})"), // i18n: not shown (SQL)
                     None => " AND owner_id = 0".to_string(), // i18n: not shown (SQL)
                 }
             } else {
                 String::new()
             };
-            p.visits = scalar(&db, &format!("SELECT COUNT(*) FROM gamelog_location WHERE world_id LIKE 'wrld_%'{owner}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
+            p.visits = scalar(db, &format!("SELECT COUNT(*) FROM gamelog_location WHERE world_id LIKE 'wrld_%'{owner}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
             for table in [feed.clone(), format!("\"{prefix}_feed_gps\""), "gamelog_location".into(), "gamelog_join_leave".into()] {
-                p.rows += scalar(&db, &format!("SELECT COUNT(*) FROM {table}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
+                p.rows += scalar(db, &format!("SELECT COUNT(*) FROM {table}")).unwrap_or(0) as u64; // i18n: not shown (SQL)
             }
             for table in [feed, "gamelog_location".into()] {
-                times.extend(text_at(&db, &format!("SELECT MIN(created_at) FROM {table}"))); // i18n: not shown (SQL)
-                times.extend(text_at(&db, &format!("SELECT MAX(created_at) FROM {table}"))); // i18n: not shown (SQL)
+                times.extend(text_at(db, &format!("SELECT MIN(created_at) FROM {table}"))); // i18n: not shown (SQL)
+                times.extend(text_at(db, &format!("SELECT MAX(created_at) FROM {table}"))); // i18n: not shown (SQL)
             }
         }
     }
@@ -440,8 +475,8 @@ pub fn unfinished(conn: &Connection, src: Source) -> bool {
 /// `progress(done, total)` after each transaction; `stop` makes it leave between two (what was written stays).
 pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Imported, Failed> {
     if src.import_only() {
-        let (found, imported) = import_file(conn, account, path, now, stop, progress)?;
-        return if found == src { Ok(imported) } else { Err(Failed::Refused(No::Unknown)) };
+        let from = Where::Tool(src, path);
+        return import_foreign(conn, account, from, now, stop, &ph::local_offsets(now), progress).map(|(_, imported)| imported);
     }
     room(conn, path)?;
     let db = match vrchat_accounts::open_in_place(path) {
@@ -452,19 +487,95 @@ pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, no
 }
 
 /// Imports a file the person picked, of a tool that is only imported: which one its tables say. As often as wanted: only what is new comes in.
-pub fn import_file(conn: &mut Connection, account: &str, path: &Path, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(Source, Imported), Failed> {
-    import_file_in(conn, account, path, now, stop, &ph::local_offsets(now), progress)
+pub fn import_file(conn: &mut Connection, account: &str, file: &Picked, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<(Source, Imported), Failed> {
+    import_foreign(conn, account, Where::Picked(file), now, stop, &ph::local_offsets(now), progress)
 }
 
-pub(crate) fn import_file_in(conn: &mut Connection, account: &str, path: &Path, now: i64, stop: &AtomicBool, offset: &dyn Fn(i64) -> i32, progress: &mut dyn FnMut(u64, u64)) -> Result<(Source, Imported), Failed> {
-    room(conn, path)?;
-    let taken = crate::foreign::open(path, account, now, stop, offset)?;
-    let mut imported = take_in(conn, account, taken.source, taken.db.into(), size_with_wal(path), now, stop, progress)?;
-    if taken.nameless > 0 {
-        imported.nameless = taken.nameless;
-        hs::set_meta(conn, &format!("imported:{}", taken.source.key()), &serde_json::to_string(&imported).unwrap_or_default()).map_err(|_| Failed::Store)?;
+/// Where the database of a tool that is only imported is from.
+#[derive(Clone, Copy)]
+pub(crate) enum Where<'a> {
+    /// The tool's own place: of this tool, or nothing.
+    Tool(Source, &'a Path),
+    Picked(&'a Picked),
+}
+
+fn cut_key(src: Source) -> String {
+    format!("import_file:{}", src.key())
+}
+
+fn cut(conn: &Connection, src: Source) -> Option<Cut> {
+    hs::meta(conn, &cut_key(src)).and_then(|v| serde_json::from_str(&v).ok())
+}
+
+/// The picked files whose import was cut short (the app quit), to go on with; and whether there was one whose file was gone, so that the person has to
+/// pick it again.
+pub fn interrupted(conn: &Connection) -> (Vec<Picked>, bool) {
+    let cuts: Vec<Cut> = Source::ALL.into_iter().filter(|s| s.import_only()).filter_map(|s| cut(conn, s)).collect();
+    let gone = cuts.iter().any(|c| c.file.is_none());
+    (cuts.into_iter().filter_map(|c| c.file).map(|f| Picked { again: true, ..f }).collect(), gone)
+}
+
+pub(crate) fn import_foreign(conn: &mut Connection, account: &str, from: Where, now: i64, stop: &AtomicBool, offset: &dyn Fn(i64) -> i32, progress: &mut dyn FnMut(u64, u64)) -> Result<(Source, Imported), Failed> {
+    let t0 = std::time::Instant::now();
+    let (path, mine) = match from {
+        Where::Tool(_, path) => (path, false),
+        Where::Picked(file) => (file.path.as_path(), file.mine),
+    };
+    let before: Vec<(Source, Cut)> = Source::ALL.into_iter().filter_map(|s| cut(conn, s).map(|c| (s, c))).collect();
+    let goes_on = match from {
+        Where::Picked(file) if file.again => {
+            let Some(cut) = before.iter().find(|(_, c)| c.file.as_ref().is_some_and(|f| f.path == file.path)) else { return Err(Failed::Stopped) };
+            Some(cut)
+        }
+        Where::Picked(_) => {
+            // One is picked: what was said of another that was gone is done with.
+            for (src, _) in before.iter().filter(|(_, c)| c.file.is_none()) {
+                hs::set_meta(conn, &cut_key(*src), "").map_err(|_| Failed::Store)?;
+            }
+            None
+        }
+        Where::Tool(..) => None,
+    };
+    let gone = |conn: &Connection| match goes_on {
+        Some((src, _)) => {
+            let _ = hs::set_meta(conn, &cut_key(*src), &serde_json::to_string(&Cut::default()).unwrap_or_default());
+            Failed::Refused(No::Gone)
+        }
+        None => Failed::Refused(No::Unreadable),
+    };
+    if goes_on.is_some() && !path.is_file() {
+        return Err(gone(conn));
     }
-    Ok((taken.source, imported))
+    room(conn, path)?;
+    let bytes = size_with_wal(path);
+    let got = foreign::read(foreign::Of { path, account, mine, now, offset }, stop, |taken| {
+        if matches!(from, Where::Tool(src, _) if src != taken.source) {
+            return Err(No::Unknown);
+        }
+        let (nameless, unsaid) = (taken.nameless, taken.unsaid);
+        let whole = read_whole(&taken.db, taken.source, account, now, bytes).map_err(|why| {
+            crate::log_warn!("history: what was made of a file could not be read ({why})", why = why); // i18n: not shown (the log)
+            No::Unreadable
+        })?;
+        let (preview, mut read) = whole;
+        let sig = in_order(&mut read);
+        Ok((taken.source, Whole { preview: Preview { nameless, unsaid, ..preview }, read, sig }))
+    });
+    let (source, whole) = match got {
+        Ok(got) => got,
+        // The same file would be read as it was the first time.
+        Err(no) if goes_on.is_some() && !matches!(no, No::Stopped | No::Space(_) | No::Unreadable) => return Err(gone(conn)),
+        Err(no) => return Err(no.into()),
+    };
+    if goes_on.is_some_and(|(src, cut)| *src != source || cut.sig != whole.sig) {
+        return Err(gone(conn));
+    }
+    let picked = match from {
+        Where::Picked(file) => Some(Picked { again: false, ..file.clone() }),
+        Where::Tool(..) => None,
+    };
+    let imported = keep(conn, account, source, whole, picked, t0, now, stop, progress)?;
+    Ok((source, imported))
 }
 
 /// Whether the history's drive has the room an import of the database at `path` wants.
@@ -481,26 +592,44 @@ fn room(conn: &Connection, path: &Path) -> Result<(), Failed> {
 #[allow(clippy::too_many_arguments)]
 fn take_in(conn: &mut Connection, account: &str, src: Source, db: ReadOnlyDb, bytes: u64, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Imported, Failed> {
     let t0 = std::time::Instant::now();
-    let (preview, got) = read_whole(&db, src, account, now, bytes).map_err(Failed::Unreadable)?;
+    let (preview, mut read) = read_whole(&db, src, account, now, bytes).map_err(Failed::Unreadable)?;
     drop(db);
+    let sig = in_order(&mut read);
+    keep(conn, account, src, Whole { preview, read, sig }, None, t0, now, stop, progress)
+}
+
+/// All that was read from a recorder's database. `read`'s rows are in an order that depends on their content only (some readers give theirs in a hash
+/// map's order), and `sig` is a digest of that content: a stopped run goes on only over the very same rows (Astra #4), else it
+/// starts again (writing a row twice changes nothing).
+struct Whole {
+    preview: Preview,
+    read: Read,
+    sig: String,
+}
+
+/// Writes what was read into the history (`picked`: from this file, not from the tool's own database).
+#[allow(clippy::too_many_arguments)]
+fn keep(conn: &mut Connection, account: &str, src: Source, whole: Whole, picked: Option<Picked>, t0: std::time::Instant, now: i64, stop: &AtomicBool, progress: &mut dyn FnMut(u64, u64)) -> Result<Imported, Failed> {
     if stop.load(Ordering::Relaxed) {
         return Err(Failed::Stopped);
     }
-    let mut got = got;
-    // The rows in an order that depends on their content only (some readers give theirs in a hash map's order), and a
-    // digest of that content with the presence: a stopped run goes on only over the very same rows (Astra #4), else it
-    // starts again (writing a row twice changes nothing).
-    let sig = in_order(&mut got);
+    let Whole { preview, read: got, sig } = whole;
     let total = got.rows.len() as u64 + 1;
-    let run_key = format!("import_run:{}", src.key());
-    let mut done = hs::meta(conn, &run_key)
-        .and_then(|v| v.split_once(' ').filter(|(s, _)| *s == sig).and_then(|(_, d)| d.parse::<usize>().ok()))
-        .unwrap_or(0)
-        .min(got.rows.len());
+    let run_key = if picked.is_some() { cut_key(src) } else { format!("import_run:{}", src.key()) };
+    let so_far = |done: usize| match &picked {
+        Some(file) => serde_json::to_string(&Cut { sig: sig.clone(), done, file: Some(file.clone()) }).unwrap_or_default(),
+        None => format!("{sig} {done}"),
+    };
+    let was = if picked.is_some() {
+        cut(conn, src).filter(|c| c.sig == sig).map(|c| c.done)
+    } else {
+        hs::meta(conn, &run_key).and_then(|v| v.split_once(' ').filter(|(s, _)| *s == sig).and_then(|(_, d)| d.parse::<usize>().ok()))
+    };
+    let mut done = was.unwrap_or(0).min(got.rows.len());
     if done == 0 {
         // Marked as under way before anything is written: an app quit from here on goes on by itself at the next start,
         // and the background pass leaves this recorder alone meanwhile (Astra #5).
-        hs::set_meta(conn, &run_key, &format!("{sig} 0")).map_err(|_| Failed::Store)?;
+        hs::set_meta(conn, &run_key, &so_far(0)).map_err(|_| Failed::Store)?;
     }
     // The presence of this read, also when going on (it writes only what differs from what the store holds).
     hs::apply_external(conn, account, src, &got.presence, now).map_err(|_| Failed::Store)?;
@@ -515,7 +644,7 @@ fn take_in(conn: &mut Connection, account: &str, src: Source, db: ReadOnlyDb, by
         for row in &got.rows[done..end] {
             put(&tx, row, src).map_err(|_| Failed::Store)?;
         }
-        tx.execute("INSERT INTO meta (key, val) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET val = excluded.val", params![run_key, format!("{sig} {end}")]) // i18n: not shown (SQL)
+        tx.execute("INSERT INTO meta (key, val) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET val = excluded.val", params![run_key, so_far(end)]) // i18n: not shown (SQL)
             .map_err(|_| Failed::Store)?;
         tx.commit().map_err(|_| Failed::Store)?;
         done = end;
@@ -529,9 +658,10 @@ fn take_in(conn: &mut Connection, account: &str, src: Source, db: ReadOnlyDb, by
         people: got.presence.people.len() as u64,
         visits,
         rows: total - 1,
-        bytes,
+        bytes: preview.bytes,
         millis: t0.elapsed().as_millis() as u64,
-        nameless: 0,
+        nameless: preview.nameless,
+        unsaid: preview.unsaid,
     };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| Failed::Store)?;
     // Favourites are a list as it is now, not a history: what the recorder no longer lists goes (Astra #11).

@@ -5,7 +5,7 @@
 
 use super::db_backup_card::when;
 use super::{db_import_card, section, Cx, Job};
-use crate::parts::db_import::{self, CardState, FileState, Once};
+use crate::parts::db_import::{self, CardState, FileState, No, Once};
 use crate::parts::other_tools::{Ask, Restored, Row, Standing, Tool, Wait, Which, Why};
 use egui::Ui;
 use orbiters_core::settings::Settings;
@@ -19,6 +19,8 @@ pub const NAMES: [&str; 4] = [mark("VRCX"), mark("VRCX-0"), mark("VRCX-0-Nanashi
 pub const FROM_FILE: &str = mark("Import from a file");
 /// The tools whose files are taken: names, as their apps say them.
 const TAKES: &str = "VRCM, VRCAA, VRChatActivityTools, VRCTimeline, VRChat Albums, VRC PhotoN"; // i18n: not shown (the apps' names)
+/// The answer to whether a database that does not say whose it is belongs into the history on show.
+const YES: &str = mark("Yes, add it");
 pub const RESTORE: &str = mark("Restore the backup");
 
 #[derive(Default)]
@@ -131,20 +133,35 @@ pub fn look(cx: &Cx, state: &mut State) {
 }
 
 /// A sentence, and what else there is to say after it.
-fn and(line: String, more: Option<String>) -> String {
-    match more {
-        Some(more) => format!("{line}. {more}"),
-        None => line,
+fn and(line: String, more: impl IntoIterator<Item = String>) -> String {
+    let more: Vec<String> = more.into_iter().collect();
+    match more.is_empty() {
+        false => format!("{line}. {}", more.join(" ")),
+        true => line,
+    }
+}
+
+/// What an import left out.
+fn left_out(i: &db_import::Imported) -> impl Iterator<Item = String> {
+    db_import_card::nameless(i.nameless).into_iter().chain(db_import_card::unsaid(i.unsaid))
+}
+
+/// The account's name, as the sentences about its history say it.
+fn name(cx: &Cx) -> Option<String> {
+    match &cx.snap.launcher.source {
+        orbiters_core::launcher::Source::SignedIn { name, .. } if !name.is_empty() => Some(name.clone()),
+        _ => None,
     }
 }
 
 /// What the row of a tool that is only imported says, and the button's word (none: nothing to press).
-fn once_line(o: &Once, state: Option<&CardState>) -> (String, Option<&'static str>) {
+fn once_line(cx: &Cx, o: &Once, state: Option<&CardState>) -> (String, Option<&'static str>) {
     let again = o.here.then_some(mark("Import again"));
     match (state, o.refused, &o.imported) {
         (Some(s @ CardState::Importing { .. }), ..) => (db_import_card::line(s), None),
         (Some(s @ CardState::Failed { .. }), ..) => (db_import_card::line(s), Some(mark("Try again"))),
-        (_, _, Some(i)) => (and(tr!("Imported once, on {date}: {what}", date = crate::presence_heatmap_ui::fmt_date(i.at), what = db_import_card::came_in(i)), db_import_card::nameless(i.nameless)), again),
+        (_, Some(No::Unsaid(_)), _) if o.here => (db_import_card::whose(cx.snap.db_import.name(o.tool), name(cx).as_deref()), Some(YES)),
+        (_, _, Some(i)) => (and(tr!("Imported once, on {date}: {what}", date = crate::presence_heatmap_ui::fmt_date(i.at), what = db_import_card::came_in(i)), left_out(i)), again),
         (_, Some(no), None) => (db_import_card::refusal(no), None),
         (Some(s @ CardState::Offer { room, .. }), ..) => (tr!("Not imported yet: {what}", what = db_import_card::line(s)), room.then_some(mark("Import"))),
         _ => (tr("Not imported yet").into(), again.map(|_| mark("Import"))),
@@ -160,16 +177,15 @@ fn file_line(cx: &Cx, account: Option<&str>) -> String {
         (Some(FileState::Reading { done, total }), _) => db_import_card::line(&CardState::Importing { done: *done, total: *total }),
         (Some(FileState::Done { tool, imported }), _) => {
             let said = tr!("Imported from {app}: {what}", app = status.name(*tool), what = db_import_card::came_in(imported));
-            and(said, db_import_card::nameless(imported.nameless))
+            and(said, left_out(imported))
         }
         (Some(FileState::Failed { why }), _) => db_import_card::stopped(*why),
+        (Some(FileState::Whose { tool, account: of, .. }), Some(account)) if of == account => db_import_card::whose(status.name(*tool), name(cx).as_deref()),
         // Whose history: a file may be another person's, or of an account used before.
-        (None, Some(_)) => {
-            match &cx.snap.launcher.source {
-                orbiters_core::launcher::Source::SignedIn { name, .. } if !name.is_empty() => tr!("Adds what a database of one of these holds to {name}'s history, once: {tools}. The file itself is not changed.", name = name, tools = TAKES),
-                _ => tr!("Adds what a database of one of these holds to your history, once: {tools}. The file itself is not changed.", tools = TAKES),
-            }
-        }
+        (_, Some(_)) => match name(cx) {
+            Some(name) => tr!("Adds what a database of one of these holds to {name}'s history, once: {tools}. The file itself is not changed.", name = name, tools = TAKES),
+            None => tr!("Adds what a database of one of these holds to your history, once: {tools}. The file itself is not changed.", tools = TAKES),
+        },
     }
 }
 
@@ -182,28 +198,44 @@ fn imports(ui: &mut Ui, cx: &Cx, state: &mut State, mut first: bool) {
             widgets::separator(ui);
         }
         let card = status.cards.iter().find(|c| c.tool == o.tool).map(|c| &c.state);
-        let (line, press) = once_line(o, card);
+        let (line, press) = once_line(cx, o, card);
         widgets::field(ui, status.name(o.tool), Some(&line), 130.0, |ui| {
-            let Some(label) = press.filter(|_| account.is_some()) else { return };
+            let (Some(label), Some(account)) = (press, account) else { return };
             if Button::new(tr(label)).icon(icons::DOWNLOAD_SIMPLE).variant(Variant::Secondary).size(Size::Sm).id_salt(("other-tools-import", o.tool.key())).confirm(ui) {
-                cx.ctl.db_import(db_import::Ask::Import(o.tool));
+                cx.ctl.db_import(match label {
+                    YES => db_import::Ask::Mine { tool: o.tool, account: account.to_string() },
+                    _ => db_import::Ask::Import(o.tool),
+                });
             }
         });
     }
     if !first {
         widgets::separator(ui);
     }
-    widgets::field(ui, tr(FROM_FILE), Some(&file_line(cx, account)), 150.0, |ui| {
+    let asks = match (&status.file, account) {
+        (Some(FileState::Whose { path, account: of, .. }), Some(account)) if of == account => Some((path, of)),
+        _ => None,
+    };
+    let wide = if asks.is_some() { 260.0 } else { 150.0 };
+    widgets::field(ui, tr(FROM_FILE), Some(&file_line(cx, account)), wide, |ui| {
         let busy = state.picking.running() || matches!(status.file, Some(FileState::Reading { .. }));
         let button = Button::new(tr("Choose a file")).icon(icons::FOLDER_OPEN).variant(Variant::Secondary).size(Size::Sm).id_salt("other-tools-file").enabled(!busy && account.is_some());
-        if button.confirm(ui) && !busy {
+        if let (true, false, Some(account)) = (button.confirm(ui), busy, account) {
             let backend = cx.ctl.clone();
+            // The account on show now: another one may be when the window closes.
+            let account = account.to_string();
             // Any file: a tool's database is known by what is in it.
             state.picking = Job::spawn(ui.ctx(), move || {
                 if let Some(path) = rfd::FileDialog::new().set_title(tr(FROM_FILE)).pick_file() {
-                    backend.db_import(db_import::Ask::File(path));
+                    backend.db_import(db_import::Ask::File { path, account, mine: false });
                 }
             });
+        }
+        if let Some((path, of)) = asks {
+            ui.add_space(8.0);
+            if Button::new(tr(YES)).variant(Variant::Secondary).size(Size::Sm).id_salt("other-tools-file-mine").enabled(!busy).confirm(ui) && !busy {
+                cx.ctl.db_import(db_import::Ask::File { path: path.clone(), account: of.clone(), mine: true });
+            }
         }
     });
 }

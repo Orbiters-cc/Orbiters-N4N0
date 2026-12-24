@@ -3,7 +3,9 @@
 //! - `b1236-tools`: the settings' card with a fork of VRCX, VRCX-0-Nanashi, tools imported once, one not yet, one refused, and the file row;
 //! - `b1236-tools-file`: no other tool here, only a file taken in, with meetings left out that had names only;
 //! - `b1236-tools-refused`: a file refused, and why;
-//! - `b1236-tools-none`: no other tool here, nothing imported.
+//! - `b1236-tools-none`: no other tool here, nothing imported;
+//! - `b1236-tools-whose`: a tool's database and a picked file that do not say whose they are, both asked about;
+//! - `b1236-tools-other`: another account came on show while the file window was open; a tool's rows that do not say whose they are stayed out.
 
 use super::{Page, Scenario};
 use crate::app::App;
@@ -64,9 +66,17 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     file.db_import.once = vec![once(Tool::ActivityTools, false, Some(came(0, 812, 340)), None)];
     scenarios.push(scene("b1236-tools-file", Page::Settings, file));
     scenarios.push(scene("b1236-tools-none", Page::Settings, base.clone()));
-    let mut refused = base;
+    let mut refused = base.clone();
     refused.db_import.file = Some(FileState::Failed { why: Why::Refused(No::NamesOnly) });
     scenarios.push(scene("b1236-tools-refused", Page::Settings, refused));
+    let mut whose = base.clone();
+    whose.db_import.once = vec![once(Tool::Timeline, true, None, Some(No::Unsaid(Tool::Timeline)))];
+    whose.db_import.file = Some(FileState::Whose { tool: Tool::ActivityTools, path: "sample.db".into(), account: me.into() });
+    scenarios.push(scene("b1236-tools-whose", Page::Settings, whose));
+    let mut other = base;
+    other.db_import.once = vec![once(Tool::Timeline, false, Some(Imported { unsaid: 12, ..came(0, 812, 0) }), None)];
+    other.db_import.file = Some(FileState::Failed { why: Why::OtherShown });
+    scenarios.push(scene("b1236-tools-other", Page::Settings, other));
 }
 
 /// The scenes' own rows stay: the service's look for the tools of this computer does not run.

@@ -1791,4 +1791,21 @@ fn the_smaller_tools_are_imported_when_asked() {
     h.snap.db_import.once = vec![Once { tool: Tool::Albums, here: true, imported: None, refused: Some(No::OtherAccount) }];
     h.settle_a_little();
     assert!(button(&h, "Import").is_none() && button(&h, "Import again").is_none());
+    // Neither the tool's own database nor a picked file says whose it is: each is asked about, for the account on show only.
+    h.snap.db_import.once = vec![Once { tool: Tool::PhotoN, here: true, imported: None, refused: Some(No::Unsaid(Tool::PhotoN)) }];
+    h.snap.db_import.file = None;
+    h.settle_a_little();
+    let at = button(&h, "Yes, add it").expect("the tool's row asks").0.center();
+    h.press(at);
+    assert_eq!(h.recorder.db_import.lock().unwrap().last(), Some(&Ask::Mine { tool: Tool::PhotoN, account: "usr_me".into() }));
+    h.snap.db_import.once.clear();
+    h.snap.db_import.file = Some(FileState::Whose { tool: Tool::Vrcaa, path: "f.db".into(), account: "usr_me".into() });
+    h.settle_a_little();
+    assert!(button(&h, "Choose a file").unwrap().1);
+    let at = button(&h, "Yes, add it").expect("the file's row asks").0.center();
+    h.press(at);
+    assert_eq!(h.recorder.db_import.lock().unwrap().last(), Some(&Ask::File { path: "f.db".into(), account: "usr_me".into(), mine: true }));
+    h.snap.db_import.file = Some(FileState::Whose { tool: Tool::Vrcaa, path: "f.db".into(), account: "usr_before".into() });
+    h.settle_a_little();
+    assert!(button(&h, "Yes, add it").is_none(), "asked of another account");
 }

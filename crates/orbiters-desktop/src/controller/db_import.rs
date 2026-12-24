@@ -5,7 +5,7 @@
 //! wait their turn. A stopped import (the app quit) goes on where it was at the next press.
 
 use super::{Controller, Shared};
-use crate::parts::db_import::{Ask, Card, CardState, FileState, Imported, Once, Status, Tool, Why};
+use crate::parts::db_import::{Ask, Card, CardState, FileState, Imported, No, Once, Status, Tool, Why};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::history_import as hi;
 use orbiters_core::history_store as hs;
@@ -21,7 +21,17 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue { waiting: Vec::new(), busy: false
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum What {
     Tool(Tool),
-    File(PathBuf),
+    File(hi::Picked),
+}
+
+impl What {
+    /// Whether both read the same: a file is one, whoever asked for it (the person, or a look that found it cut short).
+    fn same(&self, other: &What) -> bool {
+        match (self, other) {
+            (What::File(a), What::File(b)) => a.path == b.path,
+            _ => self == other,
+        }
+    }
 }
 
 /// The importer's queue: the imports asked (whose, of what) in order, whether its thread runs, and the one it imports now.
@@ -35,7 +45,7 @@ impl Queue {
     /// Asks for `account`'s import of `what`, once: never again while it waits or runs (a second look at Home while a
     /// stopped import went on imported it twice). True when the thread is to be started.
     fn ask(&mut self, account: &str, what: What) -> bool {
-        let same = |(a, w): &(String, What)| a == account && *w == what;
+        let same = |(a, w): &(String, What)| a == account && w.same(&what);
         if !self.waiting.iter().any(same) && !self.running.as_ref().is_some_and(same) {
             self.waiting.push((account.to_string(), what));
         }
@@ -82,18 +92,22 @@ struct Look {
     cards: Vec<Card>,
     /// The recorders whose import stopped part way when the app quit.
     resume: Vec<Tool>,
+    /// The picked files whose import stopped so, and whether there was one whose file is gone since.
+    files: Vec<hi::Picked>,
+    gone: bool,
     /// The smaller tools here, or imported once.
     once: Vec<Once>,
 }
 
-fn look(account: &str) -> Look {
+fn look(account: &str, stop: &AtomicBool) -> Look {
     let Ok(conn) = hs::open_account(account) else { return Look::default() };
-    look_in(&conn, account, hi::here(account))
+    look_in(&conn, account, hi::here(account), stop)
 }
 
 /// [`look`] over the history `conn` with the recorders `found` on this computer.
-fn look_in(conn: &hs::Store, account: &str, found: Vec<(Tool, PathBuf)>) -> Look {
+fn look_in(conn: &hs::Store, account: &str, found: Vec<(Tool, PathBuf)>, stop: &AtomicBool) -> Look {
     let mut resume = Vec::new();
+    let (files, gone) = hi::interrupted(conn);
     let folder = conn.path().map(PathBuf::from).and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let mut cards = Vec::new();
     let mut once: Vec<Once> = Tool::ALL
@@ -118,8 +132,8 @@ fn look_in(conn: &hs::Store, account: &str, found: Vec<(Tool, PathBuf)>) -> Look
         let key = format!("import_preview3:{}", tool.key());
         let cached = hs::meta(conn, &key).and_then(|v| serde_json::from_str::<hi::Preview>(&v).ok()).filter(|p| p.bytes == bytes);
         let Some(preview) = cached.or_else(|| {
-            let p = hi::preview(tool, &path, account)?;
-            if p.refused == Some(orbiters_core::foreign::No::Unknown) {
+            let p = hi::preview(tool, &path, account, stop)?;
+            if p.refused == Some(No::Unknown) {
                 // A later N4N0 may know it.
                 return Some(p);
             }
@@ -141,7 +155,7 @@ fn look_in(conn: &hs::Store, account: &str, found: Vec<(Tool, PathBuf)>) -> Look
         cards.push(Card { tool, state: CardState::Offer { preview, room, needed } });
     }
     once.sort_by_key(|o| order(o.tool));
-    Look { cards, resume, once }
+    Look { cards, resume, files, gone, once }
 }
 
 impl Controller {
@@ -161,7 +175,7 @@ impl Controller {
                     let mut account = account;
                     loop {
                         LOOK_AGAIN.store(false, Ordering::Release);
-                        let Look { cards, resume, once } = look(&account);
+                        let Look { cards, resume, files, gone, once } = look(&account, &ctl.quitting);
                         let called = orbiters_core::vrchat_accounts::vrcx_called();
                         // Published only for the account still on show; another one is looked at instead.
                         if ctl.account_on_show().as_deref() == Some(account.as_str()) {
@@ -172,12 +186,16 @@ impl Controller {
                                 let mut cards: Vec<Card> = cards.into_iter().filter(|c| !busy.iter().any(|b| b.tool == c.tool)).collect();
                                 cards.extend(busy);
                                 cards.sort_by_key(|c| order(c.tool));
-                                s.db_import = Status { looked: true, cards, once, file: was.file, whose: account.clone(), called };
+                                let file = was.file.or(gone.then_some(FileState::Failed { why: Why::Refused(No::Gone) }));
+                                s.db_import = Status { looked: true, cards, once, file, whose: account.clone(), called };
                             });
                         }
                         // A stopped import goes on for the account it was of, never for whoever is on show now.
                         for tool in resume {
                             ctl.enqueue(&account, What::Tool(tool));
+                        }
+                        for file in files {
+                            ctl.enqueue(&account, What::File(file));
                         }
                         match ctl.account_on_show() {
                             Some(now) if now != account || LOOK_AGAIN.load(Ordering::Acquire) => account = now,
@@ -192,7 +210,19 @@ impl Controller {
                 }
             }
             Ask::Import(tool) => self.enqueue(&account, What::Tool(tool)),
-            Ask::File(path) => self.enqueue(&account, What::File(path)),
+            // Another account came on show since it was asked for: whose history the file belongs into is asked again.
+            Ask::File { account: asked, .. } | Ask::Mine { account: asked, .. } if asked != account => self.update(|s| {
+                if s.db_import.whose != account {
+                    s.db_import = Status { whose: account.clone(), called: std::mem::take(&mut s.db_import.called), ..Status::default() };
+                }
+                s.db_import.file = Some(FileState::Failed { why: Why::OtherShown });
+            }),
+            Ask::File { path, mine, .. } => self.enqueue(&account, What::File(hi::Picked { path, mine, again: false })),
+            Ask::Mine { tool, .. } => {
+                if let Some((_, path)) = hi::here(&account).into_iter().find(|(t, _)| *t == tool) {
+                    self.enqueue(&account, What::File(hi::Picked { path, mine: true, again: false }));
+                }
+            }
             Ask::Close(tool) => {
                 if let Ok(conn) = hs::open_account(&account) {
                     hs::set_meta(&conn, &format!("import_closed:{}", tool.key()), "1").or_log("a finished import's card could not be closed");
@@ -271,7 +301,7 @@ impl Controller {
     fn import_one(self: &Shared, account: &str, what: &What) {
         let path = match what {
             What::Tool(tool) => hi::here(account).into_iter().find(|(t, _)| t == tool).map(|(_, p)| p),
-            What::File(path) => Some(path.clone()),
+            What::File(file) => Some(file.path.clone()),
         };
         let Some(path) = path else {
             self.show(account, what, None);
@@ -290,7 +320,7 @@ impl Controller {
         };
         let got = match what {
             What::Tool(tool) => hi::import(&mut conn, account, *tool, &path, now(), &self.quitting, &mut progress).map(|imported| (*tool, imported)),
-            What::File(_) => hi::import_file(&mut conn, account, &path, now(), &self.quitting, &mut progress),
+            What::File(file) => hi::import_file(&mut conn, account, file, now(), &self.quitting, &mut progress),
         };
         let key = match what {
             What::Tool(tool) => tool.key(),
@@ -310,6 +340,18 @@ impl Controller {
             }
             Err(hi::Failed::Stopped) => self.show(account, what, None),
             Err(failed) => {
+                if let (What::File(file @ hi::Picked { mine: false, .. }), hi::Failed::Refused(No::Unsaid(tool))) = (what, &failed) {
+                    orbiters_core::log_info!("history: a file says nothing of whose it is: asked"); // i18n: not shown (the log)
+                    return self.show_file(account, Some(FileState::Whose { tool: *tool, path: file.path.clone(), account: account.to_string() }));
+                }
+                if let (What::Tool(tool), hi::Failed::Refused(no @ No::Unsaid(_))) = (what, &failed) {
+                    // Its row in the settings asks.
+                    self.show(account, what, None);
+                    if self.account_on_show().as_deref() == Some(account) {
+                        self.update(|s| s.db_import.once.iter_mut().filter(|o| o.tool == *tool).for_each(|o| o.refused = Some(*no)));
+                    }
+                    return;
+                }
                 let why = match failed {
                     hi::Failed::NoRoom(needed) => Why::NoRoom(needed),
                     hi::Failed::Unreadable(why) => {
@@ -318,7 +360,7 @@ impl Controller {
                     }
                     hi::Failed::Refused(no) => {
                         orbiters_core::log_warn!("history: {tool} was not imported ({why})", tool = key, why = no.word()); // i18n: not shown (the log)
-                        if no == orbiters_core::foreign::No::Unreadable { Why::Unreadable } else { Why::Refused(no) }
+                        if no == No::Unreadable { Why::Unreadable } else { Why::Refused(no) }
                     }
                     hi::Failed::Store | hi::Failed::Stopped => Why::Store,
                 };
@@ -384,7 +426,7 @@ mod tests {
         let done = hi::Imported { bytes: 4096, ..hi::Imported::default() };
         hs::set_meta(&conn, "imported:vrcx", &serde_json::to_string(&done).unwrap()).unwrap();
         hs::set_meta(&conn, "import_run:vrcx", "abc-10 5000").unwrap();
-        let Look { resume, .. } = look_in(&conn, "usr_00000000-1214-4a00-8000-00000000000f", vec![(Tool::Vrcx, db)]);
+        let Look { resume, .. } = look_in(&conn, "usr_00000000-1214-4a00-8000-00000000000f", vec![(Tool::Vrcx, db)], &AtomicBool::new(false));
         assert_eq!(resume, vec![Tool::Vrcx]);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -410,6 +452,7 @@ mod tests {
     /// database says so and leaves what was there; another account on show sees none of it.
     #[test]
     fn a_picked_file_comes_into_the_history_of_the_account_on_show() {
+        let _alone = alone();
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         let me = format!("usr_{}", uuid::Uuid::new_v4());
         let on_show = |id: &str| ctl.update(|s| s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: id.into(), name: "Me".into() });
@@ -428,15 +471,15 @@ mod tests {
         std::fs::write(&bad, "x".repeat(5000)).unwrap();
 
         on_show(&me);
-        ctl.db_import(Ask::File(file));
+        ctl.db_import(ask(file, &me));
         until("the import", &|s| matches!(&s.file, Some(FileState::Done { tool: Tool::PhotoN, imported }) if imported.visits == 1));
         let got = ctl.view().db_import.clone();
         assert!(got.cards.is_empty());
         assert_eq!(got.once.iter().map(|o| (o.tool, o.here)).collect::<Vec<_>>(), [(Tool::PhotoN, false)]);
         let stays = || hs::open_account(&me).unwrap().query_row("SELECT count(*) FROM stays WHERE source = 10", [], |r| r.get::<_, i64>(0)).unwrap();
         assert_eq!(stays(), 1);
-        ctl.db_import(Ask::File(bad));
-        until("the refusal", &|s| s.file == Some(FileState::Failed { why: Why::Refused(orbiters_core::foreign::No::NotOne) }));
+        ctl.db_import(ask(bad, &me));
+        until("the refusal", &|s| s.file == Some(FileState::Failed { why: Why::Refused(No::NotOne) }));
         assert_eq!(stays(), 1);
         // The next look keeps both, and one for another account has neither.
         ctl.db_import(Ask::Look);
@@ -467,21 +510,139 @@ mod tests {
         let done = hi::Imported { at: 5, ..hi::Imported::default() };
         hs::set_meta(&conn, "imported:vrcaa", &serde_json::to_string(&done).unwrap()).unwrap();
         let found = vec![(Tool::PhotoN, photon), (Tool::Vrcm, bad.clone())];
-        let Look { cards, resume, once } = look_in(&conn, me, found.clone());
+        let Look { cards, resume, once, .. } = look_in(&conn, me, found.clone(), &AtomicBool::new(false));
         assert!(resume.is_empty());
         assert_eq!(cards.iter().map(|c| c.tool).collect::<Vec<_>>(), [Tool::PhotoN], "{cards:?}");
         assert!(matches!(&cards[0].state, CardState::Offer { preview, .. } if preview.visits == 1));
         assert_eq!(once.iter().map(|o| (o.tool, o.here, o.imported.is_some(), o.refused)).collect::<Vec<_>>(), [
-            (Tool::Vrcm, true, false, Some(orbiters_core::foreign::No::NotOne)),
+            (Tool::Vrcm, true, false, Some(No::NotOne)),
             (Tool::Vrcaa, false, true, None),
             (Tool::PhotoN, true, false, None),
         ]);
         // The same size: known from the last look.
         std::fs::write(&bad, "x".repeat(std::fs::metadata(&bad).unwrap().len() as usize)).unwrap();
         assert!(hs::meta(&conn, "import_preview3:vrcm").is_some());
-        assert_eq!(look_in(&conn, me, found).once[0].refused, Some(orbiters_core::foreign::No::NotOne));
+        assert_eq!(look_in(&conn, me, found, &AtomicBool::new(false)).once[0].refused, Some(No::NotOne));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The importer is one for the whole program and reports to the controller that started it: one test at a time, begun when it is idle.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        while QUEUE.lock().unwrap().busy {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        one
+    }
+
+    fn ask(path: PathBuf, account: &str) -> Ask {
+        Ask::File { path, account: account.into(), mine: false }
+    }
+
+    /// A folder of a test's own, gone with it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("orbiters-db-import-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The import of a picked file was cut short by a quit: the next look goes on with that file, never with the database the tool has here; once
+    /// the file is gone, it says so until one is picked.
+    #[test]
+    fn a_picked_import_cut_short_goes_on_with_its_own_file() {
+        let me = "usr_00000000-1214-4a00-8000-00000000000f";
+        let dir = Folder::new("cut");
+        let mut conn = hs::open(&dir.0.join("history.sqlite3")).unwrap();
+        let (installed, picked) = (dir.0.join("library.db"), dir.0.join("picked.db"));
+        photon_file(&conn, &installed, me);
+        photon_file(&conn, &picked, me);
+        let stop = AtomicBool::new(false);
+        let file = hi::Picked { path: picked.clone(), ..Default::default() };
+        let got = hi::import_file(&mut conn, me, &file, 1_790_100_000, &stop, &mut |_, _| stop.store(true, Ordering::Relaxed));
+        assert_eq!(got.unwrap_err(), hi::Failed::Stopped);
+        let look = |conn: &hs::Store| look_in(conn, me, vec![(Tool::PhotoN, installed.clone())], &AtomicBool::new(false));
+        let Look { resume, files, gone, .. } = look(&conn);
+        assert_eq!((resume, files.clone(), gone), (vec![], vec![hi::Picked { again: true, ..file }], false), "the tool's own database was never asked for");
+        std::fs::remove_file(&picked).unwrap();
+        let got = hi::import_file(&mut conn, me, &files[0], 1_790_100_000, &AtomicBool::new(false), &mut |_, _| {});
+        assert_eq!(got.unwrap_err(), hi::Failed::Refused(No::Gone));
+        let Look { resume, files, gone, .. } = look(&conn);
+        assert_eq!((resume, files, gone), (vec![], vec![], true));
+    }
+
+    /// The account on show changed while the file window was open: the file goes into nobody's history, and the row says to choose again.
+    #[test]
+    fn a_file_chosen_for_another_account_is_asked_for_again() {
+        let _alone = alone();
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let (first, second) = (format!("usr_{}", uuid::Uuid::new_v4()), format!("usr_{}", uuid::Uuid::new_v4()));
+        let on_show = |id: &str| ctl.update(|s| s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: id.into(), name: "Me".into() });
+        let dir = Folder::new("whose");
+        let file = dir.0.join("f");
+        photon_file(&hs::open(&dir.0.join("other.sqlite3")).unwrap(), &file, &second);
+        on_show(&first);
+        // The window opens here, for the first one.
+        on_show(&second);
+        ctl.db_import(ask(file, &first));
+        assert_eq!(ctl.view().db_import.file, Some(FileState::Failed { why: Why::OtherShown }));
+        assert!(!QUEUE.lock().unwrap().waiting.iter().any(|(a, _)| *a == first || *a == second));
+        // The look the other account starts leaves it there.
+        ctl.db_import(Ask::Look);
+        let end = Instant::now() + Duration::from_secs(120);
+        while !ctl.view().db_import.looked {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(ctl.view().db_import.file, Some(FileState::Failed { why: Why::OtherShown }));
+        for id in [&first, &second] {
+            let n: i64 = hs::open_account(id).unwrap().query_row("SELECT count(*) FROM stays", [], |r| r.get(0)).unwrap();
+            assert_eq!(n, 0);
+        }
+    }
+
+    /// A file that does not say whose it is comes in only once the person said that it is theirs.
+    #[test]
+    fn a_file_that_does_not_say_whose_it_is_is_asked_about() {
+        let _alone = alone();
+        let ctl = Controller::new(orbiters_core::settings::Settings::default());
+        let me = format!("usr_{}", uuid::Uuid::new_v4());
+        ctl.update(|s| s.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: me.clone(), name: "Me".into() });
+        let dir = Folder::new("unsaid");
+        let file = dir.0.join("f");
+        hs::open(&dir.0.join("other.sqlite3")).unwrap().execute_batch(&format!(
+            "ATTACH '{}' AS p;
+             CREATE TABLE p.ActivityLogs (ID INTEGER PRIMARY KEY AUTOINCREMENT, ActivityType INTEGER, Timestamp TEXT, NotificationID TEXT, UserID TEXT, UserName TEXT, WorldID TEXT, WorldName TEXT);
+             INSERT INTO p.ActivityLogs (ActivityType, Timestamp, WorldID, WorldName) VALUES (0, '2026-09-21 14:13:20', 'wrld_00000000-0000-4000-8000-000000000001:1', 'One');
+             DETACH p;",
+            file.display()
+        )).unwrap();
+        let until = |f: &dyn Fn(&FileState) -> bool| {
+            let end = Instant::now() + Duration::from_secs(120);
+            while !ctl.view().db_import.file.as_ref().is_some_and(f) {
+                assert!(Instant::now() < end, "{:?}", ctl.view().db_import);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let stays = || hs::open_account(&me).unwrap().query_row("SELECT count(*) FROM stays", [], |r| r.get::<_, i64>(0)).unwrap();
+        ctl.db_import(ask(file.clone(), &me));
+        until(&|s| *s == FileState::Whose { tool: Tool::ActivityTools, path: file.clone(), account: me.clone() });
+        assert_eq!(stays(), 0);
+        ctl.db_import(Ask::File { path: file.clone(), account: me.clone(), mine: true });
+        until(&|s| matches!(s, FileState::Done { tool: Tool::ActivityTools, imported } if imported.visits == 1));
+        assert_eq!(stays(), 1);
     }
 
     /// Live check of part B: a look at Home while a stopped import went on asked for it again, and it ran twice.
@@ -496,11 +657,12 @@ mod tests {
         assert!(!q.ask(me, What::Tool(Tool::Vrcx)), "waiting: not twice");
         assert_eq!(q.next(), Some((me.to_string(), What::Tool(Tool::Vrcx))));
         // A file is asked for as the tools are, and each file of its own.
-        assert!(!q.ask(me, What::File("one.db".into())));
-        q.ask(me, What::File("one.db".into()));
-        q.ask(me, What::File("two.db".into()));
-        assert_eq!(q.next(), Some((me.to_string(), What::File("one.db".into()))));
-        assert_eq!(q.next(), Some((me.to_string(), What::File("two.db".into()))));
+        let file = |name: &str| What::File(hi::Picked { path: name.into(), ..Default::default() });
+        assert!(!q.ask(me, file("one.db")));
+        q.ask(me, What::File(hi::Picked { path: "one.db".into(), mine: false, again: true }));
+        q.ask(me, file("two.db"));
+        assert_eq!(q.next(), Some((me.to_string(), file("one.db"))));
+        assert_eq!(q.next(), Some((me.to_string(), file("two.db"))));
         assert_eq!(q.next(), None);
         assert!(!q.busy);
         assert!(q.ask(me, What::Tool(Tool::Vrcnext)), "asked again after it ran: it runs again");

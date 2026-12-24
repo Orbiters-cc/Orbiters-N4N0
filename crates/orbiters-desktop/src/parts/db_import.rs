@@ -33,6 +33,8 @@ pub enum Why {
     Store,
     /// Nothing of it can be imported, and why.
     Refused(No),
+    /// Another account came on show while the file window was open.
+    OtherShown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +61,8 @@ pub enum FileState {
     Reading { done: u64, total: u64 },
     Done { tool: Tool, imported: Imported },
     Failed { why: Why },
+    /// Nothing in it says whose it is: `account`, on show when it was picked, is asked whether it is theirs.
+    Whose { tool: Tool, path: std::path::PathBuf, account: String },
 }
 
 /// The cards, VRCX-0 first, then VRCX and VRCNext, then the smaller tools.
@@ -96,8 +100,11 @@ pub enum Ask {
     Look,
     /// Import this one's history.
     Import(Tool),
-    /// Import this file, of whichever of the smaller tools it is.
-    File(std::path::PathBuf),
+    /// Import this file, of whichever of the smaller tools it is, into the history of `account`, on show when it was asked for. `mine`: they
+    /// said that it is theirs, when nothing in it does.
+    File { path: std::path::PathBuf, account: String, mine: bool },
+    /// The same for the database `tool` has on this computer, which does not say whose it is: it is `account`'s.
+    Mine { tool: Tool, account: String },
     /// The finished card is closed: it does not come back until the database grows notably.
     Close(Tool),
 }

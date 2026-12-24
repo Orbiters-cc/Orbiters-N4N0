@@ -28,5 +28,14 @@
   "Not imported: its tool keeps names without VRChat's ids, so two people of one name could not be told apart": "Não importado: a ferramenta guarda nomes sem os IDs do VRChat, e não daria para diferenciar duas pessoas com o mesmo nome",
   "Not imported: {app}'s database is only read where {app} keeps it": "Não importado: o banco de dados do {app} só é lido onde o {app} o guarda",
   "Not imported: it is another VRChat account's": "Não importado: é de outra conta do VRChat",
-  "Nothing to import: it is empty": "Nada para importar: está vazio"
+  "Nothing to import: it is empty": "Nada para importar: está vazio",
+  "Nothing in this {app} database says whose it is. Add it to {name}'s history?": "Nada neste banco de dados do {app} diz de quem ele é. Adicionar ao histórico de {name}?",
+  "Nothing in this {app} database says whose it is. Add it to your history?": "Nada neste banco de dados do {app} diz de quem ele é. Adicionar ao seu histórico?",
+  "Yes, add it": "Sim, adicionar",
+  "Not imported: nothing in it says whose it is": "Não importado: nada nele diz de quem é",
+  "Left out: {count} entry that does not say whose it is.": "De fora: {count} registro que não diz de quem é.",
+  "Left out: {count} entries that do not say whose they are.": "De fora: {count} registros que não dizem de quem são.",
+  "Not imported: it holds more than N4N0 reads from one file": "Não importado: contém mais do que o N4N0 lê de um só arquivo",
+  "The last import stopped part way, and its file is gone or was changed. Choose it again.": "A última importação parou no meio, e o arquivo sumiu ou foi alterado. Escolha de novo.",
+  "Nothing imported: another VRChat account came on show meanwhile. Choose the file again for this one.": "Nada foi importado: nesse meio-tempo outra conta do VRChat passou a ser exibida. Escolha o arquivo de novo para esta."
 }

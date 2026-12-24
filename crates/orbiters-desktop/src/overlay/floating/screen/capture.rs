@@ -1,0 +1,227 @@
+//! The computer's screen as moving pictures for SteamVR: Windows Graphics Capture of a monitor, on the overlay's own graphics device, each
+//! new picture copied once on the graphics card into a texture SteamVR reads itself ([`orbiters_openvr::stream`]). It is asked for a
+//! picture in the overlay's own turns: no thread, no wait, nothing through the processor. Windows that forbid capture come black.
+
+use super::desk::{self, Place};
+use crate::overlay::Presenter;
+use orbiters_openvr::{self as vr, stream::Stream};
+use std::time::{Duration, Instant};
+use windows::core::Interface;
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Capture::{Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, HMONITOR, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+
+/// Not looked at for this long, the capture ends; its last picture stays.
+const UNSEEN: Duration = Duration::from_secs(2);
+/// No new picture for this long: only the texture that shows is kept.
+const STILL: Duration = Duration::from_secs(2);
+/// A capture that failed is tried again after this long.
+const AGAIN: Duration = Duration::from_secs(2);
+/// The monitor's place is asked again this often (its resolution, its place beside the others).
+const PLACED: Duration = Duration::from_millis(500);
+const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+/// Pictures Windows may hold for us: the one being copied and the next.
+const BUFFERS: i32 = 2;
+
+/// A capture going on.
+struct Session {
+    context: ID3D11DeviceContext,
+    winrt: IDirect3DDevice,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    item: GraphicsCaptureItem,
+    size: SizeInt32,
+    /// What is captured went (its monitor was unplugged): said on a thread of Windows'.
+    gone: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Session {
+    fn open(device: &ID3D11Device, context: &ID3D11DeviceContext, monitor: HMONITOR) -> Result<Self, String> {
+        crate::hold_the_mta();
+        let said = |what: &'static str| move |e: windows::core::Error| format!("{what}: {}", e.message());
+        let dxgi: IDXGIDevice = device.cast().map_err(said("DXGI"))?;
+        // SAFETY: the DXGI device is alive for the call.
+        let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }.and_then(|d| d.cast()).map_err(said("device"))?;
+        let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(said("capture"))?;
+        // SAFETY: a monitor's handle; one that is gone only fails.
+        let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor) }.map_err(said("monitor"))?;
+        let size = item.Size().map_err(said("size"))?;
+        let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let heard = gone.clone();
+        let _ = item.Closed(&TypedEventHandler::new(move |_, _| {
+            heard.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }));
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, FORMAT, BUFFERS, size).map_err(said("frames"))?;
+        let session = pool.CreateCaptureSession(&item).map_err(said("session"))?;
+        // Refused where Windows does not know them yet: the pointer shows anyway, and Windows 10 may draw its yellow border.
+        let _ = session.SetIsCursorCaptureEnabled(true);
+        let _ = session.SetIsBorderRequired(false);
+        session.StartCapture().map_err(said("start"))?;
+        Ok(Self { context: context.clone(), winrt, pool, session, item, size, gone })
+    }
+
+    fn gone(&self) -> bool {
+        self.gone.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The newest picture since the last one asked for.
+    fn newest(&mut self) -> Result<Option<(Direct3D11CaptureFrame, ID3D11Texture2D, u32, u32)>, String> {
+        let mut newest = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            newest = Some(frame);
+        }
+        let Some(frame) = newest else { return Ok(None) };
+        let said = |e: windows::core::Error| format!("a picture: {}", e.message()); // i18n: not shown (a log's line)
+        let content = frame.ContentSize().map_err(said)?;
+        if content != self.size && content.Width > 0 && content.Height > 0 {
+            // Another resolution: the next picture has its size.
+            drop(frame);
+            self.pool.Recreate(&self.winrt, FORMAT, BUFFERS, content).map_err(said)?;
+            self.size = content;
+            return Ok(None);
+        }
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface().and_then(|s| s.cast()).map_err(said)?;
+        // SAFETY: the surface is a Direct3D 11 texture, as the pool was made for.
+        let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(said)?;
+        Ok(Some((frame, texture, content.Width as u32, content.Height as u32)))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+        // The capture's own textures go with it, at the context's next flush.
+        // SAFETY: a live context.
+        unsafe { self.context.Flush() };
+        let _ = &self.item;
+    }
+}
+
+/// The screen's pictures, on their way to an overlay.
+#[derive(Default)]
+pub struct Feed {
+    session: Option<Session>,
+    stream: Option<Stream>,
+    monitor: Option<HMONITOR>,
+    place: Option<Place>,
+    placed: Option<Instant>,
+    /// SteamVR's frame the last picture went in: one a frame is all that can be seen.
+    frame: Option<u32>,
+    seen: Option<Instant>,
+    came: Option<Instant>,
+    failed: Option<Instant>,
+    /// Pictures handed over, ever.
+    pictures: u64,
+}
+
+impl Feed {
+    /// Where on the desktop what shows is.
+    pub fn place(&self) -> Option<Place> {
+        self.place
+    }
+
+    /// The overlay has a picture.
+    pub fn shown(&self) -> bool {
+        self.stream.as_ref().is_some_and(Stream::shown)
+    }
+
+    /// It could not be captured, as of the last try.
+    pub fn failing(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    /// Pictures handed over, ever, and the textures held for them now.
+    pub fn counts(&self) -> (u64, usize) {
+        (self.pictures, self.stream.as_ref().map_or(0, Stream::held))
+    }
+
+    /// A capture goes on.
+    pub fn going(&self) -> bool {
+        self.session.is_some()
+    }
+
+    /// One turn: the newest picture goes to `handle` while the screen is `seen`.
+    pub(in crate::overlay) fn turn(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, handle: vr::OverlayHandle, seen: bool, now: Instant) {
+        if seen {
+            self.seen = Some(now);
+        } else if self.session.is_some() && self.seen.is_none_or(|at| now.duration_since(at) >= UNSEEN) {
+            self.session = None;
+        }
+        if let Some(stream) = self.stream.as_mut() {
+            if let Err(e) = stream.settle(overlay, handle, now) {
+                return self.fail(&e, now);
+            }
+            stream.trim(overlay, self.came.is_none_or(|at| now.duration_since(at) >= STILL), now);
+        }
+        if !seen || self.failed.is_some_and(|at| now.duration_since(at) < AGAIN) {
+            return;
+        }
+        if self.placed.is_none_or(|at| now.duration_since(at) >= PLACED) {
+            self.placed = Some(now);
+            // SAFETY: a plain query.
+            let main = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+            if self.monitor != Some(main) {
+                self.monitor = Some(main);
+                self.session = None;
+            }
+            self.place = desk::place(main).or(self.place);
+        }
+        if self.session.as_ref().is_some_and(Session::gone) {
+            self.session = None;
+            self.placed = None;
+            return;
+        }
+        if self.session.is_none() {
+            let Some(monitor) = self.monitor else { return };
+            let Some((device, context)) = presenter.d3d11() else { return };
+            match Session::open(&device, &context, monitor) {
+                Ok(session) => {
+                    self.session = Some(session);
+                    self.failed = None;
+                    // Its stream stays, with the picture that shows, unless the device is another one.
+                    if self.stream.as_ref().is_none_or(|s| !s.on(&device)) {
+                        self.stream = Some(Stream::new(device, context));
+                    }
+                }
+                Err(e) => return self.fail(&e, now),
+            }
+        }
+        let (Some(session), Some(stream)) = (self.session.as_mut(), self.stream.as_mut()) else { return };
+        let frame = overlay.frame();
+        if (frame.is_some() && frame == self.frame) || !stream.room(overlay, now) {
+            return;
+        }
+        let put = match session.newest() {
+            Ok(Some((_kept, texture, width, height))) => stream.put(overlay, &texture, width, height, now),
+            Ok(None) => return,
+            Err(e) => Err(e),
+        };
+        match put {
+            Ok(_) => {
+                self.pictures += 1;
+                self.frame = frame;
+                self.came = Some(now);
+            }
+            Err(e) => self.fail(&e, now),
+        }
+    }
+
+    fn fail(&mut self, why: &str, now: Instant) {
+        if self.failed.is_none() {
+            log_warn!("the computer's screen in VR: {e}", e = why); // i18n: not shown (a log's line)
+        }
+        self.failed = Some(now);
+        self.session = None;
+        self.stream = None;
+    }
+}

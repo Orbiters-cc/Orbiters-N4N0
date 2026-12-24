@@ -1,13 +1,14 @@
 //! Orbiters beside VRChat in the play space (docs/floating-overlay.md): the watch on a wrist that opens and closes N4N0's
-//! menu ([`watch`]), the menu mismatch strip beside it ([`strip`]), the band before the eyes ([`prompt`]), and the
+//! menu ([`watch`]) and, beside it, the button of this computer's screen ([`screen`]), the menu mismatch strip beside it ([`strip`]), the band before the eyes ([`prompt`]), and the
 //! controllers' own lasers that use them and N4N0's menu in the play space ([`laser`], [`input`]). (The floating panel, the
 //! old dashboard tab's pages opened by its Float button, went with those pages in batch 1130 P: the tab is the window's
-//! Home now, `overlay::tab`. Its surface, [`input::PANEL`], is never offered.)
+//! Home now, `overlay::tab`. Its surface, [`input::PANEL`], is the computer's screen since batch 1237.)
 //!
 //! SteamVR's dashboard, and any overlay that turns SteamVR's laser mouse on, take the controllers from VRChat while
 //! they show. These take nothing: SteamVR gives the overlay's actions (each hand's tip, trigger and grip,
 //! [`crate::overlay::actions`]) to VRChat as well, and only a laser on N4N0's menu, the watch, the strip or the band
-//! does anything here. A trigger pulled there reaches VRChat too, as it always does. N4N0's menu gets the lasers as
+//! does anything here. A trigger pulled there reaches VRChat too, as it always does, except on the computer's screen: a hand on it has its
+//! trigger, grip and stick taken from VRChat ([`Turn::screen_hands`]). N4N0's menu gets the lasers as
 //! the mouse events SteamVR's laser would send it ([`MouseSurfaces`], `Overlay::inject_event`).
 //!
 //! Every turn costs one read of the poses (predicted to when the turn's changes light the displays) while the watch is
@@ -17,6 +18,7 @@
 pub mod input;
 pub mod laser;
 pub mod prompt;
+pub mod screen;
 pub mod stop;
 pub mod space;
 pub mod strip;
@@ -24,9 +26,10 @@ pub mod watch;
 
 use super::actions::Actions;
 use super::{Presenter, SharedCtx};
+use super::orbit::block::{Block, HandNow};
 use crate::backend::Ctl;
 use crate::state::Snapshot;
-use input::{HandIn, Interaction, Outcome, Surface, Target, Targets, MENU, SURFACES};
+use input::{HandIn, Interaction, Outcome, Surface, Target, Targets, MENU, PANEL, SURFACES};
 use orbiters_core::settings::Hand;
 use orbiters_openvr::{self as vr, Pose, Universe, MAX_DEVICES};
 use space::Quad;
@@ -54,6 +57,12 @@ pub struct Cx<'a, 'o> {
     /// Live translation reads the view and nothing covers it (no menu of N4N0's, VRChat's or SteamVR's up, as of the last
     /// turn): "Stop translating" shows at the top of the view ([`stop`]).
     pub translating: bool,
+    /// A menu of VRChat's is up, as of the last turn: the computer's screen gives way to it.
+    pub vrchat_menu: bool,
+    /// VRChat shows its world: it gets the controllers' input.
+    pub in_game: bool,
+    /// The headset is on the face (not known: it is).
+    pub worn: bool,
     /// Cached `[LeftHand, RightHand]` controller device indices for this turn.
     pub controllers: [Option<u32>; 2],
     /// Cached `steamvr.time_since_vsync()` for this turn.
@@ -88,6 +97,8 @@ pub struct Turn {
     pub open_social: Option<String>,
     /// "Stop translating" was pressed: live translation is to be turned off.
     pub stop_translating: bool,
+    /// The hands on the computer's screen: their sticks are wanted from VRChat (their triggers and grips are [`Floating::screen_block`]'s).
+    pub screen_hands: [bool; 2],
 }
 
 /// The mouse events the lasers make for N4N0's menu's overlays (surfaces [`MENU`] onwards): moves, the button down and
@@ -231,7 +242,15 @@ fn band_says(said: &mut Option<u64>, showing: Option<u64>) -> Option<Option<u64>
 }
 
 pub struct Floating {
+    key: String,
     watch: Watch,
+    /// The computer screen's button beside it (none when SteamVR would not make its overlay, or where there is no such screen), and the
+    /// screen while it is open.
+    screen_button: Option<Watch>,
+    screen: Option<screen::Screen>,
+    /// Which hands' triggers and grips the screen takes from VRChat, by the panels' rules ([`crate::overlay::orbit::block`]).
+    screen_triggers: Block,
+    screen_grips: Block,
     /// The menu mismatch strip (none when SteamVR would not make its overlay).
     strip: Option<strip::Strip>,
     /// Whether it is folded now ([`strip::Folding`]).
@@ -285,7 +304,12 @@ pub struct Floating {
 impl Floating {
     pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
         Ok(Self {
-            watch: Watch::new(overlay, key)?,
+            key: key.to_string(),
+            watch: Watch::new(overlay, key, watch::Button::Menu)?,
+            screen_button: screen::OFFERED.then(|| Watch::new(overlay, key, watch::Button::Screen).map_err(|e| log_warn!("{e}", e = e)).ok()).flatten(),
+            screen: None,
+            screen_triggers: Block::default(),
+            screen_grips: Block::default(),
             strip: strip::Strip::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             folding: strip::Folding::default(),
             prompt: prompt::Prompt::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
@@ -316,8 +340,14 @@ impl Floating {
         })
     }
 
-    pub fn destroy(&self, overlay: &vr::Overlay) {
+    pub fn destroy(&mut self, overlay: &vr::Overlay) {
         self.watch.destroy(overlay);
+        if let Some(button) = &self.screen_button {
+            button.destroy(overlay);
+        }
+        if let Some(screen) = self.screen.as_mut() {
+            screen.destroy(overlay, None);
+        }
         if let Some(strip) = &self.strip {
             strip.destroy(overlay);
         }
@@ -328,6 +358,16 @@ impl Floating {
             stop.destroy(overlay);
         }
         self.lasers.destroy(overlay);
+    }
+
+    /// Which hands' triggers and grips the computer's screen takes from VRChat from the next read on.
+    pub fn screen_block(&self) -> ([bool; 2], [bool; 2]) {
+        (self.screen_triggers.blocked(), self.screen_grips.blocked())
+    }
+
+    /// The computer's screen may be before the eyes: a picture of what they see would have it.
+    pub fn screen_shows(&self) -> bool {
+        self.screen.as_ref().is_some_and(screen::Screen::showing)
     }
 
     /// Nothing of it could be pointed at, and none is held: the loop may take its time ([`super::turn_length`]).
@@ -454,7 +494,8 @@ impl Floating {
         if let Some(s) = self.stop.as_mut() {
             s.set_face(recording_face(&cx.snap.video_rec).unwrap_or(stop::Face::Translating));
         }
-        if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on {
+        let button_on = settings.screen.button && self.screen_button.is_some();
+        if !settings.watch && !button_on && self.screen.is_none() && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on {
             if !self.resting {
                 self.rest(cx.overlay, cx.presenter, cx.backend);
             }
@@ -474,11 +515,23 @@ impl Floating {
         // The watch, unless it is off, its hand holds the menu or SteamVR's dashboard has the controllers.
         let watch_right = settings.watch_hand == Hand::Right;
         let watch_hand = watch_right as usize;
-        let watch_at = (settings.watch && !cx.dashboard && self.input.holding() != Some(watch_hand))
-            .then(|| devices[watch_hand].zip(grip(watch_hand)).map(|(d, g)| (d, watch_right, g)))
-            .flatten();
+        let wrist = (!cx.dashboard && self.input.holding() != Some(watch_hand)).then(|| devices[watch_hand].zip(grip(watch_hand)).map(|(d, g)| (d, watch_right, g))).flatten();
+        let watch_at = wrist.filter(|_| settings.watch);
         let live = !cx.snap.settings.reduce_motion;
         let watch = self.watch.place(cx.overlay, watch_at, head.as_ref(), dt, live);
+        let screen_button = self.screen_button.as_mut().and_then(|b| b.place(cx.overlay, wrist.filter(|_| button_on), head.as_ref(), dt, live));
+        // The computer's screen: under every menu, and out of any picture kept of what the eyes see.
+        let may = if recording.is_some() {
+            screen::May::Private
+        } else if in_the_way || cx.vrchat_menu {
+            screen::May::GiveWay
+        } else {
+            screen::May::Show
+        };
+        let on_screen = self.screen.as_mut().map(|s| s.place(cx.overlay, cx.presenter, head.as_ref(), may, cx.worn, dt, live, now)).unwrap_or_default();
+        if let Some(mut gone) = self.screen.take_if(|s| s.gone()) {
+            gone.destroy(cx.overlay, Some(&mut *cx.presenter));
+        }
         // The strip on the same wrist, beside it, unless that hand holds the menu or SteamVR's dashboard has the controllers.
         // Nor while VRChat's camera panel is looked for in the eyes' pictures: held, its X is just under the strip.
         let strip_at = (strip_on && !cx.dashboard && !crate::overlay::orbit::panel_spot::reading() && self.input.holding() != Some(watch_hand))
@@ -497,29 +550,40 @@ impl Floating {
         }
 
         // Who points at what.
-        self.reachable = watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || self.input.holding().is_some();
-        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || !cx.menu.is_empty());
+        self.reachable = watch.is_some() || screen_button.is_some() || (self.screen.is_some() && cx.worn) || strip.is_some() || prompt.is_some() || stop.is_some() || self.input.holding().is_some();
+        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || screen_button.is_some() || on_screen.screen.is_some() || on_screen.bar.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || !cx.menu.is_empty());
+        // A hand on the screen has its trigger and grip read through what takes them from VRChat.
+        let (taken_triggers, taken_grips) = cx.actions.desk_block();
+        let mut held = [HandNow::default(); 2];
+        let mut gripped = [HandNow::default(); 2];
         let outcome = match head.filter(|_| pointing) {
             Some(head) => {
                 self.was_pointing = true;
                 let lasers = cx.actions.lasers(cx.steamvr, seconds);
-                let grabs = cx.actions.grabs(cx.steamvr);
-                let triggers = cx.actions.triggers();
+                let grabs = cx.actions.orbit_grips(cx.steamvr, taken_grips);
+                let triggers = cx.actions.orbit_triggers(cx.steamvr, taken_triggers);
                 let hands: [Option<HandIn>; 2] = std::array::from_fn(|i| {
                     grip(i).map(|g| HandIn { grip: g, tip: lasers[i].unwrap_or(g), trigger: triggers[i], grab: grabs[i] })
                 });
+                for i in 0..2 {
+                    held[i].trigger = triggers[i];
+                    gripped[i].trigger = grabs[i];
+                }
                 let mut surfaces = [None; SURFACES];
+                surfaces[PANEL] = on_screen.screen.map(|quad| Surface { quad, carries: PANEL });
                 for (s, p) in (MENU..SURFACES).zip(cx.menu) {
                     surfaces[s] = Some(Surface { quad: p.quad, carries: MENU });
                 }
                 let targets = Targets {
                     surfaces,
-                    bar: None,
-                    handle: None,
+                    bar: on_screen.bar,
+                    handle: on_screen.bar.map(|bar| (screen::bar::Part::Handle.uv(), space::position(&bar.transform))),
                     watch: watch.map(|q| (watch_hand, q)),
                     strip: strip.map(|q| (watch_hand, q)),
                     prompt,
                     stop,
+                    screen_button: screen_button.map(|q| (watch_hand, q)),
+                    bend: 0.0,
                 };
                 let mut outcome = self.input.step(&head, hands, &targets);
                 if folded {
@@ -527,8 +591,9 @@ impl Floating {
                     outcome.strip_press = outcome.strip_press.map(strip::from_handle);
                 }
                 withhold(&mut outcome, Current {
-                    // No bar is offered (it was the floating panel's).
+                    // The screen's buttons are offered only with their current picture ([`screen::bar::Bar::place`]).
                     bar: true,
+                    screen_button: self.screen_button.as_ref().is_none_or(|b| b.current()),
                     watch: self.watch.current(),
                     strip: self.strip.as_ref().is_none_or(|s| s.current()),
                     prompt: self.prompt.as_ref().is_none_or(|p| p.current()),
@@ -548,6 +613,8 @@ impl Floating {
                 Outcome::default()
             }
         };
+        self.use_screen(&cx, &outcome, &mut turn, held, gripped, dt, now);
+        clicked |= std::mem::take(&mut turn.clicked);
         // N4N0's menu hears the lasers as SteamVR's laser mouse.
         self.mouse.update(cx.menu, &outcome, &mut |h, e| cx.overlay.inject_event(h, e));
         turn.menu_moved = outcome.moved[MENU];
@@ -765,6 +832,12 @@ impl Floating {
             }
         }
         self.watch.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.watch_hover, cx.menu_open);
+        if let Some(button) = self.screen_button.as_mut() {
+            button.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.screen_hover, self.screen.as_ref().is_some_and(|s| !s.closing()));
+        }
+        if let Some(screen) = self.screen.as_mut() {
+            screen.paint(cx.overlay, cx.presenter, &mut self.shared);
+        }
         if let Some(s) = self.stop.as_mut() {
             s.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.stop_hover);
         }
@@ -845,6 +918,47 @@ impl Floating {
         turn
     }
 
+    /// The computer's screen this turn: its button opens and closes it, the lasers use it, and the hands on it are taken from VRChat.
+    #[allow(clippy::too_many_arguments)]
+    fn use_screen(&mut self, cx: &Cx<'_, '_>, outcome: &Outcome, turn: &mut Turn, mut triggers: [HandNow; 2], mut grips: [HandNow; 2], dt: f32, now: Instant) {
+        if outcome.screen_press {
+            turn.clicked = true;
+            match self.screen.as_mut() {
+                Some(s) if s.closing() => s.stay(),
+                Some(s) => s.close(),
+                None => match screen::Screen::open(cx.overlay, &self.key, &cx.snap.settings.floating.screen) {
+                    Ok(s) => self.screen = Some(s),
+                    Err(e) => log_warn!("{e}", e = e),
+                },
+            }
+        }
+        let held_by = (0..2).find(|&hand| self.input.held_by(hand) == Some(PANEL));
+        let hands = if self.screen.is_some() { screen::Screen::hands(outcome, held_by) } else { [false; 2] };
+        turn.screen_hands = hands;
+        for i in 0..2 {
+            triggers[i].on_panel = hands[i];
+            grips[i].on_panel = hands[i];
+        }
+        self.screen_triggers.step(triggers, self.screen.is_some());
+        self.screen_grips.step(grips, self.screen.is_some());
+        let Some(screen) = self.screen.as_mut() else { return };
+        // Their sticks, once VRChat no longer gets them (where that can be): a push that began as a walk scrolls nothing.
+        let sticks = if hands == [false; 2] {
+            [[0.0; 2]; 2]
+        } else {
+            let (taken, can) = (cx.actions.sticks_taken(), cx.in_game && cx.actions.takes_sticks());
+            let read = cx.actions.sticks(cx.steamvr);
+            std::array::from_fn(|i| read.as_ref().filter(|_| hands[i] && (taken[i] || !can)).map_or([0.0; 2], |p| [p.sticks[i].x, p.sticks[i].y]))
+        };
+        if let Some(hand) = held_by {
+            let by = screen::pushed(sticks[hand], dt);
+            if by != 0.0 {
+                self.input.push(by, screen::NEAREST_M, screen::FARTHEST_M);
+            }
+        }
+        turn.clicked |= screen.act(cx.backend, outcome, held_by, sticks, dt, now);
+    }
+
     /// Each hand's laser as this turn's outcome says: from its tip to what it is on.
     #[allow(clippy::too_many_arguments)]
     fn lasers_for(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, outcome: &Outcome, hands: &[Option<HandIn>; 2], devices: &[Option<u32>; 2], head: &vr::Matrix34, targets: &Targets) {
@@ -857,6 +971,7 @@ impl Floating {
                     Target::Strip => targets.strip?.1.transform,
                     Target::Prompt => targets.prompt?.transform,
                     Target::Stop => targets.stop?.transform,
+                    Target::Screen => targets.screen_button?.1.transform,
                 };
                 Some(laser::Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(head), end: hit.point, surface, pressed: h.trigger })
             });
@@ -874,6 +989,12 @@ impl Floating {
         self.mouse.let_go_all(&mut |h, e| overlay.inject_event(h, e));
         self.watch.place(overlay, None, None, 0.0, false);
         self.watch.evict(presenter);
+        if let Some(button) = self.screen_button.as_mut() {
+            button.place(overlay, None, None, 0.0, false);
+            button.evict(presenter);
+        }
+        self.screen_triggers.release();
+        self.screen_grips.release();
         if let Some(s) = self.strip.as_mut() {
             s.place(overlay, None, None);
             s.evict(presenter);
@@ -930,6 +1051,7 @@ struct Current {
     strip: bool,
     prompt: bool,
     stop: bool,
+    screen_button: bool,
 }
 
 /// Takes out of a turn's outcome the pointing and pressing on a piece whose picture SteamVR has not taken yet (verify2: its
@@ -956,6 +1078,10 @@ fn withhold(outcome: &mut Outcome, current: Current) {
     if !current.stop {
         outcome.stop_hover = false;
         outcome.stop_press = false;
+    }
+    if !current.screen_button {
+        outcome.screen_hover = false;
+        outcome.screen_press = false;
     }
 }
 
@@ -1010,9 +1136,11 @@ mod tests {
             prompt_release: Some([0.5, 0.5]),
             stop_hover: true,
             stop_press: true,
+            screen_hover: true,
+            screen_press: true,
             ..Default::default()
         };
-        let every = Current { bar: true, watch: true, strip: true, prompt: true, stop: true };
+        let every = Current { bar: true, watch: true, strip: true, prompt: true, stop: true, screen_button: true };
         let mut kept = all;
         withhold(&mut kept, every);
         assert_eq!(kept, all, "all current: nothing withheld");
@@ -1028,6 +1156,9 @@ mod tests {
         let mut o = all;
         withhold(&mut o, Current { prompt: false, ..every });
         assert!(!o.prompt_hover && !o.prompt_press && o.prompt_at.is_none() && o.prompt_release.is_none() && o.strip_press.is_some());
+        let mut o = all;
+        withhold(&mut o, Current { screen_button: false, ..every });
+        assert!(!o.screen_hover && !o.screen_press && o.watch_press, "the screen's button");
         let mut o = all;
         withhold(&mut o, Current { stop: false, ..every });
         assert!(!o.stop_hover && !o.stop_press && o.prompt_press);

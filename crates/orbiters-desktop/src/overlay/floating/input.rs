@@ -54,6 +54,10 @@ pub struct Targets {
     pub prompt: Option<Quad>,
     /// "Stop translating" at the top of the view (either hand presses it, [`super::stop`]).
     pub stop: Option<Quad>,
+    /// The computer screen's button beside the watch, and the hand it is on (the other one presses it, [`super::screen`]).
+    pub screen_button: Option<(usize, Quad)>,
+    /// How far the panel is bent round the viewer ([`Quad::bent_hit`]).
+    pub bend: f32,
 }
 
 impl Targets {
@@ -61,6 +65,11 @@ impl Targets {
     fn carried(&self, carried: usize) -> Option<Quad> {
         let own = if carried == PANEL { PANEL } else { MENU };
         self.surfaces[own].map(|s| s.quad)
+    }
+
+    /// Where the laser from `o` along `d` meets surface `s`, on it or past its edges.
+    fn meet(&self, s: usize, o: V3, d: V3) -> Option<Hit> {
+        self.surfaces[s]?.quad.bent_hit(if s == PANEL { self.bend } else { 0.0 }, o, d)
     }
 }
 
@@ -72,6 +81,8 @@ pub enum Target {
     Strip,
     Prompt,
     Stop,
+    /// The computer screen's button beside the watch.
+    Screen,
 }
 
 /// A hand this near the handle takes it with its grip, as N4N0's screen's handle is taken.
@@ -151,6 +162,9 @@ pub struct Outcome {
     /// A laser on "Stop translating", and a trigger pulled there.
     pub stop_hover: bool,
     pub stop_press: bool,
+    /// A laser or a fingertip on the computer screen's button, and a trigger pulled there.
+    pub screen_hover: bool,
+    pub screen_press: bool,
     /// Where the held panel or menu is now; it was let go this turn (where it last was is to keep).
     pub moved: [Option<Matrix34>; CARRIED],
     pub released: [bool; CARRIED],
@@ -168,6 +182,28 @@ impl Interaction {
     /// The hand holding the panel or the menu.
     pub fn holding(&self) -> Option<usize> {
         self.hold.map(|h| h.hand)
+    }
+
+    /// What `hand` holds.
+    pub fn held_by(&self, hand: usize) -> Option<usize> {
+        self.hold.filter(|h| h.hand == hand).map(|h| h.carried)
+    }
+
+    /// What is held goes `by` metres farther from its hand (nearer: negative), along the line between them and between `least` and `most`.
+    pub fn push(&mut self, by: f32, least: f32, most: f32) {
+        let Some(hold) = self.hold.as_mut() else { return };
+        let hand = space::position(&hold.carry);
+        let away = space::sub(space::position(&hold.taken), hand);
+        let far = space::length(away);
+        if far < 1e-3 {
+            return;
+        }
+        // One taken nearer or farther than that is not pulled to the limit, it only cannot go on.
+        let to = (far + by).clamp(least.min(far), most.max(far));
+        let at = space::add(hand, space::scale(away, to / far));
+        for (row, x) in at.into_iter().enumerate() {
+            hold.taken.m[row][3] = x;
+        }
     }
 
     /// Everything let go (the dashboard took the controllers, nothing to point at). Returns the surface whose button
@@ -207,7 +243,7 @@ impl Interaction {
             }
             let (o, d) = space::ray(&h.tip);
             if let Some(p) = self.press.filter(|p| p.hand == i) {
-                out.lasers[i] = targets.surfaces[p.surface].and_then(|s| s.quad.plane_hit(o, d)).map(|hit| (Target::Surface(p.surface), hit));
+                out.lasers[i] = targets.meet(p.surface, o, d).map(|hit| (Target::Surface(p.surface), hit));
                 continue;
             }
             let mut best: Option<(Target, Hit)> = None;
@@ -218,8 +254,8 @@ impl Interaction {
                     }
                 }
             };
-            for (s, surface) in targets.surfaces.iter().enumerate() {
-                consider(Target::Surface(s), surface.and_then(|q| q.quad.hit(o, d, 0.0)));
+            for s in 0..SURFACES {
+                consider(Target::Surface(s), targets.meet(s, o, d).filter(|hit| hit.uv.iter().all(|x| (0.0..=1.0).contains(x))));
             }
             consider(Target::Bar, targets.bar.and_then(|q| q.hit(o, d, 0.0)));
             consider(Target::Prompt, targets.prompt.and_then(|q| q.hit(o, d, 0.0)));
@@ -230,6 +266,24 @@ impl Interaction {
                     best = Some((Target::Watch, at));
                 } else {
                     consider(Target::Watch, watch.hit(o, d, WATCH_MARGIN_M));
+                }
+            }
+            // The computer screen's button, beside the watch: of the two, the one the finger or the laser is nearer.
+            if let Some((_, button)) = targets.screen_button.filter(|(on, _)| *on != i) {
+                let to_watch = targets.watch.filter(|(on, _)| *on != i).map_or(f32::MAX, |(_, watch)| watch.nearest(o).1);
+                let (at, gap) = button.nearest(o);
+                if gap < WATCH_TOUCH_M && gap < to_watch {
+                    best = Some((Target::Screen, at));
+                } else if let Some(hit) = button.hit(o, d, WATCH_MARGIN_M).filter(|_| to_watch >= WATCH_TOUCH_M) {
+                    let off = |h: &Hit| (h.uv[0] - 0.5).hypot(h.uv[1] - 0.5);
+                    let nearer = match &best {
+                        Some((Target::Watch, watch)) => off(&hit) < off(watch),
+                        Some((_, other)) => hit.distance < other.distance,
+                        None => true,
+                    };
+                    if nearer {
+                        best = Some((Target::Screen, hit));
+                    }
                 }
             }
             out.lasers[i] = best;
@@ -282,6 +336,7 @@ impl Interaction {
                 }
                 Some((Target::Strip, hit)) => out.strip_press = Some(hit.uv),
                 Some((Target::Stop, _)) => out.stop_press = true,
+                Some((Target::Screen, _)) => out.screen_press = true,
                 Some((Target::Bar, hit)) => match (targets.handle, targets.carried(PANEL)) {
                     (Some((r, _)), Some(panel)) if (r[0]..=r[2]).contains(&hit.uv[0]) && (r[1]..=r[3]).contains(&hit.uv[1]) => {
                         let at = out.moved[PANEL].unwrap_or(panel.transform);
@@ -337,6 +392,7 @@ impl Interaction {
         out.prompt_at = hover(Target::Prompt);
         out.prompt_hover = out.prompt_at.is_some();
         out.stop_hover = hover(Target::Stop).is_some();
+        out.screen_hover = hover(Target::Screen).is_some();
         // The band's release: on it still, the trigger let go; gone under the held trigger (or the hand lost), nothing.
         if let Some(h) = self.prompt_down {
             if targets.prompt.is_none() || hands[h].is_none() {
@@ -394,6 +450,8 @@ mod tests {
             strip: None,
             prompt: None,
             stop: None,
+            screen_button: None,
+            bend: 0.0,
         }
     }
 
@@ -602,6 +660,52 @@ mod tests {
         i.step(&head(), [None, Some(miss(false))], &t);
         let out = i.step(&head(), [None, Some(miss(true))], &t);
         assert!(!out.watch_hover && !out.watch_press);
+    }
+
+    /// Batch 1237: the menu's button and the screen's lie side by side: each laser and each fingertip has one of them, the nearer.
+    #[test]
+    fn the_watch_and_the_button_beside_it_are_pressed_apart() {
+        let watch = Quad { transform: facing([-0.2, 1.2, -0.3], [0.0, 1.6, 0.0], [0.0, 1.0, 0.0]).unwrap(), width: 0.045, height: 0.045 };
+        let button = Quad { transform: space::offset(&watch.transform, [-0.052, 0.0, 0.0]), ..watch };
+        let t = Targets { watch: Some((0, watch)), screen_button: Some((0, button)), ..Default::default() };
+        let press = |at: V3, towards: V3| {
+            let mut i = Interaction::default();
+            i.step(&head(), [None, Some(hand(at, towards, false, false))], &t);
+            let out = i.step(&head(), [None, Some(hand(at, towards, true, false))], &t);
+            (out.watch_press, out.screen_press)
+        };
+        let far = [0.15, 1.25, -0.1];
+        let on = |x: f32, z: f32| space::apply(&watch.transform, [x, 0.0, z]);
+        assert_eq!(press(far, on(0.0, 0.0)), (true, false));
+        assert_eq!(press(far, on(-0.052, 0.0)), (false, true));
+        assert_eq!(press(far, on(-0.022, 0.0)), (true, false), "between them, nearer the watch");
+        assert_eq!(press(far, on(-0.030, 0.0)), (false, true), "between them, nearer the button");
+        // Fingertips, a centimetre off.
+        assert_eq!(press(on(0.0, 0.01), [5.0, 0.0, 0.0]), (true, false));
+        assert_eq!(press(on(-0.052, 0.01), [5.0, 0.0, 0.0]), (false, true));
+        // Its own hand presses neither.
+        let mut i = Interaction::default();
+        i.step(&head(), [Some(hand(far, on(-0.052, 0.0), false, false)), None], &t);
+        assert!(!i.step(&head(), [Some(hand(far, on(-0.052, 0.0), true, false)), None], &t).screen_press);
+    }
+
+    #[test]
+    fn what_is_held_is_pushed_and_pulled_along_the_hand_s_line() {
+        let panel = before_eyes(&head(), 1.0, 0.1);
+        let t = targets(panel);
+        let mut i = Interaction::default();
+        let at = [0.2, 1.2, -0.2];
+        let held = |grab| [None, Some(hand(at, position(&panel), false, grab))];
+        i.step(&head(), held(false), &t);
+        let before = i.step(&head(), held(true), &t).moved[PANEL].unwrap();
+        assert_eq!((i.held_by(1), i.held_by(0)), (Some(PANEL), None));
+        i.push(0.3, 0.3, 4.0);
+        let after = i.step(&head(), held(true), &t).moved[PANEL].unwrap();
+        let far = |m: &Matrix34| space::length(space::sub(position(m), at));
+        assert!((far(&after) - far(&before) - 0.3).abs() < 1e-3);
+        i.push(-9.0, 0.3, 4.0);
+        let near = i.step(&head(), held(true), &t).moved[PANEL].unwrap();
+        assert!((far(&near) - 0.3).abs() < 1e-3, "no nearer than that: {}", far(&near));
     }
 
     #[test]

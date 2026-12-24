@@ -924,6 +924,10 @@ impl TranslateHost {
             if let Some(q) = *orbiters_core::locks::Locked::locked(&super::floating::stop::PLACED) {
                 s.shown.push(Shown { pose: self.motion.anchor(&m34(&q.transform)), width: q.width, height: q.height, track: None });
             }
+            // Nor is the computer's screen the world's (batch 1237): what is on it is the person's own, and is not read.
+            if let Some(q) = *orbiters_core::locks::Locked::locked(&super::floating::screen::PLACED) {
+                s.shown.push(Shown { pose: self.motion.anchor(&m34(&q.transform)), width: q.width * 1.04, height: q.height * 1.04, track: None });
+            }
             s.status.shown = shown_now;
             s.world = follow;
         } else {

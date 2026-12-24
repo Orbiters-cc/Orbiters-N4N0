@@ -151,6 +151,34 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     let path = out.join("floating-watch.png");
     save_png(&path, &over_ground(&both, n * 2, n))?;
     println!("{}", path.display());
+    // The computer screen's button beside it (batch 1237): closed, then open under a laser; and the buttons under that screen, in every
+    // language where words are.
+    let mut both = vec![0u8; (n * 2 * n * 4) as usize];
+    for (i, (hover, open)) in [(false, false), (true, true)].into_iter().enumerate() {
+        let mut canvas = Canvas::new(n, n);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| watch::paint_button(p, watch::Button::Screen, hover, open));
+        }
+        blit(&mut both, n * 2, canvas.pixels(), n, n, i as u32 * n, 0);
+    }
+    let path = out.join("floating-watch-screen.png");
+    save_png(&path, &over_ground(&both, n * 2, n))?;
+    println!("{}", path.display());
+    use crate::overlay::floating::screen::bar;
+    let [bw, bh] = bar::PX;
+    let looks = [("rest", None, false, false), ("larger", Some(bar::Part::Larger), false, false), ("held", Some(bar::Part::Handle), true, false)];
+    let failing = orbiters_i18n::Language::ALL.map(|language| (language, "failing", None, false, true));
+    for (language, state, hover, held, failing) in looks.map(|(s, h, held, f)| (orbiters_i18n::Language::En, s, h, held, f)).into_iter().chain(failing) {
+        let mut canvas = Canvas::new(bw, bh);
+        orbiters_i18n::in_language(language, || {
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| bar::paint(p, &bar::Look { hover, held, failing, language }));
+            }
+        });
+        let path = out.join(format!("floating-screen-bar-{state}-{}.png", language.tag()));
+        save_png(&path, &over_ground(canvas.pixels(), bw, bh))?;
+        println!("{}", path.display());
+    }
     // The laser: its beam (shown 64 px wide here, its length as painted) and its dot.
     let mut beam = Canvas::new(8, 256);
     let beam_px = beam.paint(0.0, laser::paint_beam).to_vec();

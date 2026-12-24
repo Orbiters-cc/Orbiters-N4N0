@@ -1,0 +1,5 @@
+{
+  "3D picture timings": "3D snap timings",
+  "To look into how smoothly 3D pictures show in VR: every ten seconds, what each frame of a 3D picture cost the graphics card, step by step, and VRChat's frame times with a picture hidden, shown still and shown while you move. Numbers only: no pictures, names or places, and nothing leaves this computer. Saved in Orbiters' logs (at most 8 MB). The graphics card's part starts with the next 3D picture you open.": "Measures how smoothly 3D snaps run in VR: every ten seconds, logs what each 3D snap frame cost the graphics card step by step, plus VRChat's frame times with a snap hidden, still, and moving. Numbers only: no pictures, names or places, and nothing leaves this computer. Saved in Orbiters' logs (up to 8 MB). The GPU part kicks in with the next 3D snap you open.",
+  "3d picture timings frame time gpu graphics card performance splat diagnostics": "3d picture snap timings frame time gpu graphics card performance splat diagnostics"
+}

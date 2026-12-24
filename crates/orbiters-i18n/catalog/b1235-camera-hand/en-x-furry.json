@@ -1,0 +1,22 @@
+{
+  "Grab to drag": "Grab to drag",
+  "Hold the trigger or the grip on it and move your hand: all these tools come along. Kept for this avatar.": "Hold trigger or grip on it and move your paw: all these tools tag along. Remembered for this avatar.",
+  "Make its 3D now": "Build 3D now",
+  "Your game may lose some FPS": "Your game may dip some FPS",
+  "It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.": "Uses whatever graphics card headroom your game leaves, plus a few GB of VRAM. If your game needs all of it for a minute, it waits until you step out of VR.",
+  "When I leave VR": "After VR",
+  "Costs your game nothing": "Zero FPS cost to your game",
+  "It starts once you leave VR, or once the headset has been off a minute. Until then it costs your game nothing.": "Kicks off once you leave VR, or after your headset naps for a minute. Until then it costs your game nothing.",
+  "Stop making its 3D": "Stop building 3D",
+  "Its 3D is not made. The recording stays: you can start again.": "Its 3D wasn't finished. Your recording stays safe so you can start again anytime.",
+  "Make 3D": "Make 3D",
+  "After VR": "After VR",
+  "Its 3D is being made. The buttons on it change when, or stop it.": "Its 3D is cooking. The buttons on it change when it runs, or stop it.",
+  "It has no 3D yet. The buttons on it make it.": "No 3D view yet. Use its buttons to build one.",
+  "3D at {percent}%, goes on after VR": "3D at {percent}%, finishes after VR",
+  "3D once you leave VR": "3D once you leave VR",
+  "This 3D view is made once you leave VR: it continues from where it was then, or once the headset has been off a minute.": "This 3D view builds once you step out of VR: it picks back up then, or after your headset has been off a minute.",
+  "You chose to make it once you leave VR. It continues then, or once the headset has been off a minute.": "You set it to build after VR. It resumes then, or once your headset has been off a minute.",
+  "continues once you leave VR": "resumes once you leave VR",
+  "Back to the video": "Back to video"
+}

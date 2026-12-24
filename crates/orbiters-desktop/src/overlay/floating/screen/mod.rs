@@ -26,7 +26,6 @@ use bar::{Bar, Part, Under};
 use orbiters_core::settings::{Hand, VrScreenSettings};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::anim::Spring;
-use source::Source;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

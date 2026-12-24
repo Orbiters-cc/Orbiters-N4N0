@@ -488,8 +488,12 @@ mod review {
         p
     }
     fn settled(p: &Pair) -> State {
-        let now = Instant::now();
-        p.until(|j| matches!(j.state, State::Finished | State::Stopped | State::Failed(_) | State::Local(_)) || now.elapsed() > Duration::from_secs(5)).state
+        // No limit of its own: after a restart the honest way is longer than 5 s when one answer does not come (2 s until the next try) or the disk
+        // is slow to confirm. Standing still is what `until` ends, and it says where both computers stood.
+        let began = Instant::now();
+        let state = p.until(|j| matches!(j.state, State::Finished | State::Stopped | State::Failed(_) | State::Local(_))).state;
+        eprintln!("settled after {:?}", began.elapsed());
+        state
     }
     #[test]
     fn a1_stop_on_helper_is_final() {

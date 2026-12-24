@@ -17,9 +17,9 @@
 //! while it is pointed at ([`crate::controller::explorer::Command::OfferPointed`]) and while a share runs.
 
 use crate::controller::explorer::{self as ex, Command, Offer, Step};
-use crate::overlay::orbit::panels::share_sheet::{ASK_PUBLIC, CANCEL, EXPLICIT, SHARE_PUBLICLY, NOW_COST, SHARE_PUBLICLY_WHY, SHARING, YES_PUBLIC};
+use crate::overlay::orbit::panels::share_sheet::{ASK_PUBLIC, CANCEL, EXPLICIT, SHARE_PUBLICLY, NOTHING_LEFT, NOW_COST, SHARE_PUBLICLY_WHY, SHARING, YES_PUBLIC};
 use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Vec2};
-use orbiters_i18n::{mark, tr};
+use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, widgets};
 
@@ -303,7 +303,7 @@ pub fn press(card: &OfferCard, part: Part) -> Option<Press> {
 fn step_words(step: &Step, public: bool) -> Option<(&'static str, String, Color32)> {
     Some(match step {
         Step::Idle => return None,
-        Step::Busy { making: true, .. } => (icons::HOURGLASS_MEDIUM, tr(WHEN_READY).into(), theme::INDIGO),
+        Step::Busy { making: true, .. } => (icons::HOURGLASS_MEDIUM, short(WHEN_READY).into(), theme::INDIGO),
         Step::Busy { sent: Some(k), .. } => (icons::CIRCLE_NOTCH, orbiters_i18n::tr!("Sending {percent}", percent = orbiters_ui::format::percent(*k as f64, 1.0)), theme::INDIGO),
         Step::Busy { .. } => (icons::CIRCLE_NOTCH, tr(SHARING).into(), theme::INDIGO),
         Step::Done(_) if public => (icons::CHECK_CIRCLE, tr(SHARED_PUBLICLY).into(), theme::mix(theme::accent(), theme::fg(), 0.2)),
@@ -323,6 +323,19 @@ fn under(card: &OfferCard) -> &'static str {
         None if card.costs && (pressable(&card.offer.public) || pressable(&card.offer.people)) => NOW_COST,
         None => SHARE_PUBLICLY_WHY,
     }
+}
+
+/// Words of the card's own where the text's usual translation is too long for its place here (the catalogs' context "share card").
+fn short(words: &str) -> &str {
+    tr_ctx("share card", words)
+}
+
+/// What sharing it publicly would earn, for the line on its button.
+fn earns(offer: &Offer) -> Option<String> {
+    if offer.would_earn.is_some_and(|points| points <= 0.0) {
+        return Some(short(NOTHING_LEFT).into());
+    }
+    crate::overlay::orbit::panels::share_sheet::would_earn_words(offer)
 }
 
 /// Words at the largest of `sizes` that fits `room`, else the smallest cut.
@@ -370,11 +383,11 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
     }
     let half = (CARD.x - PAD * 2.0 - GAP) / 2.0;
     let slot_rect = |public: bool| ur(Rect::from_min_size(pos2(PAD + if public { half + GAP } else { 0.0 }, ROW_TOP), vec2(half, ROW_H)));
-    // Both buttons' words at one size: the largest at which every one of them fits.
-    let button_room = (CARD.x - PAD * 2.0 - GAP) / 2.0 * s - 46.0 * s;
-    let words_size = [SHARE_WITH_FRIENDS, SHARE_PUBLICLY, CANCEL, YES_PUBLIC]
+    // Both buttons' words at one size: the largest at which each fits its own button.
+    let shown = if card.confirming { [(CANCEL, rect_of(Part::No)), (YES_PUBLIC, rect_of(Part::Yes))] } else { [(SHARE_WITH_FRIENDS, Some(slot_rect(false))), (SHARE_PUBLICLY, Some(slot_rect(true)))] };
+    let words_size = shown
         .iter()
-        .map(|w| sized(p, tr(w), &[14.0 * s, 13.0 * s, 12.0 * s, 11.0 * s], if *w == YES_PUBLIC { button_room * 1.6 } else { button_room }))
+        .filter_map(|(words, rect)| rect.map(|r| sized(p, short(words), &[14.0 * s, 13.0 * s, 12.0 * s, 11.0 * s], r.width() - 46.0 * s)))
         .fold(14.0 * s, f32::min);
     let button = |rect: Rect, glyph: &str, words: &str, under: Option<&str>, primary: bool, lit: bool| {
         let fill = match (primary, lit) {
@@ -397,21 +410,33 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
         widgets::text_truncated(p, pos2(left + 22.0 * s, y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::SEMIBOLD).color(ink), room + 2.0 * s);
         // What it would earn, under its words.
         if let Some(under) = under {
-            let small = sized(p, under, &[11.0 * s, 10.0 * s], rect.width() - 20.0 * s);
-            widgets::text_truncated(p, pos2(rect.center().x, rect.center().y + 10.0 * s), Align2::CENTER_CENTER, &Txt::new(under, small).weight(weight::SEMIBOLD).color(theme::alpha(ink, 0.8)), rect.width() - 20.0 * s);
+            let room = rect.width() - 10.0 * s;
+            let small = sized(p, under, &[11.0 * s, 10.0 * s, 9.5 * s], room);
+            widgets::text_truncated(p, pos2(rect.center().x, rect.center().y + 10.0 * s), Align2::CENTER_CENTER, &Txt::new(under, small).weight(weight::SEMIBOLD).color(theme::alpha(ink, 0.8)), room);
         }
     };
     let state = |rect: Rect, glyph: &str, words: &str, tint: Color32, cancel: bool, lit: bool| {
         p.rect_filled(rect, rect.height() / 2.0, theme::white(if lit { 0.16 } else { 0.06 }));
         let room = rect.width() - 34.0 * s;
+        // Nothing under them: the words take a second line, a third in the smallest, before any is cut.
+        if !cancel {
+            let laid = |size: f32| {
+                let mut job = Txt::new(words, size * s).weight(weight::SEMIBOLD).color(theme::fg()).line_height(size * 1.2 * s).job(room);
+                job.wrap.max_rows = if size < 10.0 { 3 } else { 2 };
+                job.wrap.break_anywhere = false;
+                p.layout_job(job)
+            };
+            let galley = [12.5, 12.0, 11.0, 10.5, 9.5].into_iter().map(laid).find(|g| !g.elided && g.size().x <= room + 1.0).unwrap_or_else(|| laid(9.5));
+            widgets::icon(p, pos2(rect.left() + 16.0 * s, rect.center().y), glyph, 14.0 * s, tint);
+            p.galley(pos2(rect.left() + 28.0 * s, rect.center().y - galley.size().y / 2.0), galley, theme::fg());
+            return;
+        }
         let size = sized(p, words, &[12.5 * s, 12.0 * s, 11.0 * s, 10.5 * s], room);
-        let y = if cancel { rect.center().y - 7.0 * s } else { rect.center().y };
+        let y = rect.center().y - 7.0 * s;
         widgets::icon(p, pos2(rect.left() + 16.0 * s, y), glyph, 14.0 * s, tint);
         widgets::text_truncated(p, pos2(rect.left() + 28.0 * s, y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::SEMIBOLD).color(theme::fg()), room);
-        if cancel {
-            let ink = if lit { theme::fg() } else { theme::fg_2() };
-            widgets::text_truncated(p, pos2(rect.left() + 28.0 * s, rect.center().y + 9.0 * s), Align2::LEFT_CENTER, &Txt::new(tr(CANCEL), 11.0 * s).weight(weight::SEMIBOLD).color(ink), room);
-        }
+        let ink = if lit { theme::fg() } else { theme::fg_2() };
+        widgets::text_truncated(p, pos2(rect.left() + 28.0 * s, rect.center().y + 9.0 * s), Align2::LEFT_CENTER, &Txt::new(tr(CANCEL), 11.0 * s).weight(weight::SEMIBOLD).color(ink), room);
     };
     // A button's words on two lines at most, as large as they go.
     let two_lines = |rect: Rect, words: &str, primary: bool, lit: bool| {
@@ -451,7 +476,7 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
             button(no, icons::X, tr(CANCEL), None, false, hover == Some(Part::No));
         }
         if let Some(yes) = rect_of(Part::Yes) {
-            button(yes, icons::GLOBE, tr(YES_PUBLIC), None, true, hover == Some(Part::Yes));
+            button(yes, icons::GLOBE, short(YES_PUBLIC), None, true, hover == Some(Part::Yes));
         }
     } else {
         for public in [false, true] {
@@ -459,8 +484,8 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
             let rect = slot_rect(public);
             let lit = hover == Some(if public { Part::Public } else { Part::Friends });
             match step_words(step, public) {
-                None if public => button(rect, icons::GLOBE, tr(SHARE_PUBLICLY), crate::overlay::orbit::panels::share_sheet::would_earn_words(&card.offer).as_deref(), true, lit),
-                None => button(rect, icons::USERS, tr(SHARE_WITH_FRIENDS), None, false, lit),
+                None if public => button(rect, icons::GLOBE, short(SHARE_PUBLICLY), earns(&card.offer).as_deref(), true, lit),
+                None => button(rect, icons::USERS, short(SHARE_WITH_FRIENDS), None, false, lit),
                 Some((glyph, words, tint)) => state(rect, glyph, &words, tint, matches!(step, Step::Busy { making: true, .. }), lit),
             }
         }
@@ -479,9 +504,9 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
     if card.make.is_some() {
         let lit = hover == Some(Part::Shares);
         let ink = if lit { theme::fg() } else { theme::fg_2() };
-        let words = tr(SHARE);
+        let words = short(SHARE);
         let room = (CARD.x - OFF_W - PAD - 40.0) * s;
-        let size = sized(p, words, &[12.0 * s, 11.0 * s, 10.0 * s], room);
+        let size = sized(p, words, &[12.0 * s, 11.0 * s, 10.0 * s, 9.5 * s], room);
         let wide = p.layout_no_wrap(words.to_string(), egui::FontId::proportional(size), ink).size().x.min(room);
         let pill = Rect::from_min_size(u(CARD.x - PAD + 3.0, OFF_TOP + 8.0) - vec2(wide + 40.0 * s, 0.0), vec2(wide + 40.0 * s, 26.0 * s));
         p.rect_filled(pill, pill.height() / 2.0, theme::white(if lit { 0.16 } else { 0.07 }));
@@ -721,6 +746,71 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// The words drawn cut with an ellipsis (or past their lines), as the card paints them in the language of this thread.
+    fn cut(canvas: &mut crate::overlay::Canvas, c: &OfferCard) -> Vec<String> {
+        fn read(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(list) => list.iter().for_each(|s| read(s, out)),
+                egui::Shape::Text(t) if t.galley.elided => out.push(t.galley.job.text.clone()),
+                _ => {}
+            }
+        }
+        // Twice: a language's letters are there from the second time on.
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| paint(p, Pos2::ZERO, VR_S, 0.66, c, None));
+        }
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, CARD * VR_S)), ..Default::default() };
+        let mut full = canvas.ctx.run_ui(raw, |ui| paint(ui.painter(), Pos2::ZERO, VR_S, 0.66, c, None));
+        full.textures_delta.clear();
+        let mut out = Vec::new();
+        full.shapes.iter().for_each(|s| read(&s.shape, &mut out));
+        out
+    }
+
+    /// Every word of the card is whole in every language: its buttons, the question's, and what each slot says once it was pressed.
+    #[test]
+    fn nothing_on_it_is_cut_in_any_language() {
+        let done = |people| Step::Done(ex::Done { people, earned: None, nothing: None, after: None, reached: None });
+        let slots = || {
+            vec![
+                Step::Idle,
+                Step::Busy { making: true, sent: None },
+                Step::Busy { making: false, sent: Some(0.45) },
+                Step::Busy { making: false, sent: None },
+                done(12),
+                Step::Failed(String::new()),
+                Step::Limited,
+                Step::Explicit,
+            ]
+        };
+        let mut cards = vec![asking_where().1, card(Step::Idle, Step::Idle, true, true)];
+        cards.extend(slots().into_iter().zip(slots()).map(|(public, people)| card(public, people, false, false)));
+        for earns in [0.0, 0.25] {
+            let mut c = card(Step::Idle, Step::Idle, true, false);
+            c.offer.would_earn = Some(earns);
+            cards.push(c);
+        }
+        cards.push(OfferCard { costs: true, ..card(Step::Idle, Step::Idle, true, false) });
+        for stage in [OfferStage::Reconstructing(None), OfferStage::Reconstructing(Some(0.45)), OfferStage::Ready] {
+            let mut c = card(Step::Idle, Step::Idle, true, false);
+            c.offer.stage = stage;
+            cards.push(c);
+        }
+        let mut off = card(Step::Idle, Step::Idle, true, false);
+        off.offer.off_until_ms = u64::MAX;
+        cards.push(off);
+        let mut wrong = Vec::new();
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let mut canvas = crate::overlay::Canvas::new(VR_PX[0], VR_PX[1]);
+                for c in &cards {
+                    wrong.extend(cut(&mut canvas, c).into_iter().map(|t| format!("{language:?}: {t}")));
+                }
+            });
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
     }
 
     /// A share makes its files on this computer first: beside a game the card says what that may cost, while a share can still be pressed.

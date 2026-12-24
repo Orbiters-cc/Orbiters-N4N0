@@ -246,12 +246,12 @@ pub struct Report {
 
 impl std::fmt::Display for Report {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?} after {:.1} s, {} and {} readings", self.end, self.seconds, self.hand.len(), self.tracker.len())?;
-        let Some(s) = &self.shook else { return f.write_str(", nothing measured") };
+        write!(f, "{:?} after {:.1} s, {} and {} readings", self.end, self.seconds, self.hand.len(), self.tracker.len())?; // i18n: not shown (the log)
+        let Some(s) = &self.shook else { return f.write_str(", nothing measured") }; // i18n: not shown (the log)
         let mm = |m: f64| m * 1e3;
-        write!(f, "; room {:.0} mm, halves {} mm apart; misses {:.0} mm slow, {:.0} mm fast; delay {:.1} ms, wandered {:.1} ms", mm(s.room), s.halves.map_or("?".into(), |h| format!("{:.0}", mm(h))), mm(s.slow), mm(s.fast), s.late * 1e3, s.wandered * 1e3)?;
+        write!(f, "; room {:.0} mm, halves {} mm apart; misses {:.0} mm slow, {:.0} mm fast; delay {:.1} ms, wandered {:.1} ms", mm(s.room), s.halves.map_or("?".into(), |h| format!("{:.0}", mm(h))), mm(s.slow), mm(s.fast), s.late * 1e3, s.wandered * 1e3)?; // i18n: not shown (the log)
         let Some(n) = s.noise.last() else { return Ok(()) };
-        write!(f, "; noise {:.1} mm, {:.1} degrees, {:.1} ms; slid {:.0} mm, {:.0} degrees", mm(n.place), n.turn.to_degrees(), n.late * 1e3, mm(s.slid.0), s.slid.1.to_degrees())
+        write!(f, "; noise {:.1} mm, {:.1} degrees, {:.1} ms; slid {:.0} mm, {:.0} degrees", mm(n.place), n.turn.to_degrees(), n.late * 1e3, mm(s.slid.0), s.slid.1.to_degrees()) // i18n: not shown (the log)
     }
 }
 

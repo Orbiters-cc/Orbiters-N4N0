@@ -128,6 +128,15 @@ pub(crate) fn offline(e: &anyhow::Error) -> bool {
     })
 }
 
+/// [`offline`] of a request's own error.
+pub(crate) fn offline_ureq(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::HostNotFound => true,
+        ureq::Error::Io(io) => offline_io(io),
+        _ => false,
+    }
+}
+
 fn offline_io(e: &std::io::Error) -> bool {
     use std::io::ErrorKind::*;
     // Windows' sockets: no such host (11001), try again (11002), network down (10050) or unreachable (10051), host
@@ -206,17 +215,17 @@ impl Quiet {
 
     /// [`Self::warns`] of a request's own error.
     pub(crate) fn warns_ureq(&self, e: &ureq::Error) -> bool {
-        let offline = match e {
-            ureq::Error::HostNotFound => true,
-            ureq::Error::Io(io) => offline_io(io),
-            _ => false,
-        };
-        self.warns_at(Instant::now(), offline, passing_ureq(e))
+        self.warns_at(Instant::now(), offline_ureq(e), passing_ureq(e))
     }
 
     /// [`Self::warns`] for a request that says its failure by HTTP status alone (0: no answer, [`passing_status`]).
     pub(crate) fn warns_status(&self, status: u16) -> bool {
-        self.warns_at(Instant::now(), false, passing_status(status))
+        self.warns_answer(status, false)
+    }
+
+    /// [`Self::warns_status`] of a request that knows whether this computer had a network at all.
+    pub(crate) fn warns_answer(&self, status: u16, offline: bool) -> bool {
+        self.warns_at(Instant::now(), offline, passing_status(status))
     }
 
     pub(crate) fn warns_at(&self, now: Instant, offline: bool, passing: bool) -> bool {
@@ -395,6 +404,11 @@ mod tests {
         assert!(!quiet.warns_at(at(2400), false, true));
         // With an HTTP status alone.
         let messages = isolated("messages");
+        // Production 12-23 and 12-24: a computer without a network, for hours, was a warning of the messages.
+        for s in 0..60 {
+            assert!(!messages.warns_at(at(s * 60), true, passing_status(0)));
+        }
+        assert!(offline_ureq(&ureq::Error::Io(std::io::Error::from_raw_os_error(if cfg!(windows) { 11001 } else { 0 }))) == cfg!(windows) && !offline_ureq(&ureq::Error::ConnectionFailed));
         assert!(!messages.warns_status(0) && !messages.warns_status(522));
         assert!(isolated("messages").warns_status(500));
     }

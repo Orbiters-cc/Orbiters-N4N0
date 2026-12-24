@@ -24,6 +24,11 @@ pub const BINS_Y: usize = 54;
 const RIM_BINS: usize = 16;
 /// Nothing this far below the horizon is sky (the sine of 10°).
 const NO_SKY_BELOW: f32 = 0.173_648;
+/// The headings what lies under the horizon is counted in, how many bins there say something of one, and which share of them reading
+/// nothing leaves it without depth: past the edge of a place, one in five and more; elsewhere hardly any.
+const HEADINGS: usize = 24;
+const LEAST_LOW: u32 = 60;
+const EMPTY_SHARE: u32 = 5;
 /// A voxel's surface is one when no more than this many times as many frames looked through it: one frame's stray samples, torn
 /// off an edge, are no wall.
 const TORN_OFF: u16 = 3;
@@ -64,6 +69,8 @@ pub struct DepthFrame {
     /// Bins that read anything, and those of them that read nothing where no sky can be.
     read: u32,
     below: u32,
+    /// By heading: the bins well under the horizon that read anything, and those of them that read nothing.
+    low: [[u32; 2]; HEADINGS],
     /// Bins well over the horizon that read anything, and those of them with nothing but sky.
     high: u32,
     sky: u32,
@@ -108,6 +115,7 @@ impl DepthFrame {
             .collect();
         let mut free = read.clone();
         let (mut below, mut high, mut sky) = (0, 0, 0);
+        let mut low = [[0; 2]; HEADINGS];
         for by in 0..BINS_Y {
             for bx in 0..BINS_X {
                 let bin = by * BINS_X + bx;
@@ -119,11 +127,17 @@ impl DepthFrame {
                 let d: V = std::array::from_fn(|k| right[k] * x + up[k] * y + forward[k]);
                 let over = d[1] > NO_SKY_BELOW * length(d);
                 high += u32::from(over);
+                let under = d[1] < -NO_SKY_BELOW * length(d);
+                if under {
+                    let [looked, empty] = &mut low[heading(d[0], d[2])];
+                    *looked += 1;
+                    *empty += u32::from(read[bin].is_infinite());
+                }
                 if !read[bin].is_infinite() {
                     continue;
                 }
                 sky += u32::from(over);
-                if d[1] < -NO_SKY_BELOW * length(d) {
+                if under {
                     free[bin] = f32::NAN;
                     below += 1;
                     continue;
@@ -143,7 +157,7 @@ impl DepthFrame {
         if points.is_empty() {
             free.fill(f32::NAN);
         }
-        Self { eye, right, up, forward, projection, free, points, read, below, high, sky }
+        Self { eye, right, up, forward, projection, free, points, read, below, low, high, sky }
     }
 
     /// The surfaces its samples lie on.
@@ -174,6 +188,7 @@ pub struct Map {
     pub frames: usize,
     read: u64,
     below: u64,
+    low: [[u32; 2]; HEADINGS],
     high: u64,
     sky: u64,
     /// The voxels marked [`EXPECTED`], and the frames there were then.
@@ -198,6 +213,7 @@ impl Map {
             frames: 0,
             read: 0,
             below: 0,
+            low: [[0; 2]; HEADINGS],
             high: 0,
             sky: 0,
             expected: VecDeque::new(),
@@ -251,10 +267,17 @@ impl Map {
         (0..self.len()).filter(|&i| self.kind(i) == Kind::Solid).map(move |i| self.centre([i / (dy * dz), i % dy, i / dy % dz]))
     }
 
-    /// Whether the world draws what the camera sees without depth: one bin in twenty reads nothing where no sky can be. Its "nothing
-    /// there" is no sky anywhere then, and opens nothing.
+    /// Whether this world writes no depth for what it draws: much of it reads as nothing where no sky can be, whichever way one looks.
+    /// "Nothing there" is no sky anywhere then, and opens nothing. Past the edge of a place, on some sides only, depth says all the rest.
     pub fn blind(&self) -> bool {
-        self.below * 20 >= self.read
+        let looked = self.low.iter().filter(|[looked, _]| *looked >= LEAST_LOW).count();
+        self.below * 20 >= self.read && 2 * (0..HEADINGS).filter(|h| self.empty(*h)).count() >= looked
+    }
+
+    /// Whether depth reads nothing under the horizon this way: the place ends there, or draws without depth. No sky there either.
+    fn empty(&self, heading: usize) -> bool {
+        let [looked, empty] = self.low[heading];
+        looked >= LEAST_LOW && empty * EMPTY_SHARE >= looked
     }
 
     /// How much of what lies over the horizon is open sky, 0 to 1: there is little to look for up there then.
@@ -385,6 +408,9 @@ impl Map {
         self.frames += 1;
         self.read += u64::from(frame.read);
         self.below += u64::from(frame.below);
+        for (all, new) in self.low.iter_mut().zip(frame.low) {
+            *all = [all[0] + new[0], all[1] + new[1]];
+        }
         self.high += u64::from(frame.high);
         self.sky += u64::from(frame.sky);
         // What was expected two frames ago has come, or did not.
@@ -392,7 +418,8 @@ impl Map {
             self.marks[i as usize] &= !EXPECTED;
             self.expected.pop_front();
         }
-        let no_sky = self.blind();
+        let blind = self.blind();
+        let no_sky: [bool; HEADINGS] = std::array::from_fn(|h| blind || self.empty(h));
         for p in &frame.points {
             if self.bodies.iter().any(|(b, half, up)| (p[0] - b[0]).powi(2) + (p[2] - b[2]).powi(2) < half * half && p[1] > up[0] && p[1] < up[1]) {
                 continue;
@@ -426,6 +453,7 @@ impl Map {
                 }
                 let (mut z, mut un, mut vn) = (dot(rel, frame.forward), 0.5 * p00 * dot(rel, frame.right), -0.5 * p11 * dot(rel, frame.up));
                 let column = self.index([x, 0, zi]);
+                let no_sky = no_sky[heading(rel[0], rel[2])];
                 for y in from[1]..to[1] {
                     if z > 0.1 && z < CARVE_M {
                         let (u, v) = (un / z + cu, vn / z + cv);
@@ -527,4 +555,9 @@ impl Map {
 pub(crate) fn sector(p: V, from: V) -> usize {
     let a = (from[0] - p[0]).atan2(from[2] - p[2]) / std::f32::consts::TAU;
     ((a.rem_euclid(1.0) * SECTORS as f32) as usize).min(SECTORS - 1)
+}
+
+/// Which of the [`HEADINGS`] a direction lies in.
+fn heading(x: f32, z: f32) -> usize {
+    ((x.atan2(z) / std::f32::consts::TAU).rem_euclid(1.0) * HEADINGS as f32) as usize % HEADINGS
 }

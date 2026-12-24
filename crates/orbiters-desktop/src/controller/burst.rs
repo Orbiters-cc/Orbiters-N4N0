@@ -545,11 +545,17 @@ impl super::Controller {
                     let people = look(&mut crowd, &seen);
                     let choice = around::choose(mode, seen.frames.len(), people.len());
                     told.push(format!("{mode:?} {length:?}: {looks} opening turns, {} depth frames, {} people after them ({} faces in the first frame), {choice:?}", seen.frames.len(), people.len(), boxes.len())); // i18n: not shown
-                    if mode == PictureMode::World && world_map::BY_THE_MAP {
-                        around = true;
+                    let by_the_map = (mode == PictureMode::World && world_map::BY_THE_MAP).then(|| {
                         let seconds = around::seconds_after_looks(length, looks);
                         // The wearer is the one place sure to be inside, seen or hidden.
-                        let mut explorer = world_map::explorer(pose, hips, eye_height, Limits::picture(seconds), RATE_HZ, &depth);
+                        world_map::explorer(pose, hips, eye_height, Limits::picture(seconds), RATE_HZ, &depth)
+                    });
+                    // A world without depth has no map: it is flown as before there was one.
+                    if by_the_map.as_ref().is_some_and(|explorer| explorer.without_depth()) {
+                        told.push("no depth in this world, whichever way: not by the map".into()); // i18n: not shown
+                    }
+                    if let Some(mut explorer) = by_the_map.filter(|explorer| !explorer.without_depth()) {
+                        around = true;
                         let rigged = room_rig && ctl.for_recording(owner, || {
                             ctl.place_rig(None, &pose);
                             ctl.hold_rig(true);

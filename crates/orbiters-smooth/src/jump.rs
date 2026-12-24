@@ -5,6 +5,9 @@
 //! Both systems know which way is down, so a jump is a turn about the vertical and a step. Where nothing was seen while it
 //! happened (a headset taken off and put on again), how far it went cannot be known from the devices themselves; that it did is
 //! told from trackers that were on the body and are suddenly nowhere near the head.
+//!
+//! A streamed headset's devices are not told of it together: each one's readings take their own time. The headset's leap is kept
+//! for a moment, until each hand has made the same one, or has not.
 
 use crate::calibrate::{angle, exp, length, quat_mul, rotate, sub, turn, Rigid, Seen};
 use crate::lineup::{Device, Kind};
@@ -39,25 +42,92 @@ const TOGETHER_TURN: f64 = 0.09;
 /// Devices of one piece part by no more than this.
 const ONE_PIECE: f64 = 0.06;
 const ONE_PIECE_TURN: f64 = 0.10;
-/// A longer gap says nothing of a leap.
+/// An older reading is no longer where the device is.
 const GAP: f64 = 0.12;
+/// Across a longer gap nobody knows where it was going.
+const LOST: f64 = 0.2;
+/// How quickly a head or a hand gets faster or slower, in metres and radians a second, each second.
+const QUICKENS: (f64, f64) = (12.0, 50.0);
 /// It must last this long: a tracker that loses itself for a moment comes back.
 const LASTS: f64 = 0.25;
+/// A hand's readings come this much after the headset's or before them, at the most.
+const APART: f64 = 0.2;
+/// A device's speed is that of this long: one step says little, where its readings shake.
+const SPEED: f64 = 0.05;
+/// The headset stays where it leapt to for this long before that is measured: a pose foretold from the last step goes too far first.
+const SETTLED: f64 = 0.045;
+/// Between two readings of a streamed headset, in seconds, and how unevenly they come.
+const STEP: f64 = 1.0 / 90.0;
+const UNEVEN: f64 = 0.02;
+/// Everything that goes at the same moment, the other system too: that is the computer.
+const MOMENT: f64 = 0.03;
 /// The headset not seen for this long may be somewhere else after.
 const AWAY: f64 = 1.0;
 /// Trackers on a body are this close to under the head, and no longer so once it jumped.
 const ON_BODY: f64 = 0.75;
 const OFF_BODY: f64 = 1.1;
 
+/// A device that is not where it was going.
 #[derive(Clone, Copy)]
+struct Leap {
+    at: f64,
+    going: Rigid,
+    is: Rigid,
+    /// As much of it, in metres and radians, may be how it was moving: its readings do not come as evenly as they were taken, and
+    /// after a moment without any a quick turn has gone on.
+    may: (f64, f64),
+}
+
+impl Leap {
+    fn size(&self) -> (f64, f64) {
+        (length(sub(self.is.t, self.going.t)), angle(self.going.q, self.is.q))
+    }
+
+    /// More than a body does, whatever it was doing.
+    fn beyond(&self, metres: f64, turn: f64) -> bool {
+        let (m, t) = self.size();
+        m - self.may.0 > metres || t - self.may.1 > turn
+    }
+}
+
+#[derive(Default)]
 struct Track {
-    seen: [Option<Seen>; 2],
-    /// Where it was going, and where it is instead.
-    leap: Option<(f64, Rigid, Rigid)>,
+    /// Its readings of the last moment, oldest first.
+    seen: Vec<Seen>,
+    /// Of its last reading, however small.
+    leap: Option<Leap>,
+    /// Its last ones that are too large for a body, oldest first; none once they are part of a jump.
+    leaps: Vec<Leap>,
+    /// Seen without a gap since then, and where it was before that.
+    since: f64,
+    before: Option<Rigid>,
+}
+
+impl Track {
+    /// Forgets its leaps once the last is `old`: until then a later one may undo them.
+    fn forget(&mut self, now: f64, old: f64) {
+        if self.leaps.last().is_some_and(|l| now - l.at > old) || self.leaps.len() > 12 {
+            self.leaps.clear();
+        }
+    }
+}
+
+/// Leaps one after the other as one: from where the first began, by all of them.
+fn together(leaps: &[Leap]) -> Option<Leap> {
+    let (first, rest) = leaps.split_first()?;
+    Some(rest.iter().fold(*first, |all, l| Leap { at: l.at, is: l.is.then(&l.going.inverse()).then(&all.is), may: (all.may.0 + l.may.0, all.may.1 + l.may.1), ..all }))
+}
+
+/// Where a device is going that went from `p` to `l`, `part` of that step later.
+fn on(p: &Rigid, l: &Rigid, part: f64) -> Rigid {
+    let spun = turn(p.q, l.q).map(|x| x * part);
+    Rigid { q: quat_mul(exp(spun), l.q), t: std::array::from_fn(|k| l.t[k] + (l.t[k] - p.t[k]) * part) }
 }
 
 struct Waiting {
     at: f64,
+    /// The first of it was seen then.
+    began: f64,
     jump: Jump,
     /// Where each device of it was going to be, and where it went.
     parts: Vec<(u32, Rigid, Rigid)>,
@@ -100,83 +170,190 @@ fn piece(parts: &[(u32, Rigid, Rigid)]) -> (Rigid, f64, f64) {
     (by, off, off_turn)
 }
 
+/// The jump of `parts`, where they went as one piece.
+fn whole(now: f64, parts: Vec<(u32, Rigid, Rigid)>, home: bool) -> Option<Waiting> {
+    let (by, off, off_turn) = piece(&parts);
+    let metres = parts.iter().map(|(_, a, b)| length(sub(b.t, a.t))).fold(0.0, f64::max);
+    // The headset and its hands that agree to centimetres on where they went half a metre: a hand's turn is told less well.
+    let turned = ONE_PIECE_TURN + if home && parts.len() > 1 { (0.3 * (metres - LEAP)).clamp(0.0, 0.12) } else { 0.0 };
+    (off < ONE_PIECE && off_turn < turned && by.finite()).then_some(Waiting { at: now, began: now, jump: Jump { home, by, metres }, parts })
+}
+
 impl Watch {
     /// One turn: each device's last reading, and the line-up in use (it says whether trackers are on the body).
     pub fn turn(&mut self, now: f64, devices: &[Device], seen: impl Fn(u32) -> Option<Seen>, space: Option<&Rigid>) -> Option<Noticed> {
         let head = devices.iter().find(|d| d.kind == Kind::Head)?;
         self.tracks.retain(|i, _| devices.iter().any(|d| d.index == *i));
         for d in devices.iter().filter(|d| d.kind != Kind::Fixed) {
-            let track = self.tracks.entry(d.index).or_insert(Track { seen: [None; 2], leap: None });
+            let track = self.tracks.entry(d.index).or_default();
             let Some(is) = seen(d.index).filter(|s| now - s.at < GAP) else { continue };
-            let [before, last] = track.seen;
+            let last = track.seen.last().copied();
             if last.is_some_and(|l| is.at <= l.at) {
                 continue;
             }
+            if last.is_none_or(|l| is.at - l.at >= LOST) {
+                (track.since, track.before) = (is.at, last.map(|l| l.pose));
+                track.seen.clear();
+            }
             track.leap = None;
-            if let (Some(p), Some(l)) = (before, last) {
+            if let [p, .., l] = track.seen[..] {
                 let (gone, gap) = (l.at - p.at, is.at - l.at);
-                if gone > 1e-4 && gone < GAP && gap < GAP {
-                    // Where it was going: on as it went, no further than the last step again.
-                    let part = (gap / gone).min(2.0);
-                    let spun = turn(p.pose.q, l.pose.q).map(|x| x * part);
-                    let going = Rigid { q: quat_mul(exp(spun), l.pose.q), t: std::array::from_fn(|k| l.pose.t[k] + (l.pose.t[k] - p.pose.t[k]) * part) };
-                    track.leap = Some((is.at, going, is.pose));
+                if gone > 1e-4 {
+                    // Where it was going: on as it went, no further than all that was seen of it again.
+                    let going = on(&p.pose, &l.pose, (gap / gone).min(2.0));
+                    let mut leap = Leap { at: is.at, going, is: is.pose, may: (0.0, 0.0) };
+                    let size = leap.size();
+                    if size.0 > TOGETHER || size.1 > TOGETHER_TURN {
+                        // On as it went for no time at all, or for as long as nothing came and a little more.
+                        let most = (gap + UNEVEN + STEP) / gone.max(STEP);
+                        let near = (0..=30).map(|k| Leap { going: on(&p.pose, &l.pose, most * f64::from(k) / 30.0), ..leap }.size()).fold(size, |a, b| (a.0.min(b.0), a.1.min(b.1)));
+                        let faster = 0.5 * gap * gap;
+                        leap.may = (size.0 - near.0 + QUICKENS.0 * faster, size.1 - near.1 + QUICKENS.1 * faster);
+                    }
+                    track.leap = Some(leap);
                 }
             }
-            // Across a leap there is no speed.
-            let leapt = track.leap.is_some_and(|(_, a, b)| length(sub(a.t, b.t)) > TOGETHER || angle(a.q, b.q) > TOGETHER_TURN);
-            track.seen = [last.filter(|l| is.at - l.at < GAP && !leapt), Some(is)];
+            let leapt = track.leap.filter(|l| l.size().0 > TOGETHER || l.size().1 > TOGETHER_TURN);
+            track.leaps.extend(leapt);
+            if let Some(leap) = leapt {
+                // It goes on as fast as it was going: the next reading may be back already.
+                let by = leap.is.then(&leap.going.inverse());
+                track.seen.iter_mut().for_each(|s| s.pose = by.then(&s.pose));
+            }
+            track.seen.push(is);
+            while track.seen.len() > 2 && is.at - track.seen[0].at > SPEED {
+                track.seen.remove(0);
+            }
+        }
+        for (i, track) in &mut self.tracks {
+            // A hand's may have come before the headset's.
+            track.forget(now, if *i == head.index { APART } else { 2.0 * APART });
         }
         if let Some(noticed) = self.away(now, devices, head, space) {
             return Some(noticed);
         }
-        if let Some(w) = &self.waiting {
+        if self.waiting.as_ref().is_some_and(|w| w.jump.home && self.went_back(head, w)) {
+            self.waiting = None;
+            self.tracks.values_mut().for_each(|t| t.leaps.clear());
+            return None;
+        }
+        if let Some(home) = self.waiting.as_ref().map(|w| w.jump.home) {
             // It comes back, or everything goes on to somewhere else: that was no jump, or not the whole of it.
-            if let Some(again) = self.leapt(now, devices, head).filter(|x| x.jump.home == w.jump.home) {
+            let again = self.leapt(now, devices, head).filter(|x| x.jump.home == home);
+            let w = self.waiting.as_ref()?;
+            if let Some(again) = again {
                 let both = again.jump.by.then(&w.jump.by);
                 let at = w.parts[0].1;
                 let left = length(sub(both.apply(at.t), at.t)) + 0.5 * angle(both.q, Rigid::IDENTITY.q);
-                self.waiting = (left > 0.5 * w.jump.metres.max(TOGETHER)).then(|| Waiting { jump: Jump { by: both, metres: left, ..w.jump }, parts: w.parts.clone(), at: now });
+                self.waiting = (left > 0.5 * w.jump.metres.max(TOGETHER)).then(|| Waiting { jump: Jump { by: both, metres: left, ..w.jump }, parts: w.parts.clone(), at: now, began: w.began });
                 return None;
             }
-            if now - w.at < LASTS {
+            if now - w.at < LASTS || home && self.head_leapt(head).is_some() && now - w.at < 2.0 * LASTS {
                 return None;
             }
             let w = self.waiting.take()?;
-            let here = w.parts.iter().any(|(i, ..)| self.tracks.get(i).is_some_and(|t| t.seen[1].is_some_and(|s| now - s.at < GAP)));
+            if home && self.came_back(head, &w) {
+                return None;
+            }
+            let here = w.parts.iter().any(|(i, ..)| self.tracks.get(i).is_some_and(|t| t.seen.last().is_some_and(|s| now - s.at < GAP)));
             return here.then_some(Noticed::Jump(w.jump));
         }
         self.waiting = self.leapt(now, devices, head);
         None
     }
 
-    fn leapt(&self, now: f64, devices: &[Device], head: &Device) -> Option<Waiting> {
+    /// It was not seen for a moment since it jumped, and went on from where it had been before.
+    fn came_back(&self, head: &Device, w: &Waiting) -> bool {
+        let Some(track) = self.tracks.get(&head.index).filter(|t| t.since > w.began) else { return false };
+        let (Some(before), Some(is)) = (track.before, track.seen.last()) else { return false };
+        let far = |from: Rigid| length(sub(from.t, is.pose.t)) + 0.5 * angle(from.q, is.pose.q);
+        far(w.jump.by.inverse().then(&before)) < far(before)
+    }
+
+    /// What the headset did since undoes the jump, however little that says by itself: nothing is to be put right.
+    fn went_back(&self, head: &Device, w: &Waiting) -> bool {
+        let Some(l) = self.tracks.get(&head.index).and_then(|t| together(&t.leaps)) else { return false };
+        let was = w.jump.by.inverse().then(&l.going);
+        let far = |from: &Rigid| length(sub(from.t, l.is.t)) + 0.5 * angle(from.q, l.is.q);
+        far(&was) < 0.5 * far(&l.going)
+    }
+
+    /// The headset's leaps of the last moment as one, where they are more than a head does.
+    fn head_leapt(&self, head: &Device) -> Option<Leap> {
+        together(&self.tracks.get(&head.index)?.leaps).filter(|l| l.beyond(LEAP, LEAP_TURN))
+    }
+
+    /// The headset's space jumped: the headset did, and each hand seen did the same, a little before or after it.
+    fn home_leapt(&mut self, now: f64, devices: &[Device], head: &Device) -> Option<Waiting> {
+        let first = self.tracks.get(&head.index)?.leaps.first()?.at;
+        let leapt = self.head_leapt(head)?;
+        let (by, ..) = piece(&[(head.index, leapt.going, leapt.is)]);
+        if self.tracks[&head.index].seen.last().is_none_or(|s| s.at - leapt.at < SETTLED) {
+            return None;
+        }
+        let still_time = now - leapt.at < APART;
+        let mut parts = vec![(head.index, leapt.going, leapt.is)];
+        // How many of its leaps each device spent on it.
+        let mut spent = vec![(head.index, usize::MAX)];
+        for d in devices.iter().filter(|d| d.kind != Kind::Fixed && d.index != head.index) {
+            let Some(track) = self.tracks.get(&d.index) else { continue };
+            if d.system != head.system {
+                // The other system went too, at that very moment.
+                if track.leaps.iter().any(|l| (l.at - leapt.at).abs() < MOMENT && (l.size().0 >= LEAP * 0.6 || l.size().1 >= LEAP_TURN * 0.8)) {
+                    return None;
+                }
+                continue;
+            }
+            // Not seen when it happened.
+            let Some(last) = track.seen.last().filter(|s| s.at > first - GAP) else { continue };
+            // Of what it did, whatever is most like the headset's: a quick hand leaps a little by itself.
+            let n = track.leaps.len();
+            let runs = (0..n).flat_map(|a| (a + 1..=n).map(move |b| (a, b))).filter_map(|(a, b)| Some((b, together(&track.leaps[a..b])?)));
+            let off = |l: &Leap| length(sub(by.apply(l.going.t), l.is.t)) + 0.5 * angle(quat_mul(by.q, l.going.q), l.is.q);
+            match runs.min_by(|x, y| off(&x.1).total_cmp(&off(&y.1))).filter(|(_, l)| off(l) < 3.0 * ONE_PIECE) {
+                Some((n, l)) => {
+                    parts.push((d.index, l.going, l.is));
+                    spent.push((d.index, n));
+                }
+                None if still_time => return None,
+                // Lost meanwhile: it says nothing.
+                None if now - last.at >= GAP || track.since > first => {}
+                None => return None,
+            }
+        }
+        let (most, most_turn) = if parts.len() > 1 { (LEAP, LEAP_TURN) } else { (ALONE, ALONE_TURN) };
+        if !leapt.beyond(most, most_turn) {
+            return None;
+        }
+        let whole = Waiting { began: first, ..whole(now, parts, true)? };
+        for (i, n) in spent {
+            if let Some(track) = self.tracks.get_mut(&i) {
+                // What came after may be its way back.
+                track.leaps.drain(..n.min(track.leaps.len()));
+            }
+        }
+        Some(whole)
+    }
+
+    fn leapt(&mut self, now: f64, devices: &[Device], head: &Device) -> Option<Waiting> {
+        if let Some(home) = self.home_leapt(now, devices, head) {
+            return Some(home);
+        }
         let of = |home: bool| -> Vec<(u32, Rigid, Rigid)> {
             devices
                 .iter()
                 .filter(|d| (d.system == head.system) == home && d.kind != Kind::Fixed)
-                .filter_map(|d| self.tracks.get(&d.index)?.leap.filter(|(at, ..)| now - at < 0.03).map(|(_, a, b)| (d.index, a, b)))
+                .filter_map(|d| self.tracks.get(&d.index)?.leap.filter(|l| now - l.at < MOMENT && (home || l.beyond(TOGETHER, TOGETHER_TURN))).map(|l| (d.index, l.going, l.is)))
                 .collect()
         };
         let size = |p: &(u32, Rigid, Rigid)| (length(sub(p.2.t, p.1.t)), angle(p.1.q, p.2.q));
         let (home, other) = (of(true), of(false));
         let calm = |parts: &[(u32, Rigid, Rigid)]| parts.iter().all(|p| size(p).0 < LEAP * 0.6 && size(p).1 < LEAP_TURN * 0.8);
-        let whole = |parts: Vec<(u32, Rigid, Rigid)>, home: bool| -> Option<Waiting> {
-            let (by, off, off_turn) = piece(&parts);
-            let metres = parts.iter().map(|p| size(p).0).fold(0.0, f64::max);
-            (off < ONE_PIECE && off_turn < ONE_PIECE_TURN && by.finite()).then_some(Waiting { at: now, jump: Jump { home, by, metres }, parts })
-        };
-        if let Some(at_head) = home.iter().find(|p| p.0 == head.index).map(size) {
-            let (most, most_turn) = if home.len() > 1 { (LEAP, LEAP_TURN) } else { (ALONE, ALONE_TURN) };
-            if (at_head.0 > most || at_head.1 > most_turn) && calm(&other) {
-                return whole(home, true);
-            }
-        }
         // Two of them or more, all of them, and the headset looking on.
-        let there = devices.iter().filter(|d| d.system != head.system && d.kind != Kind::Fixed && self.tracks.get(&d.index).is_some_and(|t| t.seen[1].is_some_and(|s| now - s.at < GAP))).count();
+        let there = devices.iter().filter(|d| d.system != head.system && d.kind != Kind::Fixed && self.tracks.get(&d.index).is_some_and(|t| t.seen.last().is_some_and(|s| now - s.at < GAP))).count();
         let leap = |p: &(u32, Rigid, Rigid)| size(p).0 > TOGETHER || size(p).1 > TOGETHER_TURN;
         if other.len() >= 2 && other.len() == there && other.iter().all(leap) && calm(&home) && !home.is_empty() {
-            return whole(other, false).filter(|w| {
+            return whole(now, other, false).filter(|w| {
                 // Feet and hips do not go the same way to a few centimetres, unless it is the room that does.
                 let (_, off, off_turn) = piece(&w.parts);
                 off < 0.4 * w.jump.metres.max(TOGETHER) && off_turn < ONE_PIECE_TURN
@@ -187,7 +364,7 @@ impl Watch {
 
     /// The headset seen again after a while, and the trackers of the body nowhere near it.
     fn away(&mut self, now: f64, devices: &[Device], head: &Device, space: Option<&Rigid>) -> Option<Noticed> {
-        let last = |i: u32| self.tracks.get(&i).and_then(|t| t.seen[1]).filter(|s| now - s.at < GAP).map(|s| s.pose);
+        let last = |i: u32| self.tracks.get(&i).and_then(|t| t.seen.last()).filter(|s| now - s.at < GAP).map(|s| s.pose);
         let Some(at) = last(head.index) else { return None };
         if self.head.is_some_and(|t| now - t > AWAY) {
             self.back = self.on_body.then_some(now);

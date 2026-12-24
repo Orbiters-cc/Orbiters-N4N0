@@ -218,3 +218,4 @@ crates/orbiters-desktop/src/closing_look/preview.rs
 crates/orbiters-desktop/src/closing_look/render.rs
 # The setup's start trace (batch 1236): stages written to a file for whoever measures it.
 crates/orbiters-setup/src/trace.rs
+crates/orbiters-smooth/src/jump_tests.rs

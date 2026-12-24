@@ -405,9 +405,12 @@ fn ensure_no_eye_patch_writer(bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuses a program that was not built for `version`, from its bytes.
+/// Refuses a program that was not built for `version`, from its bytes. A literal that starts with a digit may be packed right
+/// after the version (the driver's `0.3.17` `2%`, 2026-12-24) and reads as a longer one: the program's version resource then
+/// decides, which stands alone and has to be this very version.
 pub(crate) fn ensure_says_version(path: &Path, bytes: &[u8], version: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(says_version(bytes, version), "{} does not say version {version}: it was not rebuilt (is a program from there running?)", path.display());
+    let packed = || bytes.windows(version.len().max(1)).any(|w| w == version.as_bytes()) && product_version(bytes).as_deref() == Some(version);
+    anyhow::ensure!(says_version(bytes, version) || packed(), "{} does not say version {version}: it was not rebuilt (is a program from there running?)", path.display());
     Ok(())
 }
 
@@ -533,6 +536,25 @@ mod tests {
         assert_eq!(problems.len(), 3, "{problems:?}");
         // A worker that carried none.
         assert_eq!(resource_problems(b"no resource", "orbiters-call.exe", version).len(), 7);
+    }
+
+    /// The driver of 0.3.17: `2%` is packed after its version. Its version resource says which it is; an older or longer one is refused.
+    #[test]
+    fn a_digit_packed_after_the_version_is_settled_by_the_version_resource() {
+        let program = |text: &[u8], resource: &str| -> Vec<u8> {
+            let mut bytes = text.to_vec();
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            bytes.extend("ProductVersion\0".encode_utf16().flat_map(u16::to_le_bytes));
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            bytes.extend(format!("{resource}\0").encode_utf16().flat_map(u16::to_le_bytes));
+            bytes
+        };
+        let says = |text: &[u8], resource: &str| ensure_says_version(Path::new("driver.dll"), &program(text, resource), "0.3.17").is_ok();
+        assert!(says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.17"));
+        assert!(!says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.172"), "a longer version");
+        assert!(!says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.17-nightly.63"), "the nightly it was made from");
+        assert!(!says(b"IVRDriverLog_001\x000.3.162%\x02", "0.3.17"), "code of an older version beside a new resource");
+        assert!(ensure_says_version(Path::new("driver.dll"), b"\x000.3.172%\x02", "0.3.17").is_err(), "no resource to settle it");
     }
 
     /// The reader on a real program's resource: Windows' own Notepad says who made it.

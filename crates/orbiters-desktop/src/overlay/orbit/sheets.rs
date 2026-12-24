@@ -939,7 +939,7 @@ impl Panels {
             demo,
             qr,
             links,
-            qr_by_pictures: crate::controller::camera_tools::by_pictures(snap),
+            qr_by_pictures: if matches!(tools.qr, Qr::Off | Qr::Found { .. }) { crate::controller::camera_tools::by_pictures(snap) } else { tools.qr_pictures },
             picture: tools.picture,
             web,
             on_the_right: self.camera_right,

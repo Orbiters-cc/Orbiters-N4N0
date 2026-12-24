@@ -1133,7 +1133,7 @@ pub struct CameraNow {
     pub qr: CameraQr,
     /// Its Links button's read (batch 1215).
     pub links: CameraLinks,
-    /// The QR code button reads the person's pictures, not the camera's stream (batch 1237); the picture the links shown come from.
+    /// The QR code button reads the pictures taken too, beside the camera's stream (batch 1237); the picture the links shown come from.
     pub qr_by_pictures: bool,
     pub picture: Option<crate::controller::camera_tools::ScannedPicture>,
     /// The page a code opened, over the camera.
@@ -1212,6 +1212,11 @@ pub enum LineUp {
 }
 
 impl CameraNow {
+    /// The QR code button's scan reads the pictures taken too: a press of it takes one.
+    pub fn qr_takes_a_picture(&self) -> bool {
+        self.qr_by_pictures && self.qr != CameraQr::Off
+    }
+
     /// The state of the 1st person video, or of VRChat's camera's: one records at a time.
     pub fn video_of(&self, first_person: bool) -> crate::state::VideoRecState {
         if self.video_first_person == first_person { self.video_state } else { crate::state::VideoRecState::Idle }

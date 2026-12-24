@@ -1,5 +1,5 @@
-//! QR codes read from the pictures the person takes (batch 1237), for an avatar without N4N0: the QR code button beside VRChat's camera takes a
-//! picture, and for two minutes at most every new picture VRChat takes is read, until one has a code. Its link is offered beside the camera
+//! QR codes read from the pictures the person takes (batch 1237), for an avatar without N4N0: beside the live reading of
+//! VRChat's camera, for two minutes at most, every new picture VRChat takes is read, until either way finds a code. A picture's link is offered beside the camera
 //! ([`super::camera_tools::Links::Found`]); that picture then goes to the Recycle Bin, unless "Keep the picture" is pressed while the note says so.
 //!
 //! **What may go.** A picture is the person's: one goes only when every line of [`Taken::may_go`] holds, checked again on the disk at the moment
@@ -13,6 +13,12 @@ use std::time::{Duration, SystemTime};
 
 /// How long pictures are read for after a press, when none has a code.
 pub const SCAN_FOR: Duration = Duration::from_secs(120);
+/// How long the live reading is left to try before a picture is asked for: about two seconds, once VRChat's stream has started.
+pub const LIVE_FIRST: Duration = Duration::from_millis(2500);
+/// VRChat changes its camera's mode in this time, as the stream's own start allows it.
+pub const MODE_TAKES: Duration = Duration::from_millis(400);
+/// The live reading gets the camera back after this long when the picture asked for did not come.
+pub const LENT_FOR: Duration = Duration::from_secs(5);
 /// How long the note offers to keep the picture before it goes.
 pub const KEEP_FOR: Duration = Duration::from_secs(12);
 /// How often VRChat's log is looked at meanwhile, and how long a picture it names is waited for.

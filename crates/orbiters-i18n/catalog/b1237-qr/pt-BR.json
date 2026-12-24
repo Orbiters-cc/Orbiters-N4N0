@@ -1,12 +1,12 @@
 {
   "Take a picture of the code": "Tire uma foto do código",
-  "With VRChat's camera, as any picture. One with a web code goes to the Recycle Bin after.": "Com a câmera do VRChat, como qualquer foto. A que tiver um código da web vai depois para a Lixeira.",
+  "Press the QR code button for one. A picture with a web code goes to the Recycle Bin after.": "Aperte o botão QR code para tirar uma. Uma foto com um código da web vai depois para a Lixeira.",
   "Reading your picture…": "Lendo sua foto…",
   "Its code is offered here before anything opens.": "O código é oferecido aqui antes de abrir qualquer coisa.",
   "No QR code in that picture": "Nenhum código QR nessa foto",
   "It stays in your folder. Take another, closer to the code.": "Ela fica na sua pasta. Tire outra, mais perto do código.",
   "That picture stays in your folder. The next one is read too.": "Essa foto fica na sua pasta. A próxima também é lida.",
-  "Takes a picture with VRChat's camera and reads the code in it. A picture with a web code goes to the Recycle Bin, unless you keep it.": "Tira uma foto com a câmera do VRChat e lê o código nela. Uma foto com um código da web vai para a Lixeira, a menos que você a mantenha.",
+  "Point VRChat's camera at a code, or take a picture of it. A picture with a web code goes to the Recycle Bin, unless you keep it.": "Aponte a câmera do VRChat para um código ou tire uma foto dele. Uma foto com um código da web vai para a Lixeira, a menos que você a mantenha.",
   "QR code in your picture": "Código QR na sua foto",
   "Keep the picture": "Manter a foto",
   "It stays where VRChat saved it.": "Ela fica onde o VRChat a salvou.",
@@ -14,5 +14,6 @@
   "The picture stays in your folder.": "A foto fica na sua pasta.",
   "The picture is in the Recycle Bin.": "A foto está na Lixeira.",
   "The picture could not go to the Recycle Bin: it stays in your folder.": "A foto não pôde ir para a Lixeira: ela fica na sua pasta.",
-  "Orbiters could not read VRChat's log, which says which pictures are new.": "O Orbiters não conseguiu ler o log do VRChat, que diz quais fotos são novas."
+  "Take a picture": "Tirar uma foto",
+  "Takes one with VRChat's camera and reads it. Orbiters looks for two minutes, or until a code is read.": "Tira uma com a câmera do VRChat e a lê. O Orbiters procura por dois minutos ou até ler um código."
 }

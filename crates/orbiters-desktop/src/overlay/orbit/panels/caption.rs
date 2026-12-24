@@ -162,8 +162,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 tr("Off: the guide is only a preview and videos keep the full frame.").into()
             },
         ),
+        Action::CameraQr if facts.camera.qr_takes_a_picture() => (tr("Take a picture of the code").into(), tr("Takes one with VRChat's camera and reads it. Orbiters looks for two minutes, or until a code is read.").into()),
         Action::CameraQr if facts.camera.qr != CameraQr::Off => (tr("Stop looking for a code").into(), tr("The camera goes back to being only a camera.").into()),
-        Action::CameraQr if facts.camera.qr_by_pictures => (tr("QR code").into(), tr("Takes a picture with VRChat's camera and reads the code in it. A picture with a web code goes to the Recycle Bin, unless you keep it.").into()),
+        Action::CameraQr if facts.camera.qr_by_pictures => (tr("QR code").into(), tr("Point VRChat's camera at a code, or take a picture of it. A picture with a web code goes to the Recycle Bin, unless you keep it.").into()),
         // On the desktop nothing covers the camera: a code's page opens in the browser (L-desk-camera).
         Action::CameraQr if facts.desktop => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens in your browser.").into()),
         Action::CameraQr => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens right above the camera.").into()),

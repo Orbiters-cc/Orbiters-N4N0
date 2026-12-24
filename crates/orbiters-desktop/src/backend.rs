@@ -101,6 +101,8 @@ pub trait Backend: Send + Sync {
     /// "Record 1st person video": starts one if none records (batch 1214); its stop is [`Backend::stop_video`].
     fn view_video(&self, _from_vr: bool) {}
     fn camera_qr(&self, _active: bool) {}
+    /// The QR code button pressed again while its scan reads pictures too: VRChat's camera takes one.
+    fn camera_picture_take(&self) {}
     /// The camera's Links button (`active`: read what the camera sees once; not: put the links shown away).
     fn camera_links(&self, _active: bool) {}
     /// One of the links the camera read, picked: opened as a QR code's link.
@@ -353,6 +355,7 @@ impl Backend for Remote {
         self.0.shown.epoch()
     }
     fn camera_qr(&self, active: bool) { self.0.send(&ToService::CameraQr { active }); }
+    fn camera_picture_take(&self) { self.0.send(&ToService::CameraPictureTake); }
     fn camera_links(&self, active: bool) { self.0.send(&ToService::CameraLinks { active }); }
     fn camera_link_open(&self, url: String) { self.0.send(&ToService::CameraLinkOpen { url }); }
     fn camera_picture_keep(&self, id: u64) { self.0.send(&ToService::CameraPictureKeep { id }); }
@@ -783,6 +786,7 @@ impl Backend for Local {
         }
     }
     fn camera_qr(&self, active: bool) { self.ctl.camera_qr(active); }
+    fn camera_picture_take(&self) { self.ctl.camera_picture_take(); }
     fn camera_links(&self, active: bool) { self.ctl.camera_links(active); }
     fn camera_picture_keep(&self, id: u64) { self.ctl.camera_picture_keep(id); }
     fn camera_link_open(&self, url: String) {

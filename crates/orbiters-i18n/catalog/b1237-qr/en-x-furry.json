@@ -1,12 +1,12 @@
 {
   "Take a picture of the code": "Snap a picture of the code",
-  "With VRChat's camera, as any picture. One with a web code goes to the Recycle Bin after.": "With VRChat's camera, like any picture. One with a web code hops into the Recycle Bin after.",
+  "Press the QR code button for one. A picture with a web code goes to the Recycle Bin after.": "Boop the QR code button for one. A picture with a web code hops into the Recycle Bin after.",
   "Reading your picture…": "Sniffing your picture…",
   "Its code is offered here before anything opens.": "Its code is offered here before anything opens.",
   "No QR code in that picture": "No QR code in that picture",
   "It stays in your folder. Take another, closer to the code.": "It stays in your folder. Pad a bit closer and take another.",
   "That picture stays in your folder. The next one is read too.": "That picture stays in your folder. The next one gets sniffed too.",
-  "Takes a picture with VRChat's camera and reads the code in it. A picture with a web code goes to the Recycle Bin, unless you keep it.": "Takes a picture with VRChat's camera and reads the code in it. A picture with a web code goes to the Recycle Bin, unless you keep it in your paws.",
+  "Point VRChat's camera at a code, or take a picture of it. A picture with a web code goes to the Recycle Bin, unless you keep it.": "Point VRChat's camera at a code, or snap a picture of it. A picture with a web code goes to the Recycle Bin, unless you keep it in your paws.",
   "QR code in your picture": "QR code in your picture",
   "Keep the picture": "Keep the picture",
   "It stays where VRChat saved it.": "It stays where VRChat saved it.",
@@ -14,5 +14,6 @@
   "The picture stays in your folder.": "The picture stays in your folder.",
   "The picture is in the Recycle Bin.": "The picture is in the Recycle Bin.",
   "The picture could not go to the Recycle Bin: it stays in your folder.": "The picture could not go to the Recycle Bin: it stays in your folder.",
-  "Orbiters could not read VRChat's log, which says which pictures are new.": "Orbiters could not read VRChat's log, which says which pictures are new."
+  "Take a picture": "Snap a picture",
+  "Takes one with VRChat's camera and reads it. Orbiters looks for two minutes, or until a code is read.": "Takes one with VRChat's camera and sniffs it. Orbiters looks for two minutes, or until a code is read."
 }

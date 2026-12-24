@@ -661,7 +661,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             let looking = facts.camera.qr != CameraQr::Off;
             let tint = if matches!(facts.camera.qr, CameraQr::NoPicture(_)) { theme::WARN } else { theme::INDIGO };
             camera_tile_back(p, rect, hovered, pressed, looking.then_some(tint), false);
-            let label = if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
+            let label = if facts.camera.qr_takes_a_picture() { tr("Take a picture") } else if looking { tr_ctx("stop looking for a code", "Stop") } else { tr("QR code") };
             camera_tile_face(p, rect, Some(icons::QR_CODE), "", label, if looking { Color32::WHITE } else { theme::mix(tint, Color32::WHITE, 0.3) }, false);
         }
         Look::CameraTranslate => {

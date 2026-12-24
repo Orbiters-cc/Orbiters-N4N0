@@ -2971,6 +2971,9 @@ impl crate::backend::Backend for Heard {
     fn camera_qr(&self, active: bool) {
         self.camera.lock().unwrap().push(if active { "qr on" } else { "qr off" }.into());
     }
+    fn camera_picture_take(&self) {
+        self.camera.lock().unwrap().push("picture".into());
+    }
     fn camera_links(&self, active: bool) {
         self.camera.lock().unwrap().push(if active { "links on" } else { "links off" }.into());
     }
@@ -5046,10 +5049,17 @@ fn a_code_in_a_picture_is_offered_with_its_picture_s_way() {
         set(&mut person, &|s| { s.camera_open_said = Some(true); s.worn_kit = Some(false); });
         let caption = |person: &Person| super::panels::caption(Action::CameraQr, &person.panels.facts).unwrap().1;
         assert_eq!(caption(&person).contains(orbiters_i18n::tr("Recycle Bin")), cfg!(windows), "said before the press");
+        // Live first, as ever; a press while it looks takes a picture.
+        set(&mut person, &|s| { s.camera_tools.qr = Qr::Looking; s.camera_tools.qr_pictures = true; });
+        assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("Looking for a QR code…")));
         set(&mut person, &|s| s.camera_tools.qr = Qr::Pictures(ByPicture::Take));
         assert_eq!(said(&person).as_deref(), Some(orbiters_i18n::tr("Take a picture of the code")));
         assert!(person.press(Action::CameraQr).clicked);
-        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("qr off"), "a second press stops");
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("picture"), "a second press takes one");
+        // A scan that reads no pictures is stopped by it, as before.
+        set(&mut person, &|s| { s.camera_tools.qr = Qr::Looking; s.camera_tools.qr_pictures = false; });
+        assert!(person.press(Action::CameraQr).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("qr off"));
         set(&mut person, &|s| {
             s.camera_tools.qr = Qr::Off;
             s.camera_tools.links = Links::Found(vec![ReadLink { url: "https://orbiters.cc/w/a".into(), read: "orbiters.cc".into() }]);

@@ -273,7 +273,7 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         CameraQr::Pictures(how) => {
             use crate::controller::camera_tools::ByPicture;
             return Some(match how {
-                ByPicture::Take => (tr("Take a picture of the code").into(), tr("With VRChat's camera, as any picture. One with a web code goes to the Recycle Bin after.").into()),
+                ByPicture::Take => (tr("Take a picture of the code").into(), tr("Press the QR code button for one. A picture with a web code goes to the Recycle Bin after.").into()),
                 ByPicture::Reading => (tr("Reading your picture…").into(), tr("Its code is offered here before anything opens.").into()),
                 ByPicture::NoCode => (tr("No QR code in that picture").into(), tr("It stays in your folder. Take another, closer to the code.").into()),
                 ByPicture::NotALink => (tr("This code holds no web page").into(), tr("That picture stays in your folder. The next one is read too.").into()),

@@ -768,13 +768,30 @@ fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
         path
     };
     let fate = |tools: &camera_tools::Status| tools.picture.map(|p| p.fate);
+    // What VRChat says of its camera follows what it is told.
+    let mode = Arc::new(std::sync::atomic::AtomicI32::new(1));
+    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_of(mode.clone()))));
+    let capture = ("/usercamera/Capture".to_string(), rosc::OscType::Bool(true));
+    let stream = (CAMERA_MODE.to_string(), rosc::OscType::Int(2));
     ctl.camera_qr(true);
-    assert_eq!(ctl.view().camera_tools.qr, Qr::Pictures(ByPicture::Take));
-    let sent = received(&socket, Duration::from_millis(700));
-    assert!(sent.contains(&("/usercamera/Capture".into(), rosc::OscType::Bool(true))), "the press takes one: {sent:?}");
-    assert!(!sent.iter().any(|(path, _)| path == CAMERA_MODE || path == CAMERA_STREAMING), "the camera stays as it is: {sent:?}");
+    assert_eq!(ctl.view().camera_tools.qr, Qr::Looking, "live first");
+    let sent = received(&socket, Duration::from_millis(1500));
+    assert!(sent.contains(&stream) && sent.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))), "the live reading as ever: {sent:?}");
+    assert!(!sent.contains(&capture), "no picture unasked: {sent:?}");
+    assert_eq!(ctl.view().camera_tools.qr, Qr::Looking, "it has its two seconds");
+    wait("a picture asked for", &|t| t.qr == Qr::Pictures(ByPicture::Take));
+    assert!(!received(&socket, Duration::from_millis(300)).contains(&capture), "asked for in words only");
+    // A second press takes one: the camera is in Photo mode for it, and streams again once it was read.
+    mode.store(2, Ordering::Release);
+    ctl.camera_picture_take();
+    let sent = received(&socket, Duration::from_millis(1800));
+    let at = |what: &(String, rosc::OscType)| sent.iter().position(|m| m == what);
+    let photo = at(&(CAMERA_MODE.into(), rosc::OscType::Int(1))).unwrap_or_else(|| panic!("out of the stream: {sent:?}"));
+    assert!(at(&capture).is_some_and(|taken| taken > photo), "the press takes one: {sent:?}");
+    assert!(!sent.contains(&stream), "not back before its picture: {sent:?}");
     let without = take(1, None);
     wait("no code", &|t| t.qr == Qr::Pictures(ByPicture::NoCode));
+    assert!(received(&socket, Duration::from_millis(900)).contains(&stream), "live again");
     let with = take(2, Some("https://orbiters.cc/w/a"));
     wait("a code", &|t| matches!(t.links, Links::Found(_)));
     let view = ctl.view();
@@ -795,6 +812,15 @@ fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
     std::thread::sleep(Duration::from_millis(1200));
     assert!(kept.exists());
     assert_eq!(fate(&ctl.view().camera_tools), Some(Fate::Kept));
+    // The live reading is first: its page is found, and a picture taken after is not read, so it stays.
+    ctl.camera_qr(true);
+    wait("a picture asked for", &|t| t.qr == Qr::Pictures(ByPicture::Take));
+    ctl.test_qr_events.lock().unwrap().as_ref().unwrap()(orbiters_n4n0::QrSeen::Code("https://orbiters.cc/w/live".into()));
+    assert!(matches!(ctl.view().camera_tools.qr, Qr::Found { .. }));
+    let late = take(6, Some("https://orbiters.cc/w/live"));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(late.exists());
+    assert_eq!(fate(&ctl.view().camera_tools), Some(Fate::Kept), "the one before it");
     // Stopped, then with the camera closed: what is taken after is not read.
     for close in [false, true] {
         ctl.camera_qr(true);
@@ -813,7 +839,34 @@ fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
     ctl.shutdown();
 }
 
-/// With N4N0 on the avatar, while it is not known, or while something records, the camera's stream is read as before.
+/// A picture asked for while the person's own choice is Stream mode, and none comes: Photo mode is only for that picture, and their stream is as it was.
+#[test]
+fn a_picture_for_the_scan_gives_the_person_s_stream_back() {
+    use picture_scan::tests::Place;
+    let place = Place::new("stream");
+    let (ctl, socket) = review_controller();
+    *ctl.test_pictures.lock().unwrap() = Some((place.pictures.clone(), place.bin.clone()));
+    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(2))));
+    ctl.update(|s| {
+        s.worn_kit = Some(false);
+        s.vrchat.world.set(WorldState { log_file: Some(place.log.clone()), ..Default::default() });
+    });
+    ctl.camera_qr(true);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ctl.view().camera_tools.qr_pictures {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    received(&socket, Duration::from_millis(300));
+    ctl.camera_picture_take();
+    let modes: Vec<_> = received(&socket, Duration::from_secs(8)).into_iter()
+        .filter_map(|(path, v)| match v { rosc::OscType::Int(m) if path == CAMERA_MODE => Some(m), _ => None }).collect();
+    assert_eq!(modes, [1, 2]);
+    assert_eq!(ctl.view().camera_tools.qr, camera_tools::Qr::Pictures(camera_tools::ByPicture::Take), "it can be asked for again");
+    ctl.shutdown();
+}
+
+/// With N4N0 on the avatar, while it is not known, or while something records, only the camera's stream is read, as before.
 #[test]
 fn pictures_are_read_only_for_an_avatar_without_n4n0() {
     let mut snap = Snapshot::new(Settings::default());
@@ -1607,6 +1660,11 @@ fn camera_tree() -> std::net::SocketAddr {
 }
 
 fn camera_tree_at(mode: i32) -> std::net::SocketAddr {
+    camera_tree_of(Arc::new(std::sync::atomic::AtomicI32::new(mode)))
+}
+
+/// [`camera_tree_at`], the mode changing as the test says.
+fn camera_tree_of(mode: Arc<std::sync::atomic::AtomicI32>) -> std::net::SocketAddr {
     use std::io::{Read,Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr=listener.local_addr().unwrap();
@@ -1614,7 +1672,7 @@ fn camera_tree_at(mode: i32) -> std::net::SocketAddr {
         for mut stream in listener.incoming().flatten() {
             let mut buf=[0u8;2048];
             if stream.read(&mut buf).is_err() { continue; }
-            let body = serde_json::json!({"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[mode]}}}).to_string();
+            let body = serde_json::json!({"FULL_PATH":"/usercamera","CONTENTS":{"Mode":{"FULL_PATH":"/usercamera/Mode","TYPE":"i","VALUE":[mode.load(Ordering::Acquire)]}}}).to_string();
             let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
         }
     });

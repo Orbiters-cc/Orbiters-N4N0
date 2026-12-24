@@ -332,6 +332,8 @@ pub enum ToService {
     /// "Record 1st person video": starts one if none records; never a stop (REC-05).
     ViewVideo { from_vr: bool },
     CameraQr { active: bool },
+    /// A picture taken with VRChat's camera for the QR code scan under way.
+    CameraPictureTake,
     /// The camera's Links button: one read of what the camera sees (`active`), or the links shown put away.
     CameraLinks { active: bool },
     /// One of the links the camera read, picked: opened as a QR code's link.

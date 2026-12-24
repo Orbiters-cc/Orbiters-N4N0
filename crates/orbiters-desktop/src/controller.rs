@@ -116,6 +116,8 @@ pub struct Controller {
     /// waits for it, then puts the camera back, instead of finding nothing to put back (batch 1207's adversarial pass, finding 3).
     camera_translate_turn: Mutex<()>,
     camera_scan: Mutex<Option<Box<dyn orbiters_n4n0::QrScan>>>,
+    /// The camera scan (its generation) a picture was asked of, until its thread takes it.
+    camera_picture_asked: AtomicU64,
     stop_generation: AtomicU64,
     osc_generation: AtomicU64,
     /// Bumped whenever the VRChat whose camera the app shows changes (OSC started again, another VRChat followed): a
@@ -509,6 +511,7 @@ impl Controller {
             camera_translate: Mutex::new(Default::default()),
             camera_translate_turn: Mutex::new(()),
             camera_scan: Mutex::new(None),
+            camera_picture_asked: AtomicU64::new(0),
             stop_generation: AtomicU64::new(0),
             osc_generation: AtomicU64::new(0),
             camera_route: AtomicU64::new(0),

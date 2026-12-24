@@ -17,6 +17,7 @@ use bytes::Bytes;
 use orbiters_core::call::{EndReason, IceCandidate};
 use rtc::peer_connection::configuration::interceptor_registry::configure_rtcp_reports;
 use rtc::peer_connection::configuration::media_engine::MIME_TYPE_OPUS;
+use rtc::ice::mdns::MulticastDnsMode;
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::transport::RTCDtlsRole;
 use rtc::rtp;
@@ -418,6 +419,9 @@ impl Call {
             // The caller begins the encryption: it is the last to know the path works, so its first message is not lost (the other
             // way round it was, and came again a second later).
             .with_answering_dtls_role(RTCDtlsRole::Server)
+            // Off: WebRTC's default opens port 5353 on every interface for each call, to look up browsers' `.local` names, which no
+            // N4N0 gives; Windows' firewall then asked the person about a program that needs no way in.
+            .with_multicast_dns_mode(MulticastDnsMode::Disabled)
             .build();
         let policy = if relay_only { RTCIceTransportPolicy::Relay } else { RTCIceTransportPolicy::All };
         let pc: Arc<dyn PeerConnection> = Arc::new(

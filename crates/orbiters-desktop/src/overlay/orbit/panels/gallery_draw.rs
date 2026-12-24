@@ -194,7 +194,8 @@ pub fn tile_act_rects(rect: Rect, count: usize) -> Vec<Rect> {
 /// A tile button's words.
 pub(super) fn tile_act_words(act: TileAct) -> &'static str {
     match act {
-        TileAct::Around => tr("Around me"),
+        // Its own key: a tile's button is narrow, the Worlds page has room for the whole words.
+        TileAct::Around => tr_ctx("tile", "Around me"),
         TileAct::Small => tr("Small view"),
         TileAct::Share => tr(share_sheet::SHARE_TO),
         TileAct::Hide => tr("Hide"),

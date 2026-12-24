@@ -1,0 +1,19 @@
+{
+  "Lamp": "Лампа",
+  "Lamp {n}": "Лампа {n}",
+  "Lights the place itself": "Освещает само место",
+  "8 lamps are the most": "Не больше 8 ламп",
+  "A light in the 3D capture: what is near it brightens, and what stands in its way casts a shadow.": "Свет в 3D-снимке: то, что рядом, становится ярче, а то, что стоит на пути, отбрасывает тень.",
+  "{strength}, reaches {distance}": "{strength}, светит на {distance}",
+  "Remove this lamp": "Убрать эту лампу",
+  "Drag its ring over the view to move it. Hold Shift and drag up for farther, down for nearer.": "Перетащи её кольцо по виду, чтобы передвинуть. Удерживай Shift и тяни вверх, чтобы отдалить, вниз, чтобы приблизить.",
+  "Lamps cannot light this capture: {error}": "Лампы не могут осветить этот снимок: {error}",
+  "Reading the shapes in the capture…": "Читаем формы в снимке…",
+  "The capture's own light": "Собственный свет снимка",
+  "Reach": "Дальность",
+  "Distance from you": "Расстояние до тебя",
+  "Casts shadows": "Отбрасывает тени",
+  "Lens flare": "Блик объектива",
+  "The flare hides when something stands before the lamp. In the headset and in exported files, it is a wider glow around it.": "Блик исчезает, когда что-то загораживает лампу. В шлеме и в экспортированных файлах это более широкое свечение вокруг неё.",
+  "The lamps could not be saved: {error}": "Не удалось сохранить лампы: {error}"
+}

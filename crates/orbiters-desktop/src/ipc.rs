@@ -1886,6 +1886,7 @@ pub(crate) mod tests {
         o.test_afk = true;
         o.bot = Some(false);
         o.bot_keeps_menu = true;
+        o.without_drone = true;
         o.player = true;
         o.player_open = true;
         o.player_manual_open = 2;

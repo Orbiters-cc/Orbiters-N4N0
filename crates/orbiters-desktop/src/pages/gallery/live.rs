@@ -129,8 +129,10 @@ impl Small {
     fn make(dir: &Path) -> anyhow::Result<Self> {
         let result = reconstruction::result_dir(dir);
         let (g, _, _) = edit::read_edited(&result.join(reconstruction::PLY_FILE))?;
-        let sky_file = result.join(reconstruction::SKY_FILE);
-        let sky = if sky_file.is_file() { Some(smaller(SkyMap::read(&sky_file)?)) } else { None };
+        let sky = match orbiters_reconstruct::lights::sky_file(&result) {
+            Some(file) => Some(smaller(SkyMap::read(&file)?)),
+            None => None,
+        };
         let p = views::pictured(dir).ok_or_else(|| anyhow::anyhow!("no picture of its own"))?; // i18n: not shown
         let (all, _) = views::recorded(dir)?;
         let v = all.get(p.index).copied().ok_or_else(|| anyhow::anyhow!("no such view"))?; // i18n: not shown
@@ -411,7 +413,7 @@ struct Card {
 }
 
 /// Reads or makes the sets of the cards asked for, one at a time.
-fn load(shared: &Shared, folder: &Path) {
+fn load(shared: &Shared, folder: &Path, window: &(wgpu::Device, wgpu::Queue)) {
     crate::threads::lower_priority();
     loop {
         let next = {
@@ -440,6 +442,13 @@ fn load(shared: &Shared, folder: &Path) {
         s.changed = true;
         drop(s);
         shared.wake.notify_all();
+        // Its still picture in the same lamps (they were kept, and the capture reconstructed again since): the two never differ for long.
+        if edit::picture_behind(&reconstruction::result_dir(&next.dir)) {
+            let _working = crate::pages::Working::begin();
+            if let Err(e) = crate::pages::splats::redraw_picture(&next.dir, window.clone()) {
+                orbiters_core::log_info!("the picture of a 3D capture stays as it is: {e}", e = format!("{e:#}"));
+            }
+        }
     }
 }
 
@@ -751,8 +760,8 @@ impl Live {
         let shared = Arc::new(Shared::default());
         shared.state.locked().live = MOST;
         let folder = crate::pages::cache_root().join(FOLDER);
-        let s = shared.clone();
-        let loads = std::thread::Builder::new().name("live cards' splats".into()).spawn(move || load(&s, &folder)); // i18n: not shown
+        let (s, window) = (shared.clone(), (gpu.device.clone(), gpu.queue.clone()));
+        let loads = std::thread::Builder::new().name("live cards' splats".into()).spawn(move || load(&s, &folder, &window)); // i18n: not shown
         let (s, c, device, queue) = (shared.clone(), ctx.clone(), gpu.device.clone(), gpu.queue.clone());
         let draws = std::thread::Builder::new().name("live cards".into()).spawn(move || draw(&s, &c, &device, &queue)); // i18n: not shown
         if loads.is_err() || draws.is_err() {

@@ -5,9 +5,12 @@ use crate::space;
 use orbiters_core::settings::ClosingEffect;
 use orbiters_openvr::Matrix34;
 
-/// Room round the picture, in units: left, top, right, bottom.
-pub fn margin(effect: ClosingEffect) -> [f32; 4] {
+/// Room round the picture, in units: left, top, right, bottom. `carried`: it rides a hand, and what flies off it lags to any side
+/// ([`super::moves::reach`]).
+pub fn margin(effect: ClosingEffect, carried: bool) -> [f32; 4] {
     match effect {
+        ClosingEffect::Fire if carried => [195.0, 185.0, 195.0, 195.0],
+        ClosingEffect::Dust if carried => [135.0, 150.0, 230.0, 135.0],
         ClosingEffect::None => [0.0; 4],
         ClosingEffect::Fire => [40.0, 110.0, 40.0, 16.0],
         ClosingEffect::Dust => [16.0, 110.0, 170.0, 50.0],
@@ -15,10 +18,23 @@ pub fn margin(effect: ClosingEffect) -> [f32; 4] {
     }
 }
 
+/// As [`margin`], but only what the menu itself and its flames need: no more than this is reckoned pixel by pixel, the rest is for what flies off.
+pub fn flames(effect: ClosingEffect, lean: [f32; 2]) -> [f32; 4] {
+    match effect {
+        // They bend by 1.4 times the lean at most, and sway by some units; below they hang by 1.1 times it.
+        ClosingEffect::Fire => {
+            let (x, down) = (lean[0] * 1.4, lean[1].max(0.0) * 1.1);
+            [40.0 + (-x).max(0.0), 110.0, 40.0 + x.max(0.0), 16.0 + down]
+        }
+        ClosingEffect::Dust => [0.0; 4],
+        _ => margin(effect, false),
+    }
+}
+
 /// More planes than these go without an effect: a menu has two or three.
 pub const MOST_PLANES: usize = 4;
 /// At most as many pixels for one picture with its room: past it, it is drawn smaller (a page at the largest sharpness with a wing).
-pub const MOST_PIXELS: f32 = 4.5e6;
+pub const MOST_PIXELS: f32 = 6.0e6;
 /// Two parts are in one plane when the second is within this of the first's, in metres, and turned from it by less than this (a cosine).
 const SAME_PLANE_M: f32 = 0.008;
 const SAME_WAY: f32 = 0.9995;
@@ -47,6 +63,8 @@ pub struct Plane {
     pub picture: [u32; 2],
     pub target: [u32; 2],
     pub offset: [u32; 2],
+    /// The largest of them: where it goes the plane goes.
+    pub lead: usize,
     /// Pixels a unit.
     pub sharp: f32,
     /// The picture's corner in the whole menu, in units.
@@ -94,13 +112,14 @@ pub fn planes(parts: &[Shown], unit_m: f32, effect: ClosingEffect) -> (Vec<Plane
     for (own, corner) in &boxes {
         whole = [whole[0].min(corner[0]), whole[1].min(corner[1]), whole[2].max(corner[0] + own[2] - own[0]), whole[3].max(corner[1] + own[3] - own[1])];
     }
-    let room = margin(effect);
     let planes = groups
         .iter()
         .zip(&boxes)
         .map(|((first, with), (own, corner))| {
             let size_u = [(own[2] - own[0]) / unit_m, (own[3] - own[1]) / unit_m];
-            let first = &parts[*first];
+            let lead = *first;
+            let first = &parts[lead];
+            let room = margin(effect, first.device.is_some());
             let full = (size_u[0] + room[0] + room[2]) * (size_u[1] + room[1] + room[3]);
             // Pixels a metre: the largest part's own, so that it is shown as it was.
             let own_sharp = first.px[0] as f32 / first.width_m;
@@ -125,6 +144,7 @@ pub fn planes(parts: &[Shown], unit_m: f32, effect: ClosingEffect) -> (Vec<Plane
                 picture,
                 target,
                 offset: [room[0], room[1]],
+                lead,
                 sharp,
                 corner: [(corner[0] - whole[0]) / unit_m, (corner[1] - whole[1]) / unit_m],
                 at: space::compose(&first.at, &moved(middle[0], -middle[1])).m,

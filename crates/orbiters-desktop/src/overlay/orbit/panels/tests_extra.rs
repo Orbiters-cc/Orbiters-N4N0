@@ -595,7 +595,7 @@ mod b1213_tests {
             ..Default::default()
         };
         let sheets = [
-            Sheet::All, Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster,
+            Sheet::All, Sheet::Pictures, Sheet::Instances, Sheet::Results, Sheet::Social, Sheet::Settings, Sheet::Tracking, Sheet::Mics, Sheet::Booster, Sheet::Closing,
             Sheet::Translate, Sheet::VideoHistory, Sheet::AvatarGun, Sheet::PublicAvatars, Sheet::FreeSpace, Sheet::ServiceStatus,
         ];
         let mut checked = 0;

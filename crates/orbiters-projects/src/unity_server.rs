@@ -69,7 +69,7 @@ struct Turned {
 }
 
 fn turns_file() -> PathBuf {
-    crate::data_dir().join("Unity/orbiters-server-turned.json")
+    crate::data_dir().join("unity-server-turned.json")
 }
 fn turns() -> Vec<Turned> {
     std::fs::read(turns_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()

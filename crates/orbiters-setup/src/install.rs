@@ -729,6 +729,8 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("kept-projects.json", Kind::File),
     ("kept-projects-done.json", Kind::File),
     ("unity-cache-folders.json", Kind::File),
+    // When Unity's Orbiters server was turned from here: an open Unity has not seen it.
+    ("unity-server-turned.json", Kind::File),
     // Batch 1235: the projects kept up to date by themselves, and what each one's last round did.
     ("kept-projects.json", Kind::File),
     ("kept-projects-done.json", Kind::File),

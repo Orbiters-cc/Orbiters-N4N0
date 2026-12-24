@@ -1,0 +1,19 @@
+{
+  "Closing effect": "Efeito ao fechar",
+  "What a menu does as it closes. It is closed at once, whatever you choose.": "O que um menu faz ao fechar. Ele fecha na hora, seja qual for a escolha.",
+  "Point at an effect to see it play.": "Aponte para um efeito para vê-lo em ação.",
+  "Reduce motion is on: menus close without an effect.": "Reduzir movimento está ativado: os menus fecham sem efeito.",
+  "The fire's colour": "Cor do fogo",
+  "closing effect\u0004None": "Nenhum",
+  "Fire": "Fogo",
+  "Dust": "Poeira",
+  "Dissolve": "Dissolução",
+  "The menu disappears at once": "O menu some na hora",
+  "It burns away, in the colour you like": "Ele queima até sumir, na cor que você quiser",
+  "It breaks into dust the wind takes": "Ele vira poeira levada pelo vento",
+  "It comes apart in cells, in your menus' colour": "Ele se desfaz em células, na cor dos seus menus",
+  "One of these, or any along the bar.": "Uma destas, ou qualquer uma da barra.",
+  "Shown when Closing effect is “Fire”": "Aparece quando Efeito ao fechar está em “Fogo”",
+  "close dismiss animation effect fire burn dust wind dissolve cells disappear menu": "fechar animação efeito fogo queimar poeira vento dissolver células sumir menu",
+  "fire burn flame color colour closing effect": "fogo queimar chama cor efeito ao fechar"
+}

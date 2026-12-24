@@ -296,6 +296,23 @@ impl State {
         self.ran.drain(..self.ran.len().saturating_sub(RUNS));
     }
 
+    /// The clock was ahead and is right again: nothing noted of the past lies after `now`, or it would cover what is yet to happen. Whether
+    /// anything was cut.
+    fn not_after(&mut self, now: i64) -> bool {
+        let ahead = |r: &Ran| r.to.max(r.around.1).max(r.sure.map_or(0, |s| s.1)) > now;
+        if self.floor <= now && !self.ran.iter().any(ahead) {
+            return false;
+        }
+        self.floor = self.floor.min(now);
+        self.ran.retain(|r| r.from <= now && r.sure.is_none_or(|s| s.0 <= now));
+        for r in &mut self.ran {
+            r.to = r.to.min(now);
+            r.around = (r.around.0.min(now), r.around.1.min(now));
+            r.sure = r.sure.map(|(from, to)| (from, to.min(now)));
+        }
+        true
+    }
+
     /// Nobody knows whether the tool ran from `from`, or a moment before, to `to`: what is not in VRCNext from then may have been deleted there.
     fn unknown(&mut self, tool: Tool, from: i64, to: i64) {
         if tool == Tool::Vrcnext {
@@ -892,6 +909,10 @@ impl Keeper {
             }
             return Ok(Standing::Off);
         }
+        if state.not_after(world.now) {
+            state.save(store, tool).map_err(|_| Why::Failed)?;
+            self.seen.remove(&id);
+        }
         let as_noted = notes.clone();
         if state.since != since {
             // What happened before the switch was turned on is never written, and what is done stays done: the journal is not gone back in.
@@ -993,6 +1014,11 @@ impl Keeper {
                 state.save(store, tool).map_err(|_| Why::Failed)?;
             }
             return Err(why);
+        }
+        // Emptied (a crash, a full drive): SQLite takes that for a new database without tables.
+        let bytes = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+        if bytes(path) == 0 && bytes(&backup::wal_of(path)) == 0 {
+            return Err(Why::Damaged);
         }
         self.room_beside(tool, path, world)?;
         writable(path)?;

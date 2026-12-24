@@ -13,6 +13,8 @@ use orbiters_world_map::Limits;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+mod rings;
+
 /// Poses a second.
 const RATE_HZ: u32 = 90;
 /// After the recording started, before the camera moves: Spout and the kit's first frames.
@@ -146,7 +148,12 @@ impl super::Controller {
             let flown = ctl.flight_begins(owner);
             let mut done = fly(&look_around(pose));
             let session = ctl.snapshot.locked().capture.session_dir.clone();
-            if let Some(dir) = session.filter(|_| done) {
+            if done && !world_map::BY_THE_MAP {
+                // A coverage map with the look-around's depth in it (the worker sends one a second).
+                std::thread::sleep(Duration::from_millis(1200));
+                let map = ctl.snapshot.locked().capture.coverage.clone();
+                done = fly(&rings::rings(pose, map.as_ref()));
+            } else if let Some(dir) = session.filter(|_| done) {
                 std::thread::sleep(DEPTH_LATENCY);
                 let mut live = LiveDepth::new(&dir);
                 let mut depth = Vec::new();
@@ -197,9 +204,9 @@ mod tests {
     use super::*;
 
     /// Looking along +X (yaw 90) at eye height 1.6 m, slightly down.
-    const POSE: [f32; 6] = [1.0, 1.6, 0.0, 10.0, 90.0, 0.0];
+    pub(super) const POSE: [f32; 6] = [1.0, 1.6, 0.0, 10.0, 90.0, 0.0];
 
-    fn smooth_all_along(poses: &[[f32; 6]]) {
+    pub(super) fn smooth_all_along(poses: &[[f32; 6]]) {
         for w in poses.windows(2) {
             let d = ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt();
             // 90 poses a second: at most 1.5 × the speed and turn limits.

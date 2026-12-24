@@ -16,7 +16,7 @@ the recording under way and the poses they were taken from.
 
 ## The camera's flight (`explore.rs`)
 
-After its opening turn the camera plans a third of a second at a time, 0.1 s before the last piece ends, with every depth frame that has come by
+After its opening turn the camera plans a third of a second at a time, 0.15 s before the last piece ends, with every depth frame that has come by
 then (`controller/world_map.rs`). For places all over the free space it weighs what each view from there would add: unknown space, surfaces seen
 from few sides or not from this one, larger where the ray ends farther, less far from the player. It goes to the best for its way, looks at the best for
 where it will be, and plans to keep a voxel's width from anything solid; it may brake inside that width for a wall that shows up late. Speed and
@@ -40,3 +40,6 @@ the share of the reachable surface seen, the share held (5 pictures or more, two
 everywhere, poses in walls or outside, overlap between neighbouring pictures, speed, acceleration, turn. `cargo test -p orbiters-world-map table --
 --ignored --nocapture` prints them. They check the logic of a flight, not VRChat.
 The planner's constants came from a search over rooms 1 to 12, and were judged on rooms 13 to 24.
+
+`BY_THE_MAP` in `controller/world_map.rs` off: pictures of the world and scans fly as they did before the map (`around.rs`,
+`scan/rings.rs`).

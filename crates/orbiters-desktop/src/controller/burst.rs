@@ -545,7 +545,7 @@ impl super::Controller {
                     let people = look(&mut crowd, &seen);
                     let choice = around::choose(mode, seen.frames.len(), people.len());
                     told.push(format!("{mode:?} {length:?}: {looks} opening turns, {} depth frames, {} people after them ({} faces in the first frame), {choice:?}", seen.frames.len(), people.len(), boxes.len())); // i18n: not shown
-                    if mode == PictureMode::World {
+                    if mode == PictureMode::World && world_map::BY_THE_MAP {
                         around = true;
                         let seconds = around::seconds_after_looks(length, looks);
                         // The wearer is the one place sure to be inside, seen or hidden.

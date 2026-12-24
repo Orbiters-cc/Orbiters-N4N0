@@ -27,7 +27,6 @@ crates/orbiters-desktop/src/controller/around/tests.rs
 crates/orbiters-world-map/src/sim.rs
 # The live map's explorer: its log for the developer. The camera's flights over recordings: tests only.
 crates/orbiters-world-map/src/explore.rs
-crates/orbiters-desktop/src/controller/around/tests.rs
 # The test of Quit over the built programs (batch 1129 A).
 crates/orbiters-desktop/src/quit_tests.rs
 # What AI clients read, not people.

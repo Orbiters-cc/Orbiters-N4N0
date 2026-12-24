@@ -11,6 +11,7 @@
 use crate::opus::{FrameEncoder, Listener, FRAME, RATE};
 use crate::protocol::{self, Servers};
 use crate::rate::{self, Rate};
+use crate::reports::{Reader, Reports};
 use crate::tunnel::{Answered, Tunnel};
 use bytes::Bytes;
 use orbiters_core::call::{EndReason, IceCandidate};
@@ -19,7 +20,8 @@ use rtc::peer_connection::configuration::media_engine::MIME_TYPE_OPUS;
 use rtc::peer_connection::configuration::setting_engine::SettingEngineBuilder;
 use rtc::peer_connection::transport::RTCDtlsRole;
 use rtc::rtp;
-use rtc::statistics::report::RTCStatsReportEntry;
+use rtc::statistics::report::{RTCStatsReport, RTCStatsReportEntry};
+use rtc::statistics::stats::ice_candidate_pair::RTCIceCandidatePairStats;
 use rtc::statistics::StatsSelector;
 use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
 use std::collections::VecDeque;
@@ -147,6 +149,10 @@ pub struct Call {
     track: Arc<TrackLocalStaticRTP>,
     sender: Arc<dyn RtpSender>,
     sending: bool,
+    /// What the other side reports of our packets.
+    pub reports: Arc<Reports>,
+    /// What the voice takes now, in bits a second.
+    pub bitrate: Arc<AtomicI32>,
     /// The other side plays silence of its own: it is not sent any.
     sparing: bool,
     remote_set: bool,
@@ -278,6 +284,12 @@ fn silence(last_sound: &mut Instant, now: Instant) -> (u32, u32) {
     (sent, (due - sent).min(LOST_MOST))
 }
 
+/// The pair of addresses the call goes over.
+fn pair_in_use(report: &RTCStatsReport) -> Option<&RTCIceCandidatePairStats> {
+    let id = &report.transport()?.selected_candidate_pair_id;
+    report.candidate_pairs().find(|p| p.stats.id == *id || (id.is_empty() && p.nominated))
+}
+
 fn random_u32() -> u32 {
     std::collections::hash_map::RandomState::new().build_hasher().finish() as u32
 }
@@ -321,7 +333,8 @@ impl Call {
         media.register_codec(RTCRtpCodecParameters { rtp_codec: opus.clone(), payload_type: OPUS_PAYLOAD_TYPE }, RtpCodecKind::Audio)?;
         // Reports only: the rest of WebRTC's defaults are a video's (packets asked for again, ten bandwidth reports a second),
         // and a voice at a steady rate has no use for them.
-        let registry = configure_rtcp_reports(Registry::new());
+        let reports = Arc::new(Reports::default());
+        let registry = configure_rtcp_reports(Registry::new()).with(Reader::slot(), Reader::new(reports.clone()));
         let started = Instant::now();
         let speaker = Arc::new(Mutex::new(VecDeque::new()));
         let levels = Arc::new(Levels::default());
@@ -385,7 +398,7 @@ impl Call {
                 return Err(e.into());
             }
         };
-        // The track's own events (RTCP reports) are of no use here: read them so none pile up.
+        // The track's own events are of no use here (the reports are read before: `reports`): read them so none pile up.
         let drain = {
             let track = track.clone();
             tokio::spawn(async move { while track.poll().await.is_some() {} })
@@ -406,6 +419,8 @@ impl Call {
             track,
             sender,
             sending: false,
+            reports,
+            bitrate: Arc::new(AtomicI32::new(crate::opus::BITRATE)),
             sparing: false,
             remote_set: false,
             early: Vec::new(),
@@ -479,8 +494,7 @@ impl Call {
     /// The way the call goes now (`None` until it connects).
     pub async fn path(&self) -> Option<Path> {
         let report = self.pc.get_stats(Instant::now(), StatsSelector::None).await;
-        let id = &report.transport()?.selected_candidate_pair_id;
-        let pair = report.candidate_pairs().find(|p| p.stats.id == *id || (id.is_empty() && p.nominated))?;
+        let pair = pair_in_use(&report)?;
         // The library keeps its candidates under a longer name than its pairs call them by.
         let Some(RTCStatsReportEntry::LocalCandidate(mine)) = report.get(&format!("RTCLocalIceCandidate_{}", pair.local_candidate_id)) else { return None };
         let theirs = match report.get(&format!("RTCRemoteIceCandidate_{}", pair.remote_candidate_id)) {
@@ -489,11 +503,11 @@ impl Call {
         };
         let name = if mine.candidate_type == RTCIceCandidateType::Relay {
             match self.tunnels.iter().find(|t| mine.url.contains(&t.addr.to_string())).and_then(Tunnel::route) {
-                Some(route) => format!("through the relay ({})", route.name()),
-                None => "through the relay (UDP)".to_string(),
+                Some(route) => format!("through the relay ({})", route.name()), // i18n: not shown (the log)
+                None => "through the relay (UDP)".to_string(), // i18n: not shown (the log)
             }
         } else if theirs == Some(RTCIceCandidateType::Relay) {
-            "through the other side's relay".to_string()
+            "through the other side's relay".to_string() // i18n: not shown (the log)
         } else {
             "directly".to_string()
         };
@@ -521,26 +535,24 @@ impl Call {
         let parameters = self.sender.get_parameters().await?;
         let payload_type = parameters.rtp_parameters.codecs.first().map(|c| c.payload_type).ok_or_else(|| anyhow::anyhow!("{}", orbiters_i18n::tr("no codec was negotiated")))?;
         let mut encoder = FrameEncoder::new(self.sparing)?;
-        let bitrate = Arc::new(AtomicI32::new(crate::opus::BITRATE));
+        let bitrate = self.bitrate.clone();
         let sent = Arc::new(AtomicU32::new(0));
         self.tasks.push(tokio::spawn({
-            let (pc, bitrate, sent) = (self.pc.clone(), bitrate.clone(), sent.clone());
+            let (pc, reports, bitrate, sent) = (self.pc.clone(), self.reports.clone(), bitrate.clone(), sent.clone());
             async move {
                 let mut rate = Rate::default();
                 loop {
                     tokio::time::sleep(rate::EVERY).await;
+                    let lost = reports.take();
                     if sent.swap(0, Ordering::Relaxed) < rate::ENOUGH {
                         // Silent: one packet lost of two says nothing.
                         continue;
                     }
+                    let Some(lost) = lost else { continue };
                     let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
-                    let told = report.iter().find_map(|entry| match entry {
-                        RTCStatsReportEntry::RemoteInboundRtp(r) if r.round_trip_time_measurements > 0 => Some((r.fraction_lost, r.round_trip_time)),
-                        _ => None,
-                    });
-                    if let Some((lost, there_and_back)) = told {
-                        bitrate.store(rate.look(lost, Duration::from_secs_f64(there_and_back.clamp(0.0, 60.0))), Ordering::Relaxed);
-                    }
+                    // Measured on the way itself, every two seconds; 0 before the first answer.
+                    let there_and_back = pair_in_use(&report).map(|p| p.current_round_trip_time).filter(|&t| t > 0.0);
+                    bitrate.store(rate.look(lost, there_and_back.map(|t| Duration::from_secs_f64(t.min(60.0)))), Ordering::Relaxed);
                 }
             }
         }));

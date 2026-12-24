@@ -25,11 +25,11 @@ pub struct Rate {
 }
 
 impl Rate {
-    /// A look at what the other side reported: the share lost lately and the time there and back. What to send at now.
-    pub fn look(&mut self, lost: f64, there_and_back: Duration) -> i32 {
-        let best = self.best.map_or(there_and_back, |b| b.min(there_and_back));
-        self.best = Some(best);
-        let slow = there_and_back > best + SLOWER;
+    /// A look at what the other side reported: the share lost lately and the time there and back, once
+    /// measured. What to send at now.
+    pub fn look(&mut self, lost: f64, there_and_back: Option<Duration>) -> i32 {
+        self.best = self.best.into_iter().chain(there_and_back).min();
+        let slow = there_and_back.zip(self.best).is_some_and(|(now, best)| now > best + SLOWER);
         if lost >= LOSSY || slow {
             self.step = (self.step + 1).min(STEPS.len() - 1);
             self.calm = 0;
@@ -50,7 +50,7 @@ impl Rate {
 mod tests {
     use super::*;
 
-    const NEAR: Duration = Duration::from_millis(40);
+    const NEAR: Option<Duration> = Some(Duration::from_millis(40));
 
     #[test]
     fn a_bad_way_takes_fewer_bits_and_a_good_one_more_again() {
@@ -68,10 +68,11 @@ mod tests {
     fn a_line_that_fills_up_takes_fewer_bits() {
         let mut rate = Rate::default();
         rate.look(0.0, NEAR);
-        assert_eq!(rate.look(0.0, NEAR + Duration::from_millis(150)), 64_000, "a wireless network's own swing");
-        assert_eq!(rate.look(0.0, Duration::from_millis(400)), 48_000);
+        assert_eq!(rate.look(0.0, Some(Duration::from_millis(190))), 64_000, "a wireless network's own swing");
+        assert_eq!(rate.look(0.0, Some(Duration::from_millis(400))), 48_000);
+        assert_eq!(rate.look(0.0, None), 48_000, "not measured is not slow");
         // Far away is not slow.
         let mut far = Rate::default();
-        assert!((0..5).all(|_| far.look(0.0, Duration::from_millis(350)) == 64_000));
+        assert!((0..5).all(|_| far.look(0.0, Some(Duration::from_millis(350))) == 64_000));
     }
 }

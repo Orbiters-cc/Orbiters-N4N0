@@ -325,6 +325,7 @@ fn session_entry(s: &SessionSummary, world: &str, world_name: &str, remote: Opti
         no_depth: s.manifest.stats.depth_frames == 0,
         trimmed: s.trimmed,
         result: s.reconstruction.as_ref().map(|r| r.created_utc.clone()),
+        improved: s.reconstruction.as_ref().is_some_and(|r| r.improved.is_some()),
         picture: None,
         size: None,
         layers: Vec::new(),

@@ -278,6 +278,8 @@ pub(super) fn card(ui: &mut Ui, cx: &Cx, i: usize, e: &Entry, rect: Rect, look: 
         (tr("Picture"), theme::fg_2())
     } else if e.no_keyframes {
         (tr("No 3D"), theme::DANGER)
+    } else if e.improved {
+        (tr("3D · improved"), theme::accent())
     } else {
         ("3D", theme::accent())
     };

@@ -1,4 +1,11 @@
 {
+  "3D · improved": "3D · 개선됨",
+  "After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it.": "5분 동안 키보드와 마우스 입력이 없고, 전원에 연결되어 있으며, 실행 중인 게임이 없으면 완성된 캡처를 더 오래 학습시킵니다. 돌아오는 즉시 멈추며, 새 결과의 측정값이 더 좋을 때만 캡처가 바뀝니다. 공유한 것은 직접 업데이트할 때까지 그대로입니다.",
+  "Improve 3D captures while you are away": "자리를 비운 동안 3D 캡처 개선",
+  "Improving {percent}%": "개선 중 {percent}%",
   "Not reconstructed yet · no depth frames": "아직 재구성 안 됨 · 깊이 프레임 없음",
-  "Recorded without depth frames: its 3D view is made from the photos alone and may be less exact": "깊이 프레임 없이 기록됨: 3D 뷰를 사진만으로 만들므로 덜 정확할 수 있습니다"
+  "Recorded without depth frames: its 3D view is made from the photos alone and may be less exact": "깊이 프레임 없이 기록됨: 3D 뷰를 사진만으로 만들므로 덜 정확할 수 있습니다",
+  "improved, {before} dB before": "개선됨, 이전 {before} dB",
+  "reconstruction idle away background training quality splats": "재구성 유휴 자리 비움 백그라운드 학습 품질 스플랫",
+  "{name} got better while you were away: {after} dB on views it never saw, {before} dB before.": "자리를 비운 동안 {name}의 품질이 좋아졌습니다: 학습에 쓰지 않은 시점에서 {after} dB, 이전에는 {before} dB."
 }

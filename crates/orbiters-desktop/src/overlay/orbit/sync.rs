@@ -196,6 +196,7 @@ impl Panels {
                 }
             }
         }
+        self.turn_closing_page(snap);
         // All tools shows the newest of them too.
         let in_gallery = matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::All));
         let mut recents_came = false;
@@ -671,6 +672,7 @@ impl Panels {
             view_full: self.facts.view_full,
             opened_picture: None,
             opened_view: None,
+            closing: panels::ClosingFacts { still: self.facts.sheet == Some(Sheet::Closing) && snap.settings.reduce_motion, ..Default::default() },
             recent_making: if self.facts.sheet == Some(Sheet::Pictures) && (snap.reconstruction.is_some() || !snap.reconstruct_queue.is_empty() || !elsewhere.is_empty()) {
                 let named = snap.reconstruction.iter().map(|j| &j.session_dir).chain(snap.reconstruct_queue.iter()).chain(&elsewhere);
                 let tiles = named.filter_map(|dir| self.recents.loaded.iter().find(|r| r.session && !r.has_view && r.key == *dir)?.at);
@@ -713,7 +715,7 @@ impl Panels {
                     crate::appearance::orbit(&snap.settings)
                 };
                 if self.hue_held.is_some() {
-                    (orbit.accent, orbit.retro_color) = (self.facts.orbit.accent, self.facts.orbit.retro_color);
+                    (orbit.accent, orbit.retro_color, orbit.closing_color) = (self.facts.orbit.accent, self.facts.orbit.retro_color, self.facts.orbit.closing_color);
                 }
                 orbit
             },

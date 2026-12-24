@@ -163,6 +163,8 @@ pub enum Action {
     /// press opens their sheet (round 5: [`status_sheet`], [`footprint_sheet`]).
     ServiceStatus,
     Footprint,
+    /// The closing effects' page, from Appearance on the sheet of settings.
+    Closing,
     /// The bug over every page: "Report a problem" ([`super::problem_sheet`]), and what its page offers.
     Problem,
     ProblemWhat(crate::problem_report::What),
@@ -410,6 +412,8 @@ pub enum Sheet {
     FreeSpace,
     /// "Report a problem", from the bug over every page (batch 1235).
     Problem,
+    /// What a menu does as it closes, from Appearance on the sheet of settings (batch 1235).
+    Closing,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -420,8 +424,11 @@ pub enum Pick {
     Theme(MenuLook),
     /// One of [`SWATCHES`].
     Swatch(usize),
-    /// Where on the bar of colours the pointer is.
+    /// Where on the bar of colours the pointer is: the menus' colour, or the fire's on its own page.
     Hue,
+    /// What a menu does as it closes, and the colour of its fire: one of `OrbitSettings::FIRES`.
+    Closing(orbiters_core::settings::ClosingEffect),
+    FireSwatch(usize),
     /// The retro look leaves pictures in their colours.
     Pictures(bool),
     /// The next sound device, or the one before.
@@ -835,6 +842,8 @@ pub struct Facts {
     pub clip: Option<Clip>,
     /// A capture shown on the sheet in 3D, on the desktop: how far it is, and its picture now.
     pub opened_view: Option<OpenedView>,
+    /// The closing effects' page.
+    pub closing: ClosingFacts,
     /// The gallery's tiles whose 3D is being made (how far) or waits to be (none): on a screen a press opens one, and it turns there once it is made (batch 1222).
     pub recent_making: Vec<(usize, Option<f32>)>,
     /// Those of them that wait for the end of VR.

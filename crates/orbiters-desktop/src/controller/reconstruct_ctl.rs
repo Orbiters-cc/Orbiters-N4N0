@@ -24,6 +24,9 @@ pub(super) struct Reconstruction {
     pub(super) last_progress: Instant,
     /// Stopped by the person: what it could have gone on from goes with it.
     pub(super) stopped: bool,
+    /// More training for a finished result while nobody is here (super::improve_ctl): nobody asked for it, so it never waits
+    /// in line and says nothing of itself.
+    pub(super) improve: bool,
 }
 
 /// How long a worker asked to pause may stay on the GPU. A step and the read back of the set take under half a second on
@@ -179,6 +182,12 @@ impl Controller {
     /// so it never stays on a GPU that is not its to use. Held for VRChat, it pauses until VRChat closes or the next
     /// break, whenever it started; on the wrong GPU, it goes on on the right one (the worker's state fits both).
     pub(super) fn follow_while_playing(self: &Shared) {
+        if self.improving().is_some() {
+            if self.snapshot.locked().vrchat.running {
+                self.stop_improving();
+            }
+            return;
+        }
         let Some((integrated, dir)) = self.reconstruction.locked().as_ref().filter(|r| !r.told).map(|r| (r.integrated, r.dir.clone())) else { return };
         let playing_there = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && self.snapshot.locked().vrchat.runs_here();
         let after_vr = self.snapshot.locked().chosen_when(&dir) == Some(crate::state::MakeWhen::AfterVr);
@@ -211,7 +220,8 @@ impl Controller {
     pub(crate) fn capture_takes_the_gpu(&self) {
         crate::upload_prep::pause();
         let dir = self.running_reconstruction();
-        if self.pause_reconstruction() {
+        let improving = self.improving().is_some();
+        if self.pause_reconstruction() && !improving {
             self.say_of(&dir.unwrap_or_default(), NoticeKind::Info, tr("Reconstruction paused: a capture started. It continues from where it was when the capture ends."));
         }
     }
@@ -230,10 +240,12 @@ impl Controller {
             r.told = true;
             r.pausing = Some(Instant::now());
             let dir = r.dir.clone();
-            self.change_queue(|q| {
-                q.retain(|d| *d != dir);
-                q.push_front(dir.clone());
-            });
+            if !r.improve {
+                self.change_queue(|q| {
+                    q.retain(|d| *d != dir);
+                    q.push_front(dir.clone());
+                });
+            }
             if let Err(e) = r.handle.pause() {
                 // It has gone or is going by itself: its exit keeps it first in line.
                 log_warn!("could not ask the reconstruction to pause: {e}", e = e);
@@ -304,7 +316,8 @@ impl Controller {
             if !orbiters_reconstruct::checkpoint::exists(&session.dir) && session.dir.join(orbiters_core::reconstruction::FIRST_DIR).exists() && self.running_reconstruction().as_ref() != Some(&session.dir) {
                 orbiters_reconstruct::checkpoint::discard_first(&session.dir);
             }
-            if let Some(header) = orbiters_reconstruct::checkpoint::peek(&session.dir) {
+            // (More training goes on the next time nobody is here.)
+            if let Some(header) = orbiters_reconstruct::checkpoint::peek(&session.dir).filter(|h| !h.improves()) {
                 let modified = std::fs::metadata(orbiters_reconstruct::checkpoint::file(&session.dir)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
                 paused.push((modified, session.dir, header));
             }
@@ -339,6 +352,15 @@ impl Controller {
 
     /// Starts the reconstruction worker on a session (one at a time, never during a capture).
     fn start_reconstruction(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {
+        self.start_run(dir, false)
+    }
+
+    /// More training of `dir`'s finished result (super::improve_ctl).
+    pub(super) fn start_improving(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {
+        self.start_run(dir, true)
+    }
+
+    fn start_run(self: &Shared, dir: PathBuf, improve: bool) -> anyhow::Result<()> {
         let root = self.settings().sessions_dir;
         if (!inside(&root, &dir) && !self.borrowed(&dir)) || !dir.join("manifest.json").is_file() {
             anyhow::bail!("{}", tr("Only sessions inside the sessions folder can be reconstructed."));
@@ -387,11 +409,12 @@ impl Controller {
             None => {
                 let mut job = ReconstructionJob::new(dir.clone(), integrated);
                 job.first = orbiters_core::reconstruction::read_first(&dir).is_some();
+                job.improve = improve;
                 s.reconstruction = Some(job);
             }
         });
         drop(admitted);
-        match ReconstructHandle::spawn(&dir, integrated, on_event, on_log, on_exit) {
+        match ReconstructHandle::spawn(&dir, integrated, improve, on_event, on_log, on_exit) {
             Ok(handle) => {
                 *guard = Some(Reconstruction {
                     handle,
@@ -405,6 +428,7 @@ impl Controller {
                     paused_at: None,
                     last_progress: Instant::now(),
                     stopped: false,
+                    improve,
                 });
                 Ok(())
             }
@@ -445,13 +469,19 @@ impl Controller {
         // Checked and registered in the queue under the admission lock Quick clean takes too (review C11).
         let admitted = cleanup::admission();
         self.ensure_frames_kept(&dir, &admitted)?;
-        let running = self.running_reconstruction();
+        // More training gives way to what the person asks for, of the same capture too.
+        let improving = self.improving().is_some();
+        let running = self.running_reconstruction().filter(|_| !improving);
         self.change_queue(|q| {
             if !q.contains(&dir) && running.as_ref() != Some(&dir) {
                 q.push_back(dir.clone());
             }
         });
         drop(admitted);
+        if improving {
+            self.stop_improving();
+            return Ok(true);
+        }
         self.next_reconstruction();
         Ok(self.running_reconstruction().as_ref() != Some(&dir))
     }
@@ -662,11 +692,24 @@ impl Controller {
             ReconstructEvent::Done { report } => {
                 self.mark_reconstruction_over();
                 let discrete = self.reconstruction.locked().as_ref().is_some_and(|r| !r.integrated);
-                if let Some(speed) = orbiters_device_reconstruct::measurement(&report).filter(|_| discrete) {
+                if let Some(speed) = orbiters_device_reconstruct::measurement(&report).filter(|_| discrete && report.improved.is_none()) {
                     *self.reconstruction_speed.locked() = Some(speed);
                 }
                 if let Some(dir) = self.running_reconstruction().filter(|d| !self.borrowed(d)) {
                     self.finished_view(dir, &report);
+                }
+            }
+            // More training was not better: nothing of the capture changed, and nothing is said.
+            ReconstructEvent::Kept { measured } => {
+                self.mark_reconstruction_over();
+                log_info!("more training of a capture was not better: {:.2} dB, {:.2} dB before", measured.after, measured.before); // i18n: not shown (a log's line)
+            }
+            ReconstructEvent::Error { message } if self.improving().is_some() => {
+                let dir = self.improving();
+                self.mark_reconstruction_over();
+                log_warn!("more training of a capture failed: {message}", message = message);
+                if let Some(dir) = dir {
+                    self.not_improved(&dir);
                 }
             }
             ReconstructEvent::Error { message } => {
@@ -684,7 +727,7 @@ impl Controller {
     pub(super) fn finished_view(self: &Shared, dir: PathBuf, report: &orbiters_core::reconstruction::Report) {
         bundle::forget_sizes(&dir);
         shares::reconstructed(&dir);
-        crate::upload_prep::queue(dir);
+        crate::upload_prep::queue(dir.clone());
         let seconds = report.seconds;
         {
             use orbiters_core::diagnostics::Fact;
@@ -693,7 +736,12 @@ impl Controller {
             orbiters_core::diagnostics::event("reconstruction finished", &facts); // i18n: not shown (a diagnostics event)
         } // i18n: not shown (a diagnostics event)
         let splats = orbiters_ui::format::integer(report.gaussians as f64);
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let text = match report.psnr_held_out {
+            _ if report.improved.is_some() => {
+                let m = report.improved.unwrap_or_default();
+                tr!("{name} got better while you were away: {after} dB on views it never saw, {before} dB before.", name = name, after = format!("{:.1}", m.after), before = format!("{:.1}", m.before))
+            }
             Some(p) => tr!("Reconstruction finished: {splats} splats, {quality} dB on views it never saw.", splats = splats, quality = format!("{p:.1}")),
             None => tr!("Reconstruction finished: {splats} splats.", splats = splats),
         };
@@ -776,7 +824,10 @@ impl Controller {
         let ended = self.reconstruction.locked().take();
         let mut keep_on_show = false;
         if let Some(r) = ended {
-            if !r.told {
+            if r.improve && (r.stopped || !r.told) {
+                log_warn!("more training of a capture was stopped (by hand: {}): it is not tried again for this result", r.stopped); // i18n: not shown (a log's line)
+                self.not_improved(&r.dir);
+            } else if !r.told {
                 orbiters_core::diagnostics::event("reconstruction: the worker stopped unexpectedly", &[]); // i18n: not shown (a diagnostics event)
                 self.say_of(&r.dir, NoticeKind::Error, tr("The reconstruction worker stopped unexpectedly."));
             }
@@ -785,7 +836,7 @@ impl Controller {
                 orbiters_reconstruct::checkpoint::discard(&r.dir);
                 self.choose_when(&r.dir, None);
             }
-            keep_on_show = r.pausing.is_some();
+            keep_on_show = r.pausing.is_some() && !r.improve;
             // Its first picture stays only while the run is paused (it goes on to the final one): a run that failed has no
             // picture to sharpen, and says so with its error (batch 1231).
             if !keep_on_show && orbiters_core::reconstruction::read_report(&r.dir).is_none() {

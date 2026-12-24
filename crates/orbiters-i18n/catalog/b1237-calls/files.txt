@@ -1,0 +1,2 @@
+# Batch 2026-12-24: a call's ring sounds (Settings, N4N0, Calls); its texts are in pages/settings_n4n0.rs and pages/settings_registry.rs, covered by pages-settings.
+crates/orbiters-sound/src/rings.rs

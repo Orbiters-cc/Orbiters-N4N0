@@ -213,7 +213,7 @@ impl Snapshot {
         let after = self.offer(dir)?.here_after?;
         let holds = match after {
             Reason::Playing => self.playing_here(),
-            Reason::Busy => self.sends_later() || self.reconstruction.is_some() || !self.reconstruct_queue.is_empty(),
+            Reason::Busy => self.sends_later() || self.reconstruction.as_ref().is_some_and(|j| !j.improve) || !self.reconstruct_queue.is_empty(),
             _ => true,
         };
         holds.then_some(after)

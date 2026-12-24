@@ -1,1 +1,3 @@
-# Batch 1235, reconstruction quality: texts of files other areas cover.
+# Batch 1235, reconstruction quality: training on while nobody is there; texts of files other areas cover.
+crates/orbiters-desktop/src/away.rs
+crates/orbiters-desktop/src/controller/improve_ctl.rs

@@ -5197,6 +5197,7 @@ fn back_returns_to_the_screen_each_route_came_from() {
         ("VR settings", Action::Page(Target::Tracking), Sheet::Tracking, false),
         ("Settings", Action::Settings, Sheet::Settings, true),
         ("FPS booster", Action::Booster, Sheet::Booster, false),
+        ("Closing effect", Action::Closing, Sheet::Closing, false),
         ("Translation", Action::Translate, Sheet::Translate, false),
         ("YouTube's history", Action::VideoHistory, Sheet::VideoHistory, false),
         ("Avatar gun", Action::AvatarGun, Sheet::AvatarGun, false),

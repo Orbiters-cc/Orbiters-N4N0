@@ -45,6 +45,9 @@ pub const EDIT_FILE: &str = "splat-edits.bin";
 /// Where a paused run stands (orbiters_reconstruct::checkpoint): one file beside the result, in the session folder,
 /// deleted when the run ends or is stopped. What is written to replace it goes beside it, under this name and more.
 pub const CHECKPOINT_FILE: &str = "reconstruction.checkpoint";
+/// In the result folder: more training was tried for this result while nobody used the computer, and was not better
+/// ([`Improved`]): not tried again until another result replaces it.
+pub const TRIED_FILE: &str = "more-training.json";
 /// Renders of every held-out keyframe, named after the keyframe (`000004.qoi`).
 pub const HELD_OUT_DIR: &str = "held-out";
 
@@ -137,6 +140,46 @@ pub struct Report {
     pub computer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_on: Option<String>,
+    /// It replaced a result with fewer steps because it measured better (`--improve`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub improved: Option<Improved>,
+}
+
+/// More training measured against the result it was to replace: the mean PSNR (dB) and SSIM of both on the same keyframes,
+/// which neither run trained on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Improved {
+    pub before: f32,
+    pub after: f32,
+    pub ssim_before: f32,
+    pub ssim_after: f32,
+    /// The view that lost most: the share of its places whose fine detail fell to less than half.
+    pub softer: f32,
+}
+
+impl Improved {
+    /// Two runs of the same steps differ by about this much, dB: less is no gain.
+    pub const LEAST: f32 = 0.1;
+    /// Good runs lose 0 to 0.03 of a view's places to one another, the one with a blurred floor 0.25.
+    pub const SOFTER: f32 = 0.05;
+
+    /// By all three: a dark floor whose planks went soft costs PSNR next to nothing (VRChat Home, twice the steps: +0.19 dB with
+    /// the whole floor blurred, SSIM 0.967 to 0.959), and SSIM little enough for gains elsewhere to hide it.
+    pub fn better(&self) -> bool {
+        self.after >= self.before + Self::LEAST && self.ssim_after >= self.ssim_before && self.softer <= Self::SOFTER
+    }
+}
+
+/// Whether more training can still be tried for a session's result: finished, whole, not the product of it already, not tried in
+/// vain, and nothing of the person's own on it that a new result would take (splats hidden or deleted).
+pub fn may_improve(session: &Path) -> bool {
+    let result = dir(session);
+    read_report(session).is_some_and(|r| r.improved.is_none() && r.psnr_held_out.is_some())
+        && result.join(PLY_FILE).is_file()
+        && marked(&result) == Some(false)
+        && !result.join(EDIT_FILE).exists()
+        && !result.join(TRIED_FILE).exists()
 }
 
 /// Graphics memory as a run saw it when it sized itself, MB: what the driver let this process still take (the figure
@@ -289,6 +332,10 @@ pub enum Event {
     Done {
         report: Report,
     },
+    /// More training was not better than the result there is, which stays as it was.
+    Kept {
+        measured: Improved,
+    },
     Error {
         message: String,
     },
@@ -387,6 +434,32 @@ pub fn settle_replacing(result: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// More training is for a finished result as training left it, once.
+    #[test]
+    fn more_training_is_for_a_finished_result_nobody_changed() {
+        let measured = |after, ssim_after| Improved { before: 25.0, after, ssim_before: 0.96, ssim_after, softer: 0.01 };
+        assert!(measured(25.2, 0.961).better() && !measured(25.05, 0.961).better());
+        assert!(!measured(25.2, 0.955).better(), "sharper on the whole, soft where it is dark");
+        assert!(!Improved { softer: 0.2, ..measured(25.2, 0.961) }.better(), "one part of a view went soft");
+        let session = std::env::temp_dir().join(format!("orbiters-improve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&session);
+        let result = dir(&session);
+        std::fs::create_dir_all(&result).unwrap();
+        assert!(!may_improve(&session), "nothing finished");
+        let report = |improved| serde_json::to_vec(&Report { psnr_held_out: Some(25.0), improved, ..Default::default() }).unwrap();
+        std::fs::write(result.join(REPORT_FILE), report(None)).unwrap();
+        std::fs::write(result.join(PLY_FILE), b"ply").unwrap();
+        assert!(may_improve(&session));
+        for file in [EDIT_FILE, TRIED_FILE, REPLACING_FILE] {
+            std::fs::write(result.join(file), b"{}").unwrap();
+            assert!(!may_improve(&session), "{file}");
+            std::fs::remove_file(result.join(file)).unwrap();
+        }
+        std::fs::write(result.join(REPORT_FILE), report(Some(Improved { before: 24.0, after: 25.0, ..Default::default() }))).unwrap();
+        assert!(!may_improve(&session), "it is the product of more training already");
+        std::fs::remove_dir_all(&session).unwrap();
+    }
 
     /// night4 (the second verifier): a result marked as being replaced is unmarked once its parts verify as the run that
     /// marked it (a crash after the last move); one whose parts differ, or whose mark lists nothing (older), stays marked.

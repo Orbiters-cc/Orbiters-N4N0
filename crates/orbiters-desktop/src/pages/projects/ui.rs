@@ -214,6 +214,10 @@ pub(super) fn errors(ui: &mut Ui, state: &mut State, salt: &str) {
             return;
         }
     }
+    if salt == "panel" || salt == "gallery" {
+        let path = state.selected.clone().filter(|_| salt == "panel");
+        super::waiting::undone(ui, state, path.as_deref());
+    }
     if let Some(e) = state.error.clone() {
         if feedback::banner(ui, Id::unique(("projects-error", salt, &e)), Tone::Danger, &e, true) {
             state.error = None;
@@ -284,17 +288,27 @@ fn update_all_button(ui: &mut Ui, state: &mut State, row: Rect, right: f32, upda
         return w;
     }
     let count = updatable.len();
-    let full = if count > 1 { tr!("Update all · {count}", count = count) } else { tr("Update all").to_string() };
-    let short = tr("Update all").to_string();
-    let full_w = Button::new(&full).icon(icons::CLOUD_ARROW_UP).variant(Variant::Primary).size(Size::Sm).desired_width(ui);
+    let waits = state.updates_wait(None);
+    let full = if waits { tr("Waiting…").to_string() } else if count > 1 { tr!("Update all · {count}", count = count) } else { tr("Update all").to_string() };
+    let short = if waits { full.clone() } else { tr("Update all").to_string() };
+    let icon = if waits { icons::CLOCK } else { icons::CLOUD_ARROW_UP };
+    let full_w = Button::new(&full).icon(icon).variant(Variant::Primary).size(Size::Sm).desired_width(ui);
     let label = if full_w <= (row.width() * 0.55).max(120.0) { full } else { short };
-    let b = Button::new(&label).icon(icons::CLOUD_ARROW_UP).variant(Variant::Primary).size(Size::Sm).enabled(!state.running()).id_salt("projects-update-all");
+    let b = Button::new(&label).icon(icon).variant(if waits { Variant::Secondary } else { Variant::Primary }).size(Size::Sm).id_salt("projects-update-all");
     let w = b.desired_width(ui);
     let r = Rect::from_min_size(pos2(right - w, cy - 15.0), vec2(w, 30.0));
     state.anchors.insert("projects-update-all".into(), r);
-    let hint = tr_n("Updates packages in {count} project", "Updates packages in {count} projects", count as u64);
+    let hint = if waits {
+        tr!("Starts once this ends: {what}. Press to take it back.", what = state.doing())
+    } else {
+        tr_n("Updates packages in {count} project", "Updates packages in {count} projects", count as u64)
+    };
     if widgets::activated(&b.show_at(ui, r).on_hover_text(hint)) {
-        state.start_update_all(&ctx, updatable.to_vec());
+        if waits {
+            state.updates_back(None);
+        } else {
+            state.start_update_all(&ctx, updatable.to_vec());
+        }
     }
     w
 }
@@ -368,7 +382,7 @@ fn gallery(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let title = section_title(ui, tr("Your projects"), (registered_n > 0).then_some(registered_n), None);
     let updatable = state.batch_updatable(&registered);
     let mut right = title.right();
-    if state.batch_running.is_some() || !updatable.is_empty() {
+    if state.batch_running.is_some() || !updatable.is_empty() || state.updates_wait(None) {
         let w = update_all_button(ui, state, title, right, &updatable);
         right -= w + 8.0;
     }
@@ -890,11 +904,12 @@ pub fn capture_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, rect: Rect) {
     state.poll(&ctx, cx);
     state.anchors.insert("capture-card".into(), rect);
     let on_avatar = cx.snap.n4n0.manifest && cx.snap.n4n0.prop_sync.is_some();
-    let waiting = state.flow.as_ref().is_some_and(|f| f.request.is_some() && f.result.is_none());
+    let other_server = state.flow.as_ref().is_some_and(|f| f.other_server().is_some());
+    let waiting = other_server || state.flow.as_ref().is_some_and(|f| f.request.is_some() && f.result.is_none());
     let (value, tone, trailing) = if state.running() {
         (tr("Setting up…"), Tone::Info, None)
     } else if waiting && !on_avatar {
-        (tr("Confirm in Unity"), Tone::Warn, Some(art::glyph::ARROW_RIGHT))
+        (if other_server { tr("One step left") } else { tr("Confirm in Unity") }, Tone::Warn, Some(art::glyph::ARROW_RIGHT))
     } else if on_avatar {
         (tr("On your avatar"), Tone::Ok, Some(icons::CHECK))
     } else {

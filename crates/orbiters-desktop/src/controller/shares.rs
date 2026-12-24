@@ -120,6 +120,9 @@ pub struct Entry {
     /// When its reconstruction was made, none without one: another value is a new result.
     #[serde(default)]
     pub result: Option<String>,
+    /// More training made it better while nobody used the computer (crate::controller's improve_ctl).
+    #[serde(default)]
+    pub improved: bool,
     #[serde(skip)]
     pub picture: Option<Picture>,
     /// The picture's size in pixels when the listing knows it (a screenshot's header, a capture's frame, what Orbiters
@@ -521,6 +524,7 @@ impl Entry {
         self.no_keyframes = s.no_keyframes;
         self.picture_mode = s.picture_mode;
         self.no_depth = s.no_depth;
+        self.improved = s.improved;
         self.trimmed = s.trimmed;
         self.result = s.result;
         self.edits = s.edits;
@@ -714,6 +718,7 @@ pub fn video_entries(videos_dir: &Path, history: &visited::History) -> Vec<Entry
                 no_depth: false,
                 trimmed: false,
                 result: None,
+                improved: false,
                 picture,
                 size: (v.width > 0 && v.height > 0).then_some([v.width, v.height]),
                 layers: Vec::new(),
@@ -766,6 +771,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 no_depth: s.manifest.stats.depth_frames == 0,
                 trimmed: s.trimmed,
                 result: s.reconstruction.as_ref().map(|r| r.created_utc.clone()),
+                improved: s.reconstruction.as_ref().is_some_and(|r| r.improved.is_some()),
                 picture: Some(Picture::Session(s.dir.clone())),
                 size: session_picture_size(s.manifest.capture.width, s.manifest.capture.height),
                 layers: Vec::new(),
@@ -809,6 +815,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 no_depth: false,
                 trimmed: false,
                 result: None,
+                improved: false,
                 picture: Some(picture),
                 size: (shot.info.width > 0 && shot.info.height > 0).then_some([shot.info.width, shot.info.height]),
                 layers,
@@ -847,6 +854,7 @@ pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
         no_depth: manifest.stats.depth_frames == 0,
         trimmed: orbiters_core::cleanup::trimmed(dir),
         result: None,
+        improved: false,
         picture: Some(Picture::Session(dir.to_path_buf())),
         size: session_picture_size(manifest.capture.width, manifest.capture.height),
         layers: Vec::new(),
@@ -901,6 +909,7 @@ pub fn remote_entry(item: Item) -> Entry {
         no_depth: false,
         trimmed: false,
         result: None,
+        improved: false,
         picture,
         size: item.picture.as_ref().filter(|p| p.width > 0 && p.height > 0).map(|p| [p.width, p.height]),
         layers: Vec::new(),
@@ -1038,6 +1047,7 @@ pub struct SessionState {
     pub no_depth: bool,
     pub trimmed: bool,
     pub result: Option<String>,
+    pub improved: bool,
     pub edits: Option<Result<String, String>>,
     pub uploaded_edits: Option<String>,
 }
@@ -1056,6 +1066,7 @@ pub fn session_state(dir: &Path, server: Server) -> Option<SessionState> {
         no_depth: manifest.stats.depth_frames == 0,
         trimmed: orbiters_core::cleanup::trimmed(dir),
         edits: report.as_ref().map(|_| orbiters_reconstruct::edit::generation(&orbiters_core::reconstruction::result_dir(dir)).map_err(|e| e.to_string())),
+        improved: report.as_ref().is_some_and(|r| r.improved.is_some()),
         result: report.map(|r| r.created_utc),
         uploaded_edits: record.map(|r| r.edits.clone().unwrap_or_else(|| orbiters_reconstruct::edit::UNEDITED.into())),
     })

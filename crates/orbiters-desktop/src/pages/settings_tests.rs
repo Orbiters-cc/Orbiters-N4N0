@@ -179,6 +179,7 @@ impl Harness {
         s.floating.watch = true;
         s.walk_boost.enabled = true;
         s.orbit.camera_tiles = true;
+        s.orbit.closing = orbiters_core::settings::ClosingEffect::Fire;
         s.performance.record_mic = true;
         s.launch.performance = true;
         s.translate.provider = orbiters_core::settings::TranslateProvider::Address;
@@ -271,6 +272,7 @@ impl Harness {
         s.floating.watch = false;
         s.walk_boost.enabled = false;
         s.orbit.camera_tiles = false;
+        s.orbit.closing = orbiters_core::settings::ClosingEffect::None;
         s.performance.record_mic = false;
         s.launch.performance = false;
         s.translate.provider = orbiters_core::settings::TranslateProvider::ThisComputer;
@@ -942,7 +944,7 @@ fn hint_of(e: &registry::Entry, snap: &Snapshot) -> Option<&'static str> {
 
 /// The settings that need another to show, every one of them, by id: the count is exact, so a dependency added or lost
 /// without its states below fails here.
-const DEPENDENT: [&str; 31] = [
+const DEPENDENT: [&str; 34] = [
     "appearance.background-colors",
     "appearance.motion",
     "appearance.picture",
@@ -953,9 +955,12 @@ const DEPENDENT: [&str; 31] = [
     "account.explorer-points",
     "n4n0.afk-message",
     "n4n0.direct-calls",
+    "n4n0.call-ring",
+    "n4n0.call-ring-volume",
     "n4n0.player-light-strength",
     "vr.wheel-left",
     "vr.wheel-right",
+    "vr.closing-color",
     "vr.camera-find",
     "vr.frame-clock",
     "vr.camera-grab-reposition",
@@ -991,6 +996,17 @@ type DepState = (&'static str, fn(&mut Harness), Option<&'static str>);
 
 fn signed_in(h: &mut Harness) {
     h.snap.account.state = AccountState::SignedIn { username: "TestMember".into() };
+}
+
+/// The states of what shows under Calls.
+fn under_calls() -> Vec<DepState> {
+    vec![
+        ("calls open, on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = true; }, None),
+        ("calls open, off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = false; }, Some("Shown when Calls is on")),
+        // Not open to this account: Calls is on and greyed, nothing to turn on.
+        ("not open to the account, Calls on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = true; }, Some("Coming soon: calls aren't open for your account yet")),
+        ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
+    ]
 }
 
 /// Every dependency, in each of its states: the account's (signed in, out, offline, expired), calls not open to this
@@ -1057,16 +1073,9 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
             ],
         ),
         ("n4n0.afk-message", vec![("AFK on", |h| h.snap.settings.n4n0.afk_message_enabled = true, None), ("AFK off", |h| h.snap.settings.n4n0.afk_message_enabled = false, Some("Shown when AFK message is on"))]),
-        (
-            "n4n0.direct-calls",
-            vec![
-                ("calls open, on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = true; }, None),
-                ("calls open, off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::Off; h.snap.settings.n4n0.calls = false; }, Some("Shown when Calls is on")),
-                // Not open to this account: Calls is on and greyed, nothing to turn on.
-                ("not open to the account, Calls on", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = true; }, Some("Coming soon: calls aren't open for your account yet")),
-                ("not open to the account, Calls off", |h| { h.snap.n4n0.calls.link = crate::state::CallLink::ComingSoon; h.snap.settings.n4n0.calls = false; }, Some("Coming soon: calls aren't open for your account yet")),
-            ],
-        ),
+        ("n4n0.direct-calls", under_calls()),
+        ("n4n0.call-ring", under_calls()),
+        ("n4n0.call-ring-volume", under_calls()),
         (
             "n4n0.player-light-strength",
             vec![
@@ -1080,6 +1089,14 @@ fn dependency_states() -> Vec<(&'static str, Vec<DepState>)> {
         ),
         ("vr.wheel-left", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
         ("vr.wheel-right", vec![("wheel on", |h| h.snap.settings.orbit.wheel = true, None), ("wheel off", |h| h.snap.settings.orbit.wheel = false, Some("Shown when Around the Action Menu's wheel is on"))]),
+        (
+            "vr.closing-color",
+            vec![
+                ("fire", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Fire, None),
+                ("none", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::None, Some("Shown when Closing effect is “Fire”")),
+                ("dust", |h| h.snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Dust, Some("Shown when Closing effect is “Fire”")),
+            ],
+        ),
         ("vr.camera-grab-reposition", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.camera-find", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
         ("vr.frame-clock", vec![("tiles on", |h| h.snap.settings.orbit.camera_tiles = true, None), ("tiles off", |h| h.snap.settings.orbit.camera_tiles = false, Some("Shown when Around the camera is on"))]),
@@ -1312,6 +1329,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("translate_card.rs"),
         include_str!("language_card.rs"),
         include_str!("beta_feedback.rs"),
+        include_str!("closing_row.rs"),
         include_str!("experimental.rs"),
         include_str!("experimental/integrated.rs"),
         include_str!("network.rs"),
@@ -1712,7 +1730,7 @@ fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure
     let asked = |h: &Harness| h.recorder.other_tools.lock().unwrap().iter().filter(|a| **a != Ask::Look).copied().collect::<Vec<_>>();
     let spot = |h: &Harness, key: &str| h.state.seen_controls.iter().find(|(_, k, _)| k == key).map(|(_, _, r)| r.center()).unwrap_or_else(|| panic!("{key}"));
     let mut h = Harness::new();
-    h.size = vec2(1280.0, 3400.0);
+    h.size = vec2(1280.0, 3600.0);
     h.snap.other_tools.rows.truncate(1);
     h.open("capture");
     assert_eq!(*h.recorder.other_tools.lock().unwrap(), [Ask::Look], "looked for once a visit");

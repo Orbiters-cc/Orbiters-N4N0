@@ -234,6 +234,8 @@ pub struct Floating {
     watch: Watch,
     /// The menu mismatch strip (none when SteamVR would not make its overlay).
     strip: Option<strip::Strip>,
+    /// Whether it is folded now ([`strip::Folding`]).
+    folding: strip::Folding,
     /// "Talk with N4N0?", or the window's "will minimize to save memory" (none when SteamVR would not make its overlay).
     prompt: Option<prompt::Prompt>,
     /// "Stop translating" (none when SteamVR would not make its overlay).
@@ -287,6 +289,7 @@ impl Floating {
         Ok(Self {
             watch: Watch::new(overlay, key)?,
             strip: strip::Strip::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
+            folding: strip::Folding::default(),
             prompt: prompt::Prompt::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             stop: stop::Stop::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
             stopped: None,
@@ -484,7 +487,8 @@ impl Floating {
         let strip_at = (strip_on && !cx.dashboard && !crate::overlay::orbit::panel_spot::reading() && self.input.holding() != Some(watch_hand))
             .then(|| devices[watch_hand].zip(grip(watch_hand)).map(|(d, g)| (d, watch_right, g)))
             .flatten();
-        let strip = self.strip.as_mut().and_then(|s| s.place(cx.overlay, strip_at, head.as_ref()));
+        let folded = self.folding.step(crate::mismatch::folded(&cx.snap.settings), cx.snap.camera_open_said == Some(true), now);
+        let strip = self.strip.as_mut().and_then(|s| s.place(cx.overlay, strip_at, head.as_ref())).map(|q| if folded { strip::handle_quad(&q) } else { q });
         // Before the eyes, unless SteamVR's dashboard has the controllers.
         let prompt = self.prompt.as_mut().and_then(|p| p.place(cx.overlay, band.filter(|_| !cx.dashboard), head.as_ref()));
         let stop = self.stop.as_mut().and_then(|s| s.place(cx.overlay, stop_on, head.as_ref(), dt, live));
@@ -521,6 +525,10 @@ impl Floating {
                     stop,
                 };
                 let mut outcome = self.input.step(&head, hands, &targets);
+                if folded {
+                    outcome.strip_hover = outcome.strip_hover.map(strip::from_handle);
+                    outcome.strip_press = outcome.strip_press.map(strip::from_handle);
+                }
                 withhold(&mut outcome, Current {
                     // No bar is offered (it was the floating panel's).
                     bar: true,
@@ -568,7 +576,6 @@ impl Floating {
             }
         }
         // The mismatch strip: a report, nothing else; its X closes it for this VRChat session (it goes next turn), its arrow folds it and its handle unfolds it.
-        let folded = crate::mismatch::folded(&cx.snap.settings);
         match outcome.strip_press.and_then(|uv| strip::hit_at(uv, folded)) {
             Some(strip::Hit::Row(kind)) => {
                 clicked = true;
@@ -583,7 +590,9 @@ impl Floating {
             }
             Some(strip::Hit::Fold) => {
                 clicked = true;
-                cx.backend.patch_settings(crate::mismatch::fold(!folded));
+                if let Some(folded) = self.folding.press(folded) {
+                    cx.backend.patch_settings(crate::mismatch::fold(folded));
+                }
             }
             None => {}
         }
@@ -775,7 +784,7 @@ impl Floating {
             }
         }
         if let Some(s) = self.strip.as_mut() {
-            s.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.strip_hover.and_then(|uv| strip::hit_at(uv, crate::mismatch::folded(&cx.snap.settings))), crate::mismatch::folded(&cx.snap.settings), now);
+            s.paint(cx.overlay, cx.presenter, &mut self.shared, outcome.strip_hover.and_then(|uv| strip::hit_at(uv, folded)), folded, now);
         }
         if let (Some(p), Some(offer)) = (self.prompt.as_mut(), offer) {
             p.paint(cx.overlay, cx.presenter, &mut self.shared, prompt::Face::Talk, outcome.prompt_hover, offer.left(now_ms));

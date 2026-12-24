@@ -740,6 +740,8 @@ pub(crate) fn job_badge(j: &ReconstructionJob, snap: &crate::state::Snapshot) ->
         (away.short(), if j.paused { theme::fg_2() } else { theme::accent() })
     } else if j.paused {
         (tr!("Paused {percent}% · {reason}", percent = format!("{:.0}", overall_progress(j) * 100.0), reason = pause_short(snap)), theme::fg_2())
+    } else if j.improve {
+        (tr!("Improving {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
     } else if j.first {
         // Its first picture opens already: what is left makes it sharper (batch 1231).
         (tr!("Sharpening {percent}%", percent = format!("{:.0}", overall_progress(j) * 100.0)), theme::accent())
@@ -818,14 +820,22 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
         return;
     }
     let Some(r) = report else { return };
-    badge(&p, ui, pos2(rect.left() + 12.0, rect.bottom() - 12.0 - 22.0), tr("A view it never trained on"), theme::black(0.55), theme::fg_2(), false);
     let mut facts = vec![tr!("{count} splats", count = format::integer(r.gaussians as f64))];
     if let Some(q) = r.psnr_held_out {
         facts.push(tr!("{quality} dB", quality = format!("{q:.1}")));
     }
+    if let Some(m) = r.improved {
+        facts.push(tr!("improved, {before} dB before", before = format!("{:.1}", m.before)));
+    }
     facts.push(format::duration(r.seconds as f64));
     let line = facts.join(" · ");
-    badge(&p, ui, pos2(rect.right() - 12.0, rect.bottom() - 12.0 - 22.0), &line, theme::black(0.55), theme::fg_2(), true);
+    let bottom = rect.bottom() - 12.0 - 22.0;
+    let taken = badge(&p, ui, pos2(rect.right() - 12.0, bottom), &line, theme::black(0.55), theme::fg_2(), true);
+    // Beside it where there is room for both, else above.
+    let label = tr("A view it never trained on");
+    let wide = widgets::text_size(ui, &Txt::new(label, 10.5).weight(weight::SEMIBOLD).tracking(0.025)).x + 20.0;
+    let up = if wide + taken + 32.0 > rect.width() { 28.0 } else { 0.0 };
+    badge(&p, ui, pos2(rect.left() + 12.0, bottom - up), label, theme::black(0.55), theme::fg_2(), false);
 }
 
 /// UV rect that covers `target` with an image of `image_aspect`, zoomed by `zoom` around the centre.

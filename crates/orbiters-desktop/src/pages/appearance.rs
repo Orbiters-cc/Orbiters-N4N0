@@ -120,7 +120,7 @@ pub fn cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, draft: &mut Settings, 
 
 /// A choice at `rect`: pressed or reached with the keyboard, its ring while it is the one, a fainter one under the pointer, a
 /// clear one while it has the keys. `key` is what the settings' registry knows it by.
-fn choice(ui: &mut Ui, key: &'static str, n: usize, rect: Rect, radius: f32, chosen: bool, name: &str) -> (Response, bool) {
+pub(super) fn choice(ui: &mut Ui, key: &'static str, n: usize, rect: Rect, radius: f32, chosen: bool, name: &str) -> (Response, bool) {
     let id = ui.scope_id().with((key, n));
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     widgets::mark_control(key, "tile", rect);
@@ -144,7 +144,7 @@ fn choice(ui: &mut Ui, key: &'static str, n: usize, rect: Rect, radius: f32, cho
 }
 
 /// A grid of `count` tiles (the choices of `key`) at least `min` wide and `h` high, over the rest of the width.
-fn grid(ui: &mut Ui, key: &str, count: usize, min: f32, h: f32, gap: f32, mut tile: impl FnMut(&mut Ui, usize, Rect)) {
+pub(super) fn grid(ui: &mut Ui, key: &str, count: usize, min: f32, h: f32, gap: f32, mut tile: impl FnMut(&mut Ui, usize, Rect)) {
     let w = ui.available_width();
     let n = (((w + gap) / (min + gap)).floor() as usize).clamp(1, count.max(1));
     let each = (w - gap * (n - 1) as f32) / n as f32;
@@ -161,7 +161,7 @@ fn grid(ui: &mut Ui, key: &str, count: usize, min: f32, h: f32, gap: f32, mut ti
 }
 
 /// A row's name and what it says, above what fills the card's width under them.
-fn heading(ui: &mut Ui, label: &str, about: Option<&str>) {
+pub(super) fn heading(ui: &mut Ui, label: &str, about: Option<&str>) {
     widgets::field(ui, label, about, 0.0, |_| {});
 }
 
@@ -282,7 +282,7 @@ fn strip_color(h: f32) -> Color32 {
     Oklch { l: 0.8, c: 0.145, h }.color()
 }
 
-const STRIP: usize = 48;
+pub(super) const STRIP: usize = 48;
 
 fn strip() -> &'static [Color32; STRIP] {
     static STRIP_COLORS: OnceLock<[Color32; STRIP]> = OnceLock::new();
@@ -290,7 +290,7 @@ fn strip() -> &'static [Color32; STRIP] {
 }
 
 /// What is drawn on a swatch of `c`.
-fn ink_on(c: Color32) -> Color32 {
+pub(super) fn ink_on(c: Color32) -> Color32 {
     if look::luminance(c) > 0.2 {
         theme::base::ON_ACCENT
     } else {
@@ -299,7 +299,7 @@ fn ink_on(c: Color32) -> Color32 {
 }
 
 /// A tile's name under its picture, the chosen one's brighter.
-fn named(p: &Painter, r: Rect, art: Rect, name: &str, chosen: bool) {
+pub(super) fn named(p: &Painter, r: Rect, art: Rect, name: &str, chosen: bool) {
     let c = if chosen { theme::fg() } else { theme::fg_2() };
     widgets::text_truncated(p, pos2(r.left() + 4.0, art.bottom() + 17.0), Align2::LEFT_CENTER, &Txt::new(name, 12.5).weight(weight::MEDIUM).color(c), r.width() - 8.0);
 }
@@ -354,49 +354,8 @@ fn own_accent(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> boo
         if !preset {
             ui.painter().circle_stroke(chip.center(), 16.0, Stroke::new(2.0, theme::accent()));
         }
-        let (bar, _) = ui.allocate_exact_size(vec2(216.0, 36.0), Sense::hover());
-        let id = ui.scope_id().with("appearance-hue");
-        let resp = ui.interact(bar, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        widgets::mark_control("appearance-hue", "slider", bar);
-        resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(Oklch::of(set).h), tr("Your own accent")));
-        let track = Rect::from_center_size(bar.center(), vec2(bar.width(), 16.0));
-        let colors = strip();
-        for (x, i) in [(track.left() + 8.0, 0), (track.right() - 8.0, 0)] {
-            ui.painter().circle_filled(pos2(x, track.center().y), 8.0, colors[i]);
-        }
-        // One mesh, the colours running into each other.
-        let mut mesh = egui::Mesh::default();
-        for i in 0..=STRIP {
-            let x = track.left() + 8.0 + i as f32 / STRIP as f32 * (track.width() - 16.0);
-            let c = colors[i % STRIP];
-            mesh.colored_vertex(pos2(x, track.top()), c);
-            mesh.colored_vertex(pos2(x, track.bottom()), c);
-            if i > 0 {
-                let n = i as u32 * 2;
-                mesh.add_triangle(n - 2, n - 1, n);
-                mesh.add_triangle(n - 1, n + 1, n);
-            }
-        }
-        ui.painter().add(egui::Shape::mesh(mesh));
         let mut hue = state.hue.unwrap_or_else(|| Oklch::of(set).h);
-        let mut moved = false;
-        if let (true, Some(pos)) = (resp.is_pointer_button_down_on() || resp.dragged(), resp.interact_pointer_pos()) {
-            hue = ((pos.x - track.left() - 8.0) / (track.width() - 16.0)).clamp(0.0, 1.0) * 359.0;
-            moved = true;
-        }
-        if resp.has_focus() {
-            let step = ui.input_mut(|i| {
-                let by = |i: &mut egui::InputState, k| i.count_and_consume_key(egui::Modifiers::NONE, k) as f32;
-                (by(i, egui::Key::ArrowRight) - by(i, egui::Key::ArrowLeft)) * 4.0
-            });
-            if step != 0.0 {
-                hue = (hue + step).rem_euclid(360.0);
-                moved = true;
-            }
-            ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
-            ui.painter().rect_stroke(track.expand(4.0), theme::radius(12.0), Stroke::new(2.0, theme::fg()), StrokeKind::Middle);
-        }
-        if moved {
+        if hue_bar(ui, "appearance-hue", tr("Your own accent"), 216.0, strip(), used, &mut hue) {
             let c = strip_color(hue);
             state.hue = Some(hue);
             state.hex = None;
@@ -404,11 +363,56 @@ fn own_accent(ui: &mut Ui, state: &mut State, a: &mut AppearanceSettings) -> boo
             changed |= a.accent != c;
             a.accent = c;
         }
-        let knob = pos2(track.left() + 8.0 + hue / 359.0 * (track.width() - 16.0), track.center().y);
-        ui.painter().circle_filled(knob, 11.0, theme::ink_950());
-        ui.painter().circle_filled(knob, 8.5, used);
     });
     changed
+}
+
+/// A bar of `colors`, all the hues, `width` wide, its knob in `used` at `hue` degrees: whether the pointer or the arrow keys moved it.
+pub(super) fn hue_bar(ui: &mut Ui, key: &'static str, name: &str, width: f32, colors: &[Color32; STRIP], used: Color32, hue: &mut f32) -> bool {
+    let (bar, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let id = ui.scope_id().with(key);
+    let resp = ui.interact(bar, id, Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    widgets::mark_control(key, "slider", bar);
+    resp.widget_info(|| egui::WidgetInfo::slider(true, f64::from(*hue), name));
+    let track = Rect::from_center_size(bar.center(), vec2(bar.width(), 16.0));
+    for (x, i) in [(track.left() + 8.0, 0), (track.right() - 8.0, 0)] {
+        ui.painter().circle_filled(pos2(x, track.center().y), 8.0, colors[i]);
+    }
+    // One mesh, the colours running into each other.
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=STRIP {
+        let x = track.left() + 8.0 + i as f32 / STRIP as f32 * (track.width() - 16.0);
+        let c = colors[i % STRIP];
+        mesh.colored_vertex(pos2(x, track.top()), c);
+        mesh.colored_vertex(pos2(x, track.bottom()), c);
+        if i > 0 {
+            let n = i as u32 * 2;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n + 1, n);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+    let mut moved = false;
+    if let (true, Some(pos)) = (resp.is_pointer_button_down_on() || resp.dragged(), resp.interact_pointer_pos()) {
+        *hue = ((pos.x - track.left() - 8.0) / (track.width() - 16.0)).clamp(0.0, 1.0) * 359.0;
+        moved = true;
+    }
+    if resp.has_focus() {
+        let step = ui.input_mut(|i| {
+            let by = |i: &mut egui::InputState, k| i.count_and_consume_key(egui::Modifiers::NONE, k) as f32;
+            (by(i, egui::Key::ArrowRight) - by(i, egui::Key::ArrowLeft)) * 4.0
+        });
+        if step != 0.0 {
+            *hue = (*hue + step).rem_euclid(360.0);
+            moved = true;
+        }
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        ui.painter().rect_stroke(track.expand(4.0), theme::radius(12.0), Stroke::new(2.0, theme::fg()), StrokeKind::Middle);
+    }
+    let knob = pos2(track.left() + 8.0 + *hue / 359.0 * (track.width() - 16.0), track.center().y);
+    ui.painter().circle_filled(knob, 11.0, theme::ink_950());
+    ui.painter().circle_filled(knob, 8.5, used);
+    moved
 }
 
 fn tint_name(t: Tint) -> &'static str {

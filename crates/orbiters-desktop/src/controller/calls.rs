@@ -16,13 +16,16 @@
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
+use super::notify_sounds::Quiet;
 use super::rest::{sooner, until, Part};
 use super::{NoticeKind, Shared};
 use crate::state::{CallContact, CallLink, CallPhase, CallView};
 use orbiters_core::account::{Api, ApiError};
 use orbiters_core::call::{self, CallCommand, CallEvent, EndReason, IceCandidate, IceServer};
 use orbiters_core::vrchat_accounts::{self, LocalVrchat};
+use orbiters_core::settings::N4n0Settings;
 use orbiters_i18n::{fill, tr, tr_latin};
+use orbiters_sound::{Ring, Ringing};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -165,6 +168,10 @@ struct Call {
     connected_at: Option<u64>,
     muted: bool,
     levels: (f32, f32),
+    /// The ring its phase asks for ([`Call::rings`]), as last looked at, and its sound: in the call itself, so whatever
+    /// ends the call ends it too.
+    ring: Option<Ring>,
+    ringing: Option<Ringing>,
 }
 
 impl Call {
@@ -185,6 +192,17 @@ impl Call {
             connected_at: None,
             muted: false,
             levels: (0.0, 0.0),
+            ring: None,
+            ringing: None,
+        }
+    }
+
+    /// What rings on this computer now: our call until it is answered, or a friend's.
+    fn rings(&self) -> Option<Ring> {
+        match self.phase {
+            CallPhase::Calling if !self.incoming => Some(Ring::Calling),
+            CallPhase::Ringing if self.incoming => Some(Ring::Called),
+            _ => None,
         }
     }
 
@@ -274,6 +292,13 @@ enum Signal {
     Candidates { id: String, candidates: Vec<IceCandidate> },
     /// `POST /n4n0/calls/:id/decline` or `/end` (the call is over here: a failure is only logged).
     Close { id: String, decline: bool },
+}
+
+/// How loud `ring` plays (`None`: it does not). A friend's call stays silent when notifications do (`quiet`); our own is
+/// the answer to the person's press, and rings whatever they told the others.
+fn ring_volume(ring: Ring, settings: &N4n0Settings, quiet: Quiet) -> Option<f32> {
+    let held = ring == Ring::Called && (quiet.windows || quiet.vrchat_busy);
+    (settings.call_ring && settings.call_ring_volume > 0.0 && !held).then_some(settings.call_ring_volume.min(1.0))
 }
 
 /// What a change of the calls asks for.
@@ -1773,12 +1798,76 @@ impl super::Controller {
             }
         };
         self.update_if(|s| s.n4n0.calls.set(status));
+        self.calls_ring();
+    }
+
+    /// The ring follows the call's phase: it starts when the phase asks for one and stops as soon as it does not.
+    fn calls_ring(&self) {
+        let (number, ring) = {
+            let mut rt = self.calls.locked();
+            let Some(c) = rt.call.as_mut() else { return };
+            let ring = c.rings();
+            if c.ring == ring {
+                return;
+            }
+            c.ring = ring;
+            c.ringing = None;
+            let Some(ring) = ring else { return };
+            (c.number, ring)
+        };
+        let snap = self.view();
+        let quiet = Quiet {
+            windows: ring == Ring::Called && super::notify_sounds::windows_quiet(),
+            vrchat_busy: snap.launcher.me.as_ref().is_some_and(|me| me.status == orbiters_core::launcher::Status::Busy),
+        };
+        let volume = ring_volume(ring, &snap.settings.n4n0, quiet);
+        drop(snap);
+        let Some(volume) = volume.filter(|_| !cfg!(test)) else { return };
+        // Answered or over meanwhile: nothing rings.
+        if let Some(c) = self.calls.locked().current(number).filter(|c| c.ring == Some(ring)) {
+            c.ringing = Some(Ringing::start(ring, volume, None));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The server of these tests, chosen for good. Until something chooses, it is Unity's switch on this computer; a test that
+    /// draws the app beside these chooses production, and an account looked at before then was another server's.
+    fn one_server() -> orbiters_core::account::Server {
+        crate::controller::follow_environment(false);
+        orbiters_core::account::Server::current()
+    }
+
+    /// Batch 1237: our call rings until it is answered, a friend's until it is taken, and nothing rings after.
+    #[test]
+    fn a_call_rings_only_while_it_waits_for_an_answer() {
+        let now = Instant::now();
+        let mut ours = Call::new(1, "c_1".into(), "Nova".into(), false, now);
+        let mut theirs = Call::new(2, "c_1".into(), "Nova".into(), true, now);
+        assert_eq!((ours.rings(), theirs.rings()), (Some(Ring::Calling), Some(Ring::Called)));
+        for phase in [CallPhase::Connecting, CallPhase::Connected] {
+            (ours.phase, theirs.phase) = (phase, phase);
+            assert_eq!((ours.rings(), theirs.rings()), (None, None), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn rings_follow_their_setting_and_do_not_disturb() {
+        let on = N4n0Settings::default();
+        assert!(on.call_ring);
+        for quiet in [Quiet { windows: true, vrchat_busy: false }, Quiet { windows: false, vrchat_busy: true }] {
+            assert_eq!(ring_volume(Ring::Called, &on, quiet), None);
+            assert_eq!(ring_volume(Ring::Calling, &on, quiet), Some(on.call_ring_volume), "the person's own call");
+        }
+        assert_eq!(ring_volume(Ring::Called, &on, Quiet::default()), Some(on.call_ring_volume));
+        for off in [N4n0Settings { call_ring: false, ..on.clone() }, N4n0Settings { call_ring_volume: 0.0, ..on.clone() }] {
+            assert_eq!(ring_volume(Ring::Called, &off, Quiet::default()), None);
+            assert_eq!(ring_volume(Ring::Calling, &off, Quiet::default()), None);
+        }
+    }
 
     #[test]
     fn presence_change_wakes_cannot_skip_retry_after_and_the_latest_value_wins() {
@@ -1842,7 +1931,7 @@ mod tests {
             Some(orbiters_core::account::Account { token: "orbit-test".into(), user: Some("42".into()), username: Some("Nova".into()), avatar_url: None, features: None });
         ctl.update(|s| s.account.state = crate::state::AccountState::SignedIn { username: "Nova".into() });
         let features = std::collections::BTreeMap::from([(orbiters_core::features::N4N0_CALLS.to_string(), allowed)]);
-        ctl.calls_access_checked(orbiters_core::account::Server::current(), Some("42"), "orbit-test", Some(&features));
+        ctl.calls_access_checked(one_server(), Some("42"), "orbit-test", Some(&features));
         ctl
     }
 
@@ -1958,7 +2047,7 @@ mod tests {
     /// (account switch while it was on its way), it never opens nor closes the new account's calls.
     #[test]
     fn answers_for_the_account_before_a_switch_never_touch_the_next_one() {
-        let server = orbiters_core::account::Server::current();
+        let server = one_server();
         let yes = std::collections::BTreeMap::from([(orbiters_core::features::N4N0_CALLS.to_string(), true)]);
         let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
         let sign_in = |user: &str, token: &str| {
@@ -2012,7 +2101,7 @@ mod tests {
     /// the account before, friends, and N4N0's call menu go), and the new account's own data is taken.
     #[test]
     fn an_account_switch_drops_what_was_on_its_way_for_the_account_before() {
-        let server = orbiters_core::account::Server::current();
+        let server = one_server();
         let base = Api::new(server).url("");
         let a: Stamp = (base.clone(), "orbit-test".into());
         let b: Stamp = (base, "orbit-b".into());
@@ -2070,7 +2159,7 @@ mod tests {
     /// menu), and B's first look starts from nothing.
     #[test]
     fn a_sign_out_then_a_sign_in_as_b_keeps_nothing_of_a() {
-        let server = orbiters_core::account::Server::current();
+        let server = one_server();
         let ctl = signed_in_controller(true);
         ctl.account_runtime.lock().unwrap().read = Some((server, None));
         let a: Stamp = (Api::new(server).url(""), "orbit-test".into());
@@ -2110,7 +2199,7 @@ mod tests {
     /// nothing of it and has nothing of it to hang up.
     #[test]
     fn a_connected_call_ends_here_at_sign_out_and_nothing_of_it_reaches_b() {
-        let server = orbiters_core::account::Server::current();
+        let server = one_server();
         let ctl = signed_in_controller(true);
         ctl.account_runtime.lock().unwrap().read = Some((server, None));
         let (tx, rx) = mpsc::channel();
@@ -2328,7 +2417,7 @@ mod tests {
     #[test]
     fn a_callers_name_on_a_toast_goes_when_the_account_leaves() {
         let ctl = signed_in_controller(true);
-        ctl.account_runtime.lock().unwrap().read = Some((orbiters_core::account::Server::current(), None));
+        ctl.account_runtime.lock().unwrap().read = Some((one_server(), None));
         ctl.calls.lock().unwrap().identity = Some(("http://127.0.0.1:1/".into(), "orbit-test".into()));
         ring(&ctl, "k_1");
         let calling = |ctl: &crate::controller::Shared| {
@@ -2417,7 +2506,7 @@ mod tests {
         assert!(!ctl.calls_open());
         // A session check from an older server says nothing of features: what was known stays.
         let ctl = signed_in_controller(true);
-        ctl.calls_access_checked(orbiters_core::account::Server::current(), Some("42"), "orbit-test", None);
+        ctl.calls_access_checked(one_server(), Some("42"), "orbit-test", None);
         assert!(ctl.calls_open());
     }
 

@@ -1482,7 +1482,7 @@ pub(super) fn camera_shots(out: &Path) -> anyhow::Result<()> {
         ("orbit-camera-point-timer", Facts { pointed: Some(Action::PictureTimer), timer: 10, ..idle.clone() }, false),
         ("orbit-camera-countdown-10-right", Facts { countdown: Some(10), timer: 10, picture_mode: Some(PhotoMode::People), capture_busy: true, ..camera(&|c| c.on_the_right = true) }, true),
         ("orbit-camera-hold-still", Facts { picture_flying: true, picture_mode: Some(PhotoMode::People), capture_busy: true, ..idle.clone() }, false),
-        ("orbit-camera-moved", Facts { note: Some(crate::overlay::orbit::flight_words(None, Some(crate::overlay::orbit::pose_timer::Moved { most_m: 0.12, walked: false }))), picture_mode: Some(PhotoMode::People), ..idle.clone() }, false),
+        ("orbit-camera-moved", Facts { note: Some(crate::overlay::orbit::flight_words(None, true, Some(crate::overlay::orbit::pose_timer::Moved { most_m: 0.12, walked: false }))), picture_mode: Some(PhotoMode::People), ..idle.clone() }, false),
         ("orbit-camera-no-kit", no_kit(Some(DemoSwitch::Offered)), false),
         ("orbit-camera-no-kit-right", Facts { camera: CameraNow { on_the_right: true, ..no_kit(Some(DemoSwitch::Offered)).camera }, ..no_kit(Some(DemoSwitch::Offered)) }, true),
         ("orbit-camera-no-kit-signed-out", no_kit(None), false),
@@ -2192,6 +2192,7 @@ fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], poin
     for (n, video) in facts.videos.iter_mut().enumerate() {
         video.picture = Some(textures[n % textures.len()].id());
     }
+    let _closing = if sheet == panels::Sheet::Closing { super::b1235_effects::pictures(&canvas, &mut facts) } else { Vec::new() };
     if let Some((_, size)) = facts.problem.shot.as_mut() {
         facts.problem.picture = Some(textures[1].id());
         *size = textures[1].size();

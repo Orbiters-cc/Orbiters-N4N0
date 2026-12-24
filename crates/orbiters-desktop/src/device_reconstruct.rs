@@ -161,7 +161,8 @@ impl Queue for Desktop {
     fn capacity(&self) -> Capacity {
         let s = self.ctl.view();
         let setting = &s.settings.devices;
-        let running = s.reconstruction.as_ref().is_some_and(|j| !s.reconstruct_queue.contains(&j.session_dir));
+        // (More training of a finished view gives way to anything.)
+        let running = s.reconstruction.as_ref().is_some_and(|j| !j.improve && !s.reconstruct_queue.contains(&j.session_dir));
         Capacity {
             class: *self.class.get_or_init(class),
             measured_ms: self.speed(),
@@ -190,6 +191,7 @@ impl Queue for Desktop {
             *slot = Some(dir.into());
         }
         self.ctl.change_queue(|q| q.push_back(dir.into()));
+        self.ctl.stop_improving();
         self.ctl.next_reconstruction();
         Ok(())
     }
@@ -332,6 +334,49 @@ mod review_remote_3d {
         assert!(!ctl.held(&own));
         ctl.change_queue(|q| q.retain(|d| d != &own));
         assert_eq!(ctl.held(&borrowed), battery());
+    }
+    /// More training of a finished view while nobody is here (improve_ctl) does not count as work, and gives way to a view for another computer.
+    #[cfg(unix)]
+    #[test]
+    fn more_training_gives_way_to_another_computer() {
+        let (ctl, _) = setup();
+        ctl.borrowed_reconstruction.locked().take();
+        let own = ctl.settings().sessions_dir.join("improved");
+        let lent = ctl.settings().sessions_dir.join("in-private-lent-id");
+        ctl.update(|s| {
+            let mut job = ReconstructionJob::new(own.clone(), false);
+            job.improve = true;
+            s.reconstruction = Some(job);
+        });
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", r#"read asked; echo '{"event":"pausing"}'; echo '{"event":"paused","kept":true,"message":null}'"#]); // i18n: not shown
+        let (events, exit) = (ctl.clone(), ctl.clone());
+        let handle = ReconstructHandle::spawn_command(cmd, move |e| events.on_reconstruct_event(e), |_| {}, move || exit.on_reconstruct_exit()).unwrap();
+        *ctl.reconstruction.locked() = Some(Reconstruction {
+            handle,
+            dir: own.clone(),
+            told: false,
+            integrated: false,
+            pausing: None,
+            seen: None,
+            freed: false,
+            freed_at: None,
+            paused_at: None,
+            last_progress: Instant::now(),
+            stopped: false,
+            improve: true,
+        });
+        // (What is lent stays in line: nothing real is started here.)
+        ctl.update(|s| s.capture.state = CaptureState::Recording);
+        let desktop = Desktop { ctl: ctl.clone(), speed: lent.join("speed"), last: Mutex::default(), class: Default::default() };
+        assert_eq!(desktop.capacity().queue, 0, "it keeps nobody waiting");
+        desktop.enqueue(&lent, "Studio PC").unwrap();
+        let since = Instant::now();
+        while ctl.running_reconstruction().is_some() {
+            assert!(since.elapsed() < Duration::from_secs(10), "it still trains");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*ctl.view().reconstruct_queue, vec![lent]);
     }
     #[test]
     fn a1_unqueue_while_paused_is_final() {

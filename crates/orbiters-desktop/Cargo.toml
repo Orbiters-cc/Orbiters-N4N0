@@ -82,6 +82,7 @@ trash = "5"
 arboard = { version = "3", default-features = false }
 # The QR code scanner (N4N0's menu, More): QR codes in VRChat's stream camera. Pure Rust, MIT or Apache-2.0 (quirc's ISC parts).
 orbiters-qr = { workspace = true }
+orbiters-world-map = { workspace = true }
 orbiters-video = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -117,6 +118,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 
 [dev-dependencies]
 orbiters-core = { workspace = true, features = ["test-support"] }
+orbiters-world-map = { workspace = true, features = ["test-support"] }
 orbiters-addon = { workspace = true, features = ["package", "fake"] }
 # Signs what the add-on's manager is tested with.
 ring = "0.17"

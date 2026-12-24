@@ -2145,7 +2145,7 @@ pub(crate) fn flight_words(error: Option<&str>, saved: bool, no_strip: Option<cr
     match (error, moved.filter(pose_timer::Moved::said)) {
         (Some(error), _) if saved => (tr("3D picture saved").into(), error.to_string()),
         (Some(error), _) => (tr("The 3D picture stopped").into(), error.to_string()),
-        (None, _) if !saved => (tr("The 3D picture stopped").into(), no_strip.map(|why| why.message().to_string()).unwrap_or_default()),
+        (None, _) if !saved => (tr("The 3D picture stopped").into(), no_strip.map(|why| why.note().to_string()).unwrap_or_default()),
         (None, Some(moved)) => (
             if moved.most_m >= pose_timer::MOVED_SAID_M { tr!("3D picture saved, but you moved {cm} cm", cm = moved.cm()) } else { tr("3D picture saved, but you moved").into() },
             tr("You may look blurred in it. To take it again, press 3D of people again.").into(),

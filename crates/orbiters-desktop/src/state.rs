@@ -459,6 +459,16 @@ impl NoStrip {
         }
     }
 
+    /// What to do, in the two short lines the camera's own note has: the whole sentence is cut there before it says so.
+    pub fn note(self) -> &'static str {
+        tr(match self {
+            Self::MaskOff => mark("Turn Local User on in the camera's Mask menu."),
+            Self::NoKit => mark("Your avatar has no capture kit: 3D pictures need an avatar with N4N0."),
+            Self::NotDrawn => mark("N4N0's capture strip is not in the picture: this world may wipe it."),
+            Self::Unknown => mark("Wear an avatar with N4N0, and turn Local User on in the camera's Mask menu."),
+        })
+    }
+
     /// The few words the page's tile has room for.
     pub fn short(self) -> &'static str {
         tr(match self {

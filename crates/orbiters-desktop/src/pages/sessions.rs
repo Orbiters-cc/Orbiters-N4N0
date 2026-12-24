@@ -1111,15 +1111,15 @@ fn detail_shape(page: f32, body: f32) -> (f32, f32) {
     (height, (height - rest).clamp(HEAD_LEAST, HEAD))
 }
 
-/// The four numbers of the detail: side by side where each name fits its tile, else two and two.
+/// The four numbers of the detail: side by side where each one's words fit its tile, else two and two.
 struct Stats {
     across: usize,
 }
 
 impl Stats {
-    /// For a column `width` wide, the longest name being `name` wide (after its icon).
-    fn of(width: f32, name: f32) -> Self {
-        Self { across: if 32.0 + name + 10.0 <= (width - 36.0) / 4.0 { 4 } else { 2 } }
+    /// For a column `width` wide, each tile needing `tile`.
+    fn of(width: f32, tile: f32) -> Self {
+        Self { across: if tile <= (width - 36.0) / 4.0 { 4 } else { 2 } }
     }
 
     fn height(&self) -> f32 {
@@ -1195,7 +1195,11 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
     let info_h = INFO_H + if session.reconstruction.as_ref().is_some_and(|r| r.computer.is_some()) { 22.0 } else { 0.0 };
     let side_h = info_h + 12.0 + d.where_h + 52.0 * (2.0 + wearer.is_some() as u8 as f32) + lines.iter().map(|l| l.size().y + 12.0).sum::<f32>() + 40.0;
     let stat_names = [tr("Duration"), tr("Frames"), tr("Keyframes"), tr_ctx("stat tile", "Depth frames")];
-    let widest = stat_names.iter().map(|n| ruler.layout_job(Txt::caps(n).job(f32::INFINITY)).size().x).fold(0.0, f32::max);
+    let numbers = &session.manifest.stats;
+    let decoded = tr!("{percent} decoded", percent = format::percent(numbers.strip_ok as f64, numbers.frames.max(1) as f64));
+    // A name stands after its icon, what is said under a number from the tile's own edge (mini_stat).
+    let width_of = |t: Txt| ruler.layout_job(t.job(f32::INFINITY)).size().x;
+    let widest = stat_names.iter().map(|n| 32.0 + width_of(Txt::caps(n)) + 10.0).fold(24.0 + width_of(Txt::new(decoded.as_str(), 11.0)), f32::max);
     let stats = Stats::of(target_w - 48.0 - SIDE_W - 20.0, widest);
     let (target_h, head) = detail_shape(page.height(), side_h.max(stats.height() + 16.0 + stats.map_h()));
     // A run that starts or ends while it is open takes a row away or brings one: the detail follows, never jumps.
@@ -1283,7 +1287,7 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
             (
                 icons::STACK,
                 format::integer(st.frames as f64),
-                Some(tr!("{percent} decoded", percent = format::percent(st.strip_ok as f64, st.frames.max(1) as f64))),
+                Some(decoded),
             ),
             (icons::CUBE, format::integer(st.keyframes as f64), None),
             (icons::CPU, format::integer(st.depth_frames as f64), None),
@@ -1619,7 +1623,7 @@ mod tests {
     fn the_details_numbers_go_two_and_two_when_a_name_does_not_fit() {
         for width in [366.0f32, 380.0, 612.0] {
             for name in [30.0f32, 60.0, 90.0, 120.0] {
-                let s = Stats::of(width, name);
+                let s = Stats::of(width, 32.0 + name + 10.0);
                 let column = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 400.0));
                 let tiles: Vec<Rect> = (0..4).map(|i| s.tile(column, i)).collect();
                 for (i, t) in tiles.iter().enumerate() {
@@ -1628,7 +1632,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(Stats::of(612.0, 90.0).across, 4, "a wide window keeps them side by side");
+        assert_eq!(Stats::of(612.0, 132.0).across, 4, "a wide window keeps them side by side");
     }
 
     /// Night PAGES-UI-C2: a list that lands after a finished clean-up settles it, wherever the page takes it in: the

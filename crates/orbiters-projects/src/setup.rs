@@ -42,7 +42,15 @@ pub struct ResultFile {
     pub finished_utc: String,
     #[serde(default)]
     pub installed: Vec<Installed>,
+    /// Why it failed, for a failure this app can put right (Toolkit 0.5.32 and later): [`OTHER_SERVER`], or one not known here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// With [`OTHER_SERVER`], the API Unity's tools are set to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unity_server: Option<String>,
 }
+/// The [`ResultFile::reason`] of a request made for another server than the one Unity's tools are on.
+pub const OTHER_SERVER: &str = "other-server";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installed {

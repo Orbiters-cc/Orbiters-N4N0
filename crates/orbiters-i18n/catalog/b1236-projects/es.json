@@ -1,4 +1,5 @@
 {
+  "Asking Unity again…": "Volviendo a preguntar a Unity…",
   "Close Unity on your other projects": "Cierra Unity en tus otros proyectos",
   "Close Unity yourself": "Cierra Unity tú",
   "Connect Unity and continue": "Conectar Unity y continuar",
@@ -7,6 +8,7 @@
   "Continue": "Continuar",
   "Don't add Mixer": "No agregar Mixer",
   "Everything that can go together is up to date": "Todo lo que puede ir junto está actualizado",
+  "If the button says \"Switch and add\", it connects Unity to N4N0's server first.": "Si el botón dice «Switch and add», primero conecta Unity al servidor de N4N0.",
   "In Unity, press \"Add N4N0\" in the small \"Orbiters - N4N0\" window. It opens once Unity has loaded the new packages, which can take a few minutes. This page follows along.": "En Unity, pulsa «Add N4N0» en la ventana pequeña «Orbiters - N4N0». Se abre cuando Unity termina de cargar los paquetes nuevos, lo que puede tardar unos minutos. Esta página lo va siguiendo.",
   "In Unity, press \"Add {asset}\" in the small \"Orbiters - N4N0\" window. Take your time: this page goes on once you did. If the window is not there, Ask again opens a new one.": "En Unity, pulsa «Add {asset}» en la ventana pequeña «Orbiters - N4N0». Tómate tu tiempo: esta página sigue cuando lo hagas. Si la ventana no está, Volver a preguntar abre otra.",
   "Mixer goes in once this ends: {what}.": "Mixer se agrega cuando termine esto: {what}.",
@@ -39,6 +41,7 @@
   "Updates every package here once this ends: {what}": "Actualiza todos los paquetes de aquí cuando termine esto: {what}",
   "Waiting for Unity to close…": "Esperando a que Unity se cierre…",
   "Waiting…": "En espera…",
+  "{asset} is not on the avatar yet. Press Ask again, then \"Switch and add\" in Unity. If this comes back, close Unity and go on from here.": "{asset} aún no está en el avatar. Pulsa Volver a preguntar y luego «Switch and add» en Unity. Si esto vuelve a aparecer, cierra Unity y continúa desde aquí.",
   "{name}: not everything was updated": "{name}: no se actualizó todo",
   "{package} {version}: {why}": "{package} {version}: {why}"
 }

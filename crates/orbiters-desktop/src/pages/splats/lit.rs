@@ -21,13 +21,11 @@ pub(in crate::pages) struct Place {
     surface: Surface,
     sky: Option<SkyMap>,
     kernels: Arc<Kernels>,
-    /// The window's device: another one makes kernels of its own.
-    device: wgpu::Device,
 }
 
 impl Place {
     pub(super) fn new(session: &Path, g: &Gaussians, sky: Option<SkyMap>, device: &wgpu::Device) -> Self {
-        Self { surface: Surface::of(g, &lights::cameras(session)), sky, kernels: Arc::new(Kernels::new(device)), device: device.clone() }
+        Self { surface: Surface::of(g, &lights::cameras(session)), sky, kernels: Arc::new(Kernels::new(device)) }
     }
 
     /// Of the splats of `session` read again, still those of the PLY the view loaded (`ply`).
@@ -54,6 +52,8 @@ impl PartialEq for Lit {
 #[derive(Default)]
 pub(in crate::pages) struct Lamps {
     relit: Option<Relit>,
+    /// Its renderer is on another device than the window's ([`Lamps::apart`]).
+    apart: bool,
     shown: Option<Lit>,
     /// The version of the marks they fall by.
     marks: Option<u64>,
@@ -64,6 +64,12 @@ pub(in crate::pages) struct Lamps {
 }
 
 impl Lamps {
+    /// Of a renderer on another device than the window's (the integrated GPU), which makes kernels of its own. Said, not looked at: devices
+    /// compare by a number each instance of wgpu counts for itself, so two on two graphics cards can be "equal".
+    pub(in crate::pages) fn apart() -> Self {
+        Self { apart: true, ..Default::default() }
+    }
+
     /// Lights `gpu`'s splats as `lit` says, `marks` (their version and themselves) left out of the light's way. Whether the picture changed.
     pub(in crate::pages) fn follow(&mut self, gpu: &mut Gpu, lit: Option<&Lit>, marks: Option<(u64, &[u8])>) -> anyhow::Result<bool> {
         let Some(lit) = lit else { return Ok(false) };
@@ -73,7 +79,7 @@ impl Lamps {
                 return Ok(false);
             }
             let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
-            let kernels = if device == lit.place.device { lit.place.kernels.clone() } else { Arc::new(Kernels::new(&device)) };
+            let kernels = if self.apart { Arc::new(Kernels::new(&device)) } else { lit.place.kernels.clone() };
             self.relit = Relit::new(&device, &queue, kernels, gpu, &lit.place.surface);
             if self.relit.is_none() {
                 self.refused = Some(lit.place.clone());
@@ -225,6 +231,32 @@ pub(super) fn bake(session: &Path, g: &mut Gaussians) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A renderer on another device than the window's lights its splats as the window's does (both devices are the first of their instance, so
+    /// they compare as equal: the integrated GPU's view died on the first lamp). Opens two GPU devices.
+    #[test]
+    fn a_renderer_on_another_device_has_kernels_of_its_own() {
+        use crate::gpu::testing;
+        let Some((device, queue, _gpu)) = testing::device("a_renderer_on_another_device_has_kernels_of_its_own") else { return };
+        let Some(other) = testing::fresh("the other device") else { return };
+        let mut g = Gaussians::default();
+        for i in 0..400 {
+            g.push([(i % 20) as f32 * 0.1 - 1.0, (i / 20) as f32 * 0.1 - 1.0, 3.0], [(0.08f32).ln(); 3], [1.0, 0.0, 0.0, 0.0], 4.0, [0.5; 3]);
+        }
+        let place = Arc::new(Place::new(Path::new("no such capture"), &g, None, &device));
+        let lit = Lit { place, lights: Arc::new(Lights { own: 0.3, lamps: vec![Lamp { at: [0.0, 0.0, 2.0], color: [255, 0, 0], ..Default::default() }] }) };
+        let camera = Camera::look([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 1.0, 64, 64);
+        let pictures = [((device, queue), Lamps::default()), (other, Lamps::apart())].map(|((device, queue), mut lamps)| {
+            let mut gpu = Gpu::renderer(device, queue);
+            gpu.upload(&g);
+            let own = shoot(&mut gpu, &lamps, &camera, DepthOfField::default()).unwrap();
+            assert!(lamps.follow(&mut gpu, Some(&lit), None).unwrap());
+            (own, shoot(&mut gpu, &lamps, &camera, DepthOfField::default()).unwrap())
+        });
+        let [(own, window), (_, apart)] = &pictures;
+        assert!(own.pixels != window.pixels, "the lamp shows");
+        assert!(window.pixels.iter().zip(&apart.pixels).all(|(a, b)| a.abs_diff(*b) <= 2), "the same on both");
+    }
 
     /// Edit in 3D's lights and the saved ones are the same fields, names and defaults: each reads what the other writes.
     #[test]

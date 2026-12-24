@@ -197,7 +197,7 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
     let mut readback: Option<Readback> = None;
     let mut last: Option<(Request, u64)> = None;
     let mut checks = 0u8;
-    let mut lamps = Lamps::default();
+    let mut lamps = Lamps::apart();
     let mut lit: Option<Lit> = None;
     let mut marked: Option<(u64, Arc<Vec<u8>>)> = None;
     loop {

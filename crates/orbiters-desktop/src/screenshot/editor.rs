@@ -730,6 +730,49 @@ pub(super) fn three_d_lamps(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
     });
     run.wait(1.0)?;
     run.shoot(out, "edit3d-lamps-three")?;
+    // The whole of a frame, the wait for the GPU with it, while the camera turns: no lamps, these, and as many as there can be.
+    let edit = run.app.sessions_mut().viewer_mut().and_then(|v| v.editing_mut()).map(|e| e.edit().clone()).unwrap_or_default();
+    run.frame(vec![button(true)], false)?;
+    for lamps in [0, 3, orbiters_ui::photo::capture_lights::MAX_LAMPS] {
+        stage(&mut run, &|e: &mut Editor| {
+            e.edit_mut().lights = if lamps == 0 { Default::default() } else { edit.lights.clone() };
+            while e.edit().lights.lamps.len() < lamps {
+                let i = e.edit().lights.lamps.len() as f32;
+                let Some(l) = e.stage_lamp() else { break };
+                l.at = [l.at[0] + 0.6 * (2.4 * i).cos(), l.at[1] + 0.2 * (1.7 * i).sin(), l.at[2] + 0.6 * (2.4 * i).sin()];
+                l.flare = 0.4;
+            }
+        });
+        run.wait(0.6)?;
+        if lamps > 3 {
+            run.shoot(out, "edit3d-lamps-eight")?;
+        }
+        for dragged in [false, true] {
+            let mut ms: Vec<f32> = Vec::new();
+            for i in 0..60 {
+                let k = if i % 2 == 0 { 1.0 } else { -1.0 };
+                if let Some(v) = run.app.sessions_mut().viewer_mut() {
+                    v.turn(0.01 * k, 0.0);
+                }
+                if dragged {
+                    stage(&mut run, &|e: &mut Editor| {
+                        if let Some(l) = e.edit_mut().lights.lamps.last_mut() {
+                            l.at[0] += 0.01 * k;
+                        }
+                    });
+                }
+                let t = std::time::Instant::now();
+                run.frame(Vec::new(), false)?;
+                let _ = handles.device.poll(eframe::wgpu::PollType::wait_indefinitely());
+                ms.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
+            ms.sort_by(f32::total_cmp);
+            println!("{lamps} lamps, the camera turning{}: {:.1} ms (middle), {:.1} ms (19 of 20)", if dragged { ", one dragged" } else { "" }, ms[ms.len() / 2], ms[ms.len() * 19 / 20]);
+        }
+    }
+    stage(&mut run, &|e: &mut Editor| *e.edit_mut() = edit.clone());
+    run.frame(vec![button(false)], false)?;
+    run.wait(0.6)?;
     if let Some(v) = run.app.sessions_mut().viewer_mut() {
         v.turn(0.5, -0.08);
     }
@@ -750,6 +793,15 @@ pub(super) fn three_d_lamps(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
     run.until("the 3D view", 20.0, |run| run.app.sessions_mut().viewer_mut().is_some_and(|v| !v.editing()))?;
     run.wait(1.0)?;
     run.shoot(out, "edit3d-lamps-view")?;
+    // The capture's picture and card in the lamps.
+    let dir = run.app.sessions_mut().open_dir().unwrap_or_default();
+    let card = orbiters_core::reconstruction::result_dir(&dir).join(orbiters_core::reconstruction::CARD_FILE);
+    let began = std::time::Instant::now();
+    run.until("the card in the lamps", 60.0, |_| card.is_file())?;
+    println!("the picture and the card in the lamps: {:.2} s", began.elapsed().as_secs_f32());
+    run.app.sessions_mut().close_viewer();
+    run.wait(1.5)?;
+    run.shoot(out, "edit3d-lamps-detail")?;
     for e in walk(&pictures) {
         println!("{}", e.display());
     }

@@ -349,7 +349,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use orbiters_ui::photo::{Crop, Geometry};
+    use orbiters_ui::photo::{CaptureLights, Crop, Geometry};
 
     fn editor() -> Editor {
         let mut ed = Editor::live("A place", (1600, 1000), Edit::default());
@@ -357,6 +357,17 @@ mod tests {
         live.camera = Some(Camera::look([1.0, 1.6, -2.0], [0.3, -0.1, 1.0], [0.0, 1.0, 0.0], 1.0, 1600, 1000));
         live.lamps = Some(LampsAt { ahead: 2.0, ready: true, error: None });
         ed
+    }
+
+    /// An edit without lamps is saved as before they were there, one of before opens, and one with lamps comes back whole.
+    #[test]
+    fn an_edit_is_saved_with_its_lamps() {
+        assert!(!serde_json::to_string(&Edit::default()).unwrap().contains("lights"));
+        assert_eq!(serde_json::from_str::<Edit>("{}").unwrap(), Edit::default());
+        let mut edit = Edit::default();
+        edit.set_lights(CaptureLights { own: 0.4, lamps: vec![CaptureLamp { id: 7, ..Default::default() }] });
+        let back: Edit = serde_json::from_str(&serde_json::to_string(&edit).unwrap()).unwrap();
+        assert_eq!(back, edit);
     }
 
     /// A lamp goes into the view, is chosen and turns the capture's own light down in one step to undo; taken out again all is as before.

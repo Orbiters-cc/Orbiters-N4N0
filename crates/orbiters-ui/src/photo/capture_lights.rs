@@ -121,18 +121,14 @@ mod tests {
         assert_eq!(dark.lamps.len(), MAX_LAMPS);
     }
 
-    /// An edit without lamps is saved as before they were there, one of before opens, and an edit's new layers and lamps never share an id.
+    /// An edit's new layers and lamps never share an id (how it is saved: orbiters-desktop's editor::lamps).
     #[test]
     fn an_edit_carries_its_lamps_and_gives_no_id_twice() {
-        assert!(!serde_json::to_string(&Edit::default()).unwrap().contains("lights"));
-        assert_eq!(serde_json::from_str::<Edit>("{}").unwrap(), Edit::default());
         let mut edit = Edit::default();
         let mut lights = CaptureLights::default();
         lights.add(lamp(7), None);
         edit.set_lights(lights.clone());
         assert_eq!((edit.lights.clone(), edit.next_id), (lights, 8));
-        let back: Edit = serde_json::from_str(&serde_json::to_string(&edit).unwrap()).unwrap();
-        assert_eq!(back, edit);
         assert!(edit.is_identity(), "they change the place, not the picture's layers");
     }
 }

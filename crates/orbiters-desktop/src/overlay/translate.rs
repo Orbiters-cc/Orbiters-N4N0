@@ -54,12 +54,12 @@ use std::time::{Duration, Instant};
 /// Below the menus (orbit's 15, N4N0's 10), above the 3D world's cubes (2).
 const SORT_ORDER: u32 = 6;
 /// How long a translation takes to appear and to go.
-const FADE: Duration = Duration::from_millis(180);
+pub(super) const FADE: Duration = Duration::from_millis(180);
 /// Maximum time spent waiting for proof of a hide before restoring the overlay and trying another look.
 // near17k: 154/155 proved copies took 2–4 indices after acknowledgement, one took 5.
 const PEEK_BUDGET: Duration = Duration::from_millis(85);
 /// How old the compositor's mirror picture is when read, against the head poses recorded (the camera tiles' measure).
-const EYE_AGE: Duration = Duration::from_millis(15);
+pub(super) const EYE_AGE: Duration = Duration::from_millis(15);
 /// A look's area wider than this (pixels) is read again, in part, at its own scale.
 /// The built-in translator's threads (below normal priority, busy only while lines wait): 2 threads halve ONNX
 /// Runtime thread-pool and arena overhead compared to 4 while keeping 8-line batches near 2.0 s (`tests/still.rs`,
@@ -68,7 +68,7 @@ const TRANSLATOR_THREADS: usize = 2;
 /// This process's role, as the service names it ([`crate::children::start`]): its footprint row holds the model (batch 1203).
 pub(crate) const ROLE: &str = "overlay"; // i18n: not shown (a process's role)
 /// The head turning faster than this (degrees a second) smears text and the head's pose at capture: no look then.
-const FAST_TURN: f32 = 70.0;
+pub(super) const FAST_TURN: f32 = 70.0;
 /// Held this long with no reading of N4N0's world anchor: the avatar has none ([`WorldFollow::NoAnchor`]).
 const NO_ANCHOR_AFTER: Duration = Duration::from_secs(4);
 // The file asking for a recording of how translations follow the world: the next `RECORD_FOR` of translating in VR go to
@@ -334,10 +334,10 @@ fn compose_flat(scene: &Scene, base: &FlatBase) -> Flat {
     Flat { through: base.through, no: NO.fetch_add(1, Ordering::Relaxed), look: base.look, rgba: Arc::new(rgba), size: base.out, labels: labels.len(), pane: base.pane, glass: base.glass }
 }
 
-fn m34(m: &Matrix34) -> M34 {
+pub(super) fn m34(m: &Matrix34) -> M34 {
     m.m
 }
-fn matrix(m: &M34) -> Matrix34 {
+pub(super) fn matrix(m: &M34) -> Matrix34 {
     Matrix34 { m: *m }
 }
 
@@ -1392,15 +1392,20 @@ pub(crate) fn last_reader_waits(alive: bool, holds: bool, since: &mut Option<Ins
 
 /// Reading threads turned off and not yet joined.
 #[derive(Default)]
-struct Retired(Vec<std::thread::JoinHandle<()>>);
+pub(super) struct Retired(Vec<std::thread::JoinHandle<()>>);
 
 impl Retired {
-    fn push(&mut self, thread: std::thread::JoinHandle<()>) {
+    pub(super) fn push(&mut self, thread: std::thread::JoinHandle<()>) {
         self.0.push(thread);
     }
 
+    /// Every one has ended.
+    pub(super) fn none(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Joins those that ended (never waits).
-    fn reap(&mut self) {
+    pub(super) fn reap(&mut self) {
         let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.0).into_iter().partition(|t| t.is_finished());
         for t in done {
             let _ = t.join();
@@ -1409,7 +1414,7 @@ impl Retired {
     }
 
     /// Waits for every one of them (teardown).
-    fn join_all(&mut self) {
+    pub(super) fn join_all(&mut self) {
         for t in self.0.drain(..) {
             let _ = t.join();
         }
@@ -2874,7 +2879,7 @@ fn head_at(heads: &VecDeque<(Instant, M34)>, at: Instant) -> Option<M34> {
     heads.iter().min_by_key(|(t, _)| if *t > at { *t - at } else { at - *t }).map(|(_, m)| *m)
 }
 
-fn render_head(anchor_sample: M34, standing_sample: M34, render_standing: M34) -> M34 {
+pub(super) fn render_head(anchor_sample: M34, standing_sample: M34, render_standing: M34) -> M34 {
     use orbiters_translate::geometry::{compose, inverse};
     compose(&compose(&anchor_sample, &inverse(&standing_sample)), &render_standing)
 }

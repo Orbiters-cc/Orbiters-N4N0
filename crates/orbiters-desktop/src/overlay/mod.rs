@@ -52,6 +52,7 @@ mod space_other;
 mod space_turn;
 pub mod walk;
 pub mod world_motion;
+pub mod codes;
 pub mod worlds;
 
 use orbiters_core::app_log::OrLog as _;
@@ -1599,6 +1600,8 @@ struct Teardown<'a> {
     booster: booster::Host,
     /// Live translation's overlays and reading thread (overlay/translate.rs): nothing runs while it is off.
     translate: translate::TranslateHost,
+    /// QR codes marked in the view (overlay/codes.rs): nothing runs while it is off.
+    codes: codes::CodesHost,
     /// SteamVR's server ended without a quit: nothing is restored through it, as nothing can be read from it.
     steamvr_gone: bool,
 }
@@ -1621,6 +1624,7 @@ impl Drop for Teardown<'_> {
         self.voice_chip.destroy(self.overlay);
         self.space_chip.destroy(self.overlay);
         self.translate.destroy(self.overlay);
+        self.codes.destroy(self.overlay);
         if let Some(f) = &self.floating {
             f.destroy(self.overlay);
         }
@@ -1740,7 +1744,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let orbit = orbit::vr::OrbitVr::new(&overlay, KEY, backend.clone()).map_err(|e| log_warn!("panels around VRChat's menus unavailable: {e}", e = e)).ok();
     orbiters_core::start_trace::stage("menus");
     let boost = booster::Host::new(&steamvr);
-    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), steamvr_gone: false };
+    let mut t = Teardown { steamvr: &steamvr, overlay: &overlay, backend: &backend, main, tab: tab::Tab::default(), walk, space: space_drag::SpaceDrag::default(), lines: space_lines::SpaceLines::start(), menu, coverage, quit_veil: quit_veil::QuitVeil::default(), voice_chip: voice_chip::VoiceChip::default(), space_chip: space_chip::SpaceChip::default(), floating, orbit, booster: boost, translate: translate::TranslateHost::default(), codes: codes::CodesHost::default(), steamvr_gone: false };
     // Orbiters' translation service is reached through the desktop service, which holds the account's credential.
     *translate::REMOTE.locked() = Some({
         let backend = backend.clone();
@@ -2117,6 +2121,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 menu: &pointables,
                 menu_open,
                 translating: translating_uncovered,
+                codes: t.codes.targets(),
                 controllers,
                 since_vsync,
             };
@@ -2129,6 +2134,15 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             }
             if turn.clicked {
                 sounds.click();
+            }
+            // A QR code marked in the view: pressed, its page opens; pointed at, that page's engine is made ready.
+            t.codes.point(turn.code_pointed);
+            if let Some(orbit) = t.orbit.as_mut() {
+                orbit.page_ahead(turn.code_pointed.is_some(), &snap);
+                if let Some(url) = turn.code_pressed.and_then(|mark| t.codes.link(mark)) {
+                    vr_log::line("codes in view: one pressed, its page opens"); // i18n: not shown (a log's line)
+                    orbit.open_page_from_view(&url);
+                }
             }
             watch = turn.toggle_menu;
             mismatch_pressed = turn.mismatch;
@@ -2178,16 +2192,19 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             let capture = snap.settings.orbit.immersive_turn && t.menu.worlds.view.active();
             let player = t.orbit.as_ref().is_some_and(|o| o.player_following());
             let following = capture || player;
-            let read = if following || world_motion.recording() { *pads_now.get_or_insert_with(|| actions.sticks(&steamvr)) } else { None };
+            // The marks on codes in the view stay in the world too.
+            let codes = t.codes.running();
+            let reads = following || codes || world_motion.recording();
+            let read = if reads { *pads_now.get_or_insert_with(|| actions.sticks(&steamvr)) } else { None };
             let taken = actions.sticks_taken();
             let sticks: [[f32; 2]; 2] = std::array::from_fn(|h| read.as_ref().filter(|_| !taken[h]).map_or([0.0; 2], |p| [p.sticks[h].x, p.sticks[h].y]));
             let mut head = [Pose::default(); MAX_DEVICES];
-            if following || world_motion.recording() {
+            if reads {
                 steamvr.poses(vr::Universe::Standing, &mut head);
             }
             let walk_hand = if snap.settings.walk_boost.hand == orbiters_core::settings::Hand::Left { 0 } else { 1 };
-            let grips = if following || world_motion.recording() { actions.grabs(&steamvr) } else { [false; 2] };
-            let moved = world_motion.turn(&backend, world_motion::Turn { following, player, translating: t.translate.running(), head: head[0].pose_is_valid.then_some(head[0].device_to_absolute.m), sticks, walk_hand, dashboard, grips, locomotion: &locomotion });
+            let grips = if reads { actions.grabs(&steamvr) } else { [false; 2] };
+            let moved = world_motion.turn(&backend, world_motion::Turn { following, player, translating: t.translate.running(), codes, head: head[0].pose_is_valid.then_some(head[0].device_to_absolute.m), sticks, walk_hand, dashboard, grips, locomotion: &locomotion });
             if let Some(orbit) = t.orbit.as_mut().filter(|_| player) {
                 orbit.player_motion(Instant::now(), vr::Matrix34 { m: world_motion.tracking() });
             }
@@ -2358,6 +2375,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         orbit::block::step("live translation"); // i18n: not shown (a log's word)
         t.translate.update(translate::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, covered, covered_but_camera, frames: frames.fresh(), sticks, walk_hand, dashboard, locomotion: &locomotion, actions: &mut actions, input_read });
         stall.note(began.elapsed(), || t.translate.doing());
+        // The QR codes in the view: found by their own thread, marked where they are (never under what covers the view).
+        let began_codes = Instant::now();
+        orbit::block::step("the codes in the view"); // i18n: not shown (a log's word)
+        let codes_on = codes::wanted(&snap.settings.orbit, snap.vrchat.running, worn) && t.orbit.is_some();
+        t.codes.update(codes::Cx { overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, on: codes_on, covered, frames: frames.fresh(), world: &world_motion, live: !snap.settings.reduce_motion });
+        stall.note(began_codes.elapsed(), || t.codes.doing());
         meter.add(crate::perf::Part::Translate, began);
         part = Instant::now();
         actions.finish_frame(&steamvr, vrchat_scene && !dashboard, t.orbit.as_ref().is_some_and(|o| o.ours_up()));

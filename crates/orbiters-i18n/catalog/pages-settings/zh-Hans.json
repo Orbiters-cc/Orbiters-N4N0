@@ -575,5 +575,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "“Nano，帮我穿上卫衣。”“Nano，安排周六的电影之夜。”“Nano，保存这个视频。”",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "“{avatar}”没有 N4N0：请从 My Avatar 的图库中添加",
   "…or after it turns this much.": "…或旋转达到这个角度后。",
-  "…or after this long, whatever happens.": "…或超过这么久后，无论发生什么。"
+  "…or after this long, whatever happens.": "…或超过这么久后，无论发生什么。",
+  "QR codes in view": "视野中的二维码",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "使用头显时，你看到的二维码会在原处标出，并显示它会打开的网站。指向其中一个并扣动扳机即可打开网页；不会自动打开任何内容。",
+  "qr code scan always on poster link world highlight": "二维码 扫描 常开 海报 链接 世界 高亮"
 }

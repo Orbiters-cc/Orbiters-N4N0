@@ -37,6 +37,9 @@ use std::time::{Duration, Instant};
 #[allow(unused_imports)]
 use zones::{Around, Group, Placed, Zone};
 
+/// How long an engine started because a laser was on a code in the view waits for its press.
+const AHEAD_FOR: Duration = Duration::from_secs(12);
+
 impl Panels {
     /// The sheet's page to be drawn again (something on it changed).
     pub(super) fn dirty_takeover(&mut self) {
@@ -979,8 +982,62 @@ impl Panels {
         }
     }
 
+    /// A code's page, in an engine started ahead when there is one.
+    pub(super) fn open_web(&mut self, url: &str) {
+        self.close_web();
+        let remembered = self.web_remembered.iter().find(|(link, _, at)| link == url && at.elapsed() < camera_web::REMEMBERED_FOR).map(|(_, picture, _)| picture.clone());
+        let spare = self.web_spare.take();
+        // Used, not failed: the next scan may start another at once.
+        if spare.is_some() {
+            self.web_spare_at = None;
+        }
+        self.web = Some(camera_web::CameraWeb::open_with(url, spare, remembered));
+    }
+
+    /// The page of a code marked in the headset's view ([`crate::overlay::codes`]), whose mark was pressed: the same page as a code's read beside the
+    /// camera, over it while it is up, else on a stand of its own ([`super::vr`]). It is not the camera's: it stays when that closes.
+    pub(in crate::overlay) fn open_from_view(&mut self, url: &str) {
+        if !self.web.as_ref().is_some_and(|web| web.asked == url && !web.failed()) {
+            self.open_web(url);
+        }
+        self.web_from_view = true;
+        self.web_ahead = None;
+        // Now, not at the next `follow`: none comes while nothing of ours shows.
+        self.facts.camera.web = self.web.as_ref().map(camera_web::CameraWeb::facts);
+        self.camera_dirty();
+    }
+
+    /// A page opened from the view is up.
+    pub(in crate::overlay) fn page_from_view(&self) -> bool {
+        self.web.is_some() && self.web_from_view
+    }
+
+    /// It goes with what it stood on.
+    pub(in crate::overlay) fn close_page_from_view(&mut self) {
+        if self.page_from_view() {
+            self.close_web();
+            self.facts.camera.web = None;
+            self.camera_dirty();
+        }
+    }
+
+    /// Each turn: a laser is on a code's mark in the view, whose page may be next. An engine is started ahead for it (its start is what takes long),
+    /// and let go of when no press came.
+    pub(in crate::overlay) fn page_ahead(&mut self, pointed: bool, snap: &Snapshot) {
+        if pointed {
+            self.web_ahead = Some(Instant::now());
+        }
+        if self.web_ahead.is_some() {
+            if self.web_ahead.is_some_and(|at| at.elapsed() >= AHEAD_FOR) {
+                self.web_ahead = None;
+            }
+            self.keep_spare_web(snap);
+        }
+    }
+
     /// The page over the camera goes: its last picture is remembered a while for the same code read again ([`camera_web::REMEMBERED_FOR`]).
     pub(super) fn close_web(&mut self) {
+        self.web_from_view = false;
         self.camera_framing_open = false;
         if let Some((link, picture)) = self.web.take().and_then(|web| web.last_picture()) {
             self.web_remembered.retain(|(l, _, at)| *l != link && at.elapsed() < camera_web::REMEMBERED_FOR);
@@ -997,7 +1054,7 @@ impl Panels {
     pub(super) fn keep_spare_web(&mut self, snap: &Snapshot) {
         use crate::controller::camera_tools::Qr;
         let looking = !self.facts.desktop && snap.camera_open_said == Some(true) && matches!(snap.camera_tools.qr, Qr::Looking | Qr::Seen(_) | Qr::NotALink);
-        if !looking {
+        if !looking && self.web_ahead.is_none() {
             self.web_spare = None;
             return;
         }

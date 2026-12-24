@@ -54,6 +54,8 @@ pub struct Cx<'a, 'o> {
     /// Live translation reads the view and nothing covers it (no menu of N4N0's, VRChat's or SteamVR's up, as of the last
     /// turn): "Stop translating" shows at the top of the view ([`stop`]).
     pub translating: bool,
+    /// The QR codes marked in the world, as they show ([`crate::overlay::codes`]).
+    pub codes: [Option<crate::overlay::codes::Target>; input::CODES],
     /// Cached `[LeftHand, RightHand]` controller device indices for this turn.
     pub controllers: [Option<u32>; 2],
     /// Cached `steamvr.time_since_vsync()` for this turn.
@@ -88,6 +90,9 @@ pub struct Turn {
     pub open_social: Option<String>,
     /// "Stop translating" was pressed: live translation is to be turned off.
     pub stop_translating: bool,
+    /// The marked QR code a laser is on, and the one that was pressed: its page is to open.
+    pub code_pointed: Option<u64>,
+    pub code_pressed: Option<u64>,
 }
 
 /// The mouse events the lasers make for N4N0's menu's overlays (surfaces [`MENU`] onwards): moves, the button down and
@@ -454,7 +459,9 @@ impl Floating {
         if let Some(s) = self.stop.as_mut() {
             s.set_face(recording_face(&cx.snap.video_rec).unwrap_or(stop::Face::Translating));
         }
-        if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on {
+        // (None shows under SteamVR's dashboard or a menu: [`crate::overlay::codes`].)
+        let codes_on = cx.codes.iter().any(Option::is_some);
+        if !settings.watch && !strip_on && band.is_none() && cx.menu.is_empty() && !stop_on && !codes_on {
             if !self.resting {
                 self.rest(cx.overlay, cx.presenter, cx.backend);
             }
@@ -497,8 +504,8 @@ impl Floating {
         }
 
         // Who points at what.
-        self.reachable = watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || self.input.holding().is_some();
-        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || !cx.menu.is_empty());
+        self.reachable = watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || codes_on || self.input.holding().is_some();
+        let pointing = !cx.dashboard && cx.input_read && head.is_some() && (watch.is_some() || strip.is_some() || prompt.is_some() || stop.is_some() || codes_on || !cx.menu.is_empty());
         let outcome = match head.filter(|_| pointing) {
             Some(head) => {
                 self.was_pointing = true;
@@ -520,6 +527,7 @@ impl Floating {
                     strip: strip.map(|q| (watch_hand, q)),
                     prompt,
                     stop,
+                    codes: cx.codes.map(|c| c.map(|c| c.quad)),
                 };
                 let mut outcome = self.input.step(&head, hands, &targets);
                 if folded {
@@ -558,6 +566,10 @@ impl Floating {
             clicked = true;
             turn.toggle_menu = true;
         }
+        // A QR code marked in the world: its page is the caller's to open.
+        let code = |at: Option<usize>| at.and_then(|c| cx.codes[c]).map(|c| c.mark);
+        (turn.code_pointed, turn.code_pressed) = (code(outcome.code_hover), code(outcome.code_press));
+        clicked |= turn.code_pressed.is_some();
         // The recording's Stop: the video ends and is saved.
         if outcome.stop_press && recording.is_some() {
             clicked = true;
@@ -857,6 +869,7 @@ impl Floating {
                     Target::Strip => targets.strip?.1.transform,
                     Target::Prompt => targets.prompt?.transform,
                     Target::Stop => targets.stop?.transform,
+                    Target::Code(c) => targets.codes[c]?.transform,
                 };
                 Some(laser::Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(head), end: hit.point, surface, pressed: h.trigger })
             });

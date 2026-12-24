@@ -220,6 +220,8 @@ pub struct OrbitVr {
     /// The standalone menu (batch 1202 round 3): asked by the wrist's N4N0 button, fixed in the play space ([`super::standalone`]).
     standalone: super::standalone::Standalone,
     standalone_ask: Option<super::standalone::Ask>,
+    /// What stands there is the page of a code pressed in the view, alone, not the menu ([`Panels::page_from_view`]).
+    web_stand: bool,
     stuck: Stuck,
     lasers: Lasers,
     handles: HashMap<Zone, vr::OverlayHandle>,
@@ -499,6 +501,7 @@ impl OrbitVr {
             grip_was: [false; 2],
             standalone: Default::default(),
             standalone_ask: None,
+            web_stand: false,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
             handles: HashMap::new(),
@@ -750,6 +753,34 @@ impl OrbitVr {
     /// The wrist's N4N0 button, N4N0's menu button or the service's request: the standalone menu toggles or opens at the next turn.
     pub fn ask_standalone(&mut self, ask: super::standalone::Ask) {
         self.standalone_ask = Some(ask);
+    }
+
+    /// A code marked in the view was pressed: its page opens, over VRChat's camera while that is up, else before the person.
+    pub(in crate::overlay) fn open_page_from_view(&mut self, url: &str) {
+        self.panels.open_from_view(url);
+    }
+
+    /// Each turn: whether a laser is on such a mark ([`Panels::page_ahead`]).
+    pub(in crate::overlay) fn page_ahead(&mut self, pointed: bool, snap: &Snapshot) {
+        self.panels.page_ahead(pointed, snap);
+    }
+
+    /// Whether the page of a code pressed in the view stands by itself this turn, `camera`: VRChat's camera shows for it to lie over. The menu asked for
+    /// meanwhile takes its place, as does the camera; whatever took the stand away (the headset off, the dashboard) took the page with it.
+    fn web_stands(&mut self, camera: bool) -> bool {
+        let page = self.panels.page_from_view();
+        if self.web_stand {
+            let taken = !self.standalone.is_open() || self.standalone_ask.is_some();
+            if taken && page {
+                self.panels.close_page_from_view();
+            }
+            if taken || !page || camera {
+                self.standalone.close();
+                self.web_stand = false;
+            }
+            return self.web_stand;
+        }
+        page && !camera && self.standalone_ask.is_none() && !self.standalone.is_open()
     }
 
     /// The standalone menu is up.
@@ -1372,11 +1403,18 @@ impl OrbitVr {
         }
         // The standalone menu (batch 1202 round 3): placed from the head when asked, then fixed in the play space; placed again when far or
         // behind. While it is up, VRChat's own menus do not move it and nothing is laid around them as well.
-        if self.standalone_ask.is_some() || self.standalone.is_open() {
+        let page_stands = self.web_stands(camera_plane.is_some());
+        if self.standalone_ask.is_some() || self.standalone.is_open() || page_stands {
             let mut eyes = [Pose::default(); MAX_DEVICES];
             cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut eyes);
             if eyes[0].pose_is_valid {
                 let head = eyes[0].device_to_absolute;
+                if page_stands && !self.web_stand {
+                    self.web_stand = self.standalone.ask(super::standalone::Ask::Open, &head);
+                    // Not the menu: no page of its own to open first.
+                    self.standalone.homed = true;
+                    super::super::vr_log::line("codes in view: a page opens on its own stand"); // i18n: not shown (a log's line)
+                }
                 if let Some(ask) = self.standalone_ask.take() {
                     let prior = self.standalone.is_open();
                     let opened = self.standalone.ask(ask, &head);
@@ -1398,13 +1436,14 @@ impl OrbitVr {
         let standalone = self.standalone.is_open();
         // The ring comes with VRChat's wheel, at the hold VRChat itself times, with no wait for the eye's picture (batch 1228: on a headset
         // where that picture never shows the wheel, the ring never came). A look able to see the wheel takes it away when it goes.
-        let menu = menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none());
+        // A code's page by itself shows as it does over the camera, with nothing else of the camera's or of a menu's.
+        let menu = if self.web_stand { Some(Around::Camera) } else { menu_to_show(open, standalone, &settings, camera_plane.is_some() && self.camera_said_off.is_none()) };
         self.hand_players(&mut cx, menu.is_some() || self.last_shown);
         self.play_space_card(&mut cx, menu.is_some() || self.last_shown);
         // VRChat shows its Quick Menu and its camera together, and so do we (batch 1206, Enzo: "vrchat allows displaying both at the same time"):
         // the camera's tools join the Quick Menu's parts, each on its own plane. The wheel still shows alone, as VRChat closes it for its camera.
         let camera_too = menu == Some(Around::QuickMenu) && camera_plane.is_some() && self.camera_said_off.is_none();
-        let camera_on = menu == Some(Around::Camera) || camera_too;
+        let camera_on = (menu == Some(Around::Camera) && !self.web_stand) || camera_too;
         if camera_plane.is_some() && !camera_on {
             self.camera_verdicts.hidden(format!("{open:?} is up")); // i18n: not shown (diagnostics)
         }
@@ -1486,6 +1525,7 @@ impl OrbitVr {
         // The Quick Menu's side tiles (wing or strip) are laid here whether or not a page is up: OWNER DECISION, they stay with a page open (Enzo, repeatedly, latest
         // 2026-11-13; AGENTS.md, "Owner decisions"). Do not filter them out for a sheet here or in `Panels::set_open`.
         let mut places: Vec<Placed> = match (menu, open) {
+            _ if self.web_stand => page_places().to_vec(),
             // As around the right hand's Quick Menu: the wing on its right.
             _ if standalone => quick_menu_places(1),
             (Some(Around::QuickMenu), Open::QuickMenu(_)) if settings.layout == orbiters_core::settings::OrbitLayout::Strip => strip_places(),
@@ -1636,7 +1676,7 @@ impl OrbitVr {
         self.panels.view_taken = cx.world_status.small_taken;
         self.panels.set_open(menu, places, cx.snap);
         // The standalone menu opens on All tools, and its page closed closes it (its close, Back from All tools).
-        if standalone {
+        if standalone && !self.web_stand {
             if !self.standalone.homed {
                 self.panels.open_all_tools(cx.snap);
                 self.standalone.homed = true;
@@ -1929,7 +1969,7 @@ impl OrbitVr {
         let mut triggers = cx.actions.orbit_triggers(cx.steamvr, trigger_read_from(cx.input_read, active_block, self.block.blocked()));
         let on = hits.map(|h| h.is_some());
         let near_camera: [bool; 2] = std::array::from_fn(|h| {
-            hits[h].is_some_and(|(i, _, _)| Zone::CAMERA.contains(&where_seen[i].1.zone)) || cluster_was[h].is_some() || waiting_for_squeeze[h]
+            (hits[h].is_some_and(|(i, _, _)| Zone::CAMERA.contains(&where_seen[i].1.zone)) && !self.web_stand) || cluster_was[h].is_some() || waiting_for_squeeze[h]
         });
         // Read once, and only if the camera's routing runs this turn (as before: SteamVR's live setting only on a trigger's edge).
         let overrides_read = std::cell::OnceCell::new();

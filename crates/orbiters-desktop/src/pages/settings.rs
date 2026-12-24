@@ -2880,6 +2880,12 @@ fn orbit_camera(ui: &mut egui::Ui, snap: &Snapshot, orbit: &mut orbiters_core::s
             *apply |= widgets::toggle(ui, "orbit-camera-grab-reposition", &mut orbit.camera_grab_reposition);
         });
     }
+    if orbiters_core::here::HERE.eye_picture {
+        widgets::separator(ui);
+        widgets::field(ui, tr("QR codes in view"), Some(tr("In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.")), 48.0, |ui| {
+            *apply |= widgets::toggle(ui, "orbit-codes-in-view", &mut orbit.codes_in_view);
+        });
+    }
     if let Some(why) = snap.orbit.camera_note.as_ref().filter(|_| orbit.camera_tiles) {
         widgets::separator(ui);
         widgets::field(ui, tr("The camera's tiles, right now"), Some(tr(why)), 48.0, |_| {});

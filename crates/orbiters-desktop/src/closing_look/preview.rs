@@ -176,8 +176,8 @@ impl Previews {
         let Some((effect, at, rests)) = next else { return };
         self.drawn = Some(now);
         let color = if effect == ClosingEffect::Fire { colours.fire } else { colours.accent };
-        // The whole small menu is an effect that has not begun.
-        let (effect_drawn, at) = if effect == ClosingEffect::None { (ClosingEffect::Fire, 0.0) } else { (effect, at) };
+        // The whole small menu is dust that has yet to leave (a fire smoulders at its edge from its first moment).
+        let (effect_drawn, at) = if effect == ClosingEffect::None { (ClosingEffect::Dust, -1.0) } else { (effect, at) };
         let moment = Moment { effect: effect_drawn, color, at, length: super::length(effect_drawn), seed: 7.0 };
         match engine.draw(&moment) {
             Ok(()) => engine.coming = Some((effect, rests)),
@@ -367,6 +367,12 @@ mod tests {
         }
         let rests: Vec<_> = SHOWN.iter().map(|e| p.picture(*e).unwrap().clone()).collect();
         assert!(rests.windows(2).all(|two| two[0] != two[1]) && !p.moving());
+        // "None" is the small menu and nothing of an effect: beside its plain ground, no grain of dust and no ember.
+        let (none, plain) = (&rests[0], |c: &Color32| [c.r(), c.g(), c.b()]);
+        let [w, h] = none.size;
+        let row = |y: usize| none.pixels[y * w..(y + 1) * w].iter().map(plain).collect::<std::collections::HashSet<_>>().len();
+        let foot = (0..h).rev().find(|y| row(*y) > 1).expect("a menu");
+        assert!((foot.saturating_sub(6)..=foot).all(|y| row(y) <= 8), "its foot is one plain edge");
         let now = settle(&mut p, now, Some(ClosingEffect::Dust), ClosingEffect::None, |p| p.now.is_some());
         assert!(p.moving() && !Arc::ptr_eq(p.picture(ClosingEffect::Dust).unwrap(), &rests[2]));
         assert!(Arc::ptr_eq(p.picture(ClosingEffect::Fire).unwrap(), &rests[1]), "the others rest");

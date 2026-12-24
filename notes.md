@@ -1,0 +1,1 @@
+- **Keep VRCX, VRCX-0 and VRCNext up to date.** While one of them is closed and N4N0 is open, N4N0 adds what it missed: friends' activity, your visits, the people you met, videos and invites. Turn it on for each tool in Settings > Capture & storage. It starts from the moment you turn it on, makes a backup first, and you can restore it.

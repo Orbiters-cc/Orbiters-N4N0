@@ -1,0 +1,1 @@
+- **VRCX, VRCX-0 i VRCNext zawsze aktualne.** Gdy jedno z nich jest zamknięte, a N4N0 działa, N4N0 dopisuje to, co ono przegapiło: aktywność znajomych, twoje wizyty, poznane osoby, filmy i zaproszenia. Włącz to osobno dla każdego narzędzia w ustawieniach ujęć i miejsca. Działa od chwili włączenia, najpierw powstaje kopia zapasowa, którą możesz przywrócić.

@@ -81,6 +81,10 @@ const RING_TURN: f32 = 0.4;
 const RING_WAVES: f32 = 1.5;
 /// A camera that started nearer than this to the player stands in the same open space, metres: about where one holds it.
 const OWN_PLACE_M: f32 = 2.0;
+/// How far from a tight place the way out of it may pass right beside things, metres.
+const TIGHT_M: f32 = 1.2;
+/// What the camera stands in is no thicker than this towards the player: a wall between them is not it, metres.
+const WITHIN_M: f32 = 0.6;
 /// Depth frames it takes to say a world writes none.
 const BLIND_FRAMES: usize = 3;
 /// Unseen space this far over the player's head is worth looking at as far as it is not the sky, metres.
@@ -127,6 +131,8 @@ pub struct Explorer {
     joined: bool,
     /// The way to the player was looked at once.
     asked: bool,
+    /// On its way out of something it stands in.
+    freeing: bool,
     over: bool,
     idle: usize,
     told_blind: bool,
@@ -168,6 +174,7 @@ impl Explorer {
             way: Vec::new(),
             joined: false,
             asked: false,
+            freeing: false,
             over: false,
             idle: 0,
             told_blind: false,
@@ -203,7 +210,12 @@ impl Explorer {
         let gain = self.choose();
         if gain < LEAST_GAIN {
             self.idle += 1;
-            if self.idle >= 2 {
+            // Little to win because depth says little here is not a place seen: the time is used.
+            let untold = self.idle >= 2 && self.untold();
+            if untold && self.goal.is_none() && !self.map.solid_between(self.at, self.player) {
+                return Some(self.ring(PIECE_S.min(self.limits.seconds - self.flown)));
+            }
+            if self.idle >= 2 && !untold {
                 self.over = true;
                 self.log.push(format!("{:.1} s flown: little new is left to see", self.flown)); // i18n: not shown
                 return None;
@@ -270,6 +282,18 @@ impl Explorer {
         Some(poses)
     }
 
+    /// Whether a third or more of what lies around the player is still unknown: depth said nothing of it.
+    fn untold(&self) -> bool {
+        let untold = |y: usize, elevation: f32| {
+            let (sy, cy) = (y as f32 * std::f32::consts::TAU / YAWS as f32).sin_cos();
+            let (se, ce) = elevation.to_radians().sin_cos();
+            let mut along_it = (1..(LOOK_M / VOXEL) as usize).map(|s| self.map.at(along(self.player, [sy * ce, se, cy * ce], s as f32 * VOXEL)));
+            along_it.find(|k| *k != Kind::Free) == Some(Kind::Unknown)
+        };
+        let unknown = (0..YAWS).flat_map(|y| RAY_ELEVATIONS.map(|e| (y, e))).filter(|(y, e)| untold(*y, *e)).count();
+        3 * unknown > YAWS * RAY_ELEVATIONS.len()
+    }
+
     fn unpack(&self, i: usize) -> [usize; 3] {
         let [_, dy, dz] = self.map.dims();
         [i / (dy * dz), i % dy, i / dy % dz]
@@ -279,7 +303,7 @@ impl Explorer {
     fn reach(&mut self, at: V) -> Reach {
         self.from.fill(NONE);
         let mut order = Vec::new();
-        let Some(first) = self.standing(at) else { return Reach { order } };
+        let Some((first, tight)) = self.standing(at) else { return Reach { order } };
         let [_, dy, dz] = self.map.dims();
         let (px, py, pz) = (self.player[0], self.player[1], self.player[2]);
         let mut queue = VecDeque::new();
@@ -296,11 +320,18 @@ impl Explorer {
                     continue;
                 }
                 let j = i.wrapping_add_signed(step as i32) as usize;
-                if self.from[j] != NONE || !self.map.clear(n) {
+                if self.from[j] != NONE {
                     continue;
                 }
                 let c = self.map.centre(n);
-                if (c[0] - px).powi(2) + (c[2] - pz).powi(2) > self.limits.reach.powi(2) || c[1] < py + self.limits.heights[0] || c[1] > py + self.limits.heights[1] {
+                // Out of a tight place by whatever is free.
+                if !self.map.clear(n) && !(tight && self.map.kind(j) == Kind::Free && length(sub(c, at)) < TIGHT_M) {
+                    continue;
+                }
+                if (c[0] - px).powi(2) + (c[2] - pz).powi(2) > self.limits.reach.powi(2)
+                    || c[1] < py + self.limits.heights[0]
+                    || c[1] > py + self.limits.heights[1]
+                {
                     continue;
                 }
                 self.from[j] = i;
@@ -310,11 +341,12 @@ impl Explorer {
         Reach { order }
     }
 
-    /// The nearest voxel to `at` a camera can be in, within a metre and with nothing solid before it.
-    fn standing(&self, at: V) -> Option<[usize; 3]> {
+    /// The nearest voxel to `at` a camera can be in, within a metre and with nothing solid before it. With none, something is right beside
+    /// the camera (somebody's sleeve, the edge of a panel): its own voxel, and that the place is a tight one.
+    fn standing(&self, at: V) -> Option<([usize; 3], bool)> {
         let v = self.map.voxel(at)?;
         if self.map.clear(v) {
-            return Some(v);
+            return Some((v, false));
         }
         let mut best: Option<(f32, [usize; 3])> = None;
         for dx in -5i32..=5 {
@@ -332,7 +364,7 @@ impl Explorer {
                 }
             }
         }
-        best.map(|(_, n)| n)
+        best.map(|(_, n)| (n, false)).or(Some((v, true)))
     }
 
     /// What one ray from `at` would show that is not known yet.
@@ -412,6 +444,17 @@ impl Explorer {
 
     /// Sets the goal and the way to it. Returns what the best view from anywhere in reach is worth.
     fn choose(&mut self) -> f32 {
+        // Something is right where the camera is: over to where the player stands, the one place that is free for certain.
+        let to = sub(self.player, self.at);
+        let away = length(to);
+        self.freeing = self.map.at(self.at) == Kind::Solid
+            && (0.5 * VOXEL..OWN_PLACE_M).contains(&away)
+            && !self.map.solid_between(along(self.at, to, (WITHIN_M / away).min(1.0)), self.player);
+        if self.freeing {
+            (self.goal, self.view) = (None, None);
+            self.way = vec![self.player];
+            return f32::INFINITY;
+        }
         let reach = self.reach(self.at);
         if reach.order.is_empty() {
             self.goal = None;
@@ -544,7 +587,12 @@ impl Explorer {
                         (dot(to, on) / (l * length(on).max(1e-4))).max(0.0)
                     });
                     let through = self.limits.speed * (0.12 + 0.88 * bend * bend);
-                    let speed = self.limits.speed.min((1.6 * self.limits.accel * left).sqrt()).min(left * 8.0).min((through * through + 1.4 * self.limits.accel * l).sqrt());
+                    let speed = self
+                        .limits
+                        .speed
+                        .min((1.6 * self.limits.accel * left).sqrt())
+                        .min(left * 8.0)
+                        .min((through * through + 1.4 * self.limits.accel * l).sqrt());
                     to.map(|v| v / l * speed)
                 }
                 None => [0.0; 3],
@@ -566,7 +614,7 @@ impl Explorer {
             self.velocity = along(self.velocity, change, share);
             let next = along(self.at, self.velocity, dt);
             // Beside a wall is where it stops in when that shows up late, and comes back from.
-            if self.map.at(next) == Kind::Free || (self.map.at(self.at) != Kind::Free && self.map.at(next) != Kind::Solid) {
+            if self.freeing || self.map.at(next) == Kind::Free || (self.map.at(self.at) != Kind::Free && self.map.at(next) != Kind::Solid) {
                 self.at = next;
             } else {
                 // Along what is in the way, never into it.
@@ -608,7 +656,8 @@ impl Explorer {
     fn ring(&mut self, seconds: f32) -> Vec<Pose> {
         if !self.told_blind {
             self.told_blind = true;
-            self.log.push("no depth in this world: around the player only".into()); // i18n: not shown
+            self.log.push("no depth in this world: around the player only".into());
+            // i18n: not shown
         }
         let dt = 1.0 / self.rate as f32;
         let n = ((seconds * self.rate as f32).round() as usize).max(1);
@@ -692,4 +741,3 @@ fn turned(at: f32, rate: f32, to: f32, most: f32, accel: f32, dt: f32) -> (f32, 
     let rate = rate + (wanted - rate).clamp(-accel * dt, accel * dt);
     (at + rate * dt, rate)
 }
-

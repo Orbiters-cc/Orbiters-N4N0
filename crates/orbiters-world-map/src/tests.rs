@@ -130,6 +130,61 @@ fn without_depth_the_camera_keeps_to_the_player() {
     }
 }
 
+/// Something is right where the camera is opened (a sleeve, the edge of a panel): it goes to where the player stands and flies from there,
+/// where it once hung on to the spot for the whole picture.
+#[test]
+fn a_camera_opened_inside_something_gets_out_of_it() {
+    let mut world = World::closed_room();
+    let s = world.start;
+    world.player = [s[0], s[1], s[2] - 0.4];
+    let mut poses = look(s);
+    let mut e = Explorer::new(*poses.last().unwrap(), Some(world.player), Limits::picture(7.3), RATE);
+    e.map.stood([world.player[0], world.player[1] - 1.6, world.player[2]], world.player[1] + 0.2);
+    for i in 0..5 * 5 * 5 {
+        let [x, y, z] = [i % 5, i / 5 % 5, i / 25].map(|k| k as f32 * 0.2);
+        e.map.solid([s[0] + x - 0.4, s[1] + y - 0.4, s[2] + z - 0.1]);
+    }
+    for p in poses.iter().step_by(11) {
+        e.map.add(&world.depth_frame(p));
+    }
+    while let Some(piece) = e.next() {
+        for p in piece.iter().step_by(11) {
+            e.map.add(&world.depth_frame(p));
+        }
+        poses.extend(piece);
+    }
+    let far = poses.iter().map(|p| length(sub(place(p), world.player))).fold(0.0, f32::max);
+    assert!(far > 2.0, "never more than {far} m from the player in {} s, {:?}", e.flown(), e.log);
+}
+
+/// Depth that says nothing of most of a place leaves it unknown, not seen: the picture goes on for its whole time.
+#[test]
+fn a_picture_goes_on_where_depth_says_little() {
+    let world = World::closed_room();
+    let told = |p: &Pose| {
+        let ([right, up, forward], eye) = (axes(p), place(p));
+        let [p00, p11, ..] = sim::PROJECTION;
+        let samples = world.samples(p, 192, 108).into_iter().filter(move |([u, v], _)| {
+            let d: V = std::array::from_fn(|k| forward[k] + right[k] * (u * 2.0 - 1.0) / p00 + up[k] * (1.0 - v * 2.0) / p11);
+            d[0].atan2(d[2]).abs() < 0.35
+        });
+        DepthFrame::new([right, up, forward], eye, sim::PROJECTION, samples)
+    };
+    let limits = Limits::picture(7.3);
+    let mut poses = look(world.start);
+    let mut e = Explorer::new(*poses.last().unwrap(), Some(world.player), limits, RATE);
+    for p in poses.iter().step_by(6) {
+        e.map.add(&told(p));
+    }
+    while let Some(piece) = e.next() {
+        for p in piece.iter().step_by(11) {
+            e.map.add(&told(p));
+        }
+        poses.extend(piece);
+    }
+    assert!(e.flown() > limits.seconds - 0.1, "over after {} s: {:?}", e.flown(), e.log);
+}
+
 /// A flight given more time than a room is worth ends by itself.
 #[test]
 fn a_flight_ends_once_little_new_is_left() {
@@ -242,4 +297,3 @@ fn table() {
         }
     });
 }
-

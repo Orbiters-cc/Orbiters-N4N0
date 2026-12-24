@@ -94,7 +94,18 @@ impl DepthFrame {
                 points.push(std::array::from_fn(|k| eye[k] + right[k] * x + up[k] * y + forward[k] * z));
             }
         }
-        let read: Vec<f32> = near.iter().map(|n| if n.2 == 0 { f32::NAN } else if n.2 == 1 { n.0 } else { n.1 }).collect();
+        let read: Vec<f32> = near
+            .iter()
+            .map(|n| {
+                if n.2 == 0 {
+                    f32::NAN
+                } else if n.2 == 1 {
+                    n.0
+                } else {
+                    n.1
+                }
+            })
+            .collect();
         let mut free = read.clone();
         let (mut below, mut high, mut sky) = (0, 0, 0);
         for by in 0..BINS_Y {
@@ -175,7 +186,22 @@ impl Map {
         let side = (2.0 * AROUND_M / VOXEL) as usize + 1;
         let dims = [side, ((BELOW_M + ABOVE_M) / VOXEL) as usize + 1, side];
         let n = dims[0] * dims[1] * dims[2];
-        Self { lo, dims, free: vec![0; n], hit: vec![0; n], marks: vec![0; n], sides: vec![0; n], tried: vec![0; n], bodies: Vec::new(), frames: 0, read: 0, below: 0, high: 0, sky: 0, expected: VecDeque::new() }
+        Self {
+            lo,
+            dims,
+            free: vec![0; n],
+            hit: vec![0; n],
+            marks: vec![0; n],
+            sides: vec![0; n],
+            tried: vec![0; n],
+            bodies: Vec::new(),
+            frames: 0,
+            read: 0,
+            below: 0,
+            high: 0,
+            sky: 0,
+            expected: VecDeque::new(),
+        }
     }
 
     pub fn dims(&self) -> [usize; 3] {

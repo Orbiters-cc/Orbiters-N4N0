@@ -265,7 +265,12 @@ impl World {
                 n[k] += s;
                 let p = node(n);
                 let flat = ((p[0] - self.player[0]).powi(2) + (p[2] - self.player[2]).powi(2)).sqrt();
-                if flat < WITHIN_M && (-1.3..3.0).contains(&(p[1] - self.player[1])) && !self.inside(p, 0.2) && self.trace(node(c), sub(p, node(c)), false) > 1.0 && seen.insert(n) {
+                if flat < WITHIN_M
+                    && (-1.3..3.0).contains(&(p[1] - self.player[1]))
+                    && !self.inside(p, 0.2)
+                    && self.trace(node(c), sub(p, node(c)), false) > 1.0
+                    && seen.insert(n)
+                {
                     queue.push_back(n);
                 }
             }
@@ -292,7 +297,8 @@ impl World {
                             p[a] += (s.hi[a] - s.lo[a]) * (i as f32 + 0.5) / steps(a) as f32;
                             p[b] += (s.hi[b] - s.lo[b]) * (j as f32 + 0.5) / steps(b) as f32;
                             let flat = ((p[0] - self.player[0]).powi(2) + (p[2] - self.player[2]).powi(2)).sqrt();
-                            let covered = self.solids.iter().enumerate().any(|(m, o)| m != n && (0..3).all(|k| p[k] >= o.lo[k] - 1e-3 && p[k] <= o.hi[k] + 1e-3));
+                            let covered =
+                                self.solids.iter().enumerate().any(|(m, o)| m != n && (0..3).all(|k| p[k] >= o.lo[k] - 1e-3 && p[k] <= o.hi[k] + 1e-3));
                             if flat > WITHIN_M || covered {
                                 continue;
                             }

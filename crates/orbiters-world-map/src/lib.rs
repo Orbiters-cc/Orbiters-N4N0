@@ -58,11 +58,7 @@ pub fn axes(p: &Pose) -> [V; 3] {
     let (sp, cp) = p[3].to_radians().sin_cos();
     let (sy, cy) = p[4].to_radians().sin_cos();
     let (sr, cr) = p[5].to_radians().sin_cos();
-    [
-        [cr * cy + sr * sp * sy, sr * cp, -cr * sy + sr * sp * cy],
-        [-sr * cy + cr * sp * sy, cr * cp, sr * sy + cr * sp * cy],
-        [cp * sy, -sp, cp * cy],
-    ]
+    [[cr * cy + sr * sp * sy, sr * cp, -cr * sy + sr * sp * cy], [-sr * cy + cr * sp * sy, cr * cp, sr * sy + cr * sp * cy], [cp * sy, -sp, cp * cy]]
 }
 
 #[cfg(test)]

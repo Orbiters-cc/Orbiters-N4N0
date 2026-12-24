@@ -801,7 +801,6 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
         return;
     }
     let Some(r) = report else { return };
-    badge(&p, ui, pos2(rect.left() + 12.0, rect.bottom() - 12.0 - 22.0), tr("A view it never trained on"), theme::black(0.55), theme::fg_2(), false);
     let mut facts = vec![tr!("{count} splats", count = format::integer(r.gaussians as f64))];
     if let Some(q) = r.psnr_held_out {
         facts.push(tr!("{quality} dB", quality = format!("{q:.1}")));
@@ -811,7 +810,13 @@ fn splats_view(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, report: Option<
     }
     facts.push(format::duration(r.seconds as f64));
     let line = facts.join(" · ");
-    badge(&p, ui, pos2(rect.right() - 12.0, rect.bottom() - 12.0 - 22.0), &line, theme::black(0.55), theme::fg_2(), true);
+    let bottom = rect.bottom() - 12.0 - 22.0;
+    let taken = badge(&p, ui, pos2(rect.right() - 12.0, bottom), &line, theme::black(0.55), theme::fg_2(), true);
+    // Beside it where there is room for both, else above.
+    let label = tr("A view it never trained on");
+    let wide = widgets::text_size(ui, &Txt::new(label, 10.5).weight(weight::SEMIBOLD).tracking(0.025)).x + 20.0;
+    let up = if wide + taken + 32.0 > rect.width() { 28.0 } else { 0.0 };
+    badge(&p, ui, pos2(rect.left() + 12.0, bottom - up), label, theme::black(0.55), theme::fg_2(), false);
 }
 
 /// UV rect that covers `target` with an image of `image_aspect`, zoomed by `zoom` around the centre.

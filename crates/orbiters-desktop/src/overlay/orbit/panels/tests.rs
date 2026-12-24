@@ -1711,6 +1711,33 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
 /// Enzo, 2026-11-11 (F2, IMG1): in French the head's title began under its Back, Hide 3D ran out of its pill into Around you, Search YouTube out of both ends of its
 /// pill. In every language and both looks, on a headset and a screen, what each control says is painted inside it, whole (no ellipsis on a control: it is made as
 /// wide as its words, or they are said shorter); text of no control lies inside the part and on none. Letters, not rectangles: what is measured is what is painted.
+/// The Media page's "Show" and the line before it: the line ran through the word in Russian, French and German (batch 1236).
+#[test]
+fn the_gallery_filter_s_word_is_clear_of_its_line_and_of_the_buttons() {
+    use orbiters_core::settings::MenuLook;
+    use orbiters_i18n::Language;
+    let _alone = super::super::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let facts = Facts { sheet: Some(Sheet::Pictures), ..facts() };
+    let buttons = sheet_items(Sheet::Pictures, &facts).iter().filter(|i| matches!(i.look, Look::Picture(_) | Look::Record)).map(|i| i.rect.right()).fold(0.0, f32::max);
+    assert!(buttons > 0.0);
+    for look in [MenuLook::Modern, MenuLook::Retro] {
+        set_style(&OrbitSettings { theme: look, ..Default::default() });
+        for language in Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let mut line = 0.0;
+                let texts = painted_texts(vec2(1024.0, 576.0), |p| {
+                    line = filter_marks(p).1;
+                    paint_sheet(p, Sheet::Pictures, &facts, None, None);
+                });
+                let (word, rect) = texts.iter().find(|(s, _)| s.to_lowercase() == filter_word().0.to_lowercase()).unwrap_or_else(|| panic!("{look:?} {language:?}: the word is not painted"));
+                assert!(rect.left() >= line + 8.0, "{look:?} {language:?} {word}: from {} with the line at {line}", rect.left());
+                assert!(line >= buttons + 8.0, "{look:?} {language:?} {word}: the line at {line}, the buttons end at {buttons}");
+            });
+        }
+    }
+    set_style(&OrbitSettings::default());
+}
+
 #[test]
 fn what_each_control_says_is_painted_inside_it_in_every_language() {
     use orbiters_core::settings::MenuLook;

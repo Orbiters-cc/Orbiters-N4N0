@@ -162,8 +162,8 @@ impl Controller {
     /// VRChat started or closed. A run goes where the setting has it beside VRChat (pausing, and going on there) and those
     /// held for VRChat start once it closes.
     pub(crate) fn vrchat_changed(self: &Shared, running: bool) {
-        // Preparing uploads in the background goes on beside VRChat only while SteamVR's frame timing paces it.
-        if running && !self.snapshot.locked().steamvr.running {
+        // At once: the watchers' next look would come seconds into the game.
+        if running && self.preparing_waits() {
             crate::upload_prep::pause();
         }
         if !running {
@@ -702,22 +702,40 @@ impl Controller {
         self.bump_library();
     }
 
+    /// The background preparation of uploads waits: it runs on the graphics card, and the person is in VR or VRChat runs here. "Made there,
+    /// your game keeps its FPS" (batch 1236) is as true of what comes after the view. A minute without the headset is a break here too.
+    pub(super) fn preparing_waits(&self) -> bool {
+        self.in_vr() || self.game_here() && !self.headset_on_break()
+    }
+
+    /// Whether it has to stop now (true) or may go on (false): once, when that changes.
+    pub(super) fn preparing_turn(&self) -> Option<bool> {
+        let waits = self.preparing_waits();
+        (self.preparing_waited.swap(waits, Ordering::Relaxed) != waits).then_some(waits)
+    }
+
+    /// The watchers' look: a preparation under way stops when a game or VR starts, and what waits goes on once it is over.
+    pub(super) fn follow_preparing(self: &Shared) {
+        match self.preparing_turn() {
+            Some(true) => crate::upload_prep::pause(),
+            Some(false) => self.next_reconstruction(),
+            None => {}
+        }
+    }
+
     /// Prepares the next session waiting for its upload files in the background (crate::upload_prep), on the integrated
-    /// GPU while VRChat runs when reconstructions train there; its exit looks for the next work. Beside VRChat only while
-    /// SteamVR runs: its frame timing paces the steps (orbiters_reconstruct::governor). Without it, nothing does: the
-    /// preparation of a 970k-splat capture made 17 % of a stand-in game's 90 Hz frames late at low queue priority as at
-    /// normal priority (docs/capture-detail-2026-10-29.md), so it waits for VRChat to close (a share prepares at once).
+    /// GPU during a break from a VRChat that still runs, when reconstructions train there; its exit looks for the next work.
+    /// Never beside a game or in VR ([`Self::preparing_waits`]): the preparation of a 970k-splat capture made 17 % of a
+    /// stand-in game's 90 Hz frames late at low queue priority as at normal priority (docs/capture-detail-2026-10-29.md).
+    /// A share asked for now prepares at once, and its button says what that may cost.
     pub(super) fn next_upload_prep(self: &Shared) {
         if self.booster.holds_preparing() || self.quitting.load(Ordering::Relaxed) {
             return;
         }
-        let (vrchat, steamvr) = {
-            let s = self.snapshot.locked();
-            (s.vrchat.runs_here(), s.steamvr.running)
-        };
-        if vrchat && !steamvr {
+        if self.preparing_waits() {
             return;
         }
+        let vrchat = self.snapshot.locked().vrchat.runs_here();
         let integrated = self.settings().reconstruct_while_playing == WhilePlaying::IntegratedGpu && vrchat;
         let log = self.clone();
         let next = self.clone();

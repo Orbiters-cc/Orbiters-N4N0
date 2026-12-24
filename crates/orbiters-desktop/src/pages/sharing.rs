@@ -1497,18 +1497,15 @@ impl Dialog {
         let edited = mine && self.entry.edited_since_upload();
         let updating = busy && matches!(self.last, Some(Action::Update));
 
+        // Its files are made on this computer when it is shared: beside a game that is said, as where a 3D view is made.
+        let costs = can_share && cx.snap.game_here() && item.is_none() && matches!(self.entry.local, Some(controller::Local::Session(_)));
         // The actions this item has.
         let mut actions: Vec<(Act, Button)> = Vec::new();
         if mine {
             if self.entry.no_keyframes {
                 // Nothing to reconstruct or share: the card says why.
             } else if !self.entry.ready && matches!(self.entry.local, Some(controller::Local::Session(_))) {
-                let (label, can, hint) = match offer {
-                    Some(Offer::Blocked { reason, .. }) => (tr("Reconstruct to share"), false, Some(tr(reason))),
-                    Some(Offer::Running { .. } | Offer::Waiting { .. } | Offer::Away { .. }) => (tr("Reconstructing…"), false, None),
-                    Some(Offer::Paused { .. }) => (tr("Reconstruction paused"), false, None),
-                    _ => (tr("Reconstruct to share"), true, again::note(self.entry.no_depth)),
-                };
+                let (label, can, hint) = to_share(offer, self.entry.no_depth);
                 let mut b = Button::new(label).icon(icons::MAGIC_WAND).variant(Variant::Primary).enabled(can);
                 if let Some(h) = hint {
                     b = b.hint(h);
@@ -1518,9 +1515,9 @@ impl Dialog {
                 if !public {
                     let label = if busy && matches!(&self.last, Some(Action::Share(s)) if s.public) { tr("Sharing…") } else { tr("Share publicly") };
                     let variant = if edited { Variant::Secondary } else { Variant::Primary };
-                    actions.push((Act::Public, Button::new(label).icon(icons::GLOBE).variant(variant).enabled(can_share && !busy)));
+                    actions.push((Act::Public, priced(costs, Button::new(label).icon(icons::GLOBE).variant(variant).enabled(can_share && !busy))));
                 }
-                actions.push((Act::ShareTo, Button::new(tr("Share with people")).icon(icons::USERS).variant(Variant::Secondary).enabled(can_share && !busy)));
+                actions.push((Act::ShareTo, priced(costs, Button::new(tr("Share with people")).icon(icons::USERS).variant(Variant::Secondary).enabled(can_share && !busy))));
                 if !self.entry.is_picture() {
                     actions.push((Act::CopyLink, self.copy_button(ui, busy, can_share)));
                 }
@@ -2586,9 +2583,38 @@ pub fn morph(ui: &mut Ui, id: Id, right: egui::Pos2, expanded_width: f32, enable
     result
 }
 
+/// `b`, saying what a press costs the game when it costs it something.
+fn priced(costs: bool, b: Button<'_>) -> Button<'_> {
+    if costs {
+        b.hint(tr(crate::overlay::orbit::panels::share_sheet::NOW_COST))
+    } else {
+        b
+    }
+}
+
+/// The green button of a capture without a 3D view: what it says, whether it can be pressed, and its hint.
+fn to_share(offer: Option<Offer>, no_depth: bool) -> (&'static str, bool, Option<&'static str>) {
+    match offer {
+        Some(Offer::Blocked { reason, .. }) => (tr("Reconstruct to share"), false, Some(tr(reason))),
+        Some(Offer::Running { .. } | Offer::Away { .. }) => (tr("Reconstructing…"), false, None),
+        Some(Offer::Waiting { hint }) => (tr("Waiting"), false, Some(tr(hint))),
+        Some(Offer::Paused { .. }) => (tr("Reconstruction paused"), false, None),
+        _ => (tr("Reconstruct to share"), true, again::note(no_depth)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// It says that it is made only while it is.
+    #[test]
+    fn a_capture_that_waits_says_so_on_its_green_button() {
+        assert_eq!(to_share(Some(Offer::Waiting { hint: "Starts when the capture ends" }), false), ("Waiting", false, Some("Starts when the capture ends")));
+        assert_eq!(to_share(Some(Offer::Running { fraction: 0.4, stage: "" }), false).0, "Reconstructing…");
+        assert_eq!(to_share(Some(Offer::Away { fraction: 0.4 }), false).0, "Reconstructing…");
+        assert!(to_share(Some(Offer::Start { again: false }), false).1);
+    }
 
     /// Batch 1129 H: the sender sees where each share stands, grouped and in the order a share goes; a server that says
     /// nothing gets no line, and one person's hover says only them.

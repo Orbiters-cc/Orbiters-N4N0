@@ -42,7 +42,7 @@ pub const SEE_WHY: &str = mark("Shows it here in 3D, or how far its 3D is.");
 
 /// Its 3D from VR (batch 1235): now or once they leave VR, each with what it costs the game.
 const NOW: &str = mark("Make its 3D now");
-const NOW_COST: &str = mark("Your game may lose some FPS");
+pub const NOW_COST: &str = mark("Your game may lose some FPS");
 const NOW_WHY: &str = mark("It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.");
 const AFTER_VR: &str = mark("When I leave VR");
 const AFTER_VR_COST: &str = mark("Costs your game nothing");
@@ -100,6 +100,8 @@ pub struct ShareView {
     pub chooser: Option<ChooserView>,
     /// Its 3D, until it is made: in a headset, where what makes it can be chosen.
     pub make: Option<MakeView>,
+    /// A game runs here: a share, whose files are made on this computer first, may cost it FPS.
+    pub costs: bool,
 }
 
 /// How the 3D of the capture offered goes.
@@ -396,11 +398,12 @@ fn slot(p: &Painter, rect: Rect, view: &ShareView, public: bool, hovered: bool, 
         Step::Idle => {
             button_back(p, rect, hovered, pressed, public);
             let ink = if public { look::on_accent() } else { look::label() };
+            let cost = view.costs.then(|| tr(NOW_COST_SHORT));
             if public {
                 let hint = would_earn_words(offer);
-                face(p, rect, icons::GLOBE, tr(SHARE_PUBLICLY), hint.as_deref(), ink, theme::alpha(ink, 0.8));
+                face(p, rect, icons::GLOBE, tr(SHARE_PUBLICLY), hint.as_deref().or(cost), ink, theme::alpha(ink, 0.8));
             } else {
-                face(p, rect, icons::USERS, tr(SHARE_TO), None, ink, ink);
+                face(p, rect, icons::USERS, tr(SHARE_TO), cost, ink, look::muted());
             }
         }
         Step::Busy { making: true, .. } => {
@@ -621,7 +624,7 @@ mod tests {
     }
 
     fn view() -> ShareView {
-        ShareView { offer: offer(), confirming: false, asks_first: true, chooser: None, make: None }
+        ShareView { offer: offer(), confirming: false, asks_first: true, chooser: None, make: None, costs: false }
     }
 
     fn actions(items: &[Item]) -> Vec<Action> {

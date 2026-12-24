@@ -17,7 +17,7 @@
 //! while it is pointed at ([`crate::controller::explorer::Command::OfferPointed`]) and while a share runs.
 
 use crate::controller::explorer::{self as ex, Command, Offer, Step};
-use crate::overlay::orbit::panels::share_sheet::{ASK_PUBLIC, CANCEL, EXPLICIT, SHARE_PUBLICLY, SHARE_PUBLICLY_WHY, SHARING, YES_PUBLIC};
+use crate::overlay::orbit::panels::share_sheet::{ASK_PUBLIC, CANCEL, EXPLICIT, SHARE_PUBLICLY, NOW_COST, SHARE_PUBLICLY_WHY, SHARING, YES_PUBLIC};
 use egui::{pos2, vec2, Align2, Color32, Painter, Pos2, Rect, Vec2};
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::theme::{self, weight, Txt};
@@ -61,6 +61,8 @@ pub struct OfferCard {
     pub make: Option<Making>,
     /// Another computer makes it: where and how far, on its first line.
     pub away: Option<String>,
+    /// A game runs here: a share, whose files are made on this computer first, may cost it FPS.
+    pub costs: bool,
 }
 
 /// Its parts.
@@ -181,7 +183,7 @@ pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>, up: Option
     }
     // "Don't ask again" (batch 1235): it says for a moment where to turn it back on; then no card for any picture.
     if offer.off_until_ms > 0 {
-        return (offer.off_until_ms > ex::now_ms()).then_some(OfferCard { confirming: false, asks_first: false, make: None, away: None, offer });
+        return (offer.off_until_ms > ex::now_ms()).then_some(OfferCard { confirming: false, asks_first: false, make: None, away: None, costs: false, offer });
     }
     if !snap.settings.explorer.capture_offers {
         return None;
@@ -194,7 +196,7 @@ pub fn wanted(snap: &crate::state::Snapshot, confirming: Option<u64>, up: Option
     let away = snap.away(dir).map(|a| a.short());
     let open = shares != Some(offer.id) && away.is_none() && !decided(&offer) && can_move(offer.stage);
     let make = open.then(|| snap.helpers(dir).into_iter().next()).flatten().map(|(device, _)| Making { computer: snap.computer_name(&device), device, vr: snap.steamvr.running && !snap.n4n0.desktop_mode, held: snap.sends_later() });
-    Some(OfferCard { confirming: confirming == Some(offer.id) && asks_first, asks_first, make, away, offer })
+    Some(OfferCard { confirming: confirming == Some(offer.id) && asks_first, asks_first, make, away, costs: snap.game_here(), offer })
 }
 
 /// Whether its 3D view is still worth sending elsewhere: not made, nor half made here.
@@ -310,6 +312,17 @@ fn step_words(step: &Step, public: bool) -> Option<(&'static str, String, Color3
         Step::Limited => (icons::WARNING, tr(ex::LIMIT_TITLE).into(), theme::WARN),
         Step::Explicit => (icons::WARNING, tr(EXPLICIT).into(), theme::WARN),
     })
+}
+
+/// The line under the buttons: what sending its 3D view elsewhere keeps, what a share may cost the game, else what sharing publicly means.
+fn under(card: &OfferCard) -> &'static str {
+    match &card.make {
+        Some(make) if make.held => SENT_LATER,
+        Some(_) => KEEPS_FPS,
+        // The first public share asks, and says what public means.
+        None if card.costs && (pressable(&card.offer.public) || pressable(&card.offer.people)) => NOW_COST,
+        None => SHARE_PUBLICLY_WHY,
+    }
 }
 
 /// Words at the largest of `sizes` that fits `room`, else the smallest cut.
@@ -454,12 +467,7 @@ pub fn paint(p: &Painter, at: Pos2, s: f32, ground: f32, card: &OfferCard, hover
     }
     // Under the buttons, what sharing publicly means, in one line (and what it would earn, when the world's lookup said).
     if !card.confirming {
-        let words = tr(match &card.make {
-            Some(make) if make.held => SENT_LATER,
-            Some(_) => KEEPS_FPS,
-            None => SHARE_PUBLICLY_WHY,
-        })
-        .to_string();
+        let words = tr(under(card)).to_string();
         let room = (CARD.x - PAD * 2.0) * s;
         let size = sized(p, &words, &[11.5 * s, 11.0 * s, 10.5 * s, 10.0 * s], room);
         widgets::text_truncated(p, u(PAD, ROW_TOP + ROW_H + 15.0), Align2::LEFT_CENTER, &Txt::new(words, size).color(theme::fg_2()), room);
@@ -508,7 +516,7 @@ fn paint_said(p: &Painter, at: Pos2, s: f32, hover: Option<Part>) {
 
 /// A digest of what its picture shows besides the part under the pointer and the language.
 pub fn look(card: &OfferCard) -> u64 {
-    crate::overlay::floating::prompt::look_of((card.offer.id, format!("{:?}{:?}{:?}{:?}", card.offer.public, card.offer.people, card.offer.stage, card.offer.would_earn), card.confirming, card.asks_first, card.offer.off_until_ms > 0, format!("{:?}{:?}", card.make, card.away)))
+    crate::overlay::floating::prompt::look_of((card.offer.id, format!("{:?}{:?}{:?}{:?}", card.offer.public, card.offer.people, card.offer.stage, card.offer.would_earn), card.confirming, card.asks_first, card.offer.off_until_ms > 0, format!("{:?}{:?}{}", card.make, card.away, card.costs)))
 }
 
 /// In a headset: pixels a unit, its picture, its width in the play space (a button 4 cm high there), where it goes: the world
@@ -527,6 +535,7 @@ mod tests {
             offer: Offer { id: 7, key: "C:/Sessions/2026-12-02_10-00-00".into(), world_id: "wrld_x".into(), would_earn: Some(1.0), until_ms: u64::MAX, public, people, stage: OfferStage::Saved, fresh: true, off_until_ms: 0 },
             asks_first,
             confirming,
+            costs: false,
             make: None,
             away: None,
         }
@@ -712,5 +721,23 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// A share makes its files on this computer first: beside a game the card says what that may cost, while a share can still be pressed.
+    #[test]
+    fn a_share_beside_a_game_says_what_it_costs() {
+        let mut c = card(Step::Idle, Step::Idle, false, false);
+        assert_eq!(under(&c), SHARE_PUBLICLY_WHY);
+        c.costs = true;
+        assert_eq!(under(&c), NOW_COST);
+        let gone = || Step::Done(ex::Done { people: 2, earned: None, nothing: None, after: None, reached: None });
+        assert_eq!(under(&OfferCard { costs: true, ..card(gone(), gone(), false, false) }), SHARE_PUBLICLY_WHY);
+        let (_, asking) = asking_where();
+        assert_eq!(under(&OfferCard { costs: true, ..asking }), KEEPS_FPS, "the question of where comes first");
+        let mut s = crate::state::Snapshot::new(Default::default());
+        s.vrchat.running = true;
+        assert!(s.game_here());
+        s.vrchat.remote = true;
+        assert!(!s.game_here(), "on another computer");
     }
 }

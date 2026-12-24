@@ -495,6 +495,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     if (running && ctl.headset_on_break()) || ctl.after_vr_due() {
                         ctl.next_reconstruction();
                     }
+                    ctl.follow_preparing();
                     // Microphones come and go (headsets): ask the worker only while it is running or an interface/game needs them.
                     if !private && tick.is_multiple_of(15) && tick > 0 {
                         if ctl.worker_alive() || running || ctl.shown() {

@@ -155,7 +155,7 @@ impl CameraShare {
             let could = || snap.helpers(dir).first().filter(|_| crate::overlay::offer_card::can_move(offer.stage)).map(|(id, _)| MakeAway { key: crate::made_on::key(id), computer: snap.computer_name(id), making: None });
             MakeView { making, later: snap.made_after_vr(dir), away: there.or_else(could) }
         });
-        Some(ShareView { make, confirming: self.confirming == Some(offer.id), asks_first: !snap.settings.explorer.public_confirmed, chooser, offer })
+        Some(ShareView { make, confirming: self.confirming == Some(offer.id), asks_first: !snap.settings.explorer.public_confirmed, chooser, costs: snap.game_here(), offer })
     }
 
     /// Follows the service: another picture (or none) closes the question and the chooser; friends arriving. True when

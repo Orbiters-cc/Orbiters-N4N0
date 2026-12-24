@@ -65,6 +65,10 @@ fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, roo
         s
     };
     let mut home = away(State::Local(Some(Reason::Offline)), 0);
+    // Lost, it is not offered again until it answers.
+    for c in home.devices.reconstruction.as_mut().unwrap().computers.iter_mut().filter(|c| c.device == made_up::STUDIO) {
+        c.refusal = Some(Reason::Offline);
+    }
     home.reconstruct_queue.set(vec![main.clone()]);
     // Chosen elsewhere from VR: made here once they leave it.
     let mut home_later = home.clone();
@@ -103,6 +107,7 @@ fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, roo
             ("home", home.clone()),
             ("home-later", home_later.clone()),
             ("failed", away(State::Failed(Reason::NoSpace), 0)),
+            ("failed-here", away(State::Failed(Reason::NoSpaceHere), 0)),
         ] {
             ctl.set_snapshot(snap);
             run.wait(0.9)?;

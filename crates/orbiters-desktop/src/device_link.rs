@@ -206,16 +206,22 @@ impl AccountLink {
         Some(link)
     }
 
-    pub fn reconstruction_turn(&self, engine: &Engine, verified: Option<Instant>, current: crate::device_pictures::Current, ctl: crate::controller::Shared) {
+    pub fn reconstruction_turn(&self, engine: &Engine, verified: Option<Instant>, current: crate::device_pictures::Current, ctl: crate::controller::Shared, generation: u64) {
         if !ctl.view().settings.devices.sync {
             self.reconstruction.stop();
             return;
         }
         self.reconstruction.turn(&self.running, self.roster.approved(), verified.map(|at| at + SERVE_GRACE), || {
-            let wake = self.wake.clone();
+            // Straight into the view: the actor may be waiting for Orbiters. `stop` empties the exchange, and with it what this holds.
+            let (shown, link, active) = (ctl.clone(), self.reconstruction.clone(), current.clone());
+            let wake = move || {
+                if active() {
+                    shown.devices_reconstruction_shown(generation, &link)
+                }
+            };
             let copy = self.pictures.as_ref().map(crate::device_pictures::Pictures::capture_lookup).unwrap_or_else(|| Arc::new(|_, _| None));
             crate::controller::device_reconstruct::host(ctl, self.data.join("link").join(self.id.to_string()).join("3d"),
-                orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, copy, Arc::new(move || wake(ToActor::Show)))
+                orbiters_pictures::at_rest_key(&engine.key().to_bytes()), current, copy, Arc::new(wake))
         });
     }
 

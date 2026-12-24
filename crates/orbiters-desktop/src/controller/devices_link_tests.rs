@@ -160,3 +160,45 @@ fn an_address_arriving_after_the_first_miss_needs_no_more_server_turns() {
         std::thread::sleep(Duration::from_millis(25));
     }
 }
+
+/// Orbiters answers slowly and the account's thread waits for it: a press about a 3D view still reaches the other computer, and what became
+/// of it still shows. The thread stands still here: nobody pumps it.
+#[test]
+fn a_3d_view_is_sent_and_stopped_while_the_server_keeps_the_actor_waiting() {
+    use orbiters_device_reconstruct::{Command as Remote, Target};
+    let srv = MemServer::default();
+    let (mut a, mut b) = two(&srv);
+    link_on(&a);
+    link_on(&b);
+    until(&mut a, &mut b, "a sees b as a computer that can", |a, _| a.status().reconstruction.is_some_and(|r| !r.computers.is_empty()));
+    let root = std::env::temp_dir().join(format!("orbiters-past-the-server-{}", uuid::Uuid::new_v4()));
+    let dir = root.join("Palm Point");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), "{}").unwrap();
+    a.ctl.update(|s| s.settings.sessions_dir = root.clone());
+    // What this thread was told before stands in its line; nothing takes it out from here on.
+    let press = |action| a.ctl.devices_command(crate::devices::Command { generation: a.ctl.view().devices.generation, action: Action::Reconstruct(action) });
+    let rows = || a.ctl.view().devices.reconstruction.as_ref().map_or(0, |r| r.jobs.iter().filter(|j| j.dir == dir).count());
+    let quickly = |what: &str, done: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(5), "{what}: a press waits no longer");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    press(Remote::Make { dir: dir.clone(), target: Target::Device(b.actor.engine.id().to_string()), wait: true });
+    quickly("it has a row", &|| rows() == 1);
+    // Not a capture that can go: over at once, and put away as fast.
+    quickly("and what became of it", &|| {
+        a.ctl.view().devices.reconstruction.as_ref().is_some_and(|r| r.jobs.iter().any(|j| matches!(j.state, orbiters_device_reconstruct::State::Failed(_) | orbiters_device_reconstruct::State::Stopped)))
+    });
+    press(Remote::Dismiss(dir.clone()));
+    quickly("it is gone", &|| rows() == 0);
+    // Switched off or signed out, nothing of the link writes into the view any more.
+    let generation = a.ctl.view().devices.generation;
+    a.ctl.stop_devices();
+    a.ctl.devices_command(crate::devices::Command { generation, action: Action::Reconstruct(Remote::Make { dir: dir.clone(), target: Target::Here, wait: false }) });
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(rows(), 0);
+    let _ = std::fs::remove_dir_all(&root);
+}

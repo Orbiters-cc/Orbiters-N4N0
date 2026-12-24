@@ -257,7 +257,7 @@ pub(super) fn notice_desk_shots(out: &Path) -> anyhow::Result<()> {
         },
         asks_first: false,
         confirming: false,
-        make: None,
+        costs: false, make: None,
         away: None,
     };
     // (name, window, menu, the card, Left Alt held)

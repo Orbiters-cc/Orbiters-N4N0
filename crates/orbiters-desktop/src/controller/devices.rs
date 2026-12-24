@@ -216,6 +216,8 @@ pub(super) enum Msg {
 struct Handle {
     tx: mpsc::Sender<Msg>,
     projects: orbiters_project_sync::Exchange,
+    /// The link's 3D views, for the presses about them: they pass the actor by ([`Controller::devices_command`]).
+    reconstruction: orbiters_device_reconstruct::Exchange,
     generation: u64,
     account: String,
     /// The identity epoch it was selected for (B1: taken with the credential, never read again later).
@@ -758,6 +760,7 @@ impl Actor {
                 let mut rt = self.ctl.devices.locked();
                 if let Some(h) = rt.actor.as_mut().filter(|h| h.generation == self.generation) {
                     h.projects = direct.projects.clone();
+                    h.reconstruction = direct.reconstruction.clone();
                 }
                 let before = rt.actor.as_ref().is_some_and(|h| h.generation == self.generation).then(|| rt.share.replace(share)).flatten();
                 drop(rt);
@@ -803,7 +806,7 @@ impl Actor {
                 view.settings.devices.sync && view.settings.devices.share_projects && active()
             }), Arc::new(move || game.view().vrchat.running));
             direct.pictures_turn(&self.engine, view.settings.devices.sync, view.settings.devices.keep_copies, current.clone(), Arc::new(move || ctl.view().vrchat.running));
-            direct.reconstruction_turn(&self.engine, verified, current, self.ctl.clone());
+            direct.reconstruction_turn(&self.engine, verified, current, self.ctl.clone(), self.generation);
             // Serving the pictures needs the roster verified by this turn's sync (B10).
             if let Some(at) = verified {
                 direct.roster_verified(at);
@@ -1544,8 +1547,11 @@ impl Actor {
         if let Some(share) = &self.share {
             share.tell();
         }
-        let status = self.status();
+        let mut status = self.status();
+        let views = self.direct.as_ref().map(|l| l.reconstruction.clone());
         self.ctl.update_if(|s| {
+            // As it is now: the link may have shown a later one since (`devices_reconstruction_shown`).
+            status.reconstruction = views.and_then(|v| v.snapshot());
             let changed = s.devices != status;
             s.devices = status;
             changed
@@ -2052,7 +2058,7 @@ impl Controller {
         let (generation, previous) = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), tx: tx.clone(), generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), tx: tx.clone(), generation: rt.generation, account: account.clone(), epoch, cred, fence: fence.clone() });
             rt.known_watches = None;
             (rt.generation, rt.retiring.take())
         };
@@ -2472,10 +2478,32 @@ impl Controller {
         kept
     }
 
-    /// A press in Settings, My devices: to the current actor, if it is the one whose view the press was made on.
+    /// The link has something new about 3D views: into the view of the actor of `generation`, without waiting for that actor, which may
+    /// be in the middle of a request to Orbiters.
+    pub(crate) fn devices_reconstruction_shown(&self, generation: u64, link: &orbiters_device_reconstruct::Exchange) {
+        self.update_if(|s| {
+            let now = link.snapshot();
+            if s.devices.generation != generation || now.is_none() || s.devices.reconstruction == now {
+                return false;
+            }
+            s.devices.reconstruction = now;
+            true
+        });
+    }
+
+    /// A press in Settings, My devices: to the current actor, if it is the one whose view the press was made on. One about a 3D view goes
+    /// to the running link itself: the actor's requests to Orbiters may take 90 seconds, and a press waits five for the other computer.
     pub fn devices_command(self: &Shared, command: Command) {
+        let epoch = self.identity_epoch();
         let rt = self.devices.locked();
         match rt.actor.as_ref() {
+            Some(h) if h.generation == command.generation && matches!(command.action, Action::Reconstruct(_)) && h.reconstruction.running() => {
+                let (link, current) = (h.reconstruction.clone(), !rt.stop && h.epoch == epoch && !h.fence.load(Ordering::SeqCst));
+                drop(rt);
+                if let (Action::Reconstruct(action), true) = (command.action, current) {
+                    link.command(action);
+                }
+            }
             Some(h) if h.generation == command.generation => {
                 let retry = command.action == Action::Retry;
                 // "Try again" also asks the supervisor (a replaced credential starts an actor that uses it: VERIFY5 B5).
@@ -2527,7 +2555,7 @@ impl Controller {
         let generation = {
             let mut rt = self.devices.locked();
             rt.generation += 1;
-            rt.actor = Some(Handle { projects: Default::default(), tx, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
+            rt.actor = Some(Handle { projects: Default::default(), reconstruction: Default::default(), tx, generation: rt.generation, account: account.clone(), epoch: self.identity_epoch(), cred: String::new(), fence: fence.clone() });
             rt.offered = Some((account.clone(), true, super::unix_ms()));
             rt.known_watches = Some(watch_map(&self.view().friend_watch.watches));
             rt.generation

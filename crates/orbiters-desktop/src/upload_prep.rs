@@ -7,8 +7,8 @@
 //! hit: one `orbiters-desktop --prepare-upload <session>` process at a time ([`run`]), paced as the reconstruction
 //! worker is (its GPU queue at low priority, its steps between VRChat's frames while VRChat runs, its process class
 //! following VRChat: orbiters_reconstruct::priority). The service starts it only when nothing records or reconstructs,
-//! and beside VRChat only while SteamVR runs, whose frame timing paces it ([`start_next`]); a capture, a reconstruction
-//! or VRChat started without SteamVR stops it and the session waits again ([`pause`]); a share of a session waits for
+//! and never beside a game or in VR ([`start_next`]); a capture, a reconstruction, VRChat or SteamVR starting stops it
+//! and the session waits again, until the end of the game ([`pause`]); a share of a session waits for
 //! that session's own preparation rather than starting a second one ([`claim`]). Being stopped costs the stage it was in:
 //! each stage finished goes into a file beside the cache ([`PartialFile`], orbiters_reconstruct::tree_tune::Keep), and
 //! the next preparation of the same reconstruction, in the background or for a share, goes on after it.

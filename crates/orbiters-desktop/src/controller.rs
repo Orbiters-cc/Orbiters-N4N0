@@ -193,6 +193,8 @@ pub struct Controller {
     reconstructions_held_until: Mutex<Option<Instant>>,
     /// A discrete-GPU reconstruction made no progress in VR because VRChat saturated the GPU: held until VR ends or the headset takes a break.
     vr_stall_held: AtomicBool,
+    /// The background preparation of uploads waited for the end of the game, last looked at.
+    preparing_waited: AtomicBool,
     /// When the camera, lent to another VRChat, is taken back if it was not given back by then.
     camera_loan: Mutex<Option<camera_loan::Loan>>,
     camera_loans: AtomicU64,
@@ -561,6 +563,7 @@ impl Controller {
             travel: Mutex::new(None),
             reconstructions_held_until: Mutex::new(None),
             vr_stall_held: AtomicBool::new(false),
+            preparing_waited: AtomicBool::new(false),
             camera_loan: Mutex::new(None),
             camera_loans: AtomicU64::new(0),
             world_motion: AtomicBool::new(false),

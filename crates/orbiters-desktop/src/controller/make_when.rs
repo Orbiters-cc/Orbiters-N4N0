@@ -74,7 +74,7 @@ impl Controller {
         waits(MakeWhen::AfterVr) && !self.in_vr() || waits(MakeWhen::AfterGame) && !self.game_here()
     }
 
-    fn game_here(&self) -> bool {
+    pub(super) fn game_here(&self) -> bool {
         self.snapshot.locked().vrchat.runs_here() || self.game_on_this_mac()
     }
 

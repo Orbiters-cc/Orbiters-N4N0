@@ -415,6 +415,43 @@ mod review_remote_3d {
             std::fs::remove_dir_all(&root).unwrap();
         }
     }
+    /// "Made there, your game keeps its FPS": what a finished view still needs for a share runs on the graphics card too, and waits for the end
+    /// of VR or of the game, wherever the view was made; it starts then, or when the headset has been off a minute.
+    #[test]
+    fn a2_a_finished_view_prepares_nothing_beside_the_game() {
+        let (ctl, _) = setup();
+        assert_eq!(ctl.preparing_turn(), None);
+        ctl.update(|s| (s.vrchat.running, s.steamvr.running) = (true, true));
+        assert_eq!(ctl.preparing_turn(), Some(true), "in VR");
+        assert_eq!(ctl.preparing_turn(), None, "once");
+        ctl.update(|s| s.vrchat.running = false);
+        assert_eq!(ctl.preparing_turn(), None, "another game in VR");
+        ctl.update(|s| s.steamvr.running = false);
+        assert_eq!(ctl.preparing_turn(), Some(false), "it starts");
+        // On a screen.
+        ctl.update(|s| {
+            s.vrchat.running = true;
+            if !orbiters_core::osc::VRCHAT_RUNS_HERE {
+                s.vrchat.running = false;
+                s.launcher.game = orbiters_core::launcher::Game::Running(orbiters_core::launcher::LaunchMode::Desktop);
+            }
+        });
+        assert_eq!(ctl.preparing_turn(), Some(true));
+        ctl.update(|s| {
+            s.vrchat.running = false;
+            s.launcher.game = Default::default();
+        });
+        assert_eq!(ctl.preparing_turn(), Some(false));
+        // A break from the headset.
+        ctl.update(|s| (s.vrchat.running, s.steamvr.running) = (true, true));
+        assert_eq!(ctl.preparing_turn(), Some(true));
+        *ctl.headset_off_since.locked() = Some(Instant::now() - HEADSET_BREAK * 2);
+        assert_eq!(ctl.preparing_turn(), Some(false));
+        // On another computer of the network it costs this one nothing.
+        *ctl.headset_off_since.locked() = None;
+        ctl.update(|s| (s.vrchat.running, s.vrchat.remote, s.steamvr.running) = (true, true, false));
+        assert_eq!(ctl.preparing_turn(), None);
+    }
     #[test]
     fn c5_start_failure_hides_private_folder() {
         let (ctl, borrowed) = setup();

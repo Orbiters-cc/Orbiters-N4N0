@@ -610,7 +610,7 @@ fn batch_update_all_updates_multiple_projects_sequentially_and_isolates_failures
         assert_eq!(summary.updated, 2, "{summary:?}");
         assert_eq!(summary.skipped, 1, "SdkOnly skipped without touching SDK: {summary:?}");
         assert_eq!(summary.failed.len(), 1, "{summary:?}");
-        assert_eq!(summary.failed[0].0, "Broken");
+        assert_eq!(summary.failed[0].name, "Broken");
 
         assert_eq!(installed(&proj_a, "test.toolkit").as_deref(), Some("0.4.11"));
         assert_eq!(installed(&proj_a, "com.vrchat.base").as_deref(), Some("3.8.0"), "SDK kept untouched");
@@ -721,5 +721,102 @@ fn kept_projects_are_updated_only_closed_never_to_a_major_version_and_a_failure_
         std::fs::write(&journal, serde_json::to_vec(&earlier).unwrap()).unwrap();
         let done = orbiters_projects::keep::round(root.path(), kept, &journal, &closed).await;
         assert_eq!((done[0].reason.clone(), done[0].again), (no_answer, true), "{done:?}");
+    });
+}
+
+/// Batch 1236, the owner's report: the Orbiters tools hold each other back (each older one takes only the Toolkit it came
+/// with), so none could be updated by itself: Update all offered nothing, and Add Mixer, which needs the newer Toolkit, was
+/// refused. Together they fit: one press of Update all takes them all, leaves nothing, and Mixer goes in.
+#[test]
+fn update_all_takes_packages_that_only_fit_together_and_leaves_nothing_for_a_second_press() {
+    let none = json!({});
+    let server = serve(vec![(
+        "index.json",
+        "test.repo",
+        vec![
+            ("com.vrchat.base", "3.8.0", none.clone()),
+            ("com.vrchat.base", "3.9.0", none.clone()),
+            ("test.toolkit", "0.4.11", none.clone()),
+            ("test.toolkit", "0.5.31", none.clone()),
+            ("test.myavatar", "0.9.19", json!({"test.toolkit":">=0.4.10 <0.5.0"})),
+            ("test.myavatar", "0.11.13", json!({"test.toolkit":">=0.5.20 <0.6.0"})),
+            ("test.refit", "1.0.0", json!({"test.toolkit":">=0.4.0 <0.5.0"})),
+            ("test.refit", "1.1.0", json!({"test.toolkit":">=0.5.0 <0.6.0"})),
+            ("test.mixer", "0.3.5", json!({"test.toolkit":">=0.5.22 <0.6.0"})),
+            // One update frees the next: with the newer add-on, the tool may go past 0.2.
+            ("test.addon", "1.0.0", json!({"test.tool":">=0.2.0 <0.3.0"})),
+            ("test.addon", "1.1.0", json!({"test.tool":">=0.2.0 <0.4.0"})),
+            ("test.tool", "0.2.3", none.clone()),
+            ("test.tool", "0.2.4", none.clone()),
+            ("test.tool", "0.3.0", none.clone()),
+        ],
+    )]);
+    let root = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (tools, freed) = (dir.path().join("Tools"), dir.path().join("Freed"));
+    project(&tools);
+    project(&freed);
+    vcc(root.path());
+    let rt = orbiters_projects::runtime().unwrap();
+    rt.block_on(async {
+        vpm::add_repo(root.path(), &format!("{}/index.json", server.base), Default::default()).await.unwrap();
+        install(root.path(), &tools, &[("com.vrchat.base", "3.8.0"), ("test.toolkit", "0.4.11"), ("test.myavatar", "0.9.19"), ("test.refit", "1.0.0")]).await.unwrap();
+        install(root.path(), &freed, &[("test.addon", "1.0.0"), ("test.tool", "0.2.3")]).await.unwrap();
+        // What the first press of Add Mixer met.
+        assert!(install(root.path(), &tools, &[("test.mixer", "0.3.5")]).await.is_err());
+
+        // The gallery's cards and the panel offer it.
+        let cached = updates::Cached::read(root.path()).await.unwrap();
+        assert_eq!(cached.project(&tools).await.unwrap().update_flags(false).await, (true, true), "the card offers what only fits together");
+
+        let all = [(tools.clone(), "Tools".to_string()), (freed.clone(), "Freed".to_string())];
+        let summary = updates::apply_all(root.path(), &all, false, |_| {}).await;
+        assert!(summary.failed.is_empty(), "{summary:?}");
+        for (path, name, version) in [(&tools, "test.toolkit", "0.5.31"), (&tools, "test.myavatar", "0.11.13"), (&tools, "test.refit", "1.1.0"), (&freed, "test.addon", "1.1.0"), (&freed, "test.tool", "0.3.0")] {
+            assert_eq!(installed(path, name).as_deref(), Some(version), "{name}");
+        }
+        assert_eq!(installed(&tools, "com.vrchat.base").as_deref(), Some("3.8.0"), "never the SDK behind the person's back");
+        for path in [&tools, &freed] {
+            let left = updates::check(root.path(), path).await.unwrap().stable;
+            assert!(left.all.targets.is_empty() && left.updates.iter().all(|u| u.sdk), "nothing left for a second press: {left:#?}");
+        }
+        install(root.path(), &tools, &[("test.mixer", "0.3.5")]).await.unwrap();
+        assert_eq!(installed(&tools, "test.mixer").as_deref(), Some("0.3.5"));
+    });
+}
+
+/// Batch 1236: Add Mixer and Update all at the same moment, each on what the project was before the other. Both end done: the
+/// plan the other change overtook is made again, never dropped.
+#[test]
+fn update_all_overtaken_by_another_change_plans_again() {
+    let none = json!({});
+    let server = serve(vec![(
+        "index.json",
+        "test.repo",
+        vec![("test.toolkit", "0.5.30", none.clone()), ("test.toolkit", "0.5.31", none.clone()), ("test.addon", "1.0.0", none.clone()), ("test.addon", "1.1.0", none.clone()), ("test.mixer", "0.3.5", json!({"test.toolkit":">=0.5.22 <0.6.0"}))],
+    )]);
+    let root = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Both");
+    project(&source);
+    vcc(root.path());
+    let rt = orbiters_projects::runtime().unwrap();
+    rt.block_on(async {
+        vpm::add_repo(root.path(), &format!("{}/index.json", server.base), Default::default()).await.unwrap();
+        install(root.path(), &source, &[("test.toolkit", "0.5.30"), ("test.addon", "1.0.0")]).await.unwrap();
+        let (mixer, all) = std::thread::scope(|s| {
+            let mixer = s.spawn(|| orbiters_projects::runtime().unwrap().block_on(install(root.path(), &source, &[("test.mixer", "0.3.5")])));
+            let all = s.spawn(|| orbiters_projects::runtime().unwrap().block_on(updates::update_all(root.path(), &source, false)));
+            (mixer.join().unwrap(), all.join().unwrap())
+        });
+        // The version list's change is one exact version: overtaken, it says so. Update all is whatever there is, and plans again.
+        assert_eq!(all.stopped, None);
+        if let Err(e) = mixer {
+            assert!(format!("{e:#}").contains("changed while"), "{e:#}");
+            install(root.path(), &source, &[("test.mixer", "0.3.5")]).await.unwrap();
+        }
+        for (name, version) in [("test.toolkit", "0.5.31"), ("test.addon", "1.1.0"), ("test.mixer", "0.3.5")] {
+            assert_eq!(installed(&source, name).as_deref(), Some(version), "{name}");
+        }
     });
 }

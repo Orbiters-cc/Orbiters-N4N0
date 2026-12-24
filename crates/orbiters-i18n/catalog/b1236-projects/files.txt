@@ -1,0 +1,5 @@
+# Unity projects, batch 1236: one change at a time and what waits, N4N0 through a Unity on the other Orbiters server. The new
+# texts of dialogs.rs, panel.rs, packages_card.rs, gallery_card.rs, ui.rs, state.rs (listed by other areas) are here too.
+crates/orbiters-desktop/src/pages/projects/add_n4n0.rs
+crates/orbiters-desktop/src/pages/projects/waiting.rs
+crates/orbiters-projects/src/unity_server.rs

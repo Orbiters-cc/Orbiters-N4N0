@@ -1,0 +1,21 @@
+{
+  "A package change of this project is running: Unity opens once it ends.": "A package change for this project is running: Unity opens once it wraps up.",
+  "Unity is still closing. Try again in a moment.": "Unity is still tucking in — try again in a jiffy.",
+  "Cancelled: the packages were not changed.": "Cancelled: no packages were changed.",
+  "Unity is still opening this project: the packages were not changed. Try again once it is open.": "Unity is still opening this project: no packages were changed. Try again once it's open.",
+  "Cancelled: Unity was not opened.": "Called off: Unity stayed closed.",
+  "A package change of this project is still running: Unity was not opened. Try again once it ends.": "A package change for this project is still running: Unity was not opened. Try again once it finishes.",
+  "Close Unity and open again": "Close Unity and reopen",
+  "Show Unity's log": "See Unity's log",
+  "Closing Unity and opening the project again…": "Closing Unity and reopening the project…",
+  "Unity never showed its window, so nothing is lost.": "Unity never showed its window, so nothing was lost.",
+  "Waiting for Unity to finish opening this project": "Waiting on Unity to finish opening this project",
+  "The package change runs by itself once Unity's window is up: packages changed while Unity loads them can leave it stuck.": "The package change runs on its own once Unity's window opens — tweaking packages while Unity loads them can leave it stuck.",
+  "Waiting for the package change to end": "Waiting for the package change to finish",
+  "Unity opens this project by itself once the change is over.": "Unity opens this project on its own once the change finishes.",
+  "Unity looks stuck while opening this project": "Unity looks stuck opening this project",
+  "It has shown only its splash for minutes without working or writing to its log. It may still be waiting on something slow; if it stays so, close it and open the project again. It never opened the project, so nothing is lost.": "It's only shown its splash screen for minutes without working or writing to its log. It might still be chewing on something slow; if it stays frozen, close it and reopen the project. It never opened the project, so nothing is lost.",
+  "Unity on this project was started again since: nothing was closed.": "Unity for this project was restarted since: nothing was closed.",
+  "Unity is working again or shows a window now: it was left open.": "Unity is working again or showing a window now, so it was left open.",
+  "{path} changed while this package change waited (another program, a restore or a copy): nothing was changed. Look at its packages again.": "{path} changed while this package change waited (another app, a restore, or a copy): nothing was changed. Check its packages again."
+}

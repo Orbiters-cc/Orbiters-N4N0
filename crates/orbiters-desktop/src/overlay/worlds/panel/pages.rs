@@ -163,7 +163,7 @@ impl Panel {
                             let Some(l) = contract::labels().get(i as usize) else { continue };
                             // How many listed worlds have it.
                             let n = d.entries.iter().filter(|e| d.label_count(e, &l.id) > 0).count() as u32;
-                            label_chip(p, *rect, l.name(language_tag()), Some(n), self.labels.contains(&l.id), h, pr, shown);
+                            label_chip(p, *rect, super::label_name(&l.id), Some(n), self.labels.contains(&l.id), h, pr, shown);
                         }
                         _ => {}
                     }
@@ -185,7 +185,7 @@ impl Panel {
                         let Some(l) = contract::labels().get(i as usize) else { continue };
                         let (h, pr) = state(*t);
                         let count = wf.label(&l.id).map_or(0, |c| c.count);
-                        label_chip(p, *rect, l.name(language_tag()), Some(count), wf.has(&l.id), h, pr, shown);
+                        label_chip(p, *rect, super::label_name(&l.id), Some(count), wf.has(&l.id), h, pr, shown);
                     }
                 }
                 let hint = if !d.feedback.signed_in {
@@ -299,7 +299,7 @@ impl Panel {
                     Compose::Reason => {
                         let (have, need) = words(&self.draft);
                         let label = contract::labels().iter().find(|l| l.justify.is_some());
-                        let prompt = label.and_then(|l| l.question(language_tag())).unwrap_or_else(|| tr("Why do you think so?")).to_string();
+                        let prompt = label.and_then(|l| l.ask.get(language_tag()).map(String::as_str)).unwrap_or_else(|| tr("Why do you think so?")).to_string();
                         (have >= need, prompt, tr!("{have} of {need} words · public, beside the label", have = have, need = need))
                     }
                 };

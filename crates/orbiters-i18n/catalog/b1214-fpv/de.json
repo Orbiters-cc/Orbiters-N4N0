@@ -1,0 +1,20 @@
+{
+  "SteamVR is not running.": "SteamVR läuft nicht.",
+  "The headset's view did not deliver a frame. Make sure SteamVR shows VRChat.": "Die Sicht des Headsets lieferte kein Bild. Achte darauf, dass SteamVR VRChat zeigt.",
+  "The headset's view stopped.": "Die Sicht des Headsets endete.",
+  "Saving the video…": "Video wird gespeichert…",
+  "Record 1st person video": "Video aus Ich-Sicht aufnehmen",
+  "Video recording is not available on this computer yet.": "Videoaufnahme gibt es auf diesem Computer noch nicht.",
+  "Start VRChat first: you record what you see in it": "Starte zuerst VRChat: Aufgenommen wird, was du darin siehst",
+  "What you see in VRChat, with N4N0's menus": "Was du in VRChat siehst, mit N4N0s Menüs",
+  "What you see in VRChat, without N4N0's menus": "Was du in VRChat siehst, ohne N4N0s Menüs",
+  "N4N0 menus": "N4N0-Menüs",
+  "What you see in VRChat, as a video. Press again to stop.": "Was du in VRChat siehst, als Video. Drück noch einmal zum Stoppen.",
+  "What you see in the headset, as a video. Press again to stop.": "Was du im Headset siehst, als Video. Drück noch einmal zum Stoppen.",
+  "N4N0's menus in 1st person videos": "N4N0s Menüs in Videos aus Ich-Sicht",
+  "Keep N4N0's menus and panels in a 1st person video. Off: VRChat alone.": "N4N0s Menüs und Panels bleiben im Video aus Ich-Sicht. Aus: nur VRChat.",
+  "Show record button in overlay": "Aufnahmetaste im Overlay",
+  "A record button above N4N0's pages, beside its status, starts and stops a 1st person video.": "Eine Aufnahmetaste über N4N0s Seiten, neben seinem Status, startet und stoppt ein Video aus Ich-Sicht.",
+  "first person video view menus panels overlay": "ich-sicht video ansicht menüs panels overlay",
+  "record button overlay first person video": "aufnahmetaste overlay ich-sicht video"
+}

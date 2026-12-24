@@ -70,6 +70,12 @@ pub struct Service {
     /// Which link opened the Ask N4N0 page and has not closed it.
     ask: Mutex<TalkHolder>,
     quitting: AtomicBool,
+    /// Windows shuts down, restarts or signs the person out: no update is installed any more.
+    #[cfg(windows)]
+    windows_ends: AtomicBool,
+    /// The update being installed at the person's Quit ([`Service::install_at_quit`]).
+    #[cfg(windows)]
+    at_quit: AtQuit,
     /// This service is the app's own process ([`run`]): its Quit ends every program of the app (`crate::children`) and the
     /// process itself, however long what it waits for takes. A test's, `--link-smoke`'s or `--idle-service`'s is not.
     the_app: AtomicBool,
@@ -113,6 +119,10 @@ impl Service {
             talk: Mutex::new(TalkHolder::default()),
             ask: Mutex::new(TalkHolder::default()),
             quitting: AtomicBool::new(false),
+            #[cfg(windows)]
+            windows_ends: AtomicBool::new(false),
+            #[cfg(windows)]
+            at_quit: AtQuit::default(),
             the_app: AtomicBool::new(false),
             file_work: Mutex::new(0),
             file_work_done: std::sync::Condvar::new(),
@@ -479,17 +489,74 @@ impl Service {
     /// the first moment, the tray's icon goes at once, what has not left once the service is done is ended, and a Quit
     /// that cannot finish within [`QUIT_LIMIT`] (something hangs) ends the app's programs and the process all the same.
     pub fn quit(&self) {
-        self.quit_with(FILE_WORK_AT_QUIT, LEAVE_WITHIN, quit_limit());
+        self.quit_with(FILE_WORK_AT_QUIT, LEAVE_WITHIN, quit_limit(), false);
+    }
+
+    /// The Quit of the tray's menu, the window's and Settings': [`Service::quit`], and an update that waits is installed once
+    /// everything of the app is over ([`controller::update::installs_at_quit`]), so that the next start has nothing to install.
+    pub fn quit_by_person(&self) {
+        // Looked at before the teardown, which ends what is under way.
+        let install = controller::update::installs_at_quit(true, self.ctl.view().busy_with(), self.windows_ends());
+        self.quit_with(FILE_WORK_AT_QUIT, LEAVE_WITHIN, quit_limit(), install);
+    }
+
+    #[cfg(windows)]
+    fn windows_ends(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+        // SAFETY: a query.
+        self.windows_ends.load(Ordering::SeqCst) || unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
+    }
+
+    #[cfg(not(windows))]
+    fn windows_ends(&self) -> bool {
+        false
+    }
+
+    /// At the end of the person's Quit: the update that waits, if any, is left to its setup, which replaces the files once
+    /// this process has gone. It says it is at work before this process goes, so that an app started from then on waits for it.
+    #[cfg(windows)]
+    fn install_at_quit(&self) {
+        let Some((setup, dir)) = controller::update::setup_at_quit(|| self.at_quit.found(), || !self.windows_ends()) else { return };
+        match controller::update::start_setup_at_quit(&setup, &dir) {
+            Ok(mut child) => {
+                log_info!("quitting: the update that waited is being installed"); // i18n: not shown (the log)
+                let began = Instant::now();
+                while began.elapsed() < SETUP_WINDOW_WITHIN && matches!(child.try_wait(), Ok(None)) && !orbiters_update::at_quit::at_work() {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                // Started again meanwhile: the setup says so on screen before this process's word goes.
+                if self.at_quit.asked() && orbiters_update::at_quit::ask(orbiters_update::at_quit::Open::Window) {
+                    allow_foreground(child.id());
+                    until_setup_shows(&mut child);
+                }
+            }
+            // Windows blocking it is noted: the next start says so (controller/update.rs).
+            Err(e) => {
+                let blocked = orbiters_core::app_log::Word(if controller::update::setup_refused(&e) { "Windows blocked its setup" } else { "its setup" }); // i18n: not shown (the log)
+                log_warn!("the update could not start at quit: {blocked}: {e}", blocked = blocked, e = e);
+            }
+        }
+    }
+
+    /// The app was started again while it runs: its window shows. While it quits to install an update, that is said on screen,
+    /// and the new version opens after it.
+    pub(crate) fn started_again(&self) {
+        #[cfg(windows)]
+        if self.quitting.load(Ordering::SeqCst) {
+            self.at_quit.started_again();
+            return;
+        }
+        self.show_window();
     }
 
     /// Bounded teardown used when Windows confirms session end (`WM_ENDSESSION` with `wParam != 0`), keeping waits
     /// well inside Windows' ~5 s shutdown window after the running mark and pending visits have been flushed.
     #[cfg(windows)]
     fn quit_for_session_end(&self) {
-        self.quit_with(Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(4));
+        self.quit_with(Duration::from_secs(2), Duration::from_secs(2), Duration::from_secs(4), false);
     }
 
-    fn quit_with(&self, file_work_wait: Duration, leave_within: Duration, limit: Duration) {
+    fn quit_with(&self, file_work_wait: Duration, leave_within: Duration, limit: Duration, install: bool) {
         if self.quitting.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -534,7 +601,14 @@ impl Service {
             for (pid, what) in crate::children::end_all(leave_within) {
                 log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
             }
+            // Nothing of the app runs any more but this.
+            #[cfg(windows)]
+            if install {
+                self.install_at_quit();
+            }
         }
+        #[cfg(not(windows))]
+        let _ = install;
         #[cfg(windows)]
         unsafe {
             use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -888,7 +962,7 @@ impl Service {
             ToService::Updates { action } => ctl.update_action(action),
             // Quickly, on this thread: Stop is the person taking control back.
             ToService::Bridge { command } => ctl.bridge_command(command),
-            ToService::Quit => self.quit(),
+            ToService::Quit => self.quit_by_person(),
             ToService::Restart { page } => self.restart(page),
             // Only a window's own link reopens it (`serve`): from anything else, nothing.
             ToService::ReopenWindow => {}
@@ -1012,7 +1086,7 @@ impl Service {
                     // Quitting waits for a recording to be saved: the link goes on reading (and gets its Close).
                     ToService::Quit => {
                         let svc = self.clone();
-                        orbiters_core::threads::start("link-task", move || svc.quit());
+                        orbiters_core::threads::start("link-task", move || svc.quit_by_person());
                     }
                     // A window whose GPU device was lost ends: a new one opens once it is gone.
                     ToService::ReopenWindow if role == Role::Window => self.reopen_window_after_loss(id),
@@ -1556,6 +1630,58 @@ fn update_notice() -> Option<orbiters_ui::first_window::Notice> {
     })
 }
 
+/// Whether a setup started at the last Quit is at work: it is then asked to open the app once done, as this one was started.
+#[cfg(windows)]
+fn left_to_the_setup(hidden: bool) -> bool {
+    use orbiters_update::at_quit::{ask, Open};
+    // Whoever shows a window next may take the foreground this start was given (`ASFW_ANY`).
+    if !hidden && orbiters_update::at_quit::at_work() {
+        allow_foreground(u32::MAX);
+    }
+    ask(if hidden { Open::Tray } else { Open::Window })
+}
+
+/// An update found waiting at the person's Quit, and the app started again before this process has gone.
+#[cfg(windows)]
+#[derive(Default)]
+struct AtQuit {
+    found: AtomicBool,
+    asked: AtomicBool,
+    /// Said on screen from then on, until the setup says it.
+    notice: Mutex<Option<orbiters_ui::first_window::Notice>>,
+}
+
+#[cfg(windows)]
+impl AtQuit {
+    /// There is an update to install: its setup's file is read next (a second or more on a busy computer).
+    fn found(&self) {
+        self.found.store(true, Ordering::SeqCst);
+        if self.asked() {
+            self.say();
+        }
+    }
+
+    fn started_again(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        if self.found.load(Ordering::SeqCst) {
+            // (the setup may be at work already, and this process past telling it)
+            orbiters_update::at_quit::ask(orbiters_update::at_quit::Open::Window);
+            self.say();
+        }
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    fn say(&self) {
+        let mut notice = self.notice.locked();
+        if notice.is_none() && !cfg!(test) {
+            *notice = update_notice();
+        }
+    }
+}
+
 /// Waits for the window of the setup just started, or its end.
 #[cfg(windows)]
 fn until_setup_shows(setup: &mut Child) {
@@ -1602,7 +1728,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             return;
         };
         match request {
-            single::Request::Show => svc.show_window(),
+            single::Request::Show => svc.started_again(),
             single::Request::Quit => svc.quit(),
         }
     })? {
@@ -1610,6 +1736,11 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         single::Instance::Other => return Ok(()),
     };
     orbiters_core::start_trace::stage("one instance"); // i18n: not shown (the start trace)
+    // An update is being installed since the person quit: this process would hold its files. Its setup opens the app after it.
+    #[cfg(windows)]
+    if crate::children::sandboxed_service().is_none() && left_to_the_setup(hidden) {
+        return Ok(());
+    }
     // The flight recorder (batch 1207): VRChat's camera and tracking messages, kept while SteamVR runs. Started by the one service
     // only: a second launch that only shows the window or quits never writes or prunes the recorder's folder.
     crate::flight::start("service", String::new());
@@ -2067,6 +2198,8 @@ fn handle_windows_session_end(service: &Arc<Service>, reason: EndReason) {
             log_info!("Windows console control event ({event}), closing cleanly", event = event); // i18n: not shown (the log)
         }
     }
+    // (also a WM_CLOSE or a console's end: whoever sends it wants the app gone, not a setup started)
+    service.windows_ends.store(true, Ordering::SeqCst);
     orbiters_core::diagnostics::closing();
     service.ctl.checkpoint_places();
     orbiters_core::app_log::flush(Duration::from_millis(250));
@@ -2177,6 +2310,38 @@ pub(crate) mod tests {
         assert!(reopen_allowed(&mut last, now));
         assert!(!reopen_allowed(&mut last, now + Duration::from_secs(5)), "lost again at once: it stays closed");
         assert!(reopen_allowed(&mut last, now + REOPEN_APART), "a loss a minute later is a new one");
+    }
+
+    /// Batch 1236: only the person's Quit may install the update that waits: the tray's, the window's and Settings'. A restart,
+    /// another program's `--quit` (the setup's, the uninstaller's), a Quit during the start and Windows ending never do.
+    #[test]
+    fn only_the_person_s_quit_installs_a_waiting_update() {
+        let read = |file: &str| std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file)).unwrap();
+        let service = read("service.rs");
+        let service = &service[..service.find("pub(crate) mod tests {").unwrap()];
+        let calls = |text: &str| text.lines().filter(|l| l.contains(".quit_by_person()")).map(|l| l.trim().to_string()).collect::<Vec<_>>();
+        let here = calls(service);
+        assert!(here.len() == 2 && here[0].starts_with("ToService::Quit =>") && here[1].contains("link-task"), "{here:?}");
+        assert_eq!(calls(&read("tray.rs")).len(), 1, "the tray's Quit");
+        assert!(service.contains("single::Request::Quit => svc.quit(),"));
+        for (name, end) in [("fn restart(&self", "\n    }"), ("fn restart_into(&self", "\n    }"), ("fn handle_windows_session_end(", "\n}"), ("fn quit_for_session_end(&self", "\n    }")] {
+            let at = service.find(name).unwrap();
+            let body = service[at..].replace("\r\n", "\n");
+            assert!(!body[..body.find(end).unwrap()].contains("quit_by_person"), "{name}");
+        }
+    }
+
+    /// Batch 1236: the app started again while it quits to install an update is kept for the setup, which opens it; the window
+    /// of the app that quits does not come back.
+    #[cfg(windows)]
+    #[test]
+    fn an_app_started_again_while_it_quits_is_kept_for_the_setup() {
+        let state = AtQuit::default();
+        assert!(!state.asked());
+        state.started_again();
+        assert!(state.asked(), "before the update was found too");
+        state.found();
+        assert!(state.asked() && state.found.load(Ordering::SeqCst));
     }
 
     /// Batch 1203 B: the tray's Restart restarts at once only with no window and nothing running; otherwise the window

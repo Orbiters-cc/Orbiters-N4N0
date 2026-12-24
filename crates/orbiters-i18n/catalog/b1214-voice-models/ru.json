@@ -1,0 +1,10 @@
+{
+  "the models could not be written to the disk ({error}). Check that there is space free and try again.": "модели не удалось записать на диск ({error}). Проверь, есть ли место, и попробуй снова.",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows ({actual} bytes instead of {expected}), so nothing was installed. Update Orbiters - N4N0, or try again later.": "модели речи на серверах скачивания не те, что знает эта версия Orbiters - N4N0 ({actual} байт вместо {expected}): ничего не установлено. Обнови Orbiters - N4N0 или попробуй позже.",
+  "the speech models on the download servers are larger than the {expected} bytes this version of Orbiters - N4N0 knows, so nothing was installed. Update Orbiters - N4N0, or try again later.": "модели речи на серверах скачивания больше {expected} байт, которые знает эта версия Orbiters - N4N0: ничего не установлено. Обнови Orbiters - N4N0 или попробуй позже.",
+  "the speech models on the download servers are not the ones this version of Orbiters - N4N0 knows (their content differs), so nothing was installed. Update Orbiters - N4N0, or try again later.": "модели речи на серверах скачивания не те, что знает эта версия Orbiters - N4N0 (содержимое отличается): ничего не установлено. Обнови Orbiters - N4N0 или попробуй позже.",
+  "the download servers did not send the speech models (HTTP {status}). Try again later.": "серверы скачивания не отдали модели речи (HTTP {status}). Попробуй позже.",
+  "the download stopped at {have} of {expected} bytes. Try again: it goes on from there.": "скачивание остановилось на {have} из {expected} байт. Попробуй снова: оно продолжится с этого места.",
+  "the download failed. Try again later.": "скачать не удалось. Попробуй позже.",
+  "the download servers could not be reached. Check the internet connection and try again.": "серверы скачивания недоступны. Проверь интернет и попробуй снова."
+}

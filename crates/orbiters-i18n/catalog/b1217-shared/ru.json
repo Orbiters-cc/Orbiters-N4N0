@@ -1,0 +1,11 @@
+{
+  "Together in {count} instance": "Вместе в {count} инстансе",
+  "Together in {count} instances": "Вместе в {count} инстансах",
+  "Last time {when}": "В последний раз {when}",
+  "{length} in all": "Всего {length}",
+  "{length} together": "{length} вместе",
+  "time together not recorded": "общее время не записано",
+  "Your History could not be read.": "Не удалось прочитать историю.",
+  "No instances together in your History yet.": "В истории пока нет общих инстансов.",
+  "Asked {when}": "Запрос {when}"
+}

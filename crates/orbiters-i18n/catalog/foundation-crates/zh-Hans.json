@@ -135,7 +135,7 @@
   "The VRChat sound is not recorded: {error}": "未录制 VRChat 声音：{error}",
   "The call could not start: {error}": "通话无法开始：{error}",
   "The call did not connect.": "通话没有接通。",
-  "The call relay could not be reached: this network may block calls (UDP).": "无法连接通话中继：此网络可能屏蔽了通话（UDP）。",
+  "The call relay could not be reached: this network may block calls.": "无法连接通话中继：此网络可能屏蔽了通话。",
   "The call's answer could not be used: {error}": "无法使用通话的应答：{error}",
   "The call's audio could not be sent: {error}": "无法发送通话音频：{error}",
   "The call's sound could not start: {error}": "通话声音无法启动：{error}",

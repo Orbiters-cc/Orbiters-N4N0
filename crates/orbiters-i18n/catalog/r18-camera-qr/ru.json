@@ -1,0 +1,12 @@
+{
+  "A QR code is cut off on the left": "QR-код обрезан слева",
+  "A QR code is cut off on the right": "QR-код обрезан справа",
+  "A QR code is cut off at the top": "QR-код обрезан сверху",
+  "A QR code is cut off at the bottom": "QR-код обрезан снизу",
+  "A QR code is larger than the picture": "QR-код больше картинки",
+  "Move the camera a little to the left until all of the code shows.": "Сдвинь камеру чуть влево, чтобы код был виден целиком.",
+  "Move the camera a little to the right until all of the code shows.": "Сдвинь камеру чуть вправо, чтобы код был виден целиком.",
+  "Move the camera a little up until all of the code shows.": "Сдвинь камеру чуть вверх, чтобы код был виден целиком.",
+  "Move the camera a little down until all of the code shows.": "Сдвинь камеру чуть вниз, чтобы код был виден целиком.",
+  "Move the camera back until all of the code shows.": "Отодвинь камеру, чтобы код был виден целиком."
+}

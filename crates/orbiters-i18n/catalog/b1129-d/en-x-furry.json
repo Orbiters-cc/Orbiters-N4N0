@@ -1,0 +1,18 @@
+{
+  "Added to {group}": "Tucked into {group}",
+  "Not in your favorites any more": "No longer in your favorites",
+  "Your world favorite lists are full: make room in one in VRChat first.": "Your world favorite lists are packed full: make some space in VRChat first.",
+  "VRChat shows no world favorite list for your account.": "VRChat didn't list any world fave folders for your account.",
+  "Not added to your favorites: {error}": "Could not add to your favorites: {error}",
+  "Not removed from your favorites: {error}": "Could not remove from your favorites: {error}",
+  "In your favorites: {list}": "In your faves: {list}",
+  "Add to your VRChat favorites": "Pin to your VRChat faves",
+  "Reading your favorites…": "Sniffing your favorites…",
+  "Press to take it out of your VRChat favorites.": "Tap to take it out of your VRChat favorites.",
+  "Puts this world in your first VRChat favorite list with room.": "Tucks this world into your first VRChat favorite list with room :3",
+  "Switch to {avatar}": "Swap to {avatar}",
+  "Wear the N4N0 demo avatar": "Try the N4N0 demo avatar",
+  "Your avatar has no capture kit: 3D pictures need an avatar with N4N0.": "Your avatar has no capture kit: 3D snaps need an avatar with N4N0.",
+  "Needs N4N0 on your avatar: press to add it from Unity projects.": "Needs N4N0 on your avatar: tap to add it from Unity projects ^w^",
+  "Your N4N0 has no link card: press to update it in Unity projects.": "Your N4N0 has no link card: tap to update it in Unity projects."
+}

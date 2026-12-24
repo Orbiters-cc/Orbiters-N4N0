@@ -2360,7 +2360,7 @@ pub fn text_for(menu: &Menu, content: Content, public: bool) -> String {
             None => String::new(),
         },
         Content::TopChip(i) => match menu.shown_feedback().and_then(|f| f.top().get(i as usize).map(|l| (l.id.clone(), l.count))) {
-            Some((id, count)) => format!("{} · {count}", orbiters_contracts::world_feedback::label(&id).map_or(id.as_str(), |l| l.name(orbiters_i18n::language().tag()))),
+            Some((id, count)) => format!("{} · {count}", super::strings::world_label(&id)),
             None => String::new(),
         },
         Content::CommentsCount => menu.shown_feedback().map(|f| feedback::comments_text(f.comment_count)).unwrap_or_default(),

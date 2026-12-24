@@ -75,7 +75,7 @@ mod win {
                 // programs leave (`Service::quit`).
                 "quit" => {
                     let svc = svc.clone();
-                    orbiters_core::threads::start("tray-action", move || svc.quit());
+                    orbiters_core::threads::start("tray-action", move || svc.quit_by_person());
                 }
                 _ => {}
             }));

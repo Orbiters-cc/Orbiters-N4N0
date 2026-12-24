@@ -1,0 +1,11 @@
+{
+  "3D · improved": "3D · улучшен",
+  "After five minutes without keyboard or mouse, plugged in and with no game running, finished captures train longer. It stops the moment you are back, and a capture changes only when the new version measures better. What you shared stays as it is until you update it.": "Через пять минут без клавиатуры и мыши, при питании от сети и без запущенной игры, готовые снимки обучаются дольше. Всё останавливается, как только ты возвращаешься, и снимок меняется, только если новая версия по замерам лучше. Уже опубликованное остаётся как есть, пока не обновишь.",
+  "Improve 3D captures while you are away": "Улучшать 3D-снимки, пока тебя нет",
+  "Improving {percent}%": "Улучшение {percent}%",
+  "Not reconstructed yet · no depth frames": "Ещё не реконструировано · без кадров глубины",
+  "Recorded without depth frames: its 3D view is made from the photos alone and may be less exact": "Записано без кадров глубины: 3D-вид создаётся только из фото и может быть менее точным",
+  "improved, {before} dB before": "улучшено, было {before} дБ",
+  "reconstruction idle away background training quality splats": "реконструкция простой отсутствие фон обучение качество сплаты улучшать",
+  "{name} got better while you were away: {after} dB on views it never saw, {before} dB before.": "Пока тебя не было, снимок {name} стал лучше: {after} дБ на незнакомых ему видах, раньше {before} дБ."
+}

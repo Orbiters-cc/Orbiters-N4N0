@@ -1,0 +1,4 @@
+{
+  "This world draws most of what you see here without any depth, so the 3D picture will look flat and poor away from where the camera went.": "This world renders most of what's in view without depth, so the 3D snap will look flat away from where the camera went.",
+  "This world gives no depth for most of what you see here, so the 3D picture will look flat and poor away from where the camera went. Upload your avatar again with the current Orbiters Toolkit: its capture kit then measures depth in worlds like this one.": "This world gives no depth for most of what's in view, so the 3D snap will look flat away from where the camera went. Re-upload your avatar with the latest Orbiters Toolkit so its capture kit can measure depth in worlds like this."
+}

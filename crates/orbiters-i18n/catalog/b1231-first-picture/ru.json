@@ -1,0 +1,8 @@
+{
+  "In 3D, sharpening {percent}%": "В 3D, чёткость {percent}%",
+  "Not finished: reconstruct it to see it sharp": "Не закончено: реконструируй, чтобы увидеть чётко",
+  "Sharpening paused at {percent}%": "Чёткость на паузе: {percent}%",
+  "Sharpening {percent}%": "Чёткость {percent}%",
+  "Sharpening {percent}% · it updates by itself": "Чёткость {percent}% · обновляется сама",
+  "Sharpening · it updates by itself": "Повышаем чёткость · обновляется сама"
+}

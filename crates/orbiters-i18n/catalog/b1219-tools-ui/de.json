@@ -1,0 +1,19 @@
+{
+  "Cancel closing": "Schließen abbrechen",
+  "Updating {done}/{total}…": "Wird aktualisiert {done}/{total}…",
+  "Updating {name} ({done}/{total})…": "{name} wird aktualisiert ({done}/{total})…",
+  "Updates packages in {count} project": "Aktualisiert Pakete in {count} Projekt",
+  "Updates packages in {count} projects": "Aktualisiert Pakete in {count} Projekten",
+  "Updated packages in {count} project": "Pakete in {count} Projekt aktualisiert",
+  "Updated packages in {count} projects": "Pakete in {count} Projekten aktualisiert",
+  "Projects are already up to date": "Projekte sind schon aktuell",
+  "Could not update some projects: {details}": "Einige Projekte ließen sich nicht aktualisieren: {details}",
+  "Updating packages…": "Pakete werden aktualisiert…",
+  "Ready": "Bereit",
+  "Downloading VRCVideoCacher… {percent}% ({done} / {total})": "VRCVideoCacher wird geladen… {percent}% ({done} / {total})",
+  "Downloading VRCVideoCacher…": "VRCVideoCacher wird geladen…",
+  "Starting VRCVideoCacher…": "VRCVideoCacher startet…",
+  "VRCVideoCacher is running and set to start with VRChat.": "VRCVideoCacher läuft und startet künftig mit VRChat.",
+  "Installs VRCVideoCacher to help YouTube playback, starts it, and sets it to start with VRChat.": "Installiert VRCVideoCacher, damit YouTube besser läuft, startet es und lässt es künftig mit VRChat starten.",
+  "Starts with VRChat": "Startet mit VRChat"
+}

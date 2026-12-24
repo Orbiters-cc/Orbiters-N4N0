@@ -1,0 +1,13 @@
+{
+  "Quitting VR…": "Выходим из VR…",
+  "Press the menu button to cancel": "Нажми кнопку меню, чтобы отменить",
+  "VRChat is still open: close it yourself": "VRChat ещё открыт: закрой его вручную",
+  "SteamVR is still open: close it yourself": "SteamVR ещё открыт: закрой его вручную",
+  "Quitting cancelled": "Выход отменён",
+  "VR closed": "VR закрыт",
+  "Quitting is taking too long": "Выход идёт слишком долго",
+  "The view is back. Look at your computer's screen.": "Вид вернулся. Посмотри на экран компьютера.",
+  "Quit everything was cancelled: nothing was closed.": "«Закрыть всё» отменено: ничего не закрыто.",
+  "Cancelled: VRChat had already been asked to close. SteamVR stays open.": "Отменено: VRChat уже получил просьбу закрыться. SteamVR остаётся открытым.",
+  "Press to cancel": "Нажми, чтобы отменить"
+}

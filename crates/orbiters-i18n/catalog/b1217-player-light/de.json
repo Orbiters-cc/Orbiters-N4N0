@@ -1,0 +1,15 @@
+{
+  "Light the room with the video": "Raum mit dem Video beleuchten",
+  "While your video plays, N4N0's light takes on its colours and lights what is in front of the screen. Needs the Light option on N4N0's card in My Avatar.": "Während dein Video läuft, nimmt N4N0s Licht seine Farben an und beleuchtet, was vor dem Bildschirm ist. Braucht die Option Light auf N4N0s Karte in My Avatar.",
+  "lamp glow ambient colour color ambilight room": "lampe leuchten umgebung farbe ambilight raum",
+  "Needs an N4N0 with video lighting and Light enabled in My Avatar.": "Braucht ein N4N0 mit Videolicht und Light an in My Avatar.",
+  "This avatar cannot light the room. In My Avatar, update N4N0, enable Light and upload the avatar again.": "Dieser Avatar kann den Raum nicht beleuchten. Aktualisiere in My Avatar N4N0, schalte Light ein und lade den Avatar neu hoch.",
+  "N4N0's light is on with your colour, and stays so: turn it off in N4N0's menu for the video's colours.": "N4N0s Licht ist mit deiner Farbe an und bleibt so: Schalte es in N4N0s Menü aus für die Farben des Videos.",
+  "Match the light around": "An das Licht ringsum anpassen",
+  "In VR, the video's brightness and tint follow the light of the world around the screen, so it looks part of the place.": "In VR folgen Helligkeit und Farbton des Videos dem Licht der Welt um den Bildschirm, damit er zum Ort passt.",
+  "brightness tint dim dark world natural blend": "helligkeit farbton dimmen dunkel welt natürlich einfügen",
+  "Light strength": "Lichtstärke",
+  "How strongly the video lights the people and things in front of the screen. The picture itself stays the same.": "Wie stark das Video Leute und Dinge vor dem Bildschirm beleuchtet. Das Bild selbst bleibt gleich.",
+  "intensity brightness bright dim strong weak percent lamp glow": "stärke helligkeit hell dunkel stark schwach prozent lampe leuchten",
+  "Shown when Light the room with the video is on": "Erscheint, wenn „Raum mit dem Video beleuchten“ an ist"
+}

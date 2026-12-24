@@ -1,0 +1,8 @@
+{
+  "Error reports are on": "Отчёты об ошибках включены",
+  "Errors and what led to them go to the Orbiters team, without names, links or folders.": "Ошибки и то, что к ним привело, уходят команде Orbiters, без имён, ссылок и папок.",
+  "Send diagnostics to Orbiters": "Отправлять диагностику в Orbiters",
+  "The app's errors and warnings, crashes, the log lines just before each, a few milestones (a sign-in, an update, a capture finished or failed), the app's version and your system. People's and worlds' names, links, folders, IDs, keys and passwords are removed before anything is sent. When you are signed in, it is linked to your Orbiters account. Only the Orbiters team sees it, to fix problems. Turned off, nothing more is sent and what was waiting is deleted.": "Ошибки и предупреждения приложения, сбои, строки журнала прямо перед ними, несколько вех (вход, обновление, законченный или неудачный снимок), версия приложения и твоя система. Имена людей и миров, ссылки, папки, ID, ключи и пароли убираются до отправки. Если вход выполнен, это связано с твоим аккаунтом Orbiters. Видит это только команда Orbiters, чтобы исправлять проблемы. Если выключить, больше ничего не отправляется, а ожидавшее удаляется.",
+  "What is sent?": "Что отправляется?",
+  "diagnostics errors crash bug report logs": "диагностика ошибки сбой отчёт об ошибке журналы"
+}

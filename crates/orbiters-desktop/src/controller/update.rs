@@ -8,9 +8,10 @@
 //! Settings' About, the sidebar) has the service start that setup and quit: the setup replaces the files once nothing
 //! runs from the install folder any more, then starts the app again. While a recording, a reconstruction, a call or an
 //! upload runs ([`Snapshot::busy_with`](crate::state::Snapshot::busy_with)), the restart waits for it to end, unless
-//! the person restarts at once. A setup that was ready when the app quit is installed when it starts next, before
-//! anything runs ([`pending_setup`]), once: one that failed is left to the person's restart. A copy the setup did not
-//! install (a development build) never updates itself.
+//! the person restarts at once. A setup that is ready when the person quits the app is installed then, without a window, and
+//! the app stays closed ([`installs_at_quit`], [`setup_at_quit`]; Windows); one the app could not leave to a Quit is installed
+//! when it starts next, before anything runs ([`pending_setup`]). Either once: one that failed is left to the person's restart.
+//! A copy the setup did not install (a development build) never updates itself.
 
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
@@ -516,9 +517,38 @@ pub fn pending_setup(found: impl FnOnce()) -> Option<(PathBuf, PathBuf)> {
     if sandboxed() {
         return None;
     }
+    waiting_setup(found, |_| true, || true)
+}
+
+/// Whether the update waiting is installed at this Quit: only one the person asked for (`by_person`: never a restart, a setup
+/// or an uninstall asking the app to leave, a crash), with nothing under way that a restart to update would wait for
+/// (`busy`: [`crate::state::Snapshot::busy_with`]), and never as Windows ends (`windows_ends`), which would cut the setup
+/// short. Otherwise the next start installs it.
+pub fn installs_at_quit(by_person: bool, busy: Option<&'static str>, windows_ends: bool) -> bool {
+    by_person && busy.is_none() && !windows_ends
+}
+
+/// [`pending_setup`], for an app the person quits: the same checks. Going back a version is left to the next start: that
+/// version's setup may be older than this way of installing. `go_on` is asked last, once the setup's file was read.
+#[cfg(windows)]
+pub fn setup_at_quit(found: impl FnOnce(), go_on: impl FnOnce() -> bool) -> Option<(PathBuf, PathBuf)> {
+    if sandboxed() {
+        return None;
+    }
+    waiting_setup(found, goes_at_quit, go_on)
+}
+
+/// Whether `ready` may be installed at a Quit ([`setup_at_quit`]).
+#[cfg(any(windows, test))]
+fn goes_at_quit(ready: &Ready) -> bool {
+    ready.purpose == Purpose::Update
+}
+
+/// The setup waiting, checked as every hand-over is, and marked started (`wanted`, `go_on`: nothing is when they say no).
+fn waiting_setup(found: impl FnOnce(), wanted: impl FnOnce(&Ready) -> bool, go_on: impl FnOnce() -> bool) -> Option<(PathBuf, PathBuf)> {
     let (dir, record) = InstallRecord::of_this_program()?;
     let ready = read_ready()?;
-    if ready.started {
+    if ready.started || !wanted(&ready) {
         return None;
     }
     // With the channel, the environment and the policy of now: what the person chose since the download wins.
@@ -536,7 +566,7 @@ pub fn pending_setup(found: impl FnOnce()) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     found();
-    if !verified(&setup, &ready) {
+    if !verified(&setup, &ready) || !go_on() {
         return None;
     }
     // Going back a version: the settings are copied aside now, right before the setup replaces this build, or nothing is
@@ -570,6 +600,21 @@ pub fn start_setup(setup: &Path, dir: &Path, hidden: bool) -> std::io::Result<Op
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     cmd.spawn().map(Some)
+}
+
+/// The arguments of a setup started at the person's Quit: no window, and the app stays closed.
+#[cfg(windows)]
+fn at_quit_args(dir: &Path) -> Vec<std::ffi::OsString> {
+    ["--update", "--silent", orbiters_update::at_quit::ARGUMENT, "--dir"].map(Into::into).into_iter().chain([dir.into()]).collect()
+}
+
+/// Starts `setup` to update the install in `dir` once this app has gone, for good. Not in the service's job, as [`start_setup`].
+#[cfg(windows)]
+pub fn start_setup_at_quit(setup: &Path, dir: &Path) -> std::io::Result<std::process::Child> {
+    let mut cmd = std::process::Command::new(setup);
+    cmd.args(at_quit_args(dir));
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.spawn()
 }
 
 /// Not yet on Linux, and never Windows' setup.
@@ -1473,6 +1518,7 @@ mod tests {
         let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/update.rs")).unwrap();
         for (entry, guard) in [
             ("pub fn pending_setup(found: impl FnOnce()) -> Option<(PathBuf, PathBuf)> {", "if sandboxed() {"),
+            ("pub fn setup_at_quit(found: impl FnOnce(), go_on: impl FnOnce() -> bool) -> Option<(PathBuf, PathBuf)> {", "if sandboxed() {"),
             ("pub(super) fn start_updates(self: &Shared) {", "|| sandboxed() {"),
             ("pub(super) fn start_cache_sweep(self: &Shared) {", "|| sandboxed() {"),
             ("pub fn update_action(self: &Shared, action: UpdateAction) {", "if sandboxed() {"),
@@ -1485,6 +1531,37 @@ mod tests {
 
     use super::*;
     use crate::state::{CaptureState, Snapshot};
+
+    /// Batch 1236: a waiting update is installed at a Quit only when the person quit, nothing it would cut short is under way
+    /// (the rule of "Restart to update") and Windows stays up.
+    #[test]
+    fn an_update_is_installed_at_the_persons_quit_only() {
+        assert!(installs_at_quit(true, None, false));
+        assert!(!installs_at_quit(false, None, false), "a restart, a setup or an uninstall asking the app to leave");
+        assert!(!installs_at_quit(true, None, true), "Windows shutting down, restarting or signing out");
+        let mut s = Snapshot::new(orbiters_core::settings::Settings::default());
+        s.capture.state = CaptureState::Stopping;
+        assert!(!installs_at_quit(true, s.busy_with(), false), "a recording still being saved");
+        s.capture.state = CaptureState::Idle;
+        s.reconstruct_queue.push(PathBuf::from("session"));
+        assert!(!installs_at_quit(true, s.busy_with(), false), "a reconstruction waiting");
+    }
+
+    /// Going back a version, whose setup may know nothing of a Quit, waits for the next start.
+    #[test]
+    fn only_a_newer_version_is_installed_at_quit() {
+        let of = |purpose| Ready { purpose, ..Default::default() };
+        assert!(goes_at_quit(&of(Purpose::Update)));
+        assert!(!goes_at_quit(&of(Purpose::Stable)) && !goes_at_quit(&of(Purpose::Rollback)));
+    }
+
+    /// The app stays closed after an update at Quit, and nothing shows.
+    #[cfg(windows)]
+    #[test]
+    fn a_setup_at_quit_is_silent_and_leaves_the_app_closed() {
+        let args = at_quit_args(Path::new(r"C:\P\Orbiters - N4N0"));
+        assert_eq!(args, ["--update", "--silent", "--at-quit", "--dir", r"C:\P\Orbiters - N4N0"]);
+    }
 
     #[test]
     fn a_restart_waits_for_work_it_would_cut_short() {

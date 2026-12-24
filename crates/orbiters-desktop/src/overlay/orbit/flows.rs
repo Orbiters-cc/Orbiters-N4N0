@@ -4911,6 +4911,39 @@ fn the_desktop_camera_s_column_says_what_a_3d_picture_waits_for() {
     assert_eq!(person.panels.facts.countdown, Some(3), "the tile counts down");
 }
 
+/// Batch 1235: with nothing to tell where VRChat's camera is, its tools say what a 3D picture needs before it is pressed for.
+#[test]
+fn the_camera_s_tools_say_to_move_it_before_a_picture_is_pressed_for() {
+    use super::panels::camera_words;
+    let (mut person, _) = at_the_desktop_camera();
+    let first = |person: &Person| camera_words(&person.panels.facts).map(|said| said.0);
+    let move_it = Some(orbiters_i18n::tr("Move VRChat's camera a little").to_string());
+    person.panels.hover(None);
+    person.turns(3);
+    assert_ne!(first(&person), move_it, "its place is known");
+    Arc::make_mut(&mut person.snap).camera_place_unknown = true;
+    person.turns(3);
+    assert_eq!(first(&person), move_it);
+}
+
+/// A flight that ends with nothing in it is not "saved": the note says why there is no picture.
+#[test]
+fn a_3d_picture_with_nothing_in_it_is_not_said_to_be_saved() {
+    use crate::state::{CaptureState, NoStrip};
+    for saved in [false, true] {
+        let (mut person, _) = at_the_desktop_camera();
+        let capture = &mut Arc::make_mut(&mut person.snap).capture;
+        (capture.photo_3d, capture.state) = (true, CaptureState::Recording);
+        person.turns(2);
+        let capture = &mut Arc::make_mut(&mut person.snap).capture;
+        (capture.state, capture.saved, capture.no_strip) = (CaptureState::Idle, saved, (!saved).then_some(NoStrip::MaskOff));
+        person.turns(2);
+        let (title, line) = person.panels.facts.note.clone().expect("the end of a flight is said");
+        assert_eq!(title, if saved { "3D picture saved" } else { "The 3D picture stopped" });
+        assert_eq!(line == NoStrip::MaskOff.message(), !saved, "{line}");
+    }
+}
+
 /// On the desktop nothing may lie on the camera's picture: a code found opens its page in the person's browser, once for that scan, and no page shows over the
 /// camera. In a headset the page still opens over it (`a_code_found_beside_the_camera_opens_its_page_over_it_once`).
 #[test]

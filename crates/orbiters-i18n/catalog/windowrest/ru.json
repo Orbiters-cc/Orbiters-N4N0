@@ -1,0 +1,8 @@
+{
+  "Orbiters - N4N0 will minimize to save memory": "Orbiters - N4N0 свернётся ради памяти",
+  "In {seconds} s, to the tray: everything keeps running there.": "Через {seconds} с, в трей: всё продолжит там работать.",
+  "Keep open": "Оставить",
+  "Close the minimized window while playing": "Закрывать свёрнутое окно во время игры",
+  "After 15 minutes minimized while VRChat runs, Orbiters - N4N0 asks for 8 seconds, then closes its window to the tray to give its memory back. Open it again from the tray: it comes back on its page.": "Если окно свёрнуто 15 минут, пока работает VRChat, Orbiters - N4N0 спрашивает 8 секунд, затем закрывает его в трей, чтобы вернуть память. Открой его снова из трея: оно вернётся на ту же страницу.",
+  "In {seconds} s": "Через {seconds} с"
+}

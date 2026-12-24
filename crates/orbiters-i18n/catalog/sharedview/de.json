@@ -1,0 +1,21 @@
+{
+  "Look at a 3D picture together?": "Ein 3D-Foto zusammen ansehen?",
+  "{world} · it opens in front of you": "{world} · öffnet sich vor dir",
+  "Look at it together with": "Zusammen ansehen mit",
+  "{name} can't open this 3D picture. Share it with them in the gallery first.": "{name} kann dieses 3D-Foto nicht öffnen. Teil es zuerst in der Galerie.",
+  "This 3D picture can't be shown to friends.": "Dieses 3D-Foto lässt sich Freunden nicht zeigen.",
+  "This 3D picture was replaced. Open it again to show it.": "Dieses 3D-Foto wurde ersetzt. Öffne es neu, um es zu zeigen.",
+  "{name} has other 3D pictures waiting. Try again in a moment.": "Auf {name} warten schon andere 3D-Fotos. Versuch es gleich noch einmal.",
+  "{name} needs a newer Orbiters - N4N0 to look at it with you.": "{name} braucht ein neueres Orbiters - N4N0, um es mit dir anzusehen.",
+  "{name} can't be shown it right now.": "{name} lässt es sich gerade nicht zeigen.",
+  "This friend can't be shown it right now.": "Diesem Freund lässt es sich gerade nicht zeigen.",
+  "{name}'s 3D picture isn't shown any more.": "Das 3D-Foto von {name} wird nicht mehr gezeigt.",
+  "{name}'s 3D picture could not be opened: {message}": "Das 3D-Foto von {name} ließ sich nicht öffnen: {message}",
+  "it has no start view": "es hat keine Startansicht",
+  "Orbiters answered {status}": "Orbiters antwortete {status}",
+  "{name} is looking at it with you.": "{name} sieht es mit dir an.",
+  "{name} said not now.": "{name} sagt: nicht jetzt.",
+  "{name} stopped looking.": "{name} sieht nicht mehr zu.",
+  "{name} can't see it any more.": "{name} kann es nicht mehr sehen.",
+  "{name} stopped showing their 3D picture.": "{name} zeigt das eigene 3D-Foto nicht mehr."
+}

@@ -1124,7 +1124,7 @@ impl Creator {
             mini_label_inline(ui, tr("Starts"));
             self.time_input(ui, "start");
             ui.add_space(12.0);
-            mini_label_inline(ui, tr("Length"));
+            mini_label_inline(ui, orbiters_i18n::tr_ctx("event", "Length"));
             let mut chosen: i64 = if self.custom_length || !standard { 0 } else { length };
             let labels: Vec<String> = ef::DURATIONS.iter().map(|m| orbiters_i18n::tr!("{count} h", count = m / 60)).collect();
             let mut options: Vec<widgets::SegOption<i64>> = ef::DURATIONS.iter().zip(&labels).map(|(m, l)| widgets::SegOption::new(*m, l.as_str())).collect();
@@ -1897,7 +1897,7 @@ fn foot_button(ui: &mut Ui, b: Button) -> egui::Response {
 /// The draft's editor on the website (`/community/events?event=<id>` opens it), in the app's language.
 pub fn website_editor(server: Server, id: &str) -> String {
     let prefix = match orbiters_i18n::language() {
-        orbiters_i18n::Language::En => "",
+        orbiters_i18n::Language::En | orbiters_i18n::Language::EnFurry => "",
         orbiters_i18n::Language::Ja => "ja/",
         orbiters_i18n::Language::Fr => "fr/",
         orbiters_i18n::Language::Es => "es/",
@@ -1905,6 +1905,8 @@ pub fn website_editor(server: Server, id: &str) -> String {
         orbiters_i18n::Language::Ko => "ko/",
         orbiters_i18n::Language::Pl => "pl/",
         orbiters_i18n::Language::ZhHans => "zh-hans/",
+        orbiters_i18n::Language::Ru => "ru/",
+        orbiters_i18n::Language::De => "de/",
     };
     format!("{}{prefix}community/events?event={id}", server.website())
 }

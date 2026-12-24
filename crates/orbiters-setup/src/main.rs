@@ -5,6 +5,8 @@
 //!   them, or updates an install.
 //! - `--update [--dir <folder>] [--relaunch] [--hidden]`: what the app runs to update itself, once it has quit: a
 //!   small window while the files are replaced, then the app again (in the tray with `--hidden`).
+//! - `--update --silent --at-quit [--dir <folder>]`: what the app runs as the person quits it with an update waiting: no
+//!   window, and the app stays closed, unless it is started again meanwhile ([`at_quit`], `orbiters_update::at_quit`).
 //! - `--uninstall [--dir <folder>]`: what Windows' installed apps run (`orbiters-setup.exe`, the setup without
 //!   programs inside, kept in the install folder). It copies itself out of the folder first, to be able to remove it.
 //! - `--recover [--dir <folder>]`: what Windows runs at the next sign-in when an update was cut ([`swap`]): the version
@@ -17,6 +19,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod at_quit;
 #[cfg(windows)]
 mod companions;
 #[cfg(windows)]
@@ -62,13 +66,15 @@ pub struct Args {
     pub recover: bool,
     /// The uninstall was started from the app's Settings (which offered to sign out first).
     pub from_app: bool,
+    /// The person just quit the app, which had this update waiting: the app stays closed.
+    pub at_quit: bool,
     /// `--channel nightly|stable`: the update channel, chosen (a silent install's; the window has its own choice).
     pub channel: Option<String>,
 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Self {
-        let mut parsed = Args { mode: Mode::Install, silent: false, dir: None, relaunch: false, hidden: false, relocated: false, retry: false, recover: false, from_app: false, channel: None };
+        let mut parsed = Args { mode: Mode::Install, silent: false, dir: None, relaunch: false, hidden: false, relocated: false, retry: false, recover: false, from_app: false, at_quit: false, channel: None };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -77,6 +83,7 @@ impl Args {
                 "--silent" | "/S" | "/quiet" | "--quiet" | "/q" => parsed.silent = true,
                 "--from-app" => parsed.from_app = true,
                 "--relaunch" => parsed.relaunch = true,
+                "--at-quit" => parsed.at_quit = true,
                 "--hidden" => parsed.hidden = true,
                 "--relocated" => parsed.relocated = true,
                 "--retry" => parsed.retry = true,
@@ -158,6 +165,8 @@ fn main() {
         eprintln!("the setup sandbox could not open: {e:#}"); // i18n: not shown (a test's log line)
         std::process::exit(1);
     }
+    // Said before anything else: the app that quits leaves once it hears it, and one started from then on waits for this.
+    let at_quit = raw.iter().any(|a| a == orbiters_update::at_quit::ARGUMENT).then(at_quit::Update::begin);
     // What an uninstall left to do at the next sign-in, from a copy of this program: no window, and nothing else.
     if raw.first().map(String::as_str) == Some(orbiters_booster::system::RESTORE_ARGUMENT) {
         let copy = orbiters_booster::system::restorer_copy_path();
@@ -185,6 +194,9 @@ fn main() {
     if let Some(language) = raw.iter().position(|a| a == "--language").and_then(|i| raw.get(i + 1)).and_then(|tag| orbiters_i18n::normalize(tag)) {
         orbiters_i18n::pin_language(language);
         orbiters_ui::fonts::prefer_language(language.tag());
+    }
+    if let Some(update) = &at_quit {
+        update.watch();
     }
     // An update says so before anything else: what it holds is read next, a hundred megabytes and more.
     let notice = {
@@ -215,7 +227,9 @@ fn main() {
     if args.mode == Mode::Uninstall && !args.relocated {
         std::process::exit(relocate(&args));
     }
-    let code = if args.silent {
+    let code = if let Some(update) = at_quit.filter(|_| args.mode == Mode::Update) {
+        update.run(&args, payload)
+    } else if args.silent {
         silent(&args, payload)
     } else {
         match ui::run(args.clone(), payload, notice) {
@@ -369,6 +383,8 @@ fn after_update(args: &Args, result: &anyhow::Result<()>) {
         return;
     }
     match result {
+        // At a Quit the app is the person's again: the update waits in it, as one that failed at a start does.
+        Err(e) if args.at_quit && e.downcast_ref::<install::StillRunning>().is_some() => {}
         // The app kept running: nothing changed, and the same update is tried again at the next sign-in.
         Err(e) if e.downcast_ref::<install::StillRunning>().is_some() => retry_update_at_sign_in(args),
         Ok(()) => system::cancel_update_retry(),
@@ -645,6 +661,9 @@ mod tests {
         assert_eq!(u.mode, Mode::Uninstall);
         assert!(u.silent && !u.relocated);
         assert_eq!(Args::parse(Vec::new()).mode, Mode::Install);
+        let q = Args::parse(["--update", "--silent", "--at-quit", "--dir", "C:/x"].map(String::from));
+        assert!(q.mode == Mode::Update && q.silent && q.at_quit && !q.relaunch, "no window, and the app stays closed");
+        assert!(!a.at_quit && !u.at_quit);
         let r = Args::parse(["--recover", "--dir", "C:/x"].map(String::from));
         assert!(r.recover && r.dir == Some(PathBuf::from("C:/x")) && !a.recover && !u.recover);
     }

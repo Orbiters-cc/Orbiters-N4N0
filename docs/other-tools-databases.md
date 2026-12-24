@@ -1,12 +1,16 @@
 # Other VRChat tools' databases
 
-While N4N0 is open and VRCX, VRCX-0 or VRCNext is closed, N4N0 writes what the tool missed into the tool's own database (batch 1235).
+Three things are done with them. **Kept up to date**: while N4N0 is open and VRCX (or a fork of it), VRCX-0, VRCX-0-Nanashi or VRCNext is closed, N4N0
+writes what the tool missed into the tool's own database (batch 1235). **Imported**: Home's cards put what these hold into N4N0's own history (batch 1214,
+`orbiters_core::history_import`). **Imported only**: six smaller tools are read and never written (batch 1236, the section at the end).
+
+What follows, up to that section, is about writing.
 Settings › Capture & storage › Other VRChat tools: one switch for each tool found, off until turned on. Code: `orbiters_core::other_tools`
 (what and how), `orbiters_core::friend_journal` (where the friends' part comes from), `orbiters-desktop/src/controller/other_tools.rs` (when).
 
 What is said here of the tools was read in their public source: VRCX `v2026.11.14` (vrcx-team/VRCX), VRCX-0 `v2.38.0-beta.2` (Map1en/VRCX-0),
 VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables differ is not written to until it is looked at and added
-(`other_tools/{vrcx,vrcx0,vrcnext}.sql` are the tools' own CREATE statements, and what a database is compared with).
+(`other_tools/{vrcx,vrcx0,vrcx0nanashi,vrcnext}.sql` are the tools' own CREATE statements, and what a database is compared with).
 
 ## Rules
 
@@ -23,7 +27,7 @@ VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables diffe
 - **All or nothing, in pieces.** Transactions of about 200 journal rows (100 visits), each over one view of the database, with SQLite's own lock and
   250 ms of patience. If anyone wrote since the view was taken, SQLite refuses ours. One that would hold the lock over 180 ms is taken back and
   made again half as large. Nothing of the schema, `user_version`, journal mode or any other setting is changed.
-- **Known tables only**: columns, types, NOT NULL, primary key, unique constraints and indexes, CHECK and REFERENCES, triggers (none allowed),
+- **Known tables only**: columns, types, NOT NULL, primary key, unique constraints and indexes, CHECK and REFERENCES, triggers (none allowed but VRCX-0-Nanashi's own),
   journal mode WAL, `user_version`, and the tool's own number of its tables' version. Other tables beside them (VRCX-Jirai has some) do not matter.
 - **The file is left as the tool leaves it when it closes**: everything in the database, nothing in the write-ahead log. A full `-wal` beside a
   closed tool's file is read into whatever older copy a person puts there, and damages it. After the writes of a pass the log goes in
@@ -134,6 +138,25 @@ No feed table has a unique constraint: the check for the same moment is N4N0's o
 | `_activity_*_v2` | made by the tool from its feeds. It reads feeds newer than `source_last_created_at` only: rows of ours older than that show in the feed, and in the activity charts once the tool rebuilds them |
 | Portals, group names of instances, video titles, own join and leave | N4N0 does not record them |
 
+### VRCX's forks
+
+VRCXF (`b26d6a9`), VRCX-Jirai (`c7eaf00`), BetterVRCX (`4e050a5`) and VRCX-Pro (`0c8b225`) keep VRCX's own file, `VRCX/VRCX.sqlite3`, with VRCX's tables and
+statements; their `databaseVersion` is 18, 16, 17 and 18. The file does not say which of them wrote it, and all of them may in turn. So **one file is one
+tool**: one switch, one import, one copy. The cards call it by what is installed (`vrchat_accounts::vrcx_called`): Windows' list of installed programs
+(`VRCXF`, `VRCX-Jirai`, `BetterVRCX`, `VRCX-Pro`, `VRCX`, as their installers write them), the apps in the Applications folders on a Mac. With several, all names;
+with none found (a portable copy), "VRCX". A version of the tables N4N0 does not know is not written to, as with VRCX.
+
+### VRCX-0-Nanashi
+
+`bc1a4b5`, a fork of VRCX-0 with a folder and file of its own, `VRCX-0-Nanashi/VRCX-0-Nanashi.sqlite3`. What differs from VRCX-0:
+
+- times are whole Unix seconds in INTEGER columns (`crates/persistence/src/migrations/epoch_seconds.rs`), written so by N4N0 too. Read through temporary views
+  that give them VRCX's form (`vrchat_accounts::readable_times`): nothing in the file changes;
+- `event_discriminator` tells rows of one second apart; `user_version` is 2, `databaseVersion` 18;
+- triggers raise a revision when a row is changed or deleted. N4N0 only adds rows. These triggers and no others are allowed;
+- the pointer to a moved folder still has VRCX-0's name (`VRCX-0.data-dir.json`), looked for in its own folder;
+- it shares `vrcx-0-logger` and `vrcx-0-headless` with VRCX-0: while one of them runs, both tools count as running.
+
 ## VRCNext
 
 Times: `2026-12-23T18:04:05.1230000Z` (.NET "o"). Rows have an id of the tool's; ours are `n4n0_` and a digest of what the row is, so the same
@@ -163,7 +186,7 @@ place (`friend_event_colocated`, a guess the tool makes from its live list); Pho
 
 ## Trying it on a copy
 
-`cargo run --release -p orbiters-core --example other_tools_check -- <vrcx|vrcx0|vrcnext> <copy> <usr_…>`: only a copy in a folder named
+`cargo run --release -p orbiters-core --example other_tools_check -- <vrcx|vrcx0|vrcx0nanashi|vrcnext> <copy> <usr_…>`: only a copy in a folder named
 `other-tools-trial`, never one in the tools' real folders. It says which tables are not as known, writes a made-up day, writes again (nothing may
 come), and checks the file. Then open the tool on that copy.
 
@@ -198,3 +221,61 @@ Times on an M-series Mac with a fast disk, release build, a million rows of frie
 | Longest the lock was held meanwhile | under 1 ms | 3 ms | 1 ms |
 | A log of 300 MB the tool left | 0.3 s | 0.3 s | 0.3 s |
 | Longest another program's write waited meanwhile | 64 ms | 64 ms | 64 ms |
+
+VRCX-0-Nanashi: 60 random rounds (first seed 41001, `R_ONLY=nanashi`), 13,330 entries written in 784 openings, held.
+
+## Tools that are only imported
+
+Code: `orbiters_core::foreign` makes of such a file a temporary database with VRCX's tables; `history_import` reads that one with the readers it has for
+VRCX. Every row keeps which tool it is from. An import can be repeated: the same row is the same row, and what several recorders saw of one moment is one
+entry where it is shown, as with the larger tools. Nothing is ever written to these files.
+
+| Tool | Read in its source | Where it is | Times | What comes in |
+| --- | --- | --- | --- | --- |
+| VRCM (vrcmteam/VRCM) | `23c28d3`: `storage/StatisticsArchive.kt` (the export), `schemas/…VrcmDatabase/6.json` (its own) | `VRCM/vrcm.db` in the settings folder; the `.sqlite` export picked | export: VRCX's text; own: Unix ms | friends online and offline, their places; times spent with friends |
+| VRCAA (an Android app) | `820cbe1`: `helper/DatabaseHelper.kt`, `manager/FeedManager.kt`, `manager/DatabaseManager.kt` | on a phone: its `vrcaa.db`, picked | **local** clock of the phone, written as seconds | friends online and offline |
+| VRChatActivityTools | `96e6474`: `Database/DatabaseContext.cs`, `VRChatActivityLogger.cs` | run from any folder: picked | **local** text | own visits, videos |
+| VRCTimeline | `338db69`: `Data/AppDbContext.cs`, `Models/WorldVisit.cs`, `Services/SelfPlayerService.cs` | `VRCTimeline/vrchat_activity.db` in the settings folder | **local** text | own visits, people met, videos |
+| VRChat Albums | `eb85c99`: `electron/module/{logInfo,logSync,VRChatPlayerJoinLogModel,VRChatPlayerLeaveLogModel,vrchatWorldJoinLog}` | `vrchat-albums` or `VRChatAlbums`, `db.sqlite` in the settings folder | UTC text | own visits, people met |
+| VRC PhotoN | `18b6519`: `crates/core/src/db/schema.rs` | `vrc-photon/library.db` in the local data folder | Unix seconds | own visits, people met |
+
+The settings folder is `%APPDATA%`, `~/Library/Application Support`, `~/.config`. Picked files are known by their tables, never by their names.
+
+**Refused, with the reason said**: not a database; damaged; of no tool known here; another VRChat account's; empty; VRCX's, VRCX-0's or VRCNext's own (these
+are read where the tool keeps them); and tools that keep **names without ids** (VRCToolBox, VRChatToolBox, VRC Memory Archive, VRCLogAnalyzer): two people of one
+name could not be told apart, and names change.
+
+**Left out of what is taken**
+
+- VRChatActivityTools writes people by name only: its meetings stay out, and the card says how many. It does not write when a visit ended either: its length is
+  unknown. So do Albums and Timeline for the people their older logs had no id for.
+- VRCTimeline's entries made by hand (`IsManual`).
+- VRCAA has the world and no instance: no "seen there" entry is made of it.
+- Of status, avatar, bio and name changes only the moment is used: the friend was seen then, and the tool was watching.
+- A row with an id, a place or a time that is not one, or dated before VRChat or after now.
+
+**Whose it is.** VRCM writes the account. In VRCTimeline, Albums and PhotoN the person is among the people of each visit: a visit whose people have ids and the
+account is not among them is another account's, and stays out; a file with only such visits is refused. VRCAA and VRChatActivityTools do not say whose they are:
+they go to the account on show, whose name the row says before anything is picked (a VRCAA file that has this account among the friends is refused).
+
+**Local times.** They are placed by the rules this computer's time zone had on that day, each with its own summer time:
+
+- the hour an autumn night has twice: the first one, unless the row before it is later than that, then the second;
+- the hour a spring night skips: moved on by an hour;
+- made in another zone (a phone on a journey, a computer moved since): these times are off by the difference. Nothing in the file tells.
+
+**A file from someone else.** Opened read only, with views and triggers of its own never run, extensions and `ATTACH` off, no text over 1 MB, `quick_check`
+first, one read transaction, at most 20 minutes, and stopped when the app quits. It is read into a database of its own in the temporary folder, checked value by
+value, then imported. Needed free: the file's size and 1 GB there.
+
+**Known, and left**
+
+- VRC PhotoN keeps one row for each person of a visit: someone who left and came back counts from the first coming to the last going.
+- The game log in VRCM's export has only the visits shared with friends; the others are not in the file.
+- A tool found here whose file was imported from elsewhere before is not offered on Home until it is a quarter larger; "Import again" in the settings does it at once.
+- Device sync: rows of these tools travel under a kind of their own. A computer whose Orbiters is older sets them aside and takes them in once it is updated.
+
+Tests: `foreign/tests.rs`, from each tool's own CREATE statements: a file of each kind, imported twice; both nights of summer time; another account's; names only;
+views that never end, computed columns of gigabytes, 900 files damaged at random; a million rows (debug build: VRCTimeline, 120 MB, 22 s in all; VRCAA, 111 MB, 7 s).
+
+**Left out**: VRC Friend Connect.

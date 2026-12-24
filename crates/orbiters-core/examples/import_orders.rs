@@ -45,6 +45,7 @@ fn name(src: Source) -> &'static str {
         Source::Vrcx0 => "VRCX-0",
         Source::Vrcnext => "VRCNext",
         Source::N4n0 => "N4N0",
+        other => orbiters_core::history_import::app_name(other),
     }
 }
 
@@ -86,6 +87,7 @@ fn mh_of(s: Source) -> orbiters_core::my_history::Source {
         Source::Vrcx0 => M::Vrcx0,
         Source::Vrcnext => M::VrcNext,
         Source::N4n0 => M::App,
+        other => M::Other(other),
     }
 }
 

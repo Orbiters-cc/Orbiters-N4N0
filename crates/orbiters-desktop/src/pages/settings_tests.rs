@@ -27,6 +27,7 @@ struct Recorder {
     updates: Mutex<Vec<crate::ipc::UpdateAction>>,
     /// What the other VRChat tools' card asked (batch 1235).
     other_tools: Mutex<Vec<crate::parts::other_tools::Ask>>,
+    db_import: Mutex<Vec<crate::parts::db_import::Ask>>,
 }
 
 impl Backend for Recorder {
@@ -60,6 +61,9 @@ impl Backend for Recorder {
     fn stop_reconstruction(&self) {}
     fn unqueue_reconstruction(&self, _dir: PathBuf) {}
     fn send_to_mixer(&self, _dir: PathBuf, _title: String) {}
+    fn db_import(&self, ask: crate::parts::db_import::Ask) {
+        self.db_import.lock().unwrap().push(ask);
+    }
     fn other_tools(&self, ask: crate::parts::other_tools::Ask) {
         self.other_tools.lock().unwrap().push(ask);
     }
@@ -202,7 +206,7 @@ impl Harness {
         // The other VRChat tools here, each with a copy of its database.
         {
             use crate::parts::other_tools::{Row, Standing, Status, Tool};
-            snap.other_tools = Status { rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
+            snap.other_tools = Status { rows: [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcx0Nanashi, Tool::Vrcnext].map(|tool| Row { tool, standing: Standing::UpToDate, last: Some((1, 2)), first: Some(1), newest: None, copies: 2, restored: None }).to_vec() };
         }
         Self { ctx, recorder, ctl, snap, toasts: Toasts::default(), state: State::default(), time: 0.0, size: vec2(1280.0, 820.0), go: None, notice: None }
     }
@@ -259,7 +263,7 @@ impl Harness {
 }
 
 /// The gates the harness opens: no window GPU to choose here.
-const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
+const HERE: Open = Open { video_recording: orbiters_core::here::HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: false, gpu_split: false, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 
 impl Harness {
     /// Every switch and choice that hides another off, signed out of nothing else: the other conditional state.
@@ -1749,8 +1753,42 @@ fn another_tools_database_is_written_only_when_asked_and_put_back_only_when_sure
     assert_eq!(asked(&h), [Ask::Restore(Tool::Vrcx, Which::Newest)]);
     h.snap.other_tools.rows[0].restored = Some(Restored::Done);
     h.settle_a_little();
-    // No tool here (a Mac without them): no card.
+    // No tool here (a Mac without them): no switch, and the card still takes a file.
     h.snap.other_tools.rows.clear();
     h.settle_a_little();
-    assert!(!h.state.seen_controls.iter().any(|(_, k, _)| k.starts_with("other-tools-")));
+    assert!(!h.state.seen_controls.iter().any(|(_, k, _)| k.starts_with("other-tools-vrc")));
+    assert!(orbiters_ui::widgets::control(&h.ctx, "Choose a file").is_some());
+}
+
+/// Batch 1236: a tool that is only imported has a button while its database is here, none while it is being imported or when nothing of it can be
+/// had; a file is taken only for an account, and not a second one meanwhile.
+#[test]
+fn the_smaller_tools_are_imported_when_asked() {
+    use crate::parts::db_import::{Ask, Card, CardState, FileState, Imported, No, Once, Tool};
+    orbiters_ui::widgets::watch_controls();
+    let button = |h: &Harness, label: &str| orbiters_ui::widgets::control(&h.ctx, label);
+    let mut h = Harness::new();
+    h.size = vec2(1280.0, 3400.0);
+    h.snap.other_tools.rows.clear();
+    h.snap.db_import.once = vec![Once { tool: Tool::Timeline, here: true, imported: Some(Imported { at: 5, visits: 3, ..Imported::default() }), refused: None }];
+    h.snap.launcher.source = orbiters_core::launcher::Source::Nothing;
+    h.open("capture");
+    assert!(h.recorder.db_import.lock().unwrap().is_empty(), "for nobody nothing is looked for");
+    assert!(button(&h, "Import again").is_none(), "nobody's history to put it in");
+    assert!(!button(&h, "Choose a file").expect("the file row").1);
+    h.snap.launcher.source = orbiters_core::launcher::Source::SignedIn { user_id: "usr_me".into(), name: "Me".into() };
+    h.settle_a_little();
+    assert!(button(&h, "Choose a file").unwrap().1);
+    assert_eq!(*h.recorder.db_import.lock().unwrap(), [Ask::Look], "once for each account and visit");
+    let at = button(&h, "Import again").expect("its database is here").0.center();
+    h.press(at);
+    assert_eq!(h.recorder.db_import.lock().unwrap().last(), Some(&Ask::Import(Tool::Timeline)));
+    h.snap.db_import.cards = vec![Card { tool: Tool::Timeline, state: CardState::Importing { done: 1, total: 9 } }];
+    h.snap.db_import.file = Some(FileState::Reading { done: 0, total: 0 });
+    h.settle_a_little();
+    assert!(button(&h, "Import again").is_none() && !button(&h, "Choose a file").unwrap().1);
+    h.snap.db_import.cards.clear();
+    h.snap.db_import.once = vec![Once { tool: Tool::Albums, here: true, imported: None, refused: Some(No::OtherAccount) }];
+    h.settle_a_little();
+    assert!(button(&h, "Import").is_none() && button(&h, "Import again").is_none());
 }

@@ -169,7 +169,7 @@ pub enum Gate {
     AvatarGunChanged,
     /// My devices: this computer can keep its keys safely, and Orbiters offers it to the member (stream F of 2026-11-30).
     Devices,
-    /// VRCX, VRCX-0 or VRCNext (its place in `other_tools::TOOLS`) is on this computer.
+    /// VRCX, VRCX-0, VRCX-0-Nanashi or VRCNext (its place in `other_tools::TOOLS`) is on this computer.
     OtherTool(usize),
     /// A copy of one of their databases was made.
     ToolBackup,
@@ -180,7 +180,7 @@ pub enum Gate {
 pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::MAC_TRACKED_PICTURE { Gate::Around } else { Gate::Headset };
 
 const OTHER_TOOL_ABOUT: &str = mark("From the moment it is on, N4N0 writes what this tool misses while closed into its database.");
-const OTHER_TOOL_WORDS: &str = mark("vrcx vrcnext other tools database sync up to date closed feed history write backup restore");
+const OTHER_TOOL_WORDS: &str = mark("vrcx vrcxf jirai bettervrcx nanashi vrcnext other tools database sync up to date closed feed history write backup restore");
 
 /// What the page knows when it searches: which gates are open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -196,7 +196,7 @@ pub struct Open {
     /// My devices is offered here (this computer and Orbiters).
     pub devices: bool,
     /// The other VRChat tools on this computer, and whether a copy of a database of theirs is here.
-    pub other_tools: [bool; 3],
+    pub other_tools: [bool; 4],
     pub tool_backup: bool,
 }
 
@@ -237,7 +237,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
+    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 }
 
 /// One setting.
@@ -615,8 +615,10 @@ pub static ENTRIES: &[Entry] = &[
     e("storage.db-restore", Capture, mark("Database backup"), mark("Restore a backup"), mark("By hand, with N4N0 closed: copy a backup's files into its history folder."), mark("database restore backup history recover")).controls(&[mark("Open the history folder")]),
     e("storage.tool-vrcx", Capture, other_tools_card::CARD, other_tools_card::NAMES[0], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(0)).controls(&["other-tools-vrcx", mark("Restore")]),
     e("storage.tool-vrcx0", Capture, other_tools_card::CARD, other_tools_card::NAMES[1], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(1)).controls(&["other-tools-vrcx0", mark("Restore")]),
-    e("storage.tool-vrcnext", Capture, other_tools_card::CARD, other_tools_card::NAMES[2], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(2)).controls(&["other-tools-vrcnext", mark("Restore")]),
+    e("storage.tool-nanashi", Capture, other_tools_card::CARD, other_tools_card::NAMES[2], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(2)).controls(&["other-tools-vrcx0nanashi", mark("Restore")]),
+    e("storage.tool-vrcnext", Capture, other_tools_card::CARD, other_tools_card::NAMES[3], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(3)).controls(&["other-tools-vrcnext", mark("Restore")]),
     e("storage.tool-restore", Capture, other_tools_card::CARD, other_tools_card::RESTORE, mark("Puts back a copy of that tool's database: the one from before N4N0 first wrote to it, or the newest."), OTHER_TOOL_WORDS).gate(Gate::ToolBackup).controls(&[mark("Restore")]),
+    e("storage.tool-import", Capture, other_tools_card::CARD, other_tools_card::FROM_FILE, mark("Adds what another VRChat tool recorded to your history, from its database: a backup from a phone, an export, a copy from another computer."), mark("import database file sqlite db vrcm vrcaa vrchatactivitytools vrctimeline timeline vrchat albums photon other tools history backup export")).controls(&[mark("Choose a file")]),
     e("storage.raw-folder", Capture, mark("Storage"), mark("Raw captures folder"), mark("Where Mixer's capture simulator writes."), mark("folder path directory Mixer")).controls(&[mark("Change")]),
     // VRChat & performance.
     e("vrchat.booster", Vrchat, mark("FPS booster"), mark("FPS booster"), mark("Spend what helps your frames. Shows what it really gains."), mark("FPS frame rate lag boost faster")).gate(Gate::SteamVr).controls(&["booster-level", mark("Show me how"), mark("Stay on Picture")]),

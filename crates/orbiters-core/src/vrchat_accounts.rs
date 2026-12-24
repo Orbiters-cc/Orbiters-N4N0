@@ -374,6 +374,41 @@ fn resolve_vrcx0_dir(default_dir: PathBuf) -> PathBuf {
     default_dir
 }
 
+/// The programs that keep VRCX's file, as Windows lists them and as their apps are called on a Mac.
+const OF_VRCX: [&str; 5] = ["VRCX", "VRCXF", "VRCX-Jirai", "BetterVRCX", "VRCX-Pro"]; // i18n: not shown (apps' names)
+
+/// What the program is called that VRCX's file on this computer is of: VRCX or one of its forks, several when several are installed. One file is
+/// one tool here, whichever of them wrote it.
+pub fn vrcx_called() -> String {
+    #[cfg(target_os = "macos")]
+    let names: Vec<String> = {
+        let folders = if crate::paths::others_folders_in_roots().is_some() { Vec::new() } else { vec![Some(PathBuf::from("/Applications")), orbiters_home::home_dir().map(|h| h.join("Applications"))] };
+        let apps = folders.into_iter().flatten().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());
+        apps.filter(|p| p.extension().is_some_and(|e| e == "app")).filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned())).collect()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let names: Vec<String> = crate::tool_origin::installed_programs().into_iter().map(|p| p.name).collect();
+    called_in(&names)
+}
+
+fn called_in(installed: &[String]) -> String {
+    // The name alone, or with its version behind.
+    let is = |name: &str, of: &str| name.get(..of.len()).is_some_and(|n| n.eq_ignore_ascii_case(of)) && matches!(name.as_bytes().get(of.len()), None | Some(b' '));
+    let there: Vec<&str> = OF_VRCX.into_iter().filter(|of| installed.iter().any(|n| is(n.trim(), of))).collect();
+    if there.is_empty() { OF_VRCX[0].into() } else { there.join(" / ") }
+}
+
+#[cfg(test)]
+#[test]
+fn vrcxs_file_is_called_by_the_program_installed() {
+    let of = |names: &[&str]| called_in(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(of(&[]), "VRCX");
+    assert_eq!(of(&["VRCX-0", "VRCX-0-Nanashi 2.1.0", "Steam", "VRCNext"]), "VRCX", "programs with files of their own");
+    assert_eq!(of(&["VRCXF 2026.11.14"]), "VRCXF");
+    assert_eq!(of(&["vrcx-jirai", "Déjà"]), "VRCX-Jirai");
+    assert_eq!(of(&["BetterVRCX", "VRCX"]), "VRCX / BetterVRCX");
+}
+
 /// Discovers installed VRCX variants (`VRCX-0`, `VRCX`, or both) under `roaming`.
 pub fn discover_vrcx_in(roaming: &Path) -> Vec<VrcxInstallation> {
     let mut found = Vec::new();

@@ -90,6 +90,8 @@ pub struct Preview {
     pub bytes: u64,
     /// Meetings its tool wrote without an id, which stay out.
     pub nameless: u64,
+    /// Nothing of it can be imported, and why.
+    pub refused: Option<No>,
 }
 
 /// What an import put in the store: kept in `meta`, said on the card when it is done.
@@ -166,7 +168,12 @@ pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
     let mut p = Preview { bytes: size_with_wal(path), ..Preview::default() };
     let db = if src.import_only() {
         let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let taken = crate::foreign::open(path, account, now, &AtomicBool::new(false), &ph::local_offsets(now)).ok().filter(|t| t.source == src)?;
+        let taken = match crate::foreign::open(path, account, now, &AtomicBool::new(false), &ph::local_offsets(now)) {
+            Ok(taken) if taken.source == src => taken,
+            // It may be read the next time.
+            Err(No::Unreadable | No::Space(_) | No::Stopped) => return None,
+            other => return Some(Preview { refused: Some(other.err().unwrap_or(No::Unknown)), ..p }),
+        };
         p.nameless = taken.nameless;
         ReadOnlyDb::from(taken.db)
     } else {
@@ -226,6 +233,11 @@ pub fn needed(bytes: u64) -> u64 {
 /// What was imported from `src` into this history, if it was.
 pub fn imported(conn: &Connection, src: Source) -> Option<Imported> {
     hs::meta(conn, &format!("imported:{}", src.key())).and_then(|v| serde_json::from_str(&v).ok())
+}
+
+/// The names of the recorders whose bit is set in `others` (`presence_history::Sources`, `social::Read`).
+pub fn names_of(others: u32) -> impl Iterator<Item = &'static str> {
+    Source::ALL.into_iter().filter(move |s| others & 1 << *s as i64 != 0).map(app_name)
 }
 
 /// Whether `src`'s database (now `bytes` large) is to be offered: never imported, or grown a lot since.

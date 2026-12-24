@@ -30,6 +30,13 @@ enum Msg {
 
 /// The thread's ear, while it runs.
 static EAR: Mutex<Option<Sender<Msg>>> = Mutex::new(None);
+/// For the screenshots: as if the thread were there, and nobody listens.
+pub(crate) fn never_looks() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::mem::forget(rx);
+    *EAR.locked() = Some(tx);
+}
+
 /// A pass is under way.
 static BUSY: AtomicBool = AtomicBool::new(false);
 

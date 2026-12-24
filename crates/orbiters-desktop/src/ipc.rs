@@ -1953,6 +1953,10 @@ pub(crate) mod tests {
         s.db_import = crate::parts::db_import::Status {
             looked: true,
             cards: vec![crate::parts::db_import::Card { tool: crate::parts::db_import::Tool::Vrcx, state: crate::parts::db_import::CardState::Importing { done: 1, total: 2 } }],
+            once: vec![crate::parts::db_import::Once { tool: crate::parts::db_import::Tool::Timeline, here: true, imported: Some(Default::default()), refused: Some(crate::parts::db_import::No::NotOne) }],
+            file: Some(crate::parts::db_import::FileState::Failed { why: crate::parts::db_import::Why::Refused(crate::parts::db_import::No::NamesOnly) }),
+            whose: "usr_a".into(),
+            called: "VRCXF".into(),
         };
         s.other_tools = crate::parts::other_tools::Status {
             rows: vec![crate::parts::other_tools::Row { tool: crate::parts::other_tools::Tool::Vrcnext, standing: crate::parts::other_tools::Standing::Open, last: Some((5, 6)), first: Some(7), newest: None, copies: 8, restored: None }],

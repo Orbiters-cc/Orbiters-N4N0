@@ -6,10 +6,9 @@
 
 use super::Cx;
 use crate::controller::vrchat_cache::bytes_said;
-use crate::parts::db_import::{Card, CardState, Tool, Why};
+use crate::parts::db_import::{Card, CardState, Imported, No, Status, Why};
 use crate::presence_heatmap_ui::fmt_date;
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui};
-use orbiters_core::history_import::app_name;
 use orbiters_i18n::{tr, tr_n_grouped};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
@@ -33,19 +32,69 @@ pub fn ensure_looked(ctx: &egui::Context, ctl: &crate::backend::Ctl, account: Op
 /// The cards, one list of rows 8 points apart (`index`: the first one's entrance step). Returns how many were drawn.
 pub fn cards(ui: &mut Ui, cx: &mut Cx, index: usize) -> usize {
     ensure_looked(ui.ctx(), &cx.ctl, crate::controller::social::any_account_of(cx.snap));
-    let shown: Vec<Card> = cx.snap.db_import.cards.clone();
-    for (i, c) in shown.iter().enumerate() {
+    let shown = &cx.snap.db_import;
+    for (i, c) in shown.cards.iter().enumerate() {
         if i > 0 {
             ui.add_space(ROW_GAP - ui.spacing().item_spacing.y);
         }
-        card(ui, cx, index + i, c);
+        card(ui, cx, index + i, shown, c);
     }
-    shown.len()
+    shown.cards.len()
 }
 
 /// "From 3 Mar 2023 to 12 Dec 2026", or nothing when the dates are not known.
 fn span(first: i64, last: i64) -> Option<String> {
     (first > 0 && last >= first).then(|| tr!("from {first} to {last}", first = fmt_date(first), last = fmt_date(last)))
+}
+
+/// What a database held, in words: whose activity and which visits, whichever there are, and from when to when.
+fn held(people: u64, visits: u64, rows: u64, first: i64, last: i64) -> String {
+    let what = tr_n_grouped("{count} friend's activity", "{count} friends' activity", people);
+    let went = tr_n_grouped("{count} visit", "{count} visits", visits);
+    let what = match (people, visits) {
+        (0, 0) => tr_n_grouped("{count} record", "{count} records", rows),
+        (0, _) => went,
+        (_, 0) => what,
+        _ => tr!("{what} and {visits}", what = what, visits = went),
+    };
+    match span(first, last) {
+        Some(span) => tr!("{what}, {span}", what = what, span = span),
+        None => what,
+    }
+}
+
+/// People the tool wrote without an id: how many meetings stayed out.
+pub fn nameless(n: u64) -> Option<String> {
+    (n > 0).then(|| tr_n_grouped("Left out: {count} meeting its tool kept by name only.", "Left out: {count} meetings its tool kept by name only.", n))
+}
+
+pub fn came_in(i: &Imported) -> String {
+    held(i.people, i.visits, i.rows, i.first_at, i.last_at)
+}
+
+/// Why nothing of a file is imported.
+pub fn refusal(no: No) -> String {
+    match no {
+        No::NotOne => tr("Not imported: it is not a database").into(),
+        No::Damaged => tr("Not imported: this database is damaged").into(),
+        No::Unknown => tr("Not imported: N4N0 does not know the tool this database is from").into(),
+        No::NamesOnly => tr("Not imported: its tool keeps names without VRChat's ids, so two people of one name could not be told apart").into(),
+        No::Theirs(of) => tr!("Not imported: {app}'s database is only read where {app} keeps it", app = orbiters_core::history_import::app_name(of)),
+        No::OtherAccount => tr("Not imported: it is another VRChat account's").into(),
+        No::Nothing => tr("Nothing to import: it is empty").into(),
+        No::Space(needed) => tr!("Stopped: it needs {size} free on this drive", size = bytes_said(needed)),
+        No::Unreadable | No::Stopped => tr("Stopped: its database could not be read. Close it, then try again").into(),
+    }
+}
+
+/// Why an import stopped.
+pub fn stopped(why: Why) -> String {
+    match why {
+        Why::NoRoom(needed) => refusal(No::Space(needed)),
+        Why::Unreadable => refusal(No::Unreadable),
+        Why::Store => tr("Stopped: the history could not be written. Try again").into(),
+        Why::Refused(no) => refusal(no),
+    }
 }
 
 /// What the card says under its title.
@@ -55,12 +104,7 @@ pub fn line(state: &CardState) -> String {
             if !room {
                 return tr!("Needs {size} free on this drive", size = bytes_said(*needed));
             }
-            let what = tr_n_grouped("{count} friend's activity", "{count} friends' activity", preview.people);
-            let visits = tr_n_grouped("{count} visit", "{count} visits", preview.visits);
-            match span(preview.first_at, preview.last_at) {
-                Some(span) => tr!("{what} and {visits}, {span}", what = what, visits = visits, span = span),
-                None => tr!("{what} and {visits}", what = what, visits = visits),
-            }
+            held(preview.people, preview.visits, preview.rows, preview.first_at, preview.last_at)
         }
         CardState::Importing { done, total } if *total == 0 || done == total => tr("Waiting for the import before it…").to_string(),
         CardState::Importing { done, total } => tr!(
@@ -69,28 +113,19 @@ pub fn line(state: &CardState) -> String {
             done = orbiters_i18n::grouped(*done),
             total = orbiters_i18n::grouped(*total)
         ),
-        CardState::Done { imported } => {
-            let what = tr_n_grouped("{count} friend's activity", "{count} friends' activity", imported.people);
-            let visits = tr_n_grouped("{count} visit", "{count} visits", imported.visits);
-            match span(imported.first_at, imported.last_at) {
-                Some(span) => tr!("Imported {what} and {visits}, {span}", what = what, visits = visits, span = span),
-                None => tr!("Imported {what} and {visits}", what = what, visits = visits),
-            }
-        }
-        CardState::Failed { why: Why::NoRoom(needed) } => tr!("Stopped: it needs {size} free on this drive", size = bytes_said(*needed)),
-        CardState::Failed { why: Why::Unreadable } => tr("Stopped: its database could not be read. Close it, then try again").to_string(),
-        CardState::Failed { why: Why::Store } => tr("Stopped: the history could not be written. Try again").to_string(),
+        CardState::Done { imported } => tr!("Imported {what}", what = came_in(imported)),
+        CardState::Failed { why } => stopped(*why),
     }
 }
 
-fn title(tool: Tool, state: &CardState) -> String {
+fn title(app: &str, state: &CardState) -> String {
     match state {
-        CardState::Done { .. } => tr!("{app} imported", app = app_name(tool)),
-        _ => tr!("Import from {app}", app = app_name(tool)),
+        CardState::Done { .. } => tr!("{app} imported", app = app),
+        _ => tr!("Import from {app}", app = app),
     }
 }
 
-fn card(ui: &mut Ui, cx: &mut Cx, index: usize, c: &Card) {
+fn card(ui: &mut Ui, cx: &mut Cx, index: usize, status: &Status, c: &Card) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, HEIGHT), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, index, rect);
@@ -124,7 +159,7 @@ fn card(ui: &mut Ui, cx: &mut Cx, index: usize, c: &Card) {
         x -= 12.0;
     }
     let room = x - chip.right() - 12.0;
-    let head = Txt::new(title(c.tool, &c.state), 14.0).weight(weight::SEMIBOLD);
+    let head = Txt::new(title(status.name(c.tool), &c.state), 14.0).weight(weight::SEMIBOLD);
     widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y - 9.0), Align2::LEFT_CENTER, &head, room);
     widgets::text_truncated(&p, pos2(chip.right() + 12.0, rect.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(line(&c.state), 12.0).color(theme::fg_3()), room);
     if let CardState::Importing { done, total } = c.state {

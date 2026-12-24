@@ -1,0 +1,2 @@
+# Batch 1236, more tools like VRCX: the tools that are only imported and "Import from a file" in Settings' card, what an import card says of them
+# (both files belong to other areas: b1235-databases, b1214-db), and their entry in the settings' registry.

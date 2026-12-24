@@ -206,3 +206,7 @@ crates/orbiters-core/src/friend_journal_tests.rs
 crates/orbiters-core/src/other_tools/tests.rs
 # The tiles of VRChat's Quick Menu by name (batch 1235): for the log and the tests, never shown.
 crates/orbiters-desktop/src/overlay/orbit/vr/ghost.rs
+
+# Batch 1236: the smaller VRChat tools' databases, all SQL, and words for the log.
+crates/orbiters-core/src/foreign.rs
+crates/orbiters-core/src/foreign/tests.rs

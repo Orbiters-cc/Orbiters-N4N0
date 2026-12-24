@@ -5,10 +5,11 @@
 //! wait their turn. A stopped import (the app quit) goes on where it was at the next press.
 
 use super::{Controller, Shared};
-use crate::parts::db_import::{Ask, Card, CardState, Status, Tool, Why};
+use crate::parts::db_import::{Ask, Card, CardState, FileState, Imported, Once, Status, Tool, Why};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::history_import as hi;
 use orbiters_core::history_store as hs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -16,26 +17,33 @@ use std::time::{Duration, Instant};
 /// The presses waiting for the importer, and whether it runs.
 static QUEUE: Mutex<Queue> = Mutex::new(Queue { waiting: Vec::new(), busy: false, running: None });
 
-/// The importer's queue: the imports asked (account, tool) in order, whether its thread runs, and the one it imports now.
+/// What an import reads: a tool's database where the tool keeps it, or a file that was picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum What {
+    Tool(Tool),
+    File(PathBuf),
+}
+
+/// The importer's queue: the imports asked (whose, of what) in order, whether its thread runs, and the one it imports now.
 struct Queue {
-    waiting: Vec<(String, Tool)>,
+    waiting: Vec<(String, What)>,
     busy: bool,
-    running: Option<(String, Tool)>,
+    running: Option<(String, What)>,
 }
 
 impl Queue {
-    /// Asks for `account`'s import of `tool`, once: never again while it waits or runs (a second look at Home while a
+    /// Asks for `account`'s import of `what`, once: never again while it waits or runs (a second look at Home while a
     /// stopped import went on imported it twice). True when the thread is to be started.
-    fn ask(&mut self, account: &str, tool: Tool) -> bool {
-        let same = |(a, t): &(String, Tool)| a == account && *t == tool;
+    fn ask(&mut self, account: &str, what: What) -> bool {
+        let same = |(a, w): &(String, What)| a == account && *w == what;
         if !self.waiting.iter().any(same) && !self.running.as_ref().is_some_and(same) {
-            self.waiting.push((account.to_string(), tool));
+            self.waiting.push((account.to_string(), what));
         }
         !std::mem::replace(&mut self.busy, true)
     }
 
     /// The next import, now running (the one before finished); none: the thread ends.
-    fn next(&mut self) -> Option<(String, Tool)> {
+    fn next(&mut self) -> Option<(String, What)> {
         self.running = (!self.waiting.is_empty()).then(|| self.waiting.remove(0));
         self.busy = self.running.is_some();
         self.running.clone()
@@ -45,6 +53,12 @@ impl Queue {
 static LOOKING: AtomicBool = AtomicBool::new(false);
 /// A look asked while one ran: it looks again when done, for the account on show then (Astra #6).
 static LOOK_AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// For the screenshots: as if a look were under way for good.
+pub(crate) fn never_looks() {
+    LOOKING.store(true, Ordering::Release);
+}
+
 /// How often a card's count moves while importing.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
@@ -61,18 +75,33 @@ fn set_card(s: &mut Status, tool: Tool, state: Option<CardState>) {
     }
 }
 
-/// The cards for `account`: a recorder not imported (or grown notably since) is offered with what it holds; one imported
-/// and not closed says what came in. Second: the recorders whose import stopped part way when the app quit.
-fn look(account: &str) -> (Vec<Card>, Vec<Tool>) {
-    let Ok(conn) = hs::open_account(account) else { return (Vec::new(), Vec::new()) };
-    look_in(&conn, account, hs::detected(account))
+/// What a look for the recorders found.
+#[derive(Default)]
+struct Look {
+    /// A recorder not imported (or grown notably since) is offered with what it holds; one imported and not closed says what came in.
+    cards: Vec<Card>,
+    /// The recorders whose import stopped part way when the app quit.
+    resume: Vec<Tool>,
+    /// The smaller tools here, or imported once.
+    once: Vec<Once>,
+}
+
+fn look(account: &str) -> Look {
+    let Ok(conn) = hs::open_account(account) else { return Look::default() };
+    look_in(&conn, account, hi::here(account))
 }
 
 /// [`look`] over the history `conn` with the recorders `found` on this computer.
-fn look_in(conn: &hs::Store, account: &str, found: Vec<(Tool, std::path::PathBuf)>) -> (Vec<Card>, Vec<Tool>) {
+fn look_in(conn: &hs::Store, account: &str, found: Vec<(Tool, PathBuf)>) -> Look {
     let mut resume = Vec::new();
-    let folder = conn.path().map(std::path::PathBuf::from).and_then(|p| p.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
+    let folder = conn.path().map(PathBuf::from).and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let mut cards = Vec::new();
+    let mut once: Vec<Once> = Tool::ALL
+        .into_iter()
+        .filter(|t| t.import_only())
+        .map(|tool| Once { tool, here: found.iter().any(|(t, _)| *t == tool), imported: hi::imported(conn, tool), refused: None })
+        .filter(|o| o.here || o.imported.is_some())
+        .collect();
     for (tool, path) in found {
         let bytes = hi::size_with_wal(&path);
         // An import stopped part way goes on, also one of a recorder already imported once (Astra #6).
@@ -90,11 +119,20 @@ fn look_in(conn: &hs::Store, account: &str, found: Vec<(Tool, std::path::PathBuf
         let cached = hs::meta(conn, &key).and_then(|v| serde_json::from_str::<hi::Preview>(&v).ok()).filter(|p| p.bytes == bytes);
         let Some(preview) = cached.or_else(|| {
             let p = hi::preview(tool, &path, account)?;
+            if p.refused == Some(orbiters_core::foreign::No::Unknown) {
+                // A later N4N0 may know it.
+                return Some(p);
+            }
             hs::set_meta(conn, &key, &serde_json::to_string(&p).unwrap_or_default()).or_log("the import's preview could not be kept");
             Some(p)
         }) else {
             continue;
         };
+        if let Some(no) = preview.refused {
+            // Said in the settings: Home only offers what can be had.
+            once.iter_mut().filter(|o| o.tool == tool).for_each(|o| o.refused = Some(no));
+            continue;
+        }
         if preview.people == 0 && preview.rows == 0 {
             continue;
         }
@@ -102,7 +140,8 @@ fn look_in(conn: &hs::Store, account: &str, found: Vec<(Tool, std::path::PathBuf
         let room = orbiters_core::disk::free_space(&folder).is_none_or(|free| free >= needed);
         cards.push(Card { tool, state: CardState::Offer { preview, room, needed } });
     }
-    (cards, resume)
+    once.sort_by_key(|o| order(o.tool));
+    Look { cards, resume, once }
 }
 
 impl Controller {
@@ -122,21 +161,23 @@ impl Controller {
                     let mut account = account;
                     loop {
                         LOOK_AGAIN.store(false, Ordering::Release);
-                        let (cards, resume) = look(&account);
+                        let Look { cards, resume, once } = look(&account);
+                        let called = orbiters_core::vrchat_accounts::vrcx_called();
                         // Published only for the account still on show; another one is looked at instead.
                         if ctl.account_on_show().as_deref() == Some(account.as_str()) {
                             ctl.update(|s| {
-                                // A card importing or waiting stays as it is.
-                                let busy: Vec<Card> = s.db_import.cards.iter().filter(|c| matches!(c.state, CardState::Importing { .. })).cloned().collect();
+                                // What was said of another account goes. A card importing or waiting stays as it is.
+                                let was = if s.db_import.whose == account { std::mem::take(&mut s.db_import) } else { Status::default() };
+                                let busy: Vec<Card> = was.cards.into_iter().filter(|c| matches!(c.state, CardState::Importing { .. })).collect();
                                 let mut cards: Vec<Card> = cards.into_iter().filter(|c| !busy.iter().any(|b| b.tool == c.tool)).collect();
                                 cards.extend(busy);
                                 cards.sort_by_key(|c| order(c.tool));
-                                s.db_import = Status { looked: true, cards };
+                                s.db_import = Status { looked: true, cards, once, file: was.file, whose: account.clone(), called };
                             });
                         }
                         // A stopped import goes on for the account it was of, never for whoever is on show now.
                         for tool in resume {
-                            ctl.enqueue(&account, tool);
+                            ctl.enqueue(&account, What::Tool(tool));
                         }
                         match ctl.account_on_show() {
                             Some(now) if now != account || LOOK_AGAIN.load(Ordering::Acquire) => account = now,
@@ -150,7 +191,8 @@ impl Controller {
                     spawned.map(drop).or_log("a thread could not be started");
                 }
             }
-            Ask::Import(tool) => self.enqueue(&account, tool),
+            Ask::Import(tool) => self.enqueue(&account, What::Tool(tool)),
+            Ask::File(path) => self.enqueue(&account, What::File(path)),
             Ask::Close(tool) => {
                 if let Ok(conn) = hs::open_account(&account) {
                     hs::set_meta(&conn, &format!("import_closed:{}", tool.key()), "1").or_log("a finished import's card could not be closed");
@@ -172,14 +214,35 @@ impl Controller {
         }
     }
 
-    /// Puts `account`'s import of `tool` in the importer's queue (after those asked before) and starts it if idle.
-    fn enqueue(self: &Shared, account: &str, tool: Tool) {
+    /// How an import stands: on its tool's card, or on the row a file is picked in.
+    fn show(&self, account: &str, what: &What, state: Option<CardState>) {
+        match what {
+            What::Tool(tool) => self.show_card(account, *tool, state),
+            What::File(_) => {
+                let file = match state {
+                    Some(CardState::Importing { done, total }) => Some(FileState::Reading { done, total }),
+                    Some(CardState::Failed { why }) => Some(FileState::Failed { why }),
+                    _ => None,
+                };
+                self.show_file(account, file);
+            }
+        }
+    }
+
+    fn show_file(&self, account: &str, file: Option<FileState>) {
+        if self.account_on_show().as_deref() == Some(account) {
+            self.update(|s| s.db_import.file = file);
+        }
+    }
+
+    /// Puts `account`'s import of `what` in the importer's queue (after those asked before) and starts it if idle.
+    fn enqueue(self: &Shared, account: &str, what: What) {
         let account = account.to_string();
         {
-            self.show_card(&account, tool, Some(CardState::Importing { done: 0, total: 0 }));
+            self.show(&account, &what, Some(CardState::Importing { done: 0, total: 0 }));
             let start = {
                 let Ok(mut q) = QUEUE.lock() else { return };
-                q.ask(&account, tool)
+                q.ask(&account, what.clone())
             };
             if start {
                 let ctl = self.clone();
@@ -190,39 +253,51 @@ impl Controller {
                             let Ok(mut q) = QUEUE.lock() else { return };
                             q.next()
                         };
-                        let Some((account, tool)) = next else { break };
-                        ctl.import_one(&account, tool);
+                        let Some((account, what)) = next else { break };
+                        ctl.import_one(&account, &what);
                     }
                 });
                 if spawned.is_err() {
                     if let Ok(mut q) = QUEUE.lock() {
                         *q = Queue { waiting: Vec::new(), busy: false, running: None };
                     }
-                    self.update(|s| set_card(&mut s.db_import, tool, None));
+                    self.show(&account, &what, None);
                     spawned.map(drop).or_log("a thread could not be started");
                 }
             }
         }
     }
 
-    fn import_one(self: &Shared, account: &str, tool: Tool) {
-        let Some(path) = hs::detected(account).into_iter().find(|(t, _)| *t == tool).map(|(_, p)| p) else {
-            self.show_card(account, tool, None);
+    fn import_one(self: &Shared, account: &str, what: &What) {
+        let path = match what {
+            What::Tool(tool) => hi::here(account).into_iter().find(|(t, _)| t == tool).map(|(_, p)| p),
+            What::File(path) => Some(path.clone()),
+        };
+        let Some(path) = path else {
+            self.show(account, what, None);
             return;
         };
         let Ok(mut conn) = hs::open_account(account) else {
-            self.show_card(account, tool, Some(CardState::Failed { why: Why::Store }));
+            self.show(account, what, Some(CardState::Failed { why: Why::Store }));
             return;
         };
         let mut shown = Instant::now() - PROGRESS_EVERY;
-        let got = hi::import(&mut conn, account, tool, &path, now(), &self.quitting, &mut |done, total| {
+        let mut progress = |done, total| {
             if shown.elapsed() >= PROGRESS_EVERY || done == total {
                 shown = Instant::now();
-                self.show_card(account, tool, Some(CardState::Importing { done, total }));
+                self.show(account, what, Some(CardState::Importing { done, total }));
             }
-        });
-        let state = match got {
-            Ok(imported) => {
+        };
+        let got = match what {
+            What::Tool(tool) => hi::import(&mut conn, account, *tool, &path, now(), &self.quitting, &mut progress).map(|imported| (*tool, imported)),
+            What::File(_) => hi::import_file(&mut conn, account, &path, now(), &self.quitting, &mut progress),
+        };
+        let key = match what {
+            What::Tool(tool) => tool.key(),
+            What::File(_) => "a file", // i18n: not shown (the log)
+        };
+        match got {
+            Ok((tool, imported)) => {
                 orbiters_core::log_info!(
                     "history: {tool} imported: {people} people, {visits} visits, {rows} rows in {ms} ms", // i18n: not shown (the log)
                     tool = tool.key(),
@@ -231,29 +306,64 @@ impl Controller {
                     rows = imported.rows,
                     ms = imported.millis,
                 );
-                hs::set_meta(&conn, &format!("import_closed:{}", tool.key()), "0").or_log("a finished import's card could not be kept");
-                self.history_warm(account);
-                Some(CardState::Done { imported })
+                self.imported(account, &conn, what, tool, imported);
             }
-            Err(hi::Failed::Stopped) => None,
-            Err(hi::Failed::NoRoom(needed)) => Some(CardState::Failed { why: Why::NoRoom(needed) }),
-            Err(hi::Failed::Unreadable(why)) => {
-                orbiters_core::log_warn!("history: {tool} could not be read ({why})", tool = tool.key(), why = why); // i18n: not shown (the log)
-                Some(CardState::Failed { why: Why::Unreadable })
+            Err(hi::Failed::Stopped) => self.show(account, what, None),
+            Err(failed) => {
+                let why = match failed {
+                    hi::Failed::NoRoom(needed) => Why::NoRoom(needed),
+                    hi::Failed::Unreadable(why) => {
+                        orbiters_core::log_warn!("history: {tool} could not be read ({why})", tool = key, why = why); // i18n: not shown (the log)
+                        Why::Unreadable
+                    }
+                    hi::Failed::Refused(no) => {
+                        orbiters_core::log_warn!("history: {tool} was not imported ({why})", tool = key, why = no.word()); // i18n: not shown (the log)
+                        if no == orbiters_core::foreign::No::Unreadable { Why::Unreadable } else { Why::Refused(no) }
+                    }
+                    hi::Failed::Store | hi::Failed::Stopped => Why::Store,
+                };
+                self.show(account, what, Some(CardState::Failed { why }));
             }
-            Err(hi::Failed::Store) => Some(CardState::Failed { why: Why::Store }),
-        };
-        self.show_card(account, tool, state);
+        }
+    }
+
+    /// Says what came in, where it was asked: a tool's card on Home, or the row the file was picked in.
+    fn imported(self: &Shared, account: &str, conn: &hs::Store, what: &What, tool: Tool, imported: Imported) {
+        self.history_warm(account);
+        let closed = matches!(what, What::File(_));
+        hs::set_meta(conn, &format!("import_closed:{}", tool.key()), if closed { "1" } else { "0" }).or_log("a finished import's card could not be kept");
+        if tool.import_only() && self.account_on_show().as_deref() == Some(account) {
+            self.update(|s| {
+                let once = &mut s.db_import.once;
+                match once.iter_mut().find(|o| o.tool == tool) {
+                    Some(o) => o.imported = Some(imported.clone()),
+                    None => once.push(Once { tool, here: false, imported: Some(imported.clone()), refused: None }),
+                }
+                once.sort_by_key(|o| order(o.tool));
+            });
+        }
+        if closed {
+            self.show_file(account, Some(FileState::Done { tool, imported }));
+        } else {
+            self.show_card(account, tool, Some(CardState::Done { imported }));
+        }
     }
 }
 
-/// VRCX-0 first (it continues VRCX's history), then VRCX, then VRCNext.
+/// VRCX-0 first (it continues VRCX's history), then its fork, VRCX and VRCNext, then the tools that are only imported.
 fn order(tool: Tool) -> u8 {
     match tool {
         Tool::Vrcx0 => 0,
-        Tool::Vrcx => 1,
-        Tool::Vrcnext => 2,
-        Tool::N4n0 => 3,
+        Tool::Vrcx0Nanashi => 1,
+        Tool::Vrcx => 2,
+        Tool::Vrcnext => 3,
+        Tool::Vrcm => 4,
+        Tool::Vrcaa => 5,
+        Tool::ActivityTools => 6,
+        Tool::Timeline => 7,
+        Tool::Albums => 8,
+        Tool::PhotoN => 9,
+        Tool::N4n0 => 10,
     }
 }
 
@@ -274,8 +384,53 @@ mod tests {
         let done = hi::Imported { bytes: 4096, ..hi::Imported::default() };
         hs::set_meta(&conn, "imported:vrcx", &serde_json::to_string(&done).unwrap()).unwrap();
         hs::set_meta(&conn, "import_run:vrcx", "abc-10 5000").unwrap();
-        let (_, resume) = look_in(&conn, "usr_00000000-1214-4a00-8000-00000000000f", vec![(Tool::Vrcx, db)]);
+        let Look { resume, .. } = look_in(&conn, "usr_00000000-1214-4a00-8000-00000000000f", vec![(Tool::Vrcx, db)]);
         assert_eq!(resume, vec![Tool::Vrcx]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch 1236: a smaller tool's database here is offered with what it holds; one that cannot be had is not offered on Home and says why in the
+    /// settings, without being read again at every look; one imported from a file is listed though nothing of it is here.
+    #[test]
+    fn the_smaller_tools_are_offered_refused_and_remembered() {
+        let me = "usr_00000000-1214-4a00-8000-00000000000f";
+        let dir = std::env::temp_dir().join(format!("orbiters-db-import-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = hs::open(&dir.join("history.sqlite3")).unwrap();
+        let photon = dir.join("library.db");
+        // VRC PhotoN's own statements.
+        conn.execute_batch(&format!(
+            "ATTACH '{}' AS p;
+             CREATE TABLE p.worlds (id INTEGER PRIMARY KEY AUTOINCREMENT, world_id TEXT NOT NULL UNIQUE, name TEXT, name_source TEXT, alias TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL);
+             CREATE TABLE p.sessions (id INTEGER PRIMARY KEY AUTOINCREMENT, log_file TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, world_id INTEGER NOT NULL REFERENCES worlds(id), instance_id TEXT);
+             CREATE TABLE p.session_players (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, user_id TEXT NOT NULL, display_name TEXT NOT NULL, joined_at INTEGER NOT NULL, left_at INTEGER, UNIQUE(session_id, user_id));
+             INSERT INTO p.worlds VALUES (1, 'wrld_00000000-0000-4000-8000-000000000001', 'One', NULL, NULL, '', '');
+             INSERT INTO p.sessions VALUES (1, 'a', 1790000000, 1790003600, 1, '1');
+             INSERT INTO p.session_players VALUES (1, 1, '{me}', 'Me', 1790000000, 1790003600);
+             DETACH p;",
+            photon.display()
+        ))
+        .unwrap();
+        let bad = dir.join("vrcm.db");
+        std::fs::write(&bad, "not a database at all, only some text that is long enough".repeat(40)).unwrap();
+        let done = hi::Imported { at: 5, ..hi::Imported::default() };
+        hs::set_meta(&conn, "imported:vrcaa", &serde_json::to_string(&done).unwrap()).unwrap();
+        let found = vec![(Tool::PhotoN, photon), (Tool::Vrcm, bad.clone())];
+        let Look { cards, resume, once } = look_in(&conn, me, found.clone());
+        assert!(resume.is_empty());
+        assert_eq!(cards.iter().map(|c| c.tool).collect::<Vec<_>>(), [Tool::PhotoN], "{cards:?}");
+        assert!(matches!(&cards[0].state, CardState::Offer { preview, .. } if preview.visits == 1));
+        assert_eq!(once.iter().map(|o| (o.tool, o.here, o.imported.is_some(), o.refused)).collect::<Vec<_>>(), [
+            (Tool::Vrcm, true, false, Some(orbiters_core::foreign::No::NotOne)),
+            (Tool::Vrcaa, false, true, None),
+            (Tool::PhotoN, true, false, None),
+        ]);
+        // The same size: known from the last look.
+        std::fs::write(&bad, "x".repeat(std::fs::metadata(&bad).unwrap().len() as usize)).unwrap();
+        assert!(hs::meta(&conn, "import_preview3:vrcm").is_some());
+        assert_eq!(look_in(&conn, me, found).once[0].refused, Some(orbiters_core::foreign::No::NotOne));
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -285,15 +440,21 @@ mod tests {
     fn an_import_asked_while_it_runs_or_waits_runs_once() {
         let me = "usr_00000000-1214-4a00-8000-00000000000f";
         let mut q = Queue { waiting: Vec::new(), busy: false, running: None };
-        assert!(q.ask(me, Tool::Vrcnext), "the thread starts");
-        assert!(!q.ask(me, Tool::Vrcx));
-        assert_eq!(q.next(), Some((me.to_string(), Tool::Vrcnext)));
-        assert!(!q.ask(me, Tool::Vrcnext), "running: not again");
-        assert!(!q.ask(me, Tool::Vrcx), "waiting: not twice");
-        assert_eq!(q.next(), Some((me.to_string(), Tool::Vrcx)));
+        assert!(q.ask(me, What::Tool(Tool::Vrcnext)), "the thread starts");
+        assert!(!q.ask(me, What::Tool(Tool::Vrcx)));
+        assert_eq!(q.next(), Some((me.to_string(), What::Tool(Tool::Vrcnext))));
+        assert!(!q.ask(me, What::Tool(Tool::Vrcnext)), "running: not again");
+        assert!(!q.ask(me, What::Tool(Tool::Vrcx)), "waiting: not twice");
+        assert_eq!(q.next(), Some((me.to_string(), What::Tool(Tool::Vrcx))));
+        // A file is asked for as the tools are, and each file of its own.
+        assert!(!q.ask(me, What::File("one.db".into())));
+        q.ask(me, What::File("one.db".into()));
+        q.ask(me, What::File("two.db".into()));
+        assert_eq!(q.next(), Some((me.to_string(), What::File("one.db".into()))));
+        assert_eq!(q.next(), Some((me.to_string(), What::File("two.db".into()))));
         assert_eq!(q.next(), None);
         assert!(!q.busy);
-        assert!(q.ask(me, Tool::Vrcnext), "asked again after it ran: it runs again");
+        assert!(q.ask(me, What::Tool(Tool::Vrcnext)), "asked again after it ran: it runs again");
     }
 
     #[test]

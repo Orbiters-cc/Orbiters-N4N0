@@ -24,6 +24,8 @@ pub mod net;
 #[cfg(feature = "payload")]
 pub mod payload;
 #[cfg(windows)]
+#[cfg(windows)]
+pub mod at_quit;
 pub mod windows_start;
 
 /// What a release and an install record are of.

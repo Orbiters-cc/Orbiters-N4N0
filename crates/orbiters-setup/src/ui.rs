@@ -1658,7 +1658,7 @@ pub fn screenshots(dir: &std::path::Path, payload: Option<&'static [u8]>) -> any
             s.leftovers_only = true;
         })),
     ];
-    let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, channel: None };
+    let args = Args { mode: Mode::Install, silent: false, dir: Some(orbiters_update::default_install_dir()), relaunch: true, hidden: false, relocated: false, retry: false, recover: false, from_app: false, at_quit: false, channel: None };
     own_look::take();
     for (name, prepare) in shots {
         let ctx = egui::Context::default();

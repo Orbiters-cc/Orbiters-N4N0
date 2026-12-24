@@ -112,11 +112,20 @@ fn after_look(room: &Room, start: Pose) -> Seen {
     seen
 }
 
-/// [`draw_frame`] in a recorded place: a ray that meets nothing went where no depth frame looked, so it is not known, and never sky (an
-/// end wall nobody recorded would be the way out into nothing).
+/// [`draw_frame`] in a recorded place: a ray that meets nothing went where no depth frame looked, so it is not known, and not sky (an end
+/// wall nobody recorded would be the way out into nothing). Only one that rises 10° or more stays sky: with none at all, a flight that looks
+/// for what is unseen looked up for most of the picture, for an answer that VRChat's depth gives at once.
 fn draw_recorded(voxels: &HashSet<(i16, i16, i16)>, p: &Pose) -> SeenFrame {
     let mut frame = draw_frame(voxels, p);
-    frame.bins.iter_mut().filter(|z| z.is_infinite()).for_each(|z| *z = f32::NAN);
+    let [r, u, f] = axes(p);
+    for (i, z) in frame.bins.iter_mut().enumerate().filter(|(_, z)| z.is_infinite()) {
+        let (bx, by) = (i % BINS_X, i / BINS_X);
+        let (x, y) = ((((bx as f32 + 0.5) / BINS_X as f32) * 2.0 - 1.0) / P00, (1.0 - ((by as f32 + 0.5) / BINS_Y as f32) * 2.0) / P11);
+        let d: V = std::array::from_fn(|k| f[k] + r[k] * x + u[k] * y);
+        if d[1] < 0.17 * length(d) {
+            *z = f32::NAN;
+        }
+    }
     frame
 }
 

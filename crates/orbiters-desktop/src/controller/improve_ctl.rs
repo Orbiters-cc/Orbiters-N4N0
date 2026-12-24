@@ -50,7 +50,7 @@ impl Away {
         let look = if ctl.computer_wanted() { None } else { self.watch.look(&ours) };
         let free = look.is_some_and(|l| l.free());
         if let Some(l) = look.filter(|l| !l.free() && !self.said) {
-            log_info!("nobody here for {:?}, but no more training of 3D captures now: on mains {}, full screen {}, graphics card {} % busy", l.since_input, l.mains, l.full_screen, l.gpu.unwrap_or(-1.0)); // i18n: not shown (a log's line)
+            log_info!("nobody here for {:?}, but no more training of 3D captures now: on mains {}, full screen {}, screen kept on {}, graphics card {} % busy", l.since_input, l.mains, l.full_screen, l.screen_kept, l.gpu.unwrap_or(-1.0)); // i18n: not shown (a log's line)
             self.said = true;
         }
         self.said &= look.is_some() && !free;

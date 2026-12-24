@@ -4940,7 +4940,7 @@ fn a_3d_picture_with_nothing_in_it_is_not_said_to_be_saved() {
         person.turns(2);
         let (title, line) = person.panels.facts.note.clone().expect("the end of a flight is said");
         assert_eq!(title, if saved { "3D picture saved" } else { "The 3D picture stopped" });
-        assert_eq!(line == NoStrip::MaskOff.message(), !saved, "{line}");
+        assert_eq!(line == NoStrip::MaskOff.note(), !saved, "{line}");
     }
 }
 

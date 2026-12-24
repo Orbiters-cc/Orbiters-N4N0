@@ -2608,8 +2608,11 @@ impl OrbitVr {
             Some((panel.zone, wanted))
         });
         let parts: Vec<_> = parts.collect();
-        let showing: Vec<Zone> = parts.iter().filter(|(_, w)| matches!(w, Wanted::Shown { .. })).map(|(z, _)| *z).collect();
-        self.leave_with_effect(cx, &showing);
+        // "None" asks for none of it.
+        if self.closing.playing() || crate::overlay::closing::Look::of(&cx.snap.settings).is_some() {
+            let showing: Vec<Zone> = parts.iter().filter(|(_, w)| matches!(w, Wanted::Shown { .. })).map(|(z, _)| *z).collect();
+            self.leave_with_effect(cx, &showing);
+        }
         let going = self.leaving_as_they_are();
         let parts = parts.into_iter().filter(|(z, _)| !going.iter().any(|(g, _)| g == z)).chain(going.iter().copied());
         for zone in tell_parts(cx.overlay, &mut self.sent, &self.handles, parts) {
@@ -2636,8 +2639,9 @@ impl OrbitVr {
     /// The menu's parts that show and are not `up` any more go with the effect chosen, if one is and they are a menu closed. Also gets ready
     /// for that while a menu is up, and lets the effect go where its menu is back.
     fn leave_with_effect(&mut self, cx: &mut Cx<'_, '_>, up: &[Zone]) {
-        if self.left.iter().any(|z| up.contains(z)) {
+        if self.closing.playing() && (self.left.iter().any(|z| up.contains(z)) || a_menu_comes(&self.sent, up)) {
             self.closing.end(cx.overlay, cx.presenter);
+            // Those not up again are hidden with the rest of this turn.
             self.leaving.clear();
             self.left.clear();
         }

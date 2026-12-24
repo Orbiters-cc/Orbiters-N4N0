@@ -557,12 +557,17 @@ pub(super) fn count_handed(handed: &mut HashMap<Zone, u32>, zone: Zone, shown: b
 /// What stands for a whole menu: a page, the tiles around the Quick Menu (their All tools, or their strip), the ring around the wheel.
 const WHOLE: [Zone; 4] = [Zone::SheetBack, Zone::WingAll, Zone::QmStrip, Zone::WheelAll];
 
+/// Another whole menu shows from now on, with `up` the parts that do: nothing of one that closed plays over it.
+pub(super) fn a_menu_comes(sent: &Sent, up: &[Zone]) -> bool {
+    WHOLE.iter().any(|z| up.contains(z) && !sent.0.get(z).is_some_and(|t| t.handle != 0 && t.shown.0 == Some(true)))
+}
+
 /// The parts that go now with the closing effect (`overlay::closing`), of those SteamVR shows, with `up` those that show from now on: a page
 /// closed, the menu closed or hidden. None where another menu takes its place, for a part that comes and goes alone (a bloom, a caption), nor
 /// for the camera's tools.
 pub(super) fn leaving(sent: &Sent, up: &[Zone]) -> Vec<Zone> {
     let shown = |z: Zone| sent.0.get(&z).is_some_and(|t| t.handle != 0 && t.shown.0 == Some(true));
-    if WHOLE.iter().any(|z| up.contains(z) && !shown(*z)) || !WHOLE.iter().any(|z| shown(*z) && !up.contains(z)) {
+    if a_menu_comes(sent, up) || !WHOLE.iter().any(|z| shown(*z) && !up.contains(z)) {
         return Vec::new();
     }
     let mut gone: Vec<Zone> = sent.0.keys().copied().filter(|z| shown(*z) && !up.contains(z) && !Zone::CAMERA.contains(z)).collect();
@@ -957,6 +962,9 @@ mod leaving_tests {
         let mut hidden = up(&around);
         hidden.0.values_mut().for_each(|told| told.shown.0 = Some(false));
         assert_eq!(leaving(&hidden, &[]), []);
+        // Opened while what closed still plays: any whole menu ends it, a part of its own or the camera's tools do not.
+        assert!(a_menu_comes(&up(&[]), &[Zone::WheelAll]) && a_menu_comes(&hidden, &[Zone::SheetBack]));
+        assert!(!a_menu_comes(&up(&around), &around) && !a_menu_comes(&up(&[]), &[Zone::QmQuit, Zone::CAMERA[0]]));
         let camera = Zone::CAMERA[0];
         assert!(!leaving(&up(&[Zone::WingAll, camera]), &[]).contains(&camera));
         assert_eq!(leaving(&up(&[camera]), &[]), []);

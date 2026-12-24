@@ -292,7 +292,7 @@ Grain vs_grain(uint v : SV_VertexID, uint n : SV_InstanceID) {
         g.off = corner;
         g.from_ = middle + corner * size * P_place.z;
         g.look = float2(smoothstep(0.03, 0.25, k), left);
-        g.color = float4(lerp(color.rgb, min(ash, color.a), 0.80 * smoothstep(0.0, 0.5, k)), color.a);
+        g.color = float4(lerp(color.rgb, min(ash, color.a), 0.80 * smoothstep(0.3, 0.9, k)), color.a);
         return g;
     }
     // An ember: it comes off where the fire passes, rises, sways and dies.

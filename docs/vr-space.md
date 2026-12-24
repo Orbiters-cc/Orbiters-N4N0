@@ -27,7 +27,9 @@ tell. A line-up that is there already is replaced only by one that fits the new 
 
 Watched for only with two tracking systems, with *Correct sudden jumps* on, with no other calibrator, and with nothing being
 measured. A jump is every device of one system going by the same rigid motion between two readings, faster than people move,
-while the other system's do not. A recentre that SteamVR itself takes into its play space is what the person asked for: the
+while the other system's do not. A streamed headset's hands may be told of it up to 0.2 s after the headset or before it, so its leap
+is kept that long for theirs; what fast motion may explain, a moment without readings included, does not count, and one that goes
+back is none. A recentre that SteamVR itself takes into its play space is what the person asked for: the
 trackers are carried along with it, the play space is left where SteamVR put it. What happens while the headset is off cannot be measured: it is said,
 and quick calibration is offered.
 

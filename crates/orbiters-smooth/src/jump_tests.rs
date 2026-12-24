@@ -196,3 +196,149 @@ fn moved_while_the_headset_was_off_is_said_without_a_guess() {
     let said = play(&Night { seen: off, ..Default::default() });
     assert!(said.is_empty(), "put on again where it was: {said:?}");
 }
+
+/// How a streamed headset's poses arrive: read 72 times a second, each device on its way for its own time and some more or less,
+/// now and then nothing at all for a moment.
+#[derive(Clone, Copy, Debug)]
+struct Stream {
+    /// The headset's, the left hand's and the right hand's time on the way, in seconds.
+    late: [f64; 3],
+    jitter: f64,
+    /// Moments without a packet, a second.
+    lost: f64,
+}
+
+/// `body` through `stream`, looked at fifty times a second.
+fn streamed(n: &Night, stream: Stream) -> Vec<(f64, Noticed)> {
+    let mut dice = Dice(n.seed * 7919);
+    (0..40).for_each(|_| _ = dice.next());
+    let body = Body::new(n.lively, &mut dice);
+    let (space, _) = truth();
+    let (devices, mut watch, mut out) = (room(), Watch::default(), Vec::new());
+    // Each device's readings by when they come.
+    let mut ways: HashMap<u32, Vec<Seen>> = HashMap::new();
+    let mut nothing_until = 0.0;
+    for k in 0..(n.seconds * 72.0) as u64 {
+        let read = k as f64 / 72.0;
+        if dice.next() < stream.lost / 72.0 {
+            nothing_until = read + 0.04 + 0.12 * dice.next();
+        }
+        for i in 0..3u32 {
+            let way = ways.entry(i).or_default();
+            let due = (read + stream.late[i as usize] + stream.jitter * dice.bell().abs()).max(way.last().map_or(0.0, |s| s.at + 0.0003));
+            let pose = (n.home)(read).then(&body.at(i, read));
+            let mut rough = |x: f64| x + dice.bell() * 0.002;
+            if read >= nothing_until {
+                way.push(Seen { at: due, pose: Rigid { t: pose.t.map(&mut rough), ..pose } });
+            }
+        }
+    }
+    for step in 0..(n.seconds / n.every) as u64 {
+        let now = step as f64 * n.every;
+        let seen = |i: u32| match ways.get(&i) {
+            Some(way) => way.partition_point(|s| s.at <= now).checked_sub(1).map(|k| way[k]),
+            None => {
+                let at = (now * 120.0).floor() / 120.0;
+                (n.seen)(i, at).then(|| Seen { at, pose: (n.far)(at).then(&space.inverse().then(&body.at(i, at))) })
+            }
+        };
+        if let Some(noticed) = watch.turn(now, &devices, seen, Some(&space)) {
+            out.push((now, noticed));
+        }
+    }
+    out
+}
+
+const STREAMS: [(&str, Stream); 9] = [
+    ("no delay", Stream { late: [0.0; 3], jitter: 0.0, lost: 0.0 }),
+    ("all alike, 40 ms", Stream { late: [0.04; 3], jitter: 0.0, lost: 0.0 }),
+    ("all alike, jitter and losses", Stream { late: [0.04; 3], jitter: 0.008, lost: 0.2 }),
+    ("hands 20 ms after", Stream { late: [0.0, 0.02, 0.02], jitter: 0.004, lost: 0.0 }),
+    ("hands 45 ms after", Stream { late: [0.0, 0.045, 0.045], jitter: 0.004, lost: 0.0 }),
+    ("hands 90 ms after, losses", Stream { late: [0.02, 0.11, 0.11], jitter: 0.008, lost: 0.2 }),
+    ("hands 150 ms after", Stream { late: [0.0, 0.15, 0.15], jitter: 0.008, lost: 0.0 }),
+    ("each hand its own, 15 and 80 ms", Stream { late: [0.0, 0.015, 0.08], jitter: 0.008, lost: 0.2 }),
+    ("hands 40 ms before", Stream { late: [0.06, 0.02, 0.02], jitter: 0.008, lost: 0.0 }),
+];
+
+fn stepped(at: f64) -> Rigid {
+    if at > 8.0 { Rigid { q: exp([0.0, 0.1, 0.0]), t: [0.2, 0.0, 0.12] } } else { Rigid::IDENTITY }
+}
+
+/// A headset recentred is noticed once and measured, whichever of its devices is told of it first.
+#[test]
+fn hands_told_later_than_the_headset_jump_with_it() {
+    let mut bad = String::new();
+    for (name, stream) in STREAMS {
+        for (what, home) in [("recentred", recentred as fn(f64) -> Rigid), ("stepped 23 cm", stepped)] {
+            for lively in [1.0, 2.5] {
+                let (mut once, mut worst, mut last) = (0, 0.0f64, 0.0f64);
+                for seed in 1..=24 {
+                    let said = streamed(&Night { seed, lively, home, seconds: 14.0, ..Default::default() }, stream);
+                    if let [(at, Noticed::Jump(jump))] = said[..] {
+                        if jump.home && at > 8.0 {
+                            once += 1;
+                            worst = worst.max(left(&jump, &home(9.0)));
+                            last = last.max(at - 8.0);
+                        }
+                    }
+                }
+                println!("LATE {name:<32} {what:<14} lively {lively}: once {once:>2} of 24, worst {:>3.0} mm, after {last:.2} s", worst * 1e3);
+                if once < 21 || worst > 0.12 || last > 0.7 {
+                    bad += &format!("{name}, {what}, {lively}: {once}, {worst:.3}, {last:.2}\n");
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "\n{bad}");
+}
+
+/// The same people, two minutes each, and nothing jumps.
+#[test]
+fn a_stream_that_comes_and_goes_is_no_jump() {
+    let mut all = 0;
+    for (name, stream) in STREAMS {
+        for lost in [0.0, 0.5] {
+            let said: Vec<usize> = [1.0, 3.0, 5.0].into_iter().map(|lively| (1..=6).map(|seed| streamed(&Night { seconds: 120.0, seed, lively, ..Default::default() }, Stream { lost: stream.lost + lost, ..stream }).len()).sum()).collect();
+            println!("FALSE {name:<32} lost {:.1} a second: {said:?} in 12 min each", stream.lost + lost);
+            all += said.iter().sum::<usize>();
+        }
+    }
+    assert_eq!(all, 0);
+}
+
+/// Everybody turns on the spot as quickly as a dancer, through a stream that is gone for moments.
+#[test]
+fn someone_who_spins_through_a_bad_stream_does_not_jump() {
+    let mut all = 0;
+    for (name, stream) in STREAMS {
+        let said: Vec<usize> = [0.3, 1.0]
+            .into_iter()
+            .map(|lost| {
+                (1..=12)
+                    .map(|seed| streamed(&Night { seconds: 60.0, seed, lively: 2.5, home: |t| Rigid { q: exp([0.0, 1.8 * (3.0 * t).sin(), 0.0]), t: [0.0; 3] }, ..Default::default() }, Stream { lost, ..stream }).len())
+                    .sum()
+            })
+            .collect();
+        println!("SPIN {name:<32} {said:?} in 12 min each");
+        all += said.iter().sum::<usize>();
+    }
+    assert_eq!(all, 0);
+}
+
+/// The headset's space goes somewhere else and comes back, its hands told of both later: nothing is to be put right.
+#[test]
+fn a_space_that_comes_back_is_no_jump() {
+    let mut all = 0;
+    for (name, stream) in STREAMS {
+        let gone: [fn(f64) -> Rigid; 3] = [
+            |t| recentred(if (8.0..8.05).contains(&t) { 9.0 } else { 0.0 }),
+            |t| recentred(if (8.0..8.1).contains(&t) { 9.0 } else { 0.0 }),
+            |t| recentred(if (8.0..8.17).contains(&t) { 9.0 } else { 0.0 }),
+        ];
+        let said: Vec<usize> = gone.into_iter().map(|home| (1..=24).map(|seed| streamed(&Night { seed, home, seconds: 12.0, ..Default::default() }, stream).len()).sum()).collect();
+        println!("BACK {name:<32} {said:?} of 24 each");
+        all += said.iter().sum::<usize>();
+    }
+    assert_eq!(all, 0);
+}

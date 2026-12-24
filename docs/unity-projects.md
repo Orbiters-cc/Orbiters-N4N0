@@ -111,7 +111,18 @@ credentials; local paths none).
 While the selected project does not have `orbiters.mixer`, its panel has a Mixer card between Avatars and Packages:
 Add Mixer installs it from the Orbiters repository (added or turned back on first, as for My Avatar), and its info
 button opens what Mixer adds in place, with the link to https://orbiters.cc/mixer. The card grows in once the
-project's packages are known and folds away once Mixer is in.
+project's packages are known and folds away once Mixer is in. When the installed tools take only the Toolkit they came
+with, Mixer (which needs a newer one) conflicts: the conflict dialog shows the plan with all of them, or, when an Update
+all of that project waits, it runs first and Mixer goes in after it, once.
+
+## One change at a time, and what waits
+
+Package work goes one at a time (`pages/projects/waiting.rs`). **Add Mixer** and **Update all** (the panel's, the
+gallery's, a card's Update) pressed while something else runs wait their turn: the button says so, a line says what it
+waits for, and a second press takes it back. What waits starts when the page's work ended and no conflict dialog asks
+something. Its plan is made then, never from what the page showed at the press; the updates shown are dropped as soon as a
+package change ended, until they are checked again. What could not be done stays in a card (which package, why) with one
+press to go on, through later work, until it is done or closed.
 
 ## Discovery
 
@@ -273,14 +284,26 @@ N4N0" control (the panel's buttons, Capture's N4N0 card, the avatar picker and i
 (`icons::N4N0_MARK`), not N4N0's face. Add N4N0 also
 writes the schema-1 request specified in `contracts/Docs/project-setup.md`, through `<uuid>.json.tmp` and rename.
 Toolkit owns confirmation, gallery installation, scene saving and the SDK panel. The desktop checks UnityLockfile,
-offers Open project, polls the result while the setup dialog is open, displays it and then consumes the result.
+opens the project (or brings its Unity to the front, once), follows the request whether the setup dialog is open or not,
+displays the result and then consumes it. An unanswered question is waited for with no end: after two minutes the dialog
+also offers **Ask again**. Pressed again, earlier unanswered requests for the same item and avatar are taken back first.
+While N4N0 is begun and not on the avatar, its row says so with **Continue**. A stop before Unity was asked says why, with
+Try again; packages that have to change with My Avatar show the conflict dialog, and N4N0 goes on once they did.
 After success it tells the person to upload from the SDK and return. Capture's ready message uses the worn avatar's
 existing manifest and N4N0 `prop_sync` status.
 
-Development's N4N0 gallery ID is 30. Production is deliberately unset in
-`orbiters_core::account::N4N0_PRODUCTION_GALLERY_ASSET_ID`; fill it after publication. Production refuses N4N0 setup
-until then, while Add My Avatar remains available. The request contract has no server/environment field despite
-server-scoped gallery IDs; the desktop and My Avatar must use the same environment.
+N4N0's gallery ID is 30 on Development and 29 on Production
+(`orbiters_core::account::N4N0_PRODUCTION_GALLERY_ASSET_ID`).
+
+Gallery IDs belong to a server, and the request names its own. Unity's Orbiters tools have their own Production /
+Development switch (`MCB_DevEnvironment` in Unity's EditorPrefs, one for all the person's projects), and Toolkit 0.5
+compares the two only after the person accepted, then refuses. `orbiters_projects::unity_server` reads the switch before
+anything is asked (the registry on Windows, `com.unity3d.UnityEditor5.x` on a Mac; elsewhere it is not known and nothing is
+said) and recognises Toolkit's refusal. The dialog then says which server Unity is on, and **Connect Unity and continue**
+writes the switch, reads it back and sends the request. On a Mac a Unity that is open neither sees the change nor keeps it
+(it writes its settings over the file when it closes; tried on 2022.3.22f1), so there every Unity is closed first: this
+project's by Save & Exit, with its own save question, the other projects' by the person, and it goes on by itself. On
+Windows the switch is written while Unity runs; a Unity that refuses again is opened again. In tests, harnesses and sandboxes the switch is a file of the run's own folders.
 
 ## Package updates
 
@@ -309,8 +332,12 @@ would also move a VRChat SDK package (`com.vrchat.*`) is not offered for another
 theirs. The row's second line then says **Update to x.y.z** (its hover names what else it changes) or, for a newer
 version needing other changes, **Update to x.y.z…** in amber, which opens the conflict dialog below. **Update all · n**
 in the card's heading opens the plan above the rows (every package from → to, what is left out and why: the SDK,
-updates that do not go together) and applies it at once. Updates go through `panel::package_action`, the version
-lists' path. A manifest still holding the old "3.2-3.8" range spelling (which `UnityProject::load` rewrites) is not
+updates that do not go together) and applies it at once. One row's update goes through `panel::package_action`, the version
+lists' path. Update all goes through `updates::update_all`: the plan made again on the packages as they are, applied, and
+looked at again until nothing is left, since an update may free another; a plan another change overtook is made again.
+Packages that only go in together (tools that each take only the Toolkit they came with, so that none has an update alone)
+are found with `coherent::solve_with` and join the plan, unless something would move back, be removed, or move the VRChat
+SDK. "Kept up to date" does not do this: it stays within what each package takes by itself. A manifest still holding the old "3.2-3.8" range spelling (which `UnityProject::load` rewrites) is not
 checked automatically.
 
 ### Kept up to date by themselves

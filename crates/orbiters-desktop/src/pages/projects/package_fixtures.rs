@@ -20,7 +20,101 @@ fn step(n: &str, d: &str, from: Option<&str>, to: Option<&str>, why: Option<&str
 }
 
 impl State {
+    /// Batch 1236: what waits for what, what was not done, and N4N0's way through Unity.
+    fn stage_waiting(&mut self, name: &str) {
+        use super::dialogs::LOST_AFTER;
+        use super::state::{Flow, MIXER};
+        use super::waiting::{Undone, Work};
+        use orbiters_core::account::Server;
+        use std::time::Instant;
+        let Some(first) = self.scan.projects.first().cloned() else { return };
+        let this = vec![(first.path.clone(), first.name.clone())];
+        match name {
+            "projects-mixer-waits" => {
+                self.selected = Some(first.path.clone());
+                self.scroll_to_mixer = true;
+                self.fixture_action = Some(orbiters_i18n::tr!("Updating {n} packages…", n = 3));
+                self.line.wait_for_screenshots(Work::Mixer(first));
+            }
+            "projects-updates-wait" | "projects-update-all-waits" => {
+                if name == "projects-updates-wait" {
+                    self.busy_package = Some(MIXER.into());
+                } else {
+                    self.selected = None;
+                    self.scroll_to_packages = false;
+                }
+                self.fixture_action = Some(tr("Adding Mixer…").into());
+                self.line.wait_for_screenshots(Work::Updates(this));
+            }
+            "projects-updates-undone" => {
+                self.scroll_to_packages = false;
+                let other = "Av3Manager";
+                self.say_undone(Undone {
+                    path: first.path.clone(),
+                    title: tr("Mixer was not added").into(),
+                    why: tr("Nothing was changed: the project's packages are as they were").into(),
+                    act: tr("Try again").into(),
+                    work: Work::Mixer(first.clone()),
+                    held: false,
+                });
+                self.updates_ended(&orbiters_projects::updates::BatchSummary {
+                    updated: 1,
+                    left: vec![orbiters_projects::updates::Left {
+                        path: first.path.clone(),
+                        held: vec![Held { name: "test.tool".into(), display_name: "Gesture Manager".into(), version: "3.9.4".into(), why: orbiters_i18n::tr!("conflicts with {packages}", packages = other) }], // i18n: not shown (sample package names)
+                    }],
+                    ..Default::default()
+                });
+            }
+            "projects-n4n0-continue" | "projects-setup-other-server" | "projects-setup-other-server-again" | "projects-setup-other-server-open" | "projects-setup-other-project" | "projects-setup-long-wait" | "projects-setup-stopped" => {
+                let why = tr("Nothing was changed: the project's packages are as they were").to_string();
+                let mut flow = Flow::stopped(first.clone(), first.avatars[0].clone(), None, why);
+                flow.acknowledged = true;
+                if name != "projects-setup-stopped" {
+                    flow.result = None;
+                    flow.unity_open = true;
+                }
+                match name {
+                    "projects-setup-other-server" => flow.unity.other = Some(Server::Development),
+                    "projects-setup-other-server-again" => {
+                        flow.unity.other = Some(Server::Development);
+                        flow.unity.switched = true;
+                    }
+                    // (Said so on a Mac only: elsewhere the server changes with Unity open.)
+                    "projects-setup-other-server-open" => {
+                        flow.unity.other = Some(Server::Development);
+                        self.sessions.insert(first.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
+                    }
+                    "projects-setup-other-project" => {
+                        flow.unity.other = Some(Server::Development);
+                        flow.unity.reopening = true;
+                        if let Some(p) = self.scan.projects.get(1) {
+                            self.sessions.insert(p.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
+                        }
+                    }
+                    "projects-setup-long-wait" | "projects-n4n0-continue" => {
+                        flow.request = Some("00000000-0000-4000-8000-000000000001".into());
+                        flow.since = Instant::now().checked_sub(LOST_AFTER * 5).unwrap_or_else(Instant::now);
+                    }
+                    _ => {}
+                }
+                self.flow = Some(flow);
+                if name == "projects-n4n0-continue" {
+                    self.selected = Some(first.path.clone());
+                } else {
+                    self.modal = Some(Modal::Setup);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn stage_packages(&mut self, name: &str) {
+        self.stage_package_sets(name);
+        self.stage_waiting(name);
+    }
+
+    fn stage_package_sets(&mut self, name: &str) {
         let Some(first) = self.scan.projects.first().map(|p| p.path.clone()) else { return };
         if name == "projects-update-all" || name == "projects-updating-all" || name == "projects-card-updating-one" {
             let paths: Vec<std::path::PathBuf> = self.scan.projects.iter().filter(|p| p.registered).map(|p| p.path.clone()).collect();
@@ -209,7 +303,7 @@ impl State {
                 ];
                 plan.install = plan.steps.iter().filter(|s| s.name != "com.vrchat.base").map(|s| (s.name.clone(), s.to.clone().unwrap_or_default())).collect();
             }
-            self.conflict = Some(super::conflict::View { path: first.clone(), plan, solving: Default::default() });
+            self.conflict = Some(super::conflict::View { path: first.clone(), plan, solving: Default::default(), then: None });
             self.modal = Some(Modal::Conflict);
         }
         if name.starts_with("projects-unity") {

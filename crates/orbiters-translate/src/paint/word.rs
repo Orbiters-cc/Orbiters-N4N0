@@ -22,9 +22,6 @@ pub(crate) struct WordLayout {
 }
 
 impl WordLayout {
-    /// The size it is written at: the font's em, metres.
-    pub fn em(&self) -> f32 { self.size / self.px_per_m }
-
     pub fn signature(&self) -> [f32; 5] {
         [self.size, self.origin_y, self.width as f32, self.height as f32, self.top_extra as f32]
     }

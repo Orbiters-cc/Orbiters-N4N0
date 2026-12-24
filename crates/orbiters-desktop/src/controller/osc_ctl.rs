@@ -314,6 +314,7 @@ impl Controller {
 /// whenever they part (`camera_reckon::Resync`, batch 1201 G).
 pub(super) fn camera_pose_said(s: &mut Snapshot, pose: [f32; 6], smooth: Option<bool>, level: Option<bool>, now: u64) -> bool {
     s.vrchat_camera_pose = Some(pose);
+    s.camera_place_unknown = false;
     s.vrchat_camera_pose_ns = now;
     s.vrchat_camera_smooth = smooth;
     s.vrchat_camera_level = level;

@@ -1065,6 +1065,9 @@ pub struct Snapshot {
     /// Whether VRChat's camera is open, as VRChat last said: `None` when it has not said.
     #[serde(default)]
     pub camera_open_said: Option<bool>,
+    /// VRChat's camera is open, and neither VRChat nor a capture kit tells where it is: a 3D picture first needs it moved a little.
+    #[serde(default)]
+    pub camera_place_unknown: bool,
     /// VRChat's own wrists (left, right) as its OSC last said them (`/tracking/vrsystem/*wrist/pose`: x, y, z, Euler x, y, z in Unity's axes),
     /// and when (`clock::now_ns`): VRChat's camera panel opens by its avatar's left hand and is grabbed from either (overlay `camera_reckon`).
     #[serde(default)]
@@ -1387,7 +1390,7 @@ pub struct WindowRest {
 }
 
 orbiters_core::parts!(Snapshot {
-    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
+    plain: [smoothing_revision, version, reconstruction, vrchat_login, cleanup, bridge, addon_consent, worn_kit, worn_marks, camera_local_user, camera_open_said, camera_place_unknown, vrchat_wrists, vrchat_wrists_ns, vrchat_camera_pose, vrchat_camera_pose_ns, vrchat_camera_flying, vrchat_camera_smooth, vrchat_camera_level, vrchat_world_moved_ns, vrchat_eye_height, camera_tools, explorer, shared_inbox, projects_changed, listings_changed, window_rest, avatar_gun, public_avatars, world_favorites, friend_watch, automations, social_notice, devices, vrchat_service, vrchat_cache, virtual_desktop_active, video_cacher, quit_all, quick_clean, db_import, other_tools, vrchat_link, picture_move, footprint, video_rec, video_refused, launcher_looked],
     slices: [sources, mics, osc, lan, capture, settings, storage, worker, steamvr, reconstruct_queue, reconstruct_when, account, uploads, update, vr_audio, orbit, booster, translate, perf, launcher, shared_view, social],
     identity: [capture_shares],
     nested: [vrchat, n4n0],
@@ -1458,6 +1461,7 @@ impl Snapshot {
             worn_marks: None,
             camera_local_user: None,
             camera_open_said: None,
+            camera_place_unknown: false,
             vrchat_wrists: [None; 2],
             vrchat_wrists_ns: [0; 2],
             vrchat_camera_pose: None,

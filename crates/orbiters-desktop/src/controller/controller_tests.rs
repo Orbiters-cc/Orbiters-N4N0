@@ -995,10 +995,26 @@ fn camera_pose_is_read_from_the_tree_when_none_came() {
     assert_eq!(latest(&ctl), Some(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]), "the keeper read the still camera's pose from the tree");
     let asked = clock::now_ns();
     ctl.on_osc(vec![(POSE.into(), pose(10.0))], clock::now_ns());
-    assert!(ctl.take_tree_camera_pose(Some(pose(1.0)), asked));
+    assert!(ctl.take_camera_pose(Some(pose(1.0)), asked, "a test"));
     assert_eq!(latest(&ctl), Some(floats(&pose(10.0))), "a pose received since the question wins");
     assert!(!usable_camera_pose(&pose(0.0).iter().map(|_| OscValue::Float(0.0)).collect::<Vec<_>>()), "zeros: a camera never out");
     assert!(!usable_camera_pose(&pose(1.0)[..5]));
+    ctl.shutdown();
+}
+
+/// Batch 1235: a tree with the camera open and zeros for its place tells nothing: the tools ask for the camera to be moved, until its pose comes.
+#[test]
+fn a_camera_with_no_known_place_is_said_so_until_it_moves() {
+    use super::burst::POSE;
+    let (ctl, _socket) = review_controller();
+    ctl.update(|s| s.vrchat.running = true);
+    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_pose_tree([0.0; 6]))));
+    ctl.follow_worn_kit();
+    assert_eq!(ctl.view().camera_open_said, Some(true));
+    assert!(ctl.view().camera_place_unknown, "open, and nothing tells where");
+    ctl.on_osc(vec![(POSE.into(), (1..7).map(|i| OscValue::Float(i as f32)).collect())], clock::now_ns());
+    ctl.follow_worn_kit();
+    assert!(!ctl.view().camera_place_unknown, "it moved");
     ctl.shutdown();
 }
 

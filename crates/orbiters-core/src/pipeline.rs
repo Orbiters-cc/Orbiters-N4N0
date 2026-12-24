@@ -330,7 +330,6 @@ pub fn jittered(wait: Duration, random: u16) -> Duration {
 /// time it is up. Reconnects after about 5 s (with jitter), doubling to 5 minutes while it keeps failing; a connection
 /// counts as good (and the wait starts again from 5 s) only once it lived a minute, so a server that accepts and closes at
 /// once is not asked every 5 s.
-#[cfg(not(target_os = "android"))]
 pub fn run(stop: &AtomicBool, token: impl FnMut() -> Result<String, NoToken>, message: impl FnMut(&str), connected: impl FnMut(bool)) -> Ended {
     run_with(
         stop,
@@ -408,7 +407,7 @@ pub fn run_with<C: Messages>(
 
 #[cfg(not(any(target_os = "android", target_os = "linux")))]
 type Tls = native_tls::TlsStream<std::net::TcpStream>;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "android", target_os = "linux"))]
 type Tls = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
 
 /// TLS to `host` over `tcp`, the certificate checked: the system's own (`crate::TLS_STACK`).
@@ -418,9 +417,9 @@ fn secure(tcp: std::net::TcpStream, host: &str) -> Option<Tls> {
 }
 
 /// TLS to `host` over `tcp`, the certificate checked against Mozilla's roots, as every other address there (`crate::tls_config`).
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "android", target_os = "linux"))]
 fn secure(mut tcp: std::net::TcpStream, host: &str) -> Option<Tls> {
-    let mut connection = rustls::ClientConnection::new(linux_tls()?, rustls::pki_types::ServerName::try_from(host.to_string()).ok()?).ok()?;
+    let mut connection = rustls::ClientConnection::new(rustls_client()?, rustls::pki_types::ServerName::try_from(host.to_string()).ok()?).ok()?;
     // The whole handshake here, as native TLS does it: a refused certificate is a refused connection, not a read error later.
     while connection.is_handshaking() {
         connection.complete_io(&mut tcp).ok()?;
@@ -429,8 +428,8 @@ fn secure(mut tcp: std::net::TcpStream, host: &str) -> Option<Tls> {
 }
 
 /// The client's TLS: ring by name, for another crate of the same program may bring rustls another provider.
-#[cfg(target_os = "linux")]
-fn linux_tls() -> Option<std::sync::Arc<rustls::ClientConfig>> {
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn rustls_client() -> Option<std::sync::Arc<rustls::ClientConfig>> {
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
@@ -440,7 +439,6 @@ fn linux_tls() -> Option<std::sync::Arc<rustls::ClientConfig>> {
     Some(std::sync::Arc::new(config))
 }
 
-#[cfg(not(target_os = "android"))]
 fn connect(token: &str) -> Result<Connection<Tls>, Refusal> {
     use std::net::ToSocketAddrs;
     // Every address the name gives (an IPv6 one first may have no route here), within one overall deadline.
@@ -476,7 +474,6 @@ impl Socket for std::net::TcpStream {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 impl Socket for Tls {
     fn tcp(&self) -> &std::net::TcpStream {
         self.get_ref()
@@ -485,7 +482,6 @@ impl Socket for Tls {
 
 /// Opens the websocket at `url` (`wss://host[:port]/path?query`, or `ws://` to this computer) with `headers`, reads waiting
 /// at most `read_wait` for each [`Connection::next_message`]. `Err` as [`Connection::open`]; an address that is neither is refused.
-#[cfg(not(target_os = "android"))]
 pub fn open_url(url: &str, user_agent: &str, headers: &[(&str, &str)], read_wait: Duration) -> Result<Connection<Box<dyn Socket>>, Refusal> {
     use std::net::ToSocketAddrs;
     let (secure_wanted, rest) = match url.split_once("://") {
@@ -535,8 +531,7 @@ mod tests {
 
     /// The pipeline's TLS against a real server: its certificate is taken for its own name and for no other
     /// (`cargo test -p orbiters-core this_system_s_tls -- --ignored`, the network needed).
-    #[cfg(not(target_os = "android"))]
-    #[test]
+        #[test]
     #[ignore]
     fn this_system_s_tls_takes_a_certificate_for_its_own_name_only() {
         let dial = || std::net::TcpStream::connect(("orbiters.cc", 443)).expect("the network");
@@ -546,8 +541,7 @@ mod tests {
 
     /// A socket opened by [`open_url`] waits `read_wait` for a message, not the opening's 10 s: the hand player's owner sends its
     /// states between two reads (batch 1214: a pause reached the viewers 10 s late).
-    #[cfg(not(target_os = "android"))]
-    #[test]
+        #[test]
     fn a_quiet_socket_returns_after_its_read_wait() {
         use std::io::{BufRead as _, BufReader};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

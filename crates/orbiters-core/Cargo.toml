@@ -65,13 +65,13 @@ native-tls = "0.2"
 
 [target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# VRChat's pipeline (`pipeline.rs`): the TLS ureq already brings in there.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Secret Service over the session bus (`keystore`): the version accesskit already brings, with its blocking calls.
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
-# VRChat's pipeline (`pipeline.rs`): the TLS ureq already brings in there.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-webpki-roots = "1"
 # The session store's AES-GCM and its key (`dpapi`).
 ring = "0.17"
 

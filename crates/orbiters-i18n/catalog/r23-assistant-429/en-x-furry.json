@@ -1,7 +1,4 @@
 {
-  "Retry in {wait}": "Retry in {wait}",
-  "Trying again in {wait}": "Trying again in {wait}",
-  "{n} min": "{n} min",
-  "{n} h": "{n} h",
-  "Sends your last message again, once.": "Sends your last message again, once."
+  "Trying again in {wait}": "Giving it another go in {wait}",
+  "Sends your last message again, once.": "Zips your last message over once more."
 }

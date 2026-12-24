@@ -1,9 +1,7 @@
 {
-  "{error} Your note is still here: close again to discard it.": "{error} Your note is still here: close again to discard it.",
-  "Per-app sound isn't available on this Windows version: this video has no game sound.": "Per-app sound isn't available on this Windows version: this video has no game sound.",
-  "No game sound": "No game sound",
-  "VRChat not in view": "VRChat not in view",
+  "No game sound": "Zero game audio",
+  "VRChat not in view": "VRChat out of sight",
   "To record in the headset, turn on SteamVR dashboard tab in Settings: it shows the recording there.": "To record in the headset, flip on SteamVR dashboard tab in Settings: it shows the recording there.",
-  "The video is saved, but jumping to some points in it may land a little off.": "The video is saved, though scrubbing to some spots may land slightly off.",
-  "View restored · {time}": "View restored · {time}"
+  "The video is saved, but jumping to some points in it may land a little off.": "The video is saved, though scrubbing to some spots may land slightly off :3",
+  "View restored · {time}": "View back in action · {time}"
 }

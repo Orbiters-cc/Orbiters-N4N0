@@ -3,9 +3,7 @@
   "No instance of {name}'s is known yet. Orbiters notes where your friends go from now on.": "No instance of {name}'s is logged yet. Orbiters notes where your frens go from now on.",
   "No VRChat friends known yet: sign in to VRChat in Settings.": "No VRChat frens known yet: sign in to VRChat in Settings.",
   "Sign in to VRChat in Settings or start VRChat from Home.": "Sign in to VRChat in Settings or launch VRChat from Den.",
-  "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.": "Orbiters receives your availability and hashed VRChat friend IDs from your sign-in to find friends you can call. Calls use a relay to hide your address from friends.",
-  "Threads": "Threads",
-  "Memory as Activity Monitor counts it, including compressed memory.": "Memory as Activity Monitor counts it, including compressed memory.",
+  "Memory as Activity Monitor counts it, including compressed memory.": "Memory counted just like Activity Monitor, compressed memory included.",
   "Shares of the whole processor across all cores. Activity Monitor shows 100% for each full core.": "Shares of the whole processor across all cores. Activity Monitor shows 100% per full core.",
   "Memory as Activity Monitor counts it for each program, alongside total memory in use.": "Memory as Activity Monitor counts it for each app, alongside total memory in use."
 }

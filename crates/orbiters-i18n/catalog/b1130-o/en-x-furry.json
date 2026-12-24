@@ -1,7 +1,6 @@
 {
-  "Background service": "Background service",
-  "SteamVR overlay": "SteamVR overlay",
-  "Panels beside VRChat's menus": "Panels beside VRChat's menus",
-  "Helpers": "Helpers",
+  "Background service": "Quiet helper",
+  "Panels beside VRChat's menus": "Panels by VRChat's menus",
+  "Helpers": "Pals",
   "Memory as Task Manager counts it: what each process takes for itself.": "Memory as Task Manager counts it: what each process uses on its own."
 }

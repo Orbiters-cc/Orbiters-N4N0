@@ -1,6 +1,3 @@
 {
-  "The folder {folder} could not be made ({error}): recordings and captures cannot be saved there until it can (Settings).": "The folder {folder} could not be created ({error}): recordings and captures cannot be saved there until it can (Settings).",
-  "Windows blocked the setup of version {version}: Settings, About says what can be done": "Windows blocked the setup of version {version}: Settings, About says what can be done",
-  "Windows blocked the setup of version {version}: Smart App Control, or a policy of this computer, lets only programs it recognizes run. Orbiters - N4N0 stays on this version. Restart to update tries again; a setup downloaded from orbiters.cc can be blocked the same way. Whoever manages this computer can allow it.": "Windows blocked the setup of version {version}: Smart App Control, or a policy of this computer, lets only programs it recognizes run. Orbiters - N4N0 stays on this version. Restart to update tries again; a setup downloaded from orbiters.cc can be blocked the same way. Whoever manages this computer can allow it.",
-  "Windows blocked the update to {version}: Orbiters - N4N0 stays on this version. Settings, About says what can be done.": "Windows blocked the update to {version}: Orbiters - N4N0 stays on this version. Settings, About says what can be done."
+  "The folder {folder} could not be made ({error}): recordings and captures cannot be saved there until it can (Settings).": "The folder {folder} could not be created ({error}): recordings and captures cannot be saved there until it can (Settings)."
 }

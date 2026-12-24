@@ -1,21 +1,15 @@
 {
-  "Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.": "Scuttled {mm} mm onto VRChat's camera, spotted by your avatar's N4N0.",
+  "Moved {mm} mm onto VRChat's camera, found by your avatar's N4N0.": "Scuttled {mm} mm onto VRChat's camera, spotted by your avatar's N4N0 >w<",
   "These tools were already on VRChat's camera, found by your avatar's N4N0.": "These tools were already parked right on VRChat's camera, spotted by N4N0.",
-  "Update N4N0 on your avatar to reposition": "Update N4N0 on your avatar to reposition",
-  "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "In Orbiters, My Avatar: update N4N0, then upload your avatar again.",
-  "Turn on Local User": "Turn on Local User",
-  "Turn on Local User in VRChat's camera to reposition": "Turn on Local User in VRChat's camera to reposition",
+  "Update N4N0 on your avatar to reposition": "Refresh N4N0 on your avatar to reposition",
+  "In Orbiters, My Avatar: update N4N0, then upload the avatar again.": "In Orbiters, My Avatar: update N4N0, then upload your avatar again *wags tail*",
+  "Turn on Local User": "Flip on Local User",
+  "Turn on Local User in VRChat's camera to reposition": "Flip on Local User in VRChat's camera to reposition",
   "Your avatar's N4N0 draws the marks Reposition finds, and VRChat's camera leaves your avatar out while Local User is off.": "Your avatar's N4N0 draws the marks Reposition looks for, and VRChat's camera hides your avatar while Local User is off.",
   "After the recording": "After recording",
   "Reposition after the 3D picture or recording": "Reposition after the 3D snap or recording",
   "Your avatar's marks never go into a 3D picture or a recording, so Reposition waits for its end.": "Your avatar's marks never photobomb a 3D snap or recording, so Reposition waits until it wraps up.",
   "Upload your avatar again": "Re-upload your avatar",
   "Upload your avatar again to reposition": "Re-upload your avatar to reposition",
-  "the camera's Reposition button: the avatar needs a newer N4N0\u0004Update": "Update",
-  "the camera's Reposition button: wait for the recording's end\u0004Wait": "Wait",
-  "Re-upload": "Re-upload",
-  "No marks": "No marks",
-  "Local User": "Local User",
-  "Hold still": "Hold still",
-  "Try again": "Try again"
+  "Hold still": "Freeze!"
 }

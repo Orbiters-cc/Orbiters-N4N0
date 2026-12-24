@@ -1,7 +1,5 @@
 {
   "Reads the text VRChat's window shows, a few times a second. Off, nothing of it runs.": "Reads the text VRChat's window displays a few times a second. Off, none of it runs.",
-  "The recording starts as soon as translations show over VRChat.": "Recording starts the moment translations pop up over VRChat.",
-  "In VRChat: All tools, Translation.": "In VRChat: All tools, Translation.",
-  "macOS gives no picture of VRChat's window: see Orbiters' Settings, Translation.": "macOS gives no picture of VRChat's window: check Orbiters' Settings, Translation.",
-  "macOS does not let Orbiters - N4N0 see VRChat's window, so nothing in it can be read. Allow it, switch Orbiters - N4N0 on in System Settings if macOS opens it, then quit and reopen Orbiters - N4N0.": "macOS does not let Orbiters - N4N0 see VRChat's window, so nothing in it can be read. Allow it, switch Orbiters - N4N0 on in System Settings if macOS opens it, then quit and reopen Orbiters - N4N0."
+  "The recording starts as soon as translations show over VRChat.": "Recording starts the moment translations appear over VRChat.",
+  "macOS gives no picture of VRChat's window: see Orbiters' Settings, Translation.": "macOS gives no picture of VRChat's window: check Orbiters' Settings, Translation."
 }

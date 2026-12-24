@@ -1,10 +1,6 @@
 {
-  "Closing Virtual Desktop…": "Closing Virtual Desktop…",
+  "Closing Virtual Desktop…": "Tucking Virtual Desktop in…",
   "Selected programs closed.": "Selected programs tucked away.",
   "None of the selected programs was running.": "None of the selected programs were running.",
-  "Virtual Desktop is still running. Quit it from the system tray.": "Virtual Desktop is still running. Quit it from the system tray.",
-  "Download failed. Check your connection and retry.": "Download failed. Check your connection and retry.",
-  "The download did not match the official release. Retry.": "The download did not match the official release. Retry.",
-  "Could not save VRCVideoCacher. Check free space and retry.": "Could not save VRCVideoCacher. Check free space and retry.",
-  "VRCVideoCacher could not start. Retry.": "VRCVideoCacher could not start. Retry."
+  "Virtual Desktop is still running. Quit it from the system tray.": "Virtual Desktop is still awake — close it from your system tray."
 }

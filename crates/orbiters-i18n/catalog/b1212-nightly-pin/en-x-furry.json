@@ -2,7 +2,6 @@
   "Get every nightly": "Grab every nightly",
   "Pre-release testing: each nightly as soon as it is published, also those not yet offered to everyone.": "Pre-release testing: every nightly the moment it drops, even ones not yet offered to everyone.",
   "On: each nightly as soon as it is published, also those not yet offered to everyone.": "On: every nightly the moment it drops, even ones not yet offered to everyone.",
-  "nightly pre-release testing newest updates": "nightly pre-release testing newest updates",
-  "Shown in installed builds that update themselves": "Shown in installed builds that self-update",
-  "Shown on the Nightly update channel": "Shown on the Nightly update channel"
+  "Shown in installed builds that update themselves": "Shown in installed builds that self-update :3",
+  "Shown on the Nightly update channel": "Only appears on the Nightly track"
 }

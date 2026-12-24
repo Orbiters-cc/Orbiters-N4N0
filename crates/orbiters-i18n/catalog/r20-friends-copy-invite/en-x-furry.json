@@ -1,17 +1,15 @@
 {
-  "friends section\u0004Favourites": "Favourites",
-  "favourite group\u0004Other": "Other",
+  "friends section\u0004Favourites": "Fave frens",
   "Copy the world's name": "Copy world's name",
   "Invite sent: look at your VRChat notifications": "Invite sent! Check your VRChat notifications :3",
   "Only an instance of your Previous instances can be invited to from here.": "Only an instance from your Previous instances can be invited to from here.",
   "This instance has closed, or VRChat does not show it to your account.": "This instance has closed, or VRChat isn't showing it to your account.",
   "VRChat does not let your account into this instance (invite only, or for its owner's friends).": "VRChat won't let your account into this instance (invite only, or for its owner's frens).",
-  "Connect VRChat": "Connect VRChat",
+  "Connect VRChat": "Link VRChat",
   "Opens Orbiters on the computer at Settings, VRChat account: your invites then come from your own account.": "Opens Orbiters on your PC at Settings, VRChat account — your invites will come straight from your own account.",
   "An invite to the instance you were last in here.": "An invite back to the last instance you visited here.",
   "Your VRChat account invites you back: look at your VRChat notifications": "Your VRChat account sent you an invite back — check your VRChat notifications!",
   "Connect your VRChat account here and the invite comes from it. Orbiters' account could not invite you: {reason}": "Connect your VRChat account here so invites come straight from you. Orbiters' account could not invite you: {reason}",
-  "Invite me needs your VRChat account": "Invite me needs your VRChat account",
   "This instance has closed: VRChat cannot invite you there.": "This instance has closed: VRChat cannot send you an invite there.",
   "This instance is full right now: try later or pick another.": "This instance is full right now: try again later or pick another."
 }

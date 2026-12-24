@@ -1,8 +1,8 @@
 {
-  "Connecting to VRChat…": "Connecting to VRChat…",
-  "Connecting to VRChat as {name}…": "Connecting to VRChat as {name}…",
+  "Connecting to VRChat…": "Waking up VRChat…",
+  "Connecting to VRChat as {name}…": "Waking VRChat as {name}…",
   "Reading your friends from VRChat…": "Fetching your frens from VRChat…",
-  "Reading your VRChat profile…": "Reading your VRChat profile…",
-  "{username}, connecting…": "{username}, connecting…",
+  "Reading your VRChat profile…": "Sniffing your VRChat card…",
+  "{username}, connecting…": "{username}, hooking up…",
   "Your VRChat session is being restored.": "Restoring your VRChat session."
 }

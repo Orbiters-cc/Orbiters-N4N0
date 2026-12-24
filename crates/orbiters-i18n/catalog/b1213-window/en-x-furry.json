@@ -4,14 +4,11 @@
   "Save to project": "Stash to project",
   "Saves this picture in the project and keeps the studio's arrangement, then closes": "Stashes this snap in the project and keeps the studio's setup, then closes",
   "Saves the reference sheet in the project and keeps the studio's arrangement, then closes": "Stashes the ref sheet in the project and keeps the studio's setup, then closes",
-  "Closes the studio without keeping this picture or the changes made since the last save": "Closes the studio without keeping this snap or edits made since your last stash",
+  "Closes the studio without keeping this picture or the changes made since the last save": "Closes the studio without keeping this snap or edits made since your last stash o.o",
   "Save PNG": "Stash PNG",
-  "Saves the reference sheet at full size (1920 × 1080) where you choose": "Stashes the ref sheet at full size (1920 × 1080) wherever you pick",
+  "Saves the reference sheet at full size (1920 × 1080) where you choose": "Stashes the ref sheet at full size (1920 × 1080) wherever you pick *tilts head*",
   "Save the ref sheet as PNG": "Stash ref sheet as PNG",
-  "{avatar} ref sheet": "{avatar} ref sheet",
-  "Could not write {path}: {error}": "Could not write {path}: {error}",
-  "{count} update": "{count} update",
-  "{count} updates": "{count} updates",
-  "Opens the project's panel, where each update has its own button": "Opens the project's panel where each update has its own button",
-  "Update failed": "Update failed"
+  "{count} update": "{count} treat",
+  "{count} updates": "{count} treats",
+  "Opens the project's panel, where each update has its own button": "Opens the project's panel where each update has its own button"
 }

@@ -1,18 +1,15 @@
 {
   "Links in view": "Links in sight",
-  "Pick one to open it.": "Pick one to open it.",
-  "The text reader could not be downloaded: {error}": "The text reader could not be downloaded: {error}",
-  "The text reader could not start: {error}": "The text reader could not start: {error}",
-  "The text could not be read: {error}": "The text could not be read: {error}",
+  "Pick one to open it.": "Tap one to crack it open :3",
   "Put the links away": "Tuck links away",
   "Read a link": "Sniff a link",
   "Point VRChat's camera at a written link, then press: the links it reads are listed to open one.": "Aim VRChat's camera at a written link, then tap: the links it reads pop up so you can open one.",
-  "Opens {address} in your browser.": "Opens {address} in your browser.",
-  "Opens {address} above the camera.": "Opens {address} above the camera.",
+  "Opens {address} in your browser.": "Pops {address} open in your browser.",
+  "Opens {address} above the camera.": "Opens {address} right over the camera.",
   "Puts the links away.": "Tucks the links away.",
   "Getting the text reader… {percent} %": "Fetching the text reader… {percent} %",
   "Only the first time. The camera is read once it is here.": "Only the first time. The camera reads as soon as it lands.",
-  "Reading the text in view…": "Reading the text in view…",
+  "Reading the text in view…": "Scanning text in view…",
   "Hold the camera still for a moment.": "Hold the camera steady a sec.",
   "A link in view": "A link in sight",
   "{count} links in view": "{count} links in sight",
@@ -22,7 +19,5 @@
   "Point the camera at a link on a sign or a poster, then press again.": "Point the camera at a link on a sign or poster, then tap again.",
   "No link in view": "No link in sight",
   "The text the camera sees holds no web address.": "The text the camera spots doesn't hold a web address.",
-  "The text could not be read": "The text could not be read",
-  "the camera's tile that reads links\u0004Links": "Links",
-  "the camera's Links tile\u0004Reading…": "Reading…"
+  "the camera's Links tile\u0004Reading…": "Scanning…"
 }

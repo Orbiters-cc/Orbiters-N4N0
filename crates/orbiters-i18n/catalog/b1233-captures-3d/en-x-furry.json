@@ -12,10 +12,9 @@
   "Remove this stop": "Drop this stop",
   "Share with people": "Share with frens",
   "Stop the loop": "Stop loop",
-  "Stops": "Stops",
+  "Stops": "Halts",
   "The next view": "Next view",
   "The view before": "Prev view",
   "What is far away or poorly seen": "What's far away or barely glimpsed",
-  "Your own view": "Your own view",
-  "{minutes} min {seconds} s": "{minutes} min {seconds} s"
+  "Your own view": "Your angle"
 }

@@ -1,5 +1,5 @@
 {
-  "Follow VRChat's frame timing": "Follow VRChat's frame timing",
+  "Follow VRChat's frame timing": "Match VRChat's frame beat",
   "Camera tools follow VRChat's own frame timing: while you hold VRChat's camera, they are drawn where your hand was in the frame VRChat shows. This can help when VRChat runs at a lower frame rate than your headset. Off by default.": "Camera tools follow VRChat's own frame timing: while you hold VRChat's camera, they draw where your paw was in the frame VRChat shows. Helps when VRChat runs at a lower frame rate than your headset. Off by default.",
-  "frame timing frame rate fps camera tools hand follow lag behind slow": "frame timing frame rate fps camera tools hand paw follow lag behind slow"
+  "frame timing frame rate fps camera tools hand follow lag behind slow": "frame timing frame rate fps camera tools hand paw follow lag behind slow x3"
 }

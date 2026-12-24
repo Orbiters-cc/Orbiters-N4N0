@@ -1,11 +1,11 @@
 {
   "Together in {count} instance": "Hung out in {count} instance",
   "Together in {count} instances": "Hung out in {count} instances",
-  "Last time {when}": "Last time {when}",
+  "Last time {when}": "Last visit {when}",
   "{length} in all": "{length} in total",
-  "{length} together": "{length} together",
+  "{length} together": "{length} hung out",
   "time together not recorded": "time together not logged",
   "Your History could not be read.": "Your Pawprints could not be read.",
   "No instances together in your History yet.": "No instances together in your Pawprints yet.",
-  "Asked {when}": "Asked {when}"
+  "Asked {when}": "Pinged {when}"
 }

@@ -260,7 +260,15 @@ impl Service {
                     if let Some(reason) = self.capacity().refusal() {
                         return Err(reason);
                     }
-                    Ok(Answer::Has((self.host.copy)(&id, &|| !self.valid(d) || self.host.queue.transfer_held()).is_some()))
+                    let never = || false;
+                    let gate = Gate::new(self, None, &never, Role::Helper(Key { nonce: [0; 16], input: id }));
+                    Ok(Answer::Has(
+                        (self.host.copy)(&id, &|| {
+                            gate.pay();
+                            !self.valid(d) || self.host.queue.transfer_held()
+                        })
+                        .is_some(),
+                    ))
                 }
                 Ask::Start(key, v) => {
                     self.previous(d, key)?;
@@ -332,7 +340,8 @@ impl Service {
                     if part == Part::Input {
                         self.unreadable(d, key, e)
                     } else {
-                        self.end(d, key, e)
+                        // A result that is gone here says nothing of the capture there.
+                        self.end(d, key, if e == Reason::Changed { Reason::DiskHere } else { e })
                     }
                 }
                 data

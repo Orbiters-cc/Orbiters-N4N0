@@ -365,10 +365,13 @@ impl<'a> Gate<'a> {
     }
     /// Between two chunks of a copy that reads by itself: `stopped`, and that chunk paid for.
     fn paced(&self) -> bool {
+        self.pay();
+        self.stopped()
+    }
+    pub fn pay(&self) {
         if self.gentle() {
             self.pace_read(1 << 20)
         }
-        self.stopped()
     }
     // Pace the whole pass, including many small files. A utility thread's
     // short sleep can last much longer than requested. Count that time too,

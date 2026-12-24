@@ -1012,6 +1012,21 @@ mod lines {
             assert!(took < Duration::from_secs(12), "{took:?}");
         }
     }
+    /// The same on the way back: that computer's own disk, said of it, and this one makes the view.
+    #[test]
+    fn a1_a_result_gone_there_ends_with_its_reason() {
+        let p = Pair::new(false);
+        p.remote.hold.store(true, Ordering::Release);
+        p.start(false);
+        p.until(|j| j.first);
+        *p.b.service().wire.locked() = Some(1 << 20);
+        let i = p.b.service().incoming.locked().clone().unwrap();
+        p.remote.hold.store(false, Ordering::Release);
+        wait_for(|| i.result.locked().is_some());
+        fs::remove_file(rec::dir(&i.dir).join(rec::PLY_FILE)).unwrap();
+        assert_eq!(ended(&p, 20).0, State::Local(Some(Reason::Disk)));
+        assert_eq!(p.local.here.load(Ordering::Relaxed), 1);
+    }
     /// The computer that helps plays: what it sends and what it takes keep to the same limits as on the computer that asks.
     #[test]
     fn b1_the_helper_s_own_game_is_spared_too() {

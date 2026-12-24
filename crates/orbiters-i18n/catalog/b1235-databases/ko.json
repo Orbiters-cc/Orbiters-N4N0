@@ -11,6 +11,7 @@
   "Not written: its database is on a network drive": "기록 안 함: 데이터베이스가 네트워크 드라이브에 있어요",
   "Not written: its database is in a folder that a cloud app syncs": "기록 안 함: 데이터베이스가 클라우드 앱이 동기화하는 폴더에 있어요",
   "Not written: N4N0 does not know this version of {app} yet": "기록 안 함: N4N0이 이 {app} 버전을 아직 몰라요",
+  "Not written: the drive its database is on is full": "기록 안 함: 데이터베이스가 있는 드라이브가 가득 찼어요",
   "Not written: its database is damaged": "기록 안 함: 데이터베이스가 손상됐어요",
   "Not written: {app} was never signed in to this VRChat account": "기록 안 함: {app}에서 이 VRChat 계정으로 로그인한 적이 없어요",
   "Not written yet: another program is using its database": "아직 기록 안 함: 다른 프로그램이 데이터베이스를 사용 중이에요",

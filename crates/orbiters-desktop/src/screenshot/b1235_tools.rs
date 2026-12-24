@@ -2,7 +2,8 @@
 //! - `b1235-other-tools`: one up to date, one open, one off as it starts;
 //! - `b1235-other-tools-cannot`: two that cannot be written to, with why, and a backup put back;
 //! - `b1235-other-tools-restore`: "Restore" pressed once with two copies: what it does, and a button for each;
-//! - `b1235-other-tools-waits`: all in but what waits for its time, a first check that waits for VRChat, a database that is away.
+//! - `b1235-other-tools-waits`: all in but what waits for its time, a first check that waits for VRChat, a database that is away;
+//! - `b1235-other-tools-held`: one another program has open, one on a full drive.
 
 use super::{Page, Scenario};
 use crate::app::App;
@@ -49,7 +50,16 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             row(Tool::Vrcnext, Standing::Cannot(Why::Away), None, false),
         ],
     };
-    scenarios.push(scene("b1235-other-tools-waits", waits));
+    scenarios.push(scene("b1235-other-tools-waits", waits.clone()));
+    let mut held = waits;
+    held.other_tools = Status {
+        rows: vec![
+            row(Tool::Vrcx, Standing::Cannot(Why::Locked), Some((AT, 23)), true),
+            row(Tool::Vrcx0, Standing::Cannot(Why::Full), Some((AT, 4)), true),
+            row(Tool::Vrcnext, Standing::UpToDate, Some((AT, 1)), true),
+        ],
+    };
+    scenarios.push(scene("b1235-other-tools-held", held));
 }
 
 /// Each scene on the card, brought into view without being lit.

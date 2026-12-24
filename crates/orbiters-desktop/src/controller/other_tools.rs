@@ -53,12 +53,12 @@ fn world<'a>(runs: &'a dyn Fn(Tool) -> Option<bool>, vrchat: &'a dyn Fn() -> boo
     let logs = super::mac_game::personal_logs();
     #[cfg(not(target_os = "macos"))]
     let logs = orbiters_core::paths::vrchat_log_dir().map(|d| ot::logs_in(&d)).unwrap_or_default();
-    ot::World { runs, free: &orbiters_core::disk::free_space, backups: ot::backup::folder(), logs: ot::log_times(logs), vrchat, now: super::unix_ms() as i64 }
+    ot::World { runs, held: &ot::place::held, free: &orbiters_core::disk::free_space, backups: ot::backup::folder(), logs: ot::log_times(logs), vrchat, now: super::unix_ms() as i64 }
 }
 
 /// The row of a tool as it is now, without a pass.
 fn row(store: &hs::Store, found: &ot::Found, standing: Standing, restored: Option<Restored>) -> Row {
-    let copies = ot::backup::copies(&ot::backup::folder(), found.tool, &found.path);
+    let copies = ot::backup::copies(&ot::backup::folder(), found.tool, &found.path, super::unix_ms() as i64);
     Row {
         tool: found.tool,
         standing,
@@ -193,12 +193,12 @@ impl Controller {
             let Some((_, store)) = held.store.as_mut() else { continue };
             if let Some((_, which)) = restore.filter(|(tool, _)| *tool == f.tool) {
                 let world = world(&runs, &vrchat);
-                let copies = ot::backup::copies(&world.backups, f.tool, &f.path);
+                let copies = ot::backup::copies(&world.backups, f.tool, &f.path, world.now);
                 let copy = match which {
                     Which::First => copies.first,
                     Which::Newest => copies.days.into_iter().next(),
                 };
-                let done = copy.ok_or(ot::Why::NoBackup).and_then(|c| ot::restore(store, f, &c.path, &world));
+                let done = copy.ok_or(ot::Why::NoBackup).and_then(|c| ot::restore(f, &c.path, &world));
                 match done {
                     Ok(()) => orbiters_core::log_info!("other tools: {tool}'s copy was put back", tool = Word(f.tool.key())), // i18n: not shown (the log)
                     Err(why) => orbiters_core::log_warn!("other tools: {tool}'s copy could not be put back: {why}", tool = Word(f.tool.key()), why = why.word()), // i18n: not shown (the log)

@@ -11,6 +11,7 @@
   "Not written: its database is on a network drive": "Sin escribir: su base de datos está en una unidad de red",
   "Not written: its database is in a folder that a cloud app syncs": "Sin escribir: su base de datos está en una carpeta que sincroniza una app en la nube",
   "Not written: N4N0 does not know this version of {app} yet": "Sin escribir: N4N0 aún no conoce esta versión de {app}",
+  "Not written: the drive its database is on is full": "Sin escribir: el disco de su base de datos está lleno",
   "Not written: its database is damaged": "Sin escribir: su base de datos está dañada",
   "Not written: {app} was never signed in to this VRChat account": "Sin escribir: nunca se inició sesión en {app} con esta cuenta de VRChat",
   "Not written yet: another program is using its database": "Aún sin escribir: otro programa está usando su base de datos",

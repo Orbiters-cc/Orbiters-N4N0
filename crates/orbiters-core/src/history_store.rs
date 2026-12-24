@@ -1023,6 +1023,27 @@ pub fn open_account(account: &str) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// The history of `account` for a write that has only `most` to wait for another writer (a quit). One that is as this version keeps it is
+/// opened without waiting for anyone; another is made or brought up to date first, as ever.
+pub fn open_account_within(account: &str, most: std::time::Duration) -> rusqlite::Result<Connection> {
+    let quick = || -> rusqlite::Result<Option<Connection>> {
+        let conn = Connection::open_with_flags(file(account), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        pragmas(&conn)?;
+        conn.busy_timeout(most)?;
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?; // i18n: not shown (SQL)
+        Ok((version == VERSION).then_some(conn))
+    };
+    match quick() {
+        Ok(Some(conn)) => Ok(conn),
+        Err(e) if is_busy(&e) => Err(e),
+        _ => {
+            let conn = open_account(account)?;
+            conn.busy_timeout(most)?;
+            Ok(conn)
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Reading.
 

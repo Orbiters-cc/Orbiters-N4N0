@@ -5,8 +5,11 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod others;
+mod random;
 mod review;
 mod safety;
+mod second;
 mod vrcnext;
 mod vrcx;
 
@@ -78,6 +81,10 @@ pub(super) struct Bench {
     pub vrchat: Cell<bool>,
     /// When the switch was turned on (0: off).
     pub since: i64,
+    /// Who has the file open is asked of the system.
+    real_holders: bool,
+    /// Another program has it open from this look of a pass on.
+    held_from_look: Cell<Option<u32>>,
 }
 
 impl Drop for Bench {
@@ -104,6 +111,11 @@ pub(super) fn make(tool: Tool, path: &Path) {
     }
 }
 
+thread_local! {
+    /// How often a database was read through on this thread.
+    pub static CHECKS: Cell<u32> = const { Cell::new(0) };
+}
+
 impl Bench {
     /// A tool's database with the switch turned on at [`T`].
     pub fn new(tool: Tool) -> Bench {
@@ -114,15 +126,22 @@ impl Bench {
         let path = dir.join("tool.sqlite3");
         make(tool, &path);
         let store = hs::open(&dir.join("own.sqlite3")).unwrap();
-        let mut b = Bench { dir, store, found: Found { tool, path }, keeper: Keeper::default(), now: T, runs: Cell::new(Some(false)), free: Cell::new(Some(100 << 30)), logs: Vec::new(), vrchat: Cell::new(false), since: 0 };
+        let mut b = Bench { dir, store, found: Found { tool, path }, keeper: Keeper::default(), now: T, runs: Cell::new(Some(false)), free: Cell::new(Some(100 << 30)), logs: Vec::new(), vrchat: Cell::new(false), since: 0, real_holders: false, held_from_look: Cell::new(None) };
         assert_eq!(b.pass().standing, Standing::UpToDate);
         b
     }
 
     /// The first check of the file is behind it (it waits while VRChat runs).
     pub fn checked(&mut self) {
-        let state = State { checked: true, ..State::load(&self.store, self.found.tool) };
-        state.save(&self.store, self.found.tool).unwrap();
+        self.note(|n| n.checked = true);
+    }
+
+    /// Changes what is noted of the tool's file.
+    fn note(&self, f: impl FnOnce(&mut notes::FileNote)) {
+        let dir = self.dir.join("backups");
+        let (mut notes, _) = Notes::load(&dir).unwrap();
+        f(notes.file(&backup::real(&self.found.path)));
+        notes.save(&dir).unwrap();
     }
 
     pub fn dir(&self) -> &Path {
@@ -132,7 +151,12 @@ impl Bench {
     pub fn pass_with(&mut self, on: bool, runs: &dyn Fn(Tool) -> Option<bool>) -> Done {
         let (free, vrchat) = (self.free.get(), self.vrchat.get());
         self.since = if !on { 0 } else if self.since > 0 { self.since } else { self.now };
-        let world = World { runs, free: &|_| free, backups: self.dir.join("backups"), logs: self.logs.clone(), vrchat: &|| vrchat, now: self.now };
+        let (real, from, looks) = (self.real_holders, self.held_from_look.get(), Cell::new(0));
+        let held = |path: &Path| {
+            looks.set(looks.get() + 1);
+            if real { place::held(path) } else { Some(from.is_some_and(|n| looks.get() >= n)) }
+        };
+        let world = World { runs, held: &held, free: &|_| free, backups: self.dir.join("backups"), logs: self.logs.clone(), vrchat: &|| vrchat, now: self.now };
         self.keeper.pass(&mut self.store, ME, "Me", &self.found, self.since, &world)
     }
 
@@ -168,14 +192,14 @@ impl Bench {
     }
 
     fn copies(&self) -> backup::Copies {
-        backup::copies(&self.dir.join("backups"), self.found.tool, &self.found.path)
+        backup::copies(&self.dir.join("backups"), self.found.tool, &self.found.path, self.now)
     }
 
     /// "Restore", with the copy from before N4N0 first wrote.
     pub fn restore_first(&mut self) {
         let copy = self.copies().first.expect("the first copy").path;
-        let world = World { runs: &|_| Some(false), free: &|_| Some(100 << 30), backups: self.dir.join("backups"), logs: Vec::new(), vrchat: &|| false, now: self.now };
-        restore(&self.store, &self.found, &copy, &world).unwrap();
+        let world = World { runs: &|_| Some(false), held: &|_| Some(false), free: &|_| Some(100 << 30), backups: self.dir.join("backups"), logs: Vec::new(), vrchat: &|| false, now: self.now };
+        restore(&self.found, &copy, &world).unwrap();
         self.keeper.look_again();
     }
 
@@ -184,6 +208,7 @@ impl Bench {
         std::fs::read_dir(self.dir.join("backups"))
             .unwrap()
             .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".sqlite3"))
             .filter(|e| Connection::open(e.path()).unwrap().query_row("SELECT 1 FROM sqlite_schema WHERE name = ?1", [name], |_| Ok(())).is_ok())
             .count()
     }

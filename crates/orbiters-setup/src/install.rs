@@ -784,6 +784,8 @@ pub(crate) const OWN_DATA: &[(&str, Kind)] = &[
     ("hand-player-width.json", Kind::File),
     ("hand-player-window.json", Kind::File),
     ("VRCVideoCacher", Kind::Folder),
+    // Batch 1235: the copies of VRCX's, VRCX-0's and VRCNext's databases, and what was written into them (`other_tools::backup`, `notes`).
+    ("other-tools-backups", Kind::Folder),
 ];
 
 /// Lists of N4N0's that are kept with their copy before the last change, their lock, and what was put aside damaged

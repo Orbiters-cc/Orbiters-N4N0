@@ -375,6 +375,9 @@ enum MirrorAsk {
 }
 
 /// The account's history held open by the mirror's thread.
+/// How long the last write before a quit waits for another writer of the history.
+const QUIT_WAITS: Duration = Duration::from_secs(1);
+
 type Held = Option<(String, orbiters_core::history_store::Store)>;
 
 fn hold_history<'a>(held: &'a mut Held, account: &str) -> Option<&'a mut orbiters_core::history_store::Store> {
@@ -555,15 +558,30 @@ impl Journal {
         waiting.drain(..over);
     }
 
-    /// Writes what waits. Nobody who adds to it waits for the database; a row leaves the queue once it is in, and one written twice (the quit
-    /// beside the mirror's thread) is there once.
+    /// What still waits, at a quit: another writer of the history is waited for a second, not the eight of every other write.
+    fn write_last(queue: &std::sync::Mutex<Self>) {
+        let accounts: Vec<String> = queue.locked().waiting.keys().cloned().collect();
+        for account in accounts {
+            let mut held = orbiters_core::history_store::open_account_within(&account, QUIT_WAITS).ok().map(|c| (account.clone(), c));
+            if held.is_some() {
+                Self::write_of(queue, &mut held, Some(&account));
+            }
+        }
+    }
+
     fn write(queue: &std::sync::Mutex<Self>, held: &mut Held) {
+        Self::write_of(queue, held, None);
+    }
+
+    /// Writes what waits (of one account, or of all). Nobody who adds to it waits for the database; a row leaves the queue once it is in, and one written twice (the quit
+    /// beside the mirror's thread) is there once.
+    fn write_of(queue: &std::sync::Mutex<Self>, held: &mut Held, only: Option<&str>) {
         use orbiters_core::friend_journal as journal;
         let (all, tool_on) = {
             let q = queue.locked();
             (q.waiting.clone(), q.tool_on)
         };
-        for (account, events) in all {
+        for (account, events) in all.into_iter().filter(|(a, _)| only.is_none_or(|o| o == a)) {
             let Some(conn) = hold_history(held, &account) else { continue };
             let kept = if journal::wanted(conn, tool_on) { journal::keep(conn, &events, super::unix_ms() as i64).map(drop) } else { Ok(()) };
             let mut q = queue.locked();
@@ -703,7 +721,7 @@ impl Controller {
             if let Err(e) = queue.locked().checkpoint(&orbiters_core::paths::config_dir()) {
                 log_warn!("history: pending visits could not be saved: {e}", e = e);
             }
-            Journal::write(&journal, &mut None);
+            Journal::write_last(&journal);
         }
     }
 }
@@ -2159,5 +2177,15 @@ mod tests {
         journal.locked().add(ME, vec![of(2), of(3)], true);
         ctl.checkpoint_places();
         assert_eq!(kept(), 3, "each once");
+        // Another writer that does not let go holds the quit up for about a second, and nothing is lost of what waits.
+        journal.locked().add(ME, vec![of(4)], true);
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let began = Instant::now();
+        ctl.checkpoint_places();
+        assert!(began.elapsed() < Duration::from_millis(2_500), "{:?}", began.elapsed());
+        assert_eq!(journal.locked().waiting[ME].len(), 1);
+        other.execute_batch("COMMIT").unwrap();
+        ctl.checkpoint_places();
+        assert_eq!(kept(), 4);
     }
 }

@@ -43,6 +43,7 @@ fn reason(app: &str, why: Why) -> String {
         Why::Away => tr("Not available now: its database is on a drive or in a folder that is not there").into(),
         Why::Playing => tr("Waits until VRChat is closed to check its database, once").into(),
         Why::Damaged => tr("Not written: its database is damaged").into(),
+        Why::Full => tr("Not written: the drive its database is on is full").into(),
         Why::NoAccount => tr!("Not written: {app} was never signed in to this VRChat account", app = app),
         Why::Locked => tr("Not written yet: another program is using its database").into(),
         Why::Space { need, free } => tr!("Not written: its backup needs {need} free, the drive has {free}", need = format::bytes(need as f64), free = format::bytes(free as f64)),

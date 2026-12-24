@@ -155,6 +155,7 @@ impl Account {
             "vrchat-session.bin",
             "orbit-vr-tune.json",
             "avatars-worn.json",
+            "other-tools-backups/vrcx-first-2026-12-23.sqlite3",
             "hidden-projects.json",
             "world-thumbnails/wrld_a.image",
             "World captures/requests/a.json",
@@ -228,7 +229,7 @@ fn an_install_and_its_traces_go_and_nothing_else() {
         assert!(!link.join(format!("{DISPLAY_NAME}.lnk")).exists());
     }
     let shared = account.roots.shared();
-    for gone in ["Desktop", "Models", "vrchat-session.bin", "orbit-vr-tune.json", "avatars-worn.json", "hidden-projects.json", "world-thumbnails", "World captures", "logs/perf.jsonl", "logs/orbiters-desktop.log"] {
+    for gone in ["Desktop", "Models", "vrchat-session.bin", "orbit-vr-tune.json", "avatars-worn.json", "other-tools-backups", "hidden-projects.json", "world-thumbnails", "World captures", "logs/perf.jsonl", "logs/orbiters-desktop.log"] {
         assert!(!account.there(shared.join(gone)), "{gone} left");
     }
     assert!(!account.there(account.roots.config.join("Orbiters")), "the settings folder and its empty parent go");
@@ -271,6 +272,7 @@ fn each_choice_removes_its_own_part_only() {
         let shared = shared_of(&account);
         assert_eq!(!account.there(account.roots.config.join("Orbiters/Desktop/settings.json")), choices.settings, "{name}: settings");
         assert_eq!(!account.there(shared.join("vrchat-session.bin")), choices.settings, "{name}: sign-in");
+        assert_eq!(!account.there(shared.join("other-tools-backups/vrcx-first-2026-12-23.sqlite3")), choices.settings, "{name}: other tools' copies");
         assert_eq!(!account.there(shared.join("Desktop/Backgrounds/mine.png")), choices.settings, "{name}: background");
         assert_eq!(!account.there(shared.join("Desktop/cache/thumbs/a.png")), choices.caches, "{name}: cache");
         assert_eq!(!account.there(shared.join("world-thumbnails")), choices.caches, "{name}: thumbnails");

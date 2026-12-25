@@ -1295,7 +1295,7 @@ impl Editor {
                     Check::More(More::Avatar { avatars: chosen, not }) => {
                         yes_or_not(ui, not, tr("One of these"), tr("None of these"));
                         ui.add_space(12.0);
-                        pick(ui, "flow-avatars", chosen, &mut self.search, &avatars.unwrap_or_default(), icons::PERSON_ARMS_SPREAD, tr("Find one of your avatars"), tr("Neither worn now nor in your favourites");
+                        pick(ui, "flow-avatars", chosen, &mut self.search, &avatars.unwrap_or_default(), icons::PERSON_ARMS_SPREAD, tr("Find one of your avatars"), tr("Neither worn now nor in your favourites"));
                     }
                     Check::More(More::Access { any_of }) => {
                         let chips = flows::ACCESS.iter().map(|a| Chip::new(flows::access_name(*a)).selected(any_of.contains(a)).id_salt(("flow-access", *a as u8))).collect();

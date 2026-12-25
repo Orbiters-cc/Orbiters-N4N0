@@ -4,3 +4,4 @@ crates/orbiters-desktop/src/controller/flows.rs
 crates/orbiters-desktop/src/pages/automation/card.rs
 crates/orbiters-desktop/src/pages/automation/draw.rs
 crates/orbiters-desktop/src/pages/automation/editor.rs
+crates/orbiters-desktop/src/pages/automation/undo.rs

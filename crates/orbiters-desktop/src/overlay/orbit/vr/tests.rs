@@ -2994,3 +2994,65 @@ fn menu_button_sequences_end_in_vrchats_state() {
         assert_eq!(run(&mut b, t0, &[(hand, 100, 1000), (other, 500, 600)], 1200), Open::QuickMenu(other));
     }
 }
+
+/// The sandbox's inlet through the panels' own turn, against the stand-in of SteamVR: the computer screen's words reach it with every menu down and
+/// with one up (12-25: with them down the panels took them, and nothing in a headset turn opened the screen), and the panels' words stay theirs.
+#[cfg(windows)]
+#[test]
+fn the_screens_words_reach_it_with_the_menus_down_and_up() {
+    use crate::overlay::floating::screen::stand_in;
+    use orbiters_core::locks::Locked;
+    let _one = stand_in::ONE_TEST.locked();
+    let steamvr = vr::Client::connect_stand_in().unwrap();
+    let overlay = steamvr.overlay().unwrap();
+    let backend: Ctl = Arc::new(crate::screenshot::Still);
+    let mut orbit = OrbitVr::new(&overlay, "cc.orbiters.test.inlet", backend.clone()).unwrap();
+    let mut presenter = Presenter { gpu: None, adapter: None, retry: None, refusals: 0 };
+    let mut actions = Actions::unavailable_for_tests();
+    let mut snap = crate::screenshot::idle_snapshot(&Default::default(), &[]);
+    (snap.steamvr.running, snap.steamvr.overlay, snap.vrchat.running, snap.vrchat.world.in_world) = (true, true, true, true);
+    let snap = Arc::new(snap);
+    let mut turn = |orbit: &mut OrbitVr| {
+        let cx = Cx {
+            overlay: &overlay,
+            steamvr: &steamvr,
+            presenter: &mut presenter,
+            snap: &snap,
+            backend: &backend,
+            actions: &mut actions,
+            input_read: false,
+            pads: &mut None,
+            dashboard: false,
+            in_game: true,
+            frame: 1.0 / 90.0,
+            world_status: Default::default(),
+            prediction: 0.0,
+            vsync: None,
+        };
+        orbit.update(cx);
+    };
+    let mut say = |orbit: &mut OrbitVr, word: &str| {
+        stand_in::take_asked();
+        SAID.with_borrow_mut(|said| said.push_back(word.into()));
+        for _ in 0..50 {
+            turn(orbit);
+            if SAID.with_borrow(|said| said.is_empty()) {
+                return stand_in::take_asked();
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("{word}: nothing read the inlet");
+    };
+    say(&mut orbit, "CloseSheet");
+    assert!(!orbit.last_shown, "the menus are down");
+    assert_eq!(say(&mut orbit, "screen right button trigger"), Some((1, true)), "menus down");
+    assert_eq!(say(&mut orbit, "CloseSheet"), None, "the panels' own");
+    orbit.ask_standalone(super::super::standalone::Ask::Open);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !orbit.last_shown {
+        assert!(Instant::now() < until, "the menu never came up");
+        say(&mut orbit, "screen off");
+    }
+    assert_eq!(say(&mut orbit, "screen left button"), Some((0, false)), "a menu up");
+    assert!(orbit.last_shown, "it was still up");
+}

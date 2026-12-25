@@ -219,6 +219,14 @@ impl Presenter {
         let _ = handle;
     }
 
+    /// Textures of the device it gives out ([`Presenter::d3d11`]) were let go of.
+    #[cfg(windows)]
+    fn released(&mut self) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.released();
+        }
+    }
+
     /// Flushes D3D11 and asks DXGI to trim driver-internal VRAM allocations after idle eviction.
     pub(crate) fn trim(&mut self) {
         #[cfg(windows)]

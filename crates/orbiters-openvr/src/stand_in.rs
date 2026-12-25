@@ -36,6 +36,8 @@ pub struct Controls {
     shown: Mutex<std::collections::HashSet<u64>>,
     /// Overlay keys by handle.
     pub keys: Mutex<HashMap<u64, String>>,
+    /// Where each overlay was last placed: in the room, or on that device.
+    places: Mutex<HashMap<u64, (Option<u32>, Matrix34)>>,
     names: Mutex<Vec<String>>,
     /// Reads of each action by handle (digital and analog), for the bench's breakdown.
     reads: Mutex<HashMap<u64, u64>>,
@@ -96,6 +98,14 @@ impl Controls {
         self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(at, k, _)| *at >= since && *k == kind).map(|(at, _, h)| (*at, *h))
     }
 
+    /// Every overlay there is: its key, whether it shows, and where it was last placed (in the room, or on that device).
+    pub fn overlays(&self) -> Vec<(String, bool, Option<(Option<u32>, Matrix34)>)> {
+        let keys = self.keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let shown = self.shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let places = self.places.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        keys.into_iter().map(|(h, key)| (key, shown.contains(&h), places.get(&h).copied())).collect()
+    }
+
     fn note(&self, kind: Answer, handle: u64) {
         let mut log = self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if log.len() < 200_000 {
@@ -137,6 +147,7 @@ pub fn controls() -> &'static Controls {
             log: Mutex::new(Vec::new()),
             shown: Mutex::new(Default::default()),
             keys: Mutex::new(HashMap::new()),
+            places: Mutex::new(HashMap::new()),
             names: Mutex::new(Vec::new()),
             reads: Mutex::new(HashMap::new()),
             next_handle: AtomicU64::new(0x1000),
@@ -199,10 +210,11 @@ fn tables() -> &'static Tables {
         let mut overlay = blank();
         overlay[0] = find_overlay as *const () as usize;
         overlay[1] = create_overlay as *const () as usize;
+        overlay[3] = destroy_overlay as *const () as usize;
         overlay[16] = set_alpha as *const () as usize;
         overlay[47] = wait_frame_sync as *const () as usize;
         overlay[33] = placed as *const () as usize;
-        overlay[35] = placed as *const () as usize;
+        overlay[35] = placed_on as *const () as usize;
         overlay[43] = show as *const () as usize;
         overlay[44] = hide as *const () as usize;
         overlay[45] = is_visible as *const () as usize;
@@ -357,8 +369,28 @@ unsafe extern "system" fn wait_frame_sync(_: u32) -> i32 {
     0
 }
 
-unsafe extern "system" fn placed(handle: u64) -> i32 {
-    controls().note(Answer::Placed, handle);
+unsafe extern "system" fn placed(handle: u64, _: i32, at: *const Matrix34) -> i32 {
+    // SAFETY: a valid matrix, from `Overlay::set_transform_absolute`.
+    put(handle, None, unsafe { *at })
+}
+
+unsafe extern "system" fn placed_on(handle: u64, device: u32, at: *const Matrix34) -> i32 {
+    // SAFETY: a valid matrix, from `Overlay::set_transform_device_relative`.
+    put(handle, Some(device), unsafe { *at })
+}
+
+fn put(handle: u64, on: Option<u32>, at: Matrix34) -> i32 {
+    let c = controls();
+    c.places.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(handle, (on, at));
+    c.note(Answer::Placed, handle);
+    0
+}
+
+unsafe extern "system" fn destroy_overlay(handle: u64) -> i32 {
+    let c = controls();
+    c.keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&handle);
+    c.shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&handle);
+    c.places.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&handle);
     0
 }
 

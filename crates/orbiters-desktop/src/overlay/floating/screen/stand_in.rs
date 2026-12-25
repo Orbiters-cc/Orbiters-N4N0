@@ -58,6 +58,16 @@ struct Asked {
 
 static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
 
+/// Whoever asks in a test holds this: what is asked is one for the process.
+#[cfg(test)]
+pub(in crate::overlay) static ONE_TEST: Mutex<()> = Mutex::new(());
+
+/// The hand asked for last and whether it pulls, taken away.
+#[cfg(test)]
+pub(in crate::overlay) fn take_asked() -> Option<(usize, bool)> {
+    ASKED.locked().take().map(|a| (a.hand, a.trigger))
+}
+
 /// `screen off`, or `screen <left|right> <button | at u v | a Part's name> [trigger] [grip] [stick x y]`: what that hand does until the next one, or for
 /// [`HOLDS`]. False for a word that is not the screen's.
 pub fn ask(words: &str) -> bool {
@@ -149,6 +159,7 @@ mod tests {
         for wrong in ["off", "", "right", "both button", "right at 0.5", "right at x 1", "right Nothing", "right button hold", "right at 0 0 stick 1"] {
             assert_eq!(read(wrong, now), None, "{wrong}");
         }
+        let _one = ONE_TEST.locked();
         assert!(!ask("CloseSheet"), "another part's word is left to it");
     }
 
@@ -177,6 +188,7 @@ mod tests {
     #[test]
     fn outside_the_sandbox_nothing_is_lent_and_everything_may_be_shown() {
         assert!(!here() && allows(Source::Main) && allows(Source::Window(7)));
+        let _one = ONE_TEST.locked();
         assert!(ask("screen right button trigger"));
         assert_eq!((stick(1, Instant::now()), lend(&mut [None; 2], &Targets::default(), None, Instant::now())), (None, None));
     }

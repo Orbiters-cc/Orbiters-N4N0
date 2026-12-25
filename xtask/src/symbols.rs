@@ -10,6 +10,7 @@
 use anyhow::Context as _;
 use orbiters_update::channels::is_stable_version;
 use std::collections::BTreeMap;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 /// Asks each shipped program's build script (`crates/build_resources.rs`) for the linker's list.
@@ -41,21 +42,26 @@ pub fn keep(version: &str, commit: &str, programs: &[PathBuf]) -> anyhow::Result
 
 fn keep_in(home: &Path, version: &str, commit: &str, programs: &[PathBuf]) -> anyhow::Result<u64> {
     let folder = home.join(version).join(commit);
-    // A build of the same commit again: its lists go together.
-    if folder.exists() {
-        std::fs::remove_dir_all(&folder)?;
-    }
     std::fs::create_dir_all(&folder)?;
     let mut kept = 0;
     for program in programs {
         let map = beside(program);
-        let text = std::fs::read(&map).with_context(|| format!("{} cannot be read", map.display()))?;
         let bytes = std::fs::read(program).with_context(|| format!("{} cannot be read", program.display()))?;
-        let list = functions(&String::from_utf8_lossy(&text), &bytes).with_context(|| format!("{} and {}", map.display(), program.display()))?;
-        let packed = zstd::bulk::compress(written(&list).as_bytes(), LEVEL)?;
+        let pe = Program::read(&bytes).with_context(|| format!("{} is not a Windows program", program.display()))?;
         let name = program.file_name().context("a program has a name")?.to_string_lossy().into_owned();
-        std::fs::write(folder.join(format!("{name}.functions.zst")), &packed)?;
+        let to = folder.join(format!("{name}.functions.zst"));
+        // The same program again, not linked anew: what was kept of it is its own.
+        if !map.exists() && kept_of(&to).is_some_and(|stamp| stamp == pe.stamp) {
+            kept += std::fs::metadata(&to)?.len();
+            continue;
+        }
+        let file = std::fs::File::open(&map).with_context(|| format!("{} cannot be read", map.display()))?;
+        let list = functions(std::io::BufReader::new(file), &pe, &bytes).with_context(|| format!("{} and {}", map.display(), program.display()))?;
+        let packed = zstd::bulk::compress(written(pe.stamp, &list).as_bytes(), LEVEL)?;
+        std::fs::write(&to, &packed)?;
         kept += packed.len() as u64;
+        // The window's is some 340 MB, and each link writes it anew.
+        let _ = std::fs::remove_file(&map);
     }
     let versions: Vec<String> = std::fs::read_dir(home)?.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     for old in past(&versions, version) {
@@ -72,27 +78,41 @@ fn past(kept: &[String], now: &str) -> Vec<String> {
     stable.into_iter().skip(STABLE_KEPT).chain(nightly.into_iter().skip(NIGHTLY_KEPT)).filter(|name| *name != now).cloned().collect()
 }
 
-/// Each function of `program` by the address it starts at, from the list `map` the linker wrote with it. An error when the list is
-/// another build's.
-fn functions(map: &str, program: &[u8]) -> anyhow::Result<BTreeMap<u32, String>> {
-    let pe = Program::read(program).context("not a Windows program")?;
+/// The program a kept list is of, by when it was linked.
+fn kept_of(list: &Path) -> Option<u32> {
+    let mut first = String::new();
+    std::io::BufReader::new(zstd::stream::read::Decoder::new(std::fs::File::open(list).ok()?).ok()?).read_line(&mut first).ok()?;
+    u32::from_str_radix(first.trim().strip_prefix('#')?, 16).ok()
+}
+
+/// Each function of a program (`pe`, read from `program`) by the address it starts at, from the list `map` the linker wrote with it. An
+/// error when the list is another build's.
+fn functions(map: impl BufRead, pe: &Program, program: &[u8]) -> anyhow::Result<BTreeMap<u32, String>> {
     let hex = |text: &str| u64::from_str_radix(text, 16).ok();
-    let after = |mark: &str| map.lines().take(40).find_map(|l| l.trim().strip_prefix(mark)?.split_whitespace().next().and_then(hex));
-    let stamp = after("Timestamp is ").context("the linker's list says no time")?;
-    anyhow::ensure!(stamp == u64::from(pe.stamp), "the list is of another build ({stamp:08x}, the program is {:08x})", pe.stamp);
-    let base = after("Preferred load address is ").context("the linker's list says no address")?;
+    let (mut stamp, mut base) = (None, None);
     let mut list = BTreeMap::new();
-    for line in map.lines() {
+    for line in map.split(b'\n') {
+        let line = line?;
         // ` 0001:00000010       _RNv…       0000000140001010 f i orbiters_desktop.o`
-        let mut words = line.split_whitespace();
-        let (Some(place), Some(name), Some(address)) = (words.next(), words.next(), words.next()) else { continue };
-        let is_place = place.len() == 13 && place.as_bytes()[4] == b':' && address.len() == 16;
-        let Some(address) = hex(address).filter(|_| is_place).and_then(|a| u32::try_from(a.checked_sub(base)?).ok()) else { continue };
+        let start = line.iter().position(|b| *b != b' ').unwrap_or_default();
+        let is_place = line.get(start + 4) == Some(&b':');
+        let text = String::from_utf8_lossy(&line);
+        let mut words = text.split_whitespace();
+        if !is_place {
+            let after = |mark: &str| text.trim().strip_prefix(mark)?.split_whitespace().next().and_then(hex);
+            stamp = stamp.or_else(|| after("Timestamp is "));
+            base = base.or_else(|| after("Preferred load address is "));
+            continue;
+        }
+        let (Some(_), Some(name), Some(address)) = (words.next(), words.next(), words.next()) else { continue };
+        let Some(address) = hex(address).filter(|_| address.len() == 16).and_then(|a| u32::try_from(a.checked_sub(base?)?).ok()) else { continue };
         if pe.is_code(address) {
             // Functions of the same code are one in the program, with every name in the list: the first is taken.
             list.entry(address).or_insert_with(|| name.to_owned());
         }
     }
+    let stamp = stamp.context("the linker's list says no time")?;
+    anyhow::ensure!(stamp == u64::from(pe.stamp), "the list is of another build ({stamp:08x}, the program is {:08x})", pe.stamp);
     anyhow::ensure!(!list.is_empty(), "the list names no function");
     for start in pe.starts(program) {
         list.entry(start).or_insert_with(|| UNNAMED.into());
@@ -146,21 +166,22 @@ impl Program {
     }
 }
 
-/// The list as it is kept: a function a line, the bytes since the one before (which pack smaller than addresses) and its name.
-fn written(list: &BTreeMap<u32, String>) -> String {
+/// The list as it is kept: which program it is of, then a function a line, the bytes since the one before (which pack smaller than
+/// addresses) and its name.
+fn written(stamp: u32, list: &BTreeMap<u32, String>) -> String {
     let mut before = 0;
-    list.iter()
-        .map(|(at, name)| {
-            let line = format!("{:x} {name}\n", at - before);
-            before = *at;
-            line
-        })
-        .collect()
+    let lines = list.iter().map(|(at, name)| {
+        let line = format!("{:x} {name}\n", at - before);
+        before = *at;
+        line
+    });
+    std::iter::once(format!("#{stamp:08x}\n")).chain(lines).collect()
 }
 
 fn read(text: &str) -> anyhow::Result<BTreeMap<u32, String>> {
     let mut at = 0;
     text.lines()
+        .filter(|line| !line.starts_with('#'))
         .map(|line| {
             let (since, name) = line.split_once(' ').context("not a list of functions")?;
             at += u32::from_str_radix(since, 16)?;
@@ -241,7 +262,17 @@ fn at(list: &BTreeMap<u32, String>, address: u32) -> String {
     match list.range(..=address).next_back() {
         None => "no function is there".into(),
         Some((start, name)) if name == UNNAMED => format!("a function the linker did not name, from 0x{start:X}, +0x{:X}", address - start),
-        Some((start, name)) => format!("{:#} +0x{:X}", rustc_demangle::demangle(name), address - start),
+        Some((start, name)) => format!("{} +0x{:X}", told(name), address - start),
+    }
+}
+
+/// A function's name as the source has it. What a function does while a panic passes through it is a piece of code of its own, which the
+/// linker names after it: `?dtor$48@?0?<the function>@4HA`, `?catch$…` where it stops the panic.
+fn told(name: &str) -> String {
+    let piece = name.strip_prefix('?').and_then(|n| n.split_once("@?0?")).and_then(|(piece, of)| Some((piece.split_once('$')?.0, of.split("@4HA").next()?)));
+    match piece {
+        Some((piece, of)) => format!("{:#}, {}", rustc_demangle::demangle(of), if piece == "dtor" { "cleaning up as a panic passes" } else { "catching a panic" }),
+        None => format!("{:#}", rustc_demangle::demangle(name)),
     }
 }
 
@@ -276,6 +307,14 @@ mod tests {
         assert_eq!(program_named("driver"), crate::dist::DRIVER);
         assert_eq!([offset("0x77214C1").unwrap(), offset("+0x77214c1").unwrap(), offset("77214C1").unwrap()], [0x77214C1; 3]);
         assert!(offset("main").is_err());
+    }
+
+    #[test]
+    fn a_function_s_clean_up_is_said_to_be_its_own() {
+        assert_eq!(told("_RNvCs7Y8v2PQBXmg_1t11private_one"), "t::private_one");
+        assert_eq!(told("?dtor$4@?0?_RNvCs7Y8v2PQBXmg_1t11private_one@4HA"), "t::private_one, cleaning up as a panic passes");
+        assert_eq!(told("?catch$27@?0?_RNvCs7Y8v2PQBXmg_1t11private_one@4HA"), "t::private_one, catching a panic");
+        assert_eq!(told("?Release@Thing@@UEAAKXZ"), "?Release@Thing@@UEAAKXZ");
     }
 
     #[test]
@@ -317,6 +356,9 @@ mod tests {
         let kept = keep_in(&home, "0.3.18-nightly.8", "aaaa1111", std::slice::from_ref(&program)).unwrap();
         let packed = home.join("0.3.18-nightly.8/aaaa1111/orbiters-capture.exe.functions.zst");
         assert_eq!(kept, std::fs::metadata(&packed).unwrap().len());
+        assert!(!beside(&program).exists(), "the linker's own list is not left lying");
+        assert_eq!(keep_in(&home, "0.3.18-nightly.8", "aaaa1111", std::slice::from_ref(&program)).unwrap(), kept, "the same program again");
+        assert!(keep_in(&home, "0.3.18-nightly.8", "bbbb2222", std::slice::from_ref(&program)).is_err(), "nothing is known of it there");
         let mut list = read(&String::from_utf8(zstd::stream::decode_all(std::fs::File::open(&packed).unwrap()).unwrap()).unwrap()).unwrap();
         for name in ["private_one", "public_one"] {
             let (start, _) = list.iter().find(|(_, mangled)| mangled.contains(name)).unwrap_or_else(|| panic!("{name} is not in the list"));
@@ -325,8 +367,9 @@ mod tests {
         // One whose name the list lacks.
         let start = *list.iter().find(|(_, mangled)| mangled.contains("private_one")).unwrap().0;
         list.insert(start, UNNAMED.into());
-        assert!(at(&read(&written(&list)).unwrap(), start + 5).starts_with("a function the linker did not name"));
+        assert!(at(&read(&written(1, &list)).unwrap(), start + 5).starts_with("a function the linker did not name"));
         // Another build's list beside the program.
+        build();
         let map = std::fs::read_to_string(beside(&program)).unwrap();
         let stamp = Program::read(&std::fs::read(&program).unwrap()).unwrap().stamp;
         std::fs::write(beside(&program), map.replace(&format!("{stamp:08x}"), "00000001")).unwrap();

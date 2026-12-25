@@ -338,14 +338,17 @@ impl Note {
 
 /// A Spout error in the log and its report: the step that failed and its code ([`orbiters_spout::SpoutError::plain`]), never a
 /// sender's name (production 12-13 read "reading VRChat's camera failed: orbiters_spout::SpoutError", the type's name alone).
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct SpoutCause<'a>(pub &'a orbiters_spout::SpoutError);
 
+#[cfg(any(windows, target_os = "macos"))]
 impl std::fmt::Display for SpoutCause<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 impl orbiters_core::app_log::Plain for SpoutCause<'_> {
     fn plain(&self) -> String {
         self.0.plain()

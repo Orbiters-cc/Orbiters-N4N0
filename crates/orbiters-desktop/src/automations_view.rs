@@ -80,6 +80,11 @@ pub enum Command {
     SaveFlow { flow: Box<Flow>, instead_of: Option<Old>, token: u64 },
     FlowOn { id: u64, on: bool },
     RemoveFlow { id: u64 },
+    /// A press on Run: a flow that starts by nothing else.
+    RunFlow { id: u64 },
+    /// Undo: the rule or the flow deleted last put back as it was, with what it did.
+    Back { id: u64 },
+    BackFlow { id: u64 },
     /// Try it now: see [`Tried`].
     Try { flow: Box<Flow>, token: u64 },
     /// Yes or no to an [`Ask`].

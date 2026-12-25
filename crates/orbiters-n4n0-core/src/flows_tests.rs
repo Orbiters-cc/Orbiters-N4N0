@@ -160,7 +160,7 @@ fn nothing_is_kept_at_rest() {
 /// Friends flooding in never stop a flow; the same friend over and over (a loop) does, at its 31st run in a minute.
 #[test]
 fn a_flow_that_runs_in_circles_stops_itself() {
-    let run = |id: &str, at: i64| Run { flow: 1, at, people: vec![person(id)], cause: Cause::Friend { when: When::Online, contains: None } };
+    let run = |id: &str, at: i64| Run::new(1, at, vec![person(id)], Cause::Friend { when: When::Online, contains: None });
     let mut e = engine();
     for i in 0..200 {
         assert_eq!(e.admit(&run(&format!("usr_{i}"), 10)), Admit::Go);
@@ -284,7 +284,7 @@ fn every_so_often_counts_from_when_it_was_turned_on() {
 }
 
 fn moment_at(status: Option<Status>, room: Result<Room, Why>, day: u8, minute: u16) -> Moment {
-    Moment { here: Here { now: 1_000, my_status: status, room }, playing: true, day, minute }
+    Moment { here: Here { now: 1_000, my_status: status, room }, playing: true, day, minute, around: Around::default() }
 }
 
 /// Checks: hours over midnight, days, the game, then the rules' own; what cannot be known never acts, and only an invite needs
@@ -294,18 +294,18 @@ fn checks_hold_or_say_why() {
     let with = |c: Vec<Check>, steps: Vec<Step>| Flow { only_if: c, ..flow(1, comes(Who::Anyone, When::Online), steps) };
     let night = with(vec![Check::Clock(Clock::Between { from: 23 * 60, to: 9 * 60 })], tell());
     let m = |minute| moment_at(Some(Status::Active), Err(Why::NoRoom), 0, minute);
-    assert_eq!(night.judge(&m(23 * 60)), Verdict::Act);
-    assert_eq!(night.judge(&m(8 * 60 + 59)), Verdict::Act);
-    assert_eq!(night.judge(&m(9 * 60)), Verdict::No(Why::Hours));
-    assert_eq!(with(vec![Check::Clock(Clock::Days { days: vec![5, 6] })], tell()).judge(&m(0)), Verdict::No(Why::Day));
+    assert_eq!(night.judge(&[], &m(23 * 60)).0, Verdict::Act);
+    assert_eq!(night.judge(&[], &m(8 * 60 + 59)).0, Verdict::Act);
+    assert_eq!(night.judge(&[], &m(9 * 60)).0, Verdict::No(Why::Hours));
+    assert_eq!(with(vec![Check::Clock(Clock::Days { days: vec![5, 6] })], tell()).judge(&[], &m(0)).0, Verdict::No(Why::Day));
     let playing = with(vec![Check::Clock(Clock::Playing)], tell());
-    assert_eq!(playing.judge(&Moment { playing: false, ..m(0) }), Verdict::No(Why::NotPlaying));
+    assert_eq!(playing.judge(&[], &Moment { playing: false, ..m(0) }).0, Verdict::No(Why::NotPlaying));
     let status = with(vec![Check::There(Condition::MyStatus { any_of: vec![Status::JoinMe] })], tell());
-    assert_eq!(status.judge(&m(0)), Verdict::No(Why::Status { is: Status::Active }));
-    assert_eq!(status.judge(&moment_at(None, Err(Why::NoRoom), 0, 0)), Verdict::Unknown(Why::StatusUnknown));
-    assert_eq!(with(vec![], tell()).judge(&m(0)), Verdict::Act, "telling needs no instance");
-    assert_eq!(with(vec![], vec![Step::Invite]).judge(&m(0)), Verdict::Unknown(Why::NoRoom));
-    assert_eq!(with(vec![], vec![Step::Invite]).judge(&moment_at(None, Ok(Room::default()), 0, 0)), Verdict::Act);
+    assert_eq!(status.judge(&[], &m(0)).0, Verdict::No(Why::Status { is: Status::Active }));
+    assert_eq!(status.judge(&[], &moment_at(None, Err(Why::NoRoom), 0, 0)).0, Verdict::Unknown(Why::StatusUnknown));
+    assert_eq!(with(vec![], tell()).judge(&[], &m(0)).0, Verdict::Act, "telling needs no instance");
+    assert_eq!(with(vec![], vec![Step::Invite]).judge(&[], &m(0)).0, Verdict::Unknown(Why::NoRoom));
+    assert_eq!(with(vec![], vec![Step::Invite]).judge(&[], &moment_at(None, Ok(Room::default()), 0, 0)).0, Verdict::Act);
 }
 
 /// Only an invite to someone named who asked goes without asking the person.
@@ -351,22 +351,26 @@ fn flows_are_kept_as_json_and_a_newer_ones_are_left_alone() {
     let mut f = flow(3, Start::InviteRequest { who: only(&[KIRA]) }, vec![Step::Invite, Step::Sound { sound: Sound::Boop }, Step::Status { status: Status::Busy }]);
     f.only_if = vec![Check::There(Condition::Present { people: vec![person(MOSS)] }), Check::Clock(Clock::Between { from: 1, to: 2 }), Check::Clock(Clock::Playing)];
     let json = serde_json::to_string(&f).unwrap();
-    let newer = r#"{"kind":2,"id":4,"account":"x","name":"Lights","start":{"on":"osc"},"steps":[]}"#;
+    let newer = r#"{"kind":3,"id":4,"account":"x","name":"Lights","start":{"on":"osc"},"steps":[]}"#;
     let step = r#"{"id":5,"account":"x","name":"Hat","start":{"on":"every","minutes":5},"steps":[{"do":"wear"}],"on":true}"#;
     let (known, kept) = read(&[(3, json), (4, newer.into()), (5, step.into())]);
     assert_eq!(known, [f]);
     assert_eq!(kept, [(4, "Lights".to_string()), (5, "Hat".to_string())]);
 }
 
+fn at_nine() -> Facts {
+    Facts { time: "9:00".into(), ..Facts::default() }
+}
+
 /// What is told: the person's words with their blanks filled, or what happened, for one friend, two or many.
 #[test]
 fn what_is_told_names_everyone_and_then_counts() {
-    let run = |ids: &[&str]| Run { flow: 1, at: 0, people: ids.iter().map(|i| person(i)).collect(), cause: Cause::Friend { when: When::Online, contains: None } };
-    assert_eq!(Flow::told("", &run(&[KIRA]), "9:00"), "Kira is in the game");
-    assert_eq!(Flow::told("", &run(&[KIRA, MOSS]), "9:00"), "Kira and Moss are in the game");
-    assert_eq!(Flow::told(" {friend} at {time} ", &run(&[KIRA, MOSS, PIP]), "9:00"), "Kira, Moss and Pip at 9:00");
-    assert_eq!(Flow::told("", &run(&[KIRA, MOSS, PIP, ME]), "9:00"), "Kira, Moss and 2 others are in the game");
-    assert_eq!(Flow::told("", &Run { flow: 1, at: 0, people: vec![], cause: Cause::Time { due: 0 } }, "9:00"), "It is 9:00");
+    let run = |ids: &[&str]| Run::new(1, 0, ids.iter().map(|i| person(i)).collect(), Cause::Friend { when: When::Online, contains: None });
+    assert_eq!(Flow::told("", &run(&[KIRA]), &at_nine()), "Kira is in the game");
+    assert_eq!(Flow::told("", &run(&[KIRA, MOSS]), &at_nine()), "Kira and Moss are in the game");
+    assert_eq!(Flow::told(" {friend} at {time} ", &run(&[KIRA, MOSS, PIP]), &at_nine()), "Kira, Moss and Pip at 9:00");
+    assert_eq!(Flow::told("", &run(&[KIRA, MOSS, PIP, ME]), &at_nine()), "Kira, Moss and 2 others are in the game");
+    assert_eq!(Flow::told("", &Run::new(1, 0, vec![], Cause::Time { due: 0 }), &at_nine()), "It is 9:00");
 }
 
 /// The sentence, its values marked for the page.
@@ -402,4 +406,230 @@ fn a_flow_that_cannot_run_is_not_kept() {
     for f in bad {
         assert!(f.valid().is_err(), "{f:?}");
     }
+}
+
+fn spot<'a>(location: &'a str, people: &'a [Person]) -> Option<Spot<'a>> {
+    Some(Spot { location, people })
+}
+
+/// Kira is a favourite, Moss a friend, Pip nobody's.
+fn known(id: &str) -> Option<bool> {
+    match id {
+        KIRA => Some(true),
+        MOSS => Some(false),
+        _ => None,
+    }
+}
+
+fn me() -> Person {
+    Person::new(ME, "Me")
+}
+
+/// Arriving in another instance starts a flow once: not where the person was when it was turned on, not where the game's log says
+/// they were already right after the program started, not a return to the same one.
+#[test]
+fn arriving_somewhere_else_starts_a_flow() {
+    let flows = [flow(1, Start::World, tell())];
+    let alone = [me()];
+    let mut e = engine();
+    assert!(e.room(&flows, spot("wrld_a:1", &alone), &known, 0).is_empty(), "where they were already");
+    assert!(e.room(&flows, None, &known, 100).is_empty() && e.room(&flows, spot("wrld_a:1", &alone), &known, 110).is_empty(), "back in the same one");
+    assert!(e.room(&flows, None, &known, 200).is_empty());
+    let runs = e.room(&flows, spot("wrld_b:1", &alone), &known, 210);
+    assert_eq!((runs.len(), &runs[0].cause), (1, &Cause::World));
+    assert!(e.room(&flows, spot("wrld_b:1", &alone), &known, 211).is_empty(), "once");
+    assert_eq!(e.room(&flows, spot("wrld_b:2", &alone), &known, 300).len(), 1, "another instance of it");
+    let mut e = engine();
+    e.room(&flows, None, &known, 0);
+    assert!(e.room(&flows, spot("wrld_a:1", &alone), &known, FIRST_S - 1).is_empty(), "the log catching up");
+    let mut e = engine();
+    e.room(&flows, None, &known, 0);
+    assert_eq!(e.room(&flows, spot("wrld_a:1", &alone), &known, FIRST_S).len(), 1, "the game was started since");
+}
+
+/// Who joins and leaves: those there on arrival join nothing, someone taken out as the person leaves has not left, a flicker is
+/// nothing, and each flow gets those it is about.
+#[test]
+fn joining_and_leaving_the_instance() {
+    let someone = |id: u64, who: Who, comes: bool| flow(id, Start::Someone { who, comes }, tell());
+    let flows = [someone(1, Who::Favourites, true), someone(2, Who::Anyone, true), someone(3, Who::Everyone, true), someone(4, only(&[MOSS]), false), someone(5, Who::Everyone, false)];
+    let (k, m, p) = (person(KIRA), person(MOSS), person(PIP));
+    let mut e = engine();
+    e.room(&flows, spot("wrld_a:1", &[me()]), &known, 0);
+    assert!(e.room(&flows, spot("wrld_a:1", &[me(), m.clone()]), &known, 5).is_empty(), "there already, the game is still naming them");
+    let all = [me(), k.clone(), m.clone(), p.clone()];
+    let runs = e.room(&flows, spot("wrld_a:1", &all), &known, 60);
+    assert_eq!(started(&runs), [(1, vec!["Kira"]), (2, vec!["Kira"]), (3, vec!["Kira", "Pip"])]);
+    assert_eq!((e.next_left(), e.left(&flows, &known, 61).len()), (None, 0));
+    // Moss and Pip go; Pip is back a second later.
+    assert!(e.room(&flows, spot("wrld_a:1", &[me(), k.clone()]), &known, 100).is_empty(), "not said yet");
+    assert_eq!(e.next_left(), Some(100 + LEFT_S));
+    assert!(e.room(&flows, spot("wrld_a:1", &[me(), k.clone(), p.clone()]), &known, 101).is_empty(), "a flicker does not join");
+    assert!(e.left(&flows, &known, 102).is_empty());
+    assert_eq!(started(&e.left(&flows, &known, 103)), [(4, vec!["Moss"]), (5, vec!["Moss"])]);
+    assert_eq!(e.next_left(), None);
+    // The person leaves: the game takes everyone out a moment before.
+    e.room(&flows, spot("wrld_a:1", &[me()]), &known, 200);
+    e.room(&flows, None, &known, 201);
+    assert!(e.next_left().is_none() && e.left(&flows, &known, 300).is_empty(), "nobody left them");
+    assert!(e.room(&flows, spot("wrld_b:1", &all), &known, 310).is_empty(), "those already there");
+    e.room(&[], spot("wrld_b:1", &all), &known, 320);
+    assert!(e.at_rest(), "no flow needs it: nothing is kept");
+}
+
+/// The person's own status: any change or one to a certain status, never the first look, nor after a night away. What a flow sets
+/// starts others and never itself, and a circle of flows ends.
+#[test]
+fn a_status_change_starts_flows_and_a_circle_of_them_ends() {
+    use Status::{Active, AskMe, Busy, JoinMe};
+    let to = |id: u64, to: Option<Status>, sets: Status| flow(id, Start::MyStatus { to }, vec![Step::Status { status: sets }]);
+    let flows = [to(1, None, Busy), to(2, Some(AskMe), JoinMe), to(3, Some(JoinMe), AskMe)];
+    let ids = |runs: &[Run]| runs.iter().map(|r| r.flow).collect::<Vec<_>>();
+    let mut e = engine();
+    assert!(e.status(&flows, Some(Active), 0).is_empty(), "the first look only takes note");
+    assert!(e.status(&flows, None, 1).is_empty() && e.status(&flows, Some(Active), 2).is_empty());
+    let runs = e.status(&flows, Some(AskMe), 10);
+    assert_eq!(ids(&runs), [1, 2]);
+    // The second sets Join me: the first and the third start, not itself.
+    e.sets_status(&runs[1], JoinMe, 11);
+    let next = e.status(&flows, Some(JoinMe), 11);
+    assert_eq!((ids(&next), next[0].chain.clone()), (vec![1, 3], vec![2]));
+    // The third sets Ask me, which would start the second again: it is in the chain already.
+    e.sets_status(&next[1], AskMe, 12);
+    let last = e.status(&flows, Some(AskMe), 12);
+    assert_eq!((ids(&last), last[0].chain.clone()), (vec![1], vec![2, 3]));
+    e.sets_status(&last[0], Busy, 13);
+    assert!(e.status(&flows, Some(Busy), 13).is_empty(), "three in a row at most");
+    // By hand a minute later it is news again.
+    assert_eq!(ids(&e.status(&flows, Some(AskMe), 80)), [1, 2]);
+    e.away(100);
+    assert!(e.status(&flows, Some(Busy), 101 + LATE_S).is_empty(), "changed while it was not followed");
+}
+
+/// Who they are, where the person is and what they wear: each check says why, a check of the people keeps those it holds for, and
+/// what is not known never acts.
+#[test]
+fn checks_of_who_and_where() {
+    let with = |more: More| Flow { only_if: vec![Check::More(more)], ..flow(1, Start::Someone { who: Who::Everyone, comes: true }, tell()) };
+    let world = |id: &str| Person::new(id, "Midnight Rooftop");
+    let they = |groups: Option<&[&str]>, status: Option<Status>, text: &str, with_me| They { groups: groups.map(|g| g.iter().map(|g| g.to_string()).collect()), status, text: text.into(), with_me };
+    let around = Around {
+        world: Some(world("wrld_a")),
+        access: Some(InstanceAccess::FriendsPlus),
+        avatar: Some(Person::new("avtr_a", "Orbit")),
+        them: Some(HashMap::from([(KIRA.to_string(), they(Some(&["group_0"]), Some(Status::JoinMe), "Karaoke now", Some(true))), (MOSS.to_string(), they(Some(&[]), Some(Status::Busy), "", None)), (PIP.to_string(), they(None, None, "", Some(true)))])),
+    };
+    let m = Moment { around, ..moment_at(None, Err(Why::NoRoom), 0, 0) };
+    let all = [person(KIRA), person(MOSS), person(PIP)];
+    let who = |more: More| {
+        let (verdict, people) = with(more).judge(&all, &m);
+        (verdict == Verdict::Act, people.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(" "))
+    };
+    let some = |names: &str| (true, names.to_string());
+    let group = |id: &str| Some(Person::new(id, "Close friends"));
+    assert_eq!(who(More::Friend { not: false }), some("Kira Moss"));
+    assert_eq!(who(More::Friend { not: true }), some("Pip"));
+    assert_eq!(who(More::Favourite { group: None, not: false }), some("Kira"));
+    assert_eq!(who(More::Favourite { group: None, not: true }), some("Moss Pip"));
+    assert_eq!(who(More::Favourite { group: group("group_0"), not: false }), some("Kira"));
+    assert_eq!(who(More::Favourite { group: group("group_1"), not: false }), (false, String::new()));
+    assert_eq!(who(More::Theirs { any_of: vec![Status::JoinMe, Status::Active] }), some("Kira"));
+    assert_eq!(who(More::TheirText { contains: " karaoke ".into() }), some("Kira"));
+    assert_eq!(who(More::WithMe { not: false }), some("Kira Pip"));
+    let one = |more: More, p: &str| with(more).judge(&[person(p)], &m).0;
+    assert_eq!(one(More::Friend { not: false }, PIP), Verdict::No(Why::NotFriend));
+    assert_eq!(one(More::Theirs { any_of: vec![Status::JoinMe] }, MOSS), Verdict::No(Why::TheirStatus { is: Status::Busy }));
+    assert_eq!(one(More::Theirs { any_of: vec![Status::JoinMe] }, PIP), Verdict::No(Why::NotFriend), "a stranger's status is not known, and never will be");
+    assert_eq!(one(More::WithMe { not: true }, KIRA), Verdict::No(Why::WithMe));
+    assert_eq!(one(More::WithMe { not: true }, MOSS), Verdict::Unknown(Why::PeopleUnknown));
+
+    let at = |more: More| with(more).judge(&[], &m).0;
+    assert_eq!(at(More::World { worlds: vec![world("wrld_b"), world("wrld_a")], not: false }), Verdict::Act);
+    assert_eq!(at(More::World { worlds: vec![world("wrld_a")], not: true }), Verdict::No(Why::World { name: "Midnight Rooftop".into() }));
+    assert_eq!(at(More::Avatar { avatars: vec![Person::new("avtr_b", "Rex")], not: false }), Verdict::No(Why::Avatar { name: "Orbit".into() }));
+    assert_eq!(at(More::Access { any_of: vec![InstanceAccess::Public] }), Verdict::No(Why::Access { is: InstanceAccess::FriendsPlus }));
+    let nothing = moment_at(None, Err(Why::NoRoom), 0, 0);
+    for more in [More::World { worlds: vec![world("wrld_a")], not: true }, More::Avatar { avatars: vec![world("avtr_b")], not: true }, More::Access { any_of: ACCESS.to_vec() }, More::Friend { not: true }] {
+        let f = with(more.clone());
+        assert!(matches!(f.judge(&[person(KIRA)], &nothing).0, Verdict::Unknown(_)), "{more:?}");
+    }
+    // What does not hold is said before what is not known.
+    let mut both = with(More::Avatar { avatars: vec![world("avtr_b")], not: false });
+    both.only_if.push(Check::Clock(Clock::Days { days: vec![3] }));
+    assert_eq!(both.judge(&[person(KIRA)], &nothing).0, Verdict::No(Why::Day));
+}
+
+/// At most once in a while: from its last run, also the one before the program was started again.
+#[test]
+fn a_flow_keeps_still_between_two_runs() {
+    let mut f = Flow { rest: 300, ..flow(1, Start::World, tell()) };
+    let mut e = engine();
+    assert!(!e.resting(&f, 1_000));
+    e.admit(&Run::new(1, 1_000, vec![], Cause::World));
+    assert!(e.resting(&f, 1_299) && !e.resting(&f, 1_300));
+    f.last = Some(Last { at: 2_000, went: Went::Done });
+    assert!(engine().resting(&f, 2_100));
+    f.rest = 0;
+    assert!(!e.resting(&f, 1_001));
+}
+
+/// A flow is written with the first kind that holds it: the first page's flows stay theirs, byte for byte, and what is new is kept
+/// aside by a program that does not know it.
+#[test]
+fn a_flow_says_which_program_it_needs() {
+    let old = flow(1, comes(Who::Anyone, When::Online), vec![Step::Tell { text: "{friend} at {time}".into() }]);
+    assert_eq!(old.needs(), 1);
+    let json = serde_json::to_string(&old).unwrap();
+    assert!(!json.contains("rest"), "{json}");
+    let press = || flow(1, Start::Press, tell());
+    let new = [
+        press(),
+        flow(1, Start::World, tell()),
+        flow(1, Start::Someone { who: Who::Everyone, comes: false }, tell()),
+        flow(1, Start::MyStatus { to: Some(Status::Busy) }, tell()),
+        flow(1, Start::Invited { who: Who::Anyone }, tell()),
+        Flow { rest: 60, ..old.clone() },
+        Flow { steps: vec![Step::Tell { text: "{people} here".into() }], ..old.clone() },
+        Flow { only_if: vec![Check::More(More::WithMe { not: true })], ..old.clone() },
+        Flow { only_if: vec![Check::More(More::Favourite { group: Some(Person::new("group_0", "Close friends")), not: false }), Check::More(More::World { worlds: vec![person("wrld_a")], not: false }), Check::More(More::Access { any_of: ACCESS.to_vec() })], ..old },
+    ];
+    for f in new {
+        assert_eq!(f.needs(), 2, "{f:?}");
+        let f = Flow { kind: 2, ..f };
+        assert_eq!(read(&[(1, serde_json::to_string(&f).unwrap())]).0, [f]);
+    }
+}
+
+/// An invite is offered where someone can be asked over, a check about a friend where one starts it.
+#[test]
+fn what_cannot_be_is_said() {
+    let valid = |start: Start, steps: Vec<Step>, checks: Vec<Check>| Flow { only_if: checks, ..flow(1, start, steps) }.valid();
+    let left = |who: Who| Start::Someone { who, comes: false };
+    assert_eq!(valid(left(Who::Anyone), vec![Step::Invite], vec![]), Ok(()));
+    assert!(valid(left(Who::Everyone), vec![Step::Invite], vec![]).is_err());
+    assert!(valid(Start::Someone { who: Who::Anyone, comes: true }, vec![Step::Invite], vec![]).is_err(), "they are here");
+    assert!(valid(Start::World, vec![Step::Invite], vec![]).is_err());
+    assert!(valid(comes(Who::Everyone, When::Online), tell(), vec![]).is_err(), "only a friend is known elsewhere");
+    let friend = Check::More(More::Friend { not: false });
+    assert!(valid(Start::World, tell(), vec![friend.clone()]).is_err());
+    assert_eq!(valid(left(Who::Everyone), tell(), vec![friend]), Ok(()));
+    for empty in [More::Theirs { any_of: vec![] }, More::TheirText { contains: " ".into() }, More::World { worlds: vec![], not: false }, More::Avatar { avatars: vec![], not: true }, More::Access { any_of: vec![] }] {
+        assert!(valid(left(Who::Anyone), tell(), vec![Check::More(empty.clone())]).is_err(), "{empty:?}");
+    }
+}
+
+/// The new starts' own words, and a text's blanks: filled once, whatever a name or a world is called.
+#[test]
+fn what_is_told_of_the_new_starts() {
+    let run = |ids: &[&str], cause: Cause| Run::new(1, 0, ids.iter().map(|i| person(i)).collect(), cause);
+    let facts = Facts { time: "9:00".into(), world: "The {people} Room".into(), people: Some(7) };
+    let told = |text: &str, r: Run| Flow::told(text, &r, &facts);
+    assert_eq!(told("", run(&[], Cause::World)), "You are in The {people} Room");
+    assert_eq!(told("", run(&[KIRA], Cause::Room { comes: true })), "Kira is in your instance");
+    assert_eq!(told("", run(&[KIRA], Cause::Room { comes: false })), "Kira left your instance");
+    assert_eq!(told("", run(&[KIRA, MOSS], Cause::Room { comes: false })), "Kira and Moss left your instance");
+    assert_eq!(told("", run(&[], Cause::Status { status: Status::Busy })), "Your status is now Busy");
+    assert_eq!(told("", run(&[KIRA], Cause::Invited { id: "not_1".into(), world: "x".into() })), "Kira invites you to The {people} Room");
+    assert_eq!(told("{people} in {world}, {friend} {huh}", run(&[KIRA], Cause::Press)), "7 in The {people} Room, Kira {huh}");
+    assert_eq!(Flow::told("{people} in {world}", &run(&[], Cause::World), &Facts::default()), "? in a private world");
 }

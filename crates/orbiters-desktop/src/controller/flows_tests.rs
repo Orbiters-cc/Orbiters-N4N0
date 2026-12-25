@@ -6,7 +6,7 @@ use crate::automations_view::Command;
 use orbiters_core::launcher::{Friend, Invite, Presence, Source, Whereabouts};
 use orbiters_core::settings::Settings;
 use orbiters_n4n0_core::automations::{Act, Condition, Rule, Trigger, Why};
-use orbiters_n4n0_core::flows::{Check, Clock, Start};
+use orbiters_n4n0_core::flows::{Check, Clock, More, Start};
 use orbiters_n4n0_core::watches::When;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -312,7 +312,7 @@ fn two_accounts_never_run_or_change_each_others_flows() {
     k.turn();
     assert!(k.band().is_none() && k.went().is_empty(), "the run ended with its account");
     // A run of the first one's that ends only now, and a change of its flow: refused, the other's is as it was.
-    let run = Run { flow: mine, at: now_s(), people: vec![person(KIRA)], cause: Cause::Friend { when: When::Online, contains: None } };
+    let run = Run::new(mine, now_s(), vec![person(KIRA)], Cause::Friend { when: When::Online, contains: None });
     k.ctl.flows_went(&k.me, &run, Went::Done);
     assert!(!k.ctl.flows_change(&k.me, mine, |f| f.on = false));
     assert_eq!((k.flow(theirs).name.as_str(), k.flow(theirs).ran, k.flow(theirs).on), ("Theirs", 0, true));
@@ -369,7 +369,7 @@ fn a_flow_that_runs_in_circles_is_turned_off() {
     let k = kit(10, vec![]);
     k.friends(&[(KIRA, Presence::Offline)]);
     let id = k.on(Flow::new(online(only(&[KIRA])), vec![Step::Sound { sound: Sound::Notice }]));
-    let run = || Run { flow: id, at: now_s(), people: vec![person(KIRA)], cause: Cause::Friend { when: When::Online, contains: None } };
+    let run = || Run::new(id, now_s(), vec![person(KIRA)], Cause::Friend { when: When::Online, contains: None });
     for _ in 0..flows::RUNS_MOST + 5 {
         k.ctl.flows.locked().queue.push_back(run());
     }
@@ -456,6 +456,10 @@ fn nothing_costs_anything_at_rest() {
     k.friends(&[(KIRA, Presence::Offline)]);
     let id = k.on(Flow::new(online(Who::Anyone), vec![tell()]));
     k.ctl.flows_switch(id, false).unwrap();
+    for start in [Start::World, Start::Someone { who: Who::Everyone, comes: false }, Start::MyStatus { to: None }, Start::Invited { who: Who::Anyone }] {
+        let id = k.on(Flow::new(start, vec![tell()]));
+        k.ctl.flows_switch(id, false).unwrap();
+    }
     for i in 0..200 {
         k.friends(&[(KIRA, if i % 2 == 0 { Presence::InGame } else { Presence::Offline })]);
     }
@@ -497,4 +501,253 @@ fn the_task_has_no_turn_while_no_flow_is_on() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!((turns(&k) - on, k.went().len()), (1, 1));
     k.ctl.quitting.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+const WORLD: &str = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
+
+impl Kit {
+    /// The game's log says the account is in `instance` of a world called `name` with these people.
+    fn in_world(&self, instance: &str, name: &str, others: &[&str]) {
+        let me = self.me.clone();
+        self.ctl.update(|s| {
+            let w = &mut s.vrchat.world;
+            (w.world_id, w.world_name, w.instance) = (Some(WORLD.into()), Some(name.into()), Some(instance.into()));
+            (w.in_world, w.arrived, w.local_player) = (true, true, Some("Me".into()));
+            w.players = std::iter::once((me.clone(), "Me".to_string())).chain(others.iter().map(|id| (id.to_string(), person(id).name))).collect();
+            s.vrchat.running = true;
+        });
+    }
+
+    fn between_worlds(&self) {
+        self.ctl.update(|s| {
+            let w = &mut s.vrchat.world;
+            (w.in_world, w.arrived) = (false, false);
+            w.players.clear();
+        });
+    }
+
+    /// As if the account had been followed, and in its instance, for `seconds` more.
+    fn long_there(&self) {
+        self.ctl.flows.locked().engine.earlier(60);
+    }
+
+    fn my_status(&self, status: Dot) {
+        self.ctl.update(|s| s.launcher.me.as_mut().unwrap().status = status);
+    }
+
+    fn says(&self) -> String {
+        self.band().map(|a| a.text).unwrap_or_default()
+    }
+}
+
+/// "When I enter another world", with a check of its kind and the world and the people in its words.
+#[test]
+fn arriving_in_another_world_is_told_with_its_name() {
+    let k = kit(20, vec![]);
+    k.in_world("1~region(eu)", "First Room", &[]);
+    k.on(Flow { only_if: vec![Check::More(More::Access { any_of: vec![orbiters_core::launcher::InstanceAccess::Public] })], ..Flow::new(Start::World, vec![Step::Tell { text: "{people} in {world}".into() }]) });
+    k.turn();
+    assert_eq!(k.says(), "", "where they were when it was turned on");
+    k.between_worlds();
+    k.in_world("2~region(eu)", "Midnight Rooftop", &[KIRA]);
+    k.turn();
+    assert_eq!(k.says(), "2 in Midnight Rooftop");
+    k.between_worlds();
+    k.in_world(&format!("3~private({KIRA})~region(eu)"), "Hidden Room", &[KIRA]);
+    k.turn();
+    assert_eq!((k.says().as_str(), k.went().len()), ("2 in Midnight Rooftop", 1), "an invite instance is not public, and that is no line of its own");
+    assert!(k.asked().is_empty());
+}
+
+/// Someone joins, someone leaves: a stranger too for "anyone"; the leaving one is said a few seconds later, once, by a timer that is there only then.
+#[test]
+fn joining_and_leaving_my_instance_is_told() {
+    let k = kit(21, vec![]);
+    k.friends(&[(KIRA, Presence::InGame), (MOSS, Presence::InGame)]);
+    k.in_world("1~region(eu)", "Room", &[]);
+    k.on(Flow::new(Start::Someone { who: Who::Everyone, comes: true }, vec![tell()]));
+    k.on(Flow::new(Start::Someone { who: only(&[KIRA]), comes: false }, vec![Step::Tell { text: "Bye {friend}".into() }]));
+    k.on(Flow { only_if: vec![Check::More(More::Friend { not: true })], ..Flow::new(Start::Someone { who: Who::Everyone, comes: true }, vec![Step::Sound { sound: Sound::Boop }]) });
+    k.long_there();
+    k.in_world("1~region(eu)", "Room", &[KIRA, PIP]);
+    assert_eq!(k.turn(), None);
+    assert!(k.says().contains("Kira") && k.says().contains("Pip"), "{}", k.says());
+    let ran = k.ctl.view().automations.ran.clone();
+    assert_eq!(ran.iter().find(|r| r.flow == 3).map(|r| r.people.clone()), Some(vec![person(PIP)]), "only who is no friend");
+    k.in_world("1~region(eu)", "Room", &[PIP]);
+    let wait = k.turn().expect("until it is sure");
+    assert!(wait <= Duration::from_secs(flows::LEFT_S as u64), "{wait:?}");
+    assert!(!k.says().contains("Bye"));
+    std::thread::sleep(wait + Duration::from_millis(1_020));
+    assert_eq!(k.turn(), None);
+    assert_eq!(k.says(), "Bye Kira");
+    assert!(k.asked().is_empty());
+}
+
+/// The account's own status starts a flow; what a flow sets does not start that one again, and two that answer each other end.
+#[test]
+fn my_status_starts_flows_that_do_not_go_round() {
+    let me = account(22);
+    let k = kit(22, vec![(200, json!({ "id": me, "status": "ask me" })), (200, json!({ "id": me, "status": "join me" }))]);
+    k.friends(&[]);
+    let a = k.on(Flow::new(Start::MyStatus { to: Some(Dot::Busy) }, vec![Step::Status { status: Dot::AskMe }]));
+    let b = k.on(Flow::new(Start::MyStatus { to: None }, vec![Step::Tell { text: "changed".into() }]));
+    k.turn();
+    k.my_status(Dot::Busy);
+    while k.turn().is_some_and(|d| d < Duration::from_secs(1)) {}
+    assert_eq!(k.asked(), [format!("PUT /users/{me}")]);
+    assert_eq!(k.ctl.view().launcher.me.as_ref().unwrap().status, Dot::AskMe);
+    let ran = |id: u64| k.flow(id).ran;
+    assert_eq!((ran(a), ran(b)), (1, 2), "once for the person's change, once for the flow's");
+}
+
+/// An invite that comes starts a flow once, whatever restarts; its world is in its words, and a check of who they are counts.
+#[test]
+fn an_invite_is_told_once_with_its_world() {
+    let k = kit(23, vec![]);
+    k.friends(&[(KIRA, Presence::InGame), (MOSS, Presence::InGame)]);
+    let flow = Flow { only_if: vec![Check::More(More::Theirs { any_of: vec![Dot::Active] })], ..Flow::new(Start::Invited { who: Who::Anyone }, vec![tell()]) };
+    k.on(flow);
+    let invite = |id: &str| {
+        let place = orbiters_core::launcher::Place { world_name: "Midnight Rooftop".into(), ..Default::default() };
+        Invite { id: id.into(), kind: InviteKind::Invite, from_id: KIRA.into(), from_name: "Kira".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: now_s(), photo: None }
+    };
+    k.ctl.update(|s| s.launcher.invites.push(invite("not_in_1")));
+    k.turn();
+    assert_eq!(k.says(), "Kira invites you to Midnight Rooftop");
+    k.friends(&[(KIRA, Presence::InGame)]);
+    k.turn();
+    assert_eq!(k.went(), [Went::Done], "once");
+    k.ctl.flows.locked().requests.clear();
+    k.friends(&[(KIRA, Presence::InGame), (MOSS, Presence::InGame)]);
+    k.turn();
+    assert_eq!(k.went(), [Went::Done], "after a restart too");
+    assert!(k.asked().is_empty());
+}
+
+/// Run runs it at once and each time, checks and all; one that starts otherwise is not run by it.
+#[test]
+fn a_press_on_run_runs_it() {
+    let k = kit(24, vec![]);
+    let id = k.on(Flow { only_if: vec![Check::Clock(Clock::Playing)], ..Flow::new(Start::Press, vec![tell()]) });
+    let run = || k.ctl.automations_do(Command::RunFlow { id }, SetBy::Me).map(drop);
+    run().unwrap();
+    k.turn();
+    assert_eq!(k.went(), [Went::NotRun { why: Why::NotPlaying }], "a press that did nothing says why");
+    k.in_world("1", "Room", &[]);
+    run().unwrap();
+    k.turn();
+    run().unwrap();
+    k.turn();
+    assert_eq!((k.went().len(), k.flow(id).ran), (3, 2));
+    let other = k.on(Flow::new(online(Who::Anyone), vec![tell()]));
+    assert!(k.ctl.automations_do(Command::RunFlow { id: other }, SetBy::Me).is_err());
+}
+
+/// At most once in a while: what starts it meanwhile is nothing, not even a line.
+#[test]
+fn a_flow_keeps_still_between_two_runs() {
+    let k = kit(25, vec![]);
+    k.friends(&[(KIRA, Presence::Offline), (MOSS, Presence::Offline)]);
+    let id = k.on(Flow { rest: 300, ..Flow::new(online(Who::Anyone), vec![Step::Sound { sound: Sound::Notice }]) });
+    k.friends(&[(KIRA, Presence::InGame), (MOSS, Presence::Offline)]);
+    k.turn();
+    k.friends(&[(KIRA, Presence::InGame), (MOSS, Presence::InGame)]);
+    k.turn();
+    assert_eq!((k.went().len(), k.flow(id).ran), (1, 1));
+}
+
+/// Deleted and undone: a flow with its number, its history and its switch, one of a newer version whole, a rule and a friend alert where they
+/// were; once, and never into another account.
+#[test]
+fn what_was_deleted_comes_back_as_it_was() {
+    let k = kit(26, vec![]);
+    k.friends(&[(KIRA, Presence::Offline)]);
+    let first = k.on(Flow { name: "First".into(), ..Flow::new(online(only(&[KIRA])), vec![tell()]) });
+    let second = k.on(Flow::new(online(only(&[MOSS])), vec![tell()]));
+    k.friends(&[(KIRA, Presence::InGame)]);
+    k.turn();
+    let before = k.ctl.view().automations.flows.clone();
+    let does = |c: Command| k.ctl.automations_do(c, SetBy::Me).map(drop);
+    does(Command::RemoveFlow { id: first }).unwrap();
+    assert_eq!(k.ctl.view().automations.flows.len(), 1);
+    // One made meanwhile takes another number, and the one that ran is not its history.
+    does(Command::BackFlow { id: first }).unwrap();
+    assert_eq!(k.ctl.view().automations.flows, before);
+    assert_eq!(k.ctl.flows_read().0, before, "in the store too");
+    assert!(does(Command::BackFlow { id: first }).is_err(), "once");
+    does(Command::RemoveFlow { id: second }).unwrap();
+    let third = k.on(Flow::new(online(only(&[PIP])), vec![tell()]));
+    assert!(third > second, "a number is not given twice: {third}");
+    does(Command::BackFlow { id: second }).unwrap();
+    assert_eq!(k.ctl.view().automations.flows.iter().map(|f| f.id).collect::<Vec<_>>(), [first, second, third]);
+
+    // A newer version's: byte for byte.
+    let newer = r#"{"kind":9,"name":"Lights","start":{"on":"midi","note":3}}"#;
+    store::put_flow(k.ctl.automations.locked().conn.as_ref().unwrap(), 40, newer).unwrap();
+    k.ctl.automations_load(Some(&k.me));
+    does(Command::RemoveFlow { id: 40 }).unwrap();
+    assert!(k.ctl.view().automations.newer.is_empty());
+    does(Command::BackFlow { id: 40 }).unwrap();
+    assert_eq!(k.ctl.view().automations.newer, [(40, "Lights".to_string())]);
+    assert!(store::flows(k.ctl.automations.locked().conn.as_ref().unwrap()).unwrap().contains(&(40, newer.to_string())));
+
+    let rule = Rule { id: 0, account: String::new(), trigger: Trigger::InviteRequest { from: vec![person(KIRA)] }, conditions: vec![], act: Act::InviteToMyInstance, until: None, by: SetBy::Assistant, made_at: 0, paused: false, last_acted: None, acted: 0 };
+    let rule = k.ctl.automations_do(Command::Save { rule }, SetBy::Assistant).unwrap().unwrap();
+    does(Command::Remove { id: rule.id }).unwrap();
+    assert!(k.ctl.view().automations.rules.is_empty());
+    does(Command::Back { id: rule.id }).unwrap();
+    assert_eq!(k.ctl.view().automations.rules, [rule]);
+    assert!(does(Command::Back { id: 1 }).is_err());
+
+    use crate::controller::friend_watch::Command as Alerts;
+    for who in [KIRA, MOSS] {
+        k.friends(&[(KIRA, Presence::Offline), (MOSS, Presence::Offline)]);
+        k.ctl.friend_watch_command(Alerts::Watch { friend: who.into(), when: When::Online, contains: None, every: true });
+    }
+    let alerts = k.ctl.view().friend_watch.watches.clone();
+    assert_eq!(alerts.len(), 2);
+    k.ctl.friend_watch_command(Alerts::Remove { id: alerts[0].id });
+    k.ctl.friend_watch_command(Alerts::Back { id: alerts[0].id });
+    k.ctl.friend_watch_command(Alerts::Back { id: alerts[0].id });
+    assert_eq!(k.ctl.view().friend_watch.watches, alerts, "where it was, once");
+
+    does(Command::RemoveFlow { id: first }).unwrap();
+    let other = account(0x71);
+    forget(&other);
+    k.sign_in(&other);
+    assert!(does(Command::BackFlow { id: first }).is_err());
+    assert!(k.ctl.view().automations.flows.is_empty());
+    k.ctl.automations_load(None);
+    forget(&other);
+}
+
+/// A flow the first version of the page can run is written so that it still does; one with something new says so, and that version keeps it aside.
+#[test]
+fn an_older_version_still_runs_what_it_can() {
+    let k = kit(27, vec![]);
+    let old = k.on(Flow::new(online(Who::Anyone), vec![tell()]));
+    let new = k.on(Flow { rest: 60, ..Flow::new(online(Who::Anyone), vec![tell()]) });
+    assert_eq!((k.flow(old).kind, k.flow(new).kind), (1, 2));
+    // Its new part taken out again: the first kind.
+    let mut edited = k.flow(new);
+    edited.rest = 0;
+    k.on(edited);
+    assert_eq!(k.flow(new).kind, 1);
+}
+
+/// A try of each new start says what it would, with nobody asked anything.
+#[test]
+fn every_new_start_can_be_tried() {
+    let k = kit(28, vec![]);
+    k.friends(&[(KIRA, Presence::Offline)]);
+    k.in_world("1", "Room", &[KIRA]);
+    let starts = [Start::World, Start::Someone { who: Who::Everyone, comes: true }, Start::Someone { who: only(&[KIRA]), comes: false }, Start::MyStatus { to: Some(Dot::Busy) }, Start::Invited { who: Who::Anyone }, Start::Press];
+    let says = ["You are in Room", "Kira is in your instance", "Kira left your instance", "Your status is now Busy", "Kira invites you to Room", "You pressed Run"];
+    for (start, says) in starts.into_iter().zip(says) {
+        k.ctl.automations_do(Command::Try { flow: Box::new(Flow::new(start, vec![tell(), Step::Status { status: Dot::Busy }])), token: 1 }, SetBy::Me).unwrap();
+        k.turn();
+        assert_eq!(k.says(), says);
+    }
+    assert!(k.asked().is_empty() && k.went().is_empty());
 }

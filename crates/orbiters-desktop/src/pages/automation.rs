@@ -9,6 +9,7 @@
 pub mod card;
 mod draw;
 mod editor;
+mod undo;
 
 use super::Cx;
 use crate::automations_view::{Ask, Command, Old};
@@ -37,6 +38,7 @@ pub const ALWAYS_IN_MENU: bool = false;
 pub struct State {
     editor: Option<Editor>,
     serial: u64,
+    gone: Option<undo::Gone>,
 }
 
 impl State {
@@ -52,6 +54,12 @@ impl State {
 
     pub fn editor(&mut self) -> Option<&mut Editor> {
         self.editor.as_mut()
+    }
+
+    /// As a flow called `title` of `account` was just deleted (screenshots).
+    pub fn stage_gone(&mut self, title: &str, account: &str) {
+        self.serial += 1;
+        self.gone = Some(undo::Gone::new(undo::What::Flow(0), title.into(), account.into(), self.serial, false));
     }
 }
 
@@ -80,7 +88,7 @@ pub fn on(snap: &crate::state::Snapshot) -> usize {
     let ms = crate::controller::unix_ms();
     let now = (ms / 1000) as i64;
     let st = &snap.automations;
-    st.flows.iter().filter(|f| f.account == *user_id && f.live(now)).count()
+    st.flows.iter().filter(|f| f.account == *user_id && f.live(now) && f.start != Start::Press).count()
         + st.rules.iter().filter(|r| r.account == *user_id && r.live(now)).count()
         + snap.friend_watch.watches.iter().filter(|w| w.account == *user_id && w.on).count()
         + usize::from(snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(ms)))
@@ -115,8 +123,9 @@ enum Do {
     Edit(usize, Rect),
     On(usize, bool),
     Copy(usize),
+    Run(usize),
     Delete(usize),
-    DeleteNewer(u64),
+    DeleteNewer(u64, String),
     Answer(u64, bool),
     SignIn,
 }
@@ -171,6 +180,9 @@ fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
     if flow.once {
         parts.push(tr("Once").into());
     }
+    if flow.rest > 0 {
+        parts.push(rests(flow.rest));
+    }
     let next = flow.start.due(flow.since, now, &offset).filter(|_| flow.live(now)).map(|(_, next)| next);
     match (&flow.last, next) {
         (Some(l), _) if matches!(l.went, Went::Failed { .. } | Went::NotRun { .. } | Went::Missed { .. }) => {
@@ -183,12 +195,18 @@ fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
         }
         (Some(l), None) => parts.push(tr!("Ran {when}", when = ago(l.at))),
         (None, None) if flow.ran > 0 => parts.push(tr_n("Ran {count} time", "Ran {count} times", u64::from(flow.ran))),
+        (None, None) if flow.start == Start::Press => parts.push(tr("Not run yet").into()),
         (None, None) => parts.push(if flow.on { tr("Has not run yet") } else { tr("Off") }.into()),
     }
     if flow.by == SetBy::Assistant {
         parts.push(flow.by.says().into());
     }
     parts.join(" · ")
+}
+
+/// "At most once in 5 minutes".
+fn rests(seconds: u32) -> String {
+    tr!("At most once in {time}", time = super::auto_accept::length_name(seconds.div_ceil(60)))
 }
 
 /// Its short parts ("Ran 5 min ago") go to the next line whole.
@@ -216,7 +234,7 @@ fn ready_made(who: Who) -> Vec<(&'static str, String, Flow)> {
         ),
         (tr("Change my status at night"), tr!("To {status}, every evening at {time}.", status = ask, time = flows::clock(23 * 60)), Flow::new(Start::At { minute: 23 * 60, days: Vec::new() }, vec![Step::Status { status: Status::AskMe }])),
         (tr("Know who wants company"), tr!("When a friend’s status turns to {status}.", status = join), Flow::new(friend(When::JoinMe), tell())),
-        (tr("Hear a friend arrive"), tr("A sound when one joins your instance.").into(), Flow::new(friend(When::WithMe), vec![Step::Sound { sound: Sound::Notice }])),
+        (tr("Hear a friend arrive"), tr("A sound when one joins your instance.").into(), Flow::new(Start::Someone { who: who.clone(), comes: true }, vec![Step::Sound { sound: Sound::Notice }])),
         (
             tr("Remind me to take a break"),
             tr("Every hour while VRChat is running.").into(),
@@ -314,8 +332,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     if header.show(ui, cx, &placed, None) == Some("new") {
         todo.push(Do::New(placed.actions[0]));
     }
+    let by_key = !todo.is_empty() && ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
     for d in todo {
-        carry_out(cx, state, &list, d);
+        carry_out(cx, state, &list, d, by_key);
+    }
+    if let Some(gone) = state.gone.as_mut() {
+        if !gone.show(ui, cx, page, account) {
+            state.gone = None;
+        }
     }
     if let Some(e) = state.editor.as_mut() {
         if !e.show(ui, cx, launcher) {
@@ -324,7 +348,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     }
 }
 
-fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do) {
+/// Its Undo comes in place of the one before.
+fn gone(state: &mut State, what: undo::What, title: String, cx: &Cx, by_key: bool) {
+    if let Source::SignedIn { user_id, .. } = &cx.snap.launcher.source {
+        state.gone = Some(undo::Gone::new(what, title, user_id.clone(), state.serial, by_key));
+    }
+}
+
+fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) {
     let old = |kept: Kept| match kept {
         Kept::Flow(_) => None,
         Kept::Rule(id) => Some(Old::Rule(id)),
@@ -359,12 +390,32 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do) {
             let flow = Flow { id: 0, on: false, stopped: false, ran: 0, last: None, ..list[i].flow.clone() };
             cx.ctl.automations(Command::SaveFlow { flow: Box::new(flow), instead_of: None, token: 0 });
         }
-        Do::Delete(i) => match list[i].kept {
-            Kept::Flow(id) => cx.ctl.automations(Command::RemoveFlow { id }),
-            Kept::Rule(id) => cx.ctl.automations(Command::Remove { id }),
-            Kept::Alert(id) => cx.ctl.friend_watch(friend_watch::Command::Remove { id }),
-        },
-        Do::DeleteNewer(id) => cx.ctl.automations(Command::RemoveFlow { id }),
+        Do::Run(i) => {
+            if let Kept::Flow(id) = list[i].kept {
+                cx.ctl.automations(Command::RunFlow { id });
+            }
+        }
+        Do::Delete(i) => {
+            let what = match list[i].kept {
+                Kept::Flow(id) => {
+                    cx.ctl.automations(Command::RemoveFlow { id });
+                    undo::What::Flow(id)
+                }
+                Kept::Rule(id) => {
+                    cx.ctl.automations(Command::Remove { id });
+                    undo::What::Rule(id)
+                }
+                Kept::Alert(id) => {
+                    cx.ctl.friend_watch(friend_watch::Command::Remove { id });
+                    undo::What::Alert(id)
+                }
+            };
+            gone(state, what, crate::controller::flows::title(&list[i].flow), cx, by_key);
+        }
+        Do::DeleteNewer(id, name) => {
+            cx.ctl.automations(Command::RemoveFlow { id });
+            gone(state, undo::What::Flow(id), name, cx, by_key);
+        }
         Do::Answer(ask, yes) => cx.ctl.automations(Command::Answer { ask, yes }),
         Do::SignIn => cx.go = Some(super::Go::VrchatAccount),
     }
@@ -374,13 +425,18 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do) {
 const CONTROLS_W: f32 = 112.0;
 const TEXT_X: f32 = draw::PAIR_W + 16.0;
 
+fn run_button(kept: Kept) -> Button<'static> {
+    Button::new(tr_ctx("flow", "Run")).icon(icons::PLAY).variant(Variant::Secondary).id_salt(("automation-run", kept))
+}
+
 /// A flow of the list: what starts it and what it does in two tiles, its sentence, the line under it, its switch and its menu. A
 /// press elsewhere on it opens it.
 fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, now: i64, todo: &mut Vec<Do>) {
     let flow = &row.flow;
     let width = ui.available_width();
     let wrong = failed(flow);
-    let text_w = (width - CONTROLS_W - TEXT_X).max(120.0);
+    let controls = if flow.start == Start::Press { CONTROLS_W.max(run_button(row.kept).desired_width(ui) + 60.0) } else { CONTROLS_W };
+    let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
     let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
@@ -429,10 +485,19 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
     let menu = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(32.0, 32.0));
-    let mut su = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(menu.left() - 60.0, r.center().y - 14.0), vec2(48.0, 28.0))));
-    let mut is_on = flow.on;
-    if widgets::toggle(&mut su, ("automation-on", row.kept), &mut is_on) {
-        todo.push(Do::On(i, is_on));
+    if flow.start == Start::Press {
+        // It starts by this press alone: nothing to turn on or off.
+        let b = run_button(row.kept);
+        let w = b.desired_width(ui);
+        if widgets::activated_fresh(&b.show_at(ui, Rect::from_min_size(pos2(menu.left() - 12.0 - w, r.center().y - 18.0), vec2(w, 36.0)))) {
+            todo.push(Do::Run(i));
+        }
+    } else {
+        let mut su = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(menu.left() - 60.0, r.center().y - 14.0), vec2(48.0, 28.0))));
+        let mut is_on = flow.on;
+        if widgets::toggle(&mut su, ("automation-on", row.kept), &mut is_on) {
+            todo.push(Do::On(i, is_on));
+        }
     }
     let items = [Item::new(tr("Edit")).icon(icons::PENCIL_SIMPLE), Item::new(tr("Duplicate")).icon(icons::COPY), Item::new(tr("Delete")).icon(icons::TRASH).danger()];
     match popup::menu_button(ui, ("automation-menu", row.kept), menu, icons::DOTS_THREE, tr("More"), &items) {
@@ -457,7 +522,7 @@ fn kept_for_later(ui: &mut Ui, id: u64, name: &str, line: bool, todo: &mut Vec<D
     widgets::text_truncated(p, pos2(r.left() + TEXT_X, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(tr("Kept as it is. Update N4N0 to run it on this computer."), 12.5).color(theme::fg_3()), room);
     let menu = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(32.0, 32.0));
     if popup::menu_button(ui, ("automation-newer", id), menu, icons::DOTS_THREE, tr("More"), &[Item::new(tr("Delete")).icon(icons::TRASH).danger()]).is_some() {
-        todo.push(Do::DeleteNewer(id));
+        todo.push(Do::DeleteNewer(id, title.to_string()));
     }
 }
 

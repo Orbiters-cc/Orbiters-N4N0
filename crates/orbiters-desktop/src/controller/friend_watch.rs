@@ -65,6 +65,8 @@ pub enum Command {
     Answer { ask: u64, yes: bool },
     /// The list's Stop: that watch removed.
     Remove { id: u64 },
+    /// Undo: the watch removed last put back where it was.
+    Back { id: u64 },
     /// The band's cross: the alert put away.
     Dismiss { id: u64 },
     /// The band could not show it (a menu is up): its time waits, a little.
@@ -103,6 +105,8 @@ pub(super) struct Runtime {
     saved: u64,
     /// The snapshot whose change for the other devices was kept last: an older one never makes a note after it (VERIFY5 B3).
     noted: u64,
+    /// The watch removed last and its place on the list, for Undo.
+    gone: Option<(usize, Watch)>,
 }
 
 /// One save of the alerts at a time: the note for the other devices, then the file (My devices).
@@ -407,14 +411,38 @@ impl Controller {
                 let stamp = self.devices_stamp();
                 self.friend_watch_load();
                 let mut kept = None;
+                let mut gone = None;
                 self.update_if(|s| {
-                    let before = s.friend_watch.watches.len();
-                    s.friend_watch.watches.retain(|w| w.id != id);
-                    let changed = s.friend_watch.watches.len() != before;
-                    if changed {
-                        kept = Some((s.friend_watch.watches.clone(), friend_watch_ticket()));
+                    let Some(at) = s.friend_watch.watches.iter().position(|w| w.id == id) else { return false };
+                    gone = Some((at, s.friend_watch.watches.remove(at)));
+                    kept = Some((s.friend_watch.watches.clone(), friend_watch_ticket()));
+                    true
+                });
+                if let Some((watches, ticket)) = kept {
+                    self.friend_watch.locked().gone = gone;
+                    self.friend_watch_save(&watches, ticket, stamp);
+                }
+            }
+            Command::Back { id } => {
+                let stamp = self.devices_stamp();
+                let Some((at, mut watch)) = self.friend_watch.locked().gone.take_if(|(_, w)| w.id == id) else { return };
+                let mut kept = None;
+                self.update_if(|s| {
+                    // The same alert set again meanwhile, or another account's list.
+                    let same = |w: &Watch| w.account == watch.account && w.friend == watch.friend && w.when == watch.when && w.contains == watch.contains;
+                    if live_account(s) != Some(watch.account.as_str()) || s.friend_watch.watches.iter().any(same) {
+                        return false;
                     }
-                    changed
+                    let mine = mine(s);
+                    // What came to hold meanwhile is told the next time.
+                    watch.armed &= !s.launcher.friends.iter().find(|f| f.id == watch.friend).is_some_and(|f| watch.holds(f, mine.as_deref()));
+                    let all = &mut s.friend_watch.watches;
+                    if all.iter().any(|w| w.id == watch.id) {
+                        watch.id = all.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+                    }
+                    all.insert(at.min(all.len()), watch.clone());
+                    kept = Some((all.clone(), friend_watch_ticket()));
+                    true
                 });
                 if let Some((watches, ticket)) = kept {
                     self.friend_watch_save(&watches, ticket, stamp);

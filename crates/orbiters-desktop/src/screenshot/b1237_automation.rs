@@ -2,6 +2,8 @@
 //! - `b1237-automation-empty`, `-list`, `-wrong`: nothing yet; flows, a rule and alerts in one list; one that failed, one that turned itself off,
 //!   one of a newer version and two questions that wait;
 //! - `b1237-editor-new`, `-who`, `-does`, `-check`, `-time`, `-words`, `-whole`, `-ran`, `-tried`: the editor from its first question to what a flow did;
+//! - `b1237-automation-more`: what the second part starts by, one just deleted; `b1237-editor-checks`, `-anyone`, `-mine`, `-world`, `-avatar`, `-kind`,
+//!   `-group`, `-press`: its blocks;
 //! - `b1237-automation-home`, `-tools`: Home's tile and the card in All tools.
 //!
 //! `--only b1237-morphs`: what happens at three presses (the editor opening, a start chosen, a block opened and another folded), eight pictures of each,
@@ -9,12 +11,12 @@
 
 use super::*;
 use crate::automations_view::{Ask, Tried};
-use orbiters_core::launcher::Status;
+use orbiters_core::launcher::{InstanceAccess, Status};
 use orbiters_n4n0_core::automations::{Condition, Person, SetBy, Why};
-use orbiters_n4n0_core::flows::{Check, Clock, Flow, Last, Ran, Sound, Start, Step, Went, Who};
+use orbiters_n4n0_core::flows::{Check, Clock, Flow, Last, More, Ran, Sound, Start, Step, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const EDITOR: [&str; 9] = ["b1237-editor-new", "b1237-editor-who", "b1237-editor-does", "b1237-editor-check", "b1237-editor-time", "b1237-editor-words", "b1237-editor-whole", "b1237-editor-ran", "b1237-editor-tried"];
+const EDITOR: [&str; 17] = ["b1237-editor-checks", "b1237-editor-anyone", "b1237-editor-mine", "b1237-editor-world", "b1237-editor-avatar", "b1237-editor-kind", "b1237-editor-group", "b1237-editor-press", "b1237-editor-new", "b1237-editor-who", "b1237-editor-does", "b1237-editor-check", "b1237-editor-time", "b1237-editor-words", "b1237-editor-whole", "b1237-editor-ran", "b1237-editor-tried"];
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Scenario {
     Scenario { name, page, snapshot, frames: 130, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
@@ -58,6 +60,23 @@ fn some(s: &crate::state::Snapshot) -> Vec<Flow> {
     ]
 }
 
+fn world(id: &str, name: &str) -> Person {
+    Person::new(id, name)
+}
+
+/// What the second part adds: where the person is, who comes and goes, what they press.
+fn more(s: &crate::state::Snapshot) -> Vec<Flow> {
+    let p = people(s);
+    let says = |text: &str| Step::Tell { text: text.into() };
+    vec![
+        Flow { rest: 900, last: Some(Last { at: now() - 5_400, went: Went::Done }), ran: 3, ..kept(s, 1, Start::Someone { who: named(&[&p[1]]), comes: false }, vec![tell()]) },
+        Flow { only_if: vec![Check::More(More::Access { any_of: vec![InstanceAccess::Public, InstanceAccess::FriendsPlus] })], ..kept(s, 2, Start::World, vec![says("{people} people in {world}")]) },
+        Flow { last: Some(Last { at: now() - 90, went: Went::Done }), ran: 21, ..kept(s, 3, Start::Press, vec![Step::Status { status: Status::Busy }, says("Do not disturb is on")]) },
+        Flow { only_if: vec![Check::More(More::Favourite { group: None, not: true }), Check::More(More::Avatar { avatars: vec![world("avtr_1", "Rex of the Rooftops")], not: false })], ..kept(s, 4, Start::Invited { who: Who::Anyone }, vec![tell(), Step::Sound { sound: Sound::Play }]) },
+        Flow { ran: 2, last: Some(Last { at: now() - 200_000, went: Went::Done }), ..kept(s, 5, Start::MyStatus { to: Some(Status::AskMe) }, vec![Step::Sound { sound: Sound::Notice }]) },
+    ]
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let like = |name: &str| scenarios.iter().find(|s| s.name == name).map(|s| s.snapshot.clone());
     let (Some(old), Some(mut empty)) = (like("b1215-automation"), like("b1215-automation-empty")) else { return };
@@ -81,6 +100,11 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("b1237-automation-empty", Page::Automation, empty.clone()));
     scenarios.push(scene("b1237-automation-list", Page::Automation, list.clone()));
     scenarios.push(scene("b1237-automation-wrong", Page::Automation, wrong));
+    let mut second = list.clone();
+    second.automations.rules.clear();
+    second.friend_watch.watches.clear();
+    second.automations.flows = more(&second);
+    scenarios.push(scene("b1237-automation-more", Page::Automation, second));
     for name in EDITOR {
         let s = match name {
             "b1237-editor-ran" => &ran,
@@ -120,6 +144,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     if f == 85 && sc.name == "b1237-editor-tried" {
         app.automation_mut().editor().expect("open").stage_tried(1);
     }
+    if f == 60 && sc.name == "b1237-automation-more" {
+        let account = sc.snapshot.automations.account.clone().unwrap_or_default();
+        app.automation_mut().stage_gone("When any favourite friend comes online, tell me in VR, then play a sound", &account);
+    }
     if f != 45 || !EDITOR.contains(&sc.name) {
         return;
     }
@@ -130,6 +158,29 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     let state = app.automation_mut();
     let new = |start: Start, steps: Vec<Step>| Flow::new(start, steps);
     match sc.name {
+        "b1237-editor-checks" => {
+            let e = state.stage(at, Some(new(Start::InviteRequest { who: Who::Favourites }, vec![tell()])));
+            e.stage_add_check();
+        }
+        "b1237-editor-anyone" => state.stage(at, Some(new(Start::Someone { who: Who::Everyone, comes: false }, vec![tell()]))).stage(None, false),
+        "b1237-editor-mine" => state.stage(at, Some(new(Start::MyStatus { to: Some(Status::Busy) }, vec![Step::Sound { sound: Sound::Notice }]))).stage(None, false),
+        "b1237-editor-world" | "b1237-editor-avatar" | "b1237-editor-kind" | "b1237-editor-group" => {
+            let check = match sc.name {
+                "b1237-editor-world" => More::World { worlds: vec![world("wrld_1", "Midnight Rooftop"), world("wrld_2", "The Great Pug")], not: false },
+                "b1237-editor-avatar" => More::Avatar { avatars: vec![world("avtr_1", "Rex of the Rooftops")], not: true },
+                "b1237-editor-kind" => More::Access { any_of: vec![InstanceAccess::Public, InstanceAccess::GroupPublic] },
+                _ => More::Favourite { group: Some(world("group_0", "Close friends")), not: false },
+            };
+            let flow = Flow { rest: 1_800, only_if: vec![Check::More(check)], ..new(Start::Someone { who: Who::Everyone, comes: true }, vec![tell()]) };
+            let e = state.stage(at, Some(flow));
+            let pick = |id: &str, name: &str| crate::avatar_gun_picker::Pick { id: id.into(), name: name.into(), thumbnail: String::new() };
+            let worlds = ["Midnight Rooftop", "The Great Pug", "Murder 4", "Treehouse in the Shade", "Rest and Sleep", "Just B Club", "Ghost Club"];
+            e.stage_lists(worlds.iter().enumerate().map(|(i, n)| world(&format!("wrld_{}", i + 1), n)).collect(), vec![pick("avtr_1", "Rex of the Rooftops"), pick("avtr_2", "Orbit"), pick("avtr_3", "Winter coat")]);
+            e.stage(Some((true, 0)), false);
+        }
+        "b1237-editor-press" => {
+            state.stage(at, Some(more(s)[2].clone()));
+        }
         "b1237-editor-new" => {
             state.stage(at, None);
         }

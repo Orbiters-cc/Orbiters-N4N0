@@ -92,6 +92,13 @@ fn every_block_shows_its_values_in_every_language() {
     starts.push((Start::At { minute: 60, days: vec![] }, 1));
     starts.push((Start::At { minute: 60, days: vec![0, 2] }, 2));
     starts.push((Start::Every { minutes: 5 }, 1));
+    starts.push((Start::Someone { who: Who::Everyone, comes: true }, 1));
+    starts.push((Start::Someone { who: Who::Everyone, comes: false }, 1));
+    starts.push((Start::Invited { who: Who::Favourites }, 1));
+    starts.push((Start::MyStatus { to: None }, 1));
+    starts.push((Start::MyStatus { to: Some(Status::Busy) }, 1));
+    starts.push((Start::World, 0));
+    starts.push((Start::Press, 0));
     let values = |bits: &[Bit]| bits.iter().filter(|b| matches!(b, Bit::Value(..))).count();
     let words = |bits: &[Bit]| bits.iter().all(|b| matches!(b, Bit::Value(..)) || matches!(b, Bit::Words(w) if !w.contains(|c: char| c.is_control() || c == '{')));
     for language in std::iter::once(orbiters_i18n::Language::En).chain(orbiters_i18n::Language::TRANSLATED) {
@@ -101,12 +108,42 @@ fn every_block_shows_its_values_in_every_language() {
                 assert_eq!(values(&bits), *n, "{language:?} {start:?}");
                 assert!(words(&bits), "{language:?} {start:?}");
             }
-            for (_, check) in check_choices() {
+            for (_, check) in check_choices(&Start::Invited { who: Who::Anyone }) {
                 let bits = check_bits(&check);
                 assert!(words(&bits), "{language:?} {check:?}");
                 assert!(bits.iter().all(|b| !matches!(b, Bit::Value(_, v) if v.is_empty())), "{language:?} {check:?}: a value with nothing in it");
                 assert_eq!(values(&bits) > 0, check != Check::Clock(Clock::Playing), "{language:?} {check:?}");
             }
         });
+    }
+}
+
+/// "Anyone" is said of who comes and goes where the person is; with another start it is any friend. What the person starts themselves
+/// has no end and no pause.
+#[test]
+fn anyone_only_where_the_person_is() {
+    let mut e = Editor::blank(1, Rect::NOTHING, Who::Anyone);
+    e.act(Do::Start(Start::Someone { who: Who::Anyone, comes: false }), 0.0);
+    *e.flow.start.who_mut().unwrap() = Who::Everyone;
+    e.act(Do::Start(Start::Someone { who: Who::Everyone, comes: true }), 0.0);
+    assert_eq!(e.flow.start.who(), Some(&Who::Everyone));
+    assert!(!step_choices(&e.flow.start).iter().any(|(_, s)| *s == Step::Invite), "they are here already");
+    e.act(Do::Start(Start::Invited { who: Who::Anyone }), 0.0);
+    assert_eq!(e.flow.start.who(), Some(&Who::Anyone));
+    (e.flow.once, e.flow.rest) = (true, 300);
+    e.act(Do::Start(Start::Press), 0.0);
+    assert_eq!((e.flow.once, e.flow.until, e.flow.rest), (false, None, 0));
+}
+
+/// A check about who starts a flow is offered where someone does, and each choice is a check of its own kind.
+#[test]
+fn checks_about_a_friend_need_one() {
+    let of_them = |s: &Start| check_choices(s).iter().filter(|(_, c)| c.of_them()).count();
+    assert_eq!(of_them(&Start::World), 0);
+    assert_eq!(of_them(&Start::InviteRequest { who: Who::Anyone }), 5);
+    assert_eq!(of_them(&Start::Someone { who: Who::Everyone, comes: true }), 4, "that they are here is what started it");
+    let all = check_choices(&Start::InviteRequest { who: Who::Anyone });
+    for (i, (_, a)) in all.iter().enumerate() {
+        assert_eq!(all.iter().filter(|(_, b)| same_check(a, b)).count(), 1, "{i} {a:?}");
     }
 }

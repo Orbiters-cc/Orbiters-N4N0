@@ -74,13 +74,27 @@ pub fn stage(stage: &'static str) {
         slow_step(before, at)
     };
     if let Some((after, seconds)) = slow {
-        log_warn!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(after)); // i18n: not shown (the log)
+        if ours(stage, seconds) {
+            log_warn!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(after)); // i18n: not shown (the log)
+        } else {
+            log_info!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(after)); // i18n: not shown (the log)
+        }
     }
 }
 
 /// A step of a start that takes this long is said in the log by itself, with its name: a start held up for minutes left no
 /// word of where (2026-12-23).
 const SLOW: Duration = Duration::from_secs(2);
+
+/// The stages reached when SteamVR answers. It is often still starting itself, seconds on many computers (production
+/// 12-24..12-25: seven reports from as many starts, 2 to 6 s), so such a wait is a line of the log until it is long.
+const STEAMVR_ANSWERS: [&str; 2] = ["steamvr", "dashboard"];
+const STEAMVR_SLOW_S: u64 = 30;
+
+/// Whether a slow step is worth a report: any step of the app's own, and SteamVR's from [`STEAMVR_SLOW_S`] on.
+fn ours(stage: &str, seconds: u64) -> bool {
+    !STEAMVR_ANSWERS.contains(&stage) || seconds >= STEAMVR_SLOW_S
+}
 
 /// The stage before and the whole seconds since it, when this one took [`SLOW`] or longer to come.
 fn slow_step(before: Option<(&'static str, Duration)>, at: Duration) -> Option<(&'static str, u64)> {
@@ -152,6 +166,12 @@ fn said(stages: &[(&'static str, Duration)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steamvrs_own_start_is_not_reported() {
+        assert!(!super::ours("steamvr", 6) && !super::ours("dashboard", 2));
+        assert!(super::ours("steamvr", 30) && super::ours("drawn", 2) && super::ours("menus", 2));
+    }
 
     #[test]
     fn stages_are_said_in_order_with_their_milliseconds() {

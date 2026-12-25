@@ -107,6 +107,9 @@ pub(super) struct Runtime {
     noted: u64,
     /// The watch removed last and its place on the list, for Undo.
     gone: Option<(usize, Watch)>,
+    /// A test's list, never read from the file and never written there ([`Controller::friend_watch_loaded_for_tests`]).
+    #[cfg(test)]
+    no_file: bool,
 }
 
 /// One save of the alerts at a time: the note for the other devices, then the file (My devices).
@@ -292,10 +295,11 @@ impl Controller {
     }
 
     /// Tests of several controllers in one process (they share one settings folder): the kept list counts as read, without
-    /// reading the file another test may be writing.
+    /// reading the file another test may be writing, nor writing over it.
     #[cfg(test)]
     pub(super) fn friend_watch_loaded_for_tests(&self) {
-        self.friend_watch.locked().loaded = true;
+        let mut rt = self.friend_watch.locked();
+        (rt.loaded, rt.no_file) = (true, true);
     }
 
     /// Keeps the watches changed here, and tells the member's other devices (My devices), in ONE order under one lock: a
@@ -338,6 +342,10 @@ impl Controller {
         }
         let kept = Kept { watches: watches.to_vec() };
         let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other).and_then(|bytes| {
+            #[cfg(test)]
+            if self.friend_watch.locked().no_file {
+                return Ok(());
+            }
             if let Some(dir) = file().parent() {
                 std::fs::create_dir_all(dir)?;
             }

@@ -245,29 +245,27 @@ fn tap(uv: vec2<f32>) -> vec4<f32> {
 }
 
 // Dual filter, down: the centre four times and four corners half a texel of the source away.
-@fragment
-fn fs_down(in: V) -> @location(0) vec4<f32> {
+fn down_at(uv: vec2<f32>) -> vec4<f32> {
     let h = c.size.xy * 0.5;
-    var sum = tap(in.uv) * 4.0;
-    sum += tap(in.uv - h);
-    sum += tap(in.uv + h);
-    sum += tap(in.uv + vec2<f32>(h.x, -h.y));
-    sum += tap(in.uv - vec2<f32>(h.x, -h.y));
+    var sum = tap(uv) * 4.0;
+    sum += tap(uv - h);
+    sum += tap(uv + h);
+    sum += tap(uv + vec2<f32>(h.x, -h.y));
+    sum += tap(uv - vec2<f32>(h.x, -h.y));
     return sum / 8.0;
 }
 
 // Dual filter, up: a tent of eight taps around the pixel, the source's texel apart.
-@fragment
-fn fs_up(in: V) -> @location(0) vec4<f32> {
+fn up_at(uv: vec2<f32>) -> vec4<f32> {
     let h = c.size.xy * 0.5;
-    var sum = tap(in.uv + vec2<f32>(-h.x * 2.0, 0.0));
-    sum += tap(in.uv + vec2<f32>(-h.x, h.y)) * 2.0;
-    sum += tap(in.uv + vec2<f32>(0.0, h.y * 2.0));
-    sum += tap(in.uv + vec2<f32>(h.x, h.y)) * 2.0;
-    sum += tap(in.uv + vec2<f32>(h.x * 2.0, 0.0));
-    sum += tap(in.uv + vec2<f32>(h.x, -h.y)) * 2.0;
-    sum += tap(in.uv + vec2<f32>(0.0, -h.y * 2.0));
-    sum += tap(in.uv + vec2<f32>(-h.x, -h.y)) * 2.0;
+    var sum = tap(uv + vec2<f32>(-h.x * 2.0, 0.0));
+    sum += tap(uv + vec2<f32>(-h.x, h.y)) * 2.0;
+    sum += tap(uv + vec2<f32>(0.0, h.y * 2.0));
+    sum += tap(uv + vec2<f32>(h.x, h.y)) * 2.0;
+    sum += tap(uv + vec2<f32>(h.x * 2.0, 0.0));
+    sum += tap(uv + vec2<f32>(h.x, -h.y)) * 2.0;
+    sum += tap(uv + vec2<f32>(0.0, -h.y * 2.0));
+    sum += tap(uv + vec2<f32>(-h.x, -h.y)) * 2.0;
     return sum / 12.0;
 }
 
@@ -327,15 +325,46 @@ fn fs_composite(in: V) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The shader, with the first level's blur written in.
-fn shader() -> String {
-    SHADER.replace("SIGMA1", &format!("{SIGMA1:.4}"))
+/// The pyramid drawn, a pass for each level.
+const DRAWN: &str = r#"
+@fragment
+fn fs_down(in: V) -> @location(0) vec4<f32> { return down_at(in.uv); }
+@fragment
+fn fs_up(in: V) -> @location(0) vec4<f32> { return up_at(in.uv); }
+"#;
+
+/// The pyramid dispatched: the same colours, written at each texel's middle.
+const DISPATCHED: &str = r#"
+@group(1) @binding(0) var into: texture_storage_2d<rgba8unorm, write>;
+
+fn middle(id: vec2<u32>) -> vec2<f32> {
+    return (vec2<f32>(id) + 0.5) / vec2<f32>(textureDimensions(into));
+}
+@compute @workgroup_size(8, 8)
+fn cs_down(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (all(id.xy < textureDimensions(into))) { textureStore(into, id.xy, down_at(middle(id.xy))); }
+}
+@compute @workgroup_size(8, 8)
+fn cs_up(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (all(id.xy < textureDimensions(into))) { textureStore(into, id.xy, up_at(middle(id.xy))); }
+}
+"#;
+
+/// The shader, with the first level's blur written in and the `steps` the GPU takes.
+fn shader(steps: &str) -> String {
+    SHADER.replace("SIGMA1", &format!("{SIGMA1:.4}")) + steps
+}
+
+/// How the pyramid is made: all in one compute pass (what that saves is told at [`crate::blur`]), or each level drawn in a
+/// pass of its own where there is no compute.
+enum Steps {
+    Dispatched { down: wgpu::ComputePipeline, up: wgpu::ComputePipeline, into: wgpu::BindGroupLayout },
+    Drawn { down: wgpu::RenderPipeline, up: wgpu::RenderPipeline },
 }
 
 /// GPU objects of the backdrops, kept in egui-wgpu's callback resources.
 pub struct BackdropResources {
-    down: wgpu::RenderPipeline,
-    up: wgpu::RenderPipeline,
+    steps: Steps,
     composite: wgpu::RenderPipeline,
     pass_layout: wgpu::BindGroupLayout,
     composite_layout: wgpu::BindGroupLayout,
@@ -367,9 +396,19 @@ fn chain(k: usize) -> std::ops::RangeInclusive<usize> {
 
 struct Targets {
     content: wgpu::TextureView,
-    /// Each pass: its target and bind group, in the order they run (the downs, then each way up).
-    passes: Vec<(wgpu::TextureView, wgpu::BindGroup, bool)>,
+    /// In the order they run (the downs, then each way up).
+    passes: Vec<Step>,
     composite: wgpu::BindGroup,
+}
+
+/// One level made from another.
+struct Step {
+    target: wgpu::TextureView,
+    size: [u32; 2],
+    from: wgpu::BindGroup,
+    /// The target as what a dispatch writes ([`Steps::Dispatched`]).
+    into: Option<wgpu::BindGroup>,
+    down: bool,
 }
 
 /// A backdrop not painted for this many passes gives its textures back.
@@ -377,10 +416,15 @@ const FORGET_AFTER: u64 = 120;
 
 /// Creates the pipelines for render targets of `format` (call once per renderer).
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters backdrop"), source: wgpu::ShaderSource::Wgsl(shader().into()) }); // i18n: not shown (names a graphics debugger shows)
+    install_as(device, format, msaa_samples, resources, blur::dispatches(&device.limits()));
+}
+
+pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources, dispatched: bool) {
+    let visibility = if dispatched { wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE } else { wgpu::ShaderStages::FRAGMENT };
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters backdrop"), source: wgpu::ShaderSource::Wgsl(shader(if dispatched { DISPATCHED } else { DRAWN }).into()) }); // i18n: not shown (names a graphics debugger shows)
     let texture = |binding| wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
+        visibility,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension: wgpu::TextureViewDimension::D2,
@@ -391,13 +435,13 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
     let common = [
         wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility,
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         },
         wgpu::BindGroupLayoutEntry {
             binding: 1,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
@@ -430,8 +474,18 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
             cache: None,
         })
     };
-    let down = pipeline(&pass_layout, "fs_down", OFFSCREEN, None, 1);
-    let up = pipeline(&pass_layout, "fs_up", OFFSCREEN, None, 1);
+    let steps = if dispatched {
+        let into = blur::into_layout(device);
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("orbiters backdrop"), // i18n: not shown (names a graphics debugger shows)
+            bind_group_layouts: &[Some(&pass_layout), Some(&into)],
+            immediate_size: 0,
+        });
+        let step = |entry: &str| blur::step(device, &pipeline_layout, &module, entry);
+        Steps::Dispatched { down: step("cs_down"), up: step("cs_up"), into }
+    } else {
+        Steps::Drawn { down: pipeline(&pass_layout, "fs_down", OFFSCREEN, None, 1), up: pipeline(&pass_layout, "fs_up", OFFSCREEN, None, 1) }
+    };
     let composite = pipeline(&composite_layout, "fs_composite", format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), msaa_samples.max(1));
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("orbiters backdrop"), // i18n: not shown (names a graphics debugger shows)
@@ -440,8 +494,7 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
         ..Default::default()
     });
     resources.insert(BackdropResources {
-        down,
-        up,
+        steps,
         composite,
         pass_layout,
         composite_layout,
@@ -523,7 +576,11 @@ impl Backdrop {
             let [w, h] = *sizes.last().unwrap_or(&size);
             sizes.push([w.div_ceil(2).max(1), h.div_ceil(2).max(1)]);
         }
-        let view = |[w, h]: [u32; 2]| {
+        let made = match &res.steps {
+            Steps::Dispatched { .. } => wgpu::TextureUsages::STORAGE_BINDING,
+            Steps::Drawn { .. } => wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+        let view = |[w, h]: [u32; 2], made: wgpu::TextureUsages| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("orbiters backdrop"), // i18n: not shown (names a graphics debugger shows)
@@ -532,7 +589,7 @@ impl Backdrop {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: OFFSCREEN,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: made | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
@@ -559,14 +616,21 @@ impl Backdrop {
             );
             device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("orbiters backdrop"), layout, entries: &entries }) // i18n: not shown (names a graphics debugger shows)
         };
-        let content = view(size);
+        let step = |target: &wgpu::TextureView, size: [u32; 2], from: wgpu::BindGroup, down: bool| {
+            let into = match &res.steps {
+                Steps::Dispatched { into, .. } => Some(blur::into_group(device, into, target)),
+                Steps::Drawn { .. } => None,
+            };
+            Step { target: target.clone(), size, from, into, down }
+        };
+        let content = view(size, wgpu::TextureUsages::RENDER_ATTACHMENT);
         // Down: level i from level i - 1 (level 0 is the copy).
-        let downs: Vec<wgpu::TextureView> = (1..=LEVELS).map(|i| view(sizes[i])).collect();
+        let downs: Vec<wgpu::TextureView> = (1..=LEVELS).map(|i| view(sizes[i], made)).collect();
         let mut passes = Vec::new();
         for i in 1..=LEVELS {
             let source = if i == 1 { &content } else { &downs[i - 2] };
             let bind = group(&res.pass_layout, &uniforms(sizes[i - 1]), &[source]);
-            passes.push((downs[i - 1].clone(), bind, true));
+            passes.push(step(&downs[i - 1], sizes[i], bind, true));
         }
         // Up from each level, to two levels above it (the first two to the copy's own size).
         let mut blurs = Vec::new();
@@ -574,9 +638,9 @@ impl Backdrop {
             let mut from = downs[k - 1].clone();
             let mut from_size = sizes[k];
             for level in chain(k).rev() {
-                let target = view(sizes[level]);
+                let target = view(sizes[level], made);
                 let bind = group(&res.pass_layout, &uniforms(from_size), &[&from]);
-                passes.push((target.clone(), bind, false));
+                passes.push(step(&target, sizes[level], bind, false));
                 from = target;
                 from_size = sizes[level];
             }
@@ -669,11 +733,24 @@ impl egui_wgpu::CallbackTrait for BackdropCallback {
             // The offscreen texture holds gamma-encoded colours, as egui's own do.
             let [r, g, b, a] = content.base.to_normalized_gamma_f32().map(f64::from);
             backdrop.renderer.render(&mut begin_on(encoder, &t.content, wgpu::Color { r, g, b, a }), &primitives, &screen);
-            for (target, bind, down) in &t.passes {
-                let mut pass = begin(encoder, target);
-                pass.set_pipeline(if *down { &res.down } else { &res.up });
-                pass.set_bind_group(0, bind, &[]);
-                pass.draw(0..3, 0..1);
+            match &res.steps {
+                Steps::Dispatched { down, up, .. } => {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("orbiters backdrop"), timestamp_writes: None }); // i18n: not shown (names a graphics debugger shows)
+                    for s in &t.passes {
+                        pass.set_pipeline(if s.down { down } else { up });
+                        pass.set_bind_group(0, &s.from, &[]);
+                        pass.set_bind_group(1, &s.into, &[]);
+                        pass.dispatch_workgroups(s.size[0].div_ceil(8), s.size[1].div_ceil(8), 1);
+                    }
+                }
+                Steps::Drawn { down, up } => {
+                    for s in &t.passes {
+                        let mut pass = begin(encoder, &s.target);
+                        pass.set_pipeline(if s.down { down } else { up });
+                        pass.set_bind_group(0, &s.from, &[]);
+                        pass.draw(0..3, 0..1);
+                    }
+                }
             }
             backdrop.shows = Some(content.fingerprint);
         }
@@ -696,9 +773,53 @@ mod tests {
 
     #[test]
     fn the_shader_parses_with_its_constants_written_in() {
-        let module = naga::front::wgsl::parse_str(&shader()).expect("the backdrop's shader parses");
-        let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
-        validator.validate(&module).expect("the backdrop's shader is valid");
+        for steps in [DISPATCHED, DRAWN] {
+            let module = naga::front::wgsl::parse_str(&shader(steps)).expect("the backdrop's shader parses");
+            let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
+            validator.validate(&module).expect("the backdrop's shader is valid");
+        }
+    }
+
+    /// Dispatched in one pass or drawn level by level (a GPU without compute), what is behind a panel is the same picture.
+    #[test]
+    fn what_is_behind_a_panel_is_the_same_dispatched_or_drawn() {
+        for adapter in crate::offscreen::Offscreen::every_window_gpu() {
+            let name = adapter.get_info().name;
+            let one = |dispatched: bool| {
+                let mut gpu = crate::offscreen::Offscreen::on(adapter.clone()).expect("a device");
+                gpu.blur_as(dispatched);
+                let ctx = egui::Context::default();
+                crate::install(&ctx);
+                let textures = gpu.textures().clone();
+                let mut picture = None;
+                for _ in 0..3 {
+                    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(637.0, 411.0))), ..Default::default() };
+                    picture = gpu
+                        .frame(
+                            &ctx,
+                            input,
+                            |ui| {
+                                for i in 0..40u8 {
+                                    let at = pos2(f32::from(i) * 16.0, f32::from(i % 7) * 57.0);
+                                    ui.painter().rect_filled(Rect::from_min_size(at, egui::vec2(23.0, 61.0)), 0.0, egui::Color32::from_rgb(i * 6, 255 - i * 5, 90 + i * 4));
+                                }
+                                let area = ui.max_rect();
+                                let look = Look { strength: 1.0, blur: 24.0, dim: 0.3, focus: area.shrink(140.0), radius: 20.0, reach: 200.0, far: 0.1, base: egui::Color32::BLACK };
+                                behind(ui.painter(), Id::unique("backdrop-same-test"), &textures, ui.layer_id(), ShapeIdx(0), area, look);
+                            },
+                            true,
+                        )
+                        .expect("a frame");
+                }
+                picture.expect("its picture")
+            };
+            let (dispatched, drawn) = (one(true), one(false));
+            let worst = dispatched.pixels.iter().zip(&drawn.pixels).flat_map(|(a, b)| (0..4).map(|c| a.to_array()[c].abs_diff(b.to_array()[c]))).max().unwrap();
+            let shades: std::collections::HashSet<_> = drawn.pixels.iter().collect();
+            eprintln!("{name}: by {worst} of 255 at most, {} shades", shades.len());
+            assert!(shades.len() > 1000, "something blurred shows");
+            assert!(worst <= 2, "{name}: {worst}");
+        }
     }
 
     /// Verify-r21 major 9: a backdrop holds its pyramid and the window's textures the page was drawn with (a picture of

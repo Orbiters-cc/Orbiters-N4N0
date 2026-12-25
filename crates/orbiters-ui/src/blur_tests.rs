@@ -251,3 +251,29 @@ fn the_darkening_goes_on_beside_the_page() {
     let mesh = out.shapes.iter().find(|s| matches!(s.shape, egui::Shape::Mesh(_))).expect("the darkening");
     assert_eq!((mesh.clip_rect.left(), mesh.clip_rect.right()), (120.0, 600.0));
 }
+
+// TEMPORARY (batch 1237): what each stage of a first blur costs in this process.
+/// Dispatched in one pass or drawn pass by pass (a GPU without compute), a band is the same picture.
+#[test]
+fn a_band_is_the_same_dispatched_or_drawn() {
+    for adapter in Offscreen::every_window_gpu() {
+        let name = adapter.get_info().name;
+        for ppp in [1.0, 1.5, 2.0] {
+            let mut one = |dispatched: bool| {
+                let mut off = Offscreen::on(adapter.clone()).expect("a device");
+                assert!(dispatches(&off.device().limits()), "{name}");
+                off.blur_as(dispatched);
+                let ctx = egui::Context::default();
+                frame(&mut off, &ctx, ppp, Some(120.0), 0.0);
+                // Moved: what the first frame left in the textures is under the second's.
+                frame(&mut off, &ctx, ppp, Some(120.0), 7.0)
+            };
+            let (dispatched, drawn) = (one(true), one(false));
+            let off_by = |a: &Color32, b: &Color32| (0..4).map(|c| a.to_array()[c].abs_diff(b.to_array()[c])).max().unwrap();
+            let worst = dispatched.pixels.iter().zip(&drawn.pixels).map(|(a, b)| off_by(a, b)).max().unwrap();
+            let differ = dispatched.pixels.iter().zip(&drawn.pixels).filter(|(a, b)| a != b).count();
+            eprintln!("{name}, density {ppp}: {differ} of {} pixels differ, by {worst} of 255 at most", drawn.pixels.len());
+            assert!(worst <= 1, "{name}, density {ppp}: {worst}");
+        }
+    }
+}

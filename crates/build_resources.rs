@@ -99,10 +99,22 @@ pub fn embed(r: Resources<'_>) -> Result<(), String> {
     res.compile().map_err(|e| e.to_string())
 }
 
+/// Has the linker write where each function of the file is (`<crate>.map`, beside it), when a release's build asks: what a crash
+/// report's address is read with (`xtask`'s symbols.rs). The file itself is the same with it and without.
+#[cfg(windows)]
+#[allow(dead_code)]
+fn list_functions(program: bool) {
+    println!("cargo:rerun-if-env-changed=ORBITERS_LINK_MAP");
+    if std::env::var("ORBITERS_LINK_MAP").as_deref() == Ok("1") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-{}=/MAP", if program { "bins" } else { "cdylib" });
+    }
+}
+
 /// `embed`, where a release must not go without it: a failure stops a release build and is a warning in any other.
 #[cfg(windows)]
 #[allow(dead_code)]
 pub fn embed_or_stop(r: Resources<'_>) {
+    list_functions(r.manifest.is_some());
     if let Err(e) = embed(r) {
         if std::env::var("PROFILE").as_deref() == Ok("release") {
             panic!("could not embed the version resource: {e}");

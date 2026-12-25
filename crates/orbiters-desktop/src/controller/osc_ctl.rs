@@ -649,6 +649,7 @@ impl Controller {
         if !locomotion.is_empty() {
             self.post_locomotion(locomotion);
         }
+        self.osc_routes_hear(&messages);
         self.on_osc_after(messages, at_ns, invalidated);
         if went_off {
             let _ = self.osc_action(|c| c.local_user_went_off());

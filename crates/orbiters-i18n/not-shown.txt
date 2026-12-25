@@ -228,5 +228,6 @@ crates/orbiters-desktop/src/controller/flows_tests.rs
 crates/orbiters-desktop/src/controller/flows_moves_tests.rs
 crates/orbiters-n4n0-core/src/flows/moves_tests.rs
 crates/orbiters-n4n0-core/src/flows/vrcnext/tests.rs
+crates/orbiters-n4n0-core/src/routes/tests.rs
 crates/orbiters-desktop/src/pages/automation/tests.rs
 crates/orbiters-desktop/src/pages/automation/window_tests.rs

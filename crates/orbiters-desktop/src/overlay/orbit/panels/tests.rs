@@ -2064,7 +2064,7 @@ fn the_talk_line_is_one_whole_sentence_in_every_language() {
 /// shows how far that is, with nothing to turn or to share yet; and a headset, where captures stand around the person, has none of it.
 #[test]
 fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
-    let tile = |kind| Recent { title: "Palm Point".into(), kind, ..Default::default() };
+    let tile = |kind| Recent { title: "Palm Bay".into(), kind, ..Default::default() };
     let facts = |kind, desktop| Facts { desktop, recent: [tile(kind), tile(RecentKind::Capture)].into_iter().collect(), sheet: Some(Sheet::Pictures), opened: Some(0), ..Facts::default() };
     let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1024.0, 576.0));
     let made = facts(RecentKind::Capture, true);
@@ -2101,7 +2101,7 @@ fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
 /// The page leaves the 3D view's place clear when that is drawn straight to the screen, and only then: what is painted there would hide it.
 #[test]
 fn the_page_is_clear_over_a_view_drawn_straight_to_the_screen() {
-    let recent = [Recent { title: "Palm Point".into(), kind: RecentKind::Capture, ..Default::default() }].into_iter().collect();
+    let recent = [Recent { title: "Palm Bay".into(), kind: RecentKind::Capture, ..Default::default() }].into_iter().collect();
     let view = OpenedView { straight: true, ..Default::default() };
     let facts = Facts { desktop: true, recent, sheet: Some(Sheet::Pictures), opened: Some(0), opened_view: Some(view.clone()), ..Facts::default() };
     let alpha = |facts: &Facts, at: Pos2| {

@@ -251,6 +251,8 @@ pub struct Controller {
     social_notice: Mutex<social_notice::Runtime>,
     /// The Automation tab's rules (controller/automations.rs): the account's store, the requests dealt with.
     automations: Mutex<automations::Runtime>,
+    /// The computer's OSC routes (controller/osc_routes.rs).
+    osc_routes: osc_routes::Routes,
     /// The Automation page's flows (controller/flows.rs): what they keep between two looks, the runs that wait.
     flows: Mutex<flows::Runtime>,
     /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
@@ -396,6 +398,7 @@ mod dolly;
 mod flying;
 pub mod friend_watch;
 pub mod automations;
+pub mod osc_routes;
 pub mod flows;
 mod flows_moves;
 pub mod social_notice;
@@ -612,6 +615,7 @@ impl Controller {
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social_notice: Mutex::new(social_notice::Runtime::default()),
             automations: Mutex::new(automations::Runtime::default()),
+            osc_routes: osc_routes::Routes::new(),
             flows: Mutex::new(flows::Runtime::default()),
             flow_writes: Mutex::new(()),
             flows_listen: std::sync::atomic::AtomicBool::new(false),
@@ -756,6 +760,7 @@ impl Controller {
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
         self.start_flows();
+        self.osc_routes_start();
         self.start_moves();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
         self.start_account_with(folders_watched);
@@ -1042,6 +1047,7 @@ impl Controller {
         self.camera_translate_ends(false);
         self.await_flight();
         self.put_vrchat_back();
+        self.osc_routes_end();
         // Stopped outside the lock: stopping waits for the receiving thread.
         let osc = {
             let _one = self.osc_starting.locked();

@@ -564,7 +564,7 @@ pub(crate) fn sample_feedback() -> orbiters_n4n0_core::feedback::FeedbackView {
         liked: true,
         labels: vec![label("meetup", 12, true), label("mirror", 9, false), label("photo-spot", 6, true), label("bright", 4, false), label("pens", 3, false), label("video-player", 2, false), label("chill", 1, false)],
         comments: vec![
-            comment(381, "Enzo", "The mirror room upstairs is perfect for photos, and the lighting at sunset is unreal.", 7200, true),
+            comment(381, "Juno", "The mirror room upstairs is perfect for photos, and the lighting at sunset is unreal.", 7200, true),
             comment(377, "Kasumi", "Great place for meetups! The video player works with every link we tried.", 26 * 3600, false),
             comment(360, "Lyra Nightfall", "Cozy. Wish the pens were near the spawn.", 3 * 86_400, false),
             comment(352, "Bob the Builder", "We held our build club here, everyone loved the rooftop.", 5 * 86_400, false),
@@ -576,8 +576,8 @@ pub(crate) fn sample_feedback() -> orbiters_n4n0_core::feedback::FeedbackView {
         signed_in: true,
         subjects: vec![
             Subject { world: here.into(), name: "The Black Cat".into(), why: Why::Here },
-            Subject { world: "wrld_9936b6ff-e523-4066-9e40-a333320ff5d3".into(), name: "Japan Shrine".into(), why: Why::Capture },
-            Subject { world: "wrld_a7e4d38f-8fac-47ab-9e30-628bf015e62b".into(), name: "Palm Point - Night".into(), why: Why::Instance { at: now - 26 * 3600 } },
+            Subject { world: "wrld_5a3b0005-1a2b-4c3d-8e4f-0a1b2c3d0005".into(), name: "Japan Shrine".into(), why: Why::Capture },
+            Subject { world: "wrld_5a3b0006-1a2b-4c3d-8e4f-0a1b2c3d0006".into(), name: "Palm Bay - Night".into(), why: Why::Instance { at: now - 26 * 3600 } },
         ],
         worlds: vec![world],
     }
@@ -634,11 +634,11 @@ pub(crate) fn sample_qr() -> orbiters_n4n0_core::qr::QrView {
 pub(crate) fn sample_instances() -> Vec<InstanceRow> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     [
-        ("wrld_7281543e-6888-4676-896a-fdd090552fc4:41822~hidden(usr_a)~region(eu)", "Exoplanet Journey", 300),
-        ("wrld_9936b6ff-e523-4066-9e40-a333320ff5d3:12093~region(jp)", "New Generation", 2 * 3600),
-        ("wrld_a7e4d38f-8fac-47ab-9e30-628bf015e62b:77001~private(usr_a)~canRequestInvite~region(us)", "Palm Point - Night", 26 * 3600),
-        ("wrld_266523e8-9161-40da-acd0-6bd82e075833:5512~group(grp_x)~groupAccessType(plus)~region(use)", "Popcorn Palace", 3 * 86400),
-        ("wrld_99123966-6b37-46d9-835c-25c2f6e0706c:9040~friends(usr_a)~region(eu)", "VRC Volleyball", 9 * 86400),
+        ("wrld_5a3b0004-1a2b-4c3d-8e4f-0a1b2c3d0004:41822~hidden(usr_a)~region(eu)", "Far Planets", 300),
+        ("wrld_5a3b0005-1a2b-4c3d-8e4f-0a1b2c3d0005:12093~region(jp)", "Glass Garden", 2 * 3600),
+        ("wrld_5a3b0006-1a2b-4c3d-8e4f-0a1b2c3d0006:77001~private(usr_a)~canRequestInvite~region(us)", "Palm Bay - Night", 26 * 3600),
+        ("wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4833:5512~group(grp_x)~groupAccessType(plus)~region(use)", "Popcorn Cinema", 3 * 86400),
+        ("wrld_5a3b0007-1a2b-4c3d-8e4f-0a1b2c3d0007:9040~friends(usr_a)~region(eu)", "Beach Volleyball", 9 * 86400),
         ("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:1", "VRChat Home", 12 * 86400),
     ]
     .into_iter()

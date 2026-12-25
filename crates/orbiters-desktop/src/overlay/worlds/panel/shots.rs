@@ -13,11 +13,11 @@ fn stand_ins() -> anyhow::Result<Vec<Entry>> {
     let names = [
         ("VRChat Home", "vrchat", 1_026_271u32, false),
         ("VRC NYE 2026 - Normal Capacity", "VRChat", 1_034_068, true),
-        ("Autumn fragrance / 秋の香り", "_Harim", 722_750, false),
-        ("Find the Needle", "Roofy.", 487_568, false),
+        ("Autumn breeze / 秋のそよ風", "_Hana", 722_750, false),
+        ("Find the Marble", "Kite.", 487_568, false),
         ("Silent Dawn", "Mei", 471_419, true),
-        ("The Black Cat", "spookyghostboo", 1_520_000, false),
-        ("Japan Shrine", "Kuroneko", 990_000, false),
+        ("The Black Cat", "bluebellghost", 1_520_000, false),
+        ("Japan Shrine", "Suzu", 990_000, false),
         ("VRChat Home", "vrchat", 640_112, false),
     ];
     const CAPACITY: [u32; 8] = [32, 80, 16, 24, 20, 40, 32, 32];
@@ -28,7 +28,7 @@ fn stand_ins() -> anyhow::Result<Vec<Entry>> {
     let json = serde_json::json!({
         "previews": names.iter().enumerate().map(|(i, (name, author, splats, sky))| serde_json::json!({
             "slot": i, "key": 100 + i, "id": 10 + i, "worldId": world(i), "name": name, "author": author,
-            "uploader": if i == 7 { "Kana" } else { "blackorbit" },
+            "uploader": if i == 7 { "Kana" } else { "junowave" },
             "description": if i == 0 { "Your home in VRChat: a quiet place to meet friends, try avatars and find worlds." } else { "" },
             "splats": { "pc": splats }, "view": { "position": [0.0, 1.6, 0.0], "target": [0.0, 1.6, -1.0], "floor": null, "eyeHeight": null },
             "sky": sky, "official": i == 1, "capturedAt": format!("2026-10-{:02}T20:00:00Z", 28 - i),
@@ -95,7 +95,7 @@ fn stand_in_facts(entries: &[Entry]) -> HashMap<String, Facts> {
                 width: Some(1920),
                 height: Some(1080),
                 taken_at: Some(format!("2026-10-{:02}T18:30:00Z", 27 - n % 20)),
-                by: Some(["Kana", "blackorbit", "Mei", "Roofy."][n as usize % 4].into()),
+                by: Some(["Kana", "junowave", "Mei", "Kite."][n as usize % 4].into()),
                 ..Default::default()
             })
             .collect();
@@ -111,8 +111,8 @@ fn stand_in_feedback(signed_in: bool) -> FeedbackView {
         CommentRow { id: 381, by: "You".into(), text: "Came here for the mirror, stayed for the music.".into(), at: 1_793_300_000, mine: true }, // i18n: not shown (data: the page writes a mine comment's author with tr)
         CommentRow { id: 377, by: "Kana".into(), text: "The mirror room is perfect for photos, and the lights at night are lovely.".into(), at: 1_793_250_000, mine: false },
         CommentRow { id: 370, by: "Mei".into(), text: "Quiet in the morning, busy after 9 pm. Great to meet new people.".into(), at: 1_792_900_000, mine: false },
-        CommentRow { id: 352, by: "Roofy.".into(), text: "Pens by the stage.".into(), at: 1_792_500_000, mine: false },
-        CommentRow { id: 340, by: "spookyghostboo".into(), text: "Would love a darker room for sleeping.".into(), at: 1_792_000_000, mine: false },
+        CommentRow { id: 352, by: "Kite.".into(), text: "Pens by the stage.".into(), at: 1_792_500_000, mine: false },
+        CommentRow { id: 340, by: "bluebellghost".into(), text: "Would love a darker room for sleeping.".into(), at: 1_792_000_000, mine: false },
     ];
     let labels = [("meetup", 12, true), ("mirror", 9, true), ("chill", 7, false), ("avatars", 4, false), ("bright", 2, false), ("quest", 1, false)];
     FeedbackView {
@@ -427,7 +427,7 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     // Every world: a search (VRChat's answer, the captures it found badged 3D and first), VRChat's lists, the worlds
     // visited, a world without a capture and its page.
     let cat = stand_in_worlds(&[
-        ("The Black Cat", "spookyghostboo", 214, Some(5)),
+        ("The Black Cat", "bluebellghost", 214, Some(5)),
         ("Cat Café ~ Neko no Mori", "Hinata", 38, None),
         ("Black Cat Bar", "Velvet", 12, None),
         ("Catacombs of Ash", "Morrow", 6, None),
@@ -455,7 +455,7 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
         ("VRChat Home", "vrchat", 412, Some(0)),
         ("Midnight Rooftop", "Kiyo", 312, None),
         ("Cozy Cabin", "Mei", 77, None),
-        ("Japan Shrine", "Kuroneko", 64, Some(6)),
+        ("Japan Shrine", "Suzu", 64, Some(6)),
     ]);
     let popular = super::super::finder::merge(&entries, &[], &popular_worlds, None, &no_feedback);
     let listed = Status { list: ListStatus { vrchat: true, source: Some(FoundBy::Vrchat), more: true, ..Default::default() }, ..Default::default() };

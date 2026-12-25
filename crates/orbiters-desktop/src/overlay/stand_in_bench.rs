@@ -291,7 +291,7 @@ fn watch_pose(head: &orbiters_openvr::Matrix34) -> orbiters_openvr::Matrix34 {
 
 /// Each thread's processor cycles so far (`QueryThreadCycleTime`), by its id.
 #[cfg(windows)]
-fn thread_cycles(ids: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u32, u64> {
+pub(crate) fn thread_cycles(ids: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u32, u64> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
     use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
@@ -309,12 +309,12 @@ fn thread_cycles(ids: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u
 }
 
 #[cfg(not(windows))]
-fn thread_cycles(_: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u32, u64> {
+pub(crate) fn thread_cycles(_: impl Iterator<Item = u32>) -> std::collections::BTreeMap<u32, u64> {
     Default::default()
 }
 
 /// The time stamp counter's ticks a millisecond (the unit of the cycle counts), measured over a fifth of a second.
-fn tsc_per_ms() -> f64 {
+pub(crate) fn tsc_per_ms() -> f64 {
     #[cfg(target_arch = "x86_64")]
     {
         // SAFETY: reading the time stamp counter has no precondition on x86_64.

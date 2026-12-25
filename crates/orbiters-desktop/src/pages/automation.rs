@@ -9,6 +9,8 @@
 pub mod card;
 mod draw;
 mod editor;
+pub mod osc;
+mod osc_editor;
 mod undo;
 pub mod vrcnext;
 
@@ -41,9 +43,21 @@ pub struct State {
     editor: Option<Editor>,
     serial: u64,
     gone: Option<undo::Gone>,
-    /// Which of its tabs is on show, where a VRCNext was found; else the flows are all there is.
-    on_vrcnext: bool,
+    /// Which of its tabs is on show, where there is more than the flows.
+    tab: Tab,
     vrcnext: vrcnext::Tab,
+    osc: osc::Tab,
+    /// The OSC tab was asked for: it is there with no route too.
+    osc_asked: bool,
+}
+
+/// The page's tabs: the flows alone, until this computer has a VRCNext or an OSC route.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Flows,
+    Osc,
+    Vrcnext,
 }
 
 impl State {
@@ -59,8 +73,14 @@ impl State {
 
     /// The VRCNext tab on show (screenshots, tests).
     pub fn stage_vrcnext(&mut self) -> &mut vrcnext::Tab {
-        self.on_vrcnext = true;
+        self.tab = Tab::Vrcnext;
         &mut self.vrcnext
+    }
+
+    /// Shows the OSC tab, with a route or none.
+    pub fn show_osc(&mut self) -> &mut osc::Tab {
+        (self.tab, self.osc_asked) = (Tab::Osc, true);
+        &mut self.osc
     }
 
     pub fn editor(&mut self) -> Option<&mut Editor> {
@@ -76,9 +96,12 @@ impl State {
 
 /// Whether the page has something to list (b1216/shell [5], owner: "Only display the automation tab when there are
 /// automations"): a flow, one that moved to VRCNext and may come back, an auto-accept rule or a friend alert of the VRChat account signed in, on or off, the group photo's
-/// auto-invite while it runs, or automations that could not be read. Read from each frame's snapshot: the entry appears with
+/// auto-invite while it runs, or automations that could not be read; and the computer's OSC routes, whoever is signed in. Read from each frame's snapshot: the entry appears with
 /// the first one, wherever it was made (a friend's menu, the assistant, the Notifications list).
 pub fn any(snap: &crate::state::Snapshot) -> bool {
+    if osc::any(snap) {
+        return true;
+    }
     let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return false };
     let st = &snap.automations;
     st.problem.is_some()
@@ -139,7 +162,7 @@ enum Do {
     DeleteNewer(u64, String),
     Answer(u64, bool),
     SignIn,
-    Tab(bool),
+    Tab(Tab),
     Ask(Command),
 }
 
@@ -293,14 +316,29 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let newer: &[(u64, String)] = if status.account.as_deref() == account && signed_in { &status.newer } else { &[] };
     let running = snap.social_notice.auto_invite.as_ref().filter(|s| signed_in && s.active(now.max(0) as u64 * 1000));
 
-    let tabs = signed_in && status.vrcnext.is_some();
-    if !(tabs && state.on_vrcnext) {
-        state.on_vrcnext = false;
+    let (has_osc, has_vrcnext) = (state.osc_asked || osc::any(snap), signed_in && status.vrcnext.is_some());
+    // What only the VRChat account has is behind the first tab, whose card says to sign in.
+    if (state.tab == Tab::Osc && !has_osc) || (state.tab == Tab::Vrcnext && !has_vrcnext) {
+        state.tab = Tab::Flows;
+    }
+    let tab = state.tab;
+    if tab != Tab::Vrcnext {
         state.vrcnext.left();
     }
-    let on_vrcnext = state.on_vrcnext;
-    let actions = if on_vrcnext { Vec::new() } else { vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)] };
-    let sub = if on_vrcnext { tr("Each flow runs in one app only").to_string() } else if signed_in { on_says(on(snap)) } else { tr("Sign in to VRChat to set automations").to_string() };
+    if tab != Tab::Osc {
+        state.osc.left();
+    }
+    let sub = match tab {
+        Tab::Osc => osc::says(snap),
+        Tab::Vrcnext => tr("Each flow runs in one app only").to_string(),
+        Tab::Flows if signed_in => on_says(on(snap)),
+        Tab::Flows => tr("Sign in to VRChat to set automations").to_string(),
+    };
+    let actions = match tab {
+        Tab::Osc => osc::actions(snap),
+        Tab::Vrcnext => Vec::new(),
+        Tab::Flows => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
+    };
     let header = super::header::Header { title: tr("Automation"), sub: &sub, busy: false, search: None, actions };
     let placed = header.place(ui, page, cx);
     let top = placed.content_top;
@@ -311,6 +349,32 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 40 }).show(ui, |ui| {
             ui.add_space(top - page.top() - 20.0);
             let mut index = 1;
+            if has_osc || has_vrcnext {
+                let both = status.moves.iter().filter(|m| m.stage == Stage::Both).count();
+                let waits = both.to_string();
+                let mut options = vec![widgets::SegOption::new(Tab::Flows, tr_ctx("automation tab", "Flows"))];
+                if has_osc {
+                    options.push(widgets::SegOption::new(Tab::Osc, "OSC")); // i18n: not shown (the protocol's name)
+                }
+                if has_vrcnext {
+                    let theirs = widgets::SegOption::new(Tab::Vrcnext, "VRCNext"); // i18n: not shown (another program's name)
+                    options.push(if both > 0 { theirs.badge(&waits) } else { theirs });
+                }
+                let mut to = tab;
+                ui.add_space(14.0);
+                // Under the page's title, which stands in from the cards.
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    if widgets::segmented(ui, "automation-tab", &mut to, &options, false) {
+                        todo.push(Do::Tab(to));
+                    }
+                });
+                ui.add_space(16.0);
+            }
+            if tab == Tab::Osc {
+                osc::show(ui, cx, index, &mut state.osc, &mut state.gone);
+                return;
+            }
             if !signed_in {
                 super::section(ui, cx, index, icons::SIGN_IN, tr("Sign in to VRChat first"), None, |ui| {
                     super::auto_accept::para(ui, tr("Automations answer and watch with the VRChat account signed in to N4N0, and only with it."), 13.0, theme::fg_3());
@@ -324,23 +388,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 });
                 return;
             }
-            if tabs {
-                let both = status.moves.iter().filter(|m| m.stage == Stage::Both).count();
-                let waits = both.to_string();
-                let theirs = widgets::SegOption::new(true, "VRCNext"); // i18n: not shown (another program's name)
-                let options = [widgets::SegOption::new(false, tr_ctx("automation tab", "Flows")), if both > 0 { theirs.badge(&waits) } else { theirs }];
-                let mut to = on_vrcnext;
-                ui.add_space(14.0);
-                // Under the page's title, which stands in from the cards.
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    if widgets::segmented(ui, "automation-tab", &mut to, &options, false) {
-                        todo.push(Do::Tab(to));
-                    }
-                });
-                ui.add_space(16.0);
-            }
-            if on_vrcnext {
+            if tab == Tab::Vrcnext {
                 vrcnext::show(ui, cx, launcher, index, &list, &mut state.vrcnext, now, &mut todo);
                 return;
             }
@@ -376,15 +424,21 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                     entry(ui, &ctx, launcher, i, row, &status.moves, now, &mut todo);
                 }
                 for (n, (id, name)) in newer.iter().enumerate() {
-                    kept_for_later(ui, *id, name, n > 0 || !list.is_empty(), &mut todo);
+                    let title = if name.is_empty() { tr("A flow made with a newer N4N0") } else { name };
+                    if let Some(title) = kept_row(ui, ("automation-newer", *id), title, n > 0 || !list.is_empty()) {
+                        todo.push(Do::DeleteNewer(*id, title));
+                    }
                 }
                 ui.add_space(-8.0);
             });
         });
     }).state.clamped_offset().y;
     super::under_top(&gu, cx, "automation", from, placed.band_bottom, scrolled);
-    if header.show(ui, cx, &placed, None) == Some("new") {
-        todo.push(Do::New(placed.actions[0]));
+    match header.show(ui, cx, &placed, None) {
+        Some("new") if tab == Tab::Osc => osc::new(&mut state.osc, placed.actions.last().copied().unwrap_or(page)),
+        Some("new") => todo.push(Do::New(placed.actions[0])),
+        Some("mute-all") => cx.ctl.osc_routes(crate::osc_routes_view::Command::MuteAll(!snap.osc_routes.all_muted)),
+        _ => {}
     }
     let by_key = !todo.is_empty() && ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
     for d in todo {
@@ -400,6 +454,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             state.editor = None;
         }
     }
+    osc::editor(ui, cx, &mut state.osc);
 }
 
 /// Its Undo comes in place of the one before.
@@ -471,8 +526,8 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
             gone(state, undo::What::Flow(id), name, cx, by_key);
         }
         Do::Answer(ask, yes) => cx.ctl.automations(Command::Answer { ask, yes }),
-        Do::Tab(on) => {
-            state.on_vrcnext = on;
+        Do::Tab(tab) => {
+            state.tab = tab;
             state.vrcnext.left();
         }
         Do::Ask(command) => cx.ctl.automations(command),
@@ -542,7 +597,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     if widgets::activated(&resp) {
         // One that is held by its move is not changed before that is settled.
         let held = moving(row, moves).is_some_and(|m| m.stage != Stage::Waiting);
-        todo.push(if held { Do::Tab(true) } else { Do::Edit(i, r) });
+        todo.push(if held { Do::Tab(Tab::Vrcnext) } else { Do::Edit(i, r) });
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 
@@ -570,22 +625,19 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     }
 }
 
-/// A flow a newer version of the app made: kept, named, not run here.
-fn kept_for_later(ui: &mut Ui, id: u64, name: &str, line: bool, todo: &mut Vec<Do>) {
+/// What a newer version of the app made: kept, named, not run here. Its name, when Delete was pressed.
+fn kept_row(ui: &mut Ui, salt: (&str, u64), title: &str, line: bool) -> Option<String> {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
     let p = ui.painter();
     if line {
         p.hline((r.left() + TEXT_X)..=r.right(), r.top(), egui::Stroke::new(1.0, theme::white(0.05)));
     }
     draw::tile(p, Rect::from_min_size(pos2(r.left(), r.center().y - draw::TILE * 0.5), vec2(draw::TILE, draw::TILE)), icons::LOCK_SIMPLE, Tint::Off);
-    let title = if name.is_empty() { tr("A flow made with a newer N4N0") } else { name };
     let room = r.width() - TEXT_X - 48.0;
     widgets::text_truncated(p, pos2(r.left() + TEXT_X, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(title, 14.5).color(theme::fg_3()), room);
     widgets::text_truncated(p, pos2(r.left() + TEXT_X, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(tr("Kept as it is. Update N4N0 to run it on this computer."), 12.5).color(theme::fg_3()), room);
     let menu = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(32.0, 32.0));
-    if popup::menu_button(ui, ("automation-newer", id), menu, icons::DOTS_THREE, tr("More"), &[Item::new(tr("Delete")).icon(icons::TRASH).danger()]).is_some() {
-        todo.push(Do::DeleteNewer(id, title.to_string()));
-    }
+    popup::menu_button(ui, salt, menu, icons::DOTS_THREE, tr("More"), &[Item::new(tr("Delete")).icon(icons::TRASH).danger()]).map(|_| title.to_string())
 }
 
 /// A question that waits for a yes: who, and the two answers.
@@ -615,20 +667,26 @@ fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, ask: &Ask, more: 
 
 /// The page with nothing in it: ready-made flows, each opening in the editor.
 fn starters(ui: &mut Ui, cx: &Cx, index: usize, who: Who, todo: &mut Vec<Do>) {
+    let all: Vec<_> = ready_made(who).into_iter().map(|(title, sub, flow)| (title.to_string(), sub, draw::start_glyph(&flow.start), draw::step_glyph(&flow.steps[0]))).collect();
+    ready_cards(ui, cx, index, tr("Start with one of these"), tr("Press one, choose who or when, and turn it on."), &all, |i, at| todo.push(Do::Ready(i, at)));
+}
+
+/// Ready-made ones side by side, each `(what it says, its line, its two pictures)`; the one pressed and where goes to `pressed`.
+#[allow(clippy::too_many_arguments)]
+fn ready_cards(ui: &mut Ui, cx: &Cx, index: usize, title: &str, sub: &str, all: &[(String, String, &'static str, &'static str)], mut pressed: impl FnMut(usize, Rect)) {
     super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
         let width = ui.available_width();
         let (r, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
-        widgets::text_truncated(ui.painter(), pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Start with one of these"), 16.0).weight(weight::SEMIBOLD), width);
-        widgets::text_truncated(ui.painter(), pos2(r.left(), r.top() + 32.0), Align2::LEFT_CENTER, &Txt::new(tr("Press one, choose who or when, and turn it on."), 13.0).color(theme::fg_3()), width);
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(title, 16.0).weight(weight::SEMIBOLD), width);
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.top() + 32.0), Align2::LEFT_CENTER, &Txt::new(sub, 13.0).color(theme::fg_3()), width);
         ui.add_space(8.0);
-        let all = ready_made(who);
         let gap = 12.0;
         let columns = if width >= 760.0 { 3 } else { 2 };
         let w = (width - gap * (columns as f32 - 1.0)) / columns as f32;
         let texts: Vec<_> = all
             .iter()
-            .map(|(title, sub, _)| {
-                let title = ui.painter().layout_job(Txt::new(*title, 14.5).weight(weight::SEMIBOLD).line_height(20.0).job(w - 36.0));
+            .map(|(title, sub, ..)| {
+                let title = ui.painter().layout_job(Txt::new(title.as_str(), 14.5).weight(weight::SEMIBOLD).line_height(20.0).job(w - 36.0));
                 let sub = ui.painter().layout_job(Txt::new(sub.as_str(), 12.5).color(theme::fg_3()).line_height(18.0).job(w - 36.0));
                 (title, sub)
             })
@@ -636,7 +694,7 @@ fn starters(ui: &mut Ui, cx: &Cx, index: usize, who: Who, todo: &mut Vec<Do>) {
         // One height for all: the longest words of this language.
         let h = 18.0 + draw::TILE + 16.0 + texts.iter().map(|(t, s)| t.size().y + 3.0 + s.size().y).fold(0.0, f32::max) + 20.0;
         let (area, _) = ui.allocate_exact_size(vec2(width, all.len().div_ceil(columns) as f32 * (h + gap) - gap), Sense::hover());
-        for (i, ((title, _, flow), (title_g, sub_g))) in all.iter().zip(texts).enumerate() {
+        for (i, ((title, _, from, to), (title_g, sub_g))) in all.iter().zip(texts).enumerate() {
             let r = Rect::from_min_size(area.min + vec2((i % columns) as f32 * (w + gap), (i / columns) as f32 * (h + gap)), vec2(w, h));
             let id = ui.scope_id().with(("automation-ready", i));
             let resp = ui.interact(r, id, Sense::click());
@@ -646,13 +704,13 @@ fn starters(ui: &mut Ui, cx: &Cx, index: usize, who: Who, todo: &mut Vec<Do>) {
             let c = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.02 * press));
             let p = ui.painter();
             widgets::frame(p, c, 18.0, theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.8));
-            draw::pair(p, pos2(c.left() + 18.0, c.top() + 18.0 + draw::TILE * 0.5), |_| false, draw::start_glyph(&flow.start), draw::step_glyph(&flow.steps[0]), [Tint::Accent, Tint::Plain]);
+            draw::pair(p, pos2(c.left() + 18.0, c.top() + 18.0 + draw::TILE * 0.5), |_| false, from, to, [Tint::Accent, Tint::Plain]);
             let at = pos2(c.left() + 18.0, c.top() + 18.0 + draw::TILE + 16.0);
             let below = at + vec2(0.0, title_g.size().y + 3.0);
             p.galley(at, title_g, theme::fg());
             p.galley(below, sub_g, theme::fg_3());
             if widgets::activated(&resp) {
-                todo.push(Do::Ready(i, r));
+                pressed(i, r);
             }
             resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         }

@@ -1385,7 +1385,7 @@ fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: 
 /// The tiles around VRChat's camera, found by the tracker on Enzo's own picture of it, twice as large as a real window would show it: where they land, in pixels. The tracker reads the picture; nothing here is placed by hand.
 fn camera_scene(out: &Path, facts: &Facts) -> anyhow::Result<()> {
     use crate::overlay::orbit::camera_track;
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera");
+    let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera");
     for (name, shown) in [("camera-headset-1.png", "orbit-camera-tiles-headset-1"), ("camera-headset-2.png", "orbit-camera-tiles-headset-2"), ("camera-panel-752x417.jpg", "orbit-camera-tiles")] {
         let picture = image::open(folder.join(name))?.to_rgba8();
         let (w, h) = (picture.width(), picture.height());
@@ -1875,7 +1875,7 @@ fn desk_camera_shots(out: &Path) -> anyhow::Result<()> {
 /// The desktop's camera parts round VRChat's camera panel found on recorded frames, in each state: `orbit-desk-camera-<state>.png`.
 fn desk_camera_states(out: &Path, shots: Vec<(&str, Option<(u32, u32)>, Vec<(&str, Facts)>)>) -> anyhow::Result<()> {
     use crate::overlay::orbit::detect;
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
     for (file, size, states) in shots {
         let mut frame = image::open(folder.join(file))?.to_rgba8();
         if let Some((w, h)) = size {
@@ -2224,7 +2224,7 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
         let dir = PathBuf::from(dir);
         let frames = live_frames(&dir, &[(-150.0, 20.0)])?;
         let title = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // "Palm Point - Night 2026-10-21 15-48-59": its name, without when.
+        // "Palm Bay - Night 2026-10-21 15-48-59": its name, without when.
         let name = title.rsplitn(3, ' ').nth(2).unwrap_or(&title).to_string();
         let capture = Recent { dir: dir.clone(), title: name, state: "Wed 15:48 \u{b7} 3D picture".into(), kind: RecentKind::Capture, count: 1, ..Default::default() };
         let others = [("Sky Dream", "Sun 08:21 \u{b7} 3D picture"), ("After The Rain", "Fri 23:03 \u{b7} 3D picture")];
@@ -2945,7 +2945,7 @@ pub(super) fn explorer_shots(out: &Path) -> anyhow::Result<()> {
     // nothing of where or when its 3D view is made (`CameraShare::view` gives that in a headset only; the window beside it asks).
     {
         use crate::overlay::orbit::detect;
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
         let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -4292,7 +4292,7 @@ pub(super) fn b1210_video_shots(out: &Path) -> anyhow::Result<()> {
     use panels::{Action, CameraNow};
 
     // 1. Desktop over a real captured frame of VRChat's camera panel.
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
     let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
     let (w, h) = frame.dimensions();
     let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -5006,7 +5006,7 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
 
     // Item 5: desktop camera column ("Manual 3D pic") in every language.
     {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
         let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -5210,7 +5210,7 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
     use crate::state::VideoRecState;
     use orbiters_i18n::tr;
     use panels::{Action, CameraNow};
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+    let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
     let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
     let (w, h) = frame.dimensions();
     let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -5498,7 +5498,7 @@ pub(super) fn b1216_vr_shots(out: &Path) -> anyhow::Result<()> {
             println!("{}", path.display());
         }
         // [13]: the desktop corner, with VRChat's camera open (the column as the desktop lays it) and over the Quick Menu.
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop");
+        let folder = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop");
         let frame = image::open(folder.join("panel-bright-station.jpg"))?.to_rgba8();
         let (w, h) = frame.dimensions();
         let bgra: Vec<u8> = frame.pixels().flat_map(|p| [p[2], p[1], p[0], 255]).collect();
@@ -6246,7 +6246,7 @@ pub(super) fn mac_b1221_shots(out: &Path, rendering: orbiters_core::settings::Me
 fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Result<()> {
     use crate::controller::explorer::{Offer, OfferStage, Step};
     use panels::{Action, CameraNow, OpenedView, RecentKind, ShareView, Sheet};
-    let ground = image::open(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg"))?.to_rgba8();
+    let ground = image::open(crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg"))?.to_rgba8();
     let client = vec2(1440.0, 900.0);
     let tile = |title: &str, kind: RecentKind| Recent { dir: PathBuf::from(title), title: title.into(), state: orbiters_i18n::tr!("{when} · 3D picture", when = "Wed 15:48"), kind, count: 1, ..Default::default() };
     let straight = || Some(OpenedView { picture: None, plate: Vec::new(), failed: None, sharpening: false, straight: true });
@@ -6254,7 +6254,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
         sheet: Some(Sheet::Pictures),
         sheet_title: orbiters_i18n::tr("Pictures").into(),
         beside_wing: true,
-        recent: [tile("Palm Point - Night", kind), tile("Sky Dream", RecentKind::Capture)].into_iter().collect(),
+        recent: [tile("Palm Bay - Night", kind), tile("Sky Dream", RecentKind::Capture)].into_iter().collect(),
         opened: Some(0),
         ..idle.clone()
     };

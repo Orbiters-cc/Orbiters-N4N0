@@ -817,7 +817,7 @@ mod tests {
              INSERT INTO gamelog_video_play (created_at, video_url, video_name, location) VALUES ('2026-11-20T21:00:00.000Z', 'https://youtu.be/abc', 'Lofi set', '{W1}:1');
              INSERT INTO favorite_world (world_id, group_name) VALUES ('{W3}', 'Chill');
              INSERT INTO cache_world (id, name) VALUES ('{W3}', 'Sky Lounge');
-             INSERT INTO cache_avatar (id, name) VALUES ('avtr_00000000-1201-4a00-8000-000000000001', 'Ultirex');
+             INSERT INTO cache_avatar (id, name) VALUES ('avtr_00000000-1201-4a00-8000-000000000001', 'Astrorex');
              INSERT INTO usr00000000120140008000000000000f_avatar_history (avatar_id, created_at, time) VALUES ('avtr_00000000-1201-4a00-8000-000000000001', '2026-11-25T20:00:00.000Z', 7200000);"
         ))
         .unwrap();
@@ -873,7 +873,7 @@ mod tests {
         assert_eq!(watched_with(&h, KIRA, 0).iter().map(|w| w.url.as_str()).collect::<Vec<_>>(), ["https://youtu.be/abc"]);
         assert_eq!(watched_with(&h, MOTH, 0).iter().map(|w| w.url.as_str()).collect::<Vec<_>>(), ["https://youtu.be/xyz"]);
         assert_eq!(last_visit(&h, "rooftop").map(|s| s.start), seconds("2026-11-25T20:00:00Z"));
-        assert_eq!(top_avatars(&h, 0, 3)[0].name, "Ultirex");
+        assert_eq!(top_avatars(&h, 0, 3)[0].name, "Astrorex");
         let favs: Vec<(&str, Source)> = h.favorites.iter().map(|f| (f.world.as_str(), f.source)).collect();
         assert!(favs.contains(&("Sky Lounge", Source::Vrcx)) && favs.contains(&("Midnight Rooftop", Source::VrcNext)), "{favs:?}");
         assert_eq!(h.coverage.iter().map(|c| c.source).collect::<Vec<_>>(), [Source::Vrcx, Source::VrcNext]);

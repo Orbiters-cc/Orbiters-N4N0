@@ -452,7 +452,7 @@ fn note(p: &Painter, at: egui::Pos2, width: f32) -> f32 {
     h
 }
 
-/// "Palm Point - Night, VRChat Home ×3, Test pattern": titles once each, counted.
+/// "Palm Bay - Night, VRChat Home ×3, Test pattern": titles once each, counted.
 fn names(titles: &[&str]) -> String {
     let mut counted: Vec<(&str, usize)> = Vec::new();
     for t in titles {
@@ -635,7 +635,7 @@ mod tests {
     fn the_library_is_sorted_as_the_clean_up_frees_it() {
         let list = vec![
             session("Silent Dawn", 900, 760, true),
-            session("Palm Point", 400, 300, true),
+            session("Palm Bay", 400, 300, true),
             session("Home", 100, 0, true),
             session("Home", 50, 40, false),
             session("Home", 70, 60, false),
@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(o.unviewed_bytes, 120);
         assert_eq!(o.busy_bytes, 200 + 500);
         assert_eq!(o.trim_bytes + o.unviewed_bytes + o.view_bytes + o.busy_bytes, o.total, "every byte is somewhere");
-        assert_eq!(names(&["Palm Point", "Home", "Home", "Test", "Home"]), "Palm Point, Home ×3, Test");
+        assert_eq!(names(&["Palm Bay", "Home", "Home", "Test", "Home"]), "Palm Bay, Home ×3, Test");
     }
 
     #[test]

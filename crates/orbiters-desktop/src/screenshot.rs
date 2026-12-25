@@ -117,6 +117,8 @@ mod b1219_social_player;
 mod b1220_desktop_polish;
 mod b1222_desktop_ux_trim;
 
+pub(crate) use crate::developer_run::crate_folder;
+
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
     use crate::pages::capture::Part;
@@ -637,7 +639,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     picture_people.capture.picture = Some(orbiters_core::settings::PictureMode::People);
     picture_people.capture.left_out = Default::default();
     picture_people.capture.people = Some((5, 3));
-    let cannot: &'static str = Box::leak(crate::controller::hide_self::cannot_hide_text(Some("The 1MB Ultirex"), Some("Orbiters Toolkit 0.4.11")).into_boxed_str());
+    let cannot: &'static str = Box::leak(crate::controller::hide_self::cannot_hide_text(Some("The Tiny Astrorex"), Some("Orbiters Toolkit 0.4.11")).into_boxed_str());
     let mut picture_world_shows = picture_world.clone();
     picture_world_shows.capture.left_out = crate::state::LeftOut { wearer: orbiters_core::picture::Left::InPicture, others: orbiters_core::picture::Left::Out, why: Some(cannot.to_string()) };
     let mut idle_after = idle.clone();
@@ -652,10 +654,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     let vrchats = |target: u32, chosen: bool, own_camera: bool, tour: crate::state::VrchatDriverShown| {
         use crate::state::{VrchatDriverShown, VrchatRunShown};
         let mut s = idle.clone();
-        let own = VrchatRunShown { pid: 37076, profile: 0, profile_known: true, account: Some("blackorbit".into()), world: Some("FRONTLINE KIZUNA".into()), desktop: Some(true), camera: Some(own_camera), driver: VrchatDriverShown::Person, target: target == 37076, chosen: false, ..VrchatRunShown::default() };
-        let tour = VrchatRunShown { pid: 8244, profile: 1, profile_known: true, account: Some("Orbiters".into()), world: Some("Audience Anarchy".into()), desktop: Some(true), camera: Some(!own_camera || target == 8244), driver: tour, target: target == 8244, chosen, ..VrchatRunShown::default() };
+        let own = VrchatRunShown { pid: 37076, profile: 0, profile_known: true, account: Some("junowave".into()), world: Some("NEON HARBOR".into()), desktop: Some(true), camera: Some(own_camera), driver: VrchatDriverShown::Person, target: target == 37076, chosen: false, ..VrchatRunShown::default() };
+        let tour = VrchatRunShown { pid: 8244, profile: 1, profile_known: true, account: Some("Orbiters".into()), world: Some("Paper Theater".into()), desktop: Some(true), camera: Some(!own_camera || target == 8244), driver: tour, target: target == 8244, chosen, ..VrchatRunShown::default() };
         s.vrchat.runs = vec![tour, own];
-        let world = if target == 8244 { ("wrld_81800175-2fdb-4e77-b602-c7fa35f33c0c", "Audience Anarchy") } else { ("wrld_a51861e9-85a8-43da-85a3-854a184b2fc1", "FRONTLINE KIZUNA") };
+        let world = if target == 8244 { ("wrld_5a3b0001-1a2b-4c3d-8e4f-0a1b2c3d0001", "Paper Theater") } else { ("wrld_5a3b0002-1a2b-4c3d-8e4f-0a1b2c3d0002", "NEON HARBOR") };
         s.vrchat.world.world_id = Some(world.0.into());
         s.vrchat.world.world_name = Some(world.1.into());
         s
@@ -1903,7 +1905,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             snapshot: vrchats_closed,
             frames: 90,
             open_detail: false,
-            toasts: vec![(toast::Kind::Error, Box::leak(orbiters_i18n::tr!("Open the camera in {who}'s VRChat first", who = "blackorbit").into_boxed_str()))],
+            toasts: vec![(toast::Kind::Error, Box::leak(orbiters_i18n::tr!("Open the camera in {who}'s VRChat first", who = "junowave").into_boxed_str()))],
             pointer: None,
             scroll: 0.0,
             world: None,
@@ -4295,7 +4297,7 @@ fn stage_history(ctx: &egui::Context, app: &mut App, name: &str) {
     // (id, name, the launcher's sample picture).
     let worlds: [(&str, &str, u32); 7] = [
         ("wrld_4cf1a2b3-1111-4c2d-8e3f-5a6b7c8d9e01", "The Black Cat", 1),
-        ("wrld_99123966-6b37-4b5b-9f3c-0a1b2c3d4e5f", "Movie Night", 2),
+        ("wrld_5a3b0008-1a2b-4c3d-8e4f-0a1b2c3d0008", "Movie Night", 2),
         ("wrld_2b7e8f90-2222-4d3e-9f40-6b7c8d9e0f12", "Japan Shrine", 3),
         ("wrld_5d6e7f80-3333-4e4f-a051-7c8d9e0f1a23", "Lakeside Cabin at Dusk", 4),
         ("wrld_6e7f8091-4444-4f50-b162-8d9e0f1a2b34", "Udon Arcade", 5),
@@ -5041,7 +5043,7 @@ fn n4n0_snapshot(base: &Snapshot) -> Snapshot {
         orbiters_n4n0_core::videos::SavedVideo {
             url: "https://youtu.be/pUaeOcyzDrA".into(),
             title: None,
-            world: Some("Palm Point - Night".into()),
+            world: Some("Palm Bay - Night".into()),
             saved_utc: "2026-10-18T21:33:48Z".into(),
         },
     ];
@@ -5081,7 +5083,7 @@ fn sample_states(avatar: Option<String>) -> crate::state::StatesView {
     let mut avatars = vec![
         crate::state::AvatarView {
             id: "avtr_2b8e41c7-5f1a-4d90-8e3b-77a1c0d4e9f2".into(),
-            name: Some("Ultirex ✨ Noir".into()),
+            name: Some("Astrorex ✨ Noir".into()),
             worn: false,
             states: vec![
                 state("u1", "Club night", "2026-10-22T23:10:00Z", true, false, false, 88, 0),
@@ -5125,7 +5127,7 @@ pub(crate) fn idle_snapshot(settings: &Settings, sessions: &[orbiters_core::bund
         world_name: Some("Canine Test Lab".into()),
         instance: Some("12345~private".into()),
         in_world: true,
-        log_file: Some(PathBuf::from(r"C:\Users\Enzo\AppData\LocalLow\VRChat\VRChat\output_log_2026-10-20_01-12-44.txt")),
+        log_file: Some(PathBuf::from(r"C:\Users\Orbit\AppData\LocalLow\VRChat\VRChat\output_log_2026-10-20_01-12-44.txt")),
         ..Default::default()
     };
     *s.sources = vec![SpoutSourceInfo { name: "VRChat".into(), width: 1920, height: 1080, format: 87, description: String::new() }];
@@ -5471,7 +5473,7 @@ fn with_calls(snap: &Snapshot, ringing: bool) -> Snapshot {
     use crate::state::{CallContact, CallLink, CallPhase, CallView};
     let mut s = snap.clone();
     s.settings.n4n0.calls = true;
-    s.n4n0.calls.link = CallLink::Linked { account: "usr_1339e525-d75d-4832-9104-98dd89287681".into() };
+    s.n4n0.calls.link = CallLink::Linked { account: "usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f".into() };
     s.n4n0.calls.contacts =
         ["Kiri", "Nova Fox", "Rexouium Fan"].iter().enumerate().map(|(i, n)| CallContact { id: format!("c_{i}"), name: n.to_string() }).collect();
     if ringing {

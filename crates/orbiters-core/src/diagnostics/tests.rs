@@ -75,9 +75,9 @@ fn what_this_app_handles_is_masked() {
         ("GET https://api.vrchat.cloud/api/1/users/usr_0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0 failed", "0f1e2d3c"),
         ("twoFactorAuth: 123456ABCDEF", "123456"),
         // An instance: its world, its owner, its nonce.
-        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_c1644b5b-3ca4-45b4-97c6-a2a0de70d469)~nonce(a1b2c3d4e5)", "4cf554b4"),
-        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_c1644b5b-3ca4-45b4-97c6-a2a0de70d469)~nonce(a1b2c3d4e5)", "c1644b5b"),
-        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_c1644b5b-3ca4-45b4-97c6-a2a0de70d469)~nonce(a1b2c3d4e5)", "a1b2c3d4e5"),
+        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_b2d4f6a8-3c5e-4a7b-9d1f-2b3c4d5e6f70)~nonce(a1b2c3d4e5)", "4cf554b4"),
+        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_b2d4f6a8-3c5e-4a7b-9d1f-2b3c4d5e6f70)~nonce(a1b2c3d4e5)", "b2d4f6a8"),
+        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_b2d4f6a8-3c5e-4a7b-9d1f-2b3c4d5e6f70)~nonce(a1b2c3d4e5)", "a1b2c3d4e5"),
         ("an old account usr_8Jov9XEdpo", "8Jov9XEdpo"),
         // People and places this app knows by name, and quoted ones.
         ("Mira Vale joined", "Mira Vale"),
@@ -115,10 +115,10 @@ fn what_this_app_handles_is_masked() {
 /// The Unity tools' `AnotherAccountsNameAndAvatarAreMasked`.
 #[test]
 fn another_account_s_name_and_avatar_are_masked() {
-    let message = format!("[My Avatar] Build & Publish stopped before the build: the blueprint ID {AVATAR_ID} of Fox belongs to \u{201C}Enzo's Fox\u{201D} published by Some Other Person. VRChat would refuse the upload. Clear the ID to upload it as a new avatar.");
+    let message = format!("[My Avatar] Build & Publish stopped before the build: the blueprint ID {AVATAR_ID} of Fox belongs to \u{201C}Juno's Fox\u{201D} published by Some Other Person. VRChat would refuse the upload. Clear the ID to upload it as a new avatar.");
     let out = masked(&message);
     assert!(!out.contains("Some Other Person"), "{out}");
-    assert!(!out.contains("Enzo's Fox"), "{out}");
+    assert!(!out.contains("Juno's Fox"), "{out}");
     assert!(!out.contains("12345678-1234"), "{out}");
     assert!(out.contains("VRChat would refuse the upload."), "the reason stays: {out}");
     assert!(masked("It was published by another VRChat account.").contains("published by another VRChat account"));
@@ -157,6 +157,9 @@ fn paths_keep_their_file_line_and_reason() {
     assert!(out.contains(r"orbiters-desktop\src\controller\x.rs:12:5"), "{out}");
     assert!(out.contains(r"wgpu-core-26.0.1\src\device\y.rs:40:9"), "{out}");
     assert!(out.contains("library/std/src/rt.rs:206:5"), "{out}");
+    // A released program names the folder of its dependencies otherwise (`xtask`'s private.rs): read the same.
+    let released = r"panicked at /cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-core-26.0.1\src\device\y.rs:40:9";
+    assert_eq!(short_paths(released), r"panicked at wgpu-core-26.0.1\src\device\y.rs:40:9");
     assert!(!out.contains("Jane") && !out.contains("Doe"), "{out}");
 }
 
@@ -282,6 +285,24 @@ fn an_event_holds_no_free_text() {
     assert_eq!(reconstruction_reason("Reconstruction failed in D:\\Worlds\\The Great Pug: wgpu: OutOfMemory"), "gpu out of memory");
     assert_eq!(reconstruction_reason("could not read C:\\Users\\Mira\\Captures\\Pug: NotFound (os 2)"), "a file was missing");
     assert_eq!(reconstruction_reason("Le monde « Pug » n’a pas pu être lu"), "other", "anything else: no words of it");
+}
+
+/// The places a released program's panics name (`xtask`'s private.rs has the compiler write `/cargo` for its own folder) are read
+/// as those of a build that names it: a report is grouped with the ones before.
+#[test]
+fn a_released_program_s_places_group_as_before() {
+    for (before, now, short) in [
+        (
+            r"C:\Users\Jane Doe\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-core-26.0.1\src\device\y.rs",
+            r"/cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-core-26.0.1\src\device\y.rs",
+            Some("wgpu-core-26.0.1/src/device/y.rs"),
+        ),
+        (r"C:\Users\Jane Doe\build\target\release\build\gl-1a2b\out/bindings.rs", r"/target\release\build\gl-1a2b\out/bindings.rs", None),
+    ] {
+        assert_eq!(crate::app_log::source_file(now), crate::app_log::source_file(before));
+        assert_eq!((short_path(before), short_path(now)), (short.map(String::from), short.map(String::from)));
+        assert_eq!(masker().redact(now, 4000), now, "nothing in it is anyone's");
+    }
 }
 
 /// Item 3/8: a panic's frames keep functions and the crates' files, never another folder.

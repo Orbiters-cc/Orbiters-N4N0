@@ -12,7 +12,7 @@ Your batch's name and files are in `BATCHES.md`. **Edit only those files and you
 - Build the desktop crate only through `C:/Users/Enzo/.orbiters-build/sota/bench/deskcargo.sh "$PWD" <cargo args>`, and check its exit code.
 - Don't run anything in VRChat. Renders and tests are enough. Leave Unity alone.
 - **Don't edit:** `Cargo.toml`, `Cargo.lock`, `crates/orbiters-i18n/src`, `tests`, `not-shown.txt`, other catalog folders, or anyone else's source files. Every crate already depends on `orbiters-i18n`. If you need a change there, report it.
-- Commits are authored by Enzo Dutra (`git -c user.name="Enzo Dutra" -c user.email=blackorbit.eclaire@gmail.com commit`) and end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits are authored by Enzo Dutra (the repository's own git settings) and end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ## The work
 

@@ -142,7 +142,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         settings.appearance = look;
     }
     if video {
-        let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
+        let dusk = crate::screenshot::crate_folder().join("src/controller/testdata/dusk-320x180-2s.mp4");
         settings.appearance.picture = crate::wallpaper_picture::keep_any(&dusk).map_err(|e| anyhow::anyhow!("{e}"))?;
         settings.appearance.background = orbiters_core::appearance::Background::Picture;
     }

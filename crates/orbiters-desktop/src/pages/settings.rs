@@ -1232,6 +1232,14 @@ fn osc_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
             return;
         }
         widgets::separator(ui);
+        let routes = snap.osc_routes.routes.len();
+        let about = if routes == 0 { tr("Send what one program says to another, or to your avatar, under other names and in other ranges.").to_string() } else { tr_n("{count} route on this computer", "{count} routes on this computer", routes as u64) };
+        widgets::field(ui, tr("OSC routes"), Some(&about), 120.0, |ui| {
+            if widgets::Button::new(tr("Open")).icon(icons::ARROW_RIGHT).size(widgets::Size::Sm).id_salt("osc-routes").show(ui).clicked() {
+                super::automation::osc::open(ui.ctx());
+            }
+        });
+        widgets::separator(ui);
         if orbiters_core::here::HERE.camera_frames {
             camera_rows(ui, draft, &mut apply);
             widgets::separator(ui);

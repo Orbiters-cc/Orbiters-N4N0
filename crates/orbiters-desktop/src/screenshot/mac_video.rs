@@ -61,7 +61,7 @@ fn sources() -> Vec<PathBuf> {
         .filter(|p| orbiters_video::is_finished_video(p))
         .collect();
     if found.is_empty() {
-        found.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4"));
+        found.push(crate::screenshot::crate_folder().join("src/controller/testdata/dusk-320x180-2s.mp4"));
     }
     found.sort();
     found

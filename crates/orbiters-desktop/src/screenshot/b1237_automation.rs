@@ -7,6 +7,8 @@
 //! - `b1237-automation-third`: what the third part does; `b1237-editor-parameter`, `-sets`, `-switch`, `-state`, `-music`, `-otherwise`: its blocks;
 //! - `b1237-vrcnext`, `-waits`, `-undo`, `-both`, `-strange`, `-listed`: the VRCNext tab closed, open with moves that wait, with what moved, with one that is
 //!   on in both, with a file not known here; and the list of flows meanwhile;
+//! - `b1237-osc`, `-first`, `-wrong`, `-brought`: the OSC tab with a route opened, with none yet, with what can go wrong, with a file just brought;
+//!   `b1237-route-from`, `-devices`, `-change`, `-to`: a route's editor;
 //! - `b1237-automation-home`, `-tools`: Home's tile and the card in All tools.
 //!
 //! `--only b1237-morphs`: what happens at three presses (the editor opening, a start chosen, a block opened and another folded), eight pictures of each,
@@ -159,6 +161,61 @@ fn vrcnext(s: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
     s
 }
 
+const OSC: [&str; 8] = ["b1237-osc", "b1237-osc-first", "b1237-osc-wrong", "b1237-osc-brought", "b1237-route-from", "b1237-route-devices", "b1237-route-change", "b1237-route-to"];
+
+/// The routes of `name`'s scene, made up.
+fn osc(list: &Snapshot, name: &str) -> Snapshot {
+    use crate::osc_routes_view::{Brought, Shown, State};
+    use orbiters_n4n0_core::routes::engine::{Live, Value};
+    use orbiters_n4n0_core::routes::{bring::Left, As, Change, From, No, Place, Route, Scale, To};
+    let mut s = list.clone();
+    let port = |port| From::Port { port, others: false, only: None };
+    let runs = State::Runs { beside: None };
+    let route = |id, name: &str, from, only: &str, to: Vec<(Place, &str)>| Route {
+        id,
+        name: name.into(),
+        on: true,
+        only: only.into(),
+        to: to.into_iter().map(|(place, path)| To { place, path: path.into() }).collect(),
+        ..Route::new(from, Place::Avatar)
+    };
+    let mut lights = route(1, "Face tracking to Stage Lights", From::Avatar, "FaceTracking/*", vec![(Place::Port { port: 9010 }, "/face/*")]);
+    lights.change = Change { scale: Some(Scale { from: [0.0, 1.0], to: [0.0, 255.0] }), changed: true, send_as: As::Whole, ..Change::default() };
+    let music = route(2, "Music level", port(9020), "/level", vec![(Place::Avatar, "AudioLevel")]);
+    let pad = Route { on: false, ..route(3, "Pad knob 3", port(9021), "/knob/3", vec![(Place::Avatar, "Hue")]) };
+    let shown = |route: Route, state: State| Shown { route, state };
+    let value = |address: &str, came: &str, to: &str, went: &str| Value { address: format!("/avatar/parameters/FaceTracking/{address}"), came: came.into(), to: to.into(), went: went.into() };
+    s.osc_routes_live = vec![
+        Live { id: 1, count: 40_212, rate: 96, values: vec![value("JawOpen", "0.42", "/face/JawOpen", "107"), value("SmileLeft", "0.88", "/face/SmileLeft", "224"), value("SmileRight", "0.85", "/face/SmileRight", "217"), value("EyeLidLeft", "0.75", "/face/EyeLidLeft", "191")], more: 0 },
+        Live { id: 2, count: 9_100, rate: 45, values: Vec::new(), more: 0 },
+    ];
+    s.osc_routes.routes = match name {
+        "b1237-osc-first" => Vec::new(),
+        "b1237-osc-wrong" => {
+            s.osc_routes.newer = vec![(9, String::new())];
+            vec![
+                shown(Route { name: String::new(), ..music.clone() }, State::Runs { beside: Some("LightDesk".into()) }),
+                shown(route(4, "Tablet mixer", port(9001), "", vec![(Place::Avatar, "")]), State::Taken { port: 9001, program: Some("VRCMixer".into()), free: Some(9002) }),
+                shown(route(5, "Knobs and back", port(9010), "", vec![(Place::Port { port: 9020 }, "")]), State::Not(No::Circle { with: vec!["Music level".into()] })),
+                shown(Route { on: false, circled: true, ..route(6, "Synth", port(9030), "", vec![(Place::Port { port: 9031 }, "")]) }, State::Off),
+                shown(Route { muted: true, ..route(7, "Two lamps", port(9040), "/dim", vec![(Place::Port { port: 9041 }, "/a/dim"), (Place::Device { ip: std::net::Ipv4Addr::new(192, 168, 1, 40), port: 7000 }, "/b/dim")]) }, runs.clone()),
+            ]
+        }
+        "b1237-route-to" => {
+            lights.to.push(To { place: Place::Device { ip: std::net::Ipv4Addr::new(192, 168, 1, 40), port: 7000 }, path: "/show/*".into() });
+            vec![shown(lights, runs.clone()), shown(music, runs.clone())]
+        }
+        _ => vec![shown(lights, runs.clone()), shown(music, runs.clone()), shown(pad, State::Off)],
+    };
+    if name == "b1237-osc-wrong" {
+        s.osc_routes_live = vec![Live { id: 7, count: 300, rate: 12, values: Vec::new(), more: 0 }];
+    }
+    if name == "b1237-osc-brought" {
+        s.osc_routes.brought = Some(Brought { added: 6, left: vec![("Desk pads".into(), Left::Script), ("Lasers".into(), Left::NotOsc)], closed: vec!["Tablet mixer".into()], problem: None });
+    }
+    s
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let like = |name: &str| scenarios.iter().find(|s| s.name == name).map(|s| s.snapshot.clone());
     let (Some(old), Some(mut empty)) = (like("b1215-automation"), like("b1215-automation-empty")) else { return };
@@ -212,7 +269,12 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     for name in VRCNEXT {
         scenarios.push(scene(name, Page::Automation, vrcnext(&list, name)));
     }
+    for name in OSC {
+        scenarios.push(scene(name, Page::Automation, osc(&list, name)));
+    }
     scenarios.push(scene("b1237-automation-home", Page::Home, list.clone()));
+    // How the routes are found while there is none.
+    scenarios.push(scene("settings-osc-routes", Page::Settings, list.clone()));
     scenarios.push(scene("b1237-automation-tools", Page::Home, empty));
 }
 
@@ -254,6 +316,24 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         if sc.name == "b1237-vrcnext" {
             tab.stage(crate::pages::automation::vrcnext::Which::Ours(Own::Flow(2)));
         }
+    }
+    if f == 0 && OSC.contains(&sc.name) {
+        app.automation_mut().show_osc().stage(1);
+    }
+    if f == 45 && OSC.contains(&sc.name) {
+        use crate::pages::automation::osc::Block;
+        let block = match sc.name {
+            "b1237-route-from" | "b1237-route-devices" => Block::From,
+            "b1237-route-change" => Block::Change,
+            "b1237-route-to" => Block::To(1),
+            _ => return,
+        };
+        let route = sc.snapshot.osc_routes.routes[if block == Block::From { 1 } else { 0 }].route.clone();
+        let at = Rect::from_center_size(pos2(700.0, 260.0), vec2(600.0, 72.0));
+        let e = app.automation_mut().show_osc().stage_editor(at, Some(route));
+        e.stage_mine(vec![std::net::Ipv4Addr::new(192, 168, 1, 10)]);
+        e.stage(block, sc.name == "b1237-route-devices");
+        return;
     }
     if f != 45 || !EDITOR.contains(&sc.name) {
         return;

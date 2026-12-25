@@ -289,8 +289,17 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(&dist)?;
 
     println!("\n== Programs {version}");
+    // As Windows' programs (`private.rs`): no path of this computer in them. UNTRIED on a Mac; the first build with these flags compiles
+    // every dependency once more. (They replace what RUSTFLAGS says, so that is handed on.)
+    let own: Vec<String> = std::env::var("RUSTFLAGS").unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+    let places = crate::private::Places::here(&target)?;
     let mut build = crate::cargo();
-    build.args(["build", "--release", "--locked"]).args(options.profile.cargo_args()).env("CARGO_TARGET_DIR", &target).env("MACOSX_DEPLOYMENT_TARGET", MINIMUM_MACOS);
+    build
+        .args(["build", "--release", "--locked"])
+        .args(options.profile.cargo_args())
+        .env("CARGO_TARGET_DIR", &target)
+        .env("MACOSX_DEPLOYMENT_TARGET", MINIMUM_MACOS)
+        .envs(crate::private::flags(&places, &own));
     for program in PROGRAMS {
         build.args(["-p", program]);
     }
@@ -344,6 +353,9 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
         let file = entry.path();
         anyhow::ensure!(output(Command::new("lipo").arg("-archs").arg(&file))?.split_whitespace().any(|a| a == "arm64"), "{} has no arm64 code", file.display());
     }
+    // Nothing in the application names a folder of this computer (UNTRIED on a Mac: a library's own path or its rpath may).
+    let refused = crate::private::refused_in(&app, &places)?;
+    anyhow::ensure!(refused.is_empty(), "{}", refused.join("\n"));
 
     // Nothing is signed unless the sources still are the commit's.
     let commit = options.source.built()?;

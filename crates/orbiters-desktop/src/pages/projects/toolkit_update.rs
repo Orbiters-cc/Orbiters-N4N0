@@ -169,8 +169,8 @@ mod tests {
     /// A polite no, which does not send the person looking for a problem.
     #[test]
     fn an_avatar_from_nowhere_here_is_refused_politely() {
-        let no = refusal(Some("The 1MB Ultirex"));
-        assert!(no.contains("The 1MB Ultirex") && no.contains("not in a Unity project on this PC") && no.contains("still comes out"), "{no}");
+        let no = refusal(Some("The Tiny Astrorex"));
+        assert!(no.contains("The Tiny Astrorex") && no.contains("not in a Unity project on this PC") && no.contains("still comes out"), "{no}");
         assert!(refusal(None).starts_with("This avatar"));
     }
 }

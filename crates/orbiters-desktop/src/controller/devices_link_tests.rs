@@ -172,7 +172,7 @@ fn a_3d_view_is_sent_and_stopped_while_the_server_keeps_the_actor_waiting() {
     link_on(&b);
     until(&mut a, &mut b, "a sees b as a computer that can", |a, _| a.status().reconstruction.is_some_and(|r| !r.computers.is_empty()));
     let root = std::env::temp_dir().join(format!("orbiters-past-the-server-{}", uuid::Uuid::new_v4()));
-    let dir = root.join("Palm Point");
+    let dir = root.join("Palm Bay");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("manifest.json"), "{}").unwrap();
     a.ctl.update(|s| s.settings.sessions_dir = root.clone());

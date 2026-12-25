@@ -1,7 +1,7 @@
 [
   {
     "name": "pickup-baseline",
-    "source_manifest": "C:\\Users\\Enzo\\.orbiters-build\\vr-feedback-1111\\sandbox-camera\\final-initial-close-motion.jsonl",
+    "source_manifest": "C:\\Users\\Juno\\.orbiters-build\\vr-feedback-1111\\sandbox-camera\\final-initial-close-motion.jsonl",
     "frame": 0,
     "head": [
       1,
@@ -60,7 +60,7 @@
   },
   {
     "name": "pickup-first-motion",
-    "source_manifest": "C:\\Users\\Enzo\\.orbiters-build\\vr-feedback-1111\\sandbox-camera\\final-first-grab-right-motion.jsonl",
+    "source_manifest": "C:\\Users\\Juno\\.orbiters-build\\vr-feedback-1111\\sandbox-camera\\final-first-grab-right-motion.jsonl",
     "frame": 1,
     "head": [
       1,

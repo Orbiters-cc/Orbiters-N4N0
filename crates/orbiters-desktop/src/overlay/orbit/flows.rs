@@ -6557,10 +6557,10 @@ fn a_capture_just_taken_is_seen_on_the_sheet_from_its_making_to_its_3d() {
         captures(&[("sessions/old", "Sky Dream", true)])
     }
     fn taken(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
-        captures(&[("sessions/new", "Palm Point", false), ("sessions/old", "Sky Dream", true)])
+        captures(&[("sessions/new", "Palm Bay", false), ("sessions/old", "Sky Dream", true)])
     }
     fn made(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
-        captures(&[("sessions/new", "Palm Point", true), ("sessions/old", "Sky Dream", true)])
+        captures(&[("sessions/new", "Palm Bay", true), ("sessions/old", "Sky Dream", true)])
     }
     let mut person = Person::new();
     let mut snap = (*person.snap).clone();
@@ -6582,7 +6582,7 @@ fn a_capture_just_taken_is_seen_on_the_sheet_from_its_making_to_its_3d() {
     person.library = 1;
     person.turns_until("it opens", |p| p.panels.facts.opened.is_some());
     person.turns(2);
-    assert_eq!(person.panels.facts.recent.get(0).map(|t| t.title.as_str()), Some("Palm Point"));
+    assert_eq!(person.panels.facts.recent.get(0).map(|t| t.title.as_str()), Some("Palm Bay"));
     assert_eq!(person.panels.facts.opened, Some(0));
     assert_eq!(person.panels.facts.recent_making, [(0, Some(0.25))]);
     assert!(person.panels.sheet_view.is_none(), "nothing to turn yet");

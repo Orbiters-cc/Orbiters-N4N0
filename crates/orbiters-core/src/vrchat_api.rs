@@ -713,7 +713,7 @@ fn instance_details(v: &serde_json::Value, world: &str, id: Option<&str>) -> Res
         || capacity.is_some_and(|c| occupants >= c);
     // Closed only when VRChat says it closed (`closedAt` past, `hardClose`). `active: false` is not that: an instance
     // nobody has entered yet says it, every new one included (measured 2026-11-15: POST /instances and the GET after it
-    // answer `"active": false, "closedAt": null, "hardClose": null` for a Friends+ instance of Popcorn Palace), and
+    // answer `"active": false, "closedAt": null, "hardClose": null` for a Friends+ instance of Popcorn Cinema), and
     // VRChat opens it when someone arrives. Read as closed, it made every new instance unjoinable (L-invite-error).
     let closed = v["hardClose"].as_bool() == Some(true) || v["closedAt"].as_str().is_some_and(|s|
         time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
@@ -3299,7 +3299,7 @@ pub(crate) mod tests {
 
     #[test]
     fn only_the_strict_private_instance_of_its_owner_counts() {
-        let me = "usr_1339e525-d75d-4832-9104-98dd89287681";
+        let me = "usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f";
         assert!(private_instance_of(&format!("11027~private({me})~region(eu)"), me));
         assert!(private_instance_of(&format!("11027~private({me})~region(eu)~nonce(ab-cd)"), me));
         for other in [
@@ -3449,16 +3449,16 @@ pub(crate) mod tests {
             assert!(calls[1].url.ends_with(&format!("/invite/myself/to/wrld_test:{}",path_segment(&id))));
         }
     }
-    /// VRChat's real answer to POST /instances (a Friends+ instance of Popcorn Palace in Europe, 2026-11-15, the fields
+    /// The shape of VRChat's answer to POST /instances (a Friends+ instance in Europe, 2026-11-15; ids and names made up, the fields
     /// the client reads): a new instance says `active: false` and carries no `closedAt`. It must come out joinable, or the
     /// invite or trip to it is refused as "no longer on the list" (Enzo's L-invite-error).
     #[test]
     fn a_new_instance_as_vrchat_answers_its_making_is_joinable() {
-        let world = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
-        let id = "46657~hidden(usr_test)~region(eu)";
+        let world = "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4833";
+        let id = "40001~hidden(usr_test)~region(eu)";
         let answer = serde_json::json!({"accessType":"friendsPlus","active":false,"canRequestInvite":false,"capacity":80,
-            "full":false,"hidden":"usr_test","instanceId":id,"location":format!("{world}:{id}"),"n_users":0,"name":"46657",
-            "nonce":"d5ec8417-3b1d-4af7-a840-c59518f97e6c","ownerId":"usr_test","permanent":true,"queueEnabled":false,
+            "full":false,"hidden":"usr_test","instanceId":id,"location":format!("{world}:{id}"),"n_users":0,"name":"40001",
+            "nonce":"0f1e2d3c-4b5a-4697-8879-6a5b4c3d2e1f","ownerId":"usr_test","permanent":true,"queueEnabled":false,
             "recommendedCapacity":40,"region":"eu","type":"hidden","userCount":0,"users":[],"worldId":world});
         let (mut c, _) = mock(vec![json(answer)]);
         let made = c.create_instance(world, CreateAccess::FriendsPlus, InstanceRegion::Eu).unwrap();
@@ -3469,12 +3469,12 @@ pub(crate) mod tests {
     /// (`GET /instances/{world}:{instance}/shortName`): `shortName`, else `secureName`; nothing outside VRChat's own shape.
     #[test]
     fn an_instance_s_short_name_is_read_for_its_link() {
-        let world = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
-        let id = "52503~hidden(usr_test)~region(eu)";
+        let world = "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4833";
+        let id = "40002~hidden(usr_test)~region(eu)";
         for (answer, expected) in [
-            (serde_json::json!({"secureName":"7eavhhng","shortName":"02u7yz8j"}), Some("02u7yz8j")),
-            (serde_json::json!({"secureName":"7eavhhng","shortName":null}), Some("7eavhhng")),
-            (serde_json::json!({"secureName":"7eav&id=wrld_x","shortName":"a b"}), None),
+            (serde_json::json!({"secureName":"a1b2c3d4","shortName":"e5f6g7h8"}), Some("e5f6g7h8")),
+            (serde_json::json!({"secureName":"a1b2c3d4","shortName":null}), Some("a1b2c3d4")),
+            (serde_json::json!({"secureName":"a1b2&id=wrld_x","shortName":"a b"}), None),
             (serde_json::json!({}), None),
         ] {
             let (mut c, seen) = mock(vec![json(answer)]);
@@ -4322,7 +4322,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn instances_are_asked_for_as_vrchat_writes_them() {
-        let instance = "25332~hidden(usr_c1644b5b-3ca4-45b4-97c6-a2a0de70d469)~region(eu)~nonce(9f0e1d2c-3b4a-5968-7766-554433221100)";
+        let instance = "25332~hidden(usr_b2d4f6a8-3c5e-4a7b-9d1f-2b3c4d5e6f70)~region(eu)~nonce(9f0e1d2c-3b4a-5968-7766-554433221100)";
         let (mut c, seen) = mock(vec![response(404, r#"{"error":{"message":"Instance not found․","status_code":404}}"#, &[])]);
         // A closed instance VRChat no longer knows is not open any more, rather than an error.
         assert_eq!(c.instance_alive("wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b", instance), Ok(Some(false)));

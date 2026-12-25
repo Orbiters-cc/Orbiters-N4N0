@@ -775,15 +775,15 @@ mod tests {
     #[test]
     fn reads_a_world_page_and_what_a_member_added() {
         let page: WorldPage = serde_json::from_str(
-            r#"{"world":{"worldId":"wrld_a","name":"Palm Point","authorName":"Sam","thumbnailUrl":"https://api.vrchat.cloud/x/256","capacity":32,"visits":12,"tags":["chill"]},
+            r#"{"world":{"worldId":"wrld_a","name":"Palm Bay","authorName":"Sam","thumbnailUrl":"https://api.vrchat.cloud/x/256","capacity":32,"visits":12,"tags":["chill"]},
                "previews":[{"id":1},{"id":2}],"pictures":[],"pictureCount":7,"hasMorePictures":false}"#,
         )
         .unwrap();
-        assert_eq!(page.world.name, "Palm Point");
+        assert_eq!(page.world.name, "Palm Bay");
         assert_eq!((page.previews, page.picture_count), (2, 7));
         // Its pictures, each on its own: one without an id is left out, the page still read; the kept copy reads back.
         let page: WorldPage = serde_json::from_str(
-            r#"{"world":{"worldId":"wrld_a","name":"Palm Point"},"pictureCount":2,"pictures":[
+            r#"{"world":{"worldId":"wrld_a","name":"Palm Bay"},"pictureCount":2,"pictures":[
                 {"id":41,"url":"https://files.orbiters.cc/p/41.jpg","thumbnailUrl":"/files/serve/41?thumbnail=true","width":1920,"height":1080,
                  "takenAt":"2026-10-18T18:37:41.000Z","uploader":{"id":3,"name":"Kana"}},{"url":"no id"}]}"#,
         )
@@ -809,13 +809,13 @@ mod tests {
 
     #[test]
     fn world_lists_go_to_the_map_explorer_where_it_has_them() {
-        assert_eq!(found_path(&WorldList::Search(" Palm Point ".into()), 2).as_deref(), Some("maps/search?q=Palm%20Point&page=2"));
+        assert_eq!(found_path(&WorldList::Search(" Palm Bay ".into()), 2).as_deref(), Some("maps/search?q=Palm%20Bay&page=2"));
         assert_eq!(found_path(&WorldList::Popular, 99).as_deref(), Some("maps/featured?page=20"));
         assert_eq!(found_path(&WorldList::Favorites, 0), None);
         assert_eq!(found_path(&WorldList::Active, 0), None);
         assert_eq!(found_path(&WorldList::Spotlight(Spotlight::Pc), 0), None, "only VRChat knows its Spotlight");
         let found = parse_found(
-            r#"{"items":[{"worldId":"wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b","name":"Palm Point","pictures":2.0,"preview":null},
+            r#"{"items":[{"worldId":"wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b","name":"Palm Bay","pictures":2.0,"preview":null},
             {"worldId":"wrld_../x","name":"bad"},{"worldId":"wrld_4cf554b4-430c-4f8f-b53e-1f294eed230c"}],"hasMore":false}"#,
         )
         .unwrap();

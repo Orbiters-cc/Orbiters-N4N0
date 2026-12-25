@@ -1272,9 +1272,9 @@ mod tests {
 
     #[test]
     fn h10_play_in_vr_says_the_favourite() {
-        assert_eq!(play_line(Some("As blackorbit"), Some("Meta Quest Pro")).as_deref(), Some("As blackorbit · Meta Quest Pro"));
+        assert_eq!(play_line(Some("As junowave"), Some("Meta Quest Pro")).as_deref(), Some("As junowave · Meta Quest Pro"));
         assert_eq!(play_line(None, Some("Meta Quest Pro")).as_deref(), Some("On Meta Quest Pro"));
-        assert_eq!(play_line(Some("As blackorbit"), None).as_deref(), Some("As blackorbit"));
+        assert_eq!(play_line(Some("As junowave"), None).as_deref(), Some("As junowave"));
         let read = Read { known: vec![Known { driver: "oculus".into(), maker: Maker::Meta, model: "Meta Quest Pro".into(), models: vec![], last_used: 0, virtual_desktop: true }], ..Default::default() };
         let vr = VrStartSettings { favourite: Some("oculus".into()), ..Default::default() };
         assert_eq!(favourite_name(&read, &vr).as_deref(), Some("Meta Quest Pro"));

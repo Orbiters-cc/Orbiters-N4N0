@@ -19,7 +19,7 @@ or when leaving Settings. Errors stay in the card, with retry/removal actions wh
   credential) ends it at once; a server out of reach ends it only once the last yes is 12 hours old. A missing,
   malformed or false flag never enables VRChat sign-in, and an identity never answered for has no grant.
 - `orbiters_core::vrchat_api::Client` owns a separate HTTP agent and private cookie state. It does not
-  use the Orbiters `Api`. Its User-Agent is `Orbiters-N4N0/<version> blackorbit.eclaire@gmail.com`.
+  use the Orbiters `Api`. Its User-Agent is `Orbiters-N4N0/<version> <contact address>`.
 - Only `auth` and `twoFactorAuth` cookies are persisted, encrypted by current-user Windows DPAPI in
   `%LOCALAPPDATA%\Orbiters\vrchat-session.bin` (and its last good copy `vrchat-session.bin.prev`). Passwords,
   codes and user profile data are not stored there.

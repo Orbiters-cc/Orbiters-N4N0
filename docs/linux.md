@@ -42,6 +42,8 @@ second start brings it back.)
 
 Folders are followed with inotify (`linux_watch` in `orbiters-core/src/folder_watch.rs`): the pictures' and the synced projects'. A tree of more
 than 4096 folders, or a system without room for more watches (`fs.inotify.max_user_watches`), is looked at now and then instead.
+The menus follow the pictures' folders for the member's other devices elsewhere; here the service does (`worlds/followed.rs`): a picture or video
+reaches them some ten seconds after it is saved. A change in a project takes up to a minute.
 
 Letters Orbiters' own font lacks come from the fonts named in `orbiters-ui/src/fonts.rs`, else from the font fontconfig names for the letter
 (`fc-match`): every distribution brings its own.

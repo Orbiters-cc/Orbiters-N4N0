@@ -112,6 +112,8 @@ pub struct Cx<'a, 'o> {
     pub in_game: bool,
     /// How long a frame of the headset's is, in seconds.
     pub frame: f32,
+    /// How long VRChat's own frames are now, in seconds, when that is known.
+    pub game_frame: Option<f32>,
     /// What the panel on the sheet shows of the 3D view, which lives with the overlay's own 3D worlds.
     pub(in crate::overlay) world_status: super::super::worlds::panel::Status,
     pub prediction: f32,
@@ -201,6 +203,13 @@ pub struct OrbitVr {
     /// The parts that ride a hand, while an effect is chosen: kept for them to go on riding it as they close; and those closing now.
     riding: Riding,
     going: Riding,
+    /// The controller those are told on this turn, and the pose of it their places go with; none: in the room.
+    going_on: Option<(u32, Matrix34)>,
+    /// Whether the open menu is told on its hand's controller, and whether what closes is: the tiles left open may lie in the room while their page
+    /// goes with an effect on the controller. And from the headset's vsync to its light, asked once.
+    menu_way: riding::OnController,
+    effect_way: riding::OnController,
+    photons: Option<f32>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
     camera_parts_seen: HashMap<Zone, Matrix34>,
     camera_flights: HashMap<Zone, Flight>,
@@ -459,6 +468,20 @@ impl Drop for OrbitVr {
     }
 }
 
+/// Controller `device` and its pose `lead` seconds from now, while it is tracked.
+fn device_ahead(steamvr: &vr::Client, lead: f32, device: u32) -> Option<(u32, Matrix34)> {
+    let mut poses = [Pose::default(); MAX_DEVICES];
+    steamvr.predicted_poses(Universe::Standing, lead, &mut poses);
+    poses.get(device as usize).filter(|p| p.pose_is_valid).map(|p| (device, p.device_to_absolute))
+}
+
+/// From the hand as it was asked for until now to the hand as it is from this turn on, when a menu on `device` goes to the controller or back to the room:
+/// what follows it is carried by that, or the menu would leap as far as the hand goes between the two moments.
+fn led_otherwise(steamvr: &vr::Client, leads: &riding::Leads, device: u32) -> Option<Matrix34> {
+    let ((_, then), (_, now)) = device_ahead(steamvr, leads.was?, device).zip(device_ahead(steamvr, leads.law, device))?;
+    Some(space::compose(&now, &space::inverse(&then)))
+}
+
 impl OrbitVr {
     pub fn new(overlay: &vr::Overlay, key: &str, backend: Ctl) -> anyhow::Result<Self> {
         let now = Instant::now();
@@ -492,6 +515,10 @@ impl OrbitVr {
             effect_open: Open::Closed,
             riding: Riding::default(),
             going: Riding::default(),
+            going_on: None,
+            menu_way: Default::default(),
+            effect_way: Default::default(),
+            photons: None,
             camera_parts_seen: HashMap::new(),
             camera_flights: HashMap::new(),
             smooth: None,
@@ -1751,6 +1778,8 @@ impl OrbitVr {
         // sheet and add one (REL-2).
         let turn_zones: Vec<Zone> = self.panels.all().map(|p| p.zone).collect();
 
+        let aligning = self.aligning.is_some();
+        let from_wheel = self.takeover_plane.is_some();
         // How the parts on the hand follow it (Enzo: "both options"). The pose asked for lies ahead of now by what placing an overlay in the room takes to show, so that with no smoothing nothing
         // trails, and every move of the slider is then that much softer, with no jitter: what is told to SteamVR is where it lies, and it goes there at the next frame.
         // Nothing of the standalone menu rides a hand: it lies where it was placed.
@@ -1766,8 +1795,18 @@ impl OrbitVr {
         // once it lies.
         let camera_springy = springy && self.tools_drag.grabbed().is_none() && !(self.camera_reckon.held_hand().is_some() || self.camera_reposition.is_measuring() || self.camera_keeping);
         let seconds = now.duration_since(self.born).as_secs_f32();
+        // With a page of ours over VRChat's menu the whole menu is ours, and goes with the hand as evenly as SteamVR can move it. The tiles alone lie beside VRChat's own
+        // menu, which goes in VRChat's frames: they are seen in the same steps as it. Beside a page they go the way it goes, on the controller or in the room.
+        let page_rides = settings.vr_pages_on_controller && sheet_up && !from_wheel && !aligning && matches!(open, Open::QuickMenu(_));
+        let photons = self.photons(cx.steamvr);
+        let leads = self.menu_way.turn(page_rides, cx.frame, cx.game_frame, photons, cx.prediction, now);
         let mut ahead = [Pose::default(); MAX_DEVICES];
-        cx.steamvr.predicted_poses(Universe::Standing, cx.prediction + 2.0 * cx.frame, &mut ahead);
+        cx.steamvr.predicted_poses(Universe::Standing, leads.law, &mut ahead);
+        if let Some(by) = hand_now.and_then(|(_, device)| led_otherwise(cx.steamvr, &leads, device)) {
+            self.smooth.iter_mut().for_each(|(_, s)| s.carry(&by));
+            self.jelly.values_mut().for_each(|j| j.carry(&by));
+        }
+        let hand_carries = leads.hand.zip(hand_now).and_then(|(lead, (_, device))| device_ahead(cx.steamvr, lead, device));
         // The hand holding the menu, where it is shown from.
         let hand_shown = hand_now.map(|(hand, device)| {
             let pose = ahead[device as usize].device_to_absolute;
@@ -1787,8 +1826,6 @@ impl OrbitVr {
         let aside = self.tools_drag.aside(drag_on);
         let over_panel = tools_on.hand().is_none() && !aside;
         let camera_unit = camera_now.map_or(super::camera_reckon::PANEL_WIDTH_M / camera_track::PANEL_SIZE[0], |c| c.unit);
-        let aligning = self.aligning.is_some();
-        let from_wheel = self.takeover_plane.is_some();
         let mut placing: Vec<Placing> = self
             .panels
             .all()
@@ -1878,9 +1915,11 @@ impl OrbitVr {
         // Dragged, they ride the hand that drags them: SteamVR moves them with it at every one of its frames.
         let dragged_by = self.tools_drag.grabbed().and_then(|(h, _)| devices[h]).map(|d| (d, poses[d as usize].device_to_absolute));
         let menu_on = self.standalone_carrier.filter(|_| standalone);
+        let (leaving, going_on) = (&self.leaving, self.going_on);
         self.sent.carry(|zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
             Some(by) => Some(by),
-            None if !Zone::CAMERA.contains(&zone) => menu_on,
+            None if leaving.contains(&zone) => going_on,
+            None if !Zone::CAMERA.contains(&zone) => menu_on.or(hand_carries),
             None => carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))),
         });
         if camera_now.is_none() { self.camera_flights.clear(); }
@@ -2754,6 +2793,8 @@ impl OrbitVr {
         if self.closing.begin(cx.overlay, cx.presenter, &parts, unit, look, Instant::now()) {
             self.left.clone_from(&gone);
             self.going = self.riding.of(&gone);
+            // From the way the menu goes; from here on its own.
+            self.effect_way = self.menu_way;
             self.leaving = gone;
             // It moves in this turn too, as it would have open.
             self.ride_on(cx);
@@ -2778,24 +2819,35 @@ impl OrbitVr {
         let Some(device) = self.going.device() else { return };
         let now = Instant::now();
         let mut ahead = [Pose::default(); MAX_DEVICES];
+        // No menu of VRChat's is beside it any more: on the controller whichever part it was, unless the room is as even.
+        let photons = self.photons(cx.steamvr);
+        let leads = self.effect_way.turn(true, cx.frame, cx.game_frame, photons, cx.prediction, now);
         let hand = if let Some(menu) = self.going.held() {
             // As it is carried while open ([`Standalone::carry`]).
+            self.going_on = device_ahead(cx.steamvr, cx.prediction, device);
             cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut ahead);
             let pose = |d: u32| ahead.get(d as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute);
             let hands = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).and_then(pose));
             pose(0).filter(|head| menu.carry(hands, head)).and_then(|_| menu.frame())
         } else {
-            cx.steamvr.predicted_poses(Universe::Standing, cx.prediction + 2.0 * cx.frame, &mut ahead);
+            if let Some(by) = led_otherwise(cx.steamvr, &leads, device) {
+                self.going.carry(&by);
+            }
+            self.going_on = leads.hand.and_then(|lead| device_ahead(cx.steamvr, lead, device));
+            cx.steamvr.predicted_poses(Universe::Standing, leads.law, &mut ahead);
             ahead.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute)
         };
         self.going.step(hand.as_ref(), now.duration_since(self.born).as_secs_f32(), now);
         for (zone, wanted) in self.leaving_as_they_are() {
+            if let Some(told) = self.sent.0.get_mut(&zone) {
+                told.carrier = self.going_on;
+            }
             if let Some(handle) = self.handles.get(&zone) {
                 tell_part(cx.overlay, &mut self.sent, zone, *handle, wanted);
             }
         }
         let (left, going) = (&self.left, &self.going);
-        self.closing.follow(cx.overlay, now, |n| going.at(*left.get(n)?));
+        self.closing.follow(cx.overlay, now, self.going_on, |n| going.at(*left.get(n)?));
     }
 
     fn hide_part(&mut self, overlay: &vr::Overlay, zone: Zone) {
@@ -2825,7 +2877,13 @@ impl OrbitVr {
         if !self.closing.playing() {
             self.left.clear();
             self.going.clear();
+            self.going_on = None;
         }
+    }
+
+    /// From the headset's vsync to its light.
+    fn photons(&mut self, steamvr: &vr::Client) -> f32 {
+        *self.photons.get_or_insert_with(|| steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.0))
     }
 
     /// Everything down and the trigger free, at once.

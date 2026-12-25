@@ -7,7 +7,12 @@ use orbiters_core::processes::Process;
 use orbiters_i18n::{mark, tr};
 
 /// Why Home starts no VRChat (English; said with `tr`).
-pub const NOT_YET: &str = mark("Orbiters - N4N0 cannot start VRChat on Linux yet: start it from Steam.");
+pub const NOT_YET: &str = if cfg!(target_arch = "aarch64") {
+    // (A Raspberry Pi: there is nothing to start from Steam either.)
+    mark("VRChat has no version for this computer's processor (ARM).")
+} else {
+    mark("Orbiters - N4N0 cannot start VRChat on Linux yet: start it from Steam.")
+};
 
 /// The VRChats that run now.
 pub fn running() -> Vec<Process> {

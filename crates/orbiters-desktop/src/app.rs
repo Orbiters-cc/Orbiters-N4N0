@@ -2220,7 +2220,9 @@ impl App {
             // Points on a Mac: what its windows are placed in.
             let (outer, maximized, minimized, scale) = ctx.input(|i| {
                 let vp = i.viewport();
-                (vp.outer_rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
+                // Wayland tells no window where it is: its size alone is kept, and the desktop places it.
+                let rect = if cfg!(target_os = "linux") { vp.outer_rect.or_else(|| Some(Rect::from_min_size(pos2(0.0, 0.0), i.viewport_rect().size()))) } else { vp.outer_rect };
+                (rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
             });
             if let Some(r) = outer {
                 let rect = crate::window_place::Px::new(r.left() as i32, r.top() as i32, r.right() as i32, r.bottom() as i32);

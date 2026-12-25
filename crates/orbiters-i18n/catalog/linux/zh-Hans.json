@@ -7,5 +7,12 @@
   "Not there yet on Linux": "Linux 上尚未支持",
   "Orbiters - N4N0 cannot read VRChat's camera on Linux yet. The test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Orbiters - N4N0 尚无法在 Linux 上读取 VRChat 相机。测试图样通过捕捉进程录制一张生成的画面，用于走通全流程。它显示在“释放空间”中，不在你的照片里。",
   "One VRChat runs at a time here: quit it to start on another profile.": "这里一次只运行一个 VRChat：退出后才能在另一配置文件上启动。",
-  "Show its pictures in the file manager": "在文件管理器中显示它的图片"
+  "Show its pictures in the file manager": "在文件管理器中显示它的图片",
+  "Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.": "请把项目移到 ext4、Btrfs、XFS 或 F2FS 格式的磁盘上，然后重试。",
+  "On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.": "在 Linux 上，只有此窗口打开时你的设备才会协同工作：关闭窗口会退出 Orbiters - N4N0，而且它目前还不能随会话自动启动。",
+  "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0 目前还不能在 Linux 上自动更新。",
+  "Orbiters - N4N0 plays no sound on Linux yet.": "Orbiters - N4N0 目前在 Linux 上还不会播放声音。",
+  "N4N0 tells you with a notification of your desktop, while this window is open.": "此窗口打开时，N4N0 会通过桌面通知告诉你。",
+  "VRChat has no version for this computer's processor (ARM).": "VRChat 没有适用于这台电脑处理器（ARM）的版本。",
+  "N4N0 does not hear you on Linux yet: write to it instead.": "N4N0 在 Linux 上还听不到你说话：请打字给它。"
 }

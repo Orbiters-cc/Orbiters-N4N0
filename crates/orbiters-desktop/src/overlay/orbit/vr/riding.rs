@@ -8,7 +8,80 @@ use crate::overlay::orbit::standalone::Standalone;
 use crate::overlay::orbit::zones::Zone;
 use orbiters_openvr::Matrix34;
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// VRChat's frame at least this many of the headset's: a menu on the hand is told on its controller; under the second, in the room again.
+const SLOW_FROM: f32 = 1.25;
+const SLOW_UNTIL: f32 = 1.1;
+/// A menu that shows changes its way only once VRChat's pace has stayed on the other side for this long: near the edge it wavers across it several
+/// times in ten seconds (recorded, batch 1237), and each change is a small step of the menu.
+const STAYED: Duration = Duration::from_millis(2500);
+/// Not led for this long, a menu showed no more: its way is chosen anew.
+const STILL_SHOWN: Duration = Duration::from_millis(500);
+/// From the compositor's picture to its vsync, about.
+const COMPOSED_S: f32 = 0.003;
+
+/// How a menu that rides a hand is told to SteamVR. A place in the room is taken once for each frame of the game (batch 1237: 34 a second at
+/// VRChat's 34 fps, where the headset shows 72), so the menu goes in steps; one told on the controller goes with the hand at every frame of the
+/// headset. While VRChat keeps up with the headset the room is as even, and there it stays. The way is chosen as the menu comes, and kept while it
+/// shows ([`STAYED`]). The open menu and what closes each have their own: they may go different ways in the same turn.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct OnController {
+    slow: bool,
+    /// When a menu that may go on the controller last showed, once VRChat's pace was known, and how long its frames were.
+    shown: Option<(Instant, f32)>,
+    /// Since when VRChat's pace asks for the other way, while a menu shows.
+    other_since: Option<Instant>,
+    /// Whether it was told on the controller the last time, and how far ahead the law's hand was asked for then.
+    led: Option<(bool, f32)>,
+}
+
+/// How far ahead of now the hand is asked for, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Leads {
+    /// For the law that says where the menu is: smoothed, or on springs.
+    pub(super) law: f32,
+    /// For what it is told relative to, when it is told on the controller.
+    pub(super) hand: Option<f32>,
+    /// It goes the other way from this turn on: how far ahead the law's hand was asked for until now.
+    pub(super) was: Option<f32>,
+}
+
+impl OnController {
+    /// `frame` a frame of the headset's, `game` one of VRChat's (none: not known), `photons` from the headset's vsync to its light, `prediction` to
+    /// the next vsync. On the controller the menu trails the hand by as much as it does in the room: that was set by eye against VRChat's own menu,
+    /// and holds what a place in the room takes to be seen.
+    pub(super) fn turn(&mut self, wanted: bool, frame: f32, game: Option<f32>, photons: f32, prediction: f32, now: Instant) -> Leads {
+        let shown = self.shown.filter(|(at, _)| wanted && now.saturating_duration_since(*at) < STILL_SHOWN);
+        self.choose(frame, game, shown.is_some(), now);
+        let game = game.or(shown.map(|(_, game)| game));
+        self.shown = game.filter(|_| wanted).map(|game| (now, game));
+        let (law, hand) = Self::leads(frame, game.filter(|_| wanted && self.slow), photons, prediction);
+        let was = self.led.replace((hand.is_some(), law)).filter(|(on, _)| *on != hand.is_some()).map(|(_, law)| law);
+        Leads { law, hand, was }
+    }
+
+    /// Whether VRChat is slow: at once where no menu shows, else once its pace has stayed on the other side. Its pace not known is no slow one.
+    fn choose(&mut self, frame: f32, game: Option<f32>, shown: bool, now: Instant) {
+        let other = self.slow != game.is_some_and(|g| g >= frame * if self.slow { SLOW_UNTIL } else { SLOW_FROM });
+        self.other_since = other.then(|| self.other_since.filter(|_| shown).unwrap_or(now));
+        if self.other_since.is_some_and(|since| !shown || now.saturating_duration_since(since) >= STAYED) {
+            self.slow = !self.slow;
+            self.other_since = None;
+        }
+    }
+
+    /// How far ahead the law's hand is asked for and, on the controller (`game`), the one the menu is told relative to.
+    fn leads(frame: f32, game: Option<f32>, photons: f32, prediction: f32) -> (f32, Option<f32>) {
+        let in_room = prediction + 2.0 * frame;
+        let Some(game) = game else { return (in_room, None) };
+        // A place in the room is told half a frame of the headset's before the game's next frame takes it, and stands for that whole frame.
+        let seen = (frame + game) / 2.0 + COMPOSED_S + photons;
+        // The less the hand is foreseen, the less of the forecast's trembling is in it.
+        let hand = prediction.max(seen - in_room);
+        (hand + in_room - seen, Some(hand))
+    }
+}
 
 /// A part that rides the hand.
 #[derive(Clone, Copy, Debug)]
@@ -90,6 +163,19 @@ impl Riding {
         self.parts.contains_key(&zone)
     }
 
+    /// The hand is asked for at another moment from now on, `by` from where it was until now: all goes on from there, so nothing jumps.
+    pub(super) fn carry(&mut self, by: &Matrix34) {
+        if let Some(((smooth, _), _)) = self.eased.as_mut() {
+            smooth.carry(by);
+        }
+        for part in self.parts.values_mut() {
+            part.at = space::compose(by, &part.at);
+            if let Some((spring, _)) = part.spring.as_mut() {
+                spring.carry(by);
+            }
+        }
+    }
+
     /// Where a part is now.
     pub(super) fn at(&self, zone: Zone) -> Option<Matrix34> {
         self.parts.get(&zone).map(|p| p.at)
@@ -116,6 +202,7 @@ impl Riding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use space::V3;
     use std::time::Duration;
 
     fn hand(t: f32) -> Matrix34 {
@@ -193,6 +280,168 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_menu_goes_on_the_controller_while_the_game_is_slower_than_the_headset() {
+        let (mut way, now) = (OnController::default(), Instant::now());
+        let f = 1.0 / 72.0;
+        // (No menu shows between these: `false` first.)
+        let mut on = |wanted, game: Option<f32>| {
+            way.turn(false, f, game, 0.011, 0.01, now);
+            way.turn(wanted, f, game, 0.011, 0.01, now).hand.is_some()
+        };
+        assert!(!on(true, None) && !on(true, Some(f)) && !on(true, Some(1.2 * f)), "the game keeps up, or is not known");
+        assert!(on(true, Some(1.3 * f)) && on(true, Some(1.15 * f)), "slow, and near the edge it stays");
+        assert!(!on(false, Some(2.0 * f)) && on(true, Some(2.0 * f)), "only what is to go there");
+        assert!(!on(true, Some(1.05 * f)) && !on(true, Some(1.2 * f)) && !on(true, None));
+        assert_eq!(way.turn(true, f, Some(f), 0.011, 0.01, now), Leads { law: 0.01 + 2.0 * f, hand: None, was: None }, "in the room as ever");
+        for game in [1.3, 2.0, 3.0, 4.5, 8.0] {
+            way.turn(false, f, Some(game * f), 0.011, 0.01, now);
+            let leads = way.turn(true, f, Some(game * f), 0.011, 0.01, now);
+            assert!(leads.law >= -1e-6 && leads.hand.is_some_and(|h| h >= 0.01), "nothing is asked of the past: {game} {leads:?}");
+        }
+    }
+
+    /// VRChat's pace as it was recorded, near the edge and well under it: a menu that shows keeps its way until the pace has stayed on the other side.
+    #[test]
+    fn a_menu_that_shows_changes_its_way_only_once_the_pace_has_stayed() {
+        use crate::overlay::frames::recorded::{paces, steady, AT_36, WAVERING};
+        let f = 1.0f32 / 72.0;
+        // When the way changes, in seconds from the start: a menu that comes at a pace of `first` headset frames and shows on, or (`shows` off) as chosen at once each time.
+        let changes = |first: f32, paces: &[(f64, f32)], shows: bool| -> Vec<f64> {
+            let (mut way, start) = (OnController::default(), Instant::now());
+            way.turn(true, f, Some(first * f), 0.011, 0.01, start);
+            let mut on = way.slow;
+            assert_eq!(on, first >= SLOW_FROM);
+            let (mut next, mut game, mut out) = (0, first * f, Vec::new());
+            for n in 1..(paces.last().unwrap().0 * 72.0) as usize {
+                let t = n as f64 / 72.0;
+                while next < paces.len() && paces[next].0 <= t {
+                    game = paces[next].1;
+                    next += 1;
+                }
+                way.turn(shows, f, Some(game), 0.011, 0.01, start + Duration::from_secs_f64(t));
+                if std::mem::replace(&mut on, way.slow) != way.slow {
+                    out.push(t);
+                }
+            }
+            out
+        };
+        let wavering = paces(WAVERING);
+        assert!(wavering.iter().any(|p| p.1 < SLOW_UNTIL * f) && wavering.iter().any(|p| p.1 > SLOW_FROM * f));
+        for first in [1.0, 2.0] {
+            let (kept, at_once) = (changes(first, &wavering, true), changes(first, &wavering, false));
+            assert!(kept.len() <= 1, "from {first}: {kept:?}");
+            assert!(at_once.len() >= 8, "what the keeping is for: {at_once:?}");
+        }
+        // It stays slow, it stays quick: once, some two and a half seconds after.
+        let (slow, quick) = (paces(AT_36), steady(1.0, 8.0));
+        for (first, pace) in [(1.0, &slow), (2.0, &quick)] {
+            let once = changes(first, pace, true);
+            assert!(once.len() == 1 && (2.4..4.5).contains(&once[0]), "from {first}: {once:?}");
+        }
+        assert!(changes(2.0, &slow, true).is_empty() && changes(1.0, &quick, true).is_empty());
+        assert!(changes(1.0, &steady(1.2, 8.0), true).is_empty() && changes(2.0, &steady(1.2, 8.0), true).is_empty(), "between the two nothing changes");
+        // Its pace not known any more is no slow one, by the same rule; known for the first time, it says at once.
+        let (mut way, start) = (OnController::default(), Instant::now());
+        let mut on = |game: Option<f32>, ms: u64| way.turn(true, f, game.map(|g| g * f), 0.011, 0.01, start + Duration::from_millis(ms)).hand.is_some();
+        assert!(!on(None, 0) && on(Some(2.0), 10));
+        assert!((2..250).all(|n| on(None, n * 10)) && !on(None, 2600));
+    }
+
+    /// The open menu and what closes, each with its own way: neither is moved by the other's going another way.
+    #[test]
+    fn a_menu_and_what_closes_beside_it_each_keep_their_own_way() {
+        let (f, now) = (1.0f32 / 72.0, Instant::now());
+        let mut menu = OnController::default();
+        assert_eq!(menu.turn(false, f, Some(2.0 * f), 0.011, 0.01, now).was, None);
+        let mut effect = menu;
+        let first = effect.turn(true, f, Some(2.0 * f), 0.011, 0.01, now);
+        assert!(first.hand.is_some() && first.was == Some(0.01 + 2.0 * f), "it goes on from the menu's");
+        for n in 1..60 {
+            let now = now + Duration::from_millis(14 * n);
+            assert_eq!(menu.turn(false, f, Some(2.0 * f), 0.011, 0.01, now).was, None);
+            assert_eq!(effect.turn(true, f, Some(2.0 * f), 0.011, 0.01, now).was, None);
+        }
+    }
+
+    /// A page 30 cm from a hand that swings, as SteamVR shows it: told in the room it stands for a whole frame of the game, told on the controller it goes
+    /// at every frame of the headset, by the same law and as far behind the hand.
+    #[test]
+    fn on_the_controller_a_page_goes_evenly_and_as_far_behind_the_hand() {
+        let (f, photons, page) = (1.0f32 / 72.0, 0.011f32, on_hand(0.3));
+        let swing = |t: f32| {
+            let (s, c) = (0.25 * (4.0 * t).sin()).sin_cos();
+            Matrix34 { m: [[c, 0.0, s, 0.2 * (5.0 * t).sin()], [0.0, 1.0, 0.0, 1.1], [-s, 0.0, c, -0.3]] }
+        };
+        for game in [1.5f32, 2.0, 3.0] {
+            let shown = |on: bool| -> Vec<(f32, V3)> {
+                let (mut way, start) = (OnController::default(), Instant::now());
+                let mut smooth = Smooth::at(&swing(0.0));
+                let mut told: Vec<(f32, Matrix34)> = Vec::new();
+                let mut seen = Vec::new();
+                for n in 0..500 {
+                    let t = n as f32 * f;
+                    let leads = way.turn(on, f, Some(game * f), photons, f, start + Duration::from_secs_f32(t));
+                    let at = space::compose(&smooth.step(&swing(t + leads.law), 0.035, f), &page);
+                    told.push((t, leads.hand.map_or(at, |lead| space::compose(&space::inverse(&swing(t + lead)), &at))));
+                    // The compositor's picture just before the next vsync, with what the game's last frame took.
+                    let picture = t + f - COMPOSED_S;
+                    let taken = ((picture - 0.004) / (game * f)).floor() * game * f + 0.004;
+                    let Some((_, place)) = told.iter().rev().find(|(when, _)| *when <= taken) else { continue };
+                    let light = t + f + photons;
+                    seen.push((light, space::position(&if on { space::compose(&swing(light), place) } else { *place })));
+                }
+                seen.split_off(100)
+            };
+            // By how much it trails, and how unevenly it goes.
+            let measure = |seen: &[(f32, V3)]| {
+                let off = |late: f32| seen.iter().map(|(t, at)| space::length(space::sub(*at, space::position(&space::compose(&swing(t - late), &page)))).powi(2)).sum::<f32>();
+                let late = (0..80).map(|ms| ms as f32 / 1000.0).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap();
+                let uneven = seen.windows(3).map(|w| space::length(space::add(space::sub(w[2].1, w[1].1), space::sub(w[0].1, w[1].1))).powi(2)).sum::<f32>() / seen.len() as f32;
+                (late, uneven.sqrt())
+            };
+            let ((room, room_uneven), (hand, hand_uneven)) = (measure(&shown(false)), measure(&shown(true)));
+            assert!((room - hand).abs() <= 0.006, "{game}: {room} s behind in the room, {hand} on the controller");
+            assert!(hand_uneven < 0.35 * room_uneven, "{game}: uneven by {hand_uneven} m, in the room {room_uneven}");
+        }
+    }
+
+    /// Told the other way from one turn to the next (the setting, VRChat's pace, the menu closing), a menu on a moving hand stays as far behind it: it does not
+    /// leap, nor drift to where it will be.
+    #[test]
+    fn going_to_the_controller_and_back_does_not_leap() {
+        let (f, game, photons) = (1.0f32 / 72.0, 2.0f32 / 72.0, 0.011f32);
+        let hand = |t: f32| Matrix34 { m: [[1.0, 0.0, 0.0, 0.5 * t], [0.0, 1.0, 0.0, 1.1], [0.0, 0.0, 1.0, -0.3]] };
+        // How far behind the hand it is seen at each turn, in metres; `carried`: as it is, or with nothing done about it.
+        let behind = |carried: bool| -> Vec<[f32; 2]> {
+            let (mut way, mut riding) = (OnController::default(), Riding::default());
+            let start = Instant::now();
+            riding.turn(3, Smooth::at(&hand(0.0)), 0.035, start);
+            riding.part(Zone::SheetBack, on_hand(0.0), None, hand(0.0), start);
+            riding.part(Zone::WingAll, on_hand(0.0), Some((Jelly::at(&hand(0.0)), 0.5)), hand(0.0), start);
+            (1..240).map(|n| {
+                let t = n as f32 * f;
+                let leads = way.turn((80..160).contains(&n), f, Some(game), photons, f, start + Duration::from_secs_f32(t));
+                if let Some(was) = leads.was.filter(|_| carried) {
+                    riding.carry(&space::compose(&hand(t + leads.law), &space::inverse(&hand(t + was))));
+                }
+                riding.step(Some(&hand(t + leads.law)), 0.0, start + Duration::from_secs_f32(t));
+                // Seen when a place in the room is, on average, or as far from the hand as it was told.
+                let off = |zone| match leads.hand {
+                    Some(lead) => space::position(&hand(t + lead))[0] - space::position(&riding.at(zone).unwrap())[0],
+                    None => space::position(&hand(t + (f + game) / 2.0 + COMPOSED_S + photons))[0] - space::position(&riding.at(zone).unwrap())[0],
+                };
+                [off(Zone::SheetBack), off(Zone::WingAll)]
+            }).collect()
+        };
+        for (n, what) in ["a page", "a tile on its spring"].into_iter().enumerate() {
+            let spread = |b: Vec<[f32; 2]>| b[60..].iter().map(|x| x[n]).fold(f32::MIN, f32::max) - b[60..].iter().map(|x| x[n]).fold(f32::MAX, f32::min);
+            let (as_it_is, with_nothing) = (spread(behind(true)), spread(behind(false)));
+            assert!(as_it_is < 0.002, "{what}: {as_it_is} m");
+            assert!(with_nothing > 0.004, "{what}: it is what the carrying is for: {with_nothing} m");
         }
     }
 

@@ -100,6 +100,7 @@ impl Rig<'_, '_> {
             dashboard: false,
             in_game: true,
             frame: 1.0 / self.hz,
+            game_frame: None,
             world_status: Default::default(),
             prediction: since.map_or(0.0, |s| (1.0 / self.hz - s).clamp(0.0, 0.05)),
             vsync: since.filter(|s| s.is_finite() && (0.0..0.1).contains(s)).and_then(|s| read.checked_sub(std::time::Duration::from_secs_f32(s))),

@@ -1839,6 +1839,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
             remove_stale_temporaries(&dir, Duration::from_secs(24 * 3600));
         }).or_log("a thread could not be started");
     }
+    if !orbiters_core::here::HERE.around() {
+        crate::device_pictures::ask_changes_of(crate::worlds::followed::changed);
+    }
     ctl.start();
     orbiters_core::start_trace::stage("controller started"); // i18n: not shown (the start trace)
     ctl.start_bridge();

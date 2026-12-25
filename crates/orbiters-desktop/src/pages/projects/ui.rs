@@ -600,7 +600,7 @@ fn card(ui: &mut Ui, cx: &Cx, state: &State, i: usize, p: &Project, rect: Rect, 
         if label.is_empty() {
             continue;
         }
-        let w = widgets::pill_at(&pt, ui, pos2(px, py), g, &label);
+        let w = widgets::pill_within(&pt, ui, pos2(px, py), g, &label, r.right() - 12.0 - px);
         px += w + 6.0;
     }
     let body = Rect::from_min_max(pos2(r.left(), cover.bottom()), r.max);

@@ -67,6 +67,17 @@ pub(super) fn make_words(make: Make) -> &'static str {
     }
 }
 
+/// What a way costs the game, under its words; `narrow`: three ways in the row.
+fn make_cost(make: Make, narrow: bool) -> &'static str {
+    match make {
+        Make::Away(_) => AWAY_COST,
+        Make::Now if narrow => NOW_COST_SHORT,
+        Make::Now => NOW_COST,
+        _ if narrow => AFTER_VR_COST_SHORT,
+        _ => AFTER_VR_COST,
+    }
+}
+
 pub(super) fn make_why(make: Make) -> &'static str {
     match make {
         Make::Away(_) => AWAY_WHY,
@@ -308,6 +319,9 @@ fn button_back(p: &Painter, rect: Rect, hovered: bool, pressed: bool, primary: b
     }
 }
 
+/// What the smaller line under a button's words leaves free at its two ends together.
+const UNDER_PAD: f32 = 20.0;
+
 /// An icon and a label (and a smaller line under it), centred in `rect`.
 fn face(p: &Painter, rect: Rect, icon: &str, label: &str, under: Option<&str>, ink: Color32, under_ink: Color32) {
     // Smaller before it is cut: in the desktop's narrow column a long label ("Oui, partager publiquement") stays whole.
@@ -325,7 +339,7 @@ fn face(p: &Painter, rect: Rect, icon: &str, label: &str, under: Option<&str>, i
         p.with_clip_rect(Rect::from_min_size(pos2(left + 26.0, top), vec2(room, 34.0))).galley(pos2(left + 26.0, top), galley, ink);
         if let Some(under) = under {
             let small = look::font(12.0, weight::SEMIBOLD);
-            p.text(pos2(rect.center().x, top + lines + 9.0), Align2::CENTER_CENTER, fit(p, under, &small, rect.width() - 20.0), small, under_ink);
+            p.text(pos2(rect.center().x, top + lines + 9.0), Align2::CENTER_CENTER, fit(p, under, &small, rect.width() - UNDER_PAD), small, under_ink);
         }
         return;
     };
@@ -338,7 +352,7 @@ fn face(p: &Painter, rect: Rect, icon: &str, label: &str, under: Option<&str>, i
     p.text(pos2(from + 26.0, y), Align2::LEFT_CENTER, words, font, ink);
     if let Some(under) = under {
         let small = look::font(12.0, weight::SEMIBOLD);
-        p.text(pos2(rect.center().x, rect.center().y + 13.0), Align2::CENTER_CENTER, fit(p, under, &small, rect.width() - 20.0), small, under_ink);
+        p.text(pos2(rect.center().x, rect.center().y + 13.0), Align2::CENTER_CENTER, fit(p, under, &small, rect.width() - UNDER_PAD), small, under_ink);
     }
 }
 
@@ -500,13 +514,7 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
                 (Make::Now, _) if narrow => tr(NOW_SHORT).to_string(),
                 _ => tr(make_words(make)).to_string(),
             };
-            let cost = tr(match make {
-                Make::Away(_) => AWAY_COST,
-                Make::Now if narrow => NOW_COST_SHORT,
-                Make::Now => NOW_COST,
-                _ if narrow => AFTER_VR_COST_SHORT,
-                _ => AFTER_VR_COST,
-            });
+            let cost = tr(make_cost(make, narrow));
             let far = there.and_then(|far| far.as_deref()).filter(|_| chosen);
             face(p, rect, make_glyph(make), &words, Some(far.unwrap_or(cost)), look::label(), look::muted());
         }
@@ -713,6 +721,33 @@ mod tests {
             }
         }
         assert!(make_why(Make::Away(9)).contains("keeps its FPS"));
+    }
+
+    /// What each way costs the game is said whole in every language, with two ways in the row or three.
+    #[test]
+    fn what_each_way_costs_is_never_cut() {
+        let size = crate::overlay::orbit::zones::Zone::CameraShare.units().size();
+        let mut cut = Vec::new();
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for away in [None, Some(MakeAway { key: 9, computer: "Studio PC".into(), making: None })] {
+                    let narrow = away.is_some();
+                    let v = ShareView { make: Some(MakeView { making: Some(None), later: false, away }), ..view() };
+                    for item in share_items(size.x, size.y, &v) {
+                        let Look::ShareMake(make) = item.look else { continue };
+                        if make == Make::Stop {
+                            continue;
+                        }
+                        let words = tr(make_cost(make, narrow));
+                        let (wide, room) = (super::super::layout::measure(words, &look::font(12.0, weight::SEMIBOLD)), item.rect.width() - UNDER_PAD);
+                        if wide > room {
+                            cut.push(format!("{language:?}: {words:?} is {wide} of {room}"));
+                        }
+                    }
+                }
+            });
+        }
+        assert!(cut.is_empty(), "{cut:#?}");
     }
 
     /// The row is up only beside the camera in a headset. Batch 1209: the demo avatar's button no longer takes its line (it is a tile beside the

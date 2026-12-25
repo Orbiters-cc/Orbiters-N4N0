@@ -194,7 +194,7 @@ before. With the governor, the impact on VRChat's frames in VR was not measured 
 work): that is the first thing to watch in VR (SteamVR's frame timing, or the service log's
 `prepare upload: tree depth …: tuning between VRChat's frames` lines).
 
-Since batch 1236 it no longer runs in VR either: it waits for the end of VR and of the game
+Since batch 1236 a 3D view made on another of the person's computers waits for the end of VR and of the game
 ([devices-sync.md](devices-sync.md), "What the person sees").
 
 ## Reproduce

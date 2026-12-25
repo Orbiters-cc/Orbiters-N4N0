@@ -67,6 +67,11 @@ pub(super) const QUIT_PAUSE_LIMIT: Duration = Duration::from_secs(10);
 pub(super) const HEADSET_BREAK: Duration = Duration::from_secs(60);
 
 
+/// Its finished view was made on another of the person's computers (batch 1236).
+fn made_there(dir: &Path) -> bool {
+    orbiters_core::reconstruction::read_report(dir).is_some_and(|r| r.made_on.is_some())
+}
+
 impl Controller {
     /// Sends a session's splats to the Unity editor that runs Mixer (the most recently loaded one when several do).
     pub fn send_to_mixer(&self, dir: PathBuf, title: String) -> anyhow::Result<()> {
@@ -166,8 +171,8 @@ impl Controller {
     /// held for VRChat start once it closes.
     pub(crate) fn vrchat_changed(self: &Shared, running: bool) {
         // At once: the watchers' next look would come seconds into the game.
-        if running && self.preparing_waits() {
-            crate::upload_prep::pause();
+        if running {
+            crate::upload_prep::pause_if(self.preparing_waits());
         }
         if !running {
             self.vr_stall_held.store(false, Ordering::Relaxed);
@@ -750,37 +755,51 @@ impl Controller {
         self.bump_library();
     }
 
-    /// The background preparation of uploads waits: it runs on the graphics card, and the person is in VR or VRChat runs here. "Made there,
-    /// your game keeps its FPS" (batch 1236) is as true of what comes after the view. A minute without the headset is a break here too.
-    pub(super) fn preparing_waits(&self) -> bool {
+    /// Which finished views' background preparation of their upload files waits now: it runs on the graphics card. A view made here goes on
+    /// beside VRChat while SteamVR runs: its frame timing paces the steps (orbiters_reconstruct::governor). Without it, nothing does: the
+    /// preparation of a 970k-splat capture made 17 % of a stand-in game's 90 Hz frames late at low queue priority as at
+    /// normal priority (docs/capture-detail-2026-10-29.md), so it waits for VRChat to close. A view made on another computer waits for the end
+    /// of the game and of VR ([`Self::made_there_waits`]).
+    pub(super) fn preparing_waits(&self) -> impl Fn(&Path) -> bool {
+        let there = self.made_there_waits();
+        let here = {
+            let s = self.snapshot.locked();
+            s.vrchat.runs_here() && !s.steamvr.running
+        };
+        move |dir| if made_there(dir) { there } else { here }
+    }
+
+    /// Whether `dir`'s upload files are not made ahead of its share now: made on another computer, beside a game here.
+    pub(super) fn not_ahead(&self, dir: &Path) -> bool {
+        self.made_there_waits() && made_there(dir)
+    }
+
+    /// The person is in VR or in a game here: "made there, your game keeps its FPS" (batch 1236) is as true of what comes after a view made on
+    /// another computer. A minute without the headset is a break here too.
+    fn made_there_waits(&self) -> bool {
         self.in_vr() || self.game_here() && !self.headset_on_break()
     }
 
-    /// Whether it has to stop now (true) or may go on (false): once, when that changes.
+    /// Whether what was made on another computer has to stop now (true) or may go on (false): once, when that changes.
     pub(super) fn preparing_turn(&self) -> Option<bool> {
-        let waits = self.preparing_waits();
+        let waits = self.made_there_waits();
         (self.preparing_waited.swap(waits, Ordering::Relaxed) != waits).then_some(waits)
     }
 
-    /// The watchers' look: a preparation under way stops when a game or VR starts, and what waits goes on once it is over.
+    /// The watchers' look: the preparation of a view made on another computer stops when a game or VR starts, and what waits goes on once it is over.
     pub(super) fn follow_preparing(self: &Shared) {
         match self.preparing_turn() {
-            Some(true) => crate::upload_prep::pause(),
+            Some(true) => crate::upload_prep::pause_if(self.preparing_waits()),
             Some(false) => self.next_reconstruction(),
             None => {}
         }
     }
 
-    /// Prepares the next session waiting for its upload files in the background (crate::upload_prep), on the integrated
-    /// GPU during a break from a VRChat that still runs, when reconstructions train there; its exit looks for the next work.
-    /// Never beside a game or in VR ([`Self::preparing_waits`]): the preparation of a 970k-splat capture made 17 % of a
-    /// stand-in game's 90 Hz frames late at low queue priority as at normal priority (docs/capture-detail-2026-10-29.md).
-    /// A share asked for now prepares at once, and its button says what that may cost.
+    /// Prepares the next session that does not wait ([`Self::preparing_waits`]) for its upload files in the background (crate::upload_prep),
+    /// on the integrated GPU while VRChat runs when reconstructions train there; its exit looks for the next work. A share asked for now
+    /// prepares at once.
     pub(super) fn next_upload_prep(self: &Shared) {
         if self.booster.holds_preparing() || self.quitting.load(Ordering::Relaxed) {
-            return;
-        }
-        if self.preparing_waits() {
             return;
         }
         let vrchat = self.snapshot.locked().vrchat.runs_here();
@@ -788,6 +807,7 @@ impl Controller {
         let log = self.clone();
         let next = self.clone();
         let started = crate::upload_prep::start_next(
+            self.preparing_waits(),
             integrated,
             move |line| {
                 let mut log = log.worker_log.locked();

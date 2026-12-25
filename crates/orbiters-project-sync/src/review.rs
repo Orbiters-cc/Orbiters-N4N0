@@ -736,7 +736,7 @@ fn switching_branch_back_counts_as_an_edit() {
 }
 
 #[test]
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn volume_uuid_and_product_guard_the_folder_id() {
     let mut t = two(|p| fs::write(p.join("ProjectSettings/ProjectSettings.asset"), "productGUID: 0123").unwrap());
     assert!(t.n[0].b.local[&t.id].anchor.is_some());

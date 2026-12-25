@@ -1,6 +1,7 @@
 //! A word when something changes in a folder, from the system, so that nobody looks again and again at files that stay as
 //! they are (review 1124, XCT-23). On Windows (`FindFirstChangeNotification`): one sleeping thread for all the folders given,
 //! each also followed from the folder above it, so that one moved away or made again is followed where it is now.
+//! On Linux (inotify) as well: a watch on each folder of a tree, and one on the folder above one that is not there.
 //! Elsewhere, and where Windows gives no notice (a folder on some network drives), the caller looks at its own pace, as before:
 //! [`watch`] says so.
 
@@ -8,6 +9,8 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 pub use macos_watch::{local_folder, subscribe_tree, Subscription};
+#[cfg(target_os = "linux")]
+pub use linux_watch::{subscribe_tree, Subscription};
 #[cfg(windows)]
 pub use windows_watch::{subscribe_tree, Subscription};
 
@@ -24,7 +27,11 @@ pub fn watch(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send + 'sta
     {
         macos_watch::watch(name, folders, false, changed)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_watch::watch(name, folders, false, changed)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (name, folders, changed);
         false
@@ -41,7 +48,11 @@ pub fn watch_tree(name: &str, folders: Vec<PathBuf>, changed: impl Fn() + Send +
     {
         macos_watch::watch(name, folders, true, changed)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_watch::watch(name, folders, true, changed)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (name, folders, changed);
         false
@@ -214,6 +225,236 @@ mod windows_watch {
                     }
                 }
                 changed();
+            })
+            .is_ok()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_watch {
+    use std::collections::HashMap;
+    use std::ffi::{CString, OsStr, OsString};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Weak};
+    use std::time::Duration;
+
+    /// What changes in a folder followed: its files (whether one may be run, too) and folders, and the folder itself moved away or removed.
+    const OWN: u32 = libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO | libc::IN_CLOSE_WRITE | libc::IN_MODIFY | libc::IN_ATTRIB | GONE;
+    /// The folder above it: only a folder that comes there is of interest.
+    const ABOVE: u32 = libc::IN_CREATE | libc::IN_MOVED_TO | GONE;
+    const GONE: u32 = libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+    /// Folders one watch follows: the system keeps room for a number of them for all the person's programs together.
+    const MOST: usize = 4096;
+    /// Between two words at least: a file being written tells of every block.
+    const PAUSE: Duration = Duration::from_millis(100);
+
+    enum Role {
+        /// A folder asked for, or one below it.
+        Own { folder: PathBuf, asked: bool },
+        /// The nearest folder there above one asked for, and the name that brings it closer.
+        Above(OsString),
+    }
+
+    struct Watch {
+        fd: OwnedFd,
+        roles: HashMap<i32, Vec<Role>>,
+    }
+
+    /// What a batch of changes asks for.
+    #[derive(Default)]
+    struct Seen {
+        told: bool,
+        /// The folders followed are no longer the ones at their paths: all of it is followed anew.
+        anew: bool,
+    }
+
+    impl Watch {
+        /// Follows `folders` as they are now; `None` when the system has no room for it.
+        fn open(folders: &[PathBuf], tree: bool) -> Option<Watch> {
+            // SAFETY: a plain call; the descriptor it gives is owned from here on.
+            let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+            if fd < 0 {
+                return None;
+            }
+            // SAFETY: as above.
+            let mut watch = Watch { fd: unsafe { OwnedFd::from_raw_fd(fd) }, roles: HashMap::new() };
+            for wanted in folders {
+                // Again while the folder came or went during it.
+                for _ in 0..8 {
+                    let near = wanted.ancestors().find(|f| f.is_dir())?;
+                    if near == wanted {
+                        // (gone between the look and this: once more)
+                        if watch.follow(wanted, OWN, Role::Own { folder: wanted.clone(), asked: true })? {
+                            if tree {
+                                watch.below(wanted)?;
+                            }
+                            break;
+                        }
+                    } else {
+                        let next = wanted.strip_prefix(near).ok()?.iter().next()?.to_owned();
+                        if watch.follow(near, ABOVE, Role::Above(next.clone()))? && !near.join(&next).is_dir() {
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(watch)
+        }
+
+        /// `Some(false)`: the folder is not there (or not to be read); `None`: the system has no room for another.
+        fn follow(&mut self, folder: &Path, what: u32, role: Role) -> Option<bool> {
+            if self.roles.len() >= MOST {
+                return None;
+            }
+            let Ok(path) = CString::new(folder.as_os_str().as_bytes()) else { return Some(false) };
+            // One folder can be followed for two reasons, by one watch: what each wants is added to it.
+            // SAFETY: a path that ends in zero, and a descriptor that is open.
+            let wd = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), path.as_ptr(), what | libc::IN_ONLYDIR | libc::IN_MASK_ADD) };
+            if wd < 0 {
+                let no_room = matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ENOSPC | libc::ENOMEM));
+                return (!no_room).then_some(false);
+            }
+            self.roles.entry(wd).or_default().push(role);
+            Some(true)
+        }
+
+        /// The folders below `folder`, at any depth. A link to a folder is a file here: what it leads to is not below.
+        fn below(&mut self, folder: &Path) -> Option<()> {
+            let mut left = vec![folder.to_path_buf()];
+            while let Some(at) = left.pop() {
+                let Ok(entries) = std::fs::read_dir(&at) else { continue };
+                for e in entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+                    let one = e.path();
+                    if self.follow(&one, OWN, Role::Own { folder: one.clone(), asked: false })? {
+                        left.push(one);
+                    }
+                }
+            }
+            Some(())
+        }
+
+        /// Whether something came within `wait` (milliseconds; -1: however long it takes).
+        fn wait(&self, wait: i32) -> bool {
+            let mut one = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one descriptor, open for the wait.
+            unsafe { libc::poll(&mut one, 1, wait) > 0 }
+        }
+
+        fn read(&mut self, tree: bool) -> Seen {
+            let mut seen = Seen::default();
+            let mut buf = [0u64; 1024];
+            let size = std::mem::size_of_val(&buf);
+            loop {
+                // SAFETY: the buffer and its size.
+                let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), size) };
+                if n <= 0 {
+                    return seen;
+                }
+                // SAFETY: what was just read.
+                let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n as usize) };
+                const HEAD: usize = std::mem::size_of::<libc::inotify_event>();
+                let mut at = 0;
+                while at + HEAD <= bytes.len() {
+                    // SAFETY: a whole head, read wherever it lies.
+                    let e = unsafe { bytes.as_ptr().add(at).cast::<libc::inotify_event>().read_unaligned() };
+                    let name = &bytes[at + HEAD..bytes.len().min(at + HEAD + e.len as usize)];
+                    let name = OsStr::from_bytes(name.split(|b| *b == 0).next().unwrap_or_default());
+                    at += HEAD + e.len as usize;
+                    self.one(e.wd, e.mask, name, tree, &mut seen);
+                }
+            }
+        }
+
+        fn one(&mut self, wd: i32, mask: u32, name: &OsStr, tree: bool, seen: &mut Seen) {
+            if mask & libc::IN_Q_OVERFLOW != 0 {
+                // More than the system kept: something changed, and a folder made meanwhile is not followed yet.
+                (seen.told, seen.anew) = (true, true);
+                return;
+            }
+            let folder = mask & libc::IN_ISDIR != 0;
+            let came = mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0;
+            let mut new = None;
+            for role in self.roles.get(&wd).into_iter().flatten() {
+                match role {
+                    Role::Above(next) => {
+                        if mask & GONE != 0 || (folder && came && next == name) {
+                            (seen.told, seen.anew) = (true, true);
+                        }
+                    }
+                    Role::Own { folder: at, asked } => {
+                        if mask & OWN != 0 {
+                            seen.told = true;
+                        }
+                        // One moved out of the tree would go on being told of; one removed is forgotten by the system.
+                        seen.anew |= (*asked && mask & GONE != 0) || (tree && folder && mask & libc::IN_MOVED_FROM != 0);
+                        if tree && folder && came {
+                            new = Some(at.join(name));
+                        }
+                    }
+                }
+            }
+            if mask & libc::IN_IGNORED != 0 {
+                self.roles.remove(&wd);
+            }
+            if let Some(new) = new {
+                // Followed before it is told, so that what comes in it from now on is told too.
+                let fits = self.follow(&new, OWN, Role::Own { folder: new.clone(), asked: false }).and_then(|there| if there { self.below(&new) } else { Some(()) });
+                if fits.is_none() {
+                    eprintln!("a folder is not followed: the system has no room for more of them");
+                }
+            }
+        }
+    }
+
+    pub fn watch(name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static) -> bool {
+        start(name, folders, tree, changed, None)
+    }
+
+    /// A watch that ends when this is dropped (within a few seconds, and nothing is told after it).
+    pub struct Subscription {
+        _lifetime: Arc<()>,
+    }
+
+    pub fn subscribe_tree(folders: Vec<PathBuf>, changed: impl Fn() + Send + 'static) -> Option<Subscription> {
+        let lifetime = Arc::new(());
+        start("folder-subscription", folders, true, changed, Some(Arc::downgrade(&lifetime))).then_some(Subscription { _lifetime: lifetime })
+    }
+
+    fn start(name: &str, folders: Vec<PathBuf>, tree: bool, changed: impl Fn() + Send + 'static, lifetime: Option<Weak<()>>) -> bool {
+        let wait = if lifetime.is_some() { 5000 } else { -1 };
+        let retired = move || lifetime.as_ref().is_some_and(|w| w.strong_count() == 0);
+        let Some(mut watch) = (!folders.is_empty()).then(|| Watch::open(&folders, tree)).flatten() else { return false };
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || loop {
+                let came = watch.wait(wait);
+                if retired() {
+                    return;
+                }
+                if !came {
+                    // (a wait that ended by itself, or was cut short: never a loop without a rest)
+                    std::thread::sleep(PAUSE);
+                    continue;
+                }
+                let seen = watch.read(tree);
+                if seen.anew {
+                    watch = loop {
+                        if retired() {
+                            return;
+                        }
+                        match Watch::open(&folders, tree) {
+                            Some(w) => break w,
+                            // (no room now: looked for now and then)
+                            None => std::thread::sleep(Duration::from_secs(5)),
+                        }
+                    };
+                }
+                if seen.told {
+                    changed();
+                    std::thread::sleep(PAUSE);
+                }
             })
             .is_ok()
     }
@@ -503,7 +744,7 @@ mod macos_watch {
     }
 }
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod tests {
     use std::sync::mpsc;
     use std::time::Duration;

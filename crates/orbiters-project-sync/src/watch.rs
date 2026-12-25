@@ -1,21 +1,21 @@
 //! Changes to a tree invalidate its hash-cache walk. Poll at the ordinary
 //! interval if a volume cannot be watched. Always re-read after a half hour.
 use super::*;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use orbiters_core::folder_watch::{subscribe_tree, Subscription};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
 pub(crate) struct Watches {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     groups: Vec<(Vec<PathBuf>, Subscription, Arc<AtomicBool>, Instant)>,
 }
 impl Watches {
     pub fn quiet(&mut self, mut roots: Vec<PathBuf>) -> HashSet<PathBuf> {
         roots.sort();
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         return HashSet::new();
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         {
             let mut quiet = HashSet::new();
             let mut previous = std::mem::take(&mut self.groups);

@@ -771,8 +771,16 @@ impl Editor {
             if widgets::activated_fresh(&no.show_at(ui, Rect::from_min_size(pos2(r.left() + w + 8.0, r.top()), vec2(w2, 36.0)))) {
                 answer = Some(false);
             }
+            // The answer is in sight once it is asked, whatever is above it.
+            let now = anim::time(ui.ctx());
+            let since = ui.data_mut(|d| *d.get_temp_mut_or(self.id().with(("asks", key)), now));
+            if now - since < 0.7 {
+                ui.scroll_to_rect(r.expand(INSET), None);
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(asks) = answer {
+            ui.data_mut(|d| d.remove_temp::<f64>(self.id().with(("asks", key))));
             self.asks = asks.then_some(key);
         }
         let e = self.end(key);

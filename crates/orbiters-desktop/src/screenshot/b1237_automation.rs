@@ -209,8 +209,8 @@ fn osc(list: &Snapshot, name: &str) -> Snapshot {
             let knob = Route { change: scale(127.0, 1.0), ..route(1, "", From::Midi { name: PADS.into() }, "1/control/7", vec![(Place::Avatar, "Hue")]) };
             let lamp = Route { change: scale(1.0, 255.0), ..route(2, "Glow to the lamp", From::Avatar, "Glow", vec![(Place::Lights { how: How::Sacn, universe: 1, to: Reach::Here }, "12")]) };
             let desk = Route { change: scale(255.0, 1.0), ..route(3, "", From::Lights { how: How::ArtNet, universe: 1, others: false }, "4", vec![(Place::Avatar, "Glow")]) };
-            let wire = |to| Wire { to, port: 3032, slip: false, others: false };
-            let console = route(4, "Console cues", From::Wire(wire(Some(std::net::Ipv4Addr::LOCALHOST))), "/cue/*", vec![(Place::Wire(wire(None)), "")]);
+            let wire = Wire { to: Some(std::net::Ipv4Addr::LOCALHOST), port: 3032, slip: false, others: false };
+            let console = route(4, "Console cues", From::Wire(wire), "/cue/*", vec![(Place::Port { port: 9010 }, "")]);
             let note = Route { change: scale(1.0, 127.0), ..route(5, "", From::Avatar, "Wave", vec![(Place::Midi { name: "Desk Synth".into() }, "1/note/60")]) };
             s.osc_routes_live = vec![
                 Live { id: 1, count: 912, rate: 24, values: vec![Value { address: "/midi/1/control/7".into(), came: "64".into(), to: "/avatar/parameters/Hue".into(), went: "0.504".into() }], more: 0, waits: false },
@@ -288,7 +288,7 @@ fn fourth(s: &Snapshot) -> Vec<Flow> {
     let open = Check::There(Condition::MyStatus { any_of: vec![Status::JoinMe] });
     vec![
         kept(s, 1, Start::Midi { dial: dial(What::Note(36)), is: Goes::On }, vec![Step::Picture]),
-        kept(s, 2, Start::World, vec![Step::Discord { hook: party(), text: "I am in {world}, come over!".into(), card: true }]),
+        kept(s, 2, Start::World, vec![Step::Discord { hook: party(), text: "I am in Midnight Rooftop, come over!".into(), card: true }]),
         kept(s, 3, Start::At { minute: 60, days: Vec::new() }, vec![Step::StatusText { text: "Asleep".into() }, Step::Close]),
         kept(s, 4, Start::Press, vec![Step::Status { status: Status::JoinMe }, Step::Until { check: Box::new(open), minutes: 30 }, Step::Bring { people: people(s)[..2].to_vec() }]),
     ]
@@ -512,7 +512,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         "b1237-editor-discord" => state.stage(at, Some(fourth(s)[1].clone())).stage(Some((false, 0)), false),
         "b1237-editor-hook" => state.stage(at, Some(new(Start::World, vec![Step::Discord { hook: Hook::default(), text: String::new(), card: true }]))).stage(Some((false, 0)), false),
         "b1237-editor-until" => state.stage(at, Some(fourth(s)[3].clone())).stage(Some((false, 1)), false),
-        "b1237-editor-bio" => state.stage(at, Some(new(Start::World, vec![Step::Home { world: None }, Step::Bio { text: "Usually in {world}.".into() }]))).stage(Some((false, 1)), false),
+        "b1237-editor-bio" => state.stage(at, Some(new(Start::World, vec![Step::Home { world: None }, Step::Bio { text: "Night owl. Usually on a rooftop.".into() }]))).stage(Some((false, 1)), false),
         "b1237-editor-bring" => state.stage(at, Some(fourth(s)[3].clone())).stage(Some((false, 2)), false),
         "b1237-editor-otherwise" => {
             state.stage(at, Some(third(s)[0].clone()));

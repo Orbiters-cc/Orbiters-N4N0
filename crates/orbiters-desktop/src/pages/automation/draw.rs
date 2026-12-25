@@ -145,7 +145,9 @@ pub fn block(p: &Painter, at: Rect, glyph: &str, title: &str, sub: &str, tint: T
     tile(p, first, glyph, tint);
     let (x, room) = (first.right() + 14.0, at.right() - first.right() - 24.0);
     let ink = if tint == Tint::Off { theme::fg_3() } else { theme::fg() };
-    widgets::text_truncated(p, pos2(x, at.center().y - 10.0), egui::Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD).color(ink), room);
+    // Alone, the title stands in the middle.
+    let up = if sub.is_empty() { 0.0 } else { 10.0 };
+    widgets::text_truncated(p, pos2(x, at.center().y - up), egui::Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD).color(ink), room);
     widgets::text_truncated(p, pos2(x, at.center().y + 11.0), egui::Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), room);
 }
 

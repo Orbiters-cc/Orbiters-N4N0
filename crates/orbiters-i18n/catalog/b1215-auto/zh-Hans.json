@@ -101,5 +101,6 @@
   "Boop…": "戳一下…",
   "Read your automations": "读取你的自动化",
   "Stop automation {n}": "停止自动化 {n}",
-  "For {n} minutes": "持续 {n} 分钟"
+  "For {n} minutes": "持续 {n} 分钟",
+  "Your status text did not say it": "你的状态文字里没有这句话"
 }

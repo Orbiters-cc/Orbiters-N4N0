@@ -14,7 +14,7 @@ const QUEUE: usize = 4_096;
 
 /// Why a device cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum No {
+pub(crate) enum No {
     /// It is not connected.
     Away,
     /// Another program has it.

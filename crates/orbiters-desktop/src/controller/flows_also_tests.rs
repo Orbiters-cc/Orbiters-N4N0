@@ -86,7 +86,7 @@ fn a_post_is_asked_about_each_time_and_goes_out_as_it_was_read() {
     assert!(discord.posts.locked().is_empty(), "nothing before the yes");
     // Elsewhere since the question: what goes out is what was read.
     k.ctl.update(|s| s.vrchat.world.world_name = Some("Somewhere private".into()));
-    assert_eq!(answers(&k, true), "Post “**Come** to *Loud* @everyone” and where you are to Lounge on Discord?");
+    assert_eq!(answers(&k, true), "Post to Lounge on Discord, with where you are: “**Come** to *Loud* @everyone”?");
     assert_eq!(k.went(), [Went::Done]);
     let (address, body) = discord.posts.locked().pop().unwrap();
     assert_eq!(address, format!("https://discord.com/api/webhooks/123456789012345678/{TOKEN}"));

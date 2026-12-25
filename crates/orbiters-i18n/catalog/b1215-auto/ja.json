@@ -101,5 +101,6 @@
   "Boop…": "Boop…",
   "Read your automations": "自動化を確認",
   "Stop automation {n}": "自動化{n}を停止",
-  "For {n} minutes": "{n}分間"
+  "For {n} minutes": "{n}分間",
+  "Your status text did not say it": "ステータスの文が違いました"
 }

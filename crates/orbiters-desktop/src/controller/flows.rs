@@ -1188,10 +1188,11 @@ pub fn question(steps: &[&Step], people: &[Person]) -> (String, &'static str) {
             Step::Answer { text } => (tr!("Answer {name} “{text}”?", name = flows::all_of(people), text = text.trim()), tr_ctx("flow", "Send")),
             Step::Bring { people } => (asks(people), tr_ctx("flow", "Invite")),
             Step::Discord { hook, text, card } => {
+                // Where it goes comes first: a long text is what a small card may cut.
                 let says = match (text.trim(), card) {
                     ("", _) => tr!("Post where you are to {channel} on Discord?", channel = hook.name),
-                    (text, false) => tr!("Post “{text}” to {channel} on Discord?", text = text, channel = hook.name),
-                    (text, true) => tr!("Post “{text}” and where you are to {channel} on Discord?", text = text, channel = hook.name),
+                    (text, false) => tr!("Post to {channel} on Discord: “{text}”?", text = text, channel = hook.name),
+                    (text, true) => tr!("Post to {channel} on Discord, with where you are: “{text}”?", text = text, channel = hook.name),
                 };
                 (says, tr_ctx("flow", "Post"))
             }

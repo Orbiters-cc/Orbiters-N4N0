@@ -474,7 +474,7 @@ fn their_account_steps_are_ours_and_ask() {
     ]))]);
     let book = Book::read(Some(&file(&[flow_json("flow_a", "Evening", true, &[posts])], json!({}))));
     let fits = here(&book.flows[0], &book, &name).unwrap();
-    let hook = || Hook { id: "123456789".into(), name: "Discord channel".into() };
+    let hook = || Hook { id: "123456789".into(), name: "Discord channel 6789".into() };
     assert_eq!(fits.hooks, [("123456789".to_string(), address.to_string())], "once, and not in the flow");
     let post = |text: &str| Step::Discord { hook: hook(), text: text.into(), card: false };
     assert_eq!(fits.flows[0].steps, [post("In {avatar}"), post("Bye"), Step::Close]);

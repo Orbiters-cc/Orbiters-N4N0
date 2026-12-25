@@ -1310,7 +1310,9 @@ impl Editor {
             match bit {
                 Bit::Words(w) => {
                     let color = if empty { theme::fg_2() } else { theme::fg() };
-                    widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &strong(w).color(color), r.width() + 1.0);
+                    // A comma stands against the value before it.
+                    let back = if offsets[i].x > 0.0 && w.starts_with([',', '，', '、']) { 6.0 } else { 0.0 };
+                    widgets::text_truncated(ui.painter(), pos2(r.left() - back, r.center().y), Align2::LEFT_CENTER, &strong(w).color(color), r.width() + 1.0);
                 }
                 Bit::Value(field, value) => {
                     let on = open == Some(Panel::Set(*field));

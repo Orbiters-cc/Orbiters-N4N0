@@ -203,5 +203,6 @@
   "CPU {cpu} % · GPU {gpu} %": "CPU {cpu} % · GPU {gpu} %",
   "CPU {cpu} %": "CPU {cpu} %",
   "Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.": "모든 프로세스를 합쳐 이 컴퓨터의 프로세서와 그래픽 카드에서 차지하는 비율. 누르면 메모리도 볼 수 있어요.",
-  "Pending items": "대기 중인 항목"
+  "Pending items": "대기 중인 항목",
+  "Several VRChats run on this computer, and which one is this account's is not known": "이 컴퓨터에서 VRChat이 여러 개 실행 중이라 이 계정의 것이 어느 것인지 알 수 없어요"
 }

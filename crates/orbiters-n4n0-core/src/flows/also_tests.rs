@@ -162,6 +162,7 @@ fn a_status_text_is_held_or_is_exactly_that() {
 fn a_turned_knob_changes_once() {
     let flows = [Flow { id: 1, ..flow(Start::Midi { dial: pad(What::Control(7)), is: Goes::Changes }, vec![Step::Close]) }];
     let mut e = Engine::default();
+    e.account(Some(ME));
     e.devices(&flows, 0);
     let mut runs = |value, now| e.moved(&flows, "Pads", Moved { channel: 1, what: What::Control(7), value }, now).len();
     assert_eq!([(10, 10), (11, 10), (40, 11), (90, 12), (127, 13), (20, 20), (21, 20)].map(|(v, at)| runs(v, at)), [1, 0, 0, 0, 0, 1, 0]);

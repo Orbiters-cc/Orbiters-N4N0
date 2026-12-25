@@ -73,7 +73,9 @@ class Hands:
             self.press(*n, button=4)
         elif what == "double":
             self.press(*n)
-            self.press(*n)
+            for down in (1, 0):  # at a hand's pace: 0.12 s after the first
+                time.sleep(0.06)
+                self.mouse(*n, down)
         elif what == "move":
             self.mouse(*n)
         elif what == "drag":

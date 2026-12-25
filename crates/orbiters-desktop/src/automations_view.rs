@@ -46,6 +46,31 @@ pub struct Status {
     /// The list of moves could not be read: nothing moves, so that nothing is ever on in both.
     #[serde(default)]
     pub moves_lost: bool,
+    /// ChatGPT and Orbiters' own steps (`controller/chatgpt.rs`).
+    #[serde(default)]
+    pub chatgpt: ChatGpt,
+}
+
+/// ChatGPT, that may press the flows the person switched on for it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatGpt {
+    /// Orbiters has it for this member: without it the page shows nothing of it.
+    pub allowed: bool,
+    /// The person's switch, on this computer.
+    pub on: bool,
+    /// Orbiters can reach this computer for it now.
+    pub connected: bool,
+    /// What the steps on Orbiters can name, once the editor asked ([`Command::Orbiters`]); why it could not be read.
+    pub choices: Option<Choices>,
+    pub problem: Option<String>,
+}
+
+/// The boards, the commissions the person works on and the communities they plan events for, by the ids the steps keep.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Choices {
+    pub boards: Vec<Person>,
+    pub commissions: Vec<Person>,
+    pub communities: Vec<Person>,
 }
 
 /// VRCNext on this computer, as the page's tab asked for it last ([`Command::Vrcnext`]).
@@ -134,12 +159,15 @@ impl Moving {
     }
 }
 
-/// A flow that waits for the person's yes to invite `people`, until `until` (Unix seconds).
+/// A flow that waits for the person's yes to the question `says`, about `people`, until `until` (Unix seconds); `yes`: the word of
+/// the button that says so.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     pub id: u64,
     pub flow: u64,
     pub people: Vec<Person>,
+    pub says: String,
+    pub yes: String,
     pub until: i64,
 }
 
@@ -189,6 +217,10 @@ pub enum Command {
     BackFlow { id: u64 },
     /// The editor offers the parameters of the avatar worn: read them now.
     Parameters,
+    /// The page is on show: whether Orbiters lets this member have ChatGPT press flows. Its switch. What the steps on Orbiters can name.
+    ChatGpt,
+    ChatGptOn { on: bool },
+    Orbiters,
     /// The page's VRCNext tab is on show: how things are there now.
     Vrcnext,
     /// The flow `theirs` of VRCNext's is to run here; one of the account's own there.

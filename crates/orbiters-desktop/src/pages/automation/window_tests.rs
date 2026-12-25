@@ -28,6 +28,10 @@ impl Window {
         orbiters_ui::install(&ctx);
         let mut w = Self { ctx, recorder: Arc::default(), snap, state: State::default(), launcher: Default::default(), toasts: Default::default(), time: 0.0, rests_for: Default::default() };
         w.settle();
+        // Whether this member has ChatGPT's tab is asked once a visit, whatever else is on the page.
+        let said = w.said();
+        assert_eq!(said.iter().filter(|s| *s == "ChatGpt").count(), usize::from(matches!(w.snap.launcher.source, Source::SignedIn { .. })), "{said:?}");
+        w.recorder.said.lock().unwrap().extend(said.into_iter().filter(|s| s != "ChatGpt"));
         w
     }
 
@@ -290,6 +294,67 @@ fn a_flow_started_by_hand_has_a_run_button() {
     w.tab_to("Run");
     w.key(Key::Enter);
     assert_eq!(w.said(), ["RunFlow { id: 3 }"]);
+}
+
+fn asked(id: u64, name: &str, account: &str) -> Flow {
+    Flow { start: Start::Asked { name: name.into(), takes: None }, ..flow(id, account) }
+}
+
+/// Who Orbiters does not have it for sees nothing of it: no tab, and no word of it among what a flow starts by or does.
+#[test]
+fn without_it_the_page_says_nothing_of_chatgpt() {
+    for allowed in [false, true] {
+        let (mut snap, me) = signed_in();
+        snap.automations.account = Some(me.clone());
+        snap.automations.chatgpt.allowed = allowed;
+        let mut w = Window::new(snap);
+        assert_eq!(widgets::control(&w.ctx, "ChatGPT").is_some(), allowed);
+        w.tab_to("New flow");
+        w.key(Key::Enter);
+        w.settle();
+        assert_eq!(widgets::control(&w.ctx, "ChatGPT asks").is_some(), allowed);
+        w.tab_to("Comes online");
+        w.key(Key::Space);
+        w.settle();
+        assert_eq!(widgets::control(&w.ctx, "Draft an event").is_some(), allowed);
+    }
+}
+
+/// The tab by key: the one switch, a flow's own switch, and one to start with, which is kept and turned on by a press alone.
+#[test]
+fn chatgpt_may_press_what_was_turned_on_by_a_press() {
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    snap.automations.chatgpt.allowed = true;
+    let mut w = Window::new(snap.clone());
+    w.tab_to("ChatGPT");
+    w.key(Key::Space);
+    w.settle();
+    assert!(w.said().is_empty(), "looking at it turns nothing on");
+    w.tab_to("Say good night");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.state.editor().is_some_and(|e| e.flow.start.asked() && !e.flow.on));
+    assert!(w.said().is_empty(), "nothing is kept before the press");
+    w.tab_to("Turn on");
+    w.key(Key::Enter);
+    w.settle();
+    let said = w.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("SaveFlow") && said[0].contains("Good night") && said[0].contains("on: true"), "{said:?}");
+
+    // With one there: it is not among those that run on their own, and its switch is its own.
+    snap.automations.flows = vec![asked(3, "Good night", &me)];
+    assert_eq!(on(&snap), 0);
+    let title = flows::plain(&snap.automations.flows[0].sentence());
+    let mut w = Window::new(snap);
+    w.tab_to("ChatGPT");
+    w.key(Key::Space);
+    w.settle();
+    w.tab_to(&title);
+    w.key(Key::Tab);
+    w.key(Key::Space);
+    assert_eq!(w.said(), ["FlowOn { id: 3, on: false }"]);
 }
 
 fn with_vrcnext() -> (Snapshot, String) {

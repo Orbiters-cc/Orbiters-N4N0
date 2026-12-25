@@ -19,3 +19,6 @@ crates/orbiters-desktop/src/controller/osc_routes.rs
 crates/orbiters-desktop/src/controller/osc_routes/runner.rs
 crates/orbiters-desktop/src/pages/automation/osc.rs
 crates/orbiters-desktop/src/pages/automation/osc_editor.rs
+crates/orbiters-desktop/src/controller/chatgpt.rs
+crates/orbiters-desktop/src/pages/automation/chatgpt.rs
+crates/orbiters-n4n0-core/src/flows/asked.rs

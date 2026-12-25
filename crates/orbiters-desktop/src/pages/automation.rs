@@ -7,6 +7,7 @@
 //! ready-made ones. Everything runs in the tray service, with this window closed too.
 
 pub mod card;
+mod chatgpt;
 mod draw;
 mod editor;
 pub mod osc;
@@ -15,7 +16,7 @@ mod undo;
 pub mod vrcnext;
 
 use super::Cx;
-use crate::automations_view::{Ask, Command, Moving, Old};
+use crate::automations_view::{Ask, ChatGpt, Command, Moving, Old};
 use crate::controller::friend_watch;
 use draw::Tint;
 use editor::Editor;
@@ -49,6 +50,8 @@ pub struct State {
     osc: osc::Tab,
     /// The OSC tab was asked for: it is there with no route too.
     osc_asked: bool,
+    /// The visit of the page this member's ChatGPT tab was asked about in.
+    chatgpt_asked: Option<u64>,
 }
 
 /// The page's tabs: the flows alone, until this computer has a VRCNext or an OSC route.
@@ -56,6 +59,7 @@ pub struct State {
 enum Tab {
     #[default]
     Flows,
+    ChatGpt,
     Osc,
     Vrcnext,
 }
@@ -75,6 +79,11 @@ impl State {
     pub fn stage_vrcnext(&mut self) -> &mut vrcnext::Tab {
         self.tab = Tab::Vrcnext;
         &mut self.vrcnext
+    }
+
+    /// The ChatGPT tab on show (screenshots, tests).
+    pub fn stage_chatgpt(&mut self) {
+        self.tab = Tab::ChatGpt;
     }
 
     /// Shows the OSC tab, with a route or none.
@@ -122,7 +131,7 @@ pub fn on(snap: &crate::state::Snapshot) -> usize {
     let ms = crate::controller::unix_ms();
     let now = (ms / 1000) as i64;
     let st = &snap.automations;
-    st.flows.iter().filter(|f| f.account == *user_id && f.live(now) && f.start != Start::Press).count()
+    st.flows.iter().filter(|f| f.account == *user_id && f.live(now) && f.start != Start::Press && !f.start.asked()).count()
         + st.rules.iter().filter(|r| r.account == *user_id && r.live(now)).count()
         + snap.friend_watch.watches.iter().filter(|w| w.account == *user_id && w.on).count()
         + usize::from(snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(ms)))
@@ -154,6 +163,8 @@ struct Row {
 enum Do {
     New(Rect),
     Ready(usize, Rect),
+    /// One of the ChatGPT tab's.
+    ReadyAsked(usize, Rect),
     Edit(usize, Rect),
     On(usize, bool),
     Copy(usize),
@@ -197,7 +208,7 @@ fn failed(flow: &Flow) -> bool {
 }
 
 /// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
-fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], now: i64) -> String {
+fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], may: &ChatGpt, now: i64) -> String {
     let flow = &row.flow;
     let mut parts: Vec<String> = Vec::new();
     match moving(row, moves) {
@@ -214,6 +225,12 @@ fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], now: i64) -> String {
     // What went wrong stands alone: the rest is in the flow.
     if let Some(l) = flow.last.as_ref().filter(|_| failed(flow)) {
         return tr!("{what} ({when})", what = crate::controller::flows::went_says(&l.went), when = ago(l.at));
+    }
+    if flow.start.asked() {
+        parts.extend(chatgpt::how(flow, may));
+        if !flow.on {
+            return parts.join(" · ");
+        }
     }
     parts.extend(flow.checks_say().map(|c| flows::plain(&c)));
     parts.extend(flow.otherwise_says().map(|o| flows::plain(&o)));
@@ -239,6 +256,7 @@ fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], now: i64) -> String {
         (Some(l), None) => parts.push(tr!("Ran {when}", when = ago(l.at))),
         (None, None) if flow.ran > 0 => parts.push(tr_n("Ran {count} time", "Ran {count} times", u64::from(flow.ran))),
         (None, None) if flow.start == Start::Press => parts.push(tr("Not run yet").into()),
+        (None, None) if flow.start.asked() => {}
         (None, None) => parts.push(if flow.on { tr("Has not run yet") } else { tr("Off") }.into()),
     }
     if flow.by == SetBy::Assistant {
@@ -321,6 +339,15 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     if (state.tab == Tab::Osc && !has_osc) || (state.tab == Tab::Vrcnext && !has_vrcnext) {
         state.tab = Tab::Flows;
     }
+    let has_chatgpt = signed_in && status.chatgpt.allowed;
+    if state.tab == Tab::ChatGpt && !has_chatgpt {
+        state.tab = Tab::Flows;
+    }
+    // Whether this member has it, once a visit.
+    if signed_in && state.chatgpt_asked != Some(cx.visit) {
+        state.chatgpt_asked = Some(cx.visit);
+        cx.ctl.automations(Command::ChatGpt);
+    }
     let tab = state.tab;
     if tab != Tab::Vrcnext {
         state.vrcnext.left();
@@ -331,13 +358,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let sub = match tab {
         Tab::Osc => osc::says(snap),
         Tab::Vrcnext => tr("Each flow runs in one app only").to_string(),
+        Tab::ChatGpt => chatgpt::says(&status.chatgpt, &list),
         Tab::Flows if signed_in => on_says(on(snap)),
         Tab::Flows => tr("Sign in to VRChat to set automations").to_string(),
     };
     let actions = match tab {
         Tab::Osc => osc::actions(snap),
         Tab::Vrcnext => Vec::new(),
-        Tab::Flows => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
+        Tab::Flows | Tab::ChatGpt => vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)],
     };
     let header = super::header::Header { title: tr("Automation"), sub: &sub, busy: false, search: None, actions };
     let placed = header.place(ui, page, cx);
@@ -349,10 +377,13 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
         egui::Frame::NONE.inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 40 }).show(ui, |ui| {
             ui.add_space(top - page.top() - 20.0);
             let mut index = 1;
-            if has_osc || has_vrcnext {
+            if has_osc || has_vrcnext || has_chatgpt {
                 let both = status.moves.iter().filter(|m| m.stage == Stage::Both).count();
                 let waits = both.to_string();
                 let mut options = vec![widgets::SegOption::new(Tab::Flows, tr_ctx("automation tab", "Flows"))];
+                if has_chatgpt {
+                    options.push(widgets::SegOption::new(Tab::ChatGpt, chatgpt::NAME));
+                }
                 if has_osc {
                     options.push(widgets::SegOption::new(Tab::Osc, "OSC")); // i18n: not shown (the protocol's name)
                 }
@@ -406,6 +437,10 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 });
                 index += 1;
             }
+            if tab == Tab::ChatGpt {
+                chatgpt::show(ui, cx, launcher, index, &list, status, now, &mut todo);
+                return;
+            }
             if let Some(running) = running {
                 super::section(ui, cx, index, icons::CLOCK, tr("Running now"), Some(tr("Started with a group photo; it stops on its own.")), |ui| {
                     crate::social_notice_ui::auto_invite_banner(ui, cx.ctl, running);
@@ -421,7 +456,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
                 ui.add_space(-12.0);
                 for (i, row) in list.iter().enumerate() {
-                    entry(ui, &ctx, launcher, i, row, &status.moves, now, &mut todo);
+                    entry(ui, &ctx, launcher, i, row, status, now, &mut todo);
                 }
                 for (n, (id, name)) in newer.iter().enumerate() {
                     let title = if name.is_empty() { tr("A flow made with a newer N4N0") } else { name };
@@ -472,7 +507,9 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
     };
     state.serial += 1;
     match d {
+        Do::New(at) if state.tab == Tab::ChatGpt => state.editor = Some(Editor::asked(state.serial, at, chatgpt::blank())),
         Do::New(at) => state.editor = Some(Editor::blank(state.serial, at, default_who(cx.snap))),
+        Do::ReadyAsked(i, at) => state.editor = Some(Editor::of(state.serial, at, Flow { on: false, ..chatgpt::ready_made().swap_remove(i).2 }, None, None)),
         Do::Ready(i, at) => state.editor = Some(Editor::ready_made(state.serial, at, ready_made(default_who(cx.snap)).swap_remove(i).2)),
         Do::Edit(i, at) => {
             let row = &list[i];
@@ -546,7 +583,8 @@ fn run_button(kept: Kept) -> Button<'static> {
 /// A flow of the list: what starts it and what it does in two tiles, its sentence, the line under it, its switch and its menu. A
 /// press elsewhere on it opens it.
 #[allow(clippy::too_many_arguments)]
-fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, moves: &[Moving], now: i64, todo: &mut Vec<Do>) {
+fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, st: &crate::automations_view::Status, now: i64, todo: &mut Vec<Do>) {
+    let moves = &st.moves;
     let flow = &row.flow;
     let width = ui.available_width();
     let wrong = failed(flow);
@@ -554,7 +592,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, moves, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, moves, &st.chatgpt, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {
@@ -648,13 +686,13 @@ fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, ask: &Ask, more: 
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
     let people: Vec<(&str, &str)> = ask.people.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
     super::launcher::people_picture(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0)), launcher, &people, icons::USER_PLUS, true);
-    let yes = Button::new(tr_ctx("flow", "Invite")).variant(Variant::Primary).id_salt(("automation-yes", ask.id));
+    let yes = Button::new(&ask.yes).variant(Variant::Primary).id_salt(("automation-yes", ask.id));
     let yes_r = Rect::from_min_size(pos2(r.right() - yes.desired_width(ui), r.center().y - 20.0), vec2(yes.desired_width(ui), 40.0));
     let no = Button::new(tr("No")).variant(Variant::Secondary).id_salt(("automation-no", ask.id));
     let no_w = no.desired_width(ui);
     let no_r = Rect::from_min_size(pos2(yes_r.left() - 8.0 - no_w, yes_r.top()), vec2(no_w, 40.0));
     let room = no_r.left() - 16.0 - (r.left() + 54.0);
-    widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(crate::controller::flows::asks(&ask.people), 14.5).weight(weight::SEMIBOLD), room);
+    widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(&ask.says, 14.5).weight(weight::SEMIBOLD), room);
     let until = tr!("Waits for your answer until {time}", time = crate::words::local_clock(ask.until.max(0) as u64));
     widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(until, 12.5).color(theme::fg_3()), room);
     if widgets::activated_fresh(&yes.show_at(ui, yes_r)) {

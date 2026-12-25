@@ -66,16 +66,20 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     // A friend alert (batch 1130 K), at rest and with a laser on its cross, in every language.
     {
         let [w, h] = crate::world_notice::VR_PX;
-        let alert = |text: String| crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text, until_ms: u64::MAX, for_ms: 10_000, flow: false, ask: None };
+        let alert = |text: String| crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text, until_ms: u64::MAX, for_ms: 10_000, flow: false, ask: None, yes: String::new() };
         for language in orbiters_i18n::Language::ALL {
             // And what a flow of the Automation page tells and asks (batch 1237).
-            for (state, lit) in [("rest", false), ("close", true), ("flow", false), ("asks", false), ("asks-two", false)] {
+            for (state, lit) in [("rest", false), ("close", true), ("flow", false), ("asks", false), ("asks-two", false), ("asks-chatgpt", false)] {
                 let mut canvas = Canvas::new(w, h);
                 orbiters_i18n::in_language(language, || {
                     use orbiters_n4n0_core::automations::Person;
                     let people = [Person::new("usr_a", "Pixel Fox"), Person::new("usr_b", "Mochi Byte"), Person::new("usr_c", "Nova")];
                     let a = match state {
-                        "asks" | "asks-two" => crate::controller::friend_watch::Alert { flow: true, ask: Some(1), ..alert(crate::controller::flows::asks(&people[..if state == "asks" { 1 } else { 2 }])) },
+                        "asks" | "asks-two" => crate::controller::friend_watch::Alert { flow: true, ask: Some(1), yes: orbiters_i18n::tr_ctx("flow", "Invite").into(), ..alert(crate::controller::flows::asks(&people[..if state == "asks" { 1 } else { 2 }])) },
+                        "asks-chatgpt" => {
+                            let (question, yes) = crate::controller::flows::question(&[&orbiters_n4n0_core::flows::Step::Invite], &people[..1]);
+                            crate::controller::friend_watch::Alert { flow: true, ask: Some(1), yes: yes.into(), ..alert(orbiters_i18n::tr!("ChatGPT asks: {question}", question = question)) }
+                        }
                         "flow" => crate::controller::friend_watch::Alert { flow: true, ..alert(orbiters_n4n0_core::watches::When::Online.says_of_several(&orbiters_n4n0_core::flows::all_of(&people))) },
                         _ => alert(orbiters_n4n0_core::watches::When::JoinMe.says("Pebble")),
                     };

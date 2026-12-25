@@ -2,12 +2,12 @@
 //! (`crate::world_notice`, the same size, ground and place: before the eyes, low and to the right, never over a menu, our
 //! panel or SteamVR's dashboard, held back while one is up), with the alert's words on its first line, where they come
 //! from under them, and its cross. It fades in and out as the world notice does; nothing on it but the cross is pressed, and
-//! "Invite" on one that asks (a flow of the Automation page, batch 1237).
+//! its yes ("Invite") on one that asks (a flow of the Automation page, batch 1237).
 
 use crate::controller::friend_watch::{Alert, Command};
 use crate::world_notice::{CARD, CLOSE_W, FADE_IN_MS, FADE_OUT_MS, GROUND, VR_S};
 use egui::{pos2, vec2, Align2, Painter, Pos2, Rect};
-use orbiters_i18n::{mark, tr, tr_ctx};
+use orbiters_i18n::{mark, tr};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets;
@@ -46,6 +46,18 @@ pub fn command(alert: &Alert, uv: [f32; 2]) -> Option<Command> {
     }
 }
 
+/// The words of a question in `room`: all of them, on more and smaller lines rather than cut, so that whom it is about is read
+/// before the yes.
+fn question(p: &Painter, text: &str, room: f32, s: f32) -> std::sync::Arc<egui::Galley> {
+    let laid = |(size, rows): (f32, usize)| {
+        let mut job = Txt::new(text, size * s).weight(weight::SEMIBOLD).color(theme::fg()).job(room);
+        job.wrap.max_rows = rows;
+        p.layout_job(job)
+    };
+    let ways = [(12.5, 2), (12.0, 3), (11.0, 3), (10.0, 4)];
+    ways[..3].iter().map(|w| laid(*w)).find(|g| !g.elided).unwrap_or_else(|| laid(ways[3]))
+}
+
 /// The card at `at` (its top left), `s` pixels a unit; `close_lit`: a laser on its cross.
 pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, alert: &Alert, close_lit: bool, yes_lit: bool) {
     let u = |x: f32, y: f32| at + vec2(x, y) * s;
@@ -54,11 +66,8 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, alert: &Alert, clo
     let close_left = CARD.x - CLOSE_W;
     let words_right = if alert.ask.is_some() { close_left - YES_W } else { close_left };
     if alert.ask.is_some() {
-        // A question: its words on two lines at most, the room of the bell theirs.
-        let room = (words_right - 6.0 - 16.0) * s;
-        let mut job = Txt::new(&alert.text, 12.5 * s).weight(weight::SEMIBOLD).color(theme::fg()).job(room);
-        job.wrap.max_rows = 2;
-        let g = p.layout_job(job);
+        // A question: the room of the bell is its words'.
+        let g = question(p, &alert.text, (words_right - 6.0 - 16.0) * s, s);
         p.galley(u(16.0, CARD.y / 2.0) - vec2(0.0, g.size().y / 2.0), g, theme::fg());
     } else {
         // The bell, then the words: the alert on the first line, where it comes from under it.
@@ -81,7 +90,7 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, alert: &Alert, clo
     if alert.ask.is_some() {
         let r = Rect::from_min_max(u(words_right + 4.0, CARD.y / 2.0 - 16.0), u(close_left - 10.0, CARD.y / 2.0 + 16.0));
         p.rect_filled(r, r.height() * 0.5, if yes_lit { theme::accent_hover() } else { theme::accent() });
-        let word = tr_ctx("flow", "Invite");
+        let word = alert.yes.as_str();
         let size = crate::mismatch::fitting(p, word, &[13.0 * s, 12.0 * s, 11.0 * s, 10.0 * s], r.width() - 12.0 * s);
         widgets::text(p, r.center(), Align2::CENTER_CENTER, &Txt::new(word, size).weight(weight::SEMIBOLD).color(theme::on_accent()));
     }
@@ -103,7 +112,7 @@ mod tests {
     use super::*;
 
     fn alert(until_ms: u64) -> Alert {
-        Alert { id: 3, friend: "usr_kira".into(), text: "Kira is in blue (Join me)".into(), until_ms, for_ms: 10_000, flow: false, ask: None }
+        Alert { id: 3, friend: "usr_kira".into(), text: "Kira is in blue (Join me)".into(), until_ms, for_ms: 10_000, flow: false, ask: None, yes: String::new() }
     }
 
     #[test]
@@ -111,7 +120,7 @@ mod tests {
         let a = alert(20_000);
         assert_eq!(command(&a, [0.95, 0.5]), Some(Command::Dismiss { id: 3 }));
         assert_eq!(command(&a, [0.3, 0.5]), None, "the words do nothing");
-        let asks = Alert { flow: true, ask: Some(9), ..a.clone() };
+        let asks = Alert { flow: true, ask: Some(9), yes: "Invite".into(), ..a.clone() };
         assert_eq!(command(&asks, [0.95, 0.5]), Some(Command::Answer { ask: 9, yes: false }), "its cross says no");
         assert_eq!(command(&asks, [1.0 - (CLOSE_W + 40.0) / CARD.x, 0.5]), Some(Command::Answer { ask: 9, yes: true }));
         assert_eq!(command(&asks, [0.3, 0.5]), None, "the words of a question do nothing");
@@ -122,5 +131,25 @@ mod tests {
         for language in orbiters_i18n::Language::TRANSLATED {
             assert_ne!(orbiters_i18n::in_language(language, || tr(FROM).to_string()), FROM, "{language:?}");
         }
+    }
+
+    /// Whom a question is about is read before the yes, in every language, and it stays on the card.
+    #[test]
+    fn a_question_is_shown_whole() {
+        use orbiters_n4n0_core::automations::Person;
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for language in orbiters_i18n::Language::ALL {
+                for name in ["Pixel Fox", "Wandering Moss42", "WWWWWWWWWWWWWWW"] {
+                    orbiters_i18n::in_language(language, || {
+                        let text = orbiters_i18n::tr!("ChatGPT asks: {question}", question = crate::controller::flows::asks(&[Person::new("usr_a", name)]));
+                        let g = question(ui.painter(), &text, (CARD.x - CLOSE_W - YES_W - 22.0) * VR_S, VR_S);
+                        assert!(!g.elided && g.size().y <= (CARD.y - 6.0) * VR_S, "{language:?}: {text} ({:?})", g.size());
+                    });
+                }
+            }
+        });
+        output.textures_delta.clear();
     }
 }

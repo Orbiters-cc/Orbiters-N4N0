@@ -17,6 +17,7 @@ use orbiters_core::locks::*;
 use orbiters_core::launcher::Status;
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::automations::{self, Condition, Person};
+use orbiters_n4n0_core::flows::asked::{self, Event, Takes};
 use orbiters_n4n0_core::flows::{self, Check, Clock, Flow, Goes, More, Music, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::{self, Watch, When};
 use orbiters_ui::anim::{self, Spring};
@@ -153,6 +154,8 @@ pub struct Editor {
     favourites: Option<crate::avatar_gun_picker::Store>,
     /// The parameters of the avatar worn were asked for.
     looked: bool,
+    /// What Orbiters' steps can name was asked for.
+    orbiters: bool,
     /// The times and numbers being written, by block and place.
     times: HashMap<(u64, u8), String>,
     /// The next control drawn in what just opened takes the keyboard (it was opened by a key).
@@ -206,6 +209,11 @@ fn start_line(start: &Start) -> String {
             Goes::Above { .. } => tr!("{parameter} goes above {number}", parameter = NAME, number = NUMBER),
             Goes::Below { .. } => tr!("{parameter} goes below {number}", parameter = NAME, number = NUMBER),
         },
+        Start::Asked { takes, .. } => match takes {
+            None => tr!("ChatGPT asks for {name}", name = NAME),
+            Some(Takes::Status) => tr!("ChatGPT asks for {name} and names a status", name = NAME),
+            Some(Takes::Friend) => tr!("ChatGPT asks for {name} and names a friend", name = NAME),
+        },
     }
 }
 
@@ -220,6 +228,7 @@ fn start_bits(start: &Start) -> Vec<Bit> {
             ('\u{14}', Start::Every { minutes }) => (Field::Every, flows::every_says(*minutes)),
             ('\u{15}', Start::At { days, .. }) => (Field::Time, flows::days_say(days)),
             ('\u{16}', Start::Parameter { name, .. }) => (Field::Value, if name.is_empty() { tr("a parameter").to_string() } else { name.clone() }),
+            ('\u{16}', Start::Asked { name, .. }) => (Field::Value, if name.trim().is_empty() { tr("a name").to_string() } else { tr!("“{words}”", words = name.trim()) }),
             ('\u{17}', Start::Parameter { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n }, .. }) => (Field::Value, flows::number(*n)),
             _ => return None,
         })
@@ -305,6 +314,14 @@ fn step_bits(step: &Step) -> Vec<Bit> {
             Turn::Off => tr("Turn off the switch"),
             Turn::Flip => tr("Flip the switch"),
         }.into()), chosen(name)],
+        Step::StatusAsked => vec![Bit::Words(tr("Set my status to the one it names").into())],
+        Step::Event { event } => vec![Bit::Words(tr("Draft the event").into()), chosen(&event.title)],
+        Step::Idea { board, title, .. } => {
+            let or = |name: &str| if name.trim().is_empty() { tr("Choose").to_string() } else { name.trim().to_string() };
+            let line = tr!("Add the idea {name} to {board}", name = flows::marked(&or(title)), board = flows::marked(&or(&board.name)));
+            flows::pieces(&line).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect()
+        }
+        Step::Update { commission, .. } => vec![Bit::Words(tr("Post an update on").into()), chosen(&commission.name)],
     }
 }
 
@@ -337,12 +354,12 @@ pub(super) struct Choice {
     pub(super) label: &'static str,
 }
 
-fn start_choices(who: &Who) -> Vec<(Choice, Start)> {
+fn start_choices(who: &Who, chatgpt: bool) -> Vec<(Choice, Start)> {
     let named = || if *who == Who::Everyone { Who::Anyone } else { who.clone() };
     let friend = |when: When, contains: Option<&str>| Start::Friend { who: named(), when, contains: contains.map(str::to_string) };
     let c = |group: &'static str, start: Start, label: &'static str| (Choice { group, glyph: draw::start_glyph(&start), label }, start);
     let (them, here, me) = (tr("A friend"), tr("My instance"), tr("Me and the clock"));
-    vec![
+    let mut all = vec![
         c(them, friend(When::Online, None), tr("Comes online")),
         c(them, friend(When::Offline, None), tr("Goes offline")),
         c(them, friend(When::Any, None), tr("Changes status")),
@@ -358,7 +375,11 @@ fn start_choices(who: &Who) -> Vec<(Choice, Start)> {
         c(me, Start::Every { minutes: 60 }, tr("Every so often")),
         c(me, Start::Press, tr("I press Run")),
         c(me, Start::Parameter { name: String::new(), is: Goes::On }, tr("My avatar changes")),
-    ]
+    ];
+    if chatgpt {
+        all.push(c(me, Start::Asked { name: String::new(), takes: None }, tr("ChatGPT asks")));
+    }
+    all
 }
 
 /// The checks a flow started by `start` may have.
@@ -366,7 +387,7 @@ fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
     let c = |group: &'static str, check: Check, label: &'static str| (Choice { group, glyph: draw::check_glyph(&check), label }, check);
     let (them, me, here, when) = (tr("Who starts it"), tr("Me"), tr("My instance"), tr("When"));
     let mut all = Vec::new();
-    if start.who().is_some() {
+    if start.of_someone() {
         all.push(c(them, Check::More(More::Friend { not: false }), tr("They are a friend")));
         all.push(c(them, Check::More(More::Favourite { group: None, not: false }), tr("They are a favourite")));
         all.push(c(them, Check::More(More::Theirs { any_of: vec![Status::JoinMe] }), tr("Their status is…")));
@@ -393,7 +414,7 @@ fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
     all
 }
 
-fn step_choices(start: &Start) -> Vec<(Choice, Step)> {
+fn step_choices(start: &Start, chatgpt: bool) -> Vec<(Choice, Step)> {
     let c = |group: &'static str, step: Step, label: &'static str| (Choice { group, glyph: draw::step_glyph(&step), label }, step);
     let (me, game, flow) = (tr("For me"), tr("In VRChat"), tr("The flow itself"));
     let mut all = vec![
@@ -404,12 +425,25 @@ fn step_choices(start: &Start) -> Vec<(Choice, Step)> {
     if start.can_invite() {
         all.push(c(game, Step::Invite, tr("Invite them here")));
     }
+    if matches!(start, Start::Asked { takes: Some(Takes::Status), .. }) {
+        all.push(c(game, Step::StatusAsked, tr("Set the status it names")));
+    }
     all.extend([
         c(game, Step::Status { status: Status::AskMe }, tr("Set my status")),
         c(game, Step::Avatar { avatar: Person::default() }, tr("Change my avatar")),
         c(game, Step::State { state: Person::default() }, tr("Put on a saved state")),
         c(game, Step::Parameter { name: String::new(), to: flows::ONE, turn: true }, tr("Set something on my avatar")),
         c(game, Step::Picture, tr("Take a picture")),
+    ]);
+    if chatgpt {
+        let mine = tr("On Orbiters");
+        all.extend([
+            c(mine, Step::Event { event: Event::new() }, tr("Draft an event")),
+            c(mine, Step::Idea { board: Person::default(), title: String::new(), text: String::new() }, tr("Add an idea to a board")),
+            c(mine, Step::Update { commission: Person::default(), text: String::new() }, tr("Post a commission update")),
+        ]);
+    }
+    all.extend([
         c(flow, Step::Wait { seconds: 60 }, tr("Wait")),
         c(flow, Step::Switch { name: String::new(), turn: Turn::On }, tr("Turn a switch of mine")),
     ]);
@@ -491,6 +525,7 @@ impl Editor {
             worlds: None,
             favourites: None,
             looked: false,
+            orbiters: false,
             times: HashMap::new(),
             by_key: false,
         }
@@ -514,6 +549,13 @@ impl Editor {
         if !matches!(e.flow.start.who(), Some(Who::Anyone | Who::Favourites)) {
             e.open = Some((START, Panel::Set(field)));
         }
+        e
+    }
+
+    /// A flow ChatGPT starts, to be named first.
+    pub fn asked(serial: u64, origin: Rect, flow: Flow) -> Self {
+        let mut e = Editor::new(serial, origin, flow, true);
+        (e.open, e.by_itself) = (Some((START, Panel::Set(Field::Value))), true);
         e
     }
 
@@ -543,7 +585,7 @@ impl Editor {
             (START, Start::At { .. }) => Field::Time,
             (START, Start::Every { .. }) => Field::Every,
             (START, Start::MyStatus { .. }) => Field::State,
-            (START, Start::Parameter { .. }) => Field::Value,
+            (START, Start::Parameter { .. } | Start::Asked { .. }) => Field::Value,
             (START, _) => Field::Who,
             _ => Field::Value,
         };
@@ -645,7 +687,7 @@ impl Editor {
                     Start::At { .. } => Some(Field::Time),
                     Start::Every { .. } => Some(Field::Every),
                     Start::MyStatus { .. } => Some(Field::State),
-                    Start::Parameter { .. } => Some(Field::Value),
+                    Start::Parameter { .. } | Start::Asked { .. } => Some(Field::Value),
                     _ => None,
                 };
                 self.soon = match asks {
@@ -668,7 +710,7 @@ impl Editor {
             }
             Do::Step(key, step) => {
                 // What is told, and which sound, is well as it is; the rest is asked for.
-                let asks = !matches!(step, Step::Tell { .. } | Step::Sound { .. } | Step::Invite | Step::Picture);
+                let asks = !matches!(step, Step::Tell { .. } | Step::Sound { .. } | Step::Invite | Step::Picture | Step::StatusAsked);
                 match (self.steps.iter().position(|k| *k == key), self.elses.iter().position(|k| *k == key)) {
                     (Some(i), _) => self.flow.steps[i] = step,
                     (None, Some(i)) => self.flow.otherwise[i] = step,
@@ -831,12 +873,12 @@ impl Editor {
     /// A flow made here that only tells the person turns itself on once whole; it, and one that did, keeps each change at once
     /// (a text once it is written).
     fn keep(&mut self, ctx: &egui::Context, cx: &Cx) {
-        if self.by_itself && !self.live && self.old.is_none() && self.whole().is_ok() && !self.flow.seen() && signed_in(cx) {
+        if self.by_itself && !self.live && self.old.is_none() && self.whole().is_ok() && !self.flow.by_press() && signed_in(cx) {
             self.live = true;
             self.flow.on = true;
         }
         let waits = self.live && self.flow.id == 0 && self.sent.is_some();
-        if !self.live || waits || self.flow.seen() || self.whole().is_err() || ctx.memory(|m| m.focused()).is_some_and(|f| ctx.data(|d| d.get_temp::<bool>(f.with("flow-writes")).unwrap_or(false))) {
+        if !self.live || waits || self.flow.by_press() || self.whole().is_err() || ctx.memory(|m| m.focused()).is_some_and(|f| ctx.data(|d| d.get_temp::<bool>(f.with("flow-writes")).unwrap_or(false))) {
             return;
         }
         if self.sent.as_ref().is_none_or(|s| !same_flow(s, &self.flow)) {
@@ -1046,7 +1088,7 @@ impl Editor {
                 pu.disable();
             }
             match panel {
-                Panel::Kinds => self.kinds(&mut pu, key, slot, acts),
+                Panel::Kinds => self.kinds(&mut pu, cx.snap.automations.chatgpt.allowed, key, slot, acts),
                 Panel::Set(field) => self.set(&mut pu, cx, key, slot, field, acts),
             }
             let measured = pu.min_rect().height() + INSET;
@@ -1139,7 +1181,9 @@ impl Editor {
             Slot::Step(_) | Slot::Else(_) => self.step(slot).and_then(|step| match step {
                 s if self.flow.asks(s) => Some((icons::LOCK_SIMPLE, tr("Asks you first, every time"))),
                 Step::Invite => Some((icons::CHECK, tr("At once: they asked, and you named them"))),
-                Step::Status { .. } => Some((icons::EYE, tr("Your friends see it"))),
+                Step::Status { .. } | Step::StatusAsked => Some((icons::EYE, tr("Your friends see it"))),
+                Step::Event { .. } => Some((icons::LOCK_SIMPLE, tr("Only you see it until you publish it there"))),
+                Step::Idea { .. } => Some((icons::LOCK_SIMPLE, tr("You and the board’s editors see it"))),
                 s if s.seen() => Some((icons::EYE, tr("Others see it"))),
                 _ => None,
             }),
@@ -1225,11 +1269,11 @@ impl Editor {
     }
 
     /// Every kind a block can be.
-    fn kinds(&mut self, ui: &mut Ui, key: u64, slot: Slot, acts: &mut Vec<Do>) {
+    fn kinds(&mut self, ui: &mut Ui, chatgpt: bool, key: u64, slot: Slot, acts: &mut Vec<Do>) {
         match slot {
             Slot::Start => {
                 let who = self.flow.start.who().cloned().unwrap_or(Who::Anyone);
-                let all = start_choices(&who);
+                let all = start_choices(&who, chatgpt);
                 let now = |s: &Start| match (s, &self.flow.start) {
                     (Start::Friend { when, contains, .. }, Start::Friend { when: w, contains: c, .. }) => {
                         let status = |w: When| !matches!(w, When::Online | When::Offline | When::InWorld | When::Public | When::WithMe);
@@ -1254,7 +1298,7 @@ impl Editor {
                 }
             }
             _ => {
-                let all = step_choices(&self.flow.start);
+                let all = step_choices(&self.flow.start, chatgpt);
                 let mine = self.step(slot);
                 let current = mine.and_then(|m| all.iter().position(|(_, s)| same_kind(s, m)));
                 if let Some(i) = self.grid(ui, &all.iter().map(|(c, _)| c).collect::<Vec<_>>(), 3, current) {
@@ -1357,6 +1401,7 @@ impl Editor {
                     *contains = (!words.is_empty() || words_alone).then_some(words);
                 }
             }
+            (Slot::Start, Field::Value) if self.flow.start.asked() => self.asked_for(ui),
             (Slot::Start, Field::Value) => {
                 let all: Vec<flows::Parameter> = self.parameters(cx);
                 let read = cx.snap.automations.parameters.is_some();
@@ -1493,7 +1538,10 @@ impl Editor {
                 }
             }
             (Slot::Step(_) | Slot::Else(_), _) => {
-                let friend = self.flow.start.who().is_some();
+                let friend = self.flow.start.of_someone();
+                if self.step(slot).is_some_and(Step::on_orbiters) {
+                    return self.on_orbiters(ui, cx, key, slot);
+                }
                 let avatars = matches!(self.step(slot), Some(Step::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
                 let parameters = matches!(self.step(slot), Some(Step::Parameter { .. })).then(|| self.parameters(cx));
                 let switches = self.switches(cx, slot);
@@ -1592,8 +1640,126 @@ impl Editor {
                             acts.push(Do::Close);
                         }
                     }
-                    Step::Invite => {}
+                    Step::Invite | Step::StatusAsked | Step::Event { .. } | Step::Idea { .. } | Step::Update { .. } => {}
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// The name ChatGPT knows it by, and the one thing it may say with it.
+    fn asked_for(&mut self, ui: &mut Ui) {
+        let Start::Asked { name, takes } = &mut self.flow.start else { return };
+        let width = ui.available_width();
+        caption(ui, tr("The name ChatGPT sees"));
+        writes(ui, |ui| widgets::text_field(ui, "flow-asked-name", name, tr("Such as Good night"), width, false));
+        clip(name, asked::NAME_MOST);
+        ui.add_space(12.0);
+        caption(ui, tr("What it may name with it"));
+        let mut now = *takes;
+        let options = [None, Some(Takes::Status), Some(Takes::Friend)].map(|t| SegOption::new(t, super::chatgpt::takes_name(t)));
+        if widgets::segmented(ui, "flow-asked-takes", &mut now, &options, false) {
+            let was = std::mem::replace(takes, now);
+            // The status it names is set in place of the one that was, and the other way round.
+            for step in self.flow.steps.iter_mut().chain(&mut self.flow.otherwise) {
+                match step {
+                    Step::Status { .. } if now == Some(Takes::Status) => *step = Step::StatusAsked,
+                    Step::StatusAsked if was == Some(Takes::Status) => *step = Step::Status { status: Status::AskMe },
+                    _ => {}
+                }
+            }
+        }
+        ui.add_space(10.0);
+        let says = match now {
+            None => tr("Whatever else it writes is not read."),
+            Some(Takes::Status) => tr("One of the four statuses. Whatever else it writes is not read."),
+            Some(Takes::Friend) => tr("A name, looked for among your friends on this computer. ChatGPT is never told whom it found."),
+        };
+        auto_accept::para(ui, says, 12.5, theme::fg_3());
+    }
+
+    /// A step on the person's Orbiters account.
+    fn on_orbiters(&mut self, ui: &mut Ui, cx: &Cx, key: u64, slot: Slot) {
+        if !std::mem::replace(&mut self.orbiters, true) {
+            cx.ctl.automations(Command::Orbiters);
+        }
+        let worlds = matches!(self.step(slot), Some(Step::Event { .. })).then(|| self.worlds(ui.ctx(), cx)).unwrap_or_default();
+        let step = match slot { Slot::Step(i) => self.flow.steps.get_mut(i), Slot::Else(i) => self.flow.otherwise.get_mut(i), _ => None };
+        let Some(step) = step else { return };
+        let st = &cx.snap.automations.chatgpt;
+        let width = ui.available_width();
+        let line = |ui: &mut Ui, salt: &str, text: &mut String, hint: &str| {
+            writes(ui, |ui| widgets::text_field(ui, ("flow-orbiters", salt), text, hint, width, false));
+            clip(text, asked::TITLE_MOST);
+        };
+        // One of Orbiters' lists, or why there is none.
+        let from = |ui: &mut Ui, salt: &str, what: &mut Person, search: &mut String, all: Option<&Vec<Person>>, glyph: &str, hint: &str, none: &str| {
+            match (all, &st.problem) {
+                (Some(all), _) if !all.is_empty() || !what.id.is_empty() => one(ui, salt, what, search, all, glyph, hint, tr("Nothing by that name")),
+                (Some(_), _) => auto_accept::para(ui, none, 13.0, theme::fg_2()),
+                (None, Some(problem)) => auto_accept::para(ui, problem, 13.0, theme::fg_2()),
+                (None, None) => auto_accept::para(ui, tr("Reading them from Orbiters…"), 13.0, theme::fg_3()),
+            }
+        };
+        match step {
+            Step::Event { event } => {
+                line(ui, "title", &mut event.title, tr("The event’s name"));
+                ui.add_space(8.0);
+                several_lines(ui, "event", &mut event.text, tr("What it is, in a few words"), asked::TEXT_MOST);
+                ui.add_space(12.0);
+                caption(ui, tr_ctx("event", "Where"));
+                one(ui, "flow-event-world", &mut event.world, &mut self.search, &worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Find a world you were in"), tr("You were in no world by that name"));
+                ui.add_space(12.0);
+                caption(ui, tr("The next time it is"));
+                let mut chips = vec![Chip::new(tr("Any day")).selected(event.day.is_none()).id_salt(("flow-event-day", 7u8))];
+                chips.extend((0..7u8).map(|d| Chip::new(flows::day_name(d)).selected(event.day == Some(d)).id_salt(("flow-event-day", d))));
+                if let Some(at) = chips_row(ui, chips) {
+                    event.day = at.checked_sub(1).map(|d| d as u8);
+                }
+                ui.add_space(8.0);
+                time_row(ui, &mut self.times, (key, 3), &[], &mut event.minute);
+                ui.add_space(12.0);
+                caption(ui, tr("How long"));
+                let names = asked::LASTS.map(|m| length_name(u32::from(m)));
+                let chips = asked::LASTS.iter().zip(&names).map(|(m, n)| Chip::new(n).selected(*m == event.lasts).id_salt(("flow-event-lasts", *m))).collect();
+                if let Some(at) = chips_row(ui, chips) {
+                    event.lasts = asked::LASTS[at];
+                }
+                // Asked of who plans for several places of a kind: with one, Orbiters takes that.
+                let all = st.choices.as_ref().map(|c| c.communities.as_slice()).unwrap_or_default();
+                for (kind, says) in [("discord/", tr("Its Discord server")), ("vrchat/", tr("Its VRChat group"))] {
+                    let of: Vec<&Person> = all.iter().filter(|p| p.id.starts_with(kind)).collect();
+                    if of.len() < 2 {
+                        continue;
+                    }
+                    ui.add_space(12.0);
+                    caption(ui, says);
+                    let chips = of.iter().map(|p| Chip::new(&p.name).selected(event.places.iter().any(|q| q.id == p.id)).id_salt(("flow-event-place", p.id.as_str()))).collect();
+                    if let Some(at) = chips_row(ui, chips) {
+                        let had = event.places.iter().any(|q| q.id == of[at].id);
+                        event.places.retain(|q| !q.id.starts_with(kind));
+                        if !had {
+                            event.places.push(of[at].clone());
+                        }
+                    }
+                }
+                ui.add_space(12.0);
+                auto_accept::para(ui, tr("It is a draft: you look at it and publish it on Orbiters."), 12.5, theme::fg_3());
+            }
+            Step::Idea { board, title, text } => {
+                line(ui, "idea", title, tr("The idea, in a line"));
+                ui.add_space(8.0);
+                several_lines(ui, "idea", text, tr("More about it, or leave empty"), asked::TEXT_MOST);
+                ui.add_space(12.0);
+                caption(ui, tr("On the board"));
+                from(ui, "flow-idea-board", board, &mut self.search, st.choices.as_ref().map(|c| &c.boards), icons::LIGHTBULB, tr("Find a board"), tr("No board on Orbiters takes your ideas yet."));
+            }
+            Step::Update { commission, text } => {
+                from(ui, "flow-update-of", commission, &mut self.search, st.choices.as_ref().map(|c| &c.commissions), icons::PALETTE, tr("Find a commission"), tr("You have no art or refit commission open on Orbiters."));
+                ui.add_space(12.0);
+                several_lines(ui, "update", text, tr("What you want to tell them"), asked::TEXT_MOST);
+                ui.add_space(10.0);
+                auto_accept::para(ui, tr("Whoever the commission is for is told, so it asks you first, every time."), 12.5, theme::fg_3());
             }
             _ => {}
         }
@@ -1756,6 +1922,9 @@ impl Editor {
             if self.flow.seen() {
                 says.push(tr("What others would see was not sent.").into());
             }
+            if self.flow.all_steps().any(Step::on_orbiters) {
+                says.push(tr("Nothing was done on Orbiters.").into());
+            }
             if let Some(why) = &t.would_not {
                 says.push(tr!("On its own it would not run now: {why}", why = why.says()));
             }
@@ -1828,10 +1997,10 @@ impl Editor {
             cx.ctl.automations(Command::Try { flow: Box::new(self.flow.clone()), token });
         }
         let press = self.flow.start == Start::Press;
-        let right = if self.live && !self.flow.seen() && press {
+        let right = if self.live && !self.flow.by_press() && press {
             // Kept as it is made; it runs from the list.
             area.right() + 16.0
-        } else if self.live && !self.flow.seen() {
+        } else if self.live && !self.flow.by_press() {
             // It is on already, and every change is kept as it is made.
             let r = Rect::from_min_size(pos2(area.right() - 48.0, area.center().y - 14.0), vec2(48.0, 28.0));
             let mut su = ui.new_child(UiBuilder::new().max_rect(r));
@@ -1854,9 +2023,10 @@ impl Editor {
             // What to choose next is on the block itself.
             Err(_) if !self.started || self.flow.steps.is_empty() => return done,
             Err(why) => (why.to_string(), theme::WARN),
-            Ok(()) if self.live && !self.flow.seen() && press => (tr("Saved. Press Run on the list to start it.").to_string(), theme::fg_3()),
-            Ok(()) if self.live && !self.flow.seen() => (on_says(&self.flow).to_string(), theme::fg_3()),
-            Ok(()) if self.flow.all_steps().any(|s| matches!(s, Step::Status { .. })) => (tr("Your friends see your new status.").to_string(), theme::fg_3()),
+            Ok(()) if self.live && !self.flow.by_press() && press => (tr("Saved. Press Run on the list to start it.").to_string(), theme::fg_3()),
+            Ok(()) if self.flow.start.asked() && !cx.snap.automations.chatgpt.on => (tr("ChatGPT may press it once you let it, in the ChatGPT tab.").to_string(), theme::fg_3()),
+            Ok(()) if self.live && !self.flow.by_press() => (on_says(&self.flow).to_string(), theme::fg_3()),
+            Ok(()) if self.flow.all_steps().any(|s| matches!(s, Step::Status { .. } | Step::StatusAsked)) => (tr("Your friends see your new status.").to_string(), theme::fg_3()),
             Ok(()) => return done,
         };
         let from = area.left() + try_w + 16.0;
@@ -1974,6 +2144,25 @@ fn writes(ui: &mut Ui, field: impl FnOnce(&mut Ui) -> Response) -> Response {
     let resp = field(ui);
     ui.ctx().data_mut(|d| d.insert_temp(resp.id.with("flow-writes"), true));
     resp
+}
+
+/// At most `most` characters.
+fn clip(text: &mut String, most: usize) {
+    if text.chars().count() > most {
+        *text = text.chars().take(most).collect();
+    }
+}
+
+/// A field of several lines that grows with its text: the dialog's body is the one thing that scrolls.
+fn several_lines(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, most: usize) {
+    let font = theme::font(13.5, weight::REGULAR);
+    writes(ui, |ui| {
+        egui::Frame::NONE.fill(theme::ink_750()).corner_radius(theme::radius(12.0)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            let id = ui.scope_id().with(("flow-lines", salt));
+            let hint = egui::RichText::new(hint).color(theme::fg_4()).font(font.clone());
+            ui.add(egui::TextEdit::multiline(text).id(id).frame(egui::Frame::NONE).char_limit(most).font(font.clone()).text_color(theme::fg()).hint_text(hint).desired_width(ui.available_width()).desired_rows(2))
+        }).inner
+    });
 }
 
 /// Chips, wrapped; the one pressed.

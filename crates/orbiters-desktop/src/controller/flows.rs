@@ -24,7 +24,7 @@ use orbiters_core::launcher::{Action, InviteKind, Notice, Presence, ProfileEdit,
 use orbiters_core::locks::*;
 use orbiters_core::log_warn;
 use orbiters_core::osc::OscValue;
-use orbiters_i18n::tr;
+use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::automations::{self, Person, SetBy, Verdict, FRESH_S, WAIT_UNKNOWN_S};
 use orbiters_n4n0_core::flows::{self, Admit, Around, Cause, Engine, Facts, Flow, Last, Made, Moment, Music, Ran, Run, Sound, Spot, Step, They, Turn, Went, Who};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -33,14 +33,18 @@ use std::time::{Duration, Instant};
 const TASK: &str = "flows"; // i18n: not shown (a task's name)
 /// A run whose checks cannot be known yet (the game's log catching up after a join) is looked at again this often.
 const AGAIN: Duration = Duration::from_secs(5);
+/// How long a run ChatGPT asked for waits for that: whoever asked is told soon that it cannot be (seconds).
+const ASKED_UNKNOWN_S: i64 = 8;
 /// How long the headset's band asks; the page asks as long as the question stands ([`flows::ASK_S`]).
 const ASK_BAND_MS: u64 = 30_000;
 
-/// A run that waits for a yes: its steps from `from` are still to come.
+/// A run that waits for a yes, until `until` (Unix seconds): `steps`, those it was started with, from `from` on are still to come.
 struct Parked {
     ask: u64,
     run: Run,
     from: usize,
+    steps: Vec<Step>,
+    until: i64,
 }
 
 /// A run that waits for its moment (`at`, Unix seconds): `steps`, those it was started with, from `from` on.
@@ -283,7 +287,7 @@ impl Controller {
             rt.queue.extend(again);
             let (now_due, still) = std::mem::take(&mut rt.later).into_iter().partition::<Vec<_>, _>(|l| l.at <= now);
             (due, rt.later) = (now_due, still);
-            expired = rt.parked.iter().filter(|p| now >= p.run.at + flows::ASK_S).map(|p| p.ask).collect::<Vec<_>>();
+            expired = rt.parked.iter().filter(|p| now >= p.until).map(|p| p.ask).collect::<Vec<_>>();
         }
         drop(s);
         for (flow, due) in missed {
@@ -318,7 +322,7 @@ impl Controller {
         let clock = rt.engine.next(&flows, now_ms / 1000, &offset);
         rt.reckoned = clock.map(|_| (Instant::now(), now_ms / 1000, offset(now_ms / 1000)));
         let until = |at: i64| Duration::from_millis((at * 1000 - now_ms).max(20) as u64);
-        let ask = rt.parked.iter().map(|p| p.run.at + flows::ASK_S).chain(rt.later.iter().map(|l| l.at)).chain(rt.engine.next_left()).min();
+        let ask = rt.parked.iter().map(|p| p.until).chain(rt.later.iter().map(|l| l.at)).chain(rt.engine.next_left()).min();
         let again = (!rt.waiting.is_empty()).then_some(AGAIN);
         clock.into_iter().chain(ask).map(until).chain(again).min()
     }
@@ -328,9 +332,11 @@ impl Controller {
         let s = self.view();
         let Some(account) = signed_in(&s).map(str::to_string) else { return };
         let now = now_s();
-        let Some(flow) = s.automations.flows.iter().find(|f| f.id == run.flow && f.account == account && f.live(now)).cloned() else { return };
+        // ChatGPT is told of a run that cannot be; of the others nobody asked.
+        let not = |run: &Run, result| run.request().into_iter().for_each(|r| self.chatgpt_end(r, result));
+        let Some(flow) = s.automations.flows.iter().find(|f| f.id == run.flow && f.account == account && f.live(now)).cloned() else { return not(&run, "not_possible") };
         if !self.moves_let(&account, &flow) {
-            return;
+            return not(&run, "not_possible");
         }
         let moment = Moment::new(here(&s, &account, now), s.vrchat.running, around(&s, &account, &flow, &run.people), &offset);
         drop(s);
@@ -341,12 +347,15 @@ impl Controller {
             Verdict::No(why) if !flow.otherwise.is_empty() => run.otherwise = Some(why),
             Verdict::No(why) => {
                 if run.said_when_idle() {
+                    // That a check did not hold is for a run that began: Orbiters tells it apart from one that was never possible.
+                    let _ = self.chatgpt_begin(&run);
                     self.flows_went(&account, &run, Went::NotRun { why });
                 }
                 return;
             }
             Verdict::Unknown(why) => {
-                if now - run.at < WAIT_UNKNOWN_S {
+                let most = if run.request().is_some() { ASKED_UNKNOWN_S } else { WAIT_UNKNOWN_S };
+                if now - run.at < most && run.request().is_none_or(|r| self.chatgpt_waits(r)) {
                     self.flows.locked().waiting.push(run);
                 } else {
                     self.flows_went(&account, &run, Went::NotRun { why });
@@ -355,22 +364,33 @@ impl Controller {
             }
         }
         if self.flows.locked().engine.resting(&flow, now) {
-            return;
+            return not(&run, "busy");
         }
         let admitted = self.flows.locked().engine.admit(&run);
         if admitted == Admit::Stop {
             self.flows_change(&account, flow.id, |f| (f.on, f.stopped) = (false, true));
             self.notify(NoticeKind::Warning, tr!("“{name}” ran more than 30 times in a minute and was turned off.", name = title(&flow)));
-            return;
+            return not(&run, "not_possible");
         }
-        self.flows_steps(&account, &flow, run, 0);
+        if run.request().is_some() {
+            // One question for all of it, before any of it is done: ChatGPT waits a minute at most.
+            if flow.steps_of(&run).iter().any(|s| flow.asks(s)) {
+                return self.flows_ask(&flow, run, 0);
+            }
+            if let Err(text) = self.chatgpt_begin(&run) {
+                return self.flows_went(&account, &run, Went::Failed { step: 0, text });
+            }
+        }
+        self.flows_steps(&account, &flow, run, 0, false);
     }
 
-    /// The steps of `flow` from the one numbered `from`, for `run`; the first that fails ends it.
-    fn flows_steps(self: &Shared, account: &str, flow: &Flow, run: Run, from: usize) {
+    /// The steps of `flow` from the one numbered `from`, for `run`; the first that fails ends it. `yes`: the person said yes to
+    /// that one; a run ChatGPT asked for had its yes to all of them.
+    fn flows_steps(self: &Shared, account: &str, flow: &Flow, run: Run, from: usize, yes: bool) {
         let steps = flow.steps_of(&run);
         for (i, step) in steps.iter().enumerate().skip(from) {
             let done = match step {
+                step if flow.asks(step) && run.request().is_none() && !(yes && i == from) => return self.flows_ask(flow, run, i),
                 Step::Tell { text } => {
                     self.flows_tell(flow, i, &run, text);
                     Ok(())
@@ -381,16 +401,24 @@ impl Controller {
                     self.notify_sound_alone(cue(*sound));
                     Ok(())
                 }
-                Step::Status { status } => {
-                    self.flows.locked().engine.makes(&run, Made::Status(*status), now_s());
-                    self.flows_status(account, *status)
+                Step::Status { .. } | Step::StatusAsked => {
+                    let named = match (step, &run.cause) {
+                        (Step::Status { status }, _) => Some(*status),
+                        (_, Cause::Asked { status, .. }) => *status,
+                        _ => None,
+                    };
+                    named.map_or(Ok(()), |status| {
+                        self.flows.locked().engine.makes(&run, Made::Status(status), now_s());
+                        self.flows_status(account, status)
+                    })
                 }
-                Step::Invite if flow.asks(step) => return self.flows_ask(run, i),
                 Step::Invite => self.flows_invite(account, &run),
                 Step::Wait { seconds } => {
                     let steps = steps.to_vec();
                     let mut rt = self.flows.locked();
                     if rt.later.len() < LATER_MOST {
+                        // What comes after is not waited for by who asked.
+                        run.request().into_iter().for_each(|r| self.chatgpt_end(r, "started"));
                         rt.later.push(Later { at: now_s() + i64::from(*seconds), run, from: i + 1, steps });
                         return;
                     }
@@ -421,7 +449,7 @@ impl Controller {
         if now - later.at > flows::LATE_S {
             return self.flows_went(&account, &later.run, Went::Missed { due: later.at });
         }
-        self.flows_steps(&account, &flow, later.run, later.from);
+        self.flows_steps(&account, &flow, later.run, later.from, false);
     }
 
     /// The steps that take a program besides this one, or this one's own switches.
@@ -445,6 +473,7 @@ impl Controller {
             Step::Avatar { avatar } => self.flows_avatar(account, &avatar.id),
             Step::Parameter { name, to, .. } => self.flows_sets(run, name, *to),
             Step::Switch { name, turn } => self.flows_switched(account, name.trim(), *turn),
+            _ if step.on_orbiters() => self.flows_on_orbiters(step, now_s(), &offset),
             _ => Ok(()),
         }
     }
@@ -519,7 +548,7 @@ impl Controller {
     }
 
     /// `words` on the headset's band, in place of what `instead` still shows there. The band's number.
-    fn flows_band(&self, words: &str, instead: Option<u64>, ask: Option<u64>, for_ms: u64) -> u64 {
+    fn flows_band(&self, words: &str, instead: Option<u64>, ask: Option<(u64, &str)>, for_ms: u64) -> u64 {
         let now = unix_ms();
         self.update(|s| {
             let up = s.friend_watch.alert.as_ref().filter(|a| Some(a.id) == instead && a.up(now)).map(|a| a.id);
@@ -529,7 +558,7 @@ impl Controller {
                 rt.held = None;
                 rt.alerts
             });
-            s.friend_watch.alert = Some(Alert { id, friend: String::new(), text: words.to_string(), until_ms: now + for_ms, for_ms, flow: true, ask });
+            s.friend_watch.alert = Some(Alert { id, friend: String::new(), text: words.to_string(), until_ms: now + for_ms, for_ms, flow: true, ask: ask.map(|a| a.0), yes: ask.map_or(String::new(), |a| a.1.to_string()) });
             id
         })
     }
@@ -612,29 +641,40 @@ impl Controller {
         Err(tr("Your flows asked VRChat 20 things in 10 minutes: this one was left out").into())
     }
 
-    /// The invite of `run` (its step `at`) waits for a yes: asked on the band, on the desktop and on the page.
-    fn flows_ask(&self, mut run: Run, at: usize) {
+    /// `run` waits for a yes to its step `at` (one ChatGPT asked for: to all that asks): asked on the band, on the desktop and on
+    /// the page.
+    fn flows_ask(&self, flow: &Flow, mut run: Run, at: usize) {
         run.at = now_s();
-        let (people, until, flow) = (run.people.clone(), run.at + flows::ASK_S, run.flow);
+        let steps = flow.steps_of(&run).to_vec();
+        let asking: Vec<&Step> = if run.request().is_some() { steps.iter().filter(|s| flow.asks(s)).collect() } else { steps.get(at).into_iter().collect() };
+        let (mut says, yes) = question(&asking, &run.people);
+        let mut until = run.at + flows::ASK_S;
+        let mut band = ASK_BAND_MS;
+        if let Cause::Asked { until: over, .. } = &run.cause {
+            says = tr!("ChatGPT asks: {question}", question = says);
+            until = until.min(*over);
+            band = (until - run.at).max(1) as u64 * 1000;
+        }
+        let (people, id) = (run.people.clone(), run.flow);
         let ask = {
             let mut rt = self.flows.locked();
             // The same people asked about by the same flow: one question.
-            if rt.parked.iter().any(|p| p.run.flow == flow && flows::same_people(&p.run.people, &people)) {
-                return;
+            if rt.parked.iter().any(|p| p.run.flow == id && flows::same_people(&p.run.people, &people)) {
+                drop(rt);
+                return run.request().into_iter().for_each(|r| self.chatgpt_end(r, "busy"));
             }
             rt.asked += 1;
             let ask = rt.asked;
-            rt.parked.push(Parked { ask, run, from: at });
+            rt.parked.push(Parked { ask, run, from: at, steps, until });
             rt.told = None;
             ask
         };
-        let words = asks(&people);
-        self.update(|s| s.automations.asks.push(Ask { id: ask, flow, people, until }));
-        self.flows_band(&words, None, Some(ask), ASK_BAND_MS);
-        self.flows_desktop(&words, Cue::Other, None);
+        self.update(|s| s.automations.asks.push(Ask { id: ask, flow: id, people, says: says.clone(), yes: yes.to_string(), until }));
+        self.flows_band(&says, None, Some((ask, yes)), band);
+        self.flows_desktop(&says, Cue::Other, None);
     }
 
-    /// A press on Invite or No, on the band or the page.
+    /// A press on its yes or on No, on the band or the page.
     pub(super) fn flows_answer(&self, ask: u64, yes: bool) {
         self.flows.locked().answers.push((ask, yes));
         // Gone from both at once: the task does the rest.
@@ -645,7 +685,7 @@ impl Controller {
         self.flows_wake();
     }
 
-    /// The answer to `ask` (`None`: none came): yes invites, where the account is now, and goes on with what follows.
+    /// The answer to `ask` (`None`: none came): yes does the step, where the account is now, and goes on with what follows.
     fn flows_answered(self: &Shared, ask: u64, answer: Option<bool>) {
         let Some(p) = ({
             let mut rt = self.flows.locked();
@@ -665,8 +705,12 @@ impl Controller {
             Some(false) => Went::Refused,
             Some(true) => {
                 let Some(flow) = s.automations.flows.iter().find(|f| f.id == p.run.flow && f.account == account).cloned() else { return };
-                match self.flows_invite(&account, &p.run) {
-                    Ok(()) => return self.flows_steps(&account, &flow, p.run, p.from + 1),
+                // The yes was to what it did then ([`Self::flows_changed`] takes the question away).
+                if flow.steps_of(&p.run) != p.steps {
+                    return p.run.request().into_iter().for_each(|r| self.chatgpt_end(r, "not_possible"));
+                }
+                match self.chatgpt_begin(&p.run) {
+                    Ok(()) => return self.flows_steps(&account, &flow, p.run, p.from, true),
                     Err(text) => Went::Failed { step: p.run.numbered(p.from), text },
                 }
             }
@@ -675,7 +719,8 @@ impl Controller {
     }
 
     /// How `run` went, written down and shown on its flow; one that runs once is then off.
-    fn flows_went(&self, account: &str, run: &Run, went: Went) {
+    pub(super) fn flows_went(&self, account: &str, run: &Run, went: Went) {
+        self.chatgpt_went(run, &went);
         let at = now_s();
         let n = {
             let mut rt = self.flows.locked();
@@ -838,13 +883,18 @@ impl Controller {
         st.flows.iter().map(|f| f.id).chain(st.newer.iter().map(|n| n.0)).chain(st.ran.iter().map(|r| r.flow)).chain(gone).max().unwrap_or(0) + 1
     }
 
-    /// A press on Run: it runs next, if its checks hold.
+    /// `run` runs next, if its checks hold.
+    pub(super) fn flows_push(&self, run: Run) {
+        self.flows.locked().queue.push_back(run);
+        self.flows_wake();
+    }
+
+    /// A press on Run.
     pub(super) fn flows_press(&self, id: u64) -> Result<(), String> {
         if !self.view().automations.flows.iter().any(|f| f.id == id && f.start == flows::Start::Press) {
             return Err(tr("That automation is gone").into());
         }
-        self.flows.locked().queue.push_back(Run::new(id, now_s(), Vec::new(), Cause::Press));
-        self.flows_wake();
+        self.flows_push(Run::new(id, now_s(), Vec::new(), Cause::Press));
         Ok(())
     }
 
@@ -898,14 +948,17 @@ impl Controller {
     }
 
     /// The list of flows changed: the friends as they are now are what the next change is measured from, a question of a flow that is
-    /// off or gone goes, and the next moment is reckoned again.
+    /// off, gone or does something else goes, and the next moment is reckoned again.
     pub(super) fn flows_changed(&self) {
         let s = self.view();
         let off: Vec<u64> = {
             let mut rt = self.flows.locked();
             let on = |id: u64| s.automations.flows.iter().any(|f| f.id == id && f.on);
-            let off = rt.parked.iter().filter(|p| !on(p.run.flow)).map(|p| p.ask).collect();
-            rt.parked.retain(|p| on(p.run.flow));
+            let stands = |p: &Parked| s.automations.flows.iter().any(|f| f.id == p.run.flow && f.on && f.steps_of(&p.run) == p.steps);
+            let (still, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut rt.parked).into_iter().partition(stands);
+            rt.parked = still;
+            gone.iter().filter_map(|p| p.run.request()).for_each(|r| self.chatgpt_end(r, "not_possible"));
+            let off = gone.iter().map(|p| p.ask).collect();
             rt.later.retain(|l| on(l.run.flow));
             off
         };
@@ -937,7 +990,8 @@ impl Controller {
         let Some(account) = signed_in(&s).map(str::to_string) else { return };
         let now = now_s();
         let friends = || s.launcher.friends.iter().filter(|f| automations::is_user_id(&f.id) && !orbiters_core::service_accounts::is_service(&f.id));
-        let with = flow.start.who().map(|who| match who {
+        let named = Who::Anyone;
+        let with = flow.start.who().or(flow.start.of_someone().then_some(&named)).map(|who| match who {
             Who::People { people } if !people.is_empty() => people[0].clone(),
             Who::Favourites => friends().find(|f| !f.favourite_groups.is_empty()).or_else(|| friends().next()).map(|f| Person::new(&f.id, &f.name)).unwrap_or_default(),
             _ => friends().next().map(|f| Person::new(&f.id, &f.name)).unwrap_or_default(),
@@ -951,6 +1005,7 @@ impl Controller {
             flows::Start::World => Cause::World,
             flows::Start::MyStatus { to } => Cause::Status { status: to.or(s.launcher.me.as_ref().map(|me| me.status)).unwrap_or(Dot::Active) },
             flows::Start::Press => Cause::Press,
+            flows::Start::Asked { .. } => Cause::Asked { request: String::new(), until: now, status: Some(Dot::Active) },
             flows::Start::Parameter { name, is } => {
                 let to = match is { flows::Goes::Off => 0, flows::Goes::Equal { to } => *to, flows::Goes::Above { than } | flows::Goes::Below { than } => *than, _ => flows::ONE };
                 Cause::Parameter { name: name.clone(), to }
@@ -1068,6 +1123,22 @@ pub fn asks(people: &[Person]) -> String {
     tr!("Invite {names} here?", names = flows::all_of(some))
 }
 
+/// What is asked before `steps` are done with `people`, and the word that says yes.
+pub fn question(steps: &[&Step], people: &[Person]) -> (String, &'static str) {
+    // Whom an invite goes to is said first: a small card has room for that whatever follows.
+    let (invites, others): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(|s| matches!(s, Step::Invite));
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    for step in invites.into_iter().chain(others) {
+        out.push(match step {
+            Step::Update { commission, .. } => (tr!("Post the update on {commission}?", commission = commission.name), tr_ctx("flow", "Post")),
+            _ => (asks(people), tr_ctx("flow", "Invite")),
+        });
+    }
+    out.dedup();
+    let yes = match out.as_slice() { [one] => one.1, _ => tr_ctx("flow", "Yes") };
+    (out.into_iter().map(|q| q.0).collect::<Vec<_>>().join(" "), yes)
+}
+
 /// A flow's name, or its sentence.
 pub fn title(flow: &Flow) -> String {
     if flow.name.trim().is_empty() { flows::plain(&flow.sentence()) } else { flow.name.trim().to_string() }
@@ -1083,13 +1154,13 @@ pub fn went_says(went: &Went) -> String {
         Went::Failed { text, .. } => tr!("Stopped halfway: {why}", why = text),
         Went::Missed { due } => tr!("Skipped {time}: this computer was asleep or its clock was changed", time = crate::words::local_time_unix((*due).max(0) as u64)),
         Went::Refused => tr("You said no").into(),
-        Went::Unanswered => tr("You did not answer in 2 minutes").into(),
+        Went::Unanswered => tr("You did not answer in time").into(),
     }
 }
 
 #[cfg(test)]
 #[path = "flows_tests.rs"]
-mod tests;
+pub(in crate::controller) mod tests;
 #[cfg(test)]
 #[path = "flows_moves_tests.rs"]
 mod moves_tests;

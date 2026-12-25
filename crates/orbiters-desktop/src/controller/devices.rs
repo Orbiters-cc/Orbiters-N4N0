@@ -755,6 +755,7 @@ impl Actor {
             }
             self.direct = crate::device_link::AccountLink::start(&self.engine, wake, share.handlers());
             if let Some(direct) = &self.direct {
+                self.engine.on_roster(direct.narrower());
                 share.attach(direct.background(), direct.watch(), direct.relays_off());
                 self.share = Some(share.clone());
                 let mut rt = self.ctl.devices.locked();
@@ -1532,7 +1533,7 @@ impl Actor {
                 }
                 rt.told.push(key);
             }
-            let shown = crate::system_notice::here() && crate::system_notice::show(&title, &text).map_err(|e| orbiters_core::log_warn!("devices: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+            let shown = crate::system_notice::told("devices", &title, &text);
             if !shown || kind == NoticeKind::Warning {
                 self.ctl.notify(kind, text);
             }

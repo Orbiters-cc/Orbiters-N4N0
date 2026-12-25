@@ -78,6 +78,28 @@ fn write(d: &mut Dev, srv: &MemServer, source: &str, n: u64, now: u64) {
     d.e.flush(&mut c, now).unwrap();
 }
 
+/// Who hears the roster hears a removal the moment it is verified: before it is saved, and so before the next request.
+#[test]
+fn a_removal_is_told_before_it_is_saved_and_before_anything_else_is_asked() {
+    let srv = MemServer::default();
+    let now = 1_000_000;
+    let mut a = first(&srv, now);
+    let (mut b, mut c) = (Dev::new(), Dev::new());
+    pair(&srv, &mut a, &mut b, now, false);
+    pair(&srv, &mut a, &mut c, now, false);
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let t = told.clone();
+    a.e.on_roster(move |r| t.lock().unwrap().push(r.clone()));
+    c.sync(&srv, now);
+    c.e.remove(&mut c.conn(&srv), &b.e.id(), now).unwrap();
+    // The disk refuses: the read stops at its first save.
+    a.e.set_journal(|_| Err(orbiters_sync::server::Fail::Stopped));
+    let mut conn = a.conn(&srv);
+    assert!(a.e.sync(&mut conn, now).is_err());
+    let told = told.lock().unwrap();
+    assert_eq!(*told, vec![[a.e.id(), c.e.id()].into_iter().collect()]);
+}
+
 #[test]
 fn an_offline_survivor_catches_up_through_adds_and_removes() {
     let srv = MemServer::default();

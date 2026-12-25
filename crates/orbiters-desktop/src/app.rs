@@ -2174,6 +2174,21 @@ impl eframe::App for App {
         orbiters_core::start_trace::stage("frame");
         crate::start_shots::follow(ui.ctx());
         self.draw_with_snap(ui, &snap);
+        let took = start.elapsed();
+        if took >= std::time::Duration::from_secs(2) {
+            // Before a slow start's own line, so that its report says which page it was (59067).
+            let page = match self.page {
+                Page::Home => "Home", // i18n: not shown (the log)
+                Page::Social => "Social", // i18n: not shown (the log)
+                Page::Sessions => "Photos & captures", // i18n: not shown (the log)
+                Page::History => "History", // i18n: not shown (the log)
+                Page::Projects => "Projects", // i18n: not shown (the log)
+                Page::Events => "Events", // i18n: not shown (the log)
+                Page::Automation => "Automation", // i18n: not shown (the log)
+                Page::Settings => "Settings", // i18n: not shown (the log)
+            };
+            orbiters_core::log_info!("the page {page} took {ms} ms to draw", page = orbiters_core::app_log::Word(page), ms = took.as_millis() as u64); // i18n: not shown (the log)
+        }
         orbiters_core::start_trace::stage("drawn");
         orbiters_ui::autoscroll::paint(ui.ctx());
         let now = std::time::Instant::now();

@@ -138,6 +138,10 @@ struct Shared {
     stop: AtomicBool,
     #[cfg(test)]
     waiting_for_game: AtomicBool,
+    /// What happens between a download's end and its publication (a removal, an account switch): this device's own, never
+    /// another test's.
+    #[cfg(test)]
+    before_place: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     cancels: Mutex<HashSet<Id>>,
     /// The incomplete blob can be a file inside the capture, not its tile id.
     partials: Mutex<HashMap<Id, Id>>,
@@ -155,8 +159,8 @@ struct Shared {
     tiles_key: [u8; 32],
     current: Current,
     free: Free,
-    /// Whether a device is a member now: the link's roster, which the actor changes before anything else when it learns a
-    /// removal (B07).
+    /// Whether a device is a member now: the link's roster, which loses a removed device the moment the actor's engine learns
+    /// the removal, before its next request (`AccountLink::narrower`, B07).
     member: Member,
     /// Bytes reserved by the transfers under way, all of them in one ledger (B05).
     reserved: Mutex<u64>,
@@ -293,6 +297,8 @@ impl Pictures {
             stop: AtomicBool::new(false),
             #[cfg(test)]
             waiting_for_game: AtomicBool::new(false),
+            #[cfg(test)]
+            before_place: Mutex::default(),
             cancels: Mutex::default(),
             partials: Mutex::default(),
             view: Mutex::new(PicturesView {
@@ -444,6 +450,16 @@ impl Pictures {
     #[cfg(test)]
     pub(crate) fn transferring(&self, id: &Id) -> bool {
         self.shared.in_flight.locked().contains_key(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transferring_to_keep(&self, id: &Id) -> bool {
+        self.shared.in_flight.locked().get(id).is_some_and(|i| i.keeps())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn before_place(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.shared.before_place.locked() = Some(Arc::new(hook));
     }
 
     #[cfg(test)]
@@ -1227,10 +1243,6 @@ pub(crate) fn valid_capture(dir: &Path) -> bool {
     all(m::KEYFRAMES_DIR, man.stats.keyframes, orbiters_core::bundle::keyframe_file) && all(m::DEPTH_DIR, man.stats.depth_frames, orbiters_core::bundle::depth_file)
 }
 
-/// Tests: what happens between a download's end and its publication (a removal, an account switch).
-#[cfg(test)]
-pub(crate) static BEFORE_PLACE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
-
 /// One picture or capture brought here for what its record asks (Open, Keep, keep everything: read at placement, so a Keep
 /// arriving meanwhile keeps), then placed: opened pictures in the app's cache, kept ones (and every capture) in From my
 /// devices, each complete and checked before ONE publication under a new name, at which moment the account must still be
@@ -1356,7 +1368,7 @@ fn fetch_inner(s: &Arc<Shared>, id: Id) -> Result<(), ClientError> {
         }
     };
     #[cfg(test)]
-    if let Some(hook) = BEFORE_PLACE.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    if let Some(hook) = s.before_place.locked().clone() {
         hook();
     }
     // The commit's fence, asked right before the one publication: still this account, not stopped, and every device the

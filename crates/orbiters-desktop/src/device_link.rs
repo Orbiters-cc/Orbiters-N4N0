@@ -18,7 +18,7 @@ use orbiters_sync::engine::Engine;
 use orbiters_sync::server::Fail;
 use orbiters_sync::DeviceId;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -374,11 +374,22 @@ impl AccountLink {
         }
     }
 
-    /// Tests: takes a device out of the link's roster at once (as the actor does when it learns a removal).
-    #[cfg(test)]
-    pub(crate) fn unroster_for_tests(&self) -> impl Fn(&DeviceId) + Send + 'static {
-        let roster = self.roster.clone();
-        move |d: &DeviceId| roster.ids.write_locked().retain(|x| x.as_bytes() != d.as_bytes())
+    /// Takes out of the link's roster, at once, every device no longer in the verified one (`Engine::on_roster`): its connections
+    /// close and nothing that came from it is published any more, while the actor's turn still has requests to make. It never
+    /// adds one: that is [`Self::turn`]'s.
+    pub fn narrower(&self) -> impl Fn(&BTreeSet<DeviceId>) + Send + 'static {
+        let (roster, running) = (self.roster.clone(), self.background());
+        move |now| {
+            let narrowed = {
+                let mut ids = roster.ids.write_locked();
+                let before = ids.len();
+                ids.retain(|d| now.iter().any(|n| n.as_bytes() == d.as_bytes()));
+                ids.len() != before
+            };
+            if let Some(running) = running.upgrade().filter(|_| narrowed) {
+                running.peers_changed();
+            }
+        }
     }
 
     #[cfg(test)]

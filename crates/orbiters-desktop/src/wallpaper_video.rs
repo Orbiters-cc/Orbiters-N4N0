@@ -246,6 +246,7 @@ fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken
         }
         if player.is_none() {
             let Ok(opened) = VideoPlayer::open(path.clone(), false, None, Arc::new(|| {})) else { return };
+            crate::cleared_memory::after_a_new_device();
             opened.set_loop(true);
             opened.set_muted(true);
             let from = f64::from_bits(shared.at.load(Ordering::Relaxed));

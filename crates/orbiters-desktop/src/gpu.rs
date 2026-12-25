@@ -490,6 +490,7 @@ pub fn integrated_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
     let desc = wgpu::DeviceDescriptor { label: Some("orbiters 3D view"), required_limits: within(limits(base), &gpu), memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() }; // i18n: not shown
     let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|e| anyhow::anyhow!("{}: {e}", adapter.get_info().name))?;
     report_errors(&device);
+    crate::cleared_memory::after_a_new_device();
     Ok((device, queue))
 }
 

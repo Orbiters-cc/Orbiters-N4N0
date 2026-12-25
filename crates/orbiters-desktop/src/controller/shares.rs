@@ -677,6 +677,8 @@ fn local_entries_of(root: &Path, server: Server, folders: &[PathBuf], videos_dir
         entries.extend(video_entries(videos_dir, &history));
     }
     entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
+    // Kept for as long as the window lives: without the room left over from its growing (3 MB for 5,000 pictures).
+    entries.shrink_to_fit();
     entries
 }
 

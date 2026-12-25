@@ -114,6 +114,7 @@ mod vr_tool_uninstall;
 mod state;
 mod streams;
 mod threads;
+mod cleared_memory;
 mod tracking;
 mod system_notice;
 mod tray;

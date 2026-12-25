@@ -5,6 +5,9 @@
 //!
 //! Release builds alone take the flags (`dist`): they are part of what cargo names a compiled dependency by, and every other build
 //! would compile all of its dependencies once more for them.
+//!
+//! Windows' releases are built this way since 0.3.18. A Mac's are too, UNTRIED: written on Windows, where the flags' text, the refusal
+//! and the type-check are all that could be tried (`cargo xtask dist` on a Mac says the rest).
 
 use anyhow::Context as _;
 use std::ffi::OsString;
@@ -53,6 +56,19 @@ fn rust(places: &Places) -> Vec<String> {
     places.named().iter().map(|(folder, name)| format!("--remap-path-prefix={}={name}", folder.display())).collect()
 }
 
+/// What clang takes, for a dependency's C, C++ and Objective-C: `__FILE__` and every other path it writes. (UNTRIED on a Mac. The clang of
+/// Xcode takes the last that fits, and older ones the longest: the order of [`Places::named`] is right for both.)
+fn clang(places: &Places) -> String {
+    let flags = places.named().map(|(folder, name)| (folder.to_string_lossy().into_owned(), name));
+    // Split at spaces, as Visual C++'s below.
+    flags
+        .into_iter()
+        .filter(|(folder, _)| !folder.contains(char::is_whitespace))
+        .map(|(folder, name)| format!("-ffile-prefix-map={folder}={name}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// What Visual C++ takes, for a dependency's C and C++: `__FILE__` loses the folder. It compares letter by letter, so each is given
 /// with both slashes; the longest that fits is taken. Without a last slash: a backslash at the end would take CMake's quote with it.
 fn c(places: &Places) -> String {
@@ -72,10 +88,11 @@ fn c(places: &Places) -> String {
 pub fn flags(places: &Places, more: &[String]) -> Vec<(&'static str, OsString)> {
     let rust: Vec<String> = more.iter().cloned().chain(rust(places)).collect();
     let mut all = vec![("CARGO_ENCODED_RUSTFLAGS", OsString::from(rust.join("\u{1f}")))];
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
+        let c = if cfg!(windows) { c(places) } else { clang(places) };
         for name in ["CFLAGS", "CXXFLAGS"] {
             let own = std::env::var(name).unwrap_or_default();
-            all.push((name, format!("{own} {}", c(places)).trim().into()));
+            all.push((name, format!("{own} {c}").trim().into()));
         }
     }
     all
@@ -106,6 +123,21 @@ pub fn refuse(file: &Path, places: &Places) -> anyhow::Result<()> {
     )
 }
 
+/// What [`refuse`] says of every file in `folder` and the folders in it.
+pub fn refused_in(folder: &Path, places: &Places) -> anyhow::Result<Vec<String>> {
+    let mut said = Vec::new();
+    for entry in std::fs::read_dir(folder).with_context(|| format!("{} cannot be read", folder.display()))? {
+        let entry = entry?;
+        // (A link is what it leads to, which is read where it is.)
+        match entry.file_type()? {
+            kind if kind.is_dir() => said.extend(refused_in(&entry.path(), places)?),
+            kind if kind.is_file() => said.extend(refuse(&entry.path(), places).err().map(|e| format!("{e:#}"))),
+            _ => {}
+        }
+    }
+    Ok(said)
+}
+
 /// The paths of this computer in `bytes`, as text of one byte a letter or of two (Windows' own), with either slash and in any case.
 fn paths_in(bytes: &[u8], places: &Places) -> Vec<Found> {
     let looked: Vec<(Vec<u8>, &'static str)> = [(&places.target, "target"), (&places.cargo, "cargo"), (&places.checkout, "checkout"), (&places.home, "home")]
@@ -117,7 +149,9 @@ fn paths_in(bytes: &[u8], places: &Places) -> Vec<Found> {
     // Every one of them starts with a slash: the rest is compared only there (a release build reads some 300 MB this way).
     while let Some(next) = bytes[at..].iter().position(|b| *b == b'\\' || *b == b'/') {
         at += next;
-        let hit = looked.iter().find_map(|(wanted, folder)| [1, 2].into_iter().find(|wide| holds(bytes, at, wanted, *wide)).map(|wide| (wanted.len(), *folder, wide)));
+        let hit = looked
+            .iter()
+            .find_map(|(wanted, folder)| [1, 2].into_iter().find(|wide| holds(bytes, at, wanted, *wide)).map(|wide| (wanted.len(), *folder, wide)));
         match hit {
             Some((length, folder, wide)) => {
                 let end = at + length * wide;
@@ -218,6 +252,45 @@ mod tests {
         assert!(!super::c(&spaced).contains("Doe"), "a flag cut at its space would be a file to compile");
     }
 
+    /// A Mac's folders: what clang is told of each, and an application (`Contents/MacOS` and the rest) refused for one file of it.
+    #[test]
+    fn a_mac_application_is_refused_for_any_file_of_it() {
+        let mac = Places {
+            home: "/Users/jane".into(),
+            cargo: "/Users/jane/.cargo".into(),
+            target: "/Volumes/builds/target".into(),
+            checkout: "/Users/jane/src/Orbiters-N4N0".into(),
+        };
+        assert_eq!(
+            clang(&mac),
+            "-ffile-prefix-map=/Users/jane=/build -ffile-prefix-map=/Users/jane/.cargo=/cargo -ffile-prefix-map=/Volumes/builds/target=/target"
+        );
+        let spaced = Places { target: "/Volumes/My builds/target".into(), ..mac.clone() };
+        assert!(!clang(&spaced).contains("builds"), "a flag cut at its space would be a file to compile");
+
+        let app = std::env::temp_dir().join(format!("orbiters-private-app-{}", std::process::id()));
+        let (macos, resources) = (app.join("Contents").join("MacOS"), app.join("Contents").join("Resources"));
+        std::fs::create_dir_all(&macos).unwrap();
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(
+            macos.join("orbiters-desktop"),
+            program(&[b"/cargo/registry/src/index/ring-0.17.14/src/rsa.rs".to_vec(), b"/Applications/VRChat.app".to_vec()]),
+        )
+        .unwrap();
+        std::fs::write(resources.join("LICENSE.md"), "Free to use").unwrap();
+        assert_eq!(refused_in(&app, &mac).unwrap(), [""; 0]);
+        std::fs::write(macos.join("orbiters-voice"), program(&[b"/Users/jane/.cargo/registry/src/index/x/lib.c".to_vec()])).unwrap();
+        std::fs::write(macos.join("libonnxruntime.dylib"), program(&[b"@rpath/x\0/Volumes/builds/target/release".to_vec()])).unwrap();
+        std::fs::write(resources.join("notes.md"), "from /Users/jane/src/Orbiters-N4N0/docs").unwrap();
+        let mut said = refused_in(&app, &mac).unwrap();
+        said.sort();
+        assert_eq!(said.len(), 3, "{said:?}");
+        for (line, (file, folder)) in said.iter().zip([("libonnxruntime.dylib", "<target>"), ("notes.md", "<checkout>"), ("orbiters-voice", "<cargo>")]) {
+            assert!(line.starts_with(file) && line.contains(folder) && !line.to_lowercase().contains("jane"), "{line}");
+        }
+        std::fs::remove_dir_all(&app).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_folder_is_spelt_one_way() {
@@ -231,7 +304,11 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("orbiters-private-rustc-{}", std::process::id()));
         let source = folder.join("cargo").join("registry").join("src").join("index").join("dep-1.0.0");
         std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(source.join("lib.rs"), "#[inline(never)] pub fn at(n: &[u8]) -> u8 { n[3] }\npub const HERE: &str = file!();\n#[no_mangle] pub static KEPT: &&str = &HERE;").unwrap();
+        std::fs::write(
+            source.join("lib.rs"),
+            "#[inline(never)] pub fn at(n: &[u8]) -> u8 { n[3] }\npub const HERE: &str = file!();\n#[no_mangle] pub static KEPT: &&str = &HERE;",
+        )
+        .unwrap();
         let places = Places { home: folder.clone(), cargo: folder.join("cargo"), target: folder.join("target"), checkout: folder.join("checkout") };
         let build = |flags: &[String], out: &str| {
             let out = folder.join(out);
@@ -243,7 +320,10 @@ mod tests {
         assert!(!paths_in(&build(&[], "as-is.o"), &places).is_empty(), "without the flags it is there");
         let named = build(&rust(&places), "named.o");
         assert_eq!(paths_in(&named, &places), []);
-        assert!(String::from_utf8_lossy(&named).replace('\\', "/").contains("/cargo/registry/src/index/dep-1.0.0/lib.rs"), "the path a report is read by stays");
+        assert!(
+            String::from_utf8_lossy(&named).replace('\\', "/").contains("/cargo/registry/src/index/dep-1.0.0/lib.rs"),
+            "the path a report is read by stays"
+        );
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -93,6 +93,37 @@ pub fn guard(request: ureq::http::Request<ureq::SendBody>, next: ureq::middlewar
     next.handle(request)
 }
 
+/// A sandboxed run's stand-in for VRChat (`ORBITERS_SANDBOX_VRCHAT=http://127.0.0.1:<port>/`): read, as
+/// `ORBITERS_SANDBOX_API` is, only where the app's folders were given (a harness, a sandboxed service), and only an address
+/// of this machine's loopback, so that the person's app never follows it. What the memory bench signs in to
+/// (`scripts/signed-in-stand-in.py`).
+fn stand_in() -> Option<&'static str> {
+    crate::paths::roots()?;
+    static AT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    AT.get_or_init(|| std::env::var("ORBITERS_SANDBOX_VRCHAT").ok().filter(|v| crate::account::on_the_loopback(v))).as_deref()
+}
+
+/// `ws://127.0.0.1:<port>/`: the stand-in's own live feed, when there is one.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn stand_in_feed() -> Option<String> {
+    stand_in().map(|at| at.replacen("http://", "ws://", 1))
+}
+
+/// Where `url` goes at the stand-in `at`: VRChat's hosts' addresses only, their host as the path's first part.
+fn moved(url: &str, at: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, path) = rest.split_once('/')?;
+    matches!(host, "api.vrchat.cloud" | "files.vrchat.cloud" | "assets.vrchat.com").then(|| format!("{at}{host}/{path}"))
+}
+
+/// The middleware of the clients that ask VRChat: a request to it goes to the sandbox's stand-in where there is one.
+pub fn to_the_stand_in(mut request: ureq::http::Request<ureq::SendBody>, next: ureq::middleware::MiddlewareNext) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    if let Some(uri) = stand_in().and_then(|at| moved(&request.uri().to_string(), at)).and_then(|u| u.parse().ok()) {
+        *request.uri_mut() = uri;
+    }
+    next.handle(request)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +189,16 @@ mod tests {
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();
             }
+        }
+    }
+
+    #[test]
+    fn only_vrchat_s_own_addresses_go_to_a_sandbox_s_stand_in() {
+        let at = "http://127.0.0.1:4555/";
+        assert_eq!(moved("https://api.vrchat.cloud/api/1/auth/user?n=1", at).as_deref(), Some("http://127.0.0.1:4555/api.vrchat.cloud/api/1/auth/user?n=1"));
+        assert_eq!(moved("https://files.vrchat.cloud/a.png", at).as_deref(), Some("http://127.0.0.1:4555/files.vrchat.cloud/a.png"));
+        for other in ["https://api.orbiters.cc/a", "https://api.vrchat.cloud.evil/a", "http://api.vrchat.cloud/a", "https://api.vrchat.cloud", "https://x@api.vrchat.cloud/a"] {
+            assert_eq!(moved(other, at), None, "{other}");
         }
     }
 

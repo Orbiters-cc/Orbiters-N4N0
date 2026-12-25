@@ -467,7 +467,7 @@ impl State {
 
     /// Whether History (worlds or videos) holds decoded GPU textures safe to release while unseen.
     pub fn has_unseen_cache(&self) -> bool {
-        self.worlds.has_unseen_cache() || self.videos.has_unseen_cache()
+        self.worlds.has_unseen_cache() || self.videos.has_unseen_cache() || self.timeline.is_some()
     }
 
     /// Releases decoded world covers, picture loaders, and YouTube thumbnails while History is unseen or backgrounded.
@@ -475,6 +475,8 @@ impl State {
         let mut shed = false;
         shed |= self.worlds.release_pictures();
         shed |= self.videos.release_pictures();
+        // Laid out again in the page's first frame back, from what was read.
+        shed |= self.timeline.take().is_some();
         shed
     }
 
@@ -1601,6 +1603,26 @@ mod tests {
         assert_eq!(h.state.offset, 0.0);
         let said = h.frame_lower().1;
         assert!(said.contains("newer"), "{said}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Left for another page, the timeline is given back; the first frame back shows the same item at the same height.
+    #[test]
+    fn the_timeline_given_back_while_away_is_there_in_the_first_frame_back() {
+        let dir = std::env::temp_dir().join(format!("orbiters-history-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = now_secs();
+        let joins: Vec<(String, u64)> = (1..40u64).map(|k| (format!("wrld_w{k}"), now - k * 5 * H)).collect();
+        let joins: Vec<(&str, u64)> = joins.iter().map(|(w, at)| (w.as_str(), *at)).collect();
+        let mut h = Harness::new(visits_of(&joins, &[now - 300 * H]), History::default(), dir.join("video-bookmarks.json"));
+        h.settle();
+        h.wheel(egui::pos2(500.0, 500.0), -900.0);
+        let (was, said) = (h.top_item(), h.frame_lower().1);
+        assert!(h.state.has_unseen_cache() && h.state.let_go_of_unseen_cache());
+        assert!(h.state.timeline.is_none() && !h.state.has_unseen_cache(), "nothing left to give back");
+        assert_eq!(h.frame_lower().1, said, "the first frame back is the page as it was");
+        assert_eq!(h.top_item().0, was.0);
+        assert!((h.top_item().1 - was.1).abs() < 1.0, "{} then {}", was.1, h.top_item().1);
         std::fs::remove_dir_all(dir).ok();
     }
 

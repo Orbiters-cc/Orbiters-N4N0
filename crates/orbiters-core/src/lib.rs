@@ -220,9 +220,15 @@ pub fn http_tls() -> ureq::tls::TlsConfig {
     tls_config(TLS_STACK)
 }
 
+/// What an HTTP connection reads into and writes from, in bytes: kept as long as the connection, idle ones too. ureq's own are 128 KB each,
+/// 256 KB for every connection waiting for its next call (3 MB of the service signed in, batch 1237). An answer's headers must fit the
+/// first whole; bodies of any size go through in pieces.
+pub const HTTP_READS: usize = 32 << 10;
+pub const HTTP_WRITES: usize = 16 << 10;
+
 /// An HTTP client that can reach `https` addresses ([`http_tls`]), with these timeouts.
 pub fn http_agent(connect: Option<std::time::Duration>, whole: Option<std::time::Duration>) -> ureq::Agent {
-    ureq::Agent::config_builder().middleware(origin::guard).tls_config(http_tls()).timeout_connect(connect).timeout_global(whole).build().new_agent()
+    ureq::Agent::config_builder().middleware(origin::guard).middleware(origin::to_the_stand_in).tls_config(http_tls()).input_buffer_size(HTTP_READS).output_buffer_size(HTTP_WRITES).timeout_connect(connect).timeout_global(whole).build().new_agent()
 }
 
 /// Current time as ISO 8601 UTC with second precision, e.g. `2026-10-20T01:23:45Z`.

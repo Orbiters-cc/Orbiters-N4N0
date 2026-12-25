@@ -659,14 +659,61 @@ fn read_again_in(e: &ClientError, failed: u32) -> u64 {
     }
 }
 
+/// Where the menus do not run (Linux), nobody else follows the folders of pictures and videos: without this one just saved was known to the other
+/// devices ten minutes later ([`SCAN_EVERY`]), or twenty (the first look only starts the walk that finds it).
+#[derive(Default)]
+struct Followed {
+    folders: Vec<PathBuf>,
+    pictures: Vec<PathBuf>,
+    read: Option<Instant>,
+    /// What was told so far: the folders' notices, and what the walks found.
+    seen: (Option<u64>, u64),
+    walk: bool,
+    moved: Option<Instant>,
+}
+
+impl Followed {
+    const EVERY: Duration = Duration::from_secs(5);
+    /// Whether it is needed in this build (a test gives its own scan).
+    const HERE: bool = !cfg!(test) && !orbiters_core::here::HERE.around();
+
+    /// Whether the scan is to run again: something changed, and nothing more for a moment (a video still being written is not hashed).
+    fn changed(&mut self) -> bool {
+        if self.read.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            let settings = orbiters_core::settings::Settings::load();
+            self.folders = orbiters_core::visited::screenshot_dirs_with(&settings.picture_folders);
+            self.folders.push(settings.video.dir);
+            self.pictures = settings.picture_folders;
+            self.read = Some(Instant::now());
+            crate::worlds::watch_media(self.folders.clone());
+        }
+        let now = (crate::worlds::media_notices(&self.folders), crate::worlds::picture_revision());
+        if now != self.seen {
+            self.walk |= now.0 != self.seen.0;
+            self.moved = Some(Instant::now());
+            self.seen = now;
+        }
+        if self.moved.is_none_or(|t| t.elapsed() < Self::EVERY - Duration::from_secs(1)) {
+            return false;
+        }
+        self.moved = None;
+        if std::mem::take(&mut self.walk) {
+            // What it finds is a change of its own, a turn or two from now.
+            crate::worlds::rescan_pictures(&self.pictures);
+        }
+        true
+    }
+}
+
 fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, pointer: Arc<dyn Fn(Pointer) + Send + Sync>, retry: mpsc::Sender<Cmd>) {
     let mut w = Worker { s, people: HashMap::new(), people_asked: 0, pointer, sent: None, pending: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), retry, deferred: HashMap::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
     let mut next_scan = Instant::now();
+    let mut followed = Followed::default();
     loop {
         if w.s.stopped() {
             break;
         }
-        let wait = w.rest(next_scan);
+        let wait = if Followed::HERE { w.rest(next_scan).min(Followed::EVERY) } else { w.rest(next_scan) };
         w.s.turns.fetch_add(1, Ordering::Relaxed);
         match rx.recv_timeout(wait) {
             Ok(cmd) => w.command(cmd),
@@ -679,6 +726,7 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, 
         if w.s.stopped() {
             break;
         }
+        w.rescan |= Followed::HERE && followed.changed();
         if Instant::now() >= next_scan || std::mem::take(&mut w.rescan) {
             let _ = request.try_send(());
             next_scan = Instant::now() + SCAN_EVERY;

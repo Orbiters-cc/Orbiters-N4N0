@@ -175,9 +175,12 @@ impl Improved {
     }
 }
 
-/// More training needs this many held-out keyframes (about eight times as many in all). Of few views it learns those by heart: with one held
-/// out, twice the steps ended 1.8 to 3.9 dB below the result there was (a Mac, six runs), and one picture is little to judge by; with seven
-/// to nineteen they ended level with it to 3.3 dB above (four captures). In between nothing is measured yet.
+/// More training needs this many held-out keyframes (29 keyframes in all, one in eight being held out). Of few views it learns those by
+/// heart: with one held out, twice the steps ended 1.8 to 3.9 dB below the result there was (a Mac, six runs), and one picture is little to
+/// judge by; with seven to nineteen they ended level with it to 3.3 dB above (four captures). In between (an RTX 4080, 2026-12-25: 48 captures
+/// of 12 to 40 keyframes cut from eight recordings, scored on as many keyframes between them that neither run saw): with four or five held
+/// out it was better every time (16 of 16, +0.6 dB in the mean) and none of the 13 that [`Improved::better`] kept was worse; with three, one of
+/// the 9 kept was (0.15 dB), with one, one of 7 (0.6 dB).
 pub const LEAST_TO_IMPROVE: usize = 4;
 
 /// Whether more training can still be tried for a session's result: finished, whole, of enough views, not the product of it already, not

@@ -24,6 +24,8 @@ const DELAY_LOADED: &[&str] = &[
 /// Windows' newer heap (Windows 10 2004 and later; an earlier one ignores this and keeps the older). Every process of the app, the graphics
 /// driver in it included, allocates from the process heap: the older one kept what a start, a video or a page had used once and let go. Signed
 /// in and left alone, window and service together: 88 to 83 MB, and 96 to 85 after a video background had played (batch 1237).
+/// With the batch's other savings in, it still is 63 instead of 69 to 75 MB. What it costs: a page being scrolled takes 0.58 instead of 0.51 ms a
+/// frame (the shapes of each frame are new memory), the start nothing (269 and 270 ms to the first picture).
 const SEGMENT_HEAP: &str = r#"  <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>

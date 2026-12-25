@@ -259,7 +259,7 @@ fn a_band_is_the_same_dispatched_or_drawn() {
     for adapter in Offscreen::every_window_gpu() {
         let name = adapter.get_info().name;
         for ppp in [1.0, 1.5, 2.0] {
-            let mut one = |dispatched: bool| {
+            let one = |dispatched: bool| {
                 let mut off = Offscreen::on(adapter.clone()).expect("a device");
                 assert!(dispatches(&off.device().limits()), "{name}");
                 off.blur_as(dispatched);

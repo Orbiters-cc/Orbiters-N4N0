@@ -22,6 +22,8 @@ struct Trace {
     born: SystemTime,
     /// Each stage and its time from `born`.
     stages: Vec<(&'static str, Duration)>,
+    /// What the process had worked by the last stage, on all its threads.
+    worked: Option<Duration>,
     over: bool,
 }
 
@@ -64,16 +66,24 @@ pub fn stage(stage: &'static str) {
     let now = SystemTime::now();
     let slow = {
         let mut trace = TRACE.locked();
-        let trace = trace.get_or_insert_with(|| Trace { born: process_born().unwrap_or(now), stages: Vec::with_capacity(24), over: false });
+        let trace = trace.get_or_insert_with(|| Trace { born: process_born().unwrap_or(now), stages: Vec::with_capacity(24), worked: None, over: false });
         if trace.over {
             return;
         }
         let at = now.duration_since(trace.born).unwrap_or_default();
         let before = trace.stages.last().copied();
         trace.stages.push((stage, at));
-        slow_step(before, at)
+        let now = worked();
+        let of_it = now.zip(trace.worked).map(|(now, before)| now.saturating_sub(before));
+        trace.worked = now;
+        slow_step(before, at).map(|(after, seconds)| (after, seconds, of_it))
     };
-    if let Some((after, seconds)) = slow {
+    if let Some((after, seconds, of_it)) = slow {
+        // What it was doing meanwhile: waiting (a disk, a driver, SteamVR) or working, and whether the computer has only just
+        // started. A slow step's report said its name alone (production 12-24..12-25: three reports, no cause to be found).
+        let ms = of_it.map(|d| d.as_millis() as u64);
+        let up = crate::diagnostics::uptime().map(|d| d.as_secs() / 60);
+        log_info!("start: the process worked {ms:?} ms of those {seconds} s; the computer is on for {up:?} min", ms = ms, seconds = seconds, up = up); // i18n: not shown (the log)
         if ours(stage, seconds) {
             log_warn!("start: {stage} came {seconds} s after {after}", stage = Word(stage), seconds = seconds, after = Word(after)); // i18n: not shown (the log)
         } else {
@@ -88,12 +98,46 @@ const SLOW: Duration = Duration::from_secs(2);
 
 /// The stages reached when SteamVR answers. It is often still starting itself, seconds on many computers (production
 /// 12-24..12-25: seven reports from as many starts, 2 to 6 s), so such a wait is a line of the log until it is long.
-const STEAMVR_ANSWERS: [&str; 2] = ["steamvr", "dashboard"];
+const STEAMVR_ANSWERS: [&str; 3] = ["steamvr", "restored", "dashboard"];
 const STEAMVR_SLOW_S: u64 = 30;
+/// The stages reached when Windows has loaded the graphics driver, with the window already there on its ground: 5 s on an older
+/// computer (59138), 3 s on another (59177).
+const DRIVER_LOADED: [&str; 2] = ["instance", "adapters"];
+const DRIVER_SLOW_S: u64 = 15;
 
-/// Whether a slow step is worth a report: any step of the app's own, and SteamVR's from [`STEAMVR_SLOW_S`] on.
+/// Whether a slow step is worth a report: any step of the app's own, SteamVR's from [`STEAMVR_SLOW_S`] on and the graphics
+/// driver's from [`DRIVER_SLOW_S`] on.
 fn ours(stage: &str, seconds: u64) -> bool {
-    !STEAMVR_ANSWERS.contains(&stage) || seconds >= STEAMVR_SLOW_S
+    match stage {
+        s if STEAMVR_ANSWERS.contains(&s) => seconds >= STEAMVR_SLOW_S,
+        s if DRIVER_LOADED.contains(&s) => seconds >= DRIVER_SLOW_S,
+        _ => true,
+    }
+}
+
+/// How long this process has worked so far, on all its threads.
+#[cfg(windows)]
+fn worked() -> Option<Duration> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut made, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: the pseudo handle of this process, and four FILETIMEs of this frame.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut made, &mut exited, &mut kernel, &mut user) }.ok()?;
+    // 100 ns ticks.
+    let of = |t: FILETIME| Duration::from_nanos(((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)).saturating_mul(100));
+    Some(of(kernel) + of(user))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn worked() -> Option<Duration> {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a timespec of ours for the clock to fill.
+    (unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) } == 0).then(|| Duration::new(t.tv_sec as u64, t.tv_nsec as u32))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+fn worked() -> Option<Duration> {
+    None
 }
 
 /// The stage before and the whole seconds since it, when this one took [`SLOW`] or longer to come.
@@ -170,7 +214,21 @@ mod tests {
     #[test]
     fn steamvrs_own_start_is_not_reported() {
         assert!(!super::ours("steamvr", 6) && !super::ours("dashboard", 2));
-        assert!(super::ours("steamvr", 30) && super::ours("drawn", 2) && super::ours("menus", 2));
+        assert!(super::ours("steamvr", 30) && super::ours("drawn", 2) && super::ours("menus", 2) && super::ours("linked", 2));
+        assert!(!super::ours("adapters", 5) && !super::ours("instance", 3) && super::ours("adapters", 15), "the graphics driver's own loading");
+    }
+
+    /// Work is told from a wait: what a slow step's line says.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn what_the_process_worked_grows_with_work() {
+        let before = super::worked().unwrap();
+        let start = std::time::Instant::now();
+        let mut n = 0u64;
+        while super::worked().unwrap() < before + Duration::from_millis(50) {
+            n = std::hint::black_box(n.wrapping_mul(31).wrapping_add(1));
+            assert!(start.elapsed() < Duration::from_secs(60), "no work was counted");
+        }
     }
 
     #[test]

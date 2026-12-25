@@ -2052,7 +2052,7 @@ impl Share {
             let name = device.map(|d| self.name_of(&d)).unwrap_or_default();
             let title = fill(&tr("Let {device} ({code}) use your VRChat sign-in?"), &[("device", &name), ("code", &q.code)]);
             let text = tr("Answer in N4N0, Settings, My devices: Always, This time or No.");
-            let _ = crate::system_notice::here() && crate::system_notice::show(&title, text).map_err(|e| orbiters_core::log_warn!("VRChat: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+            crate::system_notice::told("VRChat", &title, text);
             ctl.notify(NoticeKind::Info, format!("{title} {text}"));
         }
     }
@@ -2261,7 +2261,7 @@ impl Controller {
             }
         }
         for title in fresh {
-            let _ = crate::system_notice::here() && crate::system_notice::show(&title, tr("Answer it in N4N0.")).map_err(|e| orbiters_core::log_warn!("VRChat: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+            crate::system_notice::told("VRChat", &title, tr("Answer it in N4N0."));
         }
     }
 }

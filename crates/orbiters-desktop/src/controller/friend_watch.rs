@@ -407,7 +407,7 @@ impl Controller {
     /// What fired, told where the person is: the system's notification, else the window's.
     fn friend_alert_out(&self, fired: &Fired) {
         let text = fired.says();
-        let shown = crate::system_notice::here() && crate::system_notice::show(&text, tr("A friend alert you asked N4N0 for")).map_err(|e| orbiters_core::log_warn!("friend alerts: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+        let shown = crate::system_notice::told("friend alerts", &text, tr("A friend alert you asked N4N0 for")); // i18n: not shown (the log)
         if !shown {
             self.notify(NoticeKind::Info, text);
         }

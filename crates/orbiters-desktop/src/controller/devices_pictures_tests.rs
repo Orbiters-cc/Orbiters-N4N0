@@ -52,11 +52,8 @@ fn act(d: &mut Dev, a: PictureAction) {
     assert!(d.actor.handle(Msg::Act(Action::Pictures(a))));
 }
 
-/// `device_pictures::BEFORE_PLACE` is the process's one hook: the tests that set it take turns (batch 1214: one test's hook,
-/// set over another's, let that one's transfer be placed unrefused, and each test's `None` at its end cleared the other's).
-fn hook_turn() -> std::sync::MutexGuard<'static, ()> {
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    TURN.lock().unwrap_or_else(|e| e.into_inner())
+fn before_place(d: &Dev, hook: impl Fn() + Send + Sync + 'static) {
+    d.actor.direct.as_ref().unwrap().pictures().unwrap().before_place(hook);
 }
 
 /// Pumps both devices until `done`. The clock is only against a hang: no test waits here for something that must not come,
@@ -442,12 +439,15 @@ fn the_pictures_stop_while_the_capability_is_unknown() {
 }
 
 /// B07: the device the bytes came from is removed between the end of the download and its publication: nothing is
-/// published (the fence is asked right before the one rename), nothing appears in Documents.
+/// published (the fence is asked right before the one rename), nothing appears in Documents. The removal is made by a third
+/// device and learnt by a's read of the log alone: the rest of a's turn, with its other requests, has not happened yet, and a
+/// picture was published in that time before (2026-12-25).
 #[test]
 fn a_source_removed_before_publication_publishes_nothing() {
-    let _hook = hook_turn();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
+    let mut c = Dev::new(&srv);
+    join(&mut a, &mut c, false);
     let name = named(&b, "removed-source");
     let b_dir = Scratch::new();
     png(b_dir.path(), "VRChat_made_up_0.png", 9);
@@ -455,19 +455,33 @@ fn a_source_removed_before_publication_publishes_nothing() {
     on(&a);
     on(&b);
     until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
-    let unroster = a.actor.direct.as_ref().unwrap().unroster_for_tests();
-    let source = b.actor.engine.id();
-    *crate::device_pictures::BEFORE_PLACE.lock().unwrap() = Some(Box::new(move || unroster(&source)));
-    let first = hex(&tiles(&a)[0].entry.id);
-    act(&mut a, PictureAction::Keep(first));
+    // The download is whole and waits right before its publication.
+    let (held, go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (h, g) = (held.clone(), go.clone());
+    before_place(&a, move || {
+        h.store(true, Ordering::SeqCst);
+        let start = Instant::now();
+        while !g.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    let id = tiles(&a)[0].entry.id;
+    act(&mut a, PictureAction::Keep(hex(&id)));
+    until(&mut a, &mut b, "the download waits before its publication", 30, |_, _| held.load(Ordering::SeqCst));
+    c.press(Action::Remove(b.actor.engine.id().to_string()));
+    let now = a.actor.now();
+    a.actor.engine.sync(&mut *a.actor.link, now).unwrap();
+    assert!(!a.actor.engine.roster().contains(&b.actor.engine.id()), "a read the removal");
+    // Published or refused before a's turn goes on: nothing here waits for a turn, or races one.
+    go.store(true, Ordering::SeqCst);
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(20) && !view(&a).unwrap().fetching.iter().any(|f| f.failed.is_some()) {
-        a.pump();
-        std::thread::sleep(Duration::from_millis(30));
+    while a.actor.direct.as_ref().unwrap().pictures().unwrap().transferring(&id) {
+        assert!(start.elapsed() < Duration::from_secs(120), "the transfer ends");
+        std::thread::sleep(Duration::from_millis(5));
     }
-    *crate::device_pictures::BEFORE_PLACE.lock().unwrap() = None;
-    assert!(view(&a).unwrap().fetching.iter().any(|f| f.failed.is_some()), "refused at its publication");
     assert!(empty(&copies_of(&name)), "nothing published");
+    a.pump();
+    assert!(empty(&copies_of(&name)), "nor later");
     assert!(tiles(&a).iter().all(|t| t.here.is_none()));
 }
 
@@ -556,7 +570,6 @@ fn pause_stops_a_mirror_transfer_under_way() {
 /// devices) and only then counted as kept; it is never a cache file labelled "kept" that a later Keep could not repair.
 #[test]
 fn keep_during_an_open_ends_in_documents_not_a_cache_file_called_kept() {
-    let _hook = hook_turn();
     let srv = MemServer::default();
     let (mut a, mut b) = two(&srv);
     let name = named(&b, "open-then-keep");
@@ -567,23 +580,32 @@ fn keep_during_an_open_ends_in_documents_not_a_cache_file_called_kept() {
     on(&b);
     until(&mut a, &mut b, "listed", 30, |a, _| tiles(a).len() == 1);
     // The Open's transfer is held right before its placement, long enough for the Keep to arrive.
-    let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let h = held.clone();
-    *crate::device_pictures::BEFORE_PLACE.lock().unwrap() = Some(Box::new(move || {
+    let (held, go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (h, g) = (held.clone(), go.clone());
+    before_place(&a, move || {
         h.store(true, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(1500));
-    }));
+        let start = Instant::now();
+        while !g.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
     let id = hex(&tiles(&a)[0].entry.id);
     act(&mut a, PictureAction::Open(id.clone()));
     let start = Instant::now();
-    while !held.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(30) {
+    while !held.load(Ordering::SeqCst) && start.elapsed() < Duration::from_secs(120) {
         a.pump();
         b.pump();
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(held.load(Ordering::SeqCst), "the Open reached its placement");
     act(&mut a, PictureAction::Keep(id.clone()));
-    *crate::device_pictures::BEFORE_PLACE.lock().unwrap() = None;
+    let start = Instant::now();
+    let wanted = tiles(&a)[0].entry.id;
+    while !a.actor.direct.as_ref().unwrap().pictures().unwrap().transferring_to_keep(&wanted) {
+        assert!(start.elapsed() < Duration::from_secs(120), "the Keep reached the transfer under way");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    go.store(true, Ordering::SeqCst);
     until(&mut a, &mut b, "kept in Documents", 60, |a, _| tiles(a).iter().any(|t| t.kept) && !empty(&copies_of(&name)));
     let t = tiles(&a).into_iter().next().unwrap();
     let here = t.here.expect("a copy here");

@@ -1066,7 +1066,11 @@ impl Controller {
             log_info!("avatar change through OSC: sent, match after {} ms", started.elapsed().as_millis());
         } else {
             self.avatar_gun.locked().late_change = Some((id.to_owned(), started));
-            log_warn!("avatar change through OSC: sent, echo {echo} after {} ms", started.elapsed().as_millis(), echo = echo.name());
+            // VRChat not following is told to the person where they pressed; the events count it. What tells a slow download, an
+            // avatar VRChat refuses and a VRChat whose OSC is off apart: whether its OSC ever named an avatar here (six reports
+            // from as many people, 12-17..12-24, said none of it).
+            let heard = self.osc_values.locked().latest.get(AVATAR_CHANGE).map(|(_, at)| orbiters_core::clock::now_ns().saturating_sub(*at) / 1_000_000_000);
+            log_info!("avatar change through OSC: sent, echo {echo} after {} ms (asked of VRChat's API first: {api}; VRChat's OSC last named an avatar {heard:?} s ago)", started.elapsed().as_millis(), echo = echo.name(), api = api, heard = heard);
         }
         worn
     }

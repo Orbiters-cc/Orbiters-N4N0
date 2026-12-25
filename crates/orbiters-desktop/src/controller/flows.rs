@@ -620,7 +620,7 @@ impl Controller {
         if self.notify_sound_with(cue, None, card()) && cfg!(windows) {
             return true;
         }
-        let shown = crate::system_notice::here() && crate::system_notice::show(words, tr(super::friend_watch::FROM_FLOW)).map_err(|e| log_warn!("flows: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+        let shown = crate::system_notice::told("flows", words, tr(super::friend_watch::FROM_FLOW));
         if !shown {
             self.notify(NoticeKind::Info, words.to_string());
         }

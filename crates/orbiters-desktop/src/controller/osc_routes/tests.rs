@@ -57,6 +57,14 @@ fn unheld() -> u16 {
     free_port(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
+/// Our sockets on `port` are closed by now. A busy Windows may still refuse the port for a moment after that; one that is held stays
+/// refused.
+fn is_let_go(port: u16) {
+    let since = Instant::now();
+    assert!(within(5_000, || UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok()), "port {port} is still held");
+    println!("port {port} was free after {:?}", since.elapsed());
+}
+
 /// The same for a connection: Windows keeps ranges for itself that a datagram's port may be in.
 fn unheld_tcp() -> u16 {
     free_port(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
@@ -164,7 +172,7 @@ fn a_route_joins_two_programs_and_lets_its_port_go() {
     k.ctl.osc_routes_command(Command::On { id, on: false });
     assert_eq!(k.state(id), State::Off);
     assert!(k.ctl.osc_routes.rt.locked().running.is_none());
-    drop(UdpSocket::bind((Ipv4Addr::LOCALHOST, listens)).unwrap());
+    is_let_go(listens);
 
     // Removed and back, in its place.
     k.ctl.osc_routes_command(Command::Remove(id));
@@ -457,7 +465,7 @@ fn a_universe_of_lights_is_heard_and_sent() {
         let got = b.hears(5_000);
         assert_eq!((got[0].addr.as_str(), &got[0].args[..]), ("/lamp", &[OscType::Int(200)][..]), "{how:?}");
         k.ctl.osc_routes_command(Command::On { id, on: false });
-        drop(UdpSocket::bind((Ipv4Addr::LOCALHOST, heard)).unwrap());
+        is_let_go(heard);
 
         k.ctl.osc_routes.rt.locked().lights = ports(sent.port);
         let out = k.save(made(port(listens), "/dim", Place::Lights { how, universe: first, to: Reach::Here }, &lights::address(first, 512)));

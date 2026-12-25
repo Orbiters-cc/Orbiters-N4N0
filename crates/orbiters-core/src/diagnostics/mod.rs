@@ -1449,7 +1449,7 @@ fn boot_time(now: i64) -> Option<i64> {
 }
 
 #[cfg(windows)]
-fn uptime() -> Option<Duration> {
+pub(crate) fn uptime() -> Option<Duration> {
     #[link(name = "kernel32")]
     extern "system" {
         fn GetTickCount64() -> u64;
@@ -1459,7 +1459,7 @@ fn uptime() -> Option<Duration> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn uptime() -> Option<Duration> {
+pub(crate) fn uptime() -> Option<Duration> {
     #[cfg(target_os = "linux")]
     let clock = libc::CLOCK_BOOTTIME;
     #[cfg(target_os = "macos")]
@@ -1470,7 +1470,7 @@ fn uptime() -> Option<Duration> {
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn uptime() -> Option<Duration> {
+pub(crate) fn uptime() -> Option<Duration> {
     None
 }
 

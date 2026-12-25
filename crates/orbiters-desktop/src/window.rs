@@ -201,6 +201,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let backend: Ctl = Arc::new(Remote(client));
         crate::member::through(backend.clone());
         crate::usage::forward(backend.clone());
+        #[cfg(all(windows, feature = "ram-study", not(test)))]
+        crate::ram_alloc::dump_every("window", crate::gpu::held_by_the_gpu(cc));
         Ok(Box::new(App::new(cc, backend)))
     });
     match eframe::run_native(TITLE, options, made) {

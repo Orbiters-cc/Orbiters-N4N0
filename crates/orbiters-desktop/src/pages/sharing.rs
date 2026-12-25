@@ -639,7 +639,7 @@ impl Dialog {
         self.rollback = Some(self.entry.clone());
         self.picker = false;
         let kind = if self.entry.is_picture() { shares::Kind::Picture } else { shares::Kind::Capture };
-        let item = self.entry.remote.get_or_insert_with(|| shares::Item { kind, mine: true, can_share: true, ..Default::default() });
+        let item = self.entry.remote.get_or_insert_with(|| Box::new(shares::Item { kind, mine: true, can_share: true, ..Default::default() }));
         if s.public && !item.public {
             item.public = true;
             self.public_on_its_way = true;
@@ -899,7 +899,7 @@ impl Dialog {
                     Some(Action::Unshare(_)) => tr("Sharing updated").to_string(),
                     _ => tr("Sharing updated").to_string(),
                 };
-                self.entry.remote = Some(item);
+                self.entry.remote = Some(Box::new(item));
                 self.changed = true;
                 self.picker = false;
                 self.rollback = None;
@@ -925,7 +925,7 @@ impl Dialog {
                 });
             }
             Outcome::Updated { item, edits } => {
-                self.entry.remote = Some(item);
+                self.entry.remote = Some(Box::new(item));
                 self.entry.uploaded_edits = Some(edits);
                 self.changed = true;
                 self.rollback = None;
@@ -938,7 +938,7 @@ impl Dialog {
             Outcome::Answered(request) => {
                 self.notice = Some(tr("Share request answered").into());
                 if let Some(item) = request.item {
-                    self.entry.remote = Some(item);
+                    self.entry.remote = Some(Box::new(item));
                     self.changed = true;
                 }
             }
@@ -1558,7 +1558,7 @@ impl Dialog {
         let text_w = if beside { w - actions_w - 24.0 } else { w };
         let p = ui.painter().clone();
         widgets::text_truncated(&p, pos2(head.left(), head.top() + 12.0), Align2::LEFT_CENTER, &title, text_w);
-        self.subline(ui, cx, pos2(head.left(), head.top() + 37.0), text_w, mine, item.as_ref());
+        self.subline(ui, cx, pos2(head.left(), head.top() + 37.0), text_w, mine, item.as_deref());
         let row = if beside {
             Rect::from_min_size(pos2(head.right() - actions_w, head.top() + 8.0), vec2(actions_w, 32.0))
         } else {
@@ -2221,13 +2221,13 @@ impl Dialog {
             Act::Download => self.start(ctx, server, Action::Download),
             Act::Reconstruct => {
                 if let Some(controller::Local::Session(path)) = self.entry.local.clone() {
-                    self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_ref(), self.again_button);
+                    self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_deref(), self.again_button);
                 }
             }
             Act::ReconstructWearer(row) => {
                 if let Some(controller::Local::Session(path)) = self.entry.local.clone() {
                     match (orbiters_core::picture::WearerChoice { take_out: row.takes_out() }).save(&path) {
-                        Ok(()) => self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_ref(), self.again_button),
+                        Ok(()) => self.again = again::press(ctx, cx, &path, &self.entry.world_name, self.entry.remote.as_deref(), self.again_button),
                         Err(e) => {
                             cx.run(ctx, Err(e));
                         }
@@ -2805,7 +2805,7 @@ mod tests {
         let (dir, session, records, mut entry) = uploaded_session("window", None);
         entry.world_name = "Exoplanet Journey".into();
         entry.taken = controller::unix("2026-11-02T13:30:00Z");
-        entry.remote = Some(Item { kind: shares::Kind::Capture, id: 3, mine: true, can_share: true, public: true, ..Default::default() });
+        entry.remote = Some(Box::new(Item { kind: shares::Kind::Capture, id: 3, mine: true, can_share: true, public: true, ..Default::default() }));
         entry.edits = Some(Ok(orbiters_reconstruct::edit::UNEDITED.into()));
         if let Some(picture) = std::env::var_os("ORBITERS_TEST_PICTURE") {
             entry.picture = Some(crate::worlds::Picture::Session(PathBuf::from(picture)));

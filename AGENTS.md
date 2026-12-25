@@ -91,6 +91,7 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
   VRChat for an experiment (EAC allows 20 launches per boot and fails with "EAC unload timeout" within ~80 s of an
   early quit). Enzo taking his headset back always wins. Never VRChat profile 0, never sign in as him, stand-in accounts
   only, `ORBITERS_NO_NETWORK_LISTENING=1`.
+- Never start an N4N0 program of ours without `--sandbox <folder>` (or a developer mode such as `--screenshot`), not even to ask for its options: anything that is not a known option starts the app on the owner's real folders, accounts and Unity projects (it happened on 2026-12-25). A debug build refuses that now; a release build we made does not.
 
 ## 5. Interface rules (he found each of these by hand)
 
@@ -116,6 +117,7 @@ When you touch this, run this. If you could not run it, say so in the report, in
 |---|---|---|
 | Any Rust | `cargo check` for Windows and `scripts/linux/check.sh mac` | `docs/mac-obelisk.md` for what a Mac hides |
 | Window pages, GPU set-up, caches | `--gpu-bench tour --budget-mb 300` on a release build | memory a page took must come back |
+| What the window or the service keeps at rest; how many GPU passes a frame records | `scripts/signed-in-bench.py` on a release build (its head tells how) | under 90 MB on Home, signed in; a render pass costs ~0.5 MB for good on NVIDIA (`crates/orbiters-ui/src/blur.rs`) |
 | Overlay | `--overlay-soak … --growth-budget-mb` | one D3D11 device for every eye reader |
 | A model that loads | check it gives its memory back (`examples/translate_memory --max-mb 1300`) | |
 | Gallery, project copy | the full copy, failure and recovery path and the gallery view | `docs/unity-projects.md` |

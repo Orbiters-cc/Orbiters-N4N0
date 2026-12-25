@@ -317,7 +317,7 @@ fn session_entry(s: &SessionSummary, world: &str, world_name: &str, remote: Opti
         source_key: s.dir.file_name().map(|n| n.to_string_lossy().into_owned()),
         people: Vec::new(),
         local: Some(Local::Session(s.dir.clone())),
-        remote,
+        remote: remote.map(Box::new),
         content: Content::read(&s.dir),
         ready: s.reconstruction.is_some(),
         no_keyframes: s.has_no_keyframes(),

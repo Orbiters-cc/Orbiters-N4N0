@@ -428,13 +428,13 @@ pub(super) fn act_menu(ctx: &egui::Context, cx: &mut Cx, state: &mut State, entr
         }
         Menu::Reconstruct => {
             if let Some(controller::Local::Session(dir)) = &e.local {
-                state.again = again::press(ctx, cx, dir, &e.world_name, e.remote.as_ref(), thumb);
+                state.again = again::press(ctx, cx, dir, &e.world_name, e.remote.as_deref(), thumb);
             }
         }
         Menu::ReconstructWearer(row) => {
             if let Some(controller::Local::Session(dir)) = &e.local {
                 match (orbiters_core::picture::WearerChoice { take_out: row.takes_out() }).save(dir) {
-                    Ok(()) => state.again = again::press(ctx, cx, dir, &e.world_name, e.remote.as_ref(), thumb),
+                    Ok(()) => state.again = again::press(ctx, cx, dir, &e.world_name, e.remote.as_deref(), thumb),
                     Err(e) => {
                         cx.run(ctx, Err(e));
                     }

@@ -183,6 +183,7 @@ impl App {
         }
         app.gpu = cc.wgpu_render_state.as_ref().map(crate::gpu::Handles::of_window);
         app.gpu_loss = cc.wgpu_render_state.as_ref().map(|rs| crate::gpu::Loss::of_window(rs, &cc.egui_ctx));
+        crate::cleared_memory::after_a_new_device();
         app.opening_frames = OPENING_FRAMES;
         app.first_page_waits = true;
         // The background's pipelines, made on their thread from now: the first frame waits for them (`ready_first_page`).

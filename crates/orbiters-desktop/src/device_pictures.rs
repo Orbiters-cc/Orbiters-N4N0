@@ -1601,7 +1601,10 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
                 Local::Session(p) => (p.clone(), Kind::Capture),
                 Local::Video { path, .. } => (path.clone(), Kind::Video),
             };
-            Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name: e.world_name, instance: e.instance, people: e.people, dims: e.size })
+            // The words of a picture whose world is not known are not a name: each device says them in its own language.
+            let unnamed = [orbiters_i18n::tr("Pictures without a world"), orbiters_i18n::tr("Unnamed world")].contains(&e.world_name.as_str());
+            let world_name = if unnamed { String::new() } else { e.world_name };
+            Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name, instance: e.instance, people: e.people, dims: e.size })
         })
         .collect()
 }

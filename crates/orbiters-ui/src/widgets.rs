@@ -1538,9 +1538,14 @@ pub fn pill(ui: &mut Ui, glyph: Option<&str>, label: &str) -> Response {
 }
 
 /// Paints a small tag with its left edge centred on `left_center`; returns its width.
-pub fn pill_at(painter: &Painter, _ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str) -> f32 {
+pub fn pill_at(painter: &Painter, ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str) -> f32 {
+    pill_within(painter, ui, left_center, glyph, label, f32::INFINITY)
+}
+
+/// [`pill_at`] no wider than `room`: a longer text ends in an ellipsis.
+pub fn pill_within(painter: &Painter, _ui: &Ui, left_center: Pos2, glyph: Option<&str>, label: &str, room: f32) -> f32 {
     let t = Txt::new(label, 11.5).color(theme::fg_2());
-    let g = layout_placeholder(painter, &t, f32::INFINITY, false);
+    let g = layout_placeholder(painter, &t, room - if glyph.is_some() { 32.0 } else { 16.0 }, room.is_finite());
     let ts = g.size();
     let w = ts.x + 16.0 + if glyph.is_some() { 16.0 } else { 0.0 };
     let rect = Rect::from_min_size(pos2(left_center.x, left_center.y - 10.0), vec2(w, 20.0));

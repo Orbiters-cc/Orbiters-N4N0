@@ -116,6 +116,8 @@ pub struct Controller {
     /// waits for it, then puts the camera back, instead of finding nothing to put back (batch 1207's adversarial pass, finding 3).
     camera_translate_turn: Mutex<()>,
     camera_scan: Mutex<Option<Box<dyn orbiters_n4n0::QrScan>>>,
+    /// The camera scan (its generation) a picture was asked of, until its thread takes it.
+    camera_picture_asked: AtomicU64,
     stop_generation: AtomicU64,
     osc_generation: AtomicU64,
     /// Bumped whenever the VRChat whose camera the app shows changes (OSC started again, another VRChat followed): a
@@ -302,6 +304,9 @@ pub struct Controller {
     /// What the camera's Links button reads in tests (its thread takes it instead of a picture of the camera).
     #[cfg(test)]
     test_links_read: Mutex<Option<Result<crate::camera_links::Read, String>>>,
+    /// Where the pictures scanned for codes are in tests, and the folder that stands in for the Recycle Bin: never the person's.
+    #[cfg(test)]
+    test_pictures: Mutex<Option<(PathBuf, PathBuf)>>,
     /// Since when the running capture is being stopped (a worker that never says it finished is restarted).
     stopping_since: Mutex<Option<Instant>>,
     /// The thread that does what OSC messages ask for, in their order ([`Controller::osc_action`]).
@@ -432,6 +437,7 @@ mod vrchat_devices;
 mod vrchat_kept;
 mod vrchat_scope;
 pub mod camera_tools;
+mod picture_scan;
 pub mod video_rec;
 pub mod vr_audio;
 pub mod explorer;
@@ -505,6 +511,7 @@ impl Controller {
             camera_translate: Mutex::new(Default::default()),
             camera_translate_turn: Mutex::new(()),
             camera_scan: Mutex::new(None),
+            camera_picture_asked: AtomicU64::new(0),
             stop_generation: AtomicU64::new(0),
             osc_generation: AtomicU64::new(0),
             camera_route: AtomicU64::new(0),
@@ -617,6 +624,8 @@ impl Controller {
             test_qr_events: Mutex::new(None),
             #[cfg(test)]
             test_links_read: Mutex::new(None),
+            #[cfg(test)]
+            test_pictures: Mutex::new(None),
             stopping_since: Mutex::new(None),
             osc_actions: orbiters_n4n0::Actions::default(),
             record_toggle: AtomicU8::new(TOGGLE_NONE),

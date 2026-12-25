@@ -28,7 +28,7 @@ struct SpotUniform {
     size: f32,
     shadows: u32,
     moved: u32,
-    pad: u32,
+    map: u32,
 }
 
 #[repr(C)]
@@ -97,10 +97,33 @@ pub struct Relit {
     view: wgpu::Buffer,
     group: wgpu::BindGroup,
     lamps: wgpu::BindGroup,
-    /// The lamps their maps were made for, and those the colours are lit by.
-    mapped: Vec<[f32; 3]>,
+    /// What each map was made for; the lamps the colours are lit by, the map of each, and the capture's own light.
+    mapped: [Map; MAX],
     spots: Vec<Spot>,
+    map_of: Vec<usize>,
+    own: f32,
 }
+
+/// Where a lamp was when it last looked around itself, if it did, and whether splats were hidden or shown since.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Map {
+    at: Option<[f32; 3]>,
+    old: bool,
+}
+
+impl Map {
+    fn is_of(&self, at: [f32; 3]) -> bool {
+        self.at == Some(at) && !self.old
+    }
+
+    /// How far from `at` it was made (metres).
+    fn far(&self, at: [f32; 3]) -> f32 {
+        self.at.map_or(f32::INFINITY, |m| (0..3).map(|i| (m[i] - at[i]).powi(2)).sum::<f32>().sqrt())
+    }
+}
+
+/// A lamp moved by less than this (metres) keeps the shadows of where it was until it looked around itself again ([`Relit::set_soon`]).
+const NEAR: f32 = 0.25;
 
 impl Relit {
     /// For the splats uploaded to `gpu` on `device`, whose surfaces are `surface` (the same splats in the same order; none otherwise).
@@ -121,7 +144,7 @@ impl Relit {
         };
         let group = bind(&kernels.shade.get_bind_group_layout(0), &[&uniform, params, &skins, &maps, &gone]);
         let lamps = bind(&kernels.lamps.get_bind_group_layout(0), &[&uniform, &view, &maps]);
-        Some(Self { device: device.clone(), queue: queue.clone(), kernels, splats, uniform, maps, gone, bits: vec![0; splats.div_ceil(32).max(4)], view, group, lamps, mapped: Vec::new(), spots: Vec::new() })
+        Some(Self { device: device.clone(), queue: queue.clone(), kernels, splats, uniform, maps, gone, bits: vec![0; splats.div_ceil(32).max(4)], view, group, lamps, mapped: Default::default(), spots: Vec::new(), map_of: Vec::new(), own: 1.0 })
     }
 
     /// Which splats are left out (crate::gpu::Gpu::set_marks's bytes: 2 to 127): they stand in no light's way from the next [`Relit::set`] on.
@@ -136,26 +159,78 @@ impl Relit {
         }
         self.queue.write_buffer(&self.gone, 0, bytemuck::cast_slice(&bits));
         self.bits = bits;
-        self.mapped.clear();
+        self.mapped.iter_mut().for_each(|m| m.old = true);
         true
     }
 
     /// Lights the splats: only the lamps that moved look around them again.
     pub fn set(&mut self, lights: &Lights) {
-        self.spots = lights.spots();
-        let mut u = LightsUniform { own: lights.own_light(), count: self.spots.len() as u32, splats: self.splats as u32, ..Default::default() };
+        self.take(lights);
+        self.light(MAX);
+    }
+
+    /// Lights the splats at once, for a slow GPU: a lamp new where it is shines through everything until it looked around itself, which one
+    /// lamp does at each [`Relit::go_on`]; one that moved a little keeps its shadows meanwhile, and looks around itself here.
+    pub fn set_soon(&mut self, lights: &Lights) {
+        self.take(lights);
+        let one = (SHADOW * SHADOW * 4) as u64;
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        let mut new = false;
+        for (s, m) in self.spots.iter().zip(&self.map_of) {
+            if self.mapped[*m].far(s.at) >= NEAR {
+                enc.clear_buffer(&self.maps, *m as u64 * one, Some(one));
+                self.mapped[*m] = Map::default();
+                new = true;
+            }
+        }
+        self.queue.submit([enc.finish()]);
+        self.light(usize::from(!new));
+    }
+
+    /// Whether lamps have yet to look around themselves ([`Relit::set_soon`]).
+    pub fn behind(&self) -> bool {
+        self.spots.iter().zip(&self.map_of).any(|(s, m)| !self.mapped[*m].is_of(s.at))
+    }
+
+    /// Has the next lamp look around itself, and lights the splats with what it saw.
+    pub fn go_on(&mut self) {
+        self.light(1);
+    }
+
+    fn take(&mut self, lights: &Lights) {
+        (self.spots, self.own) = (lights.spots(), lights.own_light());
+        // Each its own map, whatever its place in the list (with one taken away the others need not look around themselves again): the one made
+        // where it is, then the nearest to it.
+        let mut free: Vec<usize> = (0..MAX).collect();
+        let mut map_of = vec![None; self.spots.len()];
+        for within in [0.0, NEAR, f32::INFINITY] {
+            for (s, own) in self.spots.iter().zip(&mut map_of).filter(|(_, own)| own.is_none()) {
+                let far = |m: &usize| self.mapped[*m].far(s.at);
+                if let Some(i) = (0..free.len()).min_by(|a, b| far(&free[*a]).total_cmp(&far(&free[*b]))).filter(|i| far(&free[*i]) <= within) {
+                    *own = Some(free.swap_remove(i));
+                }
+            }
+        }
+        self.map_of = map_of.into_iter().flatten().collect();
+    }
+
+    /// Lights the splats, after at most `most` of the lamps that have to look around themselves did (those that never did first).
+    fn light(&mut self, most: usize) {
+        let mut due: Vec<usize> = (0..self.spots.len()).filter(|k| !self.mapped[self.map_of[*k]].is_of(self.spots[*k].at)).collect();
+        due.sort_by_key(|k| self.mapped[self.map_of[*k]].at.is_some());
+        due.truncate(most);
+        let mut u = LightsUniform { own: self.own, count: self.spots.len() as u32, splats: self.splats as u32, ..Default::default() };
         let mut enc = self.device.create_command_encoder(&Default::default());
         let one = (SHADOW * SHADOW * 4) as u64;
-        let mut moved = false;
+        let moved = !due.is_empty();
         for (k, s) in self.spots.iter().enumerate() {
-            let again = self.mapped.get(k) != Some(&s.at);
+            let (again, m) = (due.contains(&k), self.map_of[k]);
             if again {
-                enc.clear_buffer(&self.maps, k as u64 * one, Some(one));
-                moved = true;
+                enc.clear_buffer(&self.maps, m as u64 * one, Some(one));
+                self.mapped[m] = Map { at: Some(s.at), old: false };
             }
-            u.spots[k] = SpotUniform { at: s.at, reach: s.reach, linear: s.linear, power: s.power, encoded: s.encoded, flare: s.flare, size: s.size, shadows: u32::from(s.shadows), moved: u32::from(again), pad: 0 };
+            u.spots[k] = SpotUniform { at: s.at, reach: s.reach, linear: s.linear, power: s.power, encoded: s.encoded, flare: s.flare, size: s.size, shadows: u32::from(s.shadows), moved: u32::from(again), map: m as u32 };
         }
-        self.mapped = self.spots.iter().map(|s| s.at).collect();
         self.queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let groups = self.splats.div_ceil(256);
         let (x, y) = if groups <= 65_535 { (groups as u32, 1) } else { (65_535, groups.div_ceil(65_535) as u32) };
@@ -290,6 +365,43 @@ mod tests {
         compare(&lights, &mut relit, &without, &|i| i < plate, "the plate gone");
         relit.set(&Lights::default());
         assert_eq!(viewer.download_params().unwrap().colors, g.colors, "as trained");
+    }
+
+    /// On a slow GPU a change shows at once and the shadows follow a lamp at a time: in the end the same colours, and nothing left to do.
+    #[test]
+    fn lights_shown_soon_end_as_those_shown_whole() {
+        let Ok(gpu) = Gpu::with_options(DeviceOptions::default()) else { return };
+        let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        let g = place();
+        let surface = Surface::of(&g, &[[0.0, 2.5, -2.0]]);
+        let kernels = Arc::new(Kernels::new(&device));
+        let [mut whole, mut soon] = [(); 2].map(|_| {
+            let mut viewer = Gpu::renderer(device.clone(), queue.clone());
+            viewer.upload(&g);
+            let relit = Relit::new(&device, &queue, kernels.clone(), &viewer, &surface).expect("lights");
+            (viewer, relit)
+        });
+        let colors = |v: &mut Gpu| v.download_params().unwrap().colors;
+        let lamp = |id: u32, at: [f32; 3]| Lamp { id, at, reach: 6.0, ..Default::default() };
+        let mut lights = Lights { own: 0.7, lamps: vec![lamp(1, [0.1, 2.0, 0.2]), lamp(2, [-1.0, 1.8, 0.5]), lamp(3, [1.0, 1.9, -0.6])] };
+        whole.1.set(&lights);
+        soon.1.set_soon(&lights);
+        let at_once = colors(&mut soon.0);
+        assert!(soon.1.behind() && at_once != g.colors && at_once != colors(&mut whole.0), "lit, its shadows to come");
+        for left in [true, true, false] {
+            soon.1.go_on();
+            assert_eq!(soon.1.behind(), left, "a lamp at a time");
+        }
+        assert_eq!(colors(&mut soon.0), colors(&mut whole.0));
+        // Dragged: that one looks around itself with the change. One taken away: the others need not.
+        lights.lamps[1].at[0] += 0.1;
+        soon.1.set_soon(&lights);
+        assert!(!soon.1.behind(), "one moved a little");
+        lights.lamps.remove(0);
+        soon.1.set_soon(&lights);
+        assert!(!soon.1.behind(), "one taken away");
+        whole.1.set(&lights);
+        assert_eq!(colors(&mut soon.0), colors(&mut whole.0));
     }
 
     /// A lamp shows over the view where it is, with its flare across the picture; a thing before it hides both.

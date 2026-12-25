@@ -13,7 +13,7 @@ use orbiters_reconstruct::camera::Camera;
 use orbiters_reconstruct::gpu::{Confidence, DepthOfField, FarField, Gpu, Target};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Frames drawn on the integrated GPU since the app started (the GPU bench counts them).
 pub static DRAWN: AtomicU64 = AtomicU64::new(0);
@@ -51,6 +51,10 @@ struct State {
     marks: Option<(u64, Arc<Vec<u8>>)>,
     /// Lights the next frame draws with, until the thread takes them.
     lit: Option<Lit>,
+    /// The number of the lights the newest frame shows ([`Request::lit`]), and of those it shows with every shadow.
+    shows: (u64, u64),
+    /// When the lights it shows last changed.
+    lit_at: Option<Instant>,
     quit: bool,
 }
 
@@ -108,6 +112,8 @@ pub struct Worker {
     marked: bool,
     /// The lights handed over last, and how many were.
     lit: (u64, Option<Lit>),
+    /// Since when lights were handed over that no frame shows yet.
+    unlit: Option<Instant>,
 }
 
 impl Worker {
@@ -117,7 +123,7 @@ impl Worker {
         let shared = Arc::new(Shared::default());
         let (s, ctx) = (shared.clone(), ctx.clone());
         std::thread::Builder::new().name("splats on the integrated GPU".into()).spawn(move || run(&s, &ctx, gpu, &device, &queue)).expect("thread"); // i18n: not shown
-        Self { shared, shown: Arc::default(), last: None, count: 0, marks, marked: false, lit: (0, None) }
+        Self { shared, shown: Arc::default(), last: None, count: 0, marks, marked: false, lit: (0, None), unlit: None }
     }
 
     /// Asks for this view, unless it is the one asked last.
@@ -147,14 +153,34 @@ impl Worker {
     /// Lights the splats as `lit` says from the next frame on; the request naming their number ([`Worker::lit`]) draws again.
     pub(super) fn set_lit(&mut self, lit: Option<Lit>) {
         if lit.is_some() && self.lit.1 != lit {
+            let mut s = self.shared.state.locked();
+            if s.shows.0 >= self.lit.0 {
+                self.unlit = Some(Instant::now());
+            }
             self.lit = (self.lit.0 + 1, lit.clone());
-            self.shared.state.locked().lit = lit;
+            s.lit = lit;
         }
+    }
+
+    /// How long lights handed over have been missing in the view, counted from the last frame that showed newer ones (a lamp dragged along is
+    /// always a little behind, and not missing).
+    pub fn unlit_for(&self) -> Duration {
+        let s = self.shared.state.locked();
+        if s.shows.0 >= self.lit.0 {
+            return Duration::ZERO;
+        }
+        self.unlit.into_iter().chain(s.lit_at).max().map_or(Duration::ZERO, |t| t.elapsed())
     }
 
     /// The number of the lights last handed over.
     pub fn lit(&self) -> u64 {
         self.lit.0
+    }
+
+    /// Whether the newest frame shows the lights handed over last, and whether with every shadow (the screenshot walk times both).
+    pub fn lights_shown(&self) -> (bool, bool) {
+        let (lit, whole) = self.shared.state.locked().shows;
+        (lit >= self.lit.0, whole >= self.lit.0)
     }
 
     /// The version of the marks last handed over.
@@ -210,7 +236,11 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
                 if let Some(r) = s.asked.take() {
                     break Some(r);
                 }
-                if checks == 0 {
+                // A lamp still has to look around itself: the next frame at once.
+                if lamps.due() {
+                    break None;
+                }
+                if checks == 0 && !lamps.behind() {
                     s = shared.wake.wait_locked(s);
                     continue;
                 }
@@ -228,7 +258,11 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
         lit = new_lit.or(lit);
         let (request, of) = match (asked, last) {
             (Some(r), _) => r,
+            (None, Some(r)) if lamps.due() => r,
             (None, Some(r)) => {
+                if checks == 0 {
+                    continue;
+                }
                 checks -= 1;
                 if !gpu.needs_redraw() {
                     continue;
@@ -268,6 +302,12 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
                 Ok(frame) => {
                     DRAWN.fetch_add(1, Ordering::Relaxed);
                     s.frame = Some((frame, of));
+                    // (A lamp's light shows before its shadows.)
+                    let was = s.shows;
+                    s.shows = (if lamps.waiting() { was.0 } else { request.lit }, if lamps.behind() { was.1 } else { request.lit });
+                    if s.shows.0 != was.0 {
+                        s.lit_at = Some(Instant::now());
+                    }
                     s.error = None;
                     checks = REDRAW_CHECKS;
                 }

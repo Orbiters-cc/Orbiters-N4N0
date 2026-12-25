@@ -68,7 +68,12 @@ const DRIVE_MIN: u64 = 16 << 20;
 const RUNS: usize = 1_000;
 
 /// The tools written to, in the order the settings show them.
-pub const TOOLS: [Tool; 3] = [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcnext];
+pub const TOOLS: [Tool; 4] = [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcx0Nanashi, Tool::Vrcnext];
+
+/// Whether the tool is VRCX-0 or its fork: the same tables and the same way of reading VRChat's logs on.
+fn like_vrcx0(tool: Tool) -> bool {
+    matches!(tool, Tool::Vrcx0 | Tool::Vrcx0Nanashi)
+}
 
 /// Why nothing is written into a tool's database now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,7 +201,7 @@ pub fn found(account: &str) -> Vec<Found> {
         .into_iter()
         .filter_map(|i| match i.variant {
             va::VrcxVariant::Vrcx => vrcx::database(&i.config_path, i.db_path).map(|path| Found { tool: Tool::Vrcx, path }),
-            va::VrcxVariant::Vrcx0 => i.db_path.is_file().then_some(Found { tool: Tool::Vrcx0, path: i.db_path }),
+            v => i.db_path.is_file().then_some(Found { tool: v.stored(), path: i.db_path }),
         })
         .collect();
     out.extend(va::vrcnext_dir().and_then(|d| va::vrcnext_db_for_account(&d, account)).filter(|p| p.is_file()).map(|path| Found { tool: Tool::Vrcnext, path }));
@@ -545,7 +550,8 @@ impl Job<'_> {
             .collect()
     }
 
-    /// A world's name as N4N0 last knew it, for a row made before the name came.
+    /// A world's name as N4N0 itself last saw it, for a row made before the name came. One that came in from another tool, or from a file somebody made,
+    /// is not passed on: what is written into a tool's database is what N4N0 recorded.
     fn world_name(&self, given: &str, location: &str) -> String {
         if !given.is_empty() || !location.starts_with("wrld_") {
             return given.to_string();
@@ -557,7 +563,7 @@ impl Job<'_> {
         let name: String = self
             .store
             .query_row(
-                "SELECT name FROM (SELECT name, start_at AS at FROM stays WHERE world = ?1 AND name <> '' UNION ALL SELECT b, at / 1000 FROM friend_events WHERE a >= ?1 || ':' AND a < ?1 || ';' AND b <> '') ORDER BY at DESC LIMIT 1", // i18n: not shown (SQL)
+                "SELECT name FROM (SELECT name, start_at AS at FROM stays WHERE source = 0 AND world = ?1 AND name <> '' UNION ALL SELECT b, at / 1000 FROM friend_events WHERE a >= ?1 || ':' AND a < ?1 || ';' AND b <> '') ORDER BY at DESC LIMIT 1", // i18n: not shown (SQL)
                 [world],
                 |r| r.get(0),
             )
@@ -776,6 +782,7 @@ pub(crate) fn open_theirs(path: &Path) -> rusqlite::Result<Theirs> {
     db.busy_timeout(Duration::from_millis(250))?;
     db.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     db.execute_batch("PRAGMA wal_autocheckpoint = 0; PRAGMA cache_size = -8192;")?; // i18n: not shown (SQL)
+    va::readable_times(&db);
     Ok(Theirs { db, path: path.to_path_buf() })
 }
 

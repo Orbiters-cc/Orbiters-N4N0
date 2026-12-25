@@ -44,6 +44,9 @@ const FRAMES: u32 = 3;
 /// The same where SteamVR's frames are not known, and at most while it makes none.
 const NO_FRAMES: Duration = Duration::from_millis(250);
 const AT_MOST: Duration = Duration::from_secs(1);
+/// When the context is flushed after someone let go of textures of this device ([`OverlayTextures::released`]): Direct3D 11 destroys one at a
+/// flush, and only once the card is done with it, so one flush at once leaves the last.
+const AFTER_RELEASED: [Duration; 2] = [Duration::from_millis(100), Duration::from_secs(1)];
 
 /// What showed until another took its place: not written again, only kept until SteamVR has made [`FRAMES`] more frames. A texture given and
 /// destroyed at once never showed, one destroyed a frame later did 95 times of 100, and two or three frames later always (batch 1233, in the VR
@@ -136,6 +139,8 @@ pub struct OverlayTextures {
     /// Reusable dynamic upload texture (`MAP_WRITE_DISCARD` + `CopySubresourceRegion`) to avoid
     /// synchronous driver staging copies inside `UpdateSubresource` on large sheet uploads.
     upload: Option<(ID3D11Texture2D, u32, u32)>,
+    /// The flushes to come, for textures others let go of.
+    flushes: Vec<Instant>,
 }
 
 impl OverlayTextures {
@@ -146,7 +151,7 @@ impl OverlayTextures {
         // about 70 times a second for as long as it lives, and the readers' device lives for good once SteamVR handed it a
         // mirror. One device for both keeps the Quick Menu, and every moment after an eye was read, to one such thread.
         let (device, context) = crate::mirror::shared_device(adapter)?;
-        Ok(Self { device, context, slots: HashMap::new(), kept: Kept::default(), copied: false, upload: None })
+        Ok(Self { device, context, slots: HashMap::new(), kept: Kept::default(), copied: false, upload: None, flushes: Vec::new() })
     }
 
     fn texture(&self, width: u32, height: u32, shared: bool) -> Result<ID3D11Texture2D, String> {
@@ -260,7 +265,9 @@ impl OverlayTextures {
             // One refused is given again in a moment ([`AGAIN`]).
             let _ = self.give(overlay, handle);
         }
-        if self.kept.let_go(|| overlay.frame(), now) {
+        let to_come = self.flushes.len();
+        self.flushes.retain(|at| *at > now);
+        if self.kept.let_go(|| overlay.frame(), now) | (self.flushes.len() < to_come) {
             // SAFETY: a live context: what is let go of is destroyed at its next flush.
             unsafe { self.context.Flush() };
             crate::calls::count(crate::calls::Call::Flush);
@@ -479,6 +486,13 @@ impl OverlayTextures {
         if let Some(shown) = self.slots.remove(&handle).and_then(|s| s.shown) {
             self.kept.keep(shown, None, Instant::now());
         }
+    }
+
+    /// Textures of this device were let go of elsewhere (a capture that ended, the screen it filled): they go at the flushes of the next second,
+    /// not at whatever flushes next, which with nothing else to draw is nothing (batch 1237: 52 MB stayed after the computer's screen was closed).
+    pub fn released(&mut self) {
+        let now = Instant::now();
+        self.flushes = AFTER_RELEASED.map(|after| now + after).to_vec();
     }
 
     /// Clears D3D11 pipeline bindings, flushes queued work, and asks DXGI to trim driver-internal VRAM allocations.

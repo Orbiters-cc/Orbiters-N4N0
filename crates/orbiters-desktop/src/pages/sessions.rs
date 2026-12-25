@@ -1337,7 +1337,14 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         if splats {
             let bar = Rect::from_min_max(pos2(map.left() + 10.0, map.top() + 10.0), pos2(map.right() - 10.0, map.top() + 50.0));
             let mut bu = cu.new_child(UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)).id_salt("view-switch"));
-            widgets::segmented(&mut bu, "view", &mut d.view, &[SegOption::new(View::Path, tr("Path")), SegOption::new(View::Splats, tr("Splats"))], true);
+            let options = [SegOption::new(View::Path, tr("Path")), SegOption::new(View::Splats, tr("Splats"))];
+            // Over the picture its track lets a bright one through, and the other view's name is not readable: dark under it, as
+            // the button beside it.
+            if d.view == View::Splats {
+                let track = Rect::from_min_max(pos2(bar.right() - widgets::segmented_width(&bu, &options, true).min(bar.width()), bar.top()), pos2(bar.right(), bar.top() + 36.0));
+                bu.painter().rect_filled(track, theme::radius(18.0), theme::ink_900());
+            }
+            widgets::segmented(&mut bu, "view", &mut d.view, &options, true);
         }
 
         let c = &session.manifest.capture;

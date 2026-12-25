@@ -439,6 +439,9 @@ pub enum Look {
     /// The links' card and one of its rows.
     LinksCard,
     LinkRow(usize),
+    /// Under a picture's links: where that picture goes, and "Keep the picture".
+    LinksPicture,
+    PictureKeep,
     /// The Translate tile by VRChat's camera (batch 1130 M round 10).
     CameraTranslate,
     /// The two tiles beside the locked 3D pictures while the avatar has no capture kit (batch 1209).

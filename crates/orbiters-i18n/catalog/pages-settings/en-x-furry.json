@@ -520,5 +520,8 @@
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "“{avatar}” doesn't wear N4N0 yet — add it from My Avatar's gallery",
   "…or after it turns this much.": "…or once it spins this far.",
   "…or after this long, whatever happens.": "…or once this much time ticks by, either way.",
-  "OSC off": "OSC napping"
+  "OSC off": "OSC napping",
+  "QR codes in view": "QR codes in sight",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "In a headset, the QR codes you look at get marked right where they are, with the site each one opens. Point a paw at one and pull the trigger to open its page; nothing opens by itself.",
+  "qr code scan always on poster link world highlight": "qr code scan always on poster link world highlight sniff"
 }

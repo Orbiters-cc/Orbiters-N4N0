@@ -105,6 +105,8 @@ pub enum Seen {
     Vrcx0,
     /// VRCNext's logs.
     VrcNext,
+    /// Those of a recorder that came after these.
+    Other(crate::history_store::Source),
 }
 
 /// One place someone was in.
@@ -509,6 +511,9 @@ pub struct Read {
     #[serde(default)]
     pub vrcx0: bool,
     pub vrcnext: bool,
+    /// The recorders after those: a bit each, by its number.
+    #[serde(default)]
+    pub others: u32,
 }
 
 /// What VRCX-0, VRCX and VRCNext on this computer say of `person` for `account` (VRCX/VRCX-0's tables of that account;
@@ -529,15 +534,14 @@ pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
                 Seen::Vrcx => read.vrcx = true,
                 Seen::Vrcx0 => read.vrcx0 = true,
                 Seen::VrcNext => read.vrcnext = true,
+                Seen::Other(s) => read.others |= 1 << s as i64,
                 _ => {}
             }
         }
     }
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
-        let (seen, stored) = match variant {
-            crate::vrchat_accounts::VrcxVariant::Vrcx0 => (Seen::Vrcx0, Stored::Vrcx0),
-            crate::vrchat_accounts::VrcxVariant::Vrcx => (Seen::Vrcx, Stored::Vrcx),
-        };
+        let stored = variant.stored();
+        let seen = crate::history_import::seen_of(stored);
         let visits = if imported(stored).is_some() {
             Vec::new()
         } else if let Some(db) = crate::vrchat_accounts::open(&path) {
@@ -547,6 +551,7 @@ pub fn local_history(account: &str, person: &str) -> (Vec<Visit>, Read) {
         };
         match seen {
             Seen::Vrcx0 => read.vrcx0 = true,
+            Seen::Other(s) => read.others |= 1 << s as i64,
             _ => read.vrcx = true,
         }
         out.extend(visits);

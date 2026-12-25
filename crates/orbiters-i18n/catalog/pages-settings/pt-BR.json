@@ -1,7 +1,7 @@
 {
   "3D view of {count} capture": "Visualização 3D de {count} captura",
   "3D view on the integrated GPU": "Visualização 3D na GPU integrada",
-  "3D view only: capture files deleted": "Somente a visualização 3D: arquivos de captura excluídos",
+  "3D view only: capture files deleted": "Só a vista 3D: arquivos excluídos",
   "3D views": "Visualizações 3D",
   "3D views of {count} captures": "Visualizações 3D de {count} capturas",
   "A hand on N4N0 opens the menu; touching it again closes it.": "Tocar em N4N0 com a mão abre o menu; tocar de novo o fecha.",
@@ -660,5 +660,8 @@
   "“Nano, put my hoodie on.” “Nano, plan a movie night Saturday.” “Nano, save this video.”": "“Nano, coloque meu moletom.” “Nano, planeje uma noite de filmes no sábado.” “Nano, salve este vídeo.”",
   "“{avatar}” has no N4N0: add it from My Avatar's gallery": "“{avatar}” não tem N4N0: adicione pela galeria do My Avatar",
   "…or after it turns this much.": "…ou quando ela gira esse tanto.",
-  "…or after this long, whatever happens.": "…ou depois deste tempo, aconteça o que acontecer."
+  "…or after this long, whatever happens.": "…ou depois deste tempo, aconteça o que acontecer.",
+  "QR codes in view": "Códigos QR à vista",
+  "In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself.": "No headset, os códigos QR para os quais você olha são marcados onde estão, com o site que cada um abre. Aponte para um e puxe o gatilho para abrir a página; nada se abre sozinho.",
+  "qr code scan always on poster link world highlight": "código qr escanear sempre ligado pôster link mundo destacar"
 }

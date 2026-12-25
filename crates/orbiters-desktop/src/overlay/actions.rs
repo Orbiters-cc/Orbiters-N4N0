@@ -553,6 +553,8 @@ pub struct Actions {
     player_blocked: [bool; 2],
     /// Those the play space's card takes, and whether it said so this turn.
     card_blocked: ([bool; 2], bool),
+    /// The triggers and grips the computer's screen takes (batch 1237), and whether it said so this turn.
+    desk_blocked: ([bool; 2], [bool; 2], bool),
     // These surfaces can leave the loop entirely. Never let a skipped update renew their override.
     player_reported: bool,
     screen_reported: bool,
@@ -686,7 +688,7 @@ impl Actions {
         let own = self.sets.iter().filter(|&&set| !(self.listening && self.orbit.is_some() && Some(set) == buttons)).map(|&set| ActiveSet { set, ..Default::default() });
         let heard = self.orbit.zip(buttons).into_iter().flat_map(|(orbit, set)| blocked_sets(set, orbit.hands, [self.listening; 2]));
         let taken = self.trigger_requests();
-        let grips_taken: [bool; 2] = std::array::from_fn(|h| self.grips_taken[h] || self.screen_grips[h]);
+        let grips_taken: [bool; 2] = std::array::from_fn(|h| self.grips_taken[h] || self.screen_grips[h] || self.desk_blocked.1[h]);
         let blocking = self.orbit.into_iter().flat_map(|orbit| blocked_sets(orbit.block, orbit.hands, taken));
         let sticks = self.orbit.zip(self.small_view).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, self.sticks_taken));
         let grips = self.orbit.zip(self.hold).into_iter().flat_map(|(orbit, (set, _))| blocked_sets(set, orbit.hands, grips_taken));
@@ -775,6 +777,21 @@ impl Actions {
         self.card_blocked = (blocked, true);
     }
 
+    /// Which hands' triggers and grips the computer's screen takes from VRChat from the next read on (batch 1237). Said anew every turn.
+    pub fn set_desk_block(&mut self, triggers: [bool; 2], grips: [bool; 2]) {
+        self.desk_blocked = (triggers, if self.hold.is_some() { grips } else { [false; 2] }, true);
+    }
+
+    /// What [`Actions::set_desk_block`] has of each hand now: what a read of its trigger and grip goes through.
+    pub fn desk_block(&self) -> ([bool; 2], [bool; 2]) {
+        (self.desk_blocked.0, self.desk_blocked.1)
+    }
+
+    /// A stick can be taken from VRChat ([`Actions::set_sticks_taken`]).
+    pub fn takes_sticks(&self) -> bool {
+        self.orbit.is_some() && self.small_view.is_some()
+    }
+
     pub fn player_hidden(&mut self, reason: &str) {
         if self.player_blocked.contains(&true) {
             super::vr_log::line(&format!("trigger release: {reason}, player hands {:?}", self.player_blocked)); // i18n: not shown (diagnostics)
@@ -783,7 +800,7 @@ impl Actions {
     }
 
     fn trigger_requests(&self) -> [bool; 2] {
-        std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h] || self.card_blocked.0[h])
+        std::array::from_fn(|h| self.blocked[h] || self.pane_blocked[h] || self.screen_blocked[h] || self.player_blocked[h] || self.card_blocked.0[h] || self.desk_blocked.0[h])
     }
 
     /// Called after all potential owners, before waiting for another frame. Each owner gives up
@@ -794,6 +811,10 @@ impl Actions {
         }
         self.player_reported = false;
         self.card_blocked = (if scene && self.card_blocked.1 { self.card_blocked.0 } else { [false; 2] }, false);
+        if !scene || !self.desk_blocked.2 {
+            self.desk_blocked = Default::default();
+        }
+        self.desk_blocked.2 = false;
         if !scene || !self.screen_reported {
             if self.screen_blocked.contains(&true) || self.screen_grips.contains(&true) {
                 super::vr_log::line(&format!("trigger release: translation screen not visible, hands {:?}", self.screen_blocked)); // i18n: not shown (diagnostics)
@@ -1251,6 +1272,15 @@ mod tests {
         a.set_player_block([true; 2]);
         a.check_visibility(false, true);
         assert_eq!(a.trigger_requests(), [false; 2], "the dashboard takes precedence");
+        // The computer's screen (batch 1237): said each turn, or its hands are VRChat's again.
+        a.set_desk_block([false, true], [false; 2]);
+        a.check_visibility(true, false);
+        assert_eq!((a.trigger_requests(), a.desk_block().0), ([false, true], [false, true]));
+        a.check_visibility(true, false);
+        assert_eq!(a.trigger_requests(), [false; 2]);
+        a.set_desk_block([true; 2], [false; 2]);
+        a.check_visibility(false, true);
+        assert_eq!((a.trigger_requests(), a.desk_block().0), ([false; 2], [false; 2]), "nor in the dashboard");
     }
 
     /// verify2 (OVERLAY-25): a held trigger that cannot be read for a moment stays held (no let-go, no new press after it), and counts

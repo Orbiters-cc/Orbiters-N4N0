@@ -1,7 +1,8 @@
 use super::*;
 use std::collections::BTreeMap;
 
-const BOTH: [Tool; 2] = [Tool::Vrcx, Tool::Vrcx0];
+const BOTH: [Tool; 3] = [Tool::Vrcx, Tool::Vrcx0, Tool::Vrcx0Nanashi];
+const LIKE_VRCX0: [Tool; 2] = [Tool::Vrcx0, Tool::Vrcx0Nanashi];
 
 fn feed(b: &Bench, table: &str) -> Vec<String> {
     b.rows(&format!("SELECT * FROM {U}_feed_{table} ORDER BY id"))
@@ -43,12 +44,12 @@ fn a_friends_day_is_written_as_the_tool_writes_it() {
 fn a_moment_the_tool_has_is_not_written_and_a_change_back_is() {
     for tool in BOTH {
         let mut b = Bench::new(tool);
-        let theirs = |at: i64, kind: &str| {
-            format!("INSERT OR IGNORE INTO {U}_feed_online_offline (created_at, user_id, display_name, type, location, world_name, time, group_name) VALUES ('{}', '{}', 'Friend 1', '{kind}', '{A}', 'World', 0, '')", iso(at), who(1))
+        let theirs = |b: &Bench, at: i64, kind: &str| {
+            b.db().execute(&format!("INSERT OR IGNORE INTO {U}_feed_online_offline (created_at, user_id, display_name, type, location, world_name, time, group_name) VALUES (?1, '{}', 'Friend 1', '{kind}', '{A}', 'World', 0, '')", who(1)), [b.moment(at)]).unwrap();
         };
         // The tool saw them come 20 s after N4N0, and go three minutes later (it waits to be sure).
-        b.db().execute_batch(&theirs(T + MIN + 20_000, "Online")).unwrap();
-        b.db().execute_batch(&theirs(T + 33 * MIN, "Offline")).unwrap();
+        theirs(&b, T + MIN + 20_000, "Online");
+        theirs(&b, T + 33 * MIN, "Offline");
         b.journal(&[online(1, T + MIN, A), offline(1, T + 30 * MIN, A, 1740), online(1, T + 40 * MIN, A)]);
         b.now = T + HOUR;
         assert_eq!(b.wrote(), 1, "{tool:?}: only the second coming online is new");
@@ -99,7 +100,7 @@ fn invites_are_written_as_over_and_one_vrchat_gives_later_is_the_same_row() {
             ]
         );
         // The tool's own statement for the same notification, at its start.
-        b.db().execute_batch(&format!("INSERT OR IGNORE INTO {U}_notifications (id, created_at, type, expired) VALUES ('not_1', '2026-12-23T12:01:00.000Z', 'invite', 0)")).unwrap();
+        b.db().execute(&format!("INSERT OR IGNORE INTO {U}_notifications (id, created_at, type, expired) VALUES ('not_1', ?1, 'invite', 0)"), [b.moment(T + MIN)]).unwrap();
         assert_eq!(b.count(&format!("{U}_notifications")), 2);
     }
 }
@@ -129,7 +130,7 @@ fn read_on(b: &Bench, lines: &[Line], from: i64) {
     let mut came: BTreeMap<u8, i64> = BTreeMap::new();
     for l in lines {
         let new = l.at() > from;
-        let at = iso(l.at());
+        let at = b.moment(l.at());
         match l {
             Line::Location(t, world) => {
                 (place, began) = (Some(format!("wrld_{world}:7~region(eu)")), *t);
@@ -138,7 +139,7 @@ fn read_on(b: &Bench, lines: &[Line], from: i64) {
                 }
             }
             Line::Left(t) if new => {
-                db.execute("UPDATE gamelog_location SET time = ?1 WHERE created_at = ?2", params![t - began, iso(began)]).unwrap();
+                db.execute("UPDATE gamelog_location SET time = ?1 WHERE created_at = ?2", params![t - began, b.moment(began)]).unwrap();
             }
             Line::Join(t, n) => {
                 came.insert(*n, *t);
@@ -316,38 +317,42 @@ fn a_visit_whose_beginning_vrcx_missed_is_made_whole() {
 
 #[test]
 fn vrcx0_goes_on_from_its_place_in_the_log_and_gets_what_it_is_past() {
-    let mut b = Bench::new(Tool::Vrcx0);
-    b.db().execute_batch("INSERT INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', '{\"cursor\":{\"file_name\":\"output_log.txt\"}}')").unwrap();
-    let lines = two_visits(&mut b);
-    b.logs = vec![(T / 1000, (T + 45 * MIN) / 1000)];
-    // Another computer's, the day before this computer's log began.
-    b.stay(Tool::N4n0, T + 5 * HOUR, 600, "c", &[(3, 5, 100)]);
-    b.now = T + 48 * HOUR;
-    assert_eq!(b.wrote(), 3);
-    assert_eq!(b.rows("SELECT l.world_id, o.user_id FROM gamelog_location l JOIN owners o ON o.id = l.owner_id"), [format!("'wrld_c', '{ME}'")]);
-    assert_eq!(b.pass().standing, Standing::Waits(Wait::Reads));
-    // It reads the second visit only, as when it had begun reading there, and is past the first then.
-    read_on(&b, &lines, T + 30 * MIN + 30_000);
-    assert_eq!(game_log(&b), [2, 4, 0]);
-    b.now += HOUR;
-    assert_eq!(b.wrote(), 4);
-    assert_eq!(game_log(&b), [3, 6, 1]);
-    assert_eq!(b.count("gamelog_location WHERE id < 1"), 0);
-    read_on(&b, &lines, 0);
-    assert_eq!(game_log(&b), [3, 6, 1]);
-    assert_eq!(b.count("owners"), 1);
-    assert_eq!(b.pass().standing, Standing::UpToDate);
+    for tool in LIKE_VRCX0 {
+        let mut b = Bench::new(tool);
+        b.db().execute_batch("INSERT INTO configs VALUES ('config:vrcx_gamelogreplaycheckpoint', '{\"cursor\":{\"file_name\":\"output_log.txt\"}}')").unwrap();
+        let lines = two_visits(&mut b);
+        b.logs = vec![(T / 1000, (T + 45 * MIN) / 1000)];
+        // Another computer's, the day before this computer's log began.
+        b.stay(Tool::N4n0, T + 5 * HOUR, 600, "c", &[(3, 5, 100)]);
+        b.now = T + 48 * HOUR;
+        assert_eq!(b.wrote(), 3);
+        assert_eq!(b.rows("SELECT l.world_id, o.user_id FROM gamelog_location l JOIN owners o ON o.id = l.owner_id"), [format!("'wrld_c', '{ME}'")]);
+        assert_eq!(b.pass().standing, Standing::Waits(Wait::Reads));
+        // It reads the second visit only, as when it had begun reading there, and is past the first then.
+        read_on(&b, &lines, T + 30 * MIN + 30_000);
+        assert_eq!(game_log(&b), [2, 4, 0]);
+        b.now += HOUR;
+        assert_eq!(b.wrote(), 4);
+        assert_eq!(game_log(&b), [3, 6, 1]);
+        assert_eq!(b.count("gamelog_location WHERE id < 1"), 0);
+        read_on(&b, &lines, 0);
+        assert_eq!(game_log(&b), [3, 6, 1]);
+        assert_eq!(b.count("owners"), 1);
+        assert_eq!(b.pass().standing, Standing::UpToDate);
+    }
 }
 
 #[test]
 fn vrcx0_rows_are_the_accounts_own_and_an_owner_it_has_is_used() {
-    let mut b = Bench::new(Tool::Vrcx0);
-    b.db().execute_batch(&format!("INSERT INTO owners (user_id) VALUES ('usr_other'), ('{ME}')")).unwrap();
-    two_visits(&mut b);
-    b.now = T + 48 * HOUR;
-    assert_eq!(b.wrote(), 7);
-    for t in ["gamelog_location", "gamelog_join_leave", "gamelog_video_play"] {
-        assert_eq!(b.rows(&format!("SELECT DISTINCT owner_id FROM {t}")), ["2"]);
+    for tool in LIKE_VRCX0 {
+        let mut b = Bench::new(tool);
+        b.db().execute_batch(&format!("INSERT INTO owners (user_id) VALUES ('usr_other'), ('{ME}')")).unwrap();
+        two_visits(&mut b);
+        b.now = T + 48 * HOUR;
+        assert_eq!(b.wrote(), 7);
+        for t in ["gamelog_location", "gamelog_join_leave", "gamelog_video_play"] {
+            assert_eq!(b.rows(&format!("SELECT DISTINCT owner_id FROM {t}")), ["2"]);
+        }
     }
 }
 
@@ -408,4 +413,59 @@ fn a_visit_not_surely_over_holds_no_later_one_back() {
     b.now = T + 61 * MIN;
     assert_eq!(b.wrote(), 1);
     assert_eq!(b.rows("SELECT world_id, id > 0 FROM gamelog_location ORDER BY created_at"), ["'wrld_a', 1", "'wrld_b', 0"], "the later one did not take the first one's place as the last");
+}
+
+/// VRCX-0-Nanashi keeps whole seconds in columns of numbers (its migration 1), so that nothing of ours may be text.
+#[test]
+fn nanashis_times_are_numbers_as_its_own() {
+    let mut b = Bench::new(Tool::Vrcx0Nanashi);
+    b.journal(&[online(1, T + MIN + 789, A), moved(1, T + 10 * MIN, A, B, 540), status(1, T + 11 * MIN, ("active", "hi"), ("busy", "no")), invite(2, T + 12 * MIN, "not_1")]);
+    two_visits(&mut b);
+    b.now = T + 48 * HOUR;
+    assert_eq!(b.wrote(), 11);
+    let db = b.db();
+    for t in ["gamelog_location", "gamelog_join_leave", "gamelog_video_play"].into_iter().map(str::to_string).chain(["feed_gps", "feed_online_offline", "feed_status", "notifications"].map(|t| format!("{U}_{t}"))) {
+        let kinds: String = db.query_row(&format!("SELECT group_concat(DISTINCT typeof(created_at)) FROM {t}"), [], |r| r.get(0)).unwrap();
+        assert_eq!(kinds, "integer", "{t}");
+    }
+    assert_eq!(db.query_row(&format!("SELECT created_at FROM {U}_feed_online_offline"), [], |r| r.get::<_, i64>(0)).unwrap(), (T + MIN) / 1000);
+    // Its counters of changes and deletions stay as they were: rows put in do not move them.
+    assert_eq!(b.rows("SELECT value FROM gamelog_revision"), ["0"]);
+    // What it reads from the log itself is the same row, by its own rule.
+    b.keeper = Keeper::default();
+    assert_eq!(b.wrote(), 0);
+}
+
+/// A trigger that is not its own keeps N4N0 out, also one that only looks like it.
+#[test]
+fn only_nanashis_own_triggers_are_known() {
+    let odd = "CREATE TRIGGER gamelog_location_revision_insert AFTER INSERT ON gamelog_location BEGIN UPDATE gamelog_revision SET value = value + 1 WHERE id = 1; END";
+    let more = "DROP TRIGGER gamelog_location_revision_update; CREATE TRIGGER gamelog_location_revision_update AFTER UPDATE ON gamelog_location BEGIN DELETE FROM gamelog_location; END";
+    for sql in [odd, more] {
+        let mut b = Bench::new(Tool::Vrcx0Nanashi);
+        b.db().execute_batch(sql).unwrap();
+        b.journal(&[online(1, T + MIN, A)]);
+        b.now = T + HOUR;
+        assert_eq!(b.pass().standing, Standing::Cannot(Why::Layout));
+        assert_eq!(b.count(&format!("{U}_feed_online_offline")), 0);
+    }
+    // VRCX-0 has none.
+    let mut b = Bench::new(Tool::Vrcx0);
+    b.db().execute_batch("CREATE TABLE gamelog_revision (id INTEGER, value INTEGER); CREATE TRIGGER gamelog_location_revision_update AFTER UPDATE ON gamelog_location BEGIN UPDATE gamelog_revision SET value = value + 1 WHERE id = 1; END").unwrap();
+    b.journal(&[online(1, T + MIN, A)]);
+    b.now = T + HOUR;
+    assert_eq!(b.pass().standing, Standing::Cannot(Why::Layout));
+}
+
+/// The forks of VRCX that keep its file: their number of the tables' version is behind, the tables written to are the same.
+#[test]
+fn vrcxs_forks_are_written_like_vrcx_and_an_unknown_version_is_not() {
+    for (version, known) in [("16", true), ("17", true), ("18", true), ("15", false), ("19", false)] {
+        let mut b = Bench::new(Tool::Vrcx);
+        b.db().execute("UPDATE configs SET value = ?1 WHERE key = 'config:vrcx_databaseversion'", [version]).unwrap();
+        b.journal(&[online(1, T + MIN, A)]);
+        b.now = T + HOUR;
+        let done = b.pass();
+        assert_eq!((done.wrote, done.standing), if known { (1, Standing::UpToDate) } else { (0, Standing::Cannot(Why::Layout)) }, "{version}");
+    }
 }

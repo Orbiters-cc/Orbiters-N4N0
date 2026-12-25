@@ -25,7 +25,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     base.settings.other_tools.vrcx = true;
     base.settings.other_tools.vrcx0 = true;
     let mut on = base.clone();
-    on.other_tools = Status { rows: vec![row(Tool::Vrcx, Standing::UpToDate, Some((AT, 23)), true), row(Tool::Vrcx0, Standing::Open, Some((AT, 4)), true), row(Tool::Vrcnext, Standing::Off, None, false)] };
+    on.other_tools = Status { rows: vec![row(Tool::Vrcx, Standing::UpToDate, Some((AT, 23)), true), row(Tool::Vrcx0, Standing::Open, Some((AT, 4)), true), row(Tool::Vrcnext, Standing::Off, None, false)], ..Status::default() };
     let mut cannot = base;
     cannot.settings.other_tools.vrcnext = false;
     cannot.other_tools = Status {
@@ -34,6 +34,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             row(Tool::Vrcx0, Standing::Cannot(Why::Space { need: 3_400_000_000, free: 1_200_000_000 }), None, false),
             Row { restored: Some(Restored::Done), ..row(Tool::Vrcnext, Standing::Off, Some((AT, 12)), true) },
         ],
+        ..Status::default()
     };
     scenarios.push(scene("b1235-other-tools", on.clone()));
     scenarios.push(scene("b1235-other-tools-cannot", cannot));
@@ -49,6 +50,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             row(Tool::Vrcx0, Standing::Cannot(Why::Playing), None, false),
             row(Tool::Vrcnext, Standing::Cannot(Why::Away), None, false),
         ],
+        ..Status::default()
     };
     scenarios.push(scene("b1235-other-tools-waits", waits.clone()));
     let mut held = waits;
@@ -58,6 +60,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             row(Tool::Vrcx0, Standing::Cannot(Why::Full), Some((AT, 4)), true),
             row(Tool::Vrcnext, Standing::UpToDate, Some((AT, 1)), true),
         ],
+        ..Status::default()
     };
     scenarios.push(scene("b1235-other-tools-held", held));
 }

@@ -30,6 +30,8 @@ pub struct Turn<'a> {
     /// Live translation reads the headset's view: its translations follow the world too, so N4N0's world anchor is held for
     /// them as for a capture (batch 1130 M round 11: it was held only for a capture, and translation alone never had it).
     pub translating: bool,
+    /// QR codes are looked for in the headset's view ([`super::codes`]): their marks follow the world as a capture does.
+    pub codes: bool,
     /// The head in the standing space, when tracked.
     pub head: Option<M34>,
     /// Both hands' sticks (x right, y forward), a stick taken from VRChat at rest; and which hand walks in VRChat.
@@ -64,9 +66,15 @@ pub(super) fn sandbox_tuning() -> Option<orbiters_translate::motion::Tuning> {
 }
 
 /// Whether the service is asked for VRChat's values and N4N0's world anchor is held: while a capture follows the world, while live
-/// translation reads the headset's view, and while a development build records.
-fn anchor_wanted(following: bool, translating: bool, recording: bool) -> bool {
-    following || translating || recording
+/// translation reads the headset's view, while codes are looked for in it, and while a development build records.
+fn anchor_wanted(following: bool, translating: bool, codes: bool, recording: bool) -> bool {
+    following || translating || codes || recording
+}
+
+/// Whether the estimate begins afresh this turn: a capture starts following, or codes start being looked for with nothing followed (`already`)
+/// before. A capture's start takes the codes' world with it: they are placed again.
+fn begins(capture_starts: bool, codes_start: bool, already: bool) -> bool {
+    capture_starts || codes_start && !already
 }
 
 struct Recorder {
@@ -82,6 +90,9 @@ pub struct WorldMotion {
     tracking_scale: Option<f32>,
     /// Following since the last time it was not.
     following: bool,
+    /// And looking for codes; how many times the estimate began afresh ([`WorldMotion::epoch`]).
+    codes: bool,
+    begun: u32,
     steps: bool,
     /// What the service was last told (`Backend::world_motion`).
     told: Option<bool>,
@@ -104,7 +115,7 @@ impl WorldMotion {
             marks.push(".mark");
             Some(Recorder { file: std::io::BufWriter::new(file), marks: PathBuf::from(marks), marks_read: None })
         });
-        let mut this = Self { clock: Instant::now(), motion: Locomotion::default(), following: false, steps: false, told: None, recorder, tracking_scale: None };
+        let mut this = Self { clock: Instant::now(), motion: Locomotion::default(), following: false, codes: false, begun: 0, steps: false, told: None, recorder, tracking_scale: None };
         if this.recorder.is_some() {
             this.begin();
             let start = Record::Start { t: 0.0, player_height: this.motion.player_height, steps: this.steps, desktop: false };
@@ -123,7 +134,23 @@ impl WorldMotion {
         self.motion.to_tracking
     }
 
+    /// Which world the estimate is of: another once it began afresh, or lost where things are (a teleport, another scale). What was placed in one
+    /// has no place in the next.
+    pub fn epoch(&self) -> u64 {
+        (u64::from(self.begun) << 32) | u64::from(self.motion.registration)
+    }
+
+    /// A pose of the play space in the world's own space, where it stays as the player moves; and back.
+    pub fn anchor(&self, tracking: &M34) -> M34 {
+        self.motion.anchor(tracking)
+    }
+
+    pub fn to_tracking(&self, anchored: &M34) -> M34 {
+        self.motion.tracking(anchored)
+    }
+
     fn begin(&mut self) {
+        self.begun = self.begun.wrapping_add(1);
         self.motion = Locomotion::default();
         if let Some(tuning) = sandbox_tuning() {
             self.motion.tuning = tuning;
@@ -149,16 +176,16 @@ impl WorldMotion {
 
     /// One turn: how the world moved through the play space since the last (tracking space), while a capture follows it.
     pub fn turn(&mut self, backend: &Ctl, turn: Turn) -> Option<M34> {
-        let wanted = anchor_wanted(turn.following, turn.translating, self.recorder.is_some());
+        let wanted = anchor_wanted(turn.following, turn.translating, turn.codes, self.recorder.is_some());
         if self.told != Some(wanted) {
             backend.world_motion(wanted);
             self.told = Some(wanted);
         }
-        if turn.following && !self.following && self.recorder.is_none() {
-            // A capture that starts following starts from where the world is now.
+        if begins(turn.following && !self.following, turn.codes && !self.codes, self.following || self.codes) && self.recorder.is_none() {
+            // What starts following starts from where the world is now.
             self.begin();
         }
-        self.following = turn.following;
+        (self.following, self.codes) = (turn.following, turn.codes);
         let now = self.seconds(Instant::now());
         for (at, name, value) in turn.locomotion {
             let at = self.seconds(*at);
@@ -216,8 +243,34 @@ mod anchor_tests {
     /// only a capture following the world asked for them, so translation ran on the sticks alone. Translation alone holds them now.
     #[test]
     fn translation_alone_holds_the_world_anchor() {
-        assert!(super::anchor_wanted(false, true, false));
-        assert!(super::anchor_wanted(true, false, false));
-        assert!(!super::anchor_wanted(false, false, false), "nothing that follows the world: the avatar's anchor follows the head");
+        assert!(super::anchor_wanted(false, true, false, false));
+        assert!(super::anchor_wanted(true, false, false, false));
+        assert!(!super::anchor_wanted(false, false, false, false), "nothing that follows the world: the avatar's anchor follows the head");
+    }
+
+    /// Batch 1237: codes marked in the view are held in the world with nothing else following it, and never start it over under a capture.
+    #[test]
+    fn codes_alone_hold_the_world_and_start_it_once() {
+        assert!(super::anchor_wanted(false, false, true, false));
+        assert!(super::begins(false, true, false), "codes alone: from where the world is now");
+        assert!(!super::begins(false, true, true), "a capture follows it already: not moved under it");
+        assert!(super::begins(true, false, true), "a capture's start is its own, as before");
+        assert!(!super::begins(false, false, true));
+    }
+
+    /// Codes placed in one world are not shown in the next.
+    #[test]
+    fn a_world_begun_again_is_another() {
+        let mut motion = super::WorldMotion::new();
+        let first = motion.epoch();
+        assert_eq!(first, motion.epoch());
+        motion.begin();
+        let second = motion.epoch();
+        assert_ne!(first, second);
+        motion.motion.registration += 1;
+        assert_ne!(second, motion.epoch(), "a teleport");
+        let at = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 2.0], [0.0, 0.0, 1.0, 3.0]];
+        let back = motion.to_tracking(&motion.anchor(&at));
+        assert!(back.iter().flatten().zip(at.iter().flatten()).all(|(a, b)| (a - b).abs() < 1e-4));
     }
 }

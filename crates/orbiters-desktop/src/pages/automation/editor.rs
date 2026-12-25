@@ -251,10 +251,14 @@ fn as_a_line(mut bits: Vec<Bit>) -> Vec<Bit> {
     }
     bits.retain(|b| !matches!(b, Bit::Words(text) if text.trim().is_empty()));
     if let Some(Bit::Words(text)) = bits.first_mut() {
-        let mut all = text.trim_start().chars();
-        *text = all.next().map(|c| c.to_uppercase().chain(all).collect()).unwrap_or_default();
+        *text = capital(text);
     }
     bits
+}
+
+fn capital(text: &str) -> String {
+    let mut all = text.trim_start().chars();
+    all.next().map(|c| c.to_uppercase().chain(all).collect()).unwrap_or_default()
 }
 
 /// The status a friend changes to, as its pill names it.
@@ -1302,7 +1306,8 @@ impl Editor {
             draw::tile(p, tile, c.glyph, if on { Tint::Accent } else { Tint::Plain });
             let x = tile.right() + 12.0;
             let room = r.right() - 10.0 - x;
-            let label = Txt::new(c.label, 13.0).weight(weight::SEMIBOLD).line_height(17.0);
+            let words = capital(c.label);
+            let label = Txt::new(&words, 13.0).weight(weight::SEMIBOLD).line_height(17.0);
             let mut job = label.job(room);
             job.wrap.max_rows = 2;
             let g = p.layout_job(job);

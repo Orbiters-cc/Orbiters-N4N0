@@ -68,10 +68,25 @@ pub enum Fate {
     Stays,
 }
 
+/// Reading codes from the pictures taken is held back until it was seen working in VRChat (2026-12-25): without it the QR code button is as it was
+/// before batch 1237, words and second press included, since everything else of it follows from [`by_pictures`]. A developer turns it on for one run
+/// with `ORBITERS_QR_PICTURES=1`.
+fn pictures_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| std::env::var("ORBITERS_QR_PICTURES").is_ok_and(|v| v == "1"));
+    #[cfg(test)]
+    let on = on || TEST_PICTURES.get();
+    on
+}
+#[cfg(test)]
+thread_local! {
+    /// On for the test that sets it, on its own thread; every other test has the button as it is released.
+    pub(crate) static TEST_PICTURES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 /// Whether the QR code button also reads the pictures taken with VRChat's camera (the owner: an avatar without N4N0), beside its stream: not while
-/// something records, which needs the stream on.
+/// something records, which needs the stream on. Held back for now ([`pictures_on`]).
 pub fn by_pictures(snap: &crate::state::Snapshot) -> bool {
-    cfg!(windows) && snap.worn_kit == Some(false) && snap.capture.state == crate::state::CaptureState::Idle && snap.video_rec.state == crate::state::VideoRecState::Idle
+    pictures_on() && cfg!(windows) && snap.worn_kit == Some(false) && snap.capture.state == crate::state::CaptureState::Idle && snap.video_rec.state == crate::state::VideoRecState::Idle
 }
 /// The camera's Links button (batch 1215): one read of what the camera sees, on a press; the links in it, for the person to pick
 /// one. Nothing opens without that pick, and what opens goes the QR code's way ([`Controller::camera_link_open`]).

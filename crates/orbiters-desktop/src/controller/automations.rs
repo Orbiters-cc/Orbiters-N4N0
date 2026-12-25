@@ -274,9 +274,9 @@ impl Controller {
         let asks = account.map(|a| self.moves_load(a)).unwrap_or_default();
         let (vrcnext, moves, moves_lost) = account.map(|a| self.moves_shown(a)).unwrap_or_default();
         let account = account.map(str::to_string);
-        let (flows, newer, ran, switches) = self.flows_read();
+        let super::flows::Read { flows, newer, ran, switches, hooks } = self.flows_read();
         let chatgpt = self.chatgpt_read();
-        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, parameters: None, vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
+        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, hooks, away: Vec::new(), parameters: None, vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
         self.messages_look_again();
         self.moves_ask(asks);
         self.moves_go_on();
@@ -344,7 +344,7 @@ impl Controller {
 
     /// A press in the window.
     pub fn automations_command(&self, command: Command) {
-        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::Back { .. } | Command::BackFlow { .. } | Command::Bring { .. } | Command::Give { .. } | Command::MoveBack { .. } | Command::MoveStop { .. } | Command::MoveKeep { .. } | Command::ChatGptOn { .. });
+        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::Back { .. } | Command::BackFlow { .. } | Command::Bring { .. } | Command::Give { .. } | Command::MoveBack { .. } | Command::MoveStop { .. } | Command::MoveKeep { .. } | Command::ChatGptOn { .. } | Command::HookAdd { .. } | Command::HookRemove { .. });
         if let (Err(why), true) = (self.automations_do(command, SetBy::Me), flow) {
             self.notify(NoticeKind::Error, why);
         }
@@ -403,6 +403,9 @@ impl Controller {
                 return Ok(None);
             }
             Command::ChatGptOn { on } => return self.chatgpt_switch(on).map(|()| None),
+            // Discord's channels (controller/flows_also.rs).
+            Command::HookAdd { address, name } => return self.flows_hook_add(&address.0, &name).map(|()| None),
+            Command::HookRemove { id } => return self.flows_hook_remove(&id).map(|()| None),
             // Those that move to and from VRCNext (controller/flows_moves.rs).
             Command::Vrcnext => {
                 self.moves_look();

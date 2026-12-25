@@ -3,6 +3,7 @@
 use super::here::{DAYS, KINDS, PARAMETERS, STATUSES};
 use super::{Book, ACTIONS_MOST, FLOWS_MOST, TRIGGERS_MOST};
 use crate::automations::{Condition, Person};
+use crate::flows::also::{BLANKS, UNTIL};
 use crate::flows::{plain, Cause, Check, Clock, Facts, Flow, More, Run, Start, Step, Turn, Who, ACCESS, ONE};
 use crate::watches::When;
 use orbiters_core::launcher::Status;
@@ -72,7 +73,7 @@ fn actions(v: &Value) -> usize {
     match v {
         Value::Object(o) => {
             let kind = o.get("type").and_then(Value::as_str).unwrap_or_default();
-            let does = ["af_set_status", "af_invite_friend", "af_send_", "af_switch_", "af_osc_"].iter().any(|k| kind.starts_with(k)); // i18n: not shown (another program's words)
+            let does = ["af_set_status", "af_invite_friend", "af_send_", "af_switch_", "af_osc_", "af_set_bio_text", "af_set_home_world"].iter().any(|k| kind.starts_with(k)); // i18n: not shown (another program's words)
             usize::from(does) + o.values().map(actions).sum::<usize>()
         }
         Value::Array(a) => a.iter().map(actions).sum(),
@@ -394,7 +395,13 @@ impl Writer<'_> {
                 let is = self.switch(name);
                 self.turned(is, !on)
             }
-            Check::More(More::TheirText { .. }) => self.no(plain(&check.says())),
+            Check::More(More::TheirText { contains, whole: true }) => {
+                let they = self.they();
+                self.block("af_has_status_text", json!({ "TEXT": contains.trim() }), vec![("USER", they)])
+            }
+            Check::More(More::MyText { contains, whole: true }) => self.block("af_own_status_text", json!({ "TEXT": contains.trim() }), Vec::new()),
+            Check::Clock(Clock::Date { month, day, year: Some(year) }) => self.block("af_is_date", json!({ "DD": day, "MM": month, "YYYY": year }), Vec::new()),
+            Check::More(More::TheirText { .. } | More::MyText { .. }) | Check::Clock(Clock::Date { .. }) => self.no(plain(&check.says())),
             Check::Or { or } => self.check(or),
         }
     }
@@ -414,6 +421,12 @@ impl Writer<'_> {
                 let then = self.steps(&steps[i + 1..]);
                 let secs = self.block("af_number", json!({ "VALUE": seconds }), Vec::new());
                 all.push(self.block("af_wait_for", json!({}), vec![("SECS", secs), ("DO", then)]));
+                break;
+            }
+            if let Step::Until { check, minutes: UNTIL } = step {
+                let then = self.steps(&steps[i + 1..]);
+                let (asks, yes) = (self.check(check.bare()), self.block("af_bool", json!({ "BOOL": "TRUE" }), Vec::new()));
+                all.push(self.block("af_wait_until", json!({}), vec![("COND", asks), ("STATE", yes), ("DO", then)]));
                 break;
             }
             all.push(self.step(step));
@@ -449,6 +462,10 @@ impl Writer<'_> {
                 self.if_(is, off, on)
             }
             Step::Switch { name, turn } => self.turn(name, *turn == Turn::On),
+            // What asks each time here would be done there without.
+            Step::AskInvite { .. } | Step::Answer { .. } | Step::Bring { .. } => self.no(tr!("Ask me before: {step}", step = step.says())),
+            Step::Home { world: None } => self.plain("af_set_home_world"),
+            Step::Bio { text } => self.block("af_set_bio_text", json!({ "TEXT": text.trim() }), Vec::new()),
             _ => self.no(step.says()),
         }
     }
@@ -461,7 +478,7 @@ impl Writer<'_> {
         let mut words = String::new();
         let mut rest = text.as_str();
         while !rest.is_empty() {
-            let blank = ["{friend}", "{time}", "{world}", "{people}"].into_iter().find(|b| rest.starts_with(b));
+            let blank = BLANKS.into_iter().find(|b| rest.starts_with(b));
             let Some(blank) = blank else {
                 let c = rest.chars().next().unwrap_or_default();
                 words.push(c);
@@ -474,6 +491,10 @@ impl Writer<'_> {
                 ("{friend}", start) if start.who().is_some() => self.plain("af_get_joined_player_name"),
                 ("{time}", _) => self.plain("af_get_time"),
                 ("{people}", _) => self.plain("af_get_user_count"),
+                ("{avatar}", _) => self.plain("af_get_avatar_name"),
+                ("{instance}", _) => self.plain("af_get_instance_type_label"),
+                ("{status}", start) if start.who().is_some() => self.block("af_friend_status", json!({ "FRIEND_ID": "" }), Vec::new()),
+                ("{text}", start) if start.who().is_some() => self.block("af_friend_status_text", json!({ "FRIEND_ID": "" }), Vec::new()),
                 ("{world}", Start::Friend { .. }) => self.block("af_friend_world", json!({ "FRIEND_ID": "" }), Vec::new()),
                 ("{world}", start) if !matches!(start, Start::Invited { .. }) => self.plain("af_get_world_name"),
                 _ => return self.no(tr!("{step}: “{text}”", step = step.says(), text = text)),
@@ -510,6 +531,6 @@ impl Writer<'_> {
             _ => return None,
         };
         let run = Run::new(0, 0, vec![Person::new("", "{friend}")], cause);
-        Some(Flow::told("", &run, &Facts { time: "{time}".into(), world: "{world}".into(), people: None }))
+        Some(Flow::told("", &run, &Facts { time: "{time}".into(), world: "{world}".into(), ..Facts::default() }))
     }
 }

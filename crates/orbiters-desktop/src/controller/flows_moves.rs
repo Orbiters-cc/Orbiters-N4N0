@@ -17,6 +17,7 @@ use orbiters_core::other_tools::{backup, place, vrcnext_flows as file, Tool};
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::SetBy;
 use orbiters_n4n0_core::flows::moves::{self, Change, Hold, Move, Ours, Said, Stage, Way, World};
+use super::flows_also::{with_hooks, HOOKS};
 use orbiters_n4n0_core::flows::vrcnext::{here::here, there::{room, there}, triggers, Book};
 use orbiters_n4n0_core::flows::{self, Flow};
 use std::cell::{Cell, OnceCell};
@@ -130,6 +131,9 @@ impl World for There<'_> {
                 kept.push((SWITCHES, serde_json::to_string(on).unwrap_or_default()));
             }
             let conn = rt.conn.as_ref().filter(|_| rt.account.as_deref() == Some(self.account) && !rt.moves.lost).ok_or_else(Controller::not_saved)?;
+            if !change.hooks.is_empty() {
+                kept.push((HOOKS, with_hooks(conn, &change.hooks)?));
+            }
             store::keep_flows(conn, &put, &change.gone, &kept).map_err(|e| {
                 log_warn!("flow moves: not saved ({e})", e = e); // i18n: not shown (the log)
                 Controller::not_saved()
@@ -326,13 +330,13 @@ impl Controller {
         if self.view().automations.account.as_deref() != Some(account) {
             return;
         }
-        let (flows, newer, _, switches) = self.flows_read();
+        let super::flows::Read { flows, newer, switches, hooks, .. } = self.flows_read();
         let moves: Vec<Moving> = self.automations.locked().moves.list.iter().map(Moving::of).collect();
         let shown = self.update(|s| {
             let st = &mut s.automations;
             let same = st.account.as_deref() == Some(account);
             if same {
-                (st.flows, st.newer, st.switches, st.moves) = (flows, newer, switches, moves);
+                (st.flows, st.newer, st.switches, st.hooks, st.moves) = (flows, newer, switches, hooks, moves);
             }
             same
         });

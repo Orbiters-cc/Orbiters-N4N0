@@ -1,13 +1,17 @@
 //! The routes between made-up programs over loopback: nothing of VRChat's, nothing of the person's files.
 
-use super::runner::{Running, World as Asks};
+use super::runner::{Door, Running, World as Asks};
 use super::*;
 use crate::roster::UdpHeld;
 use orbiters_core::osc::{messages_in, OscEvent, OscValue, RECORD_PARAMETER};
 use orbiters_core::settings::Settings;
-use orbiters_n4n0_core::routes::{Change, No, To};
+use crate::controller::midi::tests::Made;
+use orbiters_n4n0_core::routes::lights::{self, CHANNELS};
+use orbiters_n4n0_core::routes::wire::{packed, Cutter, Wire};
+use orbiters_n4n0_core::routes::{Change, No, Reach, To};
 use rosc::{OscMessage, OscPacket, OscType};
-use std::net::UdpSocket;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::time::Instant;
 
 /// A made-up program: a socket of this computer's.
@@ -40,9 +44,22 @@ impl Program {
     }
 }
 
-/// A port nobody holds now.
+/// A port nobody holds now, below those the system hands out by itself: another test that asks for any port is never given this one
+/// between two uses of it here.
+fn free_port(free: impl Fn(u16) -> bool) -> u16 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let own = u64::from(std::process::id()) * 97;
+    let tried = || 20_000 + ((own + NEXT.fetch_add(1, Ordering::Relaxed)) % 12_000) as u16;
+    std::iter::repeat_with(tried).take(12_000).find(|&port| free(port)).unwrap()
+}
+
 fn unheld() -> u16 {
-    program().port
+    free_port(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
+}
+
+/// The same for a connection: Windows keeps ranges for itself that a datagram's port may be in.
+fn unheld_tcp() -> u16 {
+    free_port(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
 fn port(port: u16) -> From {
@@ -54,7 +71,7 @@ fn to(port: u16) -> Place {
 }
 
 fn made(from: From, only: &str, place: Place, path: &str) -> Route {
-    Route { only: only.into(), on: true, to: vec![To { place, path: path.into() }], ..Route::new(from, place) }
+    Route { only: only.into(), on: true, to: vec![To { place: place.clone(), path: path.into() }], ..Route::new(from, place) }
 }
 
 /// An app whose routes are kept in a folder of the test's, and which asks no other program about its ports.
@@ -79,7 +96,12 @@ fn kit(name: &str) -> Kit {
 
 fn app(dir: &std::path::Path) -> Shared {
     let ctl = Controller::new(Settings::default());
-    ctl.osc_routes.rt.locked().file = Some(dir.join("osc-routes.json"));
+    {
+        let mut rt = ctl.osc_routes.rt.locked();
+        rt.file = Some(dir.join("osc-routes.json"));
+        // Never the lights' own ports: a lighting program of this computer's may be there.
+        rt.lights = [unheld(), unheld()];
+    }
     ctl
 }
 
@@ -285,8 +307,8 @@ fn messages_for_the_avatar_go_together() {
         fn circled(&self, _: Vec<u64>) {}
     }
     let (a, vrchat, listens) = (program(), program(), unheld());
-    let mut running = Running::start(Arc::new(Vrchat(vrchat.port))).unwrap();
-    running.open(listens, false).unwrap();
+    let mut running = Running::start(Arc::new(Vrchat(vrchat.port)), [unheld(), unheld()]).unwrap();
+    running.open(Door::Osc(listens), false).unwrap();
     let r = Route { id: 1, ..made(port(listens), "/face/*", Place::Avatar, "Face/*") };
     assert!(running.run(&[r], &Here::new()).is_none(), "nothing hears the avatar for it");
     let message = |n: i32| OscPacket::Message(OscMessage { addr: format!("/face/{n}"), args: vec![OscType::Int(n)] });
@@ -353,6 +375,171 @@ fn a_file_of_oscrouters_arrives_switched_off() {
     k.ctl.osc_routes_command(Command::BringSeen);
     assert!(k.ctl.view().osc_routes.brought.is_none());
     assert_eq!(k.ctl.view().osc_routes.routes.len(), 2);
+}
+
+/// A pad of a device goes to a program, a value of a program's to a device; the device gone is said, and its route runs again once it is
+/// back.
+#[test]
+fn a_midi_device_is_heard_and_told_while_a_route_uses_it() {
+    let k = kit("midi");
+    let devices = Made::new(&["Pads"], &["Lamps"]);
+    k.ctl.midi.stand_in(devices.clone());
+    let (a, b, listens) = (program(), program(), unheld());
+    assert_eq!(devices.listed.load(Ordering::Relaxed), 0, "nothing looks for a device");
+    let mut r = made_route("Pads", "/midi/1/control/7", to(b.port), "/dim");
+    r.change.scale = Some(routes::Scale { from: [0.0, 127.0], to: [0.0, 1.0] });
+    let id = k.save(r);
+    assert_eq!(k.state(id), State::Runs { beside: None });
+    assert_eq!(devices.opened(), ["Pads"]);
+    assert!(devices.says("Pads", [0xb0, 7, 127]) && devices.says("Pads", [0xb0, 8, 1]));
+    let got = b.hears(5_000);
+    assert_eq!((got[0].addr.as_str(), &got[0].args[..]), ("/dim", &[OscType::Float(1.0)][..]));
+    assert!(b.hears(200).is_empty(), "the other knob is nobody's");
+
+    let out = k.save(made(port(listens), "/pad", Place::Midi { name: "Lamps".into() }, "/midi/2/note/36"));
+    assert!(k.state(out).runs());
+    a.says(listens, "/pad", 100.0);
+    assert!(within(5_000, || *devices.told.locked() == [("Lamps".to_string(), [0x91, 36, 100])]));
+
+    devices.ins.locked().clear();
+    k.ctl.osc_routes_look();
+    assert_eq!(k.state(id), State::Device { name: "Pads".into(), held: false });
+    assert!(k.state(out).runs(), "the others go on");
+    devices.ins.locked().push("Pads".into());
+    devices.held.locked().push("Pads".into());
+    k.ctl.osc_routes_look();
+    assert_eq!(k.state(id), State::Device { name: "Pads".into(), held: true });
+    devices.held.locked().clear();
+    k.ctl.osc_routes_look();
+    assert!(k.state(id).runs());
+    k.ctl.osc_routes_command(Command::On { id, on: false });
+    assert!(devices.opened().is_empty(), "closed with its last route");
+}
+
+fn made_route(device: &str, only: &str, place: Place, path: &str) -> Route {
+    made(From::Midi { name: device.into() }, only, place, path)
+}
+
+/// While a window waits for a pad every device is heard, and no longer.
+#[test]
+fn the_pad_pressed_is_told_to_the_window_that_waits() {
+    let k = kit("learns");
+    let made = Made::new(&["Pads", "Keys"], &[]);
+    k.ctl.midi.stand_in(made.clone());
+    let moved = || k.ctl.view().osc_routes.devices.clone().and_then(|d| d.moved);
+    k.ctl.osc_routes_command(Command::Devices);
+    assert_eq!(k.ctl.view().osc_routes.devices.as_ref().unwrap().ins, ["Pads", "Keys"]);
+    assert!(made.opened().is_empty(), "their names open nothing");
+    k.ctl.osc_routes_command(Command::Learn(true));
+    assert_eq!(made.opened(), ["Keys", "Pads"]);
+    made.says("Keys", [0x80, 1, 0]);
+    made.says("Keys", [0x90, 5, 80]);
+    assert!(within(5_000, || moved().is_some_and(|(name, m, _)| name == "Keys" && m.what == routes::midi::What::Note(5))));
+    k.ctl.osc_routes_command(Command::Learn(false));
+    assert!(made.opened().is_empty());
+}
+
+/// Universes of both kinds, there and back: heard on the channels a route takes, sent whole, and their end said.
+#[test]
+fn a_universe_of_lights_is_heard_and_sent() {
+    for how in lights::How::ALL {
+        let k = kit(how.name());
+        let (a, b, listens) = (program(), program(), unheld());
+        let (heard, sent) = (unheld(), program());
+        let ports = |p: u16| match how { lights::How::ArtNet => [p, 1], lights::How::Sacn => [1, p] };
+        k.ctl.osc_routes.rt.locked().lights = ports(heard);
+        let first = *how.universes().start();
+        let id = k.save(made(From::Lights { how, universe: first, others: false }, &lights::address(first, 3), to(b.port), "/lamp"));
+        assert!(k.state(id).runs(), "{how:?} {:?}", k.state(id));
+        let mut levels = [0u8; CHANNELS];
+        levels[2] = 200;
+        a.socket.send_to(&lights::write(how, first, 1, &[7; 16], false, &levels), (Ipv4Addr::LOCALHOST, heard)).unwrap();
+        let got = b.hears(5_000);
+        assert_eq!((got[0].addr.as_str(), &got[0].args[..]), ("/lamp", &[OscType::Int(200)][..]), "{how:?}");
+        k.ctl.osc_routes_command(Command::On { id, on: false });
+        drop(UdpSocket::bind((Ipv4Addr::LOCALHOST, heard)).unwrap());
+
+        k.ctl.osc_routes.rt.locked().lights = ports(sent.port);
+        let out = k.save(made(port(listens), "/dim", Place::Lights { how, universe: first, to: Reach::Here }, &lights::address(first, 512)));
+        assert!(k.state(out).runs());
+        a.says(listens, "/dim", 90.0);
+        sent.socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 2_048];
+        let n = sent.socket.recv(&mut buf).unwrap();
+        let frame = lights::read(how, &buf[..n]).unwrap();
+        assert_eq!((frame.universe, frame.levels[511], frame.levels.iter().filter(|l| **l != 0).count()), (first, 90, 1));
+        let n = sent.socket.recv(&mut buf).unwrap();
+        assert_eq!(lights::read(how, &buf[..n]).unwrap().levels[511], 90, "said again while nothing changes");
+    }
+}
+
+/// A connection of each kind, in both framings; one that is not answered waits, and is there once the other side is.
+#[test]
+fn a_connection_carries_messages_both_ways() {
+    for slip in [false, true] {
+        let k = kit(if slip { "tcp-slip" } else { "tcp" });
+        let (a, b, listens, waits) = (program(), program(), unheld(), unheld_tcp());
+        // One waits for calls: what comes goes to a program, and what a program says goes to whoever called.
+        let server = Wire { to: None, port: waits, slip, others: false };
+        let id = k.save(made(From::Wire(server), "/x", to(b.port), "/y"));
+        assert!(k.state(id).runs(), "{:?}", k.state(id));
+        let back = k.save(made(port(listens), "/z", Place::Wire(server), "/z"));
+        assert!(k.state(back).runs(), "{:?}", k.state(back));
+        let mut caller = TcpStream::connect((Ipv4Addr::LOCALHOST, waits)).unwrap();
+        caller.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        caller.write_all(&packed(&bytes("/x", 0.5), slip)).unwrap();
+        assert_eq!(b.hears(5_000)[0].addr, "/y");
+        assert!(within(5_000, || {
+            a.says(listens, "/z", 1.0);
+            let mut buf = [0u8; 512];
+            caller.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+            let Ok(n) = caller.read(&mut buf) else { return false };
+            let mut heard = Vec::new();
+            Cutter::default().take(&buf[..n], |p| heard.extend(messages_in(p))).unwrap();
+            heard.first().is_some_and(|m| m.addr == "/z")
+        }));
+
+        // One that calls: the other side comes later.
+        let there = unheld_tcp();
+        let calls = k.save(made(port(listens), "/call", Place::Wire(Wire { to: Some(Ipv4Addr::LOCALHOST), port: there, slip, others: false }), "/called"));
+        assert!(k.state(calls).runs());
+        k.ctl.osc_routes_command(Command::Watch);
+        let live = |f: fn(&orbiters_n4n0_core::routes::engine::Live) -> bool| within(5_000, || {
+            k.ctl.osc_routes_command(Command::Watch);
+            k.ctl.view().osc_routes_live.iter().find(|l| l.id == calls).is_some_and(f)
+        });
+        assert!(live(|l| l.waits), "nobody answers yet");
+        let answers = TcpListener::bind((Ipv4Addr::LOCALHOST, there)).unwrap();
+        let mut other = answers.accept().unwrap().0;
+        assert!(live(|l| !l.waits));
+        a.says(listens, "/call", 3.0);
+        other.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 512];
+        let n = other.read(&mut buf).unwrap();
+        assert_eq!(buf[..n], packed(&bytes("/called", 3.0), slip));
+
+        // Off, nobody is let in any more.
+        for id in [id, back, calls] {
+            k.ctl.osc_routes_command(Command::On { id, on: false });
+        }
+        assert!(k.ctl.osc_routes.rt.locked().running.is_none());
+        assert!(TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, waits)), Duration::from_millis(500)).is_err());
+    }
+}
+
+/// Connected to, the port of another program's is said; none of it is opened.
+#[test]
+fn a_connections_port_that_is_taken_is_said() {
+    let k = kit("tcp-taken");
+    let theirs = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = theirs.local_addr().unwrap().port();
+    let b = program();
+    let id = k.save(made(From::Wire(Wire { to: None, port, slip: false, others: false }), "", to(b.port), ""));
+    assert!(matches!(k.state(id), State::Taken { port: p, .. } if p == port), "{:?}", k.state(id));
+    assert!(k.ctl.osc_routes.rt.locked().running.is_none());
+    drop(theirs);
+    k.ctl.osc_routes_look();
+    assert!(k.state(id).runs(), "{:?}", k.state(id));
 }
 
 /// The values are handed out while a window asks, and nothing is once it does not.

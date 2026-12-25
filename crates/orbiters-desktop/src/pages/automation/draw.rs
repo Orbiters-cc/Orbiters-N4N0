@@ -31,6 +31,7 @@ pub fn start_glyph(start: &Start) -> &'static str {
         Start::Press => icons::PLAY,
         Start::Parameter { .. } => icons::SLIDERS_HORIZONTAL,
         Start::Asked { .. } => icons::CHAT_TEARDROP_TEXT,
+        Start::Midi { .. } => icons::DOTS_NINE,
     }
 }
 
@@ -52,12 +53,12 @@ pub fn check_glyph(check: &Check) -> &'static str {
         Check::There(Condition::Present { .. }) => icons::USER_PLUS,
         Check::There(Condition::Absent { .. }) => icons::USER_MINUS,
         Check::Clock(Clock::Between { .. }) => icons::CLOCK,
-        Check::Clock(Clock::Days { .. }) => icons::CALENDAR_DOTS,
+        Check::Clock(Clock::Days { .. } | Clock::Date { .. }) => icons::CALENDAR_DOTS,
         Check::Clock(Clock::Playing) => icons::GAME_CONTROLLER,
         Check::More(More::Friend { .. }) => icons::USER,
         Check::More(More::Favourite { .. }) => icons::STAR,
         Check::More(More::Theirs { .. }) => icons::EYE,
-        Check::More(More::TheirText { .. }) => icons::CHAT_CENTERED_TEXT,
+        Check::More(More::TheirText { .. } | More::MyText { .. }) => icons::CHAT_CENTERED_TEXT,
         Check::More(More::WithMe { .. }) => icons::USERS_THREE,
         Check::More(More::World { .. }) => icons::GLOBE_HEMISPHERE_WEST,
         Check::More(More::Avatar { .. }) => icons::PERSON_ARMS_SPREAD,
@@ -88,6 +89,15 @@ pub fn step_glyph(step: &Step) -> &'static str {
         Step::Event { .. } => icons::CALENDAR_BLANK,
         Step::Idea { .. } => icons::LIGHTBULB,
         Step::Update { .. } => icons::PAPER_PLANE_TILT,
+        Step::Home { .. } => icons::HOUSE,
+        Step::StatusText { .. } => icons::CHAT_CENTERED_TEXT,
+        Step::Bio { .. } => icons::TEXT_T,
+        Step::AskInvite { .. } => icons::HAND_WAVING,
+        Step::Answer { .. } => icons::ARROW_U_UP_LEFT,
+        Step::Bring { .. } => icons::USER_PLUS,
+        Step::Discord { .. } => icons::DISCORD_LOGO,
+        Step::Close => icons::X_CIRCLE,
+        Step::Until { .. } => icons::HOURGLASS_MEDIUM,
     }
 }
 
@@ -135,7 +145,9 @@ pub fn block(p: &Painter, at: Rect, glyph: &str, title: &str, sub: &str, tint: T
     tile(p, first, glyph, tint);
     let (x, room) = (first.right() + 14.0, at.right() - first.right() - 24.0);
     let ink = if tint == Tint::Off { theme::fg_3() } else { theme::fg() };
-    widgets::text_truncated(p, pos2(x, at.center().y - 10.0), egui::Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD).color(ink), room);
+    // Alone, the title stands in the middle.
+    let up = if sub.is_empty() { 0.0 } else { 10.0 };
+    widgets::text_truncated(p, pos2(x, at.center().y - up), egui::Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD).color(ink), room);
     widgets::text_truncated(p, pos2(x, at.center().y + 11.0), egui::Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), room);
 }
 

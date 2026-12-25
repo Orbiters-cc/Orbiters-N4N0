@@ -821,8 +821,17 @@ pub fn route_listener(port: u16, others: bool) -> std::io::Result<UdpSocket> {
 pub fn route_sender(to: Option<SocketAddr>) -> std::io::Result<UdpSocket> {
     let Some(to) = to else { return UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) };
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    // (Art-Net's lights are spoken to all at once.)
+    if to.ip() == std::net::IpAddr::V4(Ipv4Addr::BROADCAST) {
+        socket.set_broadcast(true)?;
+    }
     socket.connect(&to.into())?;
     Ok(socket.into())
+}
+
+/// Has the system notice that the other end of a connection is gone without a word, within half a minute.
+pub fn notices_the_end(stream: &std::net::TcpStream) -> std::io::Result<()> {
+    socket2::SockRef::from(stream).set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(Duration::from_secs(10)).with_interval(Duration::from_secs(3)))
 }
 
 fn big_socket(bind: SocketAddr) -> std::io::Result<UdpSocket> {

@@ -2,6 +2,7 @@
 //! runs them so the state and the messages can carry them: `layers`, batch 1214).
 
 use orbiters_n4n0_core::automations::{Acted, Person, Rule, Why};
+use orbiters_n4n0_core::flows::also::Hook;
 use orbiters_n4n0_core::flows::moves::{Hold, Move, Stage, Way};
 use orbiters_n4n0_core::flows::{Flow, Parameter, Ran};
 use serde::{Deserialize, Serialize};
@@ -49,6 +50,29 @@ pub struct Status {
     /// ChatGPT and Orbiters' own steps (`controller/chatgpt.rs`).
     #[serde(default)]
     pub chatgpt: ChatGpt,
+    /// The Discord channels the flows can post to: their numbers and names, never their addresses (`controller/flows_also.rs`).
+    #[serde(default)]
+    pub hooks: Vec<Hook>,
+    /// The MIDI devices the flows that are on start by, that cannot be heard now.
+    #[serde(default)]
+    pub away: Vec<Device>,
+}
+
+/// A MIDI device that is not heard: it is not connected, or (`held`) another program has it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Device {
+    pub name: String,
+    pub held: bool,
+}
+
+/// A channel's address on its way from the window to where it is sealed: written nowhere.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Address(pub String);
+
+impl std::fmt::Debug for Address {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Address(…)") // i18n: not shown
+    }
 }
 
 /// ChatGPT, that may press the flows the person switched on for it.
@@ -232,6 +256,9 @@ pub enum Command {
     MoveKeep { id: u64, way: Way },
     /// Try it now: see [`Tried`].
     Try { flow: Box<Flow>, token: u64 },
+    /// A Discord channel to post to, by its webhook's address; one there already gets this name. Taken away.
+    HookAdd { address: Address, name: String },
+    HookRemove { id: String },
     /// Yes or no to an [`Ask`].
     Answer { ask: u64, yes: bool },
 }

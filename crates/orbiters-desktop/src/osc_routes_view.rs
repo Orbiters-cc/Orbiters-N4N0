@@ -2,7 +2,7 @@
 //! (`controller/osc_routes.rs`) so the state and the messages can carry them (`layers`).
 
 use orbiters_i18n::tr;
-use orbiters_n4n0_core::routes::{bring, engine::Live, No, Route};
+use orbiters_n4n0_core::routes::{bring, engine::Live, midi, No, Route};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -19,6 +19,8 @@ pub struct Status {
     pub saved: Option<Saved>,
     /// What the last file opened brought.
     pub brought: Option<Brought>,
+    /// None: nobody asked yet.
+    pub devices: Option<Devices>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,6 +42,8 @@ pub enum State {
     Taken { port: u16, program: Option<String>, free: Option<u16> },
     /// The computer did not let it listen.
     Refused { port: u16 },
+    /// Its MIDI device is not connected; or, with `held`, another program has it.
+    Device { name: String, held: bool },
 }
 
 impl State {
@@ -60,7 +64,7 @@ pub struct Brought {
     pub added: usize,
     /// Those that stay behind, and why.
     pub left: Vec<(String, bring::Left)>,
-    /// Those that heard other devices and now hear this computer only.
+    /// Those that heard or spoke to other devices, and now keep to this computer.
     pub closed: Vec<String>,
     /// Nothing came of it.
     pub problem: Option<String>,
@@ -82,6 +86,21 @@ pub enum Command {
     BringSeen,
     /// The routes are on show: their values are handed out for the next moments.
     Watch,
+    /// The devices a route can name are asked for.
+    Devices,
+    /// The next pad, key or knob is waited for, of any device, for the next moments; false: no more.
+    Learn(bool),
+}
+
+/// The MIDI devices of the computer, while a window asks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Devices {
+    /// Whether there can be any on this system.
+    pub here: bool,
+    pub ins: Vec<String>,
+    pub outs: Vec<String>,
+    /// The pad, key or knob moved last while one was waited for: its device, what it is, and how many were (each press is news).
+    pub moved: Option<(String, midi::Moved, u64)>,
 }
 
 /// The values on show, handed out only while a window shows them ([`Command::Watch`]).

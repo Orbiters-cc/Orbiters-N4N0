@@ -533,3 +533,43 @@ fn other_devices_are_a_press_of_their_own() {
     w.click(yes.center());
     assert!(matches!(heard(&w), orbiters_n4n0_core::routes::From::Port { others: true, .. }));
 }
+
+/// Lights go to this computer's programs until a press of its own says what Windows may ask.
+#[test]
+fn a_network_is_told_only_after_a_press_of_its_own() {
+    use orbiters_n4n0_core::routes::{From, How, Place, Reach, Route};
+    let (snap, _) = signed_in();
+    let mut w = Window::new(snap);
+    let route = Route { id: 3, ..Route::new(From::Avatar, Place::Lights { how: How::ArtNet, universe: 1, to: Reach::Here }) };
+    w.state.show_osc().stage_editor(Rect::from_min_size(Pos2::ZERO, vec2(100.0, 40.0)), Some(route)).stage(osc_editor::Block::To(0), true);
+    w.settle();
+    let there = |w: &Window| w.state.osc.editor.as_ref().unwrap().route();
+    assert!(matches!(there(&w), (Route { to, .. }, Some(_)) if matches!(to[0].place, Place::Lights { to: Reach::Here, .. })), "asking is not yes");
+    let yes = w.at("Tell the network");
+    w.click(yes.center());
+    assert!(matches!(there(&w), (Route { to, .. }, None) if matches!(to[0].place, Place::Lights { to: Reach::All, .. })));
+}
+
+/// The knob turned while the editor waits for one is the one chosen, and its range becomes the avatar's.
+#[test]
+#[cfg(windows)]
+fn the_knob_turned_is_the_one_meant() {
+    use crate::osc_routes_view::Devices;
+    use orbiters_n4n0_core::routes::{midi::{Moved, What}, From, Place, Route};
+    let (mut snap, _) = signed_in();
+    let knob = |n| Some(("Pads".to_string(), Moved { channel: 2, what: What::Control(7), value: 90 }, n));
+    snap.osc_routes.devices = Some(Devices { here: true, ins: vec!["Pads".into()], outs: Vec::new(), moved: knob(4) });
+    let mut w = Window::new(snap.clone());
+    let route = Route { id: 3, ..Route::new(From::Midi { name: String::new() }, Place::Avatar) };
+    w.state.show_osc().stage_editor(Rect::from_min_size(Pos2::ZERO, vec2(100.0, 40.0)), Some(route)).stage(osc_editor::Block::From, false);
+    w.settle();
+    let there = |w: &Window| w.state.osc.editor.as_ref().unwrap().route().0;
+    assert_eq!(there(&w).from, From::Midi { name: String::new() }, "what moved before it was asked for is not the one");
+    assert!(w.said().iter().any(|s| s == "Learn(true)"));
+    snap.osc_routes.devices.as_mut().unwrap().moved = knob(5);
+    w.snap = snap;
+    w.settle();
+    let r = there(&w);
+    assert_eq!((&r.from, r.only.as_str()), (&From::Midi { name: "Pads".into() }, "2/control/7"));
+    assert_eq!(r.change.scale.map(|s| (s.from, s.to)), Some(([0.0, 127.0], [0.0, 1.0])));
+}

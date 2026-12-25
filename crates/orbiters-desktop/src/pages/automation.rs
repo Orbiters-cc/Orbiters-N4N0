@@ -10,6 +10,7 @@ pub mod card;
 mod chatgpt;
 mod draw;
 mod editor;
+mod learn;
 pub mod osc;
 mod osc_editor;
 mod undo;
@@ -208,8 +209,8 @@ fn failed(flow: &Flow) -> bool {
 }
 
 /// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
-fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], may: &ChatGpt, now: i64) -> String {
-    let flow = &row.flow;
+fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, now: i64) -> String {
+    let (flow, moves, may) = (&row.flow, &st.moves, &st.chatgpt);
     let mut parts: Vec<String> = Vec::new();
     match moving(row, moves) {
         Some(m) if m.stage == Stage::Both => return tr("On in VRCNext too, so it is paused here. Press to choose which one stays.").into(),
@@ -220,6 +221,11 @@ fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], may: &ChatGpt, now: i6
     if flow.stopped {
         parts.push(tr("Turned itself off: it ran more than 30 times in a minute").into());
         return parts.remove(0);
+    }
+    if let Start::Midi { dial, .. } = &flow.start {
+        if let Some(d) = st.away.iter().find(|d| flow.on && d.name == dial.device) {
+            return osc::not_heard(&d.name, d.held);
+        }
     }
     let ago = |at: i64| super::ago(ctx, at.max(0) as u64, now.max(0) as u64);
     // What went wrong stands alone: the rest is in the flow.
@@ -431,7 +437,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             if !asks.is_empty() {
                 super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
                     for (n, ask) in asks.iter().enumerate() {
-                        waiting(ui, launcher, ask, n > 0, &mut todo);
+                        waiting(ui, launcher, status, ask, n > 0, &mut todo);
                         super::frame_in(&ctx, (ask.until - now) as f64);
                     }
                 });
@@ -592,7 +598,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, moves, &st.chatgpt, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {
@@ -678,23 +684,29 @@ fn kept_row(ui: &mut Ui, salt: (&str, u64), title: &str, line: bool) -> Option<S
     popup::menu_button(ui, salt, menu, icons::DOTS_THREE, tr("More"), &[Item::new(tr("Delete")).icon(icons::TRASH).danger()]).map(|_| title.to_string())
 }
 
-/// A question that waits for a yes: who, and the two answers.
-fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, ask: &Ask, more: bool, todo: &mut Vec<Do>) {
+/// A question that waits for a yes: who, and the two answers. Its words are shown whole, on as many lines as they take.
+fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, st: &crate::automations_view::Status, ask: &Ask, more: bool, todo: &mut Vec<Do>) {
     if more {
         ui.add_space(10.0);
     }
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-    let people: Vec<(&str, &str)> = ask.people.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
-    super::launcher::people_picture(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0)), launcher, &people, icons::USER_PLUS, true);
     let yes = Button::new(&ask.yes).variant(Variant::Primary).id_salt(("automation-yes", ask.id));
-    let yes_r = Rect::from_min_size(pos2(r.right() - yes.desired_width(ui), r.center().y - 20.0), vec2(yes.desired_width(ui), 40.0));
     let no = Button::new(tr("No")).variant(Variant::Secondary).id_salt(("automation-no", ask.id));
-    let no_w = no.desired_width(ui);
-    let no_r = Rect::from_min_size(pos2(yes_r.left() - 8.0 - no_w, yes_r.top()), vec2(no_w, 40.0));
-    let room = no_r.left() - 16.0 - (r.left() + 54.0);
-    widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(&ask.says, 14.5).weight(weight::SEMIBOLD), room);
+    let (yes_w, no_w) = (yes.desired_width(ui), no.desired_width(ui));
+    let room = ui.available_width() - yes_w - 8.0 - no_w - 16.0 - 54.0;
+    let says = ui.painter().layout_job(Txt::new(&ask.says, 14.5).weight(weight::SEMIBOLD).line_height(20.0).job(room));
     let until = tr!("Waits for your answer until {time}", time = crate::words::local_clock(ask.until.max(0) as u64));
-    widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(until, 12.5).color(theme::fg_3()), room);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), (says.size().y + 24.0).max(44.0)), Sense::hover());
+    // What it is about, where it is about nobody.
+    let flow = st.flows.iter().find(|f| f.id == ask.flow);
+    let glyph = flow.and_then(|f| f.all_steps().find(|s| f.asks(s))).map_or(icons::USER_PLUS, draw::step_glyph);
+    let people: Vec<(&str, &str)> = ask.people.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+    super::launcher::people_picture(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0)), launcher, &people, glyph, true);
+    let yes_r = Rect::from_min_size(pos2(r.right() - yes_w, r.center().y - 20.0), vec2(yes_w, 40.0));
+    let no_r = Rect::from_min_size(pos2(yes_r.left() - 8.0 - no_w, yes_r.top()), vec2(no_w, 40.0));
+    let top = pos2(r.left() + 54.0, r.center().y - (says.size().y + 22.0) * 0.5);
+    let under = top + vec2(0.0, says.size().y + 12.0);
+    ui.painter().galley(top, says, theme::fg());
+    widgets::text_truncated(ui.painter(), under, Align2::LEFT_CENTER, &Txt::new(until, 12.5).color(theme::fg_3()), room);
     if widgets::activated_fresh(&yes.show_at(ui, yes_r)) {
         todo.push(Do::Answer(ask.id, true));
     }

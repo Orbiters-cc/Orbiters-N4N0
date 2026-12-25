@@ -1948,7 +1948,7 @@ pub(crate) mod tests {
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
         s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
         s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1, flow: false, ask: None, yes: String::new() });
-        s.automations = crate::automations_view::Status { account: Some("usr_me".into()), problem: Some("Kept nowhere".into()), ..Default::default() };
+        s.automations = crate::automations_view::Status { account: Some("usr_me".into()), problem: Some("Kept nowhere".into()), away: vec![crate::automations_view::Device { name: "Pads".into(), held: true }], ..Default::default() };
         s.social_notice.want_to_play = Some(crate::parts::social_notice::WantToPlayCard {
             id: 1,
             from_id: "usr_x".into(),
@@ -2000,11 +2000,16 @@ pub(crate) mod tests {
         };
         // The OSC routes (batch 1237): one that runs, one kept for a newer build, and a value passing.
         {
-            use crate::osc_routes_view::{Saved, Shown, State, Status};
-            use orbiters_n4n0_core::routes::{engine::{Live, Value}, From, Place, Route};
+            use crate::osc_routes_view::{Devices, Saved, Shown, State, Status};
+            use orbiters_n4n0_core::routes::{engine::{Live, Value}, midi, From, How, Place, Reach, Route, Wire};
             let route = Route { id: 3, on: true, ..Route::new(From::Port { port: 9020, others: false, only: None }, Place::Avatar) };
-            s.osc_routes = Status { routes: vec![Shown { route, state: State::Runs { beside: Some("Mixer.exe".into()) } }], newer: vec![(4, "Pads".into())], saved: Some(Saved { token: 1, id: 3 }), ..Default::default() };
-            s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1 }];
+            let mut pads = Route::new(From::Midi { name: "Pads".into() }, Place::Lights { how: How::Sacn, universe: 2, to: Reach::Device(std::net::Ipv4Addr::new(192, 168, 1, 9)) });
+            pads.to.push(orbiters_n4n0_core::routes::To { place: Place::Wire(Wire { to: None, port: 3032, slip: true, others: true }), path: "=%2".into() });
+            let pads = Shown { route: Route { id: 5, on: true, ..pads }, state: State::Device { name: "Pads".into(), held: true } };
+            let moved = midi::Moved { channel: 1, what: midi::What::Control(7), value: 3 };
+            let devices = Some(Devices { here: true, ins: vec!["Pads".into()], outs: vec!["Synth".into()], moved: Some(("Pads".into(), moved, 4)) });
+            s.osc_routes = Status { routes: vec![Shown { route, state: State::Runs { beside: Some("Mixer.exe".into()) } }, pads], devices, newer: vec![(4, "Pads".into())], saved: Some(Saved { token: 1, id: 3 }), ..Default::default() };
+            s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1, waits: false }];
         }
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();

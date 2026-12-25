@@ -32,7 +32,7 @@ fn engine(routes: &[Route]) -> Engine {
 /// What one message makes, as `(address, values)`.
 fn one(e: &mut Engine, source: Source, m: OscMessage, now: u64) -> Vec<(String, Vec<OscType>)> {
     let mut out = Vec::new();
-    e.take(source, ME, &[m], now, &mut out);
+    e.take(&source, ME, &[m], now, &mut out);
     out.into_iter().map(|o| (o.message.addr, o.message.args)).collect()
 }
 
@@ -144,7 +144,7 @@ fn other_devices_are_heard_only_when_asked_and_only_the_one_named() {
         let mut e = engine(&[route(1, f, "", to(9010), "")]);
         let mut n = |ip| {
             let mut out = Vec::new();
-            e.take(Source::Port(9020), ip, &[says("/x", 1.0f32)], 1, &mut out);
+            e.take(&Source::Port(9020), ip, &[says("/x", 1.0f32)], 1, &mut out);
             out.len()
         };
         assert_eq!((n(ME), n(far), n(Ipv4Addr::new(192, 168, 1, 6))), (near_is, far_is, other_is));
@@ -255,7 +255,7 @@ impl World<'_> {
             }
             let mut out = Vec::new();
             for (s, m) in due {
-                self.engine.take(s, ME, &[m], self.now, &mut out);
+                self.engine.take(&s, ME, &[m], self.now, &mut out);
             }
             self.engine.late(self.now, &mut out);
             self.went(out);
@@ -371,7 +371,7 @@ fn a_parameter_is_not_given_what_it_has_again_and_again() {
     e.late(1_031, &mut late);
     assert_eq!(late.len(), 1);
     // VRChat says another program changed it, or another avatar is worn: at once.
-    e.take(Source::Avatar, ME, &[says("/avatar/parameters/Hat", 1.0f32)], 1_040, &mut Vec::new());
+    e.take(&Source::Avatar, ME, &[says("/avatar/parameters/Hat", 1.0f32)], 1_040, &mut Vec::new());
     assert_eq!(one(&mut e, Source::Port(9020), says("/x", 0.0f32), 1_050).len(), 1);
     e.avatar_changed();
     assert_eq!(one(&mut e, Source::Port(9020), says("/x", 0.0f32), 1_060).len(), 1);
@@ -446,24 +446,29 @@ Clever,,9027,,,,,9028,,,,\"send(\"\"/x\"\", 1)\",,0,0,1,1,\n\
 Wire,,9029,,,,10.0.0.9,9030,,,,,,0,0,1,1,\n\
 ,,9031,/a*[bc],,,,9032,,,,\n\
 ,,0,,,,,9034,,,,\n\
-Desk,1,0,10.0.0.9,9030\n";
+Desk,0,0,10.0.0.9,9030\n";
 
 #[test]
 fn an_oscrouter_file_brings_what_fits_switched_off_and_names_the_rest() {
-    use super::bring::{read, Left};
+    use super::bring::{Devices, Left};
+    let read = |text: &str, next, room| bring::read(text, next, room, &Devices::default());
     let b = read(FILE, 7, MOST).unwrap();
-    assert_eq!(b.routes.len(), 2);
+    assert_eq!(b.routes.len(), 3);
     let [music, tablet] = [&b.routes[0], &b.routes[1]];
     assert_eq!((music.id, music.name.as_str(), music.on, music.muted), (7, "Level, music", false, false));
-    assert_eq!((&music.from, music.to[0].place, music.change.scale), (&port(9020), Place::Avatar, Some(Scale { from: [0.0, 1.0], to: [0.0, 255.0] })));
+    assert_eq!((&music.from, &music.to[0].place, music.change.scale), (&port(9020), &Place::Avatar, Some(Scale { from: [0.0, 1.0], to: [0.0, 255.0] })));
     let mut e = engine(&[Route { on: true, ..music.clone() }]);
     assert_eq!(one(&mut e, Source::Port(9020), says("/music/Bass", 0.5f32), 1), [("/avatar/parameters/Bass".to_string(), vec![OscType::Float(127.5)])]);
     let ip = Ipv4Addr::new(192, 168, 1, 40);
-    assert_eq!((&tablet.from, tablet.to[0].place, tablet.muted), (&From::Port { port: 9021, others: false, only: Some(ip) }, Place::Device { ip, port: 9022 }, true), "back to who sent it");
+    assert_eq!((&tablet.from, &tablet.to[0].place, tablet.muted), (&From::Port { port: 9021, others: false, only: Some(ip) }, &Place::Device { ip, port: 9022 }, true), "back to who sent it");
     assert_eq!((tablet.change.least, tablet.change.most), (Some(-1.0), Some(1.0)));
     assert_eq!(b.closed, ["Tablet"]);
+    // A connection it called.
+    let wire = &b.routes[2];
+    assert_eq!(wire.to[0].place, Place::Wire(Wire { to: Some(Ipv4Addr::new(10, 0, 0, 9)), port: 9030, slip: false, others: false }));
+    assert_eq!((music.kind, wire.kind), (1, 2), "an older version runs what it knows");
     let left: Vec<(&str, Left)> = b.left.iter().map(|(n, w)| (n.as_str(), *w)).collect();
-    assert_eq!(left, [("Far", Left::Address), ("Club", Left::Group), ("Pads", Left::NotOsc), ("Clever", Left::Script), ("Wire", Left::Connection), ("9031 → 9032", Left::Pattern), ("0 → 9034", Left::NoPort)]);
+    assert_eq!(left, [("Far", Left::Address), ("Club", Left::Group), ("Pads", Left::Device), ("Clever", Left::Script), ("9031 → 9032", Left::Pattern), ("0 → 9034", Left::NoPort)]);
     assert_eq!(read(FILE, 1, 1).unwrap().left[0], ("Tablet".to_string(), Left::Full));
     assert!(read("a,b,c\nhello", 1, 9).is_none() && read("", 1, 9).is_none() && read(&"\"".repeat(9_999), 1, 9).is_none());
 }
@@ -506,4 +511,147 @@ fn switches_that_change_all_the_time_are_not_kept_back() {
     }
     // A try's first moment (100 ms), then the next message or the one after.
     assert!(longest <= 100 + 2 * 11 && slow <= 60, "{slow} of {} late, by {longest} ms at most", asked.len());
+}
+
+/// Made up: pads, lights both ways, connections, and what has no place.
+const STAGE: &str = "Pad to hat,,1,/midi,,,,9000,/avatar/parameters/Hat=%4,,,,,4,0,1,1,\n\
+To the lights,,9020,/level,0,1,,4,/offset/12,0,255,,,0,2,1,1,\n\
+Dimmer,,7,,,,,9000,/avatar/parameters/Glow=%31,,,,,3,0,1,1,\n\
+Whole,,7,,,,,8,,,,,,3,2,1,1,\n\
+Mixer,,7,,,,,9040,/rgb=%1;%2,,,,,2,0,1,1,\n\
+Led,,9020,/led,,,,0,/midi=144;%2,,,,,0,4,1,1,\n\
+Cue,,9020,,,,,0,/msc/1/1/go,,,,,0,4,1,1,\n\
+Tracker,,9020,,,,,9050,,,,,,1,0,1,1,\n\
+Rank,,9020,,,,,4,/offset/1/priority/50,,,,,0,2,1,1,\n\
+Caller,,9060,/go,,,,9010,,,,,,0,0,1,1,\n\
+Server,1,1,192.168.1.2,9060\n";
+
+#[test]
+fn an_oscrouter_file_of_pads_lights_and_connections_comes_over_where_it_has_a_place() {
+    use super::bring::{Devices, Left};
+    let d = Devices { ins: vec!["Keys".into(), "Pads".into()], outs: vec!["Pads".into()] };
+    let b = bring::read(STAGE, 1, MOST, &d).unwrap();
+    let left: Vec<(&str, Left)> = b.left.iter().map(|(n, w)| (n.as_str(), *w)).collect();
+    assert_eq!(left, [("Mixer", Left::Lights), ("Cue", Left::NotOsc), ("Tracker", Left::NotOsc), ("Rank", Left::Lights)]);
+    assert_eq!(b.closed, ["To the lights", "Dimmer", "Whole", "Caller"], "nothing hears or speaks to the network by itself");
+    let of = |name: &str| b.routes.iter().find(|r| r.name == name).unwrap();
+    let on = |name: &str| engine(&[Route { on: true, ..of(name).clone() }]);
+    assert_eq!(of("Pad to hat").from, From::Midi { name: "Pads".into() });
+    // `%4`: past its one part, the third byte.
+    let raw = midi::as_osc([0x90, 60, 100]).pop().unwrap();
+    assert_eq!(one(&mut on("Pad to hat"), Source::Midi("Pads".into()), raw, 1), [("/avatar/parameters/Hat".to_string(), vec![OscType::Int(100)])]);
+    assert_eq!(of("To the lights").to[0].place, Place::Lights { how: How::Sacn, universe: 4, to: Reach::Here });
+    assert_eq!(one(&mut on("To the lights"), Source::Port(9020), says("/level", 0.5f32), 1), [("/dmx/4/12".to_string(), vec![OscType::Int(128)])]);
+    let mut dimmer = on("Dimmer");
+    assert_eq!(one(&mut dimmer, Source::Lights(How::ArtNet, 7), says("/dmx/7/31", 9), 1), [("/avatar/parameters/Glow".to_string(), vec![OscType::Int(9)])]);
+    assert!(one(&mut dimmer, Source::Lights(How::ArtNet, 7), says("/dmx/7/3", 9), 2).is_empty(), "another channel");
+    assert_eq!(one(&mut on("Whole"), Source::Lights(How::ArtNet, 7), says("/dmx/7/31", 9), 1), [("/dmx/8/31".to_string(), vec![OscType::Int(9)])]);
+    assert_eq!(of("Led").to[0].place, Place::Midi { name: "Pads".into() });
+    assert_eq!(of("Caller").from, From::Wire(Wire { to: None, port: 9060, slip: true, others: false }));
+    for r in &b.routes {
+        assert_eq!(check(&[Route { on: true, ..r.clone() }], &Here::new(), &[]), [Ok(())], "{}", r.title());
+    }
+    let none = bring::read(STAGE, 1, MOST, &Devices::default()).unwrap();
+    assert!(none.left.contains(&("Pad to hat".to_string(), Left::Device)));
+}
+
+fn pads() -> From {
+    From::Midi { name: "Pads".into() }
+}
+
+fn lights(universe: u16, to: Reach) -> Place {
+    Place::Lights { how: How::Sacn, universe, to }
+}
+
+fn wire(to: Option<[u8; 4]>, port: u16) -> Wire {
+    Wire { to: to.map(Ipv4Addr::from), port, slip: false, others: false }
+}
+
+#[test]
+fn a_knob_reaches_the_avatar_and_the_avatar_a_light_and_a_pad() {
+    let mut knob = route(1, pads(), "/midi/1/control/7", Place::Avatar, "Glow");
+    knob.change = Change { scale: Some(Scale { from: [0.0, 127.0], to: [0.0, 1.0] }), send_as: As::Decimal, ..Change::default() };
+    let mut e = engine(&[knob.clone(), Route { id: 2, only: String::new(), to: vec![To { place: to(9010), path: String::new() }], change: Change::default(), ..knob }]);
+    let from = |name: &str| Source::Midi(name.into());
+    let mut take = |s: Source, bytes: [u8; 3], now| {
+        let mut out = Vec::new();
+        e.take(&s, ME, &midi::as_osc(bytes), now, &mut out);
+        out.into_iter().map(|o| (o.message.addr, o.message.args)).collect::<Vec<_>>()
+    };
+    assert_eq!(take(from("Pads"), [0xb0, 7, 127], 1), [("/avatar/parameters/Glow".to_string(), vec![OscType::Float(1.0)]), ("/midi/1/control/7".to_string(), vec![OscType::Int(127)])], "its bytes only to who asks for them");
+    assert_eq!(take(from("Pads"), [0xb1, 7, 127], 2).len(), 1, "another channel");
+    assert!(take(from("Keys"), [0xb0, 7, 127], 3).is_empty(), "another device");
+
+    let mut to_light = route(1, From::Avatar, "Glow", lights(1, Reach::Here), "5");
+    to_light.change = Change { scale: Some(Scale { from: [0.0, 1.0], to: [0.0, 255.0] }), ..Change::default() };
+    let to_pad = route(2, From::Avatar, "Hat", Place::Midi { name: "Pads".into() }, "1/note/36");
+    let mut e = engine(&[to_light, to_pad]);
+    assert_eq!(one(&mut e, Source::Avatar, says("/avatar/parameters/Glow", 0.5f32), 1), [("/dmx/1/5".to_string(), vec![OscType::Int(128)])]);
+    assert_eq!(one(&mut e, Source::Avatar, says("/avatar/parameters/Hat", true), 1), [("/midi/1/note/36".to_string(), vec![OscType::Int(127)])]);
+    assert!(one(&mut e, Source::Avatar, says("/avatar/parameters/Hat", "x".to_string()), 2).is_empty(), "no value a pad can hold");
+}
+
+#[test]
+fn channels_and_connections_are_heard_from_where_the_person_said() {
+    let far = Ipv4Addr::new(192, 168, 1, 5);
+    let n = |from: From, source: Source, sender: Ipv4Addr| {
+        let mut out = Vec::new();
+        engine(&[route(1, from, "", to(9010), "")]).take(&source, sender, &[says("/dmx/1/3", 1)], 1, &mut out);
+        out.len()
+    };
+    let l = |others| From::Lights { how: How::Sacn, universe: 1, others };
+    let at = || Source::Lights(How::Sacn, 1);
+    assert_eq!((n(l(false), at(), ME), n(l(false), at(), far), n(l(true), at(), far), n(l(true), Source::Lights(How::ArtNet, 1), ME)), (1, 0, 1, 0));
+    let (waits, calls) = (wire(None, 9100), wire(Some([192, 168, 1, 5]), 9100));
+    let line = |w: Wire| Source::Wire(w.line(&Here::new()));
+    assert_eq!((n(From::Wire(waits), line(waits), far), n(From::Wire(Wire { others: true, ..waits }), line(waits), far), n(From::Wire(calls), line(calls), far)), (0, 1, 1));
+    let taken = lights_taken(&[route(1, l(false), "", to(1), ""), route(2, From::Lights { how: How::ArtNet, universe: 0, others: false }, "12", to(1), "")]);
+    assert_eq!(taken.iter().map(|(h, u, c)| (*h, *u, c.iter().filter(|c| **c).count())).collect::<Vec<_>>(), [(How::Sacn, 1, 512), (How::ArtNet, 0, 1)]);
+    assert!(taken[1].2[11]);
+}
+
+#[test]
+fn what_a_device_a_light_or_a_connection_lacks_is_said() {
+    let no = |r: Route| check(&[r], &Here { own: Some(5555), ..Here::new() }, &[]).pop().unwrap();
+    let pad = |path: &str| route(1, From::Avatar, "Hat", Place::Midi { name: "Pads".into() }, path);
+    assert_eq!(no(route(1, From::Midi { name: String::new() }, "", to(1), "")), Err(No::NoDevice));
+    assert_eq!(no(route(1, From::Avatar, "", Place::Midi { name: String::new() }, "1/note/1")), Err(No::NoDevice));
+    assert_eq!((no(pad("")), no(pad("1/note")), no(pad("1/note/200"))), (Err(No::NoNote), Err(No::NoNote), Err(No::NoNote)));
+    assert_eq!((no(pad("1/note/20")), no(pad("1/note/%3")), no(pad("/midi=144,20,1"))), (Ok(()), Ok(()), Ok(())));
+    assert_eq!(no(route(1, port(9020), "", Place::Midi { name: "Pads".into() }, "")), Ok(()), "a program may name them");
+    let light = |universe, path: &str, to| route(1, From::Avatar, "Hat", lights(universe, to), path);
+    assert_eq!((no(light(1, "", Reach::Here)), no(light(1, "513", Reach::Here)), no(light(1, "512", Reach::All))), (Err(No::NoChannel), Err(No::NoChannel), Ok(())));
+    assert_eq!(no(light(0, "1", Reach::Here)), Err(No::NoUniverse { how: How::Sacn }));
+    let ip = Ipv4Addr::new(8, 8, 8, 8);
+    assert_eq!(no(light(1, "1", Reach::Device(ip))), Err(No::Far { ip }));
+    assert_eq!(no(route(1, From::Avatar, "", Place::Wire(wire(Some([8, 8, 8, 8]), 9100)), "")), Err(No::Far { ip }));
+    assert_eq!(no(route(1, From::Avatar, "", Place::Wire(wire(None, 0)), "")), Err(No::Unfinished));
+    assert_eq!(no(route(1, From::Wire(wire(None, 9100)), "", to(9100), "")), Ok(()), "a connection's port is not a datagram's");
+}
+
+#[test]
+fn lights_and_connections_go_in_no_circle_either() {
+    let l = From::Lights { how: How::Sacn, universe: 1, others: false };
+    let circle = |r: Route| matches!(check(&[r], &Here { mine: vec![Ipv4Addr::new(192, 168, 1, 2)], ..Here::new() }, &[])[0], Err(No::Circle { .. }));
+    assert!(circle(route(1, l.clone(), "", lights(1, Reach::Here), "")) && circle(route(1, l.clone(), "3", lights(1, Reach::All), "4")));
+    assert!(circle(route(1, l.clone(), "", lights(1, Reach::Device(Ipv4Addr::new(192, 168, 1, 2))), "")), "by this computer's own address");
+    assert!(!circle(route(1, l.clone(), "", lights(2, Reach::Here), "")) && !circle(route(1, l, "", lights(1, Reach::Device(Ipv4Addr::new(192, 168, 1, 9))), "")));
+    assert!(circle(route(1, From::Wire(wire(None, 9100)), "", Place::Wire(wire(Some([127, 0, 0, 1]), 9100)), "")));
+    assert!(!circle(route(1, From::Wire(wire(None, 9100)), "/a", Place::Wire(wire(None, 9100)), "/b")), "an answer on the same connection");
+    // A light may show on the pad that was pressed; a device that says it back is found as any other is.
+    let r = route(1, pads(), "", Place::Midi { name: "Pads".into() }, "");
+    assert!(!circle(r.clone()));
+    let mut w = World::new(&[r], 2, |o, back| back.push((Source::Midi("Pads".into()), o.message.clone())));
+    w.runs(30_000, |now| if now == 1 { vec![(Source::Midi("Pads".into()), says("/midi/1/note/60", 100))] } else { vec![] });
+    assert_eq!(w.engine.circled(), [1]);
+}
+
+#[test]
+fn an_older_version_runs_what_it_knows_and_keeps_the_rest() {
+    let old = route(1, port(9020), "", Place::Device { ip: Ipv4Addr::new(10, 0, 0, 7), port: 9 }, "");
+    assert_eq!(old.needs(), 1);
+    for r in [route(1, pads(), "", to(1), ""), route(1, From::Avatar, "", lights(1, Reach::Device(ME)), "1"), route(1, From::Wire(wire(None, 1)), "", to(1), "")] {
+        assert_eq!(r.needs(), 2);
+        assert_eq!(serde_json::from_str::<Route>(&serde_json::to_string(&r).unwrap()).unwrap(), r);
+    }
 }

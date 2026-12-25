@@ -1440,7 +1440,7 @@ impl Editor {
                 let me = cx.snap.launcher.me.as_ref().map(|m| m.id.clone()).unwrap_or_default();
                 let worlds = matches!(self.flow.only_if.get(i).map(Check::bare), Some(Check::More(More::World { .. }))).then(|| self.worlds(ui.ctx(), cx));
                 let avatars = matches!(self.flow.only_if.get(i).map(Check::bare), Some(Check::More(More::Avatar { .. }))).then(|| self.avatars(ui.ctx(), cx));
-                let switches = self.switches(cx);
+                let switches = self.switches(cx, slot);
                 let Some(check) = self.flow.only_if.get_mut(i) else { return };
                 match check.bare_mut() {
                     Check::More(More::Switch { name, on }) => {
@@ -1520,7 +1520,7 @@ impl Editor {
                 let friend = self.flow.start.who().is_some();
                 let avatars = matches!(self.step(slot), Some(Step::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
                 let parameters = matches!(self.step(slot), Some(Step::Parameter { .. })).then(|| self.parameters(cx));
-                let switches = self.switches(cx);
+                let switches = self.switches(cx, slot);
                 let step = match slot { Slot::Step(i) => self.flow.steps.get_mut(i), Slot::Else(i) => self.flow.otherwise.get_mut(i), _ => None };
                 let Some(step) = step else { return };
                 match step {
@@ -1695,11 +1695,19 @@ impl Editor {
         cx.snap.automations.parameters.clone().unwrap_or_default()
     }
 
-    /// The switches the person's flows know, this one's too, each with whether it is on.
-    fn switches(&self, cx: &Cx) -> Vec<(String, bool)> {
+    /// The switches the person's flows know, this one's other blocks too, each with whether it is on. The name written in
+    /// `slot` is no switch of theirs yet.
+    fn switches(&self, cx: &Cx, slot: Slot) -> Vec<(String, bool)> {
         let st = &cx.snap.automations;
         let mut all: Vec<String> = Vec::new();
-        for flow in st.flows.iter().chain(std::iter::once(&self.flow)) {
+        let mut own = self.flow.clone();
+        match slot {
+            Slot::Check(i) if i < own.only_if.len() => drop(own.only_if.remove(i)),
+            Slot::Step(i) if i < own.steps.len() => drop(own.steps.remove(i)),
+            Slot::Else(i) if i < own.otherwise.len() => drop(own.otherwise.remove(i)),
+            _ => {}
+        }
+        for flow in st.flows.iter().filter(|f| f.id != own.id).chain(std::iter::once(&own)) {
             let turned = flow.all_steps().filter_map(|s| match s { Step::Switch { name, .. } => Some(name), _ => None });
             let checked = flow.only_if.iter().filter_map(|c| match c.bare() { Check::More(More::Switch { name, .. }) => Some(name), _ => None });
             all.extend(turned.chain(checked).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));

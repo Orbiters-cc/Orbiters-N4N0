@@ -4,7 +4,7 @@ use egui::{pos2, vec2, Color32, Painter, Pos2, Rect};
 use orbiters_core::launcher::Status;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::{self, Condition};
-use orbiters_n4n0_core::flows::{Check, Clock, Start, Step};
+use orbiters_n4n0_core::flows::{Check, Clock, More, Start, Step};
 use orbiters_n4n0_core::watches::When;
 use orbiters_ui::icons;
 use orbiters_ui::theme;
@@ -23,6 +23,12 @@ pub fn start_glyph(start: &Start) -> &'static str {
         Start::At { minute, .. } if !(6 * 60..20 * 60).contains(minute) => icons::MOON,
         Start::At { .. } => icons::CLOCK,
         Start::Every { .. } => icons::TIMER,
+        Start::World => icons::GLOBE_HEMISPHERE_WEST,
+        Start::Someone { comes: true, .. } => icons::DOOR_OPEN,
+        Start::Someone { comes: false, .. } => icons::USER_MINUS,
+        Start::MyStatus { .. } => icons::PERSON,
+        Start::Invited { .. } => icons::ENVELOPE_SIMPLE,
+        Start::Press => icons::PLAY,
     }
 }
 
@@ -46,6 +52,14 @@ pub fn check_glyph(check: &Check) -> &'static str {
         Check::Clock(Clock::Between { .. }) => icons::CLOCK,
         Check::Clock(Clock::Days { .. }) => icons::CALENDAR_DOTS,
         Check::Clock(Clock::Playing) => icons::GAME_CONTROLLER,
+        Check::More(More::Friend { .. }) => icons::USER,
+        Check::More(More::Favourite { .. }) => icons::STAR,
+        Check::More(More::Theirs { .. }) => icons::EYE,
+        Check::More(More::TheirText { .. }) => icons::CHAT_CENTERED_TEXT,
+        Check::More(More::WithMe { .. }) => icons::USERS_THREE,
+        Check::More(More::World { .. }) => icons::GLOBE_HEMISPHERE_WEST,
+        Check::More(More::Avatar { .. }) => icons::PERSON_ARMS_SPREAD,
+        Check::More(More::Access { .. }) => icons::KEY,
     }
 }
 

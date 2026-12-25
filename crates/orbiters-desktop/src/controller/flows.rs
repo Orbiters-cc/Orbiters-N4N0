@@ -2,8 +2,9 @@
 //!
 //! Where nothing runs: with no flow on, a publish of the friends list looks at an empty list and that is all; no thread, no
 //! timer, nothing kept of the friends. With one on that a friend starts, the same publish compares the list with what was kept
-//! of it. With one on that the clock starts, one task of the service's scheduler sleeps until its moment; a sleep of the
-//! computer or a clock set meanwhile is noticed by the friends list's own look ([`Controller::flows_clock`]).
+//! of it; so with who is in the instance, the place and the account's own status, each only while a flow starts by it. With one
+//! on that the clock starts, one task of the service's scheduler sleeps until its moment; a sleep of the computer or a clock set
+//! meanwhile is noticed by the friends list's own look ([`Controller::flows_clock`]).
 //!
 //! Runs go one after the other, in the order they started, on that one task: a flow's steps from the top, and the rest left
 //! when one fails. An invite that asks first is parked with what follows it until the yes, a no, or [`flows::ASK_S`].
@@ -17,13 +18,13 @@ use crate::automations_view::{Ask, Old, Tried};
 use crate::controller::friend_watch::{Alert, ALERT_MS};
 use crate::state::Snapshot;
 use orbiters_core::automation_store as store;
-use orbiters_core::launcher::{Action, InviteKind, Notice, ProfileEdit, Saving, Status as Dot};
+use orbiters_core::launcher::{Action, InviteKind, Notice, Presence, ProfileEdit, Saving, Status as Dot, Whereabouts};
 use orbiters_core::locks::*;
 use orbiters_core::log_warn;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::{self, Person, SetBy, Verdict, FRESH_S, WAIT_UNKNOWN_S};
-use orbiters_n4n0_core::flows::{self, Admit, Cause, Engine, Flow, Last, Moment, Ran, Run, Sound, Step, Went, Who};
-use std::collections::{HashSet, VecDeque};
+use orbiters_n4n0_core::flows::{self, Admit, Around, Cause, Engine, Facts, Flow, Last, Moment, Ran, Run, Sound, Spot, Step, They, Went, Who};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 const TASK: &str = "flows"; // i18n: not shown (a task's name)
@@ -52,8 +53,10 @@ struct Told {
 #[derive(Default)]
 pub(super) struct Runtime {
     engine: Engine,
-    /// Invite requests looked at in this run of the service.
+    /// Invites and invite requests looked at in this run of the service.
     requests: HashSet<String>,
+    /// The flow deleted last, for Undo: its number, its row as it was written, whose it is.
+    gone: Option<(u64, String, String)>,
     queue: VecDeque<Run>,
     /// Runs whose checks cannot be known yet.
     waiting: Vec<Run>,
@@ -72,7 +75,7 @@ impl Runtime {
     fn of_account(&mut self, account: Option<&str>) {
         if self.engine.account(account) {
             (self.queue, self.waiting, self.parked, self.answers) = Default::default();
-            self.told = None;
+            (self.told, self.gone) = (None, None);
         }
     }
 }
@@ -148,13 +151,29 @@ impl Controller {
             match behind {
                 Some(since) => rt.engine.away(since),
                 None => {
+                    let own = launcher.me.as_ref().filter(|me| Some(me.id.as_str()) == account && me.presence != Presence::Offline).map(|me| me.status);
+                    let runs = rt.engine.status(&st.flows, own, now);
+                    rt.queue.extend(runs);
                     let mine = super::friend_watch::mine(s);
                     let runs = rt.engine.look(&st.flows, &launcher.friends, mine.as_deref(), now);
                     rt.queue.extend(runs);
                 }
             }
-            let asked = st.flows.iter().any(|f| f.on && matches!(f.start, flows::Start::InviteRequest { .. }));
-            for req in launcher.invites.iter().filter(|i| asked && i.kind == InviteKind::Request && !i.from_id.is_empty()) {
+            if st.flows.iter().any(|f| f.on && matches!(f.start, flows::Start::World | flows::Start::Someone { .. })) || rt.engine.follows_room() {
+                // The game's log says this one, whether the friends list is followed or not.
+                let room = account.and_then(|a| Some((super::social::own_instance(s)?, automations::room_of(&s.vrchat.world, s.vrchat.running, a).ok()?)));
+                let spot = room.as_ref().map(|(location, room)| Spot { location, people: &room.people });
+                let runs = rt.engine.room(&st.flows, spot, &|id| known(s, id), now);
+                rt.queue.extend(runs);
+            }
+            let asked = |kind: InviteKind| {
+                st.flows.iter().any(|f| f.on && match kind {
+                    InviteKind::Request => matches!(f.start, flows::Start::InviteRequest { .. }),
+                    InviteKind::Invite => matches!(f.start, flows::Start::Invited { .. }),
+                })
+            };
+            let asked = (asked(InviteKind::Request), asked(InviteKind::Invite));
+            for req in launcher.invites.iter().filter(|i| (if i.kind == InviteKind::Request { asked.0 } else { asked.1 }) && !i.from_id.is_empty()) {
                 if rt.requests.contains(&req.id) {
                     continue;
                 }
@@ -163,13 +182,17 @@ impl Controller {
                 // Only what came while the flow was on and is still fresh; once, whatever restarts.
                 let since = |id: u64| st.flows.iter().find(|f| f.id == id).map_or(0, |f| f.since);
                 let fresh = |r: &Run| req.received_at <= 0 || (now - req.received_at <= FRESH_S && req.received_at + 5 >= since(r.flow));
-                let runs: Vec<Run> = rt.engine.request(&st.flows, &req.id, &from, favourite, now).into_iter().filter(fresh).collect();
+                let runs = match req.kind {
+                    InviteKind::Request => rt.engine.request(&st.flows, &req.id, &from, favourite, now),
+                    InviteKind::Invite => rt.engine.invited(&st.flows, &req.id, &from, favourite, req.place.as_ref().map_or("", |p| p.world_name.as_str()), now),
+                };
+                let runs: Vec<Run> = runs.into_iter().filter(fresh).collect();
                 rt.requests.insert(req.id.clone());
                 let kept = self.automations.locked();
                 let done = |r: &Run| kept.conn.as_ref().is_some_and(|c| store::flow_logged(c, &r.key()));
                 rt.queue.extend(runs.into_iter().filter(|r| !done(r)));
             }
-            started |= !rt.queue.is_empty();
+            started |= !rt.queue.is_empty() || rt.engine.next_left().is_some();
         }
         if started {
             self.flows_wake();
@@ -196,13 +219,14 @@ impl Controller {
         let s = self.view();
         let account = signed_in(&s).map(str::to_string);
         let flows = s.automations.flows.clone();
-        drop(s);
         let now = now_s();
         let (tries, answers, missed, expired);
         {
             let mut rt = self.flows.locked();
             rt.of_account(account.as_deref());
             let (runs, late) = rt.engine.clock(&flows, now, &offset);
+            rt.queue.extend(runs);
+            let runs = rt.engine.left(&flows, &|id| known(&s, id), now);
             rt.queue.extend(runs);
             missed = late;
             tries = std::mem::take(&mut rt.tries);
@@ -211,9 +235,10 @@ impl Controller {
             rt.queue.extend(again);
             expired = rt.parked.iter().filter(|p| now >= p.run.at + flows::ASK_S).map(|p| p.ask).collect::<Vec<_>>();
         }
+        drop(s);
         for (flow, due) in missed {
             let account = account.clone().unwrap_or_default();
-            let run = Run { flow, at: now, people: Vec::new(), cause: Cause::Time { due } };
+            let run = Run::new(flow, now, Vec::new(), Cause::Time { due });
             self.flows_went(&account, &run, Went::Missed { due });
         }
         for (ask, answer) in answers.into_iter().map(|(a, yes)| (a, Some(yes))).chain(expired.into_iter().map(|a| (a, None))) {
@@ -232,24 +257,25 @@ impl Controller {
         let clock = rt.engine.next(&flows, now_ms / 1000, &offset);
         rt.reckoned = clock.map(|_| (Instant::now(), now_ms / 1000, offset(now_ms / 1000)));
         let until = |at: i64| Duration::from_millis((at * 1000 - now_ms).max(20) as u64);
-        let ask = rt.parked.iter().map(|p| p.run.at + flows::ASK_S).min();
+        let ask = rt.parked.iter().map(|p| p.run.at + flows::ASK_S).min().into_iter().chain(rt.engine.next_left()).min();
         let again = (!rt.waiting.is_empty()).then_some(AGAIN);
         clock.into_iter().chain(ask).map(until).chain(again).min()
     }
 
     /// Runs `run`: judged now, counted, then its steps.
-    fn flows_run(self: &Shared, run: Run) {
+    fn flows_run(self: &Shared, mut run: Run) {
         let s = self.view();
         let Some(account) = signed_in(&s).map(str::to_string) else { return };
         let now = now_s();
         let Some(flow) = s.automations.flows.iter().find(|f| f.id == run.flow && f.account == account && f.live(now)).cloned() else { return };
-        let moment = Moment::new(here(&s, &account, now), s.vrchat.running, &offset);
+        let moment = Moment::new(here(&s, &account, now), s.vrchat.running, around(&s, &account, &flow, &run.people), &offset);
         drop(s);
-        match flow.judge(&moment) {
-            Verdict::Act => {}
-            // Of every friend who moves, only what ran is worth a line; a request or a time that did nothing says why.
+        let (verdict, people) = flow.judge(&run.people, &moment);
+        match verdict {
+            // Those of them its checks hold for.
+            Verdict::Act => run.people = people,
             Verdict::No(why) => {
-                if !matches!(run.cause, Cause::Friend { .. }) {
+                if run.said_when_idle() {
                     self.flows_went(&account, &run, Went::NotRun { why });
                 }
                 return;
@@ -262,6 +288,9 @@ impl Controller {
                 }
                 return;
             }
+        }
+        if self.flows.locked().engine.resting(&flow, now) {
+            return;
         }
         let admitted = self.flows.locked().engine.admit(&run);
         if admitted == Admit::Stop {
@@ -286,7 +315,10 @@ impl Controller {
                     self.notify_sound_alone(cue(*sound));
                     Ok(())
                 }
-                Step::Status { status } => self.flows_status(account, *status),
+                Step::Status { status } => {
+                    self.flows.locked().engine.sets_status(&run, *status, now_s());
+                    self.flows_status(account, *status)
+                }
                 Step::Invite if flow.asks(step) => return self.flows_ask(run, i),
                 Step::Invite => self.flows_invite(account, &run),
             };
@@ -304,7 +336,7 @@ impl Controller {
         let now = now_s();
         let before = self.flows.locked().told.take().filter(|t| t.flow == flow.id && t.step == step && !run.people.is_empty() && now - t.at <= flows::TOGETHER_S);
         let people = before.as_ref().map_or_else(|| run.people.clone(), |t| together(&t.people, &run.people));
-        let words = Flow::told(text, &Run { people: people.clone(), ..run.clone() }, &crate::words::local_clock(now.max(0) as u64));
+        let words = Flow::told(text, &Run { people: people.clone(), ..run.clone() }, &facts(&self.view(), run, now));
         let alert = self.flows_band(&words, before.as_ref().map(|t| t.alert), None, ALERT_MS);
         let own = flow.steps[step..].iter().find_map(|s| match s { Step::Sound { sound } => Some(cue(*sound)), _ => None });
         let carded = self.flows_desktop(&words, own.unwrap_or(Cue::Other), before.map(|t| t.carded));
@@ -477,7 +509,7 @@ impl Controller {
         };
         // A request's line is one a flow, whatever restarts; the others are each their own.
         let key = match &run.cause {
-            Cause::Request { .. } => run.key(),
+            Cause::Request { .. } | Cause::Invited { .. } => run.key(),
             _ => format!("{}-{}-{at}-{n}", run.flow, std::process::id()),
         };
         let ran = Ran { key, at, flow: run.flow, people: run.people.clone(), went: went.clone() };
@@ -516,7 +548,9 @@ impl Controller {
     }
 
     /// Kept and shown, with `flow_writes` held: into its own account's store, or not at all.
-    fn flows_put(&self, flow: Flow) -> bool {
+    fn flows_put(&self, mut flow: Flow) -> bool {
+        // What an older version of the app can still run stays so.
+        flow.kind = flow.needs();
         let json = serde_json::to_string(&flow).unwrap_or_default();
         let rt = self.automations.locked();
         let conn = rt.conn.as_ref().filter(|_| rt.account.as_deref() == Some(flow.account.as_str()));
@@ -530,7 +564,10 @@ impl Controller {
                 let all = &mut s.automations.flows;
                 match all.iter_mut().find(|x| x.id == flow.id) {
                     Some(old) => *old = flow,
-                    None => all.push(flow),
+                    None => {
+                        all.push(flow);
+                        all.sort_by_key(|f| f.id);
+                    }
                 }
             });
         }
@@ -561,8 +598,7 @@ impl Controller {
                 if st.flows.len() + st.newer.len() >= flows::FLOWS_MOST {
                     return Err(tr("You have 100 flows: remove one first").into());
                 }
-                let ids = st.flows.iter().map(|f| f.id).chain(st.newer.iter().map(|n| n.0));
-                flow.id = ids.max().unwrap_or(0) + 1;
+                flow.id = self.flows_number(st);
                 if instead_of.is_none() {
                     (flow.by, flow.made_at) = (by, now);
                 }
@@ -608,12 +644,60 @@ impl Controller {
         Ok(())
     }
 
-    pub(super) fn flows_remove(&self, id: u64) -> Result<(), String> {
+    /// A number no flow has or had, as far as what they did is still shown.
+    fn flows_number(&self, st: &crate::automations_view::Status) -> u64 {
+        let gone = self.flows.locked().gone.as_ref().map(|g| g.0);
+        st.flows.iter().map(|f| f.id).chain(st.newer.iter().map(|n| n.0)).chain(st.ran.iter().map(|r| r.flow)).chain(gone).max().unwrap_or(0) + 1
+    }
+
+    /// A press on Run: it runs next, if its checks hold.
+    pub(super) fn flows_press(&self, id: u64) -> Result<(), String> {
+        if !self.view().automations.flows.iter().any(|f| f.id == id && f.start == flows::Start::Press) {
+            return Err(tr("That automation is gone").into());
+        }
+        self.flows.locked().queue.push_back(Run::new(id, now_s(), Vec::new(), Cause::Press));
+        self.flows_wake();
+        Ok(())
+    }
+
+    /// Undo: the flow deleted last is back as it was written, one of a newer version of the app too.
+    pub(super) fn flows_back(&self, id: u64) -> Result<(), String> {
         let one = self.flow_writes.locked();
-        let removed = self.automations.locked().conn.as_ref().is_some_and(|c| store::remove_flow(c, id).is_ok());
-        if !removed {
+        let account = self.view().automations.account.clone().unwrap_or_default();
+        let gone = self.flows.locked().gone.take_if(|g| g.0 == id && g.2 == account);
+        let (id, json, _) = gone.ok_or_else(|| tr("That automation is gone").to_string())?;
+        let kept = {
+            let rt = self.automations.locked();
+            rt.conn.as_ref().filter(|_| rt.account.as_deref() == Some(account.as_str())).is_some_and(|c| store::put_flow(c, id, &json).is_ok())
+        };
+        if !kept {
+            self.flows.locked().gone = Some((id, json, account));
             return Err(Self::not_saved());
         }
+        let (known, newer) = flows::read(&[(id, json)]);
+        self.update(|s| {
+            s.automations.flows.extend(known);
+            s.automations.flows.sort_by_key(|f| f.id);
+            s.automations.newer.extend(newer);
+            s.automations.newer.sort_by_key(|f| f.0);
+        });
+        drop(one);
+        self.flows_changed();
+        Ok(())
+    }
+
+    pub(super) fn flows_remove(&self, id: u64) -> Result<(), String> {
+        let one = self.flow_writes.locked();
+        let removed = {
+            let rt = self.automations.locked();
+            rt.conn.as_ref().and_then(|c| {
+                let row = store::flows(c).ok()?.into_iter().find(|(i, _)| *i == id).map(|(_, json)| json);
+                store::remove_flow(c, id).ok()?;
+                Some((row, rt.account.clone().unwrap_or_default()))
+            })
+        };
+        let Some((row, account)) = removed else { return Err(Self::not_saved()) };
+        self.flows.locked().gone = row.map(|json| (id, json, account));
         self.update(|s| {
             s.automations.flows.retain(|f| f.id != id);
             s.automations.newer.retain(|f| f.0 != id);
@@ -665,14 +749,20 @@ impl Controller {
         let cause = match &flow.start {
             flows::Start::Friend { when, contains, .. } => Cause::Friend { when: *when, contains: contains.clone() },
             flows::Start::InviteRequest { .. } => Cause::Request { id: String::new() },
-            _ => Cause::Time { due: now },
+            flows::Start::Invited { .. } => Cause::Invited { id: String::new(), world: s.vrchat.world.world_name.clone().unwrap_or_default() },
+            flows::Start::Someone { comes, .. } => Cause::Room { comes: *comes },
+            flows::Start::World => Cause::World,
+            flows::Start::MyStatus { to } => Cause::Status { status: to.or(s.launcher.me.as_ref().map(|me| me.status)).unwrap_or(Dot::Active) },
+            flows::Start::Press => Cause::Press,
+            flows::Start::At { .. } | flows::Start::Every { .. } => Cause::Time { due: now },
         };
-        let would_not = match flow.judge(&Moment::new(here(&s, &account, now), s.vrchat.running, &offset)) {
+        let people: Vec<Person> = with.iter().cloned().collect();
+        let would_not = match flow.judge(&people, &Moment::new(here(&s, &account, now), s.vrchat.running, around(&s, &account, flow, &people), &offset)).0 {
             Verdict::Act => None,
             Verdict::No(why) | Verdict::Unknown(why) => Some(why),
         };
         drop(s);
-        let run = Run { flow: 0, at: now, people: with.iter().cloned().collect(), cause };
+        let run = Run::new(0, now, people, cause);
         for (i, step) in flow.steps.iter().enumerate() {
             match step {
                 Step::Tell { text } => {
@@ -687,6 +777,65 @@ impl Controller {
         self.flows.locked().told = None;
         self.update(|s| s.automations.tried = Some(Tried { token, at: now, with, would_not }));
     }
+}
+
+/// Whether `id` is a friend of the account's, and then whether a favourite.
+fn known(s: &Snapshot, id: &str) -> Option<bool> {
+    s.launcher.friend(id).filter(|_| !orbiters_core::service_accounts::is_service(id)).map(|f| !f.favourite_groups.is_empty())
+}
+
+/// What the checks of `flow` ask about: where the account is, what it wears and who started it. Read only for a flow with such a
+/// check.
+fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> Around {
+    if !flow.only_if.iter().any(|c| matches!(c, flows::Check::More(_))) {
+        return Around::default();
+    }
+    let world = &s.vrchat.world;
+    let place = super::social::own_instance(s);
+    let room = automations::room_of(world, s.vrchat.running, account);
+    let l = &s.launcher;
+    let followed = l.kept.is_none() && l.behind.is_none();
+    let them = |p: &Person| {
+        let friend = l.friend(&p.id);
+        let with_me = match (&room, &place) {
+            (Ok(room), _) => Some(room.people.iter().any(|r| r.id == p.id)),
+            // In no instance: with nobody.
+            (Err(_), None) => Some(false),
+            _ => None,
+        };
+        They { groups: friend.map(|f| f.favourite_groups.clone()), status: friend.map(|f| if f.presence == Presence::Offline { Dot::Offline } else { f.status }), text: friend.map(|f| f.status_text.clone()).unwrap_or_default(), with_me }
+    };
+    Around {
+        world: place.as_ref().and(world.world_id.clone()).map(|id| Person { id, name: world.world_name.clone().unwrap_or_default() }),
+        access: place.as_ref().and(world.instance.as_deref()).map(|i| orbiters_core::launcher_feed::access(i).0),
+        avatar: worn(s),
+        them: followed.then(|| people.iter().map(|p| (p.id.clone(), them(p))).collect::<HashMap<_, _>>()),
+    }
+}
+
+/// The avatar the account wears in the game on this computer: its id, and its name when the log gave one.
+fn worn(s: &Snapshot) -> Option<Person> {
+    let w = &s.vrchat.world;
+    let id = w.local_avatar_id.clone().filter(|id| s.vrchat.running && !id.is_empty())?;
+    Some(Person { id, name: w.avatar_name.clone().unwrap_or_default() })
+}
+
+/// What the blanks of a text are filled with: the world is the invite's, or where the friend went, else the account's own.
+fn facts(s: &Snapshot, run: &Run, now: i64) -> Facts {
+    let own = || super::social::own_instance(s).and(s.vrchat.world.world_name.clone()).unwrap_or_default();
+    let world = match (&run.cause, run.people.as_slice()) {
+        (Cause::Invited { world, .. }, _) => world.clone(),
+        (Cause::Friend { .. }, [one]) => match s.launcher.friend(&one.id).map(|f| &f.whereabouts) {
+            Some(Whereabouts::World(place)) => place.world_name.clone(),
+            _ => String::new(),
+        },
+        _ => own(),
+    };
+    let people = signed_in(s).and_then(|a| match (super::social::own_instance(s), automations::room_of(&s.vrchat.world, s.vrchat.running, a)) {
+        (None, _) => Some(0),
+        (_, room) => room.ok().map(|r| r.people.len()),
+    });
+    Facts { time: crate::words::local_clock(now.max(0) as u64), world, people }
 }
 
 /// "Invite Kira here?"

@@ -208,3 +208,57 @@ fn the_page_rests_once_it_stands() {
     w.settle();
     assert!(w.rests_for >= second, "the editor: {:?}", w.rests_for);
 }
+
+/// Deleted by key: the keyboard is on its Undo, which puts the same one back; left alone it goes by itself, and takes no press then.
+#[test]
+fn what_was_deleted_can_be_undone_for_a_while() {
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    snap.automations.flows = vec![flow(7, &me)];
+    let title = flows::plain(&snap.automations.flows[0].sentence());
+    let mut w = Window::new(snap.clone());
+    let delete = |w: &mut Window| {
+        w.snap.automations.flows = snap.automations.flows.clone();
+        w.settle();
+        w.tab_to(&title);
+        // Its switch, then its menu.
+        w.key(Key::Tab);
+        w.key(Key::Tab);
+        w.key(Key::Enter);
+        w.settle();
+        w.tab_to("Delete");
+        w.key(Key::Enter);
+        // As the service answers.
+        w.snap.automations.flows.clear();
+        w.settle();
+        assert_eq!(w.said(), ["RemoveFlow { id: 7 }"]);
+    };
+    delete(&mut w);
+    assert!(w.is_on("Undo"), "{:?}", w.focus());
+    w.key(Key::Enter);
+    assert_eq!(w.said(), ["BackFlow { id: 7 }"]);
+    w.settle();
+    assert!(w.state.gone.is_none(), "it leaves once pressed");
+    delete(&mut w);
+    // The keyboard goes elsewhere, and so does it.
+    w.key(Key::Tab);
+    for _ in 0..60 * 12 {
+        w.frame(Vec::new());
+    }
+    assert!(w.state.gone.is_none());
+    assert!(w.said().is_empty());
+    assert!(w.rests_for >= std::time::Duration::from_secs(1), "{:?}", w.rests_for);
+}
+
+/// A flow the person starts has Run where the others have their switch; it is not one that runs on its own.
+#[test]
+fn a_flow_started_by_hand_has_a_run_button() {
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    snap.automations.flows = vec![Flow { start: Start::Press, ..flow(3, &me) }];
+    assert_eq!(on(&snap), 0);
+    let mut w = Window::new(snap);
+    w.tab_to("Run");
+    w.key(Key::Enter);
+    assert_eq!(w.said(), ["RunFlow { id: 3 }"]);
+}

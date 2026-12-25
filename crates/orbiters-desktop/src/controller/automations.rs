@@ -31,6 +31,8 @@ pub(super) struct Runtime {
     done: HashSet<String>,
     /// Requests whose rule could not check its conditions yet, since when (Unix seconds).
     waiting: HashMap<String, i64>,
+    /// The rule deleted last, for Undo.
+    gone: Option<Rule>,
 }
 
 fn now_s() -> i64 {
@@ -259,6 +261,7 @@ impl Controller {
             rt.conn = conn;
             rt.done.clear();
             rt.waiting.clear();
+            rt.gone = None;
         }
         let account = account.map(str::to_string);
         let (flows, newer, ran) = self.flows_read();
@@ -327,7 +330,7 @@ impl Controller {
 
     /// A press in the window.
     pub fn automations_command(&self, command: Command) {
-        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. });
+        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::Back { .. } | Command::BackFlow { .. });
         if let (Err(why), true) = (self.automations_do(command, SetBy::Me), flow) {
             self.notify(NoticeKind::Error, why);
         }
@@ -372,6 +375,8 @@ impl Controller {
             }
             Command::FlowOn { id, on } => return self.flows_switch(id, on).map(|()| None),
             Command::RemoveFlow { id } => return self.flows_remove(id).map(|()| None),
+            Command::BackFlow { id } => return self.flows_back(id).map(|()| None),
+            Command::RunFlow { id } => return self.flows_press(id).map(|()| None),
             Command::Try { flow, token } => {
                 self.flows_try(*flow, token);
                 return Ok(None);
@@ -385,16 +390,27 @@ impl Controller {
                 r.paused = paused;
                 Some(r.clone())
             }
-            Command::Remove { id } => {
-                let before = rules.len();
-                rules.retain(|r| r.id != id);
-                if rules.len() == before {
-                    return Err(tr("That automation is gone").into());
+            Command::Back { id } => {
+                let gone = self.automations.locked().gone.take_if(|r| r.id == id && r.account == account);
+                let mut rule = gone.ok_or_else(|| tr("That automation is gone").to_string())?;
+                // Another one was made meanwhile and took its number.
+                if rules.iter().any(|r| r.id == rule.id) {
+                    rule.id = rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
                 }
-                let rt = self.automations.locked();
+                rules.push(rule.clone());
+                rules.sort_by_key(|r| r.id);
+                Some(rule)
+            }
+            Command::Remove { id } => {
+                let Some(at) = rules.iter().position(|r| r.id == id) else {
+                    return Err(tr("That automation is gone").into());
+                };
+                let gone = rules.remove(at);
+                let mut rt = self.automations.locked();
                 if let Some(conn) = rt.conn.as_ref() {
                     orbiters_core::automation_store::remove(conn, id).map_err(|_| tr("Your automations could not be saved on this computer.").to_string())?;
                 }
+                rt.gone = Some(gone);
                 drop(rt);
                 self.update(|s| s.automations.rules = rules);
                 return Ok(None);

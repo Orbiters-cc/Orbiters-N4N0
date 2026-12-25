@@ -488,42 +488,42 @@ impl User {
 pub struct Avatar {
     pub id: String,
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub thumbnail_image_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub image_url: String,
     /// The account that uploaded it (`usr_…`); empty when the answer did not say.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub author_id: String,
     /// `public` or `private`; empty when the answer did not say (Orbiters' fallback says nothing of it).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub release_status: String,
     /// Who uploaded it, its description (the Public Avatars gallery shows them).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub author_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub description: String,
     /// Its builds: each one's platform (`standalonewindows`, `android`, `ios`) and, where VRChat says it, its rank.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub unity_packages: Vec<UnityPackage>,
     /// Its rank on each platform, as VRChat's newer answers give it (`{"standalonewindows": "Good"}`).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub performance: std::collections::BTreeMap<String, serde_json::Value>,
     /// The rest of VRChat's record (community spec `Avatar`), for Public Avatars' details: when it was made and last
     /// uploaded, its upload count, its tags and styles, its credits, whether VRChat features it, its marketplace listing.
-    #[serde(default, rename = "created_at")]
+    #[serde(default, rename = "created_at", deserialize_with = "null_as_default")]
     pub created_at: String,
-    #[serde(default, rename = "updated_at")]
+    #[serde(default, rename = "updated_at", deserialize_with = "null_as_default")]
     pub updated_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub version: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub tags: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub styles: AvatarStyles,
     #[serde(default, deserialize_with = "null_as_default")]
     pub acknowledgements: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub featured: bool,
     #[serde(default, deserialize_with = "null_as_default")]
     pub product_id: String,
@@ -545,6 +545,17 @@ pub struct AvatarStyles {
     pub supplementary: Vec<String>,
 }
 /// A JSON `null` read as the type's default.
+/// VRChat's answer about a `what` could not be read: where, never what it said (production 12-25: "project picture …
+/// invalid response, code 0" left no way to tell a cut download from an unexpected field).
+fn unreadable(what: &'static str, bytes: usize, e: &serde_json::Error) -> Error {
+    let kind = match e.classify() {
+        serde_json::error::Category::Data => "an unexpected value", // i18n: not shown (the log)
+        serde_json::error::Category::Eof => "an early end", // i18n: not shown (the log)
+        _ => "no JSON", // i18n: not shown (the log)
+    };
+    crate::log_info!("VRChat: the answer about a {what} has {kind} at byte {at} of {bytes}", what = crate::app_log::Word(what), kind = crate::app_log::Word(kind), at = e.column(), bytes = bytes); // i18n: not shown (the log)
+    Error::InvalidResponse
+}
 fn null_as_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> std::result::Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
@@ -552,12 +563,15 @@ fn null_as_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'d
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UnityPackage {
+    #[serde(deserialize_with = "null_as_default")]
     pub platform: String,
     pub performance_rating: Option<String>,
     /// Its file (`…/file/file_…/<version>/file`), only on `/avatars/{id}`; its version, Unity's version, its variant
     /// (`standard`, `impostor`, `security`), the impostor maker's version when it has one, when it was uploaded.
     pub asset_url: Option<String>,
+    #[serde(deserialize_with = "null_as_default")]
     pub asset_version: u64,
+    #[serde(deserialize_with = "null_as_default")]
     pub unity_version: String,
     pub variant: Option<String>,
     pub impostorizer_version: Option<String>,
@@ -602,19 +616,28 @@ impl Avatar {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct World {
+    #[serde(deserialize_with = "null_as_default")]
     pub id: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub name: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub thumbnail_image_url: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub image_url: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub author_id: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub author_name: String,
+    #[serde(deserialize_with = "null_as_default")]
     pub description: String,
     pub capacity: Option<u32>,
     pub recommended_capacity: Option<u32>,
+    #[serde(deserialize_with = "null_as_default")]
     pub tags: Vec<String>,
     pub visits: Option<u64>,
     pub favorites: Option<u64>,
     /// Live enumeration uses a fresh world response, never the day-long metadata cache.
+    #[serde(deserialize_with = "null_as_default")]
     pub instances: Vec<(String, u32, serde_json::Value)>,
 }
 
@@ -1236,7 +1259,11 @@ impl Http {
             // What VRChat said is in the status and the headers already: its pause is kept whatever came of the body.
             Err(_) if status == 429 => Vec::new(),
             Err(ureq::Error::Timeout(_)) if asker_s => return Err(Error::DeadlineExceeded),
-            Err(_) => return Err(Error::InvalidResponse),
+            Err(e) => {
+                let why = if matches!(e, ureq::Error::BodyExceedsLimit(_)) { "too large" } else { "cut" }; // i18n: not shown (the log)
+                crate::log_info!("VRChat: the body of an answer was {why} (status {status})", why = crate::app_log::Word(why), status = status); // i18n: not shown (the log)
+                return Err(Error::InvalidResponse);
+            }
         };
         Ok(Response { status, cookies, retry_after, location, body })
     }
@@ -2508,7 +2535,7 @@ impl Client {
         Ok(v.get("currentAvatar").and_then(|a| a.as_str()).unwrap_or_default().to_string())
     }
     fn keep_avatar(&mut self, id: &str, body: &[u8]) -> Result<Avatar> {
-        let a: Avatar = serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
+        let a: Avatar = serde_json::from_slice(body).map_err(|e| unreadable("avatar", body.len(), &e))?;
         let mut caches = self.caches.locked();
         if caches.version == self.version && self.allowed.allowed() {
             if caches.avatars.len() >= 512 {
@@ -3251,6 +3278,14 @@ fn image_url_allowed(url: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn an_avatar_or_a_world_with_nulls_is_still_read() {
+        let a: super::Avatar = serde_json::from_str(r#"{"id":"avtr_a","name":"A","thumbnailImageUrl":null,"imageUrl":"https://api.vrchat.cloud/x","authorId":null,"releaseStatus":null,"authorName":null,"description":null,"unityPackages":[{"platform":"android","assetVersion":null,"unityVersion":null}],"performance":null,"created_at":null,"updated_at":null,"version":null,"tags":null,"styles":null,"featured":null}"#).unwrap();
+        assert_eq!((a.thumbnail_image_url.as_str(), a.image_url.as_str(), a.unity_packages.len()), ("", "https://api.vrchat.cloud/x", 1));
+        let w: super::World = serde_json::from_str(r#"{"id":"wrld_a","name":"W","thumbnailImageUrl":null,"description":null,"tags":null,"instances":null}"#).unwrap();
+        assert_eq!((w.name.as_str(), w.thumbnail_image_url.as_str()), ("W", ""));
+    }
+
     #[test]
     fn vrchats_other_rows_and_the_accounts_playlists_are_asked_as_its_client_asks_them() {
         use crate::maps::{Row, WorldList};

@@ -179,7 +179,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     }
     if f == 60 && sc.name == "b1237-automation-more" {
         let account = sc.snapshot.automations.account.clone().unwrap_or_default();
-        app.automation_mut().stage_gone("When any favourite friend comes online, tell me in VR, then play a sound", &account);
+        let gone = Flow::new(Start::Friend { who: Who::Favourites, when: When::Online, contains: None }, vec![Step::Tell { text: String::new() }, Step::Sound { sound: Sound::Notice }]);
+        app.automation_mut().stage_gone(&crate::controller::flows::title(&gone), &account);
     }
     if f != 45 || !EDITOR.contains(&sc.name) {
         return;
@@ -202,7 +203,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
                 "b1237-editor-world" => More::World { worlds: vec![world("wrld_1", "Midnight Rooftop"), world("wrld_2", "The Great Pug")], not: false },
                 "b1237-editor-avatar" => More::Avatar { avatars: vec![world("avtr_1", "Rex of the Rooftops")], not: true },
                 "b1237-editor-kind" => More::Access { any_of: vec![InstanceAccess::Public, InstanceAccess::GroupPublic] },
-                _ => More::Favourite { group: Some(world("group_0", "Close friends")), not: false },
+                _ => More::Favourite { group: Some(world("group_0", "best people")), not: false },
             };
             let flow = Flow { rest: 1_800, only_if: vec![Check::More(check)], ..new(Start::Someone { who: Who::Everyone, comes: true }, vec![tell()]) };
             let e = state.stage(at, Some(flow));

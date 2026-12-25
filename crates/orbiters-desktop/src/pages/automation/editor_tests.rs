@@ -114,8 +114,22 @@ fn every_block_shows_its_values_in_every_language() {
                 assert!(bits.iter().all(|b| !matches!(b, Bit::Value(_, v) if v.is_empty())), "{language:?} {check:?}: a value with nothing in it");
                 assert_eq!(values(&bits) > 0, check != Check::Clock(Clock::Playing), "{language:?} {check:?}");
             }
+            // A group's name is a pill: the quotes around it in a sentence are not left beside it.
+            let group = Check::More(More::Favourite { group: Some(Person::new("group_0", "Crew")), not: false });
+            let bits = check_bits(&group);
+            assert!(bits.iter().all(|b| !matches!(b, Bit::Words(w) if w.contains(|c| "“”„«»「」『』‘’".contains(c)))), "{language:?}");
         });
     }
+}
+
+/// A block's line stands by itself: a capital first, the sentence above as it was.
+#[test]
+fn a_block_s_line_starts_with_a_capital() {
+    let first = |bits: Vec<Bit>| match bits.into_iter().next() { Some(Bit::Words(w) | Bit::Value(_, w)) => w, None => String::new() };
+    assert_eq!(first(check_bits(&Check::There(Condition::MyStatus { any_of: vec![Status::Busy] }))).trim(), "My status is");
+    assert_eq!(first(start_bits(&Start::MyStatus { to: None })).trim(), "My status changes to");
+    let kinds = Check::More(More::Access { any_of: vec![flows::ACCESS[0], flows::ACCESS[1]] });
+    assert_eq!(flows::plain(&kinds.says()), "the instance is Public or Friends+");
 }
 
 /// "Anyone" is said of who comes and goes where the person is; with another start it is any friend. What the person starts themselves

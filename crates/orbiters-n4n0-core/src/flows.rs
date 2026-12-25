@@ -878,6 +878,15 @@ pub fn all_of(people: &[Person]) -> String {
     }
 }
 
+/// "Public", "Public or Friends+", "Public, Friends+ or Friends".
+fn either(all: &[&str]) -> String {
+    match all {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [first @ .., last] => tr!("{names} or {name}", names = first.join(", "), name = last),
+    }
+}
+
 /// The names before the last word of a list, and that last: a name, or how many more.
 fn split(people: &[Person]) -> (String, Result<&str, u64>) {
     let shown = if people.len() <= 3 { people.len() - 1 } else { 2 };
@@ -896,7 +905,7 @@ impl Check {
         match self {
             Check::There(Condition::MyStatus { any_of }) => {
                 let list: Vec<&str> = any_of.iter().map(|s| automations::status_name(*s)).collect();
-                tr!("my status is {statuses}", statuses = marked(&list.join(", ")))
+                tr!("my status is {statuses}", statuses = marked(&either(&list)))
             }
             Check::There(Condition::MoreThan { players }) => tr!("more than {n} people are here", n = marked(&players.to_string())),
             Check::There(Condition::FewerThan { players }) => tr!("fewer than {n} people are here", n = marked(&players.to_string())),
@@ -916,7 +925,7 @@ impl Check {
                 More::Favourite { group: Some(g), not: true } => tr!("they are not in my favourites “{group}”", group = marked(&g.name)),
                 More::Theirs { any_of } => {
                     let list: Vec<&str> = any_of.iter().map(|s| automations::status_name(*s)).collect();
-                    tr!("their status is {statuses}", statuses = marked(&list.join(", ")))
+                    tr!("their status is {statuses}", statuses = marked(&either(&list)))
                 }
                 More::TheirText { contains } => tr!("their status text says {words}", words = marked(contains.trim())),
                 More::WithMe { not: false } => marked(tr("they are in my instance")),
@@ -927,7 +936,7 @@ impl Check {
                 More::Avatar { avatars, not: true } => tr!("I do not wear {avatars}", avatars = marked(&listed(avatars))),
                 More::Access { any_of } => {
                     let list: Vec<&str> = any_of.iter().map(|a| access_name(*a)).collect();
-                    tr!("the instance is {kinds}", kinds = marked(&list.join(", ")))
+                    tr!("the instance is {kinds}", kinds = marked(&either(&list)))
                 }
                 More::Switch { name, on: true } => tr!("the switch {name} is on", name = marked(name)),
                 More::Switch { name, on: false } => tr!("the switch {name} is off", name = marked(name)),

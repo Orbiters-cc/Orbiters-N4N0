@@ -7,5 +7,6 @@
   "Not there yet on Linux": "Not on Linux yet",
   "Orbiters - N4N0 cannot read VRChat's camera on Linux yet. The test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Orbiters - N4N0 can't read VRChat's camera on Linux yet. The test pattern records a generated image through the capture worker to test the full pipeline. Shows up in Sweep up space, not among your snaps.",
   "One VRChat runs at a time here: quit it to start on another profile.": "One VRChat runs at a time here: quit it to launch on another profile.",
-  "Show its pictures in the file manager": "Show its snaps in file manager"
+  "Show its pictures in the file manager": "Show its snaps in file manager",
+  "Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.": "Move the project to an ext4, Btrfs, XFS or F2FS drive, then try again."
 }

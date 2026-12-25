@@ -507,6 +507,10 @@ pub fn persistent(path: &Path) -> Result<()> {
             return Err(Reason::UnsupportedVolume);
         }
     }
+    #[cfg(target_os = "linux")]
+    if !keeps_files(linux_fs(dir).ok_or(Reason::SpaceUnknown)?.f_type as u32) {
+        return Err(Reason::UnsupportedVolume);
+    }
     volume(dir).map(|_| ()).ok_or(Reason::UnsupportedVolume)
 }
 
@@ -546,9 +550,79 @@ pub(crate) fn volume(path: &Path) -> Option<String> {
     use orbiters_projects::unity6::budget::{Disks, Room};
     Disks.of(path).map(|(key, _)| key)
 }
-#[cfg(not(any(windows, target_os = "macos")))]
+/// The file system's own number, the same after a restart: the kernel's device number (`st_dev`) is given anew at each mount to Btrfs, and
+/// to USB and NVMe disks in the order they were found, which would take a followed project for another one.
+#[cfg(target_os = "linux")]
+pub(crate) fn volume(path: &Path) -> Option<String> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let about = linux_fs(path)?;
+    // SAFETY: `fsid_t` is two 32-bit numbers, whose fields libc keeps to itself.
+    let fsid: [u32; 2] = unsafe { std::mem::transmute(about.f_fsid) };
+    let fsid = format!("{:08x}{:08x}", fsid[0], fsid[1]);
+    // A Btrfs file system holds subvolumes, each with file numbers of its own: its UUID is not enough, and this is both.
+    if about.f_type as u32 == BTRFS {
+        return Some(fsid);
+    }
+    // FS_IOC_GETFSUUID (Linux 6.9): _IOR(0x15, 0, struct { u8 len; u8 uuid[16]; }).
+    let mut uuid = [0u8; 17];
+    let asked = fs::File::open(path).ok().is_some_and(|f| {
+        // SAFETY: an open file, and as many bytes as the request's number says.
+        unsafe { libc::ioctl(f.as_raw_fd(), 0x8011_1500u32 as _, uuid.as_mut_ptr()) == 0 }
+    });
+    if asked && uuid[0] == 16 && uuid[1..] != [0; 16] {
+        return Some(uuid[1..].iter().map(|b| format!("{b:02x}")).collect());
+    }
+    // An older kernel: the same number, by its disk's name.
+    let dev = path.metadata().ok()?.dev();
+    let named = fs::read_dir("/dev/disk/by-uuid").ok().and_then(|dir| dir.flatten().find(|e| fs::metadata(e.path()).is_ok_and(|m| m.rdev() == dev)));
+    if let Some(named) = named {
+        return Some(named.file_name().to_string_lossy().replace('-', "").to_ascii_lowercase());
+    }
+    Some(if about.f_type as u32 == EXT { fsid } else { format!("device {dev}") })
+}
+#[cfg(target_os = "linux")]
+const EXT: u32 = 0xEF53;
+#[cfg(target_os = "linux")]
+const BTRFS: u32 = 0x9123_683E;
+/// The file systems that keep a file's number and its executable bit: ext2 to ext4, Btrfs, XFS, F2FS, ZFS, bcachefs; and memory's, for tests.
+/// Not FAT, exFAT, NTFS, network folders or FUSE.
+#[cfg(target_os = "linux")]
+fn keeps_files(f_type: u32) -> bool {
+    matches!(f_type, EXT | BTRFS | 0x5846_5342 | 0xF2F5_2010 | 0x2FC1_2FC1 | 0xCA45_1A4E | 0x0102_1994)
+}
+#[cfg(target_os = "linux")]
+fn linux_fs(path: &Path) -> Option<libc::statfs> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut about = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: a terminated path and a whole statfs to fill, read on success only.
+    unsafe { (libc::statfs(path.as_ptr(), about.as_mut_ptr()) == 0).then(|| about.assume_init()) }
+}
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub(crate) fn volume(path: &Path) -> Option<String> {
     Some(owned::id_of(path).ok()?.volume.to_string())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    /// A device number changes with the next start; what names the disk here must not be one.
+    #[test]
+    fn a_disk_is_known_by_its_own_number_and_one_without_file_numbers_is_refused() {
+        use std::os::unix::fs::MetadataExt;
+        let home = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let named = volume(home).unwrap();
+        assert_ne!(named, home.metadata().unwrap().dev().to_string());
+        assert!(!named.starts_with("device"), "{named}");
+        assert_eq!(Some(named), volume(&home.join("src")));
+        assert!(persistent(home).is_ok());
+        // proc keeps no file: as FAT, exFAT or a network folder, nothing can follow there.
+        assert_eq!(persistent(Path::new("/proc")), Err(Reason::UnsupportedVolume));
+        for fat in [0x4D44, 0x2011_BAB0, 0x6573_5546, 0xFF53_4D42, 0x6969] {
+            assert!(!keeps_files(fat));
+        }
+    }
 }
 
 /// Keep a single authenticated cache page during a large scan. The path

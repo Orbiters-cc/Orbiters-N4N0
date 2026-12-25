@@ -21,6 +21,16 @@ const DELAY_LOADED: &[&str] = &[
     "mmdevapi.dll", "propsys.dll", "crypt32.dll", "avrt.dll", "powrprof.dll", "secur32.dll",
 ];
 
+/// Windows' newer heap (Windows 10 2004 and later; an earlier one ignores this and keeps the older). Every process of the app, the graphics
+/// driver in it included, allocates from the process heap: the older one kept what a start, a video or a page had used once and let go. Signed
+/// in and left alone, window and service together: 88 to 83 MB, and 96 to 85 after a video background had played (batch 1237).
+const SEGMENT_HEAP: &str = r#"  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>"#;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../build_resources.rs");
@@ -36,10 +46,12 @@ fn main() {
         println!("cargo:rustc-link-arg=delayimp.lib");
     }
     #[cfg(windows)]
+    let manifest = resources::MANIFEST.replace("</assembly>", SEGMENT_HEAP);
+    #[cfg(windows)]
     resources::embed_or_stop(resources::Resources {
         file: "orbiters-desktop.exe",
         description: "Orbiters - N4N0",
         icon: Some("assets/icon.ico"),
-        manifest: Some(resources::MANIFEST),
+        manifest: Some(&manifest),
     });
 }

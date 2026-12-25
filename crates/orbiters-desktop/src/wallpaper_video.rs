@@ -144,32 +144,50 @@ impl Drop for LiveVideo {
 
 /// A picture of the video, ready for the window.
 struct Ready {
-    picture: image::RgbaImage,
+    picture: Picture,
     pts_s: f64,
 }
 
-fn ready(frame: &DecodedFrame, look: &CustomLook) -> Option<Ready> {
-    let whole = || image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone());
+/// As decoded (the decoder's own picture, not another copy of it: 8 MB of a 1080p video), or made from it.
+enum Picture {
+    Decoded(Arc<DecodedFrame>),
+    Made(image::RgbaImage),
+}
+
+impl Picture {
+    fn seen(&self) -> Seen<'_> {
+        let (w, h, bytes) = match self {
+            Self::Decoded(f) => (f.width, f.height, f.rgba.as_slice()),
+            Self::Made(p) => (p.width(), p.height(), p.as_raw().as_slice()),
+        };
+        image::ImageBuffer::from_raw(w, h, bytes).unwrap_or_else(|| image::ImageBuffer::from_raw(0, 0, &[][..]).expect("an empty picture"))
+    }
+}
+
+type Seen<'a> = image::ImageBuffer<image::Rgba<u8>, &'a [u8]>;
+
+fn ready(frame: &Arc<DecodedFrame>, look: &CustomLook) -> Option<Ready> {
     let picture = if look.blurs() {
-        wallpaper_picture::treated(whole()?, look, 720)
+        Picture::Made(wallpaper_picture::treated(image::RgbaImage::from_raw(frame.width, frame.height, frame.rgba.clone())?, look, 720))
     } else if frame.width.max(frame.height) > LONGEST {
         let k = LONGEST as f64 / frame.width.max(frame.height) as f64;
         let (w, h) = (((frame.width as f64 * k).round() as u32).max(1), ((frame.height as f64 * k).round() as u32).max(1));
-        let seen = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(frame.width, frame.height, &frame.rgba)?;
-        image::imageops::resize(&seen, w, h, image::imageops::FilterType::Triangle)
+        let seen = Seen::from_raw(frame.width, frame.height, &frame.rgba)?;
+        Picture::Made(image::imageops::resize(&seen, w, h, image::imageops::FilterType::Triangle))
     } else {
-        whole()?
+        Seen::from_raw(frame.width, frame.height, &frame.rgba)?;
+        Picture::Decoded(frame.clone())
     };
     Some(Ready { picture, pts_s: frame.pts_s })
 }
 
 /// `a` turned into `b` by `k` (0 to 1), two pictures of one size.
-fn between(a: &image::RgbaImage, b: &image::RgbaImage, k: f32) -> image::RgbaImage {
+fn between(a: &Seen<'_>, b: &Seen<'_>, k: f32) -> image::RgbaImage {
     if a.dimensions() != b.dimensions() {
-        return b.clone();
+        return image::RgbaImage::from_raw(b.width(), b.height(), b.as_raw().to_vec()).unwrap_or_default();
     }
     let k = (k.clamp(0.0, 1.0) * 256.0) as i32;
-    let bytes = a.as_raw().iter().zip(b.as_raw()).map(|(a, b)| (i32::from(*a) + (((i32::from(*b) - i32::from(*a)) * k) >> 8)) as u8).collect();
+    let bytes = a.as_raw().iter().zip(b.as_raw().iter()).map(|(a, b)| (i32::from(*a) + (((i32::from(*b) - i32::from(*a)) * k) >> 8)) as u8).collect();
     image::RgbaImage::from_raw(a.width(), a.height(), bytes).unwrap_or_default()
 }
 
@@ -194,10 +212,11 @@ fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken
             wallpaper_picture::keep_last(&kept, frame.width, frame.height, &frame.rgba, frame.pts_s);
         }
     };
-    let show = |picture: &image::RgbaImage| {
-        let size = [picture.width() as usize, picture.height() as usize];
+    let show = |size: (u32, u32), rgba: &[u8]| {
         if let Ok(mut next) = shared.next.lock() {
-            *next = Some(ColorImage::from_rgba_unmultiplied(size, picture.as_raw()));
+            // The one the window did not take goes first: never two of them.
+            *next = None;
+            *next = Some(ColorImage::from_rgba_unmultiplied([size.0 as usize, size.1 as usize], rgba));
         }
         woken();
     };
@@ -253,7 +272,7 @@ fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken
                 // The brightest, once a second: it only ever goes up.
                 if last_peak.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                     last_peak = Some(Instant::now());
-                    let p = wallpaper_picture::peak_of(&ready.picture);
+                    let p = wallpaper_picture::peak_of(&ready.picture.seen());
                     if let Ok(mut peak) = shared.peak.lock() {
                         if orbiters_ui::look::luminance(p) > orbiters_ui::look::luminance(*peak) {
                             *peak = p;
@@ -264,10 +283,12 @@ fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken
                 let gap = pair.1.as_ref().map(|before| (ready.pts_s - before.pts_s) / f64::from(speed.max(0.1)));
                 turning = gap.is_some_and(|g| g > 1.0 / SMOOTH_FPS && g < 2.0);
                 if !turning {
-                    show(&ready.picture);
+                    let seen = ready.picture.seen();
+                    show(seen.dimensions(), seen.as_raw());
                 }
                 turned = Instant::now();
-                pair = (pair.1.take(), Some(ready));
+                // The one before is held only to be turned from.
+                pair = (pair.1.take().filter(|_| turning), Some(ready));
             }
             (last, unkept) = (Some(frame), true);
         }
@@ -275,7 +296,8 @@ fn run(path: PathBuf, look: CustomLook, kept: String, shared: Arc<Shared>, woken
             if let (Some(from), Some(to)) = &pair {
                 let gap = (to.pts_s - from.pts_s) / f64::from(speed.max(0.1));
                 let k = (turned.elapsed().as_secs_f64() / gap.max(0.001)) as f32;
-                show(&between(&from.picture, &to.picture, k));
+                let made = between(&from.picture.seen(), &to.picture.seen(), k);
+                show(made.dimensions(), made.as_raw());
                 turning = k < 1.0;
             }
         }
@@ -373,8 +395,9 @@ mod tests {
     #[test]
     fn slowed_down_its_pictures_turn_into_each_other() {
         let (a, b) = (image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 100, 200, 255])), image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 100, 0, 255])));
-        assert_eq!(between(&a, &b, 0.5).get_pixel(1, 1).0, [100, 100, 100, 255]);
-        assert_eq!((between(&a, &b, 0.0), between(&a, &b, 1.0)), (a.clone(), b.clone()));
+        let (from, to) = (Seen::from_raw(4, 4, a.as_raw()).unwrap(), Seen::from_raw(4, 4, b.as_raw()).unwrap());
+        assert_eq!(between(&from, &to, 0.5).get_pixel(1, 1).0, [100, 100, 100, 255]);
+        assert_eq!((between(&from, &to, 0.0), between(&from, &to, 1.0)), (a.clone(), b.clone()));
         let dusk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/controller/testdata/dusk-320x180-2s.mp4");
         let name = wallpaper_picture::keep_any(&dusk).unwrap();
         let count = Arc::new(AtomicUsize::new(0));

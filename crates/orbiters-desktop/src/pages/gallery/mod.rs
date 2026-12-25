@@ -421,7 +421,7 @@ impl State {
         !self.fixture
             && !self.holds()
             && self.video_viewer.is_none()
-            && (self.pictures.is_some() || self.live.is_some() || !self.kept_faces.is_empty())
+            && (self.pictures.is_some() || self.live.is_some() || !self.kept_faces.is_empty() || !self.shown.is_empty())
     }
 
     /// Releases the gallery's picture loader (its textures and 3 worker threads) and cached face textures while unseen
@@ -436,6 +436,10 @@ impl State {
             self.kept_faces.clear();
             shed = true;
         }
+        // The list as the filter shows it: a second copy of the library's, made again in the page's first frame back.
+        shed |= !self.shown.is_empty();
+        self.shown = Vec::new();
+        self.shown_key = None;
         self.cards.clear();
         self.cards.shrink_to_fit();
         self.instance_buttons.clear();

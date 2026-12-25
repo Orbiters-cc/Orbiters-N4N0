@@ -1506,6 +1506,8 @@ mod mf {
     use anyhow::{anyhow, Context};
     use std::path::Path;
     use windows::core::{GUID, HSTRING};
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM};
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
@@ -1558,11 +1560,66 @@ mod mf {
         }
     }
 
+    /// Reads decoded pictures back from the graphics card through one texture of ours (batch 1237). Locking a sample's own buffer makes
+    /// Media Foundation keep such a texture for every sample of its pool: a dozen of 8 MB each for a 1080p video.
+    struct ReadBack {
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        texture: Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)>,
+    }
+
+    impl ReadBack {
+        /// `sample`'s picture, by `with(bytes, height, bytes a row)`, top row first. None when it is not one 32-bit texture of the card: it
+        /// is then read as any other sample.
+        fn read<T>(&mut self, sample: &IMFSample, with: impl FnOnce(&[u8], u32, usize) -> T) -> Option<T> {
+            use windows::core::Interface;
+            // SAFETY: COM calls on objects held here; the mapped bytes are read before they are unmapped.
+            unsafe {
+                if sample.GetBufferCount().ok()? != 1 {
+                    return None;
+                }
+                let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0).ok()?.cast().ok()?;
+                let mut picture: Option<ID3D11Texture2D> = None;
+                buffer.GetResource(&ID3D11Texture2D::IID, (&raw mut picture).cast()).ok()?;
+                let (picture, slice) = (picture?, buffer.GetSubresourceIndex().ok()?);
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                picture.GetDesc(&mut desc);
+                if !matches!(desc.Format, DXGI_FORMAT_B8G8R8X8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM) || desc.SampleDesc.Count != 1 || desc.MipLevels != 1 {
+                    return None;
+                }
+                let same = |d: &D3D11_TEXTURE2D_DESC| (d.Width, d.Height, d.Format) == (desc.Width, desc.Height, desc.Format);
+                if !self.texture.as_ref().is_some_and(|(_, d)| same(d)) {
+                    let ours = D3D11_TEXTURE2D_DESC {
+                        ArraySize: 1,
+                        Usage: D3D11_USAGE_STAGING,
+                        BindFlags: 0,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        MiscFlags: 0,
+                        ..desc
+                    };
+                    let mut made = None;
+                    self.device.CreateTexture2D(&ours, None, Some(&mut made)).ok()?;
+                    self.texture = Some((made?, ours));
+                }
+                let (texture, _) = self.texture.as_ref()?;
+                self.context.CopySubresourceRegion(texture, 0, 0, 0, 0, &picture, slice, None);
+                let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                self.context.Map(texture, 0, D3D11_MAP_READ, 0, Some(&mut map)).ok()?;
+                let row = map.RowPitch as usize;
+                let out = with(std::slice::from_raw_parts(map.pData.cast::<u8>(), row * desc.Height as usize), desc.Height, row);
+                self.context.Unmap(texture, 0);
+                Some(out)
+            }
+        }
+    }
+
     pub(super) struct MfReader {
         reader: IMFSourceReader,
         first: Option<RawVideoFrame>,
         ahead: Option<(IMFSample, i64)>,
         _manager: Option<IMFDXGIDeviceManager>,
+        /// Reads the graphics card's pictures back, when they are decoded there.
+        back: Option<ReadBack>,
         v_stream: u32,
         a_stream: u32,
         layout: VisibleLayout,
@@ -1630,8 +1687,9 @@ mod mf {
                 let mut attrs = None;
                 MFCreateAttributes(&mut attrs, 3)?;
                 let attrs = attrs.ok_or_else(|| anyhow!("MFCreateAttributes returned None"))?; // i18n: not shown
+                let mut back = None;
                 let manager = if accelerated {
-                    let (device, _context) = crate::encoder::create_video_device()?;
+                    let (device, context) = crate::encoder::create_video_device()?;
                     let mut token = 0;
                     let mut manager = None;
                     MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
@@ -1640,6 +1698,7 @@ mod mf {
                     attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
                     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
                     attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+                    back = Some(ReadBack { device, context, texture: None });
                     Some(manager)
                 } else {
                     attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
@@ -1737,6 +1796,7 @@ mod mf {
                     first: None,
                     ahead: None,
                     _manager: manager,
+                    back,
                     v_stream,
                     a_stream,
                     layout,
@@ -1842,13 +1902,20 @@ mod mf {
                             (sample, ts)
                         }
                     };
-                    let buffer = sample.ConvertToContiguousBuffer()?;
-                    let mut ptr = std::ptr::null_mut();
-                    let mut cur_len = 0u32;
-                    buffer.Lock(&mut ptr, None, Some(&mut cur_len))?;
-                    let slice = std::slice::from_raw_parts(ptr as *const u8, cur_len as usize);
-                    let (dw, dh, rgba) = extract_visible_rgba(slice, self.coded_height, self.row_stride, self.bottom_up, self.layout);
-                    buffer.Unlock()?;
+                    let layout = self.layout;
+                    let read = self.back.as_mut().and_then(|b| b.read(&sample, |bytes, height, row| extract_visible_rgba(bytes, height, row, false, layout)));
+                    let (dw, dh, rgba) = if let Some(read) = read {
+                        read
+                    } else {
+                        let buffer = sample.ConvertToContiguousBuffer()?;
+                        let mut ptr = std::ptr::null_mut();
+                        let mut cur_len = 0u32;
+                        buffer.Lock(&mut ptr, None, Some(&mut cur_len))?;
+                        let slice = std::slice::from_raw_parts(ptr as *const u8, cur_len as usize);
+                        let read = extract_visible_rgba(slice, self.coded_height, self.row_stride, self.bottom_up, self.layout);
+                        buffer.Unlock()?;
+                        read
+                    };
                     let pts_s = (ts as f64 / 10_000_000.0).max(0.0);
                     let dur_s = sample.GetSampleDuration().unwrap_or(0).max(0) as f64 / 10_000_000.0;
                     return Ok(Some(RawVideoFrame { pts_s, duration_s: dur_s, width: dw, height: dh, rgba }));
@@ -2001,6 +2068,19 @@ mod mf {
                 read.push(frame.pts_s);
             }
             assert_eq!(read.len(), written.len());
+            // Batch 1237: read back through one texture of ours, a picture is the one Media Foundation's own copy gives, byte for byte.
+            if let (Ok(mut ours), Ok(mut theirs)) = (MfReader::configured(&path, true, false), MfReader::configured(&path, true, false)) {
+                theirs.back = None;
+                let mut same = 0;
+                while let (Ok(Some(a)), Ok(Some(b))) = (ours.read_video(), theirs.read_video()) {
+                    assert!((a.pts_s, a.width, a.height) == (b.pts_s, b.width, b.height) && a.rgba == b.rgba, "picture {same} differs");
+                    same += 1;
+                    if same == 40 {
+                        break;
+                    }
+                }
+                assert!(same == 40 && ours.back.as_ref().is_some_and(|b| b.texture.is_some()), "{same} pictures, through our texture");
+            }
             let worst = read.iter().zip(&written).map(|(r, w)| (r - w).abs()).fold(0.0, f64::max);
             assert!(worst < 0.001, "Media Foundation reads frames up to {:.1} ms from where they were written", worst * 1000.0);
             drop(reader);

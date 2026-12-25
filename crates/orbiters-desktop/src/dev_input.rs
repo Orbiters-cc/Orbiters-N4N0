@@ -126,13 +126,23 @@ fn read_new(f: &mut Feed, path: &PathBuf) {
 pub fn raw_input(ctx: &egui::Context, raw: &mut RawInput) {
     let Some(path) = file() else { return };
     // A repaint asked for from here can be dropped when the frame begins, and an idle window then never reads the lines
-    // written later: a thread of its own keeps the frames coming while the feed is set.
+    // written later: a thread of its own keeps the frames coming while there is something new in it.
     static AWAKE: OnceLock<()> = OnceLock::new();
     AWAKE.get_or_init(|| {
         let ctx = ctx.clone();
-        let _ = std::thread::Builder::new().name("dev-input".into()).spawn(move || loop {
-            std::thread::sleep(POLL);
-            ctx.request_repaint();
+        let _ = std::thread::Builder::new().name("dev-input".into()).spawn(move || {
+            let (mut len, mut grew) = (0, std::time::Instant::now());
+            loop {
+                std::thread::sleep(POLL);
+                let now = std::fs::metadata(path).map_or(0, |m| m.len());
+                if now != len {
+                    (len, grew) = (now, std::time::Instant::now());
+                }
+                // Not once it is all played: the window can then come to rest as a person's does (the signed-in bench).
+                if grew.elapsed() < Duration::from_secs(10) {
+                    ctx.request_repaint();
+                }
+            }
         });
     });
     let mut f = feed().locked();

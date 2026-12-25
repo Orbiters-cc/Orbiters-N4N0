@@ -441,6 +441,33 @@ pub fn prepare() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The window's GPU allocations and egui's textures by name, for [`crate::ram_alloc::dump_every`].
+#[cfg(all(windows, feature = "ram-study", not(test)))]
+pub(crate) fn held_by_the_gpu(cc: &eframe::CreationContext<'_>) -> impl Fn() -> String + Send + 'static {
+    let (device, ctx) = (cc.wgpu_render_state.as_ref().map(|r| r.device.clone()), cc.egui_ctx.clone());
+    move || {
+        use std::fmt::Write;
+        let mut out = String::new();
+        if let Some(r) = device.as_ref().and_then(|d| d.generate_allocator_report()) {
+            let _ = writeln!(out, "GPU {} KB used of {} KB in {} blocks", r.total_allocated_bytes >> 10, r.total_reserved_bytes >> 10, r.blocks.len());
+            let mut all: Vec<_> = r.allocations.iter().map(|a| (a.size >> 10, a.name.clone())).collect();
+            all.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (kb, name) in all.iter().take(60) {
+                let _ = writeln!(out, "  gpu {kb} KB {name}");
+            }
+        }
+        let textures = ctx.tex_manager();
+        let textures = textures.read();
+        let mut all: Vec<_> = textures.allocated().map(|(_, m)| (m.bytes_used() >> 10, m.size, m.name.clone())).collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let _ = writeln!(out, "textures {} of {} KB", all.len(), all.iter().map(|a| a.0).sum::<usize>());
+        for (kb, size, name) in all.iter().take(60) {
+            let _ = writeln!(out, "  texture {kb} KB {size:?} {name}");
+        }
+        out
+    }
+}
+
 /// A device on the processor's integrated GPU for the 3D view's splats while the window draws on the graphics card
 /// (`settings::ViewGpu`), with the window's limits and small memory blocks.
 pub fn integrated_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {

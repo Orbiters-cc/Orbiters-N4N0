@@ -19,7 +19,6 @@ use egui::{Color32, Id, Painter, Rect, Vec2};
 use egui_wgpu::wgpu;
 use scenes::{Onto, Pipelines, Scenic};
 use std::collections::HashMap;
-use wgpu::util::DeviceExt;
 
 /// The website's backgrounds, in its order (`backgroundCatalog.js`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -496,7 +495,7 @@ impl BackgroundCallback {
         let ctx = self.ctx.clone();
         let made = res.pipelines.of(device, self.backdrop.scene, move || ctx.request_repaint())?;
         let scene = Scenic::new(device, queue, made, &res.sampler, self.backdrop.scene, self.css, self.ppp, self.picture_tile)?;
-        let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let uniforms = egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
             contents: bytemuck::bytes_of(&self.over),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,

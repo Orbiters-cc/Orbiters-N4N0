@@ -15,7 +15,6 @@ use orbiters_projects::preview::{self, Alpha, Cull, ImageFormat, Kind, Preview, 
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use wgpu::util::DeviceExt as _;
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Normal and metallic-smoothness pictures: data, not colours.
@@ -612,12 +611,12 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Preview, pipelines: &A
         .meshes
         .iter()
         .map(|m| MeshBuffers {
-            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            vertices: eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
                 label: Some("preview vertices"), // i18n: not shown (a debug label of the graphics driver)
                 contents: nonempty(p.blob(m.data)),
                 usage: wgpu::BufferUsages::VERTEX,
             }),
-            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            indices: eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
                 label: Some("preview indices"), // i18n: not shown (a debug label of the graphics driver)
                 contents: nonempty(p.blob(m.indices)),
                 usage: wgpu::BufferUsages::INDEX,
@@ -627,7 +626,7 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Preview, pipelines: &A
                 preview::IndexFormat::U32 => wgpu::IndexFormat::Uint32,
             },
             lightmap_uv: m.lightmap_uv.map(|uv| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
                     label: Some("preview lightmap uvs"), // i18n: not shown (a debug label of the graphics driver)
                     contents: nonempty(p.blob(uv)),
                     usage: wgpu::BufferUsages::VERTEX,
@@ -642,7 +641,7 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Preview, pipelines: &A
         usage: wgpu::BufferUsages::VERTEX,
         mapped_at_creation: false,
     });
-    let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let instances = eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
         label: Some("preview instances"), // i18n: not shown (a debug label of the graphics driver)
         contents: nonempty(p.blob(h.instances.matrices)),
         usage: wgpu::BufferUsages::VERTEX,
@@ -666,7 +665,7 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Preview, pipelines: &A
             let picture = |i: i32| usize::try_from(i).ok().and_then(|i| textures.get(i)).and_then(|t| t.as_ref());
             let (tex, normal, surface, emission) = (picture(m.texture), picture(m.normal_texture), picture(m.surface_texture), picture(m.emission_texture));
             let uniform = material_uniform(m, tex.is_some(), normal.is_some(), surface.is_some(), emission.is_some());
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let buffer = eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
                 label: Some("preview material"), // i18n: not shown (a debug label of the graphics driver)
                 contents: bytemuck::cast_slice(&uniform),
                 usage: wgpu::BufferUsages::UNIFORM,
@@ -739,7 +738,7 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, p: &Preview, pipelines: &A
     for (i, place) in places.iter().enumerate() {
         place_bytes[i * align..i * align + 32].copy_from_slice(bytemuck::cast_slice(place));
     }
-    let places_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let places_buffer = eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
         label: Some("preview lightmap places"), // i18n: not shown (a debug label of the graphics driver)
         contents: &place_bytes,
         usage: wgpu::BufferUsages::UNIFORM,

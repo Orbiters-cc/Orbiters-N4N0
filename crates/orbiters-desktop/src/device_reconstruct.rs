@@ -406,7 +406,7 @@ mod review_remote_3d {
         use orbiters_device_reconstruct::State;
         for reason in [Reason::Off, Reason::Worker, Reason::Stopped, Reason::Offline] {
             let root = std::env::temp_dir().join(format!("remote-home-{}", uuid::Uuid::new_v4()));
-            let dir = root.join("Palm Point");
+            let dir = root.join("Palm Bay");
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("manifest.json"), "{}").unwrap();
             let home = |set: &dyn Fn(&mut Snapshot), now: bool| {

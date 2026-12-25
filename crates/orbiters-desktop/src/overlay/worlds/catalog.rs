@@ -1113,7 +1113,7 @@ mod tests {
     use super::*;
 
     const LISTING: &str = r#"{"slots":1024,"previews":[
-        {"slot":0,"key":2140057312,"id":7,"worldId":"wrld_home","name":"VRChat Home","author":"vrchat","uploader":"blackorbit",
+        {"slot":0,"key":2140057312,"id":7,"worldId":"wrld_home","name":"VRChat Home","author":"vrchat","uploader":"junowave",
          "splats":{"pc":1026271,"quest":513098,"coarse":42801},
          "view":{"position":[-0.148,1.469,-0.35],"target":[2.627,1.046,2.227],"floor":null,"eyeHeight":null},"sky":false,"official":false},
         {"slot":null,"key":5,"id":9,"worldId":"wrld_dawn","name":"Silent Dawn","author":"Mei","uploader":"someone",
@@ -1251,7 +1251,7 @@ mod tests {
         assert_eq!(find(""), vec![7, 9]);
         assert_eq!(find("home"), vec![7]);
         assert_eq!(find("MEI"), vec![9]);
-        assert_eq!(find("blackorbit"), vec![7]);
+        assert_eq!(find("junowave"), vec![7]);
         assert_eq!(find("  dawn "), vec![9]);
         assert!(find("nothing like it").is_empty());
     }

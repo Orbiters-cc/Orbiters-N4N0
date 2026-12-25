@@ -75,9 +75,9 @@ fn what_this_app_handles_is_masked() {
         ("GET https://api.vrchat.cloud/api/1/users/usr_0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0 failed", "0f1e2d3c"),
         ("twoFactorAuth: 123456ABCDEF", "123456"),
         // An instance: its world, its owner, its nonce.
-        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_c1644b5b-3ca4-45b4-97c6-a2a0de70d469)~nonce(a1b2c3d4e5)", "4cf554b4"),
-        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_c1644b5b-3ca4-45b4-97c6-a2a0de70d469)~nonce(a1b2c3d4e5)", "c1644b5b"),
-        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_c1644b5b-3ca4-45b4-97c6-a2a0de70d469)~nonce(a1b2c3d4e5)", "a1b2c3d4e5"),
+        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_b2d4f6a8-3c5e-4a7b-9d1f-2b3c4d5e6f70)~nonce(a1b2c3d4e5)", "4cf554b4"),
+        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_b2d4f6a8-3c5e-4a7b-9d1f-2b3c4d5e6f70)~nonce(a1b2c3d4e5)", "b2d4f6a8"),
+        ("joining wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b:12345~private(usr_b2d4f6a8-3c5e-4a7b-9d1f-2b3c4d5e6f70)~nonce(a1b2c3d4e5)", "a1b2c3d4e5"),
         ("an old account usr_8Jov9XEdpo", "8Jov9XEdpo"),
         // People and places this app knows by name, and quoted ones.
         ("Mira Vale joined", "Mira Vale"),
@@ -115,10 +115,10 @@ fn what_this_app_handles_is_masked() {
 /// The Unity tools' `AnotherAccountsNameAndAvatarAreMasked`.
 #[test]
 fn another_account_s_name_and_avatar_are_masked() {
-    let message = format!("[My Avatar] Build & Publish stopped before the build: the blueprint ID {AVATAR_ID} of Fox belongs to \u{201C}Enzo's Fox\u{201D} published by Some Other Person. VRChat would refuse the upload. Clear the ID to upload it as a new avatar.");
+    let message = format!("[My Avatar] Build & Publish stopped before the build: the blueprint ID {AVATAR_ID} of Fox belongs to \u{201C}Juno's Fox\u{201D} published by Some Other Person. VRChat would refuse the upload. Clear the ID to upload it as a new avatar.");
     let out = masked(&message);
     assert!(!out.contains("Some Other Person"), "{out}");
-    assert!(!out.contains("Enzo's Fox"), "{out}");
+    assert!(!out.contains("Juno's Fox"), "{out}");
     assert!(!out.contains("12345678-1234"), "{out}");
     assert!(out.contains("VRChat would refuse the upload."), "the reason stays: {out}");
     assert!(masked("It was published by another VRChat account.").contains("published by another VRChat account"));

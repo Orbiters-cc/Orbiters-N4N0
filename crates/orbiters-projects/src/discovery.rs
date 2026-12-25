@@ -978,15 +978,15 @@ mod mac_tests {
     #[test]
     fn spotlights_version_files_name_their_projects() {
         let files = [
-            "/Users/enzo/Documents/Avatar/ProjectSettings/ProjectVersion.txt",
+            "/Users/juno/Documents/Avatar/ProjectSettings/ProjectVersion.txt",
             "/Volumes/SSD/World/ProjectSettings/ProjectVersion.txt",
-            "/Users/enzo/.Trash/Old/ProjectSettings/ProjectVersion.txt",
-            "/Users/enzo/Library/Application Support/Orbiters/templates/base/ProjectSettings/ProjectVersion.txt",
-            "/Users/enzo/Avatar/Library/PackageCache/x/ProjectSettings/ProjectVersion.txt",
-            "/Users/enzo/Notes/ProjectVersion.txt",
+            "/Users/juno/.Trash/Old/ProjectSettings/ProjectVersion.txt",
+            "/Users/juno/Library/Application Support/Orbiters/templates/base/ProjectSettings/ProjectVersion.txt",
+            "/Users/juno/Avatar/Library/PackageCache/x/ProjectSettings/ProjectVersion.txt",
+            "/Users/juno/Notes/ProjectVersion.txt",
         ]
         .map(PathBuf::from);
-        assert_eq!(projects_of_version_files(files.to_vec()), [PathBuf::from("/Users/enzo/Documents/Avatar"), PathBuf::from("/Volumes/SSD/World")]);
+        assert_eq!(projects_of_version_files(files.to_vec()), [PathBuf::from("/Users/juno/Documents/Avatar"), PathBuf::from("/Volumes/SSD/World")]);
     }
 
     #[test]
@@ -994,20 +994,20 @@ mod mac_tests {
         let temp = tempfile::tempdir().unwrap();
         let prefs = temp.path().join("com.unity3d.UnityEditor5.x.plist");
         let mut all = plist::Dictionary::new();
-        all.insert("RecentlyUsedProjectPaths-0".into(), plist::Value::String("/Users/enzo/Avatar".into()));
+        all.insert("RecentlyUsedProjectPaths-0".into(), plist::Value::String("/Users/juno/Avatar".into()));
         all.insert("RecentlyUsedProjectPaths-1".into(), plist::Value::String("/Volumes/SSD/World".into()));
         all.insert("kAutoRefresh".into(), plist::Value::Integer(1.into()));
         // Written as the system does, in binary.
         plist::Value::Dictionary(all).to_file_binary(&prefs).unwrap();
         let mut recent = recent_projects(&prefs);
         recent.sort();
-        assert_eq!(recent, [PathBuf::from("/Users/enzo/Avatar"), PathBuf::from("/Volumes/SSD/World")]);
+        assert_eq!(recent, [PathBuf::from("/Users/juno/Avatar"), PathBuf::from("/Volumes/SSD/World")]);
         assert!(recent_projects(&temp.path().join("not there")).is_empty());
         // Unity Hub's two files: every absolute path in them is a proposal.
         let mut paths = vec![];
-        collect_paths(&serde_json::json!({"schema_version": "v1", "data": {"/Users/enzo/Hub Avatar": {"path": "/Users/enzo/Hub Avatar", "title": "Hub Avatar"}}}), &mut paths);
-        collect_paths(&serde_json::json!({"directoryPath": "/Users/enzo/Unity Projects"}), &mut paths);
-        assert!(paths.contains(&PathBuf::from("/Users/enzo/Hub Avatar")) && paths.contains(&PathBuf::from("/Users/enzo/Unity Projects")));
+        collect_paths(&serde_json::json!({"schema_version": "v1", "data": {"/Users/juno/Hub Avatar": {"path": "/Users/juno/Hub Avatar", "title": "Hub Avatar"}}}), &mut paths);
+        collect_paths(&serde_json::json!({"directoryPath": "/Users/juno/Unity Projects"}), &mut paths);
+        assert!(paths.contains(&PathBuf::from("/Users/juno/Hub Avatar")) && paths.contains(&PathBuf::from("/Users/juno/Unity Projects")));
     }
 }
 

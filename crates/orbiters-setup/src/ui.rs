@@ -1769,10 +1769,10 @@ mod tests {
 
     #[test]
     fn long_folders_are_shortened_in_the_middle() {
-        let default = r"C:\Users\Enzo\AppData\Local\Programs\Orbiters - N4N0";
+        let default = r"C:\Users\Juno\AppData\Local\Programs\Orbiters - N4N0";
         assert_eq!(short_path(default, 64), default);
-        let deep = r"C:\Users\Enzo\AppData\Local\Temp\claude\H--metaverse-ORBITERS-OrbitersDesktop\c2740cea\scratchpad\e2e\Orbiters - N4N0";
-        assert_eq!(short_path(deep, 64), r"C:\Users\Enzo\…\e2e\Orbiters - N4N0");
+        let deep = r"C:\Users\Juno\AppData\Local\Temp\claude\H--metaverse-ORBITERS-OrbitersDesktop\c2740cea\scratchpad\e2e\Orbiters - N4N0";
+        assert_eq!(short_path(deep, 64), r"C:\Users\Juno\…\e2e\Orbiters - N4N0");
         let long_name = format!(r"D:\{}", "x".repeat(100));
         let short = short_path(&long_name, 64);
         assert_eq!(short.chars().count(), 63);
@@ -1781,11 +1781,11 @@ mod tests {
 
     #[test]
     fn a_folder_is_shortened_by_whole_folders_before_letters() {
-        let default = r"C:\Users\Enzo\AppData\Local\Programs\Orbiters - N4N0";
+        let default = r"C:\Users\Juno\AppData\Local\Programs\Orbiters - N4N0";
         let mut all = shortenings(default);
         assert_eq!(all.next().as_deref(), Some(default));
         let next: Vec<String> = all.take(3).collect();
-        assert_eq!(next, [r"C:\Users\Enzo\…\Local\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Programs\Orbiters - N4N0", r"C:\Users\Enzo\…\Orbiters - N4N0"]);
+        assert_eq!(next, [r"C:\Users\Juno\…\Local\Programs\Orbiters - N4N0", r"C:\Users\Juno\…\Programs\Orbiters - N4N0", r"C:\Users\Juno\…\Orbiters - N4N0"]);
         assert_eq!(shortenings(r"D:\Orbiters").nth(1), Some(r"D:\Orbiters".to_string()), "nothing to leave out: letters next");
     }
 

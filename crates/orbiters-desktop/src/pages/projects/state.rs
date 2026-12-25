@@ -1948,7 +1948,7 @@ impl State {
         self.fixture = true;
         self.started = true;
         self.scan_rx = None;
-        let names = ["MasculineCanine", "Rexouium", "Nova", "Ultinova", "Kitsune", "Protogen"]; // i18n: not shown (sample data of the screenshot scenes)
+        let names = ["MoonlitCanine", "Rexouium", "Nova", "Ultinova", "Kitsune", "Protogen"]; // i18n: not shown (sample data of the screenshot scenes)
         let projects = [
             ("My avatars", 4, discovery::Kind::Avatars, 0.2), // i18n: not shown (sample data of the screenshot scenes)
             ("Weekend avatar", 1, discovery::Kind::Avatars, 26.0), // i18n: not shown (sample data of the screenshot scenes)
@@ -2182,14 +2182,14 @@ impl State {
             commits: vec![
                 commit(
                     "8e21f0a",
-                    "Enzo", // i18n: not shown (sample data of the screenshot scenes)
+                    "Juno", // i18n: not shown (sample data of the screenshot scenes)
                     2 * 3600,
-                    "Save MasculineCanine's outfit with the new hoodie and its expression menu", // i18n: not shown (sample data of the screenshot scenes)
+                    "Save MoonlitCanine's outfit with the new hoodie and its expression menu", // i18n: not shown (sample data of the screenshot scenes)
                     "The hoodie's materials moved to Poiyomi 9.2, its toggles to the expression menu.\nChecked in Build & Test.", // i18n: not shown (sample data of the screenshot scenes)
                 ),
-                commit("620df02", "Enzo", 26 * 3600, "Add the expression menu", ""), // i18n: not shown (sample data of the screenshot scenes)
+                commit("620df02", "Juno", 26 * 3600, "Add the expression menu", ""), // i18n: not shown (sample data of the screenshot scenes)
                 commit("1b9c4d3", "Nova", 3 * 86400, "Texture pass on the hoodie", "Albedo and normal maps redone at 2K."), // i18n: not shown (sample data of the screenshot scenes)
-                commit("77aa310", "Enzo", 9 * 86400, "Import the base avatar", ""), // i18n: not shown (sample data of the screenshot scenes)
+                commit("77aa310", "Juno", 9 * 86400, "Import the base avatar", ""), // i18n: not shown (sample data of the screenshot scenes)
             ],
             web: Some("https://github.com/Orbiters-cc/my-avatars".into()),
             host: Some("github.com".into()),
@@ -2427,7 +2427,7 @@ impl State {
                 *self.copy_progress.locked() = templates::Progress {
                     copied: 1840,
                     total: 4310,
-                    file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
+                    file: "Assets/MoonlitCanine/Textures/Body_Albedo.png".into(),
                     phase: String::from(mark("Copying project")),
                     ..Default::default()
                 };
@@ -2556,7 +2556,7 @@ impl State {
                 *self.copy_progress.locked() = templates::Progress {
                     copied: 1840,
                     total: 4310,
-                    file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
+                    file: "Assets/MoonlitCanine/Textures/Body_Albedo.png".into(),
                     phase: String::from(mark("Copying project")),
                     ..Default::default()
                 };
@@ -2610,7 +2610,7 @@ impl State {
             }
             "projects-setup-done" => {
                 self.modal = Some(Modal::Setup);
-                self.flow = Some(flow(true, Some((setup::Status::Done, "N4N0 was added to MasculineCanine and the scene was saved.")), false)); // i18n: not shown (sample data of the screenshot scenes)
+                self.flow = Some(flow(true, Some((setup::Status::Done, "N4N0 was added to MoonlitCanine and the scene was saved.")), false)); // i18n: not shown (sample data of the screenshot scenes)
             }
             "projects-setup-declined" => {
                 self.modal = Some(Modal::Setup);
@@ -2620,7 +2620,7 @@ impl State {
                 self.modal = Some(Modal::Setup);
                 self.flow = Some(flow(
                     true,
-                    Some((setup::Status::Failed, "The avatar's descriptor could not be found in Assets/MasculineCanine/Avatar.unity.")), // i18n: not shown (sample data of the screenshot scenes)
+                    Some((setup::Status::Failed, "The avatar's descriptor could not be found in Assets/MoonlitCanine/Avatar.unity.")), // i18n: not shown (sample data of the screenshot scenes)
                     false,
                 ));
             }
@@ -2675,16 +2675,16 @@ impl State {
             match project {
                 "My avatars" => vec![ // i18n: not shown (sample data of the screenshot scenes)
                     blender::Link::new(
-                        at("Assets/MCB/blenderProjects/MasculineCanine_a4d47dec0b66/blend~/MasculineCanine.blend"),
+                        at("Assets/MCB/blenderProjects/MoonlitCanine_a4d47dec0b66/blend~/MoonlitCanine.blend"),
                         blender::Tool::Mcb,
-                        Some("Assets/MasculineCanine/Avatar.unity".into()),
-                        Some("MasculineCanine".into()),
+                        Some("Assets/MoonlitCanine/Avatar.unity".into()),
+                        Some("MoonlitCanine".into()),
                         now - 3 * 3600,
                     ),
                     blender::Link::new(
                         PathBuf::from(if cfg!(target_os = "macos") { "/Volumes/Archive/Blender/Hoodie outfit.blend" } else { "H:/Blender/Hoodie outfit.blend" }),
                         blender::Tool::Mixer,
-                        Some("Assets/MasculineCanine/Avatar.unity".into()),
+                        Some("Assets/MoonlitCanine/Avatar.unity".into()),
                         None,
                         now - 2 * 86400,
                     ),
@@ -2774,7 +2774,7 @@ impl State {
                     *self.copy_progress.locked() = templates::Progress {
                         copied: 1840,
                         total: 4310,
-                        file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
+                        file: "Assets/MoonlitCanine/Textures/Body_Albedo.png".into(),
                         phase: String::from(mark("Copying project")),
                     ..Default::default()
                     };
@@ -2873,7 +2873,7 @@ pub(super) enum Look {
 
 /// Where screenshots' stand-in projects say they are.
 const SAMPLE_PROJECT: &str = "My avatars"; // i18n: not shown (the sample project of the screenshot scenes)
-pub(super) const STAND_IN_PROJECTS: &str = if cfg!(target_os = "macos") { "/Users/enzo/Unity projects" } else { "H:/Unity projects" }; // i18n: not shown (sample data of the screenshot scenes)
+pub(super) const STAND_IN_PROJECTS: &str = if cfg!(target_os = "macos") { "/Users/juno/Unity projects" } else { "H:/Unity projects" }; // i18n: not shown (sample data of the screenshot scenes)
 
 pub(super) fn stand_in_icon(ctx: &egui::Context, name: &str, look: Look) -> PackageIcon {
     let n = 96usize;

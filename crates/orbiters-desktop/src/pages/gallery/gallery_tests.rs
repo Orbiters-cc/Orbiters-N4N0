@@ -496,9 +496,9 @@ fn an_edited_shared_capture_says_so_on_its_card() {
         std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
     let snap = ctl.view();
     let mut e = controller::remote_entry(orbiters_core::shares::Item { kind: orbiters_core::shares::Kind::Capture, id: 3, mine: true, public: true, ..Default::default() });
-    e.world_name = "Exoplanet Journey".into();
+    e.world_name = "Far Planets".into();
     e.taken = controller::unix("2026-11-02T13:30:00Z");
-    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Exoplanet Journey 2026-11-02 14-30-00")));
+    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Far Planets 2026-11-02 14-30-00")));
     e.ready = true;
     e.edits = Some(Ok("0f3a9c2be1d47a60-5b1e0c9d2a7f3e18".into()));
     e.uploaded_edits = Some(orbiters_reconstruct::edit::UNEDITED.into());
@@ -567,7 +567,7 @@ fn copy_public_link_on_an_edited_shared_capture_updates_it_first() {
         ..Default::default()
     });
     e.world_id = "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into();
-    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Exoplanet Journey 2026-11-02 14-30-00")));
+    e.local = Some(controller::Local::Session(std::path::PathBuf::from("C:/Sessions/Far Planets 2026-11-02 14-30-00")));
     e.ready = true;
     e.edits = Some(Ok("0f3a9c2be1d47a60-5b1e0c9d2a7f3e18".into()));
     e.uploaded_edits = Some(orbiters_reconstruct::edit::UNEDITED.into());
@@ -1232,7 +1232,7 @@ fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
     snap.launcher.set(orbiters_core::launcher::LauncherState {
         me: Some(orbiters_core::launcher::Friend {
             id: me_id.clone(),
-            name: "blackorbit".into(),
+            name: "junowave".into(),
             look: orbiters_core::launcher::Look { icon: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(), ..Default::default() },
             ..Default::default()
         }),
@@ -1278,7 +1278,7 @@ fn instance_popover_resolves_profile_and_world_pictures_from_known_state() {
     };
     // Resolves signed-in self by display name (even without id).
     assert_eq!(
-        resolve_person_picture(&snap, &entry, None, "blackorbit"),
+        resolve_person_picture(&snap, &entry, None, "junowave"),
         Some(PersonPicture::Vrchat {
             user: Some(me_id.clone()),
             url: "https://api.vrchat.cloud/api/1/file/file_me/1/file".into(),

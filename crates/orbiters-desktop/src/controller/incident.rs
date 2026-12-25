@@ -1433,7 +1433,7 @@ mod tests {
         let kept = |line: &str, time: &str, counts: &str| assert_eq!(redact(line), [time, REMOVED, counts].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" "), "{line}");
         kept("2026.11.23 08:06:37 Debug      -  [Behaviour] someone@example.invalid nonce=x 6480 presents (12 shown events)", "2026.11.23 08:06:37 Debug", "6480 presents 12 shown events");
         kept("2026-11-23 08:06:37.123 wsd[500:1] Some One wrld_4432ea9b:1 651 frames", "2026-11-23 08:06:37.123", "651 frames");
-        kept("2026-11-23T08:06:37 Error: Some One usr_1339e525-d75d", "2026-11-23T08:06:37 Error", "");
+        kept("2026-11-23T08:06:37 Error: Some One usr_a1c3e5f7-2b4d", "2026-11-23T08:06:37 Error", "");
         kept("08:06:37.5 Some One vrchat://launch", "08:06:37.5", "");
         kept("err:ole:Some One ~private(x) frames=12, frame=x", "err", "frames=12");
         // Eighth verification (the verifier's fixture): a count is no count inside quotes, however they are written, nested or cut
@@ -1496,14 +1496,14 @@ mod tests {
     /// nonce in its command lines and logs).
     #[test]
     fn private_destinations_and_account_ids_never_reach_a_capture() {
-        let arg = "sh C:\\steam.exe --no-vr vrchat://launch?ref=orbiters.cc&id=wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:63402~private(usr_1339e525-d75d-4832-9104-98dd89287681)~region(eu)";
+        let arg = "sh C:\\steam.exe --no-vr vrchat://launch?ref=orbiters.cc&id=wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:63402~private(usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f)~region(eu)";
         let out = redact(arg);
         assert!(!out.contains("usr_1339") && !out.contains("wrld_4432") && !out.contains("63402"), "{out}");
         assert_eq!(out, REMOVED);
-        let line = "[Behaviour] Joining wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:63402~private(usr_1339e525-d75d-4832-9104-98dd89287681)~nonce(4c1f0e7a-2d3e-4b0a-9f01-7a2b3c4d5e6f)~region(eu)";
+        let line = "[Behaviour] Joining wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:63402~private(usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f)~nonce(4c1f0e7a-2d3e-4b0a-9f01-7a2b3c4d5e6f)~region(eu)";
         let out = redact(line);
         assert_eq!(out, REMOVED, "the whole location, and who or what is beside it");
-        assert_eq!(redact("2026.11.23 08:06:37 Debug      -  [Behaviour] OnPlayerJoined Some One (usr_1339e525-d75d-4832-9104-98dd89287681)"), format!("2026.11.23 08:06:37 Debug {REMOVED}"));
+        assert_eq!(redact("2026.11.23 08:06:37 Debug      -  [Behaviour] OnPlayerJoined Some One (usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f)"), format!("2026.11.23 08:06:37 Debug {REMOVED}"));
         assert_eq!(redact("wsd: window 1 overlay: frame held 100.0 ms"), "wsd: window 1 overlay: frame held 100.0 ms");
     }
 
@@ -1516,7 +1516,7 @@ mod tests {
         assert!(retain(names(1, KEPT_BYTES * 4)).is_empty(), "the newest stays, whatever it weighs");
         // And on disk: the folder's name says its date, kind and session.
         let at = time::macros::datetime!(2026-11-23 01:02:03 UTC);
-        assert!(folder(Path::new("/L"), at, Kind::StuckQuit, "f16d947e-7d8f-4331-8731-bede005d29fe").ends_with("incidents/2026-11-23_01-02-03-stuck-quit-f16d947e"));
+        assert!(folder(Path::new("/L"), at, Kind::StuckQuit, "5e550001-1a2b-4c3d-8e4f-0a1b2c3d0001").ends_with("incidents/2026-11-23_01-02-03-stuck-quit-5e550001"));
         assert!(folder(Path::new("/L"), at, Kind::Stall, "../../x").ends_with("incidents/2026-11-23_01-02-03-stall-"), "nothing but the UUID's own characters");
     }
 
@@ -1564,7 +1564,7 @@ mod tests {
         std::fs::write(dir.join("engine.log"), "neptune unixlib wsi (wsd): 5 presents\nobelisk-wait: wine returned 0 at 1.0\n").unwrap();
         let engine_log = dir.join("engine.log");
         let followed = Followed {
-            session: "f16d947e-7d8f-4331-8731-bede005d29fe".into(),
+            session: "5e550001-1a2b-4c3d-8e4f-0a1b2c3d0001".into(),
             launcher: launcher.id(),
             birth: orbiters_core::mac_process::born(launcher.id()).unwrap(),
             engine: Some(std::fs::File::open(&engine_log).unwrap()),
@@ -1612,9 +1612,9 @@ mod tests {
     /// part alone) are all taken out, with the line that holds them.
     #[test]
     fn encoded_truncated_and_upper_case_private_values_are_taken_out() {
-        let secrets = ["4c1f0e7a", "1339e525", "4432ea9b", "63402", "0b9a"];
+        let secrets = ["4c1f0e7a", "a1c3e5f7", "4432ea9b", "63402", "0b9a"];
         let cases = [
-            "join wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd%3A63402%7Eprivate%28usr_1339e525-d75d-4832-9104-98dd89287681%29%7Enonce%284c1f0e7a-2d3e-4b0a-9f01-7a2b3c4d5e6f%29 end",
+            "join wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd%3A63402%7Eprivate%28usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f%29%7Enonce%284c1f0e7a-2d3e-4b0a-9f01-7a2b3c4d5e6f%29 end",
             "id=wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd%253A63402%257Enonce%25284c1f0e7a-2d3e end",
             "cut ~nonce(4c1f0e7a-2d3e-4b0a-9f01",
             "cut %7Enonce%284c1f0e7a-2d3e",
@@ -1624,7 +1624,7 @@ mod tests {
             "token nonce=4c1f0e7a-2d3e end",
             "owner ~group(grp_0b9a1234-5678-4abc-9def-0123456789ab)~groupAccessType(members) end",
             "member grp_0b9a1234-5678-4abc-9def-0123456789ab end",
-            "[Behaviour] Joining or Creating Room: wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:63402~private(usr_1339e525-d75d-4832-9104-98dd89287681",
+            "[Behaviour] Joining or Creating Room: wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:63402~private(usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f",
         ];
         for line in cases {
             let out = redact(line);

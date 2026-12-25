@@ -848,7 +848,7 @@ mod tests {
     #[test]
     fn a_link_carries_the_short_name_when_there_is_one() {
         let w = "wrld_00000000-0000-4000-8000-0000000000aa";
-        let i = "52503~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)";
+        let i = "40002~hidden(usr_00000000-0000-4000-8000-000000000001)~region(eu)";
         assert_eq!(link_with(w, i, Some("02u7yz8j")), format!("vrchat://launch?ref=orbiters.cc&id={w}:{i}&shortName=02u7yz8j"));
         assert_eq!(link_with(w, i, None), link(w, i));
         for bad in ["", "a b", "x&id=wrld_y", "x\"", "x%20", &*"a".repeat(65)] {

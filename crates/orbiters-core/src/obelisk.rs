@@ -1090,11 +1090,11 @@ mod tests {
     #[test]
     fn a_record_says_its_session_and_whether_it_ended_early() {
         // As the engine wrote them on 2026-11-22: a start whose graphics never came up (100 s, 0 frames), one played, one running.
-        let crashed = r#"{"version":2,"id":"6da7c40d-9fd2-4f3b-8770-aadffa2d0088","store":{"app_id":438100,"host":"stopped"},"phase":"Finished","played":{"seconds":100,"frames":{"count":0}},"game":null}"#;
-        let played = r#"{"version":2,"id":"f790b579","store":{"app_id":438100},"phase":"Finished","played":{"seconds":511,"frames":{"count":11500}},"game":null}"#;
-        let running = r#"{"version":2,"id":"f2931045","store":{"app_id":438100},"phase":"Running","played":null,"game":{"pid":12777}}"#;
+        let crashed = r#"{"version":2,"id":"5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b","store":{"app_id":438100,"host":"stopped"},"phase":"Finished","played":{"seconds":100,"frames":{"count":0}},"game":null}"#;
+        let played = r#"{"version":2,"id":"5e550002","store":{"app_id":438100},"phase":"Finished","played":{"seconds":511,"frames":{"count":11500}},"game":null}"#;
+        let running = r#"{"version":2,"id":"5e55000c","store":{"app_id":438100},"phase":"Running","played":null,"game":{"pid":12777}}"#;
         let crashed = session_record(crashed).unwrap();
-        assert_eq!((crashed.id.as_str(), crashed.frames, crashed.seconds), ("6da7c40d-9fd2-4f3b-8770-aadffa2d0088", Some(0), Some(100)));
+        assert_eq!((crashed.id.as_str(), crashed.frames, crashed.seconds), ("5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b", Some(0), Some(100)));
         assert!(crashed.ended_early());
         assert!(!session_record(played).unwrap().ended_early());
         let running = session_record(running).unwrap();
@@ -1106,7 +1106,7 @@ mod tests {
 
     #[test]
     fn a_record_says_its_game_s_birth_its_frames_so_far_and_an_unknown_count() {
-        let running = r#"{"version":2,"id":"261267fa-b5be-4f91-87c2-e3df42fef46e","store":{"app_id":438100},"phase":"Running","game":{"pid":33466,"uid":501,"birth_seconds":1795387812,"birth_microseconds":431},"shown":{"frames":4594,"at":1795388231,"continuous":true}}"#;
+        let running = r#"{"version":2,"id":"5e550006-1a2b-4c3d-8e4f-0a1b2c3d0006","store":{"app_id":438100},"phase":"Running","game":{"pid":33466,"uid":501,"birth_seconds":1795387812,"birth_microseconds":431},"shown":{"frames":4594,"at":1795388231,"continuous":true}}"#;
         let r = session_record(running).unwrap();
         assert_eq!(r.game_birth, Some((1795387812, 431)));
         assert_eq!(r.shown, Some(Shown { frames: 4594, at: 1795388231, continuous: true }));
@@ -1133,7 +1133,7 @@ mod tests {
     #[test]
     fn one_record_is_read_by_its_uuid_and_an_unreadable_one_is_not_none() {
         let temp = Temp::new("record-of");
-        let id = "261267fa-b5be-4f91-87c2-e3df42fef46e";
+        let id = "5e550006-1a2b-4c3d-8e4f-0a1b2c3d0006";
         assert_eq!(session_record_of(&temp.0, id), Ok(None), "no folder yet");
         let sessions = temp.0.join("SteamSessions");
         std::fs::create_dir_all(&sessions).unwrap();
@@ -1170,21 +1170,21 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let current = "c29c0b3a-9cd4-4ca7-aeeb-e69195577759";
+        let current = "5e550003-1a2b-4c3d-8e4f-0a1b2c3d0003";
         record_file(&sessions, POINTER, &format!(r#"{{"version":2,"id":"{current}"}}"#));
-        record_file(&sessions, "f790b579-a9d4-4aa7-bb99-f3d545473689.v2.json", r#"{"id":"f790b579-a9d4-4aa7-bb99-f3d545473689","store":{"app_id":438100},"phase":"Finished","played":{"seconds":600,"frames":{"count":9000}}}"#);
-        record_file(&sessions, "0e20b8b9-56f0-4736-8a72-602dbef7fbcd.v2.json", r#"{"id":"0e20b8b9-56f0-4736-8a72-602dbef7fbcd","store":{"app_id":252950},"phase":"Running"}"#);
+        record_file(&sessions, "5e550002-1a2b-4c3d-8e4f-0a1b2c3d0002.v2.json", r#"{"id":"5e550002-1a2b-4c3d-8e4f-0a1b2c3d0002","store":{"app_id":438100},"phase":"Finished","played":{"seconds":600,"frames":{"count":9000}}}"#);
+        record_file(&sessions, "5e550007-1a2b-4c3d-8e4f-0a1b2c3d0007.v2.json", r#"{"id":"5e550007-1a2b-4c3d-8e4f-0a1b2c3d0007","store":{"app_id":252950},"phase":"Running"}"#);
         record_file(&sessions, "owner.lock", "");
         assert_eq!(scan_records(&temp.0), Ok(RecordScan::default()), "the pointer, a played game, another game's, a lock");
         // An early end, then on the boot clock (0.1.6).
-        record_file(&sessions, "6da7c40d-9fd2-4f3b-8770-aadffa2d0088.v2.json", r#"{"id":"6da7c40d-9fd2-4f3b-8770-aadffa2d0088","store":{"app_id":438100},"phase":"Finished","played":{"seconds":40,"frames":{"count":96},"ended":{"boot":"11466e1d-bf8e-4060-a996-1c47be650634","seconds":5000.5}}}"#);
+        record_file(&sessions, "5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b.v2.json", r#"{"id":"5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b","store":{"app_id":438100},"phase":"Finished","played":{"seconds":40,"frames":{"count":96},"ended":{"boot":"11466e1d-bf8e-4060-a996-1c47be650634","seconds":5000.5}}}"#);
         let ends = scan_records(&temp.0).unwrap().early_ends;
         assert_eq!(ends.len(), 1);
         assert_eq!(ends[0].1, Some(BootInstant { boot: "11466E1D-BF8E-4060-A996-1C47BE650634".into(), seconds: 5000.5 }));
         // Damage of every kind.
-        let broken = record_file(&sessions, "41596d78-6dc1-4715-b648-03836dc11ccc.v2.json", r#"{"id":"#);
-        let empty = record_file(&sessions, "46210637-b4ba-4c9b-bd9b-97e1cfde3b37.v2.json", "{}");
-        let renamed = record_file(&sessions, "47b08b35-0ae2-4bc5-8d01-6b2186eced87.v2.json", r#"{"id":"55731a97-1735-4171-ad06-0c5be2799b87","store":{"app_id":438100},"phase":"Finished"}"#);
+        let broken = record_file(&sessions, "5e550005-1a2b-4c3d-8e4f-0a1b2c3d0005.v2.json", r#"{"id":"#);
+        let empty = record_file(&sessions, "5e550009-1a2b-4c3d-8e4f-0a1b2c3d0009.v2.json", "{}");
+        let renamed = record_file(&sessions, "5e55000a-1a2b-4c3d-8e4f-0a1b2c3d000a.v2.json", r#"{"id":"5e550008-1a2b-4c3d-8e4f-0a1b2c3d0008","store":{"app_id":438100},"phase":"Finished"}"#);
         let named = record_file(&sessions, &format!("{current}.v2.json"), "not json");
         let scan = scan_records(&temp.0).unwrap();
         let mut found: Vec<(PathBuf, bool)> = scan.damaged.iter().map(|d| (d.path.clone(), d.current)).collect();
@@ -1196,7 +1196,7 @@ mod tests {
         // Its identity changes with its content.
         let before = file_identity(&broken);
         std::thread::sleep(std::time::Duration::from_millis(5));
-        record_file(&sessions, "41596d78-6dc1-4715-b648-03836dc11ccc.v2.json", r#"{"id":"x"#);
+        record_file(&sessions, "5e550005-1a2b-4c3d-8e4f-0a1b2c3d0005.v2.json", r#"{"id":"x"#);
         assert_ne!(file_identity(&broken), before);
         // A pointer that is not one is the engine's stop too.
         record_file(&sessions, POINTER, "garbage");
@@ -1206,7 +1206,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             // Open to others: the engine refuses it, so it is damage here too.
             std::fs::remove_file(&named).unwrap();
-            let open = record_file(&sessions, "70c7a83d-c53a-4b76-8682-f36f83f4011e.v2.json", r#"{"id":"70c7a83d-c53a-4b76-8682-f36f83f4011e","store":{"app_id":438100},"phase":"Finished","played":{"seconds":40,"frames":{"count":96}}}"#);
+            let open = record_file(&sessions, "5e550004-1a2b-4c3d-8e4f-0a1b2c3d0004.v2.json", r#"{"id":"5e550004-1a2b-4c3d-8e4f-0a1b2c3d0004","store":{"app_id":438100},"phase":"Finished","played":{"seconds":40,"frames":{"count":96}}}"#);
             std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
             assert!(scan_records(&temp.0).unwrap().damaged.iter().any(|d| d.path == open));
             std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -1233,7 +1233,7 @@ mod tests {
         let sessions = temp.0.join("SteamSessions");
         std::fs::create_dir_all(&sessions).unwrap();
         assert_eq!(session_games(&temp.0), Some(Vec::new()));
-        record_file(&sessions, "6da7c40d-9fd2-4f3b-8770-aadffa2d0088.v2.json", r#"{"id":"6da7c40d-9fd2-4f3b-8770-aadffa2d0088","store":{"app_id":438100},"phase":"Finished","played":{"seconds":40,"frames":{"count":96}}}"#);
+        record_file(&sessions, "5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b.v2.json", r#"{"id":"5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b","store":{"app_id":438100},"phase":"Finished","played":{"seconds":40,"frames":{"count":96}}}"#);
         let written = scan_records(&temp.0).unwrap().early_ends[0].0;
         let wait = start_wait(Some(written), SystemTime::now()).expect("an early end just now");
         assert!(wait > Duration::from_secs(70));
@@ -1272,9 +1272,9 @@ mod tests {
         assert_eq!(event(r#"{"event":"installed","app_id":438100}"#), Some(Event::Installed));
         assert_eq!(event(r#"{"event":"host_features","app_id":438100,"free_pointer":true,"shared_textures":false}"#), Some(Event::HostFeatures(HostFeatures { free_pointer: true, shared_textures: false })));
         assert_eq!(event(r#"{"event":"starting","app_id":438100}"#), Some(Event::Starting { session: None }));
-        assert_eq!(event(r#"{"event":"starting","app_id":438100,"session_id":"f2931045-90d3-4302-a8a9-94021747c54f"}"#), Some(Event::Starting { session: Some("f2931045-90d3-4302-a8a9-94021747c54f".into()) }));
+        assert_eq!(event(r#"{"event":"starting","app_id":438100,"session_id":"5e55000c-1a2b-4c3d-8e4f-0a1b2c3d000c"}"#), Some(Event::Starting { session: Some("5e55000c-1a2b-4c3d-8e4f-0a1b2c3d000c".into()) }));
         assert_eq!(event(r#"{"event":"running","app_id":438100,"pid":4242}"#), Some(Event::Running { pid: Some(4242), session: None }));
-        assert_eq!(event(r#"{"event":"running","app_id":438100,"pid":12777,"session_id":"f2931045-90d3-4302-a8a9-94021747c54f"}"#), Some(Event::Running { pid: Some(12777), session: Some("f2931045-90d3-4302-a8a9-94021747c54f".into()) }));
+        assert_eq!(event(r#"{"event":"running","app_id":438100,"pid":12777,"session_id":"5e55000c-1a2b-4c3d-8e4f-0a1b2c3d000c"}"#), Some(Event::Running { pid: Some(12777), session: Some("5e55000c-1a2b-4c3d-8e4f-0a1b2c3d000c".into()) }));
         assert_eq!(event(r#"{"event":"running","app_id":438100,"pid":null}"#), Some(Event::Running { pid: None, session: None }));
         assert_eq!(event(r#"{"event":"exited","app_id":438100,"exit_code":0,"exit_signal":null,"seconds":100}"#), Some(Event::Exited { code: Some(0), seconds: Some(100), frames: None, session: None }));
         assert_eq!(event(r#"{"event":"exited","app_id":438100,"session_id":"x","frames":0,"exit_code":0,"seconds":100}"#), Some(Event::Exited { code: Some(0), seconds: Some(100), frames: Some(0), session: Some("x".into()) }));

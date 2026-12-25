@@ -1529,15 +1529,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_full_disk_in_unitys_log_on_the_mac_names_the_project_too() {
-        let log = "Failed to write file: ENOSPC: no space left on device, open '/Users/enzo/Unity Projects/Avatar/Library/Artifacts/ab/file'";
-        assert!(matches_disk_error(log, Path::new("/Users/enzo/Unity Projects/Avatar")));
-        assert!(!matches_disk_error(log, Path::new("/Users/enzo/Unity Projects/Avatar copy")));
+        let log = "Failed to write file: ENOSPC: no space left on device, open '/Users/juno/Unity Projects/Avatar/Library/Artifacts/ab/file'";
+        assert!(matches_disk_error(log, Path::new("/Users/juno/Unity Projects/Avatar")));
+        assert!(!matches_disk_error(log, Path::new("/Users/juno/Unity Projects/Avatar copy")));
     }
 
     #[cfg(unix)]
     #[test]
     fn a_disk_is_away_only_if_it_is_named_under_volumes() {
-        assert!(disk_present(Path::new("/Users/enzo/Avatar")));
+        assert!(disk_present(Path::new("/Users/juno/Avatar")));
         assert!(disk_present(Path::new("/Volumes")));
         assert!(!disk_present(Path::new("/Volumes/Not a disk connected here/Avatar")));
     }

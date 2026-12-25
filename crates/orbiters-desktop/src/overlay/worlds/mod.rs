@@ -371,7 +371,7 @@ fn go_words(e: &crate::controller::vrchat_data::WorldError) -> String {
     e.words()
 }
 
-/// Whether VRChat's log's instance (`46657~hidden(usr_…)~region(eu)~nonce(…)`) is the one the API named (it may leave
+/// Whether VRChat's log's instance (`40001~hidden(usr_…)~region(eu)~nonce(…)`) is the one the API named (it may leave
 /// out the `~nonce(…)` VRChat's client adds).
 fn same_instance(logged: &str, named: &str) -> bool {
     logged == named || logged.strip_prefix(named).is_some_and(|rest| rest.starts_with("~nonce("))

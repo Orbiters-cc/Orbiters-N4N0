@@ -945,7 +945,7 @@ mod tests {
 
     fn sample_catalog() -> CatalogPayload {
         CatalogPayload {
-            avatar_name: "Ultirex".into(),
+            avatar_name: "Astrorex".into(),
             blueprint_id: "avtr_123".into(),
             has_animator: true,
             poses: vec![
@@ -1051,7 +1051,7 @@ mod tests {
         std::fs::create_dir_all(pose_file.parent().unwrap()).unwrap();
         std::fs::write(&pose_file, "pose").unwrap();
         let cache_dir = tmp.path().join("cache");
-        let avatar_id = avatar_cache_id(&project, "avtr_123", "Assets/Main.unity", "Ultirex", "Ultirex");
+        let avatar_id = avatar_cache_id(&project, "avtr_123", "Assets/Main.unity", "Astrorex", "Astrorex");
         let cat = sample_catalog();
         let bow_key = SwatchKey::pose(&cat.poses[1]);
 
@@ -1096,7 +1096,7 @@ mod tests {
         bg_img.save(&bg_file).unwrap();
 
         let cache_dir = tmp.path().join("cache");
-        let avatar_id = avatar_cache_id(&project, "avtr_123", "Assets/Main.unity", "Ultirex", "Ultirex");
+        let avatar_id = avatar_cache_id(&project, "avtr_123", "Assets/Main.unity", "Astrorex", "Astrorex");
         let cat = sample_catalog();
 
         // First opening: lights and local backgrounds appear with zero Unity messages.

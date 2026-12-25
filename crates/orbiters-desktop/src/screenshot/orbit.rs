@@ -2224,7 +2224,7 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
         let dir = PathBuf::from(dir);
         let frames = live_frames(&dir, &[(-150.0, 20.0)])?;
         let title = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // "Palm Point - Night 2026-10-21 15-48-59": its name, without when.
+        // "Palm Bay - Night 2026-10-21 15-48-59": its name, without when.
         let name = title.rsplitn(3, ' ').nth(2).unwrap_or(&title).to_string();
         let capture = Recent { dir: dir.clone(), title: name, state: "Wed 15:48 \u{b7} 3D picture".into(), kind: RecentKind::Capture, count: 1, ..Default::default() };
         let others = [("Sky Dream", "Sun 08:21 \u{b7} 3D picture"), ("After The Rain", "Fri 23:03 \u{b7} 3D picture")];
@@ -6254,7 +6254,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
         sheet: Some(Sheet::Pictures),
         sheet_title: orbiters_i18n::tr("Pictures").into(),
         beside_wing: true,
-        recent: [tile("Palm Point - Night", kind), tile("Sky Dream", RecentKind::Capture)].into_iter().collect(),
+        recent: [tile("Palm Bay - Night", kind), tile("Sky Dream", RecentKind::Capture)].into_iter().collect(),
         opened: Some(0),
         ..idle.clone()
     };

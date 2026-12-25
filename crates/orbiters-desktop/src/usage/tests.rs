@@ -66,7 +66,7 @@ fn the_window_counts_controls_by_their_english_in_every_language() {
     }
     // A label that is not a text of the app (a world's, a person's name) is never counted.
     orbiters_ui::widgets::note_press("Café de Nuit");
-    orbiters_ui::widgets::note_press("blackorbit");
+    orbiters_ui::widgets::note_press("junowave");
     let controls: Vec<String> = take().into_iter().filter_map(|s| s.control).collect();
     assert_eq!(controls, vec!["Beta usage statistics"; orbiters_i18n::Language::ALL.len()]);
     set_enabled(false);

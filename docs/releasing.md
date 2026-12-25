@@ -174,7 +174,13 @@ A compiler writes a source's path into the program for its panics and assertions
 builds: every program held that person's user name. `dist` has rustc and Visual C++ name those folders otherwise (`/cargo`, `/target`,
 `/build`; `xtask/src/private.rs`), and stops when a file it packs still names the home, cargo's folder, the target or the checkout, in
 text of one byte a letter or of two. A path compiled in with `env!("CARGO_MANIFEST_DIR")` or `env!("OUT_DIR")` outside a test is what it
-stops for next. The Mac's `dist` does neither yet.
+stops for next.
+
+The Mac's `dist` does the same with clang's `-ffile-prefix-map` and reads every file of the application, **not tried on a Mac yet**
+(2026-12-25: type-checked, and its refusal tested, from Windows). Its first build with the flags compiles every dependency once more. If
+it stops for a library's own path or rpath, that is what is left to do (`install_name_tool`).
+
+CMake, which a few dependencies are built with, is taken from `~/.local/tools/cmake-<version>…/bin` when the PATH has none.
 
 Those flags are part of what cargo names a compiled dependency by, so a target folder that was built without them compiles every
 dependency once more, and builds that are not releases do not take them. `cargo xtask dist --build-only` compiles what `dist` compiles,

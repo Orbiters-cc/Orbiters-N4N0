@@ -239,6 +239,28 @@ impl Clock {
 
 /// Builds the programs and the driver; returns the folder they are in. None names a folder of this computer ([`crate::private`]), and
 /// the linker lists each one's functions beside it ([`crate::symbols`]).
+/// CMake for the dependencies that are built with it, where the shell that releases has none: the folder of the newest one kept in the
+/// home's tools, first on the PATH. Those dependencies are compiled only now and then, so a release had gone without for months, and a
+/// target folder emptied for its space would have stopped the next. (The PATH is no part of what cargo names a dependency by.)
+fn with_cmake(build: &mut std::process::Command) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Some(path) = dirs::home_dir().and_then(|home| path_with_cmake(&path, &home.join(".local").join("tools"))) {
+        build.env("PATH", path);
+    }
+}
+
+/// `path` with the newest `cmake-<version>…/bin` of `tools` before it; `None` when `path` has a CMake already, or `tools` has none.
+fn path_with_cmake(path: &std::ffi::OsStr, tools: &Path) -> Option<std::ffi::OsString> {
+    let program = format!("cmake{}", std::env::consts::EXE_SUFFIX);
+    if std::env::split_paths(path).any(|folder| folder.join(&program).is_file()) {
+        return None;
+    }
+    let version = |name: &str| -> Option<Vec<u32>> { name.strip_prefix("cmake-")?.split('-').next()?.split('.').map(|n| n.parse().ok()).collect() };
+    let kept = std::fs::read_dir(tools).ok()?.flatten().filter_map(|e| Some((version(&e.file_name().to_string_lossy())?, e.path().join("bin"))));
+    let (_, newest) = kept.filter(|(_, bin)| bin.join(&program).is_file()).max()?;
+    std::env::join_paths(std::iter::once(newest).chain(std::env::split_paths(path))).ok()
+}
+
 fn build_programs(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
     // (The flags said below replace this variable's.)
     let own: Vec<String> = std::env::var("RUSTFLAGS").unwrap_or_default().split_whitespace().map(str::to_owned).collect();
@@ -253,6 +275,7 @@ fn build_programs(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
         build.args(["-p", program]);
     }
     build.args(["-p", "orbiters-smooth-driver"]);
+    with_cmake(&mut build);
     run(&mut build)?;
     Ok(target.join("release"))
 }
@@ -287,6 +310,7 @@ fn build_setup(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
         // (In the variable cargo takes before every other one: `+crt-static` is never dropped for another's flags.)
         .envs(crate::private::flags(&crate::private::Places::here(target)?, &["-Ctarget-feature=+crt-static".into(), "-Ccontrol-flow-guard".into()]))
         .env(crate::symbols::ASKED, "1");
+    with_cmake(&mut build);
     run(&mut build)?;
     Ok(target.join(SETUP_TRIPLE).join("release").join(SETUP_EXE))
 }
@@ -636,6 +660,34 @@ mod tests {
         assert_eq!(&bytes[25..], crate::overlay::MAGIC);
         assert_eq!(std::fs::read(&program).unwrap(), b"MZ program", "the program itself is left as it was");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The release's shell had no CMake: the newest kept one comes first, and one that is there already stays the one used.
+    #[test]
+    fn a_kept_cmake_is_put_on_a_path_without_one() {
+        let root = std::env::temp_dir().join(format!("orbiters-cmake-{}", std::process::id()));
+        let (tools, other) = (root.join("tools"), root.join("other"));
+        let program = format!("cmake{}", std::env::consts::EXE_SUFFIX);
+        let kept = |name: &str, whole: bool| {
+            let bin = tools.join(name).join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            if whole {
+                std::fs::write(bin.join(&program), "").unwrap();
+            }
+            bin
+        };
+        std::fs::create_dir_all(&other).unwrap();
+        let path = std::env::join_paths([&other]).unwrap();
+        assert_eq!(path_with_cmake(&path, &tools), None, "no tools folder");
+        kept("cmake-3.9.2-windows-x86_64", true);
+        let newest = kept("cmake-3.31.6-windows-x86_64", true);
+        kept("cmake-4.1.0-windows-x86_64", false);
+        kept("ninja-1.12", true);
+        let made = path_with_cmake(&path, &tools).unwrap();
+        assert_eq!(std::env::split_paths(&made).collect::<Vec<_>>(), [newest, other.clone()]);
+        std::fs::write(other.join(&program), "").unwrap();
+        assert_eq!(path_with_cmake(&path, &tools), None, "the PATH's own");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// BUILD-16: a worker of another version is refused whatever its date, a version is never taken for a longer or

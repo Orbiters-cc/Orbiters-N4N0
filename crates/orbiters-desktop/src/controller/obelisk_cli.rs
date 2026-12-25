@@ -1990,7 +1990,7 @@ mod gate_tests {
     fn an_early_end_is_read_on_the_boot_clock_when_its_record_says_it() {
         let mut k = kept();
         let wall = SystemTime::now();
-        let ends = |ended: Option<BootInstant>, written: SystemTime| Ok(RecordScan { early_ends: vec![(written, ended, "6da7c40d-9fd2-4f3b-8770-aadffa2d0088".into())], damaged: Vec::new() });
+        let ends = |ended: Option<BootInstant>, written: SystemTime| Ok(RecordScan { early_ends: vec![(written, ended, "5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b".into())], damaged: Vec::new() });
         let long_ago = wall - Duration::from_secs(86_400);
         assert_eq!(judge(&ends(Some(at(990.0)), long_ago), &mut k, &at(1000.0), wall, None).0, Ok(Some(Duration::from_secs(70))), "a wall clock set forward does not end it");
         assert_eq!(judge(&ends(Some(BootInstant { boot: "AAAAAAAA-BF8E-4060-A996-1C47BE650634".into(), seconds: 990.0 }), wall), &mut k, &at(1000.0), wall, None).0, Ok(None), "another boot");
@@ -2029,7 +2029,7 @@ mod gate_tests {
     #[test]
     fn the_wait_after_a_quit_is_said_as_closing_and_a_failure_s_as_before() {
         let quit_id = "0f3c5a2e-1d4b-4c8e-9a7f-2b6e8d1c4a90";
-        let crash_id = "6da7c40d-9fd2-4f3b-8770-aadffa2d0088";
+        let crash_id = "5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b";
         let ended = |id: &str, seconds: f64| (SystemTime::now(), Some(BootInstant { boot: BOOT.into(), seconds }), id.to_string());
         let records = |ends: Vec<(SystemTime, Option<BootInstant>, String)>| Ok(RecordScan { early_ends: ends, damaged: Vec::new() });
         let clock = at(1030.0);
@@ -2130,8 +2130,8 @@ mod tests {
             &[
                 r#"{"event":"preparing","app_id":438100}"#,
                 r#"{"event":"starting","app_id":438100}"#,
-                r#"{"event":"running","app_id":438100,"pid":83030,"session_id":"6da7c40d-9fd2-4f3b-8770-aadffa2d0088"}"#,
-                r#"{"event":"exited","app_id":438100,"session_id":"6da7c40d-9fd2-4f3b-8770-aadffa2d0088","frames":0,"exit_code":0,"exit_signal":null,"seconds":100,"ended_by_request":false}"#,
+                r#"{"event":"running","app_id":438100,"pid":83030,"session_id":"5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b"}"#,
+                r#"{"event":"exited","app_id":438100,"session_id":"5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b","frames":0,"exit_code":0,"exit_signal":null,"seconds":100,"ended_by_request":false}"#,
             ],
             0,
         );
@@ -2141,7 +2141,7 @@ mod tests {
         let launch = wait_for(&play, id, |l| l.over);
         assert!(matches!(play.start(&program, &library, &[]), Err(Refused::Wait(_))), "the exit just seen holds the next start");
         clear(&play);
-        assert_eq!((launch.launcher, launch.session.as_deref()), (Some(83030), Some("6da7c40d-9fd2-4f3b-8770-aadffa2d0088")));
+        assert_eq!((launch.launcher, launch.session.as_deref()), (Some(83030), Some("5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b")));
         assert_eq!(launch.ended, Some((Some(100), Some(0))));
         assert_eq!(launch.failure.as_ref().map(|f| f.code.as_str()), Some("ended_at_once"), "no frame shown: a start that did not work");
         // Its starter's toast takes it once, by its id; the launch's own outcome stays for whoever reads it.
@@ -2161,8 +2161,8 @@ mod tests {
 
         // An early end in the engine's records holds every start for 80 s, from the records (a restart of N4N0 keeps it).
         std::fs::create_dir_all(library.join("SteamSessions")).unwrap();
-        let record = library.join("SteamSessions").join("6da7c40d-9fd2-4f3b-8770-aadffa2d0088.v2.json");
-        std::fs::write(&record, r#"{"id":"6da7c40d-9fd2-4f3b-8770-aadffa2d0088","store":{"app_id":438100},"phase":"Finished","played":{"seconds":100,"frames":{"count":0}}}"#).unwrap();
+        let record = library.join("SteamSessions").join("5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b.v2.json");
+        std::fs::write(&record, r#"{"id":"5e55000b-1a2b-4c3d-8e4f-0a1b2c3d000b","store":{"app_id":438100},"phase":"Finished","played":{"seconds":100,"frames":{"count":0}}}"#).unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -2304,7 +2304,7 @@ mod tests {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
             path
         };
-        let id = "c29c0b3a-9cd4-4ca7-aeeb-e69195577759";
+        let id = "5e550003-1a2b-4c3d-8e4f-0a1b2c3d0003";
         write(obelisk::POINTER, &format!(r#"{{"version":2,"id":"{id}"}}"#));
         let record = write(&format!("{id}.v2.json"), r#"{"version":2,"id":"c29c"#);
         let play = Arc::new(Play::new(dir.join("gate.json")));
@@ -2331,7 +2331,7 @@ mod tests {
         owner.unlock().unwrap();
         // Written again meanwhile: another file, seen anew.
         std::thread::sleep(Duration::from_millis(5));
-        write(&format!("{id}.v2.json"), r#"{"version":2,"id":"c29c0b3a"#);
+        write(&format!("{id}.v2.json"), r#"{"version":2,"id":"5e550003"#);
         assert!(play.set_aside(&library, &record).unwrap_err().contains(" s."), "changed: seen anew, not history");
         age(&play);
         // A path that is no damaged record: nothing.
@@ -2676,7 +2676,7 @@ mod tests {
         let sessions = obelisk::sessions_dir(&library);
         std::fs::create_dir_all(&sessions).unwrap();
         std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let id = "f16d947e-7d8f-4331-8731-bede005d29fe";
+        let id = "5e550001-1a2b-4c3d-8e4f-0a1b2c3d0001";
         let record = sessions.join(format!("{id}.v2.json"));
         let write = |text: &str| {
             std::fs::write(&record, text).unwrap();
@@ -2719,7 +2719,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("orbiters-slot-live-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let id = "f16d947e-7d8f-4331-8731-bede005d29fe";
+        let id = "5e550001-1a2b-4c3d-8e4f-0a1b2c3d0001";
         let me = named(std::process::id()).unwrap();
         let person = |(pid, birth): (u32, (u64, u32))| format!(r#"{{"pid":{pid},"birth_seconds":{},"birth_microseconds":{}}}"#, birth.0, birth.1);
         let gone = (me.0, (me.1 .0 - 100, me.1 .1));
@@ -2781,7 +2781,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-slot-starting-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let library = dir.join("library");
-        let id = "f16d947e-7d8f-4331-8731-bede005d29fe";
+        let id = "5e550001-1a2b-4c3d-8e4f-0a1b2c3d0001";
         for named_session in [true, false] {
             let here = dir.join(named_session.to_string());
             let said = if named_session { format!(r#"{{"event":"starting","app_id":438100,"session_id":"{id}"}}"#) } else { r#"{"event":"preparing","app_id":438100}"#.to_string() };
@@ -2882,7 +2882,7 @@ mod tests {
         let sessions = obelisk::sessions_dir(&library);
         std::fs::create_dir_all(&sessions).unwrap();
         std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let id = "f16d947e-7d8f-4331-8731-bede005d29fe";
+        let id = "5e550001-1a2b-4c3d-8e4f-0a1b2c3d0001";
         let record = sessions.join(format!("{id}.v2.json"));
         let write = |text: &str| {
             std::fs::write(&record, text).unwrap();
@@ -2937,7 +2937,7 @@ mod tests {
         let sessions = obelisk::sessions_dir(&library);
         std::fs::create_dir_all(&sessions).unwrap();
         std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let id = "f16d947e-7d8f-4331-8731-bede005d29fe";
+        let id = "5e550001-1a2b-4c3d-8e4f-0a1b2c3d0001";
         let record = sessions.join(format!("{id}.v2.json"));
         let write = |text: &str| {
             std::fs::write(&record, text).unwrap();

@@ -568,7 +568,7 @@ pub(crate) fn vrcx_account(db: &Connection) -> Option<String> {
     None
 }
 
-/// VRCX names its per-account tables after the account: `usr1339e525d75d…_friend_log_current`.
+/// VRCX names its per-account tables after the account: `usra1c3e5f72b4d…_friend_log_current`.
 pub(crate) fn vrcx_table_prefix(id: &str) -> String {
     id.replace(['_', '-'], "")
 }
@@ -1014,12 +1014,12 @@ mod tests {
 
     #[test]
     fn ids_and_hashes() {
-        assert!(is_user_id("usr_1339e525-d75d-4832-9104-98dd89287681"));
-        assert!(!is_user_id("usr_1339E525-D75D-4832-9104-98DD89287681"), "VRChat writes them lowercase");
-        assert!(!is_user_id("usr_1339e525"));
-        assert!(!is_user_id("grp_1339e525-d75d-4832-9104-98dd89287681"));
-        assert_eq!(vrcx_table_prefix("usr_1339e525-d75d-4832-9104-98dd89287681"), "usr1339e525d75d4832910498dd89287681");
-        let h = friend_hash("usr_1339e525-d75d-4832-9104-98dd89287681");
+        assert!(is_user_id("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f"));
+        assert!(!is_user_id("usr_A1C3E5F7-2B4D-4F6A-8C0E-1A2B3C4D5E6F"), "VRChat writes them lowercase");
+        assert!(!is_user_id("usr_a1c3e5f7"));
+        assert!(!is_user_id("grp_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f"));
+        assert_eq!(vrcx_table_prefix("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f"), "usra1c3e5f72b4d4f6a8c0e1a2b3c4d5e6f");
+        let h = friend_hash("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f");
         assert_eq!(h.len(), 64);
         assert!(h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }

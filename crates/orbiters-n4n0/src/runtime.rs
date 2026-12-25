@@ -3653,6 +3653,11 @@ impl N4n0 {
         Ok(found)
     }
 
+    /// A picture taken for a flow of the Automation page. What went wrong is a text of the app's, in English.
+    pub fn picture_taken(self: &Shared) -> Result<(), String> {
+        self.photo(0).map(drop)
+    }
+
     /// Takes a picture with VRChat's camera, opening it in photo mode first when it is closed (and closing it after).
     fn photo(self: &Shared, delay_seconds: u32) -> Result<Value, String> {
         if self.host.capturing() {

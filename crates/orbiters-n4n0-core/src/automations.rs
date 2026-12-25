@@ -326,6 +326,8 @@ pub enum Why {
     Access { is: InstanceAccess },
     NoWorld,
     NoAvatar,
+    /// A switch of the person's own was on, or off.
+    Switch { name: String, on: bool },
     /// The friends list was not known.
     FriendsUnknown,
 }
@@ -365,6 +367,8 @@ impl Why {
             Why::Access { is } => tr!("The instance was {kind}", kind = crate::flows::access_name(*is)),
             Why::NoWorld => tr("Which world you were in was not known").into(),
             Why::NoAvatar => tr("Which avatar you wore was not known").into(),
+            Why::Switch { name, on: true } => tr!("The switch {name} was on", name = name),
+            Why::Switch { name, on: false } => tr!("The switch {name} was off", name = name),
             Why::FriendsUnknown => tr("Your friends list was not known").into(),
         }
     }

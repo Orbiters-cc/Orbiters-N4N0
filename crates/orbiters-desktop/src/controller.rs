@@ -247,6 +247,8 @@ pub struct Controller {
     flows: Mutex<flows::Runtime>,
     /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
     flow_writes: Mutex<()>,
+    /// A flow starts by a parameter of the avatar: what VRChat says of them is looked at.
+    flows_listen: std::sync::atomic::AtomicBool,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -594,6 +596,7 @@ impl Controller {
             automations: Mutex::new(automations::Runtime::default()),
             flows: Mutex::new(flows::Runtime::default()),
             flow_writes: Mutex::new(()),
+            flows_listen: std::sync::atomic::AtomicBool::new(false),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),

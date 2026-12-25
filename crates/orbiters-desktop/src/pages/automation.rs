@@ -174,6 +174,7 @@ fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
         return tr!("{what} ({when})", what = crate::controller::flows::went_says(&l.went), when = ago(l.at));
     }
     parts.extend(flow.checks_say().map(|c| flows::plain(&c)));
+    parts.extend(flow.otherwise_says().map(|o| flows::plain(&o)));
     if let Some(at) = flow.until {
         parts.push(if at <= now { tr("Ended").into() } else { tr!("Until {time}", time = crate::words::local_time_unix(at.max(0) as u64)) });
     }
@@ -459,7 +460,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     }
     let step = match &flow.last {
         Some(l) => match l.went {
-            Went::Failed { step, .. } => flow.steps.get(step).or(flow.steps.first()),
+            Went::Failed { step, .. } => flow.step_at(step).or(flow.steps.first()),
             _ => flow.steps.first(),
         },
         None => flow.steps.first(),

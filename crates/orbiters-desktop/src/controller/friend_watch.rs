@@ -37,6 +37,12 @@ pub struct Alert {
     /// Unix ms.
     pub until_ms: u64,
     pub for_ms: u64,
+    /// Told by a flow of the Automation page (`controller/flows.rs`), and the question it asks with it, when it asks one
+    /// ([`crate::automations_view::Ask`]).
+    #[serde(default)]
+    pub flow: bool,
+    #[serde(default)]
+    pub ask: Option<u64>,
 }
 
 impl Alert {
@@ -45,6 +51,9 @@ impl Alert {
     }
 }
 
+/// Where a flow's words come from, under them (`controller/flows.rs`).
+pub const FROM_FLOW: &str = orbiters_i18n::mark("Automation · N4N0");
+
 /// How long the band shows an alert, and how long it may wait behind a menu at most.
 pub const ALERT_MS: u64 = 10_000;
 const HOLD_MAX_MS: u64 = 120_000;
@@ -52,6 +61,8 @@ const HOLD_MAX_MS: u64 = 120_000;
 /// A press on an alert or on the list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
+    /// Yes or no to the question an alert of a flow asks.
+    Answer { ask: u64, yes: bool },
     /// The list's Stop: that watch removed.
     Remove { id: u64 },
     /// The band's cross: the alert put away.
@@ -85,9 +96,9 @@ pub fn can_watch(s: &Snapshot) -> bool {
 #[derive(Default)]
 pub(super) struct Runtime {
     loaded: bool,
-    alerts: u64,
+    pub(super) alerts: u64,
     /// The alert held back, and since when (Unix ms).
-    held: Option<(u64, u64)>,
+    pub(super) held: Option<(u64, u64)>,
     /// The snapshot of the list last written (its ticket): an older snapshot is never written after it (My devices, B1).
     saved: u64,
     /// The snapshot whose change for the other devices was kept last: an older one never makes a note after it (VERIFY5 B3).
@@ -128,7 +139,7 @@ fn now_s() -> u64 {
 }
 
 /// The owner's own instance (`wrld_…:…`) while VRChat runs and says it.
-fn mine(s: &Snapshot) -> Option<String> {
+pub(super) fn mine(s: &Snapshot) -> Option<String> {
     let w = &s.vrchat.world;
     (s.vrchat.running).then(|| w.world_id.clone().zip(w.instance.clone()).map(|(a, b)| format!("{a}:{b}"))).flatten()
 }
@@ -363,7 +374,7 @@ impl Controller {
                 let mut rt = self.friend_watch.locked();
                 rt.alerts += 1;
                 rt.held = None;
-                s.friend_watch.alert = Some(Alert { id: rt.alerts, friend: last.friend.clone(), text: last.says(), until_ms: now + ALERT_MS, for_ms: ALERT_MS });
+                s.friend_watch.alert = Some(Alert { id: rt.alerts, friend: last.friend.clone(), text: last.says(), until_ms: now + ALERT_MS, for_ms: ALERT_MS, flow: false, ask: None });
             }
             s.friend_watch.watches = watches.clone();
             kept = Some((watches, friend_watch_ticket()));
@@ -390,6 +401,7 @@ impl Controller {
     /// A press on an alert or on the list.
     pub fn friend_watch_command(&self, command: Command) {
         match command {
+            Command::Answer { ask, yes } => self.flows_answer(ask, yes),
             Command::Remove { id } => {
                 // My devices: the Orbiters sign-in of the press (VERIFY5 B1).
                 let stamp = self.devices_stamp();

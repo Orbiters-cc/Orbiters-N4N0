@@ -9,6 +9,7 @@ pub mod controls;
 pub mod drops;
 pub mod eye_crop;
 pub mod feedback;
+pub mod flows;
 pub mod intents;
 pub mod local_paths;
 pub mod locomotion;

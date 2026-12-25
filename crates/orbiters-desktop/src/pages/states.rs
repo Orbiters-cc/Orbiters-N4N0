@@ -723,7 +723,7 @@ mod destructive_tests {
     /// step the editor can undo.
     #[test]
     fn every_destructive_button_takes_a_press_of_its_own() {
-        const NOT: [(&str, &str); 5] = [
+        const NOT: [(&str, &str); 7] = [
             ("pages/editor/controls.rs", "b = b.danger();"),
             ("pages/editor/looks.rs", "Item::new(r).icon(orbiters_ui::icons::TRASH).danger()"),
             ("pages/projects/menus.rs", "Item::new("),
@@ -731,6 +731,9 @@ mod destructive_tests {
             // (`widgets::pressed`), after a press of its own opened it (batch 1216's lists, batch 1214).
             ("pages/launcher/vr_start.rs", "Option_::Remove => Item::new("),
             ("pages/public_avatars.rs", "FavoriteRow::Remove { label } => Item::new(label)"),
+            // The same: rows of the "…" menu of a flow and of a block (`popup::menu_button`).
+            ("pages/automation.rs", "Item::new(tr(\"Delete\"))"),
+            ("pages/automation/editor.rs", "vec![Item::new(tr(\"Remove\"))"),
         ];
         fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {

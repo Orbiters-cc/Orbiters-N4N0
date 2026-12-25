@@ -910,7 +910,8 @@ pub fn observe_with(
             }
         }
     }
-    if let Some(alert) = &s.friend_watch.alert {
+    // What a flow tells (controller/flows.rs) is no line of a conversation, and plays its own sound.
+    if let Some(alert) = s.friend_watch.alert.as_ref().filter(|a| !a.flow) {
         if *alert_seen != Some(alert.id) {
             *alert_seen = Some(alert.id);
             let alert_kind = Kind::Alert { text: alert.text.clone() };
@@ -1713,7 +1714,7 @@ mod tests {
         l.boops.push(Boop { id: "not_1".into(), from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), emoji: None, received_at: 10 });
         l.friends[0].whereabouts = Whereabouts::World(orbiters_core::launcher_feed::place(&format!("{WORLD}:777"), "Cafe").unwrap());
         s.launcher.set(l);
-        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 4, friend: A.into(), text: "Nova is online".into(), until_ms: 0, for_ms: 0 });
+        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 4, friend: A.into(), text: "Nova is online".into(), until_ms: 0, for_ms: 0, flow: false, ask: None });
         let mut world = (*s.vrchat.world).clone();
         world.world_id = Some(WORLD.into());
         world.world_name = Some("Lounge".into());

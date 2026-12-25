@@ -366,8 +366,10 @@ impl Controller {
         if in_use != Some(true) {
             return;
         }
-        if self.held_for_vrchat() || self.preparing_waits() {
+        if self.held_for_vrchat() {
             crate::upload_prep::pause();
+        } else {
+            crate::upload_prep::pause_if(self.preparing_waits());
         }
         self.follow_while_playing();
     }

@@ -7,8 +7,10 @@
 //! hit: one `orbiters-desktop --prepare-upload <session>` process at a time ([`run`]), paced as the reconstruction
 //! worker is (its GPU queue at low priority, its steps between VRChat's frames while VRChat runs, its process class
 //! following VRChat: orbiters_reconstruct::priority). The service starts it only when nothing records or reconstructs,
-//! and never beside a game or in VR ([`start_next`]); a capture, a reconstruction, VRChat or SteamVR starting stops it
-//! and the session waits again, until the end of the game ([`pause`]); a share of a session waits for
+//! and beside VRChat only while SteamVR runs, whose frame timing paces it ([`start_next`]); a capture, a reconstruction
+//! or VRChat started without SteamVR stops it and the session waits again ([`pause`]). A 3D view made on another of the
+//! person's computers, so that the game here keeps its FPS, waits for the end of the game and of VR
+//! (`Controller::preparing_waits`), and those behind it in line go first. A share of a session waits for
 //! that session's own preparation rather than starting a second one ([`claim`]). Being stopped costs the stage it was in:
 //! each stage finished goes into a file beside the cache ([`PartialFile`], orbiters_reconstruct::tree_tune::Keep), and
 //! the next preparation of the same reconstruction, in the background or for a share, goes on after it.
@@ -519,8 +521,13 @@ fn no_room(code: i32) -> bool {
 /// Stops the running preparation (a capture or a reconstruction needs the GPU, or the app quits); its session waits first in
 /// line.
 pub fn pause() {
+    pause_if(|_| true)
+}
+
+/// [`pause`], if the session being prepared is one of `which`.
+pub fn pause_if(which: impl FnOnce(&Path) -> bool) {
     let running = background(|b| {
-        let r = b.running.as_ref()?;
+        let r = b.running.as_ref().filter(|r| which(&r.dir))?;
         r.stopped.store(true, Ordering::SeqCst);
         let dir = r.dir.clone();
         let child = r.child.clone();
@@ -533,15 +540,15 @@ pub fn pause() {
     }
 }
 
-/// Starts the first waiting session's preparation when none runs, on the integrated GPU with `integrated`. `on_log`
+/// Starts the preparation of the first session in line that does not wait (`waits`) when none runs, on the integrated GPU with `integrated`. `on_log`
 /// gets its log lines; `on_exit` runs once it has exited (the service then looks for its next work).
-pub fn start_next(integrated: bool, on_log: impl Fn(String) + Send + 'static, on_exit: impl FnOnce() + Send + 'static) -> anyhow::Result<bool> {
+pub fn start_next(waits: impl Fn(&Path) -> bool, integrated: bool, on_log: impl Fn(String) + Send + 'static, on_exit: impl FnOnce() + Send + 'static) -> anyhow::Result<bool> {
     let mut guard = BACKGROUND.locked();
     let b = guard.get_or_insert_with(Background::default);
     if b.running.is_some() {
         return Ok(false);
     }
-    let Some(dir) = b.queue.pop_front() else { return Ok(false) };
+    let Some(dir) = b.queue.iter().position(|d| !waits(d)).and_then(|at| b.queue.remove(at)) else { return Ok(false) };
     // A start that fails before the child runs keeps the session first in line (CHALLENGER-C5): the next look tries
     // again, nothing is lost.
     let spawned = (|| -> anyhow::Result<std::process::Child> {
@@ -781,8 +788,8 @@ mod tests {
         claim(&b);
         assert_eq!(queued(), vec![a.clone()], "a share prepares its session itself");
         let (tx, rx) = std::sync::mpsc::channel();
-        assert!(start_next(false, |_| {}, move || tx.send(()).unwrap()).unwrap());
-        assert!(!start_next(false, |_| {}, || {}).unwrap(), "one at a time");
+        assert!(start_next(|_| false, false, |_| {}, move || tx.send(()).unwrap()).unwrap());
+        assert!(!start_next(|_| false, false, |_| {}, || {}).unwrap(), "one at a time");
         assert!(queued().is_empty());
         pause();
         assert_eq!(queued(), vec![a.clone()], "paused: first in line again");
@@ -796,16 +803,27 @@ mod tests {
         for at in 0..3u8 {
             queue(a.clone());
             FAIL_AT.store(at, Ordering::SeqCst);
-            assert!(start_next(false, |_| {}, || {}).is_err(), "{at}");
+            assert!(start_next(|_| false, false, |_| {}, || {}).is_err(), "{at}");
             FAIL_AT.store(u8::MAX, Ordering::SeqCst);
             assert_eq!(queued(), vec![a.clone()], "{at}: still first in line");
             assert!(background(|bg| bg.running.is_none()), "{at}: no slot left taken");
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        assert!(start_next(false, |_| {}, move || tx.send(()).unwrap()).unwrap());
+        assert!(start_next(|_| false, false, |_| {}, move || tx.send(()).unwrap()).unwrap());
         rx.recv_timeout(Duration::from_secs(30)).expect("the process exits and says so");
         forget(&a);
         assert!(queued().is_empty());
+        // One that waits for the end of the game (made on another computer) keeps its place, and holds back nobody behind it.
+        queue(a.clone());
+        queue(b.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(start_next(|d| d == a, false, |_| {}, move || tx.send(()).unwrap()).unwrap());
+        assert_eq!(queued(), vec![a.clone()], "the one behind it runs");
+        pause_if(|d| d == a);
+        assert_eq!(queued(), vec![a.clone()], "the one that runs is not asked to wait");
+        rx.recv_timeout(Duration::from_secs(30)).expect("the process exits and says so");
+        assert!(!start_next(|d| d == a, false, |_| {}, || {}).unwrap(), "it still waits");
+        forget(&a);
         // night2 (the verifier): a session forgotten, or claimed by a share, while its failed start is undone is not put
         // back in line.
         fn forget_c() {
@@ -819,7 +837,7 @@ mod tests {
             queue(c.clone());
             *BEFORE_ABANDON.lock().unwrap() = Some(meanwhile);
             FAIL_AT.store(2, Ordering::SeqCst);
-            assert!(start_next(false, |_| {}, || {}).is_err());
+            assert!(start_next(|_| false, false, |_| {}, || {}).is_err());
             FAIL_AT.store(u8::MAX, Ordering::SeqCst);
             *BEFORE_ABANDON.lock().unwrap() = None;
             assert!(queued().is_empty(), "{what} meanwhile: not put back");

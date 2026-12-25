@@ -469,10 +469,48 @@ mod review_remote_3d {
             std::fs::remove_dir_all(&root).unwrap();
         }
     }
-    /// "Made there, your game keeps its FPS": what a finished view still needs for a share runs on the graphics card too, and waits for the end
-    /// of VR or of the game, wherever the view was made; it starts then, or when the headset has been off a minute.
+    /// Two finished views, one made here and one on another computer.
+    fn two_views() -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("orbiters-made-where-{}", uuid::Uuid::new_v4()));
+        let view = |name: &str, made_on: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(orbiters_core::reconstruction::dir(&dir)).unwrap();
+            let report = format!(r#"{{"gaussians":9,"psnr_held_out":30.0{made_on}}}"#);
+            std::fs::write(orbiters_core::reconstruction::dir(&dir).join(orbiters_core::reconstruction::REPORT_FILE), report).unwrap();
+            assert!(orbiters_core::reconstruction::read_report(&dir).is_some());
+            dir
+        };
+        let (here, there) = (view("Here", ""), view("There", r#","made_on":"studio","computer":"Studio PC""#));
+        (root, here, there)
+    }
+    /// A view made here is prepared for its share beside VRChat in VR, where SteamVR's frame timing paces it, and waits only for a VRChat
+    /// without SteamVR. Its files are made while friends are chosen, too.
     #[test]
-    fn a2_a_finished_view_prepares_nothing_beside_the_game() {
+    fn a2_a_view_made_here_is_prepared_beside_vr() {
+        let (ctl, _) = setup();
+        let (root, here, _) = two_views();
+        for (vrchat, remote, steamvr, waits) in [(false, false, false, false), (true, false, true, false), (false, false, true, false), (true, false, false, orbiters_core::osc::VRCHAT_RUNS_HERE), (true, true, false, false)] {
+            ctl.update(|s| (s.vrchat.running, s.vrchat.remote, s.steamvr.running) = (vrchat, remote, steamvr));
+            assert_eq!(ctl.preparing_waits()(&here), waits, "VRChat {vrchat}, elsewhere {remote}, SteamVR {steamvr}");
+            assert!(!ctl.not_ahead(&here));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    /// One made on another computer went there to spare the game its FPS: it waits for the end of the game and of VR.
+    #[test]
+    fn a2_a_view_made_on_another_computer_waits_for_the_end_of_the_game() {
+        let (ctl, _) = setup();
+        let (root, _, there) = two_views();
+        for (vrchat, remote, steamvr, waits) in [(false, false, false, false), (true, false, true, true), (false, false, true, true), (true, false, false, orbiters_core::osc::VRCHAT_RUNS_HERE), (true, true, false, false)] {
+            ctl.update(|s| (s.vrchat.running, s.vrchat.remote, s.steamvr.running) = (vrchat, remote, steamvr));
+            assert_eq!(ctl.preparing_waits()(&there), waits, "VRChat {vrchat}, elsewhere {remote}, SteamVR {steamvr}");
+            assert_eq!(ctl.not_ahead(&there), waits);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    /// What waits for the end of the game or of VR stops once and starts once, also when the headset has been off a minute.
+    #[test]
+    fn a2_what_was_made_on_another_computer_goes_on_after_the_game() {
         let (ctl, _) = setup();
         assert_eq!(ctl.preparing_turn(), None);
         ctl.update(|s| (s.vrchat.running, s.steamvr.running) = (true, true));

@@ -266,12 +266,12 @@ fn step_bits(step: &Step) -> Vec<Bit> {
         Step::State { state } => vec![Bit::Words(tr("Put on my state").into()), chosen(&state.name)],
         Step::Music { music } => vec![Bit::Words(tr("Music").into()), Bit::Value(Field::Value, music_name(*music).into())],
         Step::Parameter { name, to, turn } => {
-            let does = if *turn { turn_name(if *to == 0 { Turn::Off } else { Turn::On }) } else { tr("Set") };
-            let mut all = vec![Bit::Words(does.into()), chosen(name)];
-            if !turn {
-                all.extend([Bit::Words(tr_ctx("set", "to").into()), Bit::Value(Field::Value, flows::number(*to))]);
+            if *turn {
+                return vec![Bit::Words(turn_name(if *to == 0 { Turn::Off } else { Turn::On }).into()), chosen(name)];
             }
-            all
+            let name = if name.is_empty() { tr("Choose") } else { name };
+            let line = tr!("Set {parameter} to {number}", parameter = flows::marked(name), number = flows::marked(&flows::number(*to)));
+            flows::pieces(&line).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect()
         }
         Step::Switch { name, turn } => vec![Bit::Words(match turn {
             Turn::On => tr("Turn on the switch"),

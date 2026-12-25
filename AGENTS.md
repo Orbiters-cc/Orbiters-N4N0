@@ -91,6 +91,7 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
   VRChat for an experiment (EAC allows 20 launches per boot and fails with "EAC unload timeout" within ~80 s of an
   early quit). Enzo taking his headset back always wins. Never VRChat profile 0, never sign in as him, stand-in accounts
   only, `ORBITERS_NO_NETWORK_LISTENING=1`.
+- Never start an N4N0 program of ours without `--sandbox <folder>` (or a developer mode such as `--screenshot`), not even to ask for its options: anything that is not a known option starts the app on the owner's real folders, accounts and Unity projects (it happened on 2026-12-25). A debug build refuses that now; a release build we made does not.
 
 ## 5. Interface rules (he found each of these by hand)
 

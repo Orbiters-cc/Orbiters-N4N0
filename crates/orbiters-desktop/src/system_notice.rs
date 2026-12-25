@@ -75,13 +75,7 @@ pub fn fail_for(key: &str) {
 #[cfg(test)]
 static SHOWN: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
 
-/// What tests would have had shown, taken.
-#[cfg(test)]
-pub fn take_shown() -> Vec<(String, String)> {
-    std::mem::take(&mut *SHOWN.lock().unwrap())
-}
-
-/// Those alone whose title says `what`, taken: tests run side by side, each with its own.
+/// What tests would have had shown whose title says `what`, taken: tests run side by side, each with its own words.
 #[cfg(test)]
 pub fn take_shown_of(what: &str) -> Vec<(String, String)> {
     SHOWN.lock().unwrap().extract_if(.., |(title, _)| title.contains(what)).collect()
@@ -472,7 +466,11 @@ mod win {
             let toast = ToastNotification::CreateToastNotification(&doc)?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
         };
-        shown().map_err(|e| e.to_string())
+        shown().map_err(|e| {
+            // Windows' own number: its words are left out of a report, which then said nothing of why (59130).
+            orbiters_core::log_info!("notifications: Windows did not take one (code {code})", code = e.code().0 as u32); // i18n: not shown (the log)
+            e.to_string()
+        })
     }
 }
 

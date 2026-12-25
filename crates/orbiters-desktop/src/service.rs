@@ -774,6 +774,7 @@ impl Service {
             ToService::CleanUp { trim, delete, .. } => report(ctl.clean_up(trim, delete)),
             ToService::Reconstruct { dir } => report(ctl.reconstruct(dir)),
             ToService::ReconstructWhen { dir, when } => report(ctl.reconstruct_when(dir, when)),
+            ToService::ReconstructOn { dir, device } => report(ctl.reconstruct_on(dir, device)),
             ToService::SendToMixer { dir, title } => {
                 #[cfg(test)]
                 if let Some(hold) = *tests::FILE_WORK_TAKES.lock().unwrap() {
@@ -1292,6 +1293,7 @@ fn is_file_work(msg: &ToService) -> bool {
             | ToService::CleanUp { .. }
             | ToService::Reconstruct { .. }
             | ToService::ReconstructWhen { .. }
+            | ToService::ReconstructOn { .. }
             | ToService::StopReconstruction
             | ToService::Unqueue { .. }
             | ToService::UploadPictures { .. }

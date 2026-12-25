@@ -4,6 +4,7 @@
 //! - `b1237-editor-new`, `-who`, `-does`, `-check`, `-time`, `-words`, `-whole`, `-ran`, `-tried`: the editor from its first question to what a flow did;
 //! - `b1237-automation-more`: what the second part starts by, one just deleted; `b1237-editor-checks`, `-anyone`, `-mine`, `-world`, `-avatar`, `-kind`,
 //!   `-group`, `-press`: its blocks;
+//! - `b1237-automation-third`: what the third part does; `b1237-editor-parameter`, `-sets`, `-switch`, `-state`, `-music`, `-otherwise`: its blocks;
 //! - `b1237-automation-home`, `-tools`: Home's tile and the card in All tools.
 //!
 //! `--only b1237-morphs`: what happens at three presses (the editor opening, a start chosen, a block opened and another folded), eight pictures of each,
@@ -13,10 +14,10 @@ use super::*;
 use crate::automations_view::{Ask, Tried};
 use orbiters_core::launcher::{InstanceAccess, Status};
 use orbiters_n4n0_core::automations::{Condition, Person, SetBy, Why};
-use orbiters_n4n0_core::flows::{Check, Clock, Flow, Last, More, Ran, Sound, Start, Step, Went, Who};
+use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Kind, Last, More, Music, Parameter, Ran, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const EDITOR: [&str; 17] = ["b1237-editor-checks", "b1237-editor-anyone", "b1237-editor-mine", "b1237-editor-world", "b1237-editor-avatar", "b1237-editor-kind", "b1237-editor-group", "b1237-editor-press", "b1237-editor-new", "b1237-editor-who", "b1237-editor-does", "b1237-editor-check", "b1237-editor-time", "b1237-editor-words", "b1237-editor-whole", "b1237-editor-ran", "b1237-editor-tried"];
+const EDITOR: [&str; 23] = ["b1237-editor-parameter", "b1237-editor-sets", "b1237-editor-switch", "b1237-editor-state", "b1237-editor-music", "b1237-editor-otherwise", "b1237-editor-checks", "b1237-editor-anyone", "b1237-editor-mine", "b1237-editor-world", "b1237-editor-avatar", "b1237-editor-kind", "b1237-editor-group", "b1237-editor-press", "b1237-editor-new", "b1237-editor-who", "b1237-editor-does", "b1237-editor-check", "b1237-editor-time", "b1237-editor-words", "b1237-editor-whole", "b1237-editor-ran", "b1237-editor-tried"];
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Scenario {
     Scenario { name, page, snapshot, frames: 130, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
@@ -64,6 +65,24 @@ fn world(id: &str, name: &str) -> Person {
     Person::new(id, name)
 }
 
+/// What the third part adds: the avatar, the music, waits, switches, "or" and "otherwise".
+fn third(s: &crate::state::Snapshot) -> Vec<Flow> {
+    let party = |on| Check::More(More::Switch { name: "Party".into(), on });
+    let sets = |name: &str, on: bool| Step::Parameter { name: name.into(), to: if on { 1_000 } else { 0 }, turn: true };
+    vec![
+        Flow {
+            only_if: vec![Check::Clock(Clock::Between { from: 20 * 60, to: 120 }), party(true).joined(true)],
+            otherwise: vec![Step::Sound { sound: Sound::Boop }],
+            last: Some(Last { at: now() - 700, went: Went::Otherwise { why: Why::Switch { name: "Party".into(), on: false } } }),
+            ran: 6,
+            ..kept(s, 1, Start::Someone { who: Who::Favourites, comes: true }, vec![sets("Wave", true), Step::Wait { seconds: 5 }, sets("Wave", false)])
+        },
+        kept(s, 2, Start::Parameter { name: "MuteSelf".into(), is: Goes::On }, vec![Step::Music { music: Music::Play }]),
+        Flow { rest: 3_600, ..kept(s, 3, Start::World, vec![Step::Wait { seconds: 300 }, Step::Picture]) },
+        kept(s, 4, Start::At { minute: 23 * 60, days: Vec::new() }, vec![Step::Avatar { avatar: world("avtr_2", "Orbit") }, Step::Switch { name: "Party".into(), turn: Turn::Off }]),
+    ]
+}
+
 /// What the second part adds: where the person is, who comes and goes, what they press.
 fn more(s: &crate::state::Snapshot) -> Vec<Flow> {
     let p = people(s);
@@ -105,10 +124,24 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     second.friend_watch.watches.clear();
     second.automations.flows = more(&second);
     scenarios.push(scene("b1237-automation-more", Page::Automation, second));
+    let mut last = list.clone();
+    last.automations.rules.clear();
+    last.friend_watch.watches.clear();
+    last.automations.flows = third(&last);
+    last.automations.switches = vec!["Party".into()];
+    let is = |name: &str, kind, now, sets| Parameter { name: name.into(), kind, now, sets };
+    last.automations.parameters = Some(vec![is("AFK", Kind::Switch, 0, false), is("Ears", Kind::Switch, 1_000, true), is("Glow", Kind::Number, 400, true), is("MuteSelf", Kind::Switch, 0, false), is("Outfit", Kind::Number, 2_000, true), is("Wave", Kind::Switch, 0, true)]);
+    let state = |id: &str, name: &str| orbiters_n4n0::status::StateView { id: id.into(), name: name.into(), ..Default::default() };
+    last.n4n0.states.avatars = vec![
+        orbiters_n4n0::status::AvatarView { id: "avtr_1".into(), name: Some("Rex of the Rooftops".into()), worn: true, states: vec![state("s1", "Cosy"), state("s2", "On stage")] },
+        orbiters_n4n0::status::AvatarView { id: "avtr_2".into(), name: Some("Orbit".into()), worn: false, states: vec![state("s3", "Lights off")] },
+    ];
+    scenarios.push(scene("b1237-automation-third", Page::Automation, last.clone()));
     for name in EDITOR {
         let s = match name {
             "b1237-editor-ran" => &ran,
             "b1237-editor-tried" => &tried,
+            "b1237-editor-parameter" | "b1237-editor-sets" | "b1237-editor-switch" | "b1237-editor-state" | "b1237-editor-music" | "b1237-editor-otherwise" => &last,
             _ => &list,
         };
         scenarios.push(scene(name, Page::Automation, s.clone()));
@@ -178,6 +211,14 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
             let worlds = ["Midnight Rooftop", "The Great Pug", "Murder 4", "Treehouse in the Shade", "Rest and Sleep", "Just B Club", "Ghost Club"];
             e.stage_lists(worlds.iter().enumerate().map(|(i, n)| world(&format!("wrld_{}", i + 1), n)).collect(), vec![pick("avtr_1", "Rex of the Rooftops"), pick("avtr_2", "Orbit"), pick("avtr_3", "Winter coat")]);
             e.stage(Some((true, 0)), false);
+        }
+        "b1237-editor-parameter" => state.stage(at, Some(new(Start::Parameter { name: "Glow".into(), is: Goes::Above { than: 500 } }, vec![tell()]))).stage(None, false),
+        "b1237-editor-sets" => state.stage(at, Some(new(Start::World, vec![Step::Parameter { name: String::new(), to: 1_000, turn: true }, Step::Parameter { name: "Glow".into(), to: 500, turn: false }]))).stage(Some((false, 0)), false),
+        "b1237-editor-switch" => state.stage(at, Some(new(Start::Press, vec![Step::Switch { name: "Party".into(), turn: Turn::Flip }]))).stage(Some((false, 0)), false),
+        "b1237-editor-state" => state.stage(at, Some(new(Start::World, vec![Step::State { state: Person::default() }]))).stage(Some((false, 0)), false),
+        "b1237-editor-music" => state.stage(at, Some(new(Start::World, vec![Step::Music { music: Music::Pause }, Step::Wait { seconds: 60 }, Step::Music { music: Music::Play }]))).stage(Some((false, 1)), false),
+        "b1237-editor-otherwise" => {
+            state.stage(at, Some(third(s)[0].clone()));
         }
         "b1237-editor-press" => {
             state.stage(at, Some(more(s)[2].clone()));

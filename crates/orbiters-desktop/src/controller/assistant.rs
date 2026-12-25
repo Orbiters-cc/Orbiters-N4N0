@@ -138,7 +138,7 @@ impl Controller {
     }
 
     /// The VRChat account on show.
-    fn vrchat_shown(&self) -> Option<String> {
+    pub(super) fn vrchat_shown(&self) -> Option<String> {
         match &self.view().launcher.source {
             Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id.clone()),
             _ => None,

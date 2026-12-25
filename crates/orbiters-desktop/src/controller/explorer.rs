@@ -314,6 +314,9 @@ pub fn offer_stage(key: &str, snap: &crate::state::Snapshot) -> OfferStage {
     if snap.reconstruct_queue.iter().any(|d| is(d)) {
         return OfferStage::Reconstructing(None);
     }
+    if let Some(away) = snap.away(Path::new(key)) {
+        return OfferStage::Reconstructing(Some(away.fraction));
+    }
     if orbiters_core::reconstruction::read_report(Path::new(key)).is_some() {
         return OfferStage::Ready;
     }

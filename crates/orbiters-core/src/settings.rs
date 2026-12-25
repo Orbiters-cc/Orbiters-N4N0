@@ -285,6 +285,10 @@ pub struct DevicesSettings {
     pub keep_copies: bool,
     /// Allow direct Unity catalogue and project transfers.
     pub share_projects: bool,
+    /// Take reconstruction work from this member's other computers while idle.
+    pub accept_reconstruction: bool,
+    /// Additional permission for borrowed work, still subject to the local game policy.
+    pub accept_during_play: bool,
     /// What the person dismissed on another of their devices is hidden AT VRCHAT by this one too (round 6 of stream F: off by
     /// default; off, it is hidden in Orbiters on every device and nothing is sent to VRChat by a device where nobody acted).
     #[serde(default)]
@@ -293,7 +297,7 @@ pub struct DevicesSettings {
 
 impl Default for DevicesSettings {
     fn default() -> Self {
-        Self { sync: true, name: String::new(), keep_copies: false, share_projects: true, hide_at_vrchat: false }
+        Self { sync: true, name: String::new(), keep_copies: false, share_projects: true, accept_reconstruction: true, accept_during_play: false, hide_at_vrchat: false }
     }
 }
 

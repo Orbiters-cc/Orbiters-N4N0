@@ -27,6 +27,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "space", "window_frames", "window_place",
         // Batch 1233: VR settings' status, commands, words and pictures (nothing of the app), carried by the state and the messages.
         "vr_space",
+        // Batch 1236: where a 3D view is made, read from the state alone, for the service, the window and the menus.
+        "made_on",
         // Batch 1235: whether this computer is left alone, asked by the controller (std, the core and `perf`).
         "away",
         // The driver's cleared block given back after a new device (std, Windows and `threads`).
@@ -34,7 +36,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)
-    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "device_projects", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data",
+    ("service", &["capture_picture", "controller", "device_link", "device_pictures", "device_projects", "device_reconstruct", "mac_update", "mixer_inbox", "reconstruct", "upload_prep", "usage", "uninstall_cleanup", "remove_data",
         // Batch 1215's camera Links (one picture of VRChat's camera, read; the scanner's choice of sender moved here from `qr`
         // in batch 1214), run by the controller.
         "camera_links",

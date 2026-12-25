@@ -152,7 +152,7 @@ fn a_device_without_a_session_gets_the_other_s_once_the_person_there_allows_it()
     until(&mut a, &mut b, "a asks its person", |a, _| asks(a) == [b_id.clone()]);
     assert!(user_of(&b).is_none());
     assert_eq!(hand_outs(&a_sent), 0, "nothing given, not even looked at, before the person answers");
-    let told = crate::system_notice::take_shown();
+    let told = crate::system_notice::take_shown_of("use your VRChat sign-in?");
     assert!(told.iter().any(|(title, _)| title.starts_with("Let ") && title.ends_with("use your VRChat sign-in?")), "{told:?}");
     // Always: b gets a's session (the account it last had), shared on both; a remembers b.
     answer(&mut a, Consent::Always);
@@ -775,8 +775,8 @@ fn an_arrival_is_told_once_per_device() {
     let srv = MemServer::default();
     let d = Dev::new(&srv);
     let invite = |id: &str, kind: InviteKind| Invite { id: id.into(), kind, from_id: "usr_friend".into(), from_name: "Moss S17\u{202E}".into(), from_icon: String::new(), place: None, message: String::new(), received_at: 1, photo: None };
-    let told = || crate::system_notice::take_shown().into_iter().filter(|(t, _)| t.starts_with("Moss S17")).count();
-    let _ = crate::system_notice::take_shown();
+    let told = || crate::system_notice::take_shown_of("Moss S17").len();
+    let _ = crate::system_notice::take_shown_of("Moss S17");
     // Off: nothing.
     d.ctl.update(|s| s.settings.devices.sync = false);
     d.ctl.update(|s| s.devices.offered = Some(true));

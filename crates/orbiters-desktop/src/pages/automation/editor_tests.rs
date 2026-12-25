@@ -66,7 +66,7 @@ fn another_start_keeps_who() {
     assert!(e.soon.is_none(), "it does something already: nothing opens by itself");
     e.act(Do::Start(Start::At { minute: 600, days: vec![] }), 0.0);
     assert_eq!(e.whole(), Err("An invite needs a friend to start it"));
-    assert_eq!(step_choices(&e.flow.start).len(), 3, "and an invite is not offered");
+    assert!(!step_choices(&e.flow.start).iter().any(|(_, s)| *s == Step::Invite), "and an invite is not offered");
 }
 
 /// Times as people write them.
@@ -160,4 +160,52 @@ fn checks_about_a_friend_need_one() {
     for (i, (_, a)) in all.iter().enumerate() {
         assert_eq!(all.iter().filter(|(_, b)| same_check(a, b)).count(), 1, "{i} {a:?}");
     }
+}
+
+/// "Or if" joins a check to the one before and stays when its kind changes; the first is joined to nothing.
+#[test]
+fn a_check_is_joined_by_or() {
+    let mut e = Editor::blank(1, Rect::NOTHING, Who::Anyone);
+    e.act(Do::Start(Start::World), 0.0);
+    e.act(Do::Step(e.blank, Step::Tell { text: String::new() }), 0.0);
+    for check in [Check::Clock(Clock::Playing), Check::Clock(Clock::Days { days: vec![5] })] {
+        e.act(Do::Add(Add::Check), 0.0);
+        let (_, key) = e.adding.unwrap();
+        e.act(Do::Check(key, check), 0.0);
+    }
+    e.act(Do::Join(0), 0.0);
+    e.act(Do::Join(1), 0.0);
+    assert_eq!(e.flow.only_if.iter().map(Check::is_or).collect::<Vec<_>>(), [false, true]);
+    e.act(Do::Check(e.checks[1], Check::More(More::Switch { name: "Party".into(), on: true })), 0.0);
+    assert!(e.flow.only_if[1].is_or() && e.whole().is_ok());
+    e.act(Do::Remove(e.checks[0]), 0.0);
+    assert_eq!(e.flow.only_if.iter().map(Check::is_or).collect::<Vec<_>>(), [false]);
+}
+
+/// "Otherwise" is there once there is a check, with steps of its own that move and go by themselves.
+#[test]
+fn what_it_does_otherwise() {
+    let mut e = Editor::blank(1, Rect::NOTHING, Who::Anyone);
+    e.act(Do::Start(Start::Press), 0.0);
+    e.act(Do::Step(e.blank, Step::Tell { text: String::new() }), 0.0);
+    assert!(!e.slots().iter().any(|s| s.1 == Slot::AddElse), "otherwise than what?");
+    e.act(Do::Add(Add::Check), 0.0);
+    let (_, key) = e.adding.unwrap();
+    e.act(Do::Check(key, Check::Clock(Clock::Playing)), 0.0);
+    assert_eq!(e.slots().last().unwrap().1, Slot::AddElse);
+    for step in [Step::Sound { sound: Sound::Boop }, Step::Picture] {
+        e.act(Do::Add(Add::Else), 0.0);
+        let (_, key) = e.adding.unwrap();
+        e.act(Do::Step(key, step), 0.0);
+    }
+    e.act(Do::MoveElse(0, true), 0.0);
+    assert_eq!(e.flow.otherwise, [Step::Picture, Step::Sound { sound: Sound::Boop }]);
+    assert_eq!((e.flow.steps.len(), e.whole()), (1, Ok(())));
+    e.act(Do::Remove(e.elses[0]), 0.0);
+    assert_eq!(e.flow.otherwise, [Step::Sound { sound: Sound::Boop }]);
+}
+
+#[test]
+fn numbers_as_people_write_them() {
+    assert_eq!(["0.5", "0,5", " 12 ", "-1", "999", "x", ""].map(read_number), [Some(500), Some(500), Some(12_000), Some(-1_000), Some(255_000), None, None]);
 }

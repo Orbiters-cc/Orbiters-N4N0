@@ -372,6 +372,13 @@ impl Panels {
         let running = snap.reconstruction.as_ref().map(|j| &j.session_dir).filter(|d| d.file_name() == dir.file_name());
         let dir = running.or_else(|| snap.reconstruct_queue.iter().find(|d| d.file_name() == dir.file_name())).cloned().unwrap_or(dir);
         match make {
+            // Already there: its button only says so.
+            panels::Make::Away(_) if snap.away(&dir).is_some() => {}
+            panels::Make::Away(key) => {
+                if let Some(device) = snap.computer_of(key) {
+                    self.backend.reconstruct_on(dir, Some(device));
+                }
+            }
             panels::Make::Now => self.backend.reconstruct_when(dir, MakeWhen::Now),
             panels::Make::AfterVr => self.backend.reconstruct_when(dir, MakeWhen::AfterVr),
             panels::Make::Stop if running.is_some() => self.backend.stop_reconstruction(),

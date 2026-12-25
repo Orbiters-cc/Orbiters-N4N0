@@ -76,6 +76,7 @@ mod mac_display;
 #[cfg(target_os = "macos")]
 mod mac_update;
 mod mailbox;
+mod made_on;
 mod media;
 mod member;
 mod menu_host;

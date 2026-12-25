@@ -43,6 +43,8 @@ pub enum TileAct {
 /// What is asked for the 3D of a capture from VR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Make {
+    /// On another of the person's computers, by its key ([`crate::made_on::key`]; batch 1236).
+    Away(u64),
     Now,
     AfterVr,
     Stop,
@@ -848,6 +850,10 @@ pub struct Facts {
     pub recent_making: Vec<(usize, Option<f32>)>,
     /// Those of them that wait for the end of VR.
     pub recent_later: Vec<usize>,
+    /// Those of them another computer makes.
+    pub recent_away: Vec<usize>,
+    /// The other computer that can make one now, or makes one: its key and its name.
+    pub make_away: Option<(u64, String)>,
     /// The world's player's video's own picture.
     pub world_video_picture: Option<TextureId>,
     pub recent_words: std::sync::Arc<Vec<(usize, String, Option<f32>)>>,

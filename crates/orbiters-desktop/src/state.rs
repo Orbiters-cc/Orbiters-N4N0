@@ -729,6 +729,8 @@ pub enum MakeWhen {
     Now,
     /// Once they leave VR, or the headset has been off a minute.
     AfterVr,
+    /// Once the game on this screen is closed: another computer was to make it, for the game's sake, and did not (batch 1236).
+    AfterGame,
 }
 
 /// The running reconstruction (one at a time).

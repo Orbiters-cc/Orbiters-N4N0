@@ -4,7 +4,7 @@
 //! name. A friend is chosen by who they are ([`share_sheet::person_key`]), never by a row's place, and what is sent
 //! names them by their VRChat id.
 
-use super::panels::{share_sheet, ChooserRow, ChooserView, MakeView, ShareView};
+use super::panels::{share_sheet, ChooserRow, ChooserView, MakeAway, MakeView, ShareView};
 use crate::backend::Ctl;
 use crate::controller::explorer::{Command, OfferStage};
 use crate::controller::vrchat_data::{Request, Response, Scope};
@@ -149,8 +149,13 @@ impl CameraShare {
             OfferStage::Saved => Some(None),
             OfferStage::Reconstructing(far) => Some(Some(far)),
         }
-        .map(|making| MakeView { making, later: snap.made_after_vr(std::path::Path::new(&offer.key)) });
-        Some(ShareView { make, confirming: self.confirming == Some(offer.id), asks_first: !snap.settings.explorer.public_confirmed, chooser, offer })
+        .map(|making| {
+            let dir = std::path::Path::new(&offer.key);
+            let there = snap.away(dir).filter(|a| !a.device.is_empty()).map(|a| MakeAway { key: crate::made_on::key(&a.device), making: Some(a.far()), computer: a.computer });
+            let could = || snap.helpers(dir).first().filter(|_| crate::overlay::offer_card::can_move(offer.stage)).map(|(id, _)| MakeAway { key: crate::made_on::key(id), computer: snap.computer_name(id), making: None });
+            MakeView { making, later: snap.made_after_vr(dir), away: there.or_else(could) }
+        });
+        Some(ShareView { make, confirming: self.confirming == Some(offer.id), asks_first: !snap.settings.explorer.public_confirmed, chooser, costs: snap.share_costs(), offer })
     }
 
     /// Follows the service: another picture (or none) closes the question and the chooser; friends arriving. True when

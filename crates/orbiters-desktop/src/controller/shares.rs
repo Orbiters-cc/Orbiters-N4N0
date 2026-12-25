@@ -436,8 +436,12 @@ impl super::Controller {
     }
 
     /// Share to … opened on `session`: a reconstructed 3D capture this account has not uploaded gets its upload files
-    /// made while friends are chosen (maps::web_preview, whose cache the share then reads at once). Nothing is sent.
+    /// made while friends are chosen (maps::web_preview, whose cache the share then reads at once). Nothing is sent. One made
+    /// on another computer to spare the game its FPS waits for the press that shares while the person plays.
     pub fn prepare_share(&self, session: PathBuf) {
+        if self.not_ahead(&session) {
+            return;
+        }
         static AHEAD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
         let server = if self.settings().development { Server::Development } else { Server::Production };
         let uploaded = records_path(server).ok().is_some_and(|p| read_records(&p).iter().any(|r| r.path == session));

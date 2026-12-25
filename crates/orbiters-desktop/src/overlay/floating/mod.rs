@@ -280,6 +280,8 @@ pub struct Floating {
     /// The card of a 3D picture just taken: the picture whose first time's question is up on it; when the service last heard
     /// that a laser is on it (batch 1201 B round 2).
     capture_asking: Option<u64>,
+    /// The picture whose card shows its shares, where its 3D view is made being chosen (batch 1236).
+    capture_shares: Option<u64>,
     capture_pointed: Option<Instant>,
     /// The picture whose card was up last turn: a card comes up only for a picture whose sharing is undecided, and once up it stays
     /// while a share pressed on it goes ([`crate::overlay::offer_card::wanted`]).
@@ -328,6 +330,7 @@ impl Floating {
             notice_held: None,
             notice_pointed: None,
             capture_asking: None,
+            capture_shares: None,
             capture_pointed: None,
             capture_up: None,
             notice_down: None,
@@ -422,7 +425,7 @@ impl Floating {
         let in_the_way = cx.menu_open || !cx.menu.is_empty() || cx.dashboard;
         // Or, the band free, the card of a 3D picture just taken, with its shares (batch 1201 B round 2), where VRChat's camera
         // does not have them: never over a menu, our panel or SteamVR's dashboard (it waits: its time is minutes).
-        let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking, self.capture_up).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
+        let capture = crate::overlay::offer_card::wanted(cx.snap, self.capture_asking, self.capture_up, self.capture_shares).filter(|_| band.is_none() && self.prompt.is_some() && !in_the_way);
         if capture.is_none() {
             self.capture_asking = None;
         }
@@ -760,6 +763,11 @@ impl Floating {
                     }
                     Some(crate::overlay::offer_card::Press::Ask(on)) => self.capture_asking = on.then_some(c.offer.id),
                     Some(crate::overlay::offer_card::Press::Friends(key)) => turn.share_friends = Some(key),
+                    Some(crate::overlay::offer_card::Press::Shares) => self.capture_shares = Some(c.offer.id),
+                    Some(crate::overlay::offer_card::Press::Make(key, to)) => {
+                        self.capture_shares = Some(c.offer.id);
+                        crate::overlay::offer_card::make(cx.backend, key, to);
+                    }
                     None => {}
                 }
             }

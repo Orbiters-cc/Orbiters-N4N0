@@ -194,7 +194,11 @@ impl super::Controller {
     /// reconstruction.
     pub(super) fn scan_saved(self: &Shared, session: Option<PathBuf>) {
         let Some(dir) = session else { return };
-        match self.queue_reconstruction(dir) {
+        let made = self.make_fastest(dir, false);
+        if let Ok(super::make_where::Goes::Away(computer)) = &made {
+            return self.notify(NoticeKind::Success, super::make_where::taken(computer.as_deref()));
+        }
+        match made.map(|goes| goes == super::make_where::Goes::Waits) {
             Ok(false) => self.notify(NoticeKind::Success, tr("Scan recorded: it is being reconstructed.")),
             Ok(true) => self.notify(NoticeKind::Success, tr!("Scan recorded: its reconstruction starts {when}.", when = tr(self.reconstruction_waits_for()))),
             Err(e) => self.notify(NoticeKind::Warning, tr!("Scan recorded, not reconstructed: {error}", error = e)),

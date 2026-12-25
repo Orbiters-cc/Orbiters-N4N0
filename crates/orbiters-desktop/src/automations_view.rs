@@ -2,7 +2,7 @@
 //! runs them so the state and the messages can carry them: `layers`, batch 1214).
 
 use orbiters_n4n0_core::automations::{Acted, Person, Rule, Why};
-use orbiters_n4n0_core::flows::{Flow, Ran};
+use orbiters_n4n0_core::flows::{Flow, Parameter, Ran};
 use serde::{Deserialize, Serialize};
 
 /// What the window shows of the automations.
@@ -30,6 +30,12 @@ pub struct Status {
     /// The last flow kept, by the number of the press that sent it.
     #[serde(default)]
     pub saved: Option<Saved>,
+    /// The person's switches that are on ([`orbiters_n4n0_core::flows::Step::Switch`]).
+    #[serde(default)]
+    pub switches: Vec<String>,
+    /// The parameters of the avatar worn, once the editor asked for them ([`Command::Parameters`]).
+    #[serde(default)]
+    pub parameters: Option<Vec<Parameter>>,
 }
 
 /// A flow that waits for the person's yes to invite `people`, until `until` (Unix seconds).
@@ -85,6 +91,8 @@ pub enum Command {
     /// Undo: the rule or the flow deleted last put back as it was, with what it did.
     Back { id: u64 },
     BackFlow { id: u64 },
+    /// The editor offers the parameters of the avatar worn: read them now.
+    Parameters,
     /// Try it now: see [`Tried`].
     Try { flow: Box<Flow>, token: u64 },
     /// Yes or no to an [`Ask`].

@@ -102,6 +102,12 @@ pub struct Controller {
     headset_off_since: Mutex<Option<Instant>>,
     /// Sessions waiting to be reconstructed, first first: 3D pictures taken while one ran, and a run a capture stopped.
     reconstruct_queue: Mutex<VecDeque<PathBuf>>,
+    borrowed_reconstruction: Mutex<Option<PathBuf>>,
+    /// Captures moving between this computer's line and another's, each with its latest move ([`make_where`]).
+    moves: Mutex<HashMap<PathBuf, u64>>,
+    borrowed_stop: Mutex<Option<PathBuf>>,
+    borrowed_parking: AtomicBool,
+    reconstruction_speed: Mutex<Option<u32>>,
     /// VRChat's camera as it was before any Orbiters feature switched it to Stream mode (put back only when the last owner releases).
     camera_before: Mutex<Option<CameraState>>,
     /// Single shared owner set for VRChat's Stream Camera (`/usercamera/Mode = 2`, `/usercamera/Streaming = true`):
@@ -189,6 +195,8 @@ pub struct Controller {
     reconstructions_held_until: Mutex<Option<Instant>>,
     /// A discrete-GPU reconstruction made no progress in VR because VRChat saturated the GPU: held until VR ends or the headset takes a break.
     vr_stall_held: AtomicBool,
+    /// The background preparation of uploads waited for the end of the game, last looked at.
+    preparing_waited: AtomicBool,
     /// When the camera, lent to another VRChat, is taken back if it was not given back by then.
     camera_loan: Mutex<Option<camera_loan::Loan>>,
     camera_loans: AtomicU64,
@@ -247,6 +255,8 @@ pub struct Controller {
     flows: Mutex<flows::Runtime>,
     /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
     flow_writes: Mutex<()>,
+    /// A flow starts by a parameter of the avatar: what VRChat says of them is looked at.
+    flows_listen: std::sync::atomic::AtomicBool,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -346,7 +356,10 @@ mod capture_ctl;
 mod osc_ctl;
 mod improve_ctl;
 mod make_when;
+mod make_where;
 mod reconstruct_ctl;
+#[path = "device_reconstruct.rs"]
+pub(crate) mod device_reconstruct;
 mod settings_ctl;
 mod watchers;
 
@@ -510,6 +523,11 @@ impl Controller {
             reconstruction: Mutex::new(None),
             headset_off_since: Mutex::new(None),
             reconstruct_queue: Mutex::new(VecDeque::new()),
+            borrowed_reconstruction: Mutex::default(),
+            moves: Mutex::default(),
+            borrowed_stop: Mutex::default(),
+            borrowed_parking: AtomicBool::new(false),
+            reconstruction_speed: Mutex::default(),
             camera_before: Mutex::new(None),
             camera_stream_owners: Mutex::new([false; 5]),
             video_rec: Mutex::new(video_rec::ActiveVideo::default()),
@@ -561,6 +579,7 @@ impl Controller {
             travel: Mutex::new(None),
             reconstructions_held_until: Mutex::new(None),
             vr_stall_held: AtomicBool::new(false),
+            preparing_waited: AtomicBool::new(false),
             camera_loan: Mutex::new(None),
             camera_loans: AtomicU64::new(0),
             world_motion: AtomicBool::new(false),
@@ -594,6 +613,7 @@ impl Controller {
             automations: Mutex::new(automations::Runtime::default()),
             flows: Mutex::new(flows::Runtime::default()),
             flow_writes: Mutex::new(()),
+            flows_listen: std::sync::atomic::AtomicBool::new(false),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),

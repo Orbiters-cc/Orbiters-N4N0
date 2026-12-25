@@ -5,6 +5,7 @@
 //! disk so a library of 4K screenshots opens at once the second time.
 
 pub mod at_once;
+pub mod followed;
 pub(crate) mod kept_shown;
 mod picture_cache;
 mod pool;

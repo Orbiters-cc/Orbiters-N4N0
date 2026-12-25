@@ -13,6 +13,7 @@ use crate::controller::friend_watch;
 use crate::pages::auto_accept::{self, length_name, LENGTHS};
 use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Id, Rect, Response, Sense, Shape, Ui, UiBuilder};
+use orbiters_core::locks::*;
 use orbiters_core::launcher::Status;
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::automations::{self, Condition, Person};
@@ -1491,7 +1492,7 @@ impl Editor {
                     let history = orbiters_core::visited::History::load(&orbiters_core::visited::history_file());
                     let mut all: Vec<(u64, Person)> = history.worlds.iter().filter_map(|(id, w)| Some((w.last().unwrap_or(0), Person::new(id, w.name.as_deref().filter(|n| !n.is_empty())?)))).collect();
                     all.sort_by(|a, b| b.0.cmp(&a.0));
-                    *to.lock().unwrap_or_else(|e| e.into_inner()) = all.into_iter().map(|(_, p)| p).collect();
+                    *to.locked() = all.into_iter().map(|(_, p)| p).collect();
                     ctx.request_repaint();
                 });
             }
@@ -1500,7 +1501,7 @@ impl Editor {
         let w = &cx.snap.vrchat.world;
         let here = w.world_id.as_deref().zip(w.world_name.as_deref()).filter(|(_, name)| w.in_world && !name.is_empty()).map(|(id, name)| Person::new(id, name));
         let mut all: Vec<Person> = here.into_iter().collect();
-        for p in read.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        for p in read.locked().iter() {
             if all.first().is_none_or(|h| h.id != p.id) {
                 all.push(p.clone());
             }

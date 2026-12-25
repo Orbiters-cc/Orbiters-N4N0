@@ -70,6 +70,23 @@ pub fn remove_flow(conn: &Connection, id: u64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// What a flow's move to or from another program changes, all of it or nothing, and on the disk when this returns: the other
+/// program's file is changed next, and the computer may stop between the two. `put` and `gone`: flows kept and removed; `meta`:
+/// what else is kept with them.
+pub fn keep_flows(conn: &Connection, put: &[(u64, String)], gone: &[u64], meta: &[(&str, String)]) -> rusqlite::Result<()> {
+    // The store's own way leaves the last changes to the system to write.
+    conn.execute_batch("PRAGMA synchronous = FULL")?; // i18n: not shown (SQL)
+    let kept = (|| {
+        let all = conn.unchecked_transaction()?;
+        gone.iter().try_for_each(|id| remove_flow(&all, *id))?;
+        put.iter().try_for_each(|(id, json)| put_flow(&all, *id, json))?;
+        meta.iter().try_for_each(|(key, val)| crate::history_store::set_meta(&all, key, val))?;
+        all.commit()
+    })();
+    let _ = conn.execute_batch("PRAGMA synchronous = NORMAL"); // i18n: not shown (SQL)
+    kept
+}
+
 /// Writes how a run of flow `flow` went, once a `key`; the oldest rows past [`LOG_KEPT`] go. Whether it is new.
 pub fn log_flow(conn: &Connection, key: &str, at: i64, flow: u64, entry: &str) -> rusqlite::Result<bool> {
     let added = conn.execute("INSERT OR IGNORE INTO flow_log (key, at, flow, entry) VALUES (?1, ?2, ?3, ?4)", params![key, at, flow as i64, entry])? > 0; // i18n: not shown (SQL)
@@ -114,6 +131,24 @@ mod tests {
         }
         assert_eq!(recent_flows(&conn, 1).unwrap(), [format!("e{}", LOG_KEPT + 2)]);
         assert_eq!(conn.query_row("SELECT count(*) FROM flow_log", [], |r| r.get::<_, i64>(0)).unwrap(), LOG_KEPT);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_move_is_kept_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("orbiters-flow-moves-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = crate::history_store::open(&dir.join("history.sqlite3")).unwrap();
+        put_flow(&conn, 1, "a").unwrap();
+        keep_flows(&conn, &[(2, "b".into())], &[1], &[("moves", "x".into())]).unwrap();
+        assert_eq!(flows(&conn).unwrap(), [(2, "b".to_string())]);
+        assert_eq!(crate::history_store::meta(&conn, "moves").as_deref(), Some("x"));
+        // The last of it fails: the first is not there either.
+        conn.execute_batch("CREATE TEMP TRIGGER no BEFORE UPDATE ON main.meta BEGIN SELECT RAISE(FAIL, 'full'); END;").unwrap();
+        assert!(keep_flows(&conn, &[(3, "c".into())], &[2], &[("moves", "y".into())]).is_err());
+        assert_eq!(flows(&conn).unwrap(), [(2, "b".to_string())]);
+        assert_eq!(conn.query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0)).unwrap(), 1, "as the store has it");
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }

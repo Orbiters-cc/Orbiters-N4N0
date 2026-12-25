@@ -71,7 +71,7 @@ fn day(now: i64) -> String {
     format!("{:04}-{:02}-{:02}", t.year(), t.month() as u8, t.day())
 }
 
-fn moment(now: i64) -> String {
+pub(super) fn moment(now: i64) -> String {
     let t = utc(now);
     format!("{}-{:02}{:02}{:02}", day(now), t.hour(), t.minute(), t.second())
 }

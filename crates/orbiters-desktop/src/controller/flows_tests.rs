@@ -11,16 +11,16 @@ use orbiters_n4n0_core::watches::When;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
-const KIRA: &str = "usr_00000000-0000-4000-8000-00000000bb01";
-const MOSS: &str = "usr_00000000-0000-4000-8000-00000000bb02";
+pub(super) const KIRA: &str = "usr_00000000-0000-4000-8000-00000000bb01";
+pub(super) const MOSS: &str = "usr_00000000-0000-4000-8000-00000000bb02";
 const PIP: &str = "usr_00000000-0000-4000-8000-00000000bb03";
 
 type Calls = Arc<Mutex<Vec<(String, String)>>>;
 
 /// An account of the test's own (its store with it, gone when the test ends).
-struct Kit {
-    ctl: Shared,
-    me: String,
+pub(super) struct Kit {
+    pub(super) ctl: Shared,
+    pub(super) me: String,
     calls: Calls,
 }
 
@@ -39,14 +39,14 @@ fn account(n: u32) -> String {
     format!("usr_00000000-0000-4000-8000-0000000c{n:04x}")
 }
 
-fn kit(n: u32, replies: Vec<(u16, serde_json::Value)>) -> Kit {
+pub(super) fn kit(n: u32, replies: Vec<(u16, serde_json::Value)>) -> Kit {
     let me = account(n);
     forget(&me);
     kit_of(me, replies)
 }
 
 /// [`kit`] on the store the account has.
-fn kit_of(me: String, replies: Vec<(u16, serde_json::Value)>) -> Kit {
+pub(super) fn kit_of(me: String, replies: Vec<(u16, serde_json::Value)>) -> Kit {
     let ctl = Controller::new(Settings::default());
     ctl.friend_watch_loaded_for_tests();
     let (_, calls) = ctl.test_vrchat_as(&me, replies);
@@ -59,11 +59,11 @@ fn person(id: &str) -> Person {
     Person::new(id, match id { KIRA => "Kira", MOSS => "Moss", _ => "Pip" })
 }
 
-fn friend(id: &str, presence: Presence) -> Friend {
+pub(super) fn friend(id: &str, presence: Presence) -> Friend {
     Friend { id: id.into(), name: person(id).name, status: Dot::Active, presence, whereabouts: Whereabouts::Private, ..Default::default() }
 }
 
-fn tell() -> Step {
+pub(super) fn tell() -> Step {
     Step::Tell { text: String::new() }
 }
 
@@ -85,11 +85,11 @@ impl Kit {
     }
 
     /// The friends list as VRChat's connection would have it published.
-    fn friends(&self, now: &[(&str, Presence)]) {
+    pub(super) fn friends(&self, now: &[(&str, Presence)]) {
         self.ctl.update(|s| s.launcher.friends = now.iter().map(|(id, p)| friend(id, *p)).collect::<Vec<_>>().into());
     }
 
-    fn in_a_room(&self) {
+    pub(super) fn in_a_room(&self) {
         let me = self.me.clone();
         self.ctl.update(|s| {
             let w = &mut s.vrchat.world;
@@ -106,22 +106,22 @@ impl Kit {
     }
 
     /// A press on Turn on.
-    fn on(&self, flow: Flow) -> u64 {
+    pub(super) fn on(&self, flow: Flow) -> u64 {
         self.ctl.automations_do(Command::SaveFlow { flow: Box::new(Flow { on: true, ..flow }), instead_of: None, token: 7 }, SetBy::Me).unwrap();
         let saved = self.ctl.view().automations.saved.expect("told back");
         assert_eq!(saved.token, 7);
         saved.id
     }
 
-    fn flow(&self, id: u64) -> Flow {
+    pub(super) fn flow(&self, id: u64) -> Flow {
         self.ctl.view().automations.flows.iter().find(|f| f.id == id).cloned().expect("on the list")
     }
 
-    fn turn(&self) -> Option<Duration> {
+    pub(super) fn turn(&self) -> Option<Duration> {
         self.ctl.flows_turn()
     }
 
-    fn went(&self) -> Vec<Went> {
+    pub(super) fn went(&self) -> Vec<Went> {
         self.ctl.view().automations.ran.iter().map(|r| r.went.clone()).collect()
     }
 

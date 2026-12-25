@@ -10,5 +10,7 @@
   "Show its pictures in the file manager": "写真をファイルマネージャーで表示",
   "Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.": "プロジェクトを ext4、Btrfs、XFS、F2FS のいずれかの形式のディスクに移して、もう一度試してください。",
   "On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.": "Linux では、このウィンドウを開いている間だけ端末どうしが連携します。閉じると Orbiters - N4N0 は終了し、ログイン時の自動起動にもまだ対応していません。",
-  "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0 は、Linux ではまだ自動で更新されません。"
+  "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0 は、Linux ではまだ自動で更新されません。",
+  "Orbiters - N4N0 plays no sound on Linux yet.": "Orbiters - N4N0 は、Linux ではまだ音を鳴らせません。",
+  "N4N0 tells you with a notification of your desktop, while this window is open.": "このウィンドウを開いている間、N4N0 がデスクトップの通知でお知らせします。"
 }

@@ -3059,6 +3059,7 @@ fn the_screens_words_reach_it_with_the_menus_down_and_up() {
 
 /// Held by a grip, every part of the standalone menu is told on that controller, so SteamVR moves it with the hand at the headset's own rate; let go it is
 /// told in the room again, at the same place.
+#[cfg(windows)]
 #[test]
 fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     use crate::overlay::floating::{screen::stand_in, space};

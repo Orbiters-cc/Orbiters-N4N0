@@ -20,9 +20,13 @@ impl Controller {
 
     /// Whether `dir` waits now, by the choice made for it or by the setting.
     pub(super) fn held(&self, dir: &Path) -> bool {
+        if self.borrowed_held(dir) {
+            return true;
+        }
         match self.chosen_when(dir) {
             None => self.held_for_vrchat(),
             Some(MakeWhen::AfterVr) => self.in_vr() || self.held_for_vrchat(),
+            Some(MakeWhen::AfterGame) => self.game_here() || self.held_for_vrchat(),
             // Asked for now, knowing what it costs: neither the setting nor the FPS booster holds it. A game about to start does, and one that
             // left it nothing of the graphics card for a minute (`check_pausing`).
             Some(MakeWhen::Now) => self.held_for_a_start() || self.held_by_a_stall(),
@@ -31,6 +35,13 @@ impl Controller {
 
     /// Makes the 3D of `dir`, now or once the person leaves VR; or moves one under way or in line there. Where it stands is kept.
     pub fn reconstruct_when(self: &Shared, dir: PathBuf, when: MakeWhen) -> anyhow::Result<()> {
+        // Here, then: off the computer that makes it, before this one's line has it.
+        if self.view().away(&dir).is_some() {
+            self.reconstruct_on(dir.clone(), None)?;
+            self.choose_when(&dir, Some(when));
+            return Ok(());
+        }
+        self.moves.locked().remove(&dir);
         self.choose_when(&dir, Some(when));
         if when == MakeWhen::Now {
             // A minute without progress held them all: asked again, it tries again.
@@ -57,9 +68,24 @@ impl Controller {
         Ok(())
     }
 
-    /// Something waits for the end of VR, and it has come: the watchers start it.
+    /// Something waits for the end of VR or of the game, and it has come: the watchers start it.
     pub(super) fn after_vr_due(&self) -> bool {
-        self.snapshot.locked().reconstruct_when.iter().any(|(_, when)| *when == MakeWhen::AfterVr) && !self.in_vr()
+        let waits = |what| self.snapshot.locked().reconstruct_when.iter().any(|(_, when)| *when == what);
+        waits(MakeWhen::AfterVr) && !self.in_vr() || waits(MakeWhen::AfterGame) && !self.game_here()
+    }
+
+    pub(super) fn game_here(&self) -> bool {
+        self.snapshot.locked().vrchat.runs_here() || self.game_on_this_mac()
+    }
+
+    /// Another computer did not make the 3D of `dir` after all: this one does. It went there so that the game keeps its FPS, so in VR or beside a
+    /// game it waits for the end of that, whatever the setting says; only a press on "Now" here, since, lets it work beside one.
+    pub(super) fn make_here_instead(self: &Shared, dir: PathBuf) -> anyhow::Result<()> {
+        if self.chosen_when(&dir) != Some(MakeWhen::Now) {
+            let when = if self.in_vr() { Some(MakeWhen::AfterVr) } else { self.game_here().then_some(MakeWhen::AfterGame) };
+            self.choose_when(&dir, when);
+        }
+        self.queue_reconstruction(dir.clone()).map(|_| ()).inspect_err(|_| self.choose_when(&dir, None))
     }
 
     /// Keeps the choice made for `dir`, or forgets it (`None`: made, stopped or taken off the list).

@@ -451,6 +451,11 @@ pub enum ToService {
         dir: PathBuf,
         when: crate::state::MakeWhen,
     },
+    /// Makes a session's 3D on another of the person's computers, or here.
+    ReconstructOn {
+        dir: PathBuf,
+        device: Option<String>,
+    },
     /// Takes a session off the reconstruction waiting list.
     Unqueue {
         dir: PathBuf,

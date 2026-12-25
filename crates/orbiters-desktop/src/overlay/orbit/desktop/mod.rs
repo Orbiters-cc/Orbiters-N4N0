@@ -579,7 +579,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             stop_was = reads_window;
             let now_ms = crate::controller::unix_ms();
             let gun = snap.avatar_gun.card.as_ref().filter(|c| c.up(now_ms));
-            let capture = crate::overlay::offer_card::wanted(&snap, crate::overlay::offer_card::desk_asking(), capture_up).filter(|_| gun.is_none());
+            let capture = crate::overlay::offer_card::wanted(&snap, crate::overlay::offer_card::desk_asking(), capture_up, crate::overlay::offer_card::desk_sharing()).filter(|_| gun.is_none());
             if capture.is_none() {
                 crate::overlay::offer_card::desk_ask(None);
             }

@@ -811,7 +811,11 @@ impl super::Controller {
         if let Err(e) = picture.save(&dir) {
             self.notify(NoticeKind::Warning, tr!("Could not note what this 3D picture is of: {error}", error = e));
         }
-        match self.queue_reconstruction(dir) {
+        let made = self.make_fastest(dir, false);
+        if let Ok(super::make_where::Goes::Away(computer)) = &made {
+            return self.notify(NoticeKind::Success, super::make_where::taken(computer.as_deref()));
+        }
+        match made.map(|goes| goes == super::make_where::Goes::Waits) {
             Ok(waits) if people > 1 => self.notify(NoticeKind::Success, people_taken(people, waits.then(|| tr(self.reconstruction_waits_for())))),
             Ok(false) => self.notify(NoticeKind::Success, tr("3D picture taken: it is being reconstructed.")),
             Ok(true) => self.notify(NoticeKind::Success, tr!("3D picture taken: its reconstruction starts {when}.", when = tr(self.reconstruction_waits_for()))),

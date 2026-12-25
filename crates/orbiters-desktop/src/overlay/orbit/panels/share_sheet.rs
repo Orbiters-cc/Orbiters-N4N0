@@ -42,7 +42,7 @@ pub const SEE_WHY: &str = mark("Shows it here in 3D, or how far its 3D is.");
 
 /// Its 3D from VR (batch 1235): now or once they leave VR, each with what it costs the game.
 const NOW: &str = mark("Make its 3D now");
-const NOW_COST: &str = mark("Your game may lose some FPS");
+pub const NOW_COST: &str = crate::made_on::NOW_COST;
 const NOW_WHY: &str = mark("It uses what your game leaves of the graphics card, and a few GB of its memory. If your game leaves nothing for a minute, it waits until you leave VR.");
 const AFTER_VR: &str = mark("When I leave VR");
 const AFTER_VR_COST: &str = mark("Costs your game nothing");
@@ -50,8 +50,17 @@ const AFTER_VR_WHY: &str = mark("It starts once you leave VR, or once the headse
 const STOP_3D: &str = mark("Stop making its 3D");
 const STOP_3D_WHY: &str = mark("Its 3D is not made. The recording stays: you can start again.");
 
+/// On another computer (batch 1236): its game's cost, and the two others in the narrower columns beside it.
+const AWAY: &str = mark("Make it on another computer");
+const AWAY_COST: &str = mark("Game keeps its FPS");
+const AWAY_WHY: &str = mark("Another of your computers makes it and sends it back. Your game keeps its FPS.");
+const NOW_SHORT: &str = mark("Now, on this one");
+const NOW_COST_SHORT: &str = mark("May cost some FPS");
+const AFTER_VR_COST_SHORT: &str = mark("Costs no FPS");
+
 pub(super) fn make_words(make: Make) -> &'static str {
     match make {
+        Make::Away(_) => AWAY,
         Make::Now => NOW,
         Make::AfterVr => AFTER_VR,
         Make::Stop => STOP_3D,
@@ -60,6 +69,7 @@ pub(super) fn make_words(make: Make) -> &'static str {
 
 pub(super) fn make_why(make: Make) -> &'static str {
     match make {
+        Make::Away(_) => AWAY_WHY,
         Make::Now => NOW_WHY,
         Make::AfterVr => AFTER_VR_WHY,
         Make::Stop => STOP_3D_WHY,
@@ -68,6 +78,7 @@ pub(super) fn make_why(make: Make) -> &'static str {
 
 pub(super) fn make_glyph(make: Make) -> &'static str {
     match make {
+        Make::Away(_) => icons::DESKTOP,
         Make::Now => icons::CUBE,
         Make::AfterVr => icons::MOON,
         Make::Stop => icons::X,
@@ -89,15 +100,27 @@ pub struct ShareView {
     pub chooser: Option<ChooserView>,
     /// Its 3D, until it is made: in a headset, where what makes it can be chosen.
     pub make: Option<MakeView>,
+    /// A game runs here: a share, whose files are made on this computer first, may cost it FPS.
+    pub costs: bool,
 }
 
 /// How the 3D of the capture offered goes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MakeView {
     /// Being made (how far) or in line to be (none); not asked for otherwise.
     pub making: Option<Option<f32>>,
     /// Once they leave VR.
     pub later: bool,
+    /// Another computer that can make it now, or does.
+    pub away: Option<MakeAway>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MakeAway {
+    pub key: u64,
+    pub computer: String,
+    /// It makes it: and how far, once that is known.
+    pub making: Option<Option<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -190,10 +213,15 @@ pub fn share_items(w: f32, _h: f32, view: &ShareView) -> Vec<Item> {
         out.push(Item { action: Action::ShareDismiss(id), rect: r(w - PUT_AWAY_W, (BUTTON - PUT_AWAY_W) / 2.0, PUT_AWAY_W, PUT_AWAY_W), look: Look::ShareDismiss });
     }
     // Under them, its 3D: the two moments in the same columns, and what stops it once it is asked for.
-    if let Some(make) = view.make {
+    if let Some(make) = &view.make {
         let y = out.iter().map(|i| i.rect.bottom()).fold(0.0, f32::max) + 8.0;
-        out.push(Item { action: Action::ShareMake(id, Make::Now), rect: r(0.0, y, half, BUTTON), look: Look::ShareMake(Make::Now) });
-        out.push(Item { action: Action::ShareMake(id, Make::AfterVr), rect: r(half + 8.0, y, half, BUTTON), look: Look::ShareMake(Make::AfterVr) });
+        // Another computer first, where one can.
+        let mut moments = vec![Make::Now, Make::AfterVr];
+        if let Some(away) = &make.away {
+            moments.insert(0, Make::Away(away.key));
+        }
+        let each = (w - PUT_AWAY_W - 8.0 * moments.len() as f32) / moments.len() as f32;
+        out.extend(moments.into_iter().enumerate().map(|(n, m)| Item { action: Action::ShareMake(id, m), rect: r(n as f32 * (each + 8.0), y, each, BUTTON), look: Look::ShareMake(m) }));
         if make.making.is_some() {
             out.push(Item { action: Action::ShareMake(id, Make::Stop), rect: r(w - PUT_AWAY_W, y + (BUTTON - PUT_AWAY_W) / 2.0, PUT_AWAY_W, PUT_AWAY_W), look: Look::ShareMake(Make::Stop) });
         }
@@ -370,11 +398,12 @@ fn slot(p: &Painter, rect: Rect, view: &ShareView, public: bool, hovered: bool, 
         Step::Idle => {
             button_back(p, rect, hovered, pressed, public);
             let ink = if public { look::on_accent() } else { look::label() };
+            let cost = view.costs.then(|| tr(NOW_COST_SHORT));
             if public {
                 let hint = would_earn_words(offer);
-                face(p, rect, icons::GLOBE, tr(SHARE_PUBLICLY), hint.as_deref(), ink, theme::alpha(ink, 0.8));
+                face(p, rect, icons::GLOBE, tr(SHARE_PUBLICLY), hint.as_deref().or(cost), ink, theme::alpha(ink, 0.8));
             } else {
-                face(p, rect, icons::USERS, tr(SHARE_TO), None, ink, ink);
+                face(p, rect, icons::USERS, tr(SHARE_TO), cost, ink, look::muted());
             }
         }
         Step::Busy { making: true, .. } => {
@@ -451,8 +480,12 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
             widgets::icon(p, rect.center(), make_glyph(Make::Stop), 18.0, if hovered { theme::DANGER } else { look::muted() });
         }
         Look::ShareMake(make) => {
-            let Some(view) = view.make else { return };
-            let chosen = view.making.is_some() && view.later == (make == Make::AfterVr);
+            let Some(view) = view.make.as_ref() else { return };
+            let there = view.away.as_ref().and_then(|a| a.making.as_ref());
+            let chosen = match make {
+                Make::Away(_) => there.is_some(),
+                _ => there.is_none() && view.making.is_some() && view.later == (make == Make::AfterVr),
+            };
             button_back(p, rect, hovered, pressed, false);
             if chosen {
                 let round = look::radius(14.0);
@@ -460,12 +493,22 @@ pub fn draw(p: &Painter, item: &Item, view: &ShareView, hovered: bool, pressed: 
                 p.tile_stroke(rect.shrink(0.75), round, Stroke::new(1.5, theme::alpha(look::accent(), 0.9)), egui::StrokeKind::Middle);
             }
             // Being made: how far, in place of the offer to.
+            let narrow = view.away.is_some();
             let words = match (make, view.making) {
+                (Make::Away(_), _) => orbiters_i18n::tr!("On {computer}", computer = view.away.as_ref().map_or("", |a| a.computer.as_str())),
                 (Make::Now, Some(Some(done))) if chosen => ex::stage_words(ex::OfferStage::Reconstructing(Some(done))),
+                (Make::Now, _) if narrow => tr(NOW_SHORT).to_string(),
                 _ => tr(make_words(make)).to_string(),
             };
-            let cost = tr(if make == Make::Now { NOW_COST } else { AFTER_VR_COST });
-            face(p, rect, make_glyph(make), &words, Some(cost), look::label(), look::muted());
+            let cost = tr(match make {
+                Make::Away(_) => AWAY_COST,
+                Make::Now if narrow => NOW_COST_SHORT,
+                Make::Now => NOW_COST,
+                _ if narrow => AFTER_VR_COST_SHORT,
+                _ => AFTER_VR_COST,
+            });
+            let far = there.and_then(|far| far.as_deref()).filter(|_| chosen);
+            face(p, rect, make_glyph(make), &words, Some(far.unwrap_or(cost)), look::label(), look::muted());
         }
         Look::ShareQuestion => {
             let round = look::radius(14.0);
@@ -581,7 +624,7 @@ mod tests {
     }
 
     fn view() -> ShareView {
-        ShareView { offer: offer(), confirming: false, asks_first: true, chooser: None, make: None }
+        ShareView { offer: offer(), confirming: false, asks_first: true, chooser: None, make: None, costs: false }
     }
 
     fn actions(items: &[Item]) -> Vec<Action> {
@@ -632,7 +675,7 @@ mod tests {
             for making in [None, Some(None), Some(Some(0.42))] {
                 let mut v = view();
                 v.offer.people = people.clone();
-                v.make = Some(MakeView { making, later: false });
+                v.make = Some(MakeView { making, later: false, away: None });
                 let items = share_items(size.x, size.y, &v);
                 let mut want = vec![Action::ShareMake(7, Make::Now), Action::ShareMake(7, Make::AfterVr)];
                 want.extend(making.map(|_| Action::ShareMake(7, Make::Stop)));
@@ -646,9 +689,30 @@ mod tests {
             }
         }
         // The first time's question for sharing publicly has the row to itself.
-        let asks = ShareView { confirming: true, make: Some(MakeView { making: None, later: false }), ..view() };
+        let asks = ShareView { confirming: true, make: Some(MakeView { making: None, later: false, away: None }), ..view() };
         assert_eq!(share_items(size.x, size.y, &asks).len(), 3);
         assert!(make_why(Make::Now).contains("graphics card") && make_why(Make::AfterVr).contains("nothing"), "what each costs");
+    }
+
+    /// Batch 1236: another computer able to is the first of the ways, in the same row, each still a laser's size.
+    #[test]
+    fn another_computer_comes_first_in_the_same_row() {
+        let size = crate::overlay::orbit::zones::Zone::CameraShare.units().size();
+        let without = row_height(&ShareView { make: Some(MakeView { making: None, later: false, away: None }), ..view() });
+        for there in [None, Some(Some("42.0%".to_string()))] {
+            let making = there.is_some().then_some(Some(0.42));
+            let v = ShareView { make: Some(MakeView { making, later: false, away: Some(MakeAway { key: 9, computer: "Studio PC".into(), making: there }) }), ..view() };
+            let items = share_items(size.x, size.y, &v);
+            let mut want = vec![Action::ShareMake(7, Make::Away(9)), Action::ShareMake(7, Make::Now), Action::ShareMake(7, Make::AfterVr)];
+            want.extend(making.map(|_| Action::ShareMake(7, Make::Stop)));
+            assert_eq!(actions(&items).split_off(3), want);
+            assert_eq!(row_height(&v), without, "no taller");
+            for (i, a) in items.iter().enumerate() {
+                assert!(Rect::from_min_size(pos2(0.0, 0.0), size).contains_rect(a.rect) && a.rect.height() >= 44.0 && a.rect.width() >= 44.0, "{a:?}");
+                assert!(items[i + 1..].iter().all(|b| !a.rect.intersects(b.rect)), "{a:?}");
+            }
+        }
+        assert!(make_why(Make::Away(9)).contains("keeps its FPS"));
     }
 
     /// The row is up only beside the camera in a headset. Batch 1209: the demo avatar's button no longer takes its line (it is a tile beside the

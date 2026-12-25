@@ -411,6 +411,21 @@ impl Pictures {
         let _ = self.tx.send(cmd);
     }
 
+    /// Only a hint. The reconstruction receiver checks each candidate by
+    /// size and BLAKE3, and never trains inside a gallery or cache folder.
+    pub fn capture_lookup(&self) -> orbiters_device_reconstruct::FindCopy {
+        let shared = Arc::downgrade(&self.shared);
+        let slot = self.slot.clone();
+        let index = Mutex::new(orbiters_device_reconstruct::FrameIndex::default());
+        Arc::new(move |hash, stop| {
+            let s = shared.upgrade()?;
+            index.locked().find(&s.copies, hash, stop).or_else(|| {
+                let frames = orbiters_link::BlobSource::path_of(&slot, hash)?;
+                (frames.file_name()? == "frames.bin").then(|| frames.parent().map(Path::to_owned)).flatten()
+            })
+        })
+    }
+
     pub fn view(&self) -> PicturesView {
         self.shared.view.locked().clone()
     }

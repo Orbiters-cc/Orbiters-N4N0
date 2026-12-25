@@ -392,8 +392,8 @@ impl Viewer {
     }
 
     /// The run that sharpens what it shows, as the page sees it now (its job, when it is this session's).
-    pub fn follow_run(&mut self, job: Option<&crate::state::ReconstructionJob>) {
-        self.run = job.filter(|j| j.session_dir == self.session).map(|j| Run { progress: super::sessions::overall_progress(j), paused: j.paused });
+    pub fn follow_run(&mut self, snap: &crate::state::Snapshot) {
+        self.run = snap.run_of(&self.session).as_ref().map(|j| Run { progress: super::sessions::overall_progress(j), paused: j.paused });
     }
 
     /// A first picture changes for the final one once that is there, in place: the same camera, the same recorded view, and

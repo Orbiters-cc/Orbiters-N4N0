@@ -1314,6 +1314,7 @@ fn every_key_the_registry_names_is_in_the_cards_source() {
         include_str!("avatar_gun.rs"),
         include_str!("settings_devices.rs"),
         include_str!("settings_device_projects.rs"),
+        include_str!("settings_device_captures.rs"),
         include_str!("vrchat_link_card.rs"),
         // Account actions use the same labels in Settings and both popups.
         include_str!("../vrchat_link_ui.rs"),

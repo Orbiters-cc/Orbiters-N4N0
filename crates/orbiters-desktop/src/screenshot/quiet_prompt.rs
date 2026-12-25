@@ -257,6 +257,8 @@ pub(super) fn notice_desk_shots(out: &Path) -> anyhow::Result<()> {
         },
         asks_first: false,
         confirming: false,
+        costs: false, make: None,
+        away: None,
     };
     // (name, window, menu, the card, Left Alt held)
     let cases: [(&str, [u32; 2], Option<(Around, bool)>, bool, bool); 9] = [

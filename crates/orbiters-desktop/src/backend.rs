@@ -182,8 +182,10 @@ pub trait Backend: Send + Sync {
     fn reconstruct(&self, dir: PathBuf);
     /// Makes a session's 3D now, or once the person leaves VR (only the panels ask it: the stand-ins of tests need not answer).
     fn reconstruct_when(&self, _dir: PathBuf, _when: crate::state::MakeWhen) {}
+    /// Makes a session's 3D on another of the person's computers (its id), or here.
+    fn reconstruct_on(&self, _dir: PathBuf, _device: Option<String>) {}
     fn stop_reconstruction(&self);
-    /// Takes a waiting session off the reconstruction list.
+    /// Takes a session off the reconstruction list, or off the other computer that makes it.
     fn unqueue_reconstruction(&self, dir: PathBuf);
     /// Sends a session's splats to the Unity editor running Mixer.
     fn send_to_mixer(&self, dir: PathBuf, title: String);
@@ -498,6 +500,10 @@ impl Backend for Remote {
 
     fn reconstruct_when(&self, dir: PathBuf, when: crate::state::MakeWhen) {
         self.0.send(&ToService::ReconstructWhen { dir, when });
+    }
+
+    fn reconstruct_on(&self, dir: PathBuf, device: Option<String>) {
+        self.0.send(&ToService::ReconstructOn { dir, device });
     }
 
     fn stop_reconstruction(&self) {
@@ -894,6 +900,10 @@ impl Backend for Local {
 
     fn reconstruct_when(&self, dir: PathBuf, when: crate::state::MakeWhen) {
         self.report(self.ctl.reconstruct_when(dir, when));
+    }
+
+    fn reconstruct_on(&self, dir: PathBuf, device: Option<String>) {
+        self.report(self.ctl.reconstruct_on(dir, device));
     }
 
     fn stop_reconstruction(&self) {

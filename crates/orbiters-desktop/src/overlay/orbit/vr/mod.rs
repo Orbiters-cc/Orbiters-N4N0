@@ -341,6 +341,8 @@ pub struct OrbitVr {
     camera_clock2: bool,
     /// The controller carrying the held camera's tools, and its pose at this turn's display ([`held_twin::Carry::Device`]).
     camera_carrier: Option<(u32, Matrix34)>,
+    /// The controller holding the standalone menu this turn, and the pose the menu was laid on it with.
+    standalone_carrier: Option<(u32, Matrix34)>,
     /// The way over between our turn's prediction and VRChat's frame's hands, and when it last stepped (batch 1227 frame-clock2).
     camera_ease: held_twin::Ease,
     camera_ease_at: Option<Instant>,
@@ -583,6 +585,7 @@ impl OrbitVr {
             camera_twin_logged: Default::default(),
             camera_clock2: false,
             camera_carrier: None,
+            standalone_carrier: None,
             camera_ease: Default::default(),
             camera_ease_at: None,
             camera_hand_speed: [0.0; 2],
@@ -1408,6 +1411,7 @@ impl OrbitVr {
         // The standalone menu (batch 1202 round 3): placed from the head when asked, then fixed in the play space; placed again when far or
         // behind. While it is up, VRChat's own menus do not move it and nothing is laid around them as well.
         let page_stands = self.web_stands(camera_plane.is_some());
+        self.standalone_carrier = None;
         if self.standalone_ask.is_some() || self.standalone.is_open() || page_stands {
             let mut eyes = [Pose::default(); MAX_DEVICES];
             cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut eyes);
@@ -1430,8 +1434,11 @@ impl OrbitVr {
                     super::super::vr_log::line(&format!("standalone menu: {ask:?} -> {}", if opened { "opened" } else if self.standalone.is_open() { "kept" } else { "closed" })); // i18n: not shown (a log's line)
                 }
                 // Held by a hand (batch 1202 round 4): where the controller carries it this frame, as predicted for the same moment as the head, nothing smoothed.
-                let pose = |role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && eyes[d as usize].pose_is_valid).map(|d| eyes[d as usize].device_to_absolute);
-                self.standalone.carry([pose(ControllerRole::LeftHand), pose(ControllerRole::RightHand)], &head);
+                let on = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && eyes[d as usize].pose_is_valid).map(|d| (d, eyes[d as usize].device_to_absolute)));
+                if self.standalone.carry(on.map(|c| c.map(|(_, pose)| pose)), &head) {
+                    // Told on that controller: SteamVR moves it with the hand at the headset's own rate, where a place in the room is seen a third as often (batch 1237).
+                    self.standalone_carrier = self.standalone.held().and_then(|hand| on[hand]);
+                }
                 if self.standalone.follow(&head) {
                     super::super::vr_log::line("standalone menu: placed again in front (far, or behind)"); // i18n: not shown (a log's line)
                 }
@@ -1870,8 +1877,10 @@ impl OrbitVr {
         let on_hand_plane = hand_plane.is_some();
         // Dragged, they ride the hand that drags them: SteamVR moves them with it at every one of its frames.
         let dragged_by = self.tools_drag.grabbed().and_then(|(h, _)| devices[h]).map(|d| (d, poses[d as usize].device_to_absolute));
+        let menu_on = self.standalone_carrier.filter(|_| standalone);
         self.sent.carry(|zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
             Some(by) => Some(by),
+            None if !Zone::CAMERA.contains(&zone) => menu_on,
             None => carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))),
         });
         if camera_now.is_none() { self.camera_flights.clear(); }

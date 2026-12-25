@@ -171,6 +171,25 @@ pub fn carried(carry_now: &Matrix34, carry_then: &Matrix34, taken: &Matrix34) ->
     compose(carry_now, &compose(&inverse(carry_then), taken))
 }
 
+/// How soon what a hand holds faces the eyes again after the wrist turned it.
+const FACES_IN_S: f32 = 0.3;
+
+/// What a hand holds, `on_hand` in its space, `seconds` later with the hand at `hand`: its middle stays where the hand has it, as on a stick, and it turns
+/// about that middle to face `eyes`, upright. It is said to SteamVR on the controller, which then moves it at the headset's own rate: only this turn is
+/// ever seen late, so it is a slow one (the corner of a metre wide screen is 1 cm off at worst, against 12 in the room; batch 1237).
+pub fn held_on_hand(hand: &Matrix34, on_hand: &Matrix34, eyes: V3, seconds: f32) -> Matrix34 {
+    let at = compose(hand, on_hand);
+    // (Right above or below the eyes nothing faces them: it stays as it is.)
+    let Some(facing) = facing(position(&at), eyes, [0.0, 1.0, 0.0]) else { return *on_hand };
+    let turned = crate::overlay::orbit::camera_reposition::between(&at, &facing, 1.0 - (-seconds.max(0.0) / FACES_IN_S).exp());
+    let mut next = compose(&inverse(hand), &turned);
+    // Its middle is said once, when it is taken: no rounding moves it.
+    for row in 0..3 {
+        next.m[row][3] = on_hand.m[row][3];
+    }
+    next
+}
+
 /// How near and how far a panel may be left and still open where it was, and how far off where the eyes look.
 pub const IN_VIEW_NEAR_M: f32 = 0.25;
 pub const IN_VIEW_FAR_M: f32 = 2.5;

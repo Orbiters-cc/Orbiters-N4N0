@@ -3056,3 +3056,76 @@ fn the_screens_words_reach_it_with_the_menus_down_and_up() {
     assert_eq!(say(&mut orbit, "screen left button"), Some((0, false)), "a menu up");
     assert!(orbit.last_shown, "it was still up");
 }
+
+/// Held by a grip, every part of the standalone menu is told on that controller, so SteamVR moves it with the hand at the headset's own rate; let go it is
+/// told in the room again, at the same place.
+#[cfg(windows)]
+#[test]
+fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
+    use crate::overlay::floating::{screen::stand_in, space};
+    use orbiters_core::locks::Locked;
+    let _one = stand_in::ONE_TEST.locked();
+    let steamvr = vr::Client::connect_stand_in().unwrap();
+    let overlay = steamvr.overlay().unwrap();
+    let backend: Ctl = Arc::new(crate::screenshot::Still);
+    let mut orbit = OrbitVr::new(&overlay, "cc.orbiters.test.held", backend.clone()).unwrap();
+    let mut presenter = Presenter { gpu: None, adapter: None, retry: None, refusals: 0 };
+    let mut actions = Actions::unavailable_for_tests();
+    let mut snap = crate::screenshot::idle_snapshot(&Default::default(), &[]);
+    (snap.steamvr.running, snap.steamvr.overlay, snap.vrchat.running, snap.vrchat.world.in_world) = (true, true, true, true);
+    let snap = Arc::new(snap);
+    let mut turn = |orbit: &mut OrbitVr| {
+        orbit.update(Cx {
+            overlay: &overlay,
+            steamvr: &steamvr,
+            presenter: &mut presenter,
+            snap: &snap,
+            backend: &backend,
+            actions: &mut actions,
+            input_read: false,
+            pads: &mut None,
+            dashboard: false,
+            in_game: true,
+            frame: 1.0 / 90.0,
+            world_status: Default::default(),
+            prediction: 0.0,
+            vsync: None,
+        });
+    };
+    let controls = vr::stand_in::controls();
+    let was = *controls.poses.locked();
+    let parts = || -> Vec<(String, Option<u32>, Matrix34)> {
+        controls.overlays().into_iter().filter(|(key, shown, _)| *shown && key.starts_with("cc.orbiters.test.held")).filter_map(|(key, _, at)| at.map(|(on, at)| (key, on, at))).collect()
+    };
+    let in_the_room = |(key, on, at): (String, Option<u32>, Matrix34)| (key, on.map_or(at, |d| space::compose(&controls.poses.locked()[d as usize], &at)));
+    orbit.ask_standalone(super::super::standalone::Ask::Open);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !orbit.last_shown || parts().is_empty() {
+        assert!(Instant::now() < until, "the menu never came up");
+        turn(&mut orbit);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(parts().iter().all(|(_, on, _)| on.is_none()), "in the room: {:?}", parts());
+    orbit.standalone.grip([false, true], [false, true], [Some(was[1]), Some(was[2])], &was[0]);
+    assert_eq!(orbit.standalone.held(), Some(1));
+    orbit.grip_was = [false, true];
+    for i in 0..12 {
+        controls.poses.locked()[2].m[0][3] += 0.01 * i as f32 / 12.0;
+        turn(&mut orbit);
+    }
+    let held = parts();
+    assert!(!held.is_empty() && held.iter().all(|(_, on, _)| *on == Some(2)), "on the right controller: {held:?}");
+    let held: Vec<_> = held.into_iter().map(in_the_room).collect();
+    orbit.grip_was = [false; 2];
+    turn(&mut orbit);
+    turn(&mut orbit);
+    let left = parts();
+    *controls.poses.locked() = was;
+    assert!(left.iter().all(|(_, on, _)| on.is_none()), "in the room again: {left:?}");
+    for (key, _, at) in left {
+        if let Some((_, before)) = held.iter().find(|(k, _)| *k == key) {
+            let off = (0..3).map(|i| (at.m[i][3] - before.m[i][3]).powi(2)).sum::<f32>().sqrt();
+            assert!(off < 0.001, "{key} jumped {off} m");
+        }
+    }
+}

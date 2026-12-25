@@ -9,7 +9,7 @@
 //! are grabbed as N4N0's screen is: by a grip with the hand at them (the panel's handle within [`HANDLE_REACH_M`], or
 //! their face within [`GRAB_REACH_M`]), from afar with a grip while the laser is on them (or on what hangs under them),
 //! or with the trigger on the panel's handle; held, it rides the hand from where it was taken, turned towards the eyes
-//! ([`space::carry`]); let go, it stays.
+//! ([`space::carry`]; the computer's screen stays on the hand itself, [`space::held_on_hand`]); let go, it stays.
 
 use super::space::{self, Hit, Quad, V3};
 use orbiters_openvr::Matrix34;
@@ -104,15 +104,21 @@ const WATCH_MARGIN_M: f32 = 0.012;
 /// A press holds the pointer where it pressed until the laser has gone this far from there on the surface.
 pub const STEADY_M: f32 = 0.008;
 
-/// The panel or the menu held: by which hand, which, taken with its trigger (on the handle) or its grip, the carry
-/// frame then and its place then.
+/// The panel or the menu held: by which hand, which, taken with its trigger (on the handle) or its grip, and how it goes with it.
 #[derive(Clone, Copy, Debug)]
 struct Hold {
     hand: usize,
     carried: usize,
     by_trigger: bool,
-    carry: Matrix34,
-    taken: Matrix34,
+    way: Way,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Way {
+    /// The menu: as its carry frame moves and turns ([`space::carried`]), that frame and its place when taken.
+    Carried { carry: Matrix34, taken: Matrix34 },
+    /// The panel: on the hand, in its space ([`space::held_on_hand`]).
+    OnHand(Matrix34),
 }
 
 /// A surface's button held: by which hand, on which, where it pressed, and whether the pointer still stays there.
@@ -181,6 +187,8 @@ pub struct Outcome {
     pub released: [bool; CARRIED],
     /// The hand holding the panel or the menu.
     pub holding: Option<usize>,
+    /// The hand holding the panel, and the panel in that hand's space.
+    pub on_hand: Option<(usize, Matrix34)>,
 }
 
 impl Default for Interaction {
@@ -203,8 +211,11 @@ impl Interaction {
     /// What is held goes `by` metres farther from its hand (nearer: negative), along the line between them and between `least` and `most`.
     pub fn push(&mut self, by: f32, least: f32, most: f32) {
         let Some(hold) = self.hold.as_mut() else { return };
-        let hand = space::position(&hold.carry);
-        let away = space::sub(space::position(&hold.taken), hand);
+        let (hand, held) = match &mut hold.way {
+            Way::Carried { carry, taken } => (space::position(carry), taken),
+            Way::OnHand(at) => ([0.0; 3], at),
+        };
+        let away = space::sub(space::position(held), hand);
         let far = space::length(away);
         if far < 1e-3 {
             return;
@@ -213,7 +224,16 @@ impl Interaction {
         let to = (far + by).clamp(least.min(far), most.max(far));
         let at = space::add(hand, space::scale(away, to / far));
         for (row, x) in at.into_iter().enumerate() {
-            hold.taken.m[row][3] = x;
+            held.m[row][3] = x;
+        }
+    }
+
+    /// The held panel turns to face `eyes`, `seconds` after the last turn, the hands at `grips`.
+    pub fn face(&mut self, eyes: V3, grips: [Option<Matrix34>; 2], seconds: f32) {
+        if let Some(Hold { hand, way: Way::OnHand(at), .. }) = self.hold.as_mut() {
+            if let Some(grip) = grips[*hand] {
+                *at = space::held_on_hand(&grip, at, eyes, seconds);
+            }
         }
     }
 
@@ -238,7 +258,12 @@ impl Interaction {
         if let Some(hold) = self.hold {
             let holds = if hold.by_trigger { trigger[hold.hand] } else { grab[hold.hand] };
             match hands[hold.hand].filter(|_| holds && targets.carried(hold.carried).is_some()) {
-                Some(h) => out.moved[hold.carried] = Some(space::carried(&space::carry(space::position(&h.grip), head), &hold.carry, &hold.taken)),
+                Some(h) => {
+                    out.moved[hold.carried] = Some(match &hold.way {
+                        Way::Carried { carry, taken } => space::carried(&space::carry(space::position(&h.grip), head), carry, taken),
+                        Way::OnHand(at) => space::compose(&h.grip, at),
+                    });
+                }
                 None => {
                     self.hold = None;
                     out.released[hold.carried] = true;
@@ -423,6 +448,7 @@ impl Interaction {
             }
         }
         out.holding = self.holding();
+        out.on_hand = self.hold.and_then(|h| if let Way::OnHand(at) = h.way { Some((h.hand, at)) } else { None });
         self.trigger = trigger;
         self.grab = grab;
         out
@@ -435,7 +461,12 @@ impl Interaction {
             // The other hand held the other one: it stays where it was.
             out.released[was.carried] = true;
         }
-        self.hold = Some(Hold { hand: i, carried, by_trigger, carry: space::carry(space::position(&h.grip), head), taken: at });
+        let way = if carried == PANEL {
+            Way::OnHand(space::compose(&space::inverse(&h.grip), &at))
+        } else {
+            Way::Carried { carry: space::carry(space::position(&h.grip), head), taken: at }
+        };
+        self.hold = Some(Hold { hand: i, carried, by_trigger, way });
         out.lasers[i] = None;
         out.moved[carried] = Some(at);
         for active in &mut self.active {
@@ -721,6 +752,47 @@ mod tests {
         assert!(out.lasers[1].is_none() && out.holding.is_none());
         assert!(matches!(out.lasers[0], Some((Target::Surface(PANEL), _))));
         assert_eq!(i.step(&head(), [at(-0.2, true), at(0.2, true)], &t).holding, Some(0));
+    }
+
+    #[test]
+    fn the_held_panel_stays_on_its_hand_and_turns_slowly_to_the_eyes() {
+        let panel = before_eyes(&head(), 1.0, 0.1);
+        let t = targets(panel);
+        let mut i = Interaction::default();
+        let at = hand([0.2, 1.2, -0.2], position(&panel), false, false);
+        let held = |grip: &Matrix34| [None, Some(HandIn { grip: *grip, grab: true, ..at })];
+        i.step(&head(), [None, Some(at)], &t);
+        let taken = i.step(&head(), held(&at.grip), &t);
+        let (by, on_hand) = taken.on_hand.expect("held");
+        assert_eq!(by, 1);
+        assert!(space::near(&taken.moved[PANEL].unwrap(), &panel, 1e-4, 1e-5), "taken where it is");
+        // The wrist rolls by 40 degrees: at once the panel goes with it, whole.
+        let (s, c) = 40f32.to_radians().sin_cos();
+        let turned = space::compose(&at.grip, &Matrix34 { m: [[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] });
+        let eyes = position(&head());
+        // How far it is turned from facing the eyes upright, in degrees.
+        let off = |m: &Matrix34| {
+            let to = facing(position(m), eyes, [0.0, 1.0, 0.0]).unwrap();
+            let trace: f32 = (0..3).map(|i| space::dot(space::axis(m, i), space::axis(&to, i))).sum();
+            ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        let out = i.step(&head(), held(&turned), &t);
+        assert!(space::near(&out.moved[PANEL].unwrap(), &space::compose(&turned, &on_hand), 1e-4, 1e-5));
+        let first = off(&out.moved[PANEL].unwrap());
+        assert!(first > 30.0, "turned with the wrist: {first}");
+        // Then it is upright before the eyes again, the same at any rate of turns, its middle where the hand has it.
+        let mut ends = Vec::new();
+        for hz in [30.0f32, 72.0, 144.0] {
+            let mut i = Interaction { hold: i.hold, trigger: [false; 2], grab: [false, true], ..Interaction::default() };
+            for _ in 0..(0.3 * hz).round() as usize {
+                i.face(eyes, [None, Some(turned)], 1.0 / hz);
+            }
+            let out = i.step(&head(), held(&turned), &t);
+            let now = out.moved[PANEL].unwrap();
+            assert!(space::length(space::sub(position(&now), space::apply(&turned, position(&on_hand)))) < 1e-4, "{hz} Hz: its middle stays in the hand");
+            ends.push(off(&now) / first);
+        }
+        assert!(ends.iter().all(|e| (e - (-1.0f32).exp()).abs() < 0.02), "{ends:?}");
     }
 
     #[test]

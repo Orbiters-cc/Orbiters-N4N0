@@ -1322,8 +1322,12 @@ fn held(group: &[&Check], people: &mut Vec<Person>, m: &Moment) -> Result<(), Wh
         };
         match one {
             Ok(()) => return Ok(()),
-            Err(w) if w.unknown() => drop(cannot.get_or_insert(w)),
-            Err(w) => drop(no.get_or_insert(w)),
+            Err(w) if w.unknown() => {
+                cannot.get_or_insert(w);
+            }
+            Err(w) => {
+                no.get_or_insert(w);
+            }
         }
     }
     let of_them: Vec<&More> = group.iter().filter_map(|c| match c { Check::More(m) if m.of_them() => Some(m), _ => None }).collect();
@@ -1345,8 +1349,12 @@ fn held(group: &[&Check], people: &mut Vec<Person>, m: &Moment) -> Result<(), Wh
         }
         match why {
             None => left.push(p.clone()),
-            Some(w) if w.unknown() => drop(cannot.get_or_insert(w)),
-            Some(w) => drop(no.get_or_insert(w)),
+            Some(w) if w.unknown() => {
+                cannot.get_or_insert(w);
+            }
+            Some(w) => {
+                no.get_or_insert(w);
+            }
         }
     }
     if left.is_empty() {

@@ -926,7 +926,9 @@ impl Editor {
                             }
                             resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         }
-                        _ => drop(widgets::text_truncated(bu.painter(), pos2(left, top + HEAD * 0.5), Align2::LEFT_CENTER, &words.color(theme::fg_3()), labels - 12.0)),
+                        _ => {
+                            widgets::text_truncated(bu.painter(), pos2(left, top + HEAD * 0.5), Align2::LEFT_CENTER, &words.color(theme::fg_3()), labels - 12.0);
+                        }
                     }
                 }
                 h

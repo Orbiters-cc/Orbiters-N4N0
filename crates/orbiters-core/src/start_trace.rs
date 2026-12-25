@@ -100,9 +100,9 @@ const SLOW: Duration = Duration::from_secs(2);
 /// 12-24..12-25: seven reports from as many starts, 2 to 6 s), so such a wait is a line of the log until it is long.
 const STEAMVR_ANSWERS: [&str; 3] = ["steamvr", "restored", "dashboard"];
 const STEAMVR_SLOW_S: u64 = 30;
-/// The stage reached when Windows has loaded the graphics driver, with the window already there on its ground: 5 s on an older
-/// computer (59138).
-const DRIVER_LOADED: &str = "adapters";
+/// The stages reached when Windows has loaded the graphics driver, with the window already there on its ground: 5 s on an older
+/// computer (59138), 3 s on another (59177).
+const DRIVER_LOADED: [&str; 2] = ["instance", "adapters"];
 const DRIVER_SLOW_S: u64 = 15;
 
 /// Whether a slow step is worth a report: any step of the app's own, SteamVR's from [`STEAMVR_SLOW_S`] on and the graphics
@@ -110,7 +110,7 @@ const DRIVER_SLOW_S: u64 = 15;
 fn ours(stage: &str, seconds: u64) -> bool {
     match stage {
         s if STEAMVR_ANSWERS.contains(&s) => seconds >= STEAMVR_SLOW_S,
-        DRIVER_LOADED => seconds >= DRIVER_SLOW_S,
+        s if DRIVER_LOADED.contains(&s) => seconds >= DRIVER_SLOW_S,
         _ => true,
     }
 }
@@ -215,7 +215,7 @@ mod tests {
     fn steamvrs_own_start_is_not_reported() {
         assert!(!super::ours("steamvr", 6) && !super::ours("dashboard", 2));
         assert!(super::ours("steamvr", 30) && super::ours("drawn", 2) && super::ours("menus", 2) && super::ours("linked", 2));
-        assert!(!super::ours("adapters", 5) && super::ours("adapters", 15), "the graphics driver's own loading");
+        assert!(!super::ours("adapters", 5) && !super::ours("instance", 3) && super::ours("adapters", 15), "the graphics driver's own loading");
     }
 
     /// Work is told from a wait: what a slow step's line says.

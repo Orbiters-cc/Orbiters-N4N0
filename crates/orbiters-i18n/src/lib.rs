@@ -15,7 +15,7 @@ use std::fmt::Display;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
-/// A language the website supports. Its tag is the one the website stores and sends.
+/// A language of this app: the website's eight, Russian, German and the furry English. Its tag is the one the website stores and sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Language {

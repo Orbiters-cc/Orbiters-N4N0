@@ -81,6 +81,12 @@ pub fn take_shown() -> Vec<(String, String)> {
     std::mem::take(&mut *SHOWN.lock().unwrap())
 }
 
+/// Those alone whose title says `what`, taken: tests run side by side, each with its own.
+#[cfg(test)]
+pub fn take_shown_of(what: &str) -> Vec<(String, String)> {
+    SHOWN.lock().unwrap().extract_if(.., |(title, _)| title.contains(what)).collect()
+}
+
 /// `title` over `body`, as a notification of the system's.
 pub fn show(title: &str, body: &str) -> Result<(), String> {
     #[cfg(test)]

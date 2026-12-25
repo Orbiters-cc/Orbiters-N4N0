@@ -146,7 +146,8 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     }
     if f == 60 && sc.name == "b1237-automation-more" {
         let account = sc.snapshot.automations.account.clone().unwrap_or_default();
-        app.automation_mut().stage_gone("When any favourite friend comes online, tell me in VR, then play a sound", &account);
+        let gone = Flow::new(Start::Friend { who: Who::Favourites, when: When::Online, contains: None }, vec![Step::Tell { text: String::new() }, Step::Sound { sound: Sound::Notice }]);
+        app.automation_mut().stage_gone(&crate::controller::flows::title(&gone), &account);
     }
     if f != 45 || !EDITOR.contains(&sc.name) {
         return;

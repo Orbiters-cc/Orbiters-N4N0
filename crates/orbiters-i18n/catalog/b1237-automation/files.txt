@@ -11,3 +11,11 @@ crates/orbiters-n4n0-core/src/flows/moves.rs
 crates/orbiters-n4n0-core/src/flows/vrcnext.rs
 crates/orbiters-n4n0-core/src/flows/vrcnext/here.rs
 crates/orbiters-n4n0-core/src/flows/vrcnext/there.rs
+crates/orbiters-n4n0-core/src/routes.rs
+crates/orbiters-n4n0-core/src/routes/bring.rs
+crates/orbiters-n4n0-core/src/routes/engine.rs
+crates/orbiters-desktop/src/osc_routes_view.rs
+crates/orbiters-desktop/src/controller/osc_routes.rs
+crates/orbiters-desktop/src/controller/osc_routes/runner.rs
+crates/orbiters-desktop/src/pages/automation/osc.rs
+crates/orbiters-desktop/src/pages/automation/osc_editor.rs

@@ -241,6 +241,7 @@ pub trait Backend: Send + Sync {
     /// Friend alerts: a Stop on the list, the band's cross or its being held back (controller/friend_watch.rs).
     fn friend_watch(&self, _command: controller::friend_watch::Command) {}
     fn automations(&self, _command: controller::automations::Command) {}
+    fn osc_routes(&self, _command: controller::osc_routes::Command) {}
     /// Group photo announcements & "Want to play with you" notifications (controller/social_notice.rs).
     fn social_notice(&self, _command: crate::parts::social_notice::SocialNoticeCommand) {}
     /// VRChat's caches measured, or cleaned while VRChat is closed (Home, All tools: controller/vrchat_cache.rs).
@@ -664,6 +665,9 @@ impl Backend for Remote {
     fn automations(&self, command: controller::automations::Command) {
         self.0.send(&ToService::Automations { command });
     }
+    fn osc_routes(&self, command: controller::osc_routes::Command) {
+        self.0.send(&ToService::OscRoutes { command });
+    }
     fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
         self.0.send(&ToService::SocialNotice { command });
     }
@@ -1079,6 +1083,9 @@ impl Backend for Local {
     }
     fn automations(&self, command: controller::automations::Command) {
         self.ctl.automations_command(command);
+    }
+    fn osc_routes(&self, command: controller::osc_routes::Command) {
+        self.ctl.osc_routes_command(command);
     }
     fn social_notice(&self, command: crate::parts::social_notice::SocialNoticeCommand) {
         self.ctl.social_notice_command(command);

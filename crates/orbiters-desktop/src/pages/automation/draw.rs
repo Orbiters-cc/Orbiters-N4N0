@@ -7,7 +7,7 @@ use orbiters_n4n0_core::automations::{self, Condition};
 use orbiters_n4n0_core::flows::{Check, Clock, More, Music, Start, Step};
 use orbiters_n4n0_core::watches::When;
 use orbiters_ui::icons;
-use orbiters_ui::theme;
+use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets;
 
 /// A tile's side, and the line between a flow's two.
@@ -123,6 +123,16 @@ pub fn pair(p: &Painter, at: Pos2, start: impl FnOnce(Rect) -> bool, start_glyph
         tile(p, first, start_glyph, tints[0]);
     }
     tile(p, second, step, tints[1]);
+}
+
+/// A block that says one thing in two lines, its tile first.
+pub fn block(p: &Painter, at: Rect, glyph: &str, title: &str, sub: &str, tint: Tint) {
+    let first = Rect::from_center_size(pos2(at.left() + 14.0 + TILE * 0.5, at.center().y), vec2(TILE, TILE));
+    tile(p, first, glyph, tint);
+    let (x, room) = (first.right() + 14.0, at.right() - first.right() - 24.0);
+    let ink = if tint == Tint::Off { theme::fg_3() } else { theme::fg() };
+    widgets::text_truncated(p, pos2(x, at.center().y - 10.0), egui::Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD).color(ink), room);
+    widgets::text_truncated(p, pos2(x, at.center().y + 11.0), egui::Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), room);
 }
 
 /// "Tell me in VR"; a Mac tells by a notification.

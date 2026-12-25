@@ -21,6 +21,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "panels_wanted",
         // Batch 1214: the automations' status and commands (batch 1215's types), carried by the state and the messages.
         "automations_view",
+        // Batch 1237: the OSC routes' status and commands, carried the same way.
+        "osc_routes_view",
         // Batch 1216's notes of the version that runs (words only), read by the update's controller and the window's pages.
         "release_notes",
         // Tracking math and raw window frames have no overlay dependency.

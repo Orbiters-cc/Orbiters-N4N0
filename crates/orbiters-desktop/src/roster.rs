@@ -392,22 +392,20 @@ pub fn camera_mode_in(datagram: &[u8]) -> Option<bool> {
 /// Which process owns each IPv4 UDP port on this computer (`GetExtendedUdpTable`, what `netstat -ano` reads): a plain
 /// query of the system's table, nothing opened in any process.
 #[cfg(windows)]
-pub(crate) fn udp_owners() -> HashMap<u16, u32> {
+fn udp_table(family: u32) -> Vec<u32> {
     #[link(name = "iphlpapi")]
     extern "system" {
         fn GetExtendedUdpTable(table: *mut core::ffi::c_void, size: *mut u32, order: i32, family: u32, class: i32, reserved: u32) -> u32;
     }
-    const AF_INET: u32 = 2;
     const UDP_TABLE_OWNER_PID: i32 = 1;
-    let mut owners = HashMap::new();
     let mut size = 0u32;
     // SAFETY: a size query with no buffer, then a call into a buffer of the size asked for, read within its length.
     unsafe {
-        GetExtendedUdpTable(std::ptr::null_mut(), &mut size, 0, AF_INET, UDP_TABLE_OWNER_PID, 0);
+        GetExtendedUdpTable(std::ptr::null_mut(), &mut size, 0, family, UDP_TABLE_OWNER_PID, 0);
         for _ in 0..3 {
             let mut buffer = vec![0u32; (size as usize).div_ceil(4) + 64];
             let mut have = (buffer.len() * 4) as u32;
-            let status = GetExtendedUdpTable(buffer.as_mut_ptr().cast(), &mut have, 0, AF_INET, UDP_TABLE_OWNER_PID, 0);
+            let status = GetExtendedUdpTable(buffer.as_mut_ptr().cast(), &mut have, 0, family, UDP_TABLE_OWNER_PID, 0);
             if status == 122 {
                 // ERROR_INSUFFICIENT_BUFFER: sockets came meanwhile.
                 size = have;
@@ -416,16 +414,69 @@ pub(crate) fn udp_owners() -> HashMap<u16, u32> {
             if status != 0 {
                 break;
             }
-            // MIB_UDPTABLE_OWNER_PID: a count, then rows of (address, port in network order, process id).
-            let count = (buffer[0] as usize).min((buffer.len() - 1) / 3);
-            for row in buffer[1..1 + count * 3].as_chunks::<3>().0 {
-                let port = u16::from_be((row[1] & 0xFFFF) as u16);
-                owners.insert(port, row[2]);
-            }
-            break;
+            return buffer;
         }
     }
-    owners
+    vec![0]
+}
+
+/// A process that holds a UDP port, and where (IPv4; what listens on every address of IPv6 is said as every address: it may hear
+/// IPv4 too).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UdpHeld {
+    pub at: std::net::Ipv4Addr,
+    pub port: u16,
+    pub pid: u32,
+}
+
+/// Every UDP port held on this computer.
+#[cfg(windows)]
+pub(crate) fn udp_held() -> Vec<UdpHeld> {
+    let port = |raw: u32| u16::from_be((raw & 0xFFFF) as u16);
+    // MIB_UDPTABLE_OWNER_PID: a count, then rows of (address, port in network order, process id).
+    let four = udp_table(2);
+    let count = (four[0] as usize).min((four.len() - 1) / 3);
+    let mut held: Vec<UdpHeld> = four[1..1 + count * 3].as_chunks::<3>().0.iter().map(|r| UdpHeld { at: std::net::Ipv4Addr::from(r[0].to_ne_bytes()), port: port(r[1]), pid: r[2] }).collect();
+    // MIB_UDP6TABLE_OWNER_PID: the same with an address of four, and its scope.
+    let six = udp_table(23);
+    let count = (six[0] as usize).min((six.len() - 1) / 7);
+    held.extend(six[1..1 + count * 7].as_chunks::<7>().0.iter().filter(|r| r[..4] == [0; 4]).map(|r| UdpHeld { at: std::net::Ipv4Addr::UNSPECIFIED, port: port(r[5]), pid: r[6] }));
+    held
+}
+
+#[cfg(not(windows))]
+pub(crate) fn udp_held() -> Vec<UdpHeld> {
+    Vec::new()
+}
+
+/// The name of a program that runs, without its `.exe`; none: gone, or not for us to know.
+#[cfg(windows)]
+pub(crate) fn program_name(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut buffer = [0u16; 1024];
+    let mut size = buffer.len() as u32;
+    // SAFETY: the process is opened to read its program's name into a buffer of the size said, and closed.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(buffer.as_mut_ptr()), &mut size);
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+        read.ok()?;
+    }
+    let path = String::from_utf16_lossy(&buffer[..size as usize]);
+    std::path::Path::new(&path).file_stem().map(|f| f.to_string_lossy().into_owned())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn program_name(_pid: u32) -> Option<String> {
+    None
+}
+
+/// Which process holds each UDP port.
+#[cfg(windows)]
+pub(crate) fn udp_owners() -> HashMap<u16, u32> {
+    let table = udp_table(2);
+    let count = (table[0] as usize).min((table.len() - 1) / 3);
+    table[1..1 + count * 3].as_chunks::<3>().0.iter().map(|r| (u16::from_be((r[1] & 0xFFFF) as u16), r[2])).collect()
 }
 
 #[cfg(not(windows))]

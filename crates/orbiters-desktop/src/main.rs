@@ -88,6 +88,7 @@ mod overlay_soak;
 #[cfg(windows)]
 mod vr_idle_bench;
 mod osc_off;
+mod osc_routes_view;
 mod overlay;
 mod overlay_bell;
 mod perf;

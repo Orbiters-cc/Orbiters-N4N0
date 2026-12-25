@@ -13,5 +13,6 @@
   "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0 は、Linux ではまだ自動で更新されません。",
   "Orbiters - N4N0 plays no sound on Linux yet.": "Orbiters - N4N0 は、Linux ではまだ音を鳴らせません。",
   "N4N0 tells you with a notification of your desktop, while this window is open.": "このウィンドウを開いている間、N4N0 がデスクトップの通知でお知らせします。",
-  "VRChat has no version for this computer's processor (ARM).": "このコンピューターのプロセッサー（ARM）用のVRChatはありません。"
+  "VRChat has no version for this computer's processor (ARM).": "このコンピューターのプロセッサー（ARM）用のVRChatはありません。",
+  "N4N0 does not hear you on Linux yet: write to it instead.": "LinuxではN4N0はまだ声を聞き取れません。代わりに文字で話しかけてください。"
 }

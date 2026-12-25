@@ -442,6 +442,13 @@ pub fn ears_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, mic: 
     let snap = cx.snap;
     let voice = &snap.n4n0.voice;
     let mut apply = false;
+    // No microphone is read there: the models would be half a gigabyte for nothing.
+    if !orbiters_core::here::HERE.sound {
+        section(ui, cx, index, icons::MICROPHONE, tr("N4N0's ears"), None, |ui| {
+            widgets::field(ui, tr("Microphone"), Some(tr("N4N0 does not hear you on Linux yet: write to it instead.")), 0.0, |_| {});
+        });
+        return false;
+    }
     // The last tenth of the progress is the unpacking.
     let unpacking = voice.downloading.is_some_and(|f| f >= 0.9);
     let ears_sub = if unpacking {

@@ -37,6 +37,22 @@ gives it, which can be another after a restart. Only file systems that keep a fi
 There is no tray: closing the window quits the app, so devices sync only while it is open. The My devices card says so, and that it does not
 start with the session. Settings says it does not update itself.
 
+Under Wayland a program cannot bring back its own minimized window: a second start does nothing one can see, the desktop's panel does. (Under X11 a
+second start brings it back.)
+
+Folders are followed with inotify (`linux_watch` in `orbiters-core/src/folder_watch.rs`): the pictures' and the synced projects'. A tree of more
+than 4096 folders, or a system without room for more watches (`fs.inotify.max_user_watches`), is looked at now and then instead.
+
+Letters Orbiters' own font lacks come from the fonts named in `orbiters-ui/src/fonts.rs`, else from the font fontconfig names for the letter
+(`fc-match`): every distribution brings its own.
+
+Not there yet, and said where one would look for it: sound and N4N0's ears (Settings, Voice & assistant), playing a video (the video's own page),
+recording and VRChat's camera (Photos & captures), updates. On ARM, Home says that VRChat has no version for the processor.
+
+On a Raspberry Pi 4 (V3DV, Mesa 24.2) drawing could begin before what an earlier command buffer of the same submission copied was there: torn
+shapes and missing letters. `vendor/wgpu-hal` sends each command buffer in a submission of its own to Broadcom's GPU
+(`ONE_COMMAND_BUFFER_PER_SUBMISSION`, see its ORBITERS.md).
+
 There is no VRChat bridge for Linux (`orbiters-addon`'s `Platform::here`) and nothing sends input to the game.
 
 ## Checking

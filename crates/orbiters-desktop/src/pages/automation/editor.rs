@@ -1044,7 +1044,8 @@ impl Editor {
                     p.galley(pos2(x, r.center().y - g.size().y * 0.5), g, theme::fg());
                 }
             }
-            self.first_focus(&resp, ui.is_enabled());
+            // (The first alone: one pressed by key leaves the keyboard to what it opens, not to its neighbour in a panel that closes.)
+            self.first_focus(&resp, i == 0 && ui.is_enabled());
             if self.press(&resp) {
                 picked = Some(i);
             }

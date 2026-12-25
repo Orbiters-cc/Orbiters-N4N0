@@ -10,6 +10,45 @@ use orbiters_openvr::Matrix34;
 use std::collections::HashMap;
 use std::time::Instant;
 
+/// VRChat's frame at least this many of the headset's: a menu on the hand is told on its controller; under the second, in the room again.
+const SLOW_FROM: f32 = 1.25;
+const SLOW_UNTIL: f32 = 1.1;
+/// From the compositor's picture to its vsync, about.
+const COMPOSED_S: f32 = 0.003;
+
+/// How a menu that rides a hand is told to SteamVR. A place in the room is taken once for each frame of the game (batch 1237: 34 a second at
+/// VRChat's 34 fps, where the headset shows 72), so the menu goes in steps; one told on the controller goes with the hand at every frame of the
+/// headset. While VRChat keeps up with the headset the room is as even, and there it stays.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct OnController {
+    slow: bool,
+}
+
+/// How far ahead of now the hand is asked for, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Leads {
+    /// For the law that says where the menu is: smoothed, or on springs.
+    pub(super) law: f32,
+    /// For what it is told relative to, when it is told on the controller.
+    pub(super) hand: Option<f32>,
+}
+
+impl OnController {
+    /// `frame` a frame of the headset's, `game` one of VRChat's (none: not known), `photons` from the headset's vsync to its light, `prediction` to
+    /// the next vsync. On the controller the menu trails the hand by as much as it does in the room: that was set by eye against VRChat's own menu,
+    /// and holds what a place in the room takes to be seen.
+    pub(super) fn turn(&mut self, wanted: bool, frame: f32, game: Option<f32>, photons: f32, prediction: f32) -> Leads {
+        let in_room = prediction + 2.0 * frame;
+        self.slow = game.is_some_and(|g| g >= frame * if self.slow { SLOW_UNTIL } else { SLOW_FROM });
+        let Some(game) = game.filter(|_| wanted && self.slow) else { return Leads { law: in_room, hand: None } };
+        // A place in the room is told half a frame of the headset's before the game's next frame takes it, and stands for that whole frame.
+        let seen = (frame + game) / 2.0 + COMPOSED_S + photons;
+        // The less the hand is foreseen, the less of the forecast's trembling is in it.
+        let hand = prediction.max(seen - in_room);
+        Leads { law: hand + in_room - seen, hand: Some(hand) }
+    }
+}
+
 /// A part that rides the hand.
 #[derive(Clone, Copy, Debug)]
 struct Part {
@@ -116,6 +155,7 @@ impl Riding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use space::V3;
     use std::time::Duration;
 
     fn hand(t: f32) -> Matrix34 {
@@ -193,6 +233,64 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_menu_goes_on_the_controller_while_the_game_is_slower_than_the_headset() {
+        let mut way = OnController::default();
+        let f = 1.0 / 72.0;
+        let mut on = |wanted, game: Option<f32>| way.turn(wanted, f, game, 0.011, 0.01).hand.is_some();
+        assert!(!on(true, None) && !on(true, Some(f)) && !on(true, Some(1.2 * f)), "the game keeps up, or is not known");
+        assert!(on(true, Some(1.3 * f)) && on(true, Some(1.15 * f)), "slow, and near the edge it stays");
+        assert!(!on(false, Some(2.0 * f)) && on(true, Some(2.0 * f)), "only what is to go there");
+        assert!(!on(true, Some(1.05 * f)) && !on(true, Some(1.2 * f)) && !on(true, None));
+        assert_eq!(way.turn(true, f, Some(f), 0.011, 0.01), Leads { law: 0.01 + 2.0 * f, hand: None }, "in the room as ever");
+        for game in [1.3, 2.0, 3.0, 4.5, 8.0] {
+            let leads = way.turn(true, f, Some(game * f), 0.011, 0.01);
+            assert!(leads.law >= -1e-6 && leads.hand.is_some_and(|h| h >= 0.01), "nothing is asked of the past: {game} {leads:?}");
+        }
+    }
+
+    /// A page 30 cm from a hand that swings, as SteamVR shows it: told in the room it stands for a whole frame of the game, told on the controller it goes
+    /// at every frame of the headset, by the same law and as far behind the hand.
+    #[test]
+    fn on_the_controller_a_page_goes_evenly_and_as_far_behind_the_hand() {
+        let (f, photons, page) = (1.0f32 / 72.0, 0.011f32, on_hand(0.3));
+        let swing = |t: f32| {
+            let (s, c) = (0.25 * (4.0 * t).sin()).sin_cos();
+            Matrix34 { m: [[c, 0.0, s, 0.2 * (5.0 * t).sin()], [0.0, 1.0, 0.0, 1.1], [-s, 0.0, c, -0.3]] }
+        };
+        for game in [1.5f32, 2.0, 3.0] {
+            let shown = |on: bool| -> Vec<(f32, V3)> {
+                let mut way = OnController::default();
+                let mut smooth = Smooth::at(&swing(0.0));
+                let mut told: Vec<(f32, Matrix34)> = Vec::new();
+                let mut seen = Vec::new();
+                for n in 0..500 {
+                    let t = n as f32 * f;
+                    let leads = way.turn(on, f, Some(game * f), photons, f);
+                    let at = space::compose(&smooth.step(&swing(t + leads.law), 0.035, f), &page);
+                    told.push((t, leads.hand.map_or(at, |lead| space::compose(&space::inverse(&swing(t + lead)), &at))));
+                    // The compositor's picture just before the next vsync, with what the game's last frame took.
+                    let picture = t + f - COMPOSED_S;
+                    let taken = ((picture - 0.004) / (game * f)).floor() * game * f + 0.004;
+                    let Some((_, place)) = told.iter().rev().find(|(when, _)| *when <= taken) else { continue };
+                    let light = t + f + photons;
+                    seen.push((light, space::position(&if on { space::compose(&swing(light), place) } else { *place })));
+                }
+                seen.split_off(100)
+            };
+            // By how much it trails, and how unevenly it goes.
+            let measure = |seen: &[(f32, V3)]| {
+                let off = |late: f32| seen.iter().map(|(t, at)| space::length(space::sub(*at, space::position(&space::compose(&swing(t - late), &page)))).powi(2)).sum::<f32>();
+                let late = (0..80).map(|ms| ms as f32 / 1000.0).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap();
+                let uneven = seen.windows(3).map(|w| space::length(space::add(space::sub(w[2].1, w[1].1), space::sub(w[0].1, w[1].1))).powi(2)).sum::<f32>() / seen.len() as f32;
+                (late, uneven.sqrt())
+            };
+            let ((room, room_uneven), (hand, hand_uneven)) = (measure(&shown(false)), measure(&shown(true)));
+            assert!((room - hand).abs() <= 0.006, "{game}: {room} s behind in the room, {hand} on the controller");
+            assert!(hand_uneven < 0.35 * room_uneven, "{game}: uneven by {hand_uneven} m, in the room {room_uneven}");
         }
     }
 

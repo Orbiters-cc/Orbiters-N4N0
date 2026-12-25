@@ -98,23 +98,26 @@ pub fn start() {
 }
 
 /// `file`, written over by the test as often as it likes: the headset's, the left and the right hand's places (twelve `f32` each, as SteamVR's
-/// matrices), then VRChat's left menu button (`f32`, down above a half). Beside it, `<file>.shown` says every overlay of ours as JSON: its key,
+/// matrices), then VRChat's left menu button and the right hand's grip (`f32`, down above a half), then the game's frames a second. Beside it, `<file>.shown` says every overlay of ours as JSON: its key,
 /// whether it shows, the device it is on, its place.
 fn hands(file: &std::path::Path) {
-    const WORDS: usize = 37;
+    const WORDS: usize = 39;
     let c = stand_in::controls();
     let (shown, half) = (file.with_extension("shown"), file.with_extension("half"));
-    let (mut down, mut said) = (false, Instant::now());
+    c.lasers.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (mut down, mut said) = ([false; 2], Instant::now());
     loop {
         if let Some(words) = std::fs::read(file).ok().filter(|b| b.len() == WORDS * 4) {
             let word = |i: usize| f32::from_le_bytes([words[i * 4], words[i * 4 + 1], words[i * 4 + 2], words[i * 4 + 3]]);
             let place = |d: usize| orbiters_openvr::Matrix34 { m: std::array::from_fn(|r| std::array::from_fn(|k| word(d * 12 + r * 4 + k))) };
             *c.poses.locked() = std::array::from_fn(place);
-            let press = word(WORDS - 1) > 0.5;
-            if press != down {
-                down = press;
-                c.press("/actions/orbit/in/menu_left", press);
+            for (n, actions) in [&["/actions/orbit/in/menu_left"][..], &["/grip_right", "/grab_right"]].into_iter().enumerate() {
+                let press = word(36 + n) > 0.5;
+                if std::mem::replace(&mut down[n], press) != press {
+                    actions.iter().for_each(|a| c.press(a, press));
+                }
             }
+            c.game_hz.store(word(38) as u32, std::sync::atomic::Ordering::Relaxed);
         }
         if said.elapsed() > Duration::from_millis(20) {
             said = Instant::now();

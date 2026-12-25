@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 const CHUNK: Duration = Duration::from_secs(10);
 /// The compositor keeps the last frames: reading 64 of them five times a second misses none below 320 Hz.
 const POLL: Duration = Duration::from_millis(200);
+/// A frame length is what VRChat's frames are now for this long after its last new frame.
+const GAME_FRAME_KEPT: Duration = Duration::from_secs(2);
+/// How much of each read's length goes into the eased one: most of a change within a second.
+const GAME_FRAME_EASED: f32 = 0.35;
 
 /// How long VRChat's frames were: from one's start to the next's in SteamVR's records, over [`FrameLengths::ACROSS`] frames, a
 /// start being put on one of the headset's own frames. SteamVR's "client frame interval" says something else: 15.1 ms at
@@ -22,6 +26,12 @@ struct FrameLengths {
 
 impl FrameLengths {
     const ACROSS: usize = 5;
+
+    /// The mean length over the last starts, in seconds.
+    fn now(&self) -> Option<f32> {
+        let (first, last) = (self.starts.front()?, self.starts.back()?);
+        (self.starts.len() == Self::ACROSS && last.0 > first.0).then(|| ((last.1 - first.1) / f64::from(last.0 - first.0)) as f32)
+    }
 
     /// Frame `index` started at `start` (seconds, SteamVR's clock): each frame once, oldest first.
     fn started(&mut self, index: u32, start: f64) {
@@ -42,6 +52,8 @@ impl FrameLengths {
 
 pub struct FrameSampler {
     lengths: FrameLengths,
+    /// How long VRChat's frames are now, in seconds, eased over the last reads; and when a new one was last seen.
+    game_frame: Option<(f32, Instant)>,
     last_frame: Option<u32>,
     /// The FPS booster's frames since the last turn, and the last one it was given.
     fresh: Vec<orbiters_booster::frames::Frame>,
@@ -60,6 +72,7 @@ impl FrameSampler {
     pub fn new(steamvr: &vr::Client) -> Self {
         Self {
             lengths: FrameLengths::default(),
+            game_frame: None,
             last_frame: None,
             fresh: Vec::new(),
             fresh_through: None,
@@ -77,6 +90,11 @@ impl FrameSampler {
     /// is the same read.
     pub fn fresh(&self) -> &[orbiters_booster::frames::Frame] {
         &self.fresh
+    }
+
+    /// How long VRChat's frames are now, in seconds: none out of its scene, and none once it shows no new one.
+    pub fn game_frame(&self) -> Option<f32> {
+        self.game_frame.filter(|(_, seen)| seen.elapsed() < GAME_FRAME_KEPT).map(|(s, _)| s)
     }
 
     /// Reads the frames VRChat showed since the last read (`vrchat_scene`: VRChat has the scene and is not loading),
@@ -111,6 +129,7 @@ impl FrameSampler {
             self.fresh_through = Some(newest.saturating_sub(1).max(through.unwrap_or(0)));
         }
         if vrchat_scene {
+            let before = self.lengths.starts.back().map(|s| s.0);
             for t in &timings[..n] {
                 let new = self.last_frame.is_none_or(|last| t.frame_index > last);
                 if new && self.lengths.starts.back().is_none_or(|s| s.0 != t.frame_index) {
@@ -120,8 +139,12 @@ impl FrameSampler {
                     self.intervals.push(t.client_frame_interval_ms);
                 }
             }
+            if let Some(now) = self.lengths.now().filter(|_| self.lengths.starts.back().map(|s| s.0) != before) {
+                self.game_frame = Some((self.game_frame().map_or(now, |was| was + (now - was) * GAME_FRAME_EASED), Instant::now()));
+            }
         } else {
             self.lengths.starts.clear();
+            self.game_frame = None;
         }
         if newest.is_some() {
             self.last_frame = newest;
@@ -189,8 +212,9 @@ mod tests {
         for i in (0..30u32).filter(|i| i % 7 != 3) {
             l.started(i, f64::from(i) * 0.02);
         }
+        assert!((l.now().unwrap() - 0.02).abs() < 1e-4, "{:?}", l.now());
         l.started(1000, 60.0);
         assert!(l.lengths_ms.len() > 15 && l.lengths_ms.iter().all(|ms| (ms - 20.0).abs() < 0.1), "{:?}", l.lengths_ms);
-        assert_eq!(l.starts.len(), 1);
+        assert_eq!((l.starts.len(), l.now()), (1, None));
     }
 }

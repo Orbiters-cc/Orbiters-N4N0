@@ -176,7 +176,7 @@ impl Closing {
         false
     }
 
-    pub(super) fn follow(&mut self, _: &vr::Overlay, _: Instant, _: impl Fn(usize) -> Option<Matrix34>) {}
+    pub(super) fn follow(&mut self, _: &vr::Overlay, _: Instant, _: Option<(u32, Matrix34)>, _: impl Fn(usize) -> Option<Matrix34>) {}
 
     pub(super) fn step(&mut self, _: &vr::Overlay, _: &mut Presenter, _: Instant) -> Now {
         Now::Same
@@ -308,18 +308,21 @@ impl Closing {
     }
 
     /// Where each of the parts it was begun with would be now, were the menu open (none: it stands in the room): its pictures go there, at every
-    /// turn, whether or not there is a new one to show. Before [`Closing::step`].
-    pub(super) fn follow(&mut self, overlay: &vr::Overlay, now: Instant, part: impl Fn(usize) -> Option<Matrix34>) {
+    /// turn, whether or not there is a new one to show. With `on`, a controller and the pose of it that goes with those places, they are told on
+    /// it, which SteamVR then moves at the headset's own rate; without, in the room. Before [`Closing::step`].
+    pub(super) fn follow(&mut self, overlay: &vr::Overlay, now: Instant, on: Option<(u32, Matrix34)>, part: impl Fn(usize) -> Option<Matrix34>) {
         let Some(playing) = self.playing.as_mut() else { return };
         let at = now.saturating_duration_since(playing.asked).as_secs_f32();
         for (((plane, _), ride), handle) in playing.planes.iter().zip(&mut playing.rides).zip(&self.handles) {
-            let (Some((on, moves)), Some(lead)) = (ride.as_mut(), part(plane.lead)) else { continue };
-            if at <= 0.0 {
-                continue;
+            let (Some((in_lead, moves)), Some(lead)) = (ride.as_mut(), part(plane.lead)) else { continue };
+            let pose = space::compose(&lead, in_lead);
+            let _ = match &on {
+                Some((device, hand)) => overlay.set_transform_device_relative(*handle, *device, &space::compose(&space::inverse(hand), &pose)),
+                None => overlay.set_transform_absolute(*handle, &pose),
+            };
+            if at > 0.0 {
+                moves.add(at, &pose);
             }
-            let pose = space::compose(&lead, on);
-            let _ = overlay.set_transform_absolute(*handle, &pose);
-            moves.add(at, &pose);
         }
     }
 

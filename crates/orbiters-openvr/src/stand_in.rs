@@ -28,6 +28,10 @@ pub struct Controls {
     pub dashboard: AtomicBool,
     /// Device poses: the headset, the left and the right controller.
     pub poses: Mutex<[Matrix34; 3]>,
+    /// How many frames a second the game that has the scene shows; 0: SteamVR has no record of any.
+    pub game_hz: AtomicU32,
+    /// The controllers' own poses answer the pose actions (their lasers), by the hand in the action's name; off: no such action is active.
+    pub lasers: AtomicBool,
     /// Actions held down, by the name the overlay asked their handle for (`/actions/orbit/in/menu_left`...).
     pressed: Mutex<HashMap<String, Instant>>,
     /// Overlays shown now, and every show, hide and new picture with its time: the overlay's answers, timed.
@@ -143,6 +147,8 @@ pub fn controls() -> &'static Controls {
             dashboard: AtomicBool::new(false),
             // Standing, the hands down at the sides, palms in: nothing of ours in view.
             poses: Mutex::new([at(0.0, 1.7, 0.0), at(-0.25, 0.9, -0.1), at(0.25, 0.9, -0.1)]),
+            game_hz: AtomicU32::new(0),
+            lasers: AtomicBool::new(false),
             pressed: Mutex::new(HashMap::new()),
             log: Mutex::new(Vec::new()),
             shown: Mutex::new(Default::default()),
@@ -230,6 +236,7 @@ fn tables() -> &'static Tables {
         input[6] = analog as *const () as usize;
         input[7] = pose_action as *const () as usize;
         let mut compositor = blank();
+        compositor[11] = frame_timings as *const () as usize;
         compositor[24] = scene_focus as *const () as usize;
         compositor[35] = no_mirror as *const () as usize;
         let mut settings = blank();
@@ -445,10 +452,33 @@ unsafe extern "system" fn analog(action: u64, data: *mut AnalogData, _: u32, _: 
     0
 }
 
-unsafe extern "system" fn pose_action(_: u64, _: i32, _: f32, data: *mut PoseData, _: u32, _: u64) -> i32 {
+unsafe extern "system" fn pose_action(action: u64, _: i32, _: f32, data: *mut PoseData, _: u32, _: u64) -> i32 {
+    let c = controls();
+    let mut answer = PoseData::default();
+    let hand = c.lasers.load(Ordering::Relaxed).then(|| c.name_of(action)).flatten().and_then(|n| if n.ends_with("left") { Some(1) } else if n.ends_with("right") { Some(2) } else { None });
+    if let Some(hand) = hand {
+        answer.active = true;
+        answer.pose.device_to_absolute = c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[hand];
+        (answer.pose.pose_is_valid, answer.pose.device_is_connected) = (true, true);
+    }
     // SAFETY: a valid out-parameter, from `Input::pose`.
-    unsafe { *data = PoseData::default() };
+    unsafe { *data = answer };
     0
+}
+
+unsafe extern "system" fn frame_timings(out: *mut crate::compositor::FrameTiming, count: u32) -> u32 {
+    let c = controls();
+    let hz = f64::from(c.game_hz.load(Ordering::Relaxed));
+    let newest = (c.started.elapsed().as_secs_f64() * hz) as u32;
+    let n = count.min(newest);
+    for i in 0..n {
+        let index = newest - n + 1 + i;
+        // SAFETY: `count` entries, from `Compositor::frame_timings`.
+        let timing = unsafe { &mut *out.add(i as usize) };
+        timing.frame_index = index;
+        timing.system_time_s = f64::from(index) / hz;
+    }
+    n
 }
 
 unsafe extern "system" fn scene_focus() -> u32 {

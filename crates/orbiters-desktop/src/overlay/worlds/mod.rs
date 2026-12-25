@@ -51,6 +51,7 @@ use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 pub(crate) use paint_snapshot::PaintSnapshot;
 
+use super::floating::{screen::Told, space::Quad};
 use super::{Canvas, Presenter};
 use orbiters_i18n::tr;
 use crate::backend::Ctl;
@@ -216,6 +217,7 @@ pub struct Worlds {
     chip_drawn: Option<(bool, bool)>,
     /// Where the pill was put (under the menu as it was then).
     chip_placed: Option<Matrix34>,
+    chip_told: Told,
     bar: vr::OverlayHandle,
     bar_canvas: Option<Canvas>,
     bar_presented: crate::overlay::presented::Presented,
@@ -225,6 +227,7 @@ pub struct Worlds {
     bar_drawn: Option<BarLook>,
     bar_painted: Option<Instant>,
     bar_placed: Option<Matrix34>,
+    bar_told: Told,
     /// The bar asked for the capture's page while the panel was closed: the host opens it.
     open_asked: bool,
     /// What the computer's keys asked, done on the next turn.
@@ -449,6 +452,7 @@ impl Worlds {
             backspace_held: None,
             chip_drawn: None,
             chip_placed: None,
+            chip_told: Default::default(),
             bar,
             bar_canvas: None,
             bar_presented: Default::default(),
@@ -458,6 +462,7 @@ impl Worlds {
             bar_drawn: None,
             bar_painted: None,
             bar_placed: None,
+            bar_told: Default::default(),
             open_asked: false,
             deferred: Vec::new(),
             feedback: FeedbackView::default(),
@@ -582,6 +587,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             backspace_held: None,
             chip_drawn: None,
             chip_placed: None,
+            chip_told: Default::default(),
             bar: 0,
             bar_canvas: None,
             bar_presented: Default::default(),
@@ -591,6 +597,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             bar_drawn: None,
             bar_painted: None,
             bar_placed: None,
+            bar_told: Default::default(),
             open_asked: false,
             deferred: Vec::new(),
             feedback: FeedbackView::default(),
@@ -1328,7 +1335,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     /// The pill and the bar while they show, for the controllers' lasers: each overlay, where it is and its pixels
     /// (their mouse events count in those, from the bottom left).
     pub fn pointables(&self) -> Vec<super::floating::Pointable> {
-        use super::floating::{space::Quad, Pointable};
+        use super::floating::Pointable;
         let mut out = Vec::new();
         for (shown, handle, placed, width, px) in
             [(self.chip_shown, self.chip, self.chip_placed, CHIP_WIDTH_M, CHIP_PX), (self.bar_shown, self.bar, self.bar_placed, BAR_WIDTH_M, BAR_PX)]
@@ -2332,7 +2339,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     }
 
     /// One turn: what the panel asked of the app, the app's feedback, the capture view and its download, the pill or
-    /// the bar under the menu (`menu_at`: the menu's place while it shows its front, the panel open or not). Returns
+    /// the bar under the menu (`menu_at`: the menu's place while it shows its front, the panel open or not, and the controller that carries it with its pose). Returns
     /// whether the pill or the bar asked for the panel (the host opens it then) and whether a press happened (for the
     /// click sound).
     pub(super) fn update(
@@ -2342,7 +2349,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         presenter: &mut Presenter,
         snap: &Snapshot,
         backend: &Ctl,
-        menu_at: Option<&Matrix34>,
+        menu_at: Option<(&Matrix34, Option<(u32, Matrix34)>)>,
     ) -> (bool, bool) {
         // Fast path when the legacy play-space menu is closed and no 3D capture, download, or shared view is active.
         let completely_idle = !self.open
@@ -2457,7 +2464,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     }
 
     /// The pill under the menu, while the menu shows (and neither the panel nor a capture does).
-    fn update_chip(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, menu_at: Option<&Matrix34>) -> (bool, bool) {
+    fn update_chip(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, menu_at: Option<(&Matrix34, Option<(u32, Matrix34)>)>) -> (bool, bool) {
         let show = menu_at.is_some() && !self.open && self.current.is_none();
         if !show && !self.chip_shown {
             return (false, false);
@@ -2504,11 +2511,10 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             }
             return (false, clicked);
         }
-        let at = under_menu(menu_at.expect("checked above"), CHIP_WIDTH_M * CHIP_PX[1] as f32 / CHIP_PX[0] as f32);
-        if self.chip_placed != Some(at) {
-            let _ = overlay.set_transform_absolute(self.chip, &at);
-            self.chip_placed = Some(at);
-        }
+        let (menu, on) = menu_at.expect("checked above");
+        let at = under_menu(menu, CHIP_WIDTH_M * CHIP_PX[1] as f32 / CHIP_PX[0] as f32);
+        self.chip_told.tell(overlay, self.chip, &Quad { transform: at, width: CHIP_WIDTH_M, height: CHIP_WIDTH_M * CHIP_PX[1] as f32 / CHIP_PX[0] as f32 }, on);
+        self.chip_placed = Some(at);
         let look = (self.chip_hover, self.chip_pressed);
         if self.chip_drawn != Some(look) || !self.chip_shown {
             let canvas = self.chip_canvas.get_or_insert_with(|| Canvas::new(CHIP_PX[0], CHIP_PX[1]));
@@ -2531,7 +2537,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
     }
 
     /// The capture's bar under the menu or the panel, while the menu shows and a capture shows or loads.
-    fn update_bar(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, menu_at: Option<&Matrix34>) -> (bool, bool) {
+    fn update_bar(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, menu_at: Option<(&Matrix34, Option<(u32, Matrix34)>)>) -> (bool, bool) {
         let show = menu_at.is_some() && self.current.is_some();
         if !show && !self.bar_shown {
             return (std::mem::take(&mut self.open_asked), false);
@@ -2584,11 +2590,10 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
             }
             return (opened, clicked);
         }
-        let at = under_menu(menu_at.expect("checked above"), BAR_WIDTH_M * BAR_PX[1] as f32 / BAR_PX[0] as f32);
-        if self.bar_placed != Some(at) {
-            let _ = overlay.set_transform_absolute(self.bar, &at);
-            self.bar_placed = Some(at);
-        }
+        let (menu, on) = menu_at.expect("checked above");
+        let at = under_menu(menu, BAR_WIDTH_M * BAR_PX[1] as f32 / BAR_PX[0] as f32);
+        self.bar_told.tell(overlay, self.bar, &Quad { transform: at, width: BAR_WIDTH_M, height: BAR_WIDTH_M * BAR_PX[1] as f32 / BAR_PX[0] as f32 }, on);
+        self.bar_placed = Some(at);
         let status = self.status();
         let loading = !status.shown && status.error.is_none();
         let look: BarLook = (

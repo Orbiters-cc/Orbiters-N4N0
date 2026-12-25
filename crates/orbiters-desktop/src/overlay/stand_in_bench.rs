@@ -98,10 +98,11 @@ pub fn start() {
 }
 
 /// `file`, written over by the test as often as it likes: the headset's, the left and the right hand's places (twelve `f32` each, as SteamVR's
-/// matrices), then VRChat's left menu button and the right hand's grip (`f32`, down above a half), then the game's frames a second. Beside it, `<file>.shown` says every overlay of ours as JSON: its key,
+/// matrices), then VRChat's left menu button and the right hand's grip (`f32`, down above a half), then the game's frames a second, then how fast each
+/// hand goes, left and right (three `f32` each, metres a second: SteamVR foresees them by it). Beside it, `<file>.shown` says every overlay of ours as JSON: its key,
 /// whether it shows, the device it is on, its place.
 fn hands(file: &std::path::Path) {
-    const WORDS: usize = 39;
+    const WORDS: usize = 45;
     let c = stand_in::controls();
     let (shown, half) = (file.with_extension("shown"), file.with_extension("half"));
     c.lasers.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -111,6 +112,7 @@ fn hands(file: &std::path::Path) {
             let word = |i: usize| f32::from_le_bytes([words[i * 4], words[i * 4 + 1], words[i * 4 + 2], words[i * 4 + 3]]);
             let place = |d: usize| orbiters_openvr::Matrix34 { m: std::array::from_fn(|r| std::array::from_fn(|k| word(d * 12 + r * 4 + k))) };
             *c.poses.locked() = std::array::from_fn(place);
+            *c.speeds.locked() = [[0.0; 3], std::array::from_fn(|k| word(39 + k)), std::array::from_fn(|k| word(42 + k))];
             for (n, actions) in [&["/actions/orbit/in/menu_left"][..], &["/grip_right", "/grab_right"]].into_iter().enumerate() {
                 let press = word(36 + n) > 0.5;
                 if std::mem::replace(&mut down[n], press) != press {

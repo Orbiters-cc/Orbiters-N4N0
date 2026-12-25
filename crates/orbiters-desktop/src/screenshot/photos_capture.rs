@@ -49,6 +49,20 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         home: None,
         library: None,
     });
+    // Batch 1237: Settings › Overlay & VR, "Smoother pages on the hand" as it comes, off.
+    scenarios.push(Scenario {
+        name: "settings-pages-on-hand",
+        page: Page::Settings,
+        snapshot: idle.clone(),
+        frames: 120,
+        open_detail: false,
+        toasts: vec![],
+        pointer: None,
+        scroll: 0.0,
+        world: None,
+        home: None,
+        library: None,
+    });
     // Batch 2026-11-29 J round 2: Settings › VR, the camera's lining up for the avatar worn (made-up), with its Line up in VR and Reset.
     let mut worn = idle.clone();
     worn.n4n0.avatar_id = Some("avtr_00000000-0000-4000-8000-00000000f0c5".into());

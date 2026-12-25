@@ -28,6 +28,8 @@ pub struct Controls {
     pub dashboard: AtomicBool,
     /// Device poses: the headset, the left and the right controller.
     pub poses: Mutex<[Matrix34; 3]>,
+    /// How fast each goes, metres a second: asked for a pose ahead of now, the stand-in foresees it by that, as SteamVR does. At rest unless set.
+    pub speeds: Mutex<[[f32; 3]; 3]>,
     /// How many frames a second the game that has the scene shows; 0: SteamVR has no record of any.
     pub game_hz: AtomicU32,
     /// The controllers' own poses answer the pose actions (their lasers), by the hand in the action's name; off: no such action is active.
@@ -93,6 +95,16 @@ impl Controls {
         self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().filter(|(at, _, _)| *at >= from && *at < to).count()
     }
 
+    /// The poses `seconds` from now.
+    fn ahead(&self, seconds: f32) -> [Matrix34; 3] {
+        let mut at = *self.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let speeds = *self.speeds.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (at, speed) in at.iter_mut().zip(speeds) {
+            (0..3).for_each(|i| at.m[i][3] += speed[i] * seconds);
+        }
+        at
+    }
+
     fn read(&self, handle: u64) {
         *self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(handle).or_default() += 1;
     }
@@ -147,6 +159,7 @@ pub fn controls() -> &'static Controls {
             dashboard: AtomicBool::new(false),
             // Standing, the hands down at the sides, palms in: nothing of ours in view.
             poses: Mutex::new([at(0.0, 1.7, 0.0), at(-0.25, 0.9, -0.1), at(0.25, 0.9, -0.1)]),
+            speeds: Mutex::new([[0.0; 3]; 3]),
             game_hz: AtomicU32::new(0),
             lasers: AtomicBool::new(false),
             pressed: Mutex::new(HashMap::new()),
@@ -277,8 +290,8 @@ unsafe extern "system" fn since_vsync(seconds: *mut f32, frame: *mut u64) -> boo
     true
 }
 
-unsafe extern "system" fn poses(_: i32, _: f32, out: *mut Pose, count: u32) {
-    let at = *controls().poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+unsafe extern "system" fn poses(_: i32, seconds: f32, out: *mut Pose, count: u32) {
+    let at = controls().ahead(seconds);
     // SAFETY: `count` poses, from `Client::poses`.
     let out = unsafe { std::slice::from_raw_parts_mut(out, (count as usize).min(MAX_DEVICES)) };
     for (i, pose) in out.iter_mut().enumerate() {
@@ -452,13 +465,13 @@ unsafe extern "system" fn analog(action: u64, data: *mut AnalogData, _: u32, _: 
     0
 }
 
-unsafe extern "system" fn pose_action(action: u64, _: i32, _: f32, data: *mut PoseData, _: u32, _: u64) -> i32 {
+unsafe extern "system" fn pose_action(action: u64, _: i32, seconds: f32, data: *mut PoseData, _: u32, _: u64) -> i32 {
     let c = controls();
     let mut answer = PoseData::default();
     let hand = c.lasers.load(Ordering::Relaxed).then(|| c.name_of(action)).flatten().and_then(|n| if n.ends_with("left") { Some(1) } else if n.ends_with("right") { Some(2) } else { None });
     if let Some(hand) = hand {
         answer.active = true;
-        answer.pose.device_to_absolute = c.poses.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[hand];
+        answer.pose.device_to_absolute = c.ahead(seconds)[hand];
         (answer.pose.pose_is_valid, answer.pose.device_is_connected) = (true, true);
     }
     // SAFETY: a valid out-parameter, from `Input::pose`.

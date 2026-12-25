@@ -1657,6 +1657,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     if orbiters_core::here::HERE.steam_vr {
         booster::recover_first(&steamvr);
     }
+    // Apart from the link to the service, which comes next: "linked" 2 s late could be either (59123).
+    orbiters_core::start_trace::stage("restored");
     let server = Server::find();
     let client = Client::connect(&endpoint, Role::Overlay)?;
     orbiters_core::start_trace::stage("linked");

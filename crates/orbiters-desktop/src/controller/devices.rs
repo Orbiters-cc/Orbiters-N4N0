@@ -1533,7 +1533,7 @@ impl Actor {
                 }
                 rt.told.push(key);
             }
-            let shown = crate::system_notice::here() && crate::system_notice::show(&title, &text).map_err(|e| orbiters_core::log_warn!("devices: the notification was not shown ({e})", e = e)).is_ok(); // i18n: not shown (the log)
+            let shown = crate::system_notice::told("devices", &title, &text);
             if !shown || kind == NoticeKind::Warning {
                 self.ctl.notify(kind, text);
             }

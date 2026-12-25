@@ -242,7 +242,8 @@ pub(crate) enum IndexFailure {
     FrameCountMismatch { copied: u64, expected: u64 },
     DimensionsMismatch { got_w: u32, got_h: u32, expected_w: u32, expected_h: u32 },
     AudioMismatch { indexed_has_audio: bool, source_has_audio: bool },
-    DurationMismatch { copied_ms: i64, header_ms: i64, indexed_ms: i64 },
+    /// How far each track of the copy goes, so that a report says which one is short (57574: 14 s of 19.5, and not which).
+    DurationMismatch { copied_ms: i64, header_ms: i64, indexed_ms: i64, video_ms: i64, audio_ms: i64 },
     SyncFailed { os_code: Option<i32> },
     RenameFailed { os_code: Option<i32>, attempts: u8 },
 }
@@ -289,8 +290,8 @@ impl std::fmt::Display for IndexFailure {
             Self::AudioMismatch { indexed_has_audio, source_has_audio } => {
                 write!(f, "audio_mismatch (indexed {indexed_has_audio}, source {source_has_audio})") // i18n: not shown (diagnostics)
             }
-            Self::DurationMismatch { copied_ms, header_ms, indexed_ms } => {
-                write!(f, "duration_mismatch (copied {copied_ms} ms, header {header_ms} ms, indexed {indexed_ms} ms)") // i18n: not shown (diagnostics)
+            Self::DurationMismatch { copied_ms, header_ms, indexed_ms, video_ms, audio_ms } => {
+                write!(f, "duration_mismatch (copied {copied_ms} ms, header {header_ms} ms, indexed {indexed_ms} ms, pictures {video_ms} ms, sound {audio_ms} ms)") // i18n: not shown (diagnostics)
             }
             Self::SyncFailed { os_code: Some(code) } => write!(f, "sync_failed (os {code})"), // i18n: not shown (diagnostics)
             Self::SyncFailed { os_code: None } => f.write_str("sync_failed"),
@@ -747,7 +748,8 @@ mod imp {
     /// Maximum tolerated initial PTS offset for the first clean-point keyframe when indexing a full recording (500 ms).
     const INDEX_FIRST_KF_MAX_OFFSET_100NS: i64 = 5_000_000;
     enum IndexCopyOutcome {
-        Copied { frames: u64, duration_s: f64, first_ts_100ns: i64 },
+        /// `video_ms`, `audio_ms`: where each track's last packet ends.
+        Copied { frames: u64, duration_s: f64, first_ts_100ns: i64, video_ms: i64, audio_ms: i64 },
         NotAligned { first_ts_100ns: i64 },
     }
 
@@ -771,7 +773,7 @@ mod imp {
         // duration ends at the video boundary.
         let end = header.duration_s + super::INDEX_LONGER_S;
         let copied = try_index_stream_copy(path, guard.path(), (end * 1e7) as i64)?;
-        let IndexCopyOutcome::Copied { frames, duration_s, first_ts_100ns } = copied else {
+        let IndexCopyOutcome::Copied { frames, duration_s, first_ts_100ns, video_ms, audio_ms } = copied else {
             let first_ts_ms = match copied {
                 IndexCopyOutcome::NotAligned { first_ts_100ns } => first_ts_100ns / 10_000,
                 IndexCopyOutcome::Copied { .. } => 0,
@@ -802,6 +804,8 @@ mod imp {
                 copied_ms: (duration_s * 1000.0).round() as i64,
                 header_ms: (header.duration_s * 1000.0).round() as i64,
                 indexed_ms: (indexed.duration_s * 1000.0).round() as i64,
+                video_ms,
+                audio_ms,
             });
         }
         std::fs::File::options()
@@ -1212,6 +1216,8 @@ mod imp {
                 frames,
                 duration_s: max_end_100ns as f64 / 10_000_000.0,
                 first_ts_100ns: first_ts,
+                video_ms: video_end / 10_000,
+                audio_ms: audio_end / 10_000,
             })
         })();
         let outcome = copy_res.map_err(|e| IndexFailure::StreamCopy { hresult: extract_hresult(&e) })?;
@@ -3182,7 +3188,7 @@ mod tests {
             IndexFailure::FrameCountMismatch { copied: 119, expected: 120 },
             IndexFailure::DimensionsMismatch { got_w: 1280, got_h: 720, expected_w: 1920, expected_h: 1080 },
             IndexFailure::AudioMismatch { indexed_has_audio: false, source_has_audio: true },
-            IndexFailure::DurationMismatch { copied_ms: 5000, header_ms: 5300, indexed_ms: 5000 },
+            IndexFailure::DurationMismatch { copied_ms: 5000, header_ms: 5300, indexed_ms: 5000, video_ms: 4800, audio_ms: 5000 },
             IndexFailure::SyncFailed { os_code: Some(5) },
             IndexFailure::RenameFailed { os_code: Some(32), attempts: 6 },
         ];

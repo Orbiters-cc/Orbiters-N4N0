@@ -466,7 +466,7 @@ impl Running {
     }
 
     /// The MIDI devices it speaks to: `open` opens one that is not yet. Those that could not be.
-    pub(crate) fn midi_outs(&self, keep: &[String], open: impl Fn(&str) -> Result<Box<dyn midi::Out>, midi::No>) -> HashMap<String, midi::No> {
+    pub(super) fn midi_outs(&self, keep: &[String], open: impl Fn(&str) -> Result<Box<dyn midi::Out>, midi::No>) -> HashMap<String, midi::No> {
         let mut s = self.shared.engine.locked();
         s.midi.retain(|name, _| keep.contains(name));
         let mut not = HashMap::new();

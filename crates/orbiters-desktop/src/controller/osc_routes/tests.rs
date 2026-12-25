@@ -44,14 +44,22 @@ impl Program {
     }
 }
 
-/// A port nobody holds now.
+/// A port nobody holds now, below those the system hands out by itself: another test that asks for any port is never given this one
+/// between two uses of it here.
+fn free_port(free: impl Fn(u16) -> bool) -> u16 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let own = u64::from(std::process::id()) * 97;
+    let tried = || 20_000 + ((own + NEXT.fetch_add(1, Ordering::Relaxed)) % 12_000) as u16;
+    std::iter::repeat_with(tried).take(12_000).find(|&port| free(port)).unwrap()
+}
+
 fn unheld() -> u16 {
-    program().port
+    free_port(|port| UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
 /// The same for a connection: Windows keeps ranges for itself that a datagram's port may be in.
 fn unheld_tcp() -> u16 {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port()
+    free_port(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
 fn port(port: u16) -> From {

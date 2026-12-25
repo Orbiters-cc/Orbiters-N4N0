@@ -383,3 +383,88 @@ fn a_move_is_cancelled_undone_and_chosen() {
         assert!(widgets::control(&w.ctx, label).is_none(), "{label}");
     }
 }
+
+fn shown(id: u64, state: crate::osc_routes_view::State) -> crate::osc_routes_view::Shown {
+    use orbiters_n4n0_core::routes::{From, Place, Route};
+    let route = Route { id, on: true, name: format!("Route {id}"), ..Route::new(From::Port { port: 9020, others: false, only: None }, Place::Avatar) };
+    crate::osc_routes_view::Shown { route, state }
+}
+
+/// The page of someone with no route has no OSC tab; asked for, it is there, and by keyboard alone a route is made, whose tab then
+/// stays, signed in to VRChat or not.
+#[test]
+fn a_route_is_made_and_its_tab_stays() {
+    use crate::osc_routes_view::State as Goes;
+    let (snap, _) = signed_in();
+    let mut w = Window::new(snap.clone());
+    assert!(widgets::control(&w.ctx, "OSC").is_none() && !in_menu(&snap), "the page is no busier");
+    w.state.show_osc();
+    w.settle();
+    assert!(w.said().is_empty(), "nothing is watched where nothing runs");
+    w.tab_to("New route");
+    w.key(Key::Enter);
+    w.settle();
+    w.tab_to("route-port");
+    w.frame(vec![Event::Text("9020".into())]);
+    w.settle();
+    w.tab_to("Turn on");
+    w.key(Key::Enter);
+    w.settle();
+    let said = w.said();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Save") && said[0].contains("port: 9020, others: false") && said[0].contains("on: true") && said[0].contains("place: Avatar"), "{said:?}");
+
+    let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+    snap.osc_routes.routes = vec![shown(3, Goes::Runs { beside: None })];
+    assert!(in_menu(&snap), "signed out of VRChat too");
+    let mut w = Window::new(snap);
+    w.state.show_osc();
+    w.settle();
+    assert!(w.said().iter().all(|s| s == "Watch"), "its values are asked for while it shows");
+    assert!(w.rests_for < std::time::Duration::from_secs(2));
+}
+
+/// A row opens in place, is muted, switched and deleted; a port that is taken has its way out beside it.
+#[test]
+fn a_route_s_row_does_what_it_says() {
+    use crate::osc_routes_view::State as Goes;
+    let (mut snap, _) = signed_in();
+    snap.osc_routes.routes = vec![shown(3, Goes::Runs { beside: None }), shown(4, Goes::Taken { port: 9020, program: Some("Mixer".into()), free: Some(9021) })];
+    let mut w = Window::new(snap);
+    w.state.show_osc();
+    w.settle();
+    w.said();
+    let said = |w: &Window| -> Vec<String> { w.said().into_iter().filter(|s| s != "Watch").collect() };
+    w.tab_to("Mute");
+    w.key(Key::Enter);
+    w.tab_to("Use port 9021");
+    w.key(Key::Enter);
+    let all = said(&w);
+    assert_eq!(all[0], "Mute { id: 3, muted: true }");
+    assert!(all[1].starts_with("Save") && all[1].contains("port: 9021") && all[1].contains("id: 4"), "{all:?}");
+    assert!(widgets::control(&w.ctx, "Port 9020").is_none());
+    w.tab_to("Route 3");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(widgets::control(&w.ctx, "Port 9020").is_some(), "its blocks show");
+    w.tab_to("Mute all");
+    w.key(Key::Enter);
+    assert_eq!(said(&w), ["MuteAll(true)"]);
+}
+
+/// Other devices are heard only after a press that says what Windows will ask.
+#[test]
+fn other_devices_are_a_press_of_their_own() {
+    use crate::osc_routes_view::State as Goes;
+    let (mut snap, _) = signed_in();
+    snap.osc_routes.routes = vec![shown(3, Goes::Off)];
+    let route = snap.osc_routes.routes[0].route.clone();
+    let mut w = Window::new(snap);
+    w.state.show_osc().stage_editor(Rect::from_min_size(Pos2::ZERO, vec2(100.0, 40.0)), Some(route)).stage(osc_editor::Block::From, true);
+    w.settle();
+    let heard = |w: &Window| w.state.osc.editor.as_ref().unwrap().route().0.from;
+    assert!(matches!(heard(&w), orbiters_n4n0_core::routes::From::Port { others: false, .. }), "asking is not yes");
+    let yes = w.at("Hear other devices");
+    w.click(yes.center());
+    assert!(matches!(heard(&w), orbiters_n4n0_core::routes::From::Port { others: true, .. }));
+}

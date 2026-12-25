@@ -331,10 +331,10 @@ fn turn_name(turn: Turn) -> &'static str {
 }
 
 /// One of the choices a block opens into; those of one `group` stand together under its name.
-struct Choice {
-    group: &'static str,
-    glyph: &'static str,
-    label: &'static str,
+pub(super) struct Choice {
+    pub(super) group: &'static str,
+    pub(super) glyph: &'static str,
+    pub(super) label: &'static str,
 }
 
 fn start_choices(who: &Who) -> Vec<(Choice, Start)> {
@@ -1264,62 +1264,8 @@ impl Editor {
         }
     }
 
-    /// Choices side by side, each group from a line of its own under its name; the one pressed.
-    fn grid(&mut self, ui: &mut Ui, choices: &[&Choice], columns: usize, current: Option<usize>) -> Option<usize> {
-        let ctx = ui.ctx().clone();
-        let (gap, h) = (8.0, 50.0);
-        let width = ui.available_width();
-        let columns = if width / columns as f32 >= 180.0 { columns } else { 2 };
-        let w = (width - gap * (columns as f32 - 1.0)) / columns as f32;
-        // Where each stands, and each group's name over its first.
-        let (mut places, mut names) = (Vec::new(), Vec::new());
-        let (mut y, mut column) = (0.0, 0);
-        for (i, c) in choices.iter().enumerate() {
-            let new = !c.group.is_empty() && (i == 0 || choices[i - 1].group != c.group);
-            if i > 0 && (new || column == columns) {
-                (y, column) = (y + h + gap, 0);
-            }
-            if new {
-                y += if i > 0 { 6.0 } else { 0.0 };
-                names.push((y, c.group));
-                y += 22.0;
-            }
-            places.push(vec2(column as f32 * (w + gap), y));
-            column += 1;
-        }
-        let (area, _) = ui.allocate_exact_size(vec2(width, y + h), Sense::hover());
-        for (y, name) in names {
-            widgets::text_truncated(ui.painter(), pos2(area.left(), area.top() + y + 8.0), Align2::LEFT_CENTER, &Txt::new(name, 12.5).color(theme::fg_3()), width);
-        }
-        let mut picked = None;
-        for (i, c) in choices.iter().enumerate() {
-            let r = Rect::from_min_size(area.min + places[i], vec2(w, h));
-            let resp = ui.interact(r, ui.scope_id().with(("choice", i)), Sense::click());
-            widgets::note_control(&ctx, c.label, r, true);
-            let on = current == Some(i);
-            let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
-            let press = anim::toggle(&ctx, resp.id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
-            let r = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.03 * press));
-            let p = ui.painter();
-            widgets::frame(p, r, 14.0, theme::mix(theme::ink_700(), theme::ink_600(), hover));
-            let tile = Rect::from_center_size(pos2(r.left() + 12.0 + 16.0, r.center().y), vec2(32.0, 32.0));
-            draw::tile(p, tile, c.glyph, if on { Tint::Accent } else { Tint::Plain });
-            let x = tile.right() + 12.0;
-            let room = r.right() - 10.0 - x;
-            let words = capital(c.label);
-            let label = Txt::new(&words, 13.0).weight(weight::SEMIBOLD).line_height(17.0);
-            let mut job = label.job(room);
-            job.wrap.max_rows = 2;
-            let g = p.layout_job(job);
-            p.galley(pos2(x, r.center().y - g.size().y * 0.5), g, theme::fg());
-            // (The first alone: one pressed by key leaves the keyboard to what it opens, not to its neighbour in a panel that closes.)
-            self.first_focus(&resp, i == 0 && ui.is_enabled());
-            if self.press(&resp) {
-                picked = Some(i);
-            }
-            resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        }
-        picked
+    fn grid(&mut self, ui: &mut Ui, all: &[&Choice], columns: usize, current: Option<usize>) -> Option<usize> {
+        choices(ui, all, columns, current, &mut self.by_key)
     }
 
     /// What changes one value of a block.
@@ -1924,6 +1870,68 @@ impl Editor {
     }
 }
 
+/// Choices side by side, each group from a line of its own under its name; the one pressed.
+pub(super) fn choices(ui: &mut Ui, choices: &[&Choice], columns: usize, current: Option<usize>, by_key: &mut bool) -> Option<usize> {
+    let ctx = ui.ctx().clone();
+    let (gap, h) = (8.0, 50.0);
+    let width = ui.available_width();
+    let columns = if width / columns as f32 >= 180.0 { columns } else { 2 };
+    let w = (width - gap * (columns as f32 - 1.0)) / columns as f32;
+    // Where each stands, and each group's name over its first.
+    let (mut places, mut names) = (Vec::new(), Vec::new());
+    let (mut y, mut column) = (0.0, 0);
+    for (i, c) in choices.iter().enumerate() {
+        let new = !c.group.is_empty() && (i == 0 || choices[i - 1].group != c.group);
+        if i > 0 && (new || column == columns) {
+            (y, column) = (y + h + gap, 0);
+        }
+        if new {
+            y += if i > 0 { 6.0 } else { 0.0 };
+            names.push((y, c.group));
+            y += 22.0;
+        }
+        places.push(vec2(column as f32 * (w + gap), y));
+        column += 1;
+    }
+    let (area, _) = ui.allocate_exact_size(vec2(width, y + h), Sense::hover());
+    for (y, name) in names {
+        widgets::text_truncated(ui.painter(), pos2(area.left(), area.top() + y + 8.0), Align2::LEFT_CENTER, &Txt::new(name, 12.5).color(theme::fg_3()), width);
+    }
+    let mut picked = None;
+    for (i, c) in choices.iter().enumerate() {
+        let r = Rect::from_min_size(area.min + places[i], vec2(w, h));
+        let resp = ui.interact(r, ui.scope_id().with(("choice", i)), Sense::click());
+        widgets::note_control(&ctx, c.label, r, true);
+        let on = current == Some(i);
+        let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
+        let press = anim::toggle(&ctx, resp.id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
+        let r = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.03 * press));
+        let p = ui.painter();
+        let ground = theme::mix(theme::ink_700(), theme::ink_600(), hover);
+        widgets::frame(p, r, 14.0, if on { theme::mix(ground, theme::accent(), 0.14) } else { ground });
+        let tile = Rect::from_center_size(pos2(r.left() + 12.0 + 16.0, r.center().y), vec2(32.0, 32.0));
+        draw::tile(p, tile, c.glyph, if on { Tint::Accent } else { Tint::Plain });
+        let x = tile.right() + 12.0;
+        let room = r.right() - 10.0 - x;
+        let words = capital(c.label);
+        let label = Txt::new(&words, 13.0).weight(weight::SEMIBOLD).line_height(17.0);
+        let mut job = label.job(room);
+        job.wrap.max_rows = 2;
+        let g = p.layout_job(job);
+        p.galley(pos2(x, r.center().y - g.size().y * 0.5), g, theme::fg());
+        // (The first alone: one pressed by key leaves the keyboard to what it opens, not to its neighbour in a panel that closes.)
+        if i == 0 && ui.is_enabled() && std::mem::take(by_key) {
+            resp.request_focus();
+        }
+        if widgets::activated(&resp) {
+            *by_key = resp.clicked() && !resp.clicked_by(egui::PointerButton::Primary);
+            picked = Some(i);
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    picked
+}
+
 /// What the footer says of a flow that keeps itself.
 fn on_says(flow: &Flow) -> &'static str {
     if !flow.on {
@@ -1950,13 +1958,13 @@ fn signed_in(cx: &Cx) -> bool {
 }
 
 /// A small caret that turns over as `t` goes to 1.
-fn caret(p: &egui::Painter, c: egui::Pos2, t: f32) {
+pub(super) fn caret(p: &egui::Painter, c: egui::Pos2, t: f32) {
     let s = 3.6;
     let dy = s * 0.5 * (1.0 - 2.0 * t.clamp(-0.2, 1.2));
     p.line(vec![pos2(c.x - s, c.y - dy), pos2(c.x, c.y + dy), pos2(c.x + s, c.y - dy)], egui::Stroke::new(1.6, theme::fg_2()));
 }
 
-fn caption(ui: &mut Ui, text: &str) {
+pub(super) fn caption(ui: &mut Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     widgets::text_truncated(ui.painter(), pos2(r.left(), r.top() + 8.0), Align2::LEFT_CENTER, &Txt::new(text, 12.5).color(theme::fg_3()), r.width());
 }
@@ -1969,7 +1977,7 @@ fn writes(ui: &mut Ui, field: impl FnOnce(&mut Ui) -> Response) -> Response {
 }
 
 /// Chips, wrapped; the one pressed.
-fn chips_row(ui: &mut Ui, chips: Vec<Chip<'_>>) -> Option<usize> {
+pub(super) fn chips_row(ui: &mut Ui, chips: Vec<Chip<'_>>) -> Option<usize> {
     let widths: Vec<f32> = chips.iter().map(|c| c.width(ui)).collect();
     let (offsets, h) = widgets::flow(&widths, ui.available_width(), 32.0, 8.0);
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());

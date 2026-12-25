@@ -1692,6 +1692,11 @@ impl App {
         if pages::friend_alerts::take_open_automation(&ctx) {
             self.set_page(Page::Automation, anim::time(&ctx));
         }
+        // Settings' "OSC routes" (batch 1237): their tab, also before there is one.
+        if pages::automation::osc::take_open(&ctx) {
+            self.set_page(Page::Automation, anim::time(&ctx));
+            self.automation.show_osc();
+        }
     }
 }
 

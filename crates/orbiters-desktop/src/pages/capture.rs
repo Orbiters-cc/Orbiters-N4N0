@@ -1772,6 +1772,9 @@ pub(crate) mod tests {
         fn automations(&self, command: crate::controller::automations::Command) {
             self.push(format!("{command:?}"));
         }
+        fn osc_routes(&self, command: crate::controller::osc_routes::Command) {
+            self.push(format!("{command:?}"));
+        }
         fn view(&self) -> Arc<Snapshot> {
             Arc::new(Snapshot::new(Settings::default()))
         }

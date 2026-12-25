@@ -555,6 +555,10 @@ pub enum ToService {
     Automations {
         command: crate::automations_view::Command,
     },
+    /// The Automation page's OSC tab (batch 1237).
+    OscRoutes {
+        command: crate::osc_routes_view::Command,
+    },
     /// Group photo announcements & "Want to play with you" notifications (batch 1211).
     SocialNotice {
         command: crate::parts::social_notice::SocialNoticeCommand,
@@ -1994,6 +1998,14 @@ pub(crate) mod tests {
             picture_hidden: true,
             view_restored_until_s: 15,
         };
+        // The OSC routes (batch 1237): one that runs, one kept for a newer build, and a value passing.
+        {
+            use crate::osc_routes_view::{Saved, Shown, State, Status};
+            use orbiters_n4n0_core::routes::{engine::{Live, Value}, From, Place, Route};
+            let route = Route { id: 3, on: true, ..Route::new(From::Port { port: 9020, others: false, only: None }, Place::Avatar) };
+            s.osc_routes = Status { routes: vec![Shown { route, state: State::Runs { beside: Some("Mixer.exe".into()) } }], newer: vec![(4, "Pads".into())], saved: Some(Saved { token: 1, id: 3 }), ..Default::default() };
+            s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1 }];
+        }
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s

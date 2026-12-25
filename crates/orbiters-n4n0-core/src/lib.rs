@@ -20,6 +20,7 @@ pub mod menu;
 pub mod picture;
 pub mod policy;
 pub mod qr;
+pub mod routes;
 pub mod links;
 pub mod states;
 pub mod suggestions;

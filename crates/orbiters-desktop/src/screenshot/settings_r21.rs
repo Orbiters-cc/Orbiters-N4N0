@@ -16,6 +16,8 @@ fn older(name: &str) -> Option<&'static str> {
         "settings-translate" | "settings-translate-orbiters" => "translate.on",
         "settings-perf-report" => "vrchat.perf-report",
         "settings-walk" | "settings-walk-trackers" => "vr.walk",
+        // Batch 1237: how the OSC routes are found (b1237_automation.rs makes the scene).
+        "settings-osc-routes" => "capture.osc-routes",
         "settings-start" => "app.start-windows",
         "settings-watch" => "vr.watch",
         "settings-vr-audio" => "vr.audio-output",

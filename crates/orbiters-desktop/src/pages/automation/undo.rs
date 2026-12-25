@@ -3,6 +3,7 @@
 
 use crate::automations_view::Command;
 use crate::controller::friend_watch;
+use crate::osc_routes_view;
 use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Id, Rect, Sense, Ui, UiBuilder};
 use orbiters_i18n::tr;
@@ -22,6 +23,8 @@ pub enum What {
     Flow(u64),
     Rule(u64),
     Alert(u64),
+    /// The OSC route deleted last: the computer's, whoever is signed in.
+    Route,
 }
 
 pub struct Gone {
@@ -49,7 +52,7 @@ impl Gone {
         let id = Id::unique(("automation-undo", self.serial));
         let now = anim::time(&ctx);
         let (since, until) = *self.since.get_or_insert((now, now + SHOWN));
-        self.over |= now >= until || account != Some(self.account.as_str());
+        self.over |= now >= until || (self.what != What::Route && account != Some(self.account.as_str()));
         let k = anim::spring_from(&ctx, id.with("in"), [0.0], [if self.over { 0.0 } else { 1.0 }], if self.over { Spring::SNAPPY } else { Spring::BOUNCY })[0];
         if self.over && k < 0.02 {
             return false;
@@ -84,6 +87,7 @@ impl Gone {
             match self.what {
                 What::Flow(id) => cx.ctl.automations(Command::BackFlow { id }),
                 What::Rule(id) => cx.ctl.automations(Command::Back { id }),
+                What::Route => cx.ctl.osc_routes(osc_routes_view::Command::Back),
                 What::Alert(id) => cx.ctl.friend_watch(friend_watch::Command::Back { id }),
             }
         } else if resp.hovered() || resp.has_focus() || body.hovered() {

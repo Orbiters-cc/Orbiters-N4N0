@@ -1,0 +1,112 @@
+//! The editor without its window: what a press makes of the flow.
+
+use super::*;
+
+const KIRA: &str = "usr_00000000-0000-4000-8000-0000000000b1";
+
+fn plain(e: &Editor) -> String {
+    e.sentence().into_iter().map(|(t, _)| t).collect()
+}
+
+/// New flow, Comes online, Tell me in VR: three presses, the second block opening by itself, a whole flow.
+#[test]
+fn three_presses_make_a_flow() {
+    let mut e = Editor::blank(1, Rect::NOTHING, Who::Favourites);
+    assert_eq!((e.open, plain(&e).as_str()), (Some((START, Panel::Kinds)), "When… do…"));
+    assert_eq!(e.slots(), [(START, Slot::Start)], "one question at a time");
+    let start = start_choices(&Who::Favourites).swap_remove(0).1;
+    e.act(Do::Start(start), 0.0);
+    assert_eq!(plain(&e), "When any favourite friend comes online, do…");
+    let Some((key, Panel::Kinds, _)) = e.soon else { panic!("what it does is asked next: {:?}", e.soon) };
+    let tell = step_choices(&e.flow.start).swap_remove(0).1;
+    e.act(Do::Step(key, tell), 1.0);
+    assert_eq!(e.whole(), Ok(()));
+    assert!(!e.flow.seen(), "it only tells: it may turn itself on");
+    assert_eq!(plain(&e), if cfg!(target_os = "macos") { "When any favourite friend comes online, tell me" } else { "When any favourite friend comes online, tell me in VR" });
+}
+
+/// Blocks keep their keys while they are added, moved and removed; one added and not chosen goes when it is left.
+#[test]
+fn blocks_come_and_go() {
+    let mut e = Editor::blank(1, Rect::NOTHING, Who::Anyone);
+    e.act(Do::Start(Start::Friend { who: Who::Anyone, when: When::Online, contains: None }), 0.0);
+    e.act(Do::Step(e.blank, Step::Tell { text: String::new() }), 0.0);
+    e.act(Do::Add(Add::Step), 0.0);
+    let Some((Add::Step, key)) = e.adding else { panic!() };
+    assert!(e.slots().contains(&(key, Slot::NewStep)));
+    e.act(Do::Close, 0.0);
+    assert!(e.adding.is_none() && e.flow.steps.len() == 1, "left without a choice");
+    e.act(Do::Add(Add::Step), 0.0);
+    let (_, key) = e.adding.unwrap();
+    e.act(Do::Step(key, Step::Invite), 0.0);
+    e.act(Do::Add(Add::Check), 0.0);
+    let (_, check) = e.adding.unwrap();
+    e.act(Do::Check(check, Check::Clock(Clock::Playing)), 0.0);
+    let keys = e.steps.clone();
+    e.act(Do::Move(0, true), 0.0);
+    assert_eq!(e.flow.steps, [Step::Invite, Step::Tell { text: String::new() }]);
+    assert_eq!(e.steps, [keys[1], keys[0]]);
+    e.act(Do::Move(0, false), 0.0);
+    assert_eq!(e.steps, [keys[1], keys[0]], "the first goes no higher");
+    e.act(Do::Remove(keys[0]), 0.0);
+    e.act(Do::Remove(check), 0.0);
+    assert_eq!((e.flow.steps.len(), e.flow.only_if.len(), e.whole()), (1, 0, Ok(())));
+    e.act(Do::Remove(keys[1]), 0.0);
+    assert_eq!(e.slots().last().unwrap().1, Slot::NewStep, "with nothing left to do it asks again");
+    assert!(e.whole().is_err());
+}
+
+/// Another start keeps whom it is about; one by the clock has nobody to invite, and says so.
+#[test]
+fn another_start_keeps_who() {
+    let kira = Who::People { people: vec![Person::new(KIRA, "Kira")] };
+    let mut e = Editor::of(1, Rect::NOTHING, Flow::new(Start::Friend { who: kira.clone(), when: When::Online, contains: None }, vec![Step::Invite]), None, None);
+    e.act(Do::Start(Start::InviteRequest { who: Who::Anyone }), 0.0);
+    assert_eq!(e.flow.start, Start::InviteRequest { who: kira });
+    assert!(e.soon.is_none(), "it does something already: nothing opens by itself");
+    e.act(Do::Start(Start::At { minute: 600, days: vec![] }), 0.0);
+    assert_eq!(e.whole(), Err("An invite needs a friend to start it"));
+    assert_eq!(step_choices(&e.flow.start).len(), 3, "and an invite is not offered");
+}
+
+/// Times as people write them.
+#[test]
+fn times_are_read() {
+    let all = [("23:00", 1380), ("23.05", 1385), ("2300", 1380), ("930", 570), ("9", 540), ("23 h", 1380), ("7h15", 435), ("9 pm", 1260), ("12 am", 0), ("12:30pm", 750), (" 0:00 ", 0)];
+    for (text, minute) in all {
+        assert_eq!(read_time(text), Some(minute), "{text}");
+    }
+    for text in ["", "24:00", "12:60", "13 pm", "abc", "1:2:3", "12345", "0 am"] {
+        assert_eq!(read_time(text), None, "{text}");
+    }
+}
+
+/// Each block's line holds its values as pills in every language, whatever their order there.
+#[test]
+fn every_block_shows_its_values_in_every_language() {
+    let states = [When::Online, When::Offline, When::JoinMe, When::Any, When::InWorld, When::Public, When::WithMe];
+    let mut starts: Vec<(Start, usize)> = states.iter().map(|w| (Start::Friend { who: Who::Anyone, when: *w, contains: None }, if matches!(w, When::JoinMe | When::Any) { 2 } else { 1 })).collect();
+    starts.push((Start::Friend { who: Who::Anyone, when: When::Any, contains: Some("gaming".into()) }, 2));
+    starts.push((Start::Friend { who: Who::Anyone, when: When::Busy, contains: Some("gaming".into()) }, 3));
+    starts.push((Start::InviteRequest { who: Who::Favourites }, 1));
+    starts.push((Start::At { minute: 60, days: vec![] }, 1));
+    starts.push((Start::At { minute: 60, days: vec![0, 2] }, 2));
+    starts.push((Start::Every { minutes: 5 }, 1));
+    let values = |bits: &[Bit]| bits.iter().filter(|b| matches!(b, Bit::Value(..))).count();
+    let words = |bits: &[Bit]| bits.iter().all(|b| matches!(b, Bit::Value(..)) || matches!(b, Bit::Words(w) if !w.contains(|c: char| c.is_control() || c == '{')));
+    for language in std::iter::once(orbiters_i18n::Language::En).chain(orbiters_i18n::Language::TRANSLATED) {
+        orbiters_i18n::in_language(language, || {
+            for (start, n) in &starts {
+                let bits = start_bits(start);
+                assert_eq!(values(&bits), *n, "{language:?} {start:?}");
+                assert!(words(&bits), "{language:?} {start:?}");
+            }
+            for (_, check) in check_choices() {
+                let bits = check_bits(&check);
+                assert!(words(&bits), "{language:?} {check:?}");
+                assert!(bits.iter().all(|b| !matches!(b, Bit::Value(_, v) if v.is_empty())), "{language:?} {check:?}: a value with nothing in it");
+                assert_eq!(values(&bits) > 0, check != Check::Clock(Clock::Playing), "{language:?} {check:?}");
+            }
+        });
+    }
+}

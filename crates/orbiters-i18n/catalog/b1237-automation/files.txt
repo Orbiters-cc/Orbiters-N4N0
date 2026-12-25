@@ -1,0 +1,6 @@
+# Batch 1237: the Automation page: one list of flows, rules and friend alerts, its editor, what a flow says when it runs, its card on Home and in All tools; and the texts it adds in files of other areas.
+crates/orbiters-n4n0-core/src/flows.rs
+crates/orbiters-desktop/src/controller/flows.rs
+crates/orbiters-desktop/src/pages/automation/card.rs
+crates/orbiters-desktop/src/pages/automation/draw.rs
+crates/orbiters-desktop/src/pages/automation/editor.rs

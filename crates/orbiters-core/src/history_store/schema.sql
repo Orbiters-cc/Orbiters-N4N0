@@ -95,3 +95,11 @@ CREATE TABLE IF NOT EXISTS friend_events (
 CREATE TABLE IF NOT EXISTS other_tools_done (
     tool INTEGER NOT NULL, what TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (tool, what)
 ) WITHOUT ROWID;
+-- Store version 9 (b1237/automation): the account's flows (orbiters_n4n0_core::flows::Flow as JSON, by its number) and what each run did
+-- (one row a run; `key` is the invite request it answered, or the run's own). The rules of version 7 stay in their own tables, so a program
+-- of before opens this store, runs the rules as it did and leaves the flows where they are.
+CREATE TABLE IF NOT EXISTS flows (id INTEGER PRIMARY KEY, flow TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS flow_log (
+    key TEXT PRIMARY KEY, at INTEGER NOT NULL, flow INTEGER NOT NULL, entry TEXT NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS flow_log_at ON flow_log (at);

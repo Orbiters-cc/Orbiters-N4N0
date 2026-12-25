@@ -82,8 +82,9 @@ pub const OPEN: i64 = i64::MAX;
 /// memberships (schema.sql's end);
 /// 6 (b1215/misc): `seen_worlds`, the worlds whose details the person looked at in Worlds in 3D;
 /// 7 (b1215/auto): the account's automations and what they did ([`crate::automation_store`]);
-/// 8 (b1235/databases): `friend_events`, what N4N0 itself saw VRChat say of the friends ([`crate::friend_journal`]).
-pub(crate) const VERSION: i64 = 8;
+/// 8 (b1235/databases): `friend_events`, what N4N0 itself saw VRChat say of the friends ([`crate::friend_journal`]);
+/// 9 (b1237/automation): `flows` and `flow_log`, the Automation page's flows ([`crate::automation_store`]).
+pub(crate) const VERSION: i64 = 9;
 
 /// The tables Home's import writes, as version 2 had them (one row, a `source_mask` of the recorders that had it).
 const IMPORT_TABLES: [&str; 6] = ["stays", "met", "watched", "worn", "favorites", "places"]; // i18n: not shown (SQL and the store's own keys)

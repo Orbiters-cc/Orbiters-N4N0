@@ -332,6 +332,7 @@ impl Tab {
             Go::ExplorerPoints => "settings:account.explorer-points".to_string(),
             Go::Projects => "page:Projects".to_string(),
             Go::FreeSpace => "page:Sessions".to_string(),
+            Go::Automation => crate::controller::assistant::AUTOMATION.to_string(),
             // Only the window's Events and History offer them: the tab shows Home.
             Go::Place { .. } | Go::Visit { .. } | Go::Shared { .. } => return,
         };

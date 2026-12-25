@@ -243,6 +243,10 @@ pub struct Controller {
     social_notice: Mutex<social_notice::Runtime>,
     /// The Automation tab's rules (controller/automations.rs): the account's store, the requests dealt with.
     automations: Mutex<automations::Runtime>,
+    /// The Automation page's flows (controller/flows.rs): what they keep between two looks, the runs that wait.
+    flows: Mutex<flows::Runtime>,
+    /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
+    flow_writes: Mutex<()>,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -379,6 +383,7 @@ mod dolly;
 mod flying;
 pub mod friend_watch;
 pub mod automations;
+pub mod flows;
 pub mod social_notice;
 pub mod social;
 pub mod social_messages;
@@ -587,6 +592,8 @@ impl Controller {
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social_notice: Mutex::new(social_notice::Runtime::default()),
             automations: Mutex::new(automations::Runtime::default()),
+            flows: Mutex::new(flows::Runtime::default()),
+            flow_writes: Mutex::new(()),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
@@ -727,6 +734,7 @@ impl Controller {
         world_captures::spawn_with(self.clone(), folders_watched);
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
+        self.start_flows();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
         self.start_account_with(folders_watched);
         stage("account loops"); // i18n: not shown (the start trace)
@@ -896,6 +904,8 @@ impl Controller {
             self.friend_watch_observe(&s);
             // The Automation tab's rules (batch 1215): invite requests that came, the account's place.
             self.automations_observe(&s);
+            // The Automation page's flows (batch 1237).
+            self.flows_observe(&s);
         }
         // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired,
         // and local VRChat runs (owner presence identity).

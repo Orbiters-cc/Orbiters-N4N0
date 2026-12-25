@@ -300,6 +300,18 @@ impl super::Controller {
         }
     }
 
+    /// `cue` alone, by the same rules, with nothing shown (a flow that only plays a sound).
+    pub(super) fn notify_sound_alone(&self, cue: Cue) {
+        let snap = self.view();
+        let settings = snap.settings.sounds.clone();
+        let quiet = Quiet { windows: windows_quiet(), vrchat_busy: snap.launcher.me.as_ref().is_some_and(|me| me.status == orbiters_core::launcher::Status::Busy) };
+        let mut last = LAST.locked();
+        if allowed(cue, &settings, quiet, false, last.map(|t| t.elapsed())) {
+            *last = Some(Instant::now());
+            play(cue, settings.volume);
+        }
+    }
+
     /// Fallback helper when only `(cue, person)` is supplied: still emits a typed desktop notification card.
     #[allow(dead_code)]
     pub(super) fn notify_sound(&self, cue: Cue, person: Option<&str>) {

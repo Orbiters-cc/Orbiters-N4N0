@@ -66,14 +66,21 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     // A friend alert (batch 1130 K), at rest and with a laser on its cross, in every language.
     {
         let [w, h] = crate::world_notice::VR_PX;
-        let alert = |text: String| crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text, until_ms: u64::MAX, for_ms: 10_000 };
+        let alert = |text: String| crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text, until_ms: u64::MAX, for_ms: 10_000, flow: false, ask: None };
         for language in orbiters_i18n::Language::ALL {
-            for (state, lit) in [("rest", false), ("close", true)] {
+            // And what a flow of the Automation page tells and asks (batch 1237).
+            for (state, lit) in [("rest", false), ("close", true), ("flow", false), ("asks", false), ("asks-two", false)] {
                 let mut canvas = Canvas::new(w, h);
                 orbiters_i18n::in_language(language, || {
-                    let a = alert(orbiters_n4n0_core::watches::When::JoinMe.says("Pebble"));
+                    use orbiters_n4n0_core::automations::Person;
+                    let people = [Person::new("usr_a", "Pixel Fox"), Person::new("usr_b", "Mochi Byte"), Person::new("usr_c", "Nova")];
+                    let a = match state {
+                        "asks" | "asks-two" => crate::controller::friend_watch::Alert { flow: true, ask: Some(1), ..alert(crate::controller::flows::asks(&people[..if state == "asks" { 1 } else { 2 }])) },
+                        "flow" => crate::controller::friend_watch::Alert { flow: true, ..alert(orbiters_n4n0_core::watches::When::Online.says_of_several(&orbiters_n4n0_core::flows::all_of(&people))) },
+                        _ => alert(orbiters_n4n0_core::watches::When::JoinMe.says("Pebble")),
+                    };
                     for _ in 0..2 {
-                        canvas.paint(0.0, |p| crate::friend_watch_ui::paint_vr(p, &a, lit));
+                        canvas.paint(0.0, |p| crate::friend_watch_ui::paint_vr(p, &a, lit, false));
                     }
                 });
                 let path = out.join(format!("friend-alert-vr-{}-{state}.png", language.tag()));

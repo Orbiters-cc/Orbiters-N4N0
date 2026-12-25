@@ -5,6 +5,7 @@ use super::Cx;
 use crate::devices::Status;
 use egui::Ui;
 use orbiters_i18n::{mark, tr};
+use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets;
 
 pub const SWITCH: &str = mark("Make 3D views for my other computers");
@@ -20,6 +21,17 @@ pub fn rows(ui: &mut Ui, cx: &Cx, status: &Status) {
     let settings = &cx.snap.settings.devices;
     ui.add_space(12.0);
     widgets::separator(ui);
+    switches(ui, cx, settings);
+    // The other way round: why one of them is never offered.
+    for why in cx.snap.never_take() {
+        ui.add_space(6.0);
+        let galley = ui.painter().layout_job(Txt::new(why, 12.0).color(theme::WARN).line_height(17.0).job(ui.available_width()));
+        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), galley.size().y), egui::Sense::hover());
+        ui.painter().galley(r.min, galley, theme::WARN);
+    }
+}
+
+fn switches(ui: &mut Ui, cx: &Cx, settings: &orbiters_core::settings::DevicesSettings) {
     let mut on = settings.accept_reconstruction;
     widgets::field(ui, tr(SWITCH), Some(tr(WHAT_IT_DOES)), 48.0, |ui| {
         if widgets::toggle(ui, "devices-make-3d", &mut on) {

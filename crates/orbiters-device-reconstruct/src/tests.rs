@@ -651,6 +651,24 @@ mod review {
         p.until(|j| j.state == State::Finished);
         assert!(p.local.capacity.locked().playing);
     }
+    /// Beside a game nobody asks the other computers anything, until a capture does: one that was busy when the game started, and is free
+    /// since, is offered for it.
+    #[test]
+    fn a_computer_free_since_the_game_started_is_offered() {
+        let p = Pair::new(false);
+        p.remote.capacity.locked().playing = true;
+        p.a.command(Command::Estimate(p.dir.clone()));
+        let refusal = || p.a.snapshot().unwrap().computers.first().map(|c| c.refusal);
+        wait_for(|| refusal() == Some(Some(Reason::Playing)));
+        p.local.capacity.locked().playing = true;
+        p.a.command(Command::Dismiss(p.dir.clone()));
+        thread::sleep(Duration::from_millis(500));
+        p.remote.capacity.locked().playing = false;
+        thread::sleep(Duration::from_millis(3500));
+        assert_eq!(refusal(), Some(Some(Reason::Playing)), "not asked");
+        p.a.command(Command::Estimate(p.dir.clone()));
+        wait_for(|| refusal() == Some(None));
+    }
     /// The bytes are counted on the schedule's own clock: what goes there, the first picture and the result share the one cap,
     /// however slow the machine that runs this is.
     #[test]
@@ -1109,7 +1127,7 @@ mod lines {
     fn sparse(dir: &Path, bytes: u64, age: u64) {
         fs::create_dir_all(dir).unwrap();
         fs::File::create(dir.join("part")).unwrap().set_len(bytes).unwrap();
-        fs::File::open(dir).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+        jobs::dated(dir, std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
     }
     #[test]
     fn c3_the_newest_part_way_one_stays_while_the_disk_allows() {

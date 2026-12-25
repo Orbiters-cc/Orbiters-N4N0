@@ -336,7 +336,6 @@ mod review_remote_3d {
         assert_eq!(ctl.held(&borrowed), battery());
     }
     /// More training of a finished view while nobody is here (improve_ctl) does not count as work, and gives way to a view for another computer.
-    #[cfg(unix)]
     #[test]
     fn more_training_gives_way_to_another_computer() {
         let (ctl, _) = setup();
@@ -348,8 +347,18 @@ mod review_remote_3d {
             job.improve = true;
             s.reconstruction = Some(job);
         });
-        let mut cmd = std::process::Command::new("/bin/sh");
-        cmd.args(["-c", r#"read asked; echo '{"event":"pausing"}'; echo '{"event":"paused","kept":true,"message":null}'"#]); // i18n: not shown
+        #[cfg(unix)]
+        let cmd = {
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.args(["-c", r#"read asked; echo '{"event":"pausing"}'; echo '{"event":"paused","kept":true,"message":null}'"#]); // i18n: not shown
+            cmd
+        };
+        #[cfg(windows)]
+        let cmd = {
+            let script = std::env::temp_dir().join(format!("remote-pause-{}.cmd", uuid::Uuid::new_v4()));
+            std::fs::write(&script, "@set /p asked=\r\n@echo {\"event\":\"pausing\"}\r\n@echo {\"event\":\"paused\",\"kept\":true,\"message\":null}\r\n@(goto) 2>nul & del \"%~f0\"\r\n").unwrap(); // i18n: not shown
+            std::process::Command::new(script)
+        };
         let (events, exit) = (ctl.clone(), ctl.clone());
         let handle = ReconstructHandle::spawn_command(cmd, move |e| events.on_reconstruct_event(e), |_| {}, move || exit.on_reconstruct_exit()).unwrap();
         *ctl.reconstruction.locked() = Some(Reconstruction {

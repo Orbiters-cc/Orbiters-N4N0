@@ -63,9 +63,9 @@ impl Request {
         fs::read(path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["remote_job"] == self.tag())
     }
     fn cleanup(&self) {
-        let _ = fs::remove_dir_all(self.stage());
+        removed(&self.stage());
         if owned::is_same(&self.dir, self.identity) && self.first_is_ours() {
-            let _ = fs::remove_dir_all(rec::first_dir(&self.dir));
+            removed(&rec::first_dir(&self.dir));
         }
     }
 }
@@ -122,6 +122,35 @@ impl Patience {
         self.failure.set(Some(first));
         first.elapsed() >= if self.starting.get() { Duration::from_secs(30) } else { RETRY }
     }
+}
+/// A folder moved or removed that another program (an antivirus scan, an indexer, a worker just ended) holds for a moment, as Windows
+/// allows it to: tried again for up to `times` short waits, each twice as long. A name that is there, or gone, is an answer.
+fn settled(times: u32, mut f: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    use std::io::ErrorKind::{AlreadyExists, NotFound, StorageFull};
+    let mut wait = Duration::from_millis(50);
+    for _ in 0..times {
+        match f() {
+            Err(e) if !matches!(e.kind(), AlreadyExists | NotFound | StorageFull) => thread::sleep(wait),
+            answer => return answer,
+        }
+        wait *= 2;
+    }
+    f()
+}
+fn removed(dir: &Path) {
+    let _ = settled(6, || fs::remove_dir_all(dir));
+}
+/// Gives a folder a time. Windows opens one only when told that it is a folder.
+pub(super) fn dated(dir: &Path, at: std::time::SystemTime) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let folder = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir)?
+    };
+    #[cfg(not(windows))]
+    let folder = fs::File::open(dir)?;
+    folder.set_modified(at)
 }
 fn aged(path: &Path) -> Duration {
     path.symlink_metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default()
@@ -574,7 +603,7 @@ impl Service {
         if install.try_exists()? {
             fs::remove_dir_all(&install)?
         }
-        fsx::rename_new(&root, &install)?;
+        settled(5, || fsx::rename_new(&root, &install))?;
         let report = install.join(if first { rec::FIRST_FILE } else { rec::REPORT_FILE });
         let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&report)?).map_err(|_| Reason::Invalid)?;
         check(v["remote_job"] == r.tag() && v["input_hash"] == hex(&key.input))?;
@@ -601,7 +630,7 @@ impl Service {
             if !owned::is_same(&r.dir, r.identity) || rec::result_dir(&r.dir).exists() || !r.dir.join("manifest.json").is_file() {
                 return Err(Reason::Changed);
             }
-            fsx::rename_new(&install, &r.dir.join(name)).map_err(|e| {
+            settled(5, || fsx::rename_new(&install, &r.dir.join(name))).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::AlreadyExists {
                     Reason::Changed
                 } else {
@@ -784,9 +813,10 @@ impl Service {
             thread::sleep(POLL)
         }
         if i.stop.load(Ordering::Acquire) || result.is_err_and(|e| !matches!(e, Reason::Stopped | Reason::Offline | Reason::Busy)) {
-            let _ = fs::remove_dir_all(dir);
-        } else if let Ok(f) = fs::File::open(dir) {
-            let _ = f.set_modified(std::time::SystemTime::now());
+            // Its worker may still be on its way out, with a file open.
+            removed(dir);
+        } else {
+            let _ = dated(dir, std::time::SystemTime::now());
         }
         if !matches!(result, Err(Reason::Worker | Reason::DiskHere | Reason::Invalid | Reason::NoSpaceHere)) {
             self.show(|v| v.jobs.retain(|j| j.dir != *dir));
@@ -912,6 +942,33 @@ impl Service {
             thread::sleep(POLL);
         }
     }
+}
+/// Windows: a file still open in the folder refuses its move, for as long as a scan takes.
+#[cfg(all(test, windows))]
+#[test]
+fn a_folder_held_for_a_moment_is_moved_and_removed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("ready"), tmp.path().join("reconstruction"));
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("report.json"), b"{}").unwrap();
+    let hold = |dir: &Path| {
+        let file = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("report.json")).unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            drop(file)
+        });
+    };
+    hold(&from);
+    assert!(fsx::rename_new(&from, &to).is_err(), "it is held");
+    settled(5, || fsx::rename_new(&from, &to)).unwrap();
+    // A name that is there is not waited for.
+    fs::create_dir(&from).unwrap();
+    let since = Instant::now();
+    assert!(settled(5, || fsx::rename_new(&from, &to)).is_err() && since.elapsed() < Duration::from_millis(50));
+    hold(&to);
+    removed(&to);
+    assert!(!to.exists());
 }
 // Bind both descriptions to the worker's request *before* hashing their
 // bytes. A well-formed file from a different run cannot acquire this job's

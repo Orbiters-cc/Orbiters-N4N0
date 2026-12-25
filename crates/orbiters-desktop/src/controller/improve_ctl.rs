@@ -179,7 +179,7 @@ mod tests {
         let result = rec::dir(&dir);
         std::fs::create_dir_all(&result).unwrap();
         std::fs::write(result.join(rec::PLY_FILE), b"ply").unwrap();
-        std::fs::write(result.join(rec::REPORT_FILE), r#"{"gaussians":9,"psnr_held_out":30.0,"computer":"Studio PC","made_on":"studio","remote_job":"a","input_hash":"b"}"#).unwrap();
+        std::fs::write(result.join(rec::REPORT_FILE), r#"{"gaussians":9,"psnr_held_out":30.0,"held_out_keyframes":[0,8,16,24],"computer":"Studio PC","made_on":"studio","remote_job":"a","input_hash":"b"}"#).unwrap();
         for state in under_way {
             at(state);
             assert!(!ctl.may_train_on(&dir), "{state:?}: the link still writes");

@@ -145,12 +145,13 @@ fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, roo
     Ok(())
 }
 
-/// `devices-3d`: the two switches of Settings, My devices.
+/// `devices-3d`: the two switches of Settings, My devices, and a computer that needs an update first.
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let mut snapshot = scenarios[0].snapshot.clone();
     snapshot.account.state = crate::state::AccountState::SignedIn { username: "SampleMember".into() };
     made_up::with_helpers(&mut snapshot);
     snapshot.devices.this_id = "this".into();
     snapshot.devices.this_name = "Bedroom Mac".into();
+    snapshot.devices.reconstruction.as_mut().unwrap().computers[0].refusal = Some(Reason::Update);
     scenarios.push(Scenario { name: "devices-3d", page: Page::Settings, snapshot, frames: 90, open_detail: false, toasts: vec![], pointer: None, scroll: 420.0, world: None, home: None, library: None });
 }

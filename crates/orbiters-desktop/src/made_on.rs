@@ -393,8 +393,16 @@ impl Snapshot {
     }
 
     /// Whether the comparison for `dir` is worth asking for: another computer could make it, and it was not measured for this capture yet.
+    /// Beside a game the list of computers stands still, so one switched on or free since is found by asking too.
     pub fn wants_estimate(&self, dir: &Path) -> bool {
-        self.can_compare(dir) && self.offer(dir).is_none()
+        let could = self.can_compare(dir) || self.playing_here() && self.remote_3d().is_some() && !self.making(dir);
+        could && self.offer(dir).is_none()
+    }
+
+    /// The person's other computers that are there and take none until something is changed on them, each with why.
+    pub fn never_take(&self) -> Vec<String> {
+        let computers = self.remote_3d().map(|r| r.computers.as_slice()).unwrap_or_default();
+        computers.iter().filter_map(|c| c.refusal.filter(|r| matches!(r, Reason::Update | Reason::Off)).map(|r| self.because(r, &c.device, "").trim_end().to_string())).collect()
     }
 }
 
@@ -464,6 +472,29 @@ mod tests {
         }
         assert_eq!((s.plan(&dir()), s.where_made(&dir(), true)), (None, Where::Here));
         assert_eq!(Snapshot::new(Default::default()).plan(&dir()), None);
+    }
+
+    /// Switched on after the game started: the list says nothing of it yet, and the capture's card is to offer it.
+    #[test]
+    fn beside_a_game_the_computers_are_looked_at_after_each_capture() {
+        let mut s = snap();
+        s.devices.reconstruction.as_mut().unwrap().computers.clear();
+        assert!(!s.wants_estimate(&dir()), "outside a game the list is kept up to date");
+        s.devices.reconstruction.as_mut().unwrap().here.playing = true;
+        assert!(s.wants_estimate(&dir()));
+        s.reconstruct_queue.set(vec![dir()]);
+        assert!(!s.wants_estimate(&dir()), "made already");
+    }
+
+    /// Settings say why a computer that is there is never offered; what passes by itself is not said there.
+    #[test]
+    fn a_computer_with_another_version_says_so() {
+        let mut s = snap();
+        assert!(s.never_take().is_empty());
+        let computers = &mut s.devices.reconstruction.as_mut().unwrap().computers;
+        computers[0].refusal = Some(Reason::Playing);
+        computers[1].refusal = Some(Reason::Update);
+        assert_eq!(s.never_take(), ["Studio PC runs another version of Orbiters - N4N0."]);
     }
 
     /// By itself on the fastest only when that is clearly faster, saying how long each takes, with the other ways one press away.

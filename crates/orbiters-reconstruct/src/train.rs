@@ -180,6 +180,16 @@ pub struct Settings {
     /// large sessions faster and none slower, quality within noise (the SOTA lab's reports/gpu-stacks.md). Changes
     /// nothing on D3D12 (the flattened forward there: FXC compiles the nested one slowly). `--flat-forward` turns it off.
     pub nested_forward: bool,
+    /// Keeps the Gaussians in the order they lie in space (gpu/order.rs), which the device's caches like: ordered at the
+    /// start, then at least this many steps apart while relocation scatters them, and once when it has ended.
+    /// [`ORDER_ONCE`]: only at the start; 0: never. The noise is drawn by index, so another order is another draw of it,
+    /// as another seed is.
+    ///
+    /// Every 1000 steps on a Mac, never elsewhere until measured there. On an M3, a run of 13,300 steps (641,000
+    /// Gaussians at its end) took 3.6 % less GPU work (3.0 to 4.1, eight pairs), the sorts half a second of its 257, with
+    /// pictures the same (+0.01 dB held-out, −0.09 to +0.11); one of 3,000 steps gained nothing (0.6 %, 0.0 to 1.2).
+    /// Ordered only at the start, relocation had undone it (0.4 %).
+    pub memory_order: u32,
     /// The noise moves only the Gaussians the step's view shows (Brush weights its noise by visibility): dense Adam
     /// steps every Gaussian every step, and on a long walk a faint Gaussian no view of the moment constrains wanders
     /// for thousands of steps. Off: on Silent Dawn, without the budget rule, it lost 0.44 dB held-out and 0.60 dB on
@@ -306,6 +316,7 @@ impl Default for Settings {
             noise: NOISE,
             noise_gate: true,
             nested_forward: true,
+            memory_order: if cfg!(target_vendor = "apple") { 1000 } else { 0 },
             noise_visible: false,
             noise_dead_max: NOISE_DEAD_MAX,
             depth_births: 0.0,
@@ -317,6 +328,8 @@ impl Default for Settings {
     }
 }
 
+/// [`Settings::memory_order`] for the start of the run alone.
+pub const ORDER_ONCE: u32 = u32::MAX;
 /// Opacity under which a Gaussian counts as dead and gets relocated.
 const DEAD: f32 = 0.005;
 /// Most copies of one Gaussian per relocation (the binomial sums lose precision past this).
@@ -478,12 +491,10 @@ pub fn evaluate(gpu: &mut Gpu, data: &Dataset, views: &[usize], background: [f32
     if views.is_empty() {
         return Ok(None);
     }
-    let mut sum = 0.0;
-    for &i in views {
-        // Over the scene pixels the wearer does not show in (crate::gpu::Target::Color).
-        sum += gpu.score(&data.views[i].camera, background, &data.views[i].image)?;
-    }
-    Ok(Some(sum / views.len() as f32))
+    // Over the scene pixels the wearer does not show in (crate::gpu::Target::Color).
+    let views: Vec<(Camera, &[u32])> = views.iter().map(|&i| (data.views[i].camera, data.views[i].image.as_slice())).collect();
+    let scores = gpu.scores(&views, background)?;
+    Ok(Some(scores.iter().sum::<f32>() / views.len() as f32))
 }
 
 /// Renders each of `views` once from what the device holds, hands each render to `each` (previews), and returns their
@@ -707,11 +718,18 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
     let first_set = match (&seeds, &steps, &trained) {
         (Some(g), ..) => {
             gpu.upload(g);
+            if settings.memory_order > 0 {
+                gpu.order_by_place()?;
+            }
             g.len()
         }
         (_, Some(s), _) => {
             gpu.restore_training(&s.buffers);
             gpu.restore_sky_learning(s.sky.as_ref())?;
+            // Paused after a relocation round: what the loop would order again some steps on, whatever the pauses between.
+            if s.iteration >= 500 && settings.memory_order > 0 && settings.memory_order != ORDER_ONCE {
+                gpu.order_by_place()?;
+            }
             s.buffers.params.len() / PACKED_FLOATS
         }
         (_, _, Some(t)) => {
@@ -818,6 +836,8 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
         fade_again = s.fade_again;
     }
     drop(steps);
+    // The step the set was last ordered at (Settings::memory_order), and whether relocation has moved it since.
+    let (mut ordered_at, mut scattered) = (from_step, false);
     // With --gpu-profile, sample the actual training mix, including the cropped and rig cameras.
     // Readbacks are outside the GPU timestamps. Never use a profiled run for wall time.
     let sample_steps = gpu.profiler.is_some() && std::env::var_os("RECONSTRUCT_STEP_PROFILE").is_some();
@@ -1099,6 +1119,11 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
             (first.send)(snapshot);
         }
         rounds.advance(gpu, settings, it, relocate_until, scored, extent, &filter_cams)?;
+        // Between two relocation rounds, as a plan on its way names Gaussians by index.
+        if scattered && rounds.weights.is_none() && rounds.plan.is_none() && (it > relocate_until || it - ordered_at >= settings.memory_order) {
+            crate::timing::section("4d4 memory order", Some(&dev), || gpu.order_by_place())?;
+            (ordered_at, scattered) = (it, false);
+        }
         if it % settings.relocate_every == 0 && it >= 500 && it <= relocate_until {
             // The last round's plan must land before the next round reads the set (rare: rounds are 100 steps apart).
             if let Some(h) = rounds.plan.take() {
@@ -1116,6 +1141,7 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
                     }
                     None => Vec::new(),
                 };
+                scattered = settings.memory_order > 0 && settings.memory_order != ORDER_ONCE;
                 rounds.weights = Some((it, gpu.request_relocation_weights(settings.max_radius, scored)?, spawns));
             }
         } else if it % 100 == 0 && it + 100 <= iterations {
@@ -1189,8 +1215,14 @@ pub fn train_from(data: &Dataset, gpu: &mut Gpu, from: Start, settings: &Setting
 /// lost but them: `g` stays as it was until they are done.
 fn finish(data: &Dataset, gpu: &mut Gpu, g: &mut Gaussians, settings: &Settings, train_views: &[usize], filter_cams: &[Camera]) -> anyhow::Result<f32> {
     // What the keyframes saw of each, which the PLY keeps for viewers (crate::gaussians::Seen).
-    let mut seen = gpu.seen(filter_cams, settings.background)?;
-    let beyond = crate::cleanup::beyond(g, &data.depth_views);
+    // How far each lies beyond the measured depth is the processor's work alone: beside the device's.
+    let of = &*g;
+    let (seen, beyond) = std::thread::scope(|scope| {
+        let beyond = scope.spawn(|| crate::cleanup::beyond(of, &data.depth_views));
+        (gpu.seen(filter_cams, settings.background), beyond.join())
+    });
+    let mut seen = seen?;
+    let beyond = beyond.map_err(|_| anyhow::anyhow!("the measured depth's reach panicked"))?; // i18n: not shown (worker log)
     for (s, b) in seen.iter_mut().zip(beyond) {
         s.beyond = b;
     }
@@ -1864,6 +1896,83 @@ mod tests {
         eprintln!("training score of the resumed run: {:.4} dense, {:.4} lazy", whole.resumed_score, caught.resumed_score);
         assert!((whole.resumed_score - caught.resumed_score).abs() < 0.02);
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// More training for a finished result (the worker's `--improve`: more steps, no noise) is paused whenever someone uses
+    /// the computer and goes on from its checkpoint, here between two relocation rounds and again after the last: with the
+    /// Gaussians ordered by place it ends in that order, as good as a run nothing paused and as one never ordered.
+    #[test]
+    fn a_run_ordered_by_place_goes_on_from_its_checkpoints() {
+        use crate::checkpoint::{self, Extras, Lab};
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let (w, h) = (96u32, 64u32);
+        let mut rng = fastrand::Rng::with_seed(31);
+        let mut set = |n: usize| {
+            let mut g = Gaussians::default();
+            for _ in 0..n {
+                let (a, r) = (rng.f32() * std::f32::consts::TAU, 1.0 + rng.f32() * 4.0);
+                let s = [-3.0 + rng.f32(), -3.0 + rng.f32(), -3.2 + rng.f32()];
+                g.push([a.sin() * r, (rng.f32() - 0.5) * r, a.cos() * r], s, [1.0, rng.f32() - 0.5, rng.f32() - 0.5, 0.0], rng.f32() * 2.0, [rng.f32(), rng.f32(), rng.f32()]);
+            }
+            g
+        };
+        let (truth, seeds) = (set(1500), set(4000));
+        gpu.upload(&truth);
+        let views: Vec<_> = (0..8)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let camera = Camera::look([0.0; 3], [a.sin(), 0.0, a.cos()], [0.0, 1.0, 0.0], 0.8, w, h);
+                let image = render(&mut gpu, &camera, [0.0; 3]).expect("truth").iter().map(|p| u32::from_le_bytes([0, 1, 2, 3].map(|c| if c == 3 { 255 } else { (p[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8 }))).collect();
+                crate::dataset::View { camera, image, game_time: k as f32 as _, keyframe: k }
+            })
+            .collect();
+        let data = Dataset {
+            dir: Default::default(),
+            views,
+            depth_views: Vec::new(),
+            faces: None,
+            width: w,
+            height: h,
+            geometry: crate::camera::Geometry::new(w, h, 1),
+            mask: vec![1.0; (w * h) as usize],
+            loaded: Default::default(),
+        };
+        // Relocation rounds after steps 500, 600 and 700.
+        let settings = |memory_order| Settings { iterations: 1400, budget: 4000, noise: 0.0, sky_fill: false, portrait_steps: 0, memory_order, ..Default::default() };
+        let session = std::env::temp_dir().join(format!("orbiters-order-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&session).expect("session");
+        let mut run = |settings: &Settings, pauses: &[f32]| {
+            let lab = Lab { at: pauses.to_vec(), stage: None };
+            let (mut from, mut paused) = (Start::Seeds(seeds.clone()), Vec::new());
+            loop {
+                match train_from(&data, &mut gpu, from, settings, Control { lab: Some(&lab), ..Default::default() }, |_| {}).expect("run") {
+                    Ran::Finished(outcome) => return (outcome, paused),
+                    Ran::Paused(state) => {
+                        // Through the file, on a device that has forgotten it all.
+                        checkpoint::write(&session, "key", &state, &Extras::default()).expect("checkpoint");
+                        gpu.upload(&truth);
+                        let header = checkpoint::matching_header(&session, "key").expect("its own checkpoint");
+                        paused.push(header.iteration);
+                        from = checkpoint::read_body(&session, &header).expect("checkpoint").start;
+                    }
+                }
+            }
+        };
+        let (never, _) = run(&settings(0), &[650.0, 900.0]);
+        let (straight, _) = run(&settings(100), &[]);
+        let (paused, at) = run(&settings(100), &[650.0, 900.0]);
+        std::fs::remove_dir_all(&session).expect("session");
+        assert_eq!(at, [650, 900]);
+        // How far each Gaussian of a result lies from the next.
+        let apart = |o: &Outcome| {
+            let m = &o.gaussians.means;
+            m.windows(2).map(|p| (0..3).map(|a| (p[0][a] - p[1][a]).powi(2)).sum::<f32>().sqrt()).sum::<f32>() / (m.len() - 1) as f32
+        };
+        let (scores, far) = ([&never, &straight, &paused].map(|o| o.psnr_train), [&never, &straight, &paused].map(apart));
+        eprintln!("never ordered, ordered, ordered and paused twice: {scores:?} dB, neighbours {far:?} m apart");
+        assert!(far[1] < 0.3 * far[0] && far[2] < 0.3 * far[0], "not in order: {far:?}");
+        // (Two runs of the same settings differ by some 0.3 dB here.)
+        assert!(scores[2] > scores[1].max(scores[0]) - 1.5, "{scores:?}");
     }
 
     #[test]

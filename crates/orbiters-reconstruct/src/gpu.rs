@@ -26,6 +26,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
+mod apple_kernels;
+mod order;
+
 const GRAD2D: usize = 10;
 /// [`Gpu::birth_stats`]: colour steps record each Gaussian's positional gradient and blended colour error, depth steps
 /// its distance from the measured surface (shaders/param_grads.wgsl).
@@ -338,6 +341,7 @@ struct SortTrain {
 struct Training {
     sums: GradientSums,
     sort_train: Option<SortTrain>,
+    masked: Option<apple_kernels::MaskedRaster>,
     /// One pixel a thread (16×16 reference and 8×8 specialised 2-warp kernels) and two pixels a thread on 16×16 tiles.
     backward: wgpu::ComputePipeline,
     backward_blocks: wgpu::ComputePipeline,
@@ -361,6 +365,7 @@ struct Training {
     relocate_adjust: wgpu::ComputePipeline,
     relocate_copy: wgpu::ComputePipeline,
     relocate_spawn: wgpu::ComputePipeline,
+    reorder: wgpu::ComputePipeline,
     squared_error: wgpu::ComputePipeline,
     /// The largest weights (the PLY's seen statistics), and whether they reach a threshold (fading).
     visibility: wgpu::ComputePipeline,
@@ -395,6 +400,9 @@ struct Training {
     forward_nested: wgpu::ComputePipeline,
     forward_nested8: wgpu::ComputePipeline,
     forward_nested_depth8: Option<wgpu::ComputePipeline>,
+    /// The nested forward for colour steps, which walks no pixel the loss leaves out (not on Direct3D 12, whose forward is flat).
+    forward_scene: Option<wgpu::ComputePipeline>,
+    forward_scene8: Option<wgpu::ComputePipeline>,
 }
 
 /// A relocation round decided on the CPU (crate::train::plan_relocation) for [`Gpu::apply_relocation`]: sources' new
@@ -835,6 +843,9 @@ pub struct Gpu {
     /// Lab (crate::train::Settings::nested_forward): a training device's steps render with the forward whose loop is
     /// nested (shaders/raster_forward_nested.wgsl) instead of `forward`: the same entries, order and outputs.
     pub nested_forward: bool,
+    /// Test switch: colour steps walk the masked pixels too (the reference of the test that they need not).
+    #[cfg(test)]
+    pub(crate) forward_whole: bool,
     pub(crate) reference_backward: bool,
     /// Loss masks: each image size's own ([`Gpu::set_mask`]), and those colour steps name ([`Gpu::set_step_mask`]).
     masks: Vec<(MaskKey, wgpu::Buffer)>,
@@ -859,6 +870,7 @@ type BindKey = (wgpu::ComputePipeline, Vec<(u32, wgpu::Buffer)>);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BackwardKind {
     Full,
+    MaskedColor,
     Color,
     Depth,
     DepthStats,
@@ -994,6 +1006,10 @@ impl Profiler {
         if n == 0 {
             return;
         }
+        // The passes end before their stamps are read: Metal orders nothing between a pass and the copy of its stamps, and a
+        // step's last pass still running gave those an earlier step had left in its place (a depth step's Adam read as the
+        // backward pass of the colour step before it).
+        let _ = wait_for_gpu(device, "the profiler's passes"); // i18n: not shown (a detail of a GPU error)
         let mut enc = device.create_command_encoder(&Default::default());
         enc.resolve_query_set(&self.set, 0..n, &self.resolve, 0);
         enc.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, n as u64 * 8);
@@ -1011,17 +1027,14 @@ impl Profiler {
         self.readback.unmap();
         let labels = std::mem::take(&mut *self.labels.borrow_mut());
         let mut totals = self.totals.borrow_mut();
-        let (mut first, mut last) = (u64::MAX, 0u64);
-        for (k, label) in labels.iter().enumerate() {
-            let (a, b) = (ticks[2 * k], ticks[2 * k + 1]);
-            first = first.min(a);
-            last = last.max(b);
+        let (own, span) = own_ticks(&ticks);
+        for (label, ticks) in labels.iter().zip(own) {
             let e = totals.entry(label).or_insert((0.0, 0));
-            e.0 += b.saturating_sub(a) as f64 * self.period_ns / 1e6;
+            e.0 += ticks as f64 * self.period_ns / 1e6;
             e.1 += 1;
         }
         let (s, c) = self.span.get();
-        self.span.set((s + last.saturating_sub(first) as f64 * self.period_ns / 1e6, c + 1));
+        self.span.set((s + span as f64 * self.period_ns / 1e6, c + 1));
         self.used.set(0);
     }
 
@@ -1031,6 +1044,23 @@ impl Profiler {
         self.submits.set(0);
         self.timed.set(0);
     }
+}
+
+/// Each pass's own time from its (start, end) stamps, and from the first start to the last end. Metal runs passes that
+/// share no written buffer beside one another (the sky's gradient beside the backward pass): a pass counts from when
+/// those that ended before it had ended, so that no moment counts twice. A pass without stamps (both 0) counts nothing.
+fn own_ticks(stamps: &[u64]) -> (Vec<u64>, u64) {
+    let mut own = vec![0; stamps.len() / 2];
+    let mut order: Vec<usize> = (0..own.len()).filter(|&k| stamps[2 * k] != 0 && stamps[2 * k + 1] != 0).collect();
+    order.sort_by_key(|&k| (stamps[2 * k + 1], stamps[2 * k]));
+    let first = order.iter().map(|&k| stamps[2 * k]).min().unwrap_or(0);
+    let mut done = first;
+    for k in order {
+        let (start, end) = (stamps[2 * k], stamps[2 * k + 1]);
+        own[k] = end.saturating_sub(start.max(done));
+        done = done.max(end);
+    }
+    (own, done - first)
 }
 
 /// The order a batch's sections are listed in ([`PassTimes::passes`]): the renderer's, then the caller's.
@@ -1175,6 +1205,7 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("project_backward", &[common, read, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward.wgsl")], &["main"]),
             source("project_backward adam", &[common, read, adam_catchup, include_str!("shaders/param_grads.wgsl"), include_str!("shaders/project_backward_adam.wgsl")], &["main", "main_lazy", "adam_flush"]),
             source("relocate", &[include_str!("shaders/relocate.wgsl")], &["classify", "adjust", "copy", "spawn"]),
+            source("reorder", &[include_str!("shaders/reorder.wgsl")], &["main"]),
             source("raster visibility", &[common, raster, include_str!("shaders/raster_visibility.wgsl")], &["visibility", "visibility_over"]),
             source("raster contribution", &[common, raster, include_str!("shaders/raster_contribution.wgsl")], &["contribution"]),
             source("contribution fold", &[include_str!("shaders/contribution_fold.wgsl")], &["main"]),
@@ -1189,8 +1220,8 @@ fn kernel_sources(sums: Option<GradientSums>, sum_lanes: u32) -> Vec<KernelSourc
             source("duplicate split 8", &[common8.as_str(), include_str!("shaders/duplicate_split.wgsl")], &["duplicate_visible", "duplicate_big"]),
             source("raster forward 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward.wgsl")], &["forward"]),
             source("raster backward 8", &[common8.as_str(), raster, add, lanes.as_str(), sky_lookup, backward], &["backward", "backward_color", "backward_depth", "backward_depth_stats"]),
-            source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested"]),
-            source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_depth"]),
+            source("raster forward nested", &[common, raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_scene"]),
+            source("raster forward nested 8", &[common8.as_str(), raster, include_str!("shaders/raster_forward_nested.wgsl")], &["forward_nested", "forward_nested_scene", "forward_nested_depth"]),
             source("sort train", &[include_str!("shaders/sort_train.wgsl")], &["count_blocks8", "scan_hist_digits", "scan_digits", "scatter_blocks8"]),
         ]);
     }
@@ -1253,7 +1284,8 @@ impl Gpu {
             && info.subgroup_min_size == 32
             && info.subgroup_max_size == 32
             && adapter.limits().max_compute_workgroup_storage_size >= 28672;
-        if sort8 {
+        let apple = apple_kernels::candidate(&info, &adapter);
+        if sort8 || apple {
             features |= wgpu::Features::SUBGROUP_BARRIER;
         }
         let desc = wgpu::DeviceDescriptor { label: Some("orbiters-reconstruct"), required_features: features, required_limits: adapter.limits(), ..Default::default() };
@@ -1294,6 +1326,9 @@ impl Gpu {
         let name = format!("{} ({:?}, {}{})", info.name, info.backend, sums.name(), if low_priority { ", low priority" } else { "" });
         let mut gpu = Self::build(device, queue, name, Some(sums), options.sum_lanes, info.backend == wgpu::Backend::Dx12, sort8);
         gpu.errors = errors;
+        if apple {
+            gpu.enable_apple_kernels(options.sum_lanes);
+        }
         gpu.integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
         gpu.wgpu_adapter = Some(adapter);
         if profile {
@@ -1583,6 +1618,7 @@ impl Gpu {
         let mut pipe = |module: &'static str, entry: &'static str| pipes.remove(&(module, entry)).expect("a kernel of kernel_sources");
         let training = sums.map(|sums| Training {
             sums,
+            masked: None,
             sort_train: sort8.then(|| SortTrain {
                 count: pipe("sort train", "count_blocks8"),
                 scan_hist_digits: pipe("sort train", "scan_hist_digits"),
@@ -1610,6 +1646,7 @@ impl Gpu {
             relocate_adjust: pipe("relocate", "adjust"),
             relocate_copy: pipe("relocate", "copy"),
             relocate_spawn: pipe("relocate", "spawn"),
+            reorder: pipe("reorder", "main"),
             squared_error: pipe("loss", "squared_error"),
             visibility: pipe("raster visibility", "visibility"),
             visibility_over: pipe("raster visibility", "visibility_over"),
@@ -1639,6 +1676,8 @@ impl Gpu {
             forward_nested: pipe("raster forward nested", "forward_nested"),
             forward_nested8: pipe("raster forward nested 8", "forward_nested"),
             forward_nested_depth8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_depth")),
+            forward_scene: (!dx12).then(|| pipe("raster forward nested", "forward_nested_scene")),
+            forward_scene8: (!dx12).then(|| pipe("raster forward nested 8", "forward_nested_scene")),
         });
         let k = Kernels {
             project: pipe("project", "main"),
@@ -1814,6 +1853,8 @@ impl Gpu {
             tile8_step: false,
             tile8_all: false,
             nested_forward: false,
+            #[cfg(test)]
+            forward_whole: false,
             reference_backward: false,
             masks: Vec::new(),
             step_mask: None,
@@ -2880,6 +2921,16 @@ impl Gpu {
         out
     }
 
+    /// The forward for a colour step that walks no pixel its mask leaves out, where the nested one runs.
+    fn forward_scene(&self, tile8: bool) -> Option<&wgpu::ComputePipeline> {
+        let t = self.k.training.as_ref().filter(|_| self.nested_forward)?;
+        #[cfg(test)]
+        if self.forward_whole {
+            return None;
+        }
+        if tile8 { t.forward_scene8.as_ref() } else { t.forward_scene.as_ref() }
+    }
+
     /// What [`Gpu::step`] does, or with `seen` one view of a visibility round (raster_visibility.wgsl) in place of the
     /// forward pass. `counted`: it waits for its tile count and sorts over all of it, whatever its size's estimate.
     fn run(&mut self, cam: &Camera, background: [f32; 3], target: Target<'_>, lr: Option<LearningRates>, seen: Option<&wgpu::Buffer>, counted: bool) -> anyhow::Result<u32> {
@@ -3018,6 +3069,13 @@ impl Gpu {
         }
         self.section("project");
         let training_split = split && self.k.training.is_some();
+        // Both sorts finish in values[0]. The masked pair uses values[1] for 24-bit IDs
+        // plus four quadrant bits. Keep stats, small tiles and viewer work unchanged.
+        let masked = training_split && !tile8 && self.nested_forward && !self.reference_backward
+            && matches!(target, Target::Color { .. }) && frame.confidence[2] == 0.0 && n <= 1 << 24
+            && self.k.training.as_ref().is_some_and(|t| t.masked.is_some());
+        #[cfg(test)]
+        let masked = masked && !self.forward_whole;
         let single_pass = pipelined.is_some()
             && training_split
             && self.governor.is_none()
@@ -3160,7 +3218,9 @@ impl Gpu {
                 let bind = self.bind_cached(&self.k.ranges, &[(0, &self.frame), (1, &keys[0]), (2, &ranges), (3, &total_out)]);
                 self.dispatch_indirect_in(&mut pass, &self.k.ranges, &bind, 8);
             }
-            {
+            if let (true, LossPrep::Color { mask, .. }) = (masked, &loss_prep) {
+                self.forward_masked(&mut pass, &proj, &values, &ranges, &out_color, &out_state, mask, tiles);
+            } else {
                 let t = self.k.training.as_ref().expect("training");
                 let forward = match (tile8, self.nested_forward, depth_step) {
                     (true, true, true) => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
@@ -3169,8 +3229,17 @@ impl Gpu {
                     (false, true, _) => &t.forward_nested,
                     (false, false, _) => &self.k.forward,
                 };
-                let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-                self.dispatch_in(&mut pass, forward, &bind, tiles);
+                let over = [(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)];
+                match (self.forward_scene(tile8), &loss_prep) {
+                    (Some(forward), LossPrep::Color { mask, .. }) => {
+                        let bind = self.bind_cached(forward, &[over[0], over[1], over[2], over[3], over[4], over[5], (6, mask)]);
+                        self.dispatch_in(&mut pass, forward, &bind, tiles);
+                    }
+                    _ => {
+                        let bind = self.bind_cached(forward, &over);
+                        self.dispatch_in(&mut pass, forward, &bind, tiles);
+                    }
+                }
             }
             if !depth_step {
                 if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
@@ -3208,12 +3277,13 @@ impl Gpu {
             }
             if train {
                 let kind = match (colour_step, frame.confidence[2] as u32) {
+                    (true, 0) if masked => BackwardKind::MaskedColor,
                     (true, 0) => BackwardKind::Color,
                     (false, 0) => BackwardKind::Depth,
                     (false, 2) => BackwardKind::DepthStats,
                     _ => BackwardKind::Full,
                 };
-                self.backward_in_pass(&mut pass, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
+                self.backward_in_pass(&mut pass, &proj, &values[usize::from(masked)], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
                 if lr.is_some() && colour_step {
                     self.sky_step_in_pass(&mut pass, &out_state, &d_pixel, (cam.width * cam.height) as usize);
                 }
@@ -3394,6 +3464,7 @@ impl Gpu {
         enc = self.pace(enc, 0)?;
         if let Some(seen) = seen {
             // A visibility round walks the entries as the forward pass would, recording what each Gaussian shows.
+            self.section("visibility");
             let t = self.training()?;
             let mask = mask.as_ref().expect("checked above");
             if self.visibility_sum {
@@ -3466,15 +3537,30 @@ impl Gpu {
         }
         let colour_step = matches!(target, Target::Color { .. });
         let depth_step = matches!(target, Target::Depth { .. });
-        let forward = match self.k.training.as_ref() {
-            Some(t) if tile8 && self.nested_forward && depth_step => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
-            Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
-            Some(t) if tile8 => &t.forward8,
-            Some(t) if self.nested_forward => &t.forward_nested,
-            _ => &self.k.forward,
-        };
-        let bind = self.bind_cached(forward, &[(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)]);
-        self.dispatch(&mut enc, forward, &bind, tiles);
+        let scene_mask = mask.as_ref().filter(|_| colour_step);
+        if let (true, Some(mask)) = (masked, scene_mask) {
+            let mut pass = self.pass(&mut enc);
+            self.forward_masked(&mut pass, &proj, &values, &ranges, &out_color, &out_state, mask, tiles);
+        } else {
+            let forward = match self.k.training.as_ref() {
+                Some(t) if tile8 && self.nested_forward && depth_step => t.forward_nested_depth8.as_ref().unwrap_or(&t.forward_nested8),
+                Some(t) if tile8 && self.nested_forward => &t.forward_nested8,
+                Some(t) if tile8 => &t.forward8,
+                Some(t) if self.nested_forward => &t.forward_nested,
+                _ => &self.k.forward,
+            };
+            let over = [(0, &self.frame), (1, &proj), (2, &values[0]), (3, &ranges), (4, &out_color), (5, &out_state)];
+            match (self.forward_scene(tile8), scene_mask) {
+                (Some(forward), Some(mask)) => {
+                    let bind = self.bind_cached(forward, &[over[0], over[1], over[2], over[3], over[4], over[5], (6, mask)]);
+                    self.dispatch(&mut enc, forward, &bind, tiles);
+                }
+                _ => {
+                    let bind = self.bind_cached(forward, &over);
+                    self.dispatch(&mut enc, forward, &bind, tiles);
+                }
+            }
+        }
         if !depth_step {
             if let Some(texels) = self.sky.as_ref().map(|s| s.texels.clone()) {
                 self.section("sky composite");
@@ -3548,12 +3634,13 @@ impl Gpu {
         if train {
             enc = self.pace(enc, 1)?;
             let kind = match (colour_step, frame.confidence[2] as u32) {
+                (true, 0) if masked => BackwardKind::MaskedColor,
                 (true, 0) => BackwardKind::Color,
                 (false, 0) => BackwardKind::Depth,
                 (false, 2) => BackwardKind::DepthStats,
                 _ => BackwardKind::Full,
             };
-            self.backward_into(&mut enc, &proj, &values[0], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
+            self.backward_into(&mut enc, &proj, &values[usize::from(masked)], &ranges, &out_state, &d_pixel, tiles, lr, kind, use_lazy);
             if lr.is_some() && colour_step {
                 self.sky_step(&mut enc, &out_state, &d_pixel, (cam.width * cam.height) as usize);
             }
@@ -3718,6 +3805,7 @@ impl Gpu {
             (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
             (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
             (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (_, false, BackwardKind::MaskedColor) => (&t.masked.as_ref().expect("masked forward").backward, true),
             (true, false, BackwardKind::Full) => (&t.backward8, true),
             (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
             (false, false, _) => (&t.backward_blocks, true),
@@ -3801,6 +3889,7 @@ impl Gpu {
             (true, false, BackwardKind::Depth) => (&t.backward8_depth, false),
             (true, false, BackwardKind::DepthStats) => (&t.backward8_depth_stats, false),
             (true, false, BackwardKind::Color) => (&t.backward8_color, true),
+            (_, false, BackwardKind::MaskedColor) => (&t.masked.as_ref().expect("masked forward").backward, true),
             (true, false, BackwardKind::Full) => (&t.backward8, true),
             (false, false, BackwardKind::Color) => (&t.backward_blocks_color, true),
             (false, false, _) => (&t.backward_blocks, true),
@@ -3883,6 +3972,11 @@ impl Gpu {
         let count = width as usize * (width as usize / 2);
         let info = self.uniform_at(("sky adam", 0), &SkyAdamInfo { rate: [self.sky_lr, 0.9, 0.999, 1e-15], n: [count as u32, self.step, 0, 0] });
         let t = self.k.training.as_ref().expect("a training GPU");
+        if let Some(sp) = self.splats.as_ref().filter(|_| self.profiler.is_some()) {
+            // Timed, it waits for the splats' own backward pass as it does in a step's one pass: nothing it writes is
+            // theirs, so Metal would run it beside them. (The clear below takes back what this copies.)
+            enc.copy_buffer_to_buffer(&sp.grad2d, 0, &dirty_meta, 0, 4);
+        }
         enc.clear_buffer(&dirty_meta, 0, Some(4));
         self.section("sky gradient");
         let bind = self.bind_cached(&t.sky_gradient, &[(0, &self.frame), (5, out_state), (6, d_pixel), (7, &grads), (9, &dirty_bits), (10, &dirty_list), (11, &dirty_meta)]);
@@ -4159,40 +4253,44 @@ impl Gpu {
         self.read(&i.out_color, px)
     }
 
-    /// The largest blending weight each Gaussian reaches in a scene pixel (the mask set for the image size) of any of
-    /// these views: what training ever sees of it (raster_visibility.wgsl).
     /// What the training keyframes `cams` see of each Gaussian ([`Seen`]): its largest blending weight in their scene
     /// pixels, and the keyframes where it reaches [`SEEN_IN`], the compass sectors they looked from and their finest
-    /// sampling rate. One visibility round a keyframe.
+    /// sampling rate. One visibility round a keyframe, without a wait between them; one that dropped entries is done again
+    /// whole ([`Gpu::whole`]).
     pub fn seen(&mut self, cams: &[Camera], background: [f32; 3]) -> anyhow::Result<Vec<Seen>> {
         let n = self.count;
-        let view = storage(&self.device, "seen in a view", (n * 4) as u64);
-        let out = storage(&self.device, "seen", (n * 16) as u64);
-        for cam in cams {
-            self.stop_if_paused()?;
-            self.caught(|gpu| gpu.run(cam, background, Target::None, None, Some(&view), true))?;
-            let t = self.training()?;
-            let s = self.splats.as_ref().with_context(|| tr("no Gaussians"))?;
-            let eye = cam.position();
-            let info = self.uniform(&[
-                n as u32,
-                SEEN_IN.to_bits(),
-                cam.fx.max(cam.fy).to_bits(),
-                0,
-                eye[0].to_bits(),
-                eye[1].to_bits(),
-                eye[2].to_bits(),
-                0,
-                cam.r[2][0].to_bits(),
-                cam.r[2][1].to_bits(),
-                cam.r[2][2].to_bits(),
-                cam.t[2].to_bits(),
-            ]);
-            let bind = self.bind(&t.seen, &[(0, &info), (1, &s.params), (2, &view), (3, &out)]);
-            let mut enc = self.device.create_command_encoder(&Default::default());
-            self.dispatch(&mut enc, &t.seen, &bind, groups(n));
-            self.queue.submit([enc.finish()]);
-        }
+        let out = self.whole(|gpu, counted| {
+            // Zeroed: a run's own.
+            let view = storage(&gpu.device, "seen in a view", (n * 4) as u64);
+            let out = storage(&gpu.device, "seen", (n * 16) as u64);
+            for cam in cams {
+                gpu.stop_if_paused()?;
+                gpu.caught(|gpu| gpu.run(cam, background, Target::None, None, Some(&view), counted))?;
+                let t = gpu.training()?;
+                let s = gpu.splats.as_ref().with_context(|| tr("no Gaussians"))?;
+                let eye = cam.position();
+                let info = gpu.uniform(&[
+                    n as u32,
+                    SEEN_IN.to_bits(),
+                    cam.fx.max(cam.fy).to_bits(),
+                    0,
+                    eye[0].to_bits(),
+                    eye[1].to_bits(),
+                    eye[2].to_bits(),
+                    0,
+                    cam.r[2][0].to_bits(),
+                    cam.r[2][1].to_bits(),
+                    cam.r[2][2].to_bits(),
+                    cam.t[2].to_bits(),
+                ]);
+                let bind = gpu.bind(&t.seen, &[(0, &info), (1, &s.params), (2, &view), (3, &out)]);
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                gpu.section("seen");
+                gpu.dispatch(&mut enc, &t.seen, &bind, groups(n));
+                gpu.queue.submit([enc.finish()]);
+            }
+            Ok(out)
+        })?;
         let raw: Vec<[u32; 4]> = self.read(&out, n)?;
         Ok(raw.into_iter().map(|[w, views, sectors, rate]| Seen { weight: f32::from_bits(w), views, sectors: sectors as u16, rate: f32::from_bits(rate), beyond: 0.0 }).collect())
     }
@@ -4246,24 +4344,52 @@ impl Gpu {
     /// PSNR of a render from `cam` against a keyframe over the scene pixels (the mask set for its size), computed on
     /// the device: only one partial sum per 256 pixels crosses the bus.
     pub fn score(&mut self, cam: &Camera, background: [f32; 3], rgba: &[u32]) -> anyhow::Result<f32> {
+        Ok(self.scores(&[(*cam, rgba)], background)?[0])
+    }
+
+    /// [`Gpu::score`] of every one of `views`, in their order, with one wait for all of them: the device renders one view
+    /// while the next is prepared. A round that dropped entries is done again whole ([`Gpu::whole`]).
+    pub fn scores(&mut self, views: &[(Camera, &[u32])], background: [f32; 3]) -> anyhow::Result<Vec<f32>> {
         self.training()?;
-        anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
-        let mask = self.mask_for(None, cam.width, cam.height)?;
-        self.render(cam, background)?;
-        let t = self.training()?;
-        let i = self.image.as_ref().with_context(|| tr("nothing rendered"))?;
-        self.queue.write_buffer(&i.target, 0, bytemuck::cast_slice(rgba));
-        let (gx, gy) = groups((cam.width * cam.height) as usize);
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        let bind = self.bind_cached(&t.squared_error, &[(0, &self.frame), (1, &i.out_color), (2, &i.target), (3, &mask), (4, &i.d_pixel)]);
-        self.dispatch(&mut enc, &t.squared_error, &bind, (gx, gy));
-        self.queue.submit([enc.finish()]);
-        let partial: Vec<f32> = self.read(&i.d_pixel, (gx * gy) as usize * 4)?;
-        let (se, count) = partial.as_chunks::<4>().0.iter().fold((0f64, 0f64), |(s, c), p| (s + p[0] as f64, c + p[1] as f64));
-        // No scene pixel is no score (not a perfect one).
-        anyhow::ensure!(count > 0.0, "{}", tr!("no scene pixel to score in a {width}×{height} view", width = cam.width, height = cam.height));
-        let mse = (se / count).max(1e-10);
-        Ok((10.0 * (1.0 / mse).log10()) as f32)
+        // Each view's partial sums, one after another.
+        let mut parts = Vec::with_capacity(views.len());
+        let mut room = 0;
+        for (cam, rgba) in views {
+            anyhow::ensure!(rgba.len() == (cam.width * cam.height) as usize, "{}", tr!("a keyframe of {pixels} pixels for a {width}×{height} camera", pixels = rgba.len(), width = cam.width, height = cam.height));
+            let (gx, gy) = groups((cam.width * cam.height) as usize);
+            let sums = (gx * gy) as usize;
+            parts.push(room..room + sums);
+            room += sums;
+        }
+        let partials = self.whole(|gpu, counted| {
+            let partials = storage(&gpu.device, "scores", (room * 16) as u64);
+            for ((cam, rgba), part) in views.iter().zip(&parts) {
+                let mask = gpu.mask_for(None, cam.width, cam.height)?;
+                gpu.caught(|gpu| gpu.run(cam, background, Target::None, None, None, counted))?;
+                let t = gpu.training()?;
+                let i = gpu.image.as_ref().with_context(|| tr("nothing rendered"))?;
+                gpu.queue.write_buffer(&i.target, 0, bytemuck::cast_slice(rgba));
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                let bind = gpu.bind_cached(&t.squared_error, &[(0, &gpu.frame), (1, &i.out_color), (2, &i.target), (3, &mask), (4, &i.d_pixel)]);
+                gpu.section("score");
+                gpu.dispatch(&mut enc, &t.squared_error, &bind, groups((cam.width * cam.height) as usize));
+                enc.copy_buffer_to_buffer(&i.d_pixel, 0, &partials, (part.start * 16) as u64, (part.len() * 16) as u64);
+                gpu.queue.submit([enc.finish()]);
+            }
+            Ok(partials)
+        })?;
+        let sums: Vec<[f32; 4]> = self.read(&partials, room)?;
+        views
+            .iter()
+            .zip(parts)
+            .map(|((cam, _), part)| {
+                let (se, count) = sums[part].iter().fold((0f64, 0f64), |(s, c), p| (s + p[0] as f64, c + p[1] as f64));
+                // No scene pixel is no score (not a perfect one).
+                anyhow::ensure!(count > 0.0, "{}", tr!("no scene pixel to score in a {width}×{height} view", width = cam.width, height = cam.height));
+                let mse = (se / count).max(1e-10);
+                Ok((10.0 * (1.0 / mse).log10()) as f32)
+            })
+            .collect()
     }
 
     /// The pixels the last robust colour step kept (1) or left out (0).
@@ -5453,6 +5579,133 @@ mod tests {
         }
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn apple_mask_matches_plain_colour_and_gradients() {
+        let mut gpu = Gpu::new().expect("Metal");
+        assert!(gpu.k.training.as_ref().unwrap().masked.is_some(), "Apple raster not selected");
+        gpu.nested_forward = true;
+        let (g, cam) = scene(5000, 723, 437, 57);
+        gpu.upload(&g);
+        let rgba = vec![0xffaabbcc; (cam.width * cam.height) as usize];
+        gpu.set_mask(cam.width, cam.height, &vec![1.0; rgba.len()]).unwrap();
+        let run = |gpu: &mut Gpu| {
+            let target = Target::Color { rgba: &rgba, scene_pixels: rgba.len() as f32, weight: 1.0, ssim: 0.2, robust: 0.0 };
+            gpu.step(&cam, [0.1; 3], target, None).unwrap();
+            let state = gpu.read::<[u32; 2]>(&gpu.image.as_ref().unwrap().out_state, rgba.len()).unwrap();
+            (gpu.read_image().unwrap(), state, gpu.read_grads().unwrap())
+        };
+        let first = run(&mut gpu);
+        let fast = run(&mut gpu);
+        let n = gpu.read::<u32>(&gpu.total_out, 2).unwrap()[1] as usize;
+        let sort = gpu.sort.as_ref().unwrap();
+        let packed = gpu.read::<u32>(&sort.values[1], n).unwrap();
+        assert!(packed.iter().any(|&v| (1..15).contains(&(v >> 24))), "no partial mask");
+        gpu.k.training.as_mut().unwrap().masked = None;
+        let plain = run(&mut gpu);
+        for (color, state, grads) in [first, fast] {
+            assert!(color == plain.0 && state == plain.1, "changed image, T or last entry");
+            for (i, (&a, &b)) in grads.iter().zip(&plain.2).enumerate() {
+                assert!((a - b).abs() <= 1e-6 + 1e-4 * b.abs(), "gradient {i}: {a} vs {b}");
+            }
+        }
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn apple_sort_matches_fallback_order_and_image() {
+        let mut gpu = Gpu::new().expect("Metal");
+        assert!(gpu.k.training.as_ref().unwrap().sort_train.is_some(), "Apple radix not selected");
+        let (mut g, cam) = scene(18_000, 723, 437, 85);
+        // Equal depths crossing block boundaries, long tile lists and incomplete tiles.
+        for _ in 0..2100 {
+            g.push(cam.unproject(721.5, 433.0, 3.0), [-4.5; 3], [1.0, 0.0, 0.0, 0.0], -2.0, [0.5; 3]);
+        }
+        gpu.nested_forward = true;
+        gpu.upload(&g);
+        let run = |gpu: &mut Gpu| {
+            gpu.step(&cam, [0.1; 3], Target::None, None).unwrap();
+            let n = gpu.read::<u32>(&gpu.total_out, 2).unwrap()[1] as usize;
+            let sort = gpu.sort.as_ref().unwrap();
+            assert!(n > 2048 && n <= sort.cap);
+            let keys = gpu.read::<u32>(&sort.keys[0], n).unwrap();
+            let ids = gpu.read::<u32>(&sort.values[0], n).unwrap();
+            assert!(keys.iter().zip(&ids).is_sorted());
+            (keys, ids, gpu.read_image().unwrap(), gpu.read_transmittance().unwrap())
+        };
+        let fast = run(&mut gpu);
+        gpu.k.training.as_mut().unwrap().sort_train = None;
+        gpu.sort = None;
+        let generic = run(&mut gpu);
+        assert!(fast == generic, "changed keys, IDs, image or transmittance");
+    }
+
+    /// Another order of the set is the same set: every array moves as one, a step's optimiser state included, and the
+    /// picture stays but for the last bits (and, between two Gaussians at one depth, which is in front).
+    #[test]
+    fn another_order_is_the_same_set() {
+        for mut gpu in devices() {
+            let (w, h) = (240u32, 150u32);
+            let (g, cam) = scene(3000, w, h, 71);
+            gpu.upload(&g);
+            let mask = vec![1.0; (w * h) as usize];
+            gpu.set_mask(w, h, &mask).expect("mask");
+            let mut rng = fastrand::Rng::with_seed(72);
+            let rgba: Vec<u32> = (0..w * h).map(|_| rng.u32(..) | 0xff00_0000).collect();
+            let lr = LearningRates { means: 1e-4, log_scales: 5e-3, rotations: 1e-3, opacity: 5e-2, colors: 2.5e-3 };
+            for _ in 0..5 {
+                gpu.step(&cam, [0.1; 3], Target::Color { rgba: &rgba, scene_pixels: (w * h) as f32, weight: 1.0, ssim: 0.2, robust: 0.0 }, Some(lr)).expect("step");
+            }
+            gpu.update_filter_3d(&[cam], 0.2).expect("filter");
+            let kept = |gpu: &Gpu| (gpu.training_state().expect("state"), gpu.read::<f32>(&gpu.splats.as_ref().unwrap().filter, gpu.count).expect("filter"));
+            let picture = |gpu: &mut Gpu| {
+                gpu.step(&cam, [0.1; 3], Target::None, None).expect("render");
+                gpu.read_image().expect("image")
+            };
+            let (before, shown) = (kept(&gpu), picture(&mut gpu));
+            let means: Vec<[f32; 3]> = before.0.params.chunks(PACKED).map(|p| [p[0], p[1], p[2]]).collect();
+            let order = order::along_curve(&means);
+            assert!(order.iter().enumerate().any(|(i, o)| i != *o as usize));
+            gpu.order_by_place().expect("order");
+            let after = kept(&gpu);
+            let moved = |name: &str, was: &[f32], now: &[f32]| {
+                let words = was.len() / means.len();
+                assert!(was.iter().any(|v| *v != 0.0), "{name} says nothing");
+                assert_eq!(was.len(), now.len(), "{name}");
+                for (i, o) in order.iter().enumerate() {
+                    let (a, b) = (&was[*o as usize * words..][..words], &now[i * words..][..words]);
+                    assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()), "{name} of {i}, before {o}");
+                }
+            };
+            moved("parameters", &before.0.params, &after.0.params);
+            moved("first moments", &before.0.m1, &after.0.m1);
+            moved("second moments", &before.0.m2, &after.0.m2);
+            moved("statistics", &before.0.stats, &after.0.stats);
+            moved("3D filter", &before.1, &after.1);
+            let worst = picture(&mut gpu).iter().flatten().zip(shown.iter().flatten()).fold(0f32, |m, (a, b)| m.max((a - b).abs()));
+            assert!(worst < 1e-4, "{}: another picture by {worst}", gpu.adapter);
+        }
+    }
+
+    #[test]
+    fn the_curve_names_every_gaussian_once_and_keeps_neighbours_together() {
+        let mut rng = fastrand::Rng::with_seed(73);
+        let mut means: Vec<[f32; 3]> = (0..20_000).map(|_| std::array::from_fn(|_| rng.f32() * 20.0 - 10.0)).collect();
+        means[7] = [f32::NAN, 1.0, f32::INFINITY];
+        means[8] = [-5e3, 5e3, 0.0];
+        let order = order::along_curve(&means);
+        let mut all = order.clone();
+        all.sort_unstable();
+        assert!(all.into_iter().eq(0..means.len() as u32), "no permutation");
+        let step = |order: &mut dyn Iterator<Item = usize>| {
+            let at: Vec<[f32; 3]> = order.map(|i| means[i]).filter(|m| m.iter().all(|v| v.abs() <= 10.0)).collect();
+            at.windows(2).map(|w| (0..3).map(|a| (w[0][a] - w[1][a]).powi(2)).sum::<f32>().sqrt()).sum::<f32>() / at.len() as f32
+        };
+        let (curve, random) = (step(&mut order.iter().map(|i| *i as usize)), step(&mut (0..means.len())));
+        assert!(curve < random / 8.0, "{curve} m a step along the curve, {random} m before");
+        assert!(order::along_curve(&[]).is_empty() && order::along_curve(&[[f32::NAN; 3]; 2]) == [0, 1]);
+    }
+
     /// The two projection paths must still produce identical sorted entries.
     #[test]
     fn training_and_viewers_sort_alike() {
@@ -6058,11 +6311,14 @@ mod tests {
         zoomed.fy *= 2.0;
         let cams = [cam, zoomed];
         let largest = gpu.visibility(&cams, [0.0; 3], 0.0).expect("visibility");
-        let over = gpu.visibility(&cams, [0.0; 3], 0.02).expect("visibility");
-        let faded = largest.iter().filter(|w| **w < 0.02).count();
-        assert!(faded > 100 && faded < g.len() - 100, "{faded} of {} faded", g.len());
-        for (i, (a, b)) in largest.iter().zip(&over).enumerate() {
-            assert_eq!(*a < 0.02, *b < 0.02, "Gaussian {i}: largest weight {a}, threshold store {b}");
+        // A pixel stops walking once the light left is under the threshold: a high one stops early, a low one late.
+        for least in [0.001f32, 0.02, 0.3] {
+            let over = gpu.visibility(&cams, [0.0; 3], least).expect("visibility");
+            let faded = largest.iter().filter(|w| **w < least).count();
+            assert!(faded > 0 && faded < g.len(), "{faded} of {} under {least}", g.len());
+            for (i, (a, b)) in largest.iter().zip(&over).enumerate() {
+                assert_eq!(*a < least, *b < least, "Gaussian {i}: largest weight {a}, threshold store {b} at {least}");
+            }
         }
     }
 
@@ -6101,6 +6357,56 @@ mod tests {
         let lost = alone.iter().zip(&mixed).filter(|(a, m)| **a > 0.0 && **m <= 0.0).count();
         assert!(shown > 1000, "the dense view shows {shown}");
         assert_eq!(lost, 0, "{lost} of {shown} Gaussians a camera sees would be faded");
+    }
+
+    /// What the keyframes saw is counted without waiting for each: a dense view after an empty one, which leaves too little
+    /// room for it, still counts whole, once.
+    #[test]
+    fn what_the_keyframes_saw_is_whole_and_counted_once_after_a_dropped_view() {
+        let (mut g, away, dense) = away_then_dense();
+        g.opacity_logits.fill(crate::gaussians::logit(0.03));
+        let round = |cams: &[Camera]| {
+            let mut gpu = devices().into_iter().next()?;
+            gpu.upload(&g);
+            gpu.set_mask(640, 360, &vec![1.0; 640 * 360]).expect("mask");
+            let seen = gpu.seen(cams, [0.0; 3]).expect("seen");
+            assert_eq!(gpu.overflows, 0, "no step was left short");
+            Some(seen)
+        };
+        // Its first view waits for its count: nothing is dropped.
+        let Some(alone) = round(&[dense]) else { return };
+        assert!(alone.iter().filter(|s| s.views == 1).count() > 1000);
+        assert_eq!(round(&[away, dense, away, away]).expect("a device"), alone);
+    }
+
+    /// Views scored in one round score what each does alone, their sizes and keyframes apart, a dense view after an empty
+    /// one too.
+    #[test]
+    fn scores_of_a_round_are_the_scores_of_each_view() {
+        let (g, away, dense) = away_then_dense();
+        let Some(mut gpu) = devices().into_iter().next() else { return };
+        gpu.upload(&g);
+        let small = Camera { fx: dense.fx / 2.0, fy: dense.fy / 2.0, cx: dense.cx / 2.0, cy: dense.cy / 2.0, width: 320, height: 180, ..dense };
+        gpu.set_mask(640, 360, &(0..640 * 360).map(|p| if p / 640 < 300 { 1.0 } else { 0.0 }).collect::<Vec<_>>()).expect("mask");
+        gpu.set_mask(320, 180, &vec![1.0; 320 * 180]).expect("mask");
+        let keyframe = |k: u32, px: u32| -> Vec<u32> { (0..px).map(|p| 0xff00_0000 | (p * k) & 0xff_ffff).collect() };
+        let images = [keyframe(3, 640 * 360), keyframe(7, 640 * 360), keyframe(11, 320 * 180), keyframe(13, 640 * 360)];
+        let views = [(away, images[0].as_slice()), (dense, images[1].as_slice()), (small, images[2].as_slice()), (dense, images[3].as_slice())];
+        let together = gpu.scores(&views, [0.1; 3]).expect("scores");
+        assert_eq!(gpu.overflows, 0);
+        let alone: Vec<f32> = views
+            .iter()
+            .map(|view| {
+                // A device of its own: nothing before it sized its sort.
+                let mut gpu = devices().into_iter().next().expect("a device");
+                gpu.upload(&g);
+                gpu.set_mask(640, 360, &(0..640 * 360).map(|p| if p / 640 < 300 { 1.0 } else { 0.0 }).collect::<Vec<_>>()).expect("mask");
+                gpu.set_mask(320, 180, &vec![1.0; 320 * 180]).expect("mask");
+                gpu.score(&view.0, [0.1; 3], view.1).expect("score")
+            })
+            .collect();
+        assert_eq!(together, alone);
+        assert!(gpu.scores(&[], [0.0; 3]).expect("none").is_empty());
     }
 
     /// REC-5: what scores and tuning targets take of a view is that view whole, whatever was rendered before it at its size.
@@ -6154,27 +6460,32 @@ mod tests {
                 gpu.device.generate_allocator_report().map(|r| r.total_allocated_bytes)
             }
         };
-        let before = held(&gpu);
-        gpu.set_keyframes(&images.iter().map(Vec::as_slice).collect::<Vec<_>>());
-        for k in 0..64 {
-            gpu.resident_target = Some(k);
-            gpu.step(&cam, [0.0; 3], color(k), None).expect("step");
-        }
-        gpu.resident_target = Some(5);
-        gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
-        assert_eq!(gpu.read_d_pixel().expect("gradients"), uploaded, "a resident keyframe trains as an uploaded one");
-        gpu.wait_readbacks().expect("counts");
-        let with = held(&gpu);
-        gpu.release_keyframes();
-        wait_for_gpu(&gpu.device, "the release").expect("poll");
-        gpu.resident_target = Some(5);
-        gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
-        assert_eq!(gpu.read_d_pixel().expect("gradients"), uploaded, "and so after the release");
-        wait_for_gpu(&gpu.device, "the release").expect("poll");
-        if let (Some(before), Some(with), Some(after)) = (before, with, held(&gpu)) {
+        for attempt in 1.. {
+            let before = held(&gpu);
+            gpu.set_keyframes(&images.iter().map(Vec::as_slice).collect::<Vec<_>>());
+            for k in 0..64 {
+                gpu.resident_target = Some(k);
+                gpu.step(&cam, [0.0; 3], color(k), None).expect("step");
+            }
+            gpu.resident_target = Some(5);
+            gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
+            assert_eq!(gpu.read_d_pixel().expect("gradients"), uploaded, "a resident keyframe trains as an uploaded one");
+            gpu.wait_readbacks().expect("counts");
+            let with = held(&gpu);
+            gpu.release_keyframes();
+            wait_for_gpu(&gpu.device, "the release").expect("poll");
+            gpu.resident_target = Some(5);
+            gpu.step(&cam, [0.0; 3], color(5), None).expect("step");
+            assert_eq!(gpu.read_d_pixel().expect("gradients"), uploaded, "and so after the release");
+            wait_for_gpu(&gpu.device, "the release").expect("poll");
+            let (Some(before), Some(with), Some(after)) = (before, with, held(&gpu)) else { return };
             let keyframes = (64 * px * 4) as u64;
-            assert!(with >= before + keyframes, "{before} then {with} with {keyframes} of keyframes");
-            assert!(after < with - keyframes * 9 / 10, "{with} with the keyframes, {after} after their release");
+            // The count is the whole process's: the tests beside this one move it too, so that it is taken again when it says no.
+            if with >= before + keyframes && after < with - keyframes * 9 / 10 {
+                return;
+            }
+            assert!(attempt < 20, "{before}, then {with} with {keyframes} of keyframes, {after} after their release");
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
     }
 
@@ -6199,6 +6510,18 @@ mod tests {
         gpu.upload(&g);
         assert!(gpu.step(&cam, [0.0; 3], Target::None, None).is_err());
         gpu.ring[slot].state.store(0, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn passes_beside_one_another_count_once() {
+        // One after another, with a gap: each its whole length.
+        assert_eq!(own_ticks(&[10, 20, 25, 30]), (vec![10, 5], 20));
+        // The second began with the first and ended a little later: the little is its own. In either order.
+        assert_eq!(own_ticks(&[10, 20, 11, 22]), (vec![10, 2], 12));
+        assert_eq!(own_ticks(&[11, 22, 10, 20]), (vec![2, 10], 12));
+        // No stamps: neither time nor a span from the clock's zero.
+        assert_eq!(own_ticks(&[0, 0, 10, 20]), (vec![0, 10], 10));
+        assert_eq!(own_ticks(&[]), (vec![], 0));
     }
 
     #[test]
@@ -6661,6 +6984,56 @@ mod tests {
         assert!(max_px < 1e-4, "rendered image differed: {max_px}");
     }
 
+    /// A colour step walks no pixel its mask or its keyframe leaves out, and its loss skips the tiles without a scene pixel:
+    /// the loss's gradient is the same to the bit as when every pixel is walked, whatever the step before left behind.
+    #[test]
+    fn a_step_trains_the_same_without_walking_masked_pixels() {
+        let Some(mut whole) = devices().into_iter().next() else { return };
+        let Some(mut spared) = devices().into_iter().next() else { return };
+        whole.forward_whole = true;
+        let (w, h) = (200u32, 120u32);
+        let (g, cam) = scene(4000, w, h, 311);
+        let mut rng = fastrand::Rng::with_seed(312);
+        // Whole tiles masked (a strip below, a column), and an edge through the middle of others; a square the keyframe leaves
+        // out, as a wearer's.
+        let mask: Vec<f32> = (0..w * h).map(|p| if p / w >= 75 || (32..64).contains(&(p % w)) || p % w == 100 { 0.0 } else { 1.0 }).collect();
+        let target: Vec<u32> = (0..w * h).map(|p| rng.u32(..) & 0xff_ffff | if (112..150).contains(&(p % w)) && (16..50).contains(&(p / w)) { 0 } else { 0xff00_0000 }).collect();
+        let open: Vec<u32> = target.iter().map(|t| t | 0xff00_0000).collect();
+        for gpu in [&mut whole, &mut spared] {
+            gpu.nested_forward = true;
+            gpu.upload(&g);
+        }
+        for (tile8, ssim, robust) in [(false, 0.2, 0.0), (true, 0.2, 0.0), (false, 0.2, 0.3), (false, 0.0, 0.0)] {
+            let mut left = Vec::new();
+            for gpu in [&mut whole, &mut spared] {
+                gpu.tile8_all = tile8;
+                // A step over every pixel first: what it leaves in the loss's buffers must not reach the masked one.
+                gpu.set_mask(w, h, &vec![1.0; (w * h) as usize]).expect("mask");
+                gpu.step(&cam, [0.2; 3], Target::Color { rgba: &open, scene_pixels: 1e4, weight: 1.0, ssim, robust }, None).expect("open step");
+                gpu.set_mask(w, h, &mask).expect("mask");
+                gpu.step(&cam, [0.2; 3], Target::Color { rgba: &target, scene_pixels: 1e4, weight: 1.0, ssim, robust }, None).expect("masked step");
+                left.push((gpu.read_d_pixel().expect("gradient"), gpu.read_grads().expect("gradients")));
+                if !gpu.forward_whole {
+                    // Whichever kernel ran (Apple's for plain steps on tiles of 16): a masked pixel blended nothing.
+                    let state = gpu.read::<[u32; 2]>(&gpu.image.as_ref().expect("image").out_state, mask.len()).expect("state");
+                    assert!(state.iter().zip(&mask).all(|(s, m)| *m > 0.0 || f32::from_bits(s[0]) == 1.0), "tiles of 8 {tile8}, ssim {ssim}: a masked pixel was walked");
+                    assert!(state.iter().zip(&mask).any(|(s, m)| *m > 0.0 && f32::from_bits(s[0]) < 0.9));
+                }
+            }
+            let (a, b) = (&left[0], &left[1]);
+            assert!(a.0.iter().flatten().zip(b.0.iter().flatten()).all(|(a, b)| a == b), "tiles of 8 {tile8}, ssim {ssim}, robust {robust}");
+            let trained = a.0.iter().enumerate().filter(|(p, d)| {
+                let out = mask[*p] == 0.0 || target[*p] >> 24 == 0;
+                assert!(!out || **d == [0.0; 4], "pixel {p} left out has a gradient");
+                **d != [0.0; 4]
+            });
+            assert!(trained.count() > 3000);
+            // Sums of floats in the order the threads came: the same but for their last bits.
+            let most = a.1.iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(most > 0.0 && a.1.iter().zip(&b.1).all(|(a, b)| (a - b).abs() <= 1e-5 * most), "tiles of 8 {tile8}, ssim {ssim}, robust {robust}");
+        }
+    }
+
     /// Nested colour forward (`MIN_POWER` gate), depth-only forward (`forward_nested_depth`, using `load_depth` &
     /// skipping RGB/sky_composite), and dirty-block indirect `sky_adam_dirty` must match flat forward + full
     /// `sky_adam` across colour, depth, occluded, and zero-lr steps (including exact `sky_trained` parity).
@@ -6739,7 +7112,14 @@ mod tests {
     /// CPU-copied `sub_grid` / `tile_target` + `tile_mask` bit-for-bit across all `(ssim, robust)` loss modes.
     #[test]
     fn resident_target_view_matches_cpu_crop_and_stride() {
+        // Nested as training runs it: its forward reads the same mask as the loss, at the same place.
+        resident_views_match(false);
+        resident_views_match(true);
+    }
+
+    fn resident_views_match(nested: bool) {
         let Some(mut gpu) = devices().into_iter().next() else { return };
+        gpu.nested_forward = nested;
         let (fw, fh) = (128u32, 96u32);
         let (g, full_cam) = scene(1500, fw, fh, 606);
         gpu.upload(&g);
@@ -6777,7 +7157,7 @@ mod tests {
             gpu.resident_view = Some(ResidentView { index: 0, ox, oy, stride, src_width: fw, src_height: fh, mask_full: false });
             gpu.step(&stride_cam, bg, Target::Color { rgba: &[], scene_pixels: scene_s, weight: 1.0, ssim, robust }, None).expect("res stride");
             let res_dp = gpu.read_d_pixel().expect("res dp");
-            assert_eq!(res_dp, cpu_dp, "stride ResidentView differed for ssim={ssim} robust={robust}");
+            assert_eq!(res_dp, cpu_dp, "stride ResidentView differed for ssim={ssim} robust={robust} nested={nested}");
         }
 
         // 2. Portrait crop with full-frame mask (mask_full = true).
@@ -6799,7 +7179,7 @@ mod tests {
             gpu.resident_view = Some(ResidentView { index: 0, ox: pox, oy: poy, stride: 1, src_width: fw, src_height: fh, mask_full: true });
             gpu.step(&tile_cam, bg, Target::Color { rgba: &[], scene_pixels: scene_p, weight: 1.0, ssim, robust }, None).expect("res crop");
             let res_dp = gpu.read_d_pixel().expect("res dp");
-            assert_eq!(res_dp, cpu_dp, "crop ResidentView differed for ssim={ssim} robust={robust}");
+            assert_eq!(res_dp, cpu_dp, "crop ResidentView differed for ssim={ssim} robust={robust} nested={nested}");
         }
     }
 }

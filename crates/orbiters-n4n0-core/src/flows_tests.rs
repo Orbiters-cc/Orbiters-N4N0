@@ -491,14 +491,14 @@ fn a_status_change_starts_flows_and_a_circle_of_them_ends() {
     let runs = e.status(&flows, Some(AskMe), 10);
     assert_eq!(ids(&runs), [1, 2]);
     // The second sets Join me: the first and the third start, not itself.
-    e.sets_status(&runs[1], JoinMe, 11);
+    e.makes(&runs[1], Made::Status(JoinMe), 11);
     let next = e.status(&flows, Some(JoinMe), 11);
     assert_eq!((ids(&next), next[0].chain.clone()), (vec![1, 3], vec![2]));
     // The third sets Ask me, which would start the second again: it is in the chain already.
-    e.sets_status(&next[1], AskMe, 12);
+    e.makes(&next[1], Made::Status(AskMe), 12);
     let last = e.status(&flows, Some(AskMe), 12);
     assert_eq!((ids(&last), last[0].chain.clone()), (vec![1], vec![2, 3]));
-    e.sets_status(&last[0], Busy, 13);
+    e.makes(&last[0], Made::Status(Busy), 13);
     assert!(e.status(&flows, Some(Busy), 13).is_empty(), "three in a row at most");
     // By hand a minute later it is news again.
     assert_eq!(ids(&e.status(&flows, Some(AskMe), 80)), [1, 2]);
@@ -518,6 +518,7 @@ fn checks_of_who_and_where() {
         access: Some(InstanceAccess::FriendsPlus),
         avatar: Some(Person::new("avtr_a", "Orbit")),
         them: Some(HashMap::from([(KIRA.to_string(), they(Some(&["group_0"]), Some(Status::JoinMe), "Karaoke now", Some(true))), (MOSS.to_string(), they(Some(&[]), Some(Status::Busy), "", None)), (PIP.to_string(), they(None, None, "", Some(true)))])),
+        ..Default::default()
     };
     let m = Moment { around, ..moment_at(None, Err(Why::NoRoom), 0, 0) };
     let all = [person(KIRA), person(MOSS), person(PIP)];
@@ -632,4 +633,117 @@ fn what_is_told_of_the_new_starts() {
     assert_eq!(told("", run(&[KIRA], Cause::Invited { id: "not_1".into(), world: "x".into() })), "Kira invites you to The {people} Room");
     assert_eq!(told("{people} in {world}, {friend} {huh}", run(&[KIRA], Cause::Press)), "7 in The {people} Room, Kira {huh}");
     assert_eq!(Flow::told("{people} in {world}", &run(&[], Cause::World), &Facts::default()), "? in a private world");
+}
+
+fn at_rest_moment(minute: u16, switches: &[&str]) -> Moment {
+    let here = Here { now: i64::from(minute) * 60, my_status: Some(Status::JoinMe), room: Err(Why::NoRoom) };
+    let around = Around { switches: switches.iter().map(|s| s.to_string()).collect(), them: Some(HashMap::from([(KIRA.to_string(), They { groups: Some(Vec::new()), status: Some(Status::Active), ..Default::default() })])), ..Default::default() };
+    Moment::new(here, false, around, &utc)
+}
+
+/// Checks joined by "or" are one: any of them is enough; what follows with "and" must hold besides.
+#[test]
+fn one_of_several_checks_is_enough() {
+    let or = |c: Check| c.joined(true);
+    let evening = Check::Clock(Clock::Between { from: 18 * 60, to: 23 * 60 });
+    let party = Check::More(More::Switch { name: "Party".into(), on: true });
+    let playing = Check::Clock(Clock::Playing);
+    let mut f = flow(1, Start::World, tell());
+    f.only_if = vec![evening.clone(), or(party.clone())];
+    let judged = |f: &Flow, m: &Moment| f.judge(&[], m).0;
+    assert_eq!(judged(&f, &at_rest_moment(19 * 60, &[])), Verdict::Act);
+    assert_eq!(judged(&f, &at_rest_moment(9 * 60, &["Party"])), Verdict::Act);
+    assert_eq!(judged(&f, &at_rest_moment(9 * 60, &[])), Verdict::No(Why::Hours));
+    f.only_if.push(playing.clone());
+    assert_eq!(judged(&f, &at_rest_moment(19 * 60, &["Party"])), Verdict::No(Why::NotPlaying), "the last one must hold besides");
+    // One of them cannot be checked: it might hold, so it is not a no.
+    f.only_if = vec![evening, or(Check::There(Condition::MoreThan { players: 3 }))];
+    assert!(matches!(judged(&f, &at_rest_moment(9 * 60, &[])), Verdict::Unknown(_)));
+    assert_eq!(plain(&f.checks_say().unwrap()), "Only if it is between 18:00 and 23:00 or more than 3 people are here");
+}
+
+/// "Or" goes for each of those who start it, and with a check that is not about them holds for everyone.
+#[test]
+fn one_of_several_checks_for_each_person() {
+    let mut f = flow(1, Start::Someone { who: Who::Everyone, comes: true }, tell());
+    let people = [person(KIRA), person(MOSS)];
+    f.only_if = vec![Check::More(More::Friend { not: false }), Check::More(More::Switch { name: "Party".into(), on: true }).joined(true)];
+    assert_eq!(f.judge(&people, &at_rest_moment(0, &[])), (Verdict::Act, vec![person(KIRA)]));
+    assert_eq!(f.judge(&people, &at_rest_moment(0, &["Party"])), (Verdict::Act, people.to_vec()));
+    let (verdict, all) = f.judge(&[person(MOSS)], &at_rest_moment(0, &[]));
+    assert!(matches!(verdict, Verdict::No(_)) && all.is_empty());
+}
+
+/// A parameter starts a flow when it comes to what is waited for, once; what an avatar says while it loads starts nothing.
+#[test]
+fn a_parameter_starts_a_flow_when_it_comes_to_it() {
+    let on = |id, name: &str, is| flow(id, Start::Parameter { name: name.into(), is }, tell());
+    let flows = [on(1, "Hat", Goes::On), on(2, "Hat", Goes::Off), on(3, "Glow", Goes::Above { than: 500 }), on(4, "Glow", Goes::Changes)];
+    let mut e = engine();
+    assert!(e.at_rest() && !e.listens_to("Hat"));
+    assert!(e.listens(&flows, 100) && e.listens_to("Hat") && !e.listens_to("Tail"));
+    assert!(e.parameter(&flows, "Hat", ONE, 101).is_empty(), "how it is, not what changed");
+    assert!(e.parameter(&flows, "Hat", ONE, 110).is_empty(), "the same again");
+    let ids = |runs: Vec<Run>| runs.iter().map(|r| r.flow).collect::<Vec<_>>();
+    assert_eq!(ids(e.parameter(&flows, "Hat", 0, 111)), [2]);
+    assert_eq!(ids(e.parameter(&flows, "Hat", ONE, 112)), [1]);
+    assert_eq!(ids(e.parameter(&flows, "Glow", 700, 113)), [4], "from which side is not known yet");
+    assert_eq!(ids(e.parameter(&flows, "Glow", 300, 114)), [4]);
+    assert_eq!(ids(e.parameter(&flows, "Glow", 501, 115)), [3, 4]);
+    e.avatar_loads(200);
+    assert!(e.parameter(&flows, "Hat", 0, 201).is_empty());
+    assert_eq!(ids(e.parameter(&flows, "Hat", ONE, 204)), [1]);
+    assert!(!e.listens(&[], 300) && e.at_rest(), "nothing is kept without such a flow");
+}
+
+/// What a flow sets starts others, never itself, and a circle of them ends.
+#[test]
+fn a_parameter_a_flow_sets_starts_others_but_not_itself() {
+    let flows = [flow(1, Start::Parameter { name: "Hat".into(), is: Goes::Changes }, vec![Step::Parameter { name: "Hat".into(), to: 0, turn: true }]), flow(2, Start::Parameter { name: "Hat".into(), is: Goes::Off }, tell())];
+    let mut e = engine();
+    e.listens(&flows, 0);
+    let runs = e.parameter(&flows, "Hat", ONE, 10);
+    assert_eq!(runs.len(), 1);
+    e.makes(&runs[0], Made::Parameter("Hat".into()), 10);
+    let next = e.parameter(&flows, "Hat", 0, 10);
+    assert_eq!((next.len(), next[0].flow, next[0].chain.clone()), (1, 2, vec![1]));
+}
+
+/// Flows with waits, switches, the avatar, "or" and "otherwise" are for this program; each is checked before it is kept.
+#[test]
+fn what_the_third_program_adds() {
+    let ok = |steps: Vec<Step>| { let f = flow(1, Start::Press, steps); (f.needs(), f.valid().is_ok()) };
+    let avatar = Person::new("avtr_00000000-0000-4000-8000-000000000001", "Fox");
+    let wait = Step::Wait { seconds: 90 };
+    assert_eq!(ok(tell()), (2, true));
+    assert_eq!(ok([vec![wait.clone()], tell()].concat()), (3, true));
+    assert_eq!(ok([tell(), vec![wait.clone()]].concat()), (3, false), "a wait for nothing");
+    assert_eq!(ok([vec![Step::Wait { seconds: WAIT_MOST + 1 }], tell()].concat()), (3, false));
+    assert_eq!(ok(vec![Step::Avatar { avatar: avatar.clone() }]), (3, true));
+    assert_eq!(ok(vec![Step::Avatar { avatar: Person::new("fox", "Fox") }]), (3, false));
+    assert_eq!(ok(vec![Step::Parameter { name: "Hat".into(), to: ONE, turn: false }]), (3, true));
+    assert_eq!(ok(vec![Step::Parameter { name: "N4N0/Say".into(), to: ONE, turn: false }]), (3, false), "N4N0's own prop is not the avatar's");
+    assert_eq!(ok(vec![Step::Switch { name: " ".into(), turn: Turn::Flip }]), (3, false));
+    let mut f = flow(1, Start::Press, tell());
+    f.otherwise = vec![Step::Sound { sound: Sound::Boop }];
+    assert_eq!((f.needs(), f.valid().is_ok()), (3, false), "otherwise than what?");
+    f.only_if = vec![Check::Clock(Clock::Playing)];
+    assert!(f.valid().is_ok());
+    let json = serde_json::to_string(&f).unwrap();
+    assert_eq!(serde_json::from_str::<Flow>(&json).unwrap(), f);
+    f.only_if.push(Check::More(More::Switch { name: "Party".into(), on: false }).joined(true));
+    assert_eq!(serde_json::from_str::<Flow>(&serde_json::to_string(&f).unwrap()).unwrap(), f);
+    f.otherwise = vec![Step::Invite];
+    assert!(f.valid().is_err(), "nobody to invite");
+    assert!(!serde_json::to_string(&flow(1, Start::Press, tell())).unwrap().contains("otherwise"), "an older program's flows are written as they were");
+}
+
+#[test]
+fn numbers_and_lengths_read_as_people_write_them() {
+    assert_eq!([0, 1_000, 500, 1_250, -500, -1_500, 1, 3_000].map(number), ["0", "1", "0.5", "1.25", "-0.5", "-1.5", "0.001", "3"]);
+    assert_eq!([45, 60, 90, 3_600, 5_400].map(lasts), ["45 s", "1 min", "1 min 30 s", "1 h", "1 h 30 min"]);
+    let mut f = flow(1, Start::Parameter { name: "Hat".into(), is: Goes::Above { than: 500 } }, vec![Step::Wait { seconds: 300 }, Step::Switch { name: "Party".into(), turn: Turn::Off }]);
+    assert_eq!(plain(&f.sentence()), "When Hat goes above 0.5, wait 5 min, then turn off the switch Party");
+    f.otherwise = vec![Step::Picture];
+    assert_eq!(plain(&f.otherwise_says().unwrap()), "Otherwise take a picture");
 }

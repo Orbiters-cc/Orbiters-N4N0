@@ -751,3 +751,132 @@ fn every_new_start_can_be_tried() {
     }
     assert!(k.asked().is_empty() && k.went().is_empty());
 }
+
+fn switched(name: &str, turn: Turn) -> Step {
+    Step::Switch { name: name.into(), turn }
+}
+
+/// A switch one flow turns is what another looks at, and is so after a restart; what a flow does otherwise is written down as that.
+#[test]
+fn a_switch_joins_two_flows_and_is_kept() {
+    let k = kit(40, vec![]);
+    let party = k.on(Flow::new(flows::Start::Press, vec![switched("Party", Turn::Flip)]));
+    let looks = k.on(Flow { only_if: vec![flows::Check::More(flows::More::Switch { name: "Party".into(), on: true })], otherwise: vec![switched("Quiet", Turn::On)], ..Flow::new(flows::Start::Press, vec![switched("Loud", Turn::On)]) });
+    let on = || k.ctl.view().automations.switches.clone();
+    k.ctl.flows_press(looks).unwrap();
+    k.turn();
+    assert_eq!(on(), ["Quiet"]);
+    assert_eq!(k.went()[0], Went::Otherwise { why: Why::Switch { name: "Party".into(), on: false } });
+    k.ctl.flows_press(party).unwrap();
+    k.ctl.flows_press(looks).unwrap();
+    k.turn();
+    assert_eq!(on(), ["Quiet", "Party", "Loud"]);
+    assert_eq!(k.went()[0], Went::Done);
+    let me = k.me.clone();
+    k.ctl.automations_load(Some(&me));
+    assert_eq!(on(), ["Quiet", "Party", "Loud"], "after a restart too");
+    k.ctl.flows_press(party).unwrap();
+    k.turn();
+    assert_eq!(on(), ["Quiet", "Loud"]);
+}
+
+/// What a flow does otherwise still names who started it.
+#[test]
+fn otherwise_names_who_it_was() {
+    let k = kit(45, vec![]);
+    k.friends(&[(KIRA, Presence::Offline)]);
+    let party = flows::Check::More(flows::More::Switch { name: "Party".into(), on: true });
+    k.on(Flow { only_if: vec![party], otherwise: vec![Step::Tell { text: "{friend} can wait".into() }], ..Flow::new(online(only(&[KIRA])), vec![tell()]) });
+    k.friends(&[(KIRA, Presence::InGame)]);
+    k.turn();
+    assert_eq!(k.band().unwrap().text, "Kira can wait");
+}
+
+/// A wait puts the rest off, asleep until its moment; the rest is dropped when the flow is changed or turned off meanwhile.
+#[test]
+fn a_wait_puts_the_rest_off() {
+    let k = kit(41, vec![]);
+    let steps = |last: &str| vec![switched("One", Turn::On), Step::Wait { seconds: 60 }, switched(last, Turn::On)];
+    let id = k.on(Flow::new(flows::Start::Press, steps("Two")));
+    let on = || k.ctl.view().automations.switches.clone();
+    let come = || k.ctl.flows.locked().later.iter_mut().for_each(|l| l.at -= 60);
+    k.ctl.flows_press(id).unwrap();
+    let sleeps = k.turn().expect("a moment to wake at");
+    assert!((55..=60).contains(&sleeps.as_secs()), "{sleeps:?}");
+    assert_eq!(on(), ["One"]);
+    assert!(k.went().is_empty(), "not done yet");
+    come();
+    assert_eq!(k.turn(), None);
+    assert_eq!((on(), k.went()), (vec!["One".to_string(), "Two".into()], vec![Went::Done]));
+    // Changed while it waits: the rest is not what the flow does any more.
+    k.ctl.flows_press(id).unwrap();
+    k.turn();
+    k.on(Flow { id, ..Flow::new(flows::Start::Press, steps("Three")) });
+    come();
+    k.turn();
+    assert!(!on().contains(&"Three".to_string()) && k.went().len() == 1);
+    // Off while it waits: nothing waits.
+    k.ctl.flows_press(id).unwrap();
+    k.turn();
+    k.ctl.flows_switch(id, false).unwrap();
+    assert_eq!(k.turn(), None);
+    assert!(k.ctl.flows.locked().later.is_empty());
+}
+
+/// A parameter of the avatar starts a flow, once each time it comes to it; without such a flow nothing is listened to.
+#[test]
+fn a_parameter_of_the_avatar_starts_a_flow() {
+    let k = kit(42, vec![]);
+    let listens = || k.ctl.flows_listen.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(!listens());
+    let id = k.on(Flow::new(flows::Start::Parameter { name: "Hat".into(), is: flows::Goes::On }, vec![switched("Hat", Turn::Flip)]));
+    assert!(listens());
+    k.ctl.flows_parameter("Hat", &OscValue::Bool(true));
+    k.turn();
+    assert!(k.went().is_empty(), "how the avatar was when it was first listened to");
+    k.ctl.flows.locked().engine.earlier(60);
+    for (on, runs) in [(false, 0), (true, 1), (true, 1), (false, 1), (true, 2)] {
+        k.ctl.flows_parameter("Hat", &OscValue::Bool(on));
+        k.ctl.flows_parameter("Tail", &OscValue::Bool(on));
+        k.turn();
+        assert_eq!(k.went().len(), runs);
+    }
+    k.ctl.flows_switch(id, false).unwrap();
+    assert!(!listens());
+}
+
+/// What touches the avatar or VRChat's camera fails with words while the game does not run, and VRChat is asked nothing.
+#[test]
+fn nothing_is_done_in_a_game_that_does_not_run() {
+    let k = kit(43, vec![]);
+    let avatar = Person::new("avtr_00000000-0000-4000-8000-000000000001", "Fox");
+    for step in [Step::Picture, Step::Avatar { avatar }, Step::Parameter { name: "Hat".into(), to: flows::ONE, turn: true }, Step::State { state: Person::new("s1", "Cosy") }] {
+        let id = k.on(Flow::new(flows::Start::Press, vec![step]));
+        k.ctl.flows_press(id).unwrap();
+        k.turn();
+        assert!(matches!(&k.went()[0], Went::Failed { step: 0, .. }), "{:?}", k.went()[0]);
+    }
+    assert!(k.asked().is_empty());
+}
+
+/// Try it now: a switch stays as it is, nothing waits, and nothing of the avatar is touched.
+#[test]
+fn a_try_leaves_switches_and_the_avatar_alone() {
+    let k = kit(44, vec![]);
+    let flow = Flow::new(flows::Start::Press, vec![switched("Party", Turn::On), Step::Wait { seconds: 5 }, Step::Picture]);
+    k.ctl.flows_try(flow, 9);
+    k.turn();
+    assert!(k.ctl.view().automations.switches.is_empty() && k.ctl.flows.locked().later.is_empty() && k.went().is_empty());
+    assert_eq!(k.ctl.view().automations.tried.as_ref().map(|t| t.token), Some(9));
+}
+
+/// A parameter is set as the kind of value the avatar has it as.
+#[test]
+fn a_parameter_is_set_as_the_kind_it_is() {
+    use rosc::OscType;
+    assert_eq!(as_it_is(Some(&OscValue::Bool(false)), flows::ONE), Some(OscType::Bool(true)));
+    assert_eq!(as_it_is(Some(&OscValue::Int(3)), 7_000), Some(OscType::Int(7)));
+    assert_eq!(as_it_is(Some(&OscValue::Float(0.0)), 250), Some(OscType::Float(0.25)));
+    assert_eq!(as_it_is(Some(&OscValue::Float(0.0)), 9_000), Some(OscType::Float(1.0)));
+    assert_eq!(as_it_is(None, flows::ONE), None);
+}

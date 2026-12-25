@@ -264,8 +264,8 @@ impl Controller {
             rt.gone = None;
         }
         let account = account.map(str::to_string);
-        let (flows, newer, ran) = self.flows_read();
-        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None });
+        let (flows, newer, ran, switches) = self.flows_read();
+        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, parameters: None });
     }
 
     /// The assistant's auto_accept (after the owner's yes): the names said found among the friends (and, for who must be
@@ -377,6 +377,10 @@ impl Controller {
             Command::RemoveFlow { id } => return self.flows_remove(id).map(|()| None),
             Command::BackFlow { id } => return self.flows_back(id).map(|()| None),
             Command::RunFlow { id } => return self.flows_press(id).map(|()| None),
+            Command::Parameters => {
+                self.flows_look();
+                return Ok(None);
+            }
             Command::Try { flow, token } => {
                 self.flows_try(*flow, token);
                 return Ok(None);

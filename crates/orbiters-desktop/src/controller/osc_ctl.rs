@@ -573,6 +573,7 @@ impl Controller {
                         self.n4n0.on_parameter(&name, &value);
                         self.avatar_gun_parameter(&name, &value);
                     }
+                    self.flows_parameter(&name, &value);
                     if name == record_parameter {
                         self.record_toggled(value.truthy());
                     }
@@ -591,6 +592,7 @@ impl Controller {
                     // N4N0 reads the parameters the last avatar held before they go (`on_osc`).
                     self.n4n0.on_avatar(id.clone());
                     self.avatar_gun_avatar(&id);
+                    self.flows_avatar_loads();
                     messages.push((AVATAR_CHANGE.to_string(), vec![OscValue::Text(id)]));
                 }
                 OscEvent::Values { address, values } => {

@@ -4,7 +4,7 @@ use egui::{pos2, vec2, Color32, Painter, Pos2, Rect};
 use orbiters_core::launcher::Status;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::{self, Condition};
-use orbiters_n4n0_core::flows::{Check, Clock, More, Start, Step};
+use orbiters_n4n0_core::flows::{Check, Clock, More, Music, Start, Step};
 use orbiters_n4n0_core::watches::When;
 use orbiters_ui::icons;
 use orbiters_ui::theme;
@@ -29,6 +29,7 @@ pub fn start_glyph(start: &Start) -> &'static str {
         Start::MyStatus { .. } => icons::PERSON,
         Start::Invited { .. } => icons::ENVELOPE_SIMPLE,
         Start::Press => icons::PLAY,
+        Start::Parameter { .. } => icons::SLIDERS_HORIZONTAL,
     }
 }
 
@@ -60,6 +61,8 @@ pub fn check_glyph(check: &Check) -> &'static str {
         Check::More(More::World { .. }) => icons::GLOBE_HEMISPHERE_WEST,
         Check::More(More::Avatar { .. }) => icons::PERSON_ARMS_SPREAD,
         Check::More(More::Access { .. }) => icons::KEY,
+        Check::More(More::Switch { .. }) => icons::POWER,
+        Check::Or { or } => check_glyph(or),
     }
 }
 
@@ -71,6 +74,16 @@ pub fn step_glyph(step: &Step) -> &'static str {
         Step::Sound { .. } => icons::SPEAKER_HIGH,
         Step::Status { .. } => icons::PERSON,
         Step::Invite => icons::DOOR_OPEN,
+        Step::Wait { .. } => icons::HOURGLASS_MEDIUM,
+        Step::State { .. } => icons::BOOKMARK_SIMPLE,
+        Step::Avatar { .. } => icons::PERSON_ARMS_SPREAD,
+        Step::Picture => icons::CAMERA,
+        Step::Music { music: Music::Pause } => icons::PAUSE,
+        Step::Music { music: Music::Play } => icons::MUSIC_NOTES,
+        Step::Music { music: Music::Next } => icons::SKIP_FORWARD,
+        Step::Music { music: Music::Previous } => icons::SKIP_BACK,
+        Step::Parameter { .. } => icons::SLIDERS_HORIZONTAL,
+        Step::Switch { .. } => icons::POWER,
     }
 }
 

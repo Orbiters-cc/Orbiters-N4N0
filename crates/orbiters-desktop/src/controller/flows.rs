@@ -7,7 +7,8 @@
 //! meanwhile is noticed by the friends list's own look ([`Controller::flows_clock`]).
 //!
 //! Runs go one after the other, in the order they started, on that one task: a flow's steps from the top, and the rest left
-//! when one fails. An invite that asks first is parked with what follows it until the yes, a no, or [`flows::ASK_S`].
+//! when one fails. An invite that asks first is parked with what follows it until the yes, a no, or [`flows::ASK_S`]; so is what
+//! follows a wait, until its moment, and it is dropped when the flow is turned off or changed meanwhile.
 //!
 //! The auto-accept rules (`controller/automations.rs`) and the friend alerts (`controller/friend_watch.rs`) run as they always did.
 
@@ -21,9 +22,10 @@ use orbiters_core::automation_store as store;
 use orbiters_core::launcher::{Action, InviteKind, Notice, Presence, ProfileEdit, Saving, Status as Dot, Whereabouts};
 use orbiters_core::locks::*;
 use orbiters_core::log_warn;
+use orbiters_core::osc::OscValue;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::{self, Person, SetBy, Verdict, FRESH_S, WAIT_UNKNOWN_S};
-use orbiters_n4n0_core::flows::{self, Admit, Around, Cause, Engine, Facts, Flow, Last, Moment, Ran, Run, Sound, Spot, Step, They, Went, Who};
+use orbiters_n4n0_core::flows::{self, Admit, Around, Cause, Engine, Facts, Flow, Last, Made, Moment, Music, Ran, Run, Sound, Spot, Step, They, Turn, Went, Who};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -39,6 +41,19 @@ struct Parked {
     run: Run,
     from: usize,
 }
+
+/// A run that waits for its moment (`at`, Unix seconds): `steps`, those it was started with, from `from` on.
+struct Later {
+    at: i64,
+    run: Run,
+    from: usize,
+    steps: Vec<Step>,
+}
+
+/// The most runs that wait at once, of all flows: a wait that is started over and over keeps no more.
+const LATER_MOST: usize = 50;
+/// The account's switches that are on, in its store.
+const SWITCHES: &str = "flow_switches"; // i18n: not shown (a store's key)
 
 /// The last thing told, for friends who come right after each other.
 struct Told {
@@ -61,7 +76,10 @@ pub(super) struct Runtime {
     /// Runs whose checks cannot be known yet.
     waiting: Vec<Run>,
     parked: Vec<Parked>,
+    later: Vec<Later>,
     tries: Vec<(Flow, u64)>,
+    /// The page asked for the parameters of the avatar worn.
+    look: bool,
     answers: Vec<(u64, bool)>,
     told: Option<Told>,
     asked: u64,
@@ -75,6 +93,7 @@ impl Runtime {
     fn of_account(&mut self, account: Option<&str>) {
         if self.engine.account(account) {
             (self.queue, self.waiting, self.parked, self.answers) = Default::default();
+            self.later.clear();
             (self.told, self.gone) = (None, None);
         }
     }
@@ -121,7 +140,7 @@ impl Controller {
     }
 
     /// The account's flows, those of a newer version and what was done, read from its store (open already).
-    pub(super) fn flows_read(&self) -> (Vec<Flow>, Vec<(u64, String)>, Vec<Ran>) {
+    pub(super) fn flows_read(&self) -> (Vec<Flow>, Vec<(u64, String)>, Vec<Ran>, Vec<String>) {
         let rt = self.automations.locked();
         let Some(conn) = rt.conn.as_ref() else { return Default::default() };
         let rows = store::flows(conn).unwrap_or_else(|e| {
@@ -130,7 +149,8 @@ impl Controller {
         });
         let (known, newer) = flows::read(&rows);
         let ran = store::recent_flows(conn, HISTORY_SHOWN).unwrap_or_default().iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
-        (known, newer, ran)
+        let switches = orbiters_core::history_store::meta(conn, SWITCHES).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        (known, newer, ran, switches)
     }
 
     /// The friends list, the invite requests or the account's place were published changed: what they start is queued.
@@ -145,6 +165,8 @@ impl Controller {
         {
             let mut rt = self.flows.locked();
             rt.of_account(account);
+            let listens = st.is_some_and(|st| rt.engine.listens(&st.flows, now));
+            self.flows_listen.store(listens, std::sync::atomic::Ordering::Relaxed);
             let Some(st) = st.filter(|_| any || !rt.engine.at_rest()) else { return };
             let launcher = &s.launcher;
             let behind = launcher.kept.or(launcher.behind.as_ref().map(|b| b.since.unwrap_or(now)));
@@ -199,6 +221,32 @@ impl Controller {
         }
     }
 
+    /// The avatar said `name` is `value` (the thread that listens to VRChat): nothing unless a flow starts by one.
+    pub(super) fn flows_parameter(&self, name: &str, value: &OscValue) {
+        if !self.flows_listen.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let Some(to) = thousandths(value) else { return };
+        let mut rt = self.flows.locked();
+        if !rt.engine.listens_to(name) {
+            return;
+        }
+        let runs = rt.engine.parameter(&self.view().automations.flows, name, to, now_s());
+        let any = !runs.is_empty();
+        rt.queue.extend(runs);
+        drop(rt);
+        if any {
+            self.flows_wake();
+        }
+    }
+
+    /// VRChat loaded an avatar: what it says first is how it is.
+    pub(super) fn flows_avatar_loads(&self) {
+        if self.flows_listen.load(std::sync::atomic::Ordering::Relaxed) {
+            self.flows.locked().engine.avatar_loads(now_s());
+        }
+    }
+
     /// The friends list's own look: `slept`: the last one before the computer slept (Unix seconds). A clock set meanwhile, or a
     /// new time zone, has the next moment reckoned again. Nothing without a flow that waits for its moment.
     pub(super) fn flows_clock(&self, slept: Option<i64>) {
@@ -220,7 +268,7 @@ impl Controller {
         let account = signed_in(&s).map(str::to_string);
         let flows = s.automations.flows.clone();
         let now = now_s();
-        let (tries, answers, missed, expired);
+        let (tries, answers, missed, expired, due, look);
         {
             let mut rt = self.flows.locked();
             rt.of_account(account.as_deref());
@@ -230,9 +278,12 @@ impl Controller {
             rt.queue.extend(runs);
             missed = late;
             tries = std::mem::take(&mut rt.tries);
+            look = std::mem::take(&mut rt.look);
             answers = std::mem::take(&mut rt.answers);
             let again = std::mem::take(&mut rt.waiting);
             rt.queue.extend(again);
+            let (now_due, still) = std::mem::take(&mut rt.later).into_iter().partition::<Vec<_>, _>(|l| l.at <= now);
+            (due, rt.later) = (now_due, still);
             expired = rt.parked.iter().filter(|p| now >= p.run.at + flows::ASK_S).map(|p| p.ask).collect::<Vec<_>>();
         }
         drop(s);
@@ -243,6 +294,17 @@ impl Controller {
         }
         for (ask, answer) in answers.into_iter().map(|(a, yes)| (a, Some(yes))).chain(expired.into_iter().map(|a| (a, None))) {
             self.flows_answered(ask, answer);
+        }
+        if look {
+            let all = self.n4n0.avatar_parameters().into_iter().filter(|(n, ..)| flows::parameter_ok(n)).filter_map(|(name, value, sets)| {
+                let kind = if matches!(value, OscValue::Bool(_)) { flows::Kind::Switch } else { flows::Kind::Number };
+                Some(flows::Parameter { name, kind, now: thousandths(&value)?, sets })
+            });
+            let all: Vec<flows::Parameter> = all.collect();
+            self.update(|s| s.automations.parameters = Some(all));
+        }
+        for later in due {
+            self.flows_go_on(later, now);
         }
         for (flow, token) in tries {
             self.flows_tried(&flow, token);
@@ -257,7 +319,7 @@ impl Controller {
         let clock = rt.engine.next(&flows, now_ms / 1000, &offset);
         rt.reckoned = clock.map(|_| (Instant::now(), now_ms / 1000, offset(now_ms / 1000)));
         let until = |at: i64| Duration::from_millis((at * 1000 - now_ms).max(20) as u64);
-        let ask = rt.parked.iter().map(|p| p.run.at + flows::ASK_S).min().into_iter().chain(rt.engine.next_left()).min();
+        let ask = rt.parked.iter().map(|p| p.run.at + flows::ASK_S).chain(rt.later.iter().map(|l| l.at)).chain(rt.engine.next_left()).min();
         let again = (!rt.waiting.is_empty()).then_some(AGAIN);
         clock.into_iter().chain(ask).map(until).chain(again).min()
     }
@@ -274,6 +336,7 @@ impl Controller {
         match verdict {
             // Those of them its checks hold for.
             Verdict::Act => run.people = people,
+            Verdict::No(why) if !flow.otherwise.is_empty() => run.otherwise = Some(why),
             Verdict::No(why) => {
                 if run.said_when_idle() {
                     self.flows_went(&account, &run, Went::NotRun { why });
@@ -303,7 +366,8 @@ impl Controller {
 
     /// The steps of `flow` from the one numbered `from`, for `run`; the first that fails ends it.
     fn flows_steps(self: &Shared, account: &str, flow: &Flow, run: Run, from: usize) {
-        for (i, step) in flow.steps.iter().enumerate().skip(from) {
+        let steps = flow.steps_of(&run);
+        for (i, step) in steps.iter().enumerate().skip(from) {
             let done = match step {
                 Step::Tell { text } => {
                     self.flows_tell(flow, i, &run, text);
@@ -316,18 +380,127 @@ impl Controller {
                     Ok(())
                 }
                 Step::Status { status } => {
-                    self.flows.locked().engine.sets_status(&run, *status, now_s());
+                    self.flows.locked().engine.makes(&run, Made::Status(*status), now_s());
                     self.flows_status(account, *status)
                 }
                 Step::Invite if flow.asks(step) => return self.flows_ask(run, i),
                 Step::Invite => self.flows_invite(account, &run),
+                Step::Wait { seconds } => {
+                    let steps = steps.to_vec();
+                    let mut rt = self.flows.locked();
+                    if rt.later.len() < LATER_MOST {
+                        rt.later.push(Later { at: now_s() + i64::from(*seconds), run, from: i + 1, steps });
+                        return;
+                    }
+                    Err(tr("Too many flows are waiting already").into())
+                }
+                _ => self.flows_does(account, &run, step),
             };
             if let Err(text) = done {
-                self.flows_went(&account, &run, Went::Failed { step: i, text });
+                let step = run.numbered(i);
+                self.flows_went(&account, &run, Went::Failed { step, text });
                 return;
             }
         }
-        self.flows_went(&account, &run, Went::Done);
+        let went = run.otherwise.clone().map_or(Went::Done, |why| Went::Otherwise { why });
+        self.flows_went(&account, &run, went);
+    }
+
+    /// What `later` waited for has come: its steps go on, unless its flow is off, gone or does something else now, or the moment
+    /// passed long ago (the computer slept).
+    fn flows_go_on(self: &Shared, later: Later, now: i64) {
+        let s = self.view();
+        let Some(account) = signed_in(&s).map(str::to_string) else { return };
+        let Some(flow) = s.automations.flows.iter().find(|f| f.id == later.run.flow && f.account == account && f.live(now)).cloned() else { return };
+        drop(s);
+        if flow.steps_of(&later.run) != later.steps {
+            return;
+        }
+        if now - later.at > flows::LATE_S {
+            return self.flows_went(&account, &later.run, Went::Missed { due: later.at });
+        }
+        self.flows_steps(&account, &flow, later.run, later.from);
+    }
+
+    /// The steps that take a program besides this one, or this one's own switches.
+    fn flows_does(self: &Shared, account: &str, run: &Run, step: &Step) -> Result<(), String> {
+        if step.in_game() && !self.view().vrchat.running {
+            return Err(tr("VRChat was not running").into());
+        }
+        match step {
+            Step::State { state } => self.n4n0.state_put_on(&state.id),
+            Step::Picture => self.n4n0.picture_taken().map_err(|e| tr(&e).to_string()),
+            Step::Music { music } => {
+                use orbiters_n4n0_core::menu::MediaCommand;
+                self.n4n0.media().command(match music {
+                    Music::Pause => MediaCommand::Pause,
+                    Music::Play => MediaCommand::Play,
+                    Music::Next => MediaCommand::Next,
+                    Music::Previous => MediaCommand::Previous,
+                });
+                Ok(())
+            }
+            Step::Avatar { avatar } => self.flows_avatar(account, &avatar.id),
+            Step::Parameter { name, to, .. } => self.flows_sets(run, name, *to),
+            Step::Switch { name, turn } => self.flows_switched(account, name.trim(), *turn),
+            _ => Ok(()),
+        }
+    }
+
+    /// The avatar `id` put on, by VRChat's website, unless it is worn already.
+    fn flows_avatar(self: &Shared, account: &str, id: &str) -> Result<(), String> {
+        if worn(&self.view()).is_some_and(|a| a.id == id) {
+            return Ok(());
+        }
+        self.flows_may_ask()?;
+        let same = || self.vrchat_shown().as_deref() == Some(account);
+        if !same() {
+            return Err(tr("VRChat ran on another account than this rule's").into());
+        }
+        self.vrchat_source().select_avatar_while(id, same).map_err(|e| tr!("The avatar could not be changed: {error}", error = e))
+    }
+
+    /// The parameter `name` of the avatar worn set to `to`, in the kind of value it is, in the VRChat of this computer alone.
+    fn flows_sets(&self, run: &Run, name: &str, to: i64) -> Result<(), String> {
+        let address = format!("{}{name}", super::PARAMETERS_PREFIX);
+        if !self.with_osc(|o| o.vrchat_target()).flatten().is_some_and(|a| a.ip().is_loopback()) {
+            return Err(tr("VRChat's OSC was not found on this computer").into());
+        }
+        let known = self.osc_values.locked().latest.get(&address).and_then(|(v, _)| v.first().cloned());
+        let known = known.or_else(|| self.n4n0.avatar_parameters().into_iter().find(|(n, ..)| n == name).map(|(_, v, _)| v));
+        let value = as_it_is(known.as_ref(), to).ok_or_else(|| tr!("Your avatar has no {parameter}", parameter = name))?;
+        self.flows.locked().engine.makes(run, Made::Parameter(name.to_string()), now_s());
+        match self.with_osc(|o| o.send(&address, vec![value])) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(e)) => Err(e.to_string()),
+            None => Err(tr("VRChat's OSC was not found on this computer").into()),
+        }
+    }
+
+    /// The switch `name` of `account` turned, and kept.
+    fn flows_switched(&self, account: &str, name: &str, turn: Turn) -> Result<(), String> {
+        let _one = self.flow_writes.locked();
+        let s = self.view();
+        if s.automations.account.as_deref() != Some(account) {
+            return Ok(());
+        }
+        let mut on = s.automations.switches.clone();
+        drop(s);
+        let was = on.iter().any(|n| n == name);
+        let now = match turn { Turn::On => true, Turn::Off => false, Turn::Flip => !was };
+        if was == now {
+            return Ok(());
+        }
+        on.retain(|n| n != name);
+        if now {
+            on.push(name.to_string());
+        }
+        let kept = self.automations.locked().conn.as_ref().is_some_and(|c| orbiters_core::history_store::set_meta(c, SWITCHES, &serde_json::to_string(&on).unwrap_or_default()).is_ok());
+        if !kept {
+            return Err(Self::not_saved());
+        }
+        self.update(|s| s.automations.switches = on);
+        Ok(())
     }
 
     /// The headset's band (when the overlay runs) and one notification on the desktop, with the flow's sound. Friends who come
@@ -338,7 +511,7 @@ impl Controller {
         let people = before.as_ref().map_or_else(|| run.people.clone(), |t| together(&t.people, &run.people));
         let words = Flow::told(text, &Run { people: people.clone(), ..run.clone() }, &facts(&self.view(), run, now));
         let alert = self.flows_band(&words, before.as_ref().map(|t| t.alert), None, ALERT_MS);
-        let own = flow.steps[step..].iter().find_map(|s| match s { Step::Sound { sound } => Some(cue(*sound)), _ => None });
+        let own = flow.steps_of(run)[step..].iter().find_map(|s| match s { Step::Sound { sound } => Some(cue(*sound)), _ => None });
         let carded = self.flows_desktop(&words, own.unwrap_or(Cue::Other), before.map(|t| t.carded));
         self.flows.locked().told = Some(Told { flow: flow.id, step, alert, at: now, people, carded });
     }
@@ -492,7 +665,7 @@ impl Controller {
                 let Some(flow) = s.automations.flows.iter().find(|f| f.id == p.run.flow && f.account == account).cloned() else { return };
                 match self.flows_invite(&account, &p.run) {
                     Ok(()) => return self.flows_steps(&account, &flow, p.run, p.from + 1),
-                    Err(text) => Went::Failed { step: p.from, text },
+                    Err(text) => Went::Failed { step: p.run.numbered(p.from), text },
                 }
             }
         };
@@ -527,6 +700,9 @@ impl Controller {
             if went == Went::Done {
                 f.ran = f.ran.saturating_add(1);
                 f.on &= !f.once;
+            }
+            if matches!(went, Went::Otherwise { .. }) {
+                f.ran = f.ran.saturating_add(1);
             }
             f.last = Some(Last { at, went: went.clone() });
         });
@@ -716,6 +892,7 @@ impl Controller {
             let on = |id: u64| s.automations.flows.iter().any(|f| f.id == id && f.on);
             let off = rt.parked.iter().filter(|p| !on(p.run.flow)).map(|p| p.ask).collect();
             rt.parked.retain(|p| on(p.run.flow));
+            rt.later.retain(|l| on(l.run.flow));
             off
         };
         if !off.is_empty() {
@@ -728,6 +905,12 @@ impl Controller {
         self.flows_wake();
     }
 
+    /// The page offers the parameters of the avatar worn: read on the task, not here.
+    pub(super) fn flows_look(&self) {
+        self.flows.locked().look = true;
+        self.flows_wake();
+    }
+
     pub(super) fn flows_try(&self, flow: Flow, token: u64) {
         self.flows.locked().tries.push((flow, token));
         self.flows_wake();
@@ -735,7 +918,7 @@ impl Controller {
 
     /// Try it now: what only the person notices is done, with a friend the flow names (or one of theirs) standing in; what others
     /// would see is not. Nothing is counted or written down.
-    fn flows_tried(&self, flow: &Flow, token: u64) {
+    fn flows_tried(self: &Shared, flow: &Flow, token: u64) {
         let s = self.view();
         let Some(account) = signed_in(&s).map(str::to_string) else { return };
         let now = now_s();
@@ -754,6 +937,10 @@ impl Controller {
             flows::Start::World => Cause::World,
             flows::Start::MyStatus { to } => Cause::Status { status: to.or(s.launcher.me.as_ref().map(|me| me.status)).unwrap_or(Dot::Active) },
             flows::Start::Press => Cause::Press,
+            flows::Start::Parameter { name, is } => {
+                let to = match is { flows::Goes::Off => 0, flows::Goes::Equal { to } => *to, flows::Goes::Above { than } | flows::Goes::Below { than } => *than, _ => flows::ONE };
+                Cause::Parameter { name: name.clone(), to }
+            }
             flows::Start::At { .. } | flows::Start::Every { .. } => Cause::Time { due: now },
         };
         let people: Vec<Person> = with.iter().cloned().collect();
@@ -771,7 +958,9 @@ impl Controller {
                 }
                 Step::Sound { .. } if flow.steps[..i].iter().any(|s| matches!(s, Step::Tell { .. })) => {}
                 Step::Sound { sound } => self.notify_sound_alone(cue(*sound)),
-                Step::Status { .. } | Step::Invite => {}
+                Step::Music { .. } => drop(self.flows_does(&account, &run, step)),
+                // What others would see, and what would stay changed after.
+                _ => {}
             }
         }
         self.flows.locked().told = None;
@@ -787,7 +976,7 @@ fn known(s: &Snapshot, id: &str) -> Option<bool> {
 /// What the checks of `flow` ask about: where the account is, what it wears and who started it. Read only for a flow with such a
 /// check.
 fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> Around {
-    if !flow.only_if.iter().any(|c| matches!(c, flows::Check::More(_))) {
+    if !flow.only_if.iter().any(|c| matches!(c.bare(), flows::Check::More(_))) {
         return Around::default();
     }
     let world = &s.vrchat.world;
@@ -810,6 +999,27 @@ fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> Around
         access: place.as_ref().and(world.instance.as_deref()).map(|i| orbiters_core::launcher_feed::access(i).0),
         avatar: worn(s),
         them: followed.then(|| people.iter().map(|p| (p.id.clone(), them(p))).collect::<HashMap<_, _>>()),
+        switches: s.automations.switches.iter().cloned().collect(),
+    }
+}
+
+/// A parameter's value in thousandths; none: it is no number.
+fn thousandths(value: &OscValue) -> Option<i64> {
+    match value {
+        OscValue::Bool(on) => Some(i64::from(*on) * flows::ONE),
+        OscValue::Int(n) => Some(i64::from(*n) * flows::ONE),
+        OscValue::Float(f) if f.is_finite() => Some((f64::from(*f) * flows::ONE as f64).round() as i64),
+        _ => None,
+    }
+}
+
+/// `to` (thousandths) as the kind of value `known` is; none: the avatar has no such parameter.
+fn as_it_is(known: Option<&OscValue>, to: i64) -> Option<rosc::OscType> {
+    match known? {
+        OscValue::Bool(_) => Some(rosc::OscType::Bool(to != 0)),
+        OscValue::Int(_) => Some(rosc::OscType::Int((to / flows::ONE).clamp(0, 255) as i32)),
+        OscValue::Float(_) => Some(rosc::OscType::Float((to as f32 / flows::ONE as f32).clamp(-1.0, 1.0))),
+        _ => None,
     }
 }
 
@@ -853,8 +1063,9 @@ pub fn title(flow: &Flow) -> String {
 pub fn went_says(went: &Went) -> String {
     match went {
         Went::Done => tr("Ran").into(),
+        Went::Otherwise { why } => tr!("Did what it does otherwise: {why}", why = why.says()),
         Went::NotRun { why } => tr!("Did not run: {why}", why = why.says()),
-        Went::Failed { step: 0, text } => tr!("Did not work: {why}", why = text),
+        Went::Failed { step: 0 | flows::STEPS_MOST, text } => tr!("Did not work: {why}", why = text),
         Went::Failed { text, .. } => tr!("Stopped halfway: {why}", why = text),
         Went::Missed { due } => tr!("Skipped {time}: this computer was asleep or its clock was changed", time = crate::words::local_time_unix((*due).max(0) as u64)),
         Went::Refused => tr("You said no").into(),

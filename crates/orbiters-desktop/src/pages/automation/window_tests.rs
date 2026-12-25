@@ -250,6 +250,35 @@ fn what_was_deleted_can_be_undone_for_a_while() {
     assert!(w.rests_for >= std::time::Duration::from_secs(1), "{:?}", w.rests_for);
 }
 
+/// "And if" is "Or if" a press later, and "Otherwise" asks what to do: by key, kept with Save as every change of a flow there already is.
+#[test]
+fn two_checks_may_be_either_and_otherwise_does_something() {
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    let both = Flow { only_if: vec![Check::Clock(Clock::Playing), Check::Clock(Clock::Days { days: vec![5] })], ..flow(4, &me) };
+    let title = flows::plain(&both.sentence());
+    snap.automations.flows = vec![both];
+    let mut w = Window::new(snap);
+    w.tab_to(&title);
+    w.key(Key::Enter);
+    w.settle();
+    w.tab_to("And if");
+    w.key(Key::Space);
+    w.settle();
+    assert!(w.is_on("Or if"), "the keyboard stays where it was");
+    w.tab_to("Otherwise…");
+    w.key(Key::Enter);
+    w.settle();
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.said().is_empty(), "nothing is kept before Save");
+    w.tab_to("Save");
+    w.key(Key::Enter);
+    w.settle();
+    let said = w.said();
+    assert!(said.len() == 1 && said[0].contains("Or {") && said[0].contains("otherwise: [Tell"), "{said:?}");
+}
+
 /// A flow the person starts has Run where the others have their switch; it is not one that runs on its own.
 #[test]
 fn a_flow_started_by_hand_has_a_run_button() {

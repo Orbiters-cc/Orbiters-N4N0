@@ -487,7 +487,7 @@ pub fn shots(out: &std::path::Path) -> anyhow::Result<()> {
     }
     let shot_folder = out.to_path_buf();
     // The stick as each eye has it, straight on and from well to the side, over a dark world and a bright one, its two eyes side by side.
-    let world = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/overlay/orbit/testdata_camera/camera-headset-1.png");
+    let world = crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/camera-headset-1.png");
     let dark = image::open(world)?.to_rgba8();
     // A white room, as a capture of one lit from a window has it.
     let bright = image::RgbaImage::from_fn(dark.width(), dark.height(), |x, y| {

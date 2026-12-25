@@ -29,7 +29,7 @@ const LIBRARIES: [&str; 3] = ["onnxruntime.dll", "onnxruntime_providers_shared.d
 const FACE_MODEL: &str = "crates/orbiters-reconstruct/assets/faces-v1-int8.onnx";
 /// Tracking smoothing's SteamVR driver (`orbiters-smooth-driver`), which the app installs for SteamVR when it is
 /// switched on.
-const DRIVER: &str = "driver_orbiters_smooth.dll";
+pub(crate) const DRIVER: &str = "driver_orbiters_smooth.dll";
 /// What it may weigh, in bytes: three times what it does.
 const DRIVER_MOST: u64 = 1 << 20;
 /// The licences, from the repository's root.
@@ -87,16 +87,7 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
             println!("Taken from {} (a test build)", dir.display());
             dir.clone()
         }
-        None => {
-            let mut build = cargo();
-            build.args(["build", "--release", "--locked"]).args(options.profile.cargo_args()).env("CARGO_TARGET_DIR", &target);
-            for program in PROGRAMS {
-                build.args(["-p", program]);
-            }
-            build.args(["-p", "orbiters-smooth-driver"]);
-            run(&mut build)?;
-            target.join("release")
-        }
+        None => build_programs(&target, options.profile)?,
     };
     clock.lap("programs");
     check_programs(&bin, &version)?;
@@ -139,6 +130,14 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     for file in &ours {
         check_resources(file, &version)?;
     }
+    // Nor does any name a folder of this computer. (A test build's programs may be any build's: nobody else gets them.)
+    let places = crate::private::Places::here(&target)?;
+    for entry in std::fs::read_dir(&stage)?.flatten() {
+        match crate::private::refuse(&entry.path(), &places) {
+            Err(e) if test => println!("WARNING: {e:#}"),
+            other => other?,
+        }
+    }
     clock.lap("uninstaller");
 
     // Everything a file needs is Windows' or shipped: a clean Windows runs it.
@@ -171,6 +170,15 @@ pub fn dist(config: &Config, options: &Options<'_>) -> anyhow::Result<PathBuf> {
     let missing = pe::missing(std::slice::from_ref(&setup), &[])?;
     anyhow::ensure!(missing.is_empty(), "the setup needs DLLs a clean Windows lacks: {missing:?}");
     let commit = options.source.built()?;
+    if !test {
+        // What a crash report's address is read with. A release without it is as good for whoever installs it.
+        let built: Vec<PathBuf> = PROGRAMS.iter().map(|p| bin.join(format!("{p}.exe"))).chain([bin.join(DRIVER), stub.clone()]).collect();
+        match crate::symbols::keep(&version, &commit, &built) {
+            Ok(bytes) => println!("Symbols kept: {:.1} MB", bytes as f64 / 1048576.0),
+            Err(e) => println!("WARNING: this build's symbols are NOT kept, its crash addresses cannot be read: {e:#}"),
+        }
+        clock.lap("symbols");
+    }
     if let Some(signer) = &signer {
         signer.sign(std::slice::from_ref(&setup))?;
     }
@@ -229,7 +237,45 @@ impl Clock {
     }
 }
 
-/// Builds the setup with the C runtime inside, with `payload` in it or none (the uninstaller); returns where it is.
+/// Builds the programs and the driver; returns the folder they are in. None names a folder of this computer ([`crate::private`]), and
+/// the linker lists each one's functions beside it ([`crate::symbols`]).
+fn build_programs(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
+    // (The flags said below replace this variable's.)
+    let own: Vec<String> = std::env::var("RUSTFLAGS").unwrap_or_default().split_whitespace().map(str::to_owned).collect();
+    let mut build = cargo();
+    build
+        .args(["build", "--release", "--locked"])
+        .args(profile.cargo_args())
+        .env("CARGO_TARGET_DIR", target)
+        .envs(crate::private::flags(&crate::private::Places::here(target)?, &own))
+        .env(crate::symbols::ASKED, "1");
+    for program in PROGRAMS {
+        build.args(["-p", program]);
+    }
+    build.args(["-p", "orbiters-smooth-driver"]);
+    run(&mut build)?;
+    Ok(target.join("release"))
+}
+
+/// `cargo xtask dist --build-only`: compiles the programs and the setup exactly as [`dist`] does, into the same folders, and checks them,
+/// with no setup made and no release key read. What a change of the compilers' flags is tried with, and what has the next release find
+/// its dependencies compiled.
+pub fn build_only(config: &Config, profile: Profile) -> anyhow::Result<()> {
+    let mut clock = Clock::start();
+    let target = crate::target_dir();
+    let bin = build_programs(&target, profile)?;
+    clock.lap("programs");
+    let stub = build_setup(config.setup_target_dir.as_ref().unwrap_or(&target), profile)?;
+    clock.lap("setup program");
+    let places = crate::private::Places::here(&target)?;
+    let files = PROGRAMS.iter().map(|p| format!("{p}.exe")).chain(LIBRARIES.map(String::from)).chain([DRIVER.to_string()]).map(|name| bin.join(name)).chain([stub]);
+    let refused: Vec<String> = files.filter_map(|file| crate::private::refuse(&file, &places).err()).map(|e| format!("{e:#}")).collect();
+    clock.lap("check");
+    anyhow::ensure!(refused.is_empty(), "{}", refused.join("\n"));
+    println!("None of them names a folder of this computer.");
+    Ok(())
+}
+
 /// Builds the setup program: the uninstaller as it is, the setup once [`append_payload`] gave it the programs.
 fn build_setup(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
     let mut build = cargo();
@@ -237,11 +283,10 @@ fn build_setup(target: &Path, profile: Profile) -> anyhow::Result<PathBuf> {
         .args(["build", "--release", "--locked", "-p", "orbiters-setup", "--target", SETUP_TRIPLE])
         .args(profile.cargo_args())
         .env("CARGO_TARGET_DIR", target)
-        // Taken before the target's own flags: they would drop `+crt-static`.
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
         // Control Flow Guard, as Windows' own programs have it: the one program people download and run by hand.
-        .env("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS", "-C target-feature=+crt-static -C control-flow-guard");
+        // (In the variable cargo takes before every other one: `+crt-static` is never dropped for another's flags.)
+        .envs(crate::private::flags(&crate::private::Places::here(target)?, &["-Ctarget-feature=+crt-static".into(), "-Ccontrol-flow-guard".into()]))
+        .env(crate::symbols::ASKED, "1");
     run(&mut build)?;
     Ok(target.join(SETUP_TRIPLE).join("release").join(SETUP_EXE))
 }

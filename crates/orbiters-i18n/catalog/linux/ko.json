@@ -12,5 +12,6 @@
   "On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.": "Linux에서는 이 창이 열려 있는 동안에만 장치들이 함께 작동해요. 창을 닫으면 Orbiters - N4N0가 종료되고, 아직 로그인할 때 자동으로 시작되지 않아요.",
   "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0는 아직 Linux에서 스스로 업데이트되지 않아요.",
   "Orbiters - N4N0 plays no sound on Linux yet.": "Orbiters - N4N0는 아직 Linux에서 소리를 내지 않아요.",
-  "N4N0 tells you with a notification of your desktop, while this window is open.": "이 창이 열려 있는 동안 N4N0가 데스크톱 알림으로 알려 줘요."
+  "N4N0 tells you with a notification of your desktop, while this window is open.": "이 창이 열려 있는 동안 N4N0가 데스크톱 알림으로 알려 줘요.",
+  "VRChat has no version for this computer's processor (ARM).": "이 컴퓨터의 프로세서(ARM)용 VRChat은 없습니다."
 }

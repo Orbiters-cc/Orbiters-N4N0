@@ -12,5 +12,6 @@
   "On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.": "在 Linux 上，只有此窗口打开时你的设备才会协同工作：关闭窗口会退出 Orbiters - N4N0，而且它目前还不能随会话自动启动。",
   "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0 目前还不能在 Linux 上自动更新。",
   "Orbiters - N4N0 plays no sound on Linux yet.": "Orbiters - N4N0 目前在 Linux 上还不会播放声音。",
-  "N4N0 tells you with a notification of your desktop, while this window is open.": "此窗口打开时，N4N0 会通过桌面通知告诉你。"
+  "N4N0 tells you with a notification of your desktop, while this window is open.": "此窗口打开时，N4N0 会通过桌面通知告诉你。",
+  "VRChat has no version for this computer's processor (ARM).": "VRChat 没有适用于这台电脑处理器（ARM）的版本。"
 }

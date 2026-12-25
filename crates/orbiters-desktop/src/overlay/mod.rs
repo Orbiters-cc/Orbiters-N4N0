@@ -2117,6 +2117,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         orbit::block::step("the watch and the lasers"); // i18n: not shown (a log's word)
         let mut watch = false;
         let mut screen_hands = [false; 2];
+        // Without them no hand carries N4N0's menu.
+        if t.floating.is_none() && t.menu.is_carried() {
+            t.menu.carry(&overlay, None, None, false, None);
+        }
         if let Some(floating) = t.floating.as_mut() {
             let pointables = t.menu.pointables();
             let menu_open = t.menu.host.menu.open || (menu::on_avatar_screen(&snap) && snap.n4n0.screen_open);
@@ -2170,11 +2174,11 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             if let Some(user_id) = turn.open_social.clone() {
                 backend.show_page(&format!("social-user:{user_id}")); // i18n: not shown (route id)
             }
-            if turn.menu_moved.is_some() || turn.menu_released {
+            if turn.menu_moved.is_some() || turn.menu_released || t.menu.is_carried() {
                 let mut head = [Pose::default(); MAX_DEVICES];
                 steamvr.poses(vr::Universe::Standing, &mut head);
                 let head = head[0].pose_is_valid.then_some(head[0].device_to_absolute);
-                t.menu.carry(&overlay, turn.menu_moved, turn.menu_released, head.as_ref());
+                t.menu.carry(&overlay, turn.menu_moved, turn.menu_on, turn.menu_released, head.as_ref());
             }
         }
         // In the VR sandbox only (a debug build it started): a press of the strip asked for by a file, for making reports of known cases.
@@ -2250,6 +2254,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 dashboard,
                 in_game: vrchat_scene,
                 frame,
+                game_frame: frames.game_frame(),
                 world_status: t.menu.worlds.view_status(),
                 prediction: (frame - since).clamp(0.0, 0.05),
                 vsync: since_vsync.filter(|s| s.is_finite() && (0.0..0.1).contains(s)).and_then(|s| since_vsync_read.checked_sub(std::time::Duration::from_secs_f32(s))),

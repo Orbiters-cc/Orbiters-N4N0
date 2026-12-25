@@ -100,6 +100,8 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
         } else if crate::system_notice::reach() == crate::system_notice::Reach::Yes && cfg!(target_os = "macos") {
             // A Mac (batch 1201 C): Notification Center, and no VR overlay there.
             tr("N4N0 tells you with a notification of macOS, in its Notification Center.")
+        } else if crate::system_notice::reach() == crate::system_notice::Reach::Yes && orbiters_core::here::LINUX {
+            tr("N4N0 tells you with a notification of your desktop, while this window is open.")
         } else if crate::system_notice::reach() == crate::system_notice::Reach::Yes {
             tr("N4N0 tells you with a Windows notification, and in the headset while the VR overlay runs.")
         } else {

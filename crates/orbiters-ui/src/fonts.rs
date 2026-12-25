@@ -237,7 +237,12 @@ fn cyrillic(weight: u16) -> Option<FontData> {
     #[cfg(target_os = "linux")]
     let mut data = {
         let bold = weight >= 600;
-        let names = if bold { ["NotoSans-Bold.ttf", "DejaVuSans-Bold.ttf"] } else { ["NotoSans-Regular.ttf", "DejaVuSans.ttf"] };
+        // DejaVu, half as wide again as the Latin, comes last: a Raspberry Pi has it beside Piboto, most others beside Liberation.
+        let names = if bold {
+            ["NotoSans-Bold.ttf", "OpenSans-Bold.ttf", "Roboto-Bold.ttf", "Piboto-Bold.ttf", "Ubuntu-B.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf"]
+        } else {
+            ["NotoSans-Regular.ttf", "OpenSans-Regular.ttf", "Roboto-Regular.ttf", "Piboto-Regular.ttf", "Ubuntu-R.ttf", "LiberationSans-Regular.ttf", "DejaVuSans.ttf"]
+        };
         FontData::from_blob(names.iter().find_map(|n| system_file(n))?, 0)
     };
     if !covers(&data, 'ж') {
@@ -719,7 +724,8 @@ mod table {
 mod table {
     use super::Weights;
     // Noto's CJK collection holds Japanese, Korean, Simplified and Traditional Chinese in that order.
-    pub const JAPANESE: &[Weights] = &[[("NotoSansCJK-Regular.ttc", 0), ("NotoSansCJK-Bold.ttc", 0), ("NotoSansCJK-Bold.ttc", 0)]];
+    pub const JAPANESE: &[Weights] =
+        &[[("NotoSansCJK-Regular.ttc", 0), ("NotoSansCJK-Bold.ttc", 0), ("NotoSansCJK-Bold.ttc", 0)], [("ipagp.ttf", 0); 3], [("TakaoPGothic.ttf", 0); 3]];
     pub const KOREAN: &[Weights] = &[[("NotoSansCJK-Regular.ttc", 1), ("NotoSansCJK-Bold.ttc", 1), ("NotoSansCJK-Bold.ttc", 1)]];
     pub const SIMPLIFIED: &[Weights] =
         &[[("NotoSansCJK-Regular.ttc", 2), ("NotoSansCJK-Bold.ttc", 2), ("NotoSansCJK-Bold.ttc", 2)], [("DroidSansFallbackFull.ttf", 0); 3]];
@@ -779,7 +785,7 @@ fn candidates(script: Script, cjk: Cjk) -> Vec<&'static [Weights]> {
 fn covers(data: &FontData, c: char) -> bool {
     use skrifa::MetadataProvider as _;
     skrifa::FontRef::from_index(data.bytes(), data.index).is_ok_and(|font| {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         if font.outline_glyphs().format().is_none() {
             return false;
         }
@@ -788,12 +794,13 @@ fn covers(data: &FontData, c: char) -> bool {
 }
 
 /// How far under the middle of a line the Latin of the interface's fonts stands, of their size (0.33 for Nunito to 0.41 for Orbiters Sans).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const LATIN_UNDER_MIDDLE: f32 = 0.37;
 
 /// A Mac's Chinese, Japanese and Korean on the line the Latin beside them stands on. egui centres a fallback's own line on the text's, and a Mac's fonts have
 /// lines of their own: half a line of space under Hiragino's drew Chinese and Japanese a quarter of their size too high, out of the middle of every button.
-#[cfg(target_os = "macos")]
+/// Linux writes the same Latin, beside whatever fonts its distribution brings.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn level(mut data: FontData, script: Script) -> FontData {
     use skrifa::MetadataProvider as _;
     if !matches!(script, Script::Han | Script::Kana | Script::Hangul) {
@@ -806,7 +813,7 @@ fn level(mut data: FontData, script: Script) -> FontData {
     data
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn level(data: FontData, _: Script) -> FontData {
     data
 }
@@ -842,8 +849,33 @@ impl SystemFallback {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        if let Some((path, index)) = fontconfig(c, weight >= 600) {
+            let data = level(FontData::from_blob(open(&path)?, index), script(c));
+            return covers(&data, c).then(|| (format!("system:{}#{index}", path.display()), data));
+        }
         None
     }
+}
+
+/// The font this computer itself would write `c` with, where it has none of the fonts known by name (every distribution brings its own): fontconfig's
+/// answer, asked once for a letter.
+#[cfg(target_os = "linux")]
+fn fontconfig(c: char, bold: bool) -> Option<(PathBuf, u32)> {
+    type Answers = HashMap<(char, bool), Option<(PathBuf, u32)>>;
+    static ASKED: OnceLock<Mutex<Answers>> = OnceLock::new();
+    let mut asked = ASKED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    asked
+        .entry((c, bold))
+        .or_insert_with(|| {
+            let wanted = format!("sans-serif:weight={}:charset={:x}", if bold { 200 } else { 80 }, c as u32);
+            let out = std::process::Command::new("fc-match").args(["-f", "%{index} %{file}", &wanted]).output().ok()?; // i18n: not shown (a program's arguments)
+            let answer = String::from_utf8(out.stdout).ok()?;
+            let (index, file) = answer.trim().split_once(' ')?;
+            // A variable font's named cut is in the upper half.
+            Some((PathBuf::from(file), index.parse::<u32>().ok()? & 0xffff))
+        })
+        .clone()
 }
 
 impl egui::FontProvider for SystemFallback {

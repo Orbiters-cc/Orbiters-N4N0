@@ -53,6 +53,10 @@ fn switch(draft: &mut Settings, cue: Cue) -> &mut bool {
 pub fn card(ui: &mut egui::Ui, cx: &Cx, index: usize, draft: &mut Settings) -> bool {
     let mut apply = false;
     section(ui, cx, index, icons::SPEAKER_HIGH, tr("Sounds"), Some(tr("A short sound when something comes in for you")), |ui| {
+        if !orbiters_core::here::HERE.sound {
+            widgets::field(ui, tr("Notification sounds"), Some(tr("Orbiters - N4N0 plays no sound on Linux yet.")), 0.0, |_| {});
+            return;
+        }
         widgets::field(ui, tr("Notification sounds"), Some(tr(QUIET)), 48.0, |ui| {
             apply |= widgets::toggle(ui, "sounds-on", &mut draft.sounds.on);
         });

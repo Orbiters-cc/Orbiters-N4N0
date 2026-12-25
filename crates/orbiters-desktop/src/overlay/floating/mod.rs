@@ -90,6 +90,9 @@ pub struct Turn {
     /// N4N0's menu, held, is here now; it was let go this turn.
     pub menu_moved: Option<vr::Matrix34>,
     pub menu_released: bool,
+    /// The controller whose hand holds it and the pose of it `menu_moved` goes with: it is told on that one, which SteamVR moves at the headset's own
+    /// rate.
+    pub menu_on: Option<(u32, vr::Matrix34)>,
     /// A row of the menu mismatch strip was pressed: what it says is to be reported ([`crate::mismatch`]).
     pub mismatch: Option<crate::mismatch::Kind>,
     /// "Share with friends…" on the card of a 3D picture just taken (`crate::overlay::offer_card`): N4N0's menu opens on its friends to
@@ -595,7 +598,7 @@ impl Floating {
                     held[i].trigger = hands[i].map_or(triggers[i], |h| h.trigger);
                     gripped[i].trigger = hands[i].map_or(grabs[i], |h| h.grab);
                 }
-                self.input.face(space::position(&head), hands.map(|h| h.map(|h| h.grip)), dt);
+                self.input.face(&head, hands.map(|h| h.map(|h| h.grip)), dt);
                 let mut outcome = self.input.step(&head, hands, &targets);
                 if folded {
                     outcome.strip_hover = outcome.strip_hover.map(strip::from_handle);
@@ -630,6 +633,7 @@ impl Floating {
         self.mouse.update(cx.menu, &outcome, &mut |h, e| cx.overlay.inject_event(h, e));
         turn.menu_moved = outcome.moved[MENU];
         turn.menu_released = outcome.released[MENU];
+        turn.menu_on = outcome.holding.filter(|_| turn.menu_moved.is_some()).and_then(|h| devices[h].zip(grip(h)));
 
         // The watch: N4N0's menu opens, or closes (the caller's, as the controller binding's).
         if outcome.watch_press {

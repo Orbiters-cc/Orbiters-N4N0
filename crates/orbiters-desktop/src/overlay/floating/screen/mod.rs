@@ -88,7 +88,7 @@ const LABELS_EVERY: Duration = Duration::from_millis(400);
 pub struct Told(Option<(Option<u32>, Matrix34, f32)>);
 
 impl Told {
-    fn tell(&mut self, overlay: &vr::Overlay, handle: vr::OverlayHandle, quad: &Quad, on: Option<(u32, Matrix34)>) {
+    pub(in crate::overlay) fn tell(&mut self, overlay: &vr::Overlay, handle: vr::OverlayHandle, quad: &Quad, on: Option<(u32, Matrix34)>) {
         let device = on.map(|(d, _)| d);
         let at = on.map_or(quad.transform, |(_, grip)| space::compose(&space::inverse(&grip), &quad.transform));
         if self.0.is_some_and(|(d, t, w)| d == device && w == quad.width && space::near(&t, &at, 0.0003, 0.00002)) {

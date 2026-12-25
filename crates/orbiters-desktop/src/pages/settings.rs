@@ -1870,7 +1870,12 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
     use crate::update_pending::{self, PendingUpdate};
     let u = &snap.update;
     if !u.enabled {
-        widgets::field(ui, tr("Updates"), Some(tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")), 0.0, |_| {});
+        let why = if orbiters_core::here::LINUX {
+            tr("Orbiters - N4N0 does not update itself on Linux yet.")
+        } else {
+            tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")
+        };
+        widgets::field(ui, tr("Updates"), Some(why), 0.0, |_| {});
         whats_new_row(ui);
         return;
     }
@@ -3020,6 +3025,10 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
     };
     widgets::field(ui, tr("How they follow your hand in VR"), Some(said), 300.0, |ui| {
         *apply |= widgets::segmented(ui, "orbit-vr-motion", &mut orbit.vr_motion, &motions, true);
+    });
+    widgets::separator(ui);
+    widgets::field(ui, tr(registry::PAGES_ON_HAND), Some(tr(registry::PAGES_ON_HAND_WHY)), 48.0, |ui| {
+        *apply |= widgets::toggle(ui, "orbit-vr-pages-on-controller", &mut orbit.vr_pages_on_controller);
     });
     widgets::separator(ui);
     if crate::closing_look::DRAWN_HERE {

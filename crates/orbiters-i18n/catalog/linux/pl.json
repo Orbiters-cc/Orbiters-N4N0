@@ -7,5 +7,12 @@
   "Not there yet on Linux": "Jeszcze niedostępne w Linux",
   "Orbiters - N4N0 cannot read VRChat's camera on Linux yet. The test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Orbiters - N4N0 nie potrafi jeszcze czytać kamery VRChat w Linux. Wzór testowy nagrywa wygenerowany obraz przez proces ujęć, aby sprawdzić całą drogę. Pojawia się w „Zwolnij miejsce”, a nie wśród twoich zdjęć.",
   "One VRChat runs at a time here: quit it to start on another profile.": "Tu działa jeden VRChat naraz: zamknij go, aby uruchomić na innym profilu.",
-  "Show its pictures in the file manager": "Pokaż jego zdjęcia w menedżerze plików"
+  "Show its pictures in the file manager": "Pokaż jego zdjęcia w menedżerze plików",
+  "Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.": "Przenieś projekt na dysk w formacie ext4, Btrfs, XFS albo F2FS, a potem spróbuj ponownie.",
+  "On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.": "W systemie Linux twoje urządzenia współpracują tylko wtedy, gdy to okno jest otwarte: jego zamknięcie kończy działanie Orbiters - N4N0, a program nie uruchamia się jeszcze razem z sesją.",
+  "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0 nie aktualizuje się jeszcze samodzielnie w systemie Linux.",
+  "Orbiters - N4N0 plays no sound on Linux yet.": "Orbiters - N4N0 nie odtwarza jeszcze dźwięków w systemie Linux.",
+  "N4N0 tells you with a notification of your desktop, while this window is open.": "N4N0 daje ci znać powiadomieniem pulpitu, dopóki to okno jest otwarte.",
+  "VRChat has no version for this computer's processor (ARM).": "VRChat nie ma wersji dla procesora tego komputera (ARM).",
+  "N4N0 does not hear you on Linux yet: write to it instead.": "N4N0 jeszcze cię nie słyszy w systemie Linux: napisz do niego."
 }

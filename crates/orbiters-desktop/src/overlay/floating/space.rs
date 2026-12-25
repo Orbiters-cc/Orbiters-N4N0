@@ -178,10 +178,19 @@ const FACES_IN_S: f32 = 0.3;
 /// about that middle to face `eyes`, upright. It is said to SteamVR on the controller, which then moves it at the headset's own rate: only this turn is
 /// ever seen late, so it is a slow one (the corner of a metre wide screen is 1 cm off at worst, against 12 in the room; batch 1237).
 pub fn held_on_hand(hand: &Matrix34, on_hand: &Matrix34, eyes: V3, seconds: f32) -> Matrix34 {
-    let at = compose(hand, on_hand);
     // (Right above or below the eyes nothing faces them: it stays as it is.)
-    let Some(facing) = facing(position(&at), eyes, [0.0, 1.0, 0.0]) else { return *on_hand };
-    let turned = crate::overlay::orbit::camera_reposition::between(&at, &facing, 1.0 - (-seconds.max(0.0) / FACES_IN_S).exp());
+    let Some(facing) = facing(position(&compose(hand, on_hand)), eyes, [0.0, 1.0, 0.0]) else { return *on_hand };
+    turned_on_hand(hand, on_hand, &facing, seconds)
+}
+
+/// The same for what turns to the way `like` is turned instead (where that is says nothing).
+pub fn turned_on_hand(hand: &Matrix34, on_hand: &Matrix34, like: &Matrix34, seconds: f32) -> Matrix34 {
+    let at = compose(hand, on_hand);
+    let mut to = *like;
+    for row in 0..3 {
+        to.m[row][3] = at.m[row][3];
+    }
+    let turned = crate::overlay::orbit::camera_reposition::between(&at, &to, 1.0 - (-seconds.max(0.0) / FACES_IN_S).exp());
     let mut next = compose(&inverse(hand), &turned);
     // Its middle is said once, when it is taken: no rounding moves it.
     for row in 0..3 {

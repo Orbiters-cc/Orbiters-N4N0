@@ -10,8 +10,37 @@
 
 var<workgroup> done_count: atomic<u32>;
 
+// A colour step's loss mask (crate::gpu::Gpu::set_mask), for `forward_nested_scene`.
+@group(0) @binding(6) var<storage, read> mask: array<f32>;
+
 @compute @workgroup_size(TILE, TILE)
 fn forward_nested(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let px = wid.x * TILE + lid.x;
+    let py = wid.y * TILE + lid.y;
+    walk(wid, lid, li, px < frame.size.x && py < frame.size.y);
+}
+
+// `forward_nested` for a colour step: a pixel outside the loss mask shows only the background, as no loss, gradient or
+// statistic of the step reads it (the losses take a masked pixel as black, the backward passes skip one without gradient).
+@compute @workgroup_size(TILE, TILE)
+fn forward_nested_scene(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let px = wid.x * TILE + lid.x;
+    let py = wid.y * TILE + lid.y;
+    var shows = px < frame.size.x && py < frame.size.y;
+    if (shows) {
+        // A resident sub-view under its keyframe's own mask (ssim.wgsl's target_src_index).
+        var q = py * frame.size.x + px;
+        if (frame.far.w > 0.5 && frame.dof.z > 0.5) {
+            let stride = u32(frame.dof.z);
+            q = (u32(frame.dof.y) + py * stride) * u32(frame.dof.w) + u32(frame.dof.x) + px * stride;
+        }
+        shows = mask[q] > 0.0;
+    }
+    walk(wid, lid, li, shows);
+}
+
+// The tile's walk; a pixel that does not show (`shows` false) blends nothing.
+fn walk(wid: vec3<u32>, lid: vec3<u32>, li: u32, shows: bool) {
     let tile = wid.x + wid.y * frame.size.z;
     let px = wid.x * TILE + lid.x;
     let py = wid.y * TILE + lid.y;
@@ -22,7 +51,7 @@ fn forward_nested(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocati
         atomicStore(&done_count, 0u);
     }
     workgroupBarrier();
-    var done = !inside;
+    var done = !shows;
     if (done) {
         atomicAdd(&done_count, 1u);
     }

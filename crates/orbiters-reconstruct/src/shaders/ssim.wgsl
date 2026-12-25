@@ -8,6 +8,9 @@
 //   gradient: reads coalesced SoA planes for each channel, applies symmetric unrolled 11-tap Gaussian weights,
 //             and writes ∂ΣS/∂x = G∗a + 2x·G∗b + y·G∗c plus the L1 term into d_pixel.
 
+// A tile without a scene pixel of its own (the capture's strip and band, a wearer's middle) has no partials and no
+// gradient: both passes write its zeros and leave.
+
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> out_color: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read> target_rgb: array<u32>;
@@ -35,6 +38,8 @@ var<workgroup> s_x: array<f32, 2028>;
 var<workgroup> s_y: array<f32, 2028>;
 var<workgroup> s_h: array<vec4<f32>, 416>;
 var<workgroup> s_h2: array<f32, 416>;
+// Whether the tile holds a scene pixel.
+var<workgroup> any_scene: atomic<u32>;
 
 fn unpack_rgb(packed: u32) -> vec3<f32> {
     return vec3<f32>(f32(packed & 255u), f32((packed >> 8u) & 255u), f32((packed >> 16u) & 255u)) * (1.0 / 255.0);
@@ -57,8 +62,34 @@ fn ssim_partials(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
     let w = i32(frame.size.x);
     let h = i32(frame.size.y);
 
-    // Load all 3 channels of the 26×26 apron once (1× global memory traffic instead of 3×).
     let full_mask = frame.far.w > 0.5 && frame.loss.y <= 0.0;
+    let plane = frame.size.x * frame.size.y;
+    let inside = px < w && py < h;
+    var p = 0u;
+    var is_scene = false;
+    if (inside) {
+        p = u32(py) * frame.size.x + u32(px);
+        let sp = target_src_index(u32(px), u32(py), p);
+        let mp = select(p, sp, full_mask);
+        is_scene = mask[mp] >= 0.5 && (target_rgb[sp] >> 24u) != 0u;
+    }
+    if (li == 0u) {
+        atomicStore(&any_scene, 0u);
+    }
+    workgroupBarrier();
+    if (is_scene) {
+        atomicStore(&any_scene, 1u);
+    }
+    if (workgroupUniformLoad(&any_scene) == 0u) {
+        if (inside) {
+            for (var k = 0u; k < 9u; k++) {
+                partials[k * plane + p] = 0.0;
+            }
+        }
+        return;
+    }
+
+    // Load all 3 channels of the 26×26 apron once (1× global memory traffic instead of 3×).
     for (var k = li; k < APRON; k += 256u) {
         let x = ox + i32(k % SIDE);
         let y = oy + i32(k / SIDE);
@@ -151,17 +182,12 @@ fn ssim_partials(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
         pc[ch] = 2.0 * a / cd;
     }
 
-    if (px < w && py < h) {
-        let p = u32(py) * frame.size.x + u32(px);
-        let sp = target_src_index(u32(px), u32(py), p);
-        let mp = select(p, sp, full_mask);
-        let is_scene = mask[mp] >= 0.5 && (target_rgb[sp] >> 24u) != 0u;
+    if (inside) {
         if (!is_scene) {
             pa = vec3<f32>(0.0);
             pb = vec3<f32>(0.0);
             pc = vec3<f32>(0.0);
         }
-        let plane = frame.size.x * frame.size.y;
         partials[p] = pa.x;
         partials[plane + p] = pb.x;
         partials[2u * plane + p] = pc.x;
@@ -200,6 +226,20 @@ fn ssim_gradient(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocatio
                 tc = unpack_rgb(packed);
             }
         }
+    }
+
+    if (li == 0u) {
+        atomicStore(&any_scene, 0u);
+    }
+    workgroupBarrier();
+    if (is_scene) {
+        atomicStore(&any_scene, 1u);
+    }
+    if (workgroupUniformLoad(&any_scene) == 0u) {
+        if (px < w && py < h) {
+            d_pixel[p_self] = vec4<f32>(0.0);
+        }
+        return;
     }
 
     var dssim = vec3<f32>(0.0);

@@ -4,8 +4,11 @@
 //!
 //! ```text
 //! cargo run --release --example kbench -- <session> [--ply <splats.ply>] [--steps N] [--width N] [--depth]
-//!     [--stride N] [--sums float|fixed|cas] [--nested-forward]
+//!     [--stride N] [--sums float|fixed|cas] [--nested-forward] [--rounds]
 //! ```
+//! `--rounds` times what training does between its steps instead of the steps (a fading round, what the keyframes saw of
+//! each Gaussian, the scores of eight views, the sky map's fill), three times each, with a checksum of what each gave: two
+//! builds that print the same checksums decide the same.
 //! `--stride N` times colour steps on every N-th pixel each way (crate::train::Settings::stride), at phase 0.
 //! Prints milliseconds per step per section and a gradient checksum of one fixed step (the gradient sums must agree).
 
@@ -18,7 +21,7 @@ fn main() -> anyhow::Result<()> {
     let mut it = std::env::args().skip(1);
     let (mut session, mut ply_path, mut steps, mut width, mut depth_steps, mut sums) = (None, None, 40usize, 1920u32, false, None);
     let mut stride = 1u32;
-    let mut nested = false;
+    let (mut nested, mut rounds) = (false, false);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--ply" => ply_path = Some(PathBuf::from(it.next().context("--ply")?)),
@@ -26,6 +29,7 @@ fn main() -> anyhow::Result<()> {
             "--width" => width = it.next().context("--width")?.parse()?,
             "--depth" => depth_steps = true,
             "--nested-forward" => nested = true,
+            "--rounds" => rounds = true,
             "--stride" => stride = it.next().context("--stride")?.parse()?,
             "--sums" => {
                 sums = Some(match it.next().context("--sums")?.as_str() {
@@ -42,7 +46,7 @@ fn main() -> anyhow::Result<()> {
     let prepared = prepare::prepare(&session, &prepare::Options { width, ..Default::default() }, |_| {})?;
     let data = &prepared.data;
     let g = ply::read(&ply_path.clone().unwrap_or_else(|| session.join("reconstruction").join("splats.ply")))?;
-    let mut gpu = Gpu::with_options(DeviceOptions { sums, profile: true, ..Default::default() })?;
+    let mut gpu = Gpu::with_options(DeviceOptions { sums, profile: !rounds, ..Default::default() })?;
     gpu.upload(&g);
     gpu.nested_forward = nested;
     // The sky map trained with the splats, when there is one: its passes are timed too.
@@ -53,6 +57,9 @@ fn main() -> anyhow::Result<()> {
         println!("with the sky map ({} across)", map.width);
     }
     gpu.set_mask(data.width, data.height, &data.mask)?;
+    if rounds {
+        return time_rounds(&mut gpu, data, &g);
+    }
     let px = data.mask.iter().filter(|m| **m > 0.5).count() as f32;
     // Strided colour steps: every stride-th pixel from phase 0, the training resolution's footprint kept.
     let (sw, sh) = (data.width.div_ceil(stride), data.height.div_ceil(stride));
@@ -131,5 +138,45 @@ fn main() -> anyhow::Result<()> {
         }
     }
     println!("  grad |sum| means {:.6e} scales {:.6e} rot {:.6e} opacity {:.6e} colour {:.6e}", sums[0], sums[1], sums[2], sums[3], sums[4]);
+    Ok(())
+}
+
+/// FNV-1a over the bits of what a round gave.
+fn checksum(words: impl Iterator<Item = u32>) -> u64 {
+    words.flat_map(u32::to_le_bytes).fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The rounds between the steps (`--rounds`): their time, and a checksum of what each decides.
+fn time_rounds(gpu: &mut Gpu, data: &orbiters_reconstruct::dataset::Dataset, g: &orbiters_reconstruct::gaussians::Gaussians) -> anyhow::Result<()> {
+    let cams: Vec<_> = data.views.iter().map(|v| v.camera).collect();
+    let settings = train::Settings::default();
+    let probe: Vec<usize> = (0..data.views.len()).step_by((data.views.len() / 8).max(1)).collect();
+    println!("{} splats, {} views of {}x{}", g.len(), cams.len(), data.width, data.height);
+    let timed = |name: &str, gpu: &mut Gpu, round: &mut dyn FnMut(&mut Gpu) -> anyhow::Result<u64>| -> anyhow::Result<()> {
+        let mut line = format!("  {name:<8}");
+        for _ in 0..3 {
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            let start = std::time::Instant::now();
+            let sum = round(gpu)?;
+            line += &format!(" {:>9.1} ms {sum:016x}", start.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("{line}");
+        Ok(())
+    };
+    // Fading asks only which Gaussians reach the weight.
+    timed("fade", gpu, &mut |gpu| Ok(checksum(gpu.visibility(&cams, settings.background, settings.unseen_weight)?.iter().map(|w| u32::from(*w >= settings.unseen_weight)))))?;
+    timed("largest", gpu, &mut |gpu| Ok(checksum(gpu.visibility(&cams, settings.background, 0.0)?.iter().map(|w| w.to_bits()))))?;
+    timed("seen", gpu, &mut |gpu| Ok(checksum(gpu.seen(&cams, settings.background)?.iter().flat_map(|s| [s.weight.to_bits(), s.views, u32::from(s.sectors), s.rate.to_bits()]))))?;
+    timed("scores", gpu, &mut |gpu| Ok(checksum(train::evaluate(gpu, data, &probe, settings.background)?.iter().map(|p| p.to_bits()))))?;
+    if let Some((width, rgb)) = gpu.sky()? {
+        // The upper half known but for a hole, as a capture that never looked straight up or down leaves it.
+        let (w, h) = (width as usize, width as usize / 2);
+        let known: Vec<bool> = (0..w * h).map(|t| (h / 5..h * 3 / 5).contains(&(t / w)) && !(w / 3..w / 2).contains(&(t % w))).collect();
+        timed("sky fill", gpu, &mut |_| {
+            let mut map = orbiters_reconstruct::sky::SkyMap { width, rgb: rgb.clone() };
+            map.fill(&known);
+            Ok(checksum(map.rgb.iter().flatten().map(|v| v.to_bits())))
+        })?;
+    }
     Ok(())
 }

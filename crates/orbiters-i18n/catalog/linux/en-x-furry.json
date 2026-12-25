@@ -7,5 +7,12 @@
   "Not there yet on Linux": "Not on Linux yet",
   "Orbiters - N4N0 cannot read VRChat's camera on Linux yet. The test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Orbiters - N4N0 can't read VRChat's camera on Linux yet. The test pattern records a generated image through the capture worker to test the full pipeline. Shows up in Sweep up space, not among your snaps.",
   "One VRChat runs at a time here: quit it to start on another profile.": "One VRChat runs at a time here: quit it to launch on another profile.",
-  "Show its pictures in the file manager": "Show its snaps in file manager"
+  "Show its pictures in the file manager": "Show its snaps in file manager",
+  "Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.": "Move the project to an ext4, Btrfs, XFS or F2FS drive, then try again.",
+  "On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.": "On Linux your devices only play together while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.",
+  "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0 does not update itself on Linux yet.",
+  "Orbiters - N4N0 plays no sound on Linux yet.": "Orbiters - N4N0 plays no sound on Linux yet.",
+  "N4N0 tells you with a notification of your desktop, while this window is open.": "N4N0 tells you with a notification of your desktop, while this window is open.",
+  "VRChat has no version for this computer's processor (ARM).": "No VRChat for this computer's processor (ARM), sorry fluff.",
+  "N4N0 does not hear you on Linux yet: write to it instead.": "N4N0's ears don't work on Linux yet: write to it instead."
 }

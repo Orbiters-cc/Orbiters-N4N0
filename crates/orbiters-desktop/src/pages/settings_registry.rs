@@ -145,6 +145,8 @@ pub enum Gate {
     CapturePerformance,
     /// Quick MP4 video recording is supported on this computer (Windows).
     VideoRecording,
+    /// The app plays sounds.
+    Sound,
     /// The sound devices SteamVR's start sets.
     VrSound,
     /// Home starts the VRChat that runs on this computer.
@@ -225,6 +227,7 @@ impl Open {
             Gate::Camera => orbiters_core::here::camera_frames(),
             Gate::CapturePerformance => HERE.camera_frames,
             Gate::VideoRecording => self.video_recording,
+            Gate::Sound => HERE.sound,
             Gate::VrSound => HERE.steam_vr && HERE.sound,
             Gate::Play => HERE.vrchat_runs && HERE.starts_vrchat,
             Gate::Performance => HERE.performance,
@@ -522,18 +525,18 @@ pub static ENTRIES: &[Entry] = &[
     // Voice & assistant.
     e("voice.assistant", Voice, mark("Assistant"), mark("AI assistant"), mark("Off, N4N0 is a tool without AI: nothing is transcribed, and nothing goes to Orbiters."), mark("AI brain chat answers")).controls(&["n4n0-ai"]),
     e("voice.personality", Voice, mark("Assistant"), mark("Personality and own key"), mark("N4N0's roast level, its language and your own AI key are on the Orbiters website."), mark("roast API key website")).controls(&[mark("Open")]),
-    e("voice.models", Voice, mark("N4N0's ears"), mark("Speech models"), mark("Speech to text on this computer, in 25 languages (NVIDIA Parakeet, Silero VAD): about 490 MB to download. Nothing you say leaves it until it is a sentence for N4N0."), mark("speech recognition transcription install download")).controls(&[mark("Install (490 MB)"), mark("Repair (490 MB)"), mark("Downloading…"), mark("Unpacking…"), mark("Cancel")]),
+    e("voice.models", Voice, mark("N4N0's ears"), mark("Speech models"), mark("Speech to text on this computer, in 25 languages (NVIDIA Parakeet, Silero VAD): about 490 MB to download. Nothing you say leaves it until it is a sentence for N4N0."), mark("speech recognition transcription install download")).gate(Gate::Sound).controls(&[mark("Install (490 MB)"), mark("Repair (490 MB)"), mark("Downloading…"), mark("Unpacking…"), mark("Cancel")]),
     e("voice.mic", Voice, mark("N4N0's ears"), mark("Microphone"), mark("The one N4N0 listens to."), mark("mic input device test")).controls(&["n4n0-mic"]),
     e("voice.sounds", Voice, SOUNDS, mark("Notification sounds"), mark("A short sound when a boop, an invite, an invite request or a friend alert comes in, and when your request or invite goes."), SOUND_WORDS).controls(&["sounds-on"]),
-    e("voice.sounds-volume", Voice, SOUNDS, mark("Volume"), mark("How loud the notification sounds play."), SOUND_WORDS).controls(&["sounds-volume"]),
-    e("voice.sounds-sent", Voice, SOUNDS, super::settings_sounds::SENT, super::settings_sounds::SENT_ABOUT, SOUND_WORDS).controls(&["sounds-sent", "sounds-play-sent", mark("Play")]),
-    e("voice.sounds-message", Voice, SOUNDS, super::settings_sounds::MESSAGE, super::settings_sounds::MESSAGE_ABOUT, SOUND_WORDS).controls(&["sounds-message", "sounds-play-message", mark("Play")]),
-    e("voice.sounds-boop", Voice, SOUNDS, super::settings_sounds::BOOP, super::settings_sounds::BOOP_ABOUT, SOUND_WORDS).controls(&["sounds-boop", "sounds-play-boop", mark("Play")]),
-    e("voice.sounds-group-photo", Voice, SOUNDS, super::settings_sounds::GROUP_PHOTO, super::settings_sounds::GROUP_PHOTO_ABOUT, SOUND_WORDS).controls(&["sounds-group-photo", "sounds-play-group-photo", mark("Play")]),
-    e("voice.sounds-want-to-play", Voice, SOUNDS, super::settings_sounds::WANT_TO_PLAY, super::settings_sounds::WANT_TO_PLAY_ABOUT, SOUND_WORDS).controls(&["sounds-want-to-play", "sounds-play-want-to-play", mark("Play")]),
-    e("voice.sounds-other", Voice, SOUNDS, super::settings_sounds::OTHER, super::settings_sounds::OTHER_ABOUT, SOUND_WORDS).controls(&["sounds-other", "sounds-play-other", mark("Play")]),
-    e("voice.wake", Voice, mark("N4N0's ears"), mark("Wake word"), mark("Start a sentence with “Nano” (N4N0 said aloud) and N4N0 hears it, any time. Every sentence is transcribed on this computer to find it; none is kept."), mark("Nano listen voice hands-free")).controls(&["n4n0-wake"]),
-    e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).controls(&["n4n0-mute"]),
+    e("voice.sounds-volume", Voice, SOUNDS, mark("Volume"), mark("How loud the notification sounds play."), SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-volume"]),
+    e("voice.sounds-sent", Voice, SOUNDS, super::settings_sounds::SENT, super::settings_sounds::SENT_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-sent", "sounds-play-sent", mark("Play")]),
+    e("voice.sounds-message", Voice, SOUNDS, super::settings_sounds::MESSAGE, super::settings_sounds::MESSAGE_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-message", "sounds-play-message", mark("Play")]),
+    e("voice.sounds-boop", Voice, SOUNDS, super::settings_sounds::BOOP, super::settings_sounds::BOOP_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-boop", "sounds-play-boop", mark("Play")]),
+    e("voice.sounds-group-photo", Voice, SOUNDS, super::settings_sounds::GROUP_PHOTO, super::settings_sounds::GROUP_PHOTO_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-group-photo", "sounds-play-group-photo", mark("Play")]),
+    e("voice.sounds-want-to-play", Voice, SOUNDS, super::settings_sounds::WANT_TO_PLAY, super::settings_sounds::WANT_TO_PLAY_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-want-to-play", "sounds-play-want-to-play", mark("Play")]),
+    e("voice.sounds-other", Voice, SOUNDS, super::settings_sounds::OTHER, super::settings_sounds::OTHER_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-other", "sounds-play-other", mark("Play")]),
+    e("voice.wake", Voice, mark("N4N0's ears"), mark("Wake word"), mark("Start a sentence with “Nano” (N4N0 said aloud) and N4N0 hears it, any time. Every sentence is transcribed on this computer to find it; none is kept."), mark("Nano listen voice hands-free")).gate(Gate::Sound).controls(&["n4n0-wake"]),
+    e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).gate(Gate::Sound).controls(&["n4n0-mute"]),
     e("voice.windows-mics", Voice, mark("Microphones"), mark("Microphones"), mark("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), mark("default mic input level Windows")).gate(Gate::Windows).whole().controls(&["mic-tile"]),
     // Overlay & VR.
     e("vr.wheel", Vr, CARD_AROUND, mark("Around the Action Menu's wheel"), AROUND_WHEEL, mark("Action Menu wheel ring radial overlay")).gate(Gate::Around).controls(&["orbit-wheel"]),

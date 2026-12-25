@@ -7,5 +7,12 @@
   "Not there yet on Linux": "Linuxではまだ使えません",
   "Orbiters - N4N0 cannot read VRChat's camera on Linux yet. The test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Linuxでは、Orbiters - N4N0はVRChatのカメラをまだ読み取れません。テストパターンはキャプチャワーカー経由で生成した画像を録画し、一連の流れを試せます。写真には含まれず、「空き容量を増やす」に表示されます。",
   "One VRChat runs at a time here: quit it to start on another profile.": "ここで動かせるVRChatは一度に1つです。別のプロフィールで起動するには、先に終了してください。",
-  "Show its pictures in the file manager": "写真をファイルマネージャーで表示"
+  "Show its pictures in the file manager": "写真をファイルマネージャーで表示",
+  "Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.": "プロジェクトを ext4、Btrfs、XFS、F2FS のいずれかの形式のディスクに移して、もう一度試してください。",
+  "On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.": "Linux では、このウィンドウを開いている間だけ端末どうしが連携します。閉じると Orbiters - N4N0 は終了し、ログイン時の自動起動にもまだ対応していません。",
+  "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0 は、Linux ではまだ自動で更新されません。",
+  "Orbiters - N4N0 plays no sound on Linux yet.": "Orbiters - N4N0 は、Linux ではまだ音を鳴らせません。",
+  "N4N0 tells you with a notification of your desktop, while this window is open.": "このウィンドウを開いている間、N4N0 がデスクトップの通知でお知らせします。",
+  "VRChat has no version for this computer's processor (ARM).": "このコンピューターのプロセッサー（ARM）用のVRChatはありません。",
+  "N4N0 does not hear you on Linux yet: write to it instead.": "LinuxではN4N0はまだ声を聞き取れません。代わりに文字で話しかけてください。"
 }

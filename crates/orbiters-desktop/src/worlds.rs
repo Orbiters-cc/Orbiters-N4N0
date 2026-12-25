@@ -5,6 +5,7 @@
 //! disk so a library of 4K screenshots opens at once the second time.
 
 pub mod at_once;
+pub mod followed;
 pub(crate) mod kept_shown;
 mod picture_cache;
 mod pool;
@@ -371,7 +372,8 @@ pub fn picture_revision() -> u64 {
 }
 static PICTURE_REVISION: news::Counts = news::Counts::new();
 
-static LIVE_PICTURES: Mutex<Option<visited::ShotIndex>> = Mutex::new(None);
+/// What the last walk of this process that found something knew, and the file it keeps it in.
+static LIVE_PICTURES: Mutex<Option<(PathBuf, visited::ShotIndex)>> = Mutex::new(None);
 
 /// The interfaces drawn again when the scan found pictures ([`wake_on_pictures`]): the window's, with their news scope.
 static PICTURE_WAKE: Mutex<Vec<(egui::Context, u64)>> = Mutex::new(Vec::new());
@@ -396,8 +398,8 @@ fn wake_pictures_of(scopes: &[u64]) {
 }
 
 /// What the scan found so far, for the pages: the index, a new revision, and a frame to show it.
-fn publish_pictures(index: &visited::ShotIndex) {
-    *LIVE_PICTURES.locked() = Some(index.clone());
+fn publish_pictures(file: &Path, index: &visited::ShotIndex) {
+    *LIVE_PICTURES.locked() = Some((file.to_path_buf(), index.clone()));
     pictures_changed();
 }
 
@@ -409,7 +411,7 @@ fn pictures_changed() {
 }
 
 fn picture_index(file: &Path, dirs: Vec<PathBuf>) -> visited::ShotIndex {
-    let index = LIVE_PICTURES.locked().clone()
+    let index = LIVE_PICTURES.locked().as_ref().map(|(_, index)| index.clone())
         .unwrap_or_else(|| visited::ShotIndex::load(file));
     picture_cache::set_index(&index);
     scan_pictures(file, dirs);
@@ -518,11 +520,20 @@ fn scan_pictures(file: &Path, dirs: Vec<PathBuf>) -> bool {
     one_at_a_time(&SCANNING, "picture-scan", move || {
         let _one = shot_index_lock();
         let mut current = visited::ShotIndex::load(&file);
-        if current.refresh_progress(&dirs, publish_pictures) {
+        if current.refresh_progress(&dirs, |index| publish_pictures(&file, index)) {
             let _ = current.save(&file);
-            publish_pictures(&current);
+            publish_pictures(&file, &current);
+        } else if behind(LIVE_PICTURES.locked().as_ref(), &file, &current) {
+            publish_pictures(&file, &current);
         }
     })
+}
+
+/// Whether this process still lists other pictures than `current`, which its walk of `file` just found nothing to add to: the window and the service
+/// each keep a list, and the first to walk writes what it found to the file. The other's walk then found nothing new and it listed its old
+/// pictures for good (batch 1237: a picture taken while Photos & captures was open never reached the member's other devices).
+fn behind(live: Option<&(PathBuf, visited::ShotIndex)>, file: &Path, current: &visited::ShotIndex) -> bool {
+    live.is_some_and(|(of, live)| of == file && !live.fingerprints().eq(current.fingerprints()))
 }
 
 /// Runs `work` on a thread named `name` unless one started with the same `running` flag still runs; says whether it
@@ -2044,6 +2055,32 @@ pub(crate) mod tests {
             let mut listed: Vec<PathBuf> = visited::ShotIndex::load(index).every_shot().into_iter().map(|s| s.path).collect();
             listed.sort();
             listed
+        }
+
+        /// The window and the service each keep a list over one index file: what the first to walk found and saved is new to the other, whose own
+        /// walk adds nothing.
+        #[test]
+        fn a_picture_another_process_found_first_is_listed_by_this_one_too() {
+            let r = root();
+            let (photos, file) = (vec![r.clone()], r.join("screenshots.json"));
+            fs::write(r.join("one.png"), png(1)).unwrap();
+            let mut here = visited::ShotIndex::load(&file);
+            assert!(here.refresh_progress(&photos, |_| {}));
+            here.save(&file).unwrap();
+            let live = (file.clone(), here);
+            assert!(!behind(Some(&live), &file, &visited::ShotIndex::load(&file)), "nothing new: no page looks again");
+            // The other process.
+            fs::write(r.join("two.png"), png(2)).unwrap();
+            let mut other = visited::ShotIndex::load(&file);
+            assert!(other.refresh_progress(&photos, |_| {}));
+            other.save(&file).unwrap();
+            // This one's walk, after it.
+            let mut current = visited::ShotIndex::load(&file);
+            assert!(!current.refresh_progress(&photos, |_| {}));
+            assert!(behind(Some(&live), &file, &current));
+            assert!(!behind(Some(&live), &r.join("another.json"), &current));
+            assert!(!behind(None, &file, &current));
+            let _ = fs::remove_dir_all(r);
         }
 
         /// B1: a folder added, then removed in the settings (and the other way round, back to a set used before): the

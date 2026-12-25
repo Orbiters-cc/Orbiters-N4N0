@@ -129,6 +129,19 @@ impl Riding {
         self.parts.contains_key(&zone)
     }
 
+    /// The hand is asked for at another moment from now on, `by` from where it was until now: all goes on from there, so nothing jumps.
+    pub(super) fn carry(&mut self, by: &Matrix34) {
+        if let Some(((smooth, _), _)) = self.eased.as_mut() {
+            smooth.carry(by);
+        }
+        for part in self.parts.values_mut() {
+            part.at = space::compose(by, &part.at);
+            if let Some((spring, _)) = part.spring.as_mut() {
+                spring.carry(by);
+            }
+        }
+    }
+
     /// Where a part is now.
     pub(super) fn at(&self, zone: Zone) -> Option<Matrix34> {
         self.parts.get(&zone).map(|p| p.at)
@@ -291,6 +304,43 @@ mod tests {
             let ((room, room_uneven), (hand, hand_uneven)) = (measure(&shown(false)), measure(&shown(true)));
             assert!((room - hand).abs() <= 0.006, "{game}: {room} s behind in the room, {hand} on the controller");
             assert!(hand_uneven < 0.35 * room_uneven, "{game}: uneven by {hand_uneven} m, in the room {room_uneven}");
+        }
+    }
+
+    /// Told the other way from one turn to the next (the setting, VRChat's pace, the menu closing), a menu on a moving hand stays as far behind it: it does not
+    /// leap, nor drift to where it will be.
+    #[test]
+    fn going_to_the_controller_and_back_does_not_leap() {
+        let (f, game, photons) = (1.0f32 / 72.0, 2.0f32 / 72.0, 0.011f32);
+        let hand = |t: f32| Matrix34 { m: [[1.0, 0.0, 0.0, 0.5 * t], [0.0, 1.0, 0.0, 1.1], [0.0, 0.0, 1.0, -0.3]] };
+        // How far behind the hand it is seen at each turn, in metres; `carried`: as it is, or with nothing done about it.
+        let behind = |carried: bool| -> Vec<[f32; 2]> {
+            let (mut way, mut riding) = (OnController::default(), Riding::default());
+            let start = Instant::now();
+            riding.turn(3, Smooth::at(&hand(0.0)), 0.035, start);
+            riding.part(Zone::SheetBack, on_hand(0.0), None, hand(0.0), start);
+            riding.part(Zone::WingAll, on_hand(0.0), Some((Jelly::at(&hand(0.0)), 0.5)), hand(0.0), start);
+            let mut led: Option<(bool, f32)> = None;
+            (1..240).map(|n| {
+                let t = n as f32 * f;
+                let leads = way.turn((80..160).contains(&n), f, Some(game), photons, f);
+                if let Some((_, was)) = led.replace((leads.hand.is_some(), leads.law)).filter(|(on, _)| carried && *on != leads.hand.is_some()) {
+                    riding.carry(&space::compose(&hand(t + leads.law), &space::inverse(&hand(t + was))));
+                }
+                riding.step(Some(&hand(t + leads.law)), 0.0, start + Duration::from_secs_f32(t));
+                // Seen when a place in the room is, on average, or as far from the hand as it was told.
+                let off = |zone| match leads.hand {
+                    Some(lead) => space::position(&hand(t + lead))[0] - space::position(&riding.at(zone).unwrap())[0],
+                    None => space::position(&hand(t + (f + game) / 2.0 + COMPOSED_S + photons))[0] - space::position(&riding.at(zone).unwrap())[0],
+                };
+                [off(Zone::SheetBack), off(Zone::WingAll)]
+            }).collect()
+        };
+        for (n, what) in ["a page", "a tile on its spring"].into_iter().enumerate() {
+            let spread = |b: Vec<[f32; 2]>| b[60..].iter().map(|x| x[n]).fold(f32::MIN, f32::max) - b[60..].iter().map(|x| x[n]).fold(f32::MAX, f32::min);
+            let (as_it_is, with_nothing) = (spread(behind(true)), spread(behind(false)));
+            assert!(as_it_is < 0.002, "{what}: {as_it_is} m");
+            assert!(with_nothing > 0.004, "{what}: it is what the carrying is for: {with_nothing} m");
         }
     }
 

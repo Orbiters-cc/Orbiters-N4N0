@@ -3075,14 +3075,16 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     let mut snap = crate::screenshot::idle_snapshot(&Default::default(), &[]);
     (snap.steamvr.running, snap.steamvr.overlay, snap.vrchat.running, snap.vrchat.world.in_world) = (true, true, true, true);
     snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Dust;
+    let plain = Arc::new(snap.clone());
+    snap.settings.orbit.vr_pages_on_controller = true;
     let snap = Arc::new(snap);
-    let game = std::cell::Cell::new(None);
+    let (game, smoother) = (std::cell::Cell::new(None), std::cell::Cell::new(true));
     let mut with = |orbit: &mut OrbitVr, what: &dyn Fn(&mut OrbitVr, Cx)| {
         what(orbit, Cx {
             overlay: &overlay,
             steamvr: &steamvr,
             presenter: &mut presenter,
-            snap: &snap,
+            snap: if smoother.get() { &snap } else { &plain },
             backend: &backend,
             actions: &mut actions,
             input_read: false,
@@ -3180,6 +3182,14 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
             assert!(space::near(&at, before, 0.02, 0.01), "{key} jumped: {before:?} {at:?}");
         }
     }
+    // The page and the tiles beside it, all together, at once with its setting, both ways.
+    assert!(parts().len() > 2 && parts().iter().any(|(key, ..)| key.contains("Wing")), "{:?}", parts());
+    smoother.set(false);
+    turn(&mut orbit);
+    all_on(None);
+    smoother.set(true);
+    turn(&mut orbit);
+    all_on(Some(2));
     game.set(Some(1.0 / 89.0));
     turn(&mut orbit);
     all_on(None);

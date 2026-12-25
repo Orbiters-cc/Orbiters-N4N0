@@ -28,13 +28,13 @@ Rigid parts and sheets follow a filter with its own time constant on each menu, 
 
 | What | How it is told |
 | --- | --- |
-| The Quick Menu with a page of ours over it | On the hand's controller while VRChat's frames are 1.25 times the headset's or longer (`FrameSampler::game_frame`), in the room again under 1.1. Measured on 37 recorded hands: at 48 fps and slower the controller is the more even, at the headset's own rate the room is as good |
+| The Quick Menu with a page of ours over it, and the tiles beside that page | In the room. With **Smoother pages on the hand** on (`vr_pages_on_controller`, off by default: whether the page then slides against VRChat's own menu is for a real headset to say), on the hand's controller while VRChat's frames are 1.25 times the headset's or longer (`FrameSampler::game_frame`), in the room again under 1.1. Measured on 37 recorded hands: at 48 fps and slower the controller is the more even, at the headset's own rate the room is as good |
 | The tiles alone, and the wheel's ring | In the room: they lie beside VRChat's own menu, which goes in VRChat's frames, and are seen in the same steps as it |
 | The standalone menu and N4N0's own menu, held | On the controller that holds them |
 | VRChat's camera panel's tools | By their own rules (`camera_carrier`) |
 | A closing effect | As its menu was; what rode a hand goes on that controller while VRChat is slow, the tiles too |
 
-The smoothing is the same either way, and so is how far the menu trails the hand: it was set by eye against VRChat's own menu, and holds what a place in the room takes to be seen (`riding::OnController::turn`). The hand it is told relative to is foreseen by no more than a frame: the further ahead, the more of SteamVR's forecast trembles in the menu.
+The smoothing is the same either way, and so is how far the menu trails the hand: it was set by eye against VRChat's own menu, and holds what a place in the room takes to be seen (`riding::OnController::turn`). Going from one to the other, what follows the hand is carried to the moment the hand is asked for from then on (`led_otherwise`), so nothing leaps. The hand it is told relative to is foreseen by no more than a frame: the further ahead, the more of SteamVR's forecast trembles in the menu.
 
 ## Knowing a menu is open
 

@@ -565,6 +565,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.rendering", Vr, CARD_AROUND, RENDERING, RENDERING_WHY, mark("optimized normal best look quality blur frosted glass animated background memory ram performance")).gate(Gate::Around).controls(&["orbit-rendering"]),
     e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::Headset).controls(&["orbit-vr-size"]),
     e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::Headset).controls(&["orbit-vr-motion"]),
+    e("vr.pages-on-hand", Vr, CARD_AROUND, PAGES_ON_HAND, PAGES_ON_HAND_WHY, mark("smooth smoother page quick menu controller hand headset rate judder")).gate(Gate::Headset).controls(&["orbit-vr-pages-on-controller"]),
     e("vr.closing", Vr, CARD_AROUND, crate::closing_look::TITLE, crate::closing_look::WHY, mark("close dismiss animation effect fire burn dust wind dissolve cells disappear menu")).gate(Gate::ClosingEffects).controls(&["orbit-closing"]),
     e("vr.closing-color", Vr, CARD_AROUND, crate::closing_look::COLOUR, super::closing_row::COLOUR_WHY, mark("fire burn flame color colour closing effect"))
         .gate(Gate::ClosingEffects)
@@ -1165,6 +1166,9 @@ mod tests {
     }
 }
 
+/// The page over VRChat's Quick Menu told on the hand's controller (batch 1237).
+pub const PAGES_ON_HAND: &str = mark("Smoother pages on the hand");
+pub const PAGES_ON_HAND_WHY: &str = mark("The page over VRChat's Quick Menu moves at your headset's own rate; it can slide a little against VRChat's menu.");
 /// The page's size (All tools and the other pages around VRChat's menus), batch 1202 round 3.
 pub const PAGE_SIZE_VR: &str = mark("Size of All tools in VR");
 pub const PAGE_SIZE_VR_WHY: &str = mark("All tools and the other pages beside VRChat's menu, larger or smaller. The side tiles move to stay beside them.");

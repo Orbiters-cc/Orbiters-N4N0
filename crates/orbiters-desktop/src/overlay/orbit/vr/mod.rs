@@ -207,6 +207,8 @@ pub struct OrbitVr {
     going_on: Option<(u32, Matrix34)>,
     /// Whether a menu on a hand is told on its controller, and from the headset's vsync to its light, asked once.
     on_controller: riding::OnController,
+    /// Whether it was the last time, and how far ahead the hand was asked for then.
+    law_led: Option<(bool, f32)>,
     photons: Option<f32>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
     camera_parts_seen: HashMap<Zone, Matrix34>,
@@ -508,6 +510,7 @@ impl OrbitVr {
             going: Riding::default(),
             going_on: None,
             on_controller: Default::default(),
+            law_led: None,
             photons: None,
             camera_parts_seen: HashMap::new(),
             camera_flights: HashMap::new(),
@@ -1786,11 +1789,15 @@ impl OrbitVr {
         let camera_springy = springy && self.tools_drag.grabbed().is_none() && !(self.camera_reckon.held_hand().is_some() || self.camera_reposition.is_measuring() || self.camera_keeping);
         let seconds = now.duration_since(self.born).as_secs_f32();
         // With a page of ours over VRChat's menu the whole menu is ours, and goes with the hand as evenly as SteamVR can move it. The tiles alone lie beside VRChat's own
-        // menu, which goes in VRChat's frames: they are seen in the same steps as it.
-        let page_rides = sheet_up && !from_wheel && !aligning && matches!(open, Open::QuickMenu(_));
+        // menu, which goes in VRChat's frames: they are seen in the same steps as it. Beside a page they go the way it goes, on the controller or in the room.
+        let page_rides = settings.vr_pages_on_controller && sheet_up && !from_wheel && !aligning && matches!(open, Open::QuickMenu(_));
         let leads = self.leads(&cx, page_rides);
         let mut ahead = [Pose::default(); MAX_DEVICES];
         cx.steamvr.predicted_poses(Universe::Standing, leads.law, &mut ahead);
+        if let Some(by) = hand_now.and_then(|(_, device)| self.led_otherwise(cx.steamvr, &leads, device)) {
+            self.smooth.iter_mut().for_each(|(_, s)| s.carry(&by));
+            self.jelly.values_mut().for_each(|j| j.carry(&by));
+        }
         let hand_carries = leads.hand.zip(hand_now).and_then(|(lead, (_, device))| device_ahead(cx.steamvr, lead, device));
         // The hand holding the menu, where it is shown from.
         let hand_shown = hand_now.map(|(hand, device)| {
@@ -2812,6 +2819,9 @@ impl OrbitVr {
             let hands = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).and_then(pose));
             pose(0).filter(|head| menu.carry(hands, head)).and_then(|_| menu.frame())
         } else {
+            if let Some(by) = self.led_otherwise(cx.steamvr, &leads, device) {
+                self.going.carry(&by);
+            }
             self.going_on = leads.hand.and_then(|lead| device_ahead(cx.steamvr, lead, device));
             cx.steamvr.predicted_poses(Universe::Standing, leads.law, &mut ahead);
             ahead.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute)
@@ -2858,6 +2868,17 @@ impl OrbitVr {
             self.going.clear();
             self.going_on = None;
         }
+    }
+
+    /// From the hand as it was asked for until now to the hand as it is from this turn on, when a menu on `device` goes to the controller or back to the room: what
+    /// follows it is carried by that, or the menu would leap as far as the hand goes between the two moments.
+    fn led_otherwise(&mut self, steamvr: &vr::Client, leads: &riding::Leads, device: u32) -> Option<Matrix34> {
+        let (was_on, was) = self.law_led.replace((leads.hand.is_some(), leads.law))?;
+        if was_on == leads.hand.is_some() {
+            return None;
+        }
+        let ((_, then), (_, now)) = device_ahead(steamvr, was, device).zip(device_ahead(steamvr, leads.law, device))?;
+        Some(space::compose(&now, &space::inverse(&then)))
     }
 
     /// How a menu on a hand is told this turn; `wanted`: on the controller, where that is the more even.

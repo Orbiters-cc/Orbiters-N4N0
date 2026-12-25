@@ -328,6 +328,14 @@ impl Jelly {
 }
 
 impl Jelly {
+    /// Carried by `by` all at once, its speed with it: what it follows is asked for at another moment from now on ([`super::riding::OnController`]).
+    pub(super) fn carry(&mut self, by: &Matrix34) {
+        let turned = |v: V3| std::array::from_fn(|i| space::dot([by.m[i][0], by.m[i][1], by.m[i][2]], v));
+        self.at = space::apply(by, self.at);
+        self.speed = turned(self.speed);
+        self.axes = self.axes.map(turned);
+    }
+
     /// Where it is, kept `firm` (0 to 1) of the way to `target` this frame, its speed losing as much: at 1 it is on its place, rigid; easing
     /// in and out of it never jumps, and the spring goes on from where it was held.
     pub fn hold(&mut self, target: &Matrix34, firm: f32) -> Matrix34 {
@@ -362,6 +370,12 @@ pub struct Smooth {
 impl Smooth {
     pub fn at(pose: &Matrix34) -> Self {
         Self { at: space::position(pose), axes: [space::axis(pose, 0), space::axis(pose, 1), space::axis(pose, 2)] }
+    }
+
+    /// As [`Jelly::carry`].
+    pub(super) fn carry(&mut self, by: &Matrix34) {
+        self.at = space::apply(by, self.at);
+        self.axes = self.axes.map(|v| std::array::from_fn(|i| space::dot([by.m[i][0], by.m[i][1], by.m[i][2]], v)));
     }
 
     /// `dt` further toward `pose`, with this time constant in seconds. Where it is now.

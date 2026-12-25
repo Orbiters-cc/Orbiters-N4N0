@@ -3022,6 +3022,10 @@ fn orbit_headset(ui: &mut egui::Ui, orbit: &mut orbiters_core::settings::OrbitSe
         *apply |= widgets::segmented(ui, "orbit-vr-motion", &mut orbit.vr_motion, &motions, true);
     });
     widgets::separator(ui);
+    widgets::field(ui, tr(registry::PAGES_ON_HAND), Some(tr(registry::PAGES_ON_HAND_WHY)), 48.0, |ui| {
+        *apply |= widgets::toggle(ui, "orbit-vr-pages-on-controller", &mut orbit.vr_pages_on_controller);
+    });
+    widgets::separator(ui);
     if crate::closing_look::DRAWN_HERE {
         *apply |= super::closing_row::row(ui, closing.0, orbit, closing.1);
         widgets::separator(ui);

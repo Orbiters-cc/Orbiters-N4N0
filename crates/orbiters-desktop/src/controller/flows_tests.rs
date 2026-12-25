@@ -780,6 +780,18 @@ fn a_switch_joins_two_flows_and_is_kept() {
     assert_eq!(on(), ["Quiet", "Loud"]);
 }
 
+/// What a flow does otherwise still names who started it.
+#[test]
+fn otherwise_names_who_it_was() {
+    let k = kit(45, vec![]);
+    k.friends(&[(KIRA, Presence::Offline)]);
+    let party = flows::Check::More(flows::More::Switch { name: "Party".into(), on: true });
+    k.on(Flow { only_if: vec![party], otherwise: vec![Step::Tell { text: "{friend} can wait".into() }], ..Flow::new(online(only(&[KIRA])), vec![tell()]) });
+    k.friends(&[(KIRA, Presence::InGame)]);
+    k.turn();
+    assert_eq!(k.band().unwrap().text, "Kira can wait");
+}
+
 /// A wait puts the rest off, asleep until its moment; the rest is dropped when the flow is changed or turned off meanwhile.
 #[test]
 fn a_wait_puts_the_rest_off() {

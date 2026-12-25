@@ -671,8 +671,7 @@ fn one_of_several_checks_for_each_person() {
     assert_eq!(f.judge(&people, &at_rest_moment(0, &[])), (Verdict::Act, vec![person(KIRA)]));
     assert_eq!(f.judge(&people, &at_rest_moment(0, &["Party"])), (Verdict::Act, people.to_vec()));
     let (verdict, all) = f.judge(&[person(MOSS)], &at_rest_moment(0, &[]));
-    assert!(matches!(verdict, Verdict::No(_)));
-    assert_eq!(all, [person(MOSS)], "who it was is still known, for what it does otherwise");
+    assert!(matches!(verdict, Verdict::No(_)) && all.is_empty());
 }
 
 /// A parameter starts a flow when it comes to what is waited for, once; what an avatar says while it loads starts nothing.

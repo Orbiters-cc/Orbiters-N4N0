@@ -66,7 +66,7 @@ fn another_start_keeps_who() {
     assert!(e.soon.is_none(), "it does something already: nothing opens by itself");
     e.act(Do::Start(Start::At { minute: 600, days: vec![] }), 0.0);
     assert_eq!(e.whole(), Err("An invite needs a friend to start it"));
-    assert_eq!(step_choices(&e.flow.start).len(), 3, "and an invite is not offered");
+    assert!(!step_choices(&e.flow.start).iter().any(|(_, s)| *s == Step::Invite), "and an invite is not offered");
 }
 
 /// Times as people write them.

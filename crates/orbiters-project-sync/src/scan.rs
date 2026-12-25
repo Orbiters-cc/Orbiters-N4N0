@@ -351,7 +351,13 @@ fn read_locked(
     }
     drop(after);
     set.sort_unstable_by(|a, b| a.entry.file.rel.cmp(&b.entry.file.rel));
-    validate(set.iter().map(|s| &s.entry), None)?;
+    validate(set.iter().map(|s| &s.entry), None).inspect_err(|e| {
+        // The file to rename: the second of the two that Windows and a Mac take for one.
+        if *e == Reason::Collision {
+            let mut seen = HashSet::new();
+            *item = set.iter().find(|s| !seen.insert(s.entry.file.rel.to_uppercase())).map(|s| s.entry.file.rel.clone());
+        }
+    })?;
     Ok(set)
 }
 
@@ -622,6 +628,19 @@ mod linux_tests {
         for fat in [0x4D44, 0x2011_BAB0, 0x6573_5546, 0xFF53_4D42, 0x6969] {
             assert!(!keeps_files(fat));
         }
+    }
+
+    /// Only here can a project hold both: the person is told which one to rename.
+    #[test]
+    fn two_names_that_differ_only_by_case_are_refused_and_named() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("S");
+        crate::tests::fixture(&p);
+        fs::write(p.join("Assets/Same.mat"), "one").unwrap();
+        fs::write(p.join("Assets/same.mat"), "two").unwrap();
+        let mut item = None;
+        assert_eq!(read_named(&p, None, &|| false, &mut item, &mut Exclusions::default()).err(), Some(Reason::Collision));
+        assert_eq!(item.as_deref(), Some("Assets/same.mat"));
     }
 }
 

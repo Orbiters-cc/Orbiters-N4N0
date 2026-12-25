@@ -71,7 +71,9 @@ impl Gone {
         widgets::icon(p, pos2(at.left() + 28.0, at.center().y), icons::TRASH, 15.0, theme::fg_3());
         widgets::text_truncated(p, pos2(at.left() + 48.0, at.center().y), Align2::LEFT_CENTER, &says, at.width() - fixed);
         let resp = undo.show_at(&mut bu, Rect::from_min_size(pos2(at.right() - 6.0 - undo_w, at.center().y - 20.0), vec2(undo_w, 40.0)));
-        if std::mem::take(&mut self.by_key) {
+        // Until it has it: the menu it was deleted from holds the keyboard for one frame more.
+        self.by_key &= !resp.has_focus();
+        if self.by_key {
             resp.request_focus();
         }
         if self.over {

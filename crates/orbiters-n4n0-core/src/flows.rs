@@ -1784,12 +1784,13 @@ impl Engine {
         may
     }
 
-    /// As if where the person is had been followed `seconds` longer (tests).
+    /// As if where the person is, and their avatar, had been followed `seconds` longer (tests).
     #[doc(hidden)]
     pub fn earlier(&mut self, seconds: i64) {
         if let Some(room) = self.room.as_mut() {
             room.since -= seconds;
         }
+        self.loads -= seconds;
     }
 
     /// Whether it keeps who is in the person's instance.

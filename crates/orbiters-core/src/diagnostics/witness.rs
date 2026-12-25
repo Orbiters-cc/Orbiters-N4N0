@@ -70,16 +70,25 @@ pub(super) fn read(dir: &Path, mark: &Running) -> Option<u32> {
     (session == mark.session && generation == mark.generation).then_some(code)
 }
 
+/// The code a program is ended with by another, as Task Manager does (the service never leaves with it by itself while its mark is there: an
+/// error `main` returns is in the mark, [`super::ended_on_error`]).
+const ENDED_BY_ANOTHER: u32 = 1;
+
 /// What the capture worker saw and what Windows wrote (`logged`), added to the report. A run nothing else is known of is
-/// grouped by its exit code (production 2026-12: crashes, kills and power cuts were one group, "the cause is unknown").
-pub(super) fn annotate(mut raw: Raw, status: Option<u32>, logged: Option<&super::crash_log::Entry>) -> Raw {
-    if let Some(logged) = logged {
-        raw.stack.push_str(&logged.said());
+/// grouped by its exit code (production 2026-12: crashes, kills and power cuts were one group, "the cause is unknown"); without one,
+/// by whether Windows' log was read and has no crash of it.
+pub(super) fn annotate(mut raw: Raw, status: Option<u32>, logged: &super::crash_log::Looked) -> Raw {
+    if let Some(entry) = &logged.entry {
+        raw.stack.push_str(&entry.said());
     }
-    if raw.message == super::ended::UNKNOWN && status == Some(CLOSED_BY_SETUP) {
-        raw.message = "The app did not close when its setup asked; the person had the setup close it.".into(); // i18n: not shown (a report)
-    } else if let Some(code) = status.filter(|_| raw.message == super::ended::UNKNOWN) {
-        raw.message = format!("The previous run of the app ended without quitting, with exit code 0x{code:08X}: no error, crash or panic of it was recorded."); // i18n: not shown (a report)
+    if raw.message == super::ended::UNKNOWN {
+        raw.message = match status {
+            Some(CLOSED_BY_SETUP) => "The app did not close when its setup asked; the person had the setup close it.".into(), // i18n: not shown (a report)
+            Some(ENDED_BY_ANOTHER) => "The previous run of the app was ended by another program, as Task Manager does (exit code 0x00000001).".into(), // i18n: not shown (a report)
+            Some(code) => format!("The previous run of the app ended without quitting, with exit code 0x{code:08X}: no error, crash or panic of it was recorded."), // i18n: not shown (a report)
+            None if logged.read => "The previous run of the app ended without quitting; neither the app nor Windows recorded a crash of it.".into(), // i18n: not shown (a report)
+            None => raw.message,
+        };
     }
     match status {
         Some(code) => raw.stack.push_str(&format!("; capture worker observed service exit 0x{code:08x} before clean quit")),
@@ -96,9 +105,11 @@ mod tests {
     fn an_app_its_setup_had_to_close_is_said_so() {
         let setup = include_str!("../../../orbiters-setup/src/system.rs");
         assert!(setup.contains("const CLOSED_BY_SETUP: u32 = 0x4E34_0001;"), "the setup's code is this one");
-        let report = |code| annotate(super::super::raw(super::super::Severity::Warn, super::super::Kind::Log, "unclean-exit".into(), super::super::ended::UNKNOWN.into(), String::new()), Some(code), None).message;
-        assert!(report(CLOSED_BY_SETUP).contains("did not close when its setup asked"));
-        assert!(report(1).contains("exit code 0x00000001"));
+        let report = |code| annotate(super::super::raw(super::super::Severity::Warn, super::super::Kind::Log, "unclean-exit".into(), super::super::ended::UNKNOWN.into(), String::new()), code, &super::super::crash_log::Looked { entry: None, read: code.is_none() }).message;
+        assert!(report(Some(CLOSED_BY_SETUP)).contains("did not close when its setup asked"));
+        assert!(report(Some(1)).contains("ended by another program"));
+        assert!(report(Some(0xC000_0409)).contains("exit code 0xC0000409"));
+        assert!(report(None).contains("neither the app nor Windows recorded a crash"));
     }
 
     #[test]

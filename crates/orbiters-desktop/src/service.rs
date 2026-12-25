@@ -1603,8 +1603,11 @@ impl Door {
 fn at_most(name: &'static str, within: Duration, work: impl FnOnce() + Send + 'static) -> bool {
     let (over, wait) = mpsc::channel::<()>();
     let started = std::thread::Builder::new().name(name.into()).spawn(move || {
+        let started = Instant::now();
         work();
-        let _ = over.send(());
+        if over.send(()).is_err() {
+            orbiters_core::log_info!("start: {name} was over after {ms} ms", name = orbiters_core::app_log::Word(name), ms = started.elapsed().as_millis()); // i18n: not shown (the log)
+        }
     });
     started.or_log("a thread could not be started");
     let done = wait.recv_timeout(within).is_ok();
@@ -1806,7 +1809,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     require_idle_host()?;
     if crate::children::sandboxed_service().is_none() {
         // (its own lock keeps the account's worker off the same files if it goes on past its time)
-        at_most("project-recovery", RECOVERY_WITHIN, crate::device_projects::recover); // i18n: not shown (a thread's name)
+        at_most("project-recovery", RECOVERY_WITHIN, || crate::device_projects::recover(RECOVERY_WITHIN)); // i18n: not shown (a thread's name)
     }
     let unmade = folders.recv_timeout(FOLDERS_WITHIN);
     orbiters_core::start_trace::stage("settings");

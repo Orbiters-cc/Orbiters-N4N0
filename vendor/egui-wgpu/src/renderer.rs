@@ -5,7 +5,6 @@ use ahash::HashMap;
 use bytemuck::Zeroable as _;
 use epaint::{PaintCallbackInfo, Primitive, Vertex, emath::NumExt as _};
 
-use wgpu::util::DeviceExt as _;
 
 // Only implements Send + Sync on wasm32 in order to allow storing wgpu resources on the type map.
 #[cfg(not(all(
@@ -290,8 +289,41 @@ pub struct Renderer {
     staging_failed: bool,
 }
 
+/// Orbiters - N4N0: a buffer with `descriptor.contents` in it, as `wgpu::util::DeviceExt::create_buffer_init` makes one, but on a
+/// lost device a buffer that holds nothing (which wgpu then ignores) instead of upstream's panic. The device's lost callback
+/// and error handler say what happened.
+pub fn buffer_init(device: &wgpu::Device, descriptor: &wgpu::util::BufferInitDescriptor<'_>) -> wgpu::Buffer {
+    filled_buffer(device, descriptor).0
+}
+
+/// Orbiters - N4N0: [`buffer_init`], and whether the contents are in it.
+fn filled_buffer(device: &wgpu::Device, descriptor: &wgpu::util::BufferInitDescriptor<'_>) -> (wgpu::Buffer, bool) {
+    let length = descriptor.contents.len();
+    let size = (length as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: descriptor.label,
+        size,
+        usage: descriptor.usage,
+        mapped_at_creation: size > 0,
+    });
+    if size == 0 {
+        return (buffer, true);
+    }
+    let filled = match buffer.get_mapped_range_mut(..) {
+        Ok(mut view) => {
+            view.slice(..length).copy_from_slice(descriptor.contents);
+            true
+        }
+        Err(_) => false,
+    };
+    if filled {
+        buffer.unmap();
+    }
+    (buffer, filled)
+}
+
 impl Renderer {
-    /// Orbiters - N4N0: whether [`Renderer::update_buffers`] could not get a staging buffer since the renderer was made,
+    /// Orbiters - N4N0: whether [`Renderer::update_buffers`] could not get a staging buffer since the renderer was made (or it was made so),
     /// which wgpu answers only on a lost device. The frame is then drawn with nothing in its buffers instead of the
     /// panic of upstream (batch 1209: the window crashed after DXGI_ERROR_DEVICE_REMOVED).
     pub fn staging_failed(&self) -> bool {
@@ -318,7 +350,8 @@ impl Renderer {
             device.create_shader_module(shader)
         };
 
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        // Orbiters - N4N0: `filled_buffer`, which a lost device makes no panic of.
+        let (uniform_buffer, filled) = filled_buffer(device, &wgpu::util::BufferInitDescriptor {
             label: Some("egui_uniform_buffer"),
             contents: bytemuck::cast_slice(&[UniformBuffer {
                 screen_size_in_points: [0.0, 0.0],
@@ -402,7 +435,7 @@ impl Renderer {
 
         let texture_flag_buffers = core::array::from_fn::<_, NUM_TEXTURE_FLAGS, _>(|flag| {
             let flag = flag as u32;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            buffer_init(device, &wgpu::util::BufferInitDescriptor {
                 label: Some(&format!("egui_texture_flags_{flag}")),
                 contents: bytemuck::bytes_of(&[flag, 0, 0, 0]),
                 usage: wgpu::BufferUsages::UNIFORM,
@@ -522,7 +555,7 @@ impl Renderer {
             samplers: HashMap::default(),
             options,
             callback_resources: CallbackResources::default(),
-            staging_failed: false,
+            staging_failed: !filled,
         }
     }
 

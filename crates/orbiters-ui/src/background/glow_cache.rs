@@ -8,7 +8,6 @@ use crate::anim::{self, ease, Spring};
 use crate::glow::Mood;
 use egui::{Color32, Id, Painter, Rect};
 use egui_wgpu::wgpu;
-use egui_wgpu::wgpu::util::DeviceExt;
 
 fn palette(mood: Mood) -> [[u8; 4]; 3] {
     let a = |r: u8, g: u8, b: u8, alpha: f32| [r, g, b, (alpha * 0.28 * 255.0).round() as u8];
@@ -210,7 +209,7 @@ impl GlowCache {
             cache: None,
         });
         let zero_field: FieldUniforms = bytemuck::Zeroable::zeroed();
-        let field_uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let field_uniforms = egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("orbiters glow field uniforms"), // i18n: not shown
             contents: bytemuck::bytes_of(&zero_field),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -221,7 +220,7 @@ impl GlowCache {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: field_uniforms.as_entire_binding() }],
         });
         let zero_blit: BlitUniforms = bytemuck::Zeroable::zeroed();
-        let blit_uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let blit_uniforms = egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("orbiters glow blit uniforms"), // i18n: not shown
             contents: bytemuck::bytes_of(&zero_blit),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,

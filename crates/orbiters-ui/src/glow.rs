@@ -6,7 +6,6 @@
 use crate::anim::{self, ease, Spring};
 use egui::{Color32, Id, Painter, Rect};
 use egui_wgpu::wgpu;
-use egui_wgpu::wgpu::util::DeviceExt;
 
 /// What the background tells at a glance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,7 +151,7 @@ pub struct GlowResources {
 /// Creates the pipeline for render targets of `format` (call once per renderer).
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters glow"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) }); // i18n: not shown (names a graphics debugger shows)
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let buffer = egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
         label: Some("orbiters glow uniforms"), // i18n: not shown (names a graphics debugger shows)
         contents: bytemuck::bytes_of(&Uniforms::zeroed_default()),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,

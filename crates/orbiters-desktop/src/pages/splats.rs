@@ -1439,7 +1439,6 @@ pub(super) struct Blit {
 
 impl Blit {
     fn new(device: &wgpu::Device, target: orbiters_ui::RenderTarget) -> Self {
-        use wgpu::util::DeviceExt;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("splat blit"), source: wgpu::ShaderSource::Wgsl(BLIT.into()) }); // i18n: not shown
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("splat blit"), // i18n: not shown
@@ -1496,7 +1495,7 @@ impl Blit {
             ..Default::default()
         });
         let linear = if target.format.is_srgb() { 1.0f32 } else { 0.0 };
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params = eframe::egui_wgpu::buffer_init(device, &wgpu::util::BufferInitDescriptor {
             label: Some("splat blit"), // i18n: not shown
             contents: bytemuck::cast_slice(&[linear, 0.0, 0.0, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM,

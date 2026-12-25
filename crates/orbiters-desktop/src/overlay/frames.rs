@@ -50,6 +50,56 @@ impl FrameLengths {
     }
 }
 
+/// How long VRChat's frames are, after a read that says `now`.
+fn eased(was: Option<f32>, now: f32) -> f32 {
+    was.map_or(now, |was| was + (now - was) * GAME_FRAME_EASED)
+}
+
+/// Frames SteamVR recorded (the VR sandbox at 72 Hz, 2026-12-25, a scene of our own), and what [`FrameSampler::game_frame`] makes of them.
+#[cfg(test)]
+pub(in crate::overlay) mod recorded {
+    use super::{eased, FrameLengths, POLL};
+
+    /// From each frame's start to the next's, in 144ths of a second (base 36). 20 s asked for 72 fps that came to some 59, and 8 s at 36.
+    pub const WAVERING: &str = "\
+        42422y6222224222044242241122422424114042422464114242422112422242222062242421z462424114242224206222242204242227z622224042422242044241122424240222442424\
+        113z624224212z44242242204426242424222424242222224042224240222422242204242242211314222241222z6242222226224202242222242224222242242222224224112224224402\
+        22422244023z44242223144224112422224220242424220242224114422242204222242023324242411316224241124224224202424424121442224223x823322244422224402242222024\
+        22441124424220422421214422422204242242422212z4624242220422422y6422224242422411226222442114024222411224222422204442422062422202424220242231242226211242\
+        42241124244222242244224224204222224024222242024222222222222427va4a22422442412142222422064222411242242222222421z42424402204242248wa24842422422260240422\
+        42042242222044222642023144242421142422411442224121422422422112242441122622226211404222241306222422y6222604244022244224422222122142224222204222241z4222\
+        424224241221244222420042422411224422422222413026222411242222402422242202242224242122142242222222241221422424212142242411222422422204224130242422244023\
+        16224402204424224211422242422424112242222244241212222421142222241214424242222222244242242204224222042444221z62224422122z6";
+    pub const AT_36: &str = "\
+        42446424644624444264444644444424642448224642444444444449344264424644264c444246424462444644464424444444442464246444246424644444444446424444264246444446\
+        262624444444444444c24444444444624464246244468446444628244244444642444246446246444244462444448224446444246442465342643364624426464";
+
+    /// At each read, its time in seconds and how long the frames are then, in seconds.
+    pub fn paces(frames: &str) -> Vec<(f64, f32)> {
+        read(frames.chars().map(|c| f64::from(c.to_digit(36).unwrap()) / 144.0))
+    }
+
+    /// Frames of `length` of the headset's at 72 Hz, for so many seconds.
+    pub fn steady(length: f64, seconds: f64) -> Vec<(f64, f32)> {
+        read((0..(seconds * 72.0 / length) as usize).map(|_| length / 72.0))
+    }
+
+    fn read(lengths: impl Iterator<Item = f64>) -> Vec<(f64, f32)> {
+        let (mut frames, mut t, mut next, mut out) = (FrameLengths::default(), 0.0, POLL.as_secs_f64(), Vec::<(f64, f32)>::new());
+        for (n, length) in lengths.enumerate() {
+            while t >= next {
+                if let Some(now) = frames.now() {
+                    out.push((next, eased(out.last().map(|p| p.1), now)));
+                }
+                next += POLL.as_secs_f64();
+            }
+            frames.started(n as u32, t);
+            t += length;
+        }
+        out
+    }
+}
+
 pub struct FrameSampler {
     lengths: FrameLengths,
     /// How long VRChat's frames are now, in seconds, eased over the last reads; and when a new one was last seen.
@@ -140,7 +190,7 @@ impl FrameSampler {
                 }
             }
             if let Some(now) = self.lengths.now().filter(|_| self.lengths.starts.back().map(|s| s.0) != before) {
-                self.game_frame = Some((self.game_frame().map_or(now, |was| was + (now - was) * GAME_FRAME_EASED), Instant::now()));
+                self.game_frame = Some((eased(self.game_frame(), now), Instant::now()));
             }
         } else {
             self.lengths.starts.clear();

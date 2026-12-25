@@ -205,10 +205,10 @@ pub struct OrbitVr {
     going: Riding,
     /// The controller those are told on this turn, and the pose of it their places go with; none: in the room.
     going_on: Option<(u32, Matrix34)>,
-    /// Whether a menu on a hand is told on its controller, and from the headset's vsync to its light, asked once.
-    on_controller: riding::OnController,
-    /// Whether it was the last time, and how far ahead the hand was asked for then.
-    law_led: Option<(bool, f32)>,
+    /// Whether the open menu is told on its hand's controller, and whether what closes is: the tiles left open may lie in the room while their page
+    /// goes with an effect on the controller. And from the headset's vsync to its light, asked once.
+    menu_way: riding::OnController,
+    effect_way: riding::OnController,
     photons: Option<f32>,
     /// Where each part floating with the camera's tools was seen last turn, and their flights to where the tools float now ([`Flight`]).
     camera_parts_seen: HashMap<Zone, Matrix34>,
@@ -475,6 +475,13 @@ fn device_ahead(steamvr: &vr::Client, lead: f32, device: u32) -> Option<(u32, Ma
     poses.get(device as usize).filter(|p| p.pose_is_valid).map(|p| (device, p.device_to_absolute))
 }
 
+/// From the hand as it was asked for until now to the hand as it is from this turn on, when a menu on `device` goes to the controller or back to the room:
+/// what follows it is carried by that, or the menu would leap as far as the hand goes between the two moments.
+fn led_otherwise(steamvr: &vr::Client, leads: &riding::Leads, device: u32) -> Option<Matrix34> {
+    let ((_, then), (_, now)) = device_ahead(steamvr, leads.was?, device).zip(device_ahead(steamvr, leads.law, device))?;
+    Some(space::compose(&now, &space::inverse(&then)))
+}
+
 impl OrbitVr {
     pub fn new(overlay: &vr::Overlay, key: &str, backend: Ctl) -> anyhow::Result<Self> {
         let now = Instant::now();
@@ -509,8 +516,8 @@ impl OrbitVr {
             riding: Riding::default(),
             going: Riding::default(),
             going_on: None,
-            on_controller: Default::default(),
-            law_led: None,
+            menu_way: Default::default(),
+            effect_way: Default::default(),
             photons: None,
             camera_parts_seen: HashMap::new(),
             camera_flights: HashMap::new(),
@@ -1791,10 +1798,11 @@ impl OrbitVr {
         // With a page of ours over VRChat's menu the whole menu is ours, and goes with the hand as evenly as SteamVR can move it. The tiles alone lie beside VRChat's own
         // menu, which goes in VRChat's frames: they are seen in the same steps as it. Beside a page they go the way it goes, on the controller or in the room.
         let page_rides = settings.vr_pages_on_controller && sheet_up && !from_wheel && !aligning && matches!(open, Open::QuickMenu(_));
-        let leads = self.leads(&cx, page_rides);
+        let photons = self.photons(cx.steamvr);
+        let leads = self.menu_way.turn(page_rides, cx.frame, cx.game_frame, photons, cx.prediction, now);
         let mut ahead = [Pose::default(); MAX_DEVICES];
         cx.steamvr.predicted_poses(Universe::Standing, leads.law, &mut ahead);
-        if let Some(by) = hand_now.and_then(|(_, device)| self.led_otherwise(cx.steamvr, &leads, device)) {
+        if let Some(by) = hand_now.and_then(|(_, device)| led_otherwise(cx.steamvr, &leads, device)) {
             self.smooth.iter_mut().for_each(|(_, s)| s.carry(&by));
             self.jelly.values_mut().for_each(|j| j.carry(&by));
         }
@@ -2785,6 +2793,8 @@ impl OrbitVr {
         if self.closing.begin(cx.overlay, cx.presenter, &parts, unit, look, Instant::now()) {
             self.left.clone_from(&gone);
             self.going = self.riding.of(&gone);
+            // From the way the menu goes; from here on its own.
+            self.effect_way = self.menu_way;
             self.leaving = gone;
             // It moves in this turn too, as it would have open.
             self.ride_on(cx);
@@ -2810,7 +2820,8 @@ impl OrbitVr {
         let now = Instant::now();
         let mut ahead = [Pose::default(); MAX_DEVICES];
         // No menu of VRChat's is beside it any more: on the controller whichever part it was, unless the room is as even.
-        let leads = self.leads(cx, true);
+        let photons = self.photons(cx.steamvr);
+        let leads = self.effect_way.turn(true, cx.frame, cx.game_frame, photons, cx.prediction, now);
         let hand = if let Some(menu) = self.going.held() {
             // As it is carried while open ([`Standalone::carry`]).
             self.going_on = device_ahead(cx.steamvr, cx.prediction, device);
@@ -2819,7 +2830,7 @@ impl OrbitVr {
             let hands = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).and_then(pose));
             pose(0).filter(|head| menu.carry(hands, head)).and_then(|_| menu.frame())
         } else {
-            if let Some(by) = self.led_otherwise(cx.steamvr, &leads, device) {
+            if let Some(by) = led_otherwise(cx.steamvr, &leads, device) {
                 self.going.carry(&by);
             }
             self.going_on = leads.hand.and_then(|lead| device_ahead(cx.steamvr, lead, device));
@@ -2870,21 +2881,9 @@ impl OrbitVr {
         }
     }
 
-    /// From the hand as it was asked for until now to the hand as it is from this turn on, when a menu on `device` goes to the controller or back to the room: what
-    /// follows it is carried by that, or the menu would leap as far as the hand goes between the two moments.
-    fn led_otherwise(&mut self, steamvr: &vr::Client, leads: &riding::Leads, device: u32) -> Option<Matrix34> {
-        let (was_on, was) = self.law_led.replace((leads.hand.is_some(), leads.law))?;
-        if was_on == leads.hand.is_some() {
-            return None;
-        }
-        let ((_, then), (_, now)) = device_ahead(steamvr, was, device).zip(device_ahead(steamvr, leads.law, device))?;
-        Some(space::compose(&now, &space::inverse(&then)))
-    }
-
-    /// How a menu on a hand is told this turn; `wanted`: on the controller, where that is the more even.
-    fn leads(&mut self, cx: &Cx<'_, '_>, wanted: bool) -> riding::Leads {
-        let photons = *self.photons.get_or_insert_with(|| cx.steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.0));
-        self.on_controller.turn(wanted, cx.frame, cx.game_frame, photons, cx.prediction)
+    /// From the headset's vsync to its light.
+    fn photons(&mut self, steamvr: &vr::Client) -> f32 {
+        *self.photons.get_or_insert_with(|| steamvr.float_property(0, vr::prop::SECONDS_FROM_VSYNC_TO_PHOTONS).filter(|s| (0.0..0.1).contains(s)).unwrap_or(0.0))
     }
 
     /// Everything down and the trigger free, at once.

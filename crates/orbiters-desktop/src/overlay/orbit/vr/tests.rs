@@ -3190,8 +3190,15 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     smoother.set(true);
     turn(&mut orbit);
     all_on(Some(2));
+    // VRChat keeps up again: once it has for a while, and not at its first quick frames.
     game.set(Some(1.0 / 89.0));
     turn(&mut orbit);
+    all_on(Some(2));
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_millis(2600) {
+        turn(&mut orbit);
+        std::thread::sleep(Duration::from_millis(10));
+    }
     all_on(None);
     game.set(Some(1.0 / 36.0));
     orbit.panels.close_sheet();
@@ -3201,4 +3208,105 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     assert!(orbit.panels.takeover.is_none());
     all_on(None);
     *controls.poses.locked() = was;
+}
+
+/// The page closed with an effect while the tiles stay, on a hand that moves and with VRChat slow: the effect goes on the controller, the tiles lie in the
+/// room, each as far behind the hand as without the other (batch 1237: they shared one memory of the way they went, and pushed each other ahead of the
+/// hand and behind it at every turn, by centimetres). Seen only with a controller that says how fast it goes.
+#[cfg(windows)]
+#[test]
+fn a_page_closing_with_an_effect_and_the_tiles_left_open_do_not_move_each_other() {
+    use crate::overlay::floating::screen::stand_in;
+    use orbiters_core::locks::Locked;
+    const SPEED: f32 = 0.5;
+    // The page, whichever way it is drawn.
+    const SHEET: [Zone; 2] = [Zone::SheetBack, Zone::Takeover];
+    let _one = stand_in::ONE_TEST.locked();
+    let steamvr = vr::Client::connect_stand_in().unwrap();
+    let overlay = steamvr.overlay().unwrap();
+    let backend: Ctl = Arc::new(crate::screenshot::Still);
+    let mut orbit = OrbitVr::new(&overlay, "cc.orbiters.test.beside", backend.clone()).unwrap();
+    let mut presenter = Presenter { gpu: None, adapter: None, retry: None, refusals: 0 };
+    let mut actions = Actions::unavailable_for_tests();
+    let mut snap = crate::screenshot::idle_snapshot(&Default::default(), &[]);
+    (snap.steamvr.running, snap.steamvr.overlay, snap.vrchat.running, snap.vrchat.world.in_world) = (true, true, true, true);
+    snap.settings.orbit.closing = orbiters_core::settings::ClosingEffect::Dust;
+    snap.settings.orbit.vr_motion = orbiters_core::settings::VrMotion::Matched;
+    let snap = Arc::new(snap);
+    let mut with = |orbit: &mut OrbitVr, what: &dyn Fn(&mut OrbitVr, Cx)| {
+        what(orbit, Cx {
+            overlay: &overlay,
+            steamvr: &steamvr,
+            presenter: &mut presenter,
+            snap: &snap,
+            backend: &backend,
+            actions: &mut actions,
+            input_read: false,
+            pads: &mut None,
+            dashboard: false,
+            in_game: true,
+            frame: 1.0 / 90.0,
+            game_frame: Some(1.0 / 36.0),
+            world_status: Default::default(),
+            prediction: 0.0,
+            vsync: None,
+        });
+    };
+    let controls = vr::stand_in::controls();
+    let was = *controls.poses.locked();
+    // Where the tiles beside the menu are, in the room.
+    let tile = || {
+        controls.overlays().into_iter().find(|(key, up, _)| *up && key.starts_with("cc.orbiters.test.beside") && key.contains("Wing")).and_then(|(_, _, at)| at).map(|(on, at)| {
+            assert_eq!(on, None, "the tiles lie in the room");
+            at.m[0][3]
+        })
+    };
+    with(&mut orbit, &|orbit, cx| drop(orbit.update(cx)));
+    orbit.buttons.open = Open::QuickMenu(1);
+    with(&mut orbit, &|orbit, cx| drop(orbit.update(cx)));
+    orbit.panels.open_sheet(super::super::panels::Sheet::VideoHistory, "Video history", &snap);
+    let until = Instant::now() + Duration::from_secs(20);
+    while tile().is_none() || !SHEET.iter().any(|z| orbit.riding.rides(*z)) {
+        assert!(Instant::now() < until, "the page never came up: {:?}, {:?}, {:?}", orbit.buttons.open, tile(), orbit.panels.all().map(|p| p.zone).collect::<Vec<_>>());
+        with(&mut orbit, &|orbit, cx| drop(orbit.update(cx)));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // The hand goes to the right and says so.
+    controls.speeds.locked()[2] = [SPEED, 0.0, 0.0];
+    let start = Instant::now();
+    // For `ms`: the open menu's turns (`menu`) and those of what closes. How far the tiles, and the closing page, are from the hand at the end.
+    let mut go = |orbit: &mut OrbitVr, ms: u64, menu: bool, mut going: Option<Riding>| -> (f32, f32) {
+        let (since, mut last) = (Instant::now(), Vec::new());
+        while since.elapsed() < Duration::from_millis(ms) {
+            let x = was[2].m[0][3] + SPEED * start.elapsed().as_secs_f32();
+            controls.poses.locked()[2].m[0][3] = x;
+            let mut closing = f32::NAN;
+            if let Some(ride) = going.take() {
+                orbit.going = ride;
+                with(orbit, &|orbit, mut cx| orbit.ride_on(&mut cx));
+                assert!(orbit.going_on.is_some_and(|(device, _)| device == 2), "what closes goes on the controller");
+                closing = SHEET.iter().find_map(|z| orbit.going.at(*z)).unwrap().m[0][3] - x;
+                going = Some(std::mem::take(&mut orbit.going));
+            }
+            if menu {
+                with(orbit, &|orbit, cx| drop(orbit.update(cx)));
+            }
+            last.push((tile().unwrap() - x, closing));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let end = &last[last.len() * 2 / 3..];
+        (end.iter().map(|l| l.0).sum::<f32>() / end.len() as f32, end.iter().map(|l| l.1).sum::<f32>() / end.len() as f32)
+    };
+    go(&mut orbit, 400, true, None);
+    let page = orbit.riding.of(&SHEET);
+    orbit.panels.close_sheet();
+    let (tiles_alone, _) = go(&mut orbit, 400, true, None);
+    // What closes, by itself; then both.
+    let (_, page_alone) = go(&mut orbit, 400, false, Some(page.clone()));
+    go(&mut orbit, 300, true, None);
+    let (tiles, page) = go(&mut orbit, 500, true, Some(page));
+    controls.speeds.locked()[2] = [0.0; 3];
+    *controls.poses.locked() = was;
+    assert!((tiles - tiles_alone).abs() < 0.008, "the tiles: {tiles} m from the hand, {tiles_alone} with nothing closing");
+    assert!((page - page_alone).abs() < 0.008, "what closes: {page} m from the hand, {page_alone} by itself");
 }

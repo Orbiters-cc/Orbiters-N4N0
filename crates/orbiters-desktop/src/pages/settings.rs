@@ -1863,7 +1863,12 @@ fn updates(ui: &mut Ui, ctl: &Ctl, snap: &Snapshot) {
     use crate::update_pending::{self, PendingUpdate};
     let u = &snap.update;
     if !u.enabled {
-        widgets::field(ui, tr("Updates"), Some(tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")), 0.0, |_| {});
+        let why = if orbiters_core::here::LINUX {
+            tr("Orbiters - N4N0 does not update itself on Linux yet.")
+        } else {
+            tr("This copy was not installed by Orbiters - N4N0's setup: it does not update itself.")
+        };
+        widgets::field(ui, tr("Updates"), Some(why), 0.0, |_| {});
         whats_new_row(ui);
         return;
     }

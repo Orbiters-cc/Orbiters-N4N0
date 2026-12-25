@@ -8,5 +8,7 @@
   "Orbiters - N4N0 cannot read VRChat's camera on Linux yet. The test pattern records a generated picture through the capture worker, to try the whole path. It shows in Free up space, not among your pictures.": "Orbiters - N4N0는 아직 Linux에서 VRChat 카메라를 읽을 수 없어요. 테스트 패턴은 생성한 화면을 캡처 작업으로 녹화해 전체 경로를 시험해요. 내 사진이 아니라 ‘공간 확보’에 표시돼요.",
   "One VRChat runs at a time here: quit it to start on another profile.": "여기서는 VRChat이 한 번에 하나만 실행돼요. 다른 프로필로 시작하려면 종료하세요.",
   "Show its pictures in the file manager": "파일 관리자에서 사진 보기",
-  "Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.": "프로젝트를 ext4, Btrfs, XFS 또는 F2FS 형식의 디스크로 옮긴 뒤 다시 시도하세요."
+  "Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.": "프로젝트를 ext4, Btrfs, XFS 또는 F2FS 형식의 디스크로 옮긴 뒤 다시 시도하세요.",
+  "On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet.": "Linux에서는 이 창이 열려 있는 동안에만 장치들이 함께 작동해요. 창을 닫으면 Orbiters - N4N0가 종료되고, 아직 로그인할 때 자동으로 시작되지 않아요.",
+  "Orbiters - N4N0 does not update itself on Linux yet.": "Orbiters - N4N0는 아직 Linux에서 스스로 업데이트되지 않아요."
 }

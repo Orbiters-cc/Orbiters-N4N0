@@ -21,7 +21,6 @@ pub use crate::developer_run::screenshot_library;
 pub const REAL_DATA: &str = "--real-data";
 
 /// Production subprocesses/control commands, not developer harnesses. They must retain normal installed behavior.
-#[cfg(test)]
 const RUNTIME: &[&str] = &[
     "--window", "--overlay", "--orbit-desktop", "--prepare-upload", "--keep-projects", "--apply-update",
     "--quit", "--show", "--hidden",
@@ -51,6 +50,25 @@ fn enter_account_sandbox(account: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Set, a debug build may run as the app itself on the person's own folders, accounts and Unity projects.
+pub const REAL_FOLDERS: &str = "ORBITERS_REAL_FOLDERS"; // i18n: not shown (an environment variable)
+
+/// Why this start is refused. Whatever is no known option starts the app itself, so a debug build asked for `--help` ran
+/// signed in as the person and updated packages of their Unity projects (2026-12-25): a question for help never starts
+/// it, and a debug build starts as the app only in a sandbox or when told to ([`REAL_FOLDERS`]).
+fn refused(mode: &str, debug: bool, sandboxed: bool, told: bool) -> Option<&'static str> {
+    if ["--help", "-h", "-?", "/?"].contains(&mode) {
+        return Some("Orbiters - N4N0 has no list of options here: they are in main.rs and docs. Nothing was started."); // i18n: not shown (a developer's command line)
+    }
+    let own = !mode.starts_with("--") || ["--hidden", "--page"].contains(&mode) || !(PRIVATE.contains(&mode) || RUNTIME.contains(&mode) || mode.starts_with("--bridge-") || OTHERS.contains(&mode));
+    (debug && own && !sandboxed && !told).then_some("a debug build does not start as the app on this person's own folders: give --hidden or --page <name> and --sandbox <folder>, or set ORBITERS_REAL_FOLDERS=1. Nothing was started.") // i18n: not shown (a developer's command line)
+}
+
+/// The other first arguments main.rs answers itself, each starting something that is not the app.
+const OTHERS: &[&str] = &[
+    crate::relaunch::ARGUMENT, crate::uninstall_cleanup::ARGUMENT, crate::remove_data::ARGUMENT, orbiters_booster::system::RESTORE_ARGUMENT, crate::ground_helper::ARGUMENT,
+];
+
 /// Runs once in main. Holding the returned guard through dispatch also cleans up early errors and panics.
 pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
     let mode = args.first().map_or("", String::as_str);
@@ -69,6 +87,9 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
             crate::children::set_sandboxed_service(Path::new(root).to_path_buf())?;
         }
         return Ok(None);
+    }
+    if let Some(refused) = refused(mode, cfg!(debug_assertions), std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some(), std::env::var_os(REAL_FOLDERS).is_some()) {
+        anyhow::bail!("{refused}");
     }
     if !PRIVATE.contains(&mode) { return Ok(None); }
     let keep = args.iter().any(|a| a == "--keep") || (mode == "--screenshot" && std::env::var_os("ORBITERS_SCREENSHOT_KEEP_SANDBOX").is_some());
@@ -171,6 +192,19 @@ fn seed_screenshot(seed: Option<&Path>, root: &Path) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_debug_build_never_starts_as_the_app_on_the_persons_folders() {
+        use super::refused;
+        for mode in ["", "--hidden", "--page", "--unknown", "word"] {
+            assert!(refused(mode, true, false, false).is_some(), "{mode}");
+            assert!(refused(mode, true, true, false).is_none() && refused(mode, true, false, true).is_none() && refused(mode, false, false, false).is_none(), "{mode}");
+        }
+        for mode in super::PRIVATE.iter().chain(super::RUNTIME).chain(super::OTHERS).filter(|m| **m != "--hidden") {
+            assert!(refused(mode, true, false, false).is_none(), "{mode}");
+        }
+        assert!(refused("--help", false, false, true).is_some());
+    }
+
     use super::*;
 
     #[test]

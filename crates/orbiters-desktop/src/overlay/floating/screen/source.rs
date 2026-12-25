@@ -42,9 +42,10 @@ mod of_windows {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
-    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY};
     use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetAncestor, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow,
         SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GW_OWNER, HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WS_EX_TOOLWINDOW,
@@ -154,6 +155,22 @@ mod of_windows {
         }
     }
 
+    /// How large Windows writes there (1.5: 150 %). A window's is its monitor's: one that does not know of it is stretched to it by Windows.
+    pub fn text_size(source: Source) -> f32 {
+        let _real = RealPixels::here();
+        let (mut x, mut y) = (0u32, 0u32);
+        // SAFETY: plain queries with valid outputs; what is gone only fails.
+        let asked = unsafe {
+            let monitor = match source {
+                Source::Main => HMONITOR(main_monitor() as *mut _),
+                Source::Monitor(m) => HMONITOR(m as *mut _),
+                Source::Window(w) => MonitorFromWindow(window(w), MONITOR_DEFAULTTONEAREST),
+            };
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y)
+        };
+        if asked.is_ok() && x > 0 { x as f32 / 96.0 } else { 1.0 }
+    }
+
     /// The main monitor by its own handle, as [`choices`] has it.
     pub fn exactly(source: Source) -> Source {
         if source == Source::Main { Source::Monitor(main_monitor()) } else { source }
@@ -260,6 +277,9 @@ mod elsewhere {
         false
     }
     pub fn bring(_source: Source) {}
+    pub fn text_size(_source: Source) -> f32 {
+        1.0
+    }
     pub fn exactly(source: Source) -> Source {
         source
     }

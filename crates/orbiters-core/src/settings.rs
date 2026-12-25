@@ -907,6 +907,9 @@ pub struct VrScreenSettings {
     pub width_m: f32,
     /// How much it is bent round the person: 0 flat, 1 a little, 2 more.
     pub bend: u8,
+    /// The person chose that width, and that bend. Until then it opens as what it shows is read best.
+    pub sized: bool,
+    pub curved: bool,
     /// The monitor it shows, by Windows' name for it. None: the main one.
     pub monitor: Option<String>,
     /// It hangs on this hand, not in the room; its place there (in the controller's space) and its size there.
@@ -934,7 +937,7 @@ impl VrScreenSettings {
 
 impl Default for VrScreenSettings {
     fn default() -> Self {
-        Self { button: true, placement: None, width_m: 1.0, bend: 1, monitor: None, hand: None, hand_placement: None, hand_width_m: 0.36 }
+        Self { button: true, placement: None, width_m: 1.0, bend: 1, sized: false, curved: false, monitor: None, hand: None, hand_placement: None, hand_width_m: 0.36 }
     }
 }
 

@@ -68,6 +68,15 @@ pub enum May {
 
 /// How much of a full turn its width goes round, for each step of its button.
 pub const BENDS: [f32; 3] = [0.0, 0.05, 0.1];
+/// A picture this many pixels wide for a hundred percent of Windows' text size, opened this wide [`OPENS_M`] away, is read: the small letters of a page's
+/// 16 pixel text are 6 of the pixels of a headset with 22 to a degree, and nine words of ten are made out where half are at 1.6 m and none at 1 m
+/// (measured 2026-12-25 on made pictures, SteamVR's own smaller copies of a picture counted in).
+const READ_PX_PER_M: f32 = 1280.0;
+/// No taller than this when it opens, nor wider: past it the head turns for each line.
+const FIRST_TALLEST_M: f32 = 1.3;
+const FIRST_WIDEST_M: f32 = 2.5;
+/// From this wide on it opens bent more: flat, its edges lean away from the eyes and their text is a third narrower.
+const FIRST_BENT_M: f32 = 1.6;
 /// On a hand it first hangs this far over the controller.
 const OVER_HAND_M: f32 = 0.17;
 /// What the keys type is read again this often while they show (another window, another language, Caps Lock).
@@ -151,9 +160,16 @@ pub struct Screen {
     hand_at: Option<Matrix34>,
     /// The hand it hangs on, and both controllers as of this turn.
     on_hand: Option<usize>,
+    /// The hand that holds it now, and it in that hand's space.
+    held_on: Option<(usize, Matrix34)>,
     grips: [Option<(u32, Matrix34)>; 2],
     head: Option<Matrix34>,
     bend: usize,
+    /// The person chose its size in the room, and how it is bent. Until then both are what its page is read best with ([`first_size`]), worked out for
+    /// a picture of these pixels.
+    sized: bool,
+    curved: bool,
+    first_for: Option<[i32; 2]>,
     /// The curvature SteamVR was last told.
     bent: f32,
     under: Arc<Under>,
@@ -215,9 +231,13 @@ impl Screen {
             left_at: kept(settings.placement),
             hand_at: kept(settings.hand_placement),
             on_hand,
+            held_on: None,
             grips: [None; 2],
             head: None,
             bend: usize::from(settings.bend).min(BENDS.len() - 1),
+            sized: settings.sized,
+            curved: settings.curved,
+            first_for: None,
             bent: 0.0,
             under: Arc::default(),
             labelled: None,
@@ -298,10 +318,14 @@ impl Screen {
     pub(in crate::overlay) fn place(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, head: Option<&Matrix34>, grips: [Option<(u32, Matrix34)>; 2], may: May, worn: bool, dt: f32, live: bool, now: Instant) -> Placed {
         self.grips = grips;
         self.head = head.copied();
-        let rides = self.on_hand.and_then(|h| grips[h]).filter(|_| !self.held);
+        // Held, it is on the hand that holds it: SteamVR moves it with that controller at the headset's own rate.
+        let rides = self.held_on.map_or(self.on_hand, |(h, _)| Some(h)).and_then(|h| grips[h]);
         match (rides, head) {
             (Some((_, grip)), Some(head)) => {
-                let on = *self.hand_at.get_or_insert_with(|| over_hand(&grip, head));
+                let on = match self.held_on {
+                    Some((_, on)) => on,
+                    None => *self.hand_at.get_or_insert_with(|| over_hand(&grip, head)),
+                };
                 self.at = Some(space::compose(&grip, &on));
             }
             (None, Some(head)) if self.at.is_none() && self.on_hand.is_none() => {
@@ -317,6 +341,7 @@ impl Screen {
         let Some(at) = self.at else { return Placed::default() };
         if let Some(place) = self.feed.place() {
             self.tall = place.height as f32 / place.width as f32;
+            self.open_to_read([place.width, place.height]);
         }
         let quad = self.quad(at);
         if let Some(head) = head {
@@ -382,12 +407,14 @@ impl Screen {
         if let Some(at) = outcome.moved[PANEL] {
             self.at = Some(at);
         }
+        self.held_on = outcome.on_hand;
         if let Some(hand) = held_by {
             let [x, _] = resting(sticks[hand]);
             if x != 0.0 {
                 let [least, .., most] = self.sizes();
                 self.width_to = (self.width.value * (x * GROW * dt).exp()).clamp(least, most);
                 self.width = Follow::at(self.width_to);
+                self.sized |= self.on_hand.is_none();
             }
         }
         self.hover = std::array::from_fn(|i| match outcome.lasers[i] {
@@ -461,10 +488,15 @@ impl Screen {
             vr_log::line(&format!("computer screen: pressed {part:?}")); // i18n: not shown (a log's line)
         }
         match part {
-            Part::Smaller => self.width_to = stepped(self.width_to, false, self.sizes()),
-            Part::Larger => self.width_to = stepped(self.width_to, true, self.sizes()),
+            Part::Smaller | Part::Larger => {
+                self.width_to = stepped(self.width_to, part == Part::Larger, self.sizes());
+                self.sized |= self.on_hand.is_none();
+            }
             Part::Close => self.close(),
-            Part::Bend => self.bend = (self.bend + 1) % BENDS.len(),
+            Part::Bend => {
+                self.bend = (self.bend + 1) % BENDS.len();
+                self.curved = true;
+            }
             Part::Hand => {
                 // The hand that presses puts it on the other one.
                 let other = self.hover.iter().position(|h| *h == Some(Part::Hand)).map_or(0, |presses| 1 - presses);
@@ -569,6 +601,29 @@ impl Screen {
         }
     }
 
+    /// The size and the curve what it shows is read best with, until the person chose them. `px`: its picture's pixels.
+    fn open_to_read(&mut self, px: [i32; 2]) {
+        if (self.sized && self.curved) || self.first_for == Some(px) {
+            return;
+        }
+        let new = self.first_for.replace(px).is_none();
+        let (width, bend) = first_size(px, source::text_size(self.feed.source()));
+        if !self.sized {
+            // (On a hand it has its own size: this one is for when it comes back to the room.)
+            if self.on_hand.is_some() {
+                self.other_width = width;
+            } else {
+                self.width_to = width;
+                if new && !self.visible {
+                    self.width = Follow::at(width);
+                }
+            }
+        }
+        if !self.curved {
+            self.bend = bend;
+        }
+    }
+
     /// Let go: it stays there, in the room or on its hand.
     fn keep_place(&mut self) {
         let Some(at) = self.at else { return };
@@ -588,6 +643,8 @@ impl Screen {
             "placement": self.left_at.map(|at| at.m),
             "width_m": room,
             "bend": self.bend,
+            "sized": self.sized,
+            "curved": self.curved,
             "monitor": source::name_of(self.feed.source()),
             "hand": self.on_hand.map(|h| if h == 1 { Hand::Right } else { Hand::Left }),
             "hand_placement": self.hand_at.map(|at| at.m),
@@ -640,6 +697,17 @@ fn faces(at: &Matrix34, head: &Matrix34) -> bool {
     space::unit(space::sub(space::position(head), space::position(at))).is_some_and(|to| space::dot(space::axis(at, 2), to) > 0.5)
 }
 
+/// How wide `px` pixels open, with Windows' text at `text` (1.5: 150 %), and how bent: one of the button's steps, the first its page is read at.
+fn first_size([wide, tall]: [i32; 2], text: f32) -> (f32, usize) {
+    let (wide, tall) = (wide.max(1) as f32, tall.max(1) as f32);
+    let read = wide / text.clamp(1.0, 5.0) / READ_PX_PER_M;
+    let most = FIRST_WIDEST_M.min(FIRST_TALLEST_M * wide / tall);
+    let steps = VrScreenSettings::WIDTHS;
+    let width = steps.into_iter().find(|w| *w >= read * 0.98).unwrap_or(steps[8]);
+    let width = if width <= most { width } else { steps.into_iter().rev().find(|w| *w <= most).unwrap_or(steps[0]) };
+    (width, if width >= FIRST_BENT_M { 2 } else { 1 })
+}
+
 /// The next of its sizes (`all`) from `width`.
 fn stepped(width: f32, larger: bool, all: [f32; 9]) -> f32 {
     let next = if larger { all.into_iter().find(|w| *w > width * 1.02) } else { all.into_iter().rev().find(|w| *w < width * 0.98) };
@@ -649,6 +717,27 @@ fn stepped(width: f32, larger: bool, all: [f32; 9]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_opens_as_wide_as_its_text_is_read() {
+        for (px, text, width, bend) in [
+            ([2560, 1440], 1.0, 2.0, 2),
+            // A 4K monitor at 150 % is the same page; at 100 % it would be taller than one looks at.
+            ([3840, 2160], 1.5, 2.0, 2),
+            ([3840, 2160], 1.0, 2.0, 2),
+            ([2560, 1600], 1.0, 2.0, 2),
+            ([1920, 1080], 1.0, 1.6, 2),
+            ([1920, 1080], 1.25, 1.25, 1),
+            ([3440, 1440], 1.0, 2.5, 2),
+            ([5120, 1440], 1.0, 2.5, 2),
+            // A tall window, a small one, and a size nothing has.
+            ([1080, 1920], 1.0, 0.55, 1),
+            ([400, 300], 1.0, 0.4, 1),
+            ([0, 0], 0.0, 0.4, 1),
+        ] {
+            assert_eq!(first_size(px, text), (width, bend), "{px:?} at {text}");
+        }
+    }
 
     #[test]
     fn its_sizes_go_up_and_down_and_end() {

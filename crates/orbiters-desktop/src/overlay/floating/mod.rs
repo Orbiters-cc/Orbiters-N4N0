@@ -595,6 +595,7 @@ impl Floating {
                     held[i].trigger = hands[i].map_or(triggers[i], |h| h.trigger);
                     gripped[i].trigger = hands[i].map_or(grabs[i], |h| h.grab);
                 }
+                self.input.face(space::position(&head), hands.map(|h| h.map(|h| h.grip)), dt);
                 let mut outcome = self.input.step(&head, hands, &targets);
                 if folded {
                     outcome.strip_hover = outcome.strip_hover.map(strip::from_handle);

@@ -174,6 +174,11 @@ fn args() -> anyhow::Result<Args> {
             // back after each step, which waits for it: the run is slower, the shares are what to read.
             "--gpu-profile" => device.profile = true,
             "--nested-forward" => settings.nested_forward = true,
+            // Lab: the Gaussians' order in memory (train::Settings::memory_order): 0, `once`, or the steps between two.
+            "--memory-order" => {
+                let v = it.next().context("--memory-order needs a value")?;
+                settings.memory_order = if v == "once" { train::ORDER_ONCE } else { v.parse().context("--memory-order takes 0, once or a number of steps")? };
+            }
             "--flat-forward" => settings.nested_forward = false,
             // Lab: the recorded depth as it came, not checked against the photos (orbiters_reconstruct::photodepth).
             "--no-photo-depth" => photos = false,
@@ -567,17 +572,20 @@ fn run(args: Args) -> anyhow::Result<Ended> {
         std::fs::remove_dir_all(&partial).with_context(|| tr!("clearing {path}", path = partial.display()))?;
     }
     std::fs::create_dir_all(partial.join(rec::HELD_OUT_DIR))?;
+    let partial = &partial;
     // PLY does not read the sky map or the held-out renders. Join before publishing or leaving a checkpoint.
     let scored = std::thread::scope(|scope| -> anyhow::Result<_> {
         let writing = scope.spawn(|| timing::section("5 ply", None, || ply::write(&partial.join(rec::PLY_FILE), &outcome.gaussians)));
         let sky_start = std::time::Instant::now();
+        let mut writing_sky = None;
         if let Some((width, rgb, known)) = trained_sky.clone() {
             // What neither seeding nor training saw takes the sky's colour at its elevation, carried smoothly on from what
             // they saw (sky::SkyMap::fill): the map as viewers draw it, and as the held-out keyframes are scored.
             let mut map = sky::SkyMap { width, rgb };
-            map.fill(&known);
+            orbiters_reconstruct::priority::on_loading_threads(|| map.fill(&known));
             gpu.set_sky(Some((map.width, &map.rgb)))?;
-            map.write(&partial.join(rec::SKY_FILE))?;
+            // Its file is written while the held-out keyframes are drawn over it.
+            writing_sky = Some(scope.spawn(move || timing::section("5 sky file", None, || map.write(&partial.join(rec::SKY_FILE)))));
         }
         timing::add("5 sky fill", sky_start.elapsed());
         // One render of each held-out keyframe: its preview and its score (the device holds the result).
@@ -590,6 +598,9 @@ fn run(args: Args) -> anyhow::Result<Ended> {
             train::score_held_out(&mut gpu, data, prepared.undo.as_ref(), &outcome.held_out, settings.background, write)
         });
         writing.join().map_err(|_| anyhow::anyhow!("PLY writer panicked"))??; // i18n: not shown (worker log)
+        if let Some(writing) = writing_sky {
+            writing.join().map_err(|_| anyhow::anyhow!("the sky map's writer panicked"))??; // i18n: not shown (worker log)
+        }
         Ok(scored)
     })?;
     let psnr_held_out = match scored {

@@ -5,6 +5,7 @@ crates/orbiters-reconstruct/src/dataset.rs
 crates/orbiters-reconstruct/src/edit.rs
 crates/orbiters-reconstruct/src/export.rs
 crates/orbiters-reconstruct/src/gpu.rs
+crates/orbiters-reconstruct/src/gpu/order.rs
 crates/orbiters-reconstruct/src/main.rs
 crates/orbiters-reconstruct/src/mesh/mod.rs
 crates/orbiters-reconstruct/src/ply.rs

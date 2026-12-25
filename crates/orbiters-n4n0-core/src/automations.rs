@@ -16,7 +16,7 @@
 //! Friend alerts ("Notify me when a friend comes online or has a certain status") are N4N0's watches
 //! ([`crate::watches`]): the tab lists and edits that same list, kept where it always was.
 
-use orbiters_core::launcher::Status;
+use orbiters_core::launcher::{InstanceAccess, Status};
 use orbiters_core::vrchat_log::WorldState;
 use orbiters_i18n::{tr, tr_ctx};
 use serde::{Deserialize, Serialize};
@@ -311,6 +311,23 @@ pub enum Why {
     Hours,
     Day,
     NotPlaying,
+    /// Its checks of who started it: a friend, a favourite, in the instance, or not.
+    Friend,
+    NotFriend,
+    Favourite,
+    NotFavourite,
+    TheirStatus { is: Status },
+    TheirText,
+    WithMe,
+    NotWithMe,
+    /// The person was elsewhere, or wore something else.
+    World { name: String },
+    Avatar { name: String },
+    Access { is: InstanceAccess },
+    NoWorld,
+    NoAvatar,
+    /// The friends list was not known.
+    FriendsUnknown,
 }
 
 impl Why {
@@ -333,12 +350,28 @@ impl Why {
             Why::Hours => tr("It was outside the hours it runs in").into(),
             Why::Day => tr("It does not run on this day").into(),
             Why::NotPlaying => tr("VRChat was not running").into(),
+            Why::Friend => tr("They are your friend").into(),
+            Why::NotFriend => tr("They are not your friend").into(),
+            Why::Favourite => tr("They are in your favourites").into(),
+            Why::NotFavourite => tr("They are not in your favourites").into(),
+            Why::TheirStatus { is } => tr!("Their status was {status}", status = status_name(*is)),
+            Why::TheirText => tr("Their status text did not say it").into(),
+            Why::WithMe => tr("They were in your instance").into(),
+            Why::NotWithMe => tr("They were not in your instance").into(),
+            Why::World { name } if name.is_empty() => tr("You were in another world").into(),
+            Why::World { name } => tr!("You were in {world}", world = name),
+            Why::Avatar { name } if name.is_empty() => tr("You wore another avatar").into(),
+            Why::Avatar { name } => tr!("You wore {avatar}", avatar = name),
+            Why::Access { is } => tr!("The instance was {kind}", kind = crate::flows::access_name(*is)),
+            Why::NoWorld => tr("Which world you were in was not known").into(),
+            Why::NoAvatar => tr("Which avatar you wore was not known").into(),
+            Why::FriendsUnknown => tr("Your friends list was not known").into(),
         }
     }
 
     /// Not a "no" but a "cannot say": nothing was checked that would let it act.
     pub fn unknown(&self) -> bool {
-        matches!(self, Why::StatusUnknown | Why::NoRoom | Why::PeopleUnknown | Why::OtherAccount)
+        matches!(self, Why::StatusUnknown | Why::NoRoom | Why::PeopleUnknown | Why::OtherAccount | Why::NoWorld | Why::NoAvatar | Why::FriendsUnknown)
     }
 }
 

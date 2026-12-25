@@ -125,6 +125,7 @@ pub fn card(ui: &mut Ui, cx: &Cx, index: usize, ui_state: &mut DevicesUi) {
         // Closing the window quits there (no tray yet), and with it what the devices do together.
         if !orbiters_core::here::HERE.tray {
             note(ui, tr("On Linux your devices work together only while this window is open: closing it quits Orbiters - N4N0, which does not start with your session yet."), theme::fg_3());
+            ui.add_space(12.0);
         }
         let send = |action: Action| cx.ctl.devices(Command { generation: status.generation, action });
         match &status.state {

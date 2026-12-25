@@ -20,7 +20,7 @@ impl Entry {
     /// The entry as the crash record of run `before`.
     pub(crate) fn record(&self, before: &super::Running) -> Option<super::ended::Record> {
         let session = super::ended::session_bytes(&before.session)?;
-        Some(super::ended::Record { generation: super::ended::record_generation(before.generation), session, code: self.code, module: self.module })
+        Some(super::ended::Record { generation: super::ended::record_generation(before.generation), session, code: self.code, module: self.module, refused: None })
     }
 
     /// What the report's facts say of it.

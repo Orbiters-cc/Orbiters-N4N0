@@ -642,13 +642,13 @@ mod tests {
     use orbiters_core::launcher::{Friend, Presence, Status as Vrc, Whereabouts};
 
     fn friend(status: Vrc) -> Friend {
-        Friend { id: "usr_kira".into(), name: "Kira".into(), status, presence: Presence::InGame, whereabouts: Whereabouts::Private, ..Default::default() }
+        Friend { id: "usr_neris".into(), name: "Neris".into(), status, presence: Presence::InGame, whereabouts: Whereabouts::Private, ..Default::default() }
     }
 
-    /// What this test would have had shown of its friend: the sink is the process's, and the devices' tests running beside
-    /// this one put their own notices in it (a device removed, a device asking to join), which are not this test's.
+    /// What this test would have had shown of its friend, whose name no other test uses: the sink is the process's, and the tests
+    /// running beside this one put their own notices in it.
     fn told() -> Vec<(String, String)> {
-        crate::system_notice::take_shown_of("Kira")
+        crate::system_notice::take_shown_of("Neris")
     }
 
     fn shown(ctl: &Controller, status: Vrc) {
@@ -669,20 +669,20 @@ mod tests {
         told();
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         // Without the VRChat account's live list: said, nothing kept.
-        assert!(ctl.friend_watch_add("Kira", When::JoinMe, false, None).unwrap_err().contains("signed in"));
+        assert!(ctl.friend_watch_add("Neris", When::JoinMe, false, None).unwrap_err().contains("signed in"));
         shown(&ctl, Vrc::AskMe);
-        let kept = ctl.friend_watch_add("kira", When::JoinMe, false, None).unwrap();
+        let kept = ctl.friend_watch_add("neris", When::JoinMe, false, None).unwrap();
         assert_eq!(kept["kept"], true, "{kept}");
-        let already = ctl.friend_watch_add("Kira", When::AskMe, false, None).unwrap();
+        let already = ctl.friend_watch_add("Neris", When::AskMe, false, None).unwrap();
         assert_eq!((already["kept"].as_bool(), already["already_true"].as_bool()), (Some(false), Some(true)), "orange now: said, not kept");
-        assert!(ctl.friend_watch_add("Kria", When::JoinMe, false, None).unwrap_err().contains("did you mean"));
+        assert!(ctl.friend_watch_add("Neirs", When::JoinMe, false, None).unwrap_err().contains("did you mean"));
         assert_eq!(ctl.view().friend_watch.watches.len(), 1);
         assert!(told().is_empty(), "nothing told yet");
         // VRChat says blue: told once, and gone.
         shown(&ctl, Vrc::JoinMe);
         let said = told();
         assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].0.contains("Kira") && said[0].0.contains("blue"), "{said:?}");
+        assert!(said[0].0.contains("Neris") && said[0].0.contains("blue"), "{said:?}");
         let s = ctl.view();
         assert!(s.friend_watch.watches.is_empty(), "once: gone");
         let alert = s.friend_watch.alert.clone().expect("the headset's band has it");
@@ -701,7 +701,7 @@ mod tests {
         assert!(ctl.view().friend_watch.alert.is_none());
         // Every time, kept across a restart: orange now, blue while the app was away fires when the list comes back.
         shown(&ctl, Vrc::AskMe);
-        ctl.friend_watch_add("Kira", When::JoinMe, true, None).unwrap();
+        ctl.friend_watch_add("Neris", When::JoinMe, true, None).unwrap();
         ctl.friend_watch_add("Moth", When::Online, false, None).unwrap();
         drop(ctl);
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
@@ -731,7 +731,7 @@ mod tests {
             });
         };
         copy(&ctl, Vrc::AskMe, true);
-        ctl.friend_watch_add("Kira", When::JoinMe, false, None).unwrap();
+        ctl.friend_watch_add("Neris", When::JoinMe, false, None).unwrap();
         copy(&ctl, Vrc::JoinMe, false);
         assert!(told().is_empty(), "a copy VRCX no longer writes says nothing of now");
         copy(&ctl, Vrc::JoinMe, true);
@@ -740,16 +740,16 @@ mod tests {
         // time they come online, not at once; their row's bell counts it.
         shown(&ctl, Vrc::Active);
         assert!(can_watch(&ctl.view()));
-        ctl.friend_watch_command(Command::Watch { friend: "usr_kira".into(), when: When::Online, contains: None, every: true });
-        assert_eq!((watched(&ctl.view(), "usr_kira"), watched(&ctl.view(), "usr_moth")), (1, 0));
+        ctl.friend_watch_command(Command::Watch { friend: "usr_neris".into(), when: When::Online, contains: None, every: true });
+        assert_eq!((watched(&ctl.view(), "usr_neris"), watched(&ctl.view(), "usr_moth")), (1, 0));
         assert!(told().is_empty(), "online already: not told at once");
         ctl.update(|s| s.launcher.friends = vec![Friend { presence: Presence::Offline, ..friend(Vrc::Active) }].into());
         shown(&ctl, Vrc::Active);
         let said = told();
         assert_eq!(said.len(), 1, "{said:?}");
-        assert_eq!(watched(&ctl.view(), "usr_kira"), 1, "every time: kept");
-        ctl.friend_watch_command(Command::Unwatch { friend: "usr_kira".into(), when: When::Online });
-        assert_eq!(watched(&ctl.view(), "usr_kira"), 0);
+        assert_eq!(watched(&ctl.view(), "usr_neris"), 1, "every time: kept");
+        ctl.friend_watch_command(Command::Unwatch { friend: "usr_neris".into(), when: When::Online });
+        assert_eq!(watched(&ctl.view(), "usr_neris"), 0);
         // Words of the status text with a state, both to hold; switched off it tells nothing and stays listed; on again, the next time.
         let status = |ctl: &Controller, status: Vrc, text: &str| {
             ctl.update(|s| {
@@ -758,7 +758,7 @@ mod tests {
             });
         };
         status(&ctl, Vrc::AskMe, "afk");
-        ctl.friend_watch_command(Command::Watch { friend: "usr_kira".into(), when: When::JoinMe, contains: Some("  Gaming ".into()), every: true });
+        ctl.friend_watch_command(Command::Watch { friend: "usr_neris".into(), when: When::JoinMe, contains: Some("  Gaming ".into()), every: true });
         let id = ctl.view().friend_watch.watches.iter().find(|w| w.contains.as_deref() == Some("Gaming")).expect("kept with its words").id;
         assert_eq!(pending(&ctl.view()), 1);
         status(&ctl, Vrc::JoinMe, "afk");
@@ -771,7 +771,7 @@ mod tests {
         status(&ctl, Vrc::AskMe, "afk");
         status(&ctl, Vrc::JoinMe, "gaming");
         assert!(told().is_empty(), "off: nothing");
-        assert_eq!(watched(&ctl.view(), "usr_kira"), 1, "off, still listed");
+        assert_eq!(watched(&ctl.view(), "usr_neris"), 1, "off, still listed");
         ctl.friend_watch_command(Command::Switch { id, on: true });
         status(&ctl, Vrc::JoinMe, "gaming");
         assert!(told().is_empty(), "on again while it holds: not at once");
@@ -779,10 +779,10 @@ mod tests {
         status(&ctl, Vrc::JoinMe, "gaming");
         assert_eq!(told().len(), 1, "the next time");
         // Asking for nothing keeps nothing.
-        ctl.friend_watch_command(Command::Watch { friend: "usr_kira".into(), when: When::Any, contains: Some("   ".into()), every: true });
-        assert_eq!(watched(&ctl.view(), "usr_kira"), 1);
+        ctl.friend_watch_command(Command::Watch { friend: "usr_neris".into(), when: When::Any, contains: Some("   ".into()), every: true });
+        assert_eq!(watched(&ctl.view(), "usr_neris"), 1);
         ctl.friend_watch_command(Command::Remove { id });
-        assert_eq!(watched(&ctl.view(), "usr_kira"), 0);
+        assert_eq!(watched(&ctl.view(), "usr_neris"), 0);
         // The system's notification refused (a Mac whose System Settings turn the app's off, a program outside its
         // application, a toast that failed): the window's own notice tells it instead (Mac round 2).
         let wren = |presence| Friend { id: "usr_wren".into(), name: "Wren".into(), presence, ..friend(Vrc::Active) };

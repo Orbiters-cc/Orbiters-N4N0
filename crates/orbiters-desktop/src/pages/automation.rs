@@ -10,9 +10,10 @@ pub mod card;
 mod draw;
 mod editor;
 mod undo;
+pub mod vrcnext;
 
 use super::Cx;
-use crate::automations_view::{Ask, Command, Old};
+use crate::automations_view::{Ask, Command, Moving, Old};
 use crate::controller::friend_watch;
 use draw::Tint;
 use editor::Editor;
@@ -20,6 +21,7 @@ use egui::{pos2, vec2, Align2, Rect, Sense, Ui, UiBuilder};
 use orbiters_core::launcher::{Source, Status};
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::automations::{Condition, Rule, SetBy};
+use orbiters_n4n0_core::flows::moves::{Stage, Way};
 use orbiters_n4n0_core::flows::{self, Check, Clock, Flow, Sound, Start, Step, Went, Who};
 use orbiters_n4n0_core::watches::{Watch, When};
 use orbiters_ui::anim::{self, Spring};
@@ -39,6 +41,9 @@ pub struct State {
     editor: Option<Editor>,
     serial: u64,
     gone: Option<undo::Gone>,
+    /// Which of its tabs is on show, where a VRCNext was found; else the flows are all there is.
+    on_vrcnext: bool,
+    vrcnext: vrcnext::Tab,
 }
 
 impl State {
@@ -50,6 +55,12 @@ impl State {
             None => Editor::blank(self.serial, origin, Who::Favourites),
         };
         self.editor.insert(e)
+    }
+
+    /// The VRCNext tab on show (screenshots, tests).
+    pub fn stage_vrcnext(&mut self) -> &mut vrcnext::Tab {
+        self.on_vrcnext = true;
+        &mut self.vrcnext
     }
 
     pub fn editor(&mut self) -> Option<&mut Editor> {
@@ -64,14 +75,14 @@ impl State {
 }
 
 /// Whether the page has something to list (b1216/shell [5], owner: "Only display the automation tab when there are
-/// automations"): a flow, an auto-accept rule or a friend alert of the VRChat account signed in, on or off, the group photo's
+/// automations"): a flow, one that moved to VRCNext and may come back, an auto-accept rule or a friend alert of the VRChat account signed in, on or off, the group photo's
 /// auto-invite while it runs, or automations that could not be read. Read from each frame's snapshot: the entry appears with
 /// the first one, wherever it was made (a friend's menu, the assistant, the Notifications list).
 pub fn any(snap: &crate::state::Snapshot) -> bool {
     let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return false };
     let st = &snap.automations;
     st.problem.is_some()
-        || (st.account.as_deref() == Some(user_id) && !(st.flows.is_empty() && st.newer.is_empty()))
+        || (st.account.as_deref() == Some(user_id) && !(st.flows.is_empty() && st.newer.is_empty() && st.moves.is_empty()))
         || st.rules.iter().any(|r| r.account == *user_id)
         || snap.friend_watch.watches.iter().any(|w| w.account == *user_id)
         || snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(crate::controller::unix_ms()))
@@ -128,6 +139,8 @@ enum Do {
     DeleteNewer(u64, String),
     Answer(u64, bool),
     SignIn,
+    Tab(bool),
+    Ask(Command),
 }
 
 /// The account's own, in the order shown: what went wrong first, then flows, rules, alerts. People go by the names they have now.
@@ -161,9 +174,15 @@ fn failed(flow: &Flow) -> bool {
 }
 
 /// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
-fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
+fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], now: i64) -> String {
     let flow = &row.flow;
     let mut parts: Vec<String> = Vec::new();
+    match moving(row, moves) {
+        Some(m) if m.stage == Stage::Both => return tr("On in VRCNext too, so it is paused here. Press to choose which one stays.").into(),
+        Some(m) if m.stage == Stage::Going => return tr("Finishes moving when you close VRCNext").into(),
+        Some(_) => parts.push(tr("Moves to VRCNext when you close it").into()),
+        None => {}
+    }
     if flow.stopped {
         parts.push(tr("Turned itself off: it ran more than 30 times in a minute").into());
         return parts.remove(0);
@@ -205,9 +224,17 @@ fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
     parts.join(" · ")
 }
 
+/// The move `row` is in, if it is in one.
+fn moving<'a>(row: &Row, moves: &'a [Moving]) -> Option<&'a Moving> {
+    let Kept::Flow(id) = row.kept else { return None };
+    moves.iter().find(|m| m.ours.contains(&id) && (m.stage != Stage::Done && (m.way == Way::There || m.stage != Stage::Waiting)))
+}
+
 /// "At most once in 5 minutes".
 fn rests(seconds: u32) -> String {
-    tr!("At most once in {time}", time = super::auto_accept::length_name(seconds.div_ceil(60)))
+    // One that came from VRCNext may be of seconds.
+    let time = if seconds % 60 == 0 { super::auto_accept::length_name(seconds / 60) } else { flows::lasts(seconds) };
+    tr!("At most once in {time}", time = time)
 }
 
 /// Its short parts ("Ran 5 min ago") go to the next line whole.
@@ -266,8 +293,14 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let newer: &[(u64, String)] = if status.account.as_deref() == account && signed_in { &status.newer } else { &[] };
     let running = snap.social_notice.auto_invite.as_ref().filter(|s| signed_in && s.active(now.max(0) as u64 * 1000));
 
-    let actions = vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)];
-    let sub = if signed_in { on_says(on(snap)) } else { tr("Sign in to VRChat to set automations").to_string() };
+    let tabs = signed_in && status.vrcnext.is_some();
+    if !(tabs && state.on_vrcnext) {
+        state.on_vrcnext = false;
+        state.vrcnext.left();
+    }
+    let on_vrcnext = state.on_vrcnext;
+    let actions = if on_vrcnext { Vec::new() } else { vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)] };
+    let sub = if on_vrcnext { tr("Each flow runs in one app only").to_string() } else if signed_in { on_says(on(snap)) } else { tr("Sign in to VRChat to set automations").to_string() };
     let header = super::header::Header { title: tr("Automation"), sub: &sub, busy: false, search: None, actions };
     let placed = header.place(ui, page, cx);
     let top = placed.content_top;
@@ -289,6 +322,26 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                         todo.push(Do::SignIn);
                     }
                 });
+                return;
+            }
+            if tabs {
+                let both = status.moves.iter().filter(|m| m.stage == Stage::Both).count();
+                let waits = both.to_string();
+                let theirs = widgets::SegOption::new(true, "VRCNext"); // i18n: not shown (another program's name)
+                let options = [widgets::SegOption::new(false, tr_ctx("automation tab", "Flows")), if both > 0 { theirs.badge(&waits) } else { theirs }];
+                let mut to = on_vrcnext;
+                ui.add_space(14.0);
+                // Under the page's title, which stands in from the cards.
+                ui.horizontal(|ui| {
+                    ui.add_space(24.0);
+                    if widgets::segmented(ui, "automation-tab", &mut to, &options, false) {
+                        todo.push(Do::Tab(to));
+                    }
+                });
+                ui.add_space(16.0);
+            }
+            if on_vrcnext {
+                vrcnext::show(ui, cx, launcher, index, &list, &mut state.vrcnext, now, &mut todo);
                 return;
             }
             if let Some(problem) = &status.problem {
@@ -320,7 +373,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
                 ui.add_space(-12.0);
                 for (i, row) in list.iter().enumerate() {
-                    entry(ui, &ctx, launcher, i, row, now, &mut todo);
+                    entry(ui, &ctx, launcher, i, row, &status.moves, now, &mut todo);
                 }
                 for (n, (id, name)) in newer.iter().enumerate() {
                     kept_for_later(ui, *id, name, n > 0 || !list.is_empty(), &mut todo);
@@ -418,6 +471,11 @@ fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do, by_key: bool) 
             gone(state, undo::What::Flow(id), name, cx, by_key);
         }
         Do::Answer(ask, yes) => cx.ctl.automations(Command::Answer { ask, yes }),
+        Do::Tab(on) => {
+            state.on_vrcnext = on;
+            state.vrcnext.left();
+        }
+        Do::Ask(command) => cx.ctl.automations(command),
         Do::SignIn => cx.go = Some(super::Go::VrchatAccount),
     }
 }
@@ -432,7 +490,8 @@ fn run_button(kept: Kept) -> Button<'static> {
 
 /// A flow of the list: what starts it and what it does in two tiles, its sentence, the line under it, its switch and its menu. A
 /// press elsewhere on it opens it.
-fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, now: i64, todo: &mut Vec<Do>) {
+#[allow(clippy::too_many_arguments)]
+fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, moves: &[Moving], now: i64, todo: &mut Vec<Do>) {
     let flow = &row.flow;
     let width = ui.available_width();
     let wrong = failed(flow);
@@ -440,7 +499,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, moves, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {
@@ -481,7 +540,9 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     p.galley(at, sentence, theme::fg());
     p.galley(below, line, theme::fg_3());
     if widgets::activated(&resp) {
-        todo.push(Do::Edit(i, r));
+        // One that is held by its move is not changed before that is settled.
+        let held = moving(row, moves).is_some_and(|m| m.stage != Stage::Waiting);
+        todo.push(if held { Do::Tab(true) } else { Do::Edit(i, r) });
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand);
 

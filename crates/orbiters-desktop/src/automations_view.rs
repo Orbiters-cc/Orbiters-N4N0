@@ -2,6 +2,7 @@
 //! runs them so the state and the messages can carry them: `layers`, batch 1214).
 
 use orbiters_n4n0_core::automations::{Acted, Person, Rule, Why};
+use orbiters_n4n0_core::flows::moves::{Hold, Move, Stage, Way};
 use orbiters_n4n0_core::flows::{Flow, Parameter, Ran};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +37,101 @@ pub struct Status {
     /// The parameters of the avatar worn, once the editor asked for them ([`Command::Parameters`]).
     #[serde(default)]
     pub parameters: Option<Vec<Parameter>>,
+    /// VRCNext's flows beside these (`controller/flows_moves.rs`); none: no VRCNext was found on this computer.
+    #[serde(default)]
+    pub vrcnext: Option<Vrcnext>,
+    /// What moves between the two, and what moved.
+    #[serde(default)]
+    pub moves: Vec<Moving>,
+    /// The list of moves could not be read: nothing moves, so that nothing is ever on in both.
+    #[serde(default)]
+    pub moves_lost: bool,
+}
+
+/// VRCNext on this computer, as the page's tab asked for it last ([`Command::Vrcnext`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Vrcnext {
+    pub file: Reads,
+    /// It is open, or whether it is cannot be told: what is to move waits.
+    pub open: bool,
+    pub theirs: Vec<Theirs>,
+    /// What each of the account's own would lose there.
+    pub ours: Vec<Ours>,
+}
+
+/// VRCNext's file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reads {
+    /// Not looked at yet.
+    #[default]
+    Not,
+    Known,
+    /// Of a shape not known here: shown to be so, never written.
+    Strange,
+    /// It could not be read.
+    Failed,
+}
+
+/// A flow of VRCNext's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Theirs {
+    pub id: String,
+    pub name: String,
+    pub on: bool,
+    /// What it becomes here, one for each thing that starts it; none when something in it does not fit (`not` says what).
+    pub flows: Vec<Flow>,
+    pub not: Vec<String>,
+    /// N4N0 will ask before an invite VRCNext sends by itself.
+    pub asks: bool,
+    /// Blocks lie in it that hang on nothing: they do not come along.
+    pub loose: bool,
+    /// The switches another of VRCNext's flows uses too.
+    pub shared: Vec<String>,
+}
+
+/// One of the account's own, as VRCNext would have it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ours {
+    pub own: Own,
+    /// What of it does not fit there; none: it fits whole.
+    pub not: Vec<String>,
+    /// Why it cannot go now though it fits: VRCNext has no room for one more.
+    pub full: Option<String>,
+    /// The switches another of them uses too.
+    pub shared: Vec<String>,
+}
+
+/// One of the account's own: a flow, an auto-accept rule or a friend alert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Own {
+    Flow(u64),
+    Rule(u64),
+    Watch(u64),
+}
+
+/// A move, without what is in the flow.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Moving {
+    pub id: u64,
+    pub way: Way,
+    pub stage: Stage,
+    pub name: String,
+    pub at: i64,
+    /// Its id in VRCNext's file, and its numbers here.
+    pub theirs: String,
+    pub ours: Vec<u64>,
+    pub hold: Option<Hold>,
+}
+
+impl Moving {
+    pub fn of(m: &Move) -> Moving {
+        Moving { id: m.id, way: m.way, stage: m.stage, name: m.name.clone(), at: m.at, theirs: m.theirs.clone(), ours: m.ours.iter().map(|f| f.id).collect(), hold: m.hold }
+    }
+
+    /// Whether it is still to be finished.
+    pub fn open(&self) -> bool {
+        matches!(self.stage, Stage::Waiting | Stage::Going)
+    }
 }
 
 /// A flow that waits for the person's yes to invite `people`, until `until` (Unix seconds).
@@ -93,6 +189,15 @@ pub enum Command {
     BackFlow { id: u64 },
     /// The editor offers the parameters of the avatar worn: read them now.
     Parameters,
+    /// The page's VRCNext tab is on show: how things are there now.
+    Vrcnext,
+    /// The flow `theirs` of VRCNext's is to run here; one of the account's own there.
+    Bring { theirs: String },
+    Give { own: Own },
+    /// Undo of a move that is done, Cancel of one that waits, and which one stays of a flow that is on in both.
+    MoveBack { id: u64 },
+    MoveStop { id: u64 },
+    MoveKeep { id: u64, way: Way },
     /// Try it now: see [`Tried`].
     Try { flow: Box<Flow>, token: u64 },
     /// Yes or no to an [`Ask`].

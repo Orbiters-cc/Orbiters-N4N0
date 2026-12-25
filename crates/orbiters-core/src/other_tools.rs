@@ -23,6 +23,7 @@ pub mod layout;
 mod notes;
 pub mod place;
 mod vrcnext;
+pub mod vrcnext_flows;
 mod vrcx;
 #[cfg(test)]
 mod tests;

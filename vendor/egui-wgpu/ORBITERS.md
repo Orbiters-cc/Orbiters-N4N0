@@ -34,6 +34,13 @@ A fourth change, in `src/lib.rs` (`WgpuConfiguration::on_device_created`, `WgpuE
   `Internal`, and `Validation` error scopes so DX12 `E_OUTOFMEMORY` / shader translation failures return
   `Err(WgpuError::RendererInitError(_))` instead of panicking the main thread.
 
+A seventh change, in `src/renderer.rs` (`buffer_init`, `Renderer::new`) and `src/lib.rs` (`RenderState::create`), also marked
+"Orbiters - N4N0" (batch 1238):
+
+- `wgpu::util`'s `create_buffer_init` panics on a lost device ("Failed to get mapped range for buffer created with
+  mapped_at_creation"): the window closed whenever something was first drawn between the driver's reset and the window's own
+  start again (production 57358, 57376). `buffer_init` gives a buffer with nothing in it then; the app's drawing uses it too.
+
 To update egui: take the new version's crate from the registry, apply the same changes, and keep this file.
 
 A sixth change, in `src/renderer.rs` (`Texture::native`, `native_options`), also marked "Orbiters - N4N0" (batch 1234):

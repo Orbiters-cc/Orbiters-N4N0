@@ -8,6 +8,7 @@
 //! Nothing is asked of VRChat to judge a request: the account's status is the list's, the instance and who is in it the
 //! game's log's ([`automations::room_of`]). What cannot be checked never invites.
 
+use super::flows_moves::Press;
 use super::{unix_ms, Controller, NoticeKind};
 use crate::state::Snapshot;
 use orbiters_core::launcher::{Action, InviteKind, Notice, Source, Status as Dot};
@@ -33,6 +34,8 @@ pub(super) struct Runtime {
     waiting: HashMap<String, i64>,
     /// The rule deleted last, for Undo.
     gone: Option<Rule>,
+    /// The flows that move to and from VRCNext (`flows_moves.rs`).
+    pub(super) moves: super::flows_moves::Runtime,
 }
 
 fn now_s() -> i64 {
@@ -70,11 +73,15 @@ pub(super) fn open_store_for_tests(account: &str) -> Connection {
     open_store(account).unwrap()
 }
 
+/// The folder a test has for `account`.
+pub(super) fn test_folder(account: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(account)))
+}
+
 /// The store the account's rules are kept in (a folder of its own in tests: never the person's).
 fn open_store(account: &str) -> Result<Connection, StoreError> {
     if cfg!(test) {
-        let dir = std::env::temp_dir().join(format!("orbiters-automations-test-{}-{}", std::process::id(), orbiters_core::vrchat_accounts::friend_hash(account)));
-        return orbiters_core::history_store::open(&dir.join("history.sqlite3"));
+        return orbiters_core::history_store::open(&test_folder(account).join("history.sqlite3"));
     }
     orbiters_core::history_store::open_account(account)
 }
@@ -262,10 +269,15 @@ impl Controller {
             rt.done.clear();
             rt.waiting.clear();
             rt.gone = None;
+            rt.moves = Default::default();
         }
+        let asks = account.map(|a| self.moves_load(a)).unwrap_or_default();
+        let (vrcnext, moves, moves_lost) = account.map(|a| self.moves_shown(a)).unwrap_or_default();
         let account = account.map(str::to_string);
         let (flows, newer, ran, switches) = self.flows_read();
-        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, parameters: None });
+        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, parameters: None, vrcnext, moves, moves_lost });
+        self.moves_ask(asks);
+        self.moves_go_on();
     }
 
     /// The assistant's auto_accept (after the owner's yes): the names said found among the friends (and, for who must be
@@ -330,7 +342,7 @@ impl Controller {
 
     /// A press in the window.
     pub fn automations_command(&self, command: Command) {
-        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::Back { .. } | Command::BackFlow { .. });
+        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::Back { .. } | Command::BackFlow { .. } | Command::Bring { .. } | Command::Give { .. } | Command::MoveBack { .. } | Command::MoveStop { .. } | Command::MoveKeep { .. });
         if let (Err(why), true) = (self.automations_do(command, SetBy::Me), flow) {
             self.notify(NoticeKind::Error, why);
         }
@@ -381,6 +393,16 @@ impl Controller {
                 self.flows_look();
                 return Ok(None);
             }
+            // Those that move to and from VRCNext (controller/flows_moves.rs).
+            Command::Vrcnext => {
+                self.moves_look();
+                return Ok(None);
+            }
+            Command::Bring { theirs } => return self.moves_press(Press::Bring(theirs)).map(|()| None),
+            Command::Give { own } => return self.moves_press(Press::Give(own)).map(|()| None),
+            Command::MoveBack { id } => return self.moves_press(Press::Back(id)).map(|()| None),
+            Command::MoveStop { id } => return self.moves_press(Press::Stop(id)).map(|()| None),
+            Command::MoveKeep { id, way } => return self.moves_press(Press::Keep(id, way)).map(|()| None),
             Command::Try { flow, token } => {
                 self.flows_try(*flow, token);
                 return Ok(None);

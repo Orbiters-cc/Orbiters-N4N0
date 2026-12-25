@@ -397,6 +397,7 @@ mod flying;
 pub mod friend_watch;
 pub mod automations;
 pub mod flows;
+mod flows_moves;
 pub mod social_notice;
 pub mod social;
 pub mod social_messages;
@@ -755,6 +756,7 @@ impl Controller {
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
         self.start_flows();
+        self.start_moves();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
         self.start_account_with(folders_watched);
         stage("account loops"); // i18n: not shown (the start trace)

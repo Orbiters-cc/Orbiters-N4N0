@@ -306,9 +306,7 @@ impl RenderState {
             let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            // `Renderer::new` also calls `create_buffer_init` (`mapped_at_creation`), which panics in `wgpu::util`
-            // if the preceding `create_buffer` recorded an OOM/Validation error into our error scope. Catch that
-            // unwind so we can pop the scopes and return the real `wgpu::Error` instead of panicking.
+            // Any panic of `Renderer::new` is caught, so that the scopes are popped and the real `wgpu::Error` returned.
             let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 Renderer::new(&device, target_format, options)
             }));
@@ -319,6 +317,14 @@ impl RenderState {
                 return Err(WgpuError::RendererInitError(err));
             }
             match built {
+                // Lost already: wgpu tells no scope of it.
+                Ok(renderer) if renderer.staging_failed() => {
+                    let description = "the device was lost while the renderer was made".to_owned();
+                    return Err(WgpuError::RendererInitError(wgpu::Error::Internal {
+                        source: Box::new(std::io::Error::other(description.clone())),
+                        description,
+                    }));
+                }
                 Ok(renderer) => renderer,
                 Err(panic) => {
                     let msg = panic

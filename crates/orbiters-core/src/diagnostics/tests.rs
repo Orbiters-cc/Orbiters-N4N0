@@ -665,7 +665,7 @@ fn a_crash_record_is_masked_and_queued_by_the_sender() {
 /// Item 9: a run of another sign-in (a Windows sign-out without a restart) did not end badly; one of this sign-in did.
 #[test]
 fn a_sign_out_is_no_crash() {
-    let before = Running { session: "old".into(), version: "1".into(), started: 1000, boot: 500, logon: Some("00000000000a1b2c".into()), alive: 0, memory_mb: None, installed: None, generation: 1, error: None, pid: 0 };
+    let before = Running { session: "old".into(), version: "1".into(), started: 1000, boot: 500, logon: Some("00000000000a1b2c".into()), alive: 0, memory_mb: None, left_mb: None, limit_mb: None, installed: None, generation: 1, error: None, pid: 0 };
     assert!(ended_badly(&before, "new", Some(510), Some("00000000000a1b2c")));
     assert!(!ended_badly(&before, "new", Some(510), Some("00000000000ffff0")), "another sign-in");
     assert!(!ended_badly(&before, "new", Some(9000), Some("00000000000a1b2c")), "another start of the computer");
@@ -871,7 +871,7 @@ fn a_report_holds_nothing_of_before_diagnostics_were_turned_on() {
         format!("1970-01-01T00:18:20Z info service {}", consent_marker(on.generation, SESSION)),
         "1970-01-01T00:18:21Z info service after it was turned on".to_string(),
     ];
-    let lines = trail_after_marker(&log, &before, TRAIL_MAX);
+    let lines = trail_after_marker(&log, &before, "", TRAIL_MAX);
     let raw = unclean_report(before, spool::state(&dir), None, None, lines, 1_200).expect("reported");
     assert!(!raw.stack.contains("812"), "{}", raw.stack);
     assert!(raw.stack.contains("it started 1 min 40 s before this start, no later sign of life"), "{}", raw.stack);
@@ -1084,12 +1084,15 @@ fn a_clock_set_back_brings_no_line_of_while_it_was_off() {
         logon: None,
         alive: 0,
         memory_mb: None,
+        left_mb: None,
+        limit_mb: None,
         installed: None,
         generation: CONSENT,
         error: None,
         pid: 0,
     };
-    let lines = trail_after_marker(&log, &before, TRAIL_MAX);
+    const NEXT: &str = "fedcba9876543210fedcba9876543210";
+    let lines = trail_after_marker(&log, &before, NEXT, TRAIL_MAX);
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
     assert_eq!(texts, ["service after the turn on", "service the last line before the end"]);
     let state = spool::State { generation: CONSENT, on: true, told: true, since_ms: 0 };
@@ -1097,9 +1100,15 @@ fn a_clock_set_back_brings_no_line_of_while_it_was_off() {
     assert!(!raw.trail.unwrap().iter().any(|l| l.text.contains("while off") || l.text.contains("unrelated")));
     // No marker of its consent: no trail at all.
     let without: Vec<String> = log.iter().filter(|l| !l.contains(&marker)).cloned().collect();
-    assert!(trail_after_marker(&without, &before, TRAIL_MAX).is_empty());
+    assert!(trail_after_marker(&without, &before, NEXT, TRAIL_MAX).is_empty());
     // The last lines only, up to the most.
-    assert_eq!(trail_after_marker(&log, &before, 1).len(), 1);
+    assert_eq!(trail_after_marker(&log, &before, NEXT, 1).len(), 1);
+    // The app opened again while it ran: that start left at once, and what the run said after it is its trail too.
+    let mut opened = log.clone();
+    let at = opened.iter().position(|l| l.contains("the last line before the end")).unwrap();
+    opened.insert(at, "2026-12-12T12:00:20Z info service diagnostics: run 00000000000000000000000000000abc starts".into());
+    let texts: Vec<String> = trail_after_marker(&opened, &before, NEXT, TRAIL_MAX).into_iter().map(|l| l.text).collect();
+    assert_eq!(texts, ["service after the turn on", "service the app was started again", "service the last line before the end"]);
 }
 
 fn crash_of(generation: u128) -> Crash {

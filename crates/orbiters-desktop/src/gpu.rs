@@ -668,6 +668,11 @@ mod tests {
         // The renderer alone tells it too (a loss the callback has not said yet).
         let by_renderer = super::Loss { renderer: Some(renderer), ..Default::default() };
         assert_eq!(by_renderer.lost(), Some("no staging buffer"));
+        // Production 57358, 57376: what is first drawn between the loss and the window's new start makes its buffers then, and
+        // wgpu's own `create_buffer_init` panics there. So does a second renderer, as the blur's.
+        orbiters_ui::glow::install(&device, wgpu::TextureFormat::Bgra8Unorm, 1, &mut egui_wgpu::CallbackResources::default());
+        let late = egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm, Default::default());
+        assert!(late.staging_failed(), "a renderer made on a lost device says so");
     }
 
     /// Batch 1130 O (vendor/egui-wgpu/ORBITERS.md): the window's render state keeps only the adapter it draws on (each

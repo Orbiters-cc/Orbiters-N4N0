@@ -5,15 +5,19 @@
 //! - `b1237-automation-more`: what the second part starts by, one just deleted; `b1237-editor-checks`, `-anyone`, `-mine`, `-world`, `-avatar`, `-kind`,
 //!   `-group`, `-press`: its blocks;
 //! - `b1237-automation-third`: what the third part does; `b1237-editor-parameter`, `-sets`, `-switch`, `-state`, `-music`, `-otherwise`: its blocks;
+//! - `b1237-vrcnext`, `-waits`, `-undo`, `-both`, `-strange`, `-listed`: the VRCNext tab closed, open with moves that wait, with what moved, with one that is
+//!   on in both, with a file not known here; and the list of flows meanwhile;
 //! - `b1237-automation-home`, `-tools`: Home's tile and the card in All tools.
 //!
 //! `--only b1237-morphs`: what happens at three presses (the editor opening, a start chosen, a block opened and another folded), eight pictures of each,
 //! then the same with Reduce motion.
 
 use super::*;
-use crate::automations_view::{Ask, Tried};
+use crate::automations_view::{Ask, Moving, Ours, Own, Reads, Theirs, Tried, Vrcnext};
 use orbiters_core::launcher::{InstanceAccess, Status};
+use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::{Condition, Person, SetBy, Why};
+use orbiters_n4n0_core::flows::moves::{Hold, Stage, Way};
 use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Kind, Last, More, Music, Parameter, Ran, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
@@ -96,6 +100,65 @@ fn more(s: &crate::state::Snapshot) -> Vec<Flow> {
     ]
 }
 
+const VRCNEXT: [&str; 6] = ["b1237-vrcnext", "b1237-vrcnext-waits", "b1237-vrcnext-undo", "b1237-vrcnext-both", "b1237-vrcnext-strange", "b1237-vrcnext-listed"];
+
+/// The flows of a person who has some in VRCNext too.
+fn vrcnext(s: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
+    let mut s = s.clone();
+    s.automations.rules.clear();
+    s.friend_watch.watches.clear();
+    let p = people(&s);
+    let party = |turn| Step::Switch { name: "Party".into(), turn };
+    s.automations.flows = vec![
+        kept(&s, 1, friend(named(&[&p[0]]), When::WithMe), vec![tell()]),
+        kept(&s, 2, Start::At { minute: 23 * 60, days: Vec::new() }, vec![Step::Status { status: Status::AskMe }, party(Turn::Off)]),
+        kept(&s, 3, Start::Parameter { name: "Wave".into(), is: Goes::On }, vec![Step::Picture]),
+        Flow { on: false, ..kept(&s, 4, Start::Press, vec![party(Turn::On)]) },
+    ];
+    let theirs = |id: &str, name: &str, flows: Vec<Flow>, not: &[&'static str]| Theirs { id: id.into(), name: name.into(), on: true, flows, not: not.iter().map(|n| tr(n).to_string()).collect(), asks: false, loose: false, shared: Vec::new() };
+    let of = |start, steps| Flow::new(start, steps);
+    let mut book = vec![
+        theirs("flow_a", "Say hello", vec![of(Start::Someone { who: Who::Everyone, comes: true }, vec![Step::Tell { text: "{friend} is here".into() }])], &[]),
+        Theirs { asks: true, ..theirs("flow_b", "Let them in", vec![of(Start::InviteRequest { who: Who::Favourites }, vec![Step::Invite])], &[]) },
+        theirs("flow_c", "Movie night", vec![of(Start::World, vec![tell()]), of(Start::At { minute: 1_200, days: vec![4] }, vec![Step::Status { status: Status::JoinMe }])], &[]),
+        theirs("flow_d", "Training", Vec::new(), &["Heart rate", "Turn a part of VRCNext on or off"]),
+    ];
+    let ours = |id, not: &[&'static str], shared: &[&str]| Ours { own: Own::Flow(id), not: not.iter().map(|n| tr(n).to_string()).collect(), full: None, shared: shared.iter().map(|n| n.to_string()).collect() };
+    let moving = |id, way, stage, name: &str, ago, theirs: &str, ours: &[u64]| Moving { id, way, stage, name: name.into(), at: now() - ago, theirs: theirs.into(), ours: ours.to_vec(), hold: (stage == Stage::Waiting).then_some(Hold::Open) };
+    let mut open = false;
+    let mut file = Reads::Known;
+    s.automations.moves = match name {
+        "b1237-vrcnext-waits" | "b1237-vrcnext-listed" => {
+            open = true;
+            book.remove(1);
+            vec![moving(1, Way::Here, Stage::Waiting, "Say hello", 20, "flow_a", &[]), moving(2, Way::There, Stage::Waiting, "", 5, "flow_x", &[1])]
+        }
+        "b1237-vrcnext-undo" => {
+            book.truncate(1);
+            vec![moving(1, Way::Here, Stage::Done, "Good night", 90, "flow_y", &[2]), moving(2, Way::There, Stage::Done, "Tell me when a world changes", 7_300, "flow_z", &[9])]
+        }
+        "b1237-vrcnext-both" => {
+            s.automations.flows[1].on = false;
+            book[0] = theirs("flow_a", "Good night", vec![Flow::new(Start::At { minute: 23 * 60, days: Vec::new() }, vec![Step::Status { status: Status::AskMe }, party(Turn::Off)])], &[]);
+            vec![moving(1, Way::Here, Stage::Both, "Good night", 90, "flow_a", &[2])]
+        }
+        "b1237-vrcnext-strange" => {
+            file = Reads::Strange;
+            Vec::new()
+        }
+        _ => {
+            book.remove(1);
+            Vec::new()
+        }
+    };
+    let mut ours = vec![ours(1, &[], &[]), ours(2, &[], &["Party"]), ours(3, &["Take a picture"], &[]), ours(4, &[], &["Party"])];
+    if book.len() == 4 {
+        ours.iter_mut().filter(|o| o.not.is_empty()).for_each(|o| o.full = Some(tr("VRCNext holds 4 flows: move or delete one there first").into()));
+    }
+    s.automations.vrcnext = Some(Vrcnext { file, open, theirs: book, ours });
+    s
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let like = |name: &str| scenarios.iter().find(|s| s.name == name).map(|s| s.snapshot.clone());
     let (Some(old), Some(mut empty)) = (like("b1215-automation"), like("b1215-automation-empty")) else { return };
@@ -146,6 +209,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         };
         scenarios.push(scene(name, Page::Automation, s.clone()));
     }
+    for name in VRCNEXT {
+        scenarios.push(scene(name, Page::Automation, vrcnext(&list, name)));
+    }
     scenarios.push(scene("b1237-automation-home", Page::Home, list.clone()));
     scenarios.push(scene("b1237-automation-tools", Page::Home, empty));
 }
@@ -181,6 +247,13 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         let account = sc.snapshot.automations.account.clone().unwrap_or_default();
         let gone = Flow::new(Start::Friend { who: Who::Favourites, when: When::Online, contains: None }, vec![Step::Tell { text: String::new() }, Step::Sound { sound: Sound::Notice }]);
         app.automation_mut().stage_gone(&crate::controller::flows::title(&gone), &account);
+    }
+    if f == 0 && VRCNEXT.contains(&sc.name) && sc.name != "b1237-vrcnext-listed" {
+        let tab = app.automation_mut().stage_vrcnext();
+        // Its Move just pressed: another flow uses its switch.
+        if sc.name == "b1237-vrcnext" {
+            tab.stage(crate::pages::automation::vrcnext::Which::Ours(Own::Flow(2)));
+        }
     }
     if f != 45 || !EDITOR.contains(&sc.name) {
         return;

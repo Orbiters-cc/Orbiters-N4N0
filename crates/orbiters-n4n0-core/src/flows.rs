@@ -10,6 +10,9 @@
 //! What cannot be checked never acts. Nothing missed is made up later: a time passed by more than [`LATE_S`] is skipped,
 //! and what changed among the friends while the list was not followed for longer than that is not told as news.
 
+pub mod moves;
+pub mod vrcnext;
+
 use crate::automations::{self, Condition, Here, Person, Rule, SetBy, Trigger, Verdict, Why};
 use crate::watches::{self, Watch, When};
 use orbiters_core::launcher::{Friend, InstanceAccess, Presence, Status, Whereabouts};
@@ -1063,6 +1066,19 @@ impl Flow {
     /// A flow being made: off, with nothing done yet.
     pub fn new(start: Start, steps: Vec<Step>) -> Self {
         Flow { kind: 1, id: 0, account: String::new(), name: String::new(), start, only_if: Vec::new(), steps, otherwise: Vec::new(), on: false, since: 0, until: None, once: false, rest: 0, by: SetBy::Me, made_at: 0, stopped: false, ran: 0, last: None }
+    }
+
+    /// The switches it looks at or turns, each once.
+    pub fn switches(&self) -> Vec<String> {
+        let turned = self.all_steps().filter_map(|s| match s { Step::Switch { name, .. } => Some(name), _ => None });
+        let asked = self.only_if.iter().filter_map(|c| match c.bare() { Check::More(More::Switch { name, .. }) => Some(name), _ => None });
+        let mut out: Vec<String> = Vec::new();
+        for name in turned.chain(asked).map(|n| n.trim()) {
+            if !out.iter().any(|o| o == name) {
+                out.push(name.to_string());
+            }
+        }
+        out
     }
 
     /// Everything it may do, when its checks hold and when they do not.

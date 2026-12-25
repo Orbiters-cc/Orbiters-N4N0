@@ -1038,6 +1038,11 @@ pub(crate) struct Running {
     pub alive: i64,
     #[serde(default)]
     pub memory_mb: Option<u64>,
+    /// What Windows could still give programs then, and the most it can (MB).
+    #[serde(default)]
+    pub left_mb: Option<u64>,
+    #[serde(default)]
+    pub limit_mb: Option<u64>,
     #[serde(default)]
     pub installed: Option<bool>,
     /// The consent the mark was made under ([`spool::State::generation`]): a mark of another is never reported (a mark of a
@@ -1079,6 +1084,8 @@ pub(crate) struct Run {
 
 const RUNNING: &str = "service-running.json";
 #[cfg(any(windows, test))]
+mod around;
+#[cfg(any(windows, test))]
 mod crash_log;
 #[cfg(windows)]
 pub mod witness;
@@ -1093,6 +1100,8 @@ impl Run {
             logon,
             alive: 0,
             memory_mb: None,
+            left_mb: None,
+            limit_mb: None,
             installed: None,
             generation: 0,
             error: None,
@@ -1120,6 +1129,8 @@ impl Run {
             started: now,
             alive: 0,
             memory_mb: None,
+            left_mb: None,
+            limit_mb: None,
             installed: ended::installed(),
             generation: state.generation,
             error: None,
@@ -1174,7 +1185,7 @@ pub(crate) fn consent_marker(generation: u128, session: &str) -> String {
     format!("diagnostics: reports from here (consent {generation:032x}, run {session})") // i18n: not shown (the log)
 }
 
-/// The line of the log a run of the service starts with ([`start`]): an unclean end's lines stop at the next run's.
+/// The line of the log a start of the service begins with ([`start`]): an unclean end's lines stop at the one that reports it.
 pub(crate) fn run_marker(session: &str) -> String {
     format!("diagnostics: run {session} starts") // i18n: not shown (the log)
 }
@@ -1203,6 +1214,7 @@ pub(crate) fn beat_with(cell: &Mutex<Option<Run>>, now: i64, sample: impl FnOnce
     };
     mark.alive = now;
     mark.memory_mb = sample();
+    (mark.left_mb, mark.limit_mb) = ended::computer_mb().unzip();
     let staged = dir.join(ALIVE);
     let written = serde_json::to_vec(&mark).is_ok_and(|bytes| std::fs::write(&staged, bytes).is_ok());
     before_publish();
@@ -1216,6 +1228,7 @@ pub(crate) fn beat_with(cell: &Mutex<Option<Run>>, now: i64, sample: impl FnOnce
     if written && same && consent.on && consent.generation == mark.generation && std::fs::rename(&staged, dir.join(RUNNING)).is_ok() {
         run.mark.alive = mark.alive;
         run.mark.memory_mb = mark.memory_mb;
+        (run.mark.left_mb, run.mark.limit_mb) = (mark.left_mb, mark.limit_mb);
     } else {
         let _ = std::fs::remove_file(&staged);
     }
@@ -1237,8 +1250,7 @@ pub(crate) fn unclean_report(
     if !state.on || before.generation == 0 || before.generation != state.generation {
         return None;
     }
-    let session = ended::session_bytes(&before.session);
-    let record = record.filter(|r| r.generation == ended::record_generation(before.generation) && Some(r.session) == session);
+    let record = record.filter(|r| r.is_of(&before));
     let trail = lines;
     let panic = panic.as_ref().map(|(place, message, fatal)| ended::Panic { place, message, fatal: *fatal });
     let why = ended::why(&before, record.as_ref(), panic, now);
@@ -1264,17 +1276,37 @@ pub fn service_started(logs: &Path) {
     let record = ended::take_crash_record(&p.dir);
     if let Some(before) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Running>(&b).ok()) {
         if ended_badly(&before, &p.session, boot, logon.as_deref()) {
-            let lines = trail_after_marker(&crate::app_log::all_lines(logs), &before, TRAIL_MAX);
+            let lines = trail_after_marker(&crate::app_log::all_lines(logs), &before, &p.session, TRAIL_MAX);
             let panic = ended::panic_of(&p.dir, &before.session, before.generation);
             #[cfg(windows)]
             let witnessed = witness::read(&p.dir, &before);
             #[cfg(windows)]
-            // Windows' log is asked beside the start: it may take its time, and the report waits for nobody.
+            // Windows' logs are asked beside the start: they may take their time, and the report waits for nobody.
             let _ = std::thread::Builder::new().name("unclean-exit".into()).spawn(move || {
-                let logged = record.is_none().then(|| crash_log::of(&before, now)).flatten();
-                let record = record.or_else(|| logged.as_ref().and_then(|l| l.record(&before)));
+                let (record, lived_through) = ended::blamed(record.filter(|r| r.is_of(&before)), witnessed);
+                // (a crash at an address of no module: Windows knows which library was there before it was unloaded)
+                let nameless = record.is_none_or(|r| r.refused.is_none() && r.module == ended::Module::None);
+                let logged = if nameless { crash_log::of(&before, now) } else { crash_log::Looked::default() };
+                let around = around::of(&before, now);
+                let record = match logged.entry.as_ref().filter(|l| record.is_none_or(|r| r.code == l.code && l.module != ended::Module::External)) {
+                    Some(entry) => entry.record(&before).map(|r| ended::Record { caller: record.and_then(|r| r.caller), ..r }),
+                    None => record,
+                };
+                let quiet = before.error.is_none() && record.is_none() && panic.as_ref().is_none_or(|p| !p.2);
+                if let Some(how) = around.ended_with_windows(&before, witnessed).filter(|_| quiet) {
+                    crate::log_info!("the run before ended with Windows ({how}): not reported", how = crate::app_log::Word(how)); // i18n: not shown (the log)
+                    return;
+                }
+                let mut said = around.said(&before);
+                if before.version != crate::app_version() {
+                    said.push(format!("found by a start of version {}", crate::app_version())); // i18n: not shown (a report)
+                }
                 if let Some(raw) = unclean_report(before, state, record, panic, lines, now) {
-                    p.note(Note::Report(Box::new(witness::annotate(raw, witnessed, logged.as_ref()))));
+                    let mut raw = witness::annotate(raw, witnessed, &logged);
+                    for fact in lived_through.into_iter().chain(said) {
+                        raw.stack.push_str(&format!(" · {fact}"));
+                    }
+                    p.note(Note::Report(Box::new(raw)));
                 }
             });
             #[cfg(not(windows))]
@@ -1298,6 +1330,9 @@ pub fn service_started(logs: &Path) {
         }
         // A record its run could not let go of while it was being written is let go of now.
         ended::retry_cleanup();
+        if let Some((times, longest)) = ended::memory_waits() {
+            crate::log_info!("memory: Windows refused the app some {times} times, and gave it {longest} ms later at most", times = times, longest = longest); // i18n: not shown (the log)
+        }
     });
 }
 
@@ -1354,9 +1389,12 @@ pub fn ended_on_error(e: &anyhow::Error) {
 }
 
 /// The trail of `before`'s unclean end in `lines` (the app's log, the oldest first): the service's lines after the last marker
-/// of its consent and run ([`consent_marker`]), in the order of the file whatever their times, up to the next run's start
-/// ([`run_marker`]), the newest `most` of them. No marker: nothing (second look C).
-pub(crate) fn trail_after_marker(lines: &[String], before: &Running, most: usize) -> Vec<TrailLine> {
+/// of its consent and run ([`consent_marker`]), in the order of the file whatever their times, up to the start of the run that
+/// reports it, `now` ([`run_marker`]), the newest `most` of them. No marker: nothing (second look C).
+///
+/// Another start between the two is one that found `before` running and left (the person opened the app again, SteamVR started it), or
+/// one that installed an update first: it is a line of the trail. The trail used to end there, hours before the end (production 2026-12: 9 of 40 reports).
+pub(crate) fn trail_after_marker(lines: &[String], before: &Running, now: &str, most: usize) -> Vec<TrailLine> {
     let marker = consent_marker(before.generation, &before.session);
     let words = |l: &String| -> Option<(String, String)> {
         let mut parts = l.splitn(4, ' ');
@@ -1370,8 +1408,15 @@ pub(crate) fn trail_after_marker(lines: &[String], before: &Running, most: usize
         if role != "service" {
             continue;
         }
-        if w.starts_with("diagnostics: run ") && w.ends_with(" starts") {
+        if w == run_marker(now) {
             break;
+        }
+        if w.starts_with("diagnostics: run ") && w.ends_with(" starts") {
+            if let Some(mut line) = trail_line(line) {
+                line.text = "service the app was started again".into(); // i18n: not shown (a report)
+                out.push(line);
+            }
+            continue;
         }
         if w.starts_with("diagnostics: reports from here") {
             continue;

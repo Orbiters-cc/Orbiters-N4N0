@@ -744,6 +744,7 @@ fn the_links_button_reads_once_and_a_pick_opens_as_a_qr_code_s_link() {
 fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
     use camera_tools::{ByPicture, Fate, Links, Qr};
     use picture_scan::tests::{name, picture, Place};
+    camera_tools::TEST_PICTURES.set(true);
     let place = Place::new("controller");
     // The month the scan lists is today's.
     let month = place.pictures.join(&orbiters_core::now_local_for_names()[..7]);
@@ -843,6 +844,7 @@ fn a_code_is_read_from_the_pictures_taken_and_that_picture_goes_unless_kept() {
 #[test]
 fn a_picture_for_the_scan_gives_the_person_s_stream_back() {
     use picture_scan::tests::Place;
+    camera_tools::TEST_PICTURES.set(true);
     let place = Place::new("stream");
     let (ctl, socket) = review_controller();
     *ctl.test_pictures.lock().unwrap() = Some((place.pictures.clone(), place.bin.clone()));
@@ -867,9 +869,38 @@ fn a_picture_for_the_scan_gives_the_person_s_stream_back() {
     ctl.shutdown();
 }
 
+/// Held back (2026-12-25): as released, an avatar without N4N0 has the QR code button as before batch 1237. The camera is read live, no picture is asked
+/// for, taken or read, and a second press stops the scan.
+#[test]
+fn a_code_is_read_live_only_while_reading_pictures_is_held_back() {
+    use camera_tools::Qr;
+    use picture_scan::tests::Place;
+    let place = Place::new("held");
+    let (ctl, socket) = review_controller();
+    *ctl.test_pictures.lock().unwrap() = Some((place.pictures.clone(), place.bin.clone()));
+    ctl.with_osc(|o| o.set_vrchat_query(Some(camera_tree_at(1))));
+    ctl.update(|s| {
+        s.worn_kit = Some(false);
+        s.vrchat.world.set(WorldState { log_file: Some(place.log.clone()), ..Default::default() });
+    });
+    ctl.camera_qr(true);
+    // Longer than the live reading is alone for with pictures on.
+    std::thread::sleep(picture_scan::LIVE_FIRST + Duration::from_millis(800));
+    ctl.camera_picture_take();
+    let sent = received(&socket, Duration::from_millis(1500));
+    assert!(sent.contains(&(CAMERA_MODE.into(), rosc::OscType::Int(2))), "the live reading: {sent:?}");
+    assert!(!sent.iter().any(|(path, _)| path == "/usercamera/Capture"), "no picture is taken: {sent:?}");
+    let tools = ctl.view().camera_tools.clone();
+    assert_eq!((tools.qr, tools.qr_pictures, tools.picture), (Qr::Looking, false, None));
+    ctl.camera_qr(false);
+    assert_eq!(ctl.view().camera_tools.qr, Qr::Off);
+    ctl.shutdown();
+}
+
 /// With N4N0 on the avatar, while it is not known, or while something records, only the camera's stream is read, as before.
 #[test]
 fn pictures_are_read_only_for_an_avatar_without_n4n0() {
+    camera_tools::TEST_PICTURES.set(true);
     let mut snap = Snapshot::new(Settings::default());
     for (kit, by) in [(None, false), (Some(true), false), (Some(false), cfg!(windows))] {
         snap.worn_kit = kit;

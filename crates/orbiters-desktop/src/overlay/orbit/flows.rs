@@ -5048,6 +5048,14 @@ fn a_code_in_a_picture_is_offered_with_its_picture_s_way() {
         let said = |person: &Person| super::panels::camera_words(&super::panels::Facts { pointed: None, ..person.panels.facts.clone() }).map(|w| w.0);
         set(&mut person, &|s| { s.camera_open_said = Some(true); s.worn_kit = Some(false); });
         let caption = |person: &Person| super::panels::caption(Action::CameraQr, &person.panels.facts).unwrap().1;
+        // Held back, the button says and does what it did before: a second press stops the scan.
+        assert!(!caption(&person).contains(orbiters_i18n::tr("Recycle Bin")), "{}", caption(&person));
+        set(&mut person, &|s| s.camera_tools.qr = Qr::Looking);
+        assert_eq!(caption(&person), orbiters_i18n::tr("The camera goes back to being only a camera."));
+        assert!(person.press(Action::CameraQr).clicked);
+        assert_eq!(heard.camera.lock().unwrap().last().map(String::as_str), Some("qr off"));
+        crate::controller::camera_tools::TEST_PICTURES.set(true);
+        set(&mut person, &|s| s.camera_tools.qr = Qr::Off);
         assert_eq!(caption(&person).contains(orbiters_i18n::tr("Recycle Bin")), cfg!(windows), "said before the press");
         // Live first, as ever; a press while it looks takes a picture.
         set(&mut person, &|s| { s.camera_tools.qr = Qr::Looking; s.camera_tools.qr_pictures = true; });
@@ -5076,6 +5084,7 @@ fn a_code_in_a_picture_is_offered_with_its_picture_s_way() {
             assert!(person.find(Action::CameraPictureKeep).is_none(), "{fate:?}: nothing to choose any more");
             assert!(person.find(Action::CameraLinkOpen(0)).is_some());
         }
+        crate::controller::camera_tools::TEST_PICTURES.set(false);
     }
 }
 

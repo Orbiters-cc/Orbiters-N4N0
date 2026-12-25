@@ -135,6 +135,8 @@ pub struct Feed {
     failed: Option<Instant>,
     /// Pictures handed over, ever.
     pictures: u64,
+    /// Textures of the presenter's device were let go of, and it is not told yet.
+    released: bool,
 }
 
 impl Feed {
@@ -147,9 +149,14 @@ impl Feed {
     pub fn show(&mut self, source: Source) {
         if self.source != source {
             self.source = source;
-            self.session = None;
+            self.end();
             (self.placed, self.failed, self.frame, self.place) = (None, None, None, None);
         }
+    }
+
+    /// The capture ends.
+    fn end(&mut self) {
+        self.released |= self.session.take().is_some();
     }
 
     /// Where on the desktop what shows is.
@@ -179,10 +186,13 @@ impl Feed {
 
     /// One turn: the newest picture goes to `handle` while the screen is `seen`.
     pub(in crate::overlay) fn turn(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, handle: vr::OverlayHandle, seen: bool, now: Instant) {
+        if std::mem::take(&mut self.released) {
+            presenter.released();
+        }
         if seen {
             self.seen = Some(now);
         } else if self.session.is_some() && self.seen.is_none_or(|at| now.duration_since(at) >= UNSEEN) {
-            self.session = None;
+            self.end();
         }
         if let Some(stream) = self.stream.as_mut() {
             if let Err(e) = stream.settle(overlay, handle, now) {
@@ -202,12 +212,12 @@ impl Feed {
             }
             let main = source::main_monitor();
             if self.source == Source::Main && std::mem::replace(&mut self.main, main) != main {
-                self.session = None;
+                self.end();
             }
             self.place = source::place(self.source);
         }
         if self.session.as_ref().is_some_and(Session::gone) {
-            self.session = None;
+            self.end();
             self.placed = None;
             return;
         }
@@ -250,7 +260,7 @@ impl Feed {
             log_warn!("the computer's screen in VR: {e}", e = why); // i18n: not shown (a log's line)
         }
         self.failed = Some(now);
-        self.session = None;
-        self.stream = None;
+        self.end();
+        self.released |= self.stream.take().is_some();
     }
 }

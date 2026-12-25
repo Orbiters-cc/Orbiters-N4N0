@@ -274,6 +274,12 @@ impl Screen {
         self.publish(None);
         let _ = overlay.hide(self.handle);
         let _ = overlay.destroy(self.handle);
+        #[cfg(windows)]
+        let presenter = presenter.map(|p| {
+            // Its pictures go with it, in a moment.
+            p.released();
+            p
+        });
         self.bar.destroy(overlay, presenter);
         vr_log::line(&format!("computer screen: closed, {} pictures in all", self.feed.counts().0)); // i18n: not shown (a log's line)
     }
@@ -676,5 +682,75 @@ mod tests {
         assert_eq!(resting([0.4, 1.0]), [0.0, 1.0]);
         assert_eq!(resting([-1.0, 0.6]), [-1.0, 0.0]);
         assert!(pushed([0.0, 1.0], 0.5) <= PUSH * 0.1, "a slow turn is no leap");
+    }
+
+    /// Graphics memory of this process on the overlay's card, in megabytes.
+    /// (Not Windows' per-process counter: on Windows 11 23H2 it grows by one picture at every capture that ends, plain sessions too, while the card's own
+    /// count stays where it was.)
+    #[cfg(windows)]
+    fn held(presenter: &mut Presenter) -> f64 {
+        use windows::core::Interface;
+        use windows::Win32::Graphics::Dxgi::{IDXGIAdapter3, IDXGIDevice, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO};
+        let dxgi: IDXGIDevice = presenter.d3d11().unwrap().0.cast().unwrap();
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: a live device's card, and a valid out parameter.
+        unsafe { dxgi.GetAdapter().unwrap().cast::<IDXGIAdapter3>().unwrap().QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).unwrap() };
+        info.CurrentUsage as f64 / 1e6
+    }
+
+    /// Batch 1237: each opening of the screen left one of its pictures on the graphics card.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "captures the test's own window (`stand_in::TITLE`), which must be open"]
+    fn what_a_closed_screen_leaves_on_the_graphics_card() {
+        let client = vr::Client::connect_stand_in().unwrap();
+        let overlay = client.overlay().unwrap();
+        let mut presenter = Presenter { gpu: None, adapter: None, retry: Some(Instant::now()), refusals: 0 };
+        let head = Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.7], [0.0, 0.0, 1.0, 0.0]] };
+        let mut shared = None;
+        // A device's own part, made at its first use: not what a screen leaves.
+        let before = held(&mut presenter);
+        for how in ["its pictures", "it, its buttons unpainted", "all of it"] {
+            let mut said = Vec::new();
+            for _ in 0..3 {
+                let window = source::Source::Window(source::titled(stand_in::TITLE).expect("the test's window"));
+                let started = Instant::now();
+                if how == "its pictures" {
+                    let handle = overlay.create("cc.orbiters.test.pictures", "test").unwrap();
+                    let mut feed = capture::Feed::default();
+                    feed.show(window);
+                    while started.elapsed().as_millis() < 2600 {
+                        feed.turn(&overlay, &mut presenter, handle, true, Instant::now());
+                        std::thread::sleep(std::time::Duration::from_millis(11));
+                    }
+                    let _ = overlay.destroy(handle);
+                    drop(feed);
+                    presenter.released();
+                } else {
+                    let mut screen = Screen::open(&overlay, "cc.orbiters.test", &VrScreenSettings::default()).unwrap();
+                    screen.feed.show(window);
+                    while !screen.gone() {
+                        if started.elapsed().as_millis() > 2600 {
+                            screen.close();
+                        }
+                        screen.place(&overlay, &mut presenter, Some(&head), [None; 2], May::Show, true, 0.011, true, Instant::now());
+                        if how == "all of it" {
+                            screen.paint(&overlay, &mut presenter, &mut shared);
+                        }
+                        presenter.settle(&overlay);
+                        std::thread::sleep(std::time::Duration::from_millis(11));
+                    }
+                    screen.destroy(&overlay, Some(&mut presenter));
+                }
+                for _ in 0..110 {
+                    presenter.settle(&overlay);
+                    std::thread::sleep(std::time::Duration::from_millis(11));
+                }
+                said.push(held(&mut presenter).round());
+            }
+            eprintln!("{how}: {said:?} MB, {before:.0} before");
+            // (Its buttons keep a picture for uploads: a few megabytes, once.)
+            assert!(said.iter().all(|s| *s < before + 12.0) && said[2] <= said[0] + 1.0, "{how}: {said:?} MB, {before:.0} before");
+        }
     }
 }

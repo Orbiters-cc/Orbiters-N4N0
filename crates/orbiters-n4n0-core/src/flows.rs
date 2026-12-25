@@ -99,7 +99,7 @@ impl Who {
             Who::Anyone => tr("any friend").into(),
             Who::Favourites => tr("any favourite friend").into(),
             Who::People { people } => one_of(people),
-            Who::Everyone => tr("anyone").into(),
+            Who::Everyone => tr_ctx("flow", "anyone").into(),
         }
     }
 }
@@ -232,12 +232,12 @@ pub const ACCESS: [InstanceAccess; 8] = [
 /// A kind of instance, as VRChat names it.
 pub fn access_name(access: InstanceAccess) -> &'static str {
     match access {
-        InstanceAccess::Public => tr("Public"),
+        InstanceAccess::Public => tr_ctx("instance", "Public"),
         InstanceAccess::FriendsPlus => tr("Friends+"),
         InstanceAccess::Friends => tr("Friends"),
         InstanceAccess::InvitePlus => tr("Invite+"),
         InstanceAccess::Invite => tr_ctx("instance", "Invite"),
-        InstanceAccess::GroupPublic => tr("Group Public"),
+        InstanceAccess::GroupPublic => tr_ctx("instance", "Group public"),
         InstanceAccess::GroupPlus => tr("Group+"),
         InstanceAccess::Group => tr("Group"),
         InstanceAccess::Unknown => tr("Another kind"),

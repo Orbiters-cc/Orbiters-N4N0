@@ -2,8 +2,9 @@
 //!
 //! Where nothing runs: with no flow on, a publish of the friends list looks at an empty list and that is all; no thread, no
 //! timer, nothing kept of the friends. With one on that a friend starts, the same publish compares the list with what was kept
-//! of it; so with who is in the instance, the place and the account's own status, each only while a flow starts by it. With one on that the clock starts, one task of the service's scheduler sleeps until its moment; a sleep of the
-//! computer or a clock set meanwhile is noticed by the friends list's own look ([`Controller::flows_clock`]).
+//! of it; so with who is in the instance, the place and the account's own status, each only while a flow starts by it. With one
+//! on that the clock starts, one task of the service's scheduler sleeps until its moment; a sleep of the computer or a clock set
+//! meanwhile is noticed by the friends list's own look ([`Controller::flows_clock`]).
 //!
 //! Runs go one after the other, in the order they started, on that one task: a flow's steps from the top, and the rest left
 //! when one fails. An invite that asks first is parked with what follows it until the yes, a no, or [`flows::ASK_S`].

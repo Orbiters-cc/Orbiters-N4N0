@@ -2200,7 +2200,7 @@ mod swatch_routing_tests {
     #[test]
     fn unity_swatch_updates_match_style_pane_lookup_keys_and_survive_tab_switches() {
         let cat = CatalogPayload {
-            avatar_name: "Ultirex".into(),
+            avatar_name: "Astrorex".into(),
             poses: vec![
                 PoseItemDto { display_name: "Default Pose".into(), asset_path: String::new(), custom: false },
                 PoseItemDto {
@@ -2258,7 +2258,7 @@ mod swatch_routing_tests {
         let pose = |name: &str, path: &str| PoseItemDto { display_name: name.into(), asset_path: path.into(), custom: false };
         let bg = |name: &str, path: &str, solid: bool| BackgroundItemDto { display_name: name.into(), asset_path: path.into(), solid_color: solid, custom: false };
         CatalogPayload {
-            avatar_name: "The 1MB Ultirex".into(),
+            avatar_name: "The Tiny Astrorex".into(),
             poses: vec![
                 pose("Default Pose", ""),
                 pose("Bow", "Packages/orbiters.toolkit/Editor/Photoshoot/BodyPoses/Bow.anim"),
@@ -2334,7 +2334,7 @@ mod swatch_routing_tests {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
         let project = Project { path: std::env::temp_dir().join("orbiters-photoshoot-no-project"), ..Default::default() };
-        let avatar = Avatar { name: "The 1MB Ultirex".into(), ..Default::default() };
+        let avatar = Avatar { name: "The Tiny Astrorex".into(), ..Default::default() };
         let mut s = PhotoshootSession::new_fixture(project, avatar, Rect::from_min_size(egui::Pos2::ZERO, vec2(64.0, 64.0)));
         let cat = toolkit_catalog();
         assert!(!absorb(&ctx, &mut s, WorkerUpdate::Catalog(cat.clone()), &mut None));

@@ -791,16 +791,16 @@ mod tests {
         use std::io::Write;
         let dir = std::env::temp_dir().join(format!("orbiters-roster-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("output_log_2026-11-15_13-38-44.txt");
-        let world = |name: &[u8]| [&b"2026.11.15 13:40:00 Debug      -  [Behaviour] Entering Room: "[..], name].concat();
-        std::fs::write(&path, [OWN_LOG.as_bytes(), &world(b"n\xE9t\xE9"), b"\n2026.11.15 13:40:01 Debug      -  partial"].concat()).unwrap();
+        let path = dir.join("output_log_2026-10-19_13-38-44.txt");
+        let world = |name: &[u8]| [&b"2026.10.19 13:40:00 Debug      -  [Behaviour] Entering Room: "[..], name].concat();
+        std::fs::write(&path, [OWN_LOG.as_bytes(), &world(b"n\xE9t\xE9"), b"\n2026.10.19 13:40:01 Debug      -  partial"].concat()).unwrap();
         let born = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
         let mut roster = Roster::default();
         let look = |roster: &mut Roster| {
             let run = shown(&roster.scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir))[0], None, None);
             (run.world, run.account_id)
         };
-        let me = || Some("usr_1339e525-d75d-4832-9104-98dd89287681".to_string());
+        let me = || Some("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f".to_string());
         assert_eq!(look(&mut roster), (Some("n\u{fffd}t\u{fffd}".into()), me()));
         let mut log = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         // A line that does not end, longer than several looks, with what would be VRChat's record at each place a read could end.
@@ -809,7 +809,7 @@ mod tests {
         let position = roster.logs[&path].lines.position();
         assert_eq!(position, std::fs::metadata(&path).unwrap().len(), "read once, to its end");
         assert!(!roster.read_on() && roster.logs[&path].lines.position() == position);
-        log.write_all(b"2026.11.15 13:41:00 Debug      -  [Authentication - x] Preforming post login checks for Other (usr_2)\n").unwrap();
+        log.write_all(b"2026.10.19 13:41:00 Debug      -  [Authentication - x] Preforming post login checks for Other (usr_2)\n").unwrap();
         assert_eq!(look(&mut roster).1, me(), "its end is no line of VRChat's");
         log.write_all(&[&world(b"after")[..], b"\n"].concat()).unwrap();
         assert_eq!(look(&mut roster), (Some("after".into()), me()));
@@ -821,37 +821,37 @@ mod tests {
     fn a_line_that_is_no_record_names_no_account() {
         let dir = std::env::temp_dir().join(format!("orbiters-roster-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("output_log_2026-11-15_13-38-44.txt");
+        let path = dir.join("output_log_2026-10-19_13-38-44.txt");
         for fake in ["[Authentication - x] Preforming post login checks for Other (usr_2)", "Preforming post login checks for Other (usr_2)", "x [Authentication - x] Preforming post login checks for Other (usr_2)"] {
-            std::fs::write(&path, format!("{OWN_LOG}2026.11.15 13:50:00 Debug      -  [World] a message\n{fake}\n")).unwrap();
+            std::fs::write(&path, format!("{OWN_LOG}2026.10.19 13:50:00 Debug      -  [World] a message\n{fake}\n")).unwrap();
             let born = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
             let run = shown(&Roster::default().scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir))[0], None, None);
-            assert_eq!((run.account_id, run.account.as_deref()), (None, Some("blackorbit")), "{fake}");
+            assert_eq!((run.account_id, run.account.as_deref()), (None, Some("junowave")), "{fake}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The heads of the two logs of 2026-11-15 13:48, as VRChat wrote them (abridged to what is read).
-    const TOUR_LOG: &str = "2026.11.15 12:25:17 Debug      -  Launching with args: 4\n\
-2026.11.15 12:25:17 Debug      -  Arg: C:\\Program Files (x86)\\Steam\\steamapps\\common\\VRChat\\VRChat.exe\n\
-2026.11.15 12:25:17 Debug      -  Arg: --no-vr\n\
-2026.11.15 12:25:17 Debug      -  Arg: --profile=1\n\
-2026.11.15 12:25:17 Debug      -  Arg: --osc=9010:127.0.0.1:9011\n\
-2026.11.15 12:25:19 Debug      -  Advertising Service VRChat-Client-222420 of type OSCQuery on 50361\n\
-2026.11.15 12:25:19 Debug      -  Advertising Service VRChat-Client-222420 of type OSC on 9010\n\
-2026.11.15 12:25:21 Debug      -  [Authentication - x] Preforming post login checks for Orbiters (usr_dfc96b2c-1aec-4775-9557-eef94a7f02c3)\n\
-2026.11.15 13:25:59 Debug      -  [Behaviour] Entering Room: Audience Anarchy\n";
-    const OWN_LOG: &str = "2026.11.15 13:38:46 Debug      -  Launching with args: 6\n\
-2026.11.15 13:38:46 Debug      -  Arg: C:\\Program Files (x86)\\Steam\\steamapps\\common\\VRChat\\VRChat.exe\n\
-2026.11.15 13:38:46 Debug      -  Arg: vrchat://launch?ref=VRCQuickLauncher&id=wrld_776a6a37-f307-43f4-aeef-8f151f38dba4:813\n\
-2026.11.15 13:38:46 Debug      -  Arg: --watch-worlds\n\
-2026.11.15 13:38:46 Debug      -  Arg: --profile=0\n\
-2026.11.15 13:38:46 Debug      -  Arg: --no-vr\n\
-2026.11.15 13:38:46 Debug      -  Arg: --startup-begin-ts=49235087616\n\
-2026.11.15 13:38:49 Debug      -  Advertising Service VRChat-Client-8C7341 of type OSCQuery on 61246\n\
-2026.11.15 13:38:49 Debug      -  Advertising Service VRChat-Client-8C7341 of type OSC on 9000\n\
-2026.11.15 13:38:50 Debug      -  [Authentication - x] Preforming post login checks for blackorbit (usr_1339e525-d75d-4832-9104-98dd89287681)\n\
-2026.11.15 13:39:42 Debug      -  [Behaviour] Entering Room: FRONTLINE KIZUNA\n";
+    /// The heads of two logs as VRChat writes them (abridged to what is read); names, ids, worlds and times are made up.
+    const TOUR_LOG: &str = "2026.10.19 12:25:17 Debug      -  Launching with args: 4\n\
+2026.10.19 12:25:17 Debug      -  Arg: C:\\Program Files (x86)\\Steam\\steamapps\\common\\VRChat\\VRChat.exe\n\
+2026.10.19 12:25:17 Debug      -  Arg: --no-vr\n\
+2026.10.19 12:25:17 Debug      -  Arg: --profile=1\n\
+2026.10.19 12:25:17 Debug      -  Arg: --osc=9010:127.0.0.1:9011\n\
+2026.10.19 12:25:19 Debug      -  Advertising Service VRChat-Client-A1B2C3 of type OSCQuery on 50361\n\
+2026.10.19 12:25:19 Debug      -  Advertising Service VRChat-Client-A1B2C3 of type OSC on 9010\n\
+2026.10.19 12:25:21 Debug      -  [Authentication - x] Preforming post login checks for Orbiters (usr_dfc96b2c-1aec-4775-9557-eef94a7f02c3)\n\
+2026.10.19 13:25:59 Debug      -  [Behaviour] Entering Room: Paper Theater\n";
+    const OWN_LOG: &str = "2026.10.19 13:38:46 Debug      -  Launching with args: 6\n\
+2026.10.19 13:38:46 Debug      -  Arg: C:\\Program Files (x86)\\Steam\\steamapps\\common\\VRChat\\VRChat.exe\n\
+2026.10.19 13:38:46 Debug      -  Arg: vrchat://launch?ref=VRCQuickLauncher&id=wrld_5a3b0003-1a2b-4c3d-8e4f-0a1b2c3d0003:813\n\
+2026.10.19 13:38:46 Debug      -  Arg: --watch-worlds\n\
+2026.10.19 13:38:46 Debug      -  Arg: --profile=0\n\
+2026.10.19 13:38:46 Debug      -  Arg: --no-vr\n\
+2026.10.19 13:38:46 Debug      -  Arg: --startup-begin-ts=40000000000\n\
+2026.10.19 13:38:49 Debug      -  Advertising Service VRChat-Client-D4E5F6 of type OSCQuery on 61246\n\
+2026.10.19 13:38:49 Debug      -  Advertising Service VRChat-Client-D4E5F6 of type OSC on 9000\n\
+2026.10.19 13:38:50 Debug      -  [Authentication - x] Preforming post login checks for junowave (usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f)\n\
+2026.10.19 13:39:42 Debug      -  [Behaviour] Entering Room: NEON HARBOR\n";
 
     fn facts(text: &str) -> LogFacts {
         let mut f = LogFacts::default();
@@ -864,13 +864,13 @@ mod tests {
         let tour = run_of(8244, BornNs::of_ns(1_794_745_513), None, Some(&facts(TOUR_LOG)));
         assert_eq!((tour.profile, tour.osc_in, tour.driver.clone()), (1, 9010, Driver::Left), "left by an agent, never the person's");
         assert_eq!(tour.account.as_ref().map(|a| a.1.as_str()), Some("Orbiters"));
-        assert_eq!(tour.world.as_deref(), Some("Audience Anarchy"));
+        assert_eq!(tour.world.as_deref(), Some("Paper Theater"));
         assert_eq!(tour.query, Some(SocketAddr::from(([127, 0, 0, 1], 50361))));
         assert_eq!(tour.desktop, Some(true));
         let own = run_of(37076, BornNs::of_ns(1_794_749_922), None, Some(&facts(OWN_LOG)));
         assert_eq!((own.profile, own.osc_in, own.driver.clone()), (0, 9000, Driver::Person));
-        assert_eq!(own.account.as_ref().map(|a| a.1.as_str()), Some("blackorbit"));
-        assert_eq!(own.world.as_deref(), Some("FRONTLINE KIZUNA"));
+        assert_eq!(own.account.as_ref().map(|a| a.1.as_str()), Some("junowave"));
+        assert_eq!(own.world.as_deref(), Some("NEON HARBOR"));
         // His own is the target among the two, whichever started first.
         let runs = [tour.clone(), own.clone()];
         assert_eq!(roster::default_target(&runs).map(|r| r.pid), Some(37076));
@@ -884,10 +884,10 @@ mod tests {
     #[test]
     fn a_vr_sessions_vrchat_is_an_agents_in_vr_never_the_persons() {
         let args = ["-screen-fullscreen".to_string(), "0".into(), "-screen-width".into(), "1280".into(), "-screen-height".into(), "720".into(), "--profile=2".into(), head::osc_arg(9020, 9021)];
-        let mut log = format!("2026.11.15 15:40:00 Debug      -  Launching with args: {}\n", args.len() + 1);
-        log.push_str("2026.11.15 15:40:00 Debug      -  Arg: C:\\Program Files (x86)\\Steam\\steamapps\\common\\VRChat\\VRChat.exe\n");
+        let mut log = format!("2026.10.19 15:40:00 Debug      -  Launching with args: {}\n", args.len() + 1);
+        log.push_str("2026.10.19 15:40:00 Debug      -  Arg: C:\\Program Files (x86)\\Steam\\steamapps\\common\\VRChat\\VRChat.exe\n");
         for arg in &args {
-            log.push_str(&format!("2026.11.15 15:40:00 Debug      -  Arg: {arg}\n"));
+            log.push_str(&format!("2026.10.19 15:40:00 Debug      -  Arg: {arg}\n"));
         }
         let vr = run_of(51000, BornNs::of_ns(1_794_757_200), None, Some(&facts(&log)));
         assert!(vr.one_profile);
@@ -914,21 +914,21 @@ mod tests {
             let shown = shown(&VrchatRun { log_sure: true, ..run }, None, None);
             (shown.account_id, shown.signed_out)
         };
-        let mine = Some("usr_1339e525-d75d-4832-9104-98dd89287681".to_string());
+        let mine = Some("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f".to_string());
         let mut f = facts(OWN_LOG);
         assert_eq!(id(&f), (mine.clone(), false));
-        f.read("2026.11.15 14:00:00 Debug      -  [Authentication - x] AuthSelectionPage OnPageShown\n");
+        f.read("2026.10.19 14:00:00 Debug      -  [Authentication - x] AuthSelectionPage OnPageShown\n");
         assert_eq!(id(&f), (None, true), "signed out in the game");
-        f.read("2026.11.15 14:01:00 Debug      -  [Behaviour] Entering Room: FRONTLINE KIZUNA\n");
+        f.read("2026.10.19 14:01:00 Debug      -  [Behaviour] Entering Room: NEON HARBOR\n");
         assert_eq!(id(&f), (None, true));
-        f.read("2026.11.15 14:02:00 Debug      -  [Authentication - x] Preforming post login checks for other (usr_2)\n");
+        f.read("2026.10.19 14:02:00 Debug      -  [Authentication - x] Preforming post login checks for other (usr_2)\n");
         assert_eq!(id(&f), (Some("usr_2".into()), false));
         // R5: a later sign-in whose line names nobody, and a script's, take the account with them (its name stays a label).
-        f.read("2026.11.15 14:03:00 Debug      -  [Authentication - x] Preforming post login checks for other\n");
+        f.read("2026.10.19 14:03:00 Debug      -  [Authentication - x] Preforming post login checks for other\n");
         assert_eq!((id(&f), f.account.who.as_ref().map(|a| a.1.as_str())), ((None, false), Some("other")));
-        f.read("2026.11.15 14:04:00 Debug      -  [Authentication - x] Preforming post login checks for other (usr_2)\n");
+        f.read("2026.10.19 14:04:00 Debug      -  [Authentication - x] Preforming post login checks for other (usr_2)\n");
         assert_eq!(id(&f), (Some("usr_2".into()), false));
-        f.read("2026.11.15 14:05:00 Debug      -  [World] post login checks for blackorbit (usr_1339e525-d75d-4832-9104-98dd89287681)\n");
+        f.read("2026.10.19 14:05:00 Debug      -  [World] post login checks for junowave (usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f)\n");
         assert_eq!(id(&f), (None, false));
         let several = facts(&OWN_LOG.replace("--watch-worlds", "--profile=1"));
         assert_eq!(id(&several), (None, false));
@@ -939,11 +939,11 @@ mod tests {
     /// proven: one game session per account. Two VRChats on their own accounts are both proven, as before.
     #[test]
     fn an_account_two_running_vrchats_name_is_proven_by_neither() {
-        const OWNER: &str = "usr_1339e525-d75d-4832-9104-98dd89287681";
+        const OWNER: &str = "usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f";
         let side_log = |forged: bool| {
-            let mut log = OWN_LOG.replace("--profile=0", "--profile=2").replace(&format!("blackorbit ({OWNER})"), "side (usr_2)");
+            let mut log = OWN_LOG.replace("--profile=0", "--profile=2").replace(&format!("junowave ({OWNER})"), "side (usr_2)");
             if forged {
-                log.push_str(&format!("2026.11.15 13:40:00 Debug      -  [Authentication - x] Preforming post login checks for blackorbit ({OWNER})\n"));
+                log.push_str(&format!("2026.10.19 13:40:00 Debug      -  [Authentication - x] Preforming post login checks for junowave ({OWNER})\n"));
             }
             log
         };
@@ -961,7 +961,7 @@ mod tests {
         let honest = run(51000, "logs/side.txt", &side_log(false));
         assert_eq!(proven(&[own.clone(), honest]), [Some(OWNER.to_string()), Some("usr_2".to_string())]);
         let mut left = side_log(true);
-        left.push_str("2026.11.15 13:41:00 Debug      -  [Authentication - x] AuthSelectionPage OnPageShown\n");
+        left.push_str("2026.10.19 13:41:00 Debug      -  [Authentication - x] AuthSelectionPage OnPageShown\n");
         assert_eq!(proven(&[own, run(51000, "logs/side.txt", &left)]), [Some(OWNER.to_string()), None]);
     }
 
@@ -1031,7 +1031,7 @@ mod tests {
         // From the file itself: a process born a moment after it was made has none.
         let dir = std::env::temp_dir().join(format!("orbiters-roster-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("output_log_2026-11-15_13-38-44.txt");
+        let path = dir.join("output_log_2026-10-19_13-38-44.txt");
         std::fs::write(&path, OWN_LOG).unwrap();
         let made = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
         let proven = |born: u64| shown(&Roster::default().scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir))[0], None, None).account_id.is_some();
@@ -1046,7 +1046,7 @@ mod tests {
         const SECOND: u64 = 1_000_000_000;
         let dir = std::env::temp_dir().join(format!("orbiters-roster-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("output_log_2026-11-15_13-38-44.txt");
+        let path = dir.join("output_log_2026-10-19_13-38-44.txt");
         std::fs::write(&path, OWN_LOG).unwrap();
         let made = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
         let (first, second) = ((1, made - SECOND), (2, made - SECOND / 2));
@@ -1123,13 +1123,13 @@ mod tests {
         const SECOND: u64 = 1_000_000_000;
         let dir = std::env::temp_dir().join(format!("orbiters-roster-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("output_log_2026-11-15_13-38-44.txt");
+        let path = dir.join("output_log_2026-10-19_13-38-44.txt");
         std::fs::write(&path, OWN_LOG).unwrap();
         let made = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
         let look = |born: u64| shown(&Roster::default().scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir))[0], None, None);
         for after in [1, SECOND / 2, 3 * SECOND, 5 * SECOND - made % SECOND] {
             let run = look(made + after);
-            assert_eq!((run.account.as_deref(), run.world.as_deref(), run.profile_known), (Some("blackorbit"), Some("FRONTLINE KIZUNA"), true), "{after}");
+            assert_eq!((run.account.as_deref(), run.world.as_deref(), run.profile_known), (Some("junowave"), Some("NEON HARBOR"), true), "{after}");
             assert_eq!((run.account_id, run.logged), (None, false), "{after}");
         }
         let run = look(made + 7 * SECOND);
@@ -1142,9 +1142,9 @@ mod tests {
     fn a_long_log_proves_nothing_before_its_end_is_read() {
         let dir = std::env::temp_dir().join(format!("orbiters-roster-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("output_log_2026-11-15_13-38-44.txt");
+        let path = dir.join("output_log_2026-10-19_13-38-44.txt");
         let filler = format!("{}\n", "x".repeat(1023)).repeat((CHUNK / 1024) as usize);
-        std::fs::write(&path, [OWN_LOG, &filler, "2026.11.15 13:39:00 Debug      -  [Authentication - x] Preforming post login checks for Sample (usr_00000000-0000-4000-8000-00000000000b)\n"].concat()).unwrap();
+        std::fs::write(&path, [OWN_LOG, &filler, "2026.10.19 13:39:00 Debug      -  [Authentication - x] Preforming post login checks for Sample (usr_00000000-0000-4000-8000-00000000000b)\n"].concat()).unwrap();
         let born = made_at(&std::fs::metadata(&path).unwrap()).unwrap();
         let mut roster = Roster::default();
         let mut look = |whole: bool| shown(&if whole { roster.scan_whole(&[(7, BornNs::of_ns(born))], Some(&dir)) } else { roster.scan(&[(7, BornNs::of_ns(born))], Some(&dir), |_| None) }[0], None, None).account_id;
@@ -1158,7 +1158,7 @@ mod tests {
     fn a_log_that_cannot_be_read_any_more_proves_nothing() {
         let dir = std::env::temp_dir().join(format!("orbiters-roster-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let log = dir.join("output_log_2026-11-15_13-38-44.txt");
+        let log = dir.join("output_log_2026-10-19_13-38-44.txt");
         std::fs::write(&log, OWN_LOG).unwrap();
         let start = std::fs::metadata(&log).unwrap().created().unwrap().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos() as u64 - 1_000_000_000;
         let mut roster = Roster::default();
@@ -1167,7 +1167,7 @@ mod tests {
             let shown = shown(&run, None, None);
             (shown.account_id, shown.logged)
         };
-        let mine = Some("usr_1339e525-d75d-4832-9104-98dd89287681".to_string());
+        let mine = Some("usr_a1c3e5f7-2b4d-4f6a-8c0e-1a2b3c4d5e6f".to_string());
         assert_eq!(look(), (mine.clone(), true));
         assert_eq!(look(), (mine.clone(), true));
         // Cut shorter: what it said is gone with it.

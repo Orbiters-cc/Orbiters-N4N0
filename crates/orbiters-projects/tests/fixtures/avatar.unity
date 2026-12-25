@@ -9,7 +9,7 @@ Transform:
   m_Father: {fileID: 0}
 --- !u!1 &6583202450129855069
 GameObject:
-  m_Name: MasculineCanine
+  m_Name: MoonlitCanine
 --- !u!4 &6583202450129855072
 Transform:
   m_GameObject: {fileID: 6583202450129855069}
@@ -24,7 +24,7 @@ MonoBehaviour:
   m_EditorClassIdentifier:
   launchedFromSDKPipeline: 0
   completedSDKPipeline: 0
-  blueprintId: avtr_0bf7ea0b-0849-47d5-8a2b-b0a217aa676c
+  blueprintId: avtr_5a3b000c-1a2b-4c3d-8e4f-0a1b2c3d000c
   contentType: 0
   assetBundleUnityVersion:
   fallbackStatus: 1

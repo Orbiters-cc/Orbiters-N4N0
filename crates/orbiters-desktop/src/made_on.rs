@@ -448,7 +448,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn dir() -> PathBuf {
-        PathBuf::from("C:/Sessions/Palm Point")
+        PathBuf::from("C:/Sessions/Palm Bay")
     }
 
     fn snap() -> Snapshot {

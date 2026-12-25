@@ -198,7 +198,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.sessions_dir = data.0.to_path_buf();
         let ctl = Controller::new(settings);
-        let dir = data.0.join("Palm Point");
+        let dir = data.0.join("Palm Bay");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("manifest.json"), "{}").unwrap();
         // A capture under way: whatever joins the line stays in it.

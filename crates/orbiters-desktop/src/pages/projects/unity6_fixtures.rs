@@ -123,11 +123,11 @@ impl State {
             "3.10.6",
             "2022.3",
             &[poiyomi.clone(), liltoon, gesture, av3, fury],
-            &[("Assets/MasculineCanine/Avatar.unity", tmp_scene), ("Assets/MasculineCanine/Hoodie.prefab", "%YAML 1.1\n")],
+            &[("Assets/MoonlitCanine/Avatar.unity", tmp_scene), ("Assets/MoonlitCanine/Hoodie.prefab", "%YAML 1.1\n")],
             true,
         );
         let world = make("world", "2022.3.22f1", "com.vrchat.worlds", "3.10.6", "2022.3", &[usharp], &[("Assets/Scripts/Door.cs", door), ("Assets/Scenes/Moonlight.unity", world_scene)], true);
-        let trial6 = make("trial6", "6000.0.67f1", "com.vrchat.avatars", "3.11.0-beta.1", "6000.0", &[poiyomi], &[("Assets/MasculineCanine/Avatar.unity", tmp_scene)], true);
+        let trial6 = make("trial6", "6000.0.67f1", "com.vrchat.avatars", "3.11.0-beta.1", "6000.0", &[poiyomi], &[("Assets/MoonlitCanine/Avatar.unity", tmp_scene)], true);
         let differ = make("differ", "6000.0.67f1", "com.vrchat.avatars", "3.10.6", "2022.3", &[], &[], true);
         let missing = make("missing", "2022.3.22f1", "com.vrchat.avatars", "3.10.6", "2022.3", &[], &[], false);
         let incomplete = make("incomplete", "2022.3.22f1", "com.vrchat.worlds", "3.10.6", "2022.3", &[], &[], true);
@@ -306,7 +306,7 @@ impl State {
                 let mut sheet = Sheet { step, name: trial_name.clone(), location: location.clone(), checked: Some(((location.clone(), trial_name.clone()), Ok(CheckedPlace { plan, blockers, outside }))), ..Default::default() };
                 sheet.done = match n {
                     "projects-u6-try-done" => Some(Ok(job("trial-1", "My avatars", "My avatars (Unity 6)", STAND_IN_PROJECTS, trial::Phase::Ready, None))), // i18n: not shown (sample data of the screenshot scenes)
-                    "projects-u6-try-failed" => Some(Err("Could not copy Assets/MasculineCanine/Textures/Body_Albedo.png: There is not enough space on the disk. (os error 112)".into())), // i18n: not shown (sample data of the screenshot scenes)
+                    "projects-u6-try-failed" => Some(Err("Could not copy Assets/MoonlitCanine/Textures/Body_Albedo.png: There is not enough space on the disk. (os error 112)".into())), // i18n: not shown (sample data of the screenshot scenes)
                     _ => None,
                 };
                 self.u6.sheet = sheet;
@@ -314,7 +314,7 @@ impl State {
                     let progress: orbiters_projects::templates::SharedProgress = Arc::new(Mutex::new(orbiters_projects::templates::Progress {
                         copied: 1840,
                         total: 4310,
-                        file: "Assets/MasculineCanine/Textures/Body_Albedo.png".into(),
+                        file: "Assets/MoonlitCanine/Textures/Body_Albedo.png".into(),
                         phase: String::from(orbiters_i18n::mark("Copying project")),
                     ..Default::default()
                     }));

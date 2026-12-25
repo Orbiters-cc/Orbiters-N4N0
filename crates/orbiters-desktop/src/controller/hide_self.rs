@@ -18,7 +18,7 @@
 //! OSC port or a frozen app all end the same way, with the avatar shown, and loading an avatar anew starts it shown.
 //!
 //! **Hiding is proved, not assumed.** Enzo's seven recordings of 2026-11-04 from 22:14 had Local User off: the app turned it on
-//! as it should, and his avatar stayed in all seven. That upload, The 1MB Ultirex, was built on 2026-11-02 with Toolkit 0.4.11,
+//! as it should, and his avatar stayed in all seven. That upload, The Tiny Astrorex, was built on 2026-11-02 with Toolkit 0.4.11,
 //! which has no such layer (0.4.18 added it), and VRChat's tree, its stored list of the avatar's parameters
 //! (`OSC/usr_.../Avatars/avtr_....json`, 272 parameters, written 2026-11-03) and all 172 N4N0 parameters in those recordings lack
 //! `N4N0/Capture/HideSelf`. The only word about it was one toast on the computer, during a flight in a headset. So now: VRChat
@@ -791,20 +791,20 @@ mod tests {
         assert_eq!(avatar_support(&[("/usercamera/Mode".into(), OscValue::Int(2))]), (None, false), "no avatar in the tree: VRChat does not say");
     }
 
-    /// Enzo's avatar as its manifest said on 2026-11-04, and what a later upload or a stale list would say.
+    /// An avatar as its manifest said, and what a later upload or a stale list would say.
     #[test]
     fn the_message_says_why_and_what_to_do() {
-        let his = cannot_hide_text(Some("The 1MB Ultirex"), Some("Orbiters Toolkit 0.4.11"));
+        let his = cannot_hide_text(Some("The Tiny Astrorex"), Some("Orbiters Toolkit 0.4.11"));
         assert!(
             his.contains("comes out of the 3D view")
-                && his.contains("The 1MB Ultirex")
+                && his.contains("The Tiny Astrorex")
                 && his.contains("Toolkit 0.4.11")
                 && his.contains("0.4.18 or later")
                 && his.contains("cleaner result")
                 && !his.contains("IS in this capture"),
             "{his}"
         );
-        let stale = cannot_hide_text(Some("The 1MB Ultirex"), Some("Orbiters Toolkit 0.4.18"));
+        let stale = cannot_hide_text(Some("The Tiny Astrorex"), Some("Orbiters Toolkit 0.4.18"));
         assert!(stale.contains("comes out of the 3D view") && stale.contains("Reset Config") && !stale.contains("An upload"), "{stale}");
         let later = cannot_hide_text(None, Some("Orbiters Toolkit 0.5.0-dev.3"));
         assert!(later.contains("Reset Config") && later.contains("This avatar"), "{later}");

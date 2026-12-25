@@ -2439,7 +2439,7 @@ pub(crate) mod tests {
         let mut entry = remote_entry(Item::default());
         entry.remote = None;
         entry.world_id = env("ORBITERS_TEST_WORLD");
-        entry.world_name = "Exoplanet Journey".into();
+        entry.world_name = "Far Planets".into();
         entry.local = Some(Local::Session(session.clone()));
         entry.source_key = session.file_name().map(|n| n.to_string_lossy().into_owned());
         let stored = || -> std::collections::BTreeSet<String> {
@@ -2993,10 +2993,10 @@ pub(crate) mod tests {
     /// A reconstructed session in its own sessions folder, with the picture a share sends (its thumbnail).
     fn pictured_session(name: &str) -> (PathBuf, PathBuf) {
         let root = std::env::temp_dir().join(format!("orbiters-parity-{name}-{}", uuid::Uuid::new_v4()));
-        let session = root.join("Freddy's Custom Pizzeria 2.0 2026-11-15 13-24-21");
+        let session = root.join("Robin's Little Pizzeria 2.0 2026-11-15 13-24-21");
         std::fs::create_dir_all(orbiters_core::reconstruction::dir(&session)).unwrap();
         let mut m = orbiters_contracts::manifest::SessionManifest::new("Freddy".into(), "2026-11-15T12:24:21Z".into(), "test");
-        m.world = Some(orbiters_contracts::manifest::WorldInfo { id: Some("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into()), name: Some("Freddy's Custom Pizzeria 2.0".into()), ..Default::default() });
+        m.world = Some(orbiters_contracts::manifest::WorldInfo { id: Some("wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd".into()), name: Some("Robin's Little Pizzeria 2.0".into()), ..Default::default() });
         std::fs::write(session.join("manifest.json"), serde_json::to_vec(&m).unwrap()).unwrap();
         let pixels: Vec<u8> = (0..32 * 18).flat_map(|i| [(i % 255) as u8, 80, 160, 255]).collect();
         std::fs::write(session.join(orbiters_core::bundle::PICTURE_THUMBNAIL_FILE), orbiters_contracts::qoi::encode(&pixels, 32, 18, 4)).unwrap();

@@ -793,7 +793,7 @@ mod tests {
 
     fn communities() -> Communities {
         serde_json::from_value(json!({ "items": [
-            { "id": "d1", "provider": "discord", "targetId": "1375169992919879710", "name": "Hideout" },
+            { "id": "d1", "provider": "discord", "targetId": "1000000000000000010", "name": "Hideout" },
             { "id": "v1", "provider": "vrchat", "targetId": "grp_aaaaaaaa-0000-4000-8000-000000000001", "name": "First", "roles": [{ "id": "grol_1", "name": "Staff" }] },
             { "id": "v2", "provider": "vrchat", "targetId": "grp_bbbbbbbb-0000-4000-8000-000000000002", "name": "Second" },
         ] }))

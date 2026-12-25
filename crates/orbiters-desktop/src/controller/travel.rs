@@ -312,8 +312,8 @@ pub(crate) mod tests {
         }
     }
 
-    const W: &str = "wrld_266523e8-9161-40da-acd0-6bd82e075833";
-    const I: &str = "46657~hidden(usr_1)~region(eu)";
+    const W: &str = "wrld_5a3b0020-1a2b-4c3d-8e4f-0a1b2c3d4833";
+    const I: &str = "40001~hidden(usr_1)~region(eu)";
     fn none() -> Agents {
         Agents { main: None, sides: vec![], several: true }
     }

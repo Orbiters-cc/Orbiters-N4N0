@@ -1,16 +1,16 @@
 //! Finding something by its name however the name is written: the one matching key every search by name uses.
 //!
-//! VRChat names are decorated: full-width letters (`ｎｅｏｎｉｘ`), mathematical and enclosed alphabets (`𝐍𝐞𝐨`, `Ⓝⓔⓞ`),
+//! VRChat names are decorated: full-width letters (`ｎｅｏｎｉｋ`), mathematical and enclosed alphabets (`𝐍𝐞𝐨`, `Ⓝⓔⓞ`),
 //! small capitals (`ɴᴇᴏ`), accents, zero-width characters and invisible fillers, emoji and symbols around the name,
-//! letters spaced or dotted apart (`n e o n i x`, `n.e.o`), and letters of other scripts chosen for looking Latin
-//! (`ηєσηιχ`). A person types the plain letters they hear in their head; [`Query`] finds the name all the same:
+//! letters spaced or dotted apart (`n e o n i k`, `n.e.o`), and letters of other scripts chosen for looking Latin
+//! (`ηєσηικ`). A person types the plain letters they hear in their head; [`Query`] finds the name all the same:
 //!
 //! 1. [`fold`]: Unicode compatibility decomposition (NFKD, which turns the presentation alphabets back into letters),
 //!    lower case, the decorating accents dropped, zero-width and invisible characters dropped, the Latin letters NFKD
 //!    leaves alone mapped (small capitals, stroked and IPA letters, regional indicator and negative enclosed letters),
 //!    katakana read as hiragana; then every run of other characters (spaces, punctuation, symbols, emoji) is one
-//!    space, and letters standing alone one after another are joined (`n e o n i x` is `neonix`).
-//! 2. The compact form: the folded letters and digits only, so separators inside a name never matter (`neo/nix`).
+//!    space, and letters standing alone one after another are joined (`n e o n i k` is `neonik`).
+//! 2. The compact form: the folded letters and digits only, so separators inside a name never matter (`neo/nik`).
 //! 3. The look-alike form, added on top: a word made only of Latin letters and letters that look Latin (Cyrillic and
 //!    Greek ones, as decorated names use them) is also read as the Latin word it imitates. A name keeps its own form
 //!    beside it, so a Russian, Greek or Japanese name is still found by its own letters.
@@ -211,7 +211,7 @@ fn words(letters: &str) -> String {
         out.push_str(word);
         single_run = single;
     }
-    // "n e o n i x" joined, but "a club" stays two words: a single letter only joins the next one if that is single too.
+    // "n e o n i k" joined, but "a club" stays two words: a single letter only joins the next one if that is single too.
     out
 }
 
@@ -382,28 +382,28 @@ mod tests {
 
     /// Real-style names: each is found by its plain form and by its own form.
     const NAMES: &[(&str, &str)] = &[
-        ("ｎｅｏｎｉｘ", "neonix"),                 // full-width (Enzo's friend, as VRChat sends it)
-        ("ｎ ｅ ｏ ｎ ｉ ｘ", "neonix"),            // full-width, spaced
-        ("n e o n i x", "neonix"),                 // spaced
-        ("n.e.o.n.i.x", "neonix"),                 // dotted
-        ("neo/nix", "neonix"),                     // a separator inside
-        ("neo_nix", "neonix"),
-        ("𝐍𝐞𝐨𝐧𝐢𝐱", "neonix"),                     // mathematical bold
-        ("𝓝𝓮𝓸𝓷𝓲𝔁", "neonix"),                     // mathematical bold script
-        ("𝕟𝕖𝕠𝕟𝕚𝕩", "neonix"),                     // double-struck
-        ("ⓝⓔⓞⓝⓘⓧ", "neonix"),                     // circled
-        ("🅽🅴🅾🅽🅸🆇", "neonix"),                     // negative squared
-        ("🇳🇪🇴🇳🇮🇽", "neonix"),                     // regional indicators
-        ("ɴᴇᴏɴɪx", "neonix"),                      // small capitals
-        ("ηєσηιχ", "neonix"),                      // Greek and Cyrillic dressed as Latin
-        ("Nеonix", "neonix"),                      // one Cyrillic е hidden in a Latin name
-        ("Né̂ønïx", "neonix"),                      // accents and a stroke
-        ("ne\u{200D}on\u{200B}ix", "neonix"),      // zero-width joiner and space
-        ("neonix\u{FE0F}", "neonix"),              // variation selector
-        ("✧･ﾟ: *✧ neonix ✧*:･ﾟ✧", "neonix"),       // symbols around it
-        ("🌸 Neonix 🌸", "neonix"),                 // emoji around it
-        ("ᴺᵉᵒⁿⁱˣ", "neonix"),                      // superscript
-        ("NEONIX", "neonix"),
+        ("ｎｅｏｎｉｋ", "neonik"),                 // full-width, as VRChat sends such a name
+        ("ｎ ｅ ｏ ｎ ｉ ｋ", "neonik"),            // full-width, spaced
+        ("n e o n i k", "neonik"),                 // spaced
+        ("n.e.o.n.i.k", "neonik"),                 // dotted
+        ("neo/nik", "neonik"),                     // a separator inside
+        ("neo_nik", "neonik"),
+        ("𝐍𝐞𝐨𝐧𝐢𝐤", "neonik"),                     // mathematical bold
+        ("𝓝𝓮𝓸𝓷𝓲𝓴", "neonik"),                     // mathematical bold script
+        ("𝕟𝕖𝕠𝕟𝕚𝕜", "neonik"),                     // double-struck
+        ("ⓝⓔⓞⓝⓘⓚ", "neonik"),                     // circled
+        ("🅽🅴🅾🅽🅸🅺", "neonik"),                     // negative squared
+        ("🇳🇪🇴🇳🇮🇰", "neonik"),                     // regional indicators
+        ("ɴᴇᴏɴɪᴋ", "neonik"),                      // small capitals
+        ("ηєσηικ", "neonik"),                      // Greek and Cyrillic dressed as Latin
+        ("Nеonik", "neonik"),                      // one Cyrillic е hidden in a Latin name
+        ("Né̂ønïk", "neonik"),                      // accents and a stroke
+        ("ne\u{200D}on\u{200B}ik", "neonik"),      // zero-width joiner and space
+        ("neonik\u{FE0F}", "neonik"),              // variation selector
+        ("✧･ﾟ: *✧ neonik ✧*:･ﾟ✧", "neonik"),       // symbols around it
+        ("🌸 Neonik 🌸", "neonik"),                 // emoji around it
+        ("ᴺᵉᵒⁿⁱᵏ", "neonik"),                      // superscript
+        ("NEONIK", "neonik"),
         ("Straße", "strasse"),
         ("Zoë", "zoe"),
         ("ネオニクス", "ねおにくす"),               // katakana, found by hiragana
@@ -429,23 +429,23 @@ mod tests {
     }
 
     #[test]
-    fn enzos_friend_is_an_exact_match_for_neonix() {
-        // His friend's display name, code point by code point, as his VRCX cache holds it.
-        let name = "\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF58}";
-        assert_eq!(fold(name), "neonix");
-        assert_eq!(Query::new("neonix").rank(name), Some(0));
+    fn a_full_width_name_is_an_exact_match() {
+        // Code point by code point.
+        let name = "\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF4B}";
+        assert_eq!(fold(name), "neonik");
+        assert_eq!(Query::new("neonik").rank(name), Some(0));
         assert_eq!(Query::new("neon").rank(name), Some(1));
-        assert_eq!(Query::new("NeoNix").rank(name), Some(0));
-        assert_eq!(Query::new("neo nix").rank(name), Some(4), "separators typed do not matter either");
+        assert_eq!(Query::new("NeoNik").rank(name), Some(0));
+        assert_eq!(Query::new("neo nik").rank(name), Some(4), "separators typed do not matter either");
     }
 
     #[test]
     fn different_names_do_not_match() {
         let apart: &[(&str, &str)] = &[
-            ("neonix", "Neo"),
-            ("neonix", "nomix"),
-            ("neonix", "ｎｅｏｍｉｘ"),
-            ("neonix", "Nyx"),
+            ("neonik", "Neo"),
+            ("neonik", "nomix"),
+            ("neonik", "ｎｅｏｍｉｘ"),
+            ("neonik", "Nyx"),
             ("Саша", "Сара"),
             ("саша", "Sasha"),
             ("ねこ", "ネオ"),
@@ -470,10 +470,10 @@ mod tests {
 
     #[test]
     fn exact_folded_matches_rank_first() {
-        let names = ["Neonix Fan Club", "xneonix", "ｎｅｏｎｉｘ", "the neonix", "n e o.n i x", "ηєσηιχ", "neo/nix"];
-        let q = Query::new("neonix");
+        let names = ["Neonik Fan Club", "xneonik", "ｎｅｏｎｉｋ", "the neonik", "n e o.n i k", "ηєσηικ", "neo/nik"];
+        let q = Query::new("neonik");
         let ranked = filter_ranked(&q, names.iter(), |n| vec![**n]);
-        assert_eq!(ranked[..2], [&"ｎｅｏｎｉｘ", &"n e o.n i x"][..], "{ranked:?}");
+        assert_eq!(ranked[..2], [&"ｎｅｏｎｉｋ", &"n e o.n i k"][..], "{ranked:?}");
         assert_eq!(ranked.len(), names.len());
         let ranks: Vec<_> = names.iter().map(|n| q.rank(n)).collect();
         assert_eq!(ranks, [Some(1), Some(3), Some(0), Some(2), Some(0), Some(5), Some(4)]);
@@ -500,9 +500,9 @@ mod tests {
 
     #[test]
     fn a_display_name_or_a_user_name_finds_the_person() {
-        let q = Query::new("neonix");
-        assert_eq!(q.rank_any(["ｎｅｏｎｉｘ", "neo/nix"]), Some(0));
-        assert_eq!(q.rank_any(["Someone", "neo/nix"]), Some(4));
+        let q = Query::new("neonik");
+        assert_eq!(q.rank_any(["ｎｅｏｎｉｋ", "neo/nik"]), Some(0));
+        assert_eq!(q.rank_any(["Someone", "neo/nik"]), Some(4));
         assert_eq!(q.rank_any(["Someone", "else"]), None);
     }
 

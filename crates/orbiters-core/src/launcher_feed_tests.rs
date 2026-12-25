@@ -69,11 +69,11 @@ fn instance_kinds_follow_their_tokens() {
 #[test]
 fn favourite_groups_keep_their_names_and_members() {
     let groups = favourite_groups(&json!([
-        {"id": "fvgrp_2", "name": "group_1", "displayName": "noice people", "type": "friend"},
+        {"id": "fvgrp_2", "name": "group_1", "displayName": "close friends", "type": "friend"},
         {"id": "fvgrp_1", "name": "group_0", "displayName": "", "type": "friend"},
         {"id": "fvgrp_3", "name": "worlds1", "displayName": "Worlds", "type": "world"}
     ]));
-    assert_eq!(groups, [("group_0".to_string(), "group_0".to_string()), ("group_1".to_string(), "noice people".to_string())]);
+    assert_eq!(groups, [("group_0".to_string(), "group_0".to_string()), ("group_1".to_string(), "close friends".to_string())]);
     let who = favourites(&json!([
         {"id": "fvrt_1", "type": "friend", "favoriteId": A, "tags": ["group_1"]},
         {"id": "fvrt_2", "type": "world", "favoriteId": W, "tags": ["worlds1"]}

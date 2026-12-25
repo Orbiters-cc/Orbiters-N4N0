@@ -696,7 +696,7 @@ mod tests {
         let unnamed = AvatarView { id: "avtr_0123456789abcdef".into(), name: None, worn: false, states: Vec::new() };
         assert_eq!(avatar_name(&unnamed), "Avatar avtr_01234567…");
         assert_eq!(avatar_name(&AvatarView { worn: true, ..unnamed.clone() }), "This avatar");
-        assert_eq!(avatar_name(&AvatarView { name: Some("Ultirex ✨".into()), ..unnamed }), "Ultirex ✨");
+        assert_eq!(avatar_name(&AvatarView { name: Some("Astrorex ✨".into()), ..unnamed }), "Astrorex ✨");
         assert_eq!((count(0).as_str(), count(1).as_str(), count(3).as_str()), ("Nothing saved yet", "1 saved state", "3 saved states"));
     }
 
@@ -712,7 +712,7 @@ mod tests {
         });
         in_language(Language::Ja, || assert_eq!(count(2), "保存済みの状態 2件"));
         // A name the person chose is theirs, in any language.
-        in_language(Language::Es, || assert_eq!(avatar_name(&AvatarView { name: Some("Ultirex ✨".into()), ..unnamed }), "Ultirex ✨"));
+        in_language(Language::Es, || assert_eq!(avatar_name(&AvatarView { name: Some("Astrorex ✨".into()), ..unnamed }), "Astrorex ✨"));
     }
 }
 

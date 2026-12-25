@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn the_project_matches_whatever_its_spelling_and_only_its_own_editor() {
         let editors = vec![
-            Editor { pid: 10, project: PathBuf::from(r"H:\Unity projects\N4N0 sample avatar\"), title: Some("N4N0 sample avatar - ultifallbacktest - Windows, Mac, Linux - Unity 2022.3.22f1*".into()), asking: false },
+            Editor { pid: 10, project: PathBuf::from(r"H:\Unity projects\N4N0 sample avatar\"), title: Some("N4N0 sample avatar - astrofallbacktest - Windows, Mac, Linux - Unity 2022.3.22f1*".into()), asking: false },
             Editor { pid: 11, project: PathBuf::from(r"H:\Unity projects\N4N0 sample avatar copy"), title: None, asking: false },
             Editor { pid: 12, project: PathBuf::from("d:/worlds/moonlight"), title: None, asking: true },
         ];

@@ -1278,21 +1278,21 @@ mod tests {
         let ctl = Controller::new(Settings::default());
         assert!(ctl.usage_stamp().is_none(), "nobody, not told");
         ctl.account_runtime.lock().unwrap().read = Some((Server::current(), None));
-        ctl.account_runtime.lock().unwrap().account = Some(Account { token: "orbit-secret".into(), user: Some("42".into()), username: Some("Enzo".into()), avatar_url: None, features: None });
-        ctl.update(|s| s.account.state = AccountState::SignedIn { username: "Enzo".into() });
+        ctl.account_runtime.lock().unwrap().account = Some(Account { token: "orbit-secret".into(), user: Some("42".into()), username: Some("Juno".into()), avatar_url: None, features: None });
+        ctl.update(|s| s.account.state = AccountState::SignedIn { username: "Juno".into() });
         assert_eq!(ctl.usage_account().map(|s| (s.account, s.token)), Some(("42".into(), "orbit-secret".into())));
         assert!(ctl.usage_stamp().is_none(), "signed in, but the old notice only: nothing is linked to the account");
         ctl.update(|s| s.settings.usage.told_account = true);
         assert_eq!(ctl.usage_stamp(), crate::usage::spool::Stamp { told: true, account: Some("42".into()), server: Some(Api::new(Server::current()).url("")) });
-        for state in [AccountState::Checking { username: Some("Enzo".into()) }, AccountState::Expired { username: Some("Enzo".into()) }, AccountState::SignedOut] {
+        for state in [AccountState::Checking { username: Some("Juno".into()) }, AccountState::Expired { username: Some("Juno".into()) }, AccountState::SignedOut] {
             ctl.update(|s| s.account.state = state.clone());
             assert_eq!(ctl.usage_stamp(), crate::usage::spool::Stamp { told: true, account: None, server: None }, "{state:?}");
             assert!(ctl.usage_account().is_none());
         }
         // An account file without an id: known here by its name, never by its credential.
-        ctl.update(|s| s.account.state = AccountState::SignedIn { username: "Enzo".into() });
-        ctl.account_runtime.lock().unwrap().account = Some(Account { token: "orbit-secret".into(), user: None, username: Some(" Enzo ".into()), avatar_url: None, features: None });
-        assert_eq!(ctl.usage_stamp().account.as_deref(), Some("name:enzo"));
+        ctl.update(|s| s.account.state = AccountState::SignedIn { username: "Juno".into() });
+        ctl.account_runtime.lock().unwrap().account = Some(Account { token: "orbit-secret".into(), user: None, username: Some(" Juno ".into()), avatar_url: None, features: None });
+        assert_eq!(ctl.usage_stamp().account.as_deref(), Some("name:juno"));
     }
 
     /// verify-controller (C-7's earlier window): an account read just before a sign-out and used after it is not installed:

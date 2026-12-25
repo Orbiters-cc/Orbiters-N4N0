@@ -432,11 +432,11 @@ impl Dialog {
             self.message = "A little moment from last night ✨".into();
             if state == "friends-search" {
                 // VRChat names as people decorate them, and what someone types to find one of them.
-                let names = ["\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF58}", "Neon Fox", "\u{2727} \u{0274}\u{1D07}\u{1D0F} \u{2727}", "n e o n i x \u{1F338}"]; // i18n: not shown (people's names)
+                let names = ["\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF4B}", "Neon Fox", "\u{2727} \u{0274}\u{1D07}\u{1D0F} \u{2727}", "n e o n i k \u{1F338}"]; // i18n: not shown (people's names)
                 self.friends_list.extend(names.iter().enumerate().map(|(i, n)| Friend { id: format!("usr_s{i}"), name: (*n).into(), image: None }));
                 self.selected.clear();
                 self.message.clear();
-                self.query = "neonix".into();
+                self.query = "neonik".into();
             }
             // Two of them were there when it was taken: one known by id, one by the name the picture gave.
             if state == "friends-there" {
@@ -2803,7 +2803,7 @@ mod tests {
     #[test]
     fn the_capture_window_updates_the_shared_capture_and_recovers_from_a_failure() {
         let (dir, session, records, mut entry) = uploaded_session("window", None);
-        entry.world_name = "Exoplanet Journey".into();
+        entry.world_name = "Far Planets".into();
         entry.taken = controller::unix("2026-11-02T13:30:00Z");
         entry.remote = Some(Box::new(Item { kind: shares::Kind::Capture, id: 3, mine: true, can_share: true, public: true, ..Default::default() }));
         entry.edits = Some(Ok(orbiters_reconstruct::edit::UNEDITED.into()));
@@ -2981,7 +2981,7 @@ mod tests {
     #[test]
     fn the_update_states_of_the_screenshot_fixtures() {
         let mut entry = crate::controller::shares::remote_entry(Item { kind: shares::Kind::Capture, id: 3, mine: true, can_share: true, ..Default::default() });
-        entry.world_name = "Exoplanet Journey".into();
+        entry.world_name = "Far Planets".into();
         entry.taken = controller::unix("2026-11-02T13:30:00Z");
         if let Some(picture) = std::env::var_os("ORBITERS_TEST_PICTURE") {
             entry.picture = Some(crate::worlds::Picture::Session(PathBuf::from(picture)));
@@ -3045,23 +3045,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Enzo typed "neonix" and his friend, whose VRChat name is written in full-width letters, was not found
-    /// ("No friend called "neonix"."): the share sheet finds a friend however the name is written, best match first.
+    /// "neonik" was typed and a friend, whose VRChat name is written in full-width letters, was not found
+    /// ("No friend called "neonik"."): the share sheet finds a friend however the name is written, best match first.
     #[test]
     fn the_share_sheet_finds_a_friend_whose_name_is_decorated() {
         let friend = |id: &str, name: &str| Friend { id: id.into(), name: name.into(), image: None };
         let list = [
             friend("usr_a", "Neon Fox"),
-            friend("usr_b", "\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF58}"),
+            friend("usr_b", "\u{FF4E}\u{FF45}\u{FF4F}\u{FF4E}\u{FF49}\u{FF4B}"),
             friend("usr_c", "Alex"),
-            friend("usr_d", "n e o n i x \u{1F338}"),
-            friend("usr_e", "\u{1D40D}\u{1D41E}\u{1D428}\u{1D427}\u{1D422}\u{1D431}"),
+            friend("usr_d", "n e o n i k \u{1F338}"),
+            friend("usr_e", "\u{1D40D}\u{1D41E}\u{1D428}\u{1D427}\u{1D422}\u{1D424}"),
         ];
         let ids = |typed: &str| found_friends(&list, &orbiters_core::search::Query::new(typed)).into_iter().map(|f| f.id).collect::<Vec<_>>();
-        assert_eq!(ids("neonix"), ["usr_b", "usr_d", "usr_e"], "the full-width name first, as it is an exact match");
-        assert_eq!(ids("  NEONIX "), ["usr_b", "usr_d", "usr_e"]);
+        assert_eq!(ids("neonik"), ["usr_b", "usr_d", "usr_e"], "the full-width name first, as it is an exact match");
+        assert_eq!(ids("  NEONIK "), ["usr_b", "usr_d", "usr_e"]);
         assert_eq!(ids("neon"), ["usr_a", "usr_b", "usr_d", "usr_e"]);
         assert_eq!(ids(""), ["usr_a", "usr_b", "usr_c", "usr_d", "usr_e"], "nothing typed: everyone, in the list's order");
-        assert!(ids("neonixx").is_empty());
+        assert!(ids("neonikk").is_empty());
     }
 }

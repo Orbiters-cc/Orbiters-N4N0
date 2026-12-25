@@ -501,7 +501,7 @@ mod tests {
         let p = temp.path().join("MCB Test");
         let outside = temp.path().join("Blender/UltiZear.blend");
         write(temp.path(), "Blender/UltiZear.blend", "BLENDER");
-        write(&p, "Assets/MasculineCanine/Canine.unity.meta", &format!("fileFormatVersion: 2\nguid: {CANINE}\nDefaultImporter:\n"));
+        write(&p, "Assets/MoonlitCanine/Canine.unity.meta", &format!("fileFormatVersion: 2\nguid: {CANINE}\nDefaultImporter:\n"));
         write(&p, "Assets/Scenes/World.unity.meta", &format!("fileFormatVersion: 2\nguid: {WORLD}\n"));
         // Mixer: the scene's link asset and the .blend in its place.
         let mixer_blend = p.join(format!("Assets/Orbiters/Mixer/Blender/{WORLD}/blend~/World.blend"));
@@ -513,39 +513,39 @@ mod tests {
             &format!("%YAML 1.1\n--- !u!114 &11400000\nMonoBehaviour:\n  m_Name: World link\n  excludedIds: []\n  blendPath: {}\n", mixer_blend.display()),
         );
         // MCB: a session with the .blend it made, another whose .blend was picked by hand, and a made one no session names.
-        let made = p.join("Assets/MCB/blenderProjects/MasculineCanine_a4d47dec0b66/blend~/MasculineCanine.blend");
-        write(&p, "Assets/MCB/blenderProjects/MasculineCanine_a4d47dec0b66/blend~/MasculineCanine.blend", "BLENDER");
+        let made = p.join("Assets/MCB/blenderProjects/MoonlitCanine_a4d47dec0b66/blend~/MoonlitCanine.blend");
+        write(&p, "Assets/MCB/blenderProjects/MoonlitCanine_a4d47dec0b66/blend~/MoonlitCanine.blend", "BLENDER");
         write(&p, "Assets/MCB/blenderProjects/Alphazear_e5d5433dd397_2/Alphazear.blend", "BLENDER");
         let global = format!("GlobalObjectId_V1-2-{CANINE}-4477832160588500237-0");
         write(
             &p,
             "Library/MCB/BlenderSync/one/session.json",
-            &serde_json::json!({"customBaseGlobalId": global, "customBaseName": "UltiPaw", "blenderProjectAbsolutePath": made, "blenderProjectUnityPath": "Assets/MCB/blenderProjects/MasculineCanine_a4d47dec0b66/blend~/MasculineCanine.blend"}).to_string(),
+            &serde_json::json!({"customBaseGlobalId": global, "customBaseName": "UltiPaw", "blenderProjectAbsolutePath": made, "blenderProjectUnityPath": "Assets/MCB/blenderProjects/MoonlitCanine_a4d47dec0b66/blend~/MoonlitCanine.blend"}).to_string(),
         );
         write(&p, "Library/MCB/BlenderSync/two/session.json", &serde_json::json!({"customBaseGlobalId": global, "blenderProjectAbsolutePath": null}).to_string());
         write(&p, "Library/MCB/BlenderSync/two/blender_heartbeat.json", &serde_json::json!({"kind": "orbiters.mcb.blenderHeartbeat", "blendFile": outside}).to_string());
         // A session whose .blend went away.
         write(&p, "Library/MCB/BlenderSync/three/session.json", &serde_json::json!({"blenderProjectAbsolutePath": p.join("gone.blend")}).to_string());
 
-        let all = links(&p, &["Assets/MasculineCanine/Canine.unity", "Assets/Scenes/World.unity"]);
+        let all = links(&p, &["Assets/MoonlitCanine/Canine.unity", "Assets/Scenes/World.unity"]);
         assert_eq!(all.len(), 4, "{all:#?}");
         let find = |f: &Path| all.iter().find(|l| discovery::key(&l.blend) == discovery::key(f)).unwrap();
         assert_eq!(find(&mixer_blend).scene.as_deref(), Some("Assets/Scenes/World.unity"));
         assert_eq!(find(&mixer_blend).tool, Tool::Mixer);
         let m = find(&made);
-        assert_eq!((m.scene.as_deref(), m.root.as_deref(), m.tool), (Some("Assets/MasculineCanine/Canine.unity"), Some("MasculineCanine"), Tool::Mcb));
+        assert_eq!((m.scene.as_deref(), m.root.as_deref(), m.tool), (Some("Assets/MoonlitCanine/Canine.unity"), Some("MoonlitCanine"), Tool::Mcb));
         assert_eq!(find(&outside).root, None);
         assert_eq!(find(&p.join("Assets/MCB/blenderProjects/Alphazear_e5d5433dd397_2/Alphazear.blend")).root.as_deref(), Some("Alphazear"));
 
-        let canine = avatar("avtr_1", "MasculineCanine", "Assets/MasculineCanine/Canine.unity", "MasculineCanine");
-        let other = avatar("avtr_2", "Ultirex", "Assets/MasculineCanine/Canine.unity", "Ultirex");
+        let canine = avatar("avtr_1", "MoonlitCanine", "Assets/MoonlitCanine/Canine.unity", "MoonlitCanine");
+        let other = avatar("avtr_2", "Astrorex", "Assets/MoonlitCanine/Canine.unity", "Astrorex");
         let alpha = avatar("avtr_3", "Alphazear", "Assets/Alpha/Alpha.unity", "Avatars/Alphazear");
         let world = avatar("wrld_1", "Moonlight", "Assets/Scenes/World.unity", "VRCWorld");
         let names = |a: &Avatar| linked(&all, a).iter().map(|l| l.blend.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
         let mut c = names(&canine);
         c.sort();
-        assert_eq!(c, ["MasculineCanine.blend", "UltiZear.blend"]);
-        // The hand-picked .blend names no root: every avatar of its scene has it; the made one is MasculineCanine's.
+        assert_eq!(c, ["MoonlitCanine.blend", "UltiZear.blend"]);
+        // The hand-picked .blend names no root: every avatar of its scene has it; the made one is MoonlitCanine's.
         assert_eq!(names(&other), ["UltiZear.blend"]);
         assert_eq!(names(&alpha), ["Alphazear.blend"]);
         assert_eq!(names(&world), ["World.blend"]);

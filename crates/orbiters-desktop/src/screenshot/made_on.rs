@@ -36,7 +36,7 @@ pub(super) fn walk(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: 
 }
 
 fn walk_in(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale: f32, root: &Path) -> anyhow::Result<()> {
-    let main = capture(root, "Palm Point 2026-12-20 20-15-00", "2026-12-20T20:15:00Z", "Palm Point", [90, 170, 190])?;
+    let main = capture(root, "Palm Bay 2026-12-20 20-15-00", "2026-12-20T20:15:00Z", "Palm Bay", [90, 170, 190])?;
     let made = capture(root, "Sky Harbor 2026-12-19 21-02-00", "2026-12-19T21:02:00Z", "Sky Harbor", [200, 140, 110])?;
     capture(root, "Moss Library 2026-12-18 19-40-00", "2026-12-18T19:40:00Z", "Moss Library", [110, 160, 100])?;
     let report = reconstruction::Report { gaussians: 612_000, iterations: 3000, seconds: 38.0, psnr_held_out: Some(29.1), computer: Some("Studio PC".into()), made_on: Some(made_up::STUDIO.into()), ..Default::default() };

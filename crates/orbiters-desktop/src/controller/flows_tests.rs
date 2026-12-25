@@ -609,7 +609,7 @@ fn an_invite_is_told_once_with_its_world() {
     let flow = Flow { only_if: vec![Check::More(More::Theirs { any_of: vec![Dot::Active] })], ..Flow::new(Start::Invited { who: Who::Anyone }, vec![tell()]) };
     k.on(flow);
     let invite = |id: &str| {
-        let place = orbiters_core::launcher::Place { world_name: "Midnight Rooftop".into(), ..Default::default() };
+        let place = orbiters_core::launcher::Place { world_id: "wrld_00000000-0000-4000-8000-0000000000c1".into(), world_name: "Midnight Rooftop".into(), world_picture: String::new(), instance_id: "4242".into(), access: orbiters_core::launcher::InstanceAccess::Public, region: String::new() };
         Invite { id: id.into(), kind: InviteKind::Invite, from_id: KIRA.into(), from_name: "Kira".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: now_s(), photo: None }
     };
     k.ctl.update(|s| s.launcher.invites.push(invite("not_in_1")));

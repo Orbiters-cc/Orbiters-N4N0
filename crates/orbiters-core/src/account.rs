@@ -80,7 +80,7 @@ fn sandbox_api() -> Option<&'static str> {
 }
 
 /// `http://127.0.0.1:<port>/` and nothing else.
-fn on_the_loopback(api: &str) -> bool {
+pub(crate) fn on_the_loopback(api: &str) -> bool {
     api.strip_prefix("http://127.0.0.1:").and_then(|rest| rest.strip_suffix('/')).is_some_and(|port| port.parse::<u16>().is_ok_and(|p| p != 0))
 }
 
@@ -560,6 +560,8 @@ impl Api {
         };
         config
             .tls_config(crate::http_tls())
+            .input_buffer_size(crate::HTTP_READS)
+            .output_buffer_size(crate::HTTP_WRITES)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(90)))
             .user_agent(format!("Orbiters-N4N0/{}", crate::app_version()))
@@ -573,6 +575,8 @@ impl Api {
         let config = ureq::Agent::config_builder().middleware(crate::origin::guard).middleware(traced);
         let agent = config
             .tls_config(crate::http_tls())
+            .input_buffer_size(crate::HTTP_READS)
+            .output_buffer_size(crate::HTTP_WRITES)
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(90)))
             .user_agent(format!("Orbiters-N4N0/{}", crate::app_version()))

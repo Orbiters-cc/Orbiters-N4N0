@@ -441,8 +441,12 @@ fn linux_tls() -> Option<std::sync::Arc<rustls::ClientConfig>> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn connect(token: &str) -> Result<Connection<Tls>, Refusal> {
+fn connect(token: &str) -> Result<Connection<Box<dyn Socket>>, Refusal> {
     use std::net::ToSocketAddrs;
+    // A sandbox's stand-in for VRChat has its own feed, on this computer.
+    if let Some(feed) = crate::origin::stand_in_feed() {
+        return open_url(&format!("{feed}?authToken={}", crate::vrchat_api::encode(token)), &crate::vrchat_api::user_agent(), &[], Duration::from_secs(10));
+    }
     // Every address the name gives (an IPv6 one first may have no route here), within one overall deadline.
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut tcp = None;
@@ -459,7 +463,7 @@ fn connect(token: &str) -> Result<Connection<Tls>, Refusal> {
     let tcp = tcp.ok_or(Refusal::from(None))?;
     tcp.set_read_timeout(Some(Duration::from_secs(10))).map_err(|_| Refusal::from(None))?;
     tcp.set_write_timeout(Some(Duration::from_secs(10))).map_err(|_| Refusal::from(None))?;
-    let tls = secure(tcp, HOST).ok_or(Refusal::from(None))?;
+    let tls: Box<dyn Socket> = Box::new(secure(tcp, HOST).ok_or(Refusal::from(None))?);
     let path = format!("/?authToken={}", crate::vrchat_api::encode(token));
     Connection::open(tls, HOST, &path, &crate::vrchat_api::user_agent())
 }

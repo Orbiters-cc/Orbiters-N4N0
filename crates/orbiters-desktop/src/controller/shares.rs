@@ -102,7 +102,9 @@ pub struct Entry {
     pub source_key: Option<String>,
     pub people: Vec<String>,
     pub local: Option<Local>,
-    pub remote: Option<Item>,
+    /// What Orbiters knows of it, on its own: most of a library was never shared, and it is far the largest part (batch 1237: 2 KB for each of
+    /// a person's pictures).
+    pub remote: Option<Box<Item>>,
     pub content: Content,
     pub ready: bool,
     /// A recording whose frames never had the capture strip: no keyframes, nothing to make a 3D view from.
@@ -293,7 +295,7 @@ fn run_request(request: Request, whose: &Whose, report: Report) -> anyhow::Resul
         Operation::Answer { id, approve, acknowledge_explicit } => {
             Ok(Outcome::Answered(whose.api.answer_capture_request(&whose.token, id, approve, acknowledge_explicit)?.request))
         }
-        Operation::Download => download(whose, request.entry.remote.ok_or_else(|| anyhow::anyhow!("{}", tr("No uploaded item")))?).map(Outcome::Downloaded),
+        Operation::Download => download(whose, *request.entry.remote.ok_or_else(|| anyhow::anyhow!("{}", tr("No uploaded item")))?).map(Outcome::Downloaded),
         Operation::Update => update(whose, request.entry, report).map(|(item, edits)| Outcome::Updated { item, edits }),
     }
 }
@@ -542,7 +544,7 @@ impl Entry {
             key: layer.path.to_string_lossy().into(),
             source_key: if own { self.source_key.clone() } else { None },
             local: Some(Local::Picture(layer.path.clone())),
-            remote: layer.shared.clone(),
+            remote: layer.shared.clone().map(Box::new),
             picture: Some(layer.picture(crate::worlds::THUMB_WIDTH)),
             size: Some([layer.width, layer.height]),
             layers: Vec::new(),
@@ -675,6 +677,8 @@ fn local_entries_of(root: &Path, server: Server, folders: &[PathBuf], videos_dir
         entries.extend(video_entries(videos_dir, &history));
     }
     entries.sort_by_key(|e| std::cmp::Reverse(e.taken));
+    // Kept for as long as the window lives: without the room left over from its growing (3 MB for 5,000 pictures).
+    entries.shrink_to_fit();
     entries
 }
 
@@ -744,7 +748,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
             let taken = unix(&s.manifest.created_utc);
             let local = Local::Session(s.dir.clone());
             let record = records.iter().find(|r| r.path == s.dir);
-            let remote = record.and_then(|r| r.item.clone());
+            let remote = record.and_then(|r| r.item.clone()).map(Box::new);
             // What its outputs leave out now, against what its upload was made with (its window offers to update it).
             let edits = s
                 .reconstruction
@@ -804,7 +808,7 @@ fn entries_of(worlds: Vec<crate::worlds::VisitedWorld>, history: &visited::Histo
                 source_key: shot.sha256.clone(),
                 people: Vec::new(),
                 local: Some(Local::Picture(shot.path.clone())),
-                remote,
+                remote: remote.map(Box::new),
                 content,
                 ready: true,
                 no_keyframes: false,
@@ -843,7 +847,7 @@ pub fn session_entry(dir: &Path, server: Server) -> Option<Entry> {
         source_key: dir.file_name().map(|s| s.to_string_lossy().into_owned()),
         people: Vec::new(),
         local: Some(Local::Session(dir.to_path_buf())),
-        remote: record.and_then(|r| r.item.clone()),
+        remote: record.and_then(|r| r.item.clone()).map(Box::new),
         content: Content::read(dir),
         ready: reconstructed,
         no_keyframes: manifest.stats.frames > 0 && manifest.stats.keyframes == 0,
@@ -912,7 +916,7 @@ pub fn remote_entry(item: Item) -> Entry {
         layers: Vec::new(),
         edits: None,
         uploaded_edits: None,
-        remote: Some(item),
+        remote: Some(Box::new(item)),
     }
 }
 
@@ -2142,7 +2146,7 @@ pub(crate) mod tests {
         let (dir, session, _, mut entry) = uploaded_session("record", None);
         entry.edits = Some(Ok(delete_splat(&session, 2)));
         // Known from the gallery (its item), since the record cannot be read either.
-        entry.remote = Some(Item { kind: Kind::Capture, id: 3, mine: true, ..Default::default() });
+        entry.remote = Some(Box::new(Item { kind: Kind::Capture, id: 3, mine: true, ..Default::default() }));
         let (api, _) = stand_in(vec![("GET /captures/capture/3", 200, capture_at(3, 1)), ("PUT /captures/capture/3/files", 200, capture_at(3, 2))]);
         let records = Err(anyhow::anyhow!("the records folder is not writable (fixture)"));
         let mut steps = Vec::new();
@@ -2326,7 +2330,7 @@ pub(crate) mod tests {
         e.uploaded_edits = Some("aa-bb".into());
         assert!(!e.edited_since_upload(), "uploaded with these edits");
         e.uploaded_edits = None;
-        e.remote = Some(Item { kind: Kind::Capture, id: 3, mine: true, ..Default::default() });
+        e.remote = Some(Box::new(Item { kind: Kind::Capture, id: 3, mine: true, ..Default::default() }));
         assert!(e.edited_since_upload(), "known to Orbiters only: uploaded as trained");
         e.edits = Some(Ok(unedited));
         assert!(!e.edited_since_upload());
@@ -2768,7 +2772,7 @@ pub(crate) mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(60));
             flight.lock().unwrap().0 -= 1;
-            Ok(shares::Shared::Item { explorer: None, item: e.remote.unwrap() })
+            Ok(shares::Shared::Item { explorer: None, item: *e.remote.unwrap() })
         };
         let first = share_all(entries.clone(), &|s| stages.lock().unwrap().push(s), one).unwrap();
         assert!(matches!(first, shares::Shared::Item { ref item, .. } if item.id == 0), "the first item's answer");
@@ -2782,7 +2786,7 @@ pub(crate) mod tests {
             if e.remote.as_ref().unwrap().id == 1 {
                 anyhow::bail!("Orbiters could not be reached")
             }
-            Ok(shares::Shared::Item { explorer: None, item: e.remote.unwrap() })
+            Ok(shares::Shared::Item { explorer: None, item: *e.remote.unwrap() })
         };
         let error = share_all(entries, &|_| {}, failing).unwrap_err();
         assert_eq!(error.to_string(), "Orbiters could not be reached");

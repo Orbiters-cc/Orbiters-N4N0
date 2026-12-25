@@ -10,6 +10,7 @@ pub mod card;
 mod chatgpt;
 mod draw;
 mod editor;
+mod learn;
 pub mod osc;
 mod osc_editor;
 mod undo;
@@ -208,8 +209,8 @@ fn failed(flow: &Flow) -> bool {
 }
 
 /// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
-fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], may: &ChatGpt, now: i64) -> String {
-    let flow = &row.flow;
+fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, now: i64) -> String {
+    let (flow, moves, may) = (&row.flow, &st.moves, &st.chatgpt);
     let mut parts: Vec<String> = Vec::new();
     match moving(row, moves) {
         Some(m) if m.stage == Stage::Both => return tr("On in VRCNext too, so it is paused here. Press to choose which one stays.").into(),
@@ -220,6 +221,11 @@ fn meta(ctx: &egui::Context, row: &Row, moves: &[Moving], may: &ChatGpt, now: i6
     if flow.stopped {
         parts.push(tr("Turned itself off: it ran more than 30 times in a minute").into());
         return parts.remove(0);
+    }
+    if let Start::Midi { dial, .. } = &flow.start {
+        if let Some(d) = st.away.iter().find(|d| flow.on && d.name == dial.device) {
+            return osc::not_heard(&d.name, d.held);
+        }
     }
     let ago = |at: i64| super::ago(ctx, at.max(0) as u64, now.max(0) as u64);
     // What went wrong stands alone: the rest is in the flow.
@@ -431,7 +437,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             if !asks.is_empty() {
                 super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
                     for (n, ask) in asks.iter().enumerate() {
-                        waiting(ui, launcher, ask, n > 0, &mut todo);
+                        waiting(ui, launcher, status, ask, n > 0, &mut todo);
                         super::frame_in(&ctx, (ask.until - now) as f64);
                     }
                 });
@@ -592,7 +598,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, moves, &st.chatgpt, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {
@@ -679,13 +685,16 @@ fn kept_row(ui: &mut Ui, salt: (&str, u64), title: &str, line: bool) -> Option<S
 }
 
 /// A question that waits for a yes: who, and the two answers.
-fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, ask: &Ask, more: bool, todo: &mut Vec<Do>) {
+fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, st: &crate::automations_view::Status, ask: &Ask, more: bool, todo: &mut Vec<Do>) {
     if more {
         ui.add_space(10.0);
     }
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    // What it is about, where it is about nobody.
+    let flow = st.flows.iter().find(|f| f.id == ask.flow);
+    let glyph = flow.and_then(|f| f.all_steps().find(|s| f.asks(s))).map_or(icons::USER_PLUS, draw::step_glyph);
     let people: Vec<(&str, &str)> = ask.people.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
-    super::launcher::people_picture(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0)), launcher, &people, icons::USER_PLUS, true);
+    super::launcher::people_picture(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0)), launcher, &people, glyph, true);
     let yes = Button::new(&ask.yes).variant(Variant::Primary).id_salt(("automation-yes", ask.id));
     let yes_r = Rect::from_min_size(pos2(r.right() - yes.desired_width(ui), r.center().y - 20.0), vec2(yes.desired_width(ui), 40.0));
     let no = Button::new(tr("No")).variant(Variant::Secondary).id_salt(("automation-no", ask.id));

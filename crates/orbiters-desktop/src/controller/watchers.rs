@@ -669,7 +669,7 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                     }
                     let values = osc.latest.len();
                     drop(osc);
-                    if tick.is_multiple_of(3) { ctl.keep_osc(); ctl.osc_routes_look(); }
+                    if tick.is_multiple_of(3) { ctl.keep_osc(); ctl.osc_routes_look(); ctl.flows_devices_look(); }
                     let (query, received, advertising, target) = ctl.osc.locked().as_ref().map_or((None, None, false, None), |o| {
                         (o.vrchat_query(), o.last_received_ns(), o.advertising(), o.vrchat_target())
                     });

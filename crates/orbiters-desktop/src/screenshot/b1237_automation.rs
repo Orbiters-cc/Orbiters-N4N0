@@ -11,6 +11,10 @@
 //!   `b1237-route-from`, `-devices`, `-change`, `-to`: a route's editor;
 //! - `b1237-chatgpt`, `-first`, `-away`: the ChatGPT tab with flows it may press, with none yet, and out of reach with a question that waits;
 //!   `b1237-asked`, `-kinds`, `-event`, `-idea`, `-update`: the editor's blocks for it;
+//! - `b1237-automation-pads`: a pad's flow whose device is gone, and two questions; `b1237-editor-pad`, `-steps`, `-discord`, `-hook`, `-until`, `-bio`,
+//!   `-bring`: the last blocks;
+//! - `b1237-osc-more`: routes of a MIDI device, of lights and over a connection; `b1237-route-knob`, `-lights`, `-network`, `-universe`, `-wire`, `-note`:
+//!   their ends in the editor;
 //! - `b1237-automation-home`, `-tools`: Home's tile and the card in All tools.
 //!
 //! `--only b1237-morphs`: what happens at three presses (the editor opening, a start chosen, a block opened and another folded), eight pictures of each,
@@ -22,11 +26,13 @@ use orbiters_core::launcher::{InstanceAccess, Status};
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::automations::{Condition, Person, SetBy, Why};
 use orbiters_n4n0_core::flows::asked::{Event, Takes};
+use orbiters_n4n0_core::flows::also::{Dial, Hook};
+use orbiters_n4n0_core::routes::midi::What;
 use orbiters_n4n0_core::flows::moves::{Hold, Stage, Way};
 use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Kind, Last, More, Music, Parameter, Ran, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
 
-const EDITOR: [&str; 23] = ["b1237-editor-parameter", "b1237-editor-sets", "b1237-editor-switch", "b1237-editor-state", "b1237-editor-music", "b1237-editor-otherwise", "b1237-editor-checks", "b1237-editor-anyone", "b1237-editor-mine", "b1237-editor-world", "b1237-editor-avatar", "b1237-editor-kind", "b1237-editor-group", "b1237-editor-press", "b1237-editor-new", "b1237-editor-who", "b1237-editor-does", "b1237-editor-check", "b1237-editor-time", "b1237-editor-words", "b1237-editor-whole", "b1237-editor-ran", "b1237-editor-tried"];
+const EDITOR: [&str; 30] = ["b1237-editor-pad", "b1237-editor-steps", "b1237-editor-discord", "b1237-editor-hook", "b1237-editor-until", "b1237-editor-bio", "b1237-editor-bring", "b1237-editor-parameter", "b1237-editor-sets", "b1237-editor-switch", "b1237-editor-state", "b1237-editor-music", "b1237-editor-otherwise", "b1237-editor-checks", "b1237-editor-anyone", "b1237-editor-mine", "b1237-editor-world", "b1237-editor-avatar", "b1237-editor-kind", "b1237-editor-group", "b1237-editor-press", "b1237-editor-new", "b1237-editor-who", "b1237-editor-does", "b1237-editor-check", "b1237-editor-time", "b1237-editor-words", "b1237-editor-whole", "b1237-editor-ran", "b1237-editor-tried"];
 
 fn scene(name: &'static str, page: Page, snapshot: crate::state::Snapshot) -> Scenario {
     Scenario { name, page, snapshot, frames: 130, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None }
@@ -164,13 +170,15 @@ fn vrcnext(s: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
     s
 }
 
-const OSC: [&str; 8] = ["b1237-osc", "b1237-osc-first", "b1237-osc-wrong", "b1237-osc-brought", "b1237-route-from", "b1237-route-devices", "b1237-route-change", "b1237-route-to"];
+const OSC: [&str; 15] = ["b1237-osc-more", "b1237-route-knob", "b1237-route-lights", "b1237-route-network", "b1237-route-universe", "b1237-route-wire", "b1237-route-note", "b1237-osc", "b1237-osc-first", "b1237-osc-wrong", "b1237-osc-brought", "b1237-route-from", "b1237-route-devices", "b1237-route-change", "b1237-route-to"];
+
+const PADS: &str = "Launch Pads";
 
 /// The routes of `name`'s scene, made up.
 fn osc(list: &Snapshot, name: &str) -> Snapshot {
-    use crate::osc_routes_view::{Brought, Shown, State};
+    use crate::osc_routes_view::{Brought, Devices, Shown, State};
     use orbiters_n4n0_core::routes::engine::{Live, Value};
-    use orbiters_n4n0_core::routes::{bring::Left, As, Change, From, No, Place, Route, Scale, To};
+    use orbiters_n4n0_core::routes::{bring::Left, midi, As, Change, From, How, No, Place, Reach, Route, Scale, To, Wire};
     let mut s = list.clone();
     let port = |port| From::Port { port, others: false, only: None };
     let runs = State::Runs { beside: None };
@@ -189,11 +197,28 @@ fn osc(list: &Snapshot, name: &str) -> Snapshot {
     let shown = |route: Route, state: State| Shown { route, state };
     let value = |address: &str, came: &str, to: &str, went: &str| Value { address: format!("/avatar/parameters/FaceTracking/{address}"), came: came.into(), to: to.into(), went: went.into() };
     s.osc_routes_live = vec![
-        Live { id: 1, count: 40_212, rate: 96, values: vec![value("JawOpen", "0.42", "/face/JawOpen", "107"), value("SmileLeft", "0.88", "/face/SmileLeft", "224"), value("SmileRight", "0.85", "/face/SmileRight", "217"), value("EyeLidLeft", "0.75", "/face/EyeLidLeft", "191")], more: 0 },
-        Live { id: 2, count: 9_100, rate: 45, values: Vec::new(), more: 0 },
+        Live { id: 1, count: 40_212, rate: 96, values: vec![value("JawOpen", "0.42", "/face/JawOpen", "107"), value("SmileLeft", "0.88", "/face/SmileLeft", "224"), value("SmileRight", "0.85", "/face/SmileRight", "217"), value("EyeLidLeft", "0.75", "/face/EyeLidLeft", "191")], more: 0, waits: false },
+        Live { id: 2, count: 9_100, rate: 45, values: Vec::new(), more: 0, waits: false },
     ];
     s.osc_routes.routes = match name {
         "b1237-osc-first" => Vec::new(),
+        "b1237-osc-more" | "b1237-route-knob" | "b1237-route-lights" | "b1237-route-network" | "b1237-route-universe" | "b1237-route-wire" | "b1237-route-note" => {
+            let moved = midi::Moved { channel: 1, what: midi::What::Control(7), value: 64 };
+            s.osc_routes.devices = Some(Devices { here: true, ins: vec![PADS.into()], outs: vec![PADS.into(), "Desk Synth".into()], moved: Some((PADS.into(), moved, 1)) });
+            let scale = |a, b| Change { scale: Some(Scale { from: [0.0, a], to: [0.0, b] }), ..Change::default() };
+            let knob = Route { change: scale(127.0, 1.0), ..route(1, "", From::Midi { name: PADS.into() }, "1/control/7", vec![(Place::Avatar, "Hue")]) };
+            let lamp = Route { change: scale(1.0, 255.0), ..route(2, "Glow to the lamp", From::Avatar, "Glow", vec![(Place::Lights { how: How::Sacn, universe: 1, to: Reach::Here }, "12")]) };
+            let desk = Route { change: scale(255.0, 1.0), ..route(3, "", From::Lights { how: How::ArtNet, universe: 1, others: false }, "4", vec![(Place::Avatar, "Glow")]) };
+            let wire = |to| Wire { to, port: 3032, slip: false, others: false };
+            let console = route(4, "Console cues", From::Wire(wire(Some(std::net::Ipv4Addr::LOCALHOST))), "/cue/*", vec![(Place::Wire(wire(None)), "")]);
+            let note = Route { change: scale(1.0, 127.0), ..route(5, "", From::Avatar, "Wave", vec![(Place::Midi { name: "Desk Synth".into() }, "1/note/60")]) };
+            s.osc_routes_live = vec![
+                Live { id: 1, count: 912, rate: 24, values: vec![Value { address: "/midi/1/control/7".into(), came: "64".into(), to: "/avatar/parameters/Hue".into(), went: "0.504".into() }], more: 0, waits: false },
+                Live { id: 2, count: 3, rate: 0, values: Vec::new(), more: 0, waits: false },
+                Live { id: 4, count: 0, rate: 0, values: Vec::new(), more: 0, waits: true },
+            ];
+            vec![shown(knob, runs.clone()), shown(lamp, runs.clone()), shown(desk, runs.clone()), shown(console, runs.clone()), shown(note, State::Device { name: "Desk Synth".into(), held: false })]
+        }
         "b1237-osc-wrong" => {
             s.osc_routes.newer = vec![(9, String::new())];
             vec![
@@ -211,7 +236,7 @@ fn osc(list: &Snapshot, name: &str) -> Snapshot {
         _ => vec![shown(lights, runs.clone()), shown(music, runs.clone()), shown(pad, State::Off)],
     };
     if name == "b1237-osc-wrong" {
-        s.osc_routes_live = vec![Live { id: 7, count: 300, rate: 12, values: Vec::new(), more: 0 }];
+        s.osc_routes_live = vec![Live { id: 7, count: 300, rate: 12, values: Vec::new(), more: 0, waits: false }];
     }
     if name == "b1237-osc-brought" {
         s.osc_routes.brought = Some(Brought { added: 6, left: vec![("Desk pads".into(), Left::Script), ("Lasers".into(), Left::NotOsc)], closed: vec!["Tablet mixer".into()], problem: None });
@@ -248,6 +273,25 @@ fn chatgpt(list: &Snapshot, name: &str) -> Snapshot {
         s.automations.asks = vec![Ask { id: 1, flow: 12, says: tr!("ChatGPT asks: {question}", question = says), yes: yes.into(), people: p[1..2].to_vec(), until: now() + 48 }];
     }
     s
+}
+
+fn party() -> Hook {
+    Hook { id: "123456789".into(), name: "Rooftop crew".into() }
+}
+
+fn dial(what: What) -> Dial {
+    Dial { device: PADS.into(), channel: 1, what }
+}
+
+/// What the last part does.
+fn fourth(s: &Snapshot) -> Vec<Flow> {
+    let open = Check::There(Condition::MyStatus { any_of: vec![Status::JoinMe] });
+    vec![
+        kept(s, 1, Start::Midi { dial: dial(What::Note(36)), is: Goes::On }, vec![Step::Picture]),
+        kept(s, 2, Start::World, vec![Step::Discord { hook: party(), text: "I am in {world}, come over!".into(), card: true }]),
+        kept(s, 3, Start::At { minute: 60, days: Vec::new() }, vec![Step::StatusText { text: "Asleep".into() }, Step::Close]),
+        kept(s, 4, Start::Press, vec![Step::Status { status: Status::JoinMe }, Step::Until { check: Box::new(open), minutes: 30 }, Step::Bring { people: people(s)[..2].to_vec() }]),
+    ]
 }
 
 fn movie() -> Event {
@@ -295,9 +339,23 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         orbiters_n4n0::status::AvatarView { id: "avtr_2".into(), name: Some("Orbit".into()), worn: false, states: vec![state("s3", "Lights off")] },
     ];
     scenarios.push(scene("b1237-automation-third", Page::Automation, last.clone()));
+    let mut pads = list.clone();
+    pads.automations.rules.clear();
+    pads.friend_watch.watches.clear();
+    pads.automations.flows = fourth(&pads);
+    pads.automations.away = vec![crate::automations_view::Device { name: PADS.into(), held: false }];
+    pads.automations.hooks = vec![party(), Hook { id: "223456789".into(), name: "Late Night Orbit".into() }];
+    let ask = |id, flow: &Flow, step: &Step| {
+        let (says, yes) = crate::controller::flows::question(&[step], &[]);
+        Ask { id, flow: flow.id, says, yes: yes.into(), people: Vec::new(), until: now() + 100 }
+    };
+    let asked = &pads.automations.flows;
+    pads.automations.asks = vec![ask(1, &asked[1], &asked[1].steps[0]), ask(2, &asked[2], &asked[2].steps[1])];
+    scenarios.push(scene("b1237-automation-pads", Page::Automation, pads.clone()));
     for name in EDITOR {
         let s = match name {
             "b1237-editor-ran" => &ran,
+            "b1237-editor-pad" | "b1237-editor-steps" | "b1237-editor-discord" | "b1237-editor-hook" | "b1237-editor-until" | "b1237-editor-bio" | "b1237-editor-bring" => &pads,
             "b1237-editor-tried" => &tried,
             "b1237-editor-parameter" | "b1237-editor-sets" | "b1237-editor-switch" | "b1237-editor-state" | "b1237-editor-music" | "b1237-editor-otherwise" => &last,
             _ => &list,
@@ -333,6 +391,8 @@ pub(super) fn before(ctl: &crate::controller::Controller, sc: &Scenario) {
     if let Some(account) = sc.snapshot.automations.account.as_ref() {
         ctl.automations_stand_in(account);
     }
+    // No device of this computer's is asked, opened or shown.
+    ctl.midi_stand_in(&[PADS], &[PADS, "Desk Synth"]);
 }
 
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
@@ -393,13 +453,23 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
             "b1237-route-from" | "b1237-route-devices" => Block::From,
             "b1237-route-change" => Block::Change,
             "b1237-route-to" => Block::To(1),
+            "b1237-route-knob" | "b1237-route-universe" | "b1237-route-wire" => Block::From,
+            "b1237-route-lights" | "b1237-route-network" | "b1237-route-note" => Block::To(0),
             _ => return,
         };
-        let route = sc.snapshot.osc_routes.routes[if block == Block::From { 1 } else { 0 }].route.clone();
+        let at = match sc.name {
+            "b1237-route-knob" => 0,
+            "b1237-route-lights" | "b1237-route-network" => 1,
+            "b1237-route-universe" => 2,
+            "b1237-route-wire" => 3,
+            "b1237-route-note" => 4,
+            _ => usize::from(block == Block::From),
+        };
+        let route = sc.snapshot.osc_routes.routes[at].route.clone();
         let at = Rect::from_center_size(pos2(700.0, 260.0), vec2(600.0, 72.0));
         let e = app.automation_mut().show_osc().stage_editor(at, Some(route));
         e.stage_mine(vec![std::net::Ipv4Addr::new(192, 168, 1, 10)]);
-        e.stage(block, sc.name == "b1237-route-devices");
+        e.stage(block, matches!(sc.name, "b1237-route-devices" | "b1237-route-network"));
         return;
     }
     if f != 45 || !EDITOR.contains(&sc.name) {
@@ -437,6 +507,13 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         "b1237-editor-switch" => state.stage(at, Some(new(Start::Press, vec![Step::Switch { name: "Party".into(), turn: Turn::Flip }]))).stage(Some((false, 0)), false),
         "b1237-editor-state" => state.stage(at, Some(new(Start::World, vec![Step::State { state: Person::default() }]))).stage(Some((false, 0)), false),
         "b1237-editor-music" => state.stage(at, Some(new(Start::World, vec![Step::Music { music: Music::Pause }, Step::Wait { seconds: 60 }, Step::Music { music: Music::Play }]))).stage(Some((false, 1)), false),
+        "b1237-editor-pad" => state.stage(at, Some(new(Start::Midi { dial: dial(What::Control(7)), is: Goes::Above { than: 64_000 } }, vec![Step::Picture]))).stage(None, false),
+        "b1237-editor-steps" => state.stage(at, Some(new(Start::World, vec![]))).stage(Some((false, 0)), true),
+        "b1237-editor-discord" => state.stage(at, Some(fourth(s)[1].clone())).stage(Some((false, 0)), false),
+        "b1237-editor-hook" => state.stage(at, Some(new(Start::World, vec![Step::Discord { hook: Hook::default(), text: String::new(), card: true }]))).stage(Some((false, 0)), false),
+        "b1237-editor-until" => state.stage(at, Some(fourth(s)[3].clone())).stage(Some((false, 1)), false),
+        "b1237-editor-bio" => state.stage(at, Some(new(Start::World, vec![Step::Home { world: None }, Step::Bio { text: "Usually in {world}.".into() }]))).stage(Some((false, 1)), false),
+        "b1237-editor-bring" => state.stage(at, Some(fourth(s)[3].clone())).stage(Some((false, 2)), false),
         "b1237-editor-otherwise" => {
             state.stage(at, Some(third(s)[0].clone()));
         }

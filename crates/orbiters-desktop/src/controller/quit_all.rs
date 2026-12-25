@@ -363,6 +363,26 @@ fn close_windows(_pid: u32) -> bool {
     false
 }
 
+/// The VRChat of this computer asked to close, as its window's cross does, and waited for: whether it did. `account`'s own when several
+/// run and it is known which is whose.
+#[cfg_attr(test, allow(dead_code))]
+pub(super) fn close_vrchat(only: Option<u32>) -> Result<(), String> {
+    close_vrchat_on(&Here, only, Duration::from_secs(30))
+}
+
+fn close_vrchat_on(m: &dyn Machine, only: Option<u32>, within: Duration) -> Result<(), String> {
+    let all: Vec<Proc> = targets(&m.processes()).vrchat;
+    let ours: Vec<Proc> = all.iter().filter(|p| only.is_none_or(|pid| p.pid == pid)).cloned().collect();
+    if ours.is_empty() {
+        return Err(tr("VRChat was not running").into());
+    }
+    if only.is_none() && ours.len() > 1 {
+        return Err(tr("Several VRChats run on this computer, and which one is this account's is not known").into());
+    }
+    ours.iter().for_each(|p| drop(m.ask_to_close(p)));
+    if wait_for(m, &ours, within, &|| false) == Some(true) { Ok(()) } else { Err(Ended::VrchatOnlyStayed.says().into()) }
+}
+
 impl Controller {
     /// All tools' Quit everything, confirmed. A Mac can close only the VRChat Home started.
     pub fn quit_everything(self: &Shared, selection: Selection) {
@@ -581,6 +601,21 @@ mod tests {
         assert_eq!(steps, vec![State::ClosingSteamVr]);
         let none = Fake::default();
         assert_eq!(run(&none, &Targets::default(), &mut |_| {}, quick()), Outcome::Nothing);
+    }
+
+    /// Batch 1237, a flow that closes VRChat: the account's own where it is known, none of several where it is not; never killed.
+    #[test]
+    fn a_flow_closes_its_own_vrchat_and_guesses_none() {
+        let (soon, two) = (Duration::from_millis(30), || Fake { running: RefCell::new(vec![vrchat(10), vrchat(11), monitor(20)]), ..Default::default() });
+        let fake = two();
+        assert!(close_vrchat_on(&fake, None, soon).unwrap_err().contains("Several") && asked_pids(&fake).is_empty());
+        assert!(close_vrchat_on(&fake, Some(20), soon).is_err() && asked_pids(&fake).is_empty(), "not a VRChat");
+        assert_eq!((close_vrchat_on(&fake, Some(11), soon), asked_pids(&fake)), (Ok(()), vec![11]));
+        assert_eq!((close_vrchat_on(&fake, None, soon), asked_pids(&fake)), (Ok(()), vec![11, 10]), "the only one left");
+        assert!(close_vrchat_on(&fake, None, soon).is_err() && fake.running.borrow().iter().any(|p| p.pid == 20), "SteamVR stays");
+        let fake = Fake { stubborn: vec![10], ..two() };
+        assert_eq!(close_vrchat_on(&fake, Some(10), soon), Err(Outcome::VrchatOnlyStayed.says().to_string()));
+        assert_eq!(fake.running.borrow().len(), 3, "asked, and left as it is");
     }
 
     /// Batch 1202: a cancel in the moment of grace closes nothing; while VRChat closes it leaves SteamVR alone; once SteamVR is asked

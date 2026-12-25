@@ -13,6 +13,7 @@
 //! The auto-accept rules (`controller/automations.rs`) and the friend alerts (`controller/friend_watch.rs`) run as they always did.
 
 use super::automations::{here, rule_answers, signed_in, HISTORY_SHOWN};
+use super::flows_also::{hooks, shown, Outside, LOOK_S};
 use super::flows_moves::SWITCHES;
 use super::notify_sounds::Cue;
 use super::{unix_ms, Controller, NoticeKind, Shared};
@@ -20,14 +21,15 @@ use crate::automations_view::{Ask, Old, Tried};
 use crate::controller::friend_watch::{Alert, ALERT_MS};
 use crate::state::Snapshot;
 use orbiters_core::automation_store as store;
-use orbiters_core::launcher::{Action, InviteKind, Notice, Presence, ProfileEdit, Saving, Status as Dot, Whereabouts};
+use orbiters_core::launcher::{Action, InviteKind, Notice, Presence, ProfileEdit, Status as Dot, Whereabouts};
 use orbiters_core::locks::*;
 use orbiters_core::log_warn;
 use orbiters_core::osc::OscValue;
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::automations::{self, Person, SetBy, Verdict, FRESH_S, WAIT_UNKNOWN_S};
 use orbiters_n4n0_core::flows::{self, Admit, Around, Cause, Engine, Facts, Flow, Last, Made, Moment, Music, Ran, Run, Sound, Spot, Step, They, Turn, Went, Who};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const TASK: &str = "flows"; // i18n: not shown (a task's name)
@@ -47,12 +49,14 @@ struct Parked {
     until: i64,
 }
 
-/// A run that waits for its moment (`at`, Unix seconds): `steps`, those it was started with, from `from` on.
-struct Later {
-    at: i64,
-    run: Run,
-    from: usize,
-    steps: Vec<Step>,
+/// A run that waits for its moment (`at`, Unix seconds): `steps`, those it was started with, from `from` on. `over`: it waits for the
+/// step `from` to hold, looked at again at `at`, until then at the latest.
+pub(super) struct Later {
+    pub(super) at: i64,
+    pub(super) run: Run,
+    pub(super) from: usize,
+    pub(super) steps: Vec<Step>,
+    pub(super) over: Option<i64>,
 }
 
 /// The most runs that wait at once, of all flows: a wait that is started over and over keeps no more.
@@ -70,16 +74,20 @@ struct Told {
 
 #[derive(Default)]
 pub(super) struct Runtime {
-    engine: Engine,
+    pub(super) engine: Engine,
     /// Invites and invite requests looked at in this run of the service.
     requests: HashSet<String>,
     /// The flow deleted last, for Undo: its number, its row as it was written, whose it is.
     gone: Option<(u64, String, String)>,
-    queue: VecDeque<Run>,
+    pub(super) queue: VecDeque<Run>,
     /// Runs whose checks cannot be known yet.
     waiting: Vec<Run>,
     parked: Vec<Parked>,
-    later: Vec<Later>,
+    pub(super) later: Vec<Later>,
+    /// The MIDI devices heard for the flows that start by one.
+    pub(super) devices: BTreeSet<String>,
+    /// A test's stand-in for Discord and the programs of this computer; none: they themselves, and in a test nothing.
+    pub(super) outside: Option<Arc<dyn Outside>>,
     tries: Vec<(Flow, u64)>,
     /// The page asked for the parameters of the avatar worn.
     look: bool,
@@ -89,6 +97,17 @@ pub(super) struct Runtime {
     runs: u64,
     /// The moment the scheduler's task sleeps to was reckoned with these: both clocks and the offset from UTC.
     reckoned: Option<(Instant, i64, i64)>,
+}
+
+/// What an account's store has of its flows: those this version knows, the names of those a newer one made, what they did, the switches
+/// that are on and the Discord channels.
+#[derive(Default)]
+pub(super) struct Read {
+    pub(super) flows: Vec<Flow>,
+    pub(super) newer: Vec<(u64, String)>,
+    pub(super) ran: Vec<Ran>,
+    pub(super) switches: Vec<String>,
+    pub(super) hooks: Vec<flows::also::Hook>,
 }
 
 impl Runtime {
@@ -102,11 +121,11 @@ impl Runtime {
     }
 }
 
-fn now_s() -> i64 {
+pub(super) fn now_s() -> i64 {
     (unix_ms() / 1000) as i64
 }
 
-fn offset(at: i64) -> i64 {
+pub(super) fn offset(at: i64) -> i64 {
     i64::from(orbiters_core::presence_history::local_utc_offset_secs(at))
 }
 
@@ -138,12 +157,12 @@ impl Controller {
         });
     }
 
-    fn flows_wake(&self) {
+    pub(super) fn flows_wake(&self) {
         self.scheduler.wake(TASK);
     }
 
     /// The account's flows, those of a newer version and what was done, read from its store (open already).
-    pub(super) fn flows_read(&self) -> (Vec<Flow>, Vec<(u64, String)>, Vec<Ran>, Vec<String>) {
+    pub(super) fn flows_read(&self) -> Read {
         let rt = self.automations.locked();
         let Some(conn) = rt.conn.as_ref() else { return Default::default() };
         let rows = store::flows(conn).unwrap_or_else(|e| {
@@ -153,7 +172,7 @@ impl Controller {
         let (known, newer) = flows::read(&rows);
         let ran = store::recent_flows(conn, HISTORY_SHOWN).unwrap_or_default().iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
         let switches = orbiters_core::history_store::meta(conn, SWITCHES).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
-        (known, newer, ran, switches)
+        Read { flows: known, newer, ran, switches, hooks: hooks(conn) }
     }
 
     /// The friends list, the invite requests or the account's place were published changed: what they start is queued.
@@ -164,6 +183,9 @@ impl Controller {
         let st = Some(&view.automations).filter(|st| st.account.as_deref() == account);
         let any = st.is_some_and(|st| st.flows.iter().any(|f| f.on));
         let now = now_s();
+        if self.flows_devices_differ(st.map_or(&[], |st| &st.flows)) {
+            self.flows_wake();
+        }
         let mut started = false;
         {
             let mut rt = self.flows.locked();
@@ -271,6 +293,7 @@ impl Controller {
         let account = signed_in(&s).map(str::to_string);
         let flows = s.automations.flows.clone();
         let now = now_s();
+        self.flows_devices(if account.is_some() { &flows } else { &[] }, now);
         let (tries, answers, missed, expired, due, look);
         {
             let mut rt = self.flows.locked();
@@ -386,10 +409,12 @@ impl Controller {
 
     /// The steps of `flow` from the one numbered `from`, for `run`; the first that fails ends it. `yes`: the person said yes to
     /// that one; a run ChatGPT asked for had its yes to all of them.
-    fn flows_steps(self: &Shared, account: &str, flow: &Flow, run: Run, from: usize, yes: bool) {
-        let steps = flow.steps_of(&run);
+    pub(super) fn flows_steps(self: &Shared, account: &str, flow: &Flow, mut run: Run, from: usize, yes: bool) {
+        let steps = flow.steps_of(&run).to_vec();
         for (i, step) in steps.iter().enumerate().skip(from) {
+            let ready = self.flows_ready(step);
             let done = match step {
+                _ if ready.is_err() => ready,
                 step if flow.asks(step) && run.request().is_none() && !(yes && i == from) => return self.flows_ask(flow, run, i),
                 Step::Tell { text } => {
                     self.flows_tell(flow, i, &run, text);
@@ -409,21 +434,33 @@ impl Controller {
                     };
                     named.map_or(Ok(()), |status| {
                         self.flows.locked().engine.makes(&run, Made::Status(status), now_s());
-                        self.flows_status(account, status)
+                        self.flows_profile(account, ProfileEdit::Status(status))
                     })
                 }
                 Step::Invite => self.flows_invite(account, &run),
-                Step::Wait { seconds } => {
-                    let steps = steps.to_vec();
+                Step::Wait { .. } | Step::Until { .. } => {
+                    let now = now_s();
+                    let (at, from, over) = match step {
+                        Step::Until { check, minutes } => match self.flows_come(account, flow, check, &run.people) {
+                            Ok(people) => {
+                                run.people = people;
+                                continue;
+                            }
+                            Err(_) => (now + LOOK_S, i, Some(now + i64::from(*minutes) * 60)),
+                        },
+                        Step::Wait { seconds } => (now + i64::from(*seconds), i + 1, None),
+                        _ => continue,
+                    };
                     let mut rt = self.flows.locked();
                     if rt.later.len() < LATER_MOST {
                         // What comes after is not waited for by who asked.
                         run.request().into_iter().for_each(|r| self.chatgpt_end(r, "started"));
-                        rt.later.push(Later { at: now_s() + i64::from(*seconds), run, from: i + 1, steps });
+                        rt.later.push(Later { at, run, from, steps, over });
                         return;
                     }
                     Err(tr("Too many flows are waiting already").into())
                 }
+                step if step.is_new() => self.flows_also(account, &run, i, step),
                 _ => self.flows_does(account, &run, step),
             };
             if let Err(text) = done {
@@ -445,6 +482,9 @@ impl Controller {
         drop(s);
         if flow.steps_of(&later.run) != later.steps {
             return;
+        }
+        if let Some(over) = later.over {
+            return self.flows_until(&account, &flow, later, over);
         }
         if now - later.at > flows::LATE_S {
             return self.flows_went(&account, &later.run, Went::Missed { due: later.at });
@@ -587,29 +627,6 @@ impl Controller {
         false
     }
 
-    /// The account's status set, unless it is so already; VRChat's own words when it would not.
-    fn flows_status(self: &Shared, account: &str, status: Dot) -> Result<(), String> {
-        let s = self.view();
-        if s.launcher.me.as_ref().is_some_and(|me| me.id == account && me.status == status) {
-            return Ok(());
-        }
-        // The app's own pace of changes to a profile: a few seconds after another one, waited out.
-        let wait = s.launcher.mine.as_ref().and_then(|m| m.next_change_at).map_or(0, |at| (at - now_s()).clamp(0, 6));
-        let answered = s.launcher.mine.as_ref().map_or(0, |m| m.answered);
-        drop(s);
-        self.flows_may_ask()?;
-        if wait > 0 {
-            std::thread::sleep(Duration::from_secs(wait as u64));
-        }
-        let _ = self.launcher_do(Action::As { account: account.to_string(), action: Box::new(Action::EditProfile(ProfileEdit::Status(status))) });
-        let s = self.view();
-        match s.launcher.mine.as_ref().filter(|m| m.answered != answered).and_then(|m| m.saving.as_ref()) {
-            Some(Saving::Saved(_)) => Ok(()),
-            Some(Saving::Failed(_, text)) => Err(text.clone()),
-            _ => Err(tr("VRChat did not take the change. Try again in a moment.").into()),
-        }
-    }
-
     /// The people of `run` invited into the account's instance; the request it answers is then put away, as its cross would.
     fn flows_invite(self: &Shared, account: &str, run: &Run) -> Result<(), String> {
         let request = match &run.cause {
@@ -620,13 +637,7 @@ impl Controller {
             if request.as_ref().is_some_and(|r| rule_answers(&self.view(), account, r, &person.id, now_s())) {
                 continue;
             }
-            self.flows_may_ask()?;
-            let sent = self.launcher_do(Action::As { account: account.to_string(), action: Box::new(Action::Invite { to: person.id.clone(), message: None }) });
-            match sent {
-                Some(Notice::Sent { .. }) => {}
-                Some(Notice::Failed { text, .. } | Notice::Error(text)) => return Err(text),
-                _ => return Err(tr("VRChat did not take the invite").into()),
-            }
+            self.flows_invites(account, &person.id)?;
         }
         if let Some(id) = request {
             let _ = self.launcher_do(Action::As { account: account.to_string(), action: Box::new(Action::Dismiss { id }) });
@@ -634,7 +645,16 @@ impl Controller {
         Ok(())
     }
 
-    fn flows_may_ask(&self) -> Result<(), String> {
+    pub(super) fn flows_invites(self: &Shared, account: &str, id: &str) -> Result<(), String> {
+        self.flows_may_ask()?;
+        match self.launcher_do(Action::As { account: account.to_string(), action: Box::new(Action::Invite { to: id.to_string(), message: None }) }) {
+            Some(Notice::Sent { .. }) => Ok(()),
+            Some(Notice::Failed { text, .. } | Notice::Error(text)) => Err(text),
+            _ => Err(tr("VRChat did not take the invite").into()),
+        }
+    }
+
+    pub(super) fn flows_may_ask(&self) -> Result<(), String> {
         if self.flows.locked().engine.may_ask_vrchat(now_s()) {
             return Ok(());
         }
@@ -646,8 +666,20 @@ impl Controller {
     fn flows_ask(&self, flow: &Flow, mut run: Run, at: usize) {
         run.at = now_s();
         let steps = flow.steps_of(&run).to_vec();
-        let asking: Vec<&Step> = if run.request().is_some() { steps.iter().filter(|s| flow.asks(s)).collect() } else { steps.get(at).into_iter().collect() };
-        let (mut says, yes) = question(&asking, &run.people);
+        let all = run.request().is_some();
+        let asked = steps.iter().enumerate().filter(|(i, s)| if all { flow.asks(s) } else { *i == at });
+        // A post goes out as it is read now.
+        let s = self.view();
+        let asking: Vec<Step> = asked
+            .map(|(i, step)| {
+                let (step, body) = shown(&s, &run, step);
+                run.said.retain(|(n, _)| *n != i);
+                run.said.extend(body.map(|b| (i, b)));
+                step
+            })
+            .collect();
+        drop(s);
+        let (mut says, yes) = question(&asking.iter().collect::<Vec<_>>(), &run.people);
         let mut until = run.at + flows::ASK_S;
         let mut band = ASK_BAND_MS;
         if let Cause::Asked { until: over, .. } = &run.cause {
@@ -1010,6 +1042,10 @@ impl Controller {
                 let to = match is { flows::Goes::Off => 0, flows::Goes::Equal { to } => *to, flows::Goes::Above { than } | flows::Goes::Below { than } => *than, _ => flows::ONE };
                 Cause::Parameter { name: name.clone(), to }
             }
+            flows::Start::Midi { dial, is } => {
+                let to = match is { flows::Goes::Off => 0, flows::Goes::Equal { to } => *to, flows::Goes::Above { than } | flows::Goes::Below { than } => *than, _ => i64::from(dial.what.most()) * flows::ONE };
+                Cause::Midi { dial: dial.clone(), to }
+            }
             flows::Start::At { .. } | flows::Start::Every { .. } => Cause::Time { due: now },
         };
         let people: Vec<Person> = with.iter().cloned().collect();
@@ -1044,8 +1080,8 @@ fn known(s: &Snapshot, id: &str) -> Option<bool> {
 
 /// What the checks of `flow` ask about: where the account is, what it wears and who started it. Read only for a flow with such a
 /// check.
-fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> Around {
-    if !flow.only_if.iter().any(|c| matches!(c.bare(), flows::Check::More(_))) {
+pub(super) fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> Around {
+    if !flow.checks().any(|c| matches!(c, flows::Check::More(_))) {
         return Around::default();
     }
     let world = &s.vrchat.world;
@@ -1069,6 +1105,7 @@ fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> Around
         avatar: worn(s),
         them: followed.then(|| people.iter().map(|p| (p.id.clone(), them(p))).collect::<HashMap<_, _>>()),
         switches: s.automations.switches.iter().cloned().collect(),
+        my_text: l.me.as_ref().filter(|me| followed && me.id == account).map(|me| me.status_text.clone()),
     }
 }
 
@@ -1100,7 +1137,7 @@ fn worn(s: &Snapshot) -> Option<Person> {
 }
 
 /// What the blanks of a text are filled with: the world is the invite's, or where the friend went, else the account's own.
-fn facts(s: &Snapshot, run: &Run, now: i64) -> Facts {
+pub(super) fn facts(s: &Snapshot, run: &Run, now: i64) -> Facts {
     let own = || super::social::own_instance(s).and(s.vrchat.world.world_name.clone()).unwrap_or_default();
     let world = match (&run.cause, run.people.as_slice()) {
         (Cause::Invited { world, .. }, _) => world.clone(),
@@ -1110,11 +1147,23 @@ fn facts(s: &Snapshot, run: &Run, now: i64) -> Facts {
         },
         _ => own(),
     };
-    let people = signed_in(s).and_then(|a| match (super::social::own_instance(s), automations::room_of(&s.vrchat.world, s.vrchat.running, a)) {
-        (None, _) => Some(0),
-        (_, room) => room.ok().map(|r| r.people.len()),
-    });
-    Facts { time: crate::words::local_clock(now.max(0) as u64), world, people }
+    let place = super::social::own_instance(s);
+    let room = signed_in(s).filter(|_| place.is_some()).and_then(|a| automations::room_of(&s.vrchat.world, s.vrchat.running, a).ok());
+    let people = if signed_in(s).is_some() && place.is_none() { Some(0) } else { room.as_ref().map(|r| r.people.len()) };
+    let mut friends: Vec<Person> = room.map(|r| r.people.into_iter().filter(|p| known(s, &p.id).is_some()).collect()).unwrap_or_default();
+    friends.sort_by(|a, b| a.name.cmp(&b.name));
+    let access = s.vrchat.world.instance.as_deref().filter(|_| place.is_some());
+    let who = run.people.first().and_then(|p| s.launcher.friend(&p.id));
+    Facts {
+        time: crate::words::local_clock(now.max(0) as u64),
+        world,
+        people,
+        avatar: worn(s).map(|a| a.name).unwrap_or_default(),
+        access: access.map(|i| flows::access_name(orbiters_core::launcher_feed::access(i).0).to_string()).unwrap_or_default(),
+        friends: flows::all_of(&friends),
+        status: who.map(|f| automations::status_name(if f.presence == Presence::Offline { Dot::Offline } else { f.status }).to_string()).unwrap_or_default(),
+        text: who.map(|f| f.status_text.clone()).unwrap_or_default(),
+    }
 }
 
 /// "Invite Kira here?"
@@ -1126,11 +1175,27 @@ pub fn asks(people: &[Person]) -> String {
 /// What is asked before `steps` are done with `people`, and the word that says yes.
 pub fn question(steps: &[&Step], people: &[Person]) -> (String, &'static str) {
     // Whom an invite goes to is said first: a small card has room for that whatever follows.
-    let (invites, others): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(|s| matches!(s, Step::Invite));
+    let (invites, others): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(|s| matches!(s, Step::Invite | Step::Bring { .. } | Step::AskInvite { .. } | Step::Answer { .. }));
     let mut out: Vec<(String, &'static str)> = Vec::new();
     for step in invites.into_iter().chain(others) {
         out.push(match step {
             Step::Update { commission, .. } => (tr!("Post the update on {commission}?", commission = commission.name), tr_ctx("flow", "Post")),
+            Step::AskInvite { to, text } => {
+                let names = to.as_ref().map_or_else(|| flows::all_of(&people[..people.len().min(flows::INVITE_MOST)]), |p| p.name.clone());
+                let says = if text.trim().is_empty() { tr!("Ask {name} for an invite?", name = names) } else { tr!("Ask {name} for an invite, saying “{text}”?", name = names, text = text.trim()) };
+                (says, tr_ctx("flow", "Ask"))
+            }
+            Step::Answer { text } => (tr!("Answer {name} “{text}”?", name = flows::all_of(people), text = text.trim()), tr_ctx("flow", "Send")),
+            Step::Bring { people } => (asks(people), tr_ctx("flow", "Invite")),
+            Step::Discord { hook, text, card } => {
+                let says = match (text.trim(), card) {
+                    ("", _) => tr!("Post where you are to {channel} on Discord?", channel = hook.name),
+                    (text, false) => tr!("Post “{text}” to {channel} on Discord?", text = text, channel = hook.name),
+                    (text, true) => tr!("Post “{text}” and where you are to {channel} on Discord?", text = text, channel = hook.name),
+                };
+                (says, tr_ctx("flow", "Post"))
+            }
+            Step::Close => (tr("Close VRChat?").into(), tr_ctx("flow", "Close")),
             _ => (asks(people), tr_ctx("flow", "Invite")),
         });
     }

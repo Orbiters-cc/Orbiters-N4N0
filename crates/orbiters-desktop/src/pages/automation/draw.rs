@@ -31,6 +31,7 @@ pub fn start_glyph(start: &Start) -> &'static str {
         Start::Press => icons::PLAY,
         Start::Parameter { .. } => icons::SLIDERS_HORIZONTAL,
         Start::Asked { .. } => icons::CHAT_TEARDROP_TEXT,
+        Start::Midi { .. } => icons::DOTS_NINE,
     }
 }
 
@@ -52,12 +53,12 @@ pub fn check_glyph(check: &Check) -> &'static str {
         Check::There(Condition::Present { .. }) => icons::USER_PLUS,
         Check::There(Condition::Absent { .. }) => icons::USER_MINUS,
         Check::Clock(Clock::Between { .. }) => icons::CLOCK,
-        Check::Clock(Clock::Days { .. }) => icons::CALENDAR_DOTS,
+        Check::Clock(Clock::Days { .. } | Clock::Date { .. }) => icons::CALENDAR_DOTS,
         Check::Clock(Clock::Playing) => icons::GAME_CONTROLLER,
         Check::More(More::Friend { .. }) => icons::USER,
         Check::More(More::Favourite { .. }) => icons::STAR,
         Check::More(More::Theirs { .. }) => icons::EYE,
-        Check::More(More::TheirText { .. }) => icons::CHAT_CENTERED_TEXT,
+        Check::More(More::TheirText { .. } | More::MyText { .. }) => icons::CHAT_CENTERED_TEXT,
         Check::More(More::WithMe { .. }) => icons::USERS_THREE,
         Check::More(More::World { .. }) => icons::GLOBE_HEMISPHERE_WEST,
         Check::More(More::Avatar { .. }) => icons::PERSON_ARMS_SPREAD,
@@ -88,6 +89,15 @@ pub fn step_glyph(step: &Step) -> &'static str {
         Step::Event { .. } => icons::CALENDAR_BLANK,
         Step::Idea { .. } => icons::LIGHTBULB,
         Step::Update { .. } => icons::PAPER_PLANE_TILT,
+        Step::Home { .. } => icons::HOUSE,
+        Step::StatusText { .. } => icons::CHAT_CENTERED_TEXT,
+        Step::Bio { .. } => icons::TEXT_T,
+        Step::AskInvite { .. } => icons::HAND_WAVING,
+        Step::Answer { .. } => icons::ARROW_U_UP_LEFT,
+        Step::Bring { .. } => icons::USER_PLUS,
+        Step::Discord { .. } => icons::DISCORD_LOGO,
+        Step::Close => icons::X_CIRCLE,
+        Step::Until { .. } => icons::HOURGLASS_MEDIUM,
     }
 }
 

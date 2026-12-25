@@ -22,3 +22,11 @@ crates/orbiters-desktop/src/pages/automation/osc_editor.rs
 crates/orbiters-desktop/src/controller/chatgpt.rs
 crates/orbiters-desktop/src/pages/automation/chatgpt.rs
 crates/orbiters-n4n0-core/src/flows/asked.rs
+crates/orbiters-n4n0-core/src/flows/also.rs
+crates/orbiters-n4n0-core/src/routes/midi.rs
+crates/orbiters-n4n0-core/src/routes/lights.rs
+crates/orbiters-n4n0-core/src/routes/wire.rs
+crates/orbiters-desktop/src/controller/midi.rs
+crates/orbiters-desktop/src/controller/osc_routes/wires.rs
+crates/orbiters-desktop/src/controller/flows_also.rs
+crates/orbiters-desktop/src/pages/automation/learn.rs

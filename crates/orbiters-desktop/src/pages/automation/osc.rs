@@ -12,7 +12,7 @@ use crate::pages::{header, Cx, Job};
 use egui::{pos2, vec2, Align2, Color32, Rect, Sense, Ui, UiBuilder};
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::routes::engine::Live;
-use orbiters_n4n0_core::routes::{From, Place, Route};
+use orbiters_n4n0_core::routes::{lights, midi::What, From, How, Place, Reach, Route, Wire};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
 use orbiters_ui::popup::{self, Item};
@@ -122,6 +122,9 @@ pub(super) fn from_glyph(from: &From) -> &'static str {
         From::Avatar => icons::PERSON_ARMS_SPREAD,
         From::Port { others: true, .. } => icons::DEVICE_MOBILE,
         From::Port { .. } => icons::BROADCAST,
+        From::Midi { .. } => icons::DOTS_NINE,
+        From::Lights { .. } => icons::LIGHTBULB,
+        From::Wire(_) => icons::LINK_SIMPLE,
     }
 }
 
@@ -130,18 +133,32 @@ pub(super) fn to_glyph(place: &Place) -> &'static str {
         Place::Avatar => icons::PERSON_ARMS_SPREAD,
         Place::Port { .. } => icons::DESKTOP,
         Place::Device { .. } => icons::DEVICE_MOBILE,
+        Place::Midi { .. } => icons::DOTS_NINE,
+        Place::Lights { .. } => icons::LIGHTBULB,
+        Place::Wire(_) => icons::LINK_SIMPLE,
     }
 }
 
 /// A block's two lines: what it is, and the rest under it.
 pub(super) fn from_says(r: &Route) -> (String, String) {
     let only = r.only.trim();
-    let which = if only.is_empty() { tr("everything").to_string() } else { orbiters_i18n::tr!("only {what}", what = only) };
+    let which = match &r.from {
+        _ if only.is_empty() => tr("everything").to_string(),
+        From::Midi { .. } => control(only),
+        From::Lights { .. } if only.parse::<u16>().is_ok() => orbiters_i18n::tr!("channel {number}", number = only),
+        _ => orbiters_i18n::tr!("only {what}", what = only),
+    };
     let which = match r.from {
-        From::Port { others: true, .. } => format!("{which} · {}", tr("other devices too")),
+        From::Port { others: true, .. } | From::Lights { others: true, .. } | From::Wire(Wire { to: None, others: true, .. }) => format!("{which} · {}", tr("other devices too")),
         _ => which,
     };
     (r.from.says(), which)
+}
+
+/// "Knob 7" of `1/control/7`, or the address as it is written.
+fn control(path: &str) -> String {
+    let full = if path.starts_with('/') { path.to_string() } else { format!("/midi/{path}") }; // i18n: not shown (an OSC address)
+    What::of(&full).map_or_else(|| path.into(), |(_, what)| what.says())
 }
 
 pub(super) fn change_says(r: &Route) -> (String, String) {
@@ -162,18 +179,43 @@ pub(super) fn to_says(place: &Place, path: &str) -> (String, String) {
         Place::Avatar => (tr("My avatar").into(), name),
         Place::Port { port } => (orbiters_i18n::tr!("Port {port}", port = port), name),
         Place::Device { ip, port } => (orbiters_i18n::tr!("Port {port}", port = port), format!("{ip} · {name}")),
+        Place::Midi { .. } => (place.says(), if path.is_empty() { name } else { control(path) }),
+        Place::Lights { to, .. } => {
+            let which = if path.parse::<u16>().is_ok() { orbiters_i18n::tr!("channel {number}", number = path) } else { name };
+            let there = match to {
+                Reach::Here => return (place.says(), which),
+                Reach::Device(ip) => ip.to_string(),
+                Reach::All => tr("everyone on your network").to_string(),
+            };
+            (place.says(), format!("{which} · {there}"))
+        }
+        Place::Wire(_) => (place.says(), name),
     }
 }
 
-/// The two or three to start with: what it says, its line, the route.
+/// Those to start with: what it says, its line, the route.
+/// A route from a pad or a knob, all of it 0 to 1 as an avatar's parameters are.
+fn pads() -> Route {
+    let mut r = Route::new(From::Midi { name: String::new() }, Place::Avatar);
+    r.change.scale = Some(orbiters_n4n0_core::routes::Scale { from: [0.0, 127.0], to: [0.0, 1.0] });
+    r
+}
+
 fn starters() -> Vec<(&'static str, &'static str, Route)> {
     let avatar = Route::new(From::Avatar, Place::Port { port: 0 });
     let port = |to| Route::new(From::Port { port: 0, others: false, only: None }, to);
-    vec![
+    let mut lamps = Route::new(From::Avatar, Place::Lights { how: How::ArtNet, universe: 0, to: Reach::Here });
+    lamps.change.scale = Some(orbiters_n4n0_core::routes::Scale { from: [0.0, 1.0], to: [0.0, 255.0] });
+    let mut all = vec![
         (tr("My avatar to a program"), tr("Lights, music or a mixer follow what your avatar does."), avatar),
         (tr("A program to my avatar"), tr("What it says becomes your avatar’s parameters, under the names they have."), port(Place::Avatar)),
         (tr("A program to another"), tr("One port heard by several programs, each under the names it knows."), port(Place::Port { port: 0 })),
-    ]
+        (tr("My avatar to stage lights"), tr("A light follows a parameter, over Art-Net or sACN."), lamps),
+    ];
+    if cfg!(windows) {
+        all.push((tr("A MIDI knob to my avatar"), tr("Turn a knob or press a pad, and a parameter follows."), pads()));
+    }
+    all
 }
 
 /// A route being made, from the header's button.
@@ -269,6 +311,11 @@ fn about_avatar(r: &Route) -> bool {
     r.from == From::Avatar || r.to.iter().any(|t| t.place == Place::Avatar)
 }
 
+/// Why a MIDI device is not heard; `held`: another program has it.
+pub(super) fn not_heard(device: &str, held: bool) -> String {
+    if held { orbiters_i18n::tr!("Another program has {device}: close it there", device = device) } else { orbiters_i18n::tr!("{device} is not connected", device = device) }
+}
+
 /// How a route does, its colour, and whether messages pass.
 fn how(shown: &Shown, live: Option<&Live>, all_muted: bool) -> (String, Color32, bool) {
     let r = &shown.route;
@@ -282,15 +329,21 @@ fn how(shown: &Shown, live: Option<&Live>, all_muted: bool) -> (String, Color32,
         _ if r.circled => (tr("Turned itself off: another program sends its messages straight back, in a circle").into(), bad, false),
         Goes::Not(no) => (no.says(), if r.on { bad } else { quiet }, false),
         Goes::Taken { port, program, .. } => (orbiters_i18n::tr!("Port {port} is already used by {program}", port = port, program = holder(program)), bad, false),
+        Goes::Device { name, held } => (not_heard(name, *held), theme::WARN, false),
         Goes::Refused { port } => (orbiters_i18n::tr!("This computer did not let N4N0 listen on port {port}", port = port), bad, false),
         Goes::Off => (with(tr("Off").into()), quiet, false),
         Goes::Runs { beside: Some(program) } => {
-            let port = match r.from { From::Port { port, .. } => port, From::Avatar => 0 };
+            let port = match &r.from {
+                From::Port { port, .. } | From::Wire(Wire { port, .. }) => *port,
+                From::Lights { how, .. } => how.port(),
+                From::Avatar | From::Midi { .. } => 0,
+            };
             (orbiters_i18n::tr!("{program} came to port {port} too, and may hear nothing while this runs", program = program, port = port), theme::WARN, false)
         }
         Goes::Runs { .. } => {
             let rate = live.map_or(0, |l| l.rate);
-            let says = if rate > 0 { a_second(rate) } else if live.is_some_and(|l| l.count > 0) { tr("Quiet now").into() } else { tr("Nothing has come yet").into() };
+            let waits = live.is_some_and(|l| l.waits);
+            let says = if waits { tr("Waits for the other side of its connection").into() } else if rate > 0 { a_second(rate) } else if live.is_some_and(|l| l.count > 0) { tr("Quiet now").into() } else { tr("Nothing has come yet").into() };
             let muted = r.muted || all_muted;
             (with(if muted { format!("{} · {says}", tr_ctx("osc route", "Muted")) } else { says }), quiet, rate > 0 && !muted)
         }

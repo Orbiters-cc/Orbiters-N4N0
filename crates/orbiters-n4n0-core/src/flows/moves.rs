@@ -112,6 +112,8 @@ pub struct Change {
     pub gone: Vec<u64>,
     /// The switches that are on; none: as they are.
     pub switches: Option<Vec<String>>,
+    /// Discord channels that come along: number and address, to be sealed.
+    pub hooks: Vec<(String, String)>,
     pub moves: Vec<Move>,
 }
 
@@ -246,7 +248,7 @@ fn begin(moves: &mut Vec<Move>, at: usize, w: &dyn World) -> Goes<()> {
         return stays(tr("VRCNext’s file is not as N4N0 knows it, so it is left alone"));
     }
     let ours = w.ours();
-    let mut switches = None;
+    let (mut switches, mut hooks) = (None, Vec::new());
     match m.way {
         Way::Here => {
             let theirs = book.flow(&m.theirs);
@@ -257,6 +259,7 @@ fn begin(moves: &mut Vec<Move>, at: usize, w: &dyn World) -> Goes<()> {
                 let Some(theirs) = theirs else { return stays(tr("It is not in VRCNext any more")) };
                 let fits = here::here(theirs, &book, &|id| w.name(id)).map_err(|no| Stop::Stays(does_not_fit(&no)))?;
                 switches = switched(&ours, &fits.switches);
+                hooks = fits.hooks;
                 m.ours = numbered(fits.flows, &ours, w.now_ms() / 1000);
             } else {
                 // Their numbers may have gone to others meanwhile.
@@ -288,7 +291,7 @@ fn begin(moves: &mut Vec<Move>, at: usize, w: &dyn World) -> Goes<()> {
         }
     }
     (m.stage, m.at, m.hold) = (Stage::Going, w.now_ms() / 1000, None);
-    keep(moves, at, m, w, |m| Change { put: off(&m.ours), switches, ..Default::default() })
+    keep(moves, at, m, w, |m| Change { put: off(&m.ours), switches, hooks, ..Default::default() })
 }
 
 /// `flows` as new ones of the account.
@@ -353,7 +356,7 @@ fn go_on(moves: &mut Vec<Move>, at: usize, w: &dyn World) -> Goes<Way> {
                     let mut flows = numbered(fits.flows, &ours, w.now_ms() / 1000);
                     flows.iter_mut().for_each(|f| f.on = theirs.on);
                     let next = Move { raw: theirs.raw.clone(), ours: flows, ..m };
-                    keep(moves, at, next, w, |m| Change { put: off(&m.ours), gone, ..Default::default() })?;
+                    keep(moves, at, next, w, |m| Change { put: off(&m.ours), gone, hooks: fits.hooks, ..Default::default() })?;
                 }
                 book.without(&moves[at].theirs)
             }

@@ -224,6 +224,8 @@ crates/orbiters-setup/src/trace.rs
 crates/orbiters-smooth/src/jump_tests.rs
 # The Automation page's flows (batch 1237): tests, on made-up friends.
 crates/orbiters-n4n0-core/src/flows_tests.rs
+crates/orbiters-n4n0-core/src/flows/also_tests.rs
+crates/orbiters-desktop/src/controller/flows_also_tests.rs
 crates/orbiters-desktop/src/controller/flows_tests.rs
 crates/orbiters-desktop/src/controller/flows_moves_tests.rs
 crates/orbiters-desktop/src/controller/chatgpt_tests.rs

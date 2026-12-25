@@ -253,6 +253,8 @@ pub struct Controller {
     automations: Mutex<automations::Runtime>,
     /// The computer's OSC routes (controller/osc_routes.rs).
     osc_routes: osc_routes::Routes,
+    /// The MIDI devices routes and flows hear (controller/midi.rs).
+    midi: midi::Hub,
     /// The Automation page's flows (controller/flows.rs): what they keep between two looks, the runs that wait.
     flows: Mutex<flows::Runtime>,
     /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
@@ -400,10 +402,12 @@ mod dolly;
 mod flying;
 pub mod friend_watch;
 pub mod automations;
+mod midi;
 pub mod osc_routes;
 pub mod flows;
 pub mod chatgpt;
 mod flows_moves;
+mod flows_also;
 pub mod social_notice;
 pub mod social;
 pub mod social_messages;
@@ -619,6 +623,7 @@ impl Controller {
             social_notice: Mutex::new(social_notice::Runtime::default()),
             automations: Mutex::new(automations::Runtime::default()),
             osc_routes: osc_routes::Routes::new(),
+            midi: midi::Hub::new(),
             flows: Mutex::new(flows::Runtime::default()),
             flow_writes: Mutex::new(()),
             chatgpt: Mutex::new(chatgpt::Runtime::default()),

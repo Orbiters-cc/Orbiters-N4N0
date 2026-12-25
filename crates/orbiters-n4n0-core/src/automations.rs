@@ -330,6 +330,8 @@ pub enum Why {
     Switch { name: String, on: bool },
     /// The friends list was not known.
     FriendsUnknown,
+    /// The person's own status text did not say it.
+    MyText,
 }
 
 impl Why {
@@ -358,6 +360,7 @@ impl Why {
             Why::NotFavourite => tr("They are not in your favourites").into(),
             Why::TheirStatus { is } => tr!("Their status was {status}", status = status_name(*is)),
             Why::TheirText => tr("Their status text did not say it").into(),
+            Why::MyText => tr("Your status text did not say it").into(),
             Why::WithMe => tr("They were in your instance").into(),
             Why::NotWithMe => tr("They were not in your instance").into(),
             Why::World { name } if name.is_empty() => tr("You were in another world").into(),

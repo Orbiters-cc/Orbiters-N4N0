@@ -340,11 +340,11 @@ fn list_at(ctx: &egui::Context, id: Id, anchor: Rect, items: &[Item<'_>], select
                 let live = open && !item.disabled;
                 widgets::note_control(ctx, item.label, r, live);
                 let resp = ui.interact(r, id.with(("row", i)), if live { Sense::click() } else { Sense::hover() });
-                if live && widgets::pressed(&resp) {
+                if live && widgets::activated(&resp) {
                     widgets::note_press(item.label);
                     picked = Some(i);
                 }
-                let hover = anim::toggle(ctx, id.with(("row-hover", i)), live && resp.hovered(), Spring::SNAPPY);
+                let hover = anim::toggle(ctx, id.with(("row-hover", i)), live && (resp.hovered() || resp.has_focus()), Spring::SNAPPY);
                 let p = ui.painter();
                 if hover > 0.01 {
                     let fill = if item.danger { theme::alpha(theme::DANGER, 0.12 * hover) } else { theme::white(0.07 * hover) };

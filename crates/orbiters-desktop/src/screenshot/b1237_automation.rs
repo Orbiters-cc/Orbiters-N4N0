@@ -221,7 +221,7 @@ pub(super) fn morphs(gpu: &mut Offscreen, out: &Path, settings: &Settings, scale
         run.app.set_page(Page::Automation, 0.0);
         run.stepped = Some(run.time());
         let tag = if reduced { "reduced" } else { "motion" };
-        let mut film = |run: &mut Run<'_>, name: &str, act: &dyn Fn(&mut App, f64)| -> anyhow::Result<()> {
+        let film = |run: &mut Run<'_>, name: &str, act: &dyn Fn(&mut App, f64)| -> anyhow::Result<()> {
             for _ in 0..70 {
                 run.frame(Vec::new(), false)?;
             }

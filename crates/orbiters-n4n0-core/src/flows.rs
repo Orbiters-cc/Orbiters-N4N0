@@ -10,12 +10,15 @@
 //! What cannot be checked never acts. Nothing missed is made up later: a time passed by more than [`LATE_S`] is skipped,
 //! and what changed among the friends while the list was not followed for longer than that is not told as news.
 
+pub mod also;
 pub mod asked;
 pub mod moves;
 pub mod vrcnext;
 
+use also::{Dial, Hook};
 use asked::{Event, Takes};
 use crate::automations::{self, Condition, Here, Person, Rule, SetBy, Trigger, Verdict, Why};
+use crate::routes::midi::Moved;
 use crate::watches::{self, Watch, When};
 use orbiters_core::launcher::{Friend, InstanceAccess, Presence, Status, Whereabouts};
 use orbiters_i18n::{fill, tr, tr_ctx, tr_n};
@@ -24,7 +27,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The newest kind of flow this program knows; one of a later kind is kept and shown, never run or written over. A flow is
 /// written with the first kind that holds all it uses ([`Flow::needs`]), so an older program goes on running the rest.
-pub const KIND: u32 = 4;
+pub const KIND: u32 = 5;
 /// The most flows an account keeps, steps and checks one holds.
 pub const FLOWS_MOST: usize = 100;
 pub const STEPS_MOST: usize = 8;
@@ -69,6 +72,8 @@ pub const NAME_MOST: usize = 120;
 const OWN_PARAMETERS: &str = "N4N0/"; // i18n: not shown (a parameter's name)
 /// In the first seconds of an avatar, or of listening to it, what it says is how it is, not what changed (seconds).
 pub const LOADS_S: i64 = 3;
+/// A knob that says nothing for this long was let go (seconds).
+const STILL_S: i64 = 2;
 /// Numbers of an avatar's parameters are kept in thousandths: on is 1000.
 pub const ONE: i64 = 1_000;
 
@@ -163,6 +168,8 @@ pub enum Start {
         #[serde(default)]
         takes: Option<Takes>,
     },
+    /// A pad, key, knob or wheel of a MIDI device of this computer comes to be so; its numbers are the device's own (0 to 127).
+    Midi { dial: Dial, is: Goes },
 }
 
 /// What a parameter comes to; numbers in thousandths ([`ONE`]).
@@ -178,6 +185,18 @@ pub enum Goes {
 }
 
 impl Goes {
+    /// "When [name] turns on"; `name` marked already.
+    fn says(self, name: &str) -> String {
+        match self {
+            Goes::On => tr!("When {parameter} turns on", parameter = name),
+            Goes::Off => tr!("When {parameter} turns off", parameter = name),
+            Goes::Equal { to } => tr!("When {parameter} becomes {number}", parameter = name, number = marked(&number(to))),
+            Goes::Above { than } => tr!("When {parameter} goes above {number}", parameter = name, number = marked(&number(than))),
+            Goes::Below { than } => tr!("When {parameter} goes below {number}", parameter = name, number = marked(&number(than))),
+            Goes::Changes => tr!("When {parameter} changes", parameter = name),
+        }
+    }
+
     /// Whether going from `was` (none: not known) to `now` is coming to it. VRChat says a parameter when it changes, so one not
     /// known before did; but from which side of a limit it came is not known.
     fn came(self, was: Option<i64>, now: i64) -> bool {
@@ -217,6 +236,13 @@ pub enum Clock {
     Days { days: Vec<u8> },
     /// VRChat runs on this computer.
     Playing,
+    /// On this day of the year (1 to 12, 1 to 31), of every year or of one.
+    Date {
+        month: u8,
+        day: u8,
+        #[serde(default)]
+        year: Option<u16>,
+    },
 }
 
 /// A check of the people who start it, or of where the person is and what they wear. A world or an avatar is kept as a
@@ -238,8 +264,18 @@ pub enum More {
     },
     /// Their status is one of these.
     Theirs { any_of: Vec<Status> },
-    /// Their status text holds these words.
-    TheirText { contains: String },
+    /// Their status text holds these words; `whole`: it is exactly them.
+    TheirText {
+        contains: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole: bool,
+    },
+    /// The person's own does.
+    MyText {
+        contains: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole: bool,
+    },
     /// They are in the person's instance.
     WithMe {
         #[serde(default)]
@@ -416,6 +452,37 @@ pub enum Step {
     Idea { board: Person, title: String, text: String },
     /// A note on a commission they work on: whoever it is for is told.
     Update { commission: Person, text: String },
+    /// The account's home world; none: the world the person is in then.
+    Home {
+        #[serde(default)]
+        world: Option<Person>,
+    },
+    /// The account's status text, and its bio: these very words.
+    StatusText { text: String },
+    Bio { text: String },
+    /// Someone asked for an invite, with a message or without; none: who started it.
+    AskInvite {
+        #[serde(default)]
+        to: Option<Person>,
+        #[serde(default)]
+        text: String,
+    },
+    /// The invite or the invite request that started it answered with a message, and put away.
+    Answer { text: String },
+    /// These people invited into the account's instance, whoever started it.
+    Bring { people: Vec<Person> },
+    /// Posted to a channel of Discord; `card`: with the world, the kind of instance and how many are in it.
+    Discord {
+        hook: Hook,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        card: bool,
+    },
+    /// VRChat asked to close, as its window's own cross does.
+    Close,
+    /// Nothing until `check` holds, then the steps after it; not in `minutes`: they are left.
+    Until { check: Box<Check>, minutes: u16 },
 }
 
 /// A parameter of the avatar worn, as the page offers it.
@@ -464,7 +531,7 @@ pub enum Turn {
 impl Step {
     /// Whether other people see it.
     pub fn seen(&self) -> bool {
-        matches!(self, Step::Status { .. } | Step::StatusAsked | Step::Invite | Step::State { .. } | Step::Avatar { .. } | Step::Picture | Step::Parameter { .. } | Step::Update { .. })
+        matches!(self, Step::Status { .. } | Step::StatusAsked | Step::Invite | Step::State { .. } | Step::Avatar { .. } | Step::Picture | Step::Parameter { .. } | Step::Update { .. } | Step::StatusText { .. } | Step::Bio { .. } | Step::AskInvite { .. } | Step::Answer { .. } | Step::Bring { .. } | Step::Discord { .. })
     }
 
     /// Whether it is done on the person's Orbiters account.
@@ -474,7 +541,12 @@ impl Step {
 
     /// Whether it takes VRChat running on this computer.
     pub fn in_game(&self) -> bool {
-        matches!(self, Step::State { .. } | Step::Avatar { .. } | Step::Picture | Step::Parameter { .. })
+        matches!(self, Step::State { .. } | Step::Avatar { .. } | Step::Picture | Step::Parameter { .. } | Step::Close)
+    }
+
+    /// Whether what follows it comes later.
+    pub fn waits(&self) -> bool {
+        matches!(self, Step::Wait { .. } | Step::Until { .. })
     }
 }
 
@@ -586,6 +658,8 @@ pub enum Cause {
     Press,
     /// A parameter of the avatar: its name and what it came to.
     Parameter { name: String, to: i64 },
+    /// A pad or a knob, and what it came to.
+    Midi { dial: Dial, to: i64 },
     /// ChatGPT, over Orbiters: the request's id, the moment it is over (Unix seconds) and the status it named.
     Asked { request: String, until: i64, status: Option<Status> },
 }
@@ -601,6 +675,8 @@ pub struct Run {
     pub chain: Vec<u64>,
     /// Why its checks did not hold: its steps are then [`Flow::otherwise`].
     pub otherwise: Option<Why>,
+    /// What the person said yes to, by the number of its step, exactly as it goes out.
+    pub said: Vec<(usize, String)>,
 }
 
 impl Run {
@@ -612,7 +688,7 @@ impl Run {
 
 impl Run {
     pub fn new(flow: u64, at: i64, people: Vec<Person>, cause: Cause) -> Self {
-        Run { flow, at, people, cause, chain: Vec::new(), otherwise: None }
+        Run { flow, at, people, cause, chain: Vec::new(), otherwise: None, said: Vec::new() }
     }
 
     /// What makes the answer to a request or to an invite one: it and the flow. Empty for what started otherwise.
@@ -659,6 +735,8 @@ pub struct Around {
     pub them: Option<HashMap<String, They>>,
     /// The person's switches that are on.
     pub switches: HashSet<String>,
+    /// The person's own status text.
+    pub my_text: Option<String>,
 }
 
 /// What a text's blanks are filled with.
@@ -668,6 +746,13 @@ pub struct Facts {
     pub world: String,
     /// How many are in the person's instance.
     pub people: Option<usize>,
+    /// The avatar the person wears, the kind of their instance and the friends in it; empty: not known, or none.
+    pub avatar: String,
+    pub access: String,
+    pub friends: String,
+    /// The status and the status text of who started it.
+    pub status: String,
+    pub text: String,
 }
 
 /// What is known when a flow is judged.
@@ -678,13 +763,16 @@ pub struct Moment {
     /// 0 = Monday.
     pub day: u8,
     pub minute: u16,
+    /// The year, the month and the day of the month.
+    pub date: (i64, u8, u8),
     pub around: Around,
 }
 
 impl Moment {
     pub fn new(here: Here, playing: bool, around: Around, offset: Offset<'_>) -> Self {
         let (day, minute) = local(here.now, offset);
-        Moment { here, playing, day, minute, around }
+        let date = also::date((here.now + offset(here.now)).div_euclid(DAY_S));
+        Moment { here, playing, day, minute, date, around }
     }
 }
 
@@ -797,18 +885,9 @@ impl Start {
             Start::MyStatus { to: Some(status) } => tr!("When my status changes to {status}", status = marked(automations::status_name(*status))),
             Start::Invited { who } => tr!("When {name} invites me", name = marked(&who.says())),
             Start::Press => tr("When I press Run").into(),
-            Start::Parameter { name, is } => {
-                let name = marked(if name.is_empty() { "…" } else { name });
-                match is {
-                    Goes::On => tr!("When {parameter} turns on", parameter = name),
-                    Goes::Off => tr!("When {parameter} turns off", parameter = name),
-                    Goes::Equal { to } => tr!("When {parameter} becomes {number}", parameter = name, number = marked(&number(*to))),
-                    Goes::Above { than } => tr!("When {parameter} goes above {number}", parameter = name, number = marked(&number(*than))),
-                    Goes::Below { than } => tr!("When {parameter} goes below {number}", parameter = name, number = marked(&number(*than))),
-                    Goes::Changes => tr!("When {parameter} changes", parameter = name),
-                }
-            }
+            Start::Parameter { name, is } => is.says(&marked(if name.is_empty() { "…" } else { name })),
             Start::Asked { name, .. } => tr!("When ChatGPT asks for “{name}”", name = marked(named(name))),
+            Start::Midi { dial, is } => also::midi_says(dial, *is),
         }
     }
 }
@@ -963,6 +1042,7 @@ impl Check {
             Check::Clock(Clock::Between { from, to }) => tr!("it is between {from} and {to}", from = marked(&clock(*from)), to = marked(&clock(*to))),
             Check::Clock(Clock::Days { days }) => tr!("it is {days}", days = marked(&days_say(days))),
             Check::Clock(Clock::Playing) => tr("VRChat is running").into(),
+            Check::Clock(Clock::Date { month, day, year }) => tr!("it is {days}", days = marked(&also::date_says(*month, *day, *year))),
             Check::More(more) => match more {
                 More::Friend { not: false } => marked(tr("they are a friend")),
                 More::Friend { not: true } => marked(tr("they are not a friend")),
@@ -974,7 +1054,10 @@ impl Check {
                     let list: Vec<&str> = any_of.iter().map(|s| automations::status_name(*s)).collect();
                     tr!("their status is {statuses}", statuses = marked(&either(&list)))
                 }
-                More::TheirText { contains } => tr!("their status text says {words}", words = marked(contains.trim())),
+                More::TheirText { contains, whole: false } => tr!("their status text says {words}", words = marked(contains.trim())),
+                More::TheirText { contains, whole: true } => tr!("their status text is exactly {words}", words = marked(contains.trim())),
+                More::MyText { contains, whole: false } => tr!("my status text says {words}", words = marked(contains.trim())),
+                More::MyText { contains, whole: true } => tr!("my status text is exactly {words}", words = marked(contains.trim())),
                 More::WithMe { not: false } => marked(tr("they are in my instance")),
                 More::WithMe { not: true } => marked(tr("they are not in my instance")),
                 More::World { worlds, not: false } => tr!("I am in {worlds}", worlds = marked(&listed(worlds))),
@@ -1000,6 +1083,7 @@ impl Check {
             }
             Clock::Days { days } => days.contains(&m.day).then_some(()).ok_or(Why::Day),
             Clock::Playing => m.playing.then_some(()).ok_or(Why::NotPlaying),
+            Clock::Date { month, day, year } => (m.date.1 == *month && m.date.2 == *day && year.is_none_or(|y| m.date.0 == i64::from(y))).then_some(()).ok_or(Why::Day),
         }
     }
 }
@@ -1025,6 +1109,10 @@ impl More {
                 Some(a) => any_of.contains(&a).then_some(()).ok_or_else(|| Why::Access { is: a }),
             },
             More::Switch { name, on } => (m.around.switches.contains(name.trim()) == *on).then_some(()).ok_or_else(|| Why::Switch { name: name.trim().to_string(), on: !on }),
+            More::MyText { contains, whole } => match &m.around.my_text {
+                None => Err(Why::StatusUnknown),
+                Some(text) => says(text, contains, *whole).then_some(()).ok_or(Why::MyText),
+            },
             _ => Ok(()),
         }
     }
@@ -1045,7 +1133,7 @@ impl More {
                 None => Err(Why::FriendsUnknown),
                 Some(s) => holds(any_of.contains(&s), Why::TheirStatus { is: s }),
             },
-            More::TheirText { contains } => holds(watches::status_contains(&they.text, contains), Why::TheirText),
+            More::TheirText { contains, whole } => holds(says(&they.text, contains, *whole), Why::TheirText),
             More::WithMe { not } => match they.with_me {
                 None => Err(Why::PeopleUnknown),
                 Some(with) => holds(with != *not, if with { Why::WithMe } else { Why::NotWithMe }),
@@ -1053,6 +1141,11 @@ impl More {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether a status text holds `words`, or is exactly them.
+fn says(text: &str, words: &str, whole: bool) -> bool {
+    if whole { !words.trim().is_empty() && text.trim() == words.trim() } else { watches::status_contains(text, words) }
 }
 
 impl Step {
@@ -1083,6 +1176,17 @@ impl Step {
             Step::Event { event } => tr!("draft the event {name}", name = named(&event.title)),
             Step::Idea { title, board, .. } => tr!("add the idea {name} to {board}", name = named(title), board = named(&board.name)),
             Step::Update { commission, .. } => tr!("post an update on {commission}", commission = named(&commission.name)),
+            Step::Home { world: None } => tr("make the world I am in my home world").into(),
+            Step::Home { world: Some(world) } => tr!("make {world} my home world", world = named(&world.name)),
+            Step::StatusText { text } => tr!("set my status text to “{text}”", text = named(text)),
+            Step::Bio { .. } => tr("change my bio").into(),
+            Step::AskInvite { to: None, .. } => tr("ask them for an invite").into(),
+            Step::AskInvite { to: Some(p), .. } => tr!("ask {name} for an invite", name = named(&p.name)),
+            Step::Answer { text } => tr!("answer “{text}”", text = named(text)),
+            Step::Bring { people } => tr!("invite {names} here", names = named(&all_of(people))),
+            Step::Discord { hook, .. } => tr!("post to {channel} on Discord", channel = named(&hook.name)),
+            Step::Close => tr("close VRChat").into(),
+            Step::Until { check, .. } => tr!("wait until {check}", check = plain(&check.says())),
         }
     }
 }
@@ -1119,7 +1223,7 @@ impl Flow {
     /// The switches it looks at or turns, each once.
     pub fn switches(&self) -> Vec<String> {
         let turned = self.all_steps().filter_map(|s| match s { Step::Switch { name, .. } => Some(name), _ => None });
-        let asked = self.only_if.iter().filter_map(|c| match c.bare() { Check::More(More::Switch { name, .. }) => Some(name), _ => None });
+        let asked = self.checks().filter_map(|c| match c { Check::More(More::Switch { name, .. }) => Some(name), _ => None });
         let mut out: Vec<String> = Vec::new();
         for name in turned.chain(asked).map(|n| n.trim()) {
             if !out.iter().any(|o| o == name) {
@@ -1134,6 +1238,12 @@ impl Flow {
         self.steps.iter().chain(&self.otherwise)
     }
 
+    /// Every check it asks: what must hold, and what a step waits for.
+    pub fn checks(&self) -> impl Iterator<Item = &Check> {
+        let waited = self.all_steps().filter_map(|s| match s { Step::Until { check, .. } => Some(check.bare()), _ => None });
+        self.only_if.iter().map(Check::bare).chain(waited)
+    }
+
     /// The step a failure names.
     pub fn step_at(&self, n: usize) -> Option<&Step> {
         n.checked_sub(STEPS_MOST).map_or_else(|| self.steps.get(n), |n| self.otherwise.get(n))
@@ -1146,8 +1256,11 @@ impl Flow {
 
     /// The first kind of program that runs all of it: 1, the first page's flows; 2, with the world, the instance and who starts it;
     /// 3, with what is done to the avatar, switches, waits, "or" and "otherwise"; 4, asked for by ChatGPT, or with something done on
-    /// Orbiters.
+    /// Orbiters; 5, what [`also`] holds.
     pub fn needs(&self) -> u32 {
+        if also::uses(self) {
+            return 5;
+        }
         if self.start.asked() || self.all_steps().any(|s| s.on_orbiters() || *s == Step::StatusAsked) {
             return 4;
         }
@@ -1202,15 +1315,15 @@ impl Flow {
     pub fn asks(&self, step: &Step) -> bool {
         match step {
             Step::Invite => !matches!(&self.start, Start::InviteRequest { who: Who::People { .. } }),
-            Step::Update { .. } => true,
+            Step::Update { .. } | Step::AskInvite { .. } | Step::Answer { .. } | Step::Bring { .. } | Step::Discord { .. } | Step::Close => true,
             _ => false,
         }
     }
 
     /// Whether it is turned on by a press alone, never by being finished: others see something of it, or something else than this
-    /// computer starts it or takes what it makes.
+    /// computer starts it or takes what it makes, or it changes the account or closes the game.
     pub fn by_press(&self) -> bool {
-        self.seen() || self.start.asked() || self.all_steps().any(Step::on_orbiters)
+        self.seen() || self.start.asked() || self.all_steps().any(|s| s.on_orbiters() || matches!(s, Step::Home { .. } | Step::Close))
     }
 
     /// Whether other people see something of what it does.
@@ -1233,6 +1346,7 @@ impl Flow {
             Start::Every { minutes } if *minutes == 0 || *minutes > 1440 => return Err(tr("Choose from 1 minute to 24 hours")),
             Start::Parameter { name, .. } if !parameter_ok(name) => return Err(tr("Choose a parameter")),
             Start::Asked { name, .. } if !asked::name_ok(name) => return Err(tr("Name it, as ChatGPT will see it")),
+            Start::Midi { dial, .. } if !dial.ok() => return Err(tr("Press the pad or turn the knob you mean")),
             _ => {}
         }
         if self.steps.is_empty() {
@@ -1256,36 +1370,37 @@ impl Flow {
                 Step::Event { event } => event.valid()?,
                 Step::Idea { board, title, text } => asked::idea_ok(board, title, text)?,
                 Step::Update { commission, text } => asked::update_ok(commission, text)?,
-                _ => {}
+                _ => also::step_ok(&self.start, s)?,
             }
         }
         if matches!(self.start, Start::Asked { takes: Some(Takes::Status), .. }) && !self.all_steps().any(|s| *s == Step::StatusAsked) {
             return Err(tr("Choose “Set the status it names”, or let it name nothing"));
         }
-        if [&self.steps, &self.otherwise].iter().any(|s| matches!(s.last(), Some(Step::Wait { .. }))) {
+        if [&self.steps, &self.otherwise].iter().any(|s| s.last().is_some_and(Step::waits)) {
             return Err(tr("Choose what comes after the wait"));
         }
         if !self.otherwise.is_empty() && self.only_if.is_empty() {
             return Err(tr("“Otherwise” needs a check"));
         }
-        for c in self.only_if.iter().map(Check::bare) {
+        for c in self.checks() {
             if c.of_them() && !self.start.of_someone() {
                 return Err(tr("One check is about a friend, and no friend starts this flow"));
             }
             match c {
                 Check::More(More::Theirs { any_of }) if any_of.is_empty() => return Err(tr("Choose at least one status")),
-                Check::More(More::TheirText { contains }) if watches::cleaned_contains(contains).is_none() => return Err(tr("Write the words to look for")),
+                Check::More(More::TheirText { contains, .. } | More::MyText { contains, .. }) if watches::cleaned_contains(contains).is_none() => return Err(tr("Write the words to look for")),
                 Check::More(More::World { worlds, .. }) if worlds.is_empty() || worlds.len() > automations::PEOPLE_MOST => return Err(tr("Choose at least one world")),
                 Check::More(More::Avatar { avatars, .. }) if avatars.is_empty() || avatars.len() > automations::PEOPLE_MOST => return Err(tr("Choose at least one avatar")),
                 Check::More(More::Switch { name, .. }) if !switch_ok(name) => return Err(tr("Name the switch")),
                 Check::More(More::Access { any_of }) if any_of.is_empty() => return Err(tr("Choose at least one kind of instance")),
                 Check::Clock(Clock::Between { from, to }) if from == to || *from >= 1440 || *to >= 1440 => return Err(tr("Choose two different times")),
+                Check::Clock(Clock::Date { month, day, .. }) if !also::day_ok(*month, *day) => return Err(tr("Choose a day")),
                 Check::Clock(Clock::Days { days }) if days.is_empty() || !days_ok(days) => return Err(tr("Choose at least one day")),
                 _ => {}
             }
         }
         // The rules' own checks of their conditions, asked as a rule that answers someone.
-        let conditions: Vec<Condition> = self.only_if.iter().filter_map(|c| match c.bare() { Check::There(c) => Some(c.clone()), _ => None }).collect();
+        let conditions: Vec<Condition> = self.checks().filter_map(|c| match c { Check::There(c) => Some(c.clone()), _ => None }).collect();
         if !conditions.is_empty() {
             let from = vec![Person::new("usr_0", "")];
             Rule { id: 0, account: String::new(), trigger: Trigger::InviteRequest { from }, conditions, act: Default::default(), until: None, by: SetBy::Me, made_at: 0, paused: false, last_acted: None, acted: 0 }.valid()?;
@@ -1312,14 +1427,19 @@ impl Flow {
         (verdict, people)
     }
 
+    /// Whether what a run waits for holds now, and for whom of those who started it.
+    pub fn come(check: &Check, people: &[Person], m: &Moment) -> Result<Vec<Person>, Why> {
+        let mut people = people.to_vec();
+        held(&[check.bare()], &mut people, m).map(|()| people)
+    }
+
     /// What a [`Step::Tell`] says for this run: the person's own words with their blanks filled, or what happened.
     pub fn told(text: &str, run: &Run, facts: &Facts) -> String {
         let names = all_of(&run.people);
         let words = text.trim();
         let (time, world) = (facts.time.as_str(), if facts.world.is_empty() { tr("a private world") } else { facts.world.as_str() });
         if !words.is_empty() {
-            let blanks = [("{friend}", names.clone()), ("{time}", time.to_string()), ("{world}", world.to_string()), ("{people}", facts.people.map_or_else(|| "?".to_string(), |n| n.to_string()))];
-            return filled(words, &blanks);
+            return also::fill_in(words, run, facts);
         }
         match (&run.cause, run.people.len()) {
             (Cause::Friend { when, contains }, 0 | 1) => watches::says(*when, contains.as_deref(), &names),
@@ -1336,6 +1456,7 @@ impl Flow {
             (Cause::Invited { .. }, _) => tr!("{name} invites you to {world}", name = names, world = world),
             (Cause::Press, _) => tr("You pressed Run").into(),
             (Cause::Asked { .. }, _) => tr("ChatGPT asked for this").into(),
+            (Cause::Midi { dial, to }, _) => tr!("{parameter} is now {number}", parameter = dial.says(), number = number(*to)),
             (Cause::Parameter { name, to }, _) => tr!("{parameter} is now {number}", parameter = name, number = number(*to)),
         }
     }
@@ -1580,6 +1701,8 @@ pub struct Engine {
     /// The parameters flows start by, as the avatar last said them, and until when what it says is how it is (Unix seconds).
     parameters: HashMap<String, Option<i64>>,
     loads: i64,
+    /// The pads and knobs flows start by, as they were last heard.
+    dials: HashMap<Dial, Option<(i64, i64)>>,
     /// When the flows that keep still between two runs last ran.
     rests: HashMap<u64, i64>,
 }
@@ -1786,6 +1909,34 @@ impl Engine {
         if runs.is_empty() { runs } else { self.after(&Made::Parameter(name.to_string()), runs, now) }
     }
 
+    /// The MIDI devices to listen to, for the flows as they are now.
+    pub fn devices(&mut self, flows: &[Flow], now: i64) -> std::collections::BTreeSet<String> {
+        let wanted: HashSet<&Dial> = self.on(flows, now).into_iter().filter_map(|f| match &f.start { Start::Midi { dial, .. } => Some(dial), _ => None }).collect();
+        self.dials.retain(|d, _| wanted.contains(d));
+        for d in &wanted {
+            if !self.dials.contains_key(*d) {
+                self.dials.insert((*d).clone(), None);
+            }
+        }
+        wanted.into_iter().map(|d| d.device.clone()).collect()
+    }
+
+    /// Something of the MIDI device `device` moved: the flows it starts.
+    pub fn moved(&mut self, flows: &[Flow], device: &str, moved: Moved, now: i64) -> Vec<Run> {
+        let dial = Dial { device: device.to_string(), channel: moved.channel, what: moved.what };
+        let Some(kept) = self.dials.get_mut(&dial) else { return Vec::new() };
+        let to = i64::from(moved.value) * ONE;
+        let was = kept.replace((to, now));
+        // A knob being turned changes many times a second: that is one change.
+        let turning = was.is_some_and(|(_, at)| now - at < STILL_S);
+        let was = was.map(|w| w.0);
+        self.on(flows, now)
+            .into_iter()
+            .filter(|f| matches!(&f.start, Start::Midi { dial: d, is } if *d == dial && is.came(was, to) && !(turning && *is == Goes::Changes)))
+            .map(|f| Run::new(f.id, now, Vec::new(), Cause::Midi { dial: dial.clone(), to }))
+            .collect()
+    }
+
     /// `run` is about to do `made`.
     pub fn makes(&mut self, run: &Run, made: Made, now: i64) {
         self.made.retain(|(_, _, at)| (now - at).abs() < MADE_S);
@@ -1905,7 +2056,7 @@ impl Engine {
 
     /// Whether it holds anything at all (at rest it does not).
     pub fn at_rest(&self) -> bool {
-        self.seen.is_empty() && self.checked.is_none() && self.mine.is_none() && self.room.is_none() && self.leaving.is_empty() && self.status.is_none() && self.parameters.is_empty()
+        self.seen.is_empty() && self.checked.is_none() && self.mine.is_none() && self.room.is_none() && self.leaving.is_empty() && self.status.is_none() && self.parameters.is_empty() && self.dials.is_empty()
     }
 }
 

@@ -318,12 +318,12 @@ fn what_does_not_fit_is_named_and_nothing_is_moved_in_part() {
     let manual = |does: Value| block("af_trigger_manual", json!({}), &[("DO", does)]);
     let mix = manual(row(&[
         tell("fits"),
-        block("af_close_vrchat", json!({}), &[]),
-        block("af_send_webhook", json!({ "WEBHOOK": "https://example.invalid/", "TEXT": "x" }), &[]),
-        block("af_close_vrchat", json!({}), &[]),
+        block("af_send_own_instance_info", json!({ "WEBHOOK": "https://example.invalid/" }), &[]),
+        block("af_cooldown_else", json!({}), &[]),
+        block("af_send_own_instance_info", json!({ "WEBHOOK": "https://example.invalid/" }), &[]),
         block("af_set_feature", json!({ "FEATURE": "vr_overlay" }), &[]),
     ]));
-    assert_eq!(no(mix), ["Close VRChat", "Send to Discord", "Turn a part of VRCNext on or off"], "each once, in its order");
+    assert_eq!(no(mix), ["Send an instance to Discord", "A cooldown with “else”", "Turn a part of VRCNext on or off"], "each once, in its order");
     assert_eq!(no(block("af_trigger_every_second", json!({}), &[("DO", tell("x"))])), ["Every second"]);
     assert_eq!(no(block("af_trigger_of_tomorrow", json!({}), &[("DO", tell("x"))])), ["Blocks of a newer VRCNext"]);
     assert_eq!(no(block("af_trigger_manual", json!({ "LATER": 1 }), &[("DO", tell("x"))])), ["Blocks of a newer VRCNext"]);
@@ -338,8 +338,12 @@ fn what_does_not_fit_is_named_and_nothing_is_moved_in_part() {
         block("af_wait_for", json!({}), &[("SECS", number(5.0)), ("DO", when(tell("b")))]),
         block("af_wait_for", json!({}), &[("SECS", number(0.5)), ("DO", tell("b"))]),
         block("af_set_condition", json!({ "NAME": "gone", "VALUE": "TRUE" }), &[]),
-        block("af_set_status", json!({ "STATUS": "busy", "TEXT": "away" }), &[]),
-        block("af_invite_friend", json!({}), &[("USER", block("af_friend_obj", json!({ "FRIEND_ID": KIRA }), &[]))]),
+        block("af_set_status", json!({ "STATUS": "busy", "TEXT": "x".repeat(33) }), &[]),
+        block("af_set_bio_text", json!({ "TEXT": "" }), &[]),
+        block("af_answer_invite", json!({ "TEXT": "Later" }), &[]),
+        block("af_request_invite", json!({}), &[("USER", block("af_own_user", json!({}), &[]))]),
+        block("af_send_webhook", json!({ "WEBHOOK": "https://example.invalid/", "TEXT": "x" }), &[]),
+        block("af_wait_until", json!({}), &[("COND", block("af_and", json!({}), &[("A", quiet()), ("B", block("af_is_game_running", json!({}), &[]))])), ("DO", tell("b"))]),
         block("af_osc_set_bool", json!({ "PARAM": "/chatbox/typing", "PICK": "" }), &[("VALUE", block("af_bool", json!({ "BOOL": "TRUE" }), &[]))]),
         tell("a {friend} of mine"),
         tell(&"x".repeat(121)),
@@ -428,4 +432,81 @@ fn what_vrcnext_does_not_do_is_named() {
     let hats: Vec<Value> = (0..16).map(|_| block("af_trigger_manual", json!({}), &[])).collect();
     let many = Book::read(Some(&file(&[flow_json("flow_a", "x", true, &hats)], json!({}))));
     assert!(there(&press, &many, &[], &[], 0).is_ok() && room(&many, 1).is_err());
+}
+
+/// What they do on the account, on Discord and to the game is ours too; what asks here is said to.
+#[test]
+fn their_account_steps_are_ours_and_ask() {
+    use crate::flows::also::Hook;
+    let playing = || block("af_is_game_running", json!({}), &[]);
+    let address = "https://discord.com/api/webhooks/123456789/a-token_of_a_made_up_channel";
+    let friend = || block("af_friend_obj", json!({ "FRIEND_ID": KIRA }), &[]);
+    let root = block("af_trigger_invite_received", json!({}), &[("DO", block("af_wait_until", json!({}), &[
+        ("COND", playing()),
+        ("STATE", block("af_bool", json!({ "BOOL": "TRUE" }), &[])),
+        ("DO", row(&[
+            block("af_set_status", json!({ "STATUS": "busy", "TEXT": "away" }), &[]),
+            block("af_set_bio_text", json!({ "TEXT": "Hello" }), &[]),
+            block("af_set_home_world", json!({}), &[]),
+            block("af_answer_invite", json!({ "TEXT": "Later" }), &[]),
+            block("af_request_invite", json!({}), &[("USER", friend())]),
+            block("af_invite_friend", json!({}), &[("USER", friend())]),
+        ])),
+    ]))]);
+    let kira = || Person::new(KIRA, "Kira");
+    let steps = vec![
+        Step::Until { check: Box::new(Check::Clock(Clock::Playing)), minutes: 30 },
+        Step::Status { status: Status::Busy },
+        Step::StatusText { text: "away".into() },
+        Step::Bio { text: "Hello".into() },
+        Step::Home { world: None },
+        Step::Answer { text: "Later".into() },
+        Step::AskInvite { to: Some(kira()), text: String::new() },
+    ];
+    let mut got = one(root);
+    assert_eq!(got.steps.pop(), Some(Step::Bring { people: vec![kira()] }));
+    assert_eq!((got.steps, got.kind), (steps, 5));
+
+    let posts = block("af_trigger_manual", json!({}), &[("DO", row(&[
+        block("af_send_advanced_webhook", json!({ "WEBHOOK": address, "TEXT": "In" }), &[("VALUE", block("af_get_avatar_name", json!({}), &[]))]),
+        block("af_send_webhook", json!({ "WEBHOOK": address, "TEXT": "Bye" }), &[]),
+        block("af_close_vrchat", json!({}), &[]),
+    ]))]);
+    let book = Book::read(Some(&file(&[flow_json("flow_a", "Evening", true, &[posts])], json!({}))));
+    let fits = here(&book.flows[0], &book, &name).unwrap();
+    let hook = || Hook { id: "123456789".into(), name: "Discord channel 6789".into() };
+    assert_eq!(fits.hooks, [("123456789".to_string(), address.to_string())], "once, and not in the flow");
+    let post = |text: &str| Step::Discord { hook: hook(), text: text.into(), card: false };
+    assert_eq!(fits.flows[0].steps, [post("In {avatar}"), post("Bye"), Step::Close]);
+    assert!(fits.asks() && !serde_json::to_string(&fits.flows).unwrap().contains("a-token"));
+
+    // What is on a day of the year, or has a status text, is asked as there.
+    let date = block("af_is_date", json!({ "DD": 31, "MM": 12, "YYYY": 2026 }), &[]);
+    let text = block("af_own_status_text", json!({ "TEXT": "away" }), &[]);
+    let when = |asks: Value| one(block("af_trigger_manual", json!({}), &[("DO", block("af_if", json!({}), &[("IF0", asks), ("DO0", tell("x"))]))])).only_if;
+    assert_eq!(when(date), [Check::Clock(Clock::Date { month: 12, day: 31, year: Some(2026) })]);
+    assert_eq!(when(text), [Check::More(More::MyText { contains: "away".into(), whole: true })]);
+}
+
+/// A step that asks each time here never goes where it would not.
+#[test]
+fn what_asks_here_stays_here() {
+    use crate::flows::also::Hook;
+    let book = Book::read(None);
+    let of = |steps: Vec<Step>| there(&Flow::new(Start::Press, steps), &book, &[], &[], 0);
+    let kira = Person::new(KIRA, "Kira");
+    for step in [Step::Close, Step::Discord { hook: Hook { id: "123456789".into(), name: "Party".into() }, text: "x".into(), card: false }, Step::Bring { people: vec![kira.clone()] }, Step::AskInvite { to: Some(kira), text: String::new() }, Step::StatusText { text: "x".into() }] {
+        assert_eq!(of(vec![step.clone()]).unwrap_err().len(), 1, "{step:?}");
+    }
+    let goes = [
+        Flow::new(Start::Press, vec![Step::Until { check: Box::new(Check::Clock(Clock::Playing)), minutes: 30 }, Step::Home { world: None }, Step::Bio { text: "Hello".into() }]),
+        Flow { only_if: vec![Check::Clock(Clock::Date { month: 1, day: 2, year: Some(2027) }), Check::More(More::MyText { contains: "x".into(), whole: true })], ..Flow::new(Start::Press, vec![Step::Tell { text: "In {avatar} {instance}".into() }]) },
+    ];
+    for f in goes {
+        let f = Flow { name: "Evening".into(), on: true, ..f };
+        let fits = there(&f, &book, &[], &[], 0).unwrap();
+        let there = Book::read(Some(&book.with(&fits.raw, &fits.switches).unwrap()));
+        let back = here(&there.flows[0], &there, &name).unwrap().flows;
+        assert_eq!((&back[0].steps, &back[0].only_if), (&f.steps, &f.only_if), "{}", fits.raw);
+    }
 }

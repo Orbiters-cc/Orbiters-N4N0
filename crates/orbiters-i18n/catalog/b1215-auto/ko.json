@@ -101,5 +101,6 @@
   "Boop…": "붑…",
   "Read your automations": "자동화 읽기",
   "Stop automation {n}": "자동화 {n}번 중지",
-  "For {n} minutes": "{n}분 동안"
+  "For {n} minutes": "{n}분 동안",
+  "Your status text did not say it": "내 상태 메시지에 그 말이 없었어요"
 }

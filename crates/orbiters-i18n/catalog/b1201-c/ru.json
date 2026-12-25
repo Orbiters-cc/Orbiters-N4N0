@@ -205,5 +205,6 @@
   "CPU {cpu} % · GPU {gpu} %": "ЦП {cpu} % · ГП {gpu} %",
   "CPU {cpu} %": "ЦП {cpu} %",
   "Its share of this computer's processor and graphics card, all its processes together. Press for its memory too.": "Его доля процессора и видеокарты этого компьютера, все процессы вместе. Нажми, чтобы увидеть и память.",
-  "Pending items": "Ожидают"
+  "Pending items": "Ожидают",
+  "Several VRChats run on this computer, and which one is this account's is not known": "На этом компьютере запущено несколько VRChat, и неизвестно, какой из них этого аккаунта"
 }

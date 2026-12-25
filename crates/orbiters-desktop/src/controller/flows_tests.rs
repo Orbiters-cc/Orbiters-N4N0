@@ -55,7 +55,7 @@ pub(in crate::controller) fn kit_of(me: String, replies: Vec<(u16, serde_json::V
     kit
 }
 
-fn person(id: &str) -> Person {
+pub(in crate::controller) fn person(id: &str) -> Person {
     Person::new(id, match id { KIRA => "Kira", MOSS => "Moss", _ => "Pip" })
 }
 
@@ -67,7 +67,7 @@ pub(in crate::controller) fn tell() -> Step {
     Step::Tell { text: String::new() }
 }
 
-fn only(ids: &[&str]) -> Who {
+pub(in crate::controller) fn only(ids: &[&str]) -> Who {
     Who::People { people: ids.iter().map(|i| person(i)).collect() }
 }
 
@@ -101,7 +101,7 @@ impl Kit {
         });
     }
 
-    fn asks_for_an_invite(&self, request: &str, from: &str) {
+    pub(in crate::controller) fn asks_for_an_invite(&self, request: &str, from: &str) {
         self.ctl.update(|s| s.launcher.invites.push(Invite { id: request.into(), kind: InviteKind::Request, from_id: from.into(), from_name: person(from).name, from_icon: String::new(), place: None, message: String::new(), received_at: now_s(), photo: None }));
     }
 
@@ -125,7 +125,7 @@ impl Kit {
         self.ctl.view().automations.ran.iter().map(|r| r.went.clone()).collect()
     }
 
-    fn band(&self) -> Option<Alert> {
+    pub(in crate::controller) fn band(&self) -> Option<Alert> {
         self.ctl.view().friend_watch.alert.clone()
     }
 
@@ -135,7 +135,7 @@ impl Kit {
     }
 }
 
-fn ok() -> (u16, serde_json::Value) {
+pub(in crate::controller) fn ok() -> (u16, serde_json::Value) {
     (200, json!({}))
 }
 
@@ -674,7 +674,7 @@ fn what_was_deleted_comes_back_as_it_was() {
     // One made meanwhile takes another number, and the one that ran is not its history.
     does(Command::BackFlow { id: first }).unwrap();
     assert_eq!(k.ctl.view().automations.flows, before);
-    assert_eq!(k.ctl.flows_read().0, before, "in the store too");
+    assert_eq!(k.ctl.flows_read().flows, before, "in the store too");
     assert!(does(Command::BackFlow { id: first }).is_err(), "once");
     does(Command::RemoveFlow { id: second }).unwrap();
     let third = k.on(Flow::new(online(only(&[PIP])), vec![tell()]));

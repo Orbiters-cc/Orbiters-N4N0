@@ -6,13 +6,14 @@
 
 use super::draw::{self, Tint, TILE};
 use super::editor::{caption, caret, choices, Choice};
+use super::learn::Ear;
 use super::osc::{change_says, from_glyph, from_says, to_glyph, to_says};
 use crate::osc_routes_view::Command;
 use crate::pages::auto_accept::para;
 use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Id, Rect, Response, Sense, Shape, Ui, UiBuilder};
 use orbiters_i18n::{tr, tr_ctx};
-use orbiters_n4n0_core::routes::{self, number, As, Change, From, Here, No, Place, Route, Scale, To, VRCHAT_SENDS_TO};
+use orbiters_n4n0_core::routes::{self, midi, number, As, Change, From, Here, How, No, Place, Reach, Route, Scale, To, Wire, VRCHAT_SENDS_TO};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::dialog::{self, Dialog, Part};
 use orbiters_ui::icons;
@@ -54,26 +55,87 @@ enum Kind {
     Avatar,
     Port,
     Device,
+    Midi,
+    Lights,
+    Wire,
 }
 
-/// A destination as it is written.
-struct Goes {
+impl Kind {
+    /// The most a value of its is, where that is known: an avatar's parameters go from 0 to 1.
+    fn most(self, path: &str) -> Option<u16> {
+        match self {
+            Kind::Avatar => Some(1),
+            Kind::Midi if path.contains("pitch") => Some(midi::PITCH_MOST),
+            Kind::Midi => Some(midi::VALUE_MOST),
+            Kind::Lights => Some(255),
+            Kind::Port | Kind::Device | Kind::Wire => None,
+        }
+    }
+}
+
+/// One end of a route as it is written: where it comes from, or one of those it goes to.
+struct End {
     key: u64,
     kind: Kind,
+    /// Of another device: the one it goes to, the only one heard, the one called (empty: this computer).
     ip: String,
     port: String,
     path: String,
+    /// Its MIDI device.
+    name: String,
+    how: How,
+    universe: String,
+    /// Beyond this computer: other devices are heard, or everybody on the network is told.
+    out: bool,
+    /// The connection is waited for, not made.
+    waits: bool,
+    slip: bool,
 }
 
-impl Goes {
-    fn of(key: u64, to: &To) -> Goes {
-        let written = |p: u16| if p == 0 { String::new() } else { p.to_string() };
-        let (kind, ip, port) = match to.place {
-            Place::Avatar => (Kind::Avatar, String::new(), String::new()),
-            Place::Port { port } => (Kind::Port, String::new(), written(port)),
-            Place::Device { ip, port } => (Kind::Device, ip.to_string(), written(port)),
+impl End {
+    fn new(key: u64, kind: Kind) -> End {
+        End { key, kind, ip: String::new(), port: String::new(), path: String::new(), name: String::new(), how: How::ArtNet, universe: "1".into(), out: false, waits: false, slip: false }
+    }
+
+    fn wire(key: u64, w: &Wire) -> End {
+        End { ip: w.to.filter(|ip| !ip.is_loopback()).map(|ip| ip.to_string()).unwrap_or_default(), port: written(w.port), out: w.others, waits: w.to.is_none(), slip: w.slip, ..End::new(key, Kind::Wire) }
+    }
+
+    fn of(key: u64, to: &To) -> End {
+        let new = |kind| End::new(key, kind);
+        let end = match &to.place {
+            Place::Avatar => new(Kind::Avatar),
+            Place::Port { port } => End { port: written(*port), ..new(Kind::Port) },
+            Place::Device { ip, port } => End { ip: ip.to_string(), port: written(*port), ..new(Kind::Device) },
+            Place::Midi { name } => End { name: name.clone(), ..new(Kind::Midi) },
+            Place::Lights { how, universe, to } => {
+                let ip = match to { Reach::Device(ip) => ip.to_string(), _ => String::new() };
+                End { how: *how, universe: universe.to_string(), out: *to != Reach::Here, ip, ..new(Kind::Lights) }
+            }
+            Place::Wire(w) => End::wire(key, w),
         };
-        Goes { key, kind, ip, port, path: to.path.clone() }
+        End { path: to.path.clone(), ..end }
+    }
+
+    fn source(from: &From) -> End {
+        let new = |kind| End::new(0, kind);
+        match from {
+            From::Avatar => new(Kind::Avatar),
+            From::Port { port, others, only } => End { port: written(*port), out: *others, ip: only.map(|ip| ip.to_string()).unwrap_or_default(), ..new(Kind::Port) },
+            From::Midi { name } => End { name: name.clone(), ..new(Kind::Midi) },
+            From::Lights { how, universe, others } => End { how: *how, universe: universe.to_string(), out: *others, ..new(Kind::Lights) },
+            From::Wire(w) => End::wire(0, w),
+        }
+    }
+
+    /// (One the protocol has not stands for one that cannot be read: what it has is said.)
+    fn universe(&self) -> u16 {
+        self.universe.trim().parse().unwrap_or(u16::MAX)
+    }
+
+    fn connection(&self) -> Wire {
+        let to = if self.waits { None } else if self.ip.trim().is_empty() { Some(Ipv4Addr::LOCALHOST) } else { Some(read_ip(&self.ip).unwrap_or(Ipv4Addr::UNSPECIFIED)) };
+        Wire { to, port: read_port(&self.port), slip: self.slip, others: self.waits && self.out }
     }
 
     fn place(&self) -> Place {
@@ -82,8 +144,37 @@ impl Goes {
             Kind::Avatar => Place::Avatar,
             Kind::Port => Place::Port { port },
             Kind::Device => Place::Device { ip: read_ip(&self.ip).unwrap_or(Ipv4Addr::UNSPECIFIED), port },
+            Kind::Midi => Place::Midi { name: self.name.clone() },
+            Kind::Lights => Place::Lights { how: self.how, universe: self.universe(), to: if !self.out { Reach::Here } else { read_ip(&self.ip).map_or(Reach::All, Reach::Device) } },
+            Kind::Wire => Place::Wire(self.connection()),
         }
     }
+
+    fn from(&self) -> From {
+        match self.kind {
+            Kind::Avatar => From::Avatar,
+            Kind::Port | Kind::Device => From::Port { port: read_port(&self.port), others: self.out, only: read_ip(&self.ip).filter(|_| self.out) },
+            Kind::Midi => From::Midi { name: self.name.clone() },
+            Kind::Lights => From::Lights { how: self.how, universe: self.universe(), others: self.out },
+            Kind::Wire => From::Wire(self.connection()),
+        }
+    }
+
+    /// An address of a device that is asked for, or written, and is none.
+    fn unread(&self, from: bool) -> bool {
+        let asked = match self.kind {
+            Kind::Device => return read_ip(&self.ip).is_none(),
+            Kind::Port => from && self.out,
+            Kind::Lights => !from && self.out,
+            Kind::Wire => !self.waits,
+            Kind::Avatar | Kind::Midi => false,
+        };
+        asked && !self.ip.trim().is_empty() && read_ip(&self.ip).is_none()
+    }
+}
+
+fn written(port: u16) -> String {
+    if port == 0 { String::new() } else { port.to_string() }
 }
 
 fn read_port(text: &str) -> u16 {
@@ -104,19 +195,23 @@ pub struct Editor {
     origin: Rect,
     /// What is not written in a field; the rest is read from the fields ([`Editor::route`]).
     base: Route,
-    port: String,
-    only_from: String,
+    from: End,
     /// The two numbers it goes from and the two it becomes, then the bounds.
     scale: [String; 4],
     bounds: [String; 2],
     changes: bool,
-    goes: Vec<Goes>,
+    goes: Vec<End>,
+    /// The range the two ends asked for by themselves, until the person writes another.
+    fitted: Option<[String; 4]>,
+    ear: Ear,
+    /// When the MIDI devices were last asked for.
+    devices: Option<f64>,
     keys: u64,
     open: Option<Key>,
     /// To open once it has slid out.
     soon: Option<(Key, f64)>,
-    /// "From other devices" was pressed and asks before it is on.
-    asks: bool,
+    /// Reaching beyond this computer was pressed there, and asks before it is on.
+    asks: Option<Key>,
     /// This computer's addresses on its networks, for who sends to it.
     mine: Option<Vec<Ipv4Addr>>,
     sent: Option<u64>,
@@ -134,12 +229,10 @@ enum Do {
 
 impl Editor {
     pub fn new(serial: u64, origin: Rect, route: Route, block: Option<Block>) -> Editor {
-        let port = match route.from { From::Port { port, .. } if port != 0 => port.to_string(), _ => String::new() };
-        let only_from = match route.from { From::Port { only: Some(ip), .. } => ip.to_string(), _ => String::new() };
         let c = route.change;
         let written = |n: Option<f32>| n.map(number).unwrap_or_default();
         let scale = [c.scale.map(|s| s.from[0]), c.scale.map(|s| s.from[1]), c.scale.map(|s| s.to[0]), c.scale.map(|s| s.to[1])].map(written);
-        let goes: Vec<Goes> = route.to.iter().enumerate().map(|(n, t)| Goes::of(n as u64, t)).collect();
+        let goes: Vec<End> = route.to.iter().enumerate().map(|(n, t)| End::of(n as u64, t)).collect();
         let open = match block {
             Some(Block::From) => Some(Key::From),
             Some(Block::Change) => Some(Key::Change),
@@ -147,7 +240,10 @@ impl Editor {
             // A new one begins with where it comes from.
             None => (route.id == 0).then_some(Key::From),
         };
-        Editor { serial, origin, port, only_from, scale, bounds: [c.least, c.most].map(written), changes: !c.none(), keys: goes.len() as u64, goes, open, base: route, soon: None, asks: false, mine: None, sent: None, by_key: false }
+        let from = End::source(&route.from);
+        // One made from a card may be asked for something else: its range follows.
+        let fitted = (route.id == 0 && c.scale.is_some()).then(|| scale.clone());
+        Editor { serial, origin, from, scale, fitted, ear: Ear::default(), devices: None, bounds: [c.least, c.most].map(written), changes: !c.none(), keys: goes.len() as u64, goes, open, base: route, soon: None, asks: None, mine: None, sent: None, by_key: false }
     }
 
     /// A block opened (screenshots, tests).
@@ -158,7 +254,7 @@ impl Editor {
             Block::Change => Key::Change,
             Block::To(n) => Key::To(self.goes[n].key),
         });
-        self.asks = asks;
+        self.asks = self.open.filter(|_| asks);
     }
 
     /// The addresses this computer has, read from nowhere (screenshots, tests).
@@ -179,16 +275,16 @@ impl Editor {
     pub fn route(&self) -> (Route, Option<&'static str>) {
         let mut wrong = None;
         let mut r = self.base.clone();
-        if let From::Port { port, only, .. } = &mut r.from {
-            *port = read_port(&self.port);
-            *only = read_ip(&self.only_from);
-            if only.is_none() && !self.only_from.trim().is_empty() {
-                wrong = Some(tr("A device’s address looks like 192.168.1.20"));
-            }
+        r.from = self.from.from();
+        if self.from.unread(true) || self.goes.iter().any(|g| g.unread(false)) {
+            wrong = Some(tr("A device’s address looks like 192.168.1.20"));
         }
-        // Not yet answered: saved now, it would hear this computer only while the switch looks on.
-        if self.asks && matches!(r.from, From::Port { others: false, .. }) {
-            wrong = wrong.or(Some(tr("Choose whether other devices are heard")));
+        // Not yet answered: saved now, it would keep to this computer while the switch looks on.
+        if let Some(key) = self.asks {
+            let out = match key { Key::To(k) => self.goes.iter().any(|g| g.key == k && g.out), _ => self.from.out };
+            if !out {
+                wrong = wrong.or(Some(if matches!(key, Key::To(k) if self.goes.iter().any(|g| g.key == k && g.kind == Kind::Lights)) { tr("Choose whether your network is told") } else { tr("Choose whether other devices are heard") }));
+            }
         }
         let numbers = |texts: &[String]| -> Vec<Option<f32>> { texts.iter().map(|t| read(t)).collect() };
         let unread = |texts: &[String], read: &[Option<f32>]| texts.iter().zip(read).any(|(t, n)| n.is_none() && !t.trim().is_empty());
@@ -210,9 +306,6 @@ impl Editor {
             r.change = Change::default();
         }
         r.to = self.goes.iter().map(|g| To { place: g.place(), path: g.path.trim().to_string() }).collect();
-        if self.goes.iter().any(|g| g.kind == Kind::Device && read_ip(&g.ip).is_none()) {
-            wrong = wrong.or(Some(tr("A device’s address looks like 192.168.1.20")));
-        }
         (r, wrong)
     }
 
@@ -250,24 +343,25 @@ impl Editor {
         let mut acts: Vec<Do> = Vec::new();
         let mut done = false;
         let response = Dialog::new(id, self.origin, &title).width(840.0).least(LEAST).footer(true).show(&ctx, |ui, part| match part {
-            Part::Body => self.column(ui, &route, &mut acts),
+            Part::Body => self.column(ui, cx, &route, &mut acts),
             Part::Footer => done |= self.footer(ui, cx, &route, wrong),
         });
         for d in acts {
             match d {
-                Do::Open(key) => (self.open, self.soon, self.asks) = (Some(key), None, false),
-                Do::Close => (self.open, self.asks) = (None, false),
+                Do::Open(key) => (self.open, self.soon, self.asks) = (Some(key), None, None),
+                Do::Close => (self.open, self.asks) = (None, None),
                 Do::AddChange => {
                     self.changes = true;
                     (self.open, self.soon) = (None, Some((Key::Change, now + 0.12)));
                 }
                 Do::AddTo => {
-                    self.goes.push(Goes { key: self.keys, kind: Kind::Port, ip: String::new(), port: String::new(), path: String::new() });
+                    self.goes.push(End::new(self.keys, Kind::Port));
                     (self.open, self.soon) = (None, Some((Key::To(self.keys), now + 0.12)));
                     self.keys += 1;
                 }
                 Do::Remove(Key::Change) => {
-                    self.changes = false;
+                    // Taken away by the person: it does not come back by itself.
+                    (self.changes, self.fitted) = (false, Some(Default::default()));
                     (self.scale, self.bounds, self.base.change) = (Default::default(), Default::default(), Change::default());
                     self.open = self.open.filter(|k| *k != Key::Change);
                 }
@@ -292,7 +386,7 @@ impl Editor {
         out
     }
 
-    fn column(&mut self, ui: &mut Ui, route: &Route, acts: &mut Vec<Do>) {
+    fn column(&mut self, ui: &mut Ui, cx: &Cx, route: &Route, acts: &mut Vec<Do>) {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let ctx = ui.ctx().clone();
         let area = ui.available_rect_before_wrap();
@@ -328,7 +422,7 @@ impl Editor {
                     };
                     widgets::text_truncated(bu.painter(), pos2(left, top + HEAD * 0.5), Align2::LEFT_CENTER, &Txt::new(label, 13.0).weight(weight::MEDIUM).color(theme::fg_3()), labels - 12.0);
                 }
-                self.block(&mut bu, at, key, first, route, acts)
+                self.block(&mut bu, cx, at, key, first, route, acts)
             };
             if let Some((bottom, _)) = last {
                 joined.push(egui::Rangef::new(bottom.min(top), top));
@@ -385,7 +479,8 @@ impl Editor {
     }
 
     /// One block, its height.
-    fn block(&mut self, ui: &mut Ui, at: Rect, key: Key, first: bool, route: &Route, acts: &mut Vec<Do>) -> f32 {
+    #[allow(clippy::too_many_arguments)]
+    fn block(&mut self, ui: &mut Ui, cx: &Cx, at: Rect, key: Key, first: bool, route: &Route, acts: &mut Vec<Do>) -> f32 {
         let ctx = ui.ctx().clone();
         let id = self.id().with(("block", key));
         let open = self.open == Some(key);
@@ -401,14 +496,14 @@ impl Editor {
                 let n = self.goes.iter().position(|g| g.key == k).unwrap_or(0);
                 let to = &route.to[n];
                 let mut says = to_says(&to.place, &to.path);
-                if matches!(to.place, Place::Port { port: 0 } | Place::Device { port: 0, .. }) {
+                if matches!(to.place, Place::Port { port: 0 } | Place::Device { port: 0, .. } | Place::Wire(Wire { port: 0, .. })) {
                     says.0 = tr("Choose a port").into();
                 }
                 (to_glyph(&to.place), says, Tint::Accent)
             }
             _ => {
                 let mut says = from_says(route);
-                if matches!(route.from, From::Port { port: 0, .. }) {
+                if matches!(route.from, From::Port { port: 0, .. } | From::Wire(Wire { port: 0, .. })) {
                     says.0 = tr("Choose a port").into();
                 }
                 (from_glyph(&route.from), says, Tint::Accent)
@@ -450,8 +545,8 @@ impl Editor {
             }
             match key {
                 Key::Change => self.change(&mut pu),
-                Key::To(k) => self.to(&mut pu, k),
-                _ => self.from(&mut pu),
+                Key::To(k) => self.to(&mut pu, cx, k),
+                _ => self.source(&mut pu, cx),
             }
             let measured = pu.min_rect().height() + INSET;
             inner = anim::spring(&ctx, id.with("panel-spring"), [measured], Spring::SNAPPY)[0];
@@ -466,31 +561,162 @@ impl Editor {
         h
     }
 
-    fn from(&mut self, ui: &mut Ui) {
-        let c = |glyph, label| Choice { group: "", glyph, label };
-        let all = [c(icons::PERSON_ARMS_SPREAD, tr("My avatar")), c(icons::BROADCAST, tr("A program"))];
-        let avatar = self.base.from == From::Avatar;
-        if let Some(i) = choices(ui, &all.iter().collect::<Vec<_>>(), 2, Some(usize::from(!avatar)), &mut self.by_key) {
-            if (i == 0) != avatar {
-                self.base.from = if i == 0 { From::Avatar } else { From::Port { port: 0, others: false, only: None } };
+    fn source(&mut self, ui: &mut Ui, cx: &Cx) {
+        let kinds = kinds(&[Kind::Avatar, Kind::Port, Kind::Midi, Kind::Lights, Kind::Wire], self.from.kind);
+        let all: Vec<Choice> = kinds.iter().map(|k| kind_choice(*k)).collect();
+        if let Some(i) = choices(ui, &all.iter().collect::<Vec<_>>(), 3, kinds.iter().position(|k| *k == self.from.kind), &mut self.by_key) {
+            if kinds[i] != self.from.kind {
+                self.from = End::new(0, kinds[i]);
+                self.asks = None;
+                self.base.only.clear();
+                self.fit();
             }
         }
         ui.add_space(14.0);
-        let width = ui.available_width();
-        if let From::Port { others, .. } = self.base.from {
-            caption(ui, tr("The port it sends to"));
-            let note = orbiters_i18n::tr!("Write it in that program too. VRChat itself sends to {port}.", port = VRCHAT_SENDS_TO);
-            beside(ui, 120.0, &note, |ui| {
-                let field = digits(ui, "route-port", &mut self.port, "9002");
-                widgets::note_control(ui.ctx(), "route-port", field.rect, true); // i18n: not shown (a name for the tests)
-                field
-            });
-            ui.add_space(14.0);
-            self.which(ui, tr("Everything, or /face/*"));
-            ui.add_space(14.0);
-            self.devices(ui, others, width);
+        match self.from.kind {
+            Kind::Avatar => self.which(ui, tr("Everything, or FaceTracking/*")),
+            Kind::Port | Kind::Device => {
+                caption(ui, tr("The port it sends to"));
+                let note = orbiters_i18n::tr!("Write it in that program too. VRChat itself sends to {port}.", port = VRCHAT_SENDS_TO);
+                beside(ui, 120.0, &note, |ui| {
+                    let field = digits(ui, "route-port", &mut self.from.port, "9002");
+                    widgets::note_control(ui.ctx(), "route-port", field.rect, true); // i18n: not shown (a name for the tests)
+                    field
+                });
+                ui.add_space(14.0);
+                self.which(ui, tr("Everything, or /face/*"));
+                ui.add_space(14.0);
+                self.beyond(ui, Key::From);
+            }
+            Kind::Midi => {
+                let chosen = (!self.from.name.is_empty()).then(|| match midi::What::of(&format!("/midi/{}", self.base.only.trim())) { // i18n: not shown (an OSC address)
+                    Some((_, what)) => format!("{} · {}", what.says(), self.from.name),
+                    None => self.from.name.clone(),
+                });
+                if let Some((device, moved)) = self.ear.show(ui, cx, chosen.as_deref()) {
+                    self.from.name = device;
+                    self.base.only = moved.what.address(moved.channel).trim_start_matches("/midi/").to_string(); // i18n: not shown (an OSC address)
+                    self.fit();
+                }
+                ui.add_space(14.0);
+                self.devices(ui, cx, Key::From);
+                caption(ui, tr("Which pad, key or knob"));
+                let field = beside(ui, 260.0, tr("Empty: everything it says"), |ui| widgets::text_field(ui, "route-only", &mut self.base.only, "1/control/7", ui.available_width(), true)); // i18n: not shown in words (an address)
+                if field.changed() {
+                    self.fit();
+                }
+            }
+            Kind::Lights => {
+                universe(ui, "from", &mut self.from);
+                ui.add_space(14.0);
+                caption(ui, tr("Which channel"));
+                beside(ui, 120.0, tr("1 to 512. Empty: all of them"), |ui| widgets::text_field(ui, "route-only", &mut self.base.only, "1", ui.available_width(), true));
+                ui.add_space(14.0);
+                self.beyond(ui, Key::From);
+                if !self.from.out && self.asks != Some(Key::From) {
+                    ui.add_space(8.0);
+                    para(ui, tr("The lighting program has to send to 127.0.0.1, this computer: most send to the network unless told."), 12.5, theme::fg_3());
+                }
+            }
+            Kind::Wire => {
+                self.wire(ui, Key::From);
+                ui.add_space(14.0);
+                self.which(ui, tr("Everything, or /face/*"));
+            }
+        }
+    }
+
+    fn end(&mut self, key: Key) -> &mut End {
+        match key {
+            Key::To(k) => match self.goes.iter().position(|g| g.key == k) {
+                Some(n) => &mut self.goes[n],
+                None => &mut self.from,
+            },
+            _ => &mut self.from,
+        }
+    }
+
+    /// The range that fits both ends, where the person has written none: a knob's 0 to 127 is an avatar's 0 to 1, a light's 0 to 255.
+    fn fit(&mut self) {
+        let empty = <[String; 4]>::default();
+        if self.scale != *self.fitted.as_ref().unwrap_or(&empty) || (self.fitted.as_ref() == Some(&empty)) {
+            return;
+        }
+        let from = self.from.kind.most(&self.base.only);
+        let to = self.goes.first().map(|g| g.kind.most(&g.path));
+        // A program whose range nobody knows most often counts from 0 to 1.
+        let (from, to) = (from.unwrap_or(1), to.flatten().unwrap_or(1));
+        if from != to {
+            self.scale = ["0".into(), from.to_string(), "0".into(), to.to_string()];
+            (self.fitted, self.changes) = (Some(self.scale.clone()), true);
+        } else if self.fitted.take().is_some() {
+            self.scale = empty;
+            self.base.change.scale = None;
+            self.changes = !self.base.change.none() || self.bounds.iter().any(|b| !b.trim().is_empty());
+        }
+    }
+
+    /// The MIDI devices there are, one chosen by a press.
+    fn devices(&mut self, ui: &mut Ui, cx: &Cx, key: Key) {
+        let now = anim::time(ui.ctx());
+        if self.devices.is_none_or(|at| now < at || now - at >= 2.0) {
+            self.devices = Some(now);
+            cx.ctl.osc_routes(Command::Devices);
+        }
+        crate::pages::frame_in(ui.ctx(), 2.0);
+        let known = cx.snap.osc_routes.devices.as_ref();
+        let mut names: Vec<String> = known.map(|d| if key == Key::From { d.ins.clone() } else { d.outs.clone() }).unwrap_or_default();
+        let chosen = self.end(key).name.clone();
+        let there = names.contains(&chosen);
+        if !chosen.is_empty() && !there {
+            names.insert(0, chosen.clone());
+        }
+        if names.is_empty() {
+            // (What it comes from is said to be missing by the box above.)
+            if key != Key::From && known.is_some() {
+                caption(ui, tr("The device"));
+                para(ui, tr("No MIDI device that can be sent to is connected."), 12.5, theme::fg_2());
+                ui.add_space(14.0);
+            }
+            return;
+        }
+        caption(ui, tr("The device"));
+        let labels: Vec<String> = names.iter().map(|n| if *n == chosen && !there && known.is_some() { orbiters_i18n::tr!("{device}, not connected", device = n) } else { n.clone() }).collect();
+        let chips = labels.iter().zip(&names).map(|(l, n)| widgets::Chip::new(l).selected(*n == chosen).id_salt(("route-midi", n.as_str()))).collect();
+        if let Some(i) = super::editor::chips_row(ui, chips) {
+            self.end(key).name = names.swap_remove(i);
+        }
+        ui.add_space(14.0);
+    }
+
+    /// A connection: who makes it, where to, and how it speaks.
+    fn wire(&mut self, ui: &mut Ui, key: Key) {
+        let salt = |what| ("route-wire", what, key);
+        let e = self.end(key);
+        caption(ui, tr("Who connects"));
+        if widgets::segmented(ui, salt("waits"), &mut e.waits, &[SegOption::new(false, tr("N4N0, to the program")), SegOption::new(true, tr("The program, to N4N0"))], false) {
+            (e.out, e.ip) = (false, String::new());
+        }
+        ui.add_space(14.0);
+        let e = self.end(key);
+        if e.waits {
+            caption(ui, tr("The port it connects to"));
+            beside(ui, 120.0, tr("Write it in that program too"), |ui| digits(ui, salt("port"), &mut e.port, "3032"));
         } else {
-            self.which(ui, tr("Everything, or FaceTracking/*"));
+            caption(ui, tr("The port it listens on"));
+            beside(ui, 120.0, tr("That program’s own settings say it"), |ui| digits(ui, salt("port"), &mut e.port, "3032"));
+            ui.add_space(14.0);
+            caption(ui, tr("Its address on your network"));
+            beside(ui, 200.0, tr("Empty: it is on this computer"), |ui| widgets::text_field(ui, salt("ip"), &mut e.ip, "192.168.1.20", ui.available_width(), true)); // i18n: not shown in words (an address)
+        }
+        if key != Key::From {
+            ui.add_space(14.0);
+            caption(ui, tr("Which OSC it speaks"));
+            widgets::segmented(ui, salt("slip"), &mut e.slip, &[SegOption::new(false, "OSC 1.0"), SegOption::new(true, "OSC 1.1")], false); // i18n: not translated (names)
+        }
+        if e.waits {
+            ui.add_space(14.0);
+            self.beyond(ui, key);
         }
     }
 
@@ -501,52 +727,79 @@ impl Editor {
         });
     }
 
-    /// Whether other devices are heard: off until a press that says what Windows will ask.
-    fn devices(&mut self, ui: &mut Ui, others: bool, width: f32) {
-        let mut on = others || self.asks;
+    /// Whether other devices are heard, or told: off until a press that says what Windows will ask.
+    fn beyond(&mut self, ui: &mut Ui, key: Key) {
+        let width = ui.available_width();
+        let (asks, mine) = (self.asks == Some(key), self.mine.as_ref().and_then(|m| m.first().copied()));
+        let e = self.end(key);
+        let tells = key != Key::From && e.kind == Kind::Lights;
+        let mut on = e.out || asks;
         let (r, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
         let mut su = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.right() - 48.0, r.center().y - 14.0), vec2(48.0, 28.0))));
-        if widgets::toggle(&mut su, "route-others", &mut on) {
-            self.asks = on;
-            if let (false, From::Port { others, .. }) = (on, &mut self.base.from) {
-                *others = false;
-                self.only_from.clear();
-            }
+        let turned = widgets::toggle(&mut su, ("route-others", key), &mut on);
+        if turned && !on {
+            (e.out, e.ip) = (false, String::new());
         }
-        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(tr("From other devices too"), 13.5).weight(weight::MEDIUM), width - 64.0);
-        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("A tablet, a phone or another computer on your network"), 12.5).color(theme::fg_3()), width - 64.0);
-        if self.asks && !others {
+        let out = e.out;
+        let (title, sub) = if tells {
+            (tr("Over the network too"), tr("Lamps and other computers on your network are told"))
+        } else {
+            (tr("From other devices too"), tr("A tablet, a phone or another computer on your network"))
+        };
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y - 9.0), Align2::LEFT_CENTER, &Txt::new(title, 13.5).weight(weight::MEDIUM), width - 64.0);
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(sub, 12.5).color(theme::fg_3()), width - 64.0);
+        let mut answer = turned.then_some(on);
+        if asks && !out {
             ui.add_space(8.0);
-            let says = if cfg!(target_os = "macos") {
-                tr("Your Mac may ask whether N4N0 can be reached from your network. Allow it only on a network you trust: anything on it can then send to this port.")
-            } else {
-                tr("When this route runs, Windows asks whether N4N0 can go through its firewall. Allow it only on a network you trust: anything on it can then send to this port.")
+            let says = match (tells, cfg!(target_os = "macos")) {
+                (false, true) => tr("Your Mac may ask whether N4N0 can be reached from your network. Allow it only on a network you trust: anything on it can then send to this port."),
+                (false, false) => tr("When this route runs, Windows asks whether N4N0 can go through its firewall. Allow it only on a network you trust: anything on it can then send to this port."),
+                (true, true) => tr("Your Mac may ask whether N4N0 can reach your network. Every lamp and program there that listens to this universe then follows it."),
+                (true, false) => tr("When this route runs, Windows may ask whether N4N0 can go through its firewall. Every lamp and program on your network that listens to this universe then follows it."),
             };
             para(ui, says, 12.5, theme::fg_2());
             ui.add_space(10.0);
             let (r, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-            let yes = Button::new(tr("Hear other devices")).variant(Variant::Primary).id_salt("route-others-yes");
+            let yes = Button::new(if tells { tr("Tell the network") } else { tr("Hear other devices") }).variant(Variant::Primary).id_salt("route-others-yes");
             let w = yes.desired_width(ui);
             if widgets::activated_fresh(&yes.show_at(ui, Rect::from_min_size(r.min, vec2(w, 36.0)))) {
-                self.asks = false;
-                if let From::Port { others, .. } = &mut self.base.from {
-                    *others = true;
-                }
+                answer = Some(false);
+                self.end(key).out = true;
             }
             let no = Button::new(tr("Cancel")).variant(Variant::Secondary).id_salt("route-others-no");
             let w2 = no.desired_width(ui);
             if widgets::activated_fresh(&no.show_at(ui, Rect::from_min_size(pos2(r.left() + w + 8.0, r.top()), vec2(w2, 36.0)))) {
-                self.asks = false;
+                answer = Some(false);
+            }
+            // The answer is in sight once it is asked, whatever is above it.
+            let now = anim::time(ui.ctx());
+            let since = ui.data_mut(|d| *d.get_temp_mut_or(self.id().with(("asks", key)), now));
+            if now - since < 0.7 {
+                ui.scroll_to_rect(r.expand(INSET), None);
+                ui.ctx().request_repaint();
             }
         }
-        if others {
-            ui.add_space(8.0);
-            if let Some(ip) = self.mine.as_ref().and_then(|m| m.first()) {
-                para(ui, &orbiters_i18n::tr!("On the other device, send to {address}.", address = ip), 12.5, theme::fg_2());
-                ui.add_space(10.0);
-            }
+        if let Some(asks) = answer {
+            ui.data_mut(|d| d.remove_temp::<f64>(self.id().with(("asks", key))));
+            self.asks = asks.then_some(key);
+        }
+        let e = self.end(key);
+        if !e.out {
+            return;
+        }
+        ui.add_space(8.0);
+        if tells {
+            caption(ui, tr("Only to the device at this address"));
+            beside(ui, 200.0, tr("Empty: to everyone on it"), |ui| widgets::text_field(ui, ("route-only-to", key), &mut e.ip, "192.168.1.20", ui.available_width(), true)); // i18n: not shown in words (an address)
+            return;
+        }
+        if let Some(ip) = mine {
+            para(ui, &orbiters_i18n::tr!("On the other device, send to {address}.", address = ip), 12.5, theme::fg_2());
+            ui.add_space(10.0);
+        }
+        if e.kind == Kind::Port {
             caption(ui, tr("Only from the device at this address"));
-            beside(ui, 200.0, tr("Empty: from any of them"), |ui| widgets::text_field(ui, "route-only-from", &mut self.only_from, "192.168.1.20", ui.available_width(), true)); // i18n: not shown in words (an address)
+            beside(ui, 200.0, tr("Empty: from any of them"), |ui| widgets::text_field(ui, "route-only-from", &mut e.ip, "192.168.1.20", ui.available_width(), true)); // i18n: not shown in words (an address)
         }
     }
 
@@ -587,28 +840,68 @@ impl Editor {
         widgets::segmented(ui, "route-changed", &mut self.base.change.changed, &[SegOption::new(false, tr("Every message")), SegOption::new(true, tr("Only when it changes"))], false);
     }
 
-    fn to(&mut self, ui: &mut Ui, key: u64) {
-        let Some(g) = self.goes.iter_mut().find(|g| g.key == key) else { return };
-        let c = |glyph, label| Choice { group: "", glyph, label };
-        let all = [c(icons::PERSON_ARMS_SPREAD, tr("My avatar")), c(icons::DESKTOP, tr("A program")), c(icons::DEVICE_MOBILE, tr("Another device"))];
-        let kinds = [Kind::Avatar, Kind::Port, Kind::Device];
-        if let Some(i) = choices(ui, &all.iter().collect::<Vec<_>>(), 3, kinds.iter().position(|k| *k == g.kind), &mut self.by_key) {
-            g.kind = kinds[i];
+    fn to(&mut self, ui: &mut Ui, cx: &Cx, k: u64) {
+        let key = Key::To(k);
+        let Some(g) = self.goes.iter().find(|g| g.key == k) else { return };
+        let (first, kinds) = (self.goes[0].key == k, kinds(&[Kind::Avatar, Kind::Port, Kind::Device, Kind::Midi, Kind::Lights, Kind::Wire], g.kind));
+        let all: Vec<Choice> = kinds.iter().map(|k| kind_choice(*k)).collect();
+        let at = kinds.iter().position(|k| *k == g.kind);
+        if let Some(i) = choices(ui, &all.iter().collect::<Vec<_>>(), 3, at, &mut self.by_key) {
+            let e = self.end(key);
+            if kinds[i] != e.kind {
+                // A program of this computer or of another device: the port stays.
+                let port = std::mem::take(&mut e.port);
+                *e = End { port, ..End::new(k, kinds[i]) };
+                self.asks = None;
+                if first {
+                    self.fit();
+                }
+            }
         }
         ui.add_space(14.0);
-        if g.kind == Kind::Device {
-            caption(ui, tr("Its address on your network"));
-            beside(ui, 200.0, tr("Other people on it could read what is sent"), |ui| widgets::text_field(ui, ("route-ip", key), &mut g.ip, "192.168.1.20", ui.available_width(), true)); // i18n: not shown in words (an address)
-            ui.add_space(14.0);
-        }
-        if g.kind != Kind::Avatar {
-            caption(ui, tr("The port it listens on"));
-            beside(ui, 120.0, tr("That program’s own settings say it"), |ui| digits(ui, ("route-to-port", key), &mut g.port, "9010"));
-            ui.add_space(14.0);
+        let kind = self.end(key).kind;
+        match kind {
+            Kind::Avatar => {}
+            Kind::Port | Kind::Device => {
+                let g = self.end(key);
+                if kind == Kind::Device {
+                    caption(ui, tr("Its address on your network"));
+                    beside(ui, 200.0, tr("Other people on it could read what is sent"), |ui| widgets::text_field(ui, ("route-ip", k), &mut g.ip, "192.168.1.20", ui.available_width(), true)); // i18n: not shown in words (an address)
+                    ui.add_space(14.0);
+                }
+                caption(ui, tr("The port it listens on"));
+                beside(ui, 120.0, tr("That program’s own settings say it"), |ui| digits(ui, ("route-to-port", k), &mut g.port, "9010"));
+                ui.add_space(14.0);
+            }
+            Kind::Midi => {
+                self.devices(ui, cx, key);
+                caption(ui, tr("Which note or knob"));
+                let g = self.end(key);
+                let field = beside(ui, 200.0, tr("Its channel, note or control, and its number"), |ui| widgets::text_field(ui, ("route-path", k), &mut g.path, "1/note/60", ui.available_width(), true)); // i18n: not shown in words (an address)
+                if field.changed() && first {
+                    self.fit();
+                }
+                return;
+            }
+            Kind::Lights => {
+                let g = self.end(key);
+                universe(ui, "to", g);
+                ui.add_space(14.0);
+                caption(ui, tr("From which channel on"));
+                beside(ui, 120.0, tr("1 to 512. A second value goes to the next one"), |ui| widgets::text_field(ui, ("route-path", k), &mut g.path, "1", ui.available_width(), true));
+                ui.add_space(14.0);
+                self.beyond(ui, key);
+                return;
+            }
+            Kind::Wire => {
+                self.wire(ui, key);
+                ui.add_space(14.0);
+            }
         }
         caption(ui, tr("Under which name"));
-        let hint = if g.kind == Kind::Avatar { tr("The same, or a parameter such as Hue") } else { tr("The same, or an address such as /light/*") };
-        beside(ui, 320.0, tr("* is what it stood for above"), |ui| widgets::text_field(ui, ("route-path", key), &mut g.path, hint, ui.available_width(), true));
+        let hint = if kind == Kind::Avatar { tr("The same, or a parameter such as Hue") } else { tr("The same, or an address such as /light/*") };
+        let g = self.end(key);
+        beside(ui, 320.0, tr("* is what it stood for above"), |ui| widgets::text_field(ui, ("route-path", k), &mut g.path, hint, ui.available_width(), true));
     }
 
     /// What stands in the way, and the button that keeps it. Whether it was pressed.
@@ -643,8 +936,36 @@ impl Editor {
     }
 }
 
+/// Those a route can have here: MIDI is Windows' for now (one that has it already keeps it).
+fn kinds(all: &[Kind], now: Kind) -> Vec<Kind> {
+    all.iter().copied().filter(|k| *k != Kind::Midi || cfg!(windows) || now == Kind::Midi).collect()
+}
+
+fn kind_choice(kind: Kind) -> Choice {
+    let (glyph, label) = match kind {
+        Kind::Avatar => (icons::PERSON_ARMS_SPREAD, tr("My avatar")),
+        Kind::Port => (icons::DESKTOP, tr("A program")),
+        Kind::Device => (icons::DEVICE_MOBILE, tr("Another device")),
+        Kind::Midi => (icons::DOTS_NINE, tr("A MIDI device")),
+        Kind::Lights => (icons::LIGHTBULB, tr("Stage lights")),
+        Kind::Wire => (icons::LINK_SIMPLE, tr("A TCP connection")),
+    };
+    Choice { group: "", glyph, label }
+}
+
+/// Which protocol lights speak, and which of its universes.
+fn universe(ui: &mut Ui, salt: &str, e: &mut End) {
+    caption(ui, tr("What the lights speak"));
+    let options = How::ALL.map(|h| SegOption::new(h, h.name()));
+    widgets::segmented(ui, ("route-lights", salt), &mut e.how, &options, false);
+    ui.add_space(14.0);
+    caption(ui, tr("Universe"));
+    let says = orbiters_i18n::tr!("{first} to {last}, as the lighting program counts them", first = e.how.universes().start(), last = e.how.universes().end());
+    beside(ui, 120.0, &says, |ui| digits(ui, ("route-universe", salt), &mut e.universe, "1"));
+}
+
 /// A field of `width` with a word about it at its right, or under it where that has no room.
-fn beside(ui: &mut Ui, width: f32, says: &str, field: impl FnOnce(&mut Ui) -> Response) {
+fn beside(ui: &mut Ui, width: f32, says: &str, field: impl FnOnce(&mut Ui) -> Response) -> Response {
     let whole = ui.available_width();
     let width = width.min(whole);
     let room = whole - width - 14.0;
@@ -656,9 +977,10 @@ fn beside(ui: &mut Ui, width: f32, says: &str, field: impl FnOnce(&mut Ui) -> Re
     let under = room < 150.0;
     let (r, _) = ui.allocate_exact_size(vec2(whole, if under { 42.0 + g.size().y } else { 36.0 }), Sense::hover());
     let mut fu = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(r.min, vec2(width, 36.0))));
-    field(&mut fu);
+    let resp = field(&mut fu);
     let at = if under { pos2(r.left(), r.top() + 42.0) } else { pos2(r.left() + width + 14.0, r.top() + 18.0 - g.size().y * 0.5) };
     ui.painter().galley(at, g, theme::fg_3());
+    resp
 }
 
 /// A port: digits only, five at most.

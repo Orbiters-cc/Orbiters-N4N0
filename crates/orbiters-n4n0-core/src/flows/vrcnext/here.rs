@@ -5,10 +5,12 @@
 
 use super::{Block, Book, Theirs, TRIGGER};
 use crate::automations::{is_user_id, Condition, Person};
+use crate::flows::also::{self, Hook};
 use crate::flows::{Check, Clock, Flow, More, Start, Step, Turn, Who, ACCESS, NAME_MOST, ONE, REST_MOST, TEXT_MOST, WAIT_MOST};
 use crate::watches::When;
 use orbiters_core::launcher::{InstanceAccess, Status};
 use orbiters_i18n::{tr, tr_ctx};
+use std::cell::RefCell;
 
 /// The names a flow is kept with, by id: people, worlds, avatars and favourite groups.
 pub type Names<'a> = &'a dyn Fn(&str) -> Option<String>;
@@ -20,10 +22,12 @@ pub struct Fits {
     pub flows: Vec<Flow>,
     /// The named switches they look at or turn, as they are there.
     pub switches: Vec<(String, bool)>,
+    /// The Discord channels they post to: number and address, for this computer's sealed store and nothing else.
+    pub hooks: Vec<(String, String)>,
 }
 
 impl Fits {
-    /// Whether N4N0 will ask before an invite VRCNext sends by itself.
+    /// Whether N4N0 will ask before something VRCNext does by itself.
     pub fn asks(&self) -> bool {
         self.flows.iter().any(|f| f.all_steps().any(|s| f.asks(s)))
     }
@@ -103,6 +107,23 @@ const KNOWN: &[(&str, &[&str], &[&str])] = &[
     ("af_get_joined_player_name", &[], &[]),
     ("af_get_left_player_name", &[], &[]),
     ("af_friend_world", &["FRIEND_ID"], &[]),
+    ("af_wait_until", &[], &["COND", "STATE", "DO"]),
+    ("af_is_date", &["DD", "MM", "YYYY"], &[]),
+    ("af_has_status_text", &["TEXT"], &["USER"]),
+    ("af_own_status_text", &["TEXT"], &[]),
+    ("af_set_bio_text", &["TEXT"], &[]),
+    ("af_request_invite", &[], &["USER"]),
+    ("af_answer_invite", &["TEXT"], &[]),
+    ("af_answer_invite_request", &["TEXT"], &[]),
+    ("af_set_home_world", &[], &[]),
+    ("af_close_vrchat", &[], &[]),
+    ("af_send_webhook", &["WEBHOOK", "TEXT"], &[]),
+    ("af_send_webhook_value", &["WEBHOOK"], &["VALUE"]),
+    ("af_send_advanced_webhook", &["WEBHOOK", "TEXT"], &["VALUE"]),
+    ("af_friend_status", &["FRIEND_ID"], &[]),
+    ("af_friend_status_text", &["FRIEND_ID"], &[]),
+    ("af_get_avatar_name", &[], &[]),
+    ("af_get_instance_type_label", &[], &[]),
 ];
 /// What a block may have besides: where it lies, how it looks, a comment on it.
 const BESIDE: [&str; 13] = ["type", "id", "x", "y", "fields", "inputs", "next", "extraState", "collapsed", "inline", "icons", "deletable", "movable"]; // i18n: not shown (another program's words)
@@ -114,6 +135,7 @@ type No = String;
 pub fn here(flow: &Theirs, book: &Book, names: Names<'_>) -> Result<Fits, Vec<No>> {
     let mut no: Vec<No> = Vec::new();
     let mut flows = Vec::new();
+    let hooks = RefCell::new(Vec::new());
     if flow.roots.is_none() {
         return Err(vec![tr("Blocks of a newer VRCNext").into()]);
     }
@@ -124,7 +146,7 @@ pub fn here(flow: &Theirs, book: &Book, names: Names<'_>) -> Result<Fits, Vec<No
     let any = triggers.iter().any(|t| t.input("DO").is_some());
     if no.is_empty() {
         for trigger in triggers.iter().filter(|t| t.input("DO").is_some()) {
-            match (Reader { book, names, flow }).trigger(*trigger) {
+            match (Reader { book, names, flow, hooks: &hooks }).trigger(*trigger) {
                 Ok(some) => flows.extend(some),
                 Err(why) => no.push(why),
             }
@@ -139,7 +161,7 @@ pub fn here(flow: &Theirs, book: &Book, names: Names<'_>) -> Result<Fits, Vec<No
         return Err(once);
     }
     let switches = flow.switches().into_iter().filter_map(|n| book.switch(&n).map(|on| (n, on))).collect();
-    Ok(Fits { flows, switches })
+    Ok(Fits { flows, switches, hooks: hooks.into_inner() })
 }
 
 /// Every block under `block` that is not known here, by its name. `next`: those that follow it too.
@@ -173,22 +195,13 @@ fn name(block: Block<'_>) -> No {
         "af_trigger_every_second" => tr("Every second"),
         "af_trigger_interval_30s" => tr("Every 30 seconds"),
         "af_trigger_websocket_any" | "af_trigger_websocket_friend" => tr("On any event"),
-        "af_wait_until" => tr("Wait until"),
         "af_cooldown_else" => tr("A cooldown with “else”"),
-        "af_is_date" => tr("A date"),
-        "af_has_status_text" | "af_own_status_text" => tr("A status text that is exactly this"),
         "af_has_bio_text" | "af_own_bio_text" => tr("A bio that is exactly this"),
-        "af_set_bio_text" => tr("Change my bio"),
-        "af_request_invite" => tr("Ask for an invite"),
-        "af_answer_invite" => tr("Answer an invite"),
-        "af_answer_invite_request" => tr("Answer an invite request"),
-        "af_set_home_world" => tr("Set my home world"),
-        "af_close_vrchat" => tr("Close VRChat"),
         "af_set_feature" => tr("Turn a part of VRCNext on or off"),
         "af_get_heart_rate_int" => tr("Heart rate"),
         "af_bundle_list" => tr("A message of several lines"),
         "af_friend_icon" | "af_get_joined_player_image" | "af_get_left_player_image" => tr("A picture in a notification"),
-        kind if kind.contains("webhook") || kind.contains("instance_info") => tr("Send to Discord"), // i18n: not shown (another program's words)
+        kind if kind.contains("webhook") || kind.contains("instance_info") => tr("Send an instance to Discord"), // i18n: not shown (another program's words)
         kind if kind.starts_with("af_get_") || kind.starts_with("af_friend_") => tr("Details of an instance or a friend in a text"), // i18n: not shown (another program's words)
         _ => tr("Blocks of a newer VRCNext"),
     }
@@ -218,6 +231,7 @@ struct Reader<'a> {
     book: &'a Book,
     names: Names<'a>,
     flow: &'a Theirs,
+    hooks: &'a RefCell<Vec<(String, String)>>,
 }
 
 /// What a trigger does, before it is a flow.
@@ -346,35 +360,82 @@ impl Reader<'_> {
     fn steps(&self, start: &Start, all: &[Block<'_>]) -> Result<Vec<Step>, No> {
         let mut out = Vec::new();
         // What follows a wait in the same row does not wait there: it is done first.
-        let mut after: Option<(u32, Vec<Step>)> = None;
+        let mut after: Option<(Step, Vec<Step>)> = None;
         for block in all {
-            if block.kind() == "af_wait_for" {
+            if matches!(block.kind(), "af_wait_for" | "af_wait_until") {
                 let Some(first) = block.input("DO") else { continue };
                 if after.is_some() {
                     return Err(tr("Two waits at once").into());
                 }
-                after = Some((self.seconds(*block, WAIT_MOST)?, self.steps(start, &first.chain())?));
+                let wait = if block.kind() == "af_wait_for" { Step::Wait { seconds: self.seconds(*block, WAIT_MOST)? } } else { self.until(start, *block)? };
+                after = Some((wait, self.steps(start, &first.chain())?));
                 continue;
             }
             out.push(self.step(start, *block)?);
+            if block.kind() == "af_set_status" && !block.text("TEXT").is_empty() {
+                out.push(Step::StatusText { text: block.text("TEXT").to_string() });
+            }
         }
-        if let Some((seconds, then)) = after {
-            out.push(Step::Wait { seconds });
+        if let Some((wait, then)) = after {
+            out.push(wait);
             out.extend(then);
         }
         Ok(out)
+    }
+
+    /// Waited until something holds, for half an hour as there.
+    fn until(&self, start: &Start, block: Block<'_>) -> Result<Step, No> {
+        let other = || tr("“Wait until” with several checks").to_string();
+        let not = match block.input("STATE") {
+            None => false,
+            Some(is) if is.kind() == "af_bool" => is.text("BOOL") != "TRUE",
+            _ => return Err(other()),
+        };
+        let mut all = self.holds(start, block.input("COND"), not)?;
+        match (all.pop(), all.is_empty()) {
+            (Some(group), true) => match group.into_iter().filter_map(|h| match h { Holds::Is(c) => Some(c), Holds::From(_) => None }).fold(Vec::new(), joined).as_slice() {
+                [one] => Ok(Step::Until { check: Box::new(one.clone()), minutes: also::UNTIL }),
+                _ => Err(other()),
+            },
+            _ => Err(other()),
+        }
+    }
+
+    /// A text posted to a channel of Discord.
+    fn post(&self, block: Block<'_>, text: String) -> Result<Step, No> {
+        let (id, address) = also::webhook(block.text("WEBHOOK")).ok_or_else(|| tr("An address that is not one of Discord").to_string())?;
+        let mut hooks = self.hooks.borrow_mut();
+        if !hooks.iter().any(|(i, _)| *i == id) {
+            hooks.push((id.clone(), address));
+        }
+        Ok(Step::Discord { hook: Hook { name: also::hook_name(&id), id }, text: text.trim().to_string(), card: false })
     }
 
     fn step(&self, start: &Start, block: Block<'_>) -> Result<Step, No> {
         Ok(match block.kind() {
             "af_if" | "af_if_else" => return Err(tr("An “if” among other steps").into()),
             "af_cooldown" => return Err(tr("A cooldown among other steps").into()),
-            "af_set_status" if !block.text("TEXT").is_empty() => return Err(tr("Change my status text").into()),
             "af_set_status" => Step::Status { status: status(if block.text("STATUS").is_empty() { "active" } else { block.text("STATUS") })? }, // i18n: not shown (VRChat's own word)
             "af_invite_friend" => match self.whom(start, block)? {
                 Whom::They if start.can_invite() => Step::Invite,
+                Whom::One(p) => Step::Bring { people: vec![p] },
                 _ => return Err(tr("Invite someone who did not start it").into()),
             },
+            "af_request_invite" => match self.whom(start, block)? {
+                Whom::They => Step::AskInvite { to: None, text: String::new() },
+                Whom::One(p) => Step::AskInvite { to: Some(p), text: String::new() },
+                Whom::Me => return Err(tr("Ask myself for an invite").into()),
+            },
+            "af_answer_invite" | "af_answer_invite_request" => Step::Answer { text: block.text("TEXT").to_string() },
+            "af_set_bio_text" => Step::Bio { text: block.text("TEXT").to_string() },
+            "af_set_home_world" => Step::Home { world: None },
+            "af_close_vrchat" => Step::Close,
+            "af_send_webhook" => self.post(block, literal(block.text("TEXT"))?)?,
+            "af_send_webhook_value" => self.post(block, self.words(start, block.input("VALUE"))?)?,
+            "af_send_advanced_webhook" => {
+                let (lead, value) = (literal(block.text("TEXT"))?, self.words(start, block.input("VALUE"))?);
+                self.post(block, if lead.is_empty() { value } else { format!("{lead} {value}") })?
+            }
             "af_send_notification" => self.tell(literal(block.text("TEXT"))?)?,
             "af_send_notification_value" => self.tell(self.words(start, block.input("VALUE"))?)?,
             "af_send_advanced_notification" => {
@@ -423,6 +484,10 @@ impl Reader<'_> {
             "af_get_world_name" if mine => "{world}".into(),
             "af_friend_world" if matches!(start, Start::Friend { .. }) && block.text("FRIEND_ID").is_empty() => "{world}".into(),
             "af_get_joined_player_name" | "af_triggering_user" if they => "{friend}".into(),
+            "af_get_avatar_name" => "{avatar}".into(),
+            "af_get_instance_type_label" => "{instance}".into(),
+            "af_friend_status" if they && block.text("FRIEND_ID").is_empty() => "{status}".into(),
+            "af_friend_status_text" if they && block.text("FRIEND_ID").is_empty() => "{text}".into(),
             "af_get_left_player_name" => if matches!(start, Start::Someone { comes: false, .. }) { "{friend}".into() } else { String::new() },
             _ => return Err(tr("Details of an instance or a friend in a text").into()),
         })
@@ -515,6 +580,18 @@ impl Reader<'_> {
                     _ => one(Check::Clock(Clock::Days { days })),
                 }
             }
+            "af_is_date" => {
+                let part = |field: &str, least: i64, most: i64| whole(block.number(field), least, most).ok_or_else(|| tr("A day of the year").to_string());
+                let date = Clock::Date { month: part("MM", 1, 12)? as u8, day: part("DD", 1, 31)? as u8, year: Some(part("YYYY", 2000, 2100)? as u16) };
+                if not { cannot(tr("A day of the year")) } else { one(Check::Clock(date)) }
+            }
+            "af_own_status_text" if !not => more(More::MyText { contains: block.text("TEXT").to_string(), whole: true }),
+            "af_has_status_text" if !not => match self.whom(start, block)? {
+                Whom::They => more(More::TheirText { contains: block.text("TEXT").to_string(), whole: true }),
+                Whom::Me => more(More::MyText { contains: block.text("TEXT").to_string(), whole: true }),
+                Whom::One(_) => Err(tr("A check of someone who did not start it").into()),
+            },
+            "af_own_status_text" | "af_has_status_text" => cannot(tr("a status text")),
             "af_is_game_running" if !not => one(Check::Clock(Clock::Playing)),
             "af_is_game_running" => cannot(tr("VRChat is running")),
             "af_is_friend" => match self.whom(start, block)? {
@@ -660,7 +737,7 @@ fn thousandths(n: Option<f64>) -> Option<i64> {
 
 /// A text of the person's: one that has our own blanks in it would be filled in here.
 fn literal(text: &str) -> Result<String, No> {
-    if ["{friend}", "{time}", "{world}", "{people}"].iter().any(|b| text.contains(b)) {
+    if also::BLANKS.iter().any(|b| text.contains(b)) {
         return Err(tr("A text with a blank in braces").into());
     }
     Ok(text.to_string())

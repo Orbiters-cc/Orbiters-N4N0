@@ -11,7 +11,7 @@
 //! the route is stopped ([`Engine::circled`]). A value that changes is not what was just sent, so it is not tried; one that changes during a
 //! try goes at once.
 
-use super::{As, Change, From, Glob, Place, Route, To};
+use super::{lights, midi, wire, As, Change, From, Glob, How, Place, Route, To};
 use orbiters_core::osc::PARAMETERS_PREFIX;
 use rosc::{OscMessage, OscType};
 use std::collections::hash_map::DefaultHasher;
@@ -85,10 +85,13 @@ impl Left {
 }
 
 /// Where a message arrived.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     Avatar,
     Port(u16),
+    Midi(String),
+    Lights(How, u16),
+    Wire(wire::Line),
 }
 
 /// A message to send now.
@@ -108,6 +111,9 @@ pub struct Live {
     /// The addresses heard lately, in the order they came first, and how many more there are.
     pub values: Vec<Value>,
     pub more: usize,
+    /// A connection of its is not there yet (the app's word: the engine knows no sockets).
+    #[serde(default)]
+    pub waits: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -263,9 +269,9 @@ pub fn changed(change: &Change, arg: &OscType) -> Option<OscType> {
         As::Whole => whole(n),
         As::OnOff => OscType::Bool(n > 0.5),
         As::Same if n == came => arg.clone(),
-        // A whole number made half of one is no longer whole.
+        // A whole number stays one where each of its steps is at least one there, and is a decimal one all along its range otherwise.
         As::Same => match arg {
-            OscType::Int(_) | OscType::Long(_) if (n - n.round()).abs() < 1e-6 => whole(n),
+            OscType::Int(_) | OscType::Long(_) if change.scale.is_none_or(keeps_whole) && (change.scale.is_some() || n.fract() == 0.0) => whole(n),
             OscType::Double(_) => OscType::Double(n),
             _ => OscType::Float(n as f32),
         },
@@ -274,6 +280,11 @@ pub fn changed(change: &Change, arg: &OscType) -> Option<OscType> {
         OscType::Float(f) if !f.is_finite() => None,
         out => Some(out),
     }
+}
+
+fn keeps_whole(s: super::Scale) -> bool {
+    let wide = |[a, b]: [f32; 2]| (b - a).abs();
+    s.to.iter().all(|n| n.fract() == 0.0) && wide(s.to) >= wide(s.from)
 }
 
 fn shown_one(arg: &OscType) -> String {
@@ -355,6 +366,8 @@ struct Heard {
 struct Line {
     id: u64,
     route: Route,
+    /// Where what it takes arrives.
+    source: Source,
     glob: Glob,
     to: Vec<(Place, Template)>,
     left: Left,
@@ -389,8 +402,9 @@ impl Engine {
         let mut as_it_was: HashSet<u64> = HashSet::new();
         for r in routes {
             let glob = Glob::new(&r.pattern());
-            let to = r.to.iter().map(|t| (t.place.plain(here), Template::new(t))).collect();
-            let kept = before.remove(&r.id).filter(|l| l.route.from == r.from && l.glob == glob && !l.circled);
+            let to = r.to.iter().map(|t| (t.place.clone().plain(here), Template::new(t))).collect();
+            let source = r.from.source(here);
+            let kept = before.remove(&r.id).filter(|l| l.route.from == r.from && l.source == source && l.glob == glob && !l.circled);
             if kept.as_ref().is_some_and(|l| l.route == *r) {
                 as_it_was.insert(r.id);
             }
@@ -399,6 +413,7 @@ impl Engine {
                 None => Line {
                     id: r.id,
                     route: r.clone(),
+                    source,
                     glob,
                     to,
                     left: Left::full(ROUTE, now),
@@ -454,12 +469,12 @@ impl Engine {
     }
 
     /// What arrived at `source` from `sender`; what is to be sent for it is added to `out`.
-    pub fn take(&mut self, source: Source, sender: Ipv4Addr, came: &[OscMessage], now: u64, out: &mut Vec<Out>) {
+    pub fn take(&mut self, source: &Source, sender: Ipv4Addr, came: &[OscMessage], now: u64, out: &mut Vec<Out>) {
         for m in came {
             if m.addr.len() > LONGEST || !m.addr.starts_with('/') {
                 continue;
             }
-            if source == Source::Avatar {
+            if *source == Source::Avatar {
                 if let Some(g) = self.gates.get_mut(&(Place::Avatar, m.addr.clone())) {
                     g.last = Some((m.args.clone(), now));
                 }
@@ -472,14 +487,9 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn line(&mut self, i: usize, source: Source, sender: Ipv4Addr, m: &OscMessage, value: u64, now: u64, out: &mut Vec<Out>) {
+    fn line(&mut self, i: usize, source: &Source, sender: Ipv4Addr, m: &OscMessage, value: u64, now: u64, out: &mut Vec<Out>) {
         let l = &mut self.lines[i];
-        let mine = match (&l.route.from, source) {
-            (From::Avatar, Source::Avatar) => true,
-            (From::Port { port, others, only }, Source::Port(at)) => *port == at && (sender.is_loopback() || (*others && only.is_none_or(|ip| ip == sender))),
-            _ => false,
-        };
-        if !mine || l.circled {
+        if l.source != *source || l.circled || !l.route.from.hears(sender) {
             return;
         }
         let Some(stars) = l.glob.takes(&m.addr) else { return };
@@ -557,8 +567,8 @@ impl Engine {
         for n in 0..self.lines[i].to.len() {
             let l = &mut self.lines[i];
             let (place, template) = &l.to[n];
-            let place = *place;
-            let Some((addr, values)) = template.of(&stars, m) else { continue };
+            let place = place.clone();
+            let Some((mut addr, values)) = template.of(&stars, m) else { continue };
             if addr.len() < 2 || !addr.starts_with('/') || addr.contains('*') {
                 continue;
             }
@@ -569,6 +579,21 @@ impl Engine {
                     Some(None) => continue,
                     None => {}
                 }
+            }
+            // As the other side can hold it, so that what it says back is known again as the same.
+            match &place {
+                Place::Midi { .. } => {
+                    let Some(bytes) = midi::of_osc(&OscMessage { addr: addr.clone(), args }) else { continue };
+                    let mut said = midi::as_osc(bytes);
+                    let OscMessage { addr: a, args: v } = said.swap_remove(if addr == midi::RAW { said.len() - 1 } else { 0 });
+                    (addr, args) = (a, v);
+                }
+                Place::Lights { universe, .. } => {
+                    let Some(channel) = lights::channel(&addr) else { continue };
+                    addr = lights::address(*universe, channel);
+                    args = args.iter().filter_map(lights::byte).map(|b| OscType::Int(i32::from(b))).collect();
+                }
+                _ => {}
             }
             // VRChat reads no such number.
             if place == Place::Avatar && args.iter().any(|a| matches!(a, OscType::Float(f) if !f.is_finite())) {
@@ -605,7 +630,7 @@ impl Engine {
                 return;
             }
         }
-        let pace = pace(key.0);
+        let pace = pace(&key.0);
         let g = self.gates.entry(key.clone()).or_insert_with(|| Gate { left: Left::full(pace, now), last: None, waits: None, used: now });
         g.used = now;
         let same = key.0 == Place::Avatar && key.1.starts_with(PARAMETERS_PREFIX) && matches!(&g.last, Some((last, at)) if *last == args && now.saturating_sub(*at) < AGAIN);
@@ -654,7 +679,7 @@ impl Engine {
         let mut next: Option<u64> = None;
         let mut soon = |ms: u64| next = Some(next.map_or(ms, |n| n.min(ms)).max(1));
         for key in self.waiting.iter().cloned().collect::<Vec<_>>() {
-            let pace = pace(key.0);
+            let pace = pace(&key.0);
             let Some(g) = self.gates.get_mut(&key) else {
                 self.waiting.remove(&key);
                 continue;
@@ -721,6 +746,13 @@ impl Engine {
         self.lines.iter().filter(|l| l.circled).map(|l| l.id).collect()
     }
 
+    /// The connections a route uses.
+    pub fn lines_of(&self, id: u64) -> Vec<wire::Line> {
+        let Some(l) = self.lines.iter().find(|l| l.id == id) else { return Vec::new() };
+        let from = match l.source { Source::Wire(line) => Some(line), _ => None };
+        from.into_iter().chain(l.to.iter().filter_map(|(p, _)| match p { Place::Wire(w) => Some(wire::Line { to: w.to, port: w.port }), _ => None })).collect()
+    }
+
     /// How each route does, for show.
     pub fn live(&self, now: u64) -> Vec<Live> {
         self.lines
@@ -735,7 +767,7 @@ impl Engine {
                 let mut all: Vec<(&String, &Heard)> = l.heard.iter().filter(|(_, h)| !h.live.came.is_empty()).collect();
                 all.sort_by_key(|(_, h)| h.first);
                 let values = all.iter().take(SHOWN).map(|(a, h)| Value { address: a.to_string(), ..h.live.clone() }).collect();
-                Live { id: l.id, count: l.count, rate, values, more: all.len().saturating_sub(SHOWN) }
+                Live { id: l.id, count: l.count, rate, values, more: all.len().saturating_sub(SHOWN), waits: false }
             })
             .collect()
     }
@@ -746,6 +778,6 @@ fn wait_for(pace: Pace) -> u64 {
     1_000 / u64::from(pace.a_second) + 1
 }
 
-fn pace(place: Place) -> Pace {
-    if place == Place::Avatar { TO_VRCHAT } else { TO_OTHERS }
+fn pace(place: &Place) -> Pace {
+    if *place == Place::Avatar { TO_VRCHAT } else { TO_OTHERS }
 }

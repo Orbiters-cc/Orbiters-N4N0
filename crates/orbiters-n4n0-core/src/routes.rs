@@ -3,6 +3,9 @@
 //! account. Here is what a route is, what it makes of a message ([`engine`]), which ones cannot run together ([`check`]) and the
 //! reading of an OSCRouter file ([`bring`]); the sockets are the app's (`controller/osc_routes.rs`).
 //!
+//! A MIDI device ([`midi`]), light channels over the network ([`lights`]) and OSC over a connection ([`wire`]) are places like the others:
+//! what they say is made an OSC message at the door, and made theirs again on the way out.
+//!
 //! No loop. Two routes, or one, that would bring a message back to where it came from never run together: that is seen before
 //! anything is sent ([`check`]). A loop closed by another program (it sends back what it is sent) cannot be seen so; the engine finds
 //! it by keeping one message back for a moment, and bounds what any loop can send meanwhile ([`engine`]).
@@ -15,13 +18,18 @@ use std::net::Ipv4Addr;
 pub mod bring;
 pub mod engine;
 mod glob;
+pub mod lights;
+pub mod midi;
 #[cfg(test)]
 mod tests;
+pub mod wire;
 
 pub use glob::Glob;
+pub use lights::How;
+pub use wire::Wire;
 
 /// The kind of route this program knows; one of a higher number was made by a newer one: kept, shown and not run.
-pub const KIND: u32 = 1;
+pub const KIND: u32 = 2;
 /// Routes kept at most.
 pub const MOST: usize = 200;
 /// Where VRChat sends unless told otherwise: a route that listens there hears the avatar.
@@ -66,6 +74,17 @@ pub enum From {
         #[serde(default)]
         only: Option<Ipv4Addr>,
     },
+    /// A MIDI device by its name; a second one of that name is "name (2)".
+    Midi { name: String },
+    /// The channels of a light universe, each a message `/dmx/<universe>/<channel>`: from this computer, with `others` from its networks.
+    Lights {
+        how: How,
+        universe: u16,
+        #[serde(default)]
+        others: bool,
+    },
+    /// OSC over a connection.
+    Wire(Wire),
 }
 
 /// Where they go, and under which address.
@@ -78,13 +97,27 @@ pub struct To {
     pub path: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Place {
     Avatar,
     /// A program of this computer.
     Port { port: u16 },
     /// Another device of the local network.
     Device { ip: Ipv4Addr, port: u16 },
+    Midi { name: String },
+    Lights { how: How, universe: u16, to: Reach },
+    Wire(Wire),
+}
+
+/// Who hears a light universe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Reach {
+    /// The programs of this computer.
+    #[default]
+    Here,
+    Device(Ipv4Addr),
+    /// Everybody on the network: Art-Net's broadcast, sACN's group.
+    All,
 }
 
 /// What happens to a message's first value on the way.
@@ -163,7 +196,44 @@ impl From {
         match self {
             From::Avatar => tr("My avatar").into(),
             From::Port { port, .. } => tr!("Port {port}", port = port),
+            From::Midi { name } => device(name),
+            From::Lights { how, universe, .. } => tr!("{protocol} universe {number}", protocol = how.name(), number = universe),
+            From::Wire(w) => connection(w),
         }
+    }
+
+    /// Where its messages arrive.
+    fn source(&self, here: &Here) -> engine::Source {
+        match self {
+            From::Avatar => engine::Source::Avatar,
+            From::Port { port, .. } => engine::Source::Port(*port),
+            From::Midi { name } => engine::Source::Midi(name.clone()),
+            From::Lights { how, universe, .. } => engine::Source::Lights(*how, *universe),
+            From::Wire(w) => engine::Source::Wire(w.line(here)),
+        }
+    }
+
+    /// Whether what `sender` says there counts.
+    fn hears(&self, sender: Ipv4Addr) -> bool {
+        sender.is_loopback()
+            || match self {
+                From::Port { others, only, .. } => *others && only.is_none_or(|ip| ip == sender),
+                From::Lights { others, .. } => *others,
+                From::Wire(w) => w.to.is_some() || w.others,
+                From::Avatar | From::Midi { .. } => true,
+            }
+    }
+}
+
+fn device(name: &str) -> String {
+    if name.is_empty() { tr("A MIDI device").into() } else { name.into() }
+}
+
+fn connection(w: &Wire) -> String {
+    match w.to {
+        Some(ip) if ip.is_loopback() => tr!("Connection to port {port}", port = w.port),
+        Some(ip) => tr!("Connection to {address}", address = format!("{ip}:{}", w.port)),
+        None => tr!("Connections to port {port} here", port = w.port),
     }
 }
 
@@ -173,20 +243,33 @@ impl Place {
             Place::Avatar => tr("My avatar").into(),
             Place::Port { port } => tr!("Port {port}", port = port),
             Place::Device { ip, port } => format!("{ip}:{port}"), // i18n: not shown in words (an address)
+            Place::Midi { name } => device(name),
+            Place::Lights { how, universe, .. } => tr!("{protocol} universe {number}", protocol = how.name(), number = universe),
+            Place::Wire(w) => connection(w),
         }
     }
 
     /// The same place under the name it has here: VRChat's own port is the avatar, this computer's own addresses are this computer.
-    fn plain(self, here: &Here) -> Place {
+    pub fn plain(self, here: &Here) -> Place {
+        let mine = |ip: Ipv4Addr| ip.is_loopback() || ip.is_unspecified() || here.mine.contains(&ip);
         match self {
-            Place::Device { ip, port } if ip.is_loopback() || ip.is_unspecified() || here.mine.contains(&ip) => Place::Port { port }.plain(here),
+            Place::Device { ip, port } if mine(ip) => Place::Port { port }.plain(here),
             Place::Port { port } if port == here.vrchat => Place::Avatar,
+            Place::Lights { how, universe, to: Reach::Device(ip) } if mine(ip) => Place::Lights { how, universe, to: Reach::Here },
+            // One connection, however it speaks and whoever may call.
+            Place::Wire(w) => Place::Wire(Wire { to: w.line(here).to, port: w.port, slip: false, others: false }),
             p => p,
         }
     }
 }
 
 impl Route {
+    /// The least kind of program that runs it: an older one keeps running those it knows.
+    pub fn needs(&self) -> u32 {
+        let old = matches!(self.from, From::Avatar | From::Port { .. }) && self.to.iter().all(|t| matches!(t.place, Place::Avatar | Place::Port { .. } | Place::Device { .. }));
+        if old { 1 } else { 2 }
+    }
+
     pub fn new(from: From, to: Place) -> Route {
         Route { kind: KIND, id: 0, name: String::new(), on: false, muted: false, circled: false, from, only: String::new(), change: Change::default(), to: vec![To { place: to, path: String::new() }] }
     }
@@ -198,7 +281,7 @@ impl Route {
             return name.into();
         }
         match self.to.as_slice() {
-            [one] => tr!("{from} to {to}", from = self.from.says(), to = lower_avatar(one.place)),
+            [one] => tr!("{from} to {to}", from = self.from.says(), to = lower_avatar(&one.place)),
             more => tr!("{from} to {to}", from = self.from.says(), to = tr_n("{count} place", "{count} places", more.len() as u64)),
         }
     }
@@ -208,9 +291,13 @@ impl Route {
         let only = self.only.trim();
         match (&self.from, only) {
             (From::Avatar, "") => "/avatar/*".into(), // i18n: not shown (an OSC address)
+            (From::Midi { .. }, "") => "/midi/*".into(), // i18n: not shown (an OSC address)
+            (From::Lights { universe, .. }, "") => format!("/dmx/{universe}/*"), // i18n: not shown (an OSC address)
             (_, "") => "*".into(),
             (_, full) if full.starts_with(['/', '*']) => full.into(),
             (From::Avatar, name) => format!("{PARAMETERS_PREFIX}{name}"),
+            (From::Midi { .. }, name) => format!("/midi/{name}"), // i18n: not shown (an OSC address)
+            (From::Lights { universe, .. }, name) => format!("/dmx/{universe}/{name}"), // i18n: not shown (an OSC address)
             (_, name) => format!("/{name}"),
         }
     }
@@ -218,16 +305,22 @@ impl Route {
     /// The address it sends to, in the shape [`Glob`] and [`engine::Template`] read; none: as it came.
     fn sends(to: &To) -> Option<String> {
         let path = to.path.trim();
-        Some(match (to.place, path) {
+        Some(match (&to.place, path) {
             (_, "") => return None,
             (_, full) if full.starts_with('/') => full.into(),
             (Place::Avatar, name) => format!("{PARAMETERS_PREFIX}{name}"),
+            (Place::Midi { .. }, name) => format!("/midi/{name}"), // i18n: not shown (an OSC address)
+            (Place::Lights { universe, .. }, name) => format!("/dmx/{universe}/{name}"), // i18n: not shown (an OSC address)
             (_, name) => format!("/{name}"),
         })
     }
 
     /// Every address it can send to `to`, as a pattern.
     fn may_send(&self, to: &To) -> String {
+        // From its channel on, as many as there are values.
+        if let Place::Lights { universe, .. } = to.place {
+            return format!("/dmx/{universe}/*"); // i18n: not shown (an OSC address)
+        }
         let Some(path) = Route::sends(to) else { return self.pattern() };
         let path = path.split('=').next().unwrap_or_default();
         let mut out = String::new();
@@ -245,7 +338,7 @@ impl Route {
 }
 
 /// "to my avatar", in the middle of a line.
-fn lower_avatar(place: Place) -> String {
+fn lower_avatar(place: &Place) -> String {
     match place {
         Place::Avatar => tr("my avatar").into(),
         Place::Port { port } => tr!("port {port}", port = port),
@@ -285,6 +378,12 @@ pub enum No {
     OwnPort { port: u16 },
     /// It would leave the local network.
     Far { ip: Ipv4Addr },
+    /// Its MIDI device is not chosen; which note or knob of it; which light channel.
+    NoDevice,
+    NoNote,
+    NoChannel,
+    /// The protocol has no such universe.
+    NoUniverse { how: How },
 }
 
 impl No {
@@ -297,6 +396,10 @@ impl No {
             No::VrchatsPort { port } => tr!("VRChat listens on port {port} itself: choose another", port = port),
             No::OwnPort { port } => tr!("N4N0 listens on port {port} itself: choose another", port = port),
             No::Far { ip } => tr!("{address} is not on your network", address = ip),
+            No::NoDevice => tr("Choose a MIDI device").into(),
+            No::NoNote => tr("Choose a note or a knob").into(),
+            No::NoChannel => tr("Choose a light channel, 1 to 512").into(),
+            No::NoUniverse { how } => tr!("{protocol} has universes {first} to {last}", protocol = how.name(), first = how.universes().start(), last = how.universes().end()),
         }
     }
 }
@@ -311,24 +414,58 @@ fn alone(r: &Route, here: &Here) -> Option<No> {
     if r.kind > KIND {
         return Some(No::Newer);
     }
-    if let From::Port { port, .. } = r.from {
-        if port == 0 {
-            return Some(No::Unfinished);
-        }
-        if port == here.vrchat {
-            return Some(No::VrchatsPort { port });
-        }
-        if here.own == Some(port) {
-            return Some(No::OwnPort { port });
-        }
+    // A port or a connection waited on here, its number.
+    let listens = |port: u16| match port {
+        0 => Some(No::Unfinished),
+        port if port == here.vrchat => Some(No::VrchatsPort { port }),
+        port if here.own == Some(port) => Some(No::OwnPort { port }),
+        _ => None,
+    };
+    let wire = |w: &Wire| match w.to {
+        _ if w.port == 0 => Some(No::Unfinished),
+        Some(ip) if w.line(here).to != Some(Ipv4Addr::LOCALHOST) && !near(ip) => Some(No::Far { ip }),
+        _ => None,
+    };
+    let universe = |how: How, n: u16| (!how.universes().contains(&n)).then_some(No::NoUniverse { how });
+    let no = match &r.from {
+        From::Avatar => None,
+        From::Port { port, .. } => listens(*port),
+        From::Midi { name } => name.is_empty().then_some(No::NoDevice),
+        From::Lights { how, universe: n, .. } => universe(*how, *n),
+        From::Wire(w) => wire(w),
+    };
+    if no.is_some() {
+        return no;
     }
     if r.to.is_empty() {
         return Some(No::Unfinished);
     }
-    r.to.iter().find_map(|to| match to.place.plain(here) {
+    r.to.iter().find_map(|to| match to.place.clone().plain(here) {
         Place::Port { port: 0 } | Place::Device { port: 0, .. } => Some(No::Unfinished),
         Place::Port { port } if here.own == Some(port) => Some(No::OwnPort { port }),
         Place::Device { ip, .. } if !near(ip) => Some(No::Far { ip }),
+        Place::Midi { name } if name.is_empty() => Some(No::NoDevice),
+        Place::Midi { .. } => {
+            // What is written out names one; what comes from elsewhere may.
+            let path = Route::sends(to).map(|p| p.split('=').next().unwrap_or_default().to_string());
+            let none = match &path {
+                None => r.from == From::Avatar,
+                Some(p) if p.contains(['*', '%']) => false,
+                Some(p) => p != midi::RAW && midi::What::of(p).is_none(),
+            };
+            none.then_some(No::NoNote)
+        }
+        Place::Lights { to: Reach::Device(ip), .. } if !near(ip) => Some(No::Far { ip }),
+        Place::Lights { how, universe: n, .. } => {
+            let path = Route::sends(to).map(|p| p.split('=').next().unwrap_or_default().to_string());
+            let none = match &path {
+                None => r.from == From::Avatar,
+                Some(p) if p.contains(['*', '%']) => false,
+                Some(p) => lights::channel(p).is_none(),
+            };
+            universe(how, n).or(none.then_some(No::NoChannel))
+        }
+        Place::Wire(w) => wire(&w),
         _ => None,
     })
 }
@@ -337,11 +474,14 @@ fn alone(r: &Route, here: &Here) -> Option<No> {
 fn feeds(a: &Route, b: &Route, here: &Here) -> bool {
     let theirs = Glob::new(&b.pattern());
     a.to.iter().any(|to| {
-        let there = match (to.place.plain(here), &b.from) {
+        let there = match (to.place.clone().plain(here), &b.from) {
             // VRChat says what is written to it; a route at the port VRChat sends to hears that too.
             (Place::Avatar, From::Avatar) => true,
             (Place::Avatar, From::Port { port, .. }) => *port == VRCHAT_SENDS_TO,
             (Place::Port { port: p }, From::Port { port, .. }) => p == *port,
+            // (What goes to one device of the network does not come back by itself; what goes to everybody comes here too.)
+            (Place::Lights { how: h, universe: u, to: Reach::Here | Reach::All }, From::Lights { how, universe, .. }) => h == *how && u == *universe,
+            (Place::Wire(w), From::Wire(other)) => w.meets(*other, here),
             _ => false,
         };
         there && Glob::new(&a.may_send(to)).meets(&theirs)
@@ -396,4 +536,21 @@ fn circle(routes: &[Route], run: &[usize], new: usize, here: &Here) -> Option<Ve
         at += 1;
     }
     None
+}
+
+/// The light channels the routes take, by universe.
+pub fn lights_taken(routes: &[Route]) -> Vec<(How, u16, Box<[bool; lights::CHANNELS]>)> {
+    let mut out: Vec<(How, u16, Box<[bool; lights::CHANNELS]>)> = Vec::new();
+    for r in routes {
+        let From::Lights { how, universe, .. } = r.from else { continue };
+        let glob = Glob::new(&r.pattern());
+        let at = out.iter().position(|(h, u, _)| (*h, *u) == (how, universe)).unwrap_or_else(|| {
+            out.push((how, universe, Box::new([false; lights::CHANNELS])));
+            out.len() - 1
+        });
+        for (c, taken) in out[at].2.iter_mut().enumerate() {
+            *taken |= glob.takes(&lights::address(universe, c + 1)).is_some();
+        }
+    }
+    out
 }

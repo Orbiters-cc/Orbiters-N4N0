@@ -101,5 +101,6 @@
   "Boop…": "Boopen…",
   "Read your automations": "Deine Automatiken lesen",
   "Stop automation {n}": "Automatik {n} stoppen",
-  "For {n} minutes": "Für {n} Minuten"
+  "For {n} minutes": "Für {n} Minuten",
+  "Your status text did not say it": "Dein Statustext hat das nicht gesagt"
 }

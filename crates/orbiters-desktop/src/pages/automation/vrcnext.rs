@@ -214,7 +214,7 @@ fn column(ui: &mut Ui, cx: &Cx, launcher: &mut launcher::State, index: usize, th
 fn their_foot(t: &Theirs, sure: bool, lost: bool) -> Foot {
     let mut notes: Vec<&str> = Vec::new();
     if t.asks {
-        notes.push(tr("N4N0 will ask you before it invites"));
+        notes.push(tr("N4N0 will ask you first, every time"));
     }
     if t.loose {
         notes.push(tr("Blocks that nothing starts stay behind"));

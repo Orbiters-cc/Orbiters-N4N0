@@ -222,6 +222,28 @@ impl Client {
         json(&r.body)
     }
 
+    /// Makes `world` (`wrld_…`) the account's home world (`updateUser`, `PUT /users/{userId}`, `homeLocation`).
+    pub fn set_home_world(&mut self, world: &str) -> Result<()> {
+        self.authenticated()?;
+        let me = self.own_id()?;
+        if !crate::vrchat_log::is_vrchat_id(world, "wrld_") {
+            return Err(Error::NotFound);
+        }
+        let body = serde_json::json!({ "homeLocation": world }).to_string();
+        self.request("users", "PUT", format!("{BASE}/users/{}", encode(&me)), None, Some(body)).map(drop)
+    }
+
+    /// Answers the invite or the invite request `notification` with one of the account's saved messages (`respondInvite`, `POST
+    /// /invite/{notificationId}/response`, body `InviteResponse`: `responseSlot`, of the kind that answers it).
+    pub fn answer_invite(&mut self, notification: &str, slot: u8) -> Result<()> {
+        self.authenticated()?;
+        if notification.is_empty() || slot >= SLOTS {
+            return Err(Error::NotFound);
+        }
+        let body = serde_json::json!({ "responseSlot": slot }).to_string();
+        self.request("invites", "POST", format!("{BASE}/invite/{}/response", encode(notification)), None, Some(body)).map(drop)
+    }
+
     /// Changes the account's own profile (`updateProfile`, `PUT /profile/{userId}`, `UpdateProfileRequest`): `body` from
     /// [`own_profile_body`]. Returns VRChat's `PublicProfile`.
     pub fn update_own_profile(&mut self, body: &Value) -> Result<Value> {
@@ -330,11 +352,14 @@ pub fn own_profile_body(edit: &crate::launcher::ProfileEdit) -> Result<Value> {
 /// The saved messages of a kind VRChat keeps for an account.
 pub const SLOTS: u8 = 12;
 
-/// Which of an account's saved messages: those an invite carries, those an invite request carries.
+/// Which of an account's saved messages: those an invite carries, those an invite request carries, and those that answer the one or the
+/// other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MessageKind {
     Invite,
     Request,
+    Answer,
+    RequestAnswer,
 }
 
 impl MessageKind {
@@ -342,6 +367,8 @@ impl MessageKind {
         match self {
             MessageKind::Invite => "message",
             MessageKind::Request => "request",
+            MessageKind::Answer => "response",
+            MessageKind::RequestAnswer => "requestResponse",
         }
     }
 }
@@ -572,6 +599,28 @@ mod tests {
                 ("POST".into(), format!("/requestInvite/{A}"), Some(r#"{"requestSlot":11}"#.into())),
                 ("GET".into(), "/message/usr_test/request".into(), None),
                 ("PUT".into(), "/message/usr_test/message/11".into(), Some(r#"{"message":"see you there"}"#.into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answer_and_a_home_world_go_to_the_specs_paths_with_the_specs_bodies() {
+        let world = "wrld_11111111-1111-1111-1111-111111111111";
+        let (mut c, seen) = client(&[(200, "[]"), (200, "[]"), (200, "{}"), (200, "{}")]);
+        c.saved_messages(MessageKind::Answer).unwrap();
+        c.saved_messages(MessageKind::RequestAnswer).unwrap();
+        c.answer_invite("not_1", 11).unwrap();
+        c.set_home_world(world).unwrap();
+        assert!(c.answer_invite("", 1).is_err() && c.answer_invite("not_1", 12).is_err() && c.set_home_world("wrld_x/../me").is_err(), "nothing sent");
+        let seen = seen.lock().unwrap();
+        let got: Vec<(String, String, Option<String>)> = seen.iter().map(|(m, u, b)| (m.clone(), u.trim_start_matches(BASE).to_string(), b.clone())).collect();
+        assert_eq!(
+            got,
+            [
+                ("GET".into(), "/message/usr_test/response".into(), None),
+                ("GET".into(), "/message/usr_test/requestResponse".into(), None),
+                ("POST".into(), "/invite/not_1/response".into(), Some(r#"{"responseSlot":11}"#.into())),
+                ("PUT".into(), "/users/usr_test".into(), Some(format!(r#"{{"homeLocation":"{world}"}}"#))),
             ]
         );
     }

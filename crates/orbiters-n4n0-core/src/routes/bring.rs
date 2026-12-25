@@ -2,7 +2,7 @@
 //! They arrive switched off. What has no place here is named with why, and nothing in a file is ever run or opens this computer to
 //! others: a route that heard another device keeps that device's address and hears this computer until the person says otherwise.
 
-use super::{As, Change, From, Place, Route, Scale, To, KIND, LONGEST_FIELD};
+use super::{lights, midi, As, Change, From, How, Place, Reach, Route, Scale, To, Wire, LONGEST_FIELD};
 use orbiters_core::osc::VRCHAT_OSC_PORT;
 use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
@@ -17,17 +17,19 @@ pub struct Brought {
     pub routes: Vec<Route>,
     /// Those that stay behind: their name there and why.
     pub left: Vec<(String, Left)>,
-    /// The names of those that heard other devices and do not until the person says so.
+    /// The names of those that heard or spoke to the network at large and do not until the person says so.
     pub closed: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Left {
     Script,
-    /// What it reads or sends is not OSC.
+    /// What it reads or sends is a protocol there is no place for here (stage tracking, show control).
     NotOsc,
-    /// It is sent over a connection (TCP).
-    Connection,
+    /// It joins several light channels in one message, or sets something of the lights but their channels.
+    Lights,
+    /// Its MIDI device is known there by a number, and there is none of that number here.
+    Device,
     /// It is sent to a group of devices (multicast).
     Group,
     NoPort,
@@ -43,8 +45,9 @@ impl Left {
     pub fn says(self) -> &'static str {
         match self {
             Left::Script => tr("it runs a script"),
-            Left::NotOsc => tr("it is not plain OSC"),
-            Left::Connection => tr("it uses a TCP connection"),
+            Left::NotOsc => tr("it uses stage tracking or show control"),
+            Left::Lights => tr("it joins several light channels in one message"),
+            Left::Device => tr("its MIDI device is not connected"),
             Left::Group => tr("it uses multicast"),
             Left::NoPort => tr("it has no port"),
             Left::Address => tr("its address is not on your network"),
@@ -52,6 +55,20 @@ impl Left {
             Left::Full => tr("there is no room for more"),
         }
     }
+}
+
+/// The names of the MIDI devices connected, in the system's own order: a file says only their place in it.
+#[derive(Clone, Debug, Default)]
+pub struct Devices {
+    pub ins: Vec<String>,
+    pub outs: Vec<String>,
+}
+
+/// A connection of a file.
+struct Connection {
+    wire: Wire,
+    /// It took calls of the network, or called one of it.
+    at: String,
 }
 
 /// The fields of a line: `"a,b"` is one, `""` in quotes a quote.
@@ -75,15 +92,25 @@ fn fields(line: &str) -> Vec<String> {
 }
 
 /// The routes of a file, numbered from `next` on, `room` of them at most; none: it is not one of OSCRouter's.
-pub fn read(text: &str, next: u64, room: usize) -> Option<Brought> {
+pub fn read(text: &str, next: u64, room: usize, devices: &Devices) -> Option<Brought> {
     let lines: Vec<Vec<String>> = text.trim_start_matches('\u{feff}').lines().map(fields).collect();
     let is_route = |f: &Vec<String>| f.len() >= FIELDS && f[2].trim().parse::<u16>().is_ok() && f[7].trim().parse::<u16>().is_ok();
-    let connections: Vec<(&str, u16)> = lines.iter().filter(|f| f.len() == CONNECTION).filter_map(|f| Some((f[3].trim(), f[4].trim().parse().ok()?))).collect();
+    // Its name, whether it waits for calls, how its messages are cut, its address and port.
+    let connections: Vec<Connection> = lines
+        .iter()
+        .filter(|f| f.len() == CONNECTION)
+        .filter_map(|f| {
+            let ip = f[3].trim();
+            let waits = !matches!(f[1].trim(), "" | "0");
+            let to = if waits { None } else { Some(address(ip).ok()?.unwrap_or(Ipv4Addr::LOCALHOST)) };
+            Some(Connection { wire: Wire { to, port: f[4].trim().parse().ok().filter(|p| *p != 0)?, slip: f[2].trim() == "1", others: false }, at: ip.into() })
+        })
+        .collect();
     let mut out = Brought::default();
     let mut any = false;
     for f in lines.iter().filter(|f| is_route(f)) {
         any = true;
-        match route(f, &connections, next + out.routes.len() as u64) {
+        match route(f, &connections, devices, next + out.routes.len() as u64) {
             Ok(_) if out.routes.len() >= room => out.left.push((name(f), Left::Full)),
             Ok((r, closed)) => {
                 if closed {
@@ -103,34 +130,121 @@ fn name(f: &[String]) -> String {
     if name.is_empty() { format!("{} → {}", f[2].trim(), f[7].trim()) } else { name } // i18n: not shown in words (two ports)
 }
 
-/// A line's route, and whether it heard other devices.
-fn route(f: &[String], connections: &[(&str, u16)], id: u64) -> Result<(Route, bool), Left> {
+/// What a line's side speaks.
+#[derive(Clone, Copy, PartialEq)]
+enum Speaks {
+    Osc,
+    Lights(How),
+    Midi,
+}
+
+fn speaks(field: &str) -> Result<Speaks, Left> {
+    match field {
+        "" | "0" => Ok(Speaks::Osc),
+        "2" => Ok(Speaks::Lights(How::Sacn)),
+        "3" => Ok(Speaks::Lights(How::ArtNet)),
+        "4" => Ok(Speaks::Midi),
+        _ => Err(Left::NotOsc),
+    }
+}
+
+/// A line's route, and whether it heard or spoke to the network at large.
+fn route(f: &[String], connections: &[Connection], devices: &Devices, id: u64) -> Result<(Route, bool), Left> {
     let at = |n: usize| f.get(n).map_or("", |s| s.trim());
     if !at(11).is_empty() {
         return Err(Left::Script);
     }
-    if [13, 14].iter().any(|&n| !matches!(at(n), "" | "0")) {
-        return Err(Left::NotOsc);
-    }
-    let port = |n: usize| at(n).parse::<u16>().ok().filter(|p| *p != 0).ok_or(Left::NoPort);
-    let (from, to) = (port(2)?, port(7)?);
-    if connections.iter().any(|(ip, p)| (*p == to && *ip == at(6)) || *p == from) {
-        return Err(Left::Connection);
-    }
-    let sender = address(at(1))?;
-    let there = match address(at(6))? {
-        // Back to whoever sent it.
-        None => sender,
-        there => there,
-    };
-    let there = there.filter(|ip| !ip.is_loopback());
-    if there.is_some_and(|ip| !super::near(ip)) {
-        return Err(Left::Address);
-    }
-    let (only, path) = (at(3), at(8));
+    let (comes, goes) = (speaks(at(13))?, speaks(at(14))?);
+    let number = |n: usize| at(n).parse::<u16>().map_err(|_| Left::NoPort);
+    let port = |n: usize| number(n).and_then(|p| if p == 0 { Err(Left::NoPort) } else { Ok(p) });
+    let universe = |n: usize, how: How| number(n).and_then(|u| if how.universes().contains(&u) { Ok(u) } else { Err(Left::NoPort) });
+    let device = |n: usize, all: &[String]| number(n).and_then(|p| all.get(usize::from(p)).cloned().ok_or(Left::Device));
+    let (mut only, mut path) = (at(3).to_string(), at(8).to_string());
     if (only.contains('*') && only.contains(['?', '['])) || only.len() > super::engine::LONGEST || path.len() > super::engine::LONGEST {
         return Err(Left::Pattern);
     }
+    let sender = address(at(1));
+    let mut closed = false;
+    let from = match comes {
+        Speaks::Osc => {
+            let from = port(2)?;
+            let ip = sender?.filter(|ip| !ip.is_loopback());
+            match connections.iter().find(|c| c.wire.port == from) {
+                Some(c) => {
+                    closed = c.wire.to.is_none() && !matches!(c.at.as_str(), "127.0.0.1" | "localhost");
+                    From::Wire(c.wire)
+                }
+                None => {
+                    closed = ip.is_some();
+                    From::Port { port: from, others: false, only: ip }
+                }
+            }
+        }
+        // (Its address there is the one of this computer it listens at.)
+        Speaks::Lights(how) => {
+            closed = true;
+            From::Lights { how, universe: universe(2, how)?, others: false }
+        }
+        // It names the message's bytes, whatever was written.
+        Speaks::Midi => {
+            only = midi::RAW.into();
+            From::Midi { name: device(2, &devices.ins)? }
+        }
+    };
+    if let From::Lights { .. } = from {
+        // `%5` there is channel 5; here a channel is a message of its own, and its level the value.
+        match channels(&path).as_slice() {
+            [] if path.is_empty() && matches!(goes, Speaks::Lights(_)) => only.clear(),
+            [one] => {
+                path = path.replace(&format!("%{one}"), "%4");
+                only = one.to_string();
+            }
+            _ => return Err(Left::Lights),
+        }
+    }
+    let place = match goes {
+        Speaks::Osc => {
+            let to = port(7)?;
+            let there = match address(at(6))? {
+                // Back to whoever sent it.
+                None => address(at(1)).ok().flatten(),
+                there => there,
+            };
+            let there = there.filter(|ip| !ip.is_loopback());
+            if there.is_some_and(|ip| !super::near(ip)) {
+                return Err(Left::Address);
+            }
+            let same = |c: &&Connection| c.wire.port == to && (c.wire.to.is_none() || c.wire.to == Some(there.unwrap_or(Ipv4Addr::LOCALHOST)));
+            match (connections.iter().find(same), there) {
+                (Some(c), _) => Place::Wire(c.wire),
+                (None, Some(ip)) => Place::Device { ip, port: to },
+                (None, None) if to == VRCHAT_OSC_PORT => Place::Avatar,
+                (None, None) => Place::Port { port: to },
+            }
+        }
+        Speaks::Lights(how) => {
+            if path.to_ascii_lowercase().contains("priority") {
+                return Err(Left::Lights);
+            }
+            // Its messages all begin at the first channel unless they say another.
+            if path.is_empty() && !matches!(from, From::Lights { .. }) && !only.contains("offset") {
+                path = "1".into();
+            }
+            closed = true;
+            Place::Lights { how, universe: if at(7).is_empty() { universe(2, how)? } else { universe(7, how)? }, to: Reach::Here }
+        }
+        Speaks::Midi => {
+            if path.starts_with("/msc") {
+                return Err(Left::NotOsc);
+            }
+            // Whatever its name there, the values are the bytes.
+            path = match path.split_once('=') {
+                Some((_, values)) => format!("{}={values}", midi::RAW), // i18n: not shown (an OSC address)
+                None => midi::RAW.into(),
+            };
+            Place::Midi { name: device(7, &devices.outs)? }
+        }
+    };
     let n = |i: usize| at(i).parse::<f32>().ok().filter(|v| v.is_finite());
     let [a, b, c, d] = [n(4), n(5), n(9), n(10)];
     let mut change = Change::default();
@@ -143,25 +257,37 @@ fn route(f: &[String], connections: &[(&str, u16)], id: u64) -> Result<(Route, b
     if !change.none() {
         change.send_as = As::Decimal;
     }
-    let sender = sender.filter(|ip| !ip.is_loopback());
-    let place = match there {
-        Some(ip) => Place::Device { ip, port: to },
-        None if to == VRCHAT_OSC_PORT => Place::Avatar,
-        None => Place::Port { port: to },
-    };
-    let r = Route {
-        kind: KIND,
+    let mut r = Route {
+        kind: 0,
         id,
         name: at(0).chars().take(LONGEST_FIELD).collect(),
         on: false,
         muted: at(16) == "0",
         circled: false,
-        from: From::Port { port: from, others: false, only: sender },
-        only: only.into(),
+        from,
+        only,
         change,
-        to: vec![To { place, path: path.into() }],
+        to: vec![To { place, path }],
     };
-    Ok((r, sender.is_some()))
+    r.kind = r.needs();
+    Ok((r, closed))
+}
+
+/// The light channels a path names (`%5`), each once.
+fn channels(path: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    for part in path.split('%').skip(1) {
+        let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+        match digits.parse::<usize>() {
+            Ok(n) if (1..=lights::CHANNELS).contains(&n) => {
+                if !out.contains(&n) {
+                    out.push(n);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// An address of a file: empty, one of this kind, or neither.

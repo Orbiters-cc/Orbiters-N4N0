@@ -8,17 +8,21 @@
 //! rule or a friend alert opened here is saved as what it is while an edit still fits it, else as a flow in its place.
 
 use super::draw::{self, Tint, TILE};
-use crate::automations_view::{Command, Old};
+use super::learn::Ear;
+use crate::automations_view::{Address, Command, Old};
 use crate::controller::friend_watch;
 use crate::pages::auto_accept::{self, length_name, LENGTHS};
 use crate::pages::Cx;
 use egui::{pos2, vec2, Align2, Id, Rect, Response, Sense, Shape, Ui, UiBuilder};
 use orbiters_core::locks::*;
-use orbiters_core::launcher::Status;
+use orbiters_core::launcher::{Status, BIO_MAX, STATUS_TEXT_MAX};
+use orbiters_core::social::MESSAGE_MAX;
 use orbiters_i18n::{tr, tr_ctx, tr_n};
 use orbiters_n4n0_core::automations::{self, Condition, Person};
+use orbiters_n4n0_core::flows::also::{self, Dial, Hook};
 use orbiters_n4n0_core::flows::asked::{self, Event, Takes};
 use orbiters_n4n0_core::flows::{self, Check, Clock, Flow, Goes, More, Music, Sound, Start, Step, Turn, Went, Who};
+use orbiters_n4n0_core::routes::midi::What;
 use orbiters_n4n0_core::watches::{self, Watch, When};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::dialog::{self, Dialog, Part};
@@ -158,6 +162,12 @@ pub struct Editor {
     orbiters: bool,
     /// The times and numbers being written, by block and place.
     times: HashMap<(u64, u8), String>,
+    /// Waits for the pad or the knob that starts it.
+    ear: Ear,
+    /// A Discord channel being added: its address and its name, and whether the address was refused.
+    channel: Option<(String, String, bool)>,
+    /// The channel added last: on its way to where it is kept.
+    added: String,
     /// The next control drawn in what just opened takes the keyboard (it was opened by a key).
     by_key: bool,
 }
@@ -176,6 +186,17 @@ const TIME: &str = "\u{14}";
 const DAYS: &str = "\u{15}";
 const NAME: &str = "\u{16}";
 const NUMBER: &str = "\u{17}";
+
+fn goes_line(is: Goes) -> String {
+    match is {
+        Goes::On => tr!("{parameter} turns on", parameter = NAME),
+        Goes::Off => tr!("{parameter} turns off", parameter = NAME),
+        Goes::Changes => tr!("{parameter} changes", parameter = NAME),
+        Goes::Equal { .. } => tr!("{parameter} becomes {number}", parameter = NAME, number = NUMBER),
+        Goes::Above { .. } => tr!("{parameter} goes above {number}", parameter = NAME, number = NUMBER),
+        Goes::Below { .. } => tr!("{parameter} goes below {number}", parameter = NAME, number = NUMBER),
+    }
+}
 
 fn start_line(start: &Start) -> String {
     match start {
@@ -201,18 +222,16 @@ fn start_line(start: &Start) -> String {
         Start::MyStatus { .. } => tr!("my status changes to {status}", status = STATE),
         Start::Invited { .. } => tr!("{name} invites me", name = WHO),
         Start::Press => tr("I press Run").into(),
-        Start::Parameter { is, .. } => match is {
-            Goes::On => tr!("{parameter} turns on", parameter = NAME),
-            Goes::Off => tr!("{parameter} turns off", parameter = NAME),
-            Goes::Changes => tr!("{parameter} changes", parameter = NAME),
-            Goes::Equal { .. } => tr!("{parameter} becomes {number}", parameter = NAME, number = NUMBER),
-            Goes::Above { .. } => tr!("{parameter} goes above {number}", parameter = NAME, number = NUMBER),
-            Goes::Below { .. } => tr!("{parameter} goes below {number}", parameter = NAME, number = NUMBER),
-        },
+        Start::Parameter { is, .. } => goes_line(*is),
         Start::Asked { takes, .. } => match takes {
             None => tr!("ChatGPT asks for {name}", name = NAME),
             Some(Takes::Status) => tr!("ChatGPT asks for {name} and names a status", name = NAME),
             Some(Takes::Friend) => tr!("ChatGPT asks for {name} and names a friend", name = NAME),
+        },
+        Start::Midi { dial, is } => match (dial.what, is) {
+            (What::Note(_), Goes::On) => tr!("I press {pad}", pad = NAME),
+            (What::Note(_), Goes::Off) => tr!("I let go of {pad}", pad = NAME),
+            (_, is) => goes_line(*is),
         },
     }
 }
@@ -229,7 +248,8 @@ fn start_bits(start: &Start) -> Vec<Bit> {
             ('\u{15}', Start::At { days, .. }) => (Field::Time, flows::days_say(days)),
             ('\u{16}', Start::Parameter { name, .. }) => (Field::Value, if name.is_empty() { tr("a parameter").to_string() } else { name.clone() }),
             ('\u{16}', Start::Asked { name, .. }) => (Field::Value, if name.trim().is_empty() { tr("a name").to_string() } else { tr!("“{words}”", words = name.trim()) }),
-            ('\u{17}', Start::Parameter { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n }, .. }) => (Field::Value, flows::number(*n)),
+            ('\u{16}', Start::Midi { dial, .. }) => (Field::Value, if dial.device.is_empty() { tr("a pad or knob").to_string() } else { dial.says() }),
+            ('\u{17}', Start::Midi { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n }, .. } | Start::Parameter { is: Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n }, .. }) => (Field::Value, flows::number(*n)),
             _ => return None,
         })
     };
@@ -322,7 +342,47 @@ fn step_bits(step: &Step) -> Vec<Bit> {
             flows::pieces(&line).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect()
         }
         Step::Update { commission, .. } => vec![Bit::Words(tr("Post an update on").into()), chosen(&commission.name)],
+        Step::Home { world: None } => vec![Bit::Words(tr("Set my home world to").into()), Bit::Value(Field::Value, tr("the world I am in").into())],
+        Step::Home { world: Some(world) } => vec![Bit::Words(tr("Set my home world to").into()), chosen(&world.name)],
+        Step::StatusText { text } => vec![Bit::Words(tr("Set my status text to").into()), written(text)],
+        Step::Bio { text } => vec![Bit::Words(tr("Change my bio to").into()), written(text.lines().next().unwrap_or_default())],
+        Step::AskInvite { to, text } => {
+            let whom = match to { None => tr("them").to_string(), Some(p) if p.name.is_empty() => tr("Choose").to_string(), Some(p) => p.name.clone() };
+            let line = if text.trim().is_empty() {
+                tr!("Ask {name} for an invite", name = flows::marked(&whom))
+            } else {
+                tr!("Ask {name} for an invite, saying {words}", name = flows::marked(&whom), words = flows::marked(&tr!("“{words}”", words = text.trim())))
+            };
+            pills(&line)
+        }
+        Step::Answer { text } => vec![Bit::Words(tr("Answer them").into()), written(text)],
+        Step::Bring { people } => pills(&tr!("Invite {names} here", names = flows::marked(&if people.is_empty() { tr("Choose").to_string() } else { flows::all_of(people) }))),
+        Step::Discord { hook, .. } => pills(&tr!("Post to {channel} on Discord", channel = flows::marked(if hook.id.is_empty() { tr("Choose") } else { &hook.name }))),
+        Step::Close => vec![Bit::Words(tr("Close VRChat").into())],
+        Step::Until { check, minutes } => {
+            let line = tr!("Wait until {check}, for {time} at most", check = flows::marked(&flows::plain(&check.says())), time = TIME);
+            let mut bits = pills(&line);
+            for i in 0..bits.len() {
+                let Bit::Words(text) = &bits[i] else { continue };
+                let Some((before, after)) = text.split_once(TIME) else { continue };
+                let parts = [Bit::Words(before.to_string()), Bit::Value(Field::Every, flows::lasts(u32::from(*minutes) * 60)), Bit::Words(after.to_string())];
+                bits.splice(i..=i, parts);
+                break;
+            }
+            bits.retain(|b| !matches!(b, Bit::Words(text) if text.trim().is_empty()));
+            bits
+        }
     }
+}
+
+/// A line whose marked parts are pills ([`flows::marked`]).
+fn pills(line: &str) -> Vec<Bit> {
+    flows::pieces(line).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect()
+}
+
+/// The person's own words in a pill, or that there are none yet.
+fn written(text: &str) -> Bit {
+    Bit::Value(Field::Value, if text.trim().is_empty() { tr("Write it").to_string() } else { tr!("“{words}”", words = text.trim()) })
 }
 
 /// What was chosen, or that nothing was yet.
@@ -376,6 +436,9 @@ fn start_choices(who: &Who, chatgpt: bool) -> Vec<(Choice, Start)> {
         c(me, Start::Press, tr("I press Run")),
         c(me, Start::Parameter { name: String::new(), is: Goes::On }, tr("My avatar changes")),
     ];
+    if cfg!(windows) {
+        all.push(c(me, Start::Midi { dial: Dial { device: String::new(), channel: 1, what: What::Note(0) }, is: Goes::On }, tr("A MIDI pad or knob")));
+    }
     if chatgpt {
         all.push(c(me, Start::Asked { name: String::new(), takes: None }, tr("ChatGPT asks")));
     }
@@ -391,7 +454,7 @@ fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
         all.push(c(them, Check::More(More::Friend { not: false }), tr("They are a friend")));
         all.push(c(them, Check::More(More::Favourite { group: None, not: false }), tr("They are a favourite")));
         all.push(c(them, Check::More(More::Theirs { any_of: vec![Status::JoinMe] }), tr("Their status is…")));
-        all.push(c(them, Check::More(More::TheirText { contains: String::new() }), tr("Their status text says…")));
+        all.push(c(them, Check::More(More::TheirText { contains: String::new(), whole: false }), tr("Their status text says…")));
         // Who joins or leaves it is there, or is not.
         if !matches!(start, Start::Someone { .. }) {
             all.push(c(them, Check::More(More::WithMe { not: false }), tr("They are in my instance")));
@@ -399,6 +462,7 @@ fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
     }
     all.extend([
         c(me, Check::There(Condition::MyStatus { any_of: vec![Status::JoinMe] }), tr("My status is…")),
+        c(me, Check::More(More::MyText { contains: String::new(), whole: false }), tr("My status text says…")),
         c(me, Check::More(More::World { worlds: Vec::new(), not: false }), tr("I am in a certain world")),
         c(me, Check::More(More::Avatar { avatars: Vec::new(), not: false }), tr("I wear a certain avatar")),
         c(here, Check::There(Condition::MoreThan { players: 1 }), tr("More people here than…")),
@@ -408,6 +472,7 @@ fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
         c(here, Check::There(Condition::Absent { people: Vec::new() }), tr("Someone is not here")),
         c(when, Check::Clock(Clock::Between { from: 18 * 60, to: 23 * 60 }), tr("Between two times")),
         c(when, Check::Clock(Clock::Days { days: vec![5, 6] }), tr("On certain days")),
+        c(when, Check::Clock(today()), tr("On a day of the year")),
         c(when, Check::Clock(Clock::Playing), tr("VRChat is running")),
         c(when, Check::More(More::Switch { name: String::new(), on: true }), tr("A switch of mine is on")),
     ]);
@@ -416,25 +481,39 @@ fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
 
 fn step_choices(start: &Start, chatgpt: bool) -> Vec<(Choice, Step)> {
     let c = |group: &'static str, step: Step, label: &'static str| (Choice { group, glyph: draw::step_glyph(&step), label }, step);
-    let (me, game, flow) = (tr("For me"), tr("In VRChat"), tr("The flow itself"));
+    let (me, account, others, game, flow) = (tr("For me"), tr("My VRChat account"), tr("Other people"), tr("In the game"), tr("The flow itself"));
     let mut all = vec![
         c(me, Step::Tell { text: String::new() }, draw::tell_name()),
         c(me, Step::Sound { sound: Sound::Notice }, tr("Play a sound")),
         c(me, Step::Music { music: Music::Pause }, tr("Pause or play the music")),
     ];
-    if start.can_invite() {
-        all.push(c(game, Step::Invite, tr("Invite them here")));
-    }
     if matches!(start, Start::Asked { takes: Some(Takes::Status), .. }) {
-        all.push(c(game, Step::StatusAsked, tr("Set the status it names")));
+        all.push(c(account, Step::StatusAsked, tr("Set the status it names")));
     }
     all.extend([
-        c(game, Step::Status { status: Status::AskMe }, tr("Set my status")),
+        c(account, Step::Status { status: Status::AskMe }, tr("Set my status")),
+        c(account, Step::StatusText { text: String::new() }, tr("Set my status text")),
+        c(account, Step::Bio { text: String::new() }, tr("Change my bio")),
+        c(account, Step::Home { world: None }, tr("Set my home world")),
+    ]);
+    if start.can_invite() {
+        all.push(c(others, Step::Invite, tr("Invite them here")));
+    }
+    if matches!(start, Start::Invited { .. } | Start::InviteRequest { .. }) {
+        all.push(c(others, Step::Answer { text: String::new() }, tr("Answer with a message")));
+    }
+    all.extend([
+        c(others, Step::Bring { people: Vec::new() }, tr("Invite friends I choose")),
+        c(others, Step::AskInvite { to: (!start.can_invite()).then(Person::default), text: String::new() }, tr("Ask for an invite")),
+        c(others, Step::Discord { hook: Hook::default(), text: String::new(), card: false }, tr("Post to Discord")),
         c(game, Step::Avatar { avatar: Person::default() }, tr("Change my avatar")),
         c(game, Step::State { state: Person::default() }, tr("Put on a saved state")),
         c(game, Step::Parameter { name: String::new(), to: flows::ONE, turn: true }, tr("Set something on my avatar")),
         c(game, Step::Picture, tr("Take a picture")),
     ]);
+    if cfg!(windows) {
+        all.push(c(game, Step::Close, tr("Close VRChat")));
+    }
     if chatgpt {
         let mine = tr("On Orbiters");
         all.extend([
@@ -445,9 +524,22 @@ fn step_choices(start: &Start, chatgpt: bool) -> Vec<(Choice, Step)> {
     }
     all.extend([
         c(flow, Step::Wait { seconds: 60 }, tr("Wait")),
+        c(flow, Step::Until { check: Box::new(until(start)), minutes: also::UNTIL }, tr("Wait until…")),
         c(flow, Step::Switch { name: String::new(), turn: Turn::On }, tr("Turn a switch of mine")),
     ]);
     all
+}
+
+/// What a new "Wait until" waits for: the friend who starts it, when one does.
+fn until(start: &Start) -> Check {
+    if start.can_invite() { Check::More(More::WithMe { not: false }) } else { Check::Clock(Clock::Playing) }
+}
+
+/// Today, of every year.
+fn today() -> Clock {
+    let now = (crate::controller::unix_ms() / 1000) as i64;
+    let (_, month, day) = also::date((now + i64::from(orbiters_core::presence_history::local_utc_offset_secs(now))).div_euclid(86_400));
+    Clock::Date { month, day, year: None }
 }
 
 /// Whether two checks are of the same kind.
@@ -527,6 +619,9 @@ impl Editor {
             looked: false,
             orbiters: false,
             times: HashMap::new(),
+            ear: Ear::default(),
+            channel: None,
+            added: String::new(),
             by_key: false,
         }
     }
@@ -585,7 +680,7 @@ impl Editor {
             (START, Start::At { .. }) => Field::Time,
             (START, Start::Every { .. }) => Field::Every,
             (START, Start::MyStatus { .. }) => Field::State,
-            (START, Start::Parameter { .. } | Start::Asked { .. }) => Field::Value,
+            (START, Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. }) => Field::Value,
             (START, _) => Field::Who,
             _ => Field::Value,
         };
@@ -655,6 +750,7 @@ impl Editor {
                 self.open = Some((key, panel));
                 self.search.clear();
                 self.times.clear();
+                self.channel = None;
             }
             Do::Close => self.leave(None),
             Do::Add(add) => {
@@ -687,7 +783,7 @@ impl Editor {
                     Start::At { .. } => Some(Field::Time),
                     Start::Every { .. } => Some(Field::Every),
                     Start::MyStatus { .. } => Some(Field::State),
-                    Start::Parameter { .. } | Start::Asked { .. } => Some(Field::Value),
+                    Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } => Some(Field::Value),
                     _ => None,
                 };
                 self.soon = match asks {
@@ -710,7 +806,7 @@ impl Editor {
             }
             Do::Step(key, step) => {
                 // What is told, and which sound, is well as it is; the rest is asked for.
-                let asks = !matches!(step, Step::Tell { .. } | Step::Sound { .. } | Step::Invite | Step::Picture | Step::StatusAsked);
+                let asks = !matches!(step, Step::Tell { .. } | Step::Sound { .. } | Step::Invite | Step::Picture | Step::StatusAsked | Step::Close);
                 match (self.steps.iter().position(|k| *k == key), self.elses.iter().position(|k| *k == key)) {
                     (Some(i), _) => self.flow.steps[i] = step,
                     (None, Some(i)) => self.flow.otherwise[i] = step,
@@ -1179,6 +1275,7 @@ impl Editor {
         }
         let note = match slot {
             Slot::Step(_) | Slot::Else(_) => self.step(slot).and_then(|step| match step {
+                Step::Home { .. } | Step::Until { .. } => None,
                 s if self.flow.asks(s) => Some((icons::LOCK_SIMPLE, tr("Asks you first, every time"))),
                 Step::Invite => Some((icons::CHECK, tr("At once: they asked, and you named them"))),
                 Step::Status { .. } | Step::StatusAsked => Some((icons::EYE, tr("Your friends see it"))),
@@ -1213,7 +1310,9 @@ impl Editor {
             match bit {
                 Bit::Words(w) => {
                     let color = if empty { theme::fg_2() } else { theme::fg() };
-                    widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y), Align2::LEFT_CENTER, &strong(w).color(color), r.width() + 1.0);
+                    // A comma stands against the value before it.
+                    let back = if offsets[i].x > 0.0 && w.starts_with([',', '，', '、']) { 6.0 } else { 0.0 };
+                    widgets::text_truncated(ui.painter(), pos2(r.left() - back, r.center().y), Align2::LEFT_CENTER, &strong(w).color(color), r.width() + 1.0);
                 }
                 Bit::Value(field, value) => {
                     let on = open == Some(Panel::Set(*field));
@@ -1314,7 +1413,6 @@ impl Editor {
 
     /// What changes one value of a block.
     fn set(&mut self, ui: &mut Ui, cx: &Cx, key: u64, slot: Slot, field: Field, acts: &mut Vec<Do>) {
-        let friends = || -> Vec<Person> { cx.snap.launcher.friends.iter().filter(|f| automations::is_user_id(&f.id) && !orbiters_core::service_accounts::is_service(&f.id)).map(|f| Person::new(&f.id, &f.name)).collect() };
         match (slot, field) {
             (Slot::Start, Field::Who) => {
                 let mut start = self.flow.start.clone();
@@ -1342,7 +1440,7 @@ impl Editor {
                 match who {
                     Who::People { people } => {
                         ui.add_space(12.0);
-                        auto_accept::people(ui, "flow-who-people", people, &mut self.search, &friends(), tr("Add a friend"), 0.0);
+                        auto_accept::people(ui, "flow-who-people", people, &mut self.search, &friends_of(cx), tr("Add a friend"), 0.0);
                     }
                     Who::Favourites => {
                         ui.add_space(10.0);
@@ -1402,6 +1500,7 @@ impl Editor {
                 }
             }
             (Slot::Start, Field::Value) if self.flow.start.asked() => self.asked_for(ui),
+            (Slot::Start, Field::Value) if matches!(self.flow.start, Start::Midi { .. }) => self.pad(ui, cx, key),
             (Slot::Start, Field::Value) => {
                 let all: Vec<flows::Parameter> = self.parameters(cx);
                 let read = cx.snap.automations.parameters.is_some();
@@ -1458,89 +1557,17 @@ impl Editor {
                 auto_accept::para(ui, tr("Counted from when you turn it on."), 12.5, theme::fg_3());
             }
             (Slot::Check(i), _) => {
-                let me = cx.snap.launcher.me.as_ref().map(|m| m.id.clone()).unwrap_or_default();
-                let worlds = matches!(self.flow.only_if.get(i).map(Check::bare), Some(Check::More(More::World { .. }))).then(|| self.worlds(ui.ctx(), cx));
-                let avatars = matches!(self.flow.only_if.get(i).map(Check::bare), Some(Check::More(More::Avatar { .. }))).then(|| self.avatars(ui.ctx(), cx));
-                let switches = self.switches(cx, slot);
-                let Some(check) = self.flow.only_if.get_mut(i) else { return };
-                match check.bare_mut() {
-                    Check::More(More::Switch { name, on }) => {
-                        widgets::segmented(ui, "flow-switch-is", on, &[SegOption::new(true, tr("Is on")), SegOption::new(false, tr("Is off"))], false);
-                        ui.add_space(12.0);
-                        switch(ui, name, &switches);
-                    }
-                    Check::Or { .. } => {}
-                    Check::More(More::Friend { not }) => {
-                        yes_or_not(ui, not, tr("A friend"), tr("Not a friend"));
-                    }
-                    Check::More(More::WithMe { not }) => {
-                        yes_or_not(ui, not, tr("In my instance"), tr("Not in my instance"));
-                    }
-                    Check::More(More::Favourite { group, not }) => {
-                        yes_or_not(ui, not, tr("In my favourites"), tr("Not in my favourites"));
-                        let groups: Vec<Person> = cx.snap.launcher.groups.iter().filter(|g| g.kind == orbiters_core::launcher::GroupKind::Favourite).map(|g| Person::new(&g.id, &g.name)).collect();
-                        // With one group there is nothing to choose, unless another was chosen when there were more.
-                        if groups.len() > 1 || group.is_some() {
-                            ui.add_space(12.0);
-                            let mut all = groups;
-                            all.extend(group.iter().filter(|g| !all.iter().any(|a| a.id == g.id)).cloned().collect::<Vec<_>>());
-                            let mut chips = vec![Chip::new(tr("Any group")).selected(group.is_none()).id_salt(("flow-group", ""))];
-                            chips.extend(all.iter().map(|g| Chip::new(&g.name).icon(icons::STAR).selected(group.as_ref().is_some_and(|c| c.id == g.id)).id_salt(("flow-group", g.id.as_str()))));
-                            if let Some(at) = chips_row(ui, chips) {
-                                *group = at.checked_sub(1).map(|i| all[i].clone());
-                            }
-                        }
-                    }
-                    Check::More(More::Theirs { any_of }) => some_statuses(ui, "flow-their-status", any_of),
-                    Check::More(More::TheirText { contains }) => {
-                        let width = ui.available_width();
-                        writes(ui, |ui| widgets::text_field(ui, "flow-their-words", contains, tr("Write the words to look for"), width, false));
-                        if contains.chars().count() > watches::CONTAINS_MOST {
-                            *contains = contains.chars().take(watches::CONTAINS_MOST).collect();
-                        }
-                    }
-                    Check::More(More::World { worlds: chosen, not }) => {
-                        yes_or_not(ui, not, tr("In one of these"), tr("In none of these"));
-                        ui.add_space(12.0);
-                        pick(ui, "flow-worlds", chosen, &mut self.search, &worlds.unwrap_or_default(), icons::GLOBE_HEMISPHERE_WEST, tr("Find a world you were in"), tr("You were in no world by that name"));
-                    }
-                    Check::More(More::Avatar { avatars: chosen, not }) => {
-                        yes_or_not(ui, not, tr("One of these"), tr("None of these"));
-                        ui.add_space(12.0);
-                        pick(ui, "flow-avatars", chosen, &mut self.search, &avatars.unwrap_or_default(), icons::PERSON_ARMS_SPREAD, tr("Find one of your avatars"), tr("Neither worn now nor in your favourites"));
-                    }
-                    Check::More(More::Access { any_of }) => {
-                        let chips = flows::ACCESS.iter().map(|a| Chip::new(flows::access_name(*a)).selected(any_of.contains(a)).id_salt(("flow-access", *a as u8))).collect();
-                        if let Some(at) = chips_row(ui, chips) {
-                            let had = any_of.contains(&flows::ACCESS[at]);
-                            *any_of = flows::ACCESS.iter().copied().enumerate().filter(|(i, a)| if *i == at { !had } else { any_of.contains(a) }).map(|(_, a)| a).collect();
-                        }
-                    }
-                    Check::There(Condition::MyStatus { any_of }) => some_statuses(ui, "flow-my-status", any_of),
-                    Check::There(Condition::MoreThan { players }) => count_row(ui, players, 0, automations::PLAYERS_MOST - 1),
-                    Check::There(Condition::FewerThan { players }) => count_row(ui, players, 1, automations::PLAYERS_MOST + 1),
-                    Check::There(Condition::Present { people } | Condition::Absent { people }) => {
-                        let mut all = friends();
-                        for (id, name) in &cx.snap.vrchat.world.players {
-                            if automations::is_user_id(id) && *id != me && !all.iter().any(|p| p.id == *id) {
-                                all.push(Person::new(id, name));
-                            }
-                        }
-                        auto_accept::people(ui, "flow-check-people", people, &mut self.search, &all, tr("Add someone"), 0.0);
-                    }
-                    Check::Clock(Clock::Between { from, to }) => {
-                        time_row(ui, &mut self.times, (key, 0), &[tr_ctx("hours", "From")], from);
-                        ui.add_space(8.0);
-                        time_row(ui, &mut self.times, (key, 1), &[tr_ctx("hours", "To")], to);
-                    }
-                    Check::Clock(Clock::Days { days }) => days_row(ui, days, false),
-                    Check::Clock(Clock::Playing) => {}
-                }
+                let Some(mut check) = self.flow.only_if.get(i).cloned() else { return };
+                self.check(ui, cx, key, slot, check.bare_mut());
+                self.flow.only_if[i] = check;
             }
             (Slot::Step(_) | Slot::Else(_), _) => {
                 let friend = self.flow.start.of_someone();
                 if self.step(slot).is_some_and(Step::on_orbiters) {
                     return self.on_orbiters(ui, cx, key, slot);
+                }
+                if self.step(slot).is_some_and(Step::is_new) {
+                    return self.also(ui, cx, key, slot, field);
                 }
                 let avatars = matches!(self.step(slot), Some(Step::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
                 let parameters = matches!(self.step(slot), Some(Step::Parameter { .. })).then(|| self.parameters(cx));
@@ -1615,17 +1642,7 @@ impl Editor {
                             *text = text.chars().take(flows::TEXT_MOST).collect();
                         }
                         ui.add_space(10.0);
-                        let mut blanks = vec![(tr("World"), "{world}"), (tr("How many are here"), "{people}"), (tr("Time"), "{time}")];
-                        if friend {
-                            blanks.insert(0, (tr("Friend's name"), "{friend}"));
-                        }
-                        let chips = blanks.iter().map(|(l, _)| Chip::new(l).icon(icons::PLUS).id_salt(("flow-blank", *l))).collect();
-                        if let Some(b) = chips_row(ui, chips) {
-                            let gap = if text.is_empty() || text.ends_with(' ') { "" } else { " " };
-                            if text.chars().count() + gap.len() + blanks[b].1.len() <= flows::TEXT_MOST {
-                                *text = format!("{text}{gap}{}", blanks[b].1);
-                            }
-                        }
+                        blanks_row(ui, text, friend, flows::TEXT_MOST);
                     }
                     Step::Sound { sound } => {
                         let chips = Sound::ALL.iter().map(|s| Chip::new(s.name()).icon(icons::SPEAKER_HIGH).selected(s == sound).id_salt(("flow-sound", s.name()))).collect();
@@ -1640,10 +1657,93 @@ impl Editor {
                             acts.push(Do::Close);
                         }
                     }
-                    Step::Invite | Step::StatusAsked | Step::Event { .. } | Step::Idea { .. } | Step::Update { .. } => {}
+                    _ => {}
                 }
             }
             _ => {}
+        }
+    }
+
+    /// What changes a check, of "Only if" or one a step waits for.
+    fn check(&mut self, ui: &mut Ui, cx: &Cx, key: u64, slot: Slot, check: &mut Check) {
+        let friends = friends_of(cx);
+        let me = cx.snap.launcher.me.as_ref().map(|m| m.id.clone()).unwrap_or_default();
+        let worlds = matches!(check, Check::More(More::World { .. })).then(|| self.worlds(ui.ctx(), cx));
+        let avatars = matches!(check, Check::More(More::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
+        let switches = self.switches(cx, slot);
+        match check {
+            Check::More(More::Switch { name, on }) => {
+                widgets::segmented(ui, "flow-switch-is", on, &[SegOption::new(true, tr("Is on")), SegOption::new(false, tr("Is off"))], false);
+                ui.add_space(12.0);
+                switch(ui, name, &switches);
+            }
+            Check::Or { .. } => {}
+            Check::More(More::Friend { not }) => {
+                yes_or_not(ui, not, tr("A friend"), tr("Not a friend"));
+            }
+            Check::More(More::WithMe { not }) => {
+                yes_or_not(ui, not, tr("In my instance"), tr("Not in my instance"));
+            }
+            Check::More(More::Favourite { group, not }) => {
+                yes_or_not(ui, not, tr("In my favourites"), tr("Not in my favourites"));
+                let groups: Vec<Person> = cx.snap.launcher.groups.iter().filter(|g| g.kind == orbiters_core::launcher::GroupKind::Favourite).map(|g| Person::new(&g.id, &g.name)).collect();
+                // With one group there is nothing to choose, unless another was chosen when there were more.
+                if groups.len() > 1 || group.is_some() {
+                    ui.add_space(12.0);
+                    let mut all = groups;
+                    all.extend(group.iter().filter(|g| !all.iter().any(|a| a.id == g.id)).cloned().collect::<Vec<_>>());
+                    let mut chips = vec![Chip::new(tr("Any group")).selected(group.is_none()).id_salt(("flow-group", ""))];
+                    chips.extend(all.iter().map(|g| Chip::new(&g.name).icon(icons::STAR).selected(group.as_ref().is_some_and(|c| c.id == g.id)).id_salt(("flow-group", g.id.as_str()))));
+                    if let Some(at) = chips_row(ui, chips) {
+                        *group = at.checked_sub(1).map(|i| all[i].clone());
+                    }
+                }
+            }
+            Check::More(More::Theirs { any_of }) => some_statuses(ui, "flow-their-status", any_of),
+            Check::More(More::TheirText { contains, whole } | More::MyText { contains, whole }) => {
+                let width = ui.available_width();
+                writes(ui, |ui| widgets::text_field(ui, "flow-their-words", contains, tr("Write the words to look for"), width, false));
+                clip(contains, watches::CONTAINS_MOST);
+                ui.add_space(10.0);
+                widgets::segmented(ui, "flow-words-whole", whole, &[SegOption::new(false, tr("Somewhere in it")), SegOption::new(true, tr("Exactly this"))], false);
+            }
+            Check::More(More::World { worlds: chosen, not }) => {
+                yes_or_not(ui, not, tr("In one of these"), tr("In none of these"));
+                ui.add_space(12.0);
+                pick(ui, "flow-worlds", chosen, &mut self.search, &worlds.unwrap_or_default(), icons::GLOBE_HEMISPHERE_WEST, tr("Find a world you were in"), tr("You were in no world by that name"));
+            }
+            Check::More(More::Avatar { avatars: chosen, not }) => {
+                yes_or_not(ui, not, tr("One of these"), tr("None of these"));
+                ui.add_space(12.0);
+                pick(ui, "flow-avatars", chosen, &mut self.search, &avatars.unwrap_or_default(), icons::PERSON_ARMS_SPREAD, tr("Find one of your avatars"), tr("Neither worn now nor in your favourites"));
+            }
+            Check::More(More::Access { any_of }) => {
+                let chips = flows::ACCESS.iter().map(|a| Chip::new(flows::access_name(*a)).selected(any_of.contains(a)).id_salt(("flow-access", *a as u8))).collect();
+                if let Some(at) = chips_row(ui, chips) {
+                    let had = any_of.contains(&flows::ACCESS[at]);
+                    *any_of = flows::ACCESS.iter().copied().enumerate().filter(|(i, a)| if *i == at { !had } else { any_of.contains(a) }).map(|(_, a)| a).collect();
+                }
+            }
+            Check::There(Condition::MyStatus { any_of }) => some_statuses(ui, "flow-my-status", any_of),
+            Check::There(Condition::MoreThan { players }) => count_row(ui, players, 0, automations::PLAYERS_MOST - 1),
+            Check::There(Condition::FewerThan { players }) => count_row(ui, players, 1, automations::PLAYERS_MOST + 1),
+            Check::There(Condition::Present { people } | Condition::Absent { people }) => {
+                let mut all = friends;
+                for (id, name) in &cx.snap.vrchat.world.players {
+                    if automations::is_user_id(id) && *id != me && !all.iter().any(|p| p.id == *id) {
+                        all.push(Person::new(id, name));
+                    }
+                }
+                auto_accept::people(ui, "flow-check-people", people, &mut self.search, &all, tr("Add someone"), 0.0);
+            }
+            Check::Clock(Clock::Between { from, to }) => {
+                time_row(ui, &mut self.times, (key, 0), &[tr_ctx("hours", "From")], from);
+                ui.add_space(8.0);
+                time_row(ui, &mut self.times, (key, 1), &[tr_ctx("hours", "To")], to);
+            }
+            Check::Clock(Clock::Days { days }) => days_row(ui, days, false),
+            Check::Clock(Clock::Date { month, day, year }) => date_row(ui, month, day, year),
+            Check::Clock(Clock::Playing) => {}
         }
     }
 
@@ -1676,6 +1776,245 @@ impl Editor {
             Some(Takes::Friend) => tr("A name, looked for among your friends on this computer. ChatGPT is never told whom it found."),
         };
         auto_accept::para(ui, says, 12.5, theme::fg_3());
+    }
+
+    /// The pad, key or knob that starts it: the one that moves while this is open, and what it comes to.
+    fn pad(&mut self, ui: &mut Ui, cx: &Cx, key: u64) {
+        let Start::Midi { dial, is } = &mut self.flow.start else { return };
+        let says = (!dial.device.is_empty()).then(|| dial.says());
+        if let Some((device, moved)) = self.ear.show(ui, cx, says.as_deref()) {
+            let now = Dial { device, channel: moved.channel, what: moved.what };
+            if now != *dial {
+                if !same_kind(&now.what, &dial.what) || dial.device.is_empty() {
+                    *is = match now.what {
+                        What::Note(_) => Goes::On,
+                        What::Program => Goes::Equal { to: i64::from(moved.value) * flows::ONE },
+                        what => Goes::Above { than: i64::from(what.most() / 2) * flows::ONE },
+                    };
+                }
+                *dial = now;
+                self.times.clear();
+            }
+        }
+        if dial.device.is_empty() {
+            return;
+        }
+        ui.add_space(12.0);
+        let half = i64::from(dial.what.most() / 2) * flows::ONE;
+        let n = match is { Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n } => *n, _ => half };
+        let mut ways = match dial.what {
+            What::Note(_) => vec![(Goes::On, tr("I press it")), (Goes::Off, tr("I let go of it"))],
+            What::Program => Vec::new(),
+            _ => vec![(Goes::Above { than: n }, tr("Goes above")), (Goes::Below { than: n }, tr("Goes below"))],
+        };
+        if !matches!(dial.what, What::Note(_)) {
+            ways.extend([(Goes::Equal { to: n }, tr("Becomes")), (Goes::Changes, tr("Changes"))]);
+        }
+        let chips = ways.iter().map(|(w, l)| Chip::new(l).selected(same_kind(w, is)).id_salt(("flow-pad-goes", *l))).collect();
+        if let Some(at) = chips_row(ui, chips) {
+            *is = ways[at].0;
+        }
+        if let Goes::Equal { to: n } | Goes::Above { than: n } | Goes::Below { than: n } = is {
+            ui.add_space(10.0);
+            number_row(ui, &mut self.times, (key, 4), n);
+            *n = (*n).clamp(0, i64::from(dial.what.most()) * flows::ONE);
+            ui.add_space(8.0);
+            auto_accept::para(ui, &tr!("It goes from 0 to {most}.", most = dial.what.most()), 12.5, theme::fg_3());
+        }
+    }
+
+    /// One of the steps of `flows::also`.
+    fn also(&mut self, ui: &mut Ui, cx: &Cx, key: u64, slot: Slot, field: Field) {
+        let Some(mut step) = self.step(slot).cloned() else { return };
+        let width = ui.available_width();
+        let someone = self.flow.start.can_invite();
+        let line = |ui: &mut Ui, salt: &str, text: &mut String, hint: &str, most: usize| {
+            writes(ui, |ui| widgets::text_field(ui, ("flow-also", salt), text, hint, width, false));
+            clip(text, most);
+        };
+        let saved = tr("VRChat keeps 12 such messages for you, and lets each change once an hour.");
+        match &mut step {
+            Step::Home { world } => {
+                let mut chooses = world.is_some();
+                if widgets::segmented(ui, "flow-home", &mut chooses, &[SegOption::new(false, tr("The world I am in")), SegOption::new(true, tr("A world I choose"))], false) {
+                    *world = chooses.then(Person::default);
+                }
+                ui.add_space(12.0);
+                match world {
+                    Some(world) => {
+                        let worlds = self.worlds(ui.ctx(), cx);
+                        one(ui, "flow-home-world", world, &mut self.search, &worlds, icons::GLOBE_HEMISPHERE_WEST, tr("Find a world you were in"), tr("You were in no world by that name"));
+                    }
+                    None => auto_accept::para(ui, tr("The one you are in when this step comes."), 12.5, theme::fg_3()),
+                }
+            }
+            Step::StatusText { text } => {
+                line(ui, "status-text", text, tr("Your status text"), STATUS_TEXT_MAX);
+                let recent = cx.snap.launcher.mine.as_ref().map(|m| m.recent_texts.as_slice()).unwrap_or_default();
+                let recent: Vec<&String> = recent.iter().filter(|t| !t.trim().is_empty() && *t != text).take(5).collect();
+                if !recent.is_empty() {
+                    ui.add_space(10.0);
+                    let chips = recent.iter().map(|t| Chip::new(t).id_salt(("flow-recent-text", t.as_str()))).collect();
+                    if let Some(at) = chips_row(ui, chips) {
+                        *text = recent[at].clone();
+                    }
+                }
+            }
+            Step::Bio { text } => {
+                several_lines(ui, "bio", text, tr("Your whole bio, in place of the one you have"), BIO_MAX);
+                let mine = cx.snap.launcher.mine.as_ref().filter(|m| m.loaded && !m.bio.trim().is_empty() && m.bio != *text);
+                if let Some(mine) = mine {
+                    ui.add_space(10.0);
+                    if chips_row(ui, vec![Chip::new(tr("Start from my bio now")).icon(icons::COPY_SIMPLE).id_salt("flow-bio-now")]).is_some() {
+                        text.clone_from(&mine.bio);
+                    }
+                }
+            }
+            Step::AskInvite { to, text } => {
+                if someone {
+                    let mut chooses = to.is_some();
+                    if widgets::segmented(ui, "flow-ask-whom", &mut chooses, &[SegOption::new(false, tr("Who starts it")), SegOption::new(true, tr("A friend I choose"))], false) {
+                        *to = chooses.then(Person::default);
+                    }
+                    ui.add_space(12.0);
+                }
+                if let Some(to) = to {
+                    one(ui, "flow-ask-friend", to, &mut self.search, &friends_of(cx), icons::USER, tr("Find a friend"), tr("No friend by that name"));
+                    ui.add_space(12.0);
+                }
+                line(ui, "ask", text, tr("A message with it, or leave empty"), MESSAGE_MAX);
+                if !text.trim().is_empty() {
+                    ui.add_space(8.0);
+                    auto_accept::para(ui, saved, 12.5, theme::fg_3());
+                }
+            }
+            Step::Answer { text } => {
+                line(ui, "answer", text, tr("Such as In a minute"), MESSAGE_MAX);
+                ui.add_space(8.0);
+                auto_accept::para(ui, saved, 12.5, theme::fg_3());
+            }
+            Step::Bring { people } => {
+                auto_accept::people(ui, "flow-bring", people, &mut self.search, &friends_of(cx), tr("Add a friend"), 0.0);
+                people.truncate(flows::INVITE_MOST);
+                ui.add_space(8.0);
+                auto_accept::para(ui, tr("Up to five, into the instance you are in when this step comes."), 12.5, theme::fg_3());
+            }
+            Step::Discord { hook, text, card } => self.discord(ui, cx, hook, text, card),
+            Step::Until { minutes, .. } if field == Field::Every => {
+                let mut all = vec![1u16, 2, 5, 10, 15, 30, 60];
+                if !all.contains(minutes) {
+                    all.push(*minutes);
+                    all.sort_unstable();
+                }
+                let names: Vec<String> = all.iter().map(|m| flows::lasts(u32::from(*m) * 60)).collect();
+                let chips = all.iter().zip(&names).map(|(m, n)| Chip::new(n).selected(m == minutes).id_salt(("flow-until-most", *m))).collect();
+                if let Some(at) = chips_row(ui, chips) {
+                    *minutes = all[at];
+                }
+                ui.add_space(10.0);
+                auto_accept::para(ui, tr("Not so by then: what comes after is left out."), 12.5, theme::fg_3());
+            }
+            Step::Until { check, .. } => {
+                let all = check_choices(&self.flow.start);
+                let now = all.iter().position(|(_, c)| same_check(c, check));
+                let names: Vec<String> = all.iter().map(|(c, _)| capital(c.label)).collect();
+                let items: Vec<Item<'_>> = all.iter().zip(&names).map(|((c, _), n)| Item::new(n).icon(c.glyph)).collect();
+                let (r, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+                let w = popup::list_width(ui, &items).clamp(240.0, width);
+                let shown = now.map_or("", |i| names[i].as_str());
+                if let Some(i) = popup::dropdown(ui, "flow-until", Rect::from_min_size(r.min, vec2(w, 36.0)), shown, &items, now, true) {
+                    if now != Some(i) {
+                        **check = all[i].1.clone();
+                        self.search.clear();
+                        self.times.clear();
+                    }
+                }
+                if !matches!(**check, Check::Clock(Clock::Playing)) {
+                    ui.add_space(12.0);
+                    self.check(ui, cx, key, slot, check);
+                }
+            }
+            _ => {}
+        }
+        match slot {
+            Slot::Step(i) => self.flow.steps[i] = step,
+            Slot::Else(i) => self.flow.otherwise[i] = step,
+            _ => {}
+        }
+    }
+
+    /// A post to Discord: the channel, added here once by its address, the words, and whether where the person is goes with them.
+    fn discord(&mut self, ui: &mut Ui, cx: &Cx, hook: &mut Hook, text: &mut String, card: &mut bool) {
+        let all = &cx.snap.automations.hooks;
+        let width = ui.available_width();
+        if self.channel.is_none() && all.is_empty() && hook.id.is_empty() {
+            self.channel = Some(Default::default());
+        }
+        if !all.is_empty() {
+            let mut chips: Vec<Chip<'_>> = all.iter().map(|h| Chip::new(&h.name).icon(icons::DISCORD_LOGO).selected(h.id == hook.id).id_salt(("flow-hook", h.id.as_str()))).collect();
+            chips.push(Chip::new(tr("Add a channel")).icon(icons::PLUS).selected(self.channel.is_some()).id_salt(("flow-hook", "")));
+            match chips_row(ui, chips) {
+                Some(at) if at < all.len() => (*hook, self.channel) = (all[at].clone(), None),
+                Some(_) => self.channel = if self.channel.is_some() { None } else { Some(Default::default()) },
+                None => {}
+            }
+            ui.add_space(12.0);
+        }
+        // Renamed since, it goes by its name now; one that is gone is chosen again.
+        match all.iter().find(|h| h.id == hook.id) {
+            Some(now) if now.name != hook.name => hook.name.clone_from(&now.name),
+            None if !hook.id.is_empty() && self.channel.is_none() && hook.id != self.added => {
+                auto_accept::para(ui, &tr!("“{channel}” is not on this computer: add it again, or choose another.", channel = hook.name), 12.5, theme::WARN);
+                ui.add_space(8.0);
+                if all.is_empty() {
+                    self.channel = Some(Default::default());
+                }
+            }
+            _ => {}
+        }
+        if let Some((address, name, refused)) = &mut self.channel {
+            caption(ui, tr("The address of the channel’s webhook"));
+            let resp = writes(ui, |ui| widgets::text_field(ui, "flow-hook-address", address, "https://discord.com/api/webhooks/…", width, true)); // i18n: not shown (an address)
+            *refused &= !resp.changed();
+            ui.add_space(8.0);
+            writes(ui, |ui| widgets::text_field(ui, "flow-hook-name", name, tr("Your name for it, such as Lounge"), width, false));
+            clip(name, 40);
+            ui.add_space(8.0);
+            let read = also::webhook(address);
+            let says = if *refused { tr("This is not the address of a Discord webhook") } else { tr("In Discord: the channel’s settings, Integrations, Webhooks, Copy Webhook URL. It stays on this computer, locked away, and is not shown again.") };
+            auto_accept::para(ui, says, 12.5, if *refused { theme::WARN } else { theme::fg_3() });
+            ui.add_space(10.0);
+            let b = Button::new(tr("Add this channel")).icon(icons::PLUS).variant(Variant::Secondary).enabled(!address.trim().is_empty()).id_salt("flow-hook-add");
+            let (r, _) = ui.allocate_exact_size(vec2(b.desired_width(ui).min(width), 36.0), Sense::hover());
+            if widgets::activated_fresh(&b.show_at(ui, r)) {
+                match read {
+                    Some((id, _)) => {
+                        let called = if name.trim().is_empty() { also::hook_name(&id) } else { name.trim().to_string() };
+                        cx.ctl.automations(Command::HookAdd { address: Address(std::mem::take(address)), name: called.clone() });
+                        self.added.clone_from(&id);
+                        *hook = Hook { id, name: called };
+                        self.channel = None;
+                    }
+                    None => *refused = true,
+                }
+            }
+            return;
+        }
+        several_lines(ui, "discord", text, tr("What is posted"), also::POST_MOST);
+        ui.add_space(10.0);
+        blanks_row(ui, text, self.flow.start.of_someone(), also::POST_MOST);
+        ui.add_space(12.0);
+        let (r, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+        let mut su = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.right() - 48.0, r.center().y - 14.0), vec2(48.0, 28.0))));
+        widgets::toggle(&mut su, "flow-hook-card", card);
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(tr("With where I am"), 13.5).weight(weight::MEDIUM), r.width() - 64.0);
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.center().y + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("The world, the kind of instance, how many are there; the way in only if it is public"), 12.5).color(theme::fg_3()), r.width() - 64.0);
+        if all.iter().any(|h| h.id == hook.id) {
+            ui.add_space(10.0);
+            if chips_row(ui, vec![Chip::new(tr("Forget this channel")).icon(icons::TRASH).id_salt("flow-hook-forget")]).is_some() {
+                cx.ctl.automations(Command::HookRemove { id: std::mem::take(hook).id });
+            }
+        }
     }
 
     /// A step on the person's Orbiters account.
@@ -1851,7 +2190,7 @@ impl Editor {
         }
         for flow in st.flows.iter().filter(|f| f.id != own.id).chain(std::iter::once(&own)) {
             let turned = flow.all_steps().filter_map(|s| match s { Step::Switch { name, .. } => Some(name), _ => None });
-            let checked = flow.only_if.iter().filter_map(|c| match c.bare() { Check::More(More::Switch { name, .. }) => Some(name), _ => None });
+            let checked = flow.checks().filter_map(|c| match c { Check::More(More::Switch { name, .. }) => Some(name), _ => None });
             all.extend(turned.chain(checked).map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
         }
         all.sort_unstable();
@@ -2127,6 +2466,11 @@ fn signed_in(cx: &Cx) -> bool {
     matches!(cx.snap.launcher.source, orbiters_core::launcher::Source::SignedIn { .. })
 }
 
+/// The account's friends, by name.
+fn friends_of(cx: &Cx) -> Vec<Person> {
+    cx.snap.launcher.friends.iter().filter(|f| automations::is_user_id(&f.id) && !orbiters_core::service_accounts::is_service(&f.id)).map(|f| Person::new(&f.id, &f.name)).collect()
+}
+
 /// A small caret that turns over as `t` goes to 1.
 pub(super) fn caret(p: &egui::Painter, c: egui::Pos2, t: f32) {
     let s = 3.6;
@@ -2163,6 +2507,53 @@ fn several_lines(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, most: u
             ui.add(egui::TextEdit::multiline(text).id(id).frame(egui::Frame::NONE).char_limit(most).font(font.clone()).text_color(theme::fg()).hint_text(hint).desired_width(ui.available_width()).desired_rows(2))
         }).inner
     });
+}
+
+/// The blanks a text may have, each a press that writes it at the end.
+fn blanks_row(ui: &mut Ui, text: &mut String, friend: bool, most: usize) {
+    let mut blanks = vec![(tr("World"), "{world}"), (tr("How many are here"), "{people}"), (tr("Friends here"), "{friends}"), (tr("Kind of instance"), "{instance}"), (tr("My avatar"), "{avatar}"), (tr("Time"), "{time}")];
+    if friend {
+        blanks.splice(0..0, [(tr("Friend's name"), "{friend}"), (tr("Their status"), "{status}"), (tr("Their status text"), "{text}")]);
+    }
+    let chips = blanks.iter().map(|(l, _)| Chip::new(l).icon(icons::PLUS).id_salt(("flow-blank", *l))).collect();
+    if let Some(b) = chips_row(ui, chips) {
+        let gap = if text.is_empty() || text.ends_with([' ', '\n']) { "" } else { " " };
+        if text.chars().count() + gap.len() + blanks[b].1.len() <= most {
+            *text = format!("{text}{gap}{}", blanks[b].1);
+        }
+    }
+}
+
+/// A day of the year: the day and the month from lists, every year or one of the next.
+fn date_row(ui: &mut Ui, month: &mut u8, day: &mut u8, year: &mut Option<u16>) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let days: Vec<String> = (1..=31u8).filter(|d| also::day_ok(*month, *d)).map(|d| d.to_string()).collect();
+    let items: Vec<Item<'_>> = days.iter().map(|d| Item::new(d)).collect();
+    let at = Rect::from_min_size(r.min, vec2(84.0, 36.0));
+    if let Some(i) = popup::dropdown(ui, "flow-date-day", at, &day.to_string(), &items, Some(usize::from(*day).saturating_sub(1)), true) {
+        *day = i as u8 + 1;
+    }
+    let names: Vec<&str> = (1..=12).map(also::month_name).collect();
+    let items: Vec<Item<'_>> = names.iter().map(|n| Item::new(n)).collect();
+    let at = Rect::from_min_size(pos2(at.right() + 8.0, r.top()), vec2(170.0, 36.0));
+    if let Some(i) = popup::dropdown(ui, "flow-date-month", at, also::month_name(*month), &items, Some(usize::from(*month).saturating_sub(1)), true) {
+        *month = i as u8 + 1;
+        while !also::day_ok(*month, *day) && *day > 1 {
+            *day -= 1;
+        }
+    }
+    ui.add_space(12.0);
+    let now = (crate::controller::unix_ms() / 1000) as i64;
+    let this = also::date(now.div_euclid(86_400)).0 as u16;
+    let mut years = vec![None, Some(this), Some(this + 1)];
+    if !years.contains(year) {
+        years.push(*year);
+    }
+    let names: Vec<String> = years.iter().map(|y| y.map_or_else(|| tr("Every year").to_string(), |y| y.to_string())).collect();
+    let chips = years.iter().zip(&names).map(|(y, n)| Chip::new(n).selected(y == year).id_salt(("flow-date-year", n.as_str()))).collect();
+    if let Some(at) = chips_row(ui, chips) {
+        *year = years[at];
+    }
 }
 
 /// Chips, wrapped; the one pressed.

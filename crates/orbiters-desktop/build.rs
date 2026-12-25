@@ -15,10 +15,10 @@ const MAIN_STACK: u32 = 8 << 20;
 
 /// System libraries the executable imports that a start does not call: UI Automation (screen readers), Media Foundation
 /// (video), OpenGL and Direct3D 11 (other backends, captures), device setup, performance counters, sound devices,
-/// property stores, certificates and power settings.
+/// property stores, certificates, power settings and MIDI devices.
 const DELAY_LOADED: &[&str] = &[
     "uiautomationcore.dll", "mfplat.dll", "mfreadwrite.dll", "opengl32.dll", "d3d11.dll", "setupapi.dll", "pdh.dll",
-    "mmdevapi.dll", "propsys.dll", "crypt32.dll", "avrt.dll", "powrprof.dll", "secur32.dll",
+    "mmdevapi.dll", "propsys.dll", "crypt32.dll", "avrt.dll", "powrprof.dll", "secur32.dll", "winmm.dll",
 ];
 
 /// Windows' newer heap (Windows 10 2004 and later; an earlier one ignores this and keeps the older). Every process of the app, the graphics

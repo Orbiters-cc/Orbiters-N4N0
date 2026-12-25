@@ -284,7 +284,7 @@ fn every_so_often_counts_from_when_it_was_turned_on() {
 }
 
 fn moment_at(status: Option<Status>, room: Result<Room, Why>, day: u8, minute: u16) -> Moment {
-    Moment { here: Here { now: 1_000, my_status: status, room }, playing: true, day, minute, around: Around::default() }
+    Moment { here: Here { now: 1_000, my_status: status, room }, playing: true, day, minute, date: (2027, 1, 1), around: Around::default() }
 }
 
 /// Checks: hours over midnight, days, the game, then the rules' own; what cannot be known never acts, and only an invite needs
@@ -535,7 +535,7 @@ fn checks_of_who_and_where() {
     assert_eq!(who(More::Favourite { group: group("group_0"), not: false }), some("Kira"));
     assert_eq!(who(More::Favourite { group: group("group_1"), not: false }), (false, String::new()));
     assert_eq!(who(More::Theirs { any_of: vec![Status::JoinMe, Status::Active] }), some("Kira"));
-    assert_eq!(who(More::TheirText { contains: " karaoke ".into() }), some("Kira"));
+    assert_eq!(who(More::TheirText { contains: " karaoke ".into(), whole: false }), some("Kira"));
     assert_eq!(who(More::WithMe { not: false }), some("Kira Pip"));
     let one = |more: More, p: &str| with(more).judge(&[person(p)], &m).0;
     assert_eq!(one(More::Friend { not: false }, PIP), Verdict::No(Why::NotFriend));
@@ -614,7 +614,7 @@ fn what_cannot_be_is_said() {
     let friend = Check::More(More::Friend { not: false });
     assert!(valid(Start::World, tell(), vec![friend.clone()]).is_err());
     assert_eq!(valid(left(Who::Everyone), tell(), vec![friend]), Ok(()));
-    for empty in [More::Theirs { any_of: vec![] }, More::TheirText { contains: " ".into() }, More::World { worlds: vec![], not: false }, More::Avatar { avatars: vec![], not: true }, More::Access { any_of: vec![] }] {
+    for empty in [More::Theirs { any_of: vec![] }, More::TheirText { contains: " ".into(), whole: false }, More::World { worlds: vec![], not: false }, More::Avatar { avatars: vec![], not: true }, More::Access { any_of: vec![] }] {
         assert!(valid(left(Who::Anyone), tell(), vec![Check::More(empty.clone())]).is_err(), "{empty:?}");
     }
 }
@@ -623,7 +623,7 @@ fn what_cannot_be_is_said() {
 #[test]
 fn what_is_told_of_the_new_starts() {
     let run = |ids: &[&str], cause: Cause| Run::new(1, 0, ids.iter().map(|i| person(i)).collect(), cause);
-    let facts = Facts { time: "9:00".into(), world: "The {people} Room".into(), people: Some(7) };
+    let facts = Facts { time: "9:00".into(), world: "The {people} Room".into(), people: Some(7), ..Facts::default() };
     let told = |text: &str, r: Run| Flow::told(text, &r, &facts);
     assert_eq!(told("", run(&[], Cause::World)), "You are in The {people} Room");
     assert_eq!(told("", run(&[KIRA], Cause::Room { comes: true })), "Kira is in your instance");

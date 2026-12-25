@@ -22,7 +22,8 @@ pub mod vrchat_grip;
 pub mod detect;
 pub mod faces;
 pub mod ground;
-#[cfg(any(windows, target_os = "macos"))]
+// (Everywhere: the picture set and the menus' tests draw its panels too. Nothing shows them over VRChat on Linux yet.)
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) mod desk_shared;
 #[cfg(windows)]
 pub(crate) mod dcomp;

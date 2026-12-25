@@ -9,6 +9,11 @@
 //! eighth and a sixteenth of the size), each layer reading what the ones before it left, as in a browser. A band whose
 //! content and size are what they were last frame is not blurred again: its last result is painted, one texture read a
 //! pixel.
+//!
+//! The blurs run as the dispatches of one compute pass ([`Steps::Dispatched`]), drawn pass by pass only on a GPU without
+//! compute. wgpu records each pass in two command lists of its own, and NVIDIA's Direct3D 12 driver keeps ~0.22 MB for
+//! every list that was ever in flight at once, for as long as the window lives: thirteen passes a frame, two or three
+//! frames in flight, were 15 MB from the first scroll on.
 
 use egui::epaint::emath::TSTransform;
 use egui::epaint::textures::{TextureFilter, TextureOptions, TextureWrapMode};
@@ -527,9 +532,8 @@ fn vs_main(@builtin(vertex_index) i: u32) -> V {
 }
 
 // Half the size: each texel the mean of four.
-@fragment
-fn fs_half(in: V) -> @location(0) vec4<f32> {
-    return textureSampleLevel(t0, samp, in.uv, 0.0);
+fn half_at(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(t0, samp, uv, 0.0);
 }
 
 // How much of layer `i` shows on this row (blur::mask).
@@ -564,14 +568,13 @@ fn under(uv: vec2<f32>, w: vec4<f32>, n: u32) -> vec4<f32> {
 
 // One direction of a gaussian, of what the layers before left (their masks only change from row to row, so the blur along
 // a row may mix them itself).
-@fragment
-fn fs_blur(in: V) -> @location(0) vec4<f32> {
+fn blur_at(uv: vec2<f32>) -> vec4<f32> {
     let n = u32(u.pass_.z);
-    let w = left(n, row(in.uv));
-    var sum = under(in.uv, w, n) * u.taps[0].z;
+    let w = left(n, row(uv));
+    var sum = under(uv, w, n) * u.taps[0].z;
     for (var i = 0u; i < u32(u.pass_.w); i++) {
         let d = u.pass_.xy * u.taps[i].x;
-        sum += (under(in.uv + d, w, n) + under(in.uv - d, w, n)) * u.taps[i].y;
+        sum += (under(uv + d, w, n) + under(uv - d, w, n)) * u.taps[i].y;
     }
     return sum;
 }
@@ -592,14 +595,13 @@ fn small(t: texture_2d<f32>, uv: vec2<f32>, sigma: f32) -> vec4<f32> {
 
 // Every layer together. The last four are small enough next to how slowly their masks change that they are taken as one
 // blur whose variance is the sum of those showing, between pictures of deviation 0, 1, 2 and 4.6 points.
-@fragment
-fn fs_all(in: V) -> @location(0) vec4<f32> {
-    let y = row(in.uv);
+fn all_at(uv: vec2<f32>) -> vec4<f32> {
+    let y = row(uv);
     if (y <= 0.0) {
-        return textureSampleLevel(t1, samp, in.uv, 0.0);
+        return textureSampleLevel(t1, samp, uv, 0.0);
     }
     let w = left(3u, y);
-    let wide = textureSampleLevel(t1, samp, in.uv, 0.0) * w.y + textureSampleLevel(t2, samp, in.uv, 0.0) * w.z + textureSampleLevel(t3, samp, in.uv, 0.0) * w.w;
+    let wide = textureSampleLevel(t1, samp, uv, 0.0) * w.y + textureSampleLevel(t2, samp, uv, 0.0) * w.z + textureSampleLevel(t3, samp, uv, 0.0) * w.w;
     let a = mask(3u, y);
     let b = mask(4u, y);
     let p = mask(5u, y);
@@ -613,13 +615,13 @@ fn fs_all(in: V) -> @location(0) vec4<f32> {
     let w0 = not_ab * (1.0 - p) * (1.0 - q);
     // On a dense screen the two small blurs come from smaller copies.
     let scale = u.band.w;
-    var c = textureSampleLevel(t0, samp, in.uv, 0.0) * w0;
+    var c = textureSampleLevel(t0, samp, uv, 0.0) * w0;
     if (scale < 1.75) {
-        c += small(t0, in.uv, scale) * w1 + small(t5, in.uv, scale) * w2;
+        c += small(t0, uv, scale) * w1 + small(t5, uv, scale) * w2;
     } else {
-        c += small(t5, in.uv, scale * 0.5) * w1 + small(t6, in.uv, scale * 0.5) * w2;
+        c += small(t5, uv, scale * 0.5) * w1 + small(t6, uv, scale * 0.5) * w2;
     }
-    return wide * (w0 + w1 + w2) + c * w.x + textureSampleLevel(t4, samp, in.uv, 0.0) * w4;
+    return wide * (w0 + w1 + w2) + c * w.x + textureSampleLevel(t4, samp, uv, 0.0) * w4;
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -639,16 +641,56 @@ fn fs_paint(in: V) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The steps drawn, one pass each.
+const DRAWN: &str = r#"
+@fragment
+fn fs_half(in: V) -> @location(0) vec4<f32> { return half_at(in.uv); }
+@fragment
+fn fs_blur(in: V) -> @location(0) vec4<f32> { return blur_at(in.uv); }
+@fragment
+fn fs_all(in: V) -> @location(0) vec4<f32> { return all_at(in.uv); }
+"#;
+
+/// The steps dispatched: the same colours, written at the texel's middle as a triangle over the whole target would. The rows
+/// above `u.taps[0].w` are not read: they are left clear.
+const DISPATCHED: &str = r#"
+@group(1) @binding(0) var into: texture_storage_2d<rgba8unorm, write>;
+
+fn middle(id: vec2<u32>) -> vec2<f32> {
+    return (vec2<f32>(id) + 0.5) / vec2<f32>(textureDimensions(into));
+}
+fn within(id: vec2<u32>) -> bool {
+    return all(id < textureDimensions(into));
+}
+@compute @workgroup_size(8, 8)
+fn cs_half(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (within(id.xy)) { textureStore(into, id.xy, half_at(middle(id.xy))); }
+}
+@compute @workgroup_size(8, 8)
+fn cs_blur(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (!within(id.xy)) { return; }
+    if (f32(id.y) < u.taps[0].w) {
+        textureStore(into, id.xy, vec4<f32>(0.0));
+        return;
+    }
+    textureStore(into, id.xy, blur_at(middle(id.xy)));
+}
+@compute @workgroup_size(8, 8)
+fn cs_all(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (within(id.xy)) { textureStore(into, id.xy, all_at(middle(id.xy))); }
+}
+"#;
+
 /// Pairs of taps a pass may take.
 const PAIRS: usize = 16;
 
-/// The shader, with [`LAYERS`] in it.
-fn shader() -> String {
+/// The shader, with [`LAYERS`] in it and the `steps` the GPU takes.
+fn shader(steps: &str) -> String {
     let layers: Vec<String> = LAYERS
         .iter()
         .map(|l| format!("vec4<f32>({:.1}, {:.3}, {:.3}, {:.3})", if l.fades_in { 1.0 } else { 0.0 }, l.start, if l.end.is_finite() { l.end } else { 1e6 }, l.opacity))
         .collect();
-    SHADER.replace("PAIRS", &PAIRS.to_string()).replace("LAYERS", &layers.join(", "))
+    SHADER.replace("PAIRS", &PAIRS.to_string()).replace("LAYERS", &layers.join(", ")) + steps
 }
 
 #[repr(C)]
@@ -692,9 +734,7 @@ const PASSES: usize = 2 * WIDE.len() + 2;
 
 /// GPU objects of the blurred bands, kept in egui-wgpu's callback resources.
 pub struct BlurResources {
-    half: wgpu::RenderPipeline,
-    blur: wgpu::RenderPipeline,
-    all: wgpu::RenderPipeline,
+    steps: Steps,
     paint: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -703,6 +743,51 @@ pub struct BlurResources {
     /// Made with the pipelines (its renderer compiles one), for the first band, so its first frame does not hitch;
     /// later the renderer of a band no page draws any more, kept for the next one.
     spare: Option<Band>,
+}
+
+/// How a band's copies and blurs are made: all in one compute pass, or each drawn in a pass of its own.
+enum Steps {
+    Dispatched { half: wgpu::ComputePipeline, blur: wgpu::ComputePipeline, all: wgpu::ComputePipeline, into: wgpu::BindGroupLayout },
+    Drawn { half: wgpu::RenderPipeline, blur: wgpu::RenderPipeline, all: wgpu::RenderPipeline },
+}
+
+/// Whether the device was given what [`Steps::Dispatched`] takes (an OpenGL one is asked for WebGL's limits: no compute).
+pub(crate) fn dispatches(limits: &wgpu::Limits) -> bool {
+    limits.max_storage_textures_per_shader_stage >= 1 && limits.max_compute_invocations_per_workgroup >= 64 && limits.max_compute_workgroups_per_dimension >= 1024
+}
+
+/// The layout of what a dispatch writes: one picture of [`OFFSCREEN`].
+pub(crate) fn into_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: OFFSCREEN, view_dimension: wgpu::TextureViewDimension::D2 },
+            count: None,
+        }],
+    })
+}
+
+/// `target` as what a dispatch writes.
+pub(crate) fn into_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, target: &wgpu::TextureView) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
+        layout,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(target) }],
+    })
+}
+
+/// The pipeline of the step `entry`.
+pub(crate) fn step(device: &wgpu::Device, layout: &wgpu::PipelineLayout, module: &wgpu::ShaderModule, entry: &str) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
+        layout: Some(layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
 }
 
 /// A band not drawn for this many passes gives its textures back (a page left).
@@ -739,6 +824,8 @@ struct Targets {
     wide: [wgpu::TextureView; WIDE.len()],
     /// Every layer together: what the window paints.
     all: wgpu::TextureView,
+    /// `copies`, `across`, `wide` and `all` as what a dispatch writes ([`Steps::Dispatched`]; empty when drawn).
+    into: Vec<wgpu::BindGroup>,
     half_groups: [wgpu::BindGroup; COPIES],
     across_groups: [wgpu::BindGroup; WIDE.len()],
     wide_groups: [wgpu::BindGroup; WIDE.len()],
@@ -748,10 +835,15 @@ struct Targets {
 
 /// Creates the pipelines for render targets of `format` (call once per renderer).
 pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources) {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters blur"), source: wgpu::ShaderSource::Wgsl(shader().into()) }); // i18n: not shown (names a graphics debugger shows)
+    install_as(device, format, msaa_samples, resources, dispatches(&device.limits()));
+}
+
+pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources, dispatched: bool) {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters blur"), source: wgpu::ShaderSource::Wgsl(shader(if dispatched { DISPATCHED } else { DRAWN }).into()) }); // i18n: not shown (names a graphics debugger shows)
+    let visibility = if dispatched { wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE } else { wgpu::ShaderStages::FRAGMENT };
     let texture = |binding| wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
+        visibility,
         ty: wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable: true },
             view_dimension: wgpu::TextureViewDimension::D2,
@@ -762,13 +854,13 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
     let mut entries = vec![
         wgpu::BindGroupLayoutEntry {
             binding: 0,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility,
             ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
             count: None,
         },
         wgpu::BindGroupLayoutEntry {
             binding: 1,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
@@ -798,9 +890,18 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
             cache: None,
         })
     };
-    let half = pipeline("fs_half", OFFSCREEN, None, 1);
-    let blur = pipeline("fs_blur", OFFSCREEN, None, 1);
-    let all = pipeline("fs_all", OFFSCREEN, None, 1);
+    let steps = if dispatched {
+        let into = into_layout(device);
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
+            bind_group_layouts: &[Some(&layout), Some(&into)],
+            immediate_size: 0,
+        });
+        let step = |entry: &str| step(device, &pipeline_layout, &module, entry);
+        Steps::Dispatched { half: step("cs_half"), blur: step("cs_blur"), all: step("cs_all"), into }
+    } else {
+        Steps::Drawn { half: pipeline("fs_half", OFFSCREEN, None, 1), blur: pipeline("fs_blur", OFFSCREEN, None, 1), all: pipeline("fs_all", OFFSCREEN, None, 1) }
+    };
     let paint = pipeline("fs_paint", format, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), msaa_samples.max(1));
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
@@ -812,7 +913,7 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
         ..Default::default()
     });
     // Created lazily on first scroll band so un-scrolled pages pay zero VRAM/renderer overhead.
-    resources.insert(BlurResources { half, blur, all, paint, layout, sampler, linear_target: format.is_srgb(), bands: HashMap::new(), spare: None });
+    resources.insert(BlurResources { steps, paint, layout, sampler, linear_target: format.is_srgb(), bands: HashMap::new(), spare: None });
 }
 
 /// Immediately releases all blur render targets and mirrored texture references (e.g. when the window is minimized,
@@ -934,7 +1035,11 @@ impl Band {
         self.shows = None;
         self.shows_shape = None;
         self.last_uniform_key = None;
-        let view = |dim: [u32; 2]| {
+        let made = match &res.steps {
+            Steps::Dispatched { .. } => wgpu::TextureUsages::STORAGE_BINDING,
+            Steps::Drawn { .. } => wgpu::TextureUsages::RENDER_ATTACHMENT,
+        };
+        let view = |dim: [u32; 2], made: wgpu::TextureUsages| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("orbiters blur"), // i18n: not shown (names a graphics debugger shows)
@@ -943,17 +1048,27 @@ impl Band {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: OFFSCREEN,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: made | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
         let copy_sizes: [[u32; 2]; COPIES] = std::array::from_fn(|i| size.map(|v| v.div_ceil(2 << i).max(1)));
-        let content = view(size);
-        let copies = copy_sizes.map(view);
-        let across = WIDE.map(|(_, copy)| view(copy_sizes[copy - 1]));
-        let wide = WIDE.map(|(_, copy)| view(copy_sizes[copy - 1]));
-        let all = view(size);
+        let content = view(size, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let copies = copy_sizes.map(|dim| view(dim, made));
+        let across = WIDE.map(|(_, copy)| view(copy_sizes[copy - 1], made));
+        let wide = WIDE.map(|(_, copy)| view(copy_sizes[copy - 1], made));
+        let all = view(size, made);
+        let into = match &res.steps {
+            Steps::Dispatched { into, .. } => copies
+                .iter()
+                .chain(&across)
+                .chain(&wide)
+                .chain([&all])
+                .map(|target| into_group(device, into, target))
+                .collect(),
+            Steps::Drawn { .. } => Vec::new(),
+        };
         // An input a pass does not read still needs a picture: one no pass draws into while bound (its own first one).
         let group = |uniforms: &wgpu::Buffer, inputs: &[&wgpu::TextureView]| {
             let mut entries = vec![
@@ -972,7 +1087,7 @@ impl Band {
         let wide_groups = std::array::from_fn(|i| group(&self.uniforms[2 * i + 1], &[&across[i]]));
         let all_group = group(&self.uniforms[PASSES - 2], &[&content, &wide[0], &wide[1], &wide[2], &wide[3], &copies[0], &copies[1]]);
         let paint_group = group(&self.uniforms[PASSES - 1], &[&all]);
-        self.targets = Some(Targets { content, copies, copy_sizes, across, wide, all, half_groups, across_groups, wide_groups, all_group, paint_group });
+        self.targets = Some(Targets { content, copies, copy_sizes, across, wide, all, into, half_groups, across_groups, wide_groups, all_group, paint_group });
     }
 
     /// The numbers of each pass, sent when the band's size or the screen's density changed. `bar` is where the bar's top is
@@ -985,15 +1100,27 @@ impl Band {
         for (i, (sigma, copy)) in WIDE.into_iter().enumerate() {
             // Without the blur of making the copy smaller and of enlarging the result.
             let across = sigma * ppp / (1 << copy) as f32;
-            let (taps, pairs) = taps((across * across - 0.25).max(0.25).sqrt());
+            let (mut taps, pairs) = taps((across * across - 0.25).max(0.25).sqrt());
+            let [across_from, wide_from] = first_rows(i, bar, ppp, t.copy_sizes[copy - 1][1]);
             let [w, h] = t.copy_sizes[copy - 1].map(|v| v as f32);
+            taps[0][3] = across_from as f32;
             send(2 * i, [1.0 / w, 0.0, i as f32, pairs as f32], taps);
+            taps[0][3] = wide_from as f32;
             send(2 * i + 1, [0.0, 1.0 / h, 0.0, pairs as f32], taps);
         }
         send(PASSES - 2, [0.0; 4], [[0.0; 4]; PAIRS]);
         send(PASSES - 1, [0.0, 0.0, 0.0, if linear_target { 1.0 } else { 0.0 }], [[0.0; 4]; PAIRS]);
         self.last_uniform_key = Some(key);
     }
+}
+
+/// The first rows [`WIDE`]'s blur `i` is needed from (in a copy `rows` high), along the rows then down the columns. Above the
+/// bar's top (`bar` pixels down) only the first layer shows: the others are made from there down.
+fn first_rows(i: usize, bar: f32, ppp: f32, rows: u32) -> [u32; 2] {
+    let (sigma, copy) = WIDE[i];
+    let scale = (1 << copy) as f32;
+    let top = if i == 0 { 0.0 } else { bar / scale - 2.0 };
+    [top - 3.3 * sigma * ppp / scale, top].map(|from| (from.max(0.0) as u32).min(rows - 1))
 }
 
 /// The sampler egui-wgpu makes for these options.
@@ -1124,26 +1251,47 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
         band.numbers(queue, ppp, bar, res.linear_target);
         if let Some(t) = &band.targets {
             band.renderer.render(&mut begin(encoder, &t.content), &primitives, &screen);
-            // `from`: nothing above that row (of `dim`'s) is read.
-            let mut run = |pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, target: &wgpu::TextureView, dim: [u32; 2], from: f32| {
-                let from = (from.max(0.0) as u32).min(dim[1] - 1);
-                let mut p = begin(encoder, target);
-                p.set_scissor_rect(0, from, dim[0], dim[1] - from);
-                p.set_pipeline(pipeline);
-                p.set_bind_group(0, group, &[]);
-                p.draw(0..3, 0..1);
-            };
-            for ((group, copy), dim) in t.half_groups.iter().zip(&t.copies).zip(t.copy_sizes) {
-                run(&res.half, group, copy, dim, 0.0);
+            match &res.steps {
+                Steps::Dispatched { half, blur, all, .. } => {
+                    let mut p = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("orbiters blur"), timestamp_writes: None }); // i18n: not shown (names a graphics debugger shows)
+                    // `into` holds the copies, then the blurs along the rows, those down the columns, and all together.
+                    let mut run = |pipeline: &wgpu::ComputePipeline, group: &wgpu::BindGroup, into: usize, dim: [u32; 2]| {
+                        p.set_pipeline(pipeline);
+                        p.set_bind_group(0, group, &[]);
+                        p.set_bind_group(1, &t.into[into], &[]);
+                        p.dispatch_workgroups(dim[0].div_ceil(8), dim[1].div_ceil(8), 1);
+                    };
+                    for (i, (group, dim)) in t.half_groups.iter().zip(t.copy_sizes).enumerate() {
+                        run(half, group, i, dim);
+                    }
+                    for (i, (_, copy)) in WIDE.into_iter().enumerate() {
+                        let dim = t.copy_sizes[copy - 1];
+                        run(blur, &t.across_groups[i], COPIES + i, dim);
+                        run(blur, &t.wide_groups[i], COPIES + WIDE.len() + i, dim);
+                    }
+                    run(all, &t.all_group, COPIES + 2 * WIDE.len(), size);
+                }
+                Steps::Drawn { half, blur, all } => {
+                    // `from`: nothing above that row (of `dim`'s) is read.
+                    let mut run = |pipeline: &wgpu::RenderPipeline, group: &wgpu::BindGroup, target: &wgpu::TextureView, dim: [u32; 2], from: u32| {
+                        let mut p = begin(encoder, target);
+                        p.set_scissor_rect(0, from, dim[0], dim[1] - from);
+                        p.set_pipeline(pipeline);
+                        p.set_bind_group(0, group, &[]);
+                        p.draw(0..3, 0..1);
+                    };
+                    for ((group, copy), dim) in t.half_groups.iter().zip(&t.copies).zip(t.copy_sizes) {
+                        run(half, group, copy, dim, 0);
+                    }
+                    for (i, (_, copy)) in WIDE.into_iter().enumerate() {
+                        let dim = t.copy_sizes[copy - 1];
+                        let [across_from, wide_from] = first_rows(i, bar, ppp, dim[1]);
+                        run(blur, &t.across_groups[i], &t.across[i], dim, across_from);
+                        run(blur, &t.wide_groups[i], &t.wide[i], dim, wide_from);
+                    }
+                    run(all, &t.all_group, &t.all, size, 0);
+                }
             }
-            for (i, (sigma, copy)) in WIDE.into_iter().enumerate() {
-                let (dim, scale) = (t.copy_sizes[copy - 1], (1 << copy) as f32);
-                // Above the bar's top only the first layer shows: the others are made from there down.
-                let top = if i == 0 { 0.0 } else { bar / scale - 2.0 };
-                run(&res.blur, &t.across_groups[i], &t.across[i], dim, top - 3.3 * sigma * ppp / scale);
-                run(&res.blur, &t.wide_groups[i], &t.wide[i], dim, top);
-            }
-            run(&res.all, &t.all_group, &t.all, size, 0.0);
             band.blurs += 1;
             band.shows = Some(self.fingerprint);
             band.shows_shape = self.shape_fingerprint;

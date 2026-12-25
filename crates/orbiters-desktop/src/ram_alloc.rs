@@ -291,6 +291,17 @@ impl Default for StackRow {
     }
 }
 
+/// An ordinary run's memory by owner, for the signed-in bench (scripts/signed-in-bench.py): every 15 s, what
+/// [`snapshot_json`] counts and what `more` says go to `<ORBITERS_RAM_DUMP>/<role>.txt`, over the last. Nothing without that folder.
+pub fn dump_every(role: &'static str, more: impl Fn() -> String + Send + 'static) {
+    let Some(folder) = std::env::var_os("ORBITERS_RAM_DUMP") else { return };
+    let path = std::path::PathBuf::from(folder).join(format!("{role}.txt"));
+    let _ = std::thread::Builder::new().name("ram dump".into()).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        let _ = std::fs::write(&path, format!("ram {}\n{}", snapshot_json(128), more()));
+    });
+}
+
 /// Snapshot of live Rust allocator usage + top live stack callsites (when `ORBITERS_RAM_TRACE=1`).
 pub fn snapshot_json(top_n: usize) -> serde_json::Value {
     let live_bytes = LIVE_BYTES.load(Ordering::Relaxed);

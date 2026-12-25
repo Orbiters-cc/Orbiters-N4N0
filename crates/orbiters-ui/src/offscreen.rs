@@ -124,6 +124,14 @@ impl Offscreen {
         &self.device
     }
 
+    /// The title's blur and the panels' backdrop dispatched or drawn, whatever this device would take (their tests).
+    #[cfg(test)]
+    pub(crate) fn blur_as(&self, dispatched: bool) {
+        let resources = &mut self.renderer.write().callback_resources;
+        crate::blur::install_as(&self.device, self.format, 1, resources, dispatched);
+        crate::backdrop::install_as(&self.device, self.format, 1, resources, dispatched);
+    }
+
     pub fn queue(&self) -> &wgpu::Queue {
         &self.queue
     }

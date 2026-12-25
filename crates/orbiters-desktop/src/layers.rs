@@ -29,6 +29,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "vr_space",
         // Batch 1235: whether this computer is left alone, asked by the controller (std, the core and `perf`).
         "away",
+        // The driver's cleared block given back after a new device (std, Windows and `threads`).
+        "cleared_memory",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)

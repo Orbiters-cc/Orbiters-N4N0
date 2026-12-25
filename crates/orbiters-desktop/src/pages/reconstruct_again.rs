@@ -281,7 +281,7 @@ mod tests {
         picture.local = Some(Local::Picture(PathBuf::from("C:/Pictures/a.png")));
         assert_eq!(offer_of(&picture, &snap()), None);
         let mut matched_to_someone_elses = entry();
-        matched_to_someone_elses.remote = Some(Item { kind: Kind::Capture, id: 9, mine: false, ..Default::default() });
+        matched_to_someone_elses.remote = Some(Box::new(Item { kind: Kind::Capture, id: 9, mine: false, ..Default::default() }));
         assert_eq!(offer_of(&matched_to_someone_elses, &snap()), None);
     }
 

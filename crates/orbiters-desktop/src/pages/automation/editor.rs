@@ -207,7 +207,29 @@ fn start_bits(start: &Start) -> Vec<Bit> {
             (None, _) => out.push(Bit::Words(c.to_string())),
         }
     }
-    out
+    as_a_line(out)
+}
+
+/// A line of its own: a capital first; a name's quotes left out where it is a pill.
+fn as_a_line(mut bits: Vec<Bit>) -> Vec<Bit> {
+    for i in 0..bits.len() {
+        if !matches!(bits.get(i + 1), Some(Bit::Value(..))) {
+            continue;
+        }
+        let Bit::Words(text) = &mut bits[i] else { continue };
+        let open = text.trim_end_matches(['\u{a0}', '\u{202f}']);
+        let Some(open) = open.strip_suffix(['“', '„', '«', '「', '『', '‘', '"']) else { continue };
+        *text = open.to_string();
+        if let Some(Bit::Words(text)) = bits.get_mut(i + 2) {
+            *text = text.trim_start_matches(['\u{a0}', '\u{202f}']).trim_start_matches(['”', '“', '»', '」', '』', '’', '"']).to_string();
+        }
+    }
+    bits.retain(|b| !matches!(b, Bit::Words(text) if text.trim().is_empty()));
+    if let Some(Bit::Words(text)) = bits.first_mut() {
+        let mut all = text.trim_start().chars();
+        *text = all.next().map(|c| c.to_uppercase().chain(all).collect()).unwrap_or_default();
+    }
+    bits
 }
 
 /// The status a friend changes to, as its pill names it.
@@ -223,7 +245,7 @@ fn state_name(when: When) -> &'static str {
 }
 
 fn check_bits(check: &Check) -> Vec<Bit> {
-    flows::pieces(&check.says()).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect()
+    as_a_line(flows::pieces(&check.says()).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect())
 }
 
 fn step_bits(step: &Step) -> Vec<Bit> {

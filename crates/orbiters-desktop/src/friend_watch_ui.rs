@@ -66,8 +66,17 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, alert: &Alert, clo
         let left = 14.0 + 16.0 + 12.0;
         let room = (words_right - 6.0 - left) * s;
         let size = crate::mismatch::fitting(p, &alert.text, &[13.5 * s, 13.0 * s, 12.5 * s, 12.0 * s, 11.5 * s], room);
-        widgets::text_truncated(p, u(left, 24.0), Align2::LEFT_CENTER, &Txt::new(&alert.text, size).weight(weight::SEMIBOLD).color(theme::fg()), room + 2.0 * s);
-        widgets::text_truncated(p, u(left, 45.0), Align2::LEFT_CENTER, &Txt::new(tr(if alert.flow { crate::controller::friend_watch::FROM_FLOW } else { FROM }), 11.5 * s).color(theme::fg_3()), room);
+        let mut words = Txt::new(&alert.text, size).weight(weight::SEMIBOLD).color(theme::fg()).job(f32::INFINITY);
+        if alert.flow && p.layout_job(words.clone()).size().x > room + 2.0 * s {
+            // Several friends at once: what happened is at the end of the words, which take the second line too.
+            words = Txt::new(&alert.text, 12.5 * s).weight(weight::SEMIBOLD).color(theme::fg()).job(room);
+            words.wrap.max_rows = 2;
+            let g = p.layout_job(words);
+            p.galley(u(left, CARD.y / 2.0) - vec2(0.0, g.size().y / 2.0), g, theme::fg());
+        } else {
+            widgets::text_truncated(p, u(left, 24.0), Align2::LEFT_CENTER, &Txt::new(&alert.text, size).weight(weight::SEMIBOLD).color(theme::fg()), room + 2.0 * s);
+            widgets::text_truncated(p, u(left, 45.0), Align2::LEFT_CENTER, &Txt::new(tr(if alert.flow { crate::controller::friend_watch::FROM_FLOW } else { FROM }), 11.5 * s).color(theme::fg_3()), room);
+        }
     }
     if alert.ask.is_some() {
         let r = Rect::from_min_max(u(words_right + 4.0, CARD.y / 2.0 - 16.0), u(close_left - 10.0, CARD.y / 2.0 + 16.0));

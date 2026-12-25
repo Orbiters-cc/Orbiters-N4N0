@@ -17,6 +17,8 @@ struct Window {
     launcher: crate::pages::launcher::State,
     toasts: orbiters_ui::toast::Toasts,
     time: f64,
+    /// How long until the window would draw again by itself, as the last frame left it.
+    rests_for: std::time::Duration,
 }
 
 impl Window {
@@ -24,7 +26,7 @@ impl Window {
         widgets::watch_controls();
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
-        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State::default(), launcher: Default::default(), toasts: Default::default(), time: 0.0 };
+        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State::default(), launcher: Default::default(), toasts: Default::default(), time: 0.0, rests_for: Default::default() };
         w.settle();
         w
     }
@@ -39,6 +41,7 @@ impl Window {
             show(ui, &mut cx, state, launcher);
         });
         output.textures_delta.clear();
+        self.rests_for = output.viewport_output.get(&egui::ViewportId::ROOT).map_or(std::time::Duration::MAX, |v| v.repaint_delay);
     }
 
     fn settle(&mut self) {
@@ -104,7 +107,8 @@ fn the_keyboard_alone_makes_a_flow() {
     w.tab_to("Comes online");
     w.key(Key::Space);
     w.settle();
-    assert!(w.is_on("Tell me in VR") || w.is_on("Tell me"), "what it does is asked next, the keyboard on its first answer: {:?}", w.focus());
+    let tell = if cfg!(target_os = "macos") { "Tell me" } else { "Tell me in VR" };
+    assert!(w.is_on(tell), "what it does is asked next, the keyboard on its first answer: {:?}", w.focus());
     w.key(Key::Enter);
     w.settle();
     let said = w.said();
@@ -166,4 +170,41 @@ fn what_is_over_takes_the_press_and_escape() {
     w.click(egui::pos2(12.0, 780.0));
     assert!(w.state.editor().is_none());
     assert!(w.said().is_empty(), "nothing was changed: {:?}", w.said());
+}
+
+/// How a try went stands under a long flow, out of sight until it is there: it comes into view by itself.
+#[test]
+fn how_a_try_went_comes_into_view() {
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    snap.automations.tried = Some(crate::automations_view::Tried { token: 5, at: 1_700_000_000, with: None, would_not: None });
+    let checks = (1..=5).map(|n| Check::There(Condition::MoreThan { players: n })).collect();
+    let mut w = Window::new(snap);
+    w.state.stage(Rect::from_center_size(egui::pos2(640.0, 300.0), vec2(600.0, 72.0)), Some(Flow { only_if: checks, ..flow(2, &me) }));
+    w.settle();
+    let runs = w.at("Until I turn it off");
+    assert!(runs.top() > 760.0, "the end of the flow is out of sight: {runs:?}");
+    w.state.editor().unwrap().stage_tried(5);
+    w.settle();
+    let now = w.at("Until I turn it off");
+    assert!(now.bottom() < 690.0, "it came up with the words under it: {now:?}");
+}
+
+/// Nothing moves once it stands: the empty page, the list, and the editor on a flow each ask for no frame.
+#[test]
+fn the_page_rests_once_it_stands() {
+    let second = std::time::Duration::from_secs(1);
+    let (mut snap, me) = signed_in();
+    let mut w = Window::new(snap.clone());
+    w.settle();
+    assert!(w.rests_for >= second, "empty: {:?}", w.rests_for);
+    snap.automations.account = Some(me.clone());
+    snap.automations.flows = vec![flow(1, &me), Flow { on: false, ..flow(2, &me) }];
+    let mut w = Window::new(snap);
+    w.settle();
+    assert!(w.rests_for >= second, "the list: {:?}", w.rests_for);
+    w.state.stage(Rect::from_center_size(egui::pos2(640.0, 300.0), vec2(600.0, 72.0)), Some(flow(2, &me)));
+    w.settle();
+    w.settle();
+    assert!(w.rests_for >= second, "the editor: {:?}", w.rests_for);
 }

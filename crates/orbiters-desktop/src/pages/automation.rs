@@ -159,6 +159,11 @@ fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
         parts.push(tr("Turned itself off: it ran more than 30 times in a minute").into());
         return parts.remove(0);
     }
+    let ago = |at: i64| super::ago(ctx, at.max(0) as u64, now.max(0) as u64);
+    // What went wrong stands alone: the rest is in the flow.
+    if let Some(l) = flow.last.as_ref().filter(|_| failed(flow)) {
+        return tr!("{what} ({when})", what = crate::controller::flows::went_says(&l.went), when = ago(l.at));
+    }
     parts.extend(flow.checks_say().map(|c| flows::plain(&c)));
     if let Some(at) = flow.until {
         parts.push(if at <= now { tr("Ended").into() } else { tr!("Until {time}", time = crate::words::local_time_unix(at.max(0) as u64)) });
@@ -166,7 +171,6 @@ fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
     if flow.once {
         parts.push(tr("Once").into());
     }
-    let ago = |at: i64| super::ago(ctx, at.max(0) as u64, now.max(0) as u64);
     let next = flow.start.due(flow.since, now, &offset).filter(|_| flow.live(now)).map(|(_, next)| next);
     match (&flow.last, next) {
         (Some(l), _) if matches!(l.went, Went::Failed { .. } | Went::NotRun { .. } | Went::Missed { .. }) => {
@@ -185,6 +189,11 @@ fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
         parts.push(flow.by.says().into());
     }
     parts.join(" · ")
+}
+
+/// Its short parts ("Ran 5 min ago") go to the next line whole.
+fn kept_together(line: &str) -> String {
+    line.split(" · ").map(|part| if part.chars().count() <= 26 { part.replace(' ', "\u{a0}") } else { part.to_string() }).collect::<Vec<_>>().join(" · ")
 }
 
 fn offset(at: i64) -> i64 {
@@ -374,7 +383,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - CONTROLS_W - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(meta(ctx, row, now), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, now)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {

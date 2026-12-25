@@ -9,8 +9,9 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets;
 
 /// What it says under its name: how many run, or what it is for while none does.
-fn line(cx: &Cx) -> (String, bool) {
+fn line(cx: &Cx, short: bool) -> (String, bool) {
     match super::on(cx.snap) {
+        0 if short => (tr("Alerts, status, invites").into(), false),
         0 => (tr("Alerts, status and invites that run on their own").into(), false),
         n => (super::on_says(n), true),
     }
@@ -43,7 +44,7 @@ fn tile(ui: &mut Ui, cx: &mut Cx, index: usize, rect: Rect, compact: bool) {
     let mut p = ui.painter().clone();
     p.multiply_opacity(alpha);
     widgets::frame(&p, r, if compact { 14.0 } else { theme::CARD_RADIUS }, theme::mix(theme::surface(), theme::ink_800(), hover));
-    let (says, on) = line(cx);
+    let (says, on) = line(cx, !compact);
     let says = Txt::new(says, if compact { 12.0 } else { 12.5 }).color(if on { theme::accent() } else { theme::fg_3() });
     let color = theme::VIOLET;
     let caret = theme::mix(theme::fg_4(), theme::fg_2(), hover);

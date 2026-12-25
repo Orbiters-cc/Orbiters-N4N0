@@ -512,8 +512,9 @@ fn split(people: &[Person]) -> (String, Result<&str, u64>) {
 }
 
 impl Check {
-    /// Its line on the page, values marked: "my status is [Join me]".
+    /// Its line on the page, values marked: "my status is [Join me]"; what is not chosen yet is "…".
     pub fn says(&self) -> String {
+        let marked = |value: &str| marked(if value.is_empty() { "…" } else { value });
         match self {
             Check::There(Condition::MyStatus { any_of }) => {
                 let list: Vec<&str> = any_of.iter().map(|s| automations::status_name(*s)).collect();

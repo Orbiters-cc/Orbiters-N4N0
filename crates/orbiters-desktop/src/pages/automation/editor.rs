@@ -789,7 +789,8 @@ impl Editor {
         // What it opens into, cut at the block's edge while that moves.
         let mut inner = 0.0;
         if let Some(panel) = panel.filter(|_| t > 0.01) {
-            let known = ctx.data(|d| d.get_temp::<f32>(id.with(("panel-h", panel)))).unwrap_or(0.0);
+            // Never drawn before and open at once (Reduce motion): nothing to cut yet, or its first picture would be empty.
+            let known = ctx.data(|d| d.get_temp::<f32>(id.with(("panel-h", panel)))).unwrap_or(if t > 0.98 { 4000.0 } else { 0.0 });
             let body = Rect::from_min_size(pos2(at.left() + INSET, at.top() + head), vec2(at.width() - INSET * 2.0, 4000.0));
             let mut pu = ui.new_child(UiBuilder::new().max_rect(body.translate(vec2(0.0, 10.0 * (1.0 - t.min(1.0))))).id_salt(("panel", panel)));
             let cut = Rect::from_min_max(at.left_top(), pos2(at.right(), at.top() + head + known * t));
@@ -812,7 +813,8 @@ impl Editor {
         let r = Rect::from_min_size(at.min, vec2(at.width(), h));
         let radius = RADIUS + 4.0 * t.min(1.0);
         let k = t.min(1.0);
-        let fill = if empty { theme::mix(theme::white(0.02), theme::ink_750(), k) } else { theme::mix(theme::ink_800(), theme::ink_750(), k) };
+        // (One ground open or closed: the fields in it are of the next grey, and would sink into theirs.)
+        let fill = if empty { theme::mix(theme::white(0.02), theme::ink_800(), k) } else { theme::ink_800() };
         let p = ui.painter();
         p.set(ground, Shape::mesh(widgets::squircle_mesh_fast(r, theme::squircle(radius), fill, 1.0 / ctx.pixels_per_point())));
         if empty && k < 0.99 {
@@ -850,7 +852,9 @@ impl Editor {
         if self.press(&line) {
             acts.push(if open == Some(Panel::Kinds) && self.started { Do::Close } else { Do::Open(key, Panel::Kinds) });
         }
-        self.first_focus(&line, empty && open.is_none());
+        // (One about to open by itself leaves the keyboard to what it opens.)
+        let opens = self.soon.as_ref().is_some_and(|(k, ..)| *k == key);
+        self.first_focus(&line, empty && open.is_none() && !opens);
         line.on_hover_cursor(egui::CursorIcon::PointingHand);
         draw::tile(ui.painter(), tile, glyph, tint);
 
@@ -1275,6 +1279,13 @@ impl Editor {
             let tile = Rect::from_min_size(pos2(left + labels, r.top()), vec2(30.0, 30.0));
             draw::tile(&p, Rect::from_center_size(tile.center(), tile.size() * (0.7 + 0.3 * come)), icons::CHECK, Tint::Accent);
             p.galley(pos2(tile.right() + 12.0, r.center().y - g.size().y * 0.5), g, theme::fg_2());
+            // Under a long flow it is out of sight: the answer to a press comes into view.
+            let now = anim::time(&ctx);
+            let since = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(self.id().with(("tried-since", t.token)), || now));
+            if now - since < 0.4 {
+                ui.scroll_to_rect(r.expand(12.0), None);
+                ctx.request_repaint();
+            }
         }
         let now = crate::controller::unix_ms() / 1000;
         // Each line: whether it went well, what it says, when.

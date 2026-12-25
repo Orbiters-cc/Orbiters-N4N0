@@ -104,6 +104,7 @@ fn every_block_shows_its_values_in_every_language() {
             for (_, check) in check_choices() {
                 let bits = check_bits(&check);
                 assert!(words(&bits), "{language:?} {check:?}");
+                assert!(bits.iter().all(|b| !matches!(b, Bit::Value(_, v) if v.is_empty())), "{language:?} {check:?}: a value with nothing in it");
                 assert_eq!(values(&bits) > 0, check != Check::Clock(Clock::Playing), "{language:?} {check:?}");
             }
         });

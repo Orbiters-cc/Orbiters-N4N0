@@ -705,6 +705,7 @@ pub fn went_says(went: &Went) -> String {
     match went {
         Went::Done => tr("Ran").into(),
         Went::NotRun { why } => tr!("Did not run: {why}", why = why.says()),
+        Went::Failed { step: 0, text } => tr!("Did not work: {why}", why = text),
         Went::Failed { text, .. } => tr!("Stopped halfway: {why}", why = text),
         Went::Missed { due } => tr!("Skipped {time}: this computer was asleep or its clock was changed", time = crate::words::local_time_unix((*due).max(0) as u64)),
         Went::Refused => tr("You said no").into(),

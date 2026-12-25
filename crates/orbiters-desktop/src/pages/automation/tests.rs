@@ -76,7 +76,10 @@ fn a_rows_line_says_how_it_went() {
     let went = |went: Went| Flow { last: Some(Last { at: now - 300, went }), ran: 1, ..base.clone() };
     assert_eq!(says(went(Went::Done)), "Ran 5 min ago");
     assert_eq!(says(went(Went::NotRun { why: Why::NoRoom })), format!("Did not run: {} (5 min ago)", Why::NoRoom.says()));
-    assert_eq!(says(went(Went::Failed { step: 0, text: "VRChat said no".into() })), "Stopped halfway: VRChat said no (5 min ago)");
+    assert_eq!(says(went(Went::Failed { step: 0, text: "VRChat said no".into() })), "Did not work: VRChat said no (5 min ago)");
+    let checked = Flow { only_if: vec![Check::Clock(Clock::Playing)], ..went(Went::Failed { step: 1, text: "VRChat said no".into() }) };
+    assert_eq!(says(checked), "Stopped halfway: VRChat said no (5 min ago)", "what went wrong stands alone");
+    assert_eq!(kept_together("Only if my status is Online · Ran 5 min ago"), "Only if my status is Online · Ran\u{a0}5\u{a0}min\u{a0}ago");
     let hourly = Flow { start: Start::Every { minutes: 60 }, since: now - 600, only_if: vec![Check::Clock(Clock::Playing)], ..base };
     assert_eq!(says(hourly), format!("Only if VRChat is running · Next at {}", crate::words::local_clock(now as u64 + 3_000)));
 }

@@ -116,6 +116,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
             app.home_mut().open_all_tools();
         }
     }
+    // Tried once the window stands, as a person can.
+    if f == 85 && sc.name == "b1237-editor-tried" {
+        app.automation_mut().editor().expect("open").stage_tried(1);
+    }
     if f != 45 || !EDITOR.contains(&sc.name) {
         return;
     }
@@ -134,7 +138,12 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         "b1237-editor-check" => state.stage(at, Some(flows[1].clone())).stage(Some((true, 0)), false),
         "b1237-editor-time" => state.stage(at, Some(flows[2].clone())).stage(None, false),
         "b1237-editor-words" => state.stage(at, Some(new(friend(Who::Favourites, When::Online), vec![Step::Tell { text: "{friend} is on, time to play!".into() }]))).stage(Some((false, 0)), false),
-        "b1237-editor-tried" => state.stage(at, Some(flows[1].clone())).stage_tried(1),
+        // Few blocks, so that what it did is in sight.
+        "b1237-editor-ran" => {
+            let mut flow = flows[1].clone();
+            (flow.only_if, flow.steps) = (Vec::new(), vec![Step::Invite]);
+            state.stage(at, Some(flow));
+        }
         _ => {
             state.stage(at, Some(flows[1].clone()));
         }

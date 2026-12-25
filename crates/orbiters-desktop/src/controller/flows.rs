@@ -374,7 +374,7 @@ impl Controller {
                     Ok(())
                 }
                 // One told before it plays it ([`Self::flows_tell`]).
-                Step::Sound { .. } if steps[..i].iter().any(|s| matches!(s, Step::Tell { .. })) => Ok(()),
+                Step::Sound { .. } if flow.steps[..i].iter().any(|s| matches!(s, Step::Tell { .. })) => Ok(()),
                 Step::Sound { sound } => {
                     self.notify_sound_alone(cue(*sound));
                     Ok(())
@@ -918,7 +918,7 @@ impl Controller {
 
     /// Try it now: what only the person notices is done, with a friend the flow names (or one of theirs) standing in; what others
     /// would see is not. Nothing is counted or written down.
-    fn flows_tried(&self, flow: &Flow, token: u64) {
+    fn flows_tried(self: &Shared, flow: &Flow, token: u64) {
         let s = self.view();
         let Some(account) = signed_in(&s).map(str::to_string) else { return };
         let now = now_s();
@@ -956,7 +956,7 @@ impl Controller {
                     self.flows.locked().told = None;
                     self.flows_tell(flow, i, &run, text);
                 }
-                Step::Sound { .. } if steps[..i].iter().any(|s| matches!(s, Step::Tell { .. })) => {}
+                Step::Sound { .. } if flow.steps[..i].iter().any(|s| matches!(s, Step::Tell { .. })) => {}
                 Step::Sound { sound } => self.notify_sound_alone(cue(*sound)),
                 Step::Music { .. } => drop(self.flows_does(&account, &run, step)),
                 // What others would see, and what would stay changed after.

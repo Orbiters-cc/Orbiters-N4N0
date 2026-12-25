@@ -1215,7 +1215,7 @@ impl Flow {
             match held(&group, &mut people, m) {
                 Ok(()) => {}
                 Err(why) if why.unknown() => drop(unknown.get_or_insert(why)),
-                Err(why) => return (Verdict::No(why), people),
+                Err(why) => return (Verdict::No(why), Vec::new()),
             }
         }
         let verdict = match (automations::judge_conditions(std::iter::empty(), self.steps.contains(&Step::Invite), &m.here), unknown) {

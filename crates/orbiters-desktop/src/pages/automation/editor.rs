@@ -940,7 +940,7 @@ impl Editor {
                         Slot::Check(i) if i > 0 => {
                             let w = (widgets::text_size(&bu, &words).x + 30.0).min(labels - 6.0);
                             let r = Rect::from_min_size(pos2(left - 10.0, top + HEAD * 0.5 - 14.0), vec2(w, 28.0));
-                            let mut lu = ui.new_child(UiBuilder::new().max_rect(r).id_salt((id, "joins")));
+                            let lu = ui.new_child(UiBuilder::new().max_rect(r).id_salt((id, "joins")));
                             let resp = lu.interact(r, id.with("joins"), Sense::click());
                             widgets::note_control(&ctx, label, r, true);
                             let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
@@ -1571,7 +1571,7 @@ impl Editor {
                         one(ui, "flow-avatar", avatar, &mut self.search, &avatars.unwrap_or_default(), icons::PERSON_ARMS_SPREAD, tr("Find one of your avatars"), tr("Neither worn now nor in your favourites"));
                     }
                     Step::State { state } => {
-                        let all: Vec<Person> = cx.snap.n4n0.states.avatars.iter().flat_map(|a| a.states.iter().map(|s| (a, s))).map(|(a, s)| Person::new(&s.id, &a.name.as_ref().filter(|_| !a.worn).map_or_else(|| s.name.clone(), |n| tr!("{state} · {avatar}", state = s.name, avatar = n)))).collect();
+                        let all: Vec<Person> = cx.snap.n4n0.states.avatars.iter().flat_map(|a| a.states.iter().map(move |s| (a, s))).map(|(a, s)| Person::new(&s.id, &a.name.as_ref().filter(|_| !a.worn).map_or_else(|| s.name.clone(), |n| tr!("{state} · {avatar}", state = s.name, avatar = n)))).collect();
                         one(ui, "flow-state-of", state, &mut self.search, &all, icons::BOOKMARK_SIMPLE, tr("Find a state you saved"), tr("No state by that name"));
                         ui.add_space(10.0);
                         auto_accept::para(ui, tr("States are saved in N4N0, on its States page. One goes on only with its own avatar."), 12.5, theme::fg_3());

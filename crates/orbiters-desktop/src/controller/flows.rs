@@ -13,6 +13,7 @@
 //! The auto-accept rules (`controller/automations.rs`) and the friend alerts (`controller/friend_watch.rs`) run as they always did.
 
 use super::automations::{here, rule_answers, signed_in, HISTORY_SHOWN};
+use super::flows_moves::SWITCHES;
 use super::notify_sounds::Cue;
 use super::{unix_ms, Controller, NoticeKind, Shared};
 use crate::automations_view::{Ask, Old, Tried};
@@ -52,8 +53,6 @@ struct Later {
 
 /// The most runs that wait at once, of all flows: a wait that is started over and over keeps no more.
 const LATER_MOST: usize = 50;
-/// The account's switches that are on, in its store.
-const SWITCHES: &str = "flow_switches"; // i18n: not shown (a store's key)
 
 /// The last thing told, for friends who come right after each other.
 struct Told {
@@ -330,6 +329,9 @@ impl Controller {
         let Some(account) = signed_in(&s).map(str::to_string) else { return };
         let now = now_s();
         let Some(flow) = s.automations.flows.iter().find(|f| f.id == run.flow && f.account == account && f.live(now)).cloned() else { return };
+        if !self.moves_let(&account, &flow) {
+            return;
+        }
         let moment = Moment::new(here(&s, &account, now), s.vrchat.running, around(&s, &account, &flow, &run.people), &offset);
         drop(s);
         let (verdict, people) = flow.judge(&run.people, &moment);
@@ -719,7 +721,10 @@ impl Controller {
         let _one = self.flow_writes.locked();
         // The numbers start again for each account: another one's flow of the same number is not this one.
         let Some(mut flow) = self.view().automations.flows.iter().find(|x| x.id == id && x.account == account).cloned() else { return false };
+        let was = flow.on;
         f(&mut flow);
+        // One that moves is on again only when the move says so.
+        flow.on &= was || self.moves_free(id).is_ok();
         self.flows_put(flow)
     }
 
@@ -750,7 +755,7 @@ impl Controller {
         kept
     }
 
-    fn not_saved() -> String {
+    pub(super) fn not_saved() -> String {
         tr("Your automations could not be saved on this computer.").into()
     }
 
@@ -763,6 +768,7 @@ impl Controller {
         let now = now_s();
         flow.account = account;
         flow.stopped = false;
+        self.moves_free(flow.id)?;
         let old = st.flows.iter().find(|f| f.id == flow.id && flow.id != 0);
         match old {
             Some(old) => {
@@ -804,6 +810,7 @@ impl Controller {
         let Some(account) = self.view().automations.flows.iter().find(|f| f.id == id).map(|f| f.account.clone()) else {
             return Err(tr("That automation is gone").into());
         };
+        self.moves_free(id)?;
         let now = now_s();
         let kept = self.flows_change(&account, id, |f| {
             if on && !f.on {
@@ -820,9 +827,14 @@ impl Controller {
         Ok(())
     }
 
+    /// The number of the flow deleted last, while Undo has it.
+    pub(super) fn flows_gone(&self) -> Option<u64> {
+        self.flows.locked().gone.as_ref().map(|g| g.0)
+    }
+
     /// A number no flow has or had, as far as what they did is still shown.
     fn flows_number(&self, st: &crate::automations_view::Status) -> u64 {
-        let gone = self.flows.locked().gone.as_ref().map(|g| g.0);
+        let gone = self.flows_gone().into_iter().chain(st.moves.iter().flat_map(|m| m.ours.iter().copied()));
         st.flows.iter().map(|f| f.id).chain(st.newer.iter().map(|n| n.0)).chain(st.ran.iter().map(|r| r.flow)).chain(gone).max().unwrap_or(0) + 1
     }
 
@@ -864,6 +876,7 @@ impl Controller {
 
     pub(super) fn flows_remove(&self, id: u64) -> Result<(), String> {
         let one = self.flow_writes.locked();
+        self.moves_free(id)?;
         let removed = {
             let rt = self.automations.locked();
             rt.conn.as_ref().and_then(|c| {
@@ -873,11 +886,12 @@ impl Controller {
             })
         };
         let Some((row, account)) = removed else { return Err(Self::not_saved()) };
-        self.flows.locked().gone = row.map(|json| (id, json, account));
+        self.flows.locked().gone = row.map(|json| (id, json, account.clone()));
         self.update(|s| {
             s.automations.flows.retain(|f| f.id != id);
             s.automations.newer.retain(|f| f.0 != id);
         });
+        self.moves_without(&account, id);
         drop(one);
         self.flows_changed();
         Ok(())
@@ -885,7 +899,7 @@ impl Controller {
 
     /// The list of flows changed: the friends as they are now are what the next change is measured from, a question of a flow that is
     /// off or gone goes, and the next moment is reckoned again.
-    fn flows_changed(&self) {
+    pub(super) fn flows_changed(&self) {
         let s = self.view();
         let off: Vec<u64> = {
             let mut rt = self.flows.locked();
@@ -1076,3 +1090,6 @@ pub fn went_says(went: &Went) -> String {
 #[cfg(test)]
 #[path = "flows_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "flows_moves_tests.rs"]
+mod moves_tests;

@@ -291,3 +291,95 @@ fn a_flow_started_by_hand_has_a_run_button() {
     w.key(Key::Enter);
     assert_eq!(w.said(), ["RunFlow { id: 3 }"]);
 }
+
+fn with_vrcnext() -> (Snapshot, String) {
+    use crate::automations_view::{Ours, Own, Reads, Theirs, Vrcnext};
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    snap.automations.flows = vec![flow(7, &me)];
+    let theirs = |id: &str, not: Vec<String>, shared: Vec<String>| Theirs { id: id.into(), name: format!("Theirs {id}"), on: true, flows: if not.is_empty() { vec![flow(0, "")] } else { vec![] }, not, asks: false, loose: false, shared };
+    let theirs = vec![theirs("a", vec![], vec!["Party".into()]), theirs("b", vec!["Heart rate".into()], vec![])];
+    snap.automations.vrcnext = Some(Vrcnext { file: Reads::Known, open: false, theirs, ours: vec![Ours { own: Own::Flow(7), not: vec!["A block".into()], full: None, shared: vec![] }] });
+    (snap, me)
+}
+
+/// Without VRCNext on this computer the page has no tabs. With it, the tab by key: what is there is asked for at once and again every few
+/// seconds, only while the tab is on show; the one flow that fits has the one button, and as its switch is another's too, it asks first.
+#[test]
+fn the_vrcnext_tab_moves_what_fits_and_asks_first_when_a_switch_is_shared() {
+    let (mut snap, _) = with_vrcnext();
+    let there = snap.automations.vrcnext.take();
+    let mut w = Window::new(snap.clone());
+    assert!(widgets::control(&w.ctx, "VRCNext").is_none(), "no VRCNext, no tab");
+    snap.automations.vrcnext = there;
+    w = Window::new(snap);
+    assert!(w.said().is_empty(), "nothing is asked for on the other tab");
+    w.tab_to("VRCNext");
+    w.key(Key::Space);
+    w.settle();
+    assert_eq!(w.said(), ["Vrcnext"]);
+    assert!(w.rests_for <= std::time::Duration::from_secs(6), "it looks again: {:?}", w.rests_for);
+    assert!(widgets::control(&w.ctx, "Move to VRCNext").is_none(), "what does not fit has no button");
+    w.tab_to("Move to N4N0");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.said().is_empty(), "it asks first");
+    w.tab_to("Move anyway");
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!(w.said(), ["Bring { theirs: \"a\" }"]);
+    for _ in 0..60 * 6 {
+        w.frame(Vec::new());
+    }
+    assert!(w.said().contains(&"Vrcnext".to_string()));
+    w.tab_to("Flows");
+    w.key(Key::Space);
+    w.said();
+    for _ in 0..60 * 8 {
+        w.frame(Vec::new());
+    }
+    assert!(w.said().is_empty(), "off show, nothing looks");
+}
+
+/// A move that waits is cancelled, one that is done is undone, and of one that is on in both the person says which stays. On the list of
+/// flows, that one opens the question, not the editor. A file not known here has no button at all.
+#[test]
+fn a_move_is_cancelled_undone_and_chosen() {
+    use crate::automations_view::{Moving, Reads};
+    use orbiters_n4n0_core::flows::moves::{Hold, Stage, Way};
+    let (mut snap, me) = with_vrcnext();
+    let moving = |id, way, stage, theirs: &str, ours: Vec<u64>| Moving { id, way, stage, name: "It".into(), at: 0, theirs: theirs.into(), ours, hold: (stage == Stage::Waiting).then_some(Hold::Open) };
+    snap.automations.moves = vec![moving(1, Way::Here, Stage::Waiting, "a", vec![]), moving(2, Way::There, Stage::Done, "gone", vec![3])];
+    let mut w = Window::new(snap.clone());
+    w.state.stage_vrcnext();
+    w.settle();
+    w.said();
+    assert!(widgets::control(&w.ctx, "Move to N4N0").is_none(), "it moves already");
+    w.tab_to("Cancel");
+    w.key(Key::Enter);
+    w.tab_to("Undo");
+    w.key(Key::Enter);
+    assert_eq!(w.said(), ["MoveStop { id: 1 }", "MoveBack { id: 2 }"]);
+
+    snap.automations.flows = vec![Flow { on: false, ..flow(7, &me) }];
+    snap.automations.moves = vec![moving(4, Way::Here, Stage::Both, "a", vec![7])];
+    let title = flows::plain(&snap.automations.flows[0].sentence());
+    let mut w = Window::new(snap.clone());
+    w.tab_to(&title);
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.state.editor().is_none());
+    w.said();
+    w.tab_to("The one in VRCNext");
+    w.key(Key::Enter);
+    assert_eq!(w.said(), ["MoveKeep { id: 4, way: There }"]);
+
+    snap.automations.moves = vec![moving(2, Way::There, Stage::Done, "gone", vec![3])];
+    snap.automations.vrcnext.as_mut().unwrap().file = Reads::Strange;
+    let mut w = Window::new(snap);
+    w.state.stage_vrcnext();
+    w.settle();
+    for label in ["Move to N4N0", "Move to VRCNext", "Undo"] {
+        assert!(widgets::control(&w.ctx, label).is_none(), "{label}");
+    }
+}

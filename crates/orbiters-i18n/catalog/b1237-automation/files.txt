@@ -5,3 +5,9 @@ crates/orbiters-desktop/src/pages/automation/card.rs
 crates/orbiters-desktop/src/pages/automation/draw.rs
 crates/orbiters-desktop/src/pages/automation/editor.rs
 crates/orbiters-desktop/src/pages/automation/undo.rs
+crates/orbiters-desktop/src/controller/flows_moves.rs
+crates/orbiters-desktop/src/pages/automation/vrcnext.rs
+crates/orbiters-n4n0-core/src/flows/moves.rs
+crates/orbiters-n4n0-core/src/flows/vrcnext.rs
+crates/orbiters-n4n0-core/src/flows/vrcnext/here.rs
+crates/orbiters-n4n0-core/src/flows/vrcnext/there.rs

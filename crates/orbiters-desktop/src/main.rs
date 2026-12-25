@@ -232,6 +232,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(res) = orbiters_web::maybe_run_guard(&args) {
         return res;
     }
+    harness::start_allowed(&args)?;
     #[cfg(windows)]
     hold_the_mta();
     sandbox_switches();

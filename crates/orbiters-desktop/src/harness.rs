@@ -64,6 +64,16 @@ fn refused(mode: &str, debug: bool, sandboxed: bool, told: bool) -> Option<&'sta
     (debug && own && !sandboxed && !told).then_some("a debug build does not start as the app on this person's own folders: give --hidden or --page <name> and --sandbox <folder>, or set ORBITERS_REAL_FOLDERS=1. Nothing was started.") // i18n: not shown (a developer's command line)
 }
 
+/// Asked first in main, before a folder is touched.
+pub fn start_allowed(args: &[String]) -> anyhow::Result<()> {
+    let mode = args.first().map_or("", String::as_str);
+    let sandboxed = args.iter().any(|a| a == "--sandbox") || std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some();
+    match refused(mode, cfg!(debug_assertions), sandboxed, std::env::var_os(REAL_FOLDERS).is_some()) {
+        Some(why) => Err(anyhow::anyhow!("{why}")),
+        None => Ok(()),
+    }
+}
+
 /// The other first arguments main.rs answers itself, each starting something that is not the app.
 const OTHERS: &[&str] = &[
     crate::relaunch::ARGUMENT, crate::uninstall_cleanup::ARGUMENT, crate::remove_data::ARGUMENT, orbiters_booster::system::RESTORE_ARGUMENT, crate::ground_helper::ARGUMENT,
@@ -87,9 +97,6 @@ pub fn prepare(args: &[String]) -> anyhow::Result<Option<Scratch>> {
             crate::children::set_sandboxed_service(Path::new(root).to_path_buf())?;
         }
         return Ok(None);
-    }
-    if let Some(refused) = refused(mode, cfg!(debug_assertions), std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some(), std::env::var_os(REAL_FOLDERS).is_some()) {
-        anyhow::bail!("{refused}");
     }
     if !PRIVATE.contains(&mode) { return Ok(None); }
     let keep = args.iter().any(|a| a == "--keep") || (mode == "--screenshot" && std::env::var_os("ORBITERS_SCREENSHOT_KEEP_SANDBOX").is_some());

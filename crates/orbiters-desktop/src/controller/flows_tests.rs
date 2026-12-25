@@ -11,16 +11,16 @@ use orbiters_n4n0_core::watches::When;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
-pub(super) const KIRA: &str = "usr_00000000-0000-4000-8000-00000000bb01";
-pub(super) const MOSS: &str = "usr_00000000-0000-4000-8000-00000000bb02";
+pub(in crate::controller) const KIRA: &str = "usr_00000000-0000-4000-8000-00000000bb01";
+pub(in crate::controller) const MOSS: &str = "usr_00000000-0000-4000-8000-00000000bb02";
 const PIP: &str = "usr_00000000-0000-4000-8000-00000000bb03";
 
 type Calls = Arc<Mutex<Vec<(String, String)>>>;
 
 /// An account of the test's own (its store with it, gone when the test ends).
-pub(super) struct Kit {
-    pub(super) ctl: Shared,
-    pub(super) me: String,
+pub(in crate::controller) struct Kit {
+    pub(in crate::controller) ctl: Shared,
+    pub(in crate::controller) me: String,
     calls: Calls,
 }
 
@@ -39,14 +39,14 @@ fn account(n: u32) -> String {
     format!("usr_00000000-0000-4000-8000-0000000c{n:04x}")
 }
 
-pub(super) fn kit(n: u32, replies: Vec<(u16, serde_json::Value)>) -> Kit {
+pub(in crate::controller) fn kit(n: u32, replies: Vec<(u16, serde_json::Value)>) -> Kit {
     let me = account(n);
     forget(&me);
     kit_of(me, replies)
 }
 
 /// [`kit`] on the store the account has.
-pub(super) fn kit_of(me: String, replies: Vec<(u16, serde_json::Value)>) -> Kit {
+pub(in crate::controller) fn kit_of(me: String, replies: Vec<(u16, serde_json::Value)>) -> Kit {
     let ctl = Controller::new(Settings::default());
     ctl.friend_watch_loaded_for_tests();
     let (_, calls) = ctl.test_vrchat_as(&me, replies);
@@ -59,11 +59,11 @@ fn person(id: &str) -> Person {
     Person::new(id, match id { KIRA => "Kira", MOSS => "Moss", _ => "Pip" })
 }
 
-pub(super) fn friend(id: &str, presence: Presence) -> Friend {
+pub(in crate::controller) fn friend(id: &str, presence: Presence) -> Friend {
     Friend { id: id.into(), name: person(id).name, status: Dot::Active, presence, whereabouts: Whereabouts::Private, ..Default::default() }
 }
 
-pub(super) fn tell() -> Step {
+pub(in crate::controller) fn tell() -> Step {
     Step::Tell { text: String::new() }
 }
 
@@ -85,11 +85,11 @@ impl Kit {
     }
 
     /// The friends list as VRChat's connection would have it published.
-    pub(super) fn friends(&self, now: &[(&str, Presence)]) {
+    pub(in crate::controller) fn friends(&self, now: &[(&str, Presence)]) {
         self.ctl.update(|s| s.launcher.friends = now.iter().map(|(id, p)| friend(id, *p)).collect::<Vec<_>>().into());
     }
 
-    pub(super) fn in_a_room(&self) {
+    pub(in crate::controller) fn in_a_room(&self) {
         let me = self.me.clone();
         self.ctl.update(|s| {
             let w = &mut s.vrchat.world;
@@ -106,22 +106,22 @@ impl Kit {
     }
 
     /// A press on Turn on.
-    pub(super) fn on(&self, flow: Flow) -> u64 {
+    pub(in crate::controller) fn on(&self, flow: Flow) -> u64 {
         self.ctl.automations_do(Command::SaveFlow { flow: Box::new(Flow { on: true, ..flow }), instead_of: None, token: 7 }, SetBy::Me).unwrap();
         let saved = self.ctl.view().automations.saved.expect("told back");
         assert_eq!(saved.token, 7);
         saved.id
     }
 
-    pub(super) fn flow(&self, id: u64) -> Flow {
+    pub(in crate::controller) fn flow(&self, id: u64) -> Flow {
         self.ctl.view().automations.flows.iter().find(|f| f.id == id).cloned().expect("on the list")
     }
 
-    pub(super) fn turn(&self) -> Option<Duration> {
+    pub(in crate::controller) fn turn(&self) -> Option<Duration> {
         self.ctl.flows_turn()
     }
 
-    pub(super) fn went(&self) -> Vec<Went> {
+    pub(in crate::controller) fn went(&self) -> Vec<Went> {
         self.ctl.view().automations.ran.iter().map(|r| r.went.clone()).collect()
     }
 
@@ -130,7 +130,7 @@ impl Kit {
     }
 
     /// What was asked of VRChat, by its path.
-    fn asked(&self) -> Vec<String> {
+    pub(in crate::controller) fn asked(&self) -> Vec<String> {
         self.calls.lock().unwrap().iter().map(|(m, u)| format!("{m} {}", u.trim_start_matches("https://api.vrchat.cloud/api/1"))).collect()
     }
 }
@@ -280,7 +280,7 @@ fn anyone_else_waits_for_a_yes() {
     // No answer: gone after two minutes (the question's age moved, not the clock).
     k.asks_for_an_invite("not_late", MOSS);
     k.turn();
-    k.ctl.flows.locked().parked[0].run.at -= flows::ASK_S;
+    k.ctl.flows.locked().parked[0].until -= flows::ASK_S;
     assert_eq!(k.turn(), None);
     assert_eq!(k.went()[0], Went::Unanswered);
     assert!(k.ctl.view().automations.asks.is_empty() && k.band().is_none());

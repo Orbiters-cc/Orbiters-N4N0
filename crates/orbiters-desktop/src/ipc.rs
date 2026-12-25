@@ -1947,7 +1947,7 @@ pub(crate) mod tests {
         // The avatar gun: worn, loaded, its picker asked for once.
         s.avatar_gun = crate::controller::avatar_gun::Status { gun: true, loaded: true, choose: 1, ..Default::default() };
         s.devices = crate::devices::Status { state: crate::devices::State::Member, generation: 3, this_name: "Desk PC".into(), ..Default::default() };
-        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1, flow: false, ask: None });
+        s.friend_watch.alert = Some(crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text: "Pebble is in blue".into(), until_ms: 2, for_ms: 1, flow: false, ask: None, yes: String::new() });
         s.automations = crate::automations_view::Status { account: Some("usr_me".into()), problem: Some("Kept nowhere".into()), ..Default::default() };
         s.social_notice.want_to_play = Some(crate::parts::social_notice::WantToPlayCard {
             id: 1,

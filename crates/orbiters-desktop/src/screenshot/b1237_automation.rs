@@ -9,16 +9,19 @@
 //!   on in both, with a file not known here; and the list of flows meanwhile;
 //! - `b1237-osc`, `-first`, `-wrong`, `-brought`: the OSC tab with a route opened, with none yet, with what can go wrong, with a file just brought;
 //!   `b1237-route-from`, `-devices`, `-change`, `-to`: a route's editor;
+//! - `b1237-chatgpt`, `-first`, `-away`: the ChatGPT tab with flows it may press, with none yet, and out of reach with a question that waits;
+//!   `b1237-asked`, `-kinds`, `-event`, `-idea`, `-update`: the editor's blocks for it;
 //! - `b1237-automation-home`, `-tools`: Home's tile and the card in All tools.
 //!
 //! `--only b1237-morphs`: what happens at three presses (the editor opening, a start chosen, a block opened and another folded), eight pictures of each,
 //! then the same with Reduce motion.
 
 use super::*;
-use crate::automations_view::{Ask, Moving, Ours, Own, Reads, Theirs, Tried, Vrcnext};
+use crate::automations_view::{Ask, Choices, Moving, Ours, Own, Reads, Theirs, Tried, Vrcnext};
 use orbiters_core::launcher::{InstanceAccess, Status};
-use orbiters_i18n::tr;
+use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::automations::{Condition, Person, SetBy, Why};
+use orbiters_n4n0_core::flows::asked::{Event, Takes};
 use orbiters_n4n0_core::flows::moves::{Hold, Stage, Way};
 use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Kind, Last, More, Music, Parameter, Ran, Sound, Start, Step, Turn, Went, Who};
 use orbiters_n4n0_core::watches::When;
@@ -216,6 +219,41 @@ fn osc(list: &Snapshot, name: &str) -> Snapshot {
     s
 }
 
+const CHATGPT: [&str; 8] = ["b1237-chatgpt", "b1237-chatgpt-first", "b1237-chatgpt-away", "b1237-asked", "b1237-asked-kinds", "b1237-asked-event", "b1237-asked-idea", "b1237-asked-update"];
+
+/// The flows ChatGPT may press in `name`'s scene, made up.
+fn chatgpt(list: &Snapshot, name: &str) -> Snapshot {
+    let mut s = list.clone();
+    let p = people(&s);
+    let asked = |name: &str, takes| Start::Asked { name: name.into(), takes };
+    s.automations.chatgpt.allowed = true;
+    s.automations.chatgpt.on = name != "b1237-chatgpt-first";
+    s.automations.chatgpt.connected = name != "b1237-chatgpt-away";
+    let board = |id: &str, name: &str| Person::new(id, name);
+    s.automations.chatgpt.choices = Some(Choices {
+        boards: vec![board("b1", "Event ideas"), board("b2", "Avatar wishes"), board("b3", "Rooftop crew")],
+        commissions: vec![board("c1", "Winter coat for Orbit"), board("c2", "Portrait of Nova")],
+        communities: vec![board("discord/1", "Rooftop crew"), board("discord/2", "Late Night Orbit"), board("vrchat/3", "Rooftop crew")],
+    });
+    if name != "b1237-chatgpt-first" {
+        s.automations.flows.extend([
+            Flow { ran: 9, last: Some(Last { at: now() - 400, went: Went::Done }), ..kept(&s, 11, asked("My status", Some(Takes::Status)), vec![Step::StatusAsked]) },
+            Flow { ran: 2, last: Some(Last { at: now() - 9_000, went: Went::Unanswered }), ..kept(&s, 12, asked("Invite a friend", Some(Takes::Friend)), vec![Step::Invite]) },
+            kept(&s, 13, asked("Good night", None), vec![Step::Status { status: Status::Busy }, Step::Music { music: Music::Pause }]),
+            Flow { on: false, ..kept(&s, 14, asked("Movie night", None), vec![Step::Event { event: movie() }]) },
+        ]);
+    }
+    if name == "b1237-chatgpt-away" {
+        let (says, yes) = crate::controller::flows::question(&[&Step::Invite], &p[1..2]);
+        s.automations.asks = vec![Ask { id: 1, flow: 12, says: tr!("ChatGPT asks: {question}", question = says), yes: yes.into(), people: p[1..2].to_vec(), until: now() + 48 }];
+    }
+    s
+}
+
+fn movie() -> Event {
+    Event { title: "Movie night".into(), text: "A film on the roof, then we talk about it.".into(), world: world("wrld_00000000-0000-4000-8000-000000000001", "Midnight Rooftop"), day: Some(4), ..Event::new() }
+}
+
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     let like = |name: &str| scenarios.iter().find(|s| s.name == name).map(|s| s.snapshot.clone());
     let (Some(old), Some(mut empty)) = (like("b1215-automation"), like("b1215-automation-empty")) else { return };
@@ -230,7 +268,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     wrong.automations.flows[1].last = Some(Last { at: now() - 300, went: Went::Failed { step: 0, text: "VRChat says: you can only invite friends you have not muted.".into() } });
     wrong.automations.flows[3] = Flow { on: false, stopped: true, ..kept(&wrong, 4, friend(named(&[&p[4]]), When::Any), vec![Step::Sound { sound: Sound::Boop }]) };
     wrong.automations.newer = vec![(9, String::new())];
-    wrong.automations.asks = vec![Ask { id: 1, flow: 5, people: vec![p[3].clone()], until: now() + 95 }, Ask { id: 2, flow: 5, people: vec![p[5].clone(), p[6].clone()], until: now() + 110 }];
+    wrong.automations.asks = [(1, vec![p[3].clone()], 95), (2, vec![p[5].clone(), p[6].clone()], 110)].map(|(id, people, left)| Ask { id, flow: 5, says: crate::controller::flows::asks(&people), yes: tr_ctx("flow", "Invite").into(), people, until: now() + left }).into();
     let mut ran = list.clone();
     let line = |n: i64, went: Went| Ran { key: format!("r{n}"), at: now() - n * 1_700, flow: 2, people: vec![p[(n % 3) as usize].clone()], went };
     ran.automations.ran = vec![line(1, Went::Done), line(2, Went::NotRun { why: Why::Status { is: Status::Busy } }), line(3, Went::Done), line(4, Went::Failed { step: 0, text: "VRChat did not answer".into() }), line(5, Went::Unanswered)];
@@ -272,6 +310,9 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     for name in OSC {
         scenarios.push(scene(name, Page::Automation, osc(&list, name)));
     }
+    for name in CHATGPT {
+        scenarios.push(scene(name, Page::Automation, chatgpt(&list, name)));
+    }
     scenarios.push(scene("b1237-automation-home", Page::Home, list.clone()));
     // How the routes are found while there is none.
     scenarios.push(scene("settings-osc-routes", Page::Settings, list.clone()));
@@ -285,6 +326,9 @@ pub(super) fn before(ctl: &crate::controller::Controller, sc: &Scenario) {
     }
     if let Some(v) = sc.snapshot.vrchat_login.verified_for.as_ref() {
         ctl.stand_in_vrchat_member(&v.member);
+    }
+    if CHATGPT.contains(&sc.name) {
+        ctl.chatgpt_stand_in();
     }
     if let Some(account) = sc.snapshot.automations.account.as_ref() {
         ctl.automations_stand_in(account);
@@ -319,6 +363,29 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
     }
     if f == 0 && OSC.contains(&sc.name) {
         app.automation_mut().show_osc().stage(1);
+    }
+    if f == 0 && CHATGPT.contains(&sc.name) {
+        app.automation_mut().stage_chatgpt();
+    }
+    if f == 45 && CHATGPT.contains(&sc.name) {
+        let at = Rect::from_center_size(pos2(700.0, 260.0), vec2(600.0, 72.0));
+        let asked = |name: &str, takes| Start::Asked { name: name.into(), takes };
+        let choices = sc.snapshot.automations.chatgpt.choices.clone().unwrap_or_default();
+        let mut open = |flow: Option<Flow>, block, kinds| {
+            let e = app.automation_mut().stage(at, flow);
+            e.stage_lists((1..4).zip(["Midnight Rooftop", "The Great Pug", "Rest and Sleep"]).map(|(i, n)| world(&format!("wrld_00000000-0000-4000-8000-00000000000{i}"), n)).collect(), Vec::new());
+            e.stage(block, kinds);
+        };
+        let does = Some((false, 0));
+        match sc.name {
+            "b1237-asked" => open(Some(Flow::new(asked("Invite a friend", Some(Takes::Friend)), vec![Step::Invite])), None, false),
+            "b1237-asked-kinds" => open(Some(Flow::new(asked("Good night", None), Vec::new())), does, true),
+            "b1237-asked-event" => open(Some(Flow::new(asked("Movie night", None), vec![Step::Event { event: movie() }])), does, false),
+            "b1237-asked-idea" => open(Some(Flow::new(Start::Press, vec![Step::Idea { board: choices.boards[0].clone(), title: "A night of old arcade worlds".into(), text: String::new() }])), does, false),
+            "b1237-asked-update" => open(Some(Flow::new(Start::Press, vec![Step::Update { commission: choices.commissions[0].clone(), text: "The sleeves are done, the hood is next.".into() }])), does, false),
+            _ => {}
+        }
+        return;
     }
     if f == 45 && OSC.contains(&sc.name) {
         use crate::pages::automation::osc::Block;

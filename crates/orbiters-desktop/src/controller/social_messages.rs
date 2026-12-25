@@ -107,6 +107,8 @@ pub(super) struct Runtime {
     inbox_now: bool,
     /// The stream open now (its number), how many were, how many failed in a row, when to open one again.
     streaming: Option<u64>,
+    /// The stream open now (either one) said that this computer can be asked by ChatGPT (`controller/chatgpt.rs`).
+    computer: bool,
     streams: u64,
     stream_failures: u32,
     /// The play stream's short connections in a row (`event_stream::retry_pause`).
@@ -176,7 +178,7 @@ impl Refusal {
     }
 
     /// What the person is told: Orbiters' words, else ours.
-    fn words(&self) -> String {
+    pub(super) fn words(&self) -> String {
         if !self.message.trim().is_empty() {
             return self.message.trim().chars().take(300).collect();
         }
@@ -192,7 +194,7 @@ fn now() -> i64 {
     orbiters_core::launcher_seen::now()
 }
 
-fn rfc3339(at: i64) -> String {
+pub(super) fn rfc3339(at: i64) -> String {
     time::OffsetDateTime::from_unix_timestamp(at).ok().and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok()).unwrap_or_default()
 }
 
@@ -237,7 +239,7 @@ fn answer(response: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Re
     Err(Refusal { status, code: said("code"), message: said("message").or_else(|| said("error")).unwrap_or_default(), body: Box::new(body), offline: false })
 }
 
-fn get(api: &Api, token: &str, path: &str) -> Result<Value, Refusal> {
+pub(super) fn get(api: &Api, token: &str, path: &str) -> Result<Value, Refusal> {
     let lang = orbiters_i18n::language().tag();
     answer(api.agent().get(&api.url(path)).config().timeout_global(Some(TIMEOUT)).build().header("Authorization", &format!("Bearer {token}")).header("Accept-Language", lang).call())
 }
@@ -246,7 +248,7 @@ fn delete(api: &Api, token: &str, path: &str) -> Result<Value, Refusal> {
     answer(api.agent().delete(&api.url(path)).config().timeout_global(Some(TIMEOUT)).build().header("Authorization", &format!("Bearer {token}")).call())
 }
 
-fn with_body(api: &Api, token: &str, put: bool, path: &str, body: &Value) -> Result<Value, Refusal> {
+pub(super) fn with_body(api: &Api, token: &str, put: bool, path: &str, body: &Value) -> Result<Value, Refusal> {
     let lang = orbiters_i18n::language().tag();
     let url = api.url(path);
     let request = if put { api.agent().put(&url) } else { api.agent().post(&url) };
@@ -539,6 +541,11 @@ impl super::Controller {
 
     /// What the Social tab shows of it.
     fn messages_publish(&self) {
+        let reached = {
+            let rt = self.social_messages.locked();
+            rt.computer && (rt.streaming.is_some() || rt.play_streaming.is_some())
+        };
+        self.chatgpt_publish(Some(reached));
         let (open, reported, reachable, pending, problem, play_account, play) = {
             let rt = self.social_messages.locked();
             let open = rt.open == Some(true) && rt.identity.is_some();
@@ -653,12 +660,17 @@ impl super::Controller {
         }
     }
 
+    /// What the stream says of this computer may have changed: looked at now.
+    pub(super) fn messages_look_again(&self) {
+        self.rests.wake(LOOP);
+    }
+
     fn messages_current(&self, stamp: &Stamp) -> bool {
         self.social_messages.locked().identity.as_ref() == Some(stamp)
     }
 
     /// The member signed in: their server and credential.
-    fn messages_signed(&self) -> Option<(Api, String)> {
+    pub(super) fn messages_signed(&self) -> Option<(Api, String)> {
         #[cfg(test)]
         if let Some(given) = self.social_messages.locked().test_api.clone() {
             return Some(given);
@@ -780,6 +792,23 @@ impl super::Controller {
             self.messages_publish();
             return;
         }
+        // The person let ChatGPT ask on this computer: the stream says so. One that says otherwise is opened again.
+        let computer = self.chatgpt_wanted(&api, &token);
+        if !self.messages_current(&stamp) {
+            return;
+        }
+        {
+            let mut rt = self.social_messages.locked();
+            if rt.computer != computer {
+                rt.computer = computer;
+                if rt.streaming.take().is_some() {
+                    rt.stream_retry_at = None;
+                }
+                if rt.play_streaming.take().is_some() {
+                    rt.play_stream_retry_at = None;
+                }
+            }
+        }
         if messages_open {
             self.messages_report(&api, &token, &stamp, &keys, &account, &friends);
             if self.social_messages.locked().reported.as_deref() != Some(account.as_str()) {
@@ -879,7 +908,7 @@ impl super::Controller {
 
     /// Keeps the event stream open on a thread of its own (opened again after a pause that grows while it fails).
     fn messages_stream(self: &Shared, api: &Api, token: &str, stamp: &Stamp, device: &str) {
-        let number = {
+        let (number, computer) = {
             let mut rt = self.social_messages.locked();
             if rt.streaming.is_some() || rt.stream_retry_at.is_some_and(|t| Instant::now() < t) {
                 return;
@@ -887,10 +916,11 @@ impl super::Controller {
             rt.streams += 1;
             let number = rt.streams;
             rt.streaming = Some(number);
-            number
+            (number, rt.computer)
         };
         let ctl = self.clone();
-        let (url, token, stamp) = (api.url(&format!("n4n0/messages/events?device={device}")), token.to_string(), stamp.clone());
+        let (server, device) = (api.clone(), device.to_string());
+        let (url, token, stamp) = (api.url(&format!("n4n0/messages/events?device={device}{}", if computer { "&computer=1" } else { "" })), token.to_string(), stamp.clone());
         std::thread::Builder::new()
             .name("social-messages-events".into())
             .spawn(move || {
@@ -911,6 +941,10 @@ impl super::Controller {
                         }
                         "play_intent" | "play_intent_sync" => {
                             ctl.handle_play_sse(event, data);
+                            return true;
+                        }
+                        "computer" if computer => {
+                            ctl.chatgpt_event(&server, &token, &device, data);
                             return true;
                         }
                         _ => return true,
@@ -1326,7 +1360,7 @@ impl super::Controller {
 
     /// Fallback SSE stream on `/n4n0/play-intents/events` when `/n4n0/messages` is off.
     fn play_intents_fallback_stream(self: &Shared, api: &Api, token: &str, stamp: &Stamp, device: &str) {
-        let number = {
+        let (number, computer) = {
             let mut rt = self.social_messages.locked();
             if rt.streaming.is_some() || rt.play_streaming.is_some() || rt.play_stream_retry_at.is_some_and(|t| Instant::now() < t) {
                 return;
@@ -1334,10 +1368,11 @@ impl super::Controller {
             rt.streams += 1;
             let number = rt.streams;
             rt.play_streaming = Some(number);
-            number
+            (number, rt.computer)
         };
         let ctl = self.clone();
-        let (url, token, stamp) = (api.url(&format!("n4n0/play-intents/events?device={device}")), token.to_string(), stamp.clone());
+        let (server, device) = (api.clone(), device.to_string());
+        let (url, token, stamp) = (api.url(&format!("n4n0/play-intents/events?device={device}{}", if computer { "&computer=1" } else { "" })), token.to_string(), stamp.clone());
         std::thread::Builder::new()
             .name("social-play-events".into())
             .spawn(move || {
@@ -1349,6 +1384,7 @@ impl super::Controller {
                 let result = super::event_stream::follow(&url, &token, STREAM_IDLE, EVENT_MOST, still, |event, data| {
                     match event {
                         "play_intent" | "play_intent_sync" => ctl.handle_play_sse(event, data),
+                        "computer" if computer => ctl.chatgpt_event(&server, &token, &device, data),
                         "contacts" => {
                             let mut rt = ctl.social_messages.locked();
                             rt.play_report_due = None;

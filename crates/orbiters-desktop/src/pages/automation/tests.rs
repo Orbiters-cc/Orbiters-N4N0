@@ -68,7 +68,7 @@ fn one_list_of_all_three_with_what_went_wrong_first() {
 fn a_rows_line_says_how_it_went() {
     let ctx = egui::Context::default();
     let now = 1_766_650_000;
-    let says = |flow: Flow| meta(&ctx, &Row { kept: Kept::Flow(1), flow }, &[], now);
+    let says = |flow: Flow| meta(&ctx, &Row { kept: Kept::Flow(1), flow }, &[], &ChatGpt::default(), now);
     let base = flow(1, "me");
     assert_eq!(says(base.clone()), "Has not run yet");
     assert_eq!(says(Flow { on: false, ..base.clone() }), "Off");

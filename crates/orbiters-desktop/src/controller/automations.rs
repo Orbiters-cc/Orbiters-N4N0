@@ -275,7 +275,9 @@ impl Controller {
         let (vrcnext, moves, moves_lost) = account.map(|a| self.moves_shown(a)).unwrap_or_default();
         let account = account.map(str::to_string);
         let (flows, newer, ran, switches) = self.flows_read();
-        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, parameters: None, vrcnext, moves, moves_lost });
+        let chatgpt = self.chatgpt_read();
+        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None, switches, parameters: None, vrcnext, moves, moves_lost, chatgpt: crate::automations_view::ChatGpt { on: chatgpt, connected: false, ..s.automations.chatgpt.clone() } });
+        self.messages_look_again();
         self.moves_ask(asks);
         self.moves_go_on();
     }
@@ -342,7 +344,7 @@ impl Controller {
 
     /// A press in the window.
     pub fn automations_command(&self, command: Command) {
-        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::Back { .. } | Command::BackFlow { .. } | Command::Bring { .. } | Command::Give { .. } | Command::MoveBack { .. } | Command::MoveStop { .. } | Command::MoveKeep { .. });
+        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. } | Command::RunFlow { .. } | Command::Back { .. } | Command::BackFlow { .. } | Command::Bring { .. } | Command::Give { .. } | Command::MoveBack { .. } | Command::MoveStop { .. } | Command::MoveKeep { .. } | Command::ChatGptOn { .. });
         if let (Err(why), true) = (self.automations_do(command, SetBy::Me), flow) {
             self.notify(NoticeKind::Error, why);
         }
@@ -393,6 +395,14 @@ impl Controller {
                 self.flows_look();
                 return Ok(None);
             }
+            // ChatGPT (controller/chatgpt.rs).
+            Command::ChatGpt | Command::Orbiters => {
+                if let Some(ctl) = self.self_weak.upgrade() {
+                    if command == Command::ChatGpt { ctl.chatgpt_look() } else { ctl.chatgpt_choices() }
+                }
+                return Ok(None);
+            }
+            Command::ChatGptOn { on } => return self.chatgpt_switch(on).map(|()| None),
             // Those that move to and from VRCNext (controller/flows_moves.rs).
             Command::Vrcnext => {
                 self.moves_look();

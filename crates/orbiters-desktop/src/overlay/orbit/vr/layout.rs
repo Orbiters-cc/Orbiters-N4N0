@@ -912,6 +912,22 @@ pub(super) fn parts_feed() -> Option<&'static std::net::UdpSocket> {
 pub const SANDBOX_PRESS_PORT: u16 = 47632;
 
 pub(super) fn sandbox_press_asked() -> Option<String> {
+    for_the_panels(inlet()?.trim())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test's datagrams would have said: the test's turns read these and never the port, which a sandbox may be using.
+    pub(super) static SAID: std::cell::RefCell<std::collections::VecDeque<String>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+#[cfg(test)]
+fn inlet() -> Option<String> {
+    SAID.with_borrow_mut(|said| said.pop_front())
+}
+
+#[cfg(not(test))]
+fn inlet() -> Option<String> {
     static INLET: std::sync::OnceLock<Option<std::net::UdpSocket>> = std::sync::OnceLock::new();
     let socket = INLET
         .get_or_init(|| {
@@ -925,7 +941,7 @@ pub(super) fn sandbox_press_asked() -> Option<String> {
         .as_ref()?;
     let mut buf = [0u8; 256];
     let (n, _) = socket.recv_from(&mut buf).ok()?;
-    for_the_panels(String::from_utf8_lossy(&buf[..n]).trim())
+    Some(String::from_utf8_lossy(&buf[..n]).into_owned())
 }
 
 /// What the inlet leaves for the panels to press, whichever of their turns reads it (menus up or down): the computer screen's words are its own.

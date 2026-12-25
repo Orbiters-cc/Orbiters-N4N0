@@ -518,6 +518,7 @@ fn checks_of_who_and_where() {
         access: Some(InstanceAccess::FriendsPlus),
         avatar: Some(Person::new("avtr_a", "Orbit")),
         them: Some(HashMap::from([(KIRA.to_string(), they(Some(&["group_0"]), Some(Status::JoinMe), "Karaoke now", Some(true))), (MOSS.to_string(), they(Some(&[]), Some(Status::Busy), "", None)), (PIP.to_string(), they(None, None, "", Some(true)))])),
+        ..Default::default()
     };
     let m = Moment { around, ..moment_at(None, Err(Why::NoRoom), 0, 0) };
     let all = [person(KIRA), person(MOSS), person(PIP)];

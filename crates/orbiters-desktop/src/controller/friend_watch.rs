@@ -640,7 +640,7 @@ mod tests {
     /// What this test would have had shown of its friend: the sink is the process's, and the devices' tests running beside
     /// this one put their own notices in it (a device removed, a device asking to join), which are not this test's.
     fn told() -> Vec<(String, String)> {
-        crate::system_notice::take_shown().into_iter().filter(|(title, _)| title.contains("Kira")).collect()
+        crate::system_notice::take_shown_of("Kira")
     }
 
     fn shown(ctl: &Controller, status: Vrc) {
@@ -658,7 +658,7 @@ mod tests {
     #[test]
     fn a_friend_alert_fires_from_the_list_once_or_every_time_and_is_kept() {
         let _ = std::fs::remove_file(file());
-        crate::system_notice::take_shown();
+        told();
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         // Without the VRChat account's live list: said, nothing kept.
         assert!(ctl.friend_watch_add("Kira", When::JoinMe, false, None).unwrap_err().contains("signed in"));
@@ -786,7 +786,7 @@ mod tests {
         crate::system_notice::fail_for("Wren");
         ctl.friend_watch_command(Command::Watch { friend: "usr_wren".into(), when: When::Online, contains: None, every: false });
         ctl.update(|s| s.launcher.friends = vec![wren(Presence::InGame)].into());
-        assert!(!crate::system_notice::take_shown().iter().any(|(t, _)| t.contains("Wren")), "refused: nothing of the system's");
+        assert!(crate::system_notice::take_shown_of("Wren").is_empty(), "refused: nothing of the system's");
         let notices = ctl.take_notices();
         assert!(notices.iter().any(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.contains("Wren"))), "the window tells it: {notices:?}");
         let _ = std::fs::remove_file(file());

@@ -221,12 +221,12 @@ fn what_was_deleted_can_be_undone_for_a_while() {
         w.snap.automations.flows = snap.automations.flows.clone();
         w.settle();
         w.tab_to(&title);
-        // Its switch, its menu, and up to the last of it.
+        // Its switch, then its menu.
         w.key(Key::Tab);
         w.key(Key::Tab);
         w.key(Key::Enter);
         w.settle();
-        w.key(Key::ArrowUp);
+        w.tab_to("Delete");
         w.key(Key::Enter);
         // As the service answers.
         w.snap.automations.flows.clear();

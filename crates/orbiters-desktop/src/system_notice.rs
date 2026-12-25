@@ -472,7 +472,11 @@ mod win {
             let toast = ToastNotification::CreateToastNotification(&doc)?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))?.Show(&toast)
         };
-        shown().map_err(|e| e.to_string())
+        shown().map_err(|e| {
+            // Windows' own number: its words are left out of a report, which then said nothing of why (59130).
+            orbiters_core::log_info!("notifications: Windows did not take one (code {code})", code = e.code().0 as u32); // i18n: not shown (the log)
+            e.to_string()
+        })
     }
 }
 

@@ -210,6 +210,8 @@ pub struct State {
 
 type Journal = Box<dyn FnMut(&State) -> Result<(), Fail> + Send>;
 
+type RosterSeen = Box<dyn Fn(&BTreeSet<DeviceId>) + Send>;
+
 pub struct Engine {
     pub ctx: Ctx,
     key: DeviceKey,
@@ -217,6 +219,8 @@ pub struct Engine {
     ring: Ring,
     recoverable: bool,
     journal: Option<Journal>,
+    /// Told who the devices are at every save ([`Engine::on_roster`]).
+    roster_seen: Option<RosterSeen>,
     /// Keys this engine made (epoch, key bytes): the model test's ground truth, in test builds only.
     #[cfg(any(test, feature = "fake"))]
     pub made: Vec<(u32, [u8; 32])>,
@@ -257,6 +261,7 @@ impl Engine {
             ring,
             recoverable: false,
             journal: None,
+            roster_seen: None,
             #[cfg(any(test, feature = "fake"))]
             made: Vec::new(),
             full_due: true,
@@ -274,9 +279,18 @@ impl Engine {
         self.journal = Some(Box::new(journal));
     }
 
+    /// Who hears the verified roster at every save, before the save and before anything else is asked of the server: a removal
+    /// takes effect here at the moment it is learnt, not at the end of a turn that still has requests to make.
+    pub fn on_roster(&mut self, seen: impl Fn(&BTreeSet<DeviceId>) + Send + 'static) {
+        self.roster_seen = Some(Box::new(seen));
+    }
+
     fn persist(&mut self) -> Result<(), Fail> {
         if self.deferred {
             return Ok(());
+        }
+        if let Some(seen) = &self.roster_seen {
+            seen(&self.roster());
         }
         self.st.mark += 1;
         let kept = match self.journal.as_mut() {

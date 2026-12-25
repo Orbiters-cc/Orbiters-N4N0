@@ -755,6 +755,7 @@ impl Actor {
             }
             self.direct = crate::device_link::AccountLink::start(&self.engine, wake, share.handlers());
             if let Some(direct) = &self.direct {
+                self.engine.on_roster(direct.narrower());
                 share.attach(direct.background(), direct.watch(), direct.relays_off());
                 self.share = Some(share.clone());
                 let mut rt = self.ctl.devices.locked();

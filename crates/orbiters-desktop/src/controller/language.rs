@@ -45,6 +45,13 @@ fn as_account(language: Option<&str>) -> Option<String> {
     language.map(|tag| orbiters_i18n::normalize(tag).map_or(tag, |l| l.plain().tag()).to_string())
 }
 
+/// Whether an account can have `language`: the website has no Russian or German, and refuses them (production 12-24, 0.3.17: "HTTP 400"). Such a
+/// pick stays this computer's: never sent, and so never replaced by what the account says.
+fn account_has(language: Option<&str>) -> bool {
+    use orbiters_i18n::Language;
+    !matches!(language.and_then(orbiters_i18n::normalize), Some(Language::Ru | Language::De))
+}
+
 /// How long until [`due`] has something by the clock alone: the next try, with an account (what else it follows wakes it).
 pub(super) fn wait(signed_in: Option<bool>, unsent: bool, since_try: Option<Duration>) -> Option<Duration> {
     let every = if unsent { SEND_EVERY } else { ASK_EVERY };
@@ -111,6 +118,9 @@ impl Controller {
         match what {
             Due::Send(language) => {
                 *tried = Some(Instant::now());
+                if !account_has(language.as_deref()) {
+                    return;
+                }
                 match api.set_language(&credential, as_account(language.as_deref()).as_deref()) {
                     // Picked again meanwhile: that one still has to go.
                     Ok(_) => {
@@ -171,6 +181,17 @@ mod tests {
         assert_eq!(as_account(Some("en-x-furry")).as_deref(), Some("en"));
         assert_eq!(as_account(Some("de")).as_deref(), Some("de"));
         assert_eq!(as_account(None), None);
+    }
+
+    /// Every language is one or the other: a new one is thought of here.
+    #[test]
+    fn only_the_languages_of_the_website_go_up() {
+        let kept: Vec<_> = orbiters_i18n::Language::ALL.into_iter().filter(|l| !account_has(Some(l.tag()))).map(|l| l.tag()).collect();
+        assert_eq!(kept, ["ru", "de"]);
+        assert!(account_has(None), "same as this computer clears the account's");
+        // Kept as not sent, the pick is neither asked over nor forgotten when signed out.
+        assert_eq!(due(Some(true), Some("de"), true, false, JUST_NOW), Due::Nothing);
+        assert_eq!(due(Some(false), Some("de"), true, false, None), Due::Nothing);
     }
 
     #[test]

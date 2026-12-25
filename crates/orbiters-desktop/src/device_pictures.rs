@@ -659,6 +659,15 @@ fn read_again_in(e: &ClientError, failed: u32) -> u64 {
     }
 }
 
+/// Whether a picture or video came, changed or went since it was last asked, given by the program where nobody else follows their folders (Linux: the menus do
+/// not run there). Without it one just saved is known to the other devices at the next scan, up to [`SCAN_EVERY`] later.
+static CHANGED: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+const ASKED_EVERY: Duration = Duration::from_secs(5);
+
+pub fn ask_changes_of(changed: fn() -> bool) {
+    let _ = CHANGED.set(changed);
+}
+
 fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, pointer: Arc<dyn Fn(Pointer) + Send + Sync>, retry: mpsc::Sender<Cmd>) {
     let mut w = Worker { s, people: HashMap::new(), people_asked: 0, pointer, sent: None, pending: None, read_at: HashMap::new(), want: HashSet::new(), retry_at: HashMap::new(), peers: Vec::new(), seen: Vec::new(), fetchers: Vec::new(), queued: Vec::new(), retry, deferred: HashMap::new(), mirror: None, written: (0, 0), rescan: false, seen_retry: None, pointers: HashMap::new() };
     let mut next_scan = Instant::now();
@@ -666,7 +675,7 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, 
         if w.s.stopped() {
             break;
         }
-        let wait = w.rest(next_scan);
+        let wait = if CHANGED.get().is_some() { w.rest(next_scan).min(ASKED_EVERY) } else { w.rest(next_scan) };
         w.s.turns.fetch_add(1, Ordering::Relaxed);
         match rx.recv_timeout(wait) {
             Ok(cmd) => w.command(cmd),
@@ -679,6 +688,7 @@ fn work(s: Arc<Shared>, rx: mpsc::Receiver<Cmd>, request: mpsc::SyncSender<()>, 
         if w.s.stopped() {
             break;
         }
+        w.rescan |= CHANGED.get().is_some_and(|changed| changed());
         if Instant::now() >= next_scan || std::mem::take(&mut w.rescan) {
             let _ = request.try_send(());
             next_scan = Instant::now() + SCAN_EVERY;
@@ -1601,7 +1611,10 @@ pub fn found_of(entries: Vec<crate::controller::shares::Entry>) -> Vec<Found> {
                 Local::Session(p) => (p.clone(), Kind::Capture),
                 Local::Video { path, .. } => (path.clone(), Kind::Video),
             };
-            Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name: e.world_name, instance: e.instance, people: e.people, dims: e.size })
+            // The words of a picture whose world is not known are not a name: each device says them in its own language.
+            let unnamed = [orbiters_i18n::tr("Pictures without a world"), orbiters_i18n::tr("Unnamed world")].contains(&e.world_name.as_str());
+            let world_name = if unnamed { String::new() } else { e.world_name };
+            Some(Found { path, kind, taken: e.taken, world_id: e.world_id, world_name, instance: e.instance, people: e.people, dims: e.size })
         })
         .collect()
 }

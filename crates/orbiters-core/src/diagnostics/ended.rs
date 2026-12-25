@@ -141,13 +141,14 @@ pub(crate) fn known_module(name: &str) -> Option<usize> {
 }
 
 /// The size of a crash record, and its layout: magic (8), generation (8), session (16), code (4), module (2), reserved (2),
-/// offset (8), done (4), reserved to the end (zero).
+/// offset (8; of memory refused: the bytes asked for), done (4), of memory refused the MB Windows had left to give (4), reserved to the end (zero).
 pub(crate) const RECORD_SIZE: usize = 64;
 const MAGIC: &[u8; 8] = b"N4N0CRS1";
 const AT_CODE: usize = 32;
 const AT_MODULE: usize = 36;
 const AT_OFFSET: usize = 40;
 const AT_DONE: usize = 48;
+const AT_LEFT: usize = 52;
 /// The module of a crash record: not one of [`KNOWN_MODULES`], or no module the run knew of at the address.
 const EXTERNAL: u16 = 0xFFFF;
 const NO_MODULE: u16 = 0xFFFE;
@@ -171,6 +172,9 @@ pub(crate) struct Record {
     pub session: [u8; 16],
     pub code: u32,
     pub module: Module,
+    /// Of memory refused: the bytes asked for, and the MB Windows had left to give the process (a huge ask with much left is the app's own
+    /// fault, a small one with nothing left a full computer).
+    pub refused: Option<(u64, u32)>,
 }
 
 impl Record {
@@ -217,19 +221,20 @@ pub(crate) fn parse(bytes: &[u8]) -> Option<Record> {
     let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap_or_default());
     let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default());
-    if u32_at(AT_DONE) != 1 || u16_at(AT_MODULE + 2) != 0 || bytes[AT_DONE + 4..].iter().any(|b| *b != 0) {
+    if u32_at(AT_DONE) != 1 || u16_at(AT_MODULE + 2) != 0 || bytes[AT_LEFT + 4..].iter().any(|b| *b != 0) {
         return None;
     }
+    let refused = (u32_at(AT_CODE) == NO_MEMORY && u16_at(AT_MODULE) == NO_MODULE).then(|| (u64_at(AT_OFFSET), u32_at(AT_LEFT)));
     let module = match u16_at(AT_MODULE) {
         EXTERNAL => Module::External,
         NO_MODULE => Module::None,
         i if usize::from(i) < KNOWN_MODULES.len() => Module::Known(usize::from(i), u64_at(AT_OFFSET)),
         _ => return None,
     };
-    if !matches!(module, Module::Known(..)) && u64_at(AT_OFFSET) != 0 {
+    if refused.is_none() && (u32_at(AT_LEFT) != 0 || !matches!(module, Module::Known(..)) && u64_at(AT_OFFSET) != 0) {
         return None;
     }
-    Some(Record { generation: u64_at(8), session: bytes[16..32].try_into().ok()?, code: u32_at(AT_CODE), module })
+    Some(Record { generation: u64_at(8), session: bytes[16..32].try_into().ok()?, code: u32_at(AT_CODE), module, refused })
 }
 
 /// The crash record of the run before, if it left one (and it is gone either way: it is that run's alone), with the text
@@ -280,6 +285,9 @@ pub(crate) fn why(before: &super::Running, crash: Option<&Record>, panic: Option
     }
     if let Some(mb) = before.memory_mb {
         facts.push(format!("its memory then {mb} MB")); // i18n: not shown (a report)
+    }
+    if let Some((asked, left)) = crash.and_then(|c| c.refused) {
+        facts.push(format!("refused: {asked} bytes asked for, {left} MB left to give")); // i18n: not shown (a report)
     }
     if let Some(installed) = before.installed {
         facts.push(format!("the installed app: {}", if installed { "yes" } else { "no (a copy elsewhere)" })); // i18n: not shown (a report)
@@ -402,7 +410,7 @@ pub(crate) fn retry_cleanup() {}
 /// at once. The mapped view's bytes reach the file when the process is gone (the system writes a file's mapped pages back).
 #[cfg(windows)]
 pub(crate) mod crash {
-    use super::{header, known_module, AT_CODE, AT_DONE, AT_MODULE, AT_OFFSET, EXTERNAL, NO_MEMORY, NO_MODULE, RECORD_SIZE};
+    use super::{header, known_module, AT_CODE, AT_DONE, AT_LEFT, AT_MODULE, AT_OFFSET, EXTERNAL, NO_MEMORY, NO_MODULE, RECORD_SIZE};
     use crate::locks::*;
     use std::ffi::c_void;
     use std::os::windows::io::AsRawHandle as _;
@@ -458,6 +466,24 @@ pub(crate) mod crash {
         fn VirtualLock(address: *mut c_void, size: usize) -> i32;
         fn VirtualUnlock(address: *mut c_void, size: usize) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
+    }
+
+    /// Windows' MEMORYSTATUSEX.
+    #[repr(C)]
+    struct MemoryStatus {
+        length: u32,
+        load: u32,
+        /// Memory (total, left), what can be given to programs (total, left to this one), addresses (total, left), extended.
+        bytes: [u64; 7],
+    }
+
+    /// The MB Windows can still give this process. Allocates nothing.
+    fn left_mb() -> u32 {
+        let mut status = MemoryStatus { length: std::mem::size_of::<MemoryStatus>() as u32, load: 0, bytes: [0; 7] };
+        // SAFETY: a structure of ours that says its size.
+        let asked = unsafe { GlobalMemoryStatusEx(&mut status) };
+        if asked == 0 { 0 } else { u32::try_from(status.bytes[3] >> 20).unwrap_or(u32::MAX) }
     }
 
     const CONTINUE_SEARCH: i32 = 0;
@@ -666,11 +692,11 @@ pub(crate) mod crash {
     unsafe impl std::alloc::GlobalAlloc for Memory {
         unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
             // SAFETY: the caller's layout.
-            told(unsafe { std::alloc::System.alloc(layout) })
+            told(unsafe { std::alloc::System.alloc(layout) }, layout.size())
         }
         unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
             // SAFETY: the caller's layout.
-            told(unsafe { std::alloc::System.alloc_zeroed(layout) })
+            told(unsafe { std::alloc::System.alloc_zeroed(layout) }, layout.size())
         }
         unsafe fn dealloc(&self, block: *mut u8, layout: std::alloc::Layout) {
             // SAFETY: a block of `System`'s, as the caller promises.
@@ -678,25 +704,25 @@ pub(crate) mod crash {
         }
         unsafe fn realloc(&self, block: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
             // SAFETY: a block of `System`'s, as the caller promises.
-            told(unsafe { std::alloc::System.realloc(block, layout, size) })
+            told(unsafe { std::alloc::System.realloc(block, layout, size) }, size)
         }
     }
 
     #[inline(always)]
-    fn told(block: *mut u8) -> *mut u8 {
+    fn told(block: *mut u8, size: usize) -> *mut u8 {
         if block.is_null() {
-            no_memory();
+            no_memory(size);
         }
         block
     }
 
     #[cold]
-    pub(super) fn no_memory() {
+    pub(super) fn no_memory(asked: usize) {
         BUSY.fetch_add(1, Ordering::SeqCst);
         let view = VIEW.load(Ordering::SeqCst);
         if ARMED.load(Ordering::SeqCst) && !WRITTEN.load(Ordering::SeqCst) && !view.is_null() {
             // SAFETY: the view is mapped while armed and busy.
-            unsafe { put(view, NO_MEMORY, 0) };
+            unsafe { put(view, NO_MEMORY, (NO_MODULE, asked as u64), left_mb()) };
         }
         BUSY.fetch_sub(1, Ordering::SeqCst);
     }
@@ -711,7 +737,7 @@ pub(crate) mod crash {
             let runtime = [known_module("ucrtbase.dll"), known_module("vcruntime140.dll")];
             let caller = frames[..usize::from(n)].iter().map(|f| *f as usize).find(|f| !runtime.contains(&Some(usize::from(module_at(*f).0))));
             // SAFETY: the view is mapped while armed and busy.
-            unsafe { put(view, FAIL_FAST, caller.unwrap_or(0)) };
+            unsafe { put(view, FAIL_FAST, caller.map_or((NO_MODULE, 0), module_at), 0) };
         });
     }
 
@@ -746,17 +772,17 @@ pub(crate) mod crash {
             if record.is_null() { (0, 0) } else { ((*record).code, (*record).address as usize) }
         };
         // SAFETY: the caller's view.
-        unsafe { put(view, code, address) };
+        unsafe { put(view, code, if address == 0 { (NO_MODULE, 0) } else { module_at(address) }, 0) };
     }
 
-    /// The code, the module and the offset written in the view, then that it is whole.
-    unsafe fn put(view: *mut u8, code: u32, address: usize) {
-        let (module, offset) = if address == 0 { (NO_MODULE, 0) } else { module_at(address) };
+    /// The code, the module and the offset (or the bytes asked for) and the memory left written in the view, then that it is whole.
+    unsafe fn put(view: *mut u8, code: u32, (module, offset): (u16, u64), left: u32) {
         // SAFETY: the view is RECORD_SIZE bytes, page-aligned: each field at its aligned place in it.
         unsafe {
             std::ptr::write_volatile(view.add(AT_CODE).cast::<u32>(), code.to_le());
             std::ptr::write_volatile(view.add(AT_MODULE).cast::<u16>(), module.to_le());
             std::ptr::write_volatile(view.add(AT_OFFSET).cast::<u64>(), offset.to_le());
+            std::ptr::write_volatile(view.add(AT_LEFT).cast::<u32>(), left.to_le());
             AtomicU32::from_ptr(view.add(AT_DONE).cast::<u32>()).store(1u32.to_le(), Ordering::Release);
         }
     }
@@ -814,7 +840,7 @@ mod tests {
     }
 
     fn record(module: Module) -> Record {
-        Record { generation: 3, session: [7; 16], code: 0xC000_0005, module }
+        Record { generation: 3, session: [7; 16], code: 0xC000_0005, module, refused: None }
     }
 
     /// Production 484: every report said "it crashed, or it was ended from outside". Each cause is its own now; without one
@@ -856,7 +882,7 @@ mod tests {
         bytes[AT_MODULE..AT_MODULE + 2].copy_from_slice(&2u16.to_le_bytes());
         bytes[AT_OFFSET..AT_OFFSET + 8].copy_from_slice(&0x40u64.to_le_bytes());
         bytes[AT_DONE..AT_DONE + 4].copy_from_slice(&1u32.to_le_bytes());
-        assert_eq!(parse(&bytes), Some(Record { generation: 9, session, code: 0xC000_0005, module: Module::Known(2, 0x40) }));
+        assert_eq!(parse(&bytes), Some(Record { generation: 9, session, code: 0xC000_0005, module: Module::Known(2, 0x40), refused: None }));
         let mut outside = bytes;
         outside[AT_MODULE..AT_MODULE + 2].copy_from_slice(&(KNOWN_MODULES.len() as u16).to_le_bytes());
         assert_eq!(parse(&outside), None);
@@ -935,7 +961,11 @@ mod tests {
     #[test]
     fn memory_refused_is_said_unless_something_else_crashed_after() {
         let (_, record) = crash_in_a_child("memory", "memory", false);
-        assert_eq!(record.expect("the record").said(), "Windows had no memory left to give it");
+        let record = record.expect("the record");
+        assert_eq!(record.said(), "Windows had no memory left to give it");
+        let (asked, left) = record.refused.expect("what was refused");
+        assert!(asked > 1 << 30, "the bytes asked for: {asked}");
+        assert!(left > 0, "what Windows had left");
         let (_, record) = crash_in_a_child("memory-then", "memory-then", false);
         assert_eq!(record.expect("the record").code, 0xE04F_5242);
     }

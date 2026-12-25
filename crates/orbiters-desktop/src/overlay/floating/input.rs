@@ -9,7 +9,7 @@
 //! are grabbed as N4N0's screen is: by a grip with the hand at them (the panel's handle within [`HANDLE_REACH_M`], or
 //! their face within [`GRAB_REACH_M`]), from afar with a grip while the laser is on them (or on what hangs under them),
 //! or with the trigger on the panel's handle; held, it rides the hand from where it was taken, turned towards the eyes
-//! ([`space::carry`]; the computer's screen stays on the hand itself, [`space::held_on_hand`]); let go, it stays.
+//! ([`space::held_on_hand`]; N4N0's menu stays turned as it was taken, [`space::turned_on_hand`]); let go, it stays.
 
 use super::space::{self, Hit, Quad, V3};
 use orbiters_openvr::Matrix34;
@@ -115,8 +115,9 @@ struct Hold {
 
 #[derive(Clone, Copy, Debug)]
 enum Way {
-    /// The menu: as its carry frame moves and turns ([`space::carried`]), that frame and its place when taken.
-    Carried { carry: Matrix34, taken: Matrix34 },
+    /// The menu: on the hand as the panel (`at`), but it stays turned to the eyes as it was when taken, by its carry frame then and its place then
+    /// ([`space::carried`]).
+    AsTaken { at: Matrix34, carry: Matrix34, taken: Matrix34 },
     /// The panel: on the hand, in its space ([`space::held_on_hand`]).
     OnHand(Matrix34),
 }
@@ -211,28 +212,28 @@ impl Interaction {
     /// What is held goes `by` metres farther from its hand (nearer: negative), along the line between them and between `least` and `most`.
     pub fn push(&mut self, by: f32, least: f32, most: f32) {
         let Some(hold) = self.hold.as_mut() else { return };
-        let (hand, held) = match &mut hold.way {
-            Way::Carried { carry, taken } => (space::position(carry), taken),
-            Way::OnHand(at) => ([0.0; 3], at),
-        };
-        let away = space::sub(space::position(held), hand);
+        let (Way::AsTaken { at: held, .. } | Way::OnHand(held)) = &mut hold.way;
+        let away = space::position(held);
         let far = space::length(away);
         if far < 1e-3 {
             return;
         }
         // One taken nearer or farther than that is not pulled to the limit, it only cannot go on.
         let to = (far + by).clamp(least.min(far), most.max(far));
-        let at = space::add(hand, space::scale(away, to / far));
+        let at = space::scale(away, to / far);
         for (row, x) in at.into_iter().enumerate() {
             held.m[row][3] = x;
         }
     }
 
-    /// The held panel turns to face `eyes`, `seconds` after the last turn, the hands at `grips`.
-    pub fn face(&mut self, eyes: V3, grips: [Option<Matrix34>; 2], seconds: f32) {
-        if let Some(Hold { hand, way: Way::OnHand(at), .. }) = self.hold.as_mut() {
-            if let Some(grip) = grips[*hand] {
-                *at = space::held_on_hand(&grip, at, eyes, seconds);
+    /// What is held turns to the eyes of `head` again, `seconds` after the last turn, the hands at `grips`.
+    pub fn face(&mut self, head: &Matrix34, grips: [Option<Matrix34>; 2], seconds: f32) {
+        let Some((hold, grip)) = self.hold.as_mut().and_then(|h| grips[h.hand].map(|g| (h, g))) else { return };
+        match &mut hold.way {
+            Way::OnHand(at) => *at = space::held_on_hand(&grip, at, space::position(head), seconds),
+            Way::AsTaken { at, carry, taken } => {
+                let as_taken = space::carried(&space::carry(space::position(&grip), head), carry, taken);
+                *at = space::turned_on_hand(&grip, at, &as_taken, seconds);
             }
         }
     }
@@ -259,10 +260,8 @@ impl Interaction {
             let holds = if hold.by_trigger { trigger[hold.hand] } else { grab[hold.hand] };
             match hands[hold.hand].filter(|_| holds && targets.carried(hold.carried).is_some()) {
                 Some(h) => {
-                    out.moved[hold.carried] = Some(match &hold.way {
-                        Way::Carried { carry, taken } => space::carried(&space::carry(space::position(&h.grip), head), carry, taken),
-                        Way::OnHand(at) => space::compose(&h.grip, at),
-                    });
+                    let (Way::AsTaken { at, .. } | Way::OnHand(at)) = &hold.way;
+                    out.moved[hold.carried] = Some(space::compose(&h.grip, at));
                 }
                 None => {
                     self.hold = None;
@@ -461,10 +460,11 @@ impl Interaction {
             // The other hand held the other one: it stays where it was.
             out.released[was.carried] = true;
         }
+        let on_hand = space::compose(&space::inverse(&h.grip), &at);
         let way = if carried == PANEL {
-            Way::OnHand(space::compose(&space::inverse(&h.grip), &at))
+            Way::OnHand(on_hand)
         } else {
-            Way::Carried { carry: space::carry(space::position(&h.grip), head), taken: at }
+            Way::AsTaken { at: on_hand, carry: space::carry(space::position(&h.grip), head), taken: at }
         };
         self.hold = Some(Hold { hand: i, carried, by_trigger, way });
         out.lasers[i] = None;
@@ -785,7 +785,7 @@ mod tests {
         for hz in [30.0f32, 72.0, 144.0] {
             let mut i = Interaction { hold: i.hold, trigger: [false; 2], grab: [false, true], ..Interaction::default() };
             for _ in 0..(0.3 * hz).round() as usize {
-                i.face(eyes, [None, Some(turned)], 1.0 / hz);
+                i.face(&head(), [None, Some(turned)], 1.0 / hz);
             }
             let out = i.step(&head(), held(&turned), &t);
             let now = out.moved[PANEL].unwrap();
@@ -1022,9 +1022,27 @@ mod tests {
         let out = i.step(&head(), [None, Some(hand(at, position(&menu), false, true))], &t);
         assert_eq!((out.holding, out.moved[PANEL]), (Some(1), None));
         assert!(space::near(&out.moved[MENU].unwrap(), &menu, 1e-4, 1e-5), "taken where it is");
-        let moved = i.step(&head(), [None, Some(hand(space::add(at, [0.3, 0.0, 0.0]), position(&menu), false, true))], &t).moved[MENU].unwrap();
+        // The hand goes 30 cm aside, turned as it was.
+        let beside = space::add(position(&menu), [0.3, 0.0, 0.0]);
+        let moved = i.step(&head(), [None, Some(hand(space::add(at, [0.3, 0.0, 0.0]), beside, false, true))], &t).moved[MENU].unwrap();
         assert!(position(&moved)[0] > position(&menu)[0] + 0.2, "{:?}", position(&moved));
         assert!(space::dot(space::axis(&moved, 2), space::sub(position(&head()), position(&moved))) > 0.0, "turned toward the eyes");
+        // On the hand itself: the wrist's turn takes its middle along at once, and it comes back to the eyes as it was taken.
+        let there = hand(space::add(at, [0.3, 0.0, 0.0]), beside, false, true);
+        let on_hand = space::compose(&space::inverse(&there.grip), &moved);
+        let (s, c) = 0.6f32.sin_cos();
+        let turned = space::compose(&there.grip, &Matrix34 { m: [[c, -s, 0.0, 0.0], [s, c, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]] });
+        let twisted = HandIn { grip: turned, ..there };
+        let now = i.step(&head(), [None, Some(twisted)], &t).moved[MENU].unwrap();
+        assert!(space::near(&now, &space::compose(&turned, &on_hand), 1e-4, 1e-5));
+        for _ in 0..144 {
+            i.face(&head(), [None, Some(turned)], 1.0 / 72.0);
+        }
+        let back = i.step(&head(), [None, Some(twisted)], &t).moved[MENU].unwrap();
+        assert!(space::length(space::sub(position(&back), position(&now))) < 1e-4, "its middle stays in the hand");
+        let carry = |hand| space::carry(hand, &head());
+        let as_taken = space::carried(&carry(position(&turned)), &carry(at), &menu);
+        assert!((0..3).all(|n| space::dot(space::axis(&back, n), space::axis(&as_taken, n)) > 0.999), "{back:?} {as_taken:?}");
         let out = i.step(&head(), [None, Some(hand(space::add(at, [0.3, 0.0, 0.0]), position(&menu), false, false))], &t);
         assert!(out.released[MENU] && !out.released[PANEL] && out.moved == [None, None]);
         // A grip with the laser on the pill takes the menu too, where the menu is.

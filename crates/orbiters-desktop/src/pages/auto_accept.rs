@@ -4,9 +4,9 @@
 //! instance; when a given list of players are present in the instance I'm in; when a given list of players are absent in the
 //! instance I'm in").
 //!
-//! One dialog, opened from a friend's menu (that friend chosen), from the Automation tab's New (nobody yet) and its Edit (the
-//! rule as kept). Its Save sends the rule to the tray service, which keeps and runs it (`controller/automations.rs`); every
-//! condition switched on must hold, and the service never invites on what it cannot check.
+//! One dialog, opened from a friend's menu, that friend chosen (the Automation page edits a rule kept, `automation/editor.rs`). Its
+//! Turn on sends the rule to the tray service, which keeps and runs it (`controller/automations.rs`); every condition switched on
+//! must hold, and the service never invites on what it cannot check.
 
 use super::Cx;
 use crate::controller::automations::Command;
@@ -23,10 +23,8 @@ use orbiters_ui::widgets::{self, Button, Chip, IconButton, SegOption, Variant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lasting {
     Forever,
-    /// For this many minutes from Save.
+    /// For this many minutes from Turn on.
     Minutes(u32),
-    /// Until this moment (Unix seconds): an edited rule keeps its end.
-    Until(i64),
 }
 
 /// The lengths offered, in minutes.
@@ -49,8 +47,6 @@ pub struct Editor {
     pub serial: u64,
     /// What it grew out of.
     pub origin: Rect,
-    /// The rule edited; 0: a new one.
-    pub id: u64,
     pub from: Vec<Person>,
     pub lasting: Lasting,
     pub status_on: bool,
@@ -72,7 +68,6 @@ impl Editor {
         Editor {
             serial,
             origin,
-            id: 0,
             from: Vec::new(),
             lasting: Lasting::Forever,
             status_on: false,
@@ -89,25 +84,7 @@ impl Editor {
         }
     }
 
-    /// The dialog over `rule` as kept.
-    pub fn of(rule: &Rule, serial: u64, origin: Rect) -> Self {
-        let mut e = Editor::blank(serial, origin);
-        e.id = rule.id;
-        e.from = rule.people().to_vec();
-        e.lasting = rule.until.map_or(Lasting::Forever, Lasting::Until);
-        for c in &rule.conditions {
-            match c {
-                Condition::MyStatus { any_of } => (e.status_on, e.statuses) = (true, any_of.clone()),
-                Condition::MoreThan { players } => (e.more_on, e.more) = (true, *players),
-                Condition::FewerThan { players } => (e.fewer_on, e.fewer) = (true, *players),
-                Condition::Present { people } => (e.with_on, e.with) = (true, people.clone()),
-                Condition::Absent { people } => (e.without_on, e.without) = (true, people.clone()),
-            }
-        }
-        e
-    }
-
-    /// The rule Save sends at `now` (Unix seconds); the service numbers a new one and says who made it.
+    /// The rule Turn on sends at `now` (Unix seconds); the service numbers a new one and says who made it.
     pub fn rule(&self, now: i64) -> Rule {
         let mut conditions = Vec::new();
         if self.status_on {
@@ -128,10 +105,9 @@ impl Editor {
         let until = match self.lasting {
             Lasting::Forever => None,
             Lasting::Minutes(m) => Some(now + i64::from(m) * 60),
-            Lasting::Until(at) => Some(at),
         };
         Rule {
-            id: self.id,
+            id: 0,
             account: String::new(),
             trigger: Trigger::InviteRequest { from: self.from.clone() },
             conditions,
@@ -169,18 +145,6 @@ fn serial(ctx: &egui::Context) -> u64 {
 pub fn open_for(ctx: &egui::Context, friend: &Friend, origin: Rect) {
     let mut e = Editor::blank(serial(ctx), origin);
     e.from = vec![Person::new(&friend.id, &friend.name)];
-    put(ctx, Some(e));
-}
-
-/// Opens it with nobody chosen yet (the Automation tab's New).
-pub fn open_new(ctx: &egui::Context, origin: Rect) {
-    let e = Editor::blank(serial(ctx), origin);
-    put(ctx, Some(e));
-}
-
-/// Opens it on `rule` (the Automation tab's Edit).
-pub fn open_edit(ctx: &egui::Context, rule: &Rule, origin: Rect) {
-    let e = Editor::of(rule, serial(ctx), origin);
     put(ctx, Some(e));
 }
 
@@ -310,7 +274,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx) {
     let rule = e.rule(now);
     let ready = rule.valid();
     let signed_in = matches!(cx.snap.launcher.source, orbiters_core::launcher::Source::SignedIn { .. });
-    let subtitle = if e.id == 0 { tr("Invites them into your instance when they ask") } else { tr("Edit this automation") };
+    let subtitle = tr("Invites them into your instance when they ask");
     let response = Dialog::new(id, e.origin, tr("Auto-Accept requests")).glyph(icons::MAGIC_WAND).subtitle(subtitle).width(560.0).footer(true).show(&ctx, |ui, part| match part {
         Part::Body => {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -324,12 +288,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx) {
             }
             if timed {
                 ui.add_space(8.0);
-                let mut names: Vec<String> = LENGTHS.iter().map(|m| length_name(*m)).collect();
-                let mut values: Vec<Lasting> = LENGTHS.iter().map(|m| Lasting::Minutes(*m)).collect();
-                if let Lasting::Until(at) = e.lasting {
-                    names.insert(0, tr!("Until {time}", time = crate::words::local_time_unix(at.max(0) as u64)));
-                    values.insert(0, Lasting::Until(at));
-                }
+                let names: Vec<String> = LENGTHS.iter().map(|m| length_name(*m)).collect();
+                let values: Vec<Lasting> = LENGTHS.iter().map(|m| Lasting::Minutes(*m)).collect();
                 let chosen = values.iter().position(|v| *v == e.lasting).unwrap_or(0);
                 let items: Vec<orbiters_ui::popup::Item<'_>> = names.iter().map(|n| orbiters_ui::popup::Item::new(n)).collect();
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(280.0), 36.0), Sense::hover());
@@ -390,7 +350,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx) {
         }
         Part::Footer => {
             let ok = ready.is_ok() && signed_in;
-            let b = Button::new(if e.id == 0 { tr("Turn on") } else { tr("Save") }).icon(icons::CHECK).variant(Variant::Primary).enabled(ok).id_salt("auto-accept-save").show(ui);
+            let b = Button::new(tr("Turn on")).icon(icons::CHECK).variant(Variant::Primary).enabled(ok).id_salt("auto-accept-save").show(ui);
             if widgets::activated_fresh(&b) && ok {
                 save = true;
             }
@@ -420,7 +380,7 @@ mod tests {
     const KIRA: &str = "usr_00000000-0000-4000-8000-0000000000b1";
     const MOSS: &str = "usr_00000000-0000-4000-8000-0000000000b2";
 
-    /// Each switch adds its condition; the lengths end where chosen; an edited rule opens as kept and saves the same.
+    /// Each switch adds its condition; the lengths end where chosen.
     #[test]
     fn the_dialog_makes_the_rule_it_shows() {
         let mut e = Editor::blank(1, Rect::NOTHING);
@@ -437,11 +397,6 @@ mod tests {
         assert_eq!(r.conditions[0], Condition::MyStatus { any_of: vec![Status::JoinMe, Status::AskMe] }, "in VRChat's order");
         assert_eq!(r.conditions.len(), 4);
         assert!(r.valid().is_ok());
-        let kept = Rule { id: 7, until: Some(9_999), ..r.clone() };
-        let again = Editor::of(&kept, 2, Rect::NOTHING);
-        assert_eq!(again.lasting, Lasting::Until(9_999));
-        let saved = again.rule(5_000);
-        assert_eq!((saved.id, saved.until, saved.conditions.clone()), (7, Some(9_999), kept.conditions.clone()));
         // Switched on with nobody in it: not ready.
         e.without_on = true;
         assert!(e.rule(1_000).valid().is_err());

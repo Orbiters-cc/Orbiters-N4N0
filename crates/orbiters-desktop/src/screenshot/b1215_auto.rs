@@ -3,7 +3,6 @@
 //!   set by the assistant, paused), two friend alerts, the group photo's auto-invite running, and what the rules did;
 //! - `b1215-automation-empty`: the tab with nothing set yet;
 //! - `b1215-auto-accept`: Auto-Accept requests opened from a friend's menu, every condition switched on;
-//! - `b1215-notify`: the tab's "Notify me when a friend…" with two friends and two states;
 //! - `b1215-boop-picker`: "Boop…" on a friend: every emoji the account can send.
 
 use super::{Page, Scenario};
@@ -97,7 +96,6 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene("b1215-automation-empty", Page::Automation, empty));
     let (social, _) = signed_in(&base);
     scenarios.push(scene("b1215-auto-accept", Page::Automation, social.clone()));
-    scenarios.push(scene("b1215-notify", Page::Automation, social.clone()));
     scenarios.push(scene("b1215-boop-picker", Page::Home, social));
 }
 
@@ -109,7 +107,7 @@ pub(super) fn before(ctl: &crate::controller::Controller, sc: &Scenario) {
 }
 
 /// What a scene opens, at its frame.
-pub(super) fn stage(app: &mut crate::app::App, ctx: &egui::Context, name: &str, f: u32) {
+pub(super) fn stage(ctx: &egui::Context, name: &str, f: u32) {
     if f != 45 {
         return;
     }
@@ -129,9 +127,6 @@ pub(super) fn stage(app: &mut crate::app::App, ctx: &egui::Context, name: &str, 
                 e.without_on = true;
                 e.without = vec![Person::new(&friend(3).id, &friend(3).name)];
             });
-        }
-        "b1215-notify" => {
-            app.automation_mut().stage_notify(at, vec![Person::new(&friend(0).id, &friend(0).name), Person::new(&friend(2).id, &friend(2).name)], vec![When::Online, When::JoinMe]);
         }
         "b1215-boop-picker" => crate::pages::boop_picker::open(ctx, &friend(0), egui::pos2(380.0, 260.0)),
         _ => {}

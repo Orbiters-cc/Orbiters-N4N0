@@ -635,8 +635,14 @@ fn project_items(projects: &[orbiters_projects::discovery::Project]) -> Vec<Valu
         .collect()
 }
 
+/// The Automation page, which a flow's notification opens (not one the assistant is told of).
+pub const AUTOMATION: &str = "page:Automation"; // i18n: not shown (a page's name)
+
 /// Whether `page` is one the window opens (for the service's hook).
 pub fn window_page(page: &str) -> Option<&'static str> {
+    if page == AUTOMATION {
+        return Some("Automation"); // i18n: not shown (the window's own page name)
+    }
     page.strip_prefix("page:").and_then(|name| Page::ALL.into_iter().filter_map(Page::window_name).find(|n| *n == name))
 }
 

@@ -25,8 +25,8 @@ pub use crate::automations_view::{Command, Status};
 #[derive(Default)]
 pub(super) struct Runtime {
     /// The account whose rules are loaded, and its store.
-    account: Option<String>,
-    conn: Option<Connection>,
+    pub(super) account: Option<String>,
+    pub(super) conn: Option<Connection>,
     /// Requests dealt with in this run (also in the store).
     done: HashSet<String>,
     /// Requests whose rule could not check its conditions yet, since when (Unix seconds).
@@ -38,7 +38,7 @@ fn now_s() -> i64 {
 }
 
 /// The account signed in here whose list is on show: rules act only with its session.
-fn signed_in(s: &Snapshot) -> Option<&str> {
+pub(super) fn signed_in(s: &Snapshot) -> Option<&str> {
     match &s.launcher.source {
         Source::SignedIn { user_id, .. } if !user_id.is_empty() => Some(user_id),
         _ => None,
@@ -53,6 +53,19 @@ pub fn here(s: &Snapshot, account: &str, now: i64) -> Here {
         Some(_) => automations::room_of(&s.vrchat.world, s.vrchat.running, account),
     };
     Here { now, my_status, room }
+}
+
+/// The invite an automatic rule answers request `request` of `from` with, sent or about to be: a flow then leaves it to the rule.
+pub(super) fn rule_answers(s: &Snapshot, account: &str, request: &str, from: &str, now: i64) -> bool {
+    let st = &s.automations;
+    st.history.iter().any(|a| a.request == request && a.outcome == Outcome::Invited)
+        || matches!(automations::decide(&st.rules, account, from, &here(s, account, now)), Some((_, Verdict::Act)))
+}
+
+/// [`open_store`] before anyone signs in (an older program's store made up).
+#[cfg(test)]
+pub(super) fn open_store_for_tests(account: &str) -> Connection {
+    open_store(account).unwrap()
 }
 
 /// The store the account's rules are kept in (a folder of its own in tests: never the person's).
@@ -226,7 +239,7 @@ impl Controller {
         self.automations.locked().account = Some(account.to_string());
     }
 
-    fn automations_load(&self, account: Option<&str>) {
+    pub(super) fn automations_load(&self, account: Option<&str>) {
         let (conn, rules, history, problem) = match account {
             None => (None, Vec::new(), Vec::new(), None),
             Some(a) => match open_store(a).and_then(|c| read_rules(&c).map(|r| (c, r))) {
@@ -248,7 +261,8 @@ impl Controller {
             rt.waiting.clear();
         }
         let account = account.map(str::to_string);
-        self.update(|s| s.automations = Status { account, rules, history, problem });
+        let (flows, newer, ran) = self.flows_read();
+        self.update(|s| s.automations = Status { account, rules, history, problem, flows, newer, ran, asks: Vec::new(), tried: None, saved: None });
     }
 
     /// The assistant's auto_accept (after the owner's yes): the names said found among the friends (and, for who must be
@@ -313,7 +327,10 @@ impl Controller {
 
     /// A press in the window.
     pub fn automations_command(&self, command: Command) {
-        let _ = self.automations_do(command, SetBy::Me);
+        let flow = matches!(command, Command::SaveFlow { .. } | Command::FlowOn { .. } | Command::RemoveFlow { .. });
+        if let (Err(why), true) = (self.automations_do(command, SetBy::Me), flow) {
+            self.notify(NoticeKind::Error, why);
+        }
     }
 
     /// Carries out `command` for the account signed in, made by `by` (a new rule only). The rule kept, or why not.
@@ -346,6 +363,22 @@ impl Controller {
                 rules.push(rule.clone());
                 rules.sort_by_key(|r| r.id);
                 Some(rule)
+            }
+            // The flows' (controller/flows.rs).
+            Command::SaveFlow { flow, instead_of, token } => {
+                let id = self.flows_save(*flow, instead_of, by)?;
+                self.update(|s| s.automations.saved = Some(crate::automations_view::Saved { token, id }));
+                return Ok(None);
+            }
+            Command::FlowOn { id, on } => return self.flows_switch(id, on).map(|()| None),
+            Command::RemoveFlow { id } => return self.flows_remove(id).map(|()| None),
+            Command::Try { flow, token } => {
+                self.flows_try(*flow, token);
+                return Ok(None);
+            }
+            Command::Answer { ask, yes } => {
+                self.flows_answer(ask, yes);
+                return Ok(None);
             }
             Command::Pause { id, paused } => {
                 let r = rules.iter_mut().find(|r| r.id == id).ok_or_else(|| tr("That automation is gone").to_string())?;

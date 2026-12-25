@@ -1,0 +1,169 @@
+//! The page and its editor worked as a person works them, a frame at a time: by the keyboard alone, and what is over what.
+//! What it asks of the service is written down and reaches none.
+
+use super::tests::{flow, signed_in, watch};
+use super::*;
+use crate::backend::Backend;
+use crate::pages::capture::tests::Recorder;
+use crate::state::Snapshot;
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput};
+use std::sync::Arc;
+
+struct Window {
+    ctx: egui::Context,
+    recorder: Arc<Recorder>,
+    snap: Snapshot,
+    state: State,
+    launcher: crate::pages::launcher::State,
+    toasts: orbiters_ui::toast::Toasts,
+    time: f64,
+}
+
+impl Window {
+    fn new(snap: Snapshot) -> Self {
+        widgets::watch_controls();
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let mut w = Self { ctx, recorder: Arc::default(), snap, state: State::default(), launcher: Default::default(), toasts: Default::default(), time: 0.0 };
+        w.settle();
+        w
+    }
+
+    fn frame(&mut self, events: Vec<Event>) {
+        self.time += 1.0 / 60.0;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))), time: Some(self.time), events, ..Default::default() };
+        let ctl: Arc<dyn Backend> = self.recorder.clone();
+        let (snap, toasts, state, launcher) = (&self.snap, &mut self.toasts, &mut self.state, &mut self.launcher);
+        let mut output = self.ctx.run_ui(input, |ui| {
+            let mut cx = Cx { ctl: &ctl, snap, toasts: &mut *toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+            show(ui, &mut cx, state, launcher);
+        });
+        output.textures_delta.clear();
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..70 {
+            self.frame(Vec::new());
+        }
+    }
+
+    fn key(&mut self, key: Key) {
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
+        }
+        self.frame(Vec::new());
+    }
+
+    fn click(&mut self, at: Pos2) {
+        for pressed in [true, false] {
+            self.frame(vec![Event::PointerMoved(at), Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+        }
+        self.settle();
+    }
+
+    fn at(&self, label: &str) -> Rect {
+        widgets::control(&self.ctx, label).unwrap_or_else(|| panic!("{label} is drawn")).0
+    }
+
+    /// Where the keyboard is.
+    fn focus(&self) -> Option<Rect> {
+        self.ctx.memory(|m| m.focused()).and_then(|id| self.ctx.read_response(id)).map(|r| r.rect)
+    }
+
+    fn is_on(&self, label: &str) -> bool {
+        let to = self.at(label);
+        self.focus().is_some_and(|r| (r.center() - to.center()).length() < 3.0)
+    }
+
+    /// Tab until the keyboard is on `label`.
+    fn tab_to(&mut self, label: &str) {
+        for _ in 0..80 {
+            if self.is_on(label) {
+                return;
+            }
+            self.key(Key::Tab);
+        }
+        panic!("Tab never comes to {label}; the keyboard is at {:?}, it is at {:?}", self.focus(), self.at(label));
+    }
+
+    fn said(&self) -> Vec<String> {
+        std::mem::take(&mut *self.recorder.said.lock().unwrap())
+    }
+}
+
+/// New flow, a start, what it does, then away: no pointer. What a key opens takes the keyboard, so the first answer needs no Tab.
+#[test]
+fn the_keyboard_alone_makes_a_flow() {
+    let (snap, _) = signed_in();
+    let mut w = Window::new(snap);
+    w.tab_to("New flow");
+    w.key(Key::Enter);
+    w.settle();
+    assert!(w.state.editor().is_some());
+    assert!(w.said().is_empty(), "nothing is kept before it is whole");
+    w.tab_to("Comes online");
+    w.key(Key::Space);
+    w.settle();
+    assert!(w.is_on("Tell me in VR") || w.is_on("Tell me"), "what it does is asked next, the keyboard on its first answer: {:?}", w.focus());
+    w.key(Key::Enter);
+    w.settle();
+    let said = w.said();
+    assert_eq!(said.len(), 1, "kept once, by itself: {said:?}");
+    assert!(said[0].starts_with("SaveFlow") && said[0].contains("on: true") && said[0].contains("Online"), "{said:?}");
+    // Escape folds what is open, then closes the window; the keyboard is the page's again.
+    for _ in 0..3 {
+        w.key(Key::Escape);
+        w.settle();
+    }
+    assert!(w.state.editor().is_none(), "closed");
+    w.tab_to("New flow");
+}
+
+/// A row's own switch and the row itself, by key.
+#[test]
+fn a_row_is_switched_and_opened_by_key() {
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    snap.automations.flows = vec![flow(7, &me)];
+    let title = flows::plain(&snap.automations.flows[0].sentence());
+    let mut w = Window::new(snap);
+    w.tab_to(&title);
+    w.key(Key::Tab);
+    w.key(Key::Space);
+    assert_eq!(w.said(), ["FlowOn { id: 7, on: false }"]);
+    w.tab_to(&title);
+    w.key(Key::Enter);
+    w.settle();
+    assert_eq!(w.state.editor().map(|e| e.flow.id), Some(7));
+    assert!(w.said().is_empty(), "opening it changes nothing");
+}
+
+/// The editor is over the page: what is under it takes neither a press nor the keyboard; a menu is over the editor, and Escape
+/// takes the topmost away alone.
+#[test]
+fn what_is_over_takes_the_press_and_escape() {
+    let (mut snap, me) = signed_in();
+    snap.automations.account = Some(me.clone());
+    snap.automations.flows = (1..=9).map(|id| flow(id, &me)).collect();
+    snap.friend_watch.watches = vec![watch(&me, true)];
+    let mut w = Window::new(snap);
+    let new = w.at("New flow");
+    w.state.stage(Rect::from_center_size(egui::pos2(640.0, 300.0), vec2(600.0, 72.0)), Some(flow(2, &me)));
+    w.settle();
+    // Tab goes round in the window over the page.
+    for _ in 0..60 {
+        w.key(Key::Tab);
+        assert!(w.focus().is_none_or(|r| r != new), "the page under it has the keyboard");
+    }
+    // The menu of how long it runs.
+    let runs = w.at("Until I turn it off");
+    w.click(runs.center());
+    assert!(popup::any_open(&w.ctx), "its menu is open");
+    w.key(Key::Escape);
+    w.settle();
+    assert!(!popup::any_open(&w.ctx) && w.state.editor().is_some(), "Escape closed the menu alone");
+    // A press beside the window closes it, and does nothing on what is there.
+    w.click(egui::pos2(12.0, 780.0));
+    assert!(w.state.editor().is_none());
+    assert!(w.said().is_empty(), "nothing was changed: {:?}", w.said());
+}

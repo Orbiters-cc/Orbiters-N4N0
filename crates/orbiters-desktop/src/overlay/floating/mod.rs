@@ -923,8 +923,9 @@ impl Floating {
             p.fade(cx.overlay, crate::world_notice::opacity(n, crate::controller::explorer::now_ms()));
         } else if let (Some(p), Some(a)) = (self.prompt.as_mut(), alert.as_ref()) {
             let lit = outcome.prompt_at.is_some_and(crate::friend_watch_ui::on_close);
-            let look = prompt::look_of((a.id, &a.text, lit, orbiters_i18n::language()));
-            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::friend_watch_ui::paint_vr(painter, a, lit));
+            let yes = outcome.prompt_at.is_some_and(|uv| crate::friend_watch_ui::on_yes(a, uv));
+            let look = prompt::look_of((a.id, &a.text, lit, yes, orbiters_i18n::language()));
+            p.paint_with(cx.overlay, cx.presenter, &mut self.shared, look, |painter| crate::friend_watch_ui::paint_vr(painter, a, lit, yes));
             p.fade(cx.overlay, crate::friend_watch_ui::opacity(a, crate::controller::unix_ms()));
         } else if let Some(p) = self.prompt.as_mut() {
             p.evict_if_hidden(cx.presenter);

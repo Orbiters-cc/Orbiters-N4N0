@@ -307,6 +307,10 @@ pub enum Why {
     Late,
     /// VRChat did not take the invite: its own words, in the person's language.
     Failed { text: String },
+    /// A flow's own (crate::flows), never a rule's: outside the hours or days it runs in, or VRChat not running.
+    Hours,
+    Day,
+    NotPlaying,
 }
 
 impl Why {
@@ -326,6 +330,9 @@ impl Why {
             Why::OtherAccount => tr("VRChat ran on another account than this rule's").into(),
             Why::Late => tr("The request was too old to answer").into(),
             Why::Failed { text } => text.clone(),
+            Why::Hours => tr("It was outside the hours it runs in").into(),
+            Why::Day => tr("It does not run on this day").into(),
+            Why::NotPlaying => tr("VRChat was not running").into(),
         }
     }
 
@@ -357,17 +364,23 @@ pub fn judge(rule: &Rule, from: &str, here: &Here) -> Verdict {
     if rule.ended(here.now) {
         return Verdict::No(Why::Ended);
     }
-    let mut unknown: Option<Why> = None;
     // The invite goes into the instance: one must be known, whatever the conditions.
+    judge_conditions(rule.conditions.iter(), true, here)
+}
+
+/// Whether every one of `conditions` holds with what `here` knows, and with `into_room` that the account is in an instance
+/// someone can be invited to: as [`judge`] says.
+pub fn judge_conditions<'a>(conditions: impl Iterator<Item = &'a Condition>, into_room: bool, here: &Here) -> Verdict {
+    let mut unknown: Option<Why> = None;
     let room = match &here.room {
         Ok(room) => Some(room),
         Err(why) => {
-            unknown = Some(why.clone());
+            unknown = into_room.then(|| why.clone());
             None
         }
     };
     let count = room.map(|r| r.people.len() as u32);
-    for c in &rule.conditions {
+    for c in conditions {
         let checked: Result<(), Why> = match c {
             Condition::MyStatus { any_of } => match here.my_status {
                 None | Some(Status::Offline) => Err(Why::StatusUnknown),

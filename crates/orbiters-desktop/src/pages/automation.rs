@@ -1,199 +1,224 @@
-//! The Automation tab (batch 1215, owner: "Have a new tab "Automation" that will centralize / list all the pending and
-//! automation actions / logic set by the user or the assistant. It will show stuff like: Auto Accept Invite Requests; Send
-//! notification when a friend get online or have a certain status. The user will also be able to set new automations
-//! himself").
+//! The Automation page (batch 1215, owner: "centralize / list all the pending and automation actions / logic set by the user
+//! or the assistant"; batch 1237: one list of flows and their editor).
 //!
-//! One list of what acts on its own, whoever set it: the auto-accept rules (`controller/automations.rs`, kept in the
-//! account's history store), the friend alerts (`controller/friend_watch.rs`, the same list the friends column's bell and
-//! the assistant keep: edited here through the same commands, never a copy), and the group photo's 15-minute auto-invite
-//! while it runs (its own Stop). Under them, what the rules did and did not do. Everything runs in the tray service, with
-//! this window closed too.
+//! One list of what acts on its own, whoever set it, each a sentence: the flows (`controller/flows.rs`), the auto-accept rules
+//! (`controller/automations.rs`) and the friend alerts (`controller/friend_watch.rs`), shown and edited as flows, kept and run as
+//! what they are. Over it, what waits for a yes, and the group photo's 15-minute auto-invite while it runs. With none, six
+//! ready-made ones. Everything runs in the tray service, with this window closed too.
 
-use super::{auto_accept, Cx};
-use crate::controller::automations::Command;
+pub mod card;
+mod draw;
+mod editor;
+
+use super::Cx;
+use crate::automations_view::{Ask, Command, Old};
 use crate::controller::friend_watch;
-use egui::{pos2, vec2, Align2, Id, Pos2, Rect, Sense, Ui, UiBuilder};
-use orbiters_core::launcher::Source;
-use orbiters_i18n::{tr, tr_n};
-use orbiters_n4n0_core::automations::{self, Person, Rule};
-use orbiters_n4n0_core::watches::{self, Watch, When};
-use orbiters_ui::dialog::{self, Dialog, Part};
+use draw::Tint;
+use editor::Editor;
+use egui::{pos2, vec2, Align2, Rect, Sense, Ui, UiBuilder};
+use orbiters_core::launcher::{Source, Status};
+use orbiters_i18n::{tr, tr_ctx, tr_n};
+use orbiters_n4n0_core::automations::{Condition, Rule, SetBy};
+use orbiters_n4n0_core::flows::{self, Check, Clock, Flow, Sound, Start, Step, Went, Who};
+use orbiters_n4n0_core::watches::{Watch, When};
+use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
+use orbiters_ui::popup::{self, Item};
 use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::widgets::{self, Button, Chip, IconButton, Variant};
+use orbiters_ui::widgets::{self, Button, Variant};
+use std::collections::HashMap;
 
-/// The tab's own state (what the window keeps between frames).
+/// Whether the side menu always has the page (else once it has something to list, as the owner ruled in batch 1216): the one
+/// place to turn that around. Home's card and All tools open it either way.
+pub const ALWAYS_IN_MENU: bool = false;
+
+/// The page's own state (what the window keeps between frames).
 #[derive(Default)]
 pub struct State {
-    notify: Option<NotifyEditor>,
+    editor: Option<Editor>,
     serial: u64,
 }
-
-/// "Notify me when a friend…" from the tab: several friends and several states at once, each pair one friend alert.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NotifyEditor {
-    serial: u64,
-    origin: Rect,
-    pub friends: Vec<Person>,
-    pub states: Vec<When>,
-    pub words: String,
-    pub every: bool,
-    search: String,
-}
-
-/// The states offered for a friend alert made here, in the friend menu's order (its "Any state" is the words alone).
-pub const NOTIFY_STATES: [When; 7] = [When::Online, When::JoinMe, When::Active, When::AskMe, When::Busy, When::Offline, When::InWorld];
 
 impl State {
-    /// Opens "Notify me when a friend…" with these friends and states chosen (screenshots).
-    pub fn stage_notify(&mut self, origin: Rect, friends: Vec<Person>, states: Vec<When>) {
+    /// Opens the editor on a flow being made, or on `flow` (screenshots, tests).
+    pub fn stage(&mut self, origin: Rect, flow: Option<Flow>) -> &mut Editor {
         self.serial += 1;
-        let mut e = NotifyEditor::new(self.serial, origin);
-        (e.friends, e.states) = (friends, states);
-        self.notify = Some(e);
-    }
-}
-
-impl NotifyEditor {
-    fn new(serial: u64, origin: Rect) -> Self {
-        NotifyEditor { serial, origin, friends: Vec::new(), states: vec![When::Online], words: String::new(), every: true, search: String::new() }
-    }
-
-    /// The friend alerts Save keeps: one per friend and state, or per friend on the words alone; none when it asks nothing.
-    pub fn commands(&self) -> Vec<friend_watch::Command> {
-        let contains = watches::cleaned_contains(&self.words);
-        let states: Vec<When> = if self.states.is_empty() {
-            if contains.is_none() {
-                return Vec::new();
-            }
-            vec![When::Any]
-        } else {
-            NOTIFY_STATES.iter().copied().filter(|w| self.states.contains(w)).collect()
+        let e = match flow {
+            Some(flow) => Editor::of(self.serial, origin, flow, None, None),
+            None => Editor::blank(self.serial, origin, Who::Favourites),
         };
-        self.friends
-            .iter()
-            .flat_map(|f| states.iter().map(|when| friend_watch::Command::Watch { friend: f.id.clone(), when: *when, contains: contains.clone(), every: self.every }))
-            .collect()
+        self.editor.insert(e)
+    }
+
+    pub fn editor(&mut self) -> Option<&mut Editor> {
+        self.editor.as_mut()
     }
 }
 
-/// What a press in the tab asks for, done once the list is drawn.
-enum Do {
-    NewAccept(Rect),
-    NewNotify(Rect),
-    Pause(u64, bool),
-    Edit(Rule, Rect),
-    Delete(u64),
-    AlertOn(u64, bool),
-    AlertEdit(Watch, Pos2),
-    AlertDelete(u64),
-    SignIn,
-}
-
-/// What a row's controls did.
-#[derive(Default)]
-struct RowOut {
-    switched: Option<bool>,
-    edit: Option<Rect>,
-    delete: bool,
-}
-
-const CONTROLS_W: f32 = 148.0;
-/// The picture at the start of an entry, and the room it takes.
-const PICTURE: f32 = 42.0;
-const PICTURE_W: f32 = PICTURE + 14.0;
-
-/// Who an entry is about: their picture, or the glyph of what it is when it is nobody's in particular.
-struct Who<'a> {
-    launcher: &'a mut super::launcher::State,
-    people: &'a [(&'a str, &'a str)],
-    glyph: &'a str,
-}
-
-/// An entry: who it is about, what it does, its conditions, then who set it, until when, and when it last acted; on the right, its switch
-/// (on / paused), Edit and Delete.
-fn entry(ui: &mut Ui, who: Who<'_>, salt: (&str, u64), title: &str, lines: &[String], meta: &str, on: bool) -> RowOut {
-    let width = ui.available_width();
-    let text_w = (width - CONTROLS_W - 12.0 - PICTURE_W).max(120.0);
-    let ink = if on { theme::fg() } else { theme::fg_3() };
-    let p = ui.painter().clone();
-    let title_g = p.layout_job(Txt::new(title, 14.5).weight(weight::SEMIBOLD).color(ink).job(text_w));
-    let line_gs: Vec<_> = lines.iter().map(|l| p.layout_job(Txt::new(l, 12.5).color(if on { theme::fg_2() } else { theme::fg_3() }).line_height(18.0).job(text_w))).collect();
-    let meta_g = p.layout_job(Txt::new(meta, 12.0).color(theme::fg_3()).job(text_w));
-    let h = 14.0 + title_g.size().y + 4.0 + line_gs.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 4.0 + meta_g.size().y + 14.0;
-    let (row, _) = ui.allocate_exact_size(vec2(width, h.max(64.0)), Sense::hover());
-    let mut y = row.top() + 14.0;
-    let left = row.left() + PICTURE_W;
-    if ui.is_rect_visible(row) {
-        super::launcher::people_picture(&p, Rect::from_min_size(pos2(row.left(), y), vec2(PICTURE, PICTURE)), who.launcher, who.people, who.glyph, on);
-    }
-    let title_h = title_g.size().y;
-    p.galley(pos2(left, y), title_g, ink);
-    y += title_h + 4.0;
-    for g in line_gs {
-        let gh = g.size().y;
-        p.galley(pos2(left, y), g, theme::fg_2());
-        y += gh + 2.0;
-    }
-    p.galley(pos2(left, y + 4.0), meta_g, theme::fg_3());
-    let mut out = RowOut::default();
-    let cy = row.top() + 32.0;
-    let delete = Rect::from_center_size(pos2(row.right() - 18.0, cy), vec2(32.0, 32.0));
-    if widgets::activated(&IconButton::new(icons::TRASH, orbiters_i18n::mark("Delete")).size(32.0, 15.0).id_salt(("automation-delete", salt)).show_at(ui, delete)) {
-        out.delete = true;
-    }
-    let edit = Rect::from_center_size(pos2(delete.left() - 22.0, cy), vec2(32.0, 32.0));
-    if widgets::activated(&IconButton::new(icons::PENCIL_SIMPLE, orbiters_i18n::mark("Edit")).size(32.0, 15.0).id_salt(("automation-edit", salt)).show_at(ui, edit)) {
-        out.edit = Some(edit);
-    }
-    let mut switch = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(edit.left() - 66.0, cy - 14.0), vec2(52.0, 28.0))));
-    let mut is_on = on;
-    if widgets::toggle(&mut switch, ("automation-on", salt), &mut is_on) {
-        out.switched = Some(is_on);
-    }
-    widgets::separator(ui);
-    out
-}
-
-fn note(ui: &mut Ui, text: &str) {
-    let width = ui.available_width();
-    let g = ui.painter().layout_job(Txt::new(text, 13.0).color(theme::fg_3()).line_height(19.0).job(width));
-    let (r, _) = ui.allocate_exact_size(vec2(width, g.size().y + 16.0), Sense::hover());
-    ui.painter().galley(pos2(r.left(), r.top() + 8.0), g, theme::fg_3());
-}
-
-/// "Set by you · Until 18:00 · Last acted 5 min ago".
-fn rule_meta(ctx: &egui::Context, rule: &Rule, now: i64) -> String {
-    let mut parts = vec![rule.by.says().to_string()];
-    parts.push(match rule.until {
-        _ if rule.ended(now) => tr("Ended").to_string(),
-        Some(at) => tr!("Until {time}", time = crate::words::local_time_unix(at.max(0) as u64)),
-        None => tr("Forever").to_string(),
-    });
-    parts.push(match rule.last_acted {
-        Some(at) => tr!("Last acted {when}", when = super::ago(ctx, at.max(0) as u64, now.max(0) as u64)),
-        None => tr("Has not acted yet").to_string(),
-    });
-    parts.join(" · ")
-}
-
-/// "Set by the assistant · Every time · Told 3 times".
-fn alert_meta(w: &Watch) -> String {
-    let told = if w.fired == 0 { tr("Not told yet").to_string() } else { tr_n("Told {count} time", "Told {count} times", u64::from(w.fired)) };
-    [w.by.says().to_string(), if w.every { tr("Every time").to_string() } else { tr("Once").to_string() }, told].join(" · ")
-}
-
-/// Whether the tab has something to list (b1216/shell [5], owner: "Only display the automation tab when there are
-/// automations"): an auto-accept rule or a friend alert of the VRChat account signed in, on or paused, the group photo's
-/// auto-invite while it runs, or automations that could not be read. Read from each frame's snapshot: the tab appears with
+/// Whether the page has something to list (b1216/shell [5], owner: "Only display the automation tab when there are
+/// automations"): a flow, an auto-accept rule or a friend alert of the VRChat account signed in, on or off, the group photo's
+/// auto-invite while it runs, or automations that could not be read. Read from each frame's snapshot: the entry appears with
 /// the first one, wherever it was made (a friend's menu, the assistant, the Notifications list).
 pub fn any(snap: &crate::state::Snapshot) -> bool {
     let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return false };
-    let now = crate::controller::unix_ms();
-    snap.automations.problem.is_some()
-        || snap.automations.rules.iter().any(|r| r.account == *user_id)
+    let st = &snap.automations;
+    st.problem.is_some()
+        || (st.account.as_deref() == Some(user_id) && !(st.flows.is_empty() && st.newer.is_empty()))
+        || st.rules.iter().any(|r| r.account == *user_id)
         || snap.friend_watch.watches.iter().any(|w| w.account == *user_id)
-        || snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(now))
+        || snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(crate::controller::unix_ms()))
+}
+
+/// Whether the side menu shows the page.
+pub fn in_menu(snap: &crate::state::Snapshot) -> bool {
+    ALWAYS_IN_MENU || any(snap)
+}
+
+/// How many of the account's run now (Home's card, the page's head).
+pub fn on(snap: &crate::state::Snapshot) -> usize {
+    let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return 0 };
+    let ms = crate::controller::unix_ms();
+    let now = (ms / 1000) as i64;
+    let st = &snap.automations;
+    st.flows.iter().filter(|f| f.account == *user_id && f.live(now)).count()
+        + st.rules.iter().filter(|r| r.account == *user_id && r.live(now)).count()
+        + snap.friend_watch.watches.iter().filter(|w| w.account == *user_id && w.on).count()
+        + usize::from(snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(ms)))
+}
+
+/// "3 on, also with this window closed", or that nothing is.
+pub fn on_says(on: usize) -> String {
+    if on == 0 {
+        tr("Nothing runs on its own yet").into()
+    } else {
+        tr_n("{count} on, also with this window closed", "{count} on, also with this window closed", on as u64)
+    }
+}
+
+/// What a row of the list is kept as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kept {
+    Flow(u64),
+    Rule(u64),
+    Alert(u64),
+}
+
+struct Row {
+    kept: Kept,
+    flow: Flow,
+}
+
+/// What a press asks for, done once the list is drawn.
+enum Do {
+    New(Rect),
+    Ready(usize, Rect),
+    Edit(usize, Rect),
+    On(usize, bool),
+    Copy(usize),
+    Delete(usize),
+    DeleteNewer(u64),
+    Answer(u64, bool),
+    SignIn,
+}
+
+/// The account's own, in the order shown: what went wrong first, then flows, rules, alerts. People go by the names they have now.
+fn rows(snap: &crate::state::Snapshot, account: &str) -> Vec<Row> {
+    let st = &snap.automations;
+    let mut out: Vec<Row> = st.flows.iter().filter(|f| f.account == account).map(|f| Row { kept: Kept::Flow(f.id), flow: f.clone() }).collect();
+    let now = (crate::controller::unix_ms() / 1000) as i64;
+    out.extend(st.rules.iter().filter(|r| r.account == account).map(|r| {
+        let mut flow = Flow::of_rule(r);
+        flow.on &= !r.ended(now);
+        Row { kept: Kept::Rule(r.id), flow }
+    }));
+    out.extend(snap.friend_watch.watches.iter().filter(|w| w.account == account).map(|w| Row { kept: Kept::Alert(w.id), flow: Flow::of_watch(w) }));
+    let names: HashMap<&str, &str> = snap.launcher.friends.iter().map(|f| (f.id.as_str(), f.name.as_str())).collect();
+    for row in &mut out {
+        if let Some(Who::People { people }) = row.flow.start.who_mut() {
+            for p in people {
+                if let Some(name) = names.get(p.id.as_str()).filter(|n| **n != p.name) {
+                    p.name = name.to_string();
+                }
+            }
+        }
+    }
+    out.sort_by_key(|r| !failed(&r.flow));
+    out
+}
+
+/// Whether its last run went wrong, or it turned itself off: shown first, in red.
+fn failed(flow: &Flow) -> bool {
+    flow.stopped || (flow.on && matches!(&flow.last, Some(l) if matches!(l.went, Went::Failed { .. })))
+}
+
+/// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
+fn meta(ctx: &egui::Context, row: &Row, now: i64) -> String {
+    let flow = &row.flow;
+    let mut parts: Vec<String> = Vec::new();
+    if flow.stopped {
+        parts.push(tr("Turned itself off: it ran more than 30 times in a minute").into());
+        return parts.remove(0);
+    }
+    parts.extend(flow.checks_say().map(|c| flows::plain(&c)));
+    if let Some(at) = flow.until {
+        parts.push(if at <= now { tr("Ended").into() } else { tr!("Until {time}", time = crate::words::local_time_unix(at.max(0) as u64)) });
+    }
+    if flow.once {
+        parts.push(tr("Once").into());
+    }
+    let ago = |at: i64| super::ago(ctx, at.max(0) as u64, now.max(0) as u64);
+    let next = flow.start.due(flow.since, now, &offset).filter(|_| flow.live(now)).map(|(_, next)| next);
+    match (&flow.last, next) {
+        (Some(l), _) if matches!(l.went, Went::Failed { .. } | Went::NotRun { .. } | Went::Missed { .. }) => {
+            parts.push(tr!("{what} ({when})", what = crate::controller::flows::went_says(&l.went), when = ago(l.at)));
+        }
+        (_, Some(next)) => {
+            super::frame_in(ctx, (next - now) as f64);
+            let same_day = flows::local(next, &offset).0 == flows::local(now, &offset).0 && next - now < 86_400;
+            parts.push(if same_day { tr!("Next at {time}", time = crate::words::local_clock(next.max(0) as u64)) } else { tr!("Next on {time}", time = crate::words::local_time_unix(next.max(0) as u64)) });
+        }
+        (Some(l), None) => parts.push(tr!("Ran {when}", when = ago(l.at))),
+        (None, None) if flow.ran > 0 => parts.push(tr_n("Ran {count} time", "Ran {count} times", u64::from(flow.ran))),
+        (None, None) => parts.push(if flow.on { tr("Has not run yet") } else { tr("Off") }.into()),
+    }
+    if flow.by == SetBy::Assistant {
+        parts.push(flow.by.says().into());
+    }
+    parts.join(" · ")
+}
+
+fn offset(at: i64) -> i64 {
+    i64::from(orbiters_core::presence_history::local_utc_offset_secs(at))
+}
+
+/// The six to start with, every one able to run as it is: `(what it says, its line, the flow)`.
+fn ready_made(who: Who) -> Vec<(&'static str, String, Flow)> {
+    let tell = || vec![Step::Tell { text: String::new() }];
+    let friend = |when: When| Start::Friend { who: who.clone(), when, contains: None };
+    let told = if cfg!(target_os = "macos") { tr("With a notification of this computer.") } else { tr("In the headset and on this computer.") }.to_string();
+    let (join, ask) = (tr_ctx("vrchat status", "Join me"), tr_ctx("vrchat status", "Ask me"));
+    let named = Start::InviteRequest { who: Who::People { people: Vec::new() } };
+    vec![
+        (tr("Tell me when a friend comes online"), told, Flow::new(friend(When::Online), tell())),
+        (
+            tr("Let my friends in when they ask"),
+            tr!("Invites the friends you choose, while your status is {status}.", status = join),
+            Flow { only_if: vec![Check::There(Condition::MyStatus { any_of: vec![Status::JoinMe] })], ..Flow::new(named, vec![Step::Invite]) },
+        ),
+        (tr("Change my status at night"), tr!("To {status}, every evening at {time}.", status = ask, time = flows::clock(23 * 60)), Flow::new(Start::At { minute: 23 * 60, days: Vec::new() }, vec![Step::Status { status: Status::AskMe }])),
+        (tr("Know who wants company"), tr!("When a friend’s status turns to {status}.", status = join), Flow::new(friend(When::JoinMe), tell())),
+        (tr("Hear a friend arrive"), tr("A sound when one joins your instance.").into(), Flow::new(friend(When::WithMe), vec![Step::Sound { sound: Sound::Notice }])),
+        (
+            tr("Remind me to take a break"),
+            tr("Every hour while VRChat is running.").into(),
+            Flow { only_if: vec![Check::Clock(Clock::Playing)], ..Flow::new(Start::Every { minutes: 60 }, vec![Step::Tell { text: tr("Time for a break").into() }]) },
+        ),
+    ]
+}
+
+/// Whom a new flow is about until the person says: their favourites, or anyone when they have none.
+fn default_who(snap: &crate::state::Snapshot) -> Who {
+    if snap.launcher.friends.iter().any(|f| !f.favourite_groups.is_empty()) { Who::Favourites } else { Who::Anyone }
 }
 
 /// `launcher`: the friends list's own state, whose pictures these are (nothing else is read for them).
@@ -204,27 +229,17 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     let snap = cx.snap;
     let now = crate::controller::unix_ms() as i64 / 1000;
     let status = &snap.automations;
-    let signed_in = matches!(snap.launcher.source, Source::SignedIn { .. });
     let account = match &snap.launcher.source {
         Source::SignedIn { user_id, .. } => Some(user_id.as_str()),
         _ => None,
     };
-    let rules: Vec<&Rule> = status.rules.iter().filter(|r| Some(r.account.as_str()) == account).collect();
-    let alerts: Vec<&Watch> = snap.friend_watch.watches.iter().filter(|w| Some(w.account.as_str()) == account).collect();
-    let running = snap.social_notice.auto_invite.as_ref().filter(|s| s.active(now.max(0) as u64 * 1000));
-    let on = rules.iter().filter(|r| r.live(now)).count() + alerts.iter().filter(|w| w.on).count() + usize::from(running.is_some());
+    let signed_in = account.is_some();
+    let list = account.map(|a| rows(snap, a)).unwrap_or_default();
+    let newer: &[(u64, String)] = if status.account.as_deref() == account && signed_in { &status.newer } else { &[] };
+    let running = snap.social_notice.auto_invite.as_ref().filter(|s| signed_in && s.active(now.max(0) as u64 * 1000));
 
-    let actions = vec![
-        super::header::Action::new("notify", tr("Notify me when…"), icons::BELL).enabled(signed_in),
-        super::header::Action::new("accept", tr("Auto-Accept requests"), icons::PLUS).primary().enabled(signed_in),
-    ];
-    let sub = if !signed_in {
-        tr("Sign in to VRChat to set automations").to_string()
-    } else if on == 0 {
-        tr("Nothing runs on its own yet").to_string()
-    } else {
-        tr_n("{count} on, also with this window closed", "{count} on, also with this window closed", on as u64)
-    };
+    let actions = vec![super::header::Action::new("new", tr("New flow"), icons::PLUS).primary().enabled(signed_in)];
+    let sub = if signed_in { on_says(on(snap)) } else { tr("Sign in to VRChat to set automations").to_string() };
     let header = super::header::Header { title: tr("Automation"), sub: &sub, busy: false, search: None, actions };
     let placed = header.place(ui, page, cx);
     let top = placed.content_top;
@@ -237,11 +252,12 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             let mut index = 1;
             if !signed_in {
                 super::section(ui, cx, index, icons::SIGN_IN, tr("Sign in to VRChat first"), None, |ui| {
-                    note(ui, tr("Automations answer and watch with the VRChat account signed in to N4N0, and only with it."));
+                    super::auto_accept::para(ui, tr("Automations answer and watch with the VRChat account signed in to N4N0, and only with it."), 13.0, theme::fg_3());
+                    ui.add_space(14.0);
                     let b = Button::new(tr("Sign in to VRChat")).icon(icons::SIGN_IN).variant(Variant::Primary).id_salt("automation-sign-in");
                     let w = b.desired_width(ui);
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                    if widgets::activated(&b.show_at(ui, Rect::from_min_size(r.min, vec2(w, 36.0)))) {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                    if widgets::activated(&b.show_at(ui, Rect::from_min_size(r.min, vec2(w, 40.0)))) {
                         todo.push(Do::SignIn);
                     }
                 });
@@ -251,227 +267,267 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
                 super::section(ui, cx, index, icons::MAGIC_WAND, tr("Automations could not be read"), Some(problem), |_| {});
                 index += 1;
             }
+            let asks: Vec<&Ask> = status.asks.iter().filter(|a| a.until > now).collect();
+            if !asks.is_empty() {
+                super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
+                    for (n, ask) in asks.iter().enumerate() {
+                        waiting(ui, launcher, ask, n > 0, &mut todo);
+                        super::frame_in(&ctx, (ask.until - now) as f64);
+                    }
+                });
+                index += 1;
+            }
             if let Some(running) = running {
                 super::section(ui, cx, index, icons::CLOCK, tr("Running now"), Some(tr("Started with a group photo; it stops on its own.")), |ui| {
                     crate::social_notice_ui::auto_invite_banner(ui, cx.ctl, running);
                 });
                 index += 1;
             }
-            let sub = tr("Invites the people chosen into your instance when they ask, while every condition holds.");
-            super::section(ui, cx, index, icons::USER_PLUS, tr("Auto-accept invite requests"), Some(sub), |ui| {
-                if rules.is_empty() {
-                    note(ui, tr("None yet. Right-click a friend and choose Auto-Accept requests, or use the button above."));
+            if list.is_empty() && newer.is_empty() {
+                if status.problem.is_none() {
+                    starters(ui, cx, index, default_who(snap), &mut todo);
                 }
-                for rule in &rules {
-                    let mut lines: Vec<String> = vec![rule.act_says().to_string()];
-                    lines.extend(rule.conditions.iter().map(|c| c.says()));
-                    let people: Vec<(&str, &str)> = rule.people().iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
-                    let who = Who { launcher: &mut *launcher, people: &people, glyph: icons::USER_PLUS };
-                    let out = entry(ui, who, ("rule", rule.id), &rule.title(), &lines, &rule_meta(&ctx, rule, now), !rule.paused && !rule.ended(now));
-                    if let Some(on) = out.switched {
-                        todo.push(Do::Pause(rule.id, !on));
-                    }
-                    if let Some(at) = out.edit {
-                        todo.push(Do::Edit((*rule).clone(), at));
-                    }
-                    if out.delete {
-                        todo.push(Do::Delete(rule.id));
-                    }
+                return;
+            }
+            super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
+                ui.add_space(-12.0);
+                for (i, row) in list.iter().enumerate() {
+                    entry(ui, &ctx, launcher, i, row, now, &mut todo);
                 }
-            });
-            index += 1;
-            let sub = match crate::system_notice::reach() {
-                crate::system_notice::Reach::Yes if cfg!(target_os = "macos") => tr("Told by a notification of this computer."),
-                crate::system_notice::Reach::Yes => tr("Told by a notification of this computer, and in the headset."),
-                _ => tr("Told in this window."),
-            };
-            super::section(ui, cx, index, icons::BELL, tr("Friend alerts"), Some(sub), |ui| {
-                if alerts.is_empty() {
-                    note(ui, tr("None yet. Right-click a friend and choose Notify when…, or use the button above."));
+                for (n, (id, name)) in newer.iter().enumerate() {
+                    kept_for_later(ui, *id, name, n > 0 || !list.is_empty(), &mut todo);
                 }
-                for w in &alerts {
-                    let name = snap.launcher.friends.iter().find(|f| f.id == w.friend).map_or(w.name.as_str(), |f| f.name.as_str());
-                    let title = tr!("Notify me about {name}", name = name);
-                    let who = Who { launcher: &mut *launcher, people: &[(w.friend.as_str(), name)], glyph: icons::BELL };
-                    let out = entry(ui, who, ("alert", w.id), &title, &[w.waits()], &alert_meta(w), w.on);
-                    if let Some(on) = out.switched {
-                        todo.push(Do::AlertOn(w.id, on));
-                    }
-                    if let Some(at) = out.edit {
-                        todo.push(Do::AlertEdit((*w).clone(), at.left_bottom()));
-                    }
-                    if out.delete {
-                        todo.push(Do::AlertDelete(w.id));
-                    }
-                }
-            });
-            index += 1;
-            let sub = tr("Every invite request a rule answered or turned down, newest first.");
-            super::section(ui, cx, index, icons::CLOCK_COUNTER_CLOCKWISE, tr("What they did"), Some(sub), |ui| {
-                if status.history.is_empty() {
-                    note(ui, tr("Nothing yet."));
-                }
-                let width = ui.available_width();
-                for acted in &status.history {
-                    let (r, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
-                    let (glyph, tone) = match acted.outcome {
-                        automations::Outcome::Invited => (icons::CHECK, theme::OK),
-                        automations::Outcome::NotInvited { .. } => (icons::X, theme::fg_3()),
-                    };
-                    widgets::icon(ui.painter(), pos2(r.left() + 10.0, r.center().y), glyph, 14.0, tone);
-                    if ui.is_rect_visible(r) {
-                        let pic = Rect::from_center_size(pos2(r.left() + 44.0, r.center().y), vec2(28.0, 28.0));
-                        super::launcher::people_picture(ui.painter(), pic, launcher, &[(acted.from.id.as_str(), acted.from.name.as_str())], icons::USER_PLUS, true);
-                    }
-                    let when = super::ago(&ctx, acted.at.max(0) as u64, now.max(0) as u64);
-                    let ww = widgets::text(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &Txt::new(&when, 12.0).color(theme::fg_3())).width();
-                    widgets::text_truncated(ui.painter(), pos2(r.left() + 68.0, r.center().y), Align2::LEFT_CENTER, &Txt::new(acted.says(), 13.0), width - 68.0 - ww - 16.0);
-                }
+                ui.add_space(-8.0);
             });
         });
     }).state.clamped_offset().y;
     super::under_top(&gu, cx, "automation", from, placed.band_bottom, scrolled);
-    match header.show(ui, cx, &placed, None) {
-        Some("accept") => todo.push(Do::NewAccept(placed.actions[1])),
-        Some("notify") => todo.push(Do::NewNotify(placed.actions[0])),
-        _ => {}
+    if header.show(ui, cx, &placed, None) == Some("new") {
+        todo.push(Do::New(placed.actions[0]));
     }
     for d in todo {
-        match d {
-            Do::NewAccept(at) => auto_accept::open_new(&ctx, at),
-            Do::NewNotify(at) => {
-                state.serial += 1;
-                state.notify = Some(NotifyEditor::new(state.serial, at));
-            }
-            Do::Pause(id, paused) => cx.ctl.automations(Command::Pause { id, paused }),
-            Do::Edit(rule, at) => auto_accept::open_edit(&ctx, &rule, at),
-            Do::Delete(id) => cx.ctl.automations(Command::Remove { id }),
-            Do::AlertOn(id, on) => cx.ctl.friend_watch(friend_watch::Command::Switch { id, on }),
-            Do::AlertEdit(w, at) => super::friend_alerts::open_edit(&ctx, &w, at),
-            Do::AlertDelete(id) => cx.ctl.friend_watch(friend_watch::Command::Remove { id }),
-            Do::SignIn => cx.go = Some(super::Go::VrchatAccount),
+        carry_out(cx, state, &list, d);
+    }
+    if let Some(e) = state.editor.as_mut() {
+        if !e.show(ui, cx, launcher) {
+            state.editor = None;
         }
     }
-    // The friend alert editor (its Edit), which the friends column draws elsewhere.
-    super::friend_alerts::show(ui, cx, launcher);
-    notify_dialog(ui, cx, state);
 }
 
-fn notify_dialog(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
-    let ctx = ui.ctx().clone();
-    let Some(e) = state.notify.as_mut() else { return };
-    let id = Id::unique(("automation-notify", e.serial));
-    let friends: Vec<Person> = cx.snap.launcher.friends.iter().filter(|f| automations::is_user_id(&f.id) && !orbiters_core::service_accounts::is_service(&f.id)).map(|f| Person::new(&f.id, &f.name)).collect();
-    let commands = e.commands();
-    let ready = !commands.is_empty() && friend_watch::can_watch(cx.snap);
-    let mut save = false;
-    let mut cancel = false;
-    let response = Dialog::new(id, e.origin, tr("Notify me when a friend…")).glyph(icons::BELL).subtitle(tr("Comes online, or changes status or status text")).width(540.0).footer(true).show(&ctx, |ui, part| match part {
-        Part::Body => {
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            auto_accept::heading(ui, tr("Friends"));
-            auto_accept::people(ui, "notify-friends", &mut e.friends, &mut e.search, &friends, tr("Add a friend"), 0.0);
-            auto_accept::heading(ui, tr("When they"));
-            let names: Vec<String> = NOTIFY_STATES.iter().map(|w| super::friend_alerts::state_name(*w)).collect();
-            let chips: Vec<Chip<'_>> = NOTIFY_STATES.iter().zip(&names).map(|(w, n)| Chip::new(n).selected(e.states.contains(w)).id_salt(("notify-state", w.key()))).collect();
-            let widths: Vec<f32> = chips.iter().map(|c| c.width(ui)).collect();
-            let (offsets, h) = widgets::flow(&widths, ui.available_width(), 32.0, 6.0);
-            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-            for (i, chip) in chips.into_iter().enumerate() {
-                if chip.show_at(ui, Rect::from_min_size(area.min + offsets[i], vec2(widths[i], 32.0))).pressed {
-                    let w = NOTIFY_STATES[i];
-                    if let Some(at) = e.states.iter().position(|x| *x == w) {
-                        e.states.remove(at);
-                    } else {
-                        e.states.push(w);
-                    }
+fn carry_out(cx: &mut Cx, state: &mut State, list: &[Row], d: Do) {
+    let old = |kept: Kept| match kept {
+        Kept::Flow(_) => None,
+        Kept::Rule(id) => Some(Old::Rule(id)),
+        Kept::Alert(id) => Some(Old::Watch(id)),
+    };
+    state.serial += 1;
+    match d {
+        Do::New(at) => state.editor = Some(Editor::blank(state.serial, at, default_who(cx.snap))),
+        Do::Ready(i, at) => state.editor = Some(Editor::ready_made(state.serial, at, ready_made(default_who(cx.snap)).swap_remove(i).2)),
+        Do::Edit(i, at) => {
+            let row = &list[i];
+            let alert = match row.kept {
+                Kept::Alert(id) => cx.snap.friend_watch.watches.iter().find(|w: &&Watch| w.id == id).cloned(),
+                _ => None,
+            };
+            state.editor = Some(Editor::of(state.serial, at, row.flow.clone(), old(row.kept), alert));
+        }
+        Do::On(i, on) => match list[i].kept {
+            Kept::Flow(id) => cx.ctl.automations(Command::FlowOn { id, on }),
+            Kept::Alert(id) => cx.ctl.friend_watch(friend_watch::Command::Switch { id, on }),
+            Kept::Rule(id) => {
+                let now = (crate::controller::unix_ms() / 1000) as i64;
+                match cx.snap.automations.rules.iter().find(|r: &&Rule| r.id == id) {
+                    // Turned on again past its end: until turned off.
+                    Some(r) if on && r.ended(now) => cx.ctl.automations(Command::Save { rule: Rule { until: None, paused: false, ..r.clone() } }),
+                    _ => cx.ctl.automations(Command::Pause { id, paused: !on }),
                 }
             }
-            auto_accept::heading(ui, tr("Status text contains"));
-            let width = ui.available_width();
-            let (fr, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-            let mut field = ui.new_child(UiBuilder::new().max_rect(fr));
-            widgets::text_field(&mut field, "automation-notify-words", &mut e.words, tr("Any words, or leave empty"), width, false);
-            if e.words.chars().count() > watches::CONTAINS_MOST {
-                e.words = e.words.chars().take(watches::CONTAINS_MOST).collect();
-            }
-            ui.add_space(6.0);
-            auto_accept::para(ui, tr("With a status chosen too, both must be true."), 12.5, theme::fg_3());
-            ui.add_space(10.0);
-            let (row, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-            widgets::text(ui.painter(), pos2(row.left(), row.center().y), Align2::LEFT_CENTER, &Txt::new(tr("Every time (else only once)"), 13.5));
-            let mut toggle = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(row.right() - 52.0, row.top() + 4.0), row.max)));
-            widgets::toggle(&mut toggle, "automation-notify-every", &mut e.every);
-            ui.add_space(10.0);
-            if !commands.is_empty() {
-                auto_accept::para(ui, &tr_n("{count} alert will be kept", "{count} alerts will be kept", commands.len() as u64), 12.5, theme::fg_3());
-            }
-            ui.add_space(6.0);
+        },
+        // The copy waits, off, for what is to be different in it.
+        Do::Copy(i) => {
+            let flow = Flow { id: 0, on: false, stopped: false, ran: 0, last: None, ..list[i].flow.clone() };
+            cx.ctl.automations(Command::SaveFlow { flow: Box::new(flow), instead_of: None, token: 0 });
         }
-        Part::Footer => {
-            let b = Button::new(tr("Save")).icon(icons::BELL).variant(Variant::Primary).enabled(ready).hint(tr("Choose friends, then a status or words")).id_salt("automation-notify-save").show(ui);
-            if widgets::activated_fresh(&b) && ready {
-                save = true;
-            }
-            ui.add_space(8.0);
-            if Button::new(tr("Cancel")).variant(Variant::Ghost).id_salt("automation-notify-cancel").show(ui).clicked() {
-                cancel = true;
-            }
+        Do::Delete(i) => match list[i].kept {
+            Kept::Flow(id) => cx.ctl.automations(Command::RemoveFlow { id }),
+            Kept::Rule(id) => cx.ctl.automations(Command::Remove { id }),
+            Kept::Alert(id) => cx.ctl.friend_watch(friend_watch::Command::Remove { id }),
+        },
+        Do::DeleteNewer(id) => cx.ctl.automations(Command::RemoveFlow { id }),
+        Do::Answer(ask, yes) => cx.ctl.automations(Command::Answer { ask, yes }),
+        Do::SignIn => cx.go = Some(super::Go::VrchatAccount),
+    }
+}
+
+/// Room at the end of a row: its switch and its menu.
+const CONTROLS_W: f32 = 112.0;
+const TEXT_X: f32 = draw::PAIR_W + 16.0;
+
+/// A flow of the list: what starts it and what it does in two tiles, its sentence, the line under it, its switch and its menu. A
+/// press elsewhere on it opens it.
+fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, now: i64, todo: &mut Vec<Do>) {
+    let flow = &row.flow;
+    let width = ui.available_width();
+    let wrong = failed(flow);
+    let text_w = (width - CONTROLS_W - TEXT_X).max(120.0);
+    let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
+    let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
+    let line = ui.painter().layout_job(Txt::new(meta(ctx, row, now), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
+    let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let id = ui.scope_id().with(("automation-row", row.kept));
+    let resp = ui.interact(r, id, Sense::click());
+    let title = flows::plain(&flow.sentence());
+    widgets::note_control(ctx, &title, r, true);
+    let hover = anim::toggle(ctx, id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
+    let p = ui.painter();
+    if hover > 0.01 {
+        widgets::frame(p, r.expand2(vec2(12.0, -2.0)), 16.0, theme::white(0.035 * hover));
+    }
+    if i > 0 {
+        p.hline((r.left() + TEXT_X)..=r.right(), r.top(), egui::Stroke::new(1.0, theme::white(0.05 * (1.0 - hover))));
+    }
+    let step = match &flow.last {
+        Some(l) => match l.went {
+            Went::Failed { step, .. } => flow.steps.get(step).or(flow.steps.first()),
+            _ => flow.steps.first(),
+        },
+        None => flow.steps.first(),
+    };
+    let tints = if wrong { [Tint::Accent, Tint::Failed] } else if flow.on { [Tint::Accent, Tint::Plain] } else { [Tint::Off, Tint::Off] };
+    let people: Vec<(&str, &str)> = flow.start.who().map(|w| w.people().iter().map(|p| (p.id.as_str(), p.name.as_str())).collect()).unwrap_or_default();
+    let start_tile = |at: Rect| {
+        // Who it is about, when it is someone in particular.
+        if !people.is_empty() {
+            super::launcher::people_picture(p, at, launcher, &people, icons::USERS, flow.on || wrong);
         }
+        !people.is_empty()
+    };
+    draw::pair(p, pos2(r.left(), r.center().y), start_tile, draw::start_glyph(&flow.start), step.map_or(icons::MAGIC_WAND, draw::step_glyph), tints);
+    let text_h = sentence.size().y + 2.0 + line.size().y;
+    let at = pos2(r.left() + TEXT_X, r.center().y - text_h * 0.5);
+    let below = at + vec2(0.0, sentence.size().y + 2.0);
+    p.galley(at, sentence, theme::fg());
+    p.galley(below, line, theme::fg_3());
+    if widgets::activated(&resp) {
+        todo.push(Do::Edit(i, r));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+    let menu = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(32.0, 32.0));
+    let mut su = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(menu.left() - 60.0, r.center().y - 14.0), vec2(48.0, 28.0))));
+    let mut is_on = flow.on;
+    if widgets::toggle(&mut su, ("automation-on", row.kept), &mut is_on) {
+        todo.push(Do::On(i, is_on));
+    }
+    let items = [Item::new(tr("Edit")).icon(icons::PENCIL_SIMPLE), Item::new(tr("Duplicate")).icon(icons::COPY), Item::new(tr("Delete")).icon(icons::TRASH).danger()];
+    match popup::menu_button(ui, ("automation-menu", row.kept), menu, icons::DOTS_THREE, tr("More"), &items) {
+        Some(0) => todo.push(Do::Edit(i, r)),
+        Some(1) => todo.push(Do::Copy(i)),
+        Some(_) => todo.push(Do::Delete(i)),
+        None => {}
+    }
+}
+
+/// A flow a newer version of the app made: kept, named, not run here.
+fn kept_for_later(ui: &mut Ui, id: u64, name: &str, line: bool, todo: &mut Vec<Do>) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
+    let p = ui.painter();
+    if line {
+        p.hline((r.left() + TEXT_X)..=r.right(), r.top(), egui::Stroke::new(1.0, theme::white(0.05)));
+    }
+    draw::tile(p, Rect::from_min_size(pos2(r.left(), r.center().y - draw::TILE * 0.5), vec2(draw::TILE, draw::TILE)), icons::LOCK_SIMPLE, Tint::Off);
+    let title = if name.is_empty() { tr("A flow made with a newer N4N0") } else { name };
+    let room = r.width() - TEXT_X - 48.0;
+    widgets::text_truncated(p, pos2(r.left() + TEXT_X, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(title, 14.5).color(theme::fg_3()), room);
+    widgets::text_truncated(p, pos2(r.left() + TEXT_X, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(tr("Kept as it is. Update N4N0 to run it on this computer."), 12.5).color(theme::fg_3()), room);
+    let menu = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(32.0, 32.0));
+    if popup::menu_button(ui, ("automation-newer", id), menu, icons::DOTS_THREE, tr("More"), &[Item::new(tr("Delete")).icon(icons::TRASH).danger()]).is_some() {
+        todo.push(Do::DeleteNewer(id));
+    }
+}
+
+/// A question that waits for a yes: who, and the two answers.
+fn waiting(ui: &mut Ui, launcher: &mut super::launcher::State, ask: &Ask, more: bool, todo: &mut Vec<Do>) {
+    if more {
+        ui.add_space(10.0);
+    }
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    let people: Vec<(&str, &str)> = ask.people.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+    super::launcher::people_picture(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0)), launcher, &people, icons::USER_PLUS, true);
+    let yes = Button::new(tr_ctx("flow", "Invite")).variant(Variant::Primary).id_salt(("automation-yes", ask.id));
+    let yes_r = Rect::from_min_size(pos2(r.right() - yes.desired_width(ui), r.center().y - 20.0), vec2(yes.desired_width(ui), 40.0));
+    let no = Button::new(tr("No")).variant(Variant::Secondary).id_salt(("automation-no", ask.id));
+    let no_w = no.desired_width(ui);
+    let no_r = Rect::from_min_size(pos2(yes_r.left() - 8.0 - no_w, yes_r.top()), vec2(no_w, 40.0));
+    let room = no_r.left() - 16.0 - (r.left() + 54.0);
+    widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y - 10.0), Align2::LEFT_CENTER, &Txt::new(crate::controller::flows::asks(&ask.people), 14.5).weight(weight::SEMIBOLD), room);
+    let until = tr!("Waits for your answer until {time}", time = crate::words::local_clock(ask.until.max(0) as u64));
+    widgets::text_truncated(ui.painter(), pos2(r.left() + 54.0, r.center().y + 11.0), Align2::LEFT_CENTER, &Txt::new(until, 12.5).color(theme::fg_3()), room);
+    if widgets::activated_fresh(&yes.show_at(ui, yes_r)) {
+        todo.push(Do::Answer(ask.id, true));
+    }
+    if widgets::activated_fresh(&no.show_at(ui, no_r)) {
+        todo.push(Do::Answer(ask.id, false));
+    }
+}
+
+/// The page with nothing in it: ready-made flows, each opening in the editor.
+fn starters(ui: &mut Ui, cx: &Cx, index: usize, who: Who, todo: &mut Vec<Do>) {
+    super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
+        let width = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(vec2(width, 50.0), Sense::hover());
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.top() + 10.0), Align2::LEFT_CENTER, &Txt::new(tr("Start with one of these"), 16.0).weight(weight::SEMIBOLD), width);
+        widgets::text_truncated(ui.painter(), pos2(r.left(), r.top() + 32.0), Align2::LEFT_CENTER, &Txt::new(tr("Press one, choose who or when, and turn it on."), 13.0).color(theme::fg_3()), width);
+        ui.add_space(8.0);
+        let all = ready_made(who);
+        let gap = 12.0;
+        let columns = if width >= 760.0 { 3 } else { 2 };
+        let w = (width - gap * (columns as f32 - 1.0)) / columns as f32;
+        let texts: Vec<_> = all
+            .iter()
+            .map(|(title, sub, _)| {
+                let title = ui.painter().layout_job(Txt::new(*title, 14.5).weight(weight::SEMIBOLD).line_height(20.0).job(w - 36.0));
+                let sub = ui.painter().layout_job(Txt::new(sub.as_str(), 12.5).color(theme::fg_3()).line_height(18.0).job(w - 36.0));
+                (title, sub)
+            })
+            .collect();
+        // One height for all: the longest words of this language.
+        let h = 18.0 + draw::TILE + 16.0 + texts.iter().map(|(t, s)| t.size().y + 3.0 + s.size().y).fold(0.0, f32::max) + 20.0;
+        let (area, _) = ui.allocate_exact_size(vec2(width, all.len().div_ceil(columns) as f32 * (h + gap) - gap), Sense::hover());
+        for (i, ((title, _, flow), (title_g, sub_g))) in all.iter().zip(texts).enumerate() {
+            let r = Rect::from_min_size(area.min + vec2((i % columns) as f32 * (w + gap), (i / columns) as f32 * (h + gap)), vec2(w, h));
+            let id = ui.scope_id().with(("automation-ready", i));
+            let resp = ui.interact(r, id, Sense::click());
+            widgets::note_control(ui.ctx(), title, r, true);
+            let hover = anim::toggle(ui.ctx(), id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
+            let press = anim::toggle(ui.ctx(), id.with("press"), resp.is_pointer_button_down_on(), Spring::SNAPPY);
+            let c = Rect::from_center_size(r.center(), r.size() * (1.0 - 0.02 * press));
+            let p = ui.painter();
+            widgets::frame(p, c, 18.0, theme::mix(theme::surface_soft(), theme::ink_700(), hover * 0.8));
+            draw::pair(p, pos2(c.left() + 18.0, c.top() + 18.0 + draw::TILE * 0.5), |_| false, draw::start_glyph(&flow.start), draw::step_glyph(&flow.steps[0]), [Tint::Accent, Tint::Plain]);
+            let at = pos2(c.left() + 18.0, c.top() + 18.0 + draw::TILE + 16.0);
+            let below = at + vec2(0.0, title_g.size().y + 3.0);
+            p.galley(at, title_g, theme::fg());
+            p.galley(below, sub_g, theme::fg_3());
+            if widgets::activated(&resp) {
+                todo.push(Do::Ready(i, r));
+            }
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        ui.add_space(8.0);
     });
-    if save {
-        for c in commands {
-            cx.ctl.friend_watch(c);
-        }
-        dialog::close(&ctx, id);
-    } else if cancel {
-        dialog::close(&ctx, id);
-    }
-    if response.closed {
-        state.notify = None;
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "automation/tests.rs"]
+mod tests;
 
-    const KIRA: &str = "usr_00000000-0000-4000-8000-0000000000b1";
-    const MOSS: &str = "usr_00000000-0000-4000-8000-0000000000b2";
-
-    /// Two friends and two states are four alerts; words alone one per friend; nothing asked, none.
-    #[test]
-    fn a_friend_alert_made_here_is_one_per_friend_and_state() {
-        let mut e = NotifyEditor::new(1, Rect::NOTHING);
-        e.friends = vec![Person::new(KIRA, "Kira"), Person::new(MOSS, "Moss")];
-        e.states = vec![When::JoinMe, When::Online];
-        let c = e.commands();
-        assert_eq!(c.len(), 4);
-        assert_eq!(c[0], friend_watch::Command::Watch { friend: KIRA.into(), when: When::Online, contains: None, every: true }, "in the offered order");
-        e.states.clear();
-        e.words = "  gaming ".into();
-        assert_eq!(e.commands(), vec![
-            friend_watch::Command::Watch { friend: KIRA.into(), when: When::Any, contains: Some("gaming".into()), every: true },
-            friend_watch::Command::Watch { friend: MOSS.into(), when: When::Any, contains: Some("gaming".into()), every: true },
-        ]);
-        e.words.clear();
-        assert!(e.commands().is_empty());
-    }
-
-    /// b1216/shell [5]: the tab is there exactly when the page has something of the signed-in account to list: nothing,
-    /// another account's alert and a signed-out list are no tab; an alert of the account, on or off, is.
-    #[test]
-    fn the_tab_shows_only_what_the_page_lists() {
-        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
-        *snap.launcher = orbiters_core::launcher::sample();
-        let Source::SignedIn { user_id: me, .. } = snap.launcher.source.clone() else { panic!("the sample is signed in") };
-        assert!(!any(&snap), "nothing yet: no tab");
-        let watch = |account: &str, on: bool| Watch { id: 1, account: account.into(), friend: KIRA.into(), name: "Kira".into(), when: When::JoinMe, every: false, made_at: 0, armed: true, fired: 0, contains: None, on, by: Default::default() };
-        snap.friend_watch.watches = vec![watch(MOSS, true)];
-        assert!(!any(&snap), "another account's alert is not listed here");
-        snap.friend_watch.watches = vec![watch(&me, false)];
-        assert!(any(&snap), "the account's alert, even switched off, is listed: the tab shows");
-        snap.launcher.source = Source::Nothing;
-        assert!(!any(&snap), "signed out the page lists nothing");
-    }
-}
+#[cfg(test)]
+#[path = "automation/window_tests.rs"]
+mod window_tests;

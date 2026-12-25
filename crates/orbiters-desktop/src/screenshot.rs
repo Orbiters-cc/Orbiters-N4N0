@@ -117,6 +117,20 @@ mod b1219_social_player;
 mod b1220_desktop_polish;
 mod b1222_desktop_ux_trim;
 
+/// This crate's folder, for the pictures and videos the scenes show from the repository.
+#[cfg(debug_assertions)]
+pub(crate) fn crate_folder() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The same for a release build, which must not hold where it was compiled (`xtask`'s private.rs refuses one that does): looked for
+/// from the folder it is started in and up, then from its own.
+#[cfg(not(debug_assertions))]
+pub(crate) fn crate_folder() -> PathBuf {
+    let (here, program) = (std::env::current_dir().unwrap_or_default(), std::env::current_exe().unwrap_or_default());
+    here.ancestors().chain(program.ancestors()).map(|folder| folder.join("crates/orbiters-desktop")).find(|folder| folder.is_dir()).unwrap_or_default()
+}
+
 /// The part of Photos & captures' capture element a scene of the old Capture tab opens it on (REQUEST21 5).
 fn capture_part(name: &str) -> Option<crate::pages::capture::Part> {
     use crate::pages::capture::Part;
@@ -5125,7 +5139,7 @@ pub(crate) fn idle_snapshot(settings: &Settings, sessions: &[orbiters_core::bund
         world_name: Some("Canine Test Lab".into()),
         instance: Some("12345~private".into()),
         in_world: true,
-        log_file: Some(PathBuf::from(r"C:\Users\Enzo\AppData\LocalLow\VRChat\VRChat\output_log_2026-10-20_01-12-44.txt")),
+        log_file: Some(PathBuf::from(r"C:\Users\Orbit\AppData\LocalLow\VRChat\VRChat\output_log_2026-10-20_01-12-44.txt")),
         ..Default::default()
     };
     *s.sources = vec![SpoutSourceInfo { name: "VRChat".into(), width: 1920, height: 1080, format: 87, description: String::new() }];

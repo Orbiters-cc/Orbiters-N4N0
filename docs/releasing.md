@@ -153,7 +153,33 @@ applications with two renames (the old one goes back if the second fails) and op
 A debug database (`.pdb`) built in a shared target directory keeps names of code the build no longer has, or never had (the target
 directory is shared with builds of the add-on). Never publish one from there: symbols come from a clean target directory of their own
 (`CARGO_TARGET_DIR` to an empty folder), and the very file to be published is searched for the other side's names first. Releases
-publish none today.
+publish none.
+
+`dist` keeps, on the computer that builds, where each function of what it built is: the linker's own list (`/MAP`), which has the private
+functions the debug database leaves out. The five programs', the setup's and the SteamVR driver's lie compressed in
+`~/.orbiters-release/symbols/<version>/<commit>`, each checked to be of that very program. The 20 newest nightly versions and the 8 newest
+stable ones stay. Nothing uploads them. A crash report's address, `orbiters-desktop.exe+0x77214C1`, is read with
+
+```
+cargo xtask symbolize 0.3.18-nightly.8 desktop 0x77214C1
+```
+
+which says the function, and how far into it. Not the line: line tables change the programs, and make them longer to build. Functions of the
+same code are one in a program, and one of their names is said. The build read is the one the version's tag names (`--commit <sha>` for another
+that is kept). A build whose list could not be kept says so (`WARNING`) and is released all the same.
+
+## Nothing of the computer that builds
+
+A compiler writes a source's path into the program for its panics and assertions, and a dependency's source is in the home of whoever
+builds: every program held that person's user name. `dist` has rustc and Visual C++ name those folders otherwise (`/cargo`, `/target`,
+`/build`; `xtask/src/private.rs`), and stops when a file it packs still names the home, cargo's folder, the target or the checkout, in
+text of one byte a letter or of two. A path compiled in with `env!("CARGO_MANIFEST_DIR")` or `env!("OUT_DIR")` outside a test is what it
+stops for next. The Mac's `dist` does neither yet.
+
+Those flags are part of what cargo names a compiled dependency by, so a target folder that was built without them compiles every
+dependency once more, and builds that are not releases do not take them. `cargo xtask dist --build-only` compiles what `dist` compiles,
+in the same folders and with the same flags, checks it, and makes no setup: after a change of the flags or of the dependencies, it has
+the next release find them compiled.
 
 ## What each command does
 

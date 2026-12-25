@@ -1,0 +1,337 @@
+//! What turns a crash report's `orbiters-desktop.exe+0x77214C1` into a function: the list of every function's place that the linker
+//! writes as it makes a program (`/MAP`, asked for by `dist`), the private ones too, which the debug database beside a program leaves
+//! out. The program is the same with it and without. `dist` keeps each program's, compressed, in
+//! `~/.orbiters-release/symbols/<version>/<commit>`, and `cargo xtask symbolize <version> <program> <offset>…` reads it. No lines: those
+//! change the program (docs/releasing.md).
+//!
+//! They are private. Nothing uploads them, and they lie outside every repository and outside the folder `publish` and `github` take
+//! their files from.
+
+use anyhow::Context as _;
+use orbiters_update::channels::is_stable_version;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Asks each shipped program's build script (`crates/build_resources.rs`) for the linker's list.
+pub const ASKED: &str = "ORBITERS_LINK_MAP";
+/// The versions kept: the newest nightly ones, and the newest stable ones, which people run for longer.
+const NIGHTLY_KEPT: usize = 20;
+const STABLE_KEPT: usize = 8;
+/// zstd's level: past it a list takes seconds more for a few percent.
+const LEVEL: i32 = 12;
+/// What stands for the name of a function the linker's list does not have: an address in it is said to be there, not in the function before.
+const UNNAMED: &str = "-";
+
+/// Where the lists are kept.
+fn home() -> PathBuf {
+    crate::release_home().join("symbols")
+}
+
+/// The list the linker wrote for `program` (`release/orbiters-desktop.exe`): under the crate's name, where cargo has it made.
+fn beside(program: &Path) -> PathBuf {
+    let name = format!("{}.map", program.file_stem().unwrap_or_default().to_string_lossy().replace('-', "_"));
+    program.with_file_name("deps").join(name)
+}
+
+/// Keeps the functions of `programs`, as built from `commit` (as [`crate::commit::Source::built`] names it) as `version`, and takes out
+/// those of versions of long ago. Returns the bytes kept.
+pub fn keep(version: &str, commit: &str, programs: &[PathBuf]) -> anyhow::Result<u64> {
+    keep_in(&home(), version, commit, programs)
+}
+
+fn keep_in(home: &Path, version: &str, commit: &str, programs: &[PathBuf]) -> anyhow::Result<u64> {
+    let folder = home.join(version).join(commit);
+    // A build of the same commit again: its lists go together.
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder)?;
+    }
+    std::fs::create_dir_all(&folder)?;
+    let mut kept = 0;
+    for program in programs {
+        let map = beside(program);
+        let text = std::fs::read(&map).with_context(|| format!("{} cannot be read", map.display()))?;
+        let bytes = std::fs::read(program).with_context(|| format!("{} cannot be read", program.display()))?;
+        let list = functions(&String::from_utf8_lossy(&text), &bytes).with_context(|| format!("{} and {}", map.display(), program.display()))?;
+        let packed = zstd::bulk::compress(written(&list).as_bytes(), LEVEL)?;
+        let name = program.file_name().context("a program has a name")?.to_string_lossy().into_owned();
+        std::fs::write(folder.join(format!("{name}.functions.zst")), &packed)?;
+        kept += packed.len() as u64;
+    }
+    let versions: Vec<String> = std::fs::read_dir(home)?.flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    for old in past(&versions, version) {
+        std::fs::remove_dir_all(home.join(&old)).with_context(|| format!("the symbols of {old} cannot be removed"))?;
+    }
+    Ok(kept)
+}
+
+/// The versions among `kept` that are past keeping: names that are no version are nobody's here, and `now` always stays.
+fn past(kept: &[String], now: &str) -> Vec<String> {
+    let mut versions: Vec<(semver::Version, &String)> = kept.iter().filter_map(|name| Some((semver::Version::parse(name).ok()?, name))).collect();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
+    let (stable, nightly): (Vec<_>, Vec<_>) = versions.into_iter().map(|(_, name)| name).partition(|name| is_stable_version(name));
+    stable.into_iter().skip(STABLE_KEPT).chain(nightly.into_iter().skip(NIGHTLY_KEPT)).filter(|name| *name != now).cloned().collect()
+}
+
+/// Each function of `program` by the address it starts at, from the list `map` the linker wrote with it. An error when the list is
+/// another build's.
+fn functions(map: &str, program: &[u8]) -> anyhow::Result<BTreeMap<u32, String>> {
+    let pe = Program::read(program).context("not a Windows program")?;
+    let hex = |text: &str| u64::from_str_radix(text, 16).ok();
+    let after = |mark: &str| map.lines().take(40).find_map(|l| l.trim().strip_prefix(mark)?.split_whitespace().next().and_then(hex));
+    let stamp = after("Timestamp is ").context("the linker's list says no time")?;
+    anyhow::ensure!(stamp == u64::from(pe.stamp), "the list is of another build ({stamp:08x}, the program is {:08x})", pe.stamp);
+    let base = after("Preferred load address is ").context("the linker's list says no address")?;
+    let mut list = BTreeMap::new();
+    for line in map.lines() {
+        // ` 0001:00000010       _RNv…       0000000140001010 f i orbiters_desktop.o`
+        let mut words = line.split_whitespace();
+        let (Some(place), Some(name), Some(address)) = (words.next(), words.next(), words.next()) else { continue };
+        let is_place = place.len() == 13 && place.as_bytes()[4] == b':' && address.len() == 16;
+        let Some(address) = hex(address).filter(|_| is_place).and_then(|a| u32::try_from(a.checked_sub(base)?).ok()) else { continue };
+        if pe.is_code(address) {
+            // Functions of the same code are one in the program, with every name in the list: the first is taken.
+            list.entry(address).or_insert_with(|| name.to_owned());
+        }
+    }
+    anyhow::ensure!(!list.is_empty(), "the list names no function");
+    for start in pe.starts(program) {
+        list.entry(start).or_insert_with(|| UNNAMED.into());
+    }
+    Ok(list)
+}
+
+/// What is read of a Windows program.
+struct Program {
+    stamp: u32,
+    /// The sections that are code: from, to.
+    code: Vec<(u32, u32)>,
+    /// The table of functions (`.pdata`): where it is in the file, its bytes.
+    table: Option<(usize, usize)>,
+}
+
+impl Program {
+    fn read(d: &[u8]) -> Option<Self> {
+        let u32_at = |o: usize| Some(u32::from_le_bytes(d.get(o..o.checked_add(4)?)?.try_into().ok()?));
+        let pe = u32_at(0x3c)? as usize;
+        if d.get(pe..pe + 4)? != b"PE\0\0" {
+            return None;
+        }
+        let sections = (u32_at(pe + 6)? & 0xffff) as usize;
+        let optional = pe + 24;
+        let headers = optional + (u32_at(pe + 20)? & 0xffff) as usize;
+        let mut code = Vec::new();
+        let mut table = None;
+        let exceptions = (u32_at(optional + 112 + 3 * 8)?, u32_at(optional + 112 + 3 * 8 + 4)? as usize);
+        for s in (0..sections).map(|i| headers + i * 40) {
+            let (size, from, raw_size, raw) = (u32_at(s + 8)?, u32_at(s + 12)?, u32_at(s + 16)?, u32_at(s + 20)?);
+            // IMAGE_SCN_CNT_CODE
+            if u32_at(s + 36)? & 0x20 != 0 {
+                code.push((from, from + size));
+            }
+            if exceptions.1 > 0 && (from..from + raw_size).contains(&exceptions.0) {
+                table = Some(((exceptions.0 - from + raw) as usize, exceptions.1));
+            }
+        }
+        Some(Self { stamp: u32_at(pe + 8)?, code, table })
+    }
+
+    fn is_code(&self, address: u32) -> bool {
+        self.code.iter().any(|(from, to)| (*from..*to).contains(&address))
+    }
+
+    /// Where the program's own table says functions start (the ones that call others or keep something on the stack).
+    fn starts(&self, d: &[u8]) -> Vec<u32> {
+        let table = self.table.and_then(|(at, size)| d.get(at..at + size)).unwrap_or_default();
+        table.chunks_exact(12).map(|entry| u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]])).filter(|start| self.is_code(*start)).collect()
+    }
+}
+
+/// The list as it is kept: a function a line, the bytes since the one before (which pack smaller than addresses) and its name.
+fn written(list: &BTreeMap<u32, String>) -> String {
+    let mut before = 0;
+    list.iter()
+        .map(|(at, name)| {
+            let line = format!("{:x} {name}\n", at - before);
+            before = *at;
+            line
+        })
+        .collect()
+}
+
+fn read(text: &str) -> anyhow::Result<BTreeMap<u32, String>> {
+    let mut at = 0;
+    text.lines()
+        .map(|line| {
+            let (since, name) = line.split_once(' ').context("not a list of functions")?;
+            at += u32::from_str_radix(since, 16)?;
+            Ok((at, name.to_owned()))
+        })
+        .collect()
+}
+
+/// `desktop`, `orbiters-desktop` and `orbiters-desktop.exe` alike: the program as it is kept.
+fn program_named(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    let bare = name.trim_end_matches(".exe").trim_end_matches(".dll");
+    match bare {
+        "setup" | "orbiters-setup" | "uninstall" => orbiters_update::SETUP_EXE.into(),
+        "driver" | "smooth-driver" | "driver_orbiters_smooth" => crate::dist::DRIVER.into(),
+        bare if bare.starts_with("orbiters-") => format!("{bare}.exe"),
+        bare => format!("orbiters-{bare}.exe"),
+    }
+}
+
+/// An offset as reports write it: hexadecimal, `0x` and a `+` before it or not.
+fn offset(text: &str) -> anyhow::Result<u32> {
+    let digits = text.trim_start_matches('+');
+    let digits = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")).unwrap_or(digits);
+    u32::from_str_radix(digits, 16).with_context(|| format!("{text} is no offset (hexadecimal, as in 0x77214C1)"))
+}
+
+/// The build of `version` to read: the one `asked` for, else the released one (its tag's commit), else the only one there is.
+fn build(folder: &Path, asked: Option<&str>, tagged: Option<&str>) -> anyhow::Result<PathBuf> {
+    let mut builds: Vec<String> = std::fs::read_dir(folder)
+        .with_context(|| format!("no symbols are kept of that version ({})", folder.display()))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    builds.sort();
+    let found = match (asked, tagged) {
+        (Some(asked), _) => builds.iter().find(|b| b.starts_with(asked)),
+        (None, Some(tagged)) => builds.iter().find(|b| *b == tagged),
+        (None, None) => builds.first().filter(|_| builds.len() == 1),
+    };
+    found.map(|b| folder.join(b)).with_context(|| format!("name the build with --commit: kept are {}", builds.join(", ")))
+}
+
+/// `cargo xtask symbolize <version> <program> <offset>… [--commit <sha>]`
+pub fn symbolize(args: &[String]) -> anyhow::Result<()> {
+    let mut commit = None;
+    let mut words = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--commit" => commit = Some(args.next().context("--commit <sha>")?.clone()),
+            word => words.push(word),
+        }
+    }
+    let [version, program, offsets @ ..] = words.as_slice() else { anyhow::bail!(USAGE) };
+    anyhow::ensure!(!offsets.is_empty(), USAGE);
+    let offsets = offsets.iter().map(|o| offset(o)).collect::<anyhow::Result<Vec<_>>>()?;
+    let version = version.trim_start_matches("desktop-v");
+    semver::Version::parse(version).with_context(|| format!("{version} is no version"))?;
+    let tag = format!("desktop-v{version}^{{commit}}");
+    let tagged = crate::output(std::process::Command::new("git").current_dir(crate::root()).args(["rev-parse", "--verify", "--quiet", &tag])).ok();
+    let folder = build(&home().join(version), commit.as_deref(), tagged.as_deref().map(str::trim))?;
+    let program = program_named(program);
+    let packed = folder.join(format!("{program}.functions.zst"));
+    let list = zstd::stream::decode_all(std::fs::File::open(&packed).with_context(|| format!("{} is not kept", packed.display()))?)?;
+    let list = read(&String::from_utf8(list)?)?;
+    println!("{program} {version}, commit {}", folder.file_name().unwrap_or_default().to_string_lossy());
+    for offset in offsets {
+        println!("+0x{offset:X}  {}", at(&list, offset));
+    }
+    Ok(())
+}
+
+const USAGE: &str = "cargo xtask symbolize <version> <program> <offset>… [--commit <sha>], as in: symbolize 0.3.18-nightly.8 desktop 0x77214C1";
+
+/// What is at `address`: the function that starts last before it, and how far into it.
+fn at(list: &BTreeMap<u32, String>, address: u32) -> String {
+    match list.range(..=address).next_back() {
+        None => "no function is there".into(),
+        Some((start, name)) if name == UNNAMED => format!("a function the linker did not name, from 0x{start:X}, +0x{:X}", address - start),
+        Some((start, name)) => format!("{:#} +0x{:X}", rustc_demangle::demangle(name), address - start),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("orbiters-symbols-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn the_newest_versions_are_kept_and_the_stable_ones_apart() {
+        let mut all: Vec<String> = (1..=25).map(|n| format!("0.3.18-nightly.{n}")).collect();
+        all.extend((1..=10).map(|n| format!("0.3.{n}")));
+        all.push("notes".into());
+        let mut gone = past(&all, "0.3.18-nightly.25");
+        gone.sort();
+        assert_eq!(gone, ["0.3.1", "0.3.18-nightly.1", "0.3.18-nightly.2", "0.3.18-nightly.3", "0.3.18-nightly.4", "0.3.18-nightly.5", "0.3.2"]);
+        assert!(!past(&all, "0.3.18-nightly.1").contains(&"0.3.18-nightly.1".to_string()), "the one just built stays");
+    }
+
+    #[test]
+    fn a_report_s_words_are_taken_as_they_are() {
+        for name in ["desktop", "orbiters-desktop", "Orbiters-Desktop.exe"] {
+            assert_eq!(program_named(name), "orbiters-desktop.exe");
+        }
+        assert_eq!(program_named("setup"), orbiters_update::SETUP_EXE);
+        assert_eq!(program_named("driver"), crate::dist::DRIVER);
+        assert_eq!([offset("0x77214C1").unwrap(), offset("+0x77214c1").unwrap(), offset("77214C1").unwrap()], [0x77214C1; 3]);
+        assert!(offset("main").is_err());
+    }
+
+    #[test]
+    fn the_released_build_of_a_version_is_the_one_read() {
+        let home = folder("builds");
+        for commit in ["aaaa1111", "bbbb2222", "bbbb2222+changes"] {
+            std::fs::create_dir_all(home.join(commit)).unwrap();
+        }
+        assert!(build(&home, None, Some("bbbb2222")).unwrap().ends_with("bbbb2222"));
+        assert!(build(&home, Some("aaaa"), Some("bbbb2222")).unwrap().ends_with("aaaa1111"));
+        assert!(build(&home, None, None).unwrap_err().to_string().contains("aaaa1111, bbbb2222"), "which one is not guessed");
+        assert!(build(&home, None, Some("cccc3333")).is_err(), "another build is not taken for the released one");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A real program made here by the linker the releases use: a public function and a private one are found, a function the list does
+    /// not have is not given another's name, and a list of another build is not kept.
+    #[cfg(windows)]
+    #[test]
+    fn the_functions_of_a_program_are_kept_and_found() {
+        let folder = folder("program");
+        std::fs::create_dir_all(folder.join("release/deps")).unwrap();
+        let source = folder.join("orbiters_capture.rs");
+        std::fs::write(
+            &source,
+            "#[inline(never)] fn private_one(n: usize) -> usize { println!(\"{n}\"); std::hint::black_box(n) + 1 }\n\
+             #[inline(never)] pub fn public_one(n: usize) -> usize { private_one(n) * 3 }\n\
+             fn main() { println!(\"{} {:p} {:p}\", public_one(1), private_one as fn(usize) -> usize, public_one as fn(usize) -> usize); }",
+        )
+        .unwrap();
+        let program = folder.join("release/orbiters-capture.exe");
+        let build = || {
+            let mut rustc = std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
+            rustc.args(["-O", "--edition=2021", "-C"]).arg(format!("link-arg=/MAP:{}", beside(&program).display())).arg("-o").arg(&program).arg(&source);
+            crate::output(&mut rustc).unwrap();
+        };
+        build();
+        let home = folder.join("symbols");
+        let kept = keep_in(&home, "0.3.18-nightly.8", "aaaa1111", std::slice::from_ref(&program)).unwrap();
+        let packed = home.join("0.3.18-nightly.8/aaaa1111/orbiters-capture.exe.functions.zst");
+        assert_eq!(kept, std::fs::metadata(&packed).unwrap().len());
+        let mut list = read(&String::from_utf8(zstd::stream::decode_all(std::fs::File::open(&packed).unwrap()).unwrap()).unwrap()).unwrap();
+        for name in ["private_one", "public_one"] {
+            let (start, _) = list.iter().find(|(_, mangled)| mangled.contains(name)).unwrap_or_else(|| panic!("{name} is not in the list"));
+            assert_eq!(at(&list, start + 5), format!("orbiters_capture::{name} +0x5"));
+        }
+        // One whose name the list lacks.
+        let start = *list.iter().find(|(_, mangled)| mangled.contains("private_one")).unwrap().0;
+        list.insert(start, UNNAMED.into());
+        assert!(at(&read(&written(&list)).unwrap(), start + 5).starts_with("a function the linker did not name"));
+        // Another build's list beside the program.
+        let map = std::fs::read_to_string(beside(&program)).unwrap();
+        let stamp = Program::read(&std::fs::read(&program).unwrap()).unwrap().stamp;
+        std::fs::write(beside(&program), map.replace(&format!("{stamp:08x}"), "00000001")).unwrap();
+        let said = format!("{:#}", keep_in(&home, "0.3.18-nightly.8", "aaaa1111", std::slice::from_ref(&program)).unwrap_err());
+        assert!(said.contains("another build"), "{said}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

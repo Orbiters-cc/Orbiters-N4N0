@@ -157,6 +157,9 @@ fn paths_keep_their_file_line_and_reason() {
     assert!(out.contains(r"orbiters-desktop\src\controller\x.rs:12:5"), "{out}");
     assert!(out.contains(r"wgpu-core-26.0.1\src\device\y.rs:40:9"), "{out}");
     assert!(out.contains("library/std/src/rt.rs:206:5"), "{out}");
+    // A released program names the folder of its dependencies otherwise (`xtask`'s private.rs): read the same.
+    let released = r"panicked at /cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-core-26.0.1\src\device\y.rs:40:9";
+    assert_eq!(short_paths(released), r"panicked at wgpu-core-26.0.1\src\device\y.rs:40:9");
     assert!(!out.contains("Jane") && !out.contains("Doe"), "{out}");
 }
 
@@ -282,6 +285,24 @@ fn an_event_holds_no_free_text() {
     assert_eq!(reconstruction_reason("Reconstruction failed in D:\\Worlds\\The Great Pug: wgpu: OutOfMemory"), "gpu out of memory");
     assert_eq!(reconstruction_reason("could not read C:\\Users\\Mira\\Captures\\Pug: NotFound (os 2)"), "a file was missing");
     assert_eq!(reconstruction_reason("Le monde « Pug » n’a pas pu être lu"), "other", "anything else: no words of it");
+}
+
+/// The places a released program's panics name (`xtask`'s private.rs has the compiler write `/cargo` for its own folder) are read
+/// as those of a build that names it: a report is grouped with the ones before.
+#[test]
+fn a_released_program_s_places_group_as_before() {
+    for (before, now, short) in [
+        (
+            r"C:\Users\Jane Doe\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-core-26.0.1\src\device\y.rs",
+            r"/cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-core-26.0.1\src\device\y.rs",
+            Some("wgpu-core-26.0.1/src/device/y.rs"),
+        ),
+        (r"C:\Users\Jane Doe\build\target\release\build\gl-1a2b\out/bindings.rs", r"/target\release\build\gl-1a2b\out/bindings.rs", None),
+    ] {
+        assert_eq!(crate::app_log::source_file(now), crate::app_log::source_file(before));
+        assert_eq!((short_path(before), short_path(now)), (short.map(String::from), short.map(String::from)));
+        assert_eq!(masker().redact(now, 4000), now, "nothing in it is anyone's");
+    }
 }
 
 /// Item 3/8: a panic's frames keep functions and the crates' files, never another folder.

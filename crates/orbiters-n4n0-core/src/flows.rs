@@ -10,9 +10,11 @@
 //! What cannot be checked never acts. Nothing missed is made up later: a time passed by more than [`LATE_S`] is skipped,
 //! and what changed among the friends while the list was not followed for longer than that is not told as news.
 
+pub mod asked;
 pub mod moves;
 pub mod vrcnext;
 
+use asked::{Event, Takes};
 use crate::automations::{self, Condition, Here, Person, Rule, SetBy, Trigger, Verdict, Why};
 use crate::watches::{self, Watch, When};
 use orbiters_core::launcher::{Friend, InstanceAccess, Presence, Status, Whereabouts};
@@ -22,7 +24,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The newest kind of flow this program knows; one of a later kind is kept and shown, never run or written over. A flow is
 /// written with the first kind that holds all it uses ([`Flow::needs`]), so an older program goes on running the rest.
-pub const KIND: u32 = 3;
+pub const KIND: u32 = 4;
 /// The most flows an account keeps, steps and checks one holds.
 pub const FLOWS_MOST: usize = 100;
 pub const STEPS_MOST: usize = 8;
@@ -154,6 +156,13 @@ pub enum Start {
     Press,
     /// A parameter of the avatar the person wears comes to be so.
     Parameter { name: String, is: Goes },
+    /// ChatGPT, that the person connected to Orbiters, asks for it by `name`: the person's own word for it, the only thing of the
+    /// flow that ever leaves this computer. `takes`: the one thing it may say with it.
+    Asked {
+        name: String,
+        #[serde(default)]
+        takes: Option<Takes>,
+    },
 }
 
 /// What a parameter comes to; numbers in thousandths ([`ONE`]).
@@ -399,6 +408,14 @@ pub enum Step {
     },
     /// A switch of the person's own, that a check of any flow can look at ([`More::Switch`]).
     Switch { name: String, turn: Turn },
+    /// The account's VRChat status, the one that was asked for ([`Takes::Status`]).
+    StatusAsked,
+    /// On the person's Orbiters account: an event drafted, seen by them alone until they publish it there.
+    Event { event: Event },
+    /// An idea put on one of their boards, unpublished.
+    Idea { board: Person, title: String, text: String },
+    /// A note on a commission they work on: whoever it is for is told.
+    Update { commission: Person, text: String },
 }
 
 /// A parameter of the avatar worn, as the page offers it.
@@ -447,7 +464,12 @@ pub enum Turn {
 impl Step {
     /// Whether other people see it.
     pub fn seen(&self) -> bool {
-        matches!(self, Step::Status { .. } | Step::Invite | Step::State { .. } | Step::Avatar { .. } | Step::Picture | Step::Parameter { .. })
+        matches!(self, Step::Status { .. } | Step::StatusAsked | Step::Invite | Step::State { .. } | Step::Avatar { .. } | Step::Picture | Step::Parameter { .. } | Step::Update { .. })
+    }
+
+    /// Whether it is done on the person's Orbiters account.
+    pub fn on_orbiters(&self) -> bool {
+        matches!(self, Step::Event { .. } | Step::Idea { .. } | Step::Update { .. })
     }
 
     /// Whether it takes VRChat running on this computer.
@@ -564,6 +586,8 @@ pub enum Cause {
     Press,
     /// A parameter of the avatar: its name and what it came to.
     Parameter { name: String, to: i64 },
+    /// ChatGPT, over Orbiters: the request's id, the moment it is over (Unix seconds) and the status it named.
+    Asked { request: String, until: i64, status: Option<Status> },
 }
 
 /// A flow started: by whom and by what.
@@ -602,7 +626,15 @@ impl Run {
     /// Whether a run that did nothing is worth a line: what someone or the clock asked of this flow alone. Of everyone who moves,
     /// only what ran is.
     pub fn said_when_idle(&self) -> bool {
-        matches!(self.cause, Cause::Request { .. } | Cause::Invited { .. } | Cause::Time { .. } | Cause::Press)
+        matches!(self.cause, Cause::Request { .. } | Cause::Invited { .. } | Cause::Time { .. } | Cause::Press | Cause::Asked { .. })
+    }
+
+    /// The request ChatGPT made of it.
+    pub fn request(&self) -> Option<&str> {
+        match &self.cause {
+            Cause::Asked { request, .. } => Some(request),
+            _ => None,
+        }
     }
 }
 
@@ -708,8 +740,19 @@ impl Start {
         match self {
             Start::Friend { .. } | Start::InviteRequest { .. } | Start::Invited { .. } => true,
             Start::Someone { who, comes } => !comes && *who != Who::Everyone,
+            Start::Asked { takes, .. } => *takes == Some(Takes::Friend),
             _ => false,
         }
+    }
+
+    /// Whether someone is of it: a friend who starts it, or the one it is asked for.
+    pub fn of_someone(&self) -> bool {
+        self.who().is_some() || matches!(self, Start::Asked { takes: Some(Takes::Friend), .. })
+    }
+
+    /// Whether it starts by ChatGPT's asking.
+    pub fn asked(&self) -> bool {
+        matches!(self, Start::Asked { .. })
     }
 
     pub fn who(&self) -> Option<&Who> {
@@ -765,6 +808,7 @@ impl Start {
                     Goes::Changes => tr!("When {parameter} changes", parameter = name),
                 }
             }
+            Start::Asked { name, .. } => tr!("When ChatGPT asks for “{name}”", name = marked(named(name))),
         }
     }
 }
@@ -1035,6 +1079,10 @@ impl Step {
             Step::Switch { name, turn: Turn::On } => tr!("turn on the switch {name}", name = named(name)),
             Step::Switch { name, turn: Turn::Off } => tr!("turn off the switch {name}", name = named(name)),
             Step::Switch { name, turn: Turn::Flip } => tr!("flip the switch {name}", name = named(name)),
+            Step::StatusAsked => tr("set my status to the one it names").into(),
+            Step::Event { event } => tr!("draft the event {name}", name = named(&event.title)),
+            Step::Idea { title, board, .. } => tr!("add the idea {name} to {board}", name = named(title), board = named(&board.name)),
+            Step::Update { commission, .. } => tr!("post an update on {commission}", commission = named(&commission.name)),
         }
     }
 }
@@ -1097,8 +1145,12 @@ impl Flow {
     }
 
     /// The first kind of program that runs all of it: 1, the first page's flows; 2, with the world, the instance and who starts it;
-    /// 3, with what is done to the avatar, switches, waits, "or" and "otherwise".
+    /// 3, with what is done to the avatar, switches, waits, "or" and "otherwise"; 4, asked for by ChatGPT, or with something done on
+    /// Orbiters.
     pub fn needs(&self) -> u32 {
+        if self.start.asked() || self.all_steps().any(|s| s.on_orbiters() || *s == Step::StatusAsked) {
+            return 4;
+        }
         let third = matches!(self.start, Start::Parameter { .. })
             || !self.otherwise.is_empty()
             || self.steps.iter().any(|s| !matches!(s, Step::Tell { .. } | Step::Sound { .. } | Step::Status { .. } | Step::Invite))
@@ -1145,12 +1197,23 @@ impl Flow {
         Some(tr!("Only if {checks}", checks = all))
     }
 
-    /// Whether the step asks the person each time: an invite, but to someone they named who asked for it.
+    /// Whether the step asks the person each time: an invite, but to someone they named who asked for it; and what someone else
+    /// is told of.
     pub fn asks(&self, step: &Step) -> bool {
-        matches!(step, Step::Invite) && !matches!(&self.start, Start::InviteRequest { who: Who::People { .. } })
+        match step {
+            Step::Invite => !matches!(&self.start, Start::InviteRequest { who: Who::People { .. } }),
+            Step::Update { .. } => true,
+            _ => false,
+        }
     }
 
-    /// Whether other people see something of what it does: it is then turned on by a press, never by being finished.
+    /// Whether it is turned on by a press alone, never by being finished: others see something of it, or something else than this
+    /// computer starts it or takes what it makes.
+    pub fn by_press(&self) -> bool {
+        self.seen() || self.start.asked() || self.all_steps().any(Step::on_orbiters)
+    }
+
+    /// Whether other people see something of what it does.
     pub fn seen(&self) -> bool {
         self.all_steps().any(Step::seen)
     }
@@ -1169,6 +1232,7 @@ impl Flow {
             Start::At { minute, days } if *minute >= 1440 || !days_ok(days) => return Err(tr("Choose a time")),
             Start::Every { minutes } if *minutes == 0 || *minutes > 1440 => return Err(tr("Choose from 1 minute to 24 hours")),
             Start::Parameter { name, .. } if !parameter_ok(name) => return Err(tr("Choose a parameter")),
+            Start::Asked { name, .. } if !asked::name_ok(name) => return Err(tr("Name it, as ChatGPT will see it")),
             _ => {}
         }
         if self.steps.is_empty() {
@@ -1188,8 +1252,15 @@ impl Flow {
                 Step::Avatar { avatar } if !orbiters_core::vrchat_log::is_vrchat_id(&avatar.id, "avtr_") => return Err(tr("Choose an avatar")),
                 Step::Parameter { name, .. } if !parameter_ok(name) => return Err(tr("Choose a parameter")),
                 Step::Switch { name, .. } if !switch_ok(name) => return Err(tr("Name the switch")),
+                Step::StatusAsked if !matches!(self.start, Start::Asked { takes: Some(Takes::Status), .. }) => return Err(tr("Let ChatGPT name a status, or choose one")),
+                Step::Event { event } => event.valid()?,
+                Step::Idea { board, title, text } => asked::idea_ok(board, title, text)?,
+                Step::Update { commission, text } => asked::update_ok(commission, text)?,
                 _ => {}
             }
+        }
+        if matches!(self.start, Start::Asked { takes: Some(Takes::Status), .. }) && !self.all_steps().any(|s| *s == Step::StatusAsked) {
+            return Err(tr("Choose “Set the status it names”, or let it name nothing"));
         }
         if [&self.steps, &self.otherwise].iter().any(|s| matches!(s.last(), Some(Step::Wait { .. }))) {
             return Err(tr("Choose what comes after the wait"));
@@ -1198,7 +1269,7 @@ impl Flow {
             return Err(tr("“Otherwise” needs a check"));
         }
         for c in self.only_if.iter().map(Check::bare) {
-            if c.of_them() && self.start.who().is_none() {
+            if c.of_them() && !self.start.of_someone() {
                 return Err(tr("One check is about a friend, and no friend starts this flow"));
             }
             match c {
@@ -1264,6 +1335,7 @@ impl Flow {
             (Cause::Status { status }, _) => tr!("Your status is now {status}", status = automations::status_name(*status)),
             (Cause::Invited { .. }, _) => tr!("{name} invites you to {world}", name = names, world = world),
             (Cause::Press, _) => tr("You pressed Run").into(),
+            (Cause::Asked { .. }, _) => tr("ChatGPT asked for this").into(),
             (Cause::Parameter { name, to }, _) => tr!("{parameter} is now {number}", parameter = name, number = number(*to)),
         }
     }

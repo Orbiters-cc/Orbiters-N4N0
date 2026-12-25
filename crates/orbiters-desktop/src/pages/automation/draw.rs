@@ -30,6 +30,7 @@ pub fn start_glyph(start: &Start) -> &'static str {
         Start::Invited { .. } => icons::ENVELOPE_SIMPLE,
         Start::Press => icons::PLAY,
         Start::Parameter { .. } => icons::SLIDERS_HORIZONTAL,
+        Start::Asked { .. } => icons::CHAT_TEARDROP_TEXT,
     }
 }
 
@@ -72,7 +73,7 @@ pub fn step_glyph(step: &Step) -> &'static str {
         Step::Tell { .. } if cfg!(target_os = "macos") => icons::BELL,
         Step::Tell { .. } => icons::VIRTUAL_REALITY,
         Step::Sound { .. } => icons::SPEAKER_HIGH,
-        Step::Status { .. } => icons::PERSON,
+        Step::Status { .. } | Step::StatusAsked => icons::PERSON,
         Step::Invite => icons::DOOR_OPEN,
         Step::Wait { .. } => icons::HOURGLASS_MEDIUM,
         Step::State { .. } => icons::BOOKMARK_SIMPLE,
@@ -84,6 +85,9 @@ pub fn step_glyph(step: &Step) -> &'static str {
         Step::Music { music: Music::Previous } => icons::SKIP_BACK,
         Step::Parameter { .. } => icons::SLIDERS_HORIZONTAL,
         Step::Switch { .. } => icons::POWER,
+        Step::Event { .. } => icons::CALENDAR_BLANK,
+        Step::Idea { .. } => icons::LIGHTBULB,
+        Step::Update { .. } => icons::PAPER_PLANE_TILT,
     }
 }
 

@@ -14,11 +14,11 @@ fn three_presses_make_a_flow() {
     let mut e = Editor::blank(1, Rect::NOTHING, Who::Favourites);
     assert_eq!((e.open, plain(&e).as_str()), (Some((START, Panel::Kinds)), "When… do…"));
     assert_eq!(e.slots(), [(START, Slot::Start)], "one question at a time");
-    let start = start_choices(&Who::Favourites).swap_remove(0).1;
+    let start = start_choices(&Who::Favourites, false).swap_remove(0).1;
     e.act(Do::Start(start), 0.0);
     assert_eq!(plain(&e), "When any favourite friend comes online, do…");
     let Some((key, Panel::Kinds, _)) = e.soon else { panic!("what it does is asked next: {:?}", e.soon) };
-    let tell = step_choices(&e.flow.start).swap_remove(0).1;
+    let tell = step_choices(&e.flow.start, false).swap_remove(0).1;
     e.act(Do::Step(key, tell), 1.0);
     assert_eq!(e.whole(), Ok(()));
     assert!(!e.flow.seen(), "it only tells: it may turn itself on");
@@ -66,7 +66,7 @@ fn another_start_keeps_who() {
     assert!(e.soon.is_none(), "it does something already: nothing opens by itself");
     e.act(Do::Start(Start::At { minute: 600, days: vec![] }), 0.0);
     assert_eq!(e.whole(), Err("An invite needs a friend to start it"));
-    assert!(!step_choices(&e.flow.start).iter().any(|(_, s)| *s == Step::Invite), "and an invite is not offered");
+    assert!(!step_choices(&e.flow.start, false).iter().any(|(_, s)| *s == Step::Invite), "and an invite is not offered");
 }
 
 /// Times as people write them.
@@ -141,7 +141,7 @@ fn anyone_only_where_the_person_is() {
     *e.flow.start.who_mut().unwrap() = Who::Everyone;
     e.act(Do::Start(Start::Someone { who: Who::Everyone, comes: true }), 0.0);
     assert_eq!(e.flow.start.who(), Some(&Who::Everyone));
-    assert!(!step_choices(&e.flow.start).iter().any(|(_, s)| *s == Step::Invite), "they are here already");
+    assert!(!step_choices(&e.flow.start, false).iter().any(|(_, s)| *s == Step::Invite), "they are here already");
     e.act(Do::Start(Start::Invited { who: Who::Anyone }), 0.0);
     assert_eq!(e.flow.start.who(), Some(&Who::Anyone));
     (e.flow.once, e.flow.rest) = (true, 300);

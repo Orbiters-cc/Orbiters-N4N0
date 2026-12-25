@@ -43,6 +43,9 @@ pub struct Alert {
     pub flow: bool,
     #[serde(default)]
     pub ask: Option<u64>,
+    /// The word of the button that says yes to it.
+    #[serde(default)]
+    pub yes: String,
 }
 
 impl Alert {
@@ -386,7 +389,7 @@ impl Controller {
                 let mut rt = self.friend_watch.locked();
                 rt.alerts += 1;
                 rt.held = None;
-                s.friend_watch.alert = Some(Alert { id: rt.alerts, friend: last.friend.clone(), text: last.says(), until_ms: now + ALERT_MS, for_ms: ALERT_MS, flow: false, ask: None });
+                s.friend_watch.alert = Some(Alert { id: rt.alerts, friend: last.friend.clone(), text: last.says(), until_ms: now + ALERT_MS, for_ms: ALERT_MS, flow: false, ask: None, yes: String::new() });
             }
             s.friend_watch.watches = watches.clone();
             kept = Some((watches, friend_watch_ticket()));

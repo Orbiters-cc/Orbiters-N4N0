@@ -2,7 +2,7 @@
 
 use super::*;
 
-const EACH: [Tool; 3] = TOOLS;
+const EACH: [Tool; 4] = TOOLS;
 
 /// B1. The computer started with its clock hours ahead, VRCNext and Orbiters with it, and a minute later the clock was right.
 #[test]

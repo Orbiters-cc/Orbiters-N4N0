@@ -14,7 +14,8 @@ struct Spot {
     // 1: casts shadows; 1: its map is made again.
     shadows: u32,
     moved: u32,
-    pad: u32,
+    // Which of the maps is its own.
+    map: u32,
 }
 
 struct Lights {
@@ -178,7 +179,7 @@ fn shadow(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups
                 }
                 let chance = ((i * 73856093u) ^ (x * 19349663u) ^ (y * 83492791u)) & 1023u;
                 if (alpha * exp(-0.5 * m) * 1024.0 > f32(chance)) {
-                    atomicMax(&maps[(k * SHADOW + y) * SHADOW + x], bitcast<u32>(1.0 / q));
+                    atomicMax(&maps[(lights.spots[k].map * SHADOW + y) * SHADOW + x], bitcast<u32>(1.0 / q));
                 }
             }
         }
@@ -187,7 +188,7 @@ fn shadow(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups
 
 fn nearest(k: u32, d: vec3<f32>) -> f32 {
     let p = min(vec2<u32>(octahedron(d) * f32(SHADOW)), vec2(SHADOW - 1u));
-    let near = atomicLoad(&maps[(k * SHADOW + p.y) * SHADOW + p.x]);
+    let near = atomicLoad(&maps[(lights.spots[k].map * SHADOW + p.y) * SHADOW + p.x]);
     return select(1.0 / bitcast<f32>(max(near, 1u)), 1e30, near == 0u);
 }
 

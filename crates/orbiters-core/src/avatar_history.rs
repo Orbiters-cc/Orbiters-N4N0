@@ -288,16 +288,13 @@ pub fn read_here(user: Option<&str>) -> Vec<PublicAvatar> {
     // An imported public catalog remains readable after uninstalling its
     // recorder. A synchronized wear event alone says nothing about publicity.
     if let Some(conn) = store.as_ref() {
-        for src in [Stored::Vrcx0, Stored::Vrcx] {
+        for src in [Stored::Vrcx0, Stored::Vrcx0Nanashi, Stored::Vrcx] {
             let from = crate::history_import::app_name(src);
             seen.extend(crate::history_import::avatars_worn(conn, src).into_iter().map(|(at, avatar)| Seen { at, avatar, from }));
         }
     }
     for (variant, path) in crate::vrchat_accounts::vrcx_dbs() {
-        let stored = match variant {
-            crate::vrchat_accounts::VrcxVariant::Vrcx0 => Stored::Vrcx0,
-            crate::vrchat_accounts::VrcxVariant::Vrcx => Stored::Vrcx,
-        };
+        let stored = variant.stored();
         if imported(stored).is_some() {
             continue;
         }

@@ -772,3 +772,78 @@ fn finders_of_a_plain_code_are_found_in_both_polarities() {
         assert_eq!(read.codes, ["https://orbiters.cc"]);
     }
 }
+
+/// Where the code itself (its quiet border left out) lies in the frame, as [`draw`] puts it.
+fn drawn_at(style: &Style) -> Corners {
+    let n = qrcode::QrCode::with_error_correction_level(style.text.as_bytes(), if style.high { qrcode::EcLevel::H } else { qrcode::EcLevel::M }).unwrap().width() as f32;
+    let (yaw, pitch, roll) = (style.yaw.to_radians(), style.pitch.to_radians(), style.roll.to_radians());
+    let half = n * style.module / 2.0;
+    [(-half, -half), (half, -half), (half, half), (-half, half)].map(|(x, y)| {
+        let (x, y) = (x * roll.cos() - y * roll.sin(), x * roll.sin() + y * roll.cos());
+        let (x, z) = (x * yaw.cos(), x * yaw.sin());
+        let (y, z) = (y * pitch.cos(), z + y * pitch.sin());
+        [style.centre.0 + 1500.0 * x / (1500.0 + z), style.centre.1 + 1500.0 * y / (1500.0 + z)]
+    })
+}
+
+/// Batch 1237 row 7: a code read says where it is, in the frame's pixels, whichever look read it: within a tenth of its side at
+/// every corner (a mark is laid round it).
+#[test]
+fn a_code_read_says_where_it_is() {
+    let mut rng = Rng(1237);
+    let (mut placed, mut worst) = (0, 0.0f32);
+    for kind in [Kind::Plain, Kind::Logo, Kind::Angle, Kind::SmallMiddle, Kind::Dots, Kind::Negative] {
+        for _ in 0..4 {
+            let mut canvas = Canvas::world(&mut rng);
+            let s = style(kind, &mut rng);
+            draw(&mut canvas, &s, &mut rng);
+            let bgra = canvas.bgra();
+            let frame = Pixels { width: W, height: H, stride: W * 4, data: &bgra, bgra: true };
+            let truth = drawn_at(&s);
+            let side = (truth[1][0] - truth[0][0]).hypot(truth[1][1] - truth[0][1]);
+            let mut looks = Looks::every();
+            for _ in 0..3 {
+                let copy = looks.copy(&frame);
+                let reading = looks.read(&copy);
+                assert_eq!(reading.codes.len(), reading.at.len());
+                for (text, at) in reading.codes.iter().zip(&reading.at) {
+                    assert_eq!(*text, s.text);
+                    let at = at.expect("its place");
+                    let off = at.iter().zip(&truth).map(|(a, t)| (a[0] - t[0]).hypot(a[1] - t[1])).fold(0.0, f32::max) / side;
+                    assert!(off < 0.1, "{kind:?} by {:?}: {at:?} for {truth:?}", copy.look);
+                    placed += 1;
+                    worst = worst.max(off);
+                }
+            }
+        }
+    }
+    println!("{placed} codes placed, the worst corner {:.1} % of the side off", worst * 100.0);
+    assert!(placed >= 24, "{placed}");
+}
+
+/// Two posters side by side: both are read, each where it is (ZXing reads one code of a picture).
+#[test]
+fn every_code_of_a_picture_is_read_apart() {
+    let mut rng = Rng(77);
+    let mut canvas = Canvas::world(&mut rng);
+    let mut styles = Vec::new();
+    for (k, x) in [480.0, 1400.0].into_iter().enumerate() {
+        let mut s = style(Kind::Plain, &mut rng);
+        s.text = format!("https://orbiters.cc/w/{k}");
+        s.centre = (x, 540.0);
+        s.module = 9.0;
+        draw(&mut canvas, &s, &mut rng);
+        styles.push(s);
+    }
+    let bgra = canvas.bgra();
+    let frame = Pixels { width: W, height: H, stride: W * 4, data: &bgra, bgra: true };
+    let mut looks = Looks::every();
+    let copy = looks.copy(&frame);
+    let reading = looks.read(&copy);
+    assert_eq!(reading.codes.len(), 2, "{:?}", reading.codes);
+    for s in &styles {
+        let k = reading.codes.iter().position(|c| *c == s.text).expect("read");
+        let (at, truth) = (reading.at[k].unwrap(), drawn_at(s));
+        assert!((at[0][0] - truth[0][0]).abs() < 12.0 && (at[2][1] - truth[2][1]).abs() < 12.0, "{at:?} for {truth:?}");
+    }
+}

@@ -93,13 +93,17 @@ fn in_cloud(_: &Path) -> bool {
     false
 }
 
+/// What VRCX-0 and its fork both call a program of theirs: either may be the one that runs.
+const BOTH: [&str; 2] = ["vrcx-0-logger", "vrcx-0-headless"]; // i18n: not shown (program names)
+
 /// Whether a program of this name is the tool, or something of its own that may write its database (VRCX-0's logger, an installer). VRCX's file is
 /// also that of VRCXF, VRCX-Jirai, BetterVRCX and VRCX-Pro (with its `VRCX-Pro.Backend.exe`).
 pub fn is_of(tool: Tool, program: &str) -> bool {
     let name = program.to_ascii_lowercase();
     match tool {
         Tool::Vrcx => name.contains("vrcx") && !name.contains("vrcx-0"), // i18n: not shown (program names)
-        Tool::Vrcx0 => name.contains("vrcx-0"), // i18n: not shown (program names)
+        Tool::Vrcx0 => name.contains("vrcx-0") && !name.contains("vrcx-0-nanashi"), // i18n: not shown (program names)
+        Tool::Vrcx0Nanashi => name.contains("vrcx-0-nanashi") || BOTH.iter().any(|b| name.contains(b)), // i18n: not shown (program names)
         _ => name.starts_with("vrcnext"), // i18n: not shown (program names)
     }
 }

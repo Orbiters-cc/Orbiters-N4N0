@@ -608,6 +608,13 @@ pub(super) fn camera_plane_for(zone: Zone, believed: Option<Plane>, picture: Opt
 /// How high over the controller the cluster's foot floats when it rides a hand (batch 1206): clear of the hand and of what it holds.
 pub const CAMERA_OVER_HAND_M: f32 = 0.07;
 
+/// A code's page and its bar standing by themselves (`OrbitVr::web_stands`): as over the camera, about their own middle.
+pub fn page_places() -> [Placed; 2] {
+    let (bar, page) = (zones::in_units(Zone::CameraWebBar), zones::in_units(Zone::CameraWeb));
+    let middle = bar.rect.union(page.rect).center().to_vec2();
+    [bar, page].map(|p| Placed { rect: p.rect.translate(-middle), ..p })
+}
+
 /// The cluster's plane above a hand: its foot [`CAMERA_OVER_HAND_M`] over the controller, facing the eyes, upright; in the camera's units, so
 /// that the buttons are as large as over the camera.
 pub fn camera_hand_plane(grip: &Matrix34, head: &Matrix34, unit: f32) -> Option<Plane> {
@@ -905,6 +912,22 @@ pub(super) fn parts_feed() -> Option<&'static std::net::UdpSocket> {
 pub const SANDBOX_PRESS_PORT: u16 = 47632;
 
 pub(super) fn sandbox_press_asked() -> Option<String> {
+    for_the_panels(inlet()?.trim())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a test's datagrams would have said: the test's turns read these and never the port, which a sandbox may be using.
+    pub(super) static SAID: std::cell::RefCell<std::collections::VecDeque<String>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+#[cfg(test)]
+fn inlet() -> Option<String> {
+    SAID.with_borrow_mut(|said| said.pop_front())
+}
+
+#[cfg(not(test))]
+fn inlet() -> Option<String> {
     static INLET: std::sync::OnceLock<Option<std::net::UdpSocket>> = std::sync::OnceLock::new();
     let socket = INLET
         .get_or_init(|| {
@@ -918,7 +941,12 @@ pub(super) fn sandbox_press_asked() -> Option<String> {
         .as_ref()?;
     let mut buf = [0u8; 256];
     let (n, _) = socket.recv_from(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf[..n]).trim().to_owned())
+    Some(String::from_utf8_lossy(&buf[..n]).into_owned())
+}
+
+/// What the inlet leaves for the panels to press, whichever of their turns reads it (menus up or down): the computer screen's words are its own.
+pub(super) fn for_the_panels(name: &str) -> Option<String> {
+    (!crate::overlay::floating::screen::stand_in::ask(name)).then(|| name.to_owned())
 }
 
 /// The VR sandbox's `notice <part>` (batch 1215): what a press on that part of the world notice up now asks, sent as the band sends it.

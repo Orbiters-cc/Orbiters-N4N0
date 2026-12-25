@@ -1,6 +1,6 @@
 use super::*;
 
-const EACH: [Tool; 3] = TOOLS;
+const EACH: [Tool; 4] = TOOLS;
 
 fn busy_day(b: &mut Bench) {
     b.journal(&[online(1, T + MIN, A), moved(1, T + 10 * MIN, A, B, 540), offline(1, T + 20 * MIN, B, 600)]);
@@ -25,7 +25,7 @@ fn world(dir: &Path, runs: Option<bool>, now: i64) -> World<'static> {
 fn tool_writes(b: &Bench, n: u8, at: i64) {
     let sql = match b.found.tool {
         Tool::Vrcnext => format!("INSERT INTO friend_events (id, type, timestamp, friend_id) VALUES ('t{at}', 'friend_online', '{}', '{}')", iso(at).replace('Z', "0000Z"), who(n)),
-        _ => format!("INSERT INTO {U}_feed_online_offline (created_at, user_id, display_name, type, location, world_name, time, group_name) VALUES ('{}', '{}', 'x', 'Online', '', '', '', '')", iso(at), who(n)),
+        _ => format!("INSERT INTO {U}_feed_online_offline (created_at, user_id, display_name, type, location, world_name, time, group_name) VALUES ({}, '{}', 'x', 'Online', '', '', '', '')", b.literal(at), who(n)),
     };
     b.db().execute_batch(&sql).unwrap();
 }

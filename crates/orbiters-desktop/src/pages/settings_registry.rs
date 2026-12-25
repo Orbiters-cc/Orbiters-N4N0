@@ -125,6 +125,8 @@ pub enum Gate {
     Headset,
     /// How menus close in the headset, where this system draws it (Windows).
     ClosingEffects,
+    /// This computer's screen in the headset, where this system captures it (Windows).
+    ComputerScreen,
     /// The tiles around VRChat's camera, which need its stream.
     CameraTiles,
     /// The camera's tiles as a headset has them (lining them up, finding the panel in what the eye sees): not on a Mac, which has no headset overlay.
@@ -173,7 +175,7 @@ pub enum Gate {
     AvatarGunChanged,
     /// My devices: this computer can keep its keys safely, and Orbiters offers it to the member (stream F of 2026-11-30).
     Devices,
-    /// VRCX, VRCX-0 or VRCNext (its place in `other_tools::TOOLS`) is on this computer.
+    /// VRCX, VRCX-0, VRCX-0-Nanashi or VRCNext (its place in `other_tools::TOOLS`) is on this computer.
     OtherTool(usize),
     /// A copy of one of their databases was made.
     ToolBackup,
@@ -184,7 +186,7 @@ pub enum Gate {
 pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::MAC_TRACKED_PICTURE { Gate::Around } else { Gate::Headset };
 
 const OTHER_TOOL_ABOUT: &str = mark("From the moment it is on, N4N0 writes what this tool misses while closed into its database.");
-const OTHER_TOOL_WORDS: &str = mark("vrcx vrcnext other tools database sync up to date closed feed history write backup restore");
+const OTHER_TOOL_WORDS: &str = mark("vrcx vrcxf jirai bettervrcx nanashi vrcnext other tools database sync up to date closed feed history write backup restore");
 
 /// What the page knows when it searches: which gates are open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,7 +202,7 @@ pub struct Open {
     /// My devices is offered here (this computer and Orbiters).
     pub devices: bool,
     /// The other VRChat tools on this computer, and whether a copy of a database of theirs is here.
-    pub other_tools: [bool; 3],
+    pub other_tools: [bool; 4],
     pub tool_backup: bool,
 }
 
@@ -212,6 +214,7 @@ impl Open {
             Gate::Around => HERE.around(),
             Gate::MacLooks => cfg!(target_os = "macos"),
             Gate::Headset => HERE.vr_overlay,
+            Gate::ComputerScreen => HERE.steam_vr && crate::computer_screen::OFFERED,
             Gate::ClosingEffects => HERE.vr_overlay && crate::closing_look::DRAWN_HERE,
             Gate::CameraTiles => HERE.around() && orbiters_core::here::camera_frames(),
             Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
@@ -243,7 +246,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
+    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 }
 
 /// One setting.
@@ -544,6 +547,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.camera-line-up", Vr, CARD_CALIBRATION, CAMERA_LINE_UP, mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
         .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&[mark("Line up in VR"), mark("Reset lining up")]),
+    e("vr.codes-in-view", Vr, CARD_AROUND, mark("QR codes in view"), mark("In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself."), mark("qr code scan always on poster link world highlight")).gate(Gate::Windows).controls(&["orbit-codes-in-view"]),
     e("vr.camera-grab-reposition", Vr, CARD_AROUND, mark("Reposition on grab"), mark("With N4N0 on your avatar, the tools follow VRChat's camera once it is seen moving with your hand and line up on its marks while you hold it and for a few seconds after you put it down. A grip that doesn't pick it up never moves them."), mark("automatic reposition pickup grab camera panel marks align"))
         .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&["orbit-camera-grab-reposition"]),
@@ -573,9 +577,11 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.dashboard", Vr, CARD_HEADSET, mark("SteamVR dashboard tab"), mark("Orbiters as a tab in SteamVR's dashboard while SteamVR runs."), mark("SteamVR overlay dashboard tab")).gate(Gate::SteamVr).controls(&["perf-overlay"]),
     e("vr.watch-hand", Vr, CARD_HEADSET, mark("Watch on"), mark("The wrist the watch is on."), mark("wrist hand left right"))
         .gate(Gate::SteamVr)
-        .needs("vr.watch", |s| (!s.settings.floating.watch).then_some(mark("Shown when Orbiters watch is on"))).controls(&["floating-watch-hand"]),
+        .needs("vr.watch", |s| (!s.settings.floating.watch && !(crate::computer_screen::OFFERED && s.settings.floating.screen.button)).then_some(mark("Shown when Orbiters watch is on"))).controls(&["floating-watch-hand"]),
     e("vr.watch", Vr, CARD_HEADSET, mark("Orbiters watch"), mark("The N4N0 mark on a wrist in VR, shown as you turn the wrist to look at it. Point at it with the other hand and pull the trigger once: N4N0's menu opens before you (or on your avatar's N4N0 screen), used with your controllers' lasers while VRChat keeps them; pull again to close it. Grip it to move it. The Orbiters panel floats beside you from the SteamVR tab's Float button."), mark("wrist watch hand left right"))
         .gate(Gate::SteamVr).controls(&["floating-watch"]),
+    e("vr.computer-screen", Vr, CARD_HEADSET, crate::computer_screen::TITLE, crate::computer_screen::WHY, mark("desktop monitor window mouse pointer virtual screen overlay"))
+        .gate(Gate::ComputerScreen).controls(&["floating-screen"]),
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))
         .gate(Gate::SteamVr).controls(&["walk-boost"]),
@@ -636,7 +642,8 @@ pub static ENTRIES: &[Entry] = &[
     e("storage.db-restore", Capture, mark("Database backup"), mark("Restore a backup"), mark("By hand, with N4N0 closed: copy a backup's files into its history folder."), mark("database restore backup history recover")).controls(&[mark("Open the history folder")]),
     e("storage.tool-vrcx", Capture, other_tools_card::CARD, other_tools_card::NAMES[0], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(0)).controls(&["other-tools-vrcx", mark("Restore")]),
     e("storage.tool-vrcx0", Capture, other_tools_card::CARD, other_tools_card::NAMES[1], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(1)).controls(&["other-tools-vrcx0", mark("Restore")]),
-    e("storage.tool-vrcnext", Capture, other_tools_card::CARD, other_tools_card::NAMES[2], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(2)).controls(&["other-tools-vrcnext", mark("Restore")]),
+    e("storage.tool-nanashi", Capture, other_tools_card::CARD, other_tools_card::NAMES[2], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(2)).controls(&["other-tools-vrcx0nanashi", mark("Restore")]),
+    e("storage.tool-vrcnext", Capture, other_tools_card::CARD, other_tools_card::NAMES[3], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(3)).controls(&["other-tools-vrcnext", mark("Restore")]),
     e("storage.tool-restore", Capture, other_tools_card::CARD, other_tools_card::RESTORE, mark("Puts back a copy of that tool's database: the one from before N4N0 first wrote to it, or the newest."), OTHER_TOOL_WORDS).gate(Gate::ToolBackup).controls(&[mark("Restore")]),
     e("storage.raw-folder", Capture, mark("Storage"), mark("Raw captures folder"), mark("Where Mixer's capture simulator writes."), mark("folder path directory Mixer")).controls(&[mark("Change")]),
     // VRChat & performance.

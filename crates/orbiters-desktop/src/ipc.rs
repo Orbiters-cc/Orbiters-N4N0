@@ -332,10 +332,14 @@ pub enum ToService {
     /// "Record 1st person video": starts one if none records; never a stop (REC-05).
     ViewVideo { from_vr: bool },
     CameraQr { active: bool },
+    /// A picture taken with VRChat's camera for the QR code scan under way.
+    CameraPictureTake,
     /// The camera's Links button: one read of what the camera sees (`active`), or the links shown put away.
     CameraLinks { active: bool },
     /// One of the links the camera read, picked: opened as a QR code's link.
     CameraLinkOpen { url: String },
+    /// "Keep the picture": the one a QR code was read in does not go to the Recycle Bin.
+    CameraPictureKeep { id: u64 },
     /// The window's offer to close to the tray (`crate::window_rest`), or none any more.
     WindowRest { offer: Option<crate::state::RestOffer> },
     /// The offer the VR band shows now (`None`: none: hidden by SteamVR's dashboard, replaced by "Talk with N4N0?").
@@ -1955,9 +1959,11 @@ pub(crate) mod tests {
         s.db_import = crate::parts::db_import::Status {
             looked: true,
             cards: vec![crate::parts::db_import::Card { tool: crate::parts::db_import::Tool::Vrcx, state: crate::parts::db_import::CardState::Importing { done: 1, total: 2 } }],
+            called: "VRCXF".into(),
         };
         s.other_tools = crate::parts::other_tools::Status {
             rows: vec![crate::parts::other_tools::Row { tool: crate::parts::other_tools::Tool::Vrcnext, standing: crate::parts::other_tools::Standing::Open, last: Some((5, 6)), first: Some(7), newest: None, copies: 8, restored: None }],
+            called: "VRCXF".into(),
         };
         s.quick_clean = crate::parts::quick_clean::Status { state: crate::parts::quick_clean::State::Measured, cache_plan: 2, rows: vec![crate::parts::quick_clean::Row { id: "recordings".into(), bytes: 9, ..Default::default() }], ..Default::default() };
         s.footprint = crate::parts::footprint::Machine { cores: 16, cpu_percent: Some(23.0), watched: true, ..Default::default() };

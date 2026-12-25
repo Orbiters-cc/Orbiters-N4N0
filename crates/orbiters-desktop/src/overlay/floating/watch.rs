@@ -23,7 +23,17 @@ const PRESSABLE: f32 = 0.5;
 /// Drop the watch's CPU framebuffer & D3D11 textures after this long hidden.
 const EVICT_AFTER: Duration = Duration::from_secs(20);
 
+/// Which button of the wrist it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    /// The watch itself: N4N0's menu.
+    Menu,
+    /// This computer's screen, beside it (batch 1237, [`super::screen`]).
+    Screen,
+}
+
 pub struct Watch {
+    button: Button,
     handle: vr::OverlayHandle,
     canvas: Option<Canvas>,
     presented: crate::overlay::presented::Presented,
@@ -39,12 +49,16 @@ pub struct Watch {
 }
 
 impl Watch {
-    pub fn new(overlay: &vr::Overlay, key: &str) -> anyhow::Result<Self> {
-        let handle = crate::overlay::slots::create(overlay, &format!("{key}.watch"), "Orbiters watch").map_err(|c| crate::overlay::slots::failed("watch: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
+    pub fn new(overlay: &vr::Overlay, key: &str, button: Button) -> anyhow::Result<Self> {
+        let (part, name) = match button {
+            Button::Menu => ("watch", "Orbiters watch"), // i18n: not shown (a name for SteamVR)
+            Button::Screen => ("watch-screen", "Orbiters screen button"), // i18n: not shown (a name for SteamVR)
+        };
+        let handle = crate::overlay::slots::create(overlay, &format!("{key}.{part}"), name).map_err(|c| crate::overlay::slots::failed("watch: SteamVR overlay error", c))?; // i18n: not shown (a name for SteamVR)
         let _ = overlay.set_width_in_meters(handle, WIDTH_M);
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, SORT_ORDER);
-        Ok(Self { handle, canvas: None, presented: Default::default(), on: None, fade: Follow::at(0.0), alpha: 0.0, visible: false, hidden_since: None, drawn: None })
+        Ok(Self { button, handle, canvas: None, presented: Default::default(), on: None, fade: Follow::at(0.0), alpha: 0.0, visible: false, hidden_since: None, drawn: None })
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
@@ -74,9 +88,14 @@ impl Watch {
         // On the back of the wrist, its mark turned right way up for the eyes whatever way the wrist is (palm down, its top would be
         // the thumb's side, towards the chest: upside down, Enzo's headset 2026-11-16).
         let up = head.map_or_else(|| space::eyes_before_watch(right).1, |h| space::eyes_in(&grip, h).1);
-        let relative = space::watch_upright(right, up);
+        let watch = space::watch_upright(right, up);
+        // Both of the wrist's buttons show as the watch is looked at: they come and go together.
+        let target = head.map_or(0.0, |h| space::watch_shown(&space::compose(&grip, &watch), h));
+        let relative = match self.button {
+            Button::Menu => watch,
+            Button::Screen => space::beside_watch(right, up),
+        };
         let transform = space::compose(&grip, &relative);
-        let target = head.map_or(0.0, |h| space::watch_shown(&transform, h));
         // When completely hidden and not facing the eyes, skip SteamVR transform IPC entirely.
         if !self.visible && target == 0.0 && self.fade.value <= 0.01 {
             self.fade = Follow::at(0.0);
@@ -117,9 +136,10 @@ impl Watch {
         }
         let ctx = shared.get_or_insert_with(SharedCtx::new).clone();
         let canvas = self.canvas.get_or_insert_with(|| Canvas::with_shared(ctx, PX, PX, 1.0));
+        let button = self.button;
         // The mark's texture loads on the first frame: paint until it comes.
         for _ in 0..if self.drawn.is_none() { 2 } else { 1 } {
-            canvas.paint(0.0, |p| paint(p, hover, open));
+            canvas.paint(0.0, |p| paint_button(p, button, hover, open));
         }
         let changed = if self.drawn.is_none() { Some([0, 0, PX, PX]) } else { canvas.damage() };
         self.presented.hand_over(changed, std::time::Instant::now(), |r| presenter.show_part(overlay, self.handle, canvas.pixels(), PX, PX, r));
@@ -148,6 +168,11 @@ impl Watch {
 
 /// The watch's face: the N4N0 mark on ink in a ring, the accent while N4N0's menu is open, lighter under a laser.
 pub fn paint(p: &egui::Painter, hover: bool, open: bool) {
+    paint_button(p, Button::Menu, hover, open);
+}
+
+/// Either button of the wrist: the same disc and ring, with its own mark.
+pub fn paint_button(p: &egui::Painter, button: Button, hover: bool, open: bool) {
     let c = PX as f32 / 2.0;
     let centre = pos2(c, c);
     let ring = if open { theme::accent() } else { theme::fg_3() };
@@ -158,7 +183,10 @@ pub fn paint(p: &egui::Painter, hover: bool, open: bool) {
     }
     // (egui strokes a circle outside its radius: the ring is its rim.)
     p.circle_stroke(centre, c - 9.0, Stroke::new(if hover { 9.0 } else { 7.0 }, ring));
-    n4n0_logo::paint(p, egui::Rect::from_center_size(centre, n4n0_logo::size_for_width(PX as f32 * 0.5)), theme::mark());
+    match button {
+        Button::Menu => n4n0_logo::paint(p, egui::Rect::from_center_size(centre, n4n0_logo::size_for_width(PX as f32 * 0.5)), theme::mark()),
+        Button::Screen => orbiters_ui::widgets::icon(p, centre, orbiters_ui::icons::DESKTOP, PX as f32 * 0.48, theme::fg()),
+    }
 }
 
 #[cfg(test)]

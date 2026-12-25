@@ -680,11 +680,38 @@ pub(super) fn three_d_lamps(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
     stage(&mut run, &|e: &mut Editor| e.show_add());
     run.wait(0.8)?;
     run.shoot(out, "edit3d-lamps-add")?;
-    stage(&mut run, &|e: &mut Editor| {
+    // How long the view takes to show a change to the lamps, and with every shadow: on the graphics card the frame that asks has both.
+    let delay = |run: &mut Run, what: &str, change: &dyn Fn(&mut Editor)| -> anyhow::Result<()> {
+        stage(run, change);
+        let began = std::time::Instant::now();
+        let mut lit = None;
+        loop {
+            run.frame(Vec::new(), false)?;
+            let _ = handles.device.poll(eframe::wgpu::PollType::wait_indefinitely());
+            let (shown, whole) = run.app.sessions_mut().viewer_mut().map_or((true, true), |v| v.lamps_shown());
+            let ms = began.elapsed().as_secs_f32() * 1000.0;
+            if shown && lit.is_none() {
+                lit = Some(ms);
+            }
+            if whole {
+                println!("{what}: in the view after {:.0} ms, with every shadow after {ms:.0} ms", lit.unwrap_or(ms));
+                return Ok(());
+            }
+            anyhow::ensure!(ms < 30_000.0, "{what}: not in the view after 30 s");
+        }
+    };
+    delay(&mut run, "the first lamp", &|e: &mut Editor| {
         e.stage_lamp();
-    });
+    })?;
     run.wait(1.0)?;
     run.shoot(out, "edit3d-lamps-one")?;
+    for i in 0..3 {
+        delay(&mut run, "a lamp moved by 10 cm", &|e: &mut Editor| {
+            if let Some(l) = e.edit_mut().lights.lamps.first_mut() {
+                l.at[0] += if i == 1 { -0.2 } else { 0.1 };
+            }
+        })?;
+    }
     // What a frame takes: standing still, a lamp dragged (it looks around itself again), only its strength changed.
     type Change = dyn Fn(&mut orbiters_ui::photo::CaptureLamp, f32);
     let changes: [(&str, &Change); 3] = [("standing still", &|_, _| {}), ("a lamp dragged", &|l, k| l.at[0] += 0.01 * k), ("its strength changed", &|l, k| l.strength = 0.5 + 0.004 * k)];
@@ -734,7 +761,7 @@ pub(super) fn three_d_lamps(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
     let edit = run.app.sessions_mut().viewer_mut().and_then(|v| v.editing_mut()).map(|e| e.edit().clone()).unwrap_or_default();
     run.frame(vec![button(true)], false)?;
     for lamps in [0, 3, orbiters_ui::photo::capture_lights::MAX_LAMPS] {
-        stage(&mut run, &|e: &mut Editor| {
+        delay(&mut run, &format!("{lamps} lamps in one step"), &|e: &mut Editor| {
             e.edit_mut().lights = if lamps == 0 { Default::default() } else { edit.lights.clone() };
             while e.edit().lights.lamps.len() < lamps {
                 let i = e.edit().lights.lamps.len() as f32;
@@ -742,7 +769,7 @@ pub(super) fn three_d_lamps(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
                 l.at = [l.at[0] + 0.6 * (2.4 * i).cos(), l.at[1] + 0.2 * (1.7 * i).sin(), l.at[2] + 0.6 * (2.4 * i).sin()];
                 l.flare = 0.4;
             }
-        });
+        })?;
         run.wait(0.6)?;
         if lamps > 3 {
             run.shoot(out, "edit3d-lamps-eight")?;
@@ -789,16 +816,22 @@ pub(super) fn three_d_lamps(gpu: &mut orbiters_ui::offscreen::Offscreen, out: &P
     if let Some(l) = std::fs::read_to_string(run.app.sessions_mut().open_dir().unwrap_or_default().join(orbiters_reconstruct::lights::FILE)).ok() {
         println!("saved with the capture: {} bytes", l.len());
     }
+    let closed = std::time::SystemTime::now();
     run.click(tr("Close the editor"), 10.0)?;
     run.until("the 3D view", 20.0, |run| run.app.sessions_mut().viewer_mut().is_some_and(|v| !v.editing()))?;
     run.wait(1.0)?;
     run.shoot(out, "edit3d-lamps-view")?;
     // The capture's picture and card in the lamps.
     let dir = run.app.sessions_mut().open_dir().unwrap_or_default();
-    let card = orbiters_core::reconstruction::result_dir(&dir).join(orbiters_core::reconstruction::CARD_FILE);
-    let began = std::time::Instant::now();
-    run.until("the card in the lamps", 60.0, |_| card.is_file())?;
-    println!("the picture and the card in the lamps: {:.2} s", began.elapsed().as_secs_f32());
+    let result = orbiters_core::reconstruction::result_dir(&dir);
+    let tag = orbiters_reconstruct::lights::Lights::load(&dir).tag();
+    // (The picture is written after the card: both are there once it says whose lamps it shows. Timed by the file, from the click:
+    // the shot above takes its own time.)
+    run.until("the picture and the card in the lamps", 60.0, |_| orbiters_reconstruct::edit::picture_lights(&result) == tag)?;
+    let written = std::fs::metadata(result.join(orbiters_core::reconstruction::PREVIEW_FILE)).and_then(|m| m.modified()).ok();
+    if let Some(took) = written.and_then(|at| at.duration_since(closed).ok()) {
+        println!("the picture and the card in the lamps: {:.2} s after the editor was closed", took.as_secs_f32());
+    }
     run.app.sessions_mut().close_viewer();
     run.wait(1.5)?;
     run.shoot(out, "edit3d-lamps-detail")?;

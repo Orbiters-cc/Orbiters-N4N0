@@ -324,7 +324,7 @@ fn music_name(music: Music) -> &'static str {
 
 fn turn_name(turn: Turn) -> &'static str {
     match turn {
-        Turn::On => tr("Turn on"),
+        Turn::On => tr_ctx("switch", "Turn on"),
         Turn::Off => tr("Turn off"),
         Turn::Flip => tr("Flip"),
     }
@@ -938,7 +938,7 @@ impl Editor {
                     match slot {
                         // "And if" and "Or if" are a press apart.
                         Slot::Check(i) if i > 0 => {
-                            let w = (widgets::text_size(&bu, &words).x + 30.0).min(labels - 6.0);
+                            let w = (widgets::text_size(&bu, &words).x + 36.0).min(labels - 2.0);
                             let r = Rect::from_min_size(pos2(left - 10.0, top + HEAD * 0.5 - 14.0), vec2(w, 28.0));
                             let lu = ui.new_child(UiBuilder::new().max_rect(r).id_salt((id, "joins")));
                             let resp = lu.interact(r, id.with("joins"), Sense::click());
@@ -946,8 +946,8 @@ impl Editor {
                             let hover = anim::toggle(&ctx, resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
                             let p = lu.painter();
                             p.rect_filled(r, theme::radius(14.0), theme::mix(theme::white(0.05), theme::white(0.1), hover));
-                            widgets::text_truncated(p, pos2(left, r.center().y), Align2::LEFT_CENTER, &words.color(theme::mix(theme::fg_2(), theme::fg(), hover)), r.width() - 28.0);
-                            caret(p, pos2(r.right() - 13.0, r.center().y), 0.0);
+                            widgets::text_truncated(p, pos2(left, r.center().y), Align2::LEFT_CENTER, &words.color(theme::mix(theme::fg_2(), theme::fg(), hover)), r.width() - 34.0);
+                            caret(p, pos2(r.right() - 14.0, r.center().y), 0.0);
                             if widgets::activated(&resp) {
                                 acts.push(Do::Join(i));
                             }

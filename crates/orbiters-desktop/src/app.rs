@@ -1196,7 +1196,7 @@ impl App {
         // Navigation with a pill that slides to the active page.
         let nav_top = logo_rect.bottom() + 28.0;
         let settings_entry = Some((Page::Settings, tr("Settings"), icons::SLIDERS_HORIZONTAL));
-        let shows_automation = self.page == Page::Automation || pages::automation::any(snap);
+        let shows_automation = self.page == Page::Automation || pages::automation::in_menu(snap);
         let all_items = [
             (Page::Home, tr("Home"), icons::HOUSE),
             (Page::Social, tr("Social"), icons::CHAT_CIRCLE_TEXT),
@@ -1658,6 +1658,7 @@ impl App {
                     self.sessions.open_storage(false);
                 }
                 pages::Go::Projects => self.set_page(Page::Projects, anim::time(&ctx)),
+                pages::Go::Automation => self.set_page(Page::Automation, anim::time(&ctx)),
                 pages::Go::Place { world_id, instance, name, event, picture } => {
                     self.set_page(Page::Home, anim::time(&ctx));
                     self.home.choose_event_place(world_id, instance, name, event, picture);
@@ -2220,7 +2221,9 @@ impl App {
             // Points on a Mac: what its windows are placed in.
             let (outer, maximized, minimized, scale) = ctx.input(|i| {
                 let vp = i.viewport();
-                (vp.outer_rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
+                // Wayland tells no window where it is: its size alone is kept, and the desktop places it.
+                let rect = if cfg!(target_os = "linux") { vp.outer_rect.or_else(|| Some(Rect::from_min_size(pos2(0.0, 0.0), i.viewport_rect().size()))) } else { vp.outer_rect };
+                (rect, vp.maximized == Some(true), vp.minimized == Some(true), i.pixels_per_point())
             });
             if let Some(r) = outer {
                 let rect = crate::window_place::Px::new(r.left() as i32, r.top() as i32, r.right() as i32, r.bottom() as i32);
@@ -2709,6 +2712,10 @@ mod tests {
         assert_eq!(app.capture.revealing(), Some(Part::Vrchats));
         // Another page's name: that page, the element left as it was.
         let mut app = App::offline(ctl);
+        assert!(app.go_named("Events", 1.0));
+        // A press on a flow's notification (batch 1237).
+        app.apply_route_for_test(&egui::Context::default(), crate::controller::assistant::AUTOMATION);
+        assert_eq!(app.page, Page::Automation);
         assert!(app.go_named("Events", 1.0));
         assert_eq!(app.page, Page::Events);
         assert!(!app.capture.is_open());

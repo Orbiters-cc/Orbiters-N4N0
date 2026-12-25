@@ -454,7 +454,10 @@ fn error(reason: Reason, row: &Row, a: &Around, held: &dyn Fn() -> Option<Said>)
             tr("It ends by itself once Unity is closed and the disk is connected. If it never does, its files can go in a folder you can see: some may be missing, and it is no longer kept the same.").into(),
             vec![choice(mark("Put the files in a folder"), icons::FOLDER_OPEN, Act::Rescue)],
         ),
-        Reason::UnsupportedVolume => wrong(tr("This disk can't keep it the same").into(), tr("Move the project to a disk of the APFS format on a Mac, or NTFS on Windows, then try again.").into()),
+        Reason::UnsupportedVolume => wrong(
+            tr("This disk can't keep it the same").into(),
+            if orbiters_core::here::LINUX { tr("Move the project to a disk of the ext4, Btrfs, XFS or F2FS format, then try again.") } else { tr("Move the project to a disk of the APFS format on a Mac, or NTFS on Windows, then try again.") }.into(),
+        ),
         Reason::BackupFull => wrong(tr("Too many replaced files are kept").into(), tr("Each is kept for seven days, then makes room by itself. Those left aside when you chose between two versions stay.").into()),
         // The question is on the other computer: "Go on" only undoes a stop made here.
         Reason::PackageConflict if row.paused_by.iter().any(|d| d == a.this) => Said {

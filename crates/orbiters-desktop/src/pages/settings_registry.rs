@@ -125,6 +125,8 @@ pub enum Gate {
     Headset,
     /// How menus close in the headset, where this system draws it (Windows).
     ClosingEffects,
+    /// This computer's screen in the headset, where this system captures it (Windows).
+    ComputerScreen,
     /// The tiles around VRChat's camera, which need its stream.
     CameraTiles,
     /// The camera's tiles as a headset has them (lining them up, finding the panel in what the eye sees): not on a Mac, which has no headset overlay.
@@ -143,6 +145,8 @@ pub enum Gate {
     CapturePerformance,
     /// Quick MP4 video recording is supported on this computer (Windows).
     VideoRecording,
+    /// The app plays sounds.
+    Sound,
     /// The sound devices SteamVR's start sets.
     VrSound,
     /// Home starts the VRChat that runs on this computer.
@@ -173,7 +177,7 @@ pub enum Gate {
     AvatarGunChanged,
     /// My devices: this computer can keep its keys safely, and Orbiters offers it to the member (stream F of 2026-11-30).
     Devices,
-    /// VRCX, VRCX-0 or VRCNext (its place in `other_tools::TOOLS`) is on this computer.
+    /// VRCX, VRCX-0, VRCX-0-Nanashi or VRCNext (its place in `other_tools::TOOLS`) is on this computer.
     OtherTool(usize),
     /// A copy of one of their databases was made.
     ToolBackup,
@@ -184,7 +188,7 @@ pub enum Gate {
 pub const PLAYER_LIGHT_GATE: Gate = if cfg!(target_os = "macos") && crate::hand_player::MAC_TRACKED_PICTURE { Gate::Around } else { Gate::Headset };
 
 const OTHER_TOOL_ABOUT: &str = mark("From the moment it is on, N4N0 writes what this tool misses while closed into its database.");
-const OTHER_TOOL_WORDS: &str = mark("vrcx vrcnext other tools database sync up to date closed feed history write backup restore");
+const OTHER_TOOL_WORDS: &str = mark("vrcx vrcxf jirai bettervrcx nanashi vrcnext other tools database sync up to date closed feed history write backup restore");
 
 /// What the page knows when it searches: which gates are open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,7 +204,7 @@ pub struct Open {
     /// My devices is offered here (this computer and Orbiters).
     pub devices: bool,
     /// The other VRChat tools on this computer, and whether a copy of a database of theirs is here.
-    pub other_tools: [bool; 3],
+    pub other_tools: [bool; 4],
     pub tool_backup: bool,
 }
 
@@ -212,6 +216,7 @@ impl Open {
             Gate::Around => HERE.around(),
             Gate::MacLooks => cfg!(target_os = "macos"),
             Gate::Headset => HERE.vr_overlay,
+            Gate::ComputerScreen => HERE.steam_vr && crate::computer_screen::OFFERED,
             Gate::ClosingEffects => HERE.vr_overlay && crate::closing_look::DRAWN_HERE,
             Gate::CameraTiles => HERE.around() && orbiters_core::here::camera_frames(),
             Gate::CameraTilesInVr => HERE.vr_overlay && HERE.around() && orbiters_core::here::camera_frames(),
@@ -222,6 +227,7 @@ impl Open {
             Gate::Camera => orbiters_core::here::camera_frames(),
             Gate::CapturePerformance => HERE.camera_frames,
             Gate::VideoRecording => self.video_recording,
+            Gate::Sound => HERE.sound,
             Gate::VrSound => HERE.steam_vr && HERE.sound,
             Gate::Play => HERE.vrchat_runs && HERE.starts_vrchat,
             Gate::Performance => HERE.performance,
@@ -243,7 +249,7 @@ impl Open {
     }
 
     /// Everything open (the tests, which draw every card).
-    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 3], tool_backup: true };
+    pub const ALL: Open = Open { video_recording: HERE.video_recording, bridge: true, bridge_absent: false, vrchat_login: true, gpu_choice: true, gpu_split: true, avatar_gun: true, devices: true, other_tools: [true; 4], tool_backup: true };
 }
 
 /// One setting.
@@ -519,18 +525,18 @@ pub static ENTRIES: &[Entry] = &[
     // Voice & assistant.
     e("voice.assistant", Voice, mark("Assistant"), mark("AI assistant"), mark("Off, N4N0 is a tool without AI: nothing is transcribed, and nothing goes to Orbiters."), mark("AI brain chat answers")).controls(&["n4n0-ai"]),
     e("voice.personality", Voice, mark("Assistant"), mark("Personality and own key"), mark("N4N0's roast level, its language and your own AI key are on the Orbiters website."), mark("roast API key website")).controls(&[mark("Open")]),
-    e("voice.models", Voice, mark("N4N0's ears"), mark("Speech models"), mark("Speech to text on this computer, in 25 languages (NVIDIA Parakeet, Silero VAD): about 490 MB to download. Nothing you say leaves it until it is a sentence for N4N0."), mark("speech recognition transcription install download")).controls(&[mark("Install (490 MB)"), mark("Repair (490 MB)"), mark("Downloading…"), mark("Unpacking…"), mark("Cancel")]),
+    e("voice.models", Voice, mark("N4N0's ears"), mark("Speech models"), mark("Speech to text on this computer, in 25 languages (NVIDIA Parakeet, Silero VAD): about 490 MB to download. Nothing you say leaves it until it is a sentence for N4N0."), mark("speech recognition transcription install download")).gate(Gate::Sound).controls(&[mark("Install (490 MB)"), mark("Repair (490 MB)"), mark("Downloading…"), mark("Unpacking…"), mark("Cancel")]),
     e("voice.mic", Voice, mark("N4N0's ears"), mark("Microphone"), mark("The one N4N0 listens to."), mark("mic input device test")).controls(&["n4n0-mic"]),
     e("voice.sounds", Voice, SOUNDS, mark("Notification sounds"), mark("A short sound when a boop, an invite, an invite request or a friend alert comes in, and when your request or invite goes."), SOUND_WORDS).controls(&["sounds-on"]),
-    e("voice.sounds-volume", Voice, SOUNDS, mark("Volume"), mark("How loud the notification sounds play."), SOUND_WORDS).controls(&["sounds-volume"]),
-    e("voice.sounds-sent", Voice, SOUNDS, super::settings_sounds::SENT, super::settings_sounds::SENT_ABOUT, SOUND_WORDS).controls(&["sounds-sent", "sounds-play-sent", mark("Play")]),
-    e("voice.sounds-message", Voice, SOUNDS, super::settings_sounds::MESSAGE, super::settings_sounds::MESSAGE_ABOUT, SOUND_WORDS).controls(&["sounds-message", "sounds-play-message", mark("Play")]),
-    e("voice.sounds-boop", Voice, SOUNDS, super::settings_sounds::BOOP, super::settings_sounds::BOOP_ABOUT, SOUND_WORDS).controls(&["sounds-boop", "sounds-play-boop", mark("Play")]),
-    e("voice.sounds-group-photo", Voice, SOUNDS, super::settings_sounds::GROUP_PHOTO, super::settings_sounds::GROUP_PHOTO_ABOUT, SOUND_WORDS).controls(&["sounds-group-photo", "sounds-play-group-photo", mark("Play")]),
-    e("voice.sounds-want-to-play", Voice, SOUNDS, super::settings_sounds::WANT_TO_PLAY, super::settings_sounds::WANT_TO_PLAY_ABOUT, SOUND_WORDS).controls(&["sounds-want-to-play", "sounds-play-want-to-play", mark("Play")]),
-    e("voice.sounds-other", Voice, SOUNDS, super::settings_sounds::OTHER, super::settings_sounds::OTHER_ABOUT, SOUND_WORDS).controls(&["sounds-other", "sounds-play-other", mark("Play")]),
-    e("voice.wake", Voice, mark("N4N0's ears"), mark("Wake word"), mark("Start a sentence with “Nano” (N4N0 said aloud) and N4N0 hears it, any time. Every sentence is transcribed on this computer to find it; none is kept."), mark("Nano listen voice hands-free")).controls(&["n4n0-wake"]),
-    e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).controls(&["n4n0-mute"]),
+    e("voice.sounds-volume", Voice, SOUNDS, mark("Volume"), mark("How loud the notification sounds play."), SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-volume"]),
+    e("voice.sounds-sent", Voice, SOUNDS, super::settings_sounds::SENT, super::settings_sounds::SENT_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-sent", "sounds-play-sent", mark("Play")]),
+    e("voice.sounds-message", Voice, SOUNDS, super::settings_sounds::MESSAGE, super::settings_sounds::MESSAGE_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-message", "sounds-play-message", mark("Play")]),
+    e("voice.sounds-boop", Voice, SOUNDS, super::settings_sounds::BOOP, super::settings_sounds::BOOP_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-boop", "sounds-play-boop", mark("Play")]),
+    e("voice.sounds-group-photo", Voice, SOUNDS, super::settings_sounds::GROUP_PHOTO, super::settings_sounds::GROUP_PHOTO_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-group-photo", "sounds-play-group-photo", mark("Play")]),
+    e("voice.sounds-want-to-play", Voice, SOUNDS, super::settings_sounds::WANT_TO_PLAY, super::settings_sounds::WANT_TO_PLAY_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-want-to-play", "sounds-play-want-to-play", mark("Play")]),
+    e("voice.sounds-other", Voice, SOUNDS, super::settings_sounds::OTHER, super::settings_sounds::OTHER_ABOUT, SOUND_WORDS).gate(Gate::Sound).controls(&["sounds-other", "sounds-play-other", mark("Play")]),
+    e("voice.wake", Voice, mark("N4N0's ears"), mark("Wake word"), mark("Start a sentence with “Nano” (N4N0 said aloud) and N4N0 hears it, any time. Every sentence is transcribed on this computer to find it; none is kept."), mark("Nano listen voice hands-free")).gate(Gate::Sound).controls(&["n4n0-wake"]),
+    e("voice.mute", Voice, mark("N4N0's ears"), mark("Mute VRChat while I hold Talk"), mark("The sentence for N4N0 stays out of the world."), mark("mute talk push to talk")).gate(Gate::Sound).controls(&["n4n0-mute"]),
     e("voice.windows-mics", Voice, mark("Microphones"), mark("Microphones"), mark("Speak: the one that moves is the one hearing you. Press one to make it Windows' default."), mark("default mic input level Windows")).gate(Gate::Windows).whole().controls(&["mic-tile"]),
     // Overlay & VR.
     e("vr.wheel", Vr, CARD_AROUND, mark("Around the Action Menu's wheel"), AROUND_WHEEL, mark("Action Menu wheel ring radial overlay")).gate(Gate::Around).controls(&["orbit-wheel"]),
@@ -544,6 +550,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.camera-line-up", Vr, CARD_CALIBRATION, CAMERA_LINE_UP, mark("Line the camera's tools up with VRChat's camera in VR, or go back to what Orbiters measured, for the avatar you wear."), mark("align calibrate offset camera tools corners reset avatar"))
         .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&[mark("Line up in VR"), mark("Reset lining up")]),
+    e("vr.codes-in-view", Vr, CARD_AROUND, mark("QR codes in view"), mark("In a headset, the QR codes you look at are marked where they are, with the site each one opens. Point at one and pull the trigger to open its page; nothing opens by itself."), mark("qr code scan always on poster link world highlight")).gate(Gate::Windows).controls(&["orbit-codes-in-view"]),
     e("vr.camera-grab-reposition", Vr, CARD_AROUND, mark("Reposition on grab"), mark("With N4N0 on your avatar, the tools follow VRChat's camera once it is seen moving with your hand and line up on its marks while you hold it and for a few seconds after you put it down. A grip that doesn't pick it up never moves them."), mark("automatic reposition pickup grab camera panel marks align"))
         .gate(Gate::CameraTilesInVr)
         .needs("vr.camera", |s| (!s.settings.orbit.camera_tiles).then_some(mark("Shown when Around the camera is on"))).controls(&["orbit-camera-grab-reposition"]),
@@ -561,6 +568,7 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.rendering", Vr, CARD_AROUND, RENDERING, RENDERING_WHY, mark("optimized normal best look quality blur frosted glass animated background memory ram performance")).gate(Gate::Around).controls(&["orbit-rendering"]),
     e("vr.size", Vr, CARD_AROUND, mark("Panels' size in VR"), mark("If they sit too near or too far from VRChat's menu in your headset."), mark("scale bigger smaller distance")).gate(Gate::Headset).controls(&["orbit-vr-size"]),
     e("vr.motion", Vr, CARD_AROUND, mark("How they follow your hand in VR"), mark("The tiles around VRChat's menus each follow your hand on a little spring of their own."), mark("spring rigid follow hand")).gate(Gate::Headset).controls(&["orbit-vr-motion"]),
+    e("vr.pages-on-hand", Vr, CARD_AROUND, PAGES_ON_HAND, PAGES_ON_HAND_WHY, mark("smooth smoother page quick menu controller hand headset rate judder")).gate(Gate::Headset).controls(&["orbit-vr-pages-on-controller"]),
     e("vr.closing", Vr, CARD_AROUND, crate::closing_look::TITLE, crate::closing_look::WHY, mark("close dismiss animation effect fire burn dust wind dissolve cells disappear menu")).gate(Gate::ClosingEffects).controls(&["orbit-closing"]),
     e("vr.closing-color", Vr, CARD_AROUND, crate::closing_look::COLOUR, super::closing_row::COLOUR_WHY, mark("fire burn flame color colour closing effect"))
         .gate(Gate::ClosingEffects)
@@ -573,9 +581,11 @@ pub static ENTRIES: &[Entry] = &[
     e("vr.dashboard", Vr, CARD_HEADSET, mark("SteamVR dashboard tab"), mark("Orbiters as a tab in SteamVR's dashboard while SteamVR runs."), mark("SteamVR overlay dashboard tab")).gate(Gate::SteamVr).controls(&["perf-overlay"]),
     e("vr.watch-hand", Vr, CARD_HEADSET, mark("Watch on"), mark("The wrist the watch is on."), mark("wrist hand left right"))
         .gate(Gate::SteamVr)
-        .needs("vr.watch", |s| (!s.settings.floating.watch).then_some(mark("Shown when Orbiters watch is on"))).controls(&["floating-watch-hand"]),
+        .needs("vr.watch", |s| (!s.settings.floating.watch && !(crate::computer_screen::OFFERED && s.settings.floating.screen.button)).then_some(mark("Shown when Orbiters watch is on"))).controls(&["floating-watch-hand"]),
     e("vr.watch", Vr, CARD_HEADSET, mark("Orbiters watch"), mark("The N4N0 mark on a wrist in VR, shown as you turn the wrist to look at it. Point at it with the other hand and pull the trigger once: N4N0's menu opens before you (or on your avatar's N4N0 screen), used with your controllers' lasers while VRChat keeps them; pull again to close it. Grip it to move it. The Orbiters panel floats beside you from the SteamVR tab's Float button."), mark("wrist watch hand left right"))
         .gate(Gate::SteamVr).controls(&["floating-watch"]),
+    e("vr.computer-screen", Vr, CARD_HEADSET, crate::computer_screen::TITLE, crate::computer_screen::WHY, mark("desktop monitor window mouse pointer virtual screen overlay"))
+        .gate(Gate::ComputerScreen).controls(&["floating-screen"]),
     e("vr.coverage", Vr, CARD_HEADSET, mark("Coverage while recording"), mark("In VR, the camera path and what it has covered float above a controller while you record, as in the capture options of Photos & captures. SteamVR shows it in your headset only: never in VRChat's camera or the recording."), mark("path coverage controller")).gate(Gate::SteamVr).controls(&["coverage-overlay"]),
     e("vr.walk", Vr, CARD_HEADSET, mark("Walk boost"), mark("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu."), mark("fast walk speed strength locomotion OVR Advanced Settings driver"))
         .gate(Gate::SteamVr).controls(&["walk-boost"]),
@@ -636,7 +646,8 @@ pub static ENTRIES: &[Entry] = &[
     e("storage.db-restore", Capture, mark("Database backup"), mark("Restore a backup"), mark("By hand, with N4N0 closed: copy a backup's files into its history folder."), mark("database restore backup history recover")).controls(&[mark("Open the history folder")]),
     e("storage.tool-vrcx", Capture, other_tools_card::CARD, other_tools_card::NAMES[0], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(0)).controls(&["other-tools-vrcx", mark("Restore")]),
     e("storage.tool-vrcx0", Capture, other_tools_card::CARD, other_tools_card::NAMES[1], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(1)).controls(&["other-tools-vrcx0", mark("Restore")]),
-    e("storage.tool-vrcnext", Capture, other_tools_card::CARD, other_tools_card::NAMES[2], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(2)).controls(&["other-tools-vrcnext", mark("Restore")]),
+    e("storage.tool-nanashi", Capture, other_tools_card::CARD, other_tools_card::NAMES[2], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(2)).controls(&["other-tools-vrcx0nanashi", mark("Restore")]),
+    e("storage.tool-vrcnext", Capture, other_tools_card::CARD, other_tools_card::NAMES[3], OTHER_TOOL_ABOUT, OTHER_TOOL_WORDS).gate(Gate::OtherTool(3)).controls(&["other-tools-vrcnext", mark("Restore")]),
     e("storage.tool-restore", Capture, other_tools_card::CARD, other_tools_card::RESTORE, mark("Puts back a copy of that tool's database: the one from before N4N0 first wrote to it, or the newest."), OTHER_TOOL_WORDS).gate(Gate::ToolBackup).controls(&[mark("Restore")]),
     e("storage.raw-folder", Capture, mark("Storage"), mark("Raw captures folder"), mark("Where Mixer's capture simulator writes."), mark("folder path directory Mixer")).controls(&[mark("Change")]),
     // VRChat & performance.
@@ -1158,6 +1169,9 @@ mod tests {
     }
 }
 
+/// The page over VRChat's Quick Menu told on the hand's controller (batch 1237).
+pub const PAGES_ON_HAND: &str = mark("Smoother pages on the hand");
+pub const PAGES_ON_HAND_WHY: &str = mark("The page over VRChat's Quick Menu moves at your headset's own rate; it can slide a little against VRChat's menu.");
 /// The page's size (All tools and the other pages around VRChat's menus), batch 1202 round 3.
 pub const PAGE_SIZE_VR: &str = mark("Size of All tools in VR");
 pub const PAGE_SIZE_VR_WHY: &str = mark("All tools and the other pages beside VRChat's menu, larger or smaller. The side tiles move to stay beside them.");

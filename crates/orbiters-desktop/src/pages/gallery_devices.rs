@@ -103,10 +103,16 @@ fn entry_of(t: &TileOut, thumbs_dir: &Path, thumbs: &HashSet<String>) -> Entry {
         (Some(p), Kind::Capture) => orbiters_core::reconstruction::read_report(p).is_some(),
         _ => true,
     };
+    // No world's name travels: the words for it are this device's, in its own language.
+    let world_name = match t.entry.world_name.is_empty() {
+        true if t.entry.world_id.is_empty() => tr("Pictures without a world").into(),
+        true => tr("Unnamed world").into(),
+        false => t.entry.world_name.clone(),
+    };
     Entry {
         key: key_of(t),
         world_id: t.entry.world_id.clone(),
-        world_name: t.entry.world_name.clone(),
+        world_name,
         taken: t.entry.taken,
         instance: t.entry.instance.clone(),
         source_key: None,

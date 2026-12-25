@@ -719,7 +719,9 @@ impl Service {
             ToService::StopVideo { session } => ctl.stop_video_session(session),
             ToService::ViewVideo { from_vr } => ctl.start_view_video(from_vr),
             ToService::CameraQr { active } => ctl.camera_qr(active),
+            ToService::CameraPictureTake => ctl.camera_picture_take(),
             ToService::CameraLinks { active } => ctl.camera_links(active),
+            ToService::CameraPictureKeep { id } => ctl.camera_picture_keep(id),
             ToService::CameraLinkOpen { url } => {
                 ctl.camera_link_open(&url);
             }
@@ -1838,6 +1840,9 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         std::thread::Builder::new().name("tmp-sweep".into()).spawn(move || {
             remove_stale_temporaries(&dir, Duration::from_secs(24 * 3600));
         }).or_log("a thread could not be started");
+    }
+    if !orbiters_core::here::HERE.around() {
+        crate::device_pictures::ask_changes_of(crate::worlds::followed::changed);
     }
     ctl.start();
     orbiters_core::start_trace::stage("controller started"); // i18n: not shown (the start trace)

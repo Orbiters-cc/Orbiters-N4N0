@@ -599,10 +599,12 @@ pub fn view_only(p: &Painter, rect: Rect, cleaning: bool) {
     p.rect_filled(rect, theme::radius(rect.height() * 0.5), theme::surface_soft());
     let (glyph, text) = if cleaning { (icons::BROOM, tr("Deleting its capture files…")) } else { (icons::CUBE_FOCUS, tr("3D view only: capture files deleted")) };
     let t = Txt::new(text, 13.0).weight(weight::MEDIUM).color(theme::fg_3());
-    let tw = p.layout_job(t.job(f32::INFINITY)).size().x;
+    // In a language whose words are longer than the line, cut short inside it.
+    let room = (rect.width() - 23.0 - 24.0).max(20.0);
+    let tw = p.layout_job(t.job(f32::INFINITY)).size().x.min(room);
     let x = rect.center().x - (tw + 15.0 + 8.0) * 0.5;
     widgets::icon(p, pos2(x + 7.5, rect.center().y), glyph, 15.0, theme::fg_3());
-    widgets::text(p, pos2(x + 23.0, rect.center().y), Align2::LEFT_CENTER, &t);
+    widgets::text_truncated(p, pos2(x + 23.0, rect.center().y), Align2::LEFT_CENTER, &t, room);
 }
 
 #[cfg(test)]

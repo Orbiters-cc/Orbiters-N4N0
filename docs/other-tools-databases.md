@@ -1,12 +1,16 @@
 # Other VRChat tools' databases
 
-While N4N0 is open and VRCX, VRCX-0 or VRCNext is closed, N4N0 writes what the tool missed into the tool's own database (batch 1235).
+Two things are done with them. **Kept up to date**: while N4N0 is open and VRCX (or a fork of it), VRCX-0, VRCX-0-Nanashi or VRCNext is closed, N4N0
+writes what the tool missed into the tool's own database (batch 1235). **Imported**: Home's cards put what these hold into N4N0's own history (batch 1214,
+`orbiters_core::history_import`), those of the forks as those of the tools they come from.
+
+What follows is about writing.
 Settings › Capture & storage › Other VRChat tools: one switch for each tool found, off until turned on. Code: `orbiters_core::other_tools`
 (what and how), `orbiters_core::friend_journal` (where the friends' part comes from), `orbiters-desktop/src/controller/other_tools.rs` (when).
 
 What is said here of the tools was read in their public source: VRCX `v2026.11.14` (vrcx-team/VRCX), VRCX-0 `v2.38.0-beta.2` (Map1en/VRCX-0),
 VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables differ is not written to until it is looked at and added
-(`other_tools/{vrcx,vrcx0,vrcnext}.sql` are the tools' own CREATE statements, and what a database is compared with).
+(`other_tools/{vrcx,vrcx0,vrcx0nanashi,vrcnext}.sql` are the tools' own CREATE statements, and what a database is compared with).
 
 ## Rules
 
@@ -23,7 +27,7 @@ VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables diffe
 - **All or nothing, in pieces.** Transactions of about 200 journal rows (100 visits), each over one view of the database, with SQLite's own lock and
   250 ms of patience. If anyone wrote since the view was taken, SQLite refuses ours. One that would hold the lock over 180 ms is taken back and
   made again half as large. Nothing of the schema, `user_version`, journal mode or any other setting is changed.
-- **Known tables only**: columns, types, NOT NULL, primary key, unique constraints and indexes, CHECK and REFERENCES, triggers (none allowed),
+- **Known tables only**: columns, types, NOT NULL, primary key, unique constraints and indexes, CHECK and REFERENCES, triggers (none allowed but VRCX-0-Nanashi's own),
   journal mode WAL, `user_version`, and the tool's own number of its tables' version. Other tables beside them (VRCX-Jirai has some) do not matter.
 - **The file is left as the tool leaves it when it closes**: everything in the database, nothing in the write-ahead log. A full `-wal` beside a
   closed tool's file is read into whatever older copy a person puts there, and damages it. After the writes of a pass the log goes in
@@ -60,7 +64,8 @@ VRCNext `2027.0.1` (shinyflvre/VRCNext, `f8cc726`). A version whose tables diffe
   the quit, which N4N0 waits for to be sure.
 - **Only what N4N0 recorded.** Friends: `friend_events`, written only from the list of the account signed in to N4N0 while it follows VRChat
   (`sessions` and `places` cannot be used: the list they are made from can be a tool's copy). Visits, people, videos: rows whose `source` is
-  N4N0. Device sync carries both from the person's other computers. Rows an import brought are never written.
+  N4N0. Device sync carries both from the person's other computers. Rows an import brought are never written, nor is anything of them looked up for a row
+  of ours: a world's name comes only from N4N0's own visits (`Job::world_name`), a person's from VRChat's friend list or N4N0's own log.
 - **A visit is written once it is over.** One of this computer goes on while VRChat runs or its log is not read to the end, however long the log is
   silent. One of another computer is over 30 minutes after its last sign when a later visit is known, else after a day.
 - **From the switch on.** The moment is the setting's, one for every account. Off, or a copy put back: every account starts anew. What happened before is
@@ -134,6 +139,36 @@ No feed table has a unique constraint: the check for the same moment is N4N0's o
 | `_activity_*_v2` | made by the tool from its feeds. It reads feeds newer than `source_last_created_at` only: rows of ours older than that show in the feed, and in the activity charts once the tool rebuilds them |
 | Portals, group names of instances, video titles, own join and leave | N4N0 does not record them |
 
+**Whose a visit is.** VRCX-0 and its fork keep several accounts' game logs in one table, each row with its account's number (`owner_id`), and show an account
+its own rows and those with 0, from before they kept it (`owner_id IN (0, …)` in `player_list.rs`, `annual_recap.rs`). N4N0 looks for a visit the same way:
+one in the same instance at the same time that is another account's says nothing of this one's, which is written. The tables take a row of one second once,
+whoever's it is (`UNIQUE(created_at, location)`, `(created_at, type, display_name)`, `(created_at, video_url)`), and two accounts side by side see the same person
+come in the same second. A visit with such a row is written whole a millisecond later within its seconds, N4N0 knowing no more than the second; in
+VRCX-0-Nanashi, which keeps seconds, with the `event_discriminator` it gives such a time (`beside_others`).
+
+### VRCX's forks
+
+VRCXF (`b26d6a9`), VRCX-Jirai (`c7eaf00`), BetterVRCX (`4e050a5`) and VRCX-Pro (`0c8b225`) keep VRCX's own file, `VRCX/VRCX.sqlite3`, with VRCX's tables and
+statements; their `databaseVersion` is 18, 16, 17 and 18. The file does not say which of them wrote it, and all of them may in turn. So **one file is one
+tool**: one switch, one import, one copy. The cards call it by what is installed (`vrchat_accounts::vrcx_called`): Windows' list of installed programs
+(`VRCXF`, `VRCX-Jirai`, `BetterVRCX`, `VRCX-Pro`, `VRCX`, as their installers write them), the apps in the Applications folders on a Mac. With several, all names;
+with none found (a portable copy), "VRCX". A version of the tables N4N0 does not know is not written to, as with VRCX.
+
+### VRCX-0-Nanashi
+
+`bc1a4b5`, a fork of VRCX-0 with a folder and file of its own, `VRCX-0-Nanashi/VRCX-0-Nanashi.sqlite3`. What differs from VRCX-0:
+
+- times are whole Unix seconds in INTEGER columns (`crates/persistence/src/migrations/epoch_seconds.rs`), written so by N4N0 too. Read through temporary views
+  that give them VRCX's form (`vrchat_accounts::readable_times`): nothing in the file changes;
+- `event_discriminator` tells rows of one second apart: the SHA-256 of a time that is not a whole second, empty for others (`legacy_event_discriminator`); `user_version` is 2, `databaseVersion` 18;
+- triggers raise a revision when a row of the game log is changed or deleted (`migrations/`), and three more, `config_local_change_*`, made when it starts
+  (`config/repository.rs` L80-118), note when a setting changed. N4N0 only adds rows and changes no setting. These triggers and no others are allowed. A new file
+  has the first and gets the others at its first start, so each may be missing. It has more, for its sync between computers, on tables N4N0 does not write.
+  All the statements of VRCX, its forks, VRCX-0 and VRCNext that make something were gone through for the same: none of them makes a trigger;
+- the pointer to a moved folder still has VRCX-0's name (`VRCX-0.data-dir.json`), looked for in its own folder. When the folder it names is not there (a drive
+  taken out), the tool does not start, and N4N0 finds no database: never the one in the usual place, which is an old one. The same for VRCX-0;
+- it shares `vrcx-0-logger` and `vrcx-0-headless` with VRCX-0: while one of them runs, both tools count as running.
+
 ## VRCNext
 
 Times: `2026-12-23T18:04:05.1230000Z` (.NET "o"). Rows have an id of the tool's; ours are `n4n0_` and a digest of what the row is, so the same
@@ -163,7 +198,7 @@ place (`friend_event_colocated`, a guess the tool makes from its live list); Pho
 
 ## Trying it on a copy
 
-`cargo run --release -p orbiters-core --example other_tools_check -- <vrcx|vrcx0|vrcnext> <copy> <usr_…>`: only a copy in a folder named
+`cargo run --release -p orbiters-core --example other_tools_check -- <vrcx|vrcx0|vrcx0nanashi|vrcnext> <copy> <usr_…>`: only a copy in a folder named
 `other-tools-trial`, never one in the tools' real folders. It says which tables are not as known, writes a made-up day, writes again (nothing may
 come), and checks the file. Then open the tool on that copy.
 
@@ -198,3 +233,5 @@ Times on an M-series Mac with a fast disk, release build, a million rows of frie
 | Longest the lock was held meanwhile | under 1 ms | 3 ms | 1 ms |
 | A log of 300 MB the tool left | 0.3 s | 0.3 s | 0.3 s |
 | Longest another program's write waited meanwhile | 64 ms | 64 ms | 64 ms |
+
+VRCX-0-Nanashi: 60 random rounds (first seed 41001, `R_ONLY=nanashi`), 13,330 entries written in 784 openings, held.

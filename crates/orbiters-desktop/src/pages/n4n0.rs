@@ -9,6 +9,7 @@ use crate::ipc::N4n0Command;
 use crate::state::{CallLink, CallPhase, CallView, N4n0Face, N4n0Status};
 use egui::{pos2, vec2, Align2, Layout, Sense, Ui, UiBuilder};
 use orbiters_i18n::{mark, tr, tr_ctx, tr_latin, tr_n};
+use orbiters_n4n0::NO_PANEL;
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
@@ -99,6 +100,8 @@ fn friend_alerts(ui: &mut Ui, cx: &Cx) {
         } else if crate::system_notice::reach() == crate::system_notice::Reach::Yes && cfg!(target_os = "macos") {
             // A Mac (batch 1201 C): Notification Center, and no VR overlay there.
             tr("N4N0 tells you with a notification of macOS, in its Notification Center.")
+        } else if crate::system_notice::reach() == crate::system_notice::Reach::Yes && orbiters_core::here::LINUX {
+            tr("N4N0 tells you with a notification of your desktop, while this window is open.")
         } else if crate::system_notice::reach() == crate::system_notice::Reach::Yes {
             tr("N4N0 tells you with a Windows notification, and in the headset while the VR overlay runs.")
         } else {
@@ -247,7 +250,7 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
                 let mut bu = ui.new_child(UiBuilder::new().max_rect(r).layout(Layout::left_to_right(egui::Align::Center)));
                 bu.spacing_mut().item_spacing = vec2(8.0, 0.0);
-                if Button::new(tr("Show a test message")).icon(icons::PLAY).size(Size::Sm).enabled(n4n0.prop_sync.is_some()).show(&mut bu).clicked() {
+                if Button::new(tr("Show a test message")).icon(icons::PLAY).size(Size::Sm).enabled(has_panel(n4n0)).show(&mut bu).clicked() {
                     // It reaches the avatar's panel, which has no Japanese glyphs: English there.
                     cx.ctl.n4n0(N4n0Command::Say { text: tr_latin(mark("Hi, I'm N4N0. Yes, the one in the menu. No, I'm not your friend.")).into() });
                 }
@@ -396,8 +399,9 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
             // Friend alerts N4N0 keeps (batch 1130 K): the one place they are listed and stopped.
             placed(m, cards, key + 7, mark("Friend alerts"), |ui| friend_alerts(ui, cx));
 
-            let prop = n4n0.prop_sync.is_some();
+            let prop = has_panel(n4n0);
             let testing_sub = match n4n0.prop_sync {
+                Some(_) if !prop => tr(NO_PANEL).to_string(),
                 Some(n) => tr!("What everyone sees of your N4N0 · {count} text slots", count = n),
                 None => tr("Wear an avatar with the N4N0 prop in VRChat to test it").to_string(),
             };
@@ -760,6 +764,7 @@ fn call_line(call: &CallView) -> String {
         CallPhase::Calling => tr!("Calling {name}…", name = call.name),
         CallPhase::Ringing => tr!("{name} is calling", name = call.name),
         CallPhase::Connecting => tr("Connecting…").to_string(),
+        CallPhase::Connected if call.connecting_again => tr("Connecting…").to_string(),
         CallPhase::Connected => {
             let since = call.connected_at_ms.map(|t| now_ms().saturating_sub(t) / 1000).unwrap_or(0);
             let time = format!("{}:{:02}", since / 60, since % 60);
@@ -826,6 +831,11 @@ fn note(ui: &mut Ui, text: &str, color: egui::Color32) {
     ui.painter().galley(r.min, g, color);
 }
 
+/// Whether the worn avatar's N4N0 has a panel to write on: one without the floating N4N0 has none.
+fn has_panel(n4n0: &N4n0Status) -> bool {
+    n4n0.prop_sync.is_some() && !n4n0.without_drone
+}
+
 /// The panel as people see it: four rows of 32 characters, white on a dark glass, empty when N4N0 is quiet.
 fn panel_preview(ui: &mut Ui, n4n0: &N4n0Status) {
     let width = ui.available_width().min(520.0);
@@ -837,6 +847,9 @@ fn panel_preview(ui: &mut Ui, n4n0: &N4n0Status) {
             for (i, row) in text.lines().take(4).enumerate() {
                 widgets::text(p, pos2(r.left() + 18.0, r.top() + 22.0 + i as f32 * 22.0), Align2::LEFT_CENTER, &Txt::new(row, 14.0).mono().color(theme::fg()));
             }
+        }
+        (None, Some(_)) if !has_panel(n4n0) => {
+            widgets::text(p, r.center(), Align2::CENTER_CENTER, &Txt::new(tr(NO_PANEL), 12.5).color(theme::fg_4()));
         }
         (None, Some(_)) => {
             widgets::text(p, r.center(), Align2::CENTER_CENTER, &Txt::new(tr("The panel is hidden until N4N0 speaks"), 12.5).color(theme::fg_4()));
@@ -954,4 +967,14 @@ mod live_tests {
         assert!(!crate::footprint_view::translation_switch(&snap).is_empty());
         assert!(!crate::footprint_view::speech_switch(&snap).is_empty());
     }
+}
+
+#[test]
+fn test_messages_are_offered_only_where_there_is_a_panel() {
+    let mut n4n0 = N4n0Status::default();
+    assert!(!has_panel(&n4n0), "no N4N0");
+    n4n0.prop_sync = Some(8);
+    assert!(has_panel(&n4n0), "an N4N0 as every avatar had it");
+    n4n0.without_drone = true;
+    assert!(!has_panel(&n4n0), "its N4N0 has no drone");
 }

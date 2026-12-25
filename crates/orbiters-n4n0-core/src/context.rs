@@ -230,6 +230,8 @@ pub struct Moment {
     pub avatar_name: Option<String>,
     /// The avatar carries the N4N0 prop (answers show on its panel).
     pub n4n0_prop: bool,
+    /// That N4N0 has no panel: it has no drone.
+    pub n4n0_without_panel: bool,
     pub afk: bool,
     /// The video the world played last, with its title when known.
     pub last_video: Option<(String, Option<String>)>,
@@ -265,7 +267,9 @@ impl Moment {
                 out.push_str("The owner is away (AFK).\n"); // i18n: not shown
             }
         }
-        if self.n4n0_prop {
+        if self.n4n0_prop && self.n4n0_without_panel {
+            out.push_str("The owner's avatar carries N4N0 without its panel: answers show in Orbiters - N4N0 only.\n"); // i18n: not shown
+        } else if self.n4n0_prop {
             out.push_str("The owner's avatar carries the N4N0 prop: your answers show on its panel.\n"); // i18n: not shown
         } else if self.avatar_name.is_some() || self.vrchat_running {
             out.push_str("The owner's avatar has no N4N0 prop: answers show in Orbiters - N4N0 only.\n"); // i18n: not shown
@@ -346,6 +350,13 @@ mod tests {
         assert!(s.contains(r#"{"avatar":"Rexouium","last_video_played":{"title":"Song","url":"https://youtu.be/x"},"world":"The Black Cat"}"#), "{s}");
         assert!(s.ends_with("\"Clothes / Hoodie\" (toggle, off)\n"));
         assert!(Moment::default().summary().starts_with("VRChat is not running"));
+    }
+
+    #[test]
+    fn an_n4n0_without_its_panel_is_said_so() {
+        let s = Moment { vrchat_running: true, n4n0_prop: true, n4n0_without_panel: true, ..Default::default() }.summary();
+        assert!(s.contains("carries N4N0 without its panel: answers show in Orbiters - N4N0 only"), "{s}");
+        assert!(!s.contains("your answers show on its panel"), "{s}");
     }
 
     #[test]

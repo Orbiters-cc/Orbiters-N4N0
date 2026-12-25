@@ -15,6 +15,7 @@ use crate::dataset::{sample_rgb, Dataset, DepthGrid};
 use crate::gaussians::{logit, sigmoid, Gaussians};
 use anyhow::Context as _;
 use orbiters_i18n::tr;
+use rayon::prelude::*;
 use std::path::Path;
 
 const AZIMUTHS: usize = 64;
@@ -392,6 +393,35 @@ impl Level {
     }
 }
 
+/// [`RELAX`] sweeps over a map `w` texels wide, each from its first texel to its last, giving every texel of `unknown` (the
+/// columns of each row) its four neighbours' mean, around in longitude: a texel reads its left and upper neighbours as its
+/// own sweep left them, its right and lower ones as the sweep before did. The sweeps run together, each two rows behind the
+/// one before it, which leaves every texel exactly those neighbours; the rows they are at are then all even or all odd, and
+/// the rows they read the others.
+fn relax(rgb: &mut [[f32; 3]], unknown: &[Vec<usize>], w: usize) {
+    let h = unknown.len();
+    let (mut even, mut odd): (Vec<(usize, &mut [[f32; 3]])>, Vec<_>) = rgb.chunks_mut(w).enumerate().partition(|(y, _)| y % 2 == 0);
+    for turn in 0..h + 2 * (RELAX - 1) {
+        // Sweep k is at row turn − 2k.
+        let (first, last) = ((turn + 2).saturating_sub(2 * RELAX).max(turn % 2), turn.min(h - 1));
+        let (rows, others) = if turn % 2 == 0 { (&mut even, &odd) } else { (&mut odd, &even) };
+        if first > last {
+            continue;
+        }
+        rows[first / 2..=(last - turn % 2) / 2].par_iter_mut().for_each(|(y, row)| {
+            let y = *y;
+            let up = (y > 0).then(|| &*others[(y - 1) / 2].1);
+            let down = (y + 1 < h).then(|| &*others[(y + 1) / 2].1);
+            for &x in &unknown[y] {
+                let (left, right) = (row[(x + w - 1) % w], row[(x + 1) % w]);
+                // The poles' rows stand in for the ones past them.
+                let (above, below) = (up.map_or(row[x], |r| r[x]), down.map_or(row[x], |r| r[x]));
+                row[x] = [0, 1, 2].map(|k| 0.25 * (left[k] + right[k] + above[k] + below[k]));
+            }
+        });
+    }
+}
+
 /// The values of a map `w` × `h` texels whose `known` ones are set, carried smoothly into the others: a pyramid of the
 /// known values averaged two by two, then from its top down each texel keeps its own value by the share of it that is
 /// known and takes the coarser level's (bilinear, around in longitude) for the rest, and the texels nothing reached
@@ -401,7 +431,7 @@ fn spread(values: Vec<[f32; 3]>, known: &[bool], w: usize, h: usize) -> Vec<[f32
     while let Some(p) = levels.last().filter(|l| l.w >= 4 && l.h >= 2) {
         let (cw, ch) = (p.w / 2, p.h / 2);
         let (mut rgb, mut weight) = (vec![[0f32; 3]; cw * ch], vec![0f32; cw * ch]);
-        for y in 0..ch {
+        rgb.par_chunks_mut(cw).zip(weight.par_chunks_mut(cw)).enumerate().for_each(|(y, (rgb, weight))| {
             for x in 0..cw {
                 let (mut sum, mut total) = ([0f32; 3], 0f32);
                 for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
@@ -412,11 +442,11 @@ fn spread(values: Vec<[f32; 3]>, known: &[bool], w: usize, h: usize) -> Vec<[f32
                     total += p.weight[i];
                 }
                 if total > 0.0 {
-                    rgb[y * cw + x] = sum.map(|s| s / total);
+                    rgb[x] = sum.map(|s| s / total);
                 }
-                weight[y * cw + x] = total.min(1.0);
+                weight[x] = total.min(1.0);
             }
-        }
+        });
         levels.push(Level { w: cw, h: ch, rgb, weight });
     }
     // The top: what no known texel reaches takes the known texels' mean (nothing known: zero).
@@ -430,32 +460,32 @@ fn spread(values: Vec<[f32; 3]>, known: &[bool], w: usize, h: usize) -> Vec<[f32
     for l in (0..levels.len() - 1).rev() {
         let (fine, coarse) = levels.split_at_mut(l + 1);
         let (f, c) = (&mut fine[l], &coarse[0]);
-        let mut unknown = Vec::new();
-        for y in 0..f.h {
-            for x in 0..f.w {
-                let i = y * f.w + x;
-                let a = f.weight[i];
-                if a < 1.0 {
-                    let up = c.sample((x as f32 + 0.5) / 2.0 - 0.5, (y as f32 + 0.5) / 2.0 - 0.5);
-                    f.rgb[i] = [0, 1, 2].map(|k| a * f.rgb[i][k] + (1.0 - a) * up[k]);
-                    f.weight[i] = 1.0;
-                    if a == 0.0 {
-                        unknown.push(i);
+        // The columns nothing reached, row by row.
+        let unknown: Vec<Vec<usize>> = f
+            .rgb
+            .par_chunks_mut(f.w)
+            .zip(f.weight.par_chunks_mut(f.w))
+            .enumerate()
+            .map(|(y, (rgb, weight))| {
+                let mut unknown = Vec::new();
+                for x in 0..rgb.len() {
+                    let a = weight[x];
+                    if a < 1.0 {
+                        let up = c.sample((x as f32 + 0.5) / 2.0 - 0.5, (y as f32 + 0.5) / 2.0 - 0.5);
+                        rgb[x] = [0, 1, 2].map(|k| a * rgb[x][k] + (1.0 - a) * up[k]);
+                        weight[x] = 1.0;
+                        if a == 0.0 {
+                            unknown.push(x);
+                        }
                     }
                 }
-            }
-        }
+                unknown
+            })
+            .collect();
         // The coarser levels' averages reach into the known texels: next to them the values would step. Each texel
         // nothing reached at this level takes its neighbours' mean a few times over, so the fill starts where the known
         // texels end.
-        for _ in 0..RELAX {
-            for &i in &unknown {
-                let (x, y) = (i % f.w, i / f.w);
-                let (left, right) = (y * f.w + (x + f.w - 1) % f.w, y * f.w + (x + 1) % f.w);
-                let (up, down) = (y.saturating_sub(1) * f.w + x, (y + 1).min(f.h - 1) * f.w + x);
-                f.rgb[i] = [0, 1, 2].map(|k| 0.25 * (f.rgb[left][k] + f.rgb[right][k] + f.rgb[up][k] + f.rgb[down][k]));
-            }
-        }
+        relax(&mut f.rgb, &unknown, f.w);
     }
     std::mem::take(&mut levels[0].rgb)
 }
@@ -487,15 +517,12 @@ impl SkyMap {
         assert_eq!(known.len(), w * h, "a known flag per texel");
         let Some(profile) = self.profile(known) else { return };
         let residual = (0..w * h).map(|t| if known[t] { [0, 1, 2].map(|k| self.rgb[t][k] - profile[t / w][k]) } else { [0.0; 3] }).collect();
-        let carried = spread(residual, known, w, h);
-        let distance = distance_to_known(known, w, h);
+        let (carried, distance) = rayon::join(|| spread(residual, known, w, h), || distance_to_known(known, w, h));
         let degrees = 180.0 / h as f32;
-        for t in 0..w * h {
-            if !known[t] {
-                let keep = (-distance[t] * degrees / CARRY_DEG).exp();
-                self.rgb[t] = [0, 1, 2].map(|k| (profile[t / w][k] + keep * carried[t][k]).clamp(0.0, 1.0));
-            }
-        }
+        self.rgb.par_iter_mut().enumerate().filter(|(t, _)| !known[*t]).for_each(|(t, rgb)| {
+            let keep = (-distance[t] * degrees / CARRY_DEG).exp();
+            *rgb = [0, 1, 2].map(|k| (profile[t / w][k] + keep * carried[t][k]).clamp(0.0, 1.0));
+        });
     }
 
     /// The sky's colour by elevation, one per row, from the `known` texels of the rows with [`ROW_KNOWN`] of them (a
@@ -512,6 +539,7 @@ impl SkyMap {
         let elevation = |y: usize| 90.0 - (y as f32 + 0.5) / h as f32 * 180.0;
         let enough = ROW_KNOWN.max(w / 100);
         let rows: Vec<Option<([f32; 3], usize)>> = (0..h)
+            .into_par_iter()
             .map(|y| {
                 let (mut sum, mut n) = ([0f64; 3], 0usize);
                 for (c, _) in self.rgb[y * w..(y + 1) * w].iter().zip(&known[y * w..(y + 1) * w]).filter(|(_, k)| **k) {
@@ -747,6 +775,30 @@ mod tests {
         }
         // Straight up, the seen sky's colour, never the seeding placeholder.
         assert!(map.rgb.iter().take(w).all(|c| (0.25..0.5).contains(&c[0]) && c[1] == c[0]), "{:?}", map.rgb[0]);
+    }
+
+    /// The sweeps that run together give each texel what one after another gave it, to the bit, whatever is unknown (whole
+    /// rows, the poles, the seam) and however low the map.
+    #[test]
+    fn sweeps_together_are_the_sweeps_one_after_another() {
+        let mut rng = fastrand::Rng::with_seed(17);
+        for (w, h, share) in [(4usize, 1usize, 1.0f32), (4, 2, 1.0), (8, 3, 0.5), (32, 16, 0.7), (64, 32, 1.0), (128, 64, 0.3), (256, 128, 0.9)] {
+            let before: Vec<[f32; 3]> = (0..w * h).map(|_| [rng.f32(), rng.f32() - 0.5, rng.f32() * 9.0]).collect();
+            let unknown: Vec<Vec<usize>> = (0..h).map(|_| (0..w).filter(|_| rng.f32() < share).collect()).collect();
+            let mut serial = before.clone();
+            for _ in 0..RELAX {
+                for (y, row) in unknown.iter().enumerate() {
+                    for &x in row {
+                        let (left, right) = (y * w + (x + w - 1) % w, y * w + (x + 1) % w);
+                        let (up, down) = (y.saturating_sub(1) * w + x, (y + 1).min(h - 1) * w + x);
+                        serial[y * w + x] = [0, 1, 2].map(|k| 0.25 * (serial[left][k] + serial[right][k] + serial[up][k] + serial[down][k]));
+                    }
+                }
+            }
+            let mut together = before;
+            relax(&mut together, &unknown, w);
+            assert!(serial.iter().flatten().map(|v| v.to_bits()).eq(together.iter().flatten().map(|v| v.to_bits())), "{w} × {h}");
+        }
     }
 
     /// Below the lowest rows seen, what nobody saw keeps their colour, never fading out (a fade to black cost 1.35 dB on

@@ -1,0 +1,19 @@
+{
+  "Take a picture of the code": "Tire uma foto do código",
+  "Press “{button}”. A picture with a web code goes to the Recycle Bin after.": "Aperte “{button}”. Uma foto com um código da web vai depois para a Lixeira.",
+  "Reading your picture…": "Lendo sua foto…",
+  "Its code is offered here before anything opens.": "O código é oferecido aqui antes de abrir qualquer coisa.",
+  "No QR code in that picture": "Nenhum código QR nessa foto",
+  "It stays in your folder. Take another, closer to the code.": "Ela fica na sua pasta. Tire outra, mais perto do código.",
+  "That picture stays in your folder. The next one is read too.": "Essa foto fica na sua pasta. A próxima também é lida.",
+  "Point the camera at a code, or take a picture of it: that one goes to the Recycle Bin after.": "Aponte a câmera para um código ou tire uma foto dele: ela vai depois para a Lixeira.",
+  "QR code found": "Código QR lido",
+  "Keep the picture": "Manter a foto",
+  "It stays where VRChat saved it.": "Ela fica onde o VRChat a salvou.",
+  "This picture goes to the Recycle Bin in a moment.": "Esta foto vai para a Lixeira em instantes.",
+  "The picture stays in your folder.": "A foto fica na sua pasta.",
+  "The picture is in the Recycle Bin.": "A foto está na Lixeira.",
+  "The picture could not go to the Recycle Bin: it stays in your folder.": "A foto não pôde ir para a Lixeira: ela fica na sua pasta.",
+  "Take a picture": "Tirar uma foto",
+  "Takes one with VRChat's camera and reads it. Orbiters looks for two minutes, or until a code is read.": "Tira uma com a câmera do VRChat e a lê. O Orbiters procura por dois minutos ou até ler um código."
+}

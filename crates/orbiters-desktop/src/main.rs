@@ -35,6 +35,7 @@ mod automations_view;
 mod eye_mirror;
 mod panels_wanted;
 mod capture_picture;
+mod computer_screen;
 mod controller;
 mod coverage_window;
 mod desktop_notify;

@@ -1,7 +1,7 @@
 # wgpu-hal 30.0.1, as Orbiters - N4N0 builds it
 
 The crate as published on crates.io (MIT OR Apache-2.0, by the wgpu authors: https://github.com/gfx-rs/wgpu), with additions
-for the window's start (batch 1230), in `src/dx12/orbiters.rs` and three places marked "Orbiters - N4N0":
+for the window's start (batch 1230) and one for Linux (batch 1237), in `src/dx12/orbiters.rs` and three places marked "Orbiters - N4N0":
 `src/dx12/mod.rs` (the module), `src/dx12/instance.rs` (`enumerate_adapters`) and `src/dx12/shader_compilation.rs`
 (`compile_fxc`). Nothing changes for a process that asks for neither.
 
@@ -21,5 +21,10 @@ for the window's start (batch 1230), in `src/dx12/orbiters.rs` and three places 
   window starts it as its process starts, and its instance's listing then finds it made, ~100 ms earlier than it would
   have made it. Only for an instance without the debug layer (enabled after a device is made, it removes it).
   `instance.rs`'s filter and this share `orbiters::describe`.
+
+- `src/vulkan` (Linux on a Raspberry Pi 4): `Workarounds::ONE_COMMAND_BUFFER_PER_SUBMISSION`, set for Broadcom's GPUs alone. Mesa's driver
+  (V3DV 24.2.8, seen 2026-12-25) drew before what an earlier command buffer of the same submission had copied was there: triangles
+  from old vertices, letters missing, kept on screen by whatever was drawn once. `Queue::submit` gives each command buffer a submission of
+  its own there, ordered by the semaphores it already had. Nothing changes for any other GPU.
 
 To update wgpu: take the new version's crate from the registry, apply the same changes, and keep this file.

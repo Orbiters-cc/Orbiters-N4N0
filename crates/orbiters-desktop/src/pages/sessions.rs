@@ -29,6 +29,9 @@ struct Kept {
     thumb: Thumb,
     /// The session's manifest time when it was read: a session written since gets its picture again.
     modified: u64,
+    /// How often its pictures had been drawn again then (splats::drawn), and the newer one on its way: the one there stays until it is.
+    drawn: u64,
+    again: Option<Job<Option<ColorImage>>>,
     /// When a card last drew it (egui's clock), to let go of the oldest first.
     used: f64,
 }
@@ -595,12 +598,22 @@ fn thumbnail(ctx: &egui::Context, thumbs: &mut HashMap<PathBuf, Kept>, s: &Sessi
     if thumbs.get(&s.dir).is_some_and(|k| k.modified != s.modified) {
         thumbs.remove(&s.dir);
     }
-    let kept = thumbs.entry(s.dir.clone()).or_insert_with(|| {
+    let read = || {
         let dir = s.dir.clone();
-        let job = Job::spawn(ctx, move || bundle::read_thumbnail(&dir).map(|(w, h, rgba)| ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)));
-        Kept { thumb: Thumb::Loading(job), modified: s.modified, used: now }
-    });
+        Job::spawn(ctx, move || bundle::read_thumbnail(&dir).map(|(w, h, rgba)| ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba)))
+    };
+    let drawn = super::splats::drawn(&s.dir);
+    let kept = thumbs.entry(s.dir.clone()).or_insert_with(|| Kept { thumb: Thumb::Loading(read()), modified: s.modified, drawn, again: None, used: now });
     kept.used = now;
+    if kept.drawn != drawn {
+        (kept.drawn, kept.again) = (drawn, Some(read()));
+    }
+    if let Some(image) = kept.again.as_mut().and_then(|j| j.take()) {
+        kept.again = None;
+        if let Some(image) = image {
+            kept.thumb = Thumb::Ready(ctx.load_texture(format!("session-thumb-{}", s.dir.display()), image, TextureOptions::LINEAR));
+        }
+    }
     if let Thumb::Loading(job) = &mut kept.thumb {
         if let Some(result) = job.take() {
             kept.thumb = match result {
@@ -1343,7 +1356,14 @@ fn detail(ctx: &egui::Context, cx: &mut Cx, state: &mut State, page: Rect) {
         if splats {
             let bar = Rect::from_min_max(pos2(map.left() + 10.0, map.top() + 10.0), pos2(map.right() - 10.0, map.top() + 50.0));
             let mut bu = cu.new_child(UiBuilder::new().max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Min)).id_salt("view-switch"));
-            widgets::segmented(&mut bu, "view", &mut d.view, &[SegOption::new(View::Path, tr("Path")), SegOption::new(View::Splats, tr("Splats"))], true);
+            let options = [SegOption::new(View::Path, tr("Path")), SegOption::new(View::Splats, tr("Splats"))];
+            // Over the picture its track lets a bright one through, and the other view's name is not readable: dark under it, as
+            // the button beside it.
+            if d.view == View::Splats {
+                let track = Rect::from_min_max(pos2(bar.right() - widgets::segmented_width(&bu, &options, true).min(bar.width()), bar.top()), pos2(bar.right(), bar.top() + 36.0));
+                bu.painter().rect_filled(track, theme::radius(18.0), theme::ink_900());
+            }
+            widgets::segmented(&mut bu, "view", &mut d.view, &options, true);
         }
 
         let c = &session.manifest.capture;

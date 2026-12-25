@@ -16,6 +16,11 @@ use orbiters_ui::icons;
 use orbiters_ui::theme::{self, Txt};
 use orbiters_ui::widgets::{self, Button, SegOption, Size, Variant};
 
+/// Whether the worn avatar's N4N0 has a bot to show or hide.
+fn bot_there(n4n0: &orbiters_n4n0::status::N4n0Status) -> bool {
+    n4n0.prop_sync.is_some() && !n4n0.without_drone
+}
+
 /// The N4N0 card: N4N0 on, the bot, the panel, the AFK message, what carries over and what is held.
 pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mut Settings, texts: &mut Texts) -> bool {
     let snap = cx.snap;
@@ -28,14 +33,16 @@ pub fn n4n0_card(ui: &mut Ui, cx: &Cx, index: usize, base: &Settings, draft: &mu
         });
         widgets::separator(ui);
         // The bot and the menu are two choices (screen version 17); an older screen hides with the bot.
-        let bot_line = if n4n0.bot_keeps_menu || n4n0.prop_sync.is_none() {
+        let bot_line = if n4n0.without_drone {
+            tr("This avatar has no floating N4N0. To have one, turn on “Floating N4N0 and its menu” in My Avatar and upload the avatar again.")
+        } else if n4n0.bot_keeps_menu || n4n0.prop_sync.is_none() {
             tr("The bot beside your head, its beams and its panel, for everyone around. Off, N4N0's menu still opens, before your eyes as ever. Show N4N0 in your Action Menu does the same.")
         } else {
             tr("The bot beside your head, its beams and its panel. This avatar's N4N0 hides its menu screen with it: while the bot is off, the menu opens in Orbiters' overlay. Update N4N0 in My Avatar and upload the avatar again to keep the menu on the avatar without the bot.")
         };
-        let mut bot = n4n0.bot.unwrap_or(true);
+        let mut bot = n4n0.bot.unwrap_or(!n4n0.without_drone);
         widgets::field(ui, tr("Show N4N0"), Some(bot_line), 48.0, |ui| {
-            ui.add_enabled_ui(n4n0.prop_sync.is_some(), |ui| {
+            ui.add_enabled_ui(bot_there(n4n0), |ui| {
                 if widgets::toggle(ui, "n4n0-bot", &mut bot) {
                     cx.ctl.n4n0(N4n0Command::ShowBot { on: bot, avatar: n4n0.avatar_id.clone() });
                 }
@@ -435,6 +442,13 @@ pub fn ears_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings, mic: 
     let snap = cx.snap;
     let voice = &snap.n4n0.voice;
     let mut apply = false;
+    // No microphone is read there: the models would be half a gigabyte for nothing.
+    if !orbiters_core::here::HERE.sound {
+        section(ui, cx, index, icons::MICROPHONE, tr("N4N0's ears"), None, |ui| {
+            widgets::field(ui, tr("Microphone"), Some(tr("N4N0 does not hear you on Linux yet: write to it instead.")), 0.0, |_| {});
+        });
+        return false;
+    }
     // The last tenth of the progress is the unpacking.
     let unpacking = voice.downloading.is_some_and(|f| f >= 0.9);
     let ears_sub = if unpacking {
@@ -558,4 +572,14 @@ fn light_strength_says_off_at_zero_and_shows_with_room_light() {
     assert_eq!(light_strength_unmet(&snap), Some(LIGHT_STRENGTH_SHOWN));
     snap.settings.n4n0.player_room_light = true;
     assert_eq!(light_strength_unmet(&snap), None);
+}
+
+#[test]
+fn show_n4n0_is_offered_only_where_there_is_a_floating_n4n0() {
+    let mut n4n0 = orbiters_n4n0::status::N4n0Status::default();
+    assert!(!bot_there(&n4n0), "no N4N0");
+    n4n0.prop_sync = Some(8);
+    assert!(bot_there(&n4n0), "an N4N0 as every avatar had it");
+    n4n0.without_drone = true;
+    assert!(!bot_there(&n4n0), "its N4N0 has no drone");
 }

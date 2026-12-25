@@ -601,6 +601,13 @@ fn menu_page(message: &[u8], line: &[u8]) -> Option<LogEvent> {
     named.then(|| LogEvent::MenuPage { page: String::from_utf8_lossy(page).into_owned(), shown, at: crate::visited::log_time(stamp) })
 }
 
+/// The file VRChat's log says its camera just wrote, from that line ([`LogEvent::PictureTaken`] keeps no name). A world's scripts can write to the
+/// same log: what it names is only ever a hint, to be checked on the disk.
+pub fn picture_file(line: &[u8]) -> Option<&str> {
+    let file = std::str::from_utf8(message(line)?.strip_prefix(PICTURE_TAKEN)?).ok()?.trim();
+    (!file.is_empty()).then_some(file)
+}
+
 /// The message of a line in VRChat's own shape ([`message_start`]).
 pub(crate) fn message(line: &[u8]) -> Option<&[u8]> {
     message_start(line).map(|start| &line[start..])
@@ -1340,6 +1347,9 @@ mod tests {
             assert_eq!(world.pictures_taken, n);
         }
         assert_eq!(parse_line(&line("[World] [VRC Camera] Took screenshot to: x")), None);
+        assert_eq!(picture_file(line("[VRC Camera] Took screenshot to: D:\\P\\VRChat_a.png\r").as_bytes()), Some("D:\\P\\VRChat_a.png"));
+        assert_eq!(picture_file(line("[World] [VRC Camera] Took screenshot to: x").as_bytes()), None);
+        assert_eq!(picture_file(line("[VRC Camera] Took screenshot to: ").as_bytes()), None);
     }
 
     /// Enzo, 2026-12-08: "When I click the button respawn in the quick menu it closes it but not the overlay menu." VRChat names no

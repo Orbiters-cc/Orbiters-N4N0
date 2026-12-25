@@ -17,10 +17,12 @@
 mod edit3d;
 pub(crate) mod inside;
 pub(super) use inside::framing;
+pub(super) mod lit;
 mod select;
 
 use orbiters_core::locks::*;
-pub use select::{discard_edits, pictures};
+pub use select::{discard_edits, drawn, pictures};
+pub(super) use select::redraw_picture;
 pub(crate) use edit3d::lens_of;
 
 use super::splat_worker::{Request, Worker};
@@ -64,6 +66,8 @@ struct Loaded {
     horizon: [f32; 3],
     /// The splats hidden, deleted and selected, and what draws them ([`select`]); none for a downloaded `.splat`.
     edits: Option<select::Edits>,
+    /// The lamps in it ([`lit`]); none for a downloaded `.splat` and a first picture.
+    lights: lit::ViewLights,
     /// A first, softer picture of a run still sharpening it (orbiters_core::reconstruction::read_first): looked at only,
     /// and changed for the final one in place once that is there ([`Viewer::follow_first`]).
     first: bool,
@@ -75,6 +79,11 @@ impl Loaded {
     /// The marks the splats are drawn with now, and their version (none for a downloaded `.splat`).
     fn marks(&self) -> Option<(u64, Arc<Vec<u8>>)> {
         self.edits.as_ref().map(|e| (e.version, e.drawn.clone()))
+    }
+
+    /// What fog and haze turn to in the light it shows in.
+    fn horizon(&self) -> [f32; 3] {
+        self.lights.now.dimmed(self.horizon)
     }
 }
 
@@ -129,6 +138,8 @@ struct Renderer {
     probing: bool,
     /// The version of the marks the GPU draws with ([`Loaded::marks`]).
     marks: u64,
+    /// Its lights ([`lit`]).
+    lamps: lit::Lamps,
 }
 
 /// How many frames after a render its count is waited for.
@@ -187,6 +198,8 @@ pub struct Viewer {
     pub session: PathBuf,
     title: String,
     loading: Option<Job<Result<Loaded, String>>>,
+    /// Edit in 3D ([`edit3d`]). Before the splats: dropped first, its lamps are saved when their picture is drawn.
+    edit3d: edit3d::State,
     loaded: Option<Loaded>,
     error: Option<String>,
     orbit: Option<Orbit>,
@@ -213,8 +226,6 @@ pub struct Viewer {
     saved: Option<PathBuf>,
     still_error: Option<String>,
     editor: Option<super::editor::Editor>,
-    /// Edit in 3D ([`edit3d`]).
-    edit3d: edit3d::State,
     /// Select splats ([`select`]).
     select: select::State,
     /// Export… ([`super::splat_export`]): the dialog over the view.
@@ -743,7 +754,7 @@ impl Viewer {
             Unsure::Blurred => Some(ConfidenceMode::Blur),
             Unsure::Hazed => Some(ConfidenceMode::Haze),
         };
-        let horizon = self.loaded.as_ref().map_or(BACKGROUND, |l| l.horizon);
+        let horizon = self.loaded.as_ref().map_or(BACKGROUND, |l| l.horizon());
         (mode.map(|mode| Confidence { amount: self.amount, mode }).unwrap_or_default(), FarField { mode: self.far, distance: self.far_distance, horizon })
     }
 
@@ -751,25 +762,26 @@ impl Viewer {
     fn draw_splats(&mut self, ctx: &egui::Context, p: &egui::Painter, rect: Rect, camera: Camera, unseen: bool) -> Option<String> {
         let (confidence, far) = self.shown_as();
         let l = self.loaded.as_mut()?;
-        let marks = l.marks();
+        let (marks, lit) = (l.marks(), l.lights.lit(false));
         // The final picture on its way in: drawn from this camera where nothing shows it, until its frames are whole.
         if let Some((sharp, _)) = self.incoming.as_mut() {
             let sharp_marks = sharp.marks();
             match &mut sharp.source {
                 Source::Window(renderer) => {
                     renderer.locked().last = None;
-                    let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: sharp_marks };
+                    let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: sharp_marks, lit: sharp.lights.lit(false) };
                     p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(callback)));
                 }
                 Source::Integrated(worker) => {
-                    worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks() });
+                    worker.set_lit(sharp.lights.lit(false));
+                    worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks(), lit: worker.lit() });
                     p.add(egui_wgpu::Callback::new_paint_callback(rect, Unseen(worker.callback())));
                 }
             }
         }
         match &mut l.source {
             Source::Window(renderer) => {
-                let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks };
+                let callback = SplatCallback { renderer: renderer.clone(), camera, confidence, far, dof: DepthOfField::default(), probe: None, marks, lit };
                 p.add(if unseen { egui_wgpu::Callback::new_paint_callback(rect, Unseen(callback)) } else { egui_wgpu::Callback::new_paint_callback(rect, callback) });
                 let (error, checking) = {
                     let r = renderer.locked();
@@ -785,7 +797,8 @@ impl Viewer {
                 if let Some((version, m)) = marks {
                     worker.set_marks(version, m);
                 }
-                worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks() });
+                worker.set_lit(lit);
+                worker.ask(Request { camera, confidence, far, dof: DepthOfField::default(), probe: None, marks: worker.marks(), lit: worker.lit() });
                 p.add(if unseen { egui_wgpu::Callback::new_paint_callback(rect, Unseen(worker.callback())) } else { egui_wgpu::Callback::new_paint_callback(rect, worker.callback()) });
                 worker.error()
             }
@@ -1074,7 +1087,7 @@ impl Viewer {
                     Unsure::Hazed => Some(ConfidenceMode::Haze),
                 };
                 let confidence = mode.map(|mode| Confidence { amount: self.amount, mode }).unwrap_or_default();
-                let far = FarField { mode: self.far, distance: self.far_distance, horizon: l.horizon };
+                let far = FarField { mode: self.far, distance: self.far_distance, horizon: l.horizon() };
                 let (dir, window, drawn) = (self.session.clone(), self.window.clone(), l.drawn());
                 self.still = Some(Job::spawn(&ctx, move || still(&dir, window, camera, confidence, far, drawn?).map_err(|e| format!("{e:#}"))));
                 self.flashed = now;
@@ -1151,6 +1164,8 @@ impl Viewer {
 struct Drawn {
     marks: Arc<Vec<u8>>,
     ply: orbiters_reconstruct::edit::Identity,
+    /// The lights as the view shows them (none: the capture has none).
+    lit: Option<lit::Lit>,
 }
 
 impl Loaded {
@@ -1162,7 +1177,7 @@ impl Loaded {
             None => Ok(None),
             Some(e) => match &e.problem {
                 Some(p) => Err(tr!("No picture of this view until its splat edits are discarded: {problem}", problem = p)),
-                None => Ok(Some(Drawn { marks: e.drawn.clone(), ply: e.edit.ply })),
+                None => Ok(Some(Drawn { marks: e.drawn.clone(), ply: e.edit.ply, lit: self.lights.lit(false).filter(|l| !l.lights.changes_nothing()) })),
             },
         }
     }
@@ -1191,8 +1206,9 @@ fn shoot(
     let (g, sky) = select::read_again(dir, drawn.as_ref().map(|d| d.ply))?;
     let mut gpu = Gpu::renderer(window.0, window.1);
     gpu.upload(&g);
-    if let Some(d) = &drawn {
-        gpu.set_marks(&d.marks.iter().map(|&m| if m >= 2 { 2 } else { 0 }).collect::<Vec<u8>>());
+    let marks = drawn.as_ref().map(|d| d.marks.iter().map(|&m| if m >= 2 { 2 } else { 0 }).collect::<Vec<u8>>());
+    if let Some(m) = &marks {
+        gpu.set_marks(m);
     }
     if let Some(map) = &sky {
         gpu.set_sky(Some((map.width, &map.rgb)))?;
@@ -1200,6 +1216,11 @@ fn shoot(
     drop(g);
     gpu.confidence = confidence;
     gpu.far = far;
+    if let Some(lit) = drawn.as_ref().and_then(|d| d.lit.as_ref()) {
+        let mut lamps = lit::Lamps::default();
+        lamps.follow(&mut gpu, Some(lit), marks.as_deref().map(|m| (0, m)))?;
+        return dofs.iter().map(|dof| lit::shoot(&mut gpu, &lamps, &camera, *dof)).collect();
+    }
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     let mut out = Vec::with_capacity(dofs.len());
     for dof in dofs {
@@ -1237,6 +1258,12 @@ impl Offline {
         let (views, start) = views::recorded(dir)?;
         let opening = views::eye_level(dir, &g, &views[start]).0;
         let depth = views::depth_ahead(&g, &opening);
+        let sky = if found.is_some() {
+            lit::bake(dir, &mut g);
+            sky.map(|map| lit::sky_of(dir, map))
+        } else {
+            sky
+        };
         let mut gpu = Gpu::renderer(window.0.clone(), window.1.clone());
         gpu.upload(&g);
         if let Some(map) = &sky {
@@ -1330,7 +1357,7 @@ fn source(ctx: &egui::Context, window: (wgpu::Device, wgpu::Queue), integrated: 
         return Ok(Source::Integrated(Worker::start(ctx, gpu, device, queue, version)));
     }
     let gpu = renderer(window.0, window.1)?;
-    Ok(Source::Window(Arc::new(Mutex::new(Renderer { gpu, target: None, last: None, error: None, checks: 0, drawn: 0, focus: None, probing: false, marks: version }))))
+    Ok(Source::Window(Arc::new(Mutex::new(Renderer { gpu, target: None, last: None, error: None, checks: 0, drawn: 0, focus: None, probing: false, marks: version, lamps: Default::default() }))))
 }
 
 /// Reads the splats, their sky map, their edits and the recorded views, and sets the renderer up on the integrated GPU
@@ -1355,6 +1382,7 @@ fn load(dir: &Path, ctx: &egui::Context, window: (wgpu::Device, wgpu::Queue), in
     // Orbit around what that view looks at.
     let depth = views::depth_ahead(shown, &opening);
     let marks = edits.as_ref().map(|e| (e.version, e.drawn.as_slice()));
+    let lights = if edits.is_some() { lit::ViewLights::open(dir, &g, sky.as_ref(), &window.0) } else { Default::default() };
     let source = match integrated.then(|| source(ctx, window.clone(), true, &g, sky.as_ref(), marks)) {
         Some(Ok(s)) => s,
         Some(Err(e)) => {
@@ -1368,7 +1396,7 @@ fn load(dir: &Path, ctx: &egui::Context, window: (wgpu::Device, wgpu::Queue), in
     let horizon = sky.as_ref().map(SkyMap::horizon).or_else(|| orbiters_reconstruct::sky::horizon(&g)).unwrap_or(BACKGROUND);
     let first = !shared && edits.is_none() && dir.extension().is_none_or(|e| e != "splat");
     let pictured = (!shared).then(|| views::pictured(dir)).flatten().filter(|p| p.index < views.len());
-    Ok(Loaded { source, splats: g.len(), views, start, opening, depth, seen, far, horizon, edits, first, pictured })
+    Ok(Loaded { source, splats: g.len(), views, start, opening, depth, seen, far, horizon, edits, lights, first, pictured })
 }
 
 const BLIT: &str = r#"
@@ -1515,6 +1543,8 @@ struct SplatCallback {
     probe: Option<[f32; 2]>,
     /// The marks to draw with and their version ([`Loaded::marks`]).
     marks: Option<(u64, Arc<Vec<u8>>)>,
+    /// The lights to draw with ([`lit`]).
+    lit: Option<lit::Lit>,
 }
 
 impl egui_wgpu::CallbackTrait for SplatCallback {
@@ -1537,7 +1567,7 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
@@ -1550,6 +1580,13 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
             r.gpu.set_marks(marks);
             r.marks = *version;
             changed = true;
+        }
+        {
+            let Renderer { gpu, lamps, error, .. } = &mut *r;
+            match lamps.follow(gpu, self.lit.as_ref(), self.marks.as_ref().map(|(v, m)| (*v, m.as_slice()))) {
+                Ok(lit) => changed |= lit,
+                Err(e) => *error = Some(format!("{e:#}")),
+            }
         }
         r.gpu.confidence = self.confidence;
         r.gpu.far = self.far;
@@ -1565,6 +1602,7 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
                 Ok(_) => {
                     let view = r.target.as_ref().expect("target").view.clone();
                     r.gpu.present(&view);
+                    r.lamps.draw(&self.camera, &view);
                     r.error = None;
                     r.checks = REDRAW_CHECKS;
                     r.drawn += 1;

@@ -405,9 +405,12 @@ fn ensure_no_eye_patch_writer(bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Refuses a program that was not built for `version`, from its bytes.
+/// Refuses a program that was not built for `version`, from its bytes. A literal that starts with a digit may be packed right
+/// after the version (the driver's `0.3.17` `2%`, 2026-12-24) and reads as a longer one: the program's version resource then
+/// decides, which stands alone and has to be this very version.
 pub(crate) fn ensure_says_version(path: &Path, bytes: &[u8], version: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(says_version(bytes, version), "{} does not say version {version}: it was not rebuilt (is a program from there running?)", path.display());
+    let packed = || bytes.windows(version.len().max(1)).any(|w| w == version.as_bytes()) && product_version(bytes).as_deref() == Some(version);
+    anyhow::ensure!(says_version(bytes, version) || packed(), "{} does not say version {version}: it was not rebuilt (is a program from there running?)", path.display());
     Ok(())
 }
 
@@ -417,6 +420,17 @@ fn longer_before(before: &[u8]) -> bool {
     match before[before.len() - digits..].first() {
         Some(first) => *first != b'0',
         None => before.last() == Some(&b'.'),
+    }
+}
+
+/// Whether what comes right after a version makes it a longer one: a digit, a dot, or a dash with a letter or a digit
+/// (`-dev.3`). A dash with anything else is the next literal, packed there: the Mac's call program reads
+/// `0.3.17-nightly.61--play`.
+fn longer_after(after: &[u8]) -> bool {
+    match after.first() {
+        Some(b'0'..=b'9' | b'.') => true,
+        Some(b'-') => after.get(1).is_some_and(u8::is_ascii_alphanumeric),
+        _ => false,
     }
 }
 
@@ -433,7 +447,7 @@ fn says_version(bytes: &[u8], version: &str) -> bool {
     bytes.windows(needle.len()).enumerate().any(|(at, w)| {
         w == needle
             && !longer_before(&bytes[..at])
-            && !bytes.get(at + needle.len()).is_some_and(|a| matches!(a, b'0'..=b'9' | b'.' | b'-'))
+            && !longer_after(&bytes[at + needle.len()..])
     })
 }
 
@@ -524,6 +538,25 @@ mod tests {
         assert_eq!(resource_problems(b"no resource", "orbiters-call.exe", version).len(), 7);
     }
 
+    /// The driver of 0.3.17: `2%` is packed after its version. Its version resource says which it is; an older or longer one is refused.
+    #[test]
+    fn a_digit_packed_after_the_version_is_settled_by_the_version_resource() {
+        let program = |text: &[u8], resource: &str| -> Vec<u8> {
+            let mut bytes = text.to_vec();
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            bytes.extend("ProductVersion\0".encode_utf16().flat_map(u16::to_le_bytes));
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            bytes.extend(format!("{resource}\0").encode_utf16().flat_map(u16::to_le_bytes));
+            bytes
+        };
+        let says = |text: &[u8], resource: &str| ensure_says_version(Path::new("driver.dll"), &program(text, resource), "0.3.17").is_ok();
+        assert!(says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.17"));
+        assert!(!says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.172"), "a longer version");
+        assert!(!says(b"IVRDriverLog_001\x000.3.172%\x02", "0.3.17-nightly.63"), "the nightly it was made from");
+        assert!(!says(b"IVRDriverLog_001\x000.3.162%\x02", "0.3.17"), "code of an older version beside a new resource");
+        assert!(ensure_says_version(Path::new("driver.dll"), b"\x000.3.172%\x02", "0.3.17").is_err(), "no resource to settle it");
+    }
+
     /// The reader on a real program's resource: Windows' own Notepad says who made it.
     #[test]
     fn a_real_version_resource_reads() {
@@ -568,6 +601,7 @@ mod tests {
         assert!(says_version(b"\x000.3.6-dev.16oneshot", "0.3.6-dev.16"), "a packed literal beside it");
         assert!(says_version(b"e0.3.6-dev.16\xc1", "0.3.6-dev.16"));
         assert!(says_version(b"IVRDriverLog_001\x000.3.11-dev.11+d\x02", "0.3.11-dev.11"), "a literal that starts with + packed after it (the driver's, 2026-11-25)");
+        assert!(says_version(b"\x000.3.17-nightly.61--play\x00", "0.3.17-nightly.61"), "a literal that starts with dashes packed after it (the Mac's call program, 2026-12-24)");
         assert!(!says_version(b"\x000.3.6-dev.15\x00", "0.3.6-dev.16"), "the version before");
         assert!(!says_version(b"\x000.3.6-dev.16\x00", "0.3.6-dev.1"), "a prefix of a longer one");
         assert!(!says_version(b"\x000.3.6-dev.1\x00", "0.3.6-dev.10"));

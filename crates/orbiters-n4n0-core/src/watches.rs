@@ -79,18 +79,23 @@ impl When {
 
     /// Whether it holds for `friend`, the owner being at `mine` (their instance's location, `wrld_…:…`) when known.
     pub fn holds(self, friend: &Friend, mine: Option<&str>) -> bool {
-        let on = friend.presence != Presence::Offline;
-        let place = match &friend.whereabouts {
-            Whereabouts::World(p) if friend.presence == Presence::InGame => Some(p),
+        self.holds_at(friend.presence, friend.status, &friend.whereabouts, mine)
+    }
+
+    /// [`Self::holds`] from what it reads of a friend (what the flows keep of each between two looks).
+    pub fn holds_at(self, presence: Presence, status: Status, whereabouts: &Whereabouts, mine: Option<&str>) -> bool {
+        let on = presence != Presence::Offline;
+        let place = match whereabouts {
+            Whereabouts::World(p) if presence == Presence::InGame => Some(p),
             _ => None,
         };
         match self {
-            When::JoinMe => on && friend.status == Status::JoinMe,
-            When::Active => on && friend.status == Status::Active,
-            When::AskMe => on && friend.status == Status::AskMe,
-            When::Busy => on && friend.status == Status::Busy,
-            When::Online => friend.presence == Presence::InGame,
-            When::Offline => friend.presence == Presence::Offline,
+            When::JoinMe => on && status == Status::JoinMe,
+            When::Active => on && status == Status::Active,
+            When::AskMe => on && status == Status::AskMe,
+            When::Busy => on && status == Status::Busy,
+            When::Online => presence == Presence::InGame,
+            When::Offline => presence == Presence::Offline,
             When::InWorld => place.is_some(),
             When::Public => place.is_some_and(|p| p.access == orbiters_core::launcher::InstanceAccess::Public),
             When::WithMe => place.zip(mine).is_some_and(|(p, m)| format!("{}:{}", p.world_id, p.instance_id) == m),
@@ -112,6 +117,22 @@ impl When {
             When::Public => tr!("{name} is in a public instance", name = name),
             When::WithMe => tr!("{name} is in your instance", name = name),
             When::Any => tr!("{name}'s status changed", name = name),
+        }
+    }
+
+    /// [`Self::says`] of several people at once (`names`: "Kira and Moss", "Kira and 3 others").
+    pub fn says_of_several(self, names: &str) -> String {
+        match self {
+            When::JoinMe => tr!("{names} are in blue ({status})", names = names, status = tr_ctx("vrchat status", "Join me")),
+            When::Active => tr!("{names} are in green ({status})", names = names, status = tr_ctx("vrchat status", "Online")),
+            When::AskMe => tr!("{names} are in orange ({status})", names = names, status = tr_ctx("vrchat status", "Ask me")),
+            When::Busy => tr!("{names} are in red ({status})", names = names, status = tr_ctx("vrchat status", "Busy")),
+            When::Online => tr!("{names} are in the game", names = names),
+            When::Offline => tr!("{names} went offline", names = names),
+            When::InWorld => tr!("{names} are in a world you can join or ask about", names = names),
+            When::Public => tr!("{names} are in a public instance", names = names),
+            When::WithMe => tr!("{names} are in your instance", names = names),
+            When::Any => tr!("{names} changed their status", names = names),
         }
     }
 

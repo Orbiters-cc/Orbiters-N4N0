@@ -1,0 +1,19 @@
+{
+  "Lamp": "灯",
+  "Lamp {n}": "灯 {n}",
+  "Lights the place itself": "照亮这个地方本身",
+  "8 lamps are the most": "最多 8 盏灯",
+  "A light in the 3D capture: what is near it brightens, and what stands in its way casts a shadow.": "3D 捕捉中的一盏灯：附近的东西会变亮，挡住光的东西会投下阴影。",
+  "{strength}, reaches {distance}": "{strength}，可照 {distance}",
+  "Remove this lamp": "移除这盏灯",
+  "Drag its ring over the view to move it. Hold Shift and drag up for farther, down for nearer.": "在视图上拖动它的圆环来移动。按住 Shift 向上拖会变远，向下拖会变近。",
+  "Lamps cannot light this capture: {error}": "灯无法照亮此捕捉：{error}",
+  "Reading the shapes in the capture…": "正在读取捕捉中的形状…",
+  "The capture's own light": "捕捉自身的光",
+  "Reach": "照射距离",
+  "Distance from you": "与你的距离",
+  "Casts shadows": "投下阴影",
+  "Lens flare": "镜头光晕",
+  "The flare hides when something stands before the lamp. In the headset and in exported files, it is a wider glow around it.": "有东西挡在灯前时，光晕会隐藏。在头显和导出的文件中，它是灯周围更宽的光芒。",
+  "The lamps could not be saved: {error}": "无法保存灯：{error}"
+}

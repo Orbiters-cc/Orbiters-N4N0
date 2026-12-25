@@ -3,6 +3,8 @@
 // seen statistics), or whether it reaches a threshold (`visibility_over`, for fading). Weights are positive, so their
 // bits order like the floats and an atomic max on u32 works. Splats that no training pixel ever sees (under the capture
 // strip and band in every view, behind everything) keep 0.
+// A pixel outside the mask records nothing, so it never walks. Colours are not loaded (raster.wgsl's load_depth), and
+// exp() is spared where it cannot reach MIN_ALPHA (common.wgsl's MIN_POWER).
 
 @group(0) @binding(8) var<storage, read> mask: array<f32>;
 @group(0) @binding(9) var<storage, read_write> seen: array<atomic<u32>>;
@@ -28,7 +30,7 @@ fn visibility(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
     if (inside) {
         scene = mask[py * frame.size.x + px] > 0.5;
     }
-    var done = !inside;
+    var done = !scene;
     if (done) {
         atomicAdd(&done_count, 1u);
     }
@@ -41,7 +43,7 @@ fn visibility(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
                 break;
             }
             if (e + li < end) {
-                load(li, e + li);
+                load_depth(li, e + li);
             }
             workgroupBarrier();
         }
@@ -51,16 +53,17 @@ fn visibility(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
         if (!done) {
             let d = pix - a.xy;
             let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
-            let alpha = min(MAX_ALPHA, bb.y * exp(min(power, 0.0)));
-            if (power <= 0.0 && alpha >= MIN_ALPHA) {
+            var alpha = 0.0;
+            if (power <= 0.0 && power >= MIN_POWER) {
+                alpha = min(MAX_ALPHA, bb.y * exp(power));
+            }
+            if (alpha >= MIN_ALPHA) {
                 let next = t * (1.0 - alpha);
                 if (next < MIN_T) {
                     done = true;
                     atomicAdd(&done_count, 1u);
                 } else {
-                    if (scene) {
-                        w = alpha * t;
-                    }
+                    w = alpha * t;
                     t = next;
                 }
             }
@@ -97,7 +100,7 @@ fn visibility_over(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocat
     if (inside) {
         scene = mask[py * frame.size.x + px] > 0.5;
     }
-    var done = !inside;
+    var done = !scene;
     if (done) {
         atomicAdd(&done_count_over, 1u);
     }
@@ -111,7 +114,7 @@ fn visibility_over(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocat
                 break;
             }
             if (e + li < end) {
-                load(li, e + li);
+                load_depth(li, e + li);
             }
             workgroupBarrier();
         }
@@ -120,8 +123,11 @@ fn visibility_over(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocat
             let bb = s_b[slot];
             let d = pix - a.xy;
             let power = -0.5 * (a.z * d.x * d.x + bb.x * d.y * d.y) - a.w * d.x * d.y;
-            let alpha = min(MAX_ALPHA, bb.y * exp(min(power, 0.0)));
-            if (power <= 0.0 && alpha >= MIN_ALPHA) {
+            var alpha = 0.0;
+            if (power <= 0.0 && power >= MIN_POWER) {
+                alpha = min(MAX_ALPHA, bb.y * exp(power));
+            }
+            if (alpha >= MIN_ALPHA) {
                 let next = t * (1.0 - alpha);
                 if (next < MIN_T) {
                     done = true;
@@ -129,10 +135,15 @@ fn visibility_over(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocat
                 } else {
                     let w = alpha * t;
                     let id = bitcast<u32>(bb.w);
-                    if (scene && w >= threshold && seen_over[id] == 0u) {
+                    if (w >= threshold && seen_over[id] == 0u) {
                         seen_over[id] = bitcast<u32>(w);
                     }
                     t = next;
+                    // No weight behind reaches the threshold any more: a weight is at most the light left.
+                    if (t < threshold) {
+                        done = true;
+                        atomicAdd(&done_count_over, 1u);
+                    }
                 }
             }
         }

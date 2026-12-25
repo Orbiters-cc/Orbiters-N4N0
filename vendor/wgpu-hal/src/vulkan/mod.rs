@@ -461,6 +461,10 @@ bitflags::bitflags!(
         /// As such, we need to make sure all calls to vkCmdFillBuffer are aligned to 16 bytes
         /// if they cover a range of 4096 bytes or more.
         const FORCE_FILL_BUFFER_WITH_SIZE_GREATER_4096_ALIGNED_OFFSET_16 = 0x4;
+        /// Orbiters - N4N0: Mesa's driver of the Raspberry Pi 4 (V3DV 24.2) lets a command buffer's drawing begin before
+        /// what an earlier one of the same submission copied is there (wgpu puts the barrier between the two in a command
+        /// buffer of its own): torn shapes and missing letters. Submissions are ordered by semaphores, which it keeps.
+        const ONE_COMMAND_BUFFER_PER_SUBMISSION = 0x8;
     }
 );
 
@@ -1429,13 +1433,53 @@ impl crate::Queue for Queue {
 
         // In order for submissions to be strictly ordered, we encode a dependency between each submission
         // using a pair of semaphores. This adds a wait if it is needed, and signals the next semaphore.
-        let semaphore_state = self.relay_semaphores.lock().advance(&self.device)?;
+        let mut semaphore_state = self.relay_semaphores.lock().advance(&self.device)?;
 
         if let Some(sem) = semaphore_state.wait {
             wait_semaphores.push_wait(
                 SemaphoreType::Binary(sem),
                 vk::PipelineStageFlags::TOP_OF_PIPE,
             );
+        }
+
+        // Orbiters - N4N0: every command buffer but the last in a submission of its own. The first waits for what the whole
+        // was to wait for, each of the others for the one before; only the last signals the fence and the semaphores.
+        let mut command_buffers = command_buffers;
+        if self
+            .device
+            .workarounds
+            .contains(Workarounds::ONE_COMMAND_BUFFER_PER_SUBMISSION)
+        {
+            while let [first, rest @ ..] = command_buffers {
+                if rest.is_empty() {
+                    break;
+                }
+                let mut signal = SemaphoreList::new(SemaphoreListMode::Signal);
+                signal.push_signal(SemaphoreType::Binary(semaphore_state.signal));
+                let raw = [first.raw];
+                let mut timeline_info = mem::MaybeUninit::uninit();
+                let info = SemaphoreList::add_to_submit(
+                    &mut wait_semaphores,
+                    &mut signal,
+                    vk::SubmitInfo::default().command_buffers(&raw),
+                    &mut timeline_info,
+                );
+                unsafe {
+                    self.device
+                        .raw
+                        .queue_submit(self.raw, &[info], vk::Fence::null())
+                        .map_err(map_host_device_oom_and_lost_err)?
+                };
+                semaphore_state = self.relay_semaphores.lock().advance(&self.device)?;
+                wait_semaphores = SemaphoreList::new(SemaphoreListMode::Wait);
+                if let Some(sem) = semaphore_state.wait {
+                    wait_semaphores.push_wait(
+                        SemaphoreType::Binary(sem),
+                        vk::PipelineStageFlags::TOP_OF_PIPE,
+                    );
+                }
+                command_buffers = rest;
+            }
         }
 
         signal_semaphores.push_signal(SemaphoreType::Binary(semaphore_state.signal));

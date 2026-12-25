@@ -1143,7 +1143,7 @@ fn instances(ui: &mut Ui, cx: &mut Cx, body: Rect, name: &str, history: Option<&
         match history {
             None => system_line(ui, tr("Reading…"), theme::fg_3()),
             Some(h) if h.visits.is_empty() && !h.loading => {
-                let words = if h.read.vrcx || h.read.vrcx0 || h.read.vrcnext {
+                let words = if h.read.vrcx || h.read.vrcx0 || h.read.vrcnext || h.read.others != 0 {
                     tr!("No instance of {name}'s is known on this computer yet.", name = name)
                 } else if orbiters_core::here::HERE.vrchat_runs {
                     tr!("No instance of {name}'s is known yet. Orbiters notes where your friends go from now on; VRCX, VRCX-0 or VRCNext on this computer add what they saw before.", name = name)
@@ -1169,6 +1169,7 @@ fn instances(ui: &mut Ui, cx: &mut Cx, body: Rect, name: &str, history: Option<&
                     if h.read.vrcnext {
                         apps.push("VRCNext"); // i18n: not shown (app name)
                     }
+                    apps.extend(orbiters_core::history_import::names_of(h.read.others));
                     let from = tr!("History from {apps}", apps = apps.join(", "));
                     system_line(ui, &from, theme::fg_4());
                 }
@@ -1277,6 +1278,7 @@ fn visit_row(ui: &mut Ui, ctx: &egui::Context, v: &Visit, now: i64, live: bool) 
             Seen::Vrcx => "VRCX",
             Seen::Vrcx0 => "VRCX-0",
             Seen::VrcNext => "VRCNext",
+            Seen::Other(of) => orbiters_core::history_import::app_name(of),
         };
         format!("{} · {who}", super::ago(ctx, v.at.max(0) as u64, now.max(0) as u64))
     };

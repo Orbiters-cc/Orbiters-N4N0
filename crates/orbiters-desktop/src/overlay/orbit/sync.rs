@@ -63,22 +63,16 @@ impl Panels {
                 } else if self.web.as_ref().is_some_and(|web| web.asked == *url && !web.failed()) {
                     // The same code read again while its page is open: that page stays as it is.
                     crate::overlay::vr_log::line(&format!("camera page: {} read again, its page kept", panels::web_host(url))); // i18n: not shown (a log's line)
+                    self.web_from_view = false;
                 } else {
-                    self.close_web();
-                    let remembered = self.web_remembered.iter().find(|(link, _, at)| link == url && at.elapsed() < camera_web::REMEMBERED_FOR).map(|(_, picture, _)| picture.clone());
-                    let spare = self.web_spare.take();
-                    // Used, not failed: the next scan may start another at once.
-                    if spare.is_some() {
-                        self.web_spare_at = None;
-                    }
-                    self.web = Some(camera_web::CameraWeb::open_with(url, spare, remembered));
+                    self.open_web(url);
                 }
                 self.backend.camera_qr(false);
                 self.camera_dirty();
             }
         }
-        // VRChat's camera closed: its page goes with it.
-        if self.web.is_some() && snap.camera_open_said == Some(false) {
+        // VRChat's camera closed: its page goes with it (one opened from the view has nothing to do with the camera).
+        if self.web.is_some() && !self.web_from_view && snap.camera_open_said == Some(false) {
             self.close_web();
             self.camera_dirty();
         }

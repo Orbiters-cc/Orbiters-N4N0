@@ -392,7 +392,7 @@ pub fn options(gpu: WindowGpu) -> WgpuConfiguration {
         let base = wgpu::Limits { max_buffer_size: gpu.max_buffer_size, max_storage_buffer_binding_size: gpu.max_storage_buffer_binding_size, ..base };
         wgpu::DeviceDescriptor {
             label: Some("orbiters window"), // i18n: not shown
-            required_limits: limits(base),
+            required_limits: within(limits(base), &gpu),
             memory_hints: WINDOW_MEMORY,
             ..Default::default()
         }
@@ -460,7 +460,7 @@ pub fn integrated_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
         .with_context(|| orbiters_i18n::tr("no integrated GPU"))?;
     let gpu = adapter.limits();
     let base = wgpu::Limits { max_buffer_size: gpu.max_buffer_size, max_storage_buffer_binding_size: gpu.max_storage_buffer_binding_size, ..wgpu::Limits::default() };
-    let desc = wgpu::DeviceDescriptor { label: Some("orbiters 3D view"), required_limits: limits(base), memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() }; // i18n: not shown
+    let desc = wgpu::DeviceDescriptor { label: Some("orbiters 3D view"), required_limits: within(limits(base), &gpu), memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() }; // i18n: not shown
     let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|e| anyhow::anyhow!("{}: {e}", adapter.get_info().name))?;
     report_errors(&device);
     Ok((device, queue))
@@ -470,6 +470,16 @@ pub fn integrated_device() -> anyhow::Result<(wgpu::Device, wgpu::Queue)> {
 /// million (32 MB mapped at device creation).
 pub fn limits(base: wgpu::Limits) -> wgpu::Limits {
     wgpu::Limits { max_texture_dimension_2d: 8192, max_non_sampler_bindings: 16_384, ..base }
+}
+
+/// On Linux, no more than the GPU has: a small one (a Raspberry Pi 4's: textures of 4096, four colour attachments) refuses a device asked
+/// with more, and the window then never opened. Every GPU that Windows and macOS run the app on has them.
+fn within(wanted: wgpu::Limits, gpu: &wgpu::Limits) -> wgpu::Limits {
+    if cfg!(target_os = "linux") {
+        wanted.or_worse_values_from(gpu)
+    } else {
+        wanted
+    }
 }
 
 /// The adapter driving the primary display, else the best other GPU (discrete, integrated, virtual), never the
@@ -556,11 +566,16 @@ pub mod testing {
     /// fails, naming `what`, instead of waiting for ever.
     pub fn device(what: &str) -> Option<(wgpu::Device, wgpu::Queue, MutexGuard<'static, ()>)> {
         let held = lock();
+        let (device, queue) = fresh(what)?;
+        Some((device, queue, held))
+    }
+
+    /// [`device`]'s, of an instance of its own, beside one the test holds the GPU with.
+    pub fn fresh(what: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: backends(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
         use orbiters_reconstruct::gpu::block_on_within;
         let adapter = block_on_within(&format!("{what}: the GPU adapter"), SET_UP, instance.request_adapter(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
-        let (device, queue) = block_on_within(&format!("{what}: the GPU device"), SET_UP, adapter.request_device(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
-        Some((device, queue, held))
+        block_on_within(&format!("{what}: the GPU device"), SET_UP, adapter.request_device(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()
     }
 }
 
@@ -568,6 +583,16 @@ pub mod testing {
 mod tests {
     use eframe::egui_wgpu::{self, wgpu, WgpuSetup};
     use orbiters_core::settings::WindowGpu;
+
+    /// The window opened nowhere on a GPU below WebGPU's own limits (Linux on a small computer); elsewhere what is asked stays as it was.
+    #[test]
+    fn a_small_gpu_is_asked_for_no_more_than_it_has() {
+        let small = wgpu::Limits { max_texture_dimension_2d: 4096, max_color_attachments: 4, ..wgpu::Limits::default() };
+        let asked = super::within(super::limits(wgpu::Limits::default()), &small);
+        let here = cfg!(target_os = "linux");
+        assert_eq!((asked.max_texture_dimension_2d, asked.max_color_attachments), if here { (4096, 4) } else { (8192, 8) });
+        assert_eq!(asked.max_non_sampler_bindings, super::limits(wgpu::Limits::default()).max_non_sampler_bindings.min(if here { small.max_non_sampler_bindings } else { u32::MAX }));
+    }
 
     /// Batch 1230: the GPU listed alone is the first seen of the kind asked for; none of that kind lists all of them.
     #[test]

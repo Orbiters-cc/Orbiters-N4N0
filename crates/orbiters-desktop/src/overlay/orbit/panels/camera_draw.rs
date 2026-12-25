@@ -270,6 +270,15 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         }
         CameraQr::Unclear => return Some((tr("A QR code is in view").into(), tr("Hold the camera still and a little closer, facing the code.").into())),
         CameraQr::NotALink => return Some((tr("This code holds no web page").into(), tr("Only codes with a web link open here. Still looking…").into())),
+        CameraQr::Pictures(how) => {
+            use crate::controller::camera_tools::ByPicture;
+            return Some(match how {
+                ByPicture::Take => (tr("Take a picture of the code").into(), tr!("Press “{button}”. A picture with a web code goes to the Recycle Bin after.", button = tr("Take a picture"))),
+                ByPicture::Reading => (tr("Reading your picture…").into(), tr("Its code is offered here before anything opens.").into()),
+                ByPicture::NoCode => (tr("No QR code in that picture").into(), tr("It stays in your folder. Take another, closer to the code.").into()),
+                ByPicture::NotALink => (tr("This code holds no web page").into(), tr("That picture stays in your folder. The next one is read too.").into()),
+            });
+        }
         CameraQr::Off => {}
     }
     // The Links button's read (batch 1215).
@@ -277,6 +286,9 @@ pub fn camera_words(facts: &Facts) -> Option<(String, String)> {
         CameraLinks::Downloading(share) => return Some((tr!("Getting the text reader… {percent} %", percent = (share * 100.0).round() as u32), tr("Only the first time. The camera is read once it is here.").into())),
         CameraLinks::Reading => return Some((tr("Reading the text in view…").into(), tr("Hold the camera still for a moment.").into())),
         CameraLinks::Found(found) => {
+            if let Some(picture) = camera.picture {
+                return Some((tr(super::links_picker::PICTURE_TITLE).into(), tr(super::links_picker::fate_words(picture.fate)).into()));
+            }
             let title = if found.len() == 1 { tr("A link in view").to_string() } else { tr!("{count} links in view", count = found.len()) };
             let how = if facts.desktop { tr("Pick it to open it in your browser.") } else { tr("Pick it to open it above the camera.") };
             return Some((title, how.into()));

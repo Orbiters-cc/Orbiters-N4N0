@@ -341,9 +341,16 @@ pub(crate) enum Audience {
 /// What the avatar shows in place of an answer that is for the owner alone.
 pub(crate) const NEUTRAL_ANSWER: &str = orbiters_i18n::mark("I answered in Orbiters - N4N0.");
 
+/// Why nothing shows on the avatar's panel when its N4N0 has none.
+pub const NO_PANEL: &str = orbiters_i18n::mark("No panel on this avatar: turn on the floating N4N0 in My Avatar");
+
 #[derive(Default)]
 pub(crate) struct N4n0Runtime {
+    /// The text channel of the avatar's N4N0: its panel's, the hand player's and the link card's.
     pub(crate) sender: Option<TextSender>,
+    /// The avatar's N4N0 was read and has no drone (no floating N4N0, no panel, no menu screen; Orbiters Toolkit's option): its text
+    /// channel serves the hand player, and what N4N0 says goes where it goes for an avatar without N4N0. False while not known.
+    pub(crate) without_drone: bool,
     /// Something else was shown on the panel in this turn: what arrives of the answer no longer goes there.
     pub(crate) panel_taken: bool,
     pub(crate) avatar_id: Option<String>,
@@ -569,11 +576,34 @@ impl N4n0Runtime {
         self.pending_id
     }
 
+    /// The avatar's text panel: none without N4N0, nor with one that has no drone.
+    pub(crate) fn panel(&self) -> Option<&TextSender> {
+        self.sender.as_ref().filter(|_| !self.without_drone)
+    }
+
+    fn panel_mut(&mut self) -> Option<&mut TextSender> {
+        self.sender.as_mut().filter(|_| !self.without_drone)
+    }
+
+    /// Whether the avatar's N4N0 has the drone, as just read. Found without: what was on its way to the panel is on none, and a
+    /// question thought shown there was not.
+    pub(crate) fn read_drone(&mut self, without: bool) {
+        if without && !self.without_drone {
+            if let Some(sender) = self.sender.as_mut() {
+                sender.hide();
+            }
+            self.afk_showing = false;
+            self.panel_question = None;
+            self.presented.retain(|s| *s != Surface::Avatar);
+        }
+        self.without_drone = without;
+    }
+
     /// The words of question `n` go on the panel (nothing else does): presented there once they stand whole, and only when
     /// its letters write all of them (verify4-r21 P6).
     pub(crate) fn show_question(&mut self, n: u64, on_panel: &str) {
         self.show(on_panel);
-        self.panel_question = (self.sender.is_some() && orbiters_n4n0_core::text::shown_as_is(on_panel)).then_some(n);
+        self.panel_question = (self.panel().is_some() && orbiters_n4n0_core::text::shown_as_is(on_panel)).then_some(n);
     }
 
     /// The question whose words the panel was being sent, taken with them to N4N0's screen.
@@ -607,7 +637,7 @@ impl N4n0Runtime {
 
     /// What the avatar's panel, or its screen, has shown whole since the last step.
     fn presented_on_avatar(&mut self) {
-        let shown = self.panel_question.filter(|_| self.sender.as_ref().is_some_and(TextSender::delivered));
+        let shown = self.panel_question.filter(|_| self.panel().is_some_and(TextSender::delivered));
         if shown.is_some() {
             self.panel_question = None;
         }
@@ -673,6 +703,7 @@ impl N4n0Runtime {
         self.controls = Controls::default();
         self.manifest = false;
         self.sender = None;
+        self.without_drone = false;
         self.afk = false;
         self.mute_self = false;
         self.muted_by_n4n0 = false;
@@ -918,10 +949,14 @@ impl N4n0Runtime {
 
     /// The synced bits the worn avatar's N4N0 takes, and what an update would take when fewer (screen version 19), once its
     /// screen version and text values are known.
-    fn synced_bits(&self) -> Option<(u16, Option<u16>)> {
-        let version = self.screen_version_seen.or(self.screen_version)?;
+    pub(crate) fn synced_bits(&self) -> Option<(u16, Option<u16>)> {
         let sync = self.sender.as_ref()?.sync();
         let light = self.params.contains(params::LIGHT);
+        // No screen, so no version of one either.
+        if self.without_drone {
+            return Some((contract::synced_bits_without_drone(sync, light) as u16, None));
+        }
+        let version = self.screen_version_seen.or(self.screen_version)?;
         let now = contract::synced_bits(Some(version), sync, light) as u16;
         let updated = contract::synced_bits(Some(contract::SCREEN_PLAYER), sync, light) as u16;
         Some((now, (updated < now).then_some(updated)))
@@ -931,6 +966,7 @@ impl N4n0Runtime {
         N4n0Status {
             avatar_id: self.avatar_id.clone(),
             prop_sync: self.sender.as_ref().map(|s| s.sync() as u8),
+            without_drone: self.sender.is_some() && self.without_drone,
             manifest: self.manifest,
             avatar_read: self.avatar_read,
             controls: self.controls.controls.len(),
@@ -1090,7 +1126,7 @@ impl N4n0Runtime {
         self.panel_question = None;
         self.afk_showing = false;
         self.panel_taken = true;
-        if let Some(sender) = self.sender.as_mut() {
+        if let Some(sender) = self.panel_mut() {
             sender.show(text);
         }
         self.wake();
@@ -1126,7 +1162,7 @@ impl N4n0Runtime {
         if audience == Audience::Owner || self.panel_taken || (self.screen.available && self.screen.menu.open) {
             return;
         }
-        if let Some(sender) = self.sender.as_mut() {
+        if let Some(sender) = self.panel_mut() {
             sender.stream(so_far);
             self.afk_showing = false;
         }
@@ -1156,7 +1192,7 @@ impl N4n0Runtime {
     pub(crate) fn show_quick(&mut self, text: &str) {
         self.panel_question = None;
         self.afk_showing = false;
-        if let Some(sender) = self.sender.as_mut() {
+        if let Some(sender) = self.panel_mut() {
             sender.show_quick(text);
         }
         self.wake();
@@ -1621,7 +1657,7 @@ impl N4n0 {
                 rt.mood = None;
                 rt.afk_showing = false;
             }
-            if rt.sender.is_some() && settings.enabled {
+            if rt.panel().is_some() && settings.enabled {
                 let face = face_value(rt.face());
                 if rt.face_sent != Some(face) {
                     rt.face_sent = Some(face);
@@ -1768,7 +1804,7 @@ impl N4n0 {
     fn afk(rt: &mut N4n0Runtime, settings: &TickSettings) {
         let wanted = settings.afk.as_deref().filter(|_| rt.away());
         let free = !rt.thinking() && rt.listening.is_none();
-        let Some(sender) = rt.sender.as_mut() else { return };
+        let Some(sender) = rt.sender.as_mut().filter(|_| !rt.without_drone) else { return };
         if let Some(text) = wanted.filter(|_| !rt.afk_showing && free && !sender.busy()) {
             sender.show_sticky(text);
             rt.afk_showing = true;
@@ -2385,6 +2421,7 @@ impl N4n0 {
                 rt.avatar_epoch += 1;
                 rt.controls = Controls::default();
                 rt.manifest = false;
+                rt.without_drone = false;
                 rt.drop_avatar_pending();
             }
             rt.avatar_id = Some(id.clone());
@@ -2674,6 +2711,9 @@ impl N4n0 {
             }
             if config_known {
                 rt.avatar_read = true;
+                // The drone's panel is a parameter of its own; N4N0s from before the option all have it.
+                let text = effective_names.iter().any(|n| n.starts_with(params::TEXT_SYNC_PREFIX));
+                rt.read_drone(sync.is_some() && text && !effective_names.contains(params::TEXT_VISIBLE));
                 // The projected screen: its local pointer is listed, or the manifest says so. Whether it shows the menu
                 // is VRChat's mode and N4N0/Screen/Replace.
                 rt.screen_present = effective_names.contains(orbiters_n4n0_core::menu::screen::local::POINTER) || manifest_screen;
@@ -3250,13 +3290,15 @@ impl N4n0 {
                 self.publish();
             }
             Command::Say { text } => {
-                let shown = {
+                let (n4n0, shown) = {
                     let mut rt = self.n4n0.locked();
                     rt.show(&text);
-                    rt.sender.is_some()
+                    (rt.sender.is_some(), rt.panel().is_some())
                 };
-                if !shown {
+                if !n4n0 {
                     self.notify(NoticeKind::Info, tr("This avatar has no N4N0 prop: add it from My Avatar's gallery."));
+                } else if !shown {
+                    self.notify(NoticeKind::Info, tr(NO_PANEL));
                 }
             }
             Command::HidePanel => self.hide_panel(),
@@ -3562,6 +3604,7 @@ impl N4n0 {
             others: world.others(),
             avatar_name: rt.avatar_name.clone().or_else(|| world.avatar_name.clone()),
             n4n0_prop: rt.sender.is_some(),
+            n4n0_without_panel: rt.without_drone,
             afk: rt.afk,
             last_video,
             controls: if needs.avatar { rt.controls.summary(&latest, CONTROLS_CHARS) } else { String::new() },
@@ -3749,7 +3792,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
         let actions = fence.assistant_facts().actions;
         let (bare, display) = {
             let rt = fence.n4n0.locked();
-            (!rt.manifest && !rt.controls.is_empty(), rt.sender.is_some())
+            (!rt.manifest && !rt.controls.is_empty(), rt.panel().is_some())
         };
         let tools = tools::specs_for(bare, &tools_run.groups, actions);
         // The avatar's controls (up to 3,500 characters) only when the avatar's tools come with it.
@@ -3909,7 +3952,7 @@ fn turn(actor: Actor, api: Api, token: String, start: TurnStart) {
             let panel = [shown.as_str(), on_panel.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
             rt.stream_panel_end(&panel, audience);
             // Its question ends what the panel shows (not when the panel had the neutral line instead).
-            rt.panel_question = asked.filter(|_| audience == Audience::Anyone && rt.sender.is_some() && orbiters_n4n0_core::text::shown_as_is(&on_panel));
+            rt.panel_question = asked.filter(|_| audience == Audience::Anyone && rt.panel().is_some() && orbiters_n4n0_core::text::shown_as_is(&on_panel));
         }
         Err(e) => {
             // Nothing of the turn stays in the conversation (calls without results would refuse every next turn),

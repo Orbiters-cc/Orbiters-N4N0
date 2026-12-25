@@ -1769,6 +1769,9 @@ pub(crate) mod tests {
         fn n4n0(&self, command: crate::ipc::N4n0Command) {
             self.push(format!("{command:?}"));
         }
+        fn automations(&self, command: crate::controller::automations::Command) {
+            self.push(format!("{command:?}"));
+        }
         fn view(&self) -> Arc<Snapshot> {
             Arc::new(Snapshot::new(Settings::default()))
         }

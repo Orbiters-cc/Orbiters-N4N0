@@ -162,7 +162,9 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
                 tr("Off: the guide is only a preview and videos keep the full frame.").into()
             },
         ),
+        Action::CameraQr if facts.camera.qr_takes_a_picture() => (tr("Take a picture of the code").into(), tr("Takes one with VRChat's camera and reads it. Orbiters looks for two minutes, or until a code is read.").into()),
         Action::CameraQr if facts.camera.qr != CameraQr::Off => (tr("Stop looking for a code").into(), tr("The camera goes back to being only a camera.").into()),
+        Action::CameraQr if facts.camera.qr_by_pictures => (tr("QR code").into(), tr("Point the camera at a code, or take a picture of it: that one goes to the Recycle Bin after.").into()),
         // On the desktop nothing covers the camera: a code's page opens in the browser (L-desk-camera).
         Action::CameraQr if facts.desktop => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens in your browser.").into()),
         Action::CameraQr => (tr("QR code").into(), tr("Point VRChat's camera at a code: its page opens right above the camera.").into()),
@@ -173,6 +175,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             Some(link) => (link.shown().to_string(), tr!("Opens {address} above the camera.", address = link.url.as_str())),
             None => return None,
         },
+        Action::CameraPictureKeep => (tr(links_picker::KEEP).into(), tr("It stays where VRChat saved it.").into()),
         Action::CameraLinksClose => (tr("Close").into(), tr("Puts the links away.").into()),
         Action::DemoAvatar if facts.camera.demo.is_none() => (tr(WEAR_THE_DEMO_AVATAR).into(), tr(DEMO_NOT_NOW).into()),
         Action::DemoAvatar => (tr(WEAR_THE_DEMO_AVATAR).into(), tr("A public avatar with the capture kit, to take 3D pictures now. Change back in VRChat's menu.").into()),

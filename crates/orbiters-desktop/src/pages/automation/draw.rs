@@ -1,0 +1,118 @@
+//! What the Automation page's list and its editor draw alike: a flow's tiles, the glyph of what starts it and of what it does.
+
+use egui::{pos2, vec2, Color32, Painter, Pos2, Rect};
+use orbiters_core::launcher::Status;
+use orbiters_i18n::tr;
+use orbiters_n4n0_core::automations::{self, Condition};
+use orbiters_n4n0_core::flows::{Check, Clock, More, Start, Step};
+use orbiters_n4n0_core::watches::When;
+use orbiters_ui::icons;
+use orbiters_ui::theme;
+use orbiters_ui::widgets;
+
+/// A tile's side, and the line between a flow's two.
+pub const TILE: f32 = 36.0;
+const LINE: f32 = 14.0;
+/// The room a flow's pair of tiles takes.
+pub const PAIR_W: f32 = TILE * 2.0 + LINE;
+
+pub fn start_glyph(start: &Start) -> &'static str {
+    match start {
+        Start::Friend { when, contains, .. } => friend_glyph(*when, contains.is_some()),
+        Start::InviteRequest { .. } => icons::USER_PLUS,
+        Start::At { minute, .. } if !(6 * 60..20 * 60).contains(minute) => icons::MOON,
+        Start::At { .. } => icons::CLOCK,
+        Start::Every { .. } => icons::TIMER,
+        Start::World => icons::GLOBE_HEMISPHERE_WEST,
+        Start::Someone { comes: true, .. } => icons::DOOR_OPEN,
+        Start::Someone { comes: false, .. } => icons::USER_MINUS,
+        Start::MyStatus { .. } => icons::PERSON,
+        Start::Invited { .. } => icons::ENVELOPE_SIMPLE,
+        Start::Press => icons::PLAY,
+    }
+}
+
+pub fn friend_glyph(when: When, words: bool) -> &'static str {
+    match when {
+        When::Online => icons::USERS,
+        When::Offline => icons::SIGN_OUT,
+        When::InWorld | When::Public => icons::GLOBE,
+        When::WithMe => icons::DOOR_OPEN,
+        When::Any if words => icons::CHAT_CENTERED_TEXT,
+        When::JoinMe | When::Active | When::AskMe | When::Busy | When::Any => icons::EYE,
+    }
+}
+
+pub fn check_glyph(check: &Check) -> &'static str {
+    match check {
+        Check::There(Condition::MyStatus { .. }) => icons::PERSON,
+        Check::There(Condition::MoreThan { .. } | Condition::FewerThan { .. }) => icons::USERS,
+        Check::There(Condition::Present { .. }) => icons::USER_PLUS,
+        Check::There(Condition::Absent { .. }) => icons::USER_MINUS,
+        Check::Clock(Clock::Between { .. }) => icons::CLOCK,
+        Check::Clock(Clock::Days { .. }) => icons::CALENDAR_DOTS,
+        Check::Clock(Clock::Playing) => icons::GAME_CONTROLLER,
+        Check::More(More::Friend { .. }) => icons::USER,
+        Check::More(More::Favourite { .. }) => icons::STAR,
+        Check::More(More::Theirs { .. }) => icons::EYE,
+        Check::More(More::TheirText { .. }) => icons::CHAT_CENTERED_TEXT,
+        Check::More(More::WithMe { .. }) => icons::USERS_THREE,
+        Check::More(More::World { .. }) => icons::GLOBE_HEMISPHERE_WEST,
+        Check::More(More::Avatar { .. }) => icons::PERSON_ARMS_SPREAD,
+        Check::More(More::Access { .. }) => icons::KEY,
+    }
+}
+
+pub fn step_glyph(step: &Step) -> &'static str {
+    match step {
+        // A Mac has no headset: it is told by a notification.
+        Step::Tell { .. } if cfg!(target_os = "macos") => icons::BELL,
+        Step::Tell { .. } => icons::VIRTUAL_REALITY,
+        Step::Sound { .. } => icons::SPEAKER_HIGH,
+        Step::Status { .. } => icons::PERSON,
+        Step::Invite => icons::DOOR_OPEN,
+    }
+}
+
+/// VRChat's names of the four statuses, in its order, with their colours.
+pub fn statuses() -> [(Status, &'static str, Color32); 4] {
+    automations::STATUSES.map(|s| (s, automations::status_name(s), crate::shared_marks::status_color(s)))
+}
+
+/// How a tile is tinted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tint {
+    /// What starts a flow, what it does in the editor.
+    Accent,
+    Plain,
+    Failed,
+    Off,
+}
+
+pub fn tile(p: &Painter, at: Rect, glyph: &str, tint: Tint) {
+    let (fill, ink) = match tint {
+        Tint::Accent => (theme::alpha(theme::accent(), 0.13), theme::accent()),
+        Tint::Plain => (theme::white(0.07), theme::fg()),
+        Tint::Failed => (theme::alpha(theme::DANGER, 0.2), theme::DANGER),
+        Tint::Off => (theme::white(0.05), theme::fg_3()),
+    };
+    p.rect_filled(at, theme::radius(at.height() * 0.31), fill);
+    widgets::icon(p, at.center(), glyph, at.height() * 0.47, ink);
+}
+
+/// A flow in two tiles joined by a line, from `at` (its middle left): what starts it (drawn by `start` when that is people), and
+/// what it does.
+pub fn pair(p: &Painter, at: Pos2, start: impl FnOnce(Rect) -> bool, start_glyph: &str, step: &str, tints: [Tint; 2]) {
+    let first = Rect::from_min_size(pos2(at.x, at.y - TILE * 0.5), vec2(TILE, TILE));
+    let second = first.translate(vec2(TILE + LINE, 0.0));
+    p.rect_filled(Rect::from_min_max(pos2(first.right(), at.y - 1.0), pos2(second.left(), at.y + 1.0)), 0.0, theme::white(0.16));
+    if !start(first) {
+        tile(p, first, start_glyph, tints[0]);
+    }
+    tile(p, second, step, tints[1]);
+}
+
+/// "Tell me in VR"; a Mac tells by a notification.
+pub fn tell_name() -> &'static str {
+    if cfg!(target_os = "macos") { tr("Tell me") } else { tr("Tell me in VR") }
+}

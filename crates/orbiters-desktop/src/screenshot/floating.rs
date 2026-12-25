@@ -66,14 +66,21 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     // A friend alert (batch 1130 K), at rest and with a laser on its cross, in every language.
     {
         let [w, h] = crate::world_notice::VR_PX;
-        let alert = |text: String| crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text, until_ms: u64::MAX, for_ms: 10_000 };
+        let alert = |text: String| crate::controller::friend_watch::Alert { id: 1, friend: "usr_x".into(), text, until_ms: u64::MAX, for_ms: 10_000, flow: false, ask: None };
         for language in orbiters_i18n::Language::ALL {
-            for (state, lit) in [("rest", false), ("close", true)] {
+            // And what a flow of the Automation page tells and asks (batch 1237).
+            for (state, lit) in [("rest", false), ("close", true), ("flow", false), ("asks", false), ("asks-two", false)] {
                 let mut canvas = Canvas::new(w, h);
                 orbiters_i18n::in_language(language, || {
-                    let a = alert(orbiters_n4n0_core::watches::When::JoinMe.says("Pebble"));
+                    use orbiters_n4n0_core::automations::Person;
+                    let people = [Person::new("usr_a", "Pixel Fox"), Person::new("usr_b", "Mochi Byte"), Person::new("usr_c", "Nova")];
+                    let a = match state {
+                        "asks" | "asks-two" => crate::controller::friend_watch::Alert { flow: true, ask: Some(1), ..alert(crate::controller::flows::asks(&people[..if state == "asks" { 1 } else { 2 }])) },
+                        "flow" => crate::controller::friend_watch::Alert { flow: true, ..alert(orbiters_n4n0_core::watches::When::Online.says_of_several(&orbiters_n4n0_core::flows::all_of(&people))) },
+                        _ => alert(orbiters_n4n0_core::watches::When::JoinMe.says("Pebble")),
+                    };
                     for _ in 0..2 {
-                        canvas.paint(0.0, |p| crate::friend_watch_ui::paint_vr(p, &a, lit));
+                        canvas.paint(0.0, |p| crate::friend_watch_ui::paint_vr(p, &a, lit, false));
                     }
                 });
                 let path = out.join(format!("friend-alert-vr-{}-{state}.png", language.tag()));
@@ -151,6 +158,65 @@ pub(super) fn shots(out: &Path, _settings: &Settings) -> anyhow::Result<()> {
     let path = out.join("floating-watch.png");
     save_png(&path, &over_ground(&both, n * 2, n))?;
     println!("{}", path.display());
+    // The computer screen's button beside it (batch 1237): closed, then open under a laser; and the buttons under that screen, in every
+    // language where words are.
+    let mut both = vec![0u8; (n * 2 * n * 4) as usize];
+    for (i, (hover, open)) in [(false, false), (true, true)].into_iter().enumerate() {
+        let mut canvas = Canvas::new(n, n);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| watch::paint_button(p, watch::Button::Screen, hover, open));
+        }
+        blit(&mut both, n * 2, canvas.pixels(), n, n, i as u32 * n, 0);
+    }
+    let path = out.join("floating-watch-screen.png");
+    save_png(&path, &over_ground(&both, n * 2, n))?;
+    println!("{}", path.display());
+    use crate::overlay::floating::screen::bar;
+    use crate::overlay::floating::screen::{keys, source};
+    let mut waiting = keys::Waiting::default();
+    waiting.press(keys::CTRL);
+    let shown = [(1, "1"), (2, "2")].map(|(i, n)| source::Choice { source: source::Source::Monitor(i), name: n.into() });
+    let windows = ["Album of a very long evening with many friends in it", "配信の設定", "Notes"].into_iter().enumerate().map(|(i, n)| source::Choice { source: source::Source::Window(i as isize), name: n.into() });
+    let unders = [
+        ("keys", bar::Under::Keys { labels: keys::plain_labels(), waiting }, bar::Part::Key(20)),
+        ("choices", bar::Under::Choices { all: shown.into_iter().chain(windows).collect(), now: source::Source::Monitor(1) }, bar::Part::Choice(3)),
+    ];
+    let said = [("refused", bar::Under::Refused, 2), ("failing", bar::Under::Failing, 0)];
+    for (language, (state, under, bend)) in orbiters_i18n::Language::ALL.into_iter().flat_map(|l| said.clone().map(|s| (l, s))) {
+        let [w, h] = under.px();
+        let look = bar::Look { hover: [None; 2], held: false, bend, on_hand: false, under: under.into(), language };
+        let mut canvas = Canvas::new(w, h);
+        orbiters_i18n::in_language(language, || {
+            for _ in 0..2 {
+                canvas.paint(0.0, |p| bar::paint(p, &look));
+            }
+        });
+        let path = out.join(format!("floating-screen-bar-{state}-{}.png", language.tag()));
+        save_png(&path, &over_ground(canvas.pixels(), w, h))?;
+        println!("{}", path.display());
+    }
+    for (state, under, on) in unders {
+        let [w, h] = under.px();
+        let look = bar::Look { hover: [None, Some(on)], held: false, bend: 1, on_hand: true, under: under.into(), language: orbiters_i18n::Language::En };
+        let mut canvas = Canvas::new(w, h);
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| bar::paint(p, &look));
+        }
+        let path = out.join(format!("floating-screen-bar-{state}.png"));
+        save_png(&path, &over_ground(canvas.pixels(), w, h))?;
+        println!("{}", path.display());
+    }
+    let [bw, bh] = bar::Under::Nothing.px();
+    for (state, hover, held) in [("rest", None, false), ("larger", Some(bar::Part::Larger), false), ("held", Some(bar::Part::Handle), true)] {
+        let mut canvas = Canvas::new(bw, bh);
+        let look = bar::Look { hover: [None, hover], held, bend: 0, on_hand: false, under: Default::default(), language: orbiters_i18n::Language::En };
+        for _ in 0..2 {
+            canvas.paint(0.0, |p| bar::paint(p, &look));
+        }
+        let path = out.join(format!("floating-screen-bar-{state}.png"));
+        save_png(&path, &over_ground(canvas.pixels(), bw, bh))?;
+        println!("{}", path.display());
+    }
     // The laser: its beam (shown 64 px wide here, its length as painted) and its dot.
     let mut beam = Canvas::new(8, 256);
     let beam_px = beam.paint(0.0, laser::paint_beam).to_vec();

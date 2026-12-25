@@ -106,6 +106,10 @@ opt-level = 3
 [profile.dev.package.orbiters-translate]
 opt-level = 2
 
+# Lining trackers up: seconds of poses are fitted several times while a person shakes them, and its tests play many people.
+[profile.dev.package.orbiters-smooth]
+opt-level = 2
+
 # The QR reader looks at a camera frame a few times a second beside VRChat, in a debug build's overlay too.
 [profile.dev.package.orbiters-qr]
 opt-level = 2

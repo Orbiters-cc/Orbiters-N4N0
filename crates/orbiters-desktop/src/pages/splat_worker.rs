@@ -6,19 +6,20 @@
 //! before, and the window shows the last frame until the next is there.
 
 use orbiters_core::locks::*;
+use super::splats::lit::{Lamps, Lit};
 use super::splats::{Blit, BACKGROUND, REDRAW_CHECKS};
 use eframe::egui_wgpu::{self, wgpu};
 use orbiters_reconstruct::camera::Camera;
 use orbiters_reconstruct::gpu::{Confidence, DepthOfField, FarField, Gpu, Target};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Frames drawn on the integrated GPU since the app started (the GPU bench counts them).
 pub static DRAWN: AtomicU64 = AtomicU64::new(0);
 
 /// A view of the splats: the camera, how poorly seen and far splats show, the depth of field, the auto focus's pixel
-/// and the version of the marks it draws ([`Worker::set_marks`]).
+/// and the versions of the marks ([`Worker::set_marks`]) and the lights it draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Request {
     pub camera: Camera,
@@ -27,6 +28,8 @@ pub struct Request {
     pub dof: DepthOfField,
     pub probe: Option<[f32; 2]>,
     pub marks: u64,
+    /// Which lights it draws ([`Worker::set_lit`]).
+    pub lit: u64,
 }
 
 /// A drawn frame: RGBA8, encoded sRGB, rows packed.
@@ -45,7 +48,13 @@ struct State {
     /// The auto focus's distance under its probe, as last read back.
     focus: Option<f32>,
     /// Marks the next frame draws with (the selection's, `splats/select.rs`), until the thread takes them.
-    marks: Option<Arc<Vec<u8>>>,
+    marks: Option<(u64, Arc<Vec<u8>>)>,
+    /// Lights the next frame draws with, until the thread takes them.
+    lit: Option<Lit>,
+    /// The number of the lights the newest frame shows ([`Request::lit`]), and of those it shows with every shadow.
+    shows: (u64, u64),
+    /// When the lights it shows last changed.
+    lit_at: Option<Instant>,
     quit: bool,
 }
 
@@ -99,6 +108,12 @@ pub struct Worker {
     count: u64,
     /// The version of the marks handed over last (those `gpu` was started with: `marks`).
     marks: u64,
+    /// Whether any were handed over: what the renderer was started with, its lights have not seen.
+    marked: bool,
+    /// The lights handed over last, and how many were.
+    lit: (u64, Option<Lit>),
+    /// Since when lights were handed over that no frame shows yet.
+    unlit: Option<Instant>,
 }
 
 impl Worker {
@@ -108,7 +123,7 @@ impl Worker {
         let shared = Arc::new(Shared::default());
         let (s, ctx) = (shared.clone(), ctx.clone());
         std::thread::Builder::new().name("splats on the integrated GPU".into()).spawn(move || run(&s, &ctx, gpu, &device, &queue)).expect("thread"); // i18n: not shown
-        Self { shared, shown: Arc::default(), last: None, count: 0, marks }
+        Self { shared, shown: Arc::default(), last: None, count: 0, marks, marked: false, lit: (0, None), unlit: None }
     }
 
     /// Asks for this view, unless it is the one asked last.
@@ -129,10 +144,43 @@ impl Worker {
     /// Draws the splats with `marks` (one byte each: orbiters_reconstruct::gpu::Gpu::set_marks) from the next frame on;
     /// the request naming their `version` draws again.
     pub fn set_marks(&mut self, version: u64, marks: Arc<Vec<u8>>) {
-        if self.marks != version {
-            self.marks = version;
-            self.shared.state.locked().marks = Some(marks);
+        if self.marks != version || !self.marked {
+            (self.marks, self.marked) = (version, true);
+            self.shared.state.locked().marks = Some((version, marks));
         }
+    }
+
+    /// Lights the splats as `lit` says from the next frame on; the request naming their number ([`Worker::lit`]) draws again.
+    pub(super) fn set_lit(&mut self, lit: Option<Lit>) {
+        if lit.is_some() && self.lit.1 != lit {
+            let mut s = self.shared.state.locked();
+            if s.shows.0 >= self.lit.0 {
+                self.unlit = Some(Instant::now());
+            }
+            self.lit = (self.lit.0 + 1, lit.clone());
+            s.lit = lit;
+        }
+    }
+
+    /// How long lights handed over have been missing in the view, counted from the last frame that showed newer ones (a lamp dragged along is
+    /// always a little behind, and not missing).
+    pub fn unlit_for(&self) -> Duration {
+        let s = self.shared.state.locked();
+        if s.shows.0 >= self.lit.0 {
+            return Duration::ZERO;
+        }
+        self.unlit.into_iter().chain(s.lit_at).max().map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    /// The number of the lights last handed over.
+    pub fn lit(&self) -> u64 {
+        self.lit.0
+    }
+
+    /// Whether the newest frame shows the lights handed over last, and whether with every shadow (the screenshot walk times both).
+    pub fn lights_shown(&self) -> (bool, bool) {
+        let (lit, whole) = self.shared.state.locked().shows;
+        (lit >= self.lit.0, whole >= self.lit.0)
     }
 
     /// The version of the marks last handed over.
@@ -175,8 +223,11 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
     let mut readback: Option<Readback> = None;
     let mut last: Option<(Request, u64)> = None;
     let mut checks = 0u8;
+    let mut lamps = Lamps::apart();
+    let mut lit: Option<Lit> = None;
+    let mut marked: Option<(u64, Arc<Vec<u8>>)> = None;
     loop {
-        let (asked, marks) = {
+        let (asked, marks, new_lit) = {
             let mut s = shared.state.locked();
             let asked = loop {
                 if s.quit {
@@ -185,7 +236,11 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
                 if let Some(r) = s.asked.take() {
                     break Some(r);
                 }
-                if checks == 0 {
+                // A lamp still has to look around itself: the next frame at once.
+                if lamps.due() {
+                    break None;
+                }
+                if checks == 0 && !lamps.behind() {
                     s = shared.wake.wait_locked(s);
                     continue;
                 }
@@ -194,14 +249,20 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
                     break None;
                 }
             };
-            (asked, s.marks.take())
+            (asked, s.marks.take(), s.lit.take())
         };
         if let Some(m) = marks {
-            gpu.set_marks(&m);
+            gpu.set_marks(&m.1);
+            marked = Some(m);
         }
+        lit = new_lit.or(lit);
         let (request, of) = match (asked, last) {
             (Some(r), _) => r,
+            (None, Some(r)) if lamps.due() => r,
             (None, Some(r)) => {
+                if checks == 0 {
+                    continue;
+                }
                 checks -= 1;
                 if !gpu.needs_redraw() {
                     continue;
@@ -218,12 +279,14 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
         gpu.dof = request.dof;
         gpu.probe = request.probe;
         let (w, h) = (request.camera.width, request.camera.height);
-        let drawn = gpu.step(&request.camera, BACKGROUND, Target::None, None).and_then(|_| {
+        let lighted = lamps.follow(&mut gpu, lit.as_ref(), marked.as_ref().map(|(v, m)| (*v, m.as_slice())));
+        let drawn = lighted.and_then(|_| gpu.step(&request.camera, BACKGROUND, Target::None, None)).and_then(|_| {
             let r = match readback.take() {
                 Some(r) if r.size == (w, h) => r,
                 _ => Readback::new(device, w, h),
             };
             gpu.present(&r.view);
+            lamps.draw(&request.camera, &r.view);
             let frame = r.read(device, queue);
             readback = Some(r);
             frame
@@ -239,6 +302,12 @@ fn run(shared: &Shared, ctx: &egui::Context, mut gpu: Gpu, device: &wgpu::Device
                 Ok(frame) => {
                     DRAWN.fetch_add(1, Ordering::Relaxed);
                     s.frame = Some((frame, of));
+                    // (A lamp's light shows before its shadows.)
+                    let was = s.shows;
+                    s.shows = (if lamps.waiting() { was.0 } else { request.lit }, if lamps.behind() { was.1 } else { request.lit });
+                    if s.shows.0 != was.0 {
+                        s.lit_at = Some(Instant::now());
+                    }
                     s.error = None;
                     checks = REDRAW_CHECKS;
                 }
@@ -269,7 +338,7 @@ impl Readback {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -395,7 +464,7 @@ mod tests {
         let Ok((device, queue)) = crate::gpu::integrated_device() else { return };
         let g = wall();
         let camera = Camera::look([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0], 1.0, 150, 90);
-        let request = Request { camera, confidence: Confidence::default(), far: FarField::default(), dof: DepthOfField::default(), probe: None, marks: 0 };
+        let request = Request { camera, confidence: Confidence::default(), far: FarField::default(), dof: DepthOfField::default(), probe: None, marks: 0, lit: 0 };
 
         // On the window's device, as the paint callback draws.
         let mut window = Gpu::renderer(wd.clone(), wq.clone());

@@ -21,7 +21,7 @@ use super::rest::{sooner, until, Part};
 use super::{NoticeKind, Shared};
 use crate::state::{CallContact, CallLink, CallPhase, CallView};
 use orbiters_core::account::{Api, ApiError};
-use orbiters_core::call::{self, CallCommand, CallEvent, EndReason, IceCandidate, IceServer};
+use orbiters_core::call::{self, AgainCommand, AgainEvent, CallCommand, CallEvent, EndReason, IceCandidate, IceServer};
 use orbiters_core::vrchat_accounts::{self, LocalVrchat};
 use orbiters_core::settings::N4n0Settings;
 use orbiters_i18n::{fill, tr, tr_latin};
@@ -62,6 +62,8 @@ const STREAM_RETRY: Duration = Duration::from_secs(2);
 const STREAM_RETRY_MOST: Duration = Duration::from_secs(60);
 /// The longest line of the event stream (a description is a few kB).
 const EVENT_MOST: usize = 256 * 1024;
+/// A new connection offered for a call under way is given this long before another is.
+const AGAIN_AFTER: Duration = Duration::from_secs(4);
 /// This side's candidates that come within this of each other go in one request.
 const BATCH: Duration = Duration::from_millis(100);
 /// Requests about a call give up after this; the relay servers' too (a caller waits on them).
@@ -168,6 +170,12 @@ struct Call {
     connected_at: Option<u64>,
     muted: bool,
     levels: (f32, f32),
+    /// How often the call was connected again (contracts, "A change of network"): the connection under way or made last.
+    round: u32,
+    /// It needs another connection, and has not got it yet.
+    lost: bool,
+    /// When this side last set about offering one.
+    offered_at: Option<Instant>,
     /// The ring its phase asks for ([`Call::rings`]), as last looked at, and its sound: in the call itself, so whatever
     /// ends the call ends it too.
     ring: Option<Ring>,
@@ -192,6 +200,9 @@ impl Call {
             connected_at: None,
             muted: false,
             levels: (0.0, 0.0),
+            round: 0,
+            lost: false,
+            offered_at: None,
             ring: None,
             ringing: None,
         }
@@ -204,6 +215,15 @@ impl Call {
             CallPhase::Ringing if self.incoming => Some(Ring::Called),
             _ => None,
         }
+    }
+
+    /// This side, the caller, offers another connection now (its relay servers come next), unless it just did.
+    fn offers_again(&mut self, now: Instant) -> Option<u64> {
+        if self.incoming || self.phase != CallPhase::Connected || self.offered_at.is_some_and(|t| now.saturating_duration_since(t) < AGAIN_AFTER) {
+            return None;
+        }
+        self.offered_at = Some(now);
+        Some(self.number)
     }
 
     fn ringing_in(&self) -> bool {
@@ -289,7 +309,11 @@ enum Signal {
     /// `POST /n4n0/calls/:id/answer`: the call is over when it fails.
     Answer { number: u64, id: String, sdp: String },
     /// `POST /n4n0/calls/:id/candidates`, with those that follow within [`BATCH`].
-    Candidates { id: String, candidates: Vec<IceCandidate> },
+    /// `round`: the connection they are for.
+    Candidates { id: String, round: u32, candidates: Vec<IceCandidate> },
+    /// `POST /n4n0/calls/:id/again`: a step of connecting the call again. The worker asks again while it did not come to
+    /// anything, so a failure is only logged.
+    Again { id: String, body: Value },
     /// `POST /n4n0/calls/:id/decline` or `/end` (the call is over here: a failure is only logged).
     Close { id: String, decline: bool },
 }
@@ -308,6 +332,8 @@ struct Acts {
     worker: Vec<CallCommand>,
     /// Requests to Orbiters, in order.
     signals: Vec<Signal>,
+    /// This call of ours is offered another connection, once its relay servers came.
+    again: Option<u64>,
     /// What the panel says.
     say: Option<String>,
     notice: Option<(NoticeKind, String)>,
@@ -473,6 +499,71 @@ impl CallsRuntime {
         acts
     }
 
+    /// Call `number` needs another connection (its worker says so, every few seconds). The network may be another one:
+    /// nothing that was open to Orbiters is trusted any more. The caller offers; the friend's side asks it to.
+    fn lost(&mut self, number: u64, now: Instant) -> Acts {
+        let Some(c) = self.call.as_mut().filter(|c| c.number == number && c.phase == CallPhase::Connected) else { return Acts::default() };
+        let first = !std::mem::replace(&mut c.lost, true);
+        let mut acts = Acts { publish: first, ..Default::default() };
+        if !c.incoming {
+            acts.again = c.offers_again(now);
+        } else if let Some(id) = c.id.clone() {
+            acts.signals.push(Signal::Again { id, body: json!({ "round": c.round + 1, "ask": true }) });
+        }
+        self.client = None;
+        self.stream_failures = 0;
+        self.stream_retry_at = None;
+        if first {
+            // Opened again at once; the one that was ends at its next line.
+            self.streaming = None;
+        }
+        acts
+    }
+
+    /// Our call `number`, once the relay servers for its next connection were asked for.
+    fn offer_again(&mut self, number: u64, relays: Relays) -> Acts {
+        let direct = self.direct;
+        let Some(c) = self.current(number).filter(|c| !c.incoming && c.phase == CallPhase::Connected) else { return Acts::default() };
+        let ice_servers = match relays {
+            Relays::Got(servers) => servers,
+            // Calls were closed for this account: that ended it.
+            Relays::Denied => return Acts::default(),
+            Relays::Failed(e) => {
+                log_warn!("calls ice-servers: {e}", e = e);
+                if !direct {
+                    c.offered_at = None;
+                    return Acts::default();
+                }
+                Vec::new()
+            }
+        };
+        c.round += 1;
+        Acts { worker: vec![CallCommand::Again { call: number, round: c.round, step: AgainCommand::Offer { ice_servers } }], ..Default::default() }
+    }
+
+    /// The server's `again`: the other side's part of connecting this call again. What belongs to an earlier round does
+    /// nothing.
+    fn again_event(&mut self, v: &Value, now: Instant) -> Acts {
+        let Some(c) = self.call.as_mut().filter(|c| c.phase == CallPhase::Connected) else { return Acts::default() };
+        let round = round_of(v);
+        let step = if c.incoming {
+            match v["offer"].as_str() {
+                Some(offer) if round > c.round => {
+                    c.round = round;
+                    AgainCommand::Answer { offer: offer.to_string(), ice_servers: call::ice_servers(&v["ice_servers"]) }
+                }
+                _ => return Acts::default(),
+            }
+        } else if let Some(sdp) = v["answer"].as_str().filter(|_| round == c.round) {
+            AgainCommand::RemoteAnswer { sdp: sdp.to_string() }
+        } else if v["ask"] == true {
+            return Acts { again: c.offers_again(now), ..Default::default() };
+        } else {
+            return Acts::default();
+        };
+        Acts { worker: vec![CallCommand::Again { call: c.number, round, step }], ..Default::default() }
+    }
+
     /// This side declines the ringing call, or hangs up.
     fn hang_up(&mut self) -> Acts {
         let Some(c) = &self.call else { return Acts::default() };
@@ -517,6 +608,9 @@ impl CallsRuntime {
             return self.incoming(id, v, now);
         }
         let Some(c) = self.call.as_mut().filter(|c| c.id.as_deref() == Some(id)) else { return Acts::default() };
+        if event == "again" {
+            return self.again_event(v, now);
+        }
         let ending = match event {
             "answered" if !c.incoming && c.phase == CallPhase::Calling => {
                 c.phase = CallPhase::Connecting;
@@ -526,7 +620,7 @@ impl CallsRuntime {
                 acts.worker.push(CallCommand::RemoteAnswer { call: c.number, sdp: v["answer"].as_str().unwrap_or_default().to_string() });
                 // Our candidates waited for this: the friend took the call.
                 if !c.outbox.is_empty() {
-                    acts.signals.push(Signal::Candidates { id: id.to_string(), candidates: std::mem::take(&mut c.outbox) });
+                    acts.signals.push(Signal::Candidates { id: id.to_string(), round: 0, candidates: std::mem::take(&mut c.outbox) });
                 }
                 return acts;
             }
@@ -534,6 +628,11 @@ impl CallsRuntime {
                 let list: Vec<IceCandidate> = v["candidates"].as_array().map(|a| a.iter().filter_map(IceCandidate::from_value).collect()).unwrap_or_default();
                 if list.is_empty() {
                     return Acts::default();
+                }
+                let round = round_of(v);
+                if round > 0 {
+                    let step = AgainCommand::Candidates { candidates: list };
+                    return Acts { worker: vec![CallCommand::Again { call: c.number, round, step }], ..Default::default() };
                 }
                 if c.worker.is_some() && !c.ringing_in() {
                     return Acts { worker: vec![CallCommand::Candidates { call: c.number, candidates: list }], ..Default::default() };
@@ -605,14 +704,14 @@ impl CallsRuntime {
                 let mut acts = Acts::default();
                 acts.signals.push(Signal::Answer { number: call, id: id.clone(), sdp });
                 if !c.outbox.is_empty() {
-                    acts.signals.push(Signal::Candidates { id, candidates: std::mem::take(&mut c.outbox) });
+                    acts.signals.push(Signal::Candidates { id, round: 0, candidates: std::mem::take(&mut c.outbox) });
                 }
                 acts
             }
             CallEvent::Candidate { call, candidate } => {
                 let Some(c) = self.current(call) else { return Acts::default() };
                 match (&c.id, c.open) {
-                    (Some(id), true) => Acts { signals: vec![Signal::Candidates { id: id.clone(), candidates: vec![candidate] }], ..Default::default() },
+                    (Some(id), true) => Acts { signals: vec![Signal::Candidates { id: id.clone(), round: 0, candidates: vec![candidate] }], ..Default::default() },
                     _ => {
                         if c.outbox.len() < KEPT_MOST {
                             c.outbox.push(candidate);
@@ -627,6 +726,21 @@ impl CallsRuntime {
                 c.connected_at = Some(now_ms());
                 c.since = now;
                 Acts { say: Some(fill(tr_latin("On a call with {name}."), &[("name", &c.name)])), publish: true, ..Default::default() }
+            }
+            CallEvent::Lost { call } => self.lost(call, now),
+            CallEvent::Again { call, round, step } => {
+                let Some(c) = self.current(call).filter(|c| c.round == round) else { return Acts::default() };
+                let Some(id) = c.id.clone() else { return Acts::default() };
+                let signal = match step {
+                    AgainEvent::Offer { sdp } => Signal::Again { id, body: json!({ "round": round, "offer": sdp }) },
+                    AgainEvent::Answer { sdp } => Signal::Again { id, body: json!({ "round": round, "answer": sdp }) },
+                    AgainEvent::Candidate { candidate } => Signal::Candidates { id, round, candidates: vec![candidate] },
+                    AgainEvent::Connected => {
+                        (c.lost, c.offered_at) = (false, None);
+                        return Acts { publish: true, ..Default::default() };
+                    }
+                };
+                Acts { signals: vec![signal], ..Default::default() }
             }
             CallEvent::Levels { call, mic, remote } => {
                 let Some(c) = self.current(call) else { return Acts::default() };
@@ -696,6 +810,11 @@ impl CallsRuntime {
         };
         self.finish(ending, true)
     }
+}
+
+/// Which connection of a call an event of the server is about (none: the first).
+fn round_of(v: &Value) -> u32 {
+    v["round"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
 }
 
 fn now_ms() -> u64 {
@@ -1370,6 +1489,7 @@ impl super::Controller {
         let mut said = Vec::new();
         let mut notices = Vec::new();
         let mut publish = false;
+        let again = acts.again.take();
         loop {
             let mut next = None;
             for command in std::mem::take(&mut acts.worker) {
@@ -1395,6 +1515,15 @@ impl super::Controller {
         }
         drop(rt);
         drop(gone);
+        if let Some(number) = again {
+            let ctl = self.clone();
+            orbiters_core::threads::start("call-again", move || {
+                let relays = ctl.relays();
+                let mut rt = ctl.calls.locked();
+                let acts = rt.offer_again(number, relays);
+                ctl.calls_act(rt, acts);
+            });
+        }
         // A call that began elsewhere (a command, an event) has its phases' times to look at.
         if super::scheduler::current_task() != Some("calls") && std::thread::current().name() != Some("calls") {
             self.rests.wake("calls");
@@ -1496,11 +1625,13 @@ impl super::Controller {
             }
             let Some((api, token)) = self.calls_api().filter(|(api, token)| api.url("") == stamp.0 && *token == stamp.1) else { continue };
             match signal {
-                Signal::Candidates { id, mut candidates } => {
+                Signal::Candidates { id, round, mut candidates } => {
                     let until = Instant::now() + BATCH;
                     loop {
                         match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                            Ok((more_stamp, Signal::Candidates { id: more_id, candidates: more })) if more_id == id && more_stamp == stamp => candidates.extend(more),
+                            Ok((more_stamp, Signal::Candidates { id: more_id, round: more_round, candidates: more })) if more_id == id && more_round == round && more_stamp == stamp => {
+                                candidates.extend(more)
+                            }
                             Ok(other) => {
                                 carried = Some(other);
                                 break;
@@ -1508,7 +1639,11 @@ impl super::Controller {
                             Err(_) => break,
                         }
                     }
-                    if let Err(e) = post(&api, &token, &format!("n4n0/calls/{id}/candidates"), &json!({ "candidates": candidates })) {
+                    let mut body = json!({ "candidates": candidates });
+                    if round > 0 {
+                        body["round"] = json!(round);
+                    }
+                    if let Err(e) = post(&api, &token, &format!("n4n0/calls/{id}/candidates"), &body) {
                         log_warn!("calls candidates: {e:#}", e = e);
                         if super::calls_access::not_enabled(&e) {
                             self.calls_access_denied(&token);
@@ -1548,6 +1683,14 @@ impl super::Controller {
                         let mut rt = self.calls.locked();
                         let acts = rt.signal_failed(number);
                         self.calls_act(rt, acts);
+                    }
+                }
+                Signal::Again { id, body } => {
+                    if let Err(e) = post(&api, &token, &format!("n4n0/calls/{id}/again"), &body) {
+                        log_warn!("calls again: {e:#}", e = e);
+                        if super::calls_access::not_enabled(&e) {
+                            self.calls_access_denied(&token);
+                        }
                     }
                 }
                 Signal::Close { id, decline } => {
@@ -1787,6 +1930,7 @@ impl super::Controller {
                     number: c.number,
                     name: c.name.clone(),
                     phase: c.phase,
+                    connecting_again: c.lost,
                     incoming: c.incoming,
                     connected_at_ms: c.connected_at,
                     muted: c.muted,
@@ -2643,12 +2787,12 @@ mod tests {
         assert!(rt.worker_event(CallEvent::Candidate { call: n, candidate: candidate(3) }, now).signals.is_empty());
         let acts = rt.server_event("answered", &json!({ "call": "k_1", "answer": "v=0 answer" }), now);
         assert_eq!(acts.worker, vec![CallCommand::RemoteAnswer { call: n, sdp: "v=0 answer".into() }]);
-        assert_eq!(acts.signals, vec![Signal::Candidates { id: "k_1".into(), candidates: vec![candidate(1), candidate(2), candidate(3)] }]);
+        assert_eq!(acts.signals, vec![Signal::Candidates { id: "k_1".into(), round: 0, candidates: vec![candidate(1), candidate(2), candidate(3)] }]);
         assert_eq!(rt.call.as_ref().unwrap().phase, CallPhase::Connecting);
         // From now on they go as they come, and the friend's go to the worker.
         assert_eq!(
             rt.worker_event(CallEvent::Candidate { call: n, candidate: candidate(4) }, now).signals,
-            vec![Signal::Candidates { id: "k_1".into(), candidates: vec![candidate(4)] }]
+            vec![Signal::Candidates { id: "k_1".into(), round: 0, candidates: vec![candidate(4)] }]
         );
         let acts = rt.server_event("candidates", &json!({ "call": "k_1", "candidates": ["candidate:5 1 udp 1 198.51.100.5 9 typ relay"] }), now);
         assert!(matches!(&acts.worker[..], [CallCommand::Candidates { call, candidates }] if *call == n && candidates.len() == 1));
@@ -2689,7 +2833,7 @@ mod tests {
             acts.signals,
             vec![
                 Signal::Answer { number, id: "k_7".into(), sdp: "v=0 answer".into() },
-                Signal::Candidates { id: "k_7".into(), candidates: vec![candidate(2)] }
+                Signal::Candidates { id: "k_7".into(), round: 0, candidates: vec![candidate(2)] }
             ]
         );
     }
@@ -2749,6 +2893,95 @@ mod tests {
         let acts = rt.deadlines(now + CONNECTING_FOR + Duration::from_secs(1));
         assert_eq!(acts.say.as_deref(), Some("The call with Rexouium Fan could not connect."));
         assert!(rt.call.is_none());
+    }
+
+    /// Our call with "Friend" (or a friend's, `incoming_one`), connected.
+    fn connected(incoming_one: bool, now: Instant) -> (CallsRuntime, u64) {
+        let mut rt = CallsRuntime { identity: Some(("https://orbiters.example/api/".into(), "a".into())), ..Default::default() };
+        let n = if incoming_one {
+            incoming(&mut rt, "k_1", now);
+            rt.answer(None, now);
+            rt.call.as_ref().unwrap().number
+        } else {
+            let n = calling(&mut rt, now);
+            rt.created(n, Ok("k_1".into()));
+            rt.server_event("answered", &json!({ "call": "k_1", "answer": "v=0" }), now);
+            n
+        };
+        rt.current(n).unwrap().worker = Some(1);
+        rt.worker_event(CallEvent::Connected { call: n }, now);
+        (rt, n)
+    }
+
+    /// A change of network: the caller offers another connection, once for both sides' asking, and the call stays connected
+    /// all along, with its connection, whatever becomes of the new one.
+    #[test]
+    fn the_caller_offers_a_lost_call_another_connection() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let (mut rt, n) = connected(false, start);
+        rt.streaming = Some((1, "a".into()));
+        rt.stream_failures = 5;
+        let acts = rt.worker_event(CallEvent::Lost { call: n }, at(1));
+        assert_eq!((acts.again, acts.publish, acts.signals.len()), (Some(n), true, 0));
+        assert!(rt.streaming.is_none() && rt.stream_failures == 0 && rt.call.as_ref().unwrap().lost, "the event stream is opened again");
+        // The friend's side noticed too: the offer on its way is for both.
+        let ask = json!({ "call": "k_1", "round": 1, "ask": true });
+        assert_eq!(rt.server_event("again", &ask, at(2)).again, None);
+        // Its relay servers did not come: the next time it is said again. The stream opened meanwhile stays.
+        assert!(rt.offer_again(n, Relays::Failed("no".into())).worker.is_empty());
+        rt.streaming = Some((2, "a".into()));
+        assert_eq!(rt.worker_event(CallEvent::Lost { call: n }, at(3)).again, Some(n));
+        assert!(rt.streaming.is_some());
+        let step = AgainCommand::Offer { ice_servers: vec![] };
+        assert_eq!(rt.offer_again(n, Relays::Got(vec![])).worker, vec![CallCommand::Again { call: n, round: 1, step }]);
+        let acts = rt.worker_event(CallEvent::Again { call: n, round: 1, step: AgainEvent::Offer { sdp: "v=1".into() } }, at(3));
+        assert_eq!(acts.signals, vec![Signal::Again { id: "k_1".into(), body: json!({ "round": 1, "offer": "v=1" }) }]);
+        let c = candidate(1);
+        let acts = rt.worker_event(CallEvent::Again { call: n, round: 1, step: AgainEvent::Candidate { candidate: c.clone() } }, at(3));
+        assert_eq!(acts.signals, vec![Signal::Candidates { id: "k_1".into(), round: 1, candidates: vec![c.clone()] }]);
+        // Nobody answers (it never came): offered anew when it is still needed. An answer to the earlier one is late.
+        assert_eq!(rt.server_event("again", &ask, at(8)).again, Some(n));
+        rt.offer_again(n, Relays::Got(vec![]));
+        assert_eq!(rt.call.as_ref().map(|c| (c.phase, c.round)), Some((CallPhase::Connected, 2)));
+        assert!(rt.server_event("again", &json!({ "call": "k_1", "round": 1, "answer": "late" }), at(8)).worker.is_empty());
+        let step = AgainCommand::RemoteAnswer { sdp: "v=2".into() };
+        let acts = rt.server_event("again", &json!({ "call": "k_1", "round": 2, "answer": "v=2" }), at(9));
+        assert_eq!(acts.worker, vec![CallCommand::Again { call: n, round: 2, step }]);
+        let step = AgainCommand::Candidates { candidates: vec![c.clone()] };
+        let acts = rt.server_event("candidates", &json!({ "call": "k_1", "round": 2, "candidates": [c] }), at(9));
+        assert_eq!(acts.worker, vec![CallCommand::Again { call: n, round: 2, step }]);
+        assert!(rt.deadlines(at(1000)).say.is_none(), "it is connected: no phase runs out");
+        // Of an earlier round: nothing. Of this one: the call goes over it.
+        rt.worker_event(CallEvent::Again { call: n, round: 1, step: AgainEvent::Connected }, at(10));
+        assert!(rt.call.as_ref().unwrap().lost);
+        assert!(rt.worker_event(CallEvent::Again { call: n, round: 2, step: AgainEvent::Connected }, at(10)).publish);
+        assert!(!rt.call.as_ref().unwrap().lost);
+        // The caller answers no offer.
+        assert!(rt.server_event("again", &json!({ "call": "k_1", "round": 3, "offer": "v=0" }), at(20)).worker.is_empty());
+    }
+
+    /// The friend's side asks for the offer, every time it is still needed, and answers the latest one.
+    #[test]
+    fn the_friend_asks_for_another_connection_and_answers() {
+        let now = Instant::now();
+        let (mut rt, n) = connected(true, now);
+        for _ in 0..2 {
+            let acts = rt.worker_event(CallEvent::Lost { call: n }, now);
+            assert_eq!((acts.again, acts.signals), (None, vec![Signal::Again { id: "k_1".into(), body: json!({ "round": 1, "ask": true }) }]));
+        }
+        let offer = |round: u32| json!({ "call": "k_1", "round": round, "offer": "v=1", "ice_servers": [{ "urls": ["turn:b"], "username": "u", "credential": "p" }] });
+        let acts = rt.server_event("again", &offer(2), now);
+        let Some(CallCommand::Again { call, round: 2, step: AgainCommand::Answer { offer: sdp, ice_servers } }) = acts.worker.first() else { panic!("{:?}", acts.worker) };
+        assert_eq!((*call, sdp.as_str(), ice_servers.len()), (n, "v=1", 1));
+        assert!(rt.server_event("again", &offer(1), now).worker.is_empty() && rt.server_event("again", &offer(2), now).worker.is_empty(), "late, or twice");
+        let acts = rt.worker_event(CallEvent::Again { call: n, round: 2, step: AgainEvent::Answer { sdp: "v=2".into() } }, now);
+        assert_eq!(acts.signals, vec![Signal::Again { id: "k_1".into(), body: json!({ "round": 2, "answer": "v=2" }) }]);
+        // Another call's, or one that only rings: nothing.
+        assert!(rt.server_event("again", &json!({ "call": "k_2", "round": 9, "offer": "v=1" }), now).worker.is_empty());
+        rt.hang_up();
+        incoming(&mut rt, "k_3", now);
+        assert!(rt.server_event("again", &json!({ "call": "k_3", "round": 1, "offer": "v=1" }), now).worker.is_empty());
     }
 
     #[test]

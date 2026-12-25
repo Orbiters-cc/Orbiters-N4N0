@@ -122,6 +122,8 @@ pub struct Controller {
     /// waits for it, then puts the camera back, instead of finding nothing to put back (batch 1207's adversarial pass, finding 3).
     camera_translate_turn: Mutex<()>,
     camera_scan: Mutex<Option<Box<dyn orbiters_n4n0::QrScan>>>,
+    /// The camera scan (its generation) a picture was asked of, until its thread takes it.
+    camera_picture_asked: AtomicU64,
     stop_generation: AtomicU64,
     osc_generation: AtomicU64,
     /// Bumped whenever the VRChat whose camera the app shows changes (OSC started again, another VRChat followed): a
@@ -249,6 +251,10 @@ pub struct Controller {
     social_notice: Mutex<social_notice::Runtime>,
     /// The Automation tab's rules (controller/automations.rs): the account's store, the requests dealt with.
     automations: Mutex<automations::Runtime>,
+    /// The Automation page's flows (controller/flows.rs): what they keep between two looks, the runs that wait.
+    flows: Mutex<flows::Runtime>,
+    /// One change to a kept flow at a time: a press and a run that ends would each write over the other's. Taken before `automations`.
+    flow_writes: Mutex<()>,
     /// Weak self-handle so `&Controller` observers inside `publish()` can spawn short background tasks.
     self_weak: std::sync::Weak<Controller>,
     /// VRChat service accounts (controller/service_accounts.rs): the environment of the list in force, its next read.
@@ -310,6 +316,9 @@ pub struct Controller {
     /// What the camera's Links button reads in tests (its thread takes it instead of a picture of the camera).
     #[cfg(test)]
     test_links_read: Mutex<Option<Result<crate::camera_links::Read, String>>>,
+    /// Where the pictures scanned for codes are in tests, and the folder that stands in for the Recycle Bin: never the person's.
+    #[cfg(test)]
+    test_pictures: Mutex<Option<(PathBuf, PathBuf)>>,
     /// Since when the running capture is being stopped (a worker that never says it finished is restarted).
     stopping_since: Mutex<Option<Instant>>,
     /// The thread that does what OSC messages ask for, in their order ([`Controller::osc_action`]).
@@ -385,6 +394,7 @@ mod dolly;
 mod flying;
 pub mod friend_watch;
 pub mod automations;
+pub mod flows;
 pub mod social_notice;
 pub mod social;
 pub mod social_messages;
@@ -443,6 +453,7 @@ mod vrchat_devices;
 mod vrchat_kept;
 mod vrchat_scope;
 pub mod camera_tools;
+mod picture_scan;
 pub mod video_rec;
 pub mod vr_audio;
 pub mod explorer;
@@ -521,6 +532,7 @@ impl Controller {
             camera_translate: Mutex::new(Default::default()),
             camera_translate_turn: Mutex::new(()),
             camera_scan: Mutex::new(None),
+            camera_picture_asked: AtomicU64::new(0),
             stop_generation: AtomicU64::new(0),
             osc_generation: AtomicU64::new(0),
             camera_route: AtomicU64::new(0),
@@ -597,6 +609,8 @@ impl Controller {
             friend_watch: Mutex::new(friend_watch::Runtime::default()),
             social_notice: Mutex::new(social_notice::Runtime::default()),
             automations: Mutex::new(automations::Runtime::default()),
+            flows: Mutex::new(flows::Runtime::default()),
+            flow_writes: Mutex::new(()),
             self_weak: me.clone(),
             service_accounts: Mutex::new(service_accounts::Runtime::default()),
             social: Mutex::new(social::Runtime::default()),
@@ -634,6 +648,8 @@ impl Controller {
             test_qr_events: Mutex::new(None),
             #[cfg(test)]
             test_links_read: Mutex::new(None),
+            #[cfg(test)]
+            test_pictures: Mutex::new(None),
             stopping_since: Mutex::new(None),
             osc_actions: orbiters_n4n0::Actions::default(),
             record_toggle: AtomicU8::new(TOGGLE_NONE),
@@ -735,6 +751,7 @@ impl Controller {
         world_captures::spawn_with(self.clone(), folders_watched);
         world_feedback::spawn(self.clone());
         self.friend_watch_load();
+        self.start_flows();
         self.load_identity(&orbiters_core::paths::config_dir().join("identity.json"));
         self.start_account_with(folders_watched);
         stage("account loops"); // i18n: not shown (the start trace)
@@ -904,6 +921,8 @@ impl Controller {
             self.friend_watch_observe(&s);
             // The Automation tab's rules (batch 1215): invite requests that came, the account's place.
             self.automations_observe(&s);
+            // The Automation page's flows (batch 1237).
+            self.flows_observe(&s);
         }
         // Social (batch 1201 D): what came in, where friends are, who is in the room, an alert that fired,
         // and local VRChat runs (owner presence identity).

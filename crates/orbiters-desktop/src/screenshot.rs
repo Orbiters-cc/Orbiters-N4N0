@@ -99,7 +99,9 @@ mod b1235_play_space;
 mod b1235_quality;
 mod b1229_measure;
 mod b1235_tools;
+mod b1236_other_tools;
 mod b1235_effects;
+mod b1237_automation;
 mod b1237_calls;
 mod mac_b1221_ui2;
 mod mac_b1222;
@@ -356,6 +358,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("edit3d-depth") {
         return editor::three_d_depth(&mut Offscreen::new()?, &out, &settings, scale);
     }
+    if only.as_deref() == Some("edit3d-lamps") {
+        return editor::three_d_lamps(&mut capture_3d_window::offscreen()?, &out, &settings, scale, vec2(width, height));
+    }
     if only.as_deref() == Some("e2e-cleanup") {
         return e2e_cleanup(&mut Offscreen::new()?, &out, &settings, scale);
     }
@@ -500,6 +505,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         return orbit::b1213_footprint_shots(&out);
     }
     // Batch 1215: the camera's Links button and its list, in a headset and on the desktop, in English, French and Japanese.
+    if only.as_deref() == Some("b1237-qr") {
+        return orbit::b1237_qr_shots(&out);
+    }
     if only.as_deref() == Some("b1215-link") {
         return orbit::b1215_link_shots(&out);
     }
@@ -3559,6 +3567,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1235_tools::append(&mut scenarios);
     b1235_effects::append(&mut scenarios);
     b1237_calls::append(&mut scenarios);
+    b1236_other_tools::append(&mut scenarios);
+    // Batch 1237: the Automation page, its editor, and the ways in.
+    b1237_automation::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -3579,6 +3590,10 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The SteamVR dashboard's tab, the window's Home: its scenes beside the window's (batch 1130 P).
     if let (Some("dashboard"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
         return dashboard::shots(gpu, &out, &scenarios, scale);
+    }
+    if let (Some("b1237-morphs"), Some(gpu)) = (only.as_deref(), gpu.as_mut()) {
+        let list = scenarios.iter().find(|s| s.name == "b1237-automation-list").context("the list's scene")?.snapshot.clone();
+        return b1237_automation::morphs(gpu, &out, &settings, scale, vec2(width, height), list);
     }
     let mut missing = std::collections::BTreeSet::new();
     for (at, mut sc) in scenarios.into_iter().enumerate() {
@@ -3734,6 +3749,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
             .or_else(|| mac_b1222::fixture(sc.name)),
     );
     b1216_shell::before(&ctl, sc);
+    b1236_other_tools::before(sc.name);
+    b1237_automation::before(&ctl, sc);
     ctl.set_snapshot(sc.snapshot.clone());
     // Batch 1201 C round 3: the scene's alerts kept the way the friend menu keeps them (the service's own path, its file included).
     if sc.name.starts_with("launcher-b1201c3") {
@@ -3854,7 +3871,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
                 app.open_capture(part, t);
             }
             if sc.page == Page::Settings {
-                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_quality::stage(&mut app, sc.name, t) || b1235_tools::stage(&mut app, sc.name, t) || b1235_effects::stage(&mut app, sc.name, t) || b1237_calls::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
+                staged = appearance::stage(&mut app, sc.name, t) || settings_r21::stage(&mut app, sc.name, t) || devices::stage(&mut app, sc.name, t) || b1216_headset::stage(&mut app, sc.name, t) || b1233_tools::stage(&mut app, sc.name, t) || b1217_player_light::stage(&mut app, sc.name, t) || b1227_truth::stage(&mut app, sc.name, t) || b1229_measure::stage(&mut app, sc.name, t) || b1235_quality::stage(&mut app, sc.name, t) || b1235_tools::stage(&mut app, sc.name, t) || b1236_other_tools::stage(&mut app, sc.name, t) || b1235_effects::stage(&mut app, sc.name, t) || b1237_calls::stage(&mut app, sc.name, t) || mac_b1222::stage(&mut app, sc.name, t);
             }
             if sc.name.starts_with("usage-live") {
                 usage_live::stage(&ctx, &mut app, sc.name);
@@ -3901,6 +3918,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1219_tools::stage(&ctx, sc.name, f);
         b1233_rows::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
+        b1237_automation::stage(&ctx, &mut app, sc, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);
@@ -4008,7 +4026,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         }
         ui_window::stage_app(&ctx, sc.name, f);
         b1214_clean::stage_app(&ctx, sc.name, f);
-        b1215_auto::stage(&mut app, &ctx, sc.name, f);
+        b1215_auto::stage(&ctx, sc.name, f);
         // A card growing into its window (a twelfth of a second in, or settled), the window landing back on its card,
         // the requests window growing out of its button.
         if sc.page == Page::Sessions {
@@ -5401,7 +5419,7 @@ fn with_world_notice_switch(snap: &Snapshot, name: Option<&str>, state: crate::c
 fn with_wake_offer(snap: &Snapshot) -> Snapshot {
     use crate::state::{CallPhase, CallView};
     let mut s = snap.clone();
-    s.n4n0.calls.call = Some(CallView { number: 1, name: "Nova Fox".into(), phase: CallPhase::Connected, incoming: false, connected_at_ms: Some(crate::wake_offer::now_ms() - 192_000), muted: false, mic_level: 0.2, remote_level: 0.4 });
+    s.n4n0.calls.call = Some(CallView { number: 1, name: "Nova Fox".into(), phase: CallPhase::Connected, connecting_again: false, incoming: false, connected_at_ms: Some(crate::wake_offer::now_ms() - 192_000), muted: false, mic_level: 0.2, remote_level: 0.4 });
     // Long enough for the frames the harness paints.
     s.n4n0.voice.wake_offer = Some(orbiters_n4n0::status::WakeOffer { id: 1, until_ms: crate::wake_offer::now_ms() + 600_000, for_ms: 1_200_000 });
     s
@@ -5462,6 +5480,7 @@ fn with_calls(snap: &Snapshot, ringing: bool) -> Snapshot {
             name: "Nova Fox".into(),
             phase: CallPhase::Ringing,
             incoming: true,
+            connecting_again: false,
             connected_at_ms: None,
             muted: false,
             mic_level: 0.0,

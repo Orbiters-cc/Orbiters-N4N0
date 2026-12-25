@@ -72,6 +72,10 @@ pub struct MenuOverlay {
     /// Where the menu was opened or carried to (it stays there), and whether the head is behind it: it then shows its
     /// back.
     placed: Option<Matrix34>,
+    /// The controller that carries it, with the pose of it `placed` goes with; the one it closed on, with its place in that hand; what SteamVR was told.
+    on: Option<(u32, Matrix34)>,
+    leaves_on: Option<(u32, Matrix34)>,
+    told: super::floating::screen::Told,
     behind: bool,
     /// Its picture going, once it closed (batch 1235); `leaving`: its own overlay stays up until that picture is there.
     pub closing: super::closing::Closing,
@@ -188,6 +192,9 @@ impl MenuOverlay {
             standalone: false,
             standalone_asked: None,
             placed: None,
+            on: None,
+            leaves_on: None,
+            told: Default::default(),
             behind: false,
             kept: None,
             retro: false,
@@ -211,7 +218,8 @@ impl MenuOverlay {
             Matrix34 { m: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 1.6], [0.0, 0.0, 1.0, 0.0]] }
         };
         let placed = opening_place(&head, self.kept.as_ref());
-        let _ = overlay.set_transform_absolute(self.handle, &placed);
+        (self.on, self.leaves_on) = (None, None);
+        self.tell_place(overlay, &placed);
         self.placed = Some(placed);
         if self.behind {
             self.behind = false;
@@ -234,13 +242,35 @@ impl MenuOverlay {
         out
     }
 
+    fn quad(at: &Matrix34) -> Quad {
+        Quad { transform: *at, width: WIDTH_M, height: WIDTH_M * HEIGHT as f32 / WIDTH as f32 }
+    }
+
+    /// SteamVR is told where the menu is: on the controller that carries it, or in the room.
+    fn tell_place(&mut self, overlay: &vr::Overlay, at: &Matrix34) {
+        self.told.tell(overlay, self.handle, &Self::quad(at), self.on);
+    }
+
+    /// Whether a hand carries it, as SteamVR was last told.
+    pub fn is_carried(&self) -> bool {
+        self.on.is_some()
+    }
+
     /// The menu held by a hand is `to` now, or was let go of (`released`, the eyes at `head`): it stays there, and
-    /// opens there again as seen from the eyes.
-    pub fn carry(&mut self, overlay: &vr::Overlay, to: Option<Matrix34>, released: bool, head: Option<&Matrix34>) {
-        if let Some(to) = to.filter(|_| self.host.menu.open) {
-            let _ = overlay.set_transform_absolute(self.handle, &to);
-            self.placed = Some(to);
-            self.last_activity = Instant::now();
+    /// opens there again as seen from the eyes. `on`: the controller that holds it, with the pose of it that `to` goes with.
+    pub fn carry(&mut self, overlay: &vr::Overlay, to: Option<Matrix34>, on: Option<(u32, Matrix34)>, released: bool, head: Option<&Matrix34>) {
+        if self.host.menu.open {
+            self.on = on.filter(|_| to.is_some());
+            if to.is_some() {
+                self.placed = to;
+                self.last_activity = Instant::now();
+            }
+            if let Some(placed) = self.placed {
+                self.tell_place(overlay, &placed);
+            }
+        } else {
+            // Closed in the hand: its closing effect goes on with that hand ([`MenuOverlay::ride_on`]).
+            self.on = None;
         }
         if let (true, Some(placed), Some(head)) = (released, self.placed, head) {
             self.kept = Some(space::compose(&space::inverse(&level(head)), &placed));
@@ -271,6 +301,15 @@ impl MenuOverlay {
         h.finish()
     }
 
+    /// Closed while a hand carried it, its effect goes on with that hand.
+    fn ride_on(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client) {
+        let Some((device, on_hand)) = self.leaves_on.filter(|_| self.closing.playing()) else { return };
+        let mut poses = [Pose::default(); MAX_DEVICES];
+        steamvr.poses(Universe::Standing, &mut poses);
+        let Some(hand) = poses.get(device as usize).filter(|p| p.pose_is_valid).map(|p| p.device_to_absolute) else { return };
+        self.closing.follow(overlay, Instant::now(), Some((device, hand)), |_| Some(space::compose(&hand, &on_hand)));
+    }
+
     fn close(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, snap: &Snapshot, backend: &Ctl) {
         // (The menu's own close, idle or its button, closed `menu` already: this hides the overlay.) Closed here (the
         // button, the watch, the wake word, the avatar's screen), what its page held is let go (MENU-1).
@@ -279,7 +318,8 @@ impl MenuOverlay {
         self.host.effects(effects, snap, backend);
         self.worlds.open = false;
         // Its picture may burn or fall to dust from here: the menu itself is closed, and its overlay goes once that picture is there.
-        let parts = self.placed.filter(|_| self.shown && !self.behind).map(|at| super::closing::Part { handle: self.handle, at, width_m: WIDTH_M, alpha: 1.0, on: None });
+        let parts = self.placed.filter(|_| self.shown && !self.behind).map(|at| super::closing::Part { handle: self.handle, at, width_m: WIDTH_M, alpha: 1.0, on: self.on.map(|(device, _)| device) });
+        self.leaves_on = self.on.zip(self.placed).map(|((device, hand), at)| (device, space::compose(&space::inverse(&hand), &at)));
         self.leaving = match (parts, super::closing::Look::of(&snap.settings)) {
             (Some(part), Some(look)) => self.closing.begin(overlay, presenter, &[part], WIDTH_M / 704.0, look, Instant::now()),
             _ => false,
@@ -305,6 +345,7 @@ impl MenuOverlay {
     #[allow(clippy::too_many_arguments)]
     pub fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, snap: &Snapshot, backend: &Ctl, button: bool, watch: bool) -> bool {
         let mut clicked = false;
+        self.ride_on(overlay, steamvr);
         if self.closing.step(overlay, presenter, Instant::now()) == super::closing::Now::HideParts && std::mem::take(&mut self.leaving) {
             let _ = overlay.hide(self.handle);
             presenter.forget(self.handle);
@@ -351,7 +392,7 @@ impl MenuOverlay {
         // 3D worlds: the capture around the person and its download whether the menu shows or not, the pill under the
         // menu while it shows its front (not over its keyboard).
         let menu_at = self.placed.filter(|_| self.host.menu.open && self.shown && !self.behind && !self.host.menu.shows_keyboard());
-        let (open_worlds, pressed) = self.worlds.update(overlay, steamvr, presenter, snap, backend, menu_at.as_ref());
+        let (open_worlds, pressed) = self.worlds.update(overlay, steamvr, presenter, snap, backend, menu_at.as_ref().map(|at| (at, self.on)));
         clicked |= pressed;
         if open_worlds {
             self.worlds.open_panel(self.host.menu.layout);

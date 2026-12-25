@@ -37,6 +37,12 @@ pub struct Alert {
     /// Unix ms.
     pub until_ms: u64,
     pub for_ms: u64,
+    /// Told by a flow of the Automation page (`controller/flows.rs`), and the question it asks with it, when it asks one
+    /// ([`crate::automations_view::Ask`]).
+    #[serde(default)]
+    pub flow: bool,
+    #[serde(default)]
+    pub ask: Option<u64>,
 }
 
 impl Alert {
@@ -45,6 +51,9 @@ impl Alert {
     }
 }
 
+/// Where a flow's words come from, under them (`controller/flows.rs`).
+pub const FROM_FLOW: &str = orbiters_i18n::mark("Automation · N4N0");
+
 /// How long the band shows an alert, and how long it may wait behind a menu at most.
 pub const ALERT_MS: u64 = 10_000;
 const HOLD_MAX_MS: u64 = 120_000;
@@ -52,8 +61,12 @@ const HOLD_MAX_MS: u64 = 120_000;
 /// A press on an alert or on the list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
+    /// Yes or no to the question an alert of a flow asks.
+    Answer { ask: u64, yes: bool },
     /// The list's Stop: that watch removed.
     Remove { id: u64 },
+    /// Undo: the watch removed last put back where it was.
+    Back { id: u64 },
     /// The band's cross: the alert put away.
     Dismiss { id: u64 },
     /// The band could not show it (a menu is up): its time waits, a little.
@@ -85,13 +98,18 @@ pub fn can_watch(s: &Snapshot) -> bool {
 #[derive(Default)]
 pub(super) struct Runtime {
     loaded: bool,
-    alerts: u64,
+    pub(super) alerts: u64,
     /// The alert held back, and since when (Unix ms).
-    held: Option<(u64, u64)>,
+    pub(super) held: Option<(u64, u64)>,
     /// The snapshot of the list last written (its ticket): an older snapshot is never written after it (My devices, B1).
     saved: u64,
     /// The snapshot whose change for the other devices was kept last: an older one never makes a note after it (VERIFY5 B3).
     noted: u64,
+    /// The watch removed last and its place on the list, for Undo.
+    gone: Option<(usize, Watch)>,
+    /// A test's list, never read from the file and never written there ([`Controller::friend_watch_loaded_for_tests`]).
+    #[cfg(test)]
+    no_file: bool,
 }
 
 /// One save of the alerts at a time: the note for the other devices, then the file (My devices).
@@ -128,7 +146,7 @@ fn now_s() -> u64 {
 }
 
 /// The owner's own instance (`wrld_…:…`) while VRChat runs and says it.
-fn mine(s: &Snapshot) -> Option<String> {
+pub(super) fn mine(s: &Snapshot) -> Option<String> {
     let w = &s.vrchat.world;
     (s.vrchat.running).then(|| w.world_id.clone().zip(w.instance.clone()).map(|(a, b)| format!("{a}:{b}"))).flatten()
 }
@@ -277,10 +295,11 @@ impl Controller {
     }
 
     /// Tests of several controllers in one process (they share one settings folder): the kept list counts as read, without
-    /// reading the file another test may be writing.
+    /// reading the file another test may be writing, nor writing over it.
     #[cfg(test)]
     pub(super) fn friend_watch_loaded_for_tests(&self) {
-        self.friend_watch.locked().loaded = true;
+        let mut rt = self.friend_watch.locked();
+        (rt.loaded, rt.no_file) = (true, true);
     }
 
     /// Keeps the watches changed here, and tells the member's other devices (My devices), in ONE order under one lock: a
@@ -323,6 +342,10 @@ impl Controller {
         }
         let kept = Kept { watches: watches.to_vec() };
         let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other).and_then(|bytes| {
+            #[cfg(test)]
+            if self.friend_watch.locked().no_file {
+                return Ok(());
+            }
             if let Some(dir) = file().parent() {
                 std::fs::create_dir_all(dir)?;
             }
@@ -363,7 +386,7 @@ impl Controller {
                 let mut rt = self.friend_watch.locked();
                 rt.alerts += 1;
                 rt.held = None;
-                s.friend_watch.alert = Some(Alert { id: rt.alerts, friend: last.friend.clone(), text: last.says(), until_ms: now + ALERT_MS, for_ms: ALERT_MS });
+                s.friend_watch.alert = Some(Alert { id: rt.alerts, friend: last.friend.clone(), text: last.says(), until_ms: now + ALERT_MS, for_ms: ALERT_MS, flow: false, ask: None });
             }
             s.friend_watch.watches = watches.clone();
             kept = Some((watches, friend_watch_ticket()));
@@ -390,19 +413,44 @@ impl Controller {
     /// A press on an alert or on the list.
     pub fn friend_watch_command(&self, command: Command) {
         match command {
+            Command::Answer { ask, yes } => self.flows_answer(ask, yes),
             Command::Remove { id } => {
                 // My devices: the Orbiters sign-in of the press (VERIFY5 B1).
                 let stamp = self.devices_stamp();
                 self.friend_watch_load();
                 let mut kept = None;
+                let mut gone = None;
                 self.update_if(|s| {
-                    let before = s.friend_watch.watches.len();
-                    s.friend_watch.watches.retain(|w| w.id != id);
-                    let changed = s.friend_watch.watches.len() != before;
-                    if changed {
-                        kept = Some((s.friend_watch.watches.clone(), friend_watch_ticket()));
+                    let Some(at) = s.friend_watch.watches.iter().position(|w| w.id == id) else { return false };
+                    gone = Some((at, s.friend_watch.watches.remove(at)));
+                    kept = Some((s.friend_watch.watches.clone(), friend_watch_ticket()));
+                    true
+                });
+                if let Some((watches, ticket)) = kept {
+                    self.friend_watch.locked().gone = gone;
+                    self.friend_watch_save(&watches, ticket, stamp);
+                }
+            }
+            Command::Back { id } => {
+                let stamp = self.devices_stamp();
+                let Some((at, mut watch)) = self.friend_watch.locked().gone.take_if(|(_, w)| w.id == id) else { return };
+                let mut kept = None;
+                self.update_if(|s| {
+                    // The same alert set again meanwhile, or another account's list.
+                    let same = |w: &Watch| w.account == watch.account && w.friend == watch.friend && w.when == watch.when && w.contains == watch.contains;
+                    if live_account(s) != Some(watch.account.as_str()) || s.friend_watch.watches.iter().any(same) {
+                        return false;
                     }
-                    changed
+                    let mine = mine(s);
+                    // What came to hold meanwhile is told the next time.
+                    watch.armed &= !s.launcher.friends.iter().find(|f| f.id == watch.friend).is_some_and(|f| watch.holds(f, mine.as_deref()));
+                    let all = &mut s.friend_watch.watches;
+                    if all.iter().any(|w| w.id == watch.id) {
+                        watch.id = all.iter().map(|w| w.id).max().unwrap_or(0) + 1;
+                    }
+                    all.insert(at.min(all.len()), watch.clone());
+                    kept = Some((all.clone(), friend_watch_ticket()));
+                    true
                 });
                 if let Some((watches, ticket)) = kept {
                     self.friend_watch_save(&watches, ticket, stamp);
@@ -600,7 +648,7 @@ mod tests {
     /// What this test would have had shown of its friend: the sink is the process's, and the devices' tests running beside
     /// this one put their own notices in it (a device removed, a device asking to join), which are not this test's.
     fn told() -> Vec<(String, String)> {
-        crate::system_notice::take_shown().into_iter().filter(|(title, _)| title.contains("Kira")).collect()
+        crate::system_notice::take_shown_of("Kira")
     }
 
     fn shown(ctl: &Controller, status: Vrc) {
@@ -618,7 +666,7 @@ mod tests {
     #[test]
     fn a_friend_alert_fires_from_the_list_once_or_every_time_and_is_kept() {
         let _ = std::fs::remove_file(file());
-        crate::system_notice::take_shown();
+        told();
         let ctl = Controller::new(orbiters_core::settings::Settings::default());
         // Without the VRChat account's live list: said, nothing kept.
         assert!(ctl.friend_watch_add("Kira", When::JoinMe, false, None).unwrap_err().contains("signed in"));
@@ -746,7 +794,7 @@ mod tests {
         crate::system_notice::fail_for("Wren");
         ctl.friend_watch_command(Command::Watch { friend: "usr_wren".into(), when: When::Online, contains: None, every: false });
         ctl.update(|s| s.launcher.friends = vec![wren(Presence::InGame)].into());
-        assert!(!crate::system_notice::take_shown().iter().any(|(t, _)| t.contains("Wren")), "refused: nothing of the system's");
+        assert!(crate::system_notice::take_shown_of("Wren").is_empty(), "refused: nothing of the system's");
         let notices = ctl.take_notices();
         assert!(notices.iter().any(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.contains("Wren"))), "the window tells it: {notices:?}");
         let _ = std::fs::remove_file(file());

@@ -17,13 +17,15 @@
 //!
 //! The capture's picture (its card, its uploads' link previews, a drag out of the app) is drawn again without what is
 //! removed once the selection is left or the view closed ([`redraw_picture`], from the camera the worker drew it
-//! from); the worker's own picture waits beside it until nothing is removed.
+//! from); the worker's own picture waits beside it until nothing is removed. The same drawing puts the capture's lamps
+//! into it (super::lit), once Edit in 3D is left.
 
 use orbiters_core::locks::*;
 use super::*;
 use egui::{PointerButton, Pos2};
 use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_reconstruct::edit::{self, DELETED, Edit, Found, HIDDEN, History, Identity, SELECTED};
+use orbiters_reconstruct::lights::{self, Lights};
 use orbiters_reconstruct::select::{self as pick, Splats};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::widgets::Size;
@@ -36,6 +38,22 @@ static PICTURES: AtomicU64 = AtomicU64::new(0);
 
 pub fn pictures() -> u64 {
     PICTURES.load(Ordering::Relaxed)
+}
+
+/// How often each session's pictures were (by its folder).
+static CARDS: Mutex<std::collections::BTreeMap<PathBuf, u64>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// How often the pictures of the capture in `session` were drawn again since the app started: its card's own is read again then.
+pub fn drawn(session: &Path) -> u64 {
+    if pictures() == 0 { 0 } else { CARDS.locked().get(session).copied().unwrap_or(0) }
+}
+
+/// The pictures of the capture whose result is in `result` changed.
+fn drawn_again(result: &Path) {
+    if let Some(session) = result.parent() {
+        *CARDS.locked().entry(session.to_path_buf()).or_default() += 1;
+    }
+    PICTURES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Writes of edit files and of the picture's flag in this process, one at a time: a picture's flag is written only while
@@ -76,7 +94,7 @@ fn persist(result: &Path, edit: &Edit, loaded: Option<Stamp>) -> anyhow::Result<
     }
     if edit.removes_nothing() {
         edit::discard_for(result, Some(edit.ply))?;
-        PICTURES.fetch_add(1, Ordering::Relaxed);
+        drawn_again(result);
     } else {
         edit.save(result)?;
     }
@@ -188,6 +206,7 @@ impl Edits {
             _ => (blank, false),
         };
         let result = reconstruction::result_dir(session);
+        let picture_stale = picture_stale || edit::picture_behind(&result);
         let mut e = Self {
             session: session.to_path_buf(),
             stamp: Stamp::of(&result.join(reconstruction::PLY_FILE)),
@@ -351,7 +370,7 @@ impl Edits {
         e.picture = false;
         match persist(&self.result, &e, self.stamp) {
             Ok(()) => {
-                self.picture_stale = !e.removes_nothing();
+                self.picture_stale = !e.removes_nothing() || edit::picture_behind(&self.result);
                 self.saved = e;
                 self.save_error = None;
             }
@@ -395,9 +414,18 @@ impl Edits {
     fn discard(&mut self) -> anyhow::Result<()> {
         let _w = writing();
         edit::discard_for(&self.result, Some(self.edit.ply))?;
-        PICTURES.fetch_add(1, Ordering::Relaxed);
+        drawn_again(&self.result);
         self.problem = None;
+        self.picture_stale = edit::picture_behind(&self.result);
         Ok(())
+    }
+
+    /// Lamps may have been put into the capture, changed or taken out: its picture drawn again when it shows others.
+    pub(super) fn lamps_kept(&mut self) {
+        if edit::picture_behind(&self.result) {
+            self.picture_stale = true;
+            self.picture_error = None;
+        }
     }
 
     /// Whether the picture is being drawn.
@@ -417,8 +445,9 @@ impl Edits {
 /// lock as every save.
 pub fn discard_edits(session: &Path) -> anyhow::Result<()> {
     let _w = writing();
-    edit::discard(&reconstruction::result_dir(session))?;
-    PICTURES.fetch_add(1, Ordering::Relaxed);
+    let result = reconstruction::result_dir(session);
+    edit::discard(&result)?;
+    drawn_again(&result);
     Ok(())
 }
 
@@ -439,7 +468,7 @@ impl Drop for Edits {
                 return;
             }
         }
-        if !self.picture_stale {
+        if !self.picture_stale && !edit::picture_behind(&self.result) {
             return;
         }
         // A drawing still under way was started for an older edit (it writes nothing once it sees the file changed):
@@ -466,24 +495,76 @@ impl Drop for Edits {
     }
 }
 
-/// The capture's picture drawn again without what its edit removes: from the camera the worker drew it from, at its
-/// size, as the worker draws (no viewer's guards, the sky map behind), into its place, the worker's kept aside for this
-/// PLY (orbiters_reconstruct::edit::write_picture); then the edit file says so, only while it still holds the edit drawn.
-/// Everything removed draws the sky alone. Nothing to do (false) when the file's edit already has its picture or
-/// removes nothing. Not drawn, and an error, when the records do not say where the worker's camera was (the picture then
-/// stays out of shares: orbiters_reconstruct::edit::picture_state).
-pub(super) fn redraw_picture(session: &Path, window: (wgpu::Device, wgpu::Queue)) -> anyhow::Result<bool> {
+/// The capture's picture drawn again without what its edit removes and in the light of its lamps: from the camera the worker drew
+/// it from, at its size, as the worker draws (no viewer's guards, the sky map behind), into its place, the worker's kept aside for this
+/// PLY (orbiters_reconstruct::edit::write_picture); then the edit file says so, only while it still holds the edit drawn, and the
+/// lamps are still those drawn. With lamps, the frame of the session's own picture is drawn too, for its card ([`card`]). Everything
+/// removed draws the sky alone. With neither, the worker's is put back. Nothing to do (false) when it shows both already. Not drawn,
+/// and an error, when the records do not say where the worker's camera was (the picture then stays out of shares:
+/// orbiters_reconstruct::edit::picture_state).
+pub(in crate::pages) fn redraw_picture(session: &Path, window: (wgpu::Device, wgpu::Queue)) -> anyhow::Result<bool> {
     use anyhow::Context as _;
     let result = reconstruction::result_dir(session);
     let ply = result.join(reconstruction::PLY_FILE);
+    let lamps = Lights::load(session);
+    let tag = lamps.tag();
+    let unedited = || !result.join(reconstruction::EDIT_FILE).exists();
+    if tag.is_empty() && unedited() {
+        if !edit::picture_behind(&result) {
+            return Ok(false);
+        }
+        let _w = writing();
+        // (Something saved meanwhile draws its own.)
+        if !unedited() || !Lights::load(session).changes_nothing() {
+            return Ok(false);
+        }
+        edit::restore_picture(&result, Some(Identity::read(&ply)?))?;
+        drawn_again(&result);
+        return Ok(true);
+    }
+    let read = Stamp::of(&ply);
     let (mut g, identity, found) = edit::read_for_view(&ply)?;
-    let Found::Current(drawn) = found else { return Ok(false) };
-    if drawn.picture || drawn.removes_nothing() {
+    let drawn = match found {
+        Found::Current(e) => Some(e),
+        Found::None => None,
+        _ => return Ok(false),
+    };
+    let removes = drawn.as_ref().filter(|e| !e.removes_nothing());
+    if removes.is_none_or(|e| e.picture) && edit::picture_lights(&result) == tag {
         return Ok(false);
     }
     let splats = g.len();
-    let camera = edit::preview_camera(session).with_context(|| tr("its records do not say where its picture was taken from"))?;
-    edit::apply(&mut g, &drawn);
+    let cameras = edit::preview_cameras(session);
+    let first = *cameras.first().with_context(|| tr("its records do not say where its picture was taken from"))?;
+    let mut gpu = Gpu::renderer(window.0, window.1);
+    gpu.guards = false;
+    let sky_file = result.join(reconstruction::SKY_FILE);
+    let sky = if sky_file.is_file() { Some(SkyMap::read(&sky_file)?) } else { None };
+    let mut camera = first;
+    if cameras.len() > 1 {
+        // An older result does not say which: the one its own picture looks most like.
+        if let Some((w, h, was)) = edit::recorded_picture(&result, identity).filter(|p| (p.0, p.1) == (first.width, first.height)) {
+            gpu.upload(&g);
+            if let Some(map) = &sky {
+                gpu.set_sky(Some((map.width, &map.rgb)))?;
+            }
+            let mut least = f64::MAX;
+            for c in cameras {
+                let now = orbiters_reconstruct::train::render(&mut gpu, &c, [0.0; 3])?;
+                let off = now.iter().zip(was.chunks_exact(4)).map(|(a, b)| (0..3).map(|k| (a[k].clamp(0.0, 1.0) - b[k] as f32 / 255.0).abs()).sum::<f32>() as f64).sum::<f64>() / f64::from(w * h);
+                if off < least {
+                    (least, camera) = (off, c);
+                }
+            }
+        }
+    }
+    if let Some(e) = removes {
+        edit::apply(&mut g, e);
+    }
+    if !tag.is_empty() && !g.is_empty() {
+        let surface = lights::Surface::of(&g, &lights::cameras(session));
+        lights::light(&mut g, &surface, &lamps);
+    }
     if g.is_empty() {
         // Everything removed: the renderer draws nothing of an empty set, so one splat too faint to show (far ahead,
         // fully transparent) stands in, and the picture is the sky behind.
@@ -491,29 +572,57 @@ pub(super) fn redraw_picture(session: &Path, window: (wgpu::Device, wgpu::Queue)
         let at = camera.position();
         g.push([at[0] + f[0] * 100.0, at[1] + f[1] * 100.0, at[2] + f[2] * 100.0], [-6.0; 3], [1.0, 0.0, 0.0, 0.0], -40.0, [0.0; 3]);
     }
-    let mut gpu = Gpu::renderer(window.0, window.1);
-    gpu.guards = false;
     gpu.upload(&g);
     drop(g);
-    let sky_file = result.join(reconstruction::SKY_FILE);
-    if sky_file.is_file() {
-        let map = SkyMap::read(&sky_file)?;
+    if let Some(map) = sky {
+        let map = lamps.sky(&map);
         gpu.set_sky(Some((map.width, &map.rgb)))?;
     }
     let image = orbiters_reconstruct::train::render(&mut gpu, &camera, [0.0; 3])?;
     let rgb: Vec<u8> = image.iter().flat_map(|p| [0, 1, 2].map(|c| (p[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).collect();
     let qoi = orbiters_core::contracts::qoi::encode(&rgb, camera.width, camera.height, 3);
-    // Only while the file still holds the edit drawn (a newer save draws its own).
+    let card = if tag.is_empty() { None } else { card(session, &mut gpu)? };
+    // Only while the files still hold the edit and the lamps drawn (a newer save draws its own).
     let _w = writing();
-    match edit::find(&ply, identity, splats) {
-        Found::Current(now) if now.same_outputs(&drawn) => {
-            edit::write_picture(&result, identity, &qoi)?;
-            Edit { picture: true, ..now }.save(&result)?;
-            PICTURES.fetch_add(1, Ordering::Relaxed);
-            Ok(true)
-        }
-        _ => Ok(false),
+    if Lights::load(session).tag() != tag {
+        return Ok(false);
     }
+    match (edit::find(&ply, identity, splats), &drawn) {
+        (Found::Current(now), Some(drawn)) if now.same_outputs(drawn) => {
+            edit::write_card(&result, card.as_deref())?;
+            edit::write_picture(&result, identity, &qoi, &tag)?;
+            Edit { picture: true, ..now }.save(&result)?;
+        }
+        (Found::None, None) if read.is_some() && Stamp::of(&ply) == read => {
+            edit::write_card(&result, card.as_deref())?;
+            edit::write_picture(&result, identity, &qoi, &tag)?;
+        }
+        _ => return Ok(false),
+    }
+    drawn_again(&result);
+    Ok(true)
+}
+
+/// The splats `gpu` holds in the frame of the own picture of the session in `session`, at its size (QOI): what its live card shows while it
+/// stands still. None without a picture of its own.
+fn card(session: &Path, gpu: &mut Gpu) -> anyhow::Result<Option<Vec<u8>>> {
+    let Some((w, h)) = orbiters_core::bundle::recorded_thumbnail(session).map(|t| (t.0, t.1)).filter(|(w, h)| *w >= 16 && *h >= 16) else { return Ok(None) };
+    let Some(p) = crate::views::pictured(session) else { return Ok(None) };
+    let (all, _) = crate::views::recorded(session)?;
+    let Some(v) = all.get(p.index) else { return Ok(None) };
+    // Twice as large, each pixel the mean of four: a card is small, and its edges are to be smooth.
+    let camera = orbiters_reconstruct::camera::Camera::look(v.position, p.forward, p.up, p.fov_y, 2 * w, 2 * h);
+    let image = orbiters_reconstruct::train::render(gpu, &camera, [0.0; 3])?;
+    let (w, h) = (w as usize, h as usize);
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let at = 4 * y * w + 2 * x;
+            let four = [at, at + 1, at + 2 * w, at + 2 * w + 1];
+            rgb.extend([0, 1, 2].map(|c| (four.iter().map(|i| image[*i][c].clamp(0.0, 1.0)).sum::<f32>() * 0.25 * 255.0 + 0.5) as u8));
+        }
+    }
+    Ok(Some(orbiters_core::contracts::qoi::encode(&rgb, w as u32, h as u32, 3)))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1423,6 +1532,44 @@ mod tests {
         Edits::new(dir, g.len(), identity, found, window.clone())
     }
 
+    /// Lamps: the picture and the card drawn in them, from the keyframe the worker's own picture was (an older result does not say which),
+    /// drawn once, and both as recorded again without them. Opens its own GPU device.
+    #[test]
+    fn the_picture_is_drawn_in_the_lamps() {
+        use orbiters_core::contracts::frame_record::FrameRecord;
+        let Some((window, _gpu)) = device("the_picture_is_drawn_in_the_lamps") else { return };
+        let dir = temp("lamps");
+        session(&dir);
+        let result = reconstruction::dir(&dir);
+        // An earlier keyframe that looks the other way, where nothing is.
+        let frames = dir.join(orbiters_core::contracts::manifest::FRAMES_FILE);
+        let looks = std::fs::read(&frames).unwrap();
+        let away = FrameRecord { camera_to_world: [-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0], keyframe_index: 1, ..orbiters_core::bundle::read_records(&dir).unwrap()[0].clone() };
+        std::fs::write(&frames, [away.to_bytes().to_vec(), looks].concat()).unwrap();
+        assert_eq!(edit::preview_cameras(&dir).len(), 2);
+        let recorded = std::fs::read(result.join(reconstruction::PREVIEW_FILE)).unwrap();
+        std::fs::write(dir.join(orbiters_core::contracts::manifest::THUMBNAIL_FILE), &recorded).unwrap();
+        let own = orbiters_core::bundle::read_thumbnail(&dir).unwrap();
+        let mean = |rgba: &[u8]| rgba.chunks_exact(4).map(|p| p[1] as f32).sum::<f32>() / (rgba.len() / 4) as f32;
+
+        Lights { own: 0.25, ..Default::default() }.save(&dir).unwrap();
+        assert!(redraw_picture(&dir, window.clone()).unwrap());
+        assert!(!redraw_picture(&dir, window.clone()).unwrap(), "drawn already");
+        assert_eq!(edit::picture_state(&result), edit::PictureState::Unedited);
+        let lit = mean(&reconstruction::read_preview(&dir).unwrap().2);
+        assert!(lit > 30.0 && lit < 100.0, "the wall in a quarter of its light, not the void behind: {lit}");
+        let card = orbiters_core::bundle::read_thumbnail(&dir).unwrap();
+        assert!((card.0, card.1) == (own.0, own.1) && card.2 != own.2, "the card is drawn too, at its size");
+        assert_eq!(drawn(&dir), 1);
+
+        Lights::default().save(&dir).unwrap();
+        assert!(redraw_picture(&dir, window.clone()).unwrap());
+        assert_eq!(std::fs::read(result.join(reconstruction::PREVIEW_FILE)).unwrap(), recorded);
+        assert_eq!(orbiters_core::bundle::read_thumbnail(&dir).unwrap().2, own.2);
+        assert!(!redraw_picture(&dir, window.clone()).unwrap());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// The capture's picture: drawn from the worker's camera with the avatar where it was, then again without it once
     /// it is deleted (the file says the picture is drawn), the worker's own kept aside under its PLY's name; with every
     /// splat deleted, the background alone; restored once nothing is removed. Saves of a view whose PLY was replaced
@@ -1434,8 +1581,8 @@ mod tests {
         let (g, avatar) = session(&dir);
         let result = reconstruction::dir(&dir);
         let ply = result.join(reconstruction::PLY_FILE);
-        let camera = edit::preview_camera(&dir).expect("the worker's camera");
-        assert_eq!((camera.width, camera.height), (64, 36));
+        let cameras = edit::preview_cameras(&dir);
+        assert_eq!((cameras.len(), cameras[0].width, cameras[0].height), (1, 64, 36), "the worker's camera");
         // No edits: nothing to draw.
         assert!(!redraw_picture(&dir, window.clone()).unwrap());
         // An edit hiding a wall splat off to the side: the avatar shows.

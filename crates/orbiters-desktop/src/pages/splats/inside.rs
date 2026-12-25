@@ -153,6 +153,9 @@ impl Viewer {
     pub fn give_back_room(&mut self, ctx: &egui::Context) {
         self.editor = None;
         self.edit3d.close();
+        if let Some(e) = self.loaded.as_mut().and_then(|l| l.edits.as_mut()) {
+            e.lamps_kept();
+        }
         if self.select.on() {
             self.leave_select(ctx);
         }

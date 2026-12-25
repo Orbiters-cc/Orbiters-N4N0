@@ -95,6 +95,10 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     if orbiters_core::osc::VRCHAT_RUNS_HERE {
         drawn = super::super::db_import_card::cards(ui, cx, 1 + count);
     }
+    // Automation (batch 1237): the way in while the side menu does not show the page yet.
+    ui.add_space(if compact { COMPACT_GAP } else { GAP });
+    super::super::automation::card::home(ui, cx, 1 + count + drawn);
+    drawn += 1;
     // Free space: Quick clean and Move VRC pics (batch 1201 C round 4), where VRChat runs on this computer.
     if crate::controller::vrchat_cache::HERE {
         ui.add_space(if compact { COMPACT_GAP } else { GAP });
@@ -125,8 +129,8 @@ pub(super) fn tools(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>,
     let cols = home_columns(w);
     let card_w = (w - GAP * (cols - 1) as f32) / cols as f32;
     let card_h = tile_height(card_w);
-    // The features, then what N4N0 says in the rest of the last row (one place at least): the grid stays whole.
-    let count = features().count();
+    // The features, the Automation page, then what N4N0 says in the rest of the last row (one place at least): the grid stays whole.
+    let count = features().count() + 1;
     let cells = count + 1;
     let rows = cells.div_ceil(cols);
     let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (card_h + GAP) - GAP), Sense::hover());
@@ -134,6 +138,7 @@ pub(super) fn tools(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>,
     for (i, tile) in features().enumerate() {
         feature(ui, cx, i, tile, Rect::from_min_size(cell(i), vec2(card_w, card_h)), menu, copied, acts);
     }
+    super::super::automation::card::tool(ui, cx, count, Rect::from_min_size(cell(count - 1), vec2(card_w, card_h)));
     let span = cols - count % cols;
     let at = cell(count);
     said(ui, cx, 1 + count, Rect::from_min_size(at, vec2(span as f32 * (card_w + GAP) - GAP, card_h)), menu);

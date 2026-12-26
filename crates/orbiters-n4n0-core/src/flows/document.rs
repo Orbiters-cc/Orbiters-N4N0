@@ -11,7 +11,7 @@ use crate::senses::poses::{Held, Pose};
 use orbiters_i18n::{tr, tr_ctx};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The number of the envelope; it rises only when the envelope itself changes, never for a block.
 pub const FORMAT: u64 = 1;
@@ -235,6 +235,48 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
 /// Whether `id` is that of a blank.
 pub fn is_blank(id: &str) -> bool {
     id.starts_with(BLANK)
+}
+
+/// Leaves open whatever would be the person's own in what a document says. An id there that is no blank of its is what a file written by hand
+/// (or to do harm) says is theirs, under a name it chose: each such id is a blank of our own, called what it is. What [`Document::of`] writes
+/// has none of these: it leaves out even an empty one.
+struct Opens {
+    /// The ids that are blanks, never given again.
+    taken: BTreeSet<String>,
+    made: HashMap<(Of, String), String>,
+    last: usize,
+}
+
+impl Opens {
+    fn new(taken: BTreeSet<String>) -> Self {
+        Opens { taken, made: HashMap::new(), last: 0 }
+    }
+
+    /// `is_open`: whether an id is a blank of that kind already.
+    fn open(&mut self, flow: &mut Flow, is_open: impl Fn(Of, &str) -> bool) {
+        parts(flow, &mut |part| {
+            let (of, id, name) = match part {
+                Part::Own(of, id, name) => (of, id, Some(name)),
+                Part::Named(of, id) => (of, id, None),
+                Part::Many(..) | Part::World(_) | Part::Words(_) | Part::Parameter(_) => return,
+            };
+            if is_open(of, id) {
+                return;
+            }
+            let (taken, last) = (&self.taken, &mut self.last);
+            let blank = self.made.entry((of, std::mem::take(id))).or_insert_with(|| loop {
+                *last += 1;
+                let next = format!("{BLANK}{last}");
+                if !taken.contains(&next) {
+                    break next;
+                }
+            });
+            id.clone_from(blank);
+            if let Some(name) = name {
+                *name = of.name().into();
+            }
+        });
+    }
 }
 
 /// Something left open for whoever adds the document.
@@ -676,9 +718,10 @@ impl Document {
         Ok(Document { more: all, ..made })
     }
 
-    /// Its flows for `account`, off, their blanks still open and called what they are here. None: one that says something of itself this
-    /// N4N0 does not know.
+    /// Its flows for `account`, off, their blanks still open and called what they are here; nothing that is the person's own comes filled in,
+    /// whatever the document says. None: one that says something of itself this N4N0 does not know.
     pub fn flows(&self, account: &str) -> Vec<Option<Flow>> {
+        let mut opens = Opens::new(self.blanks.iter().map(|b| b.id.clone()).collect());
         self.flows.iter().map(|value| {
             let value = whole(value, &self.groups, &mut Vec::new(), &mut GROUPED_MOST.clone())?;
             let mut fields = value.as_object()?.clone();
@@ -688,6 +731,7 @@ impl Document {
             let mut flow = form::read(&Value::Object(fields).to_string())?;
             // Whatever it says of its own past here is not so.
             (flow.since, flow.until, flow.made_at, flow.stopped, flow.ran, flow.last) = (0, None, 0, false, 0, None);
+            opens.open(&mut flow, |of, id| self.blanks.iter().any(|b| b.id == id && b.of == Some(of)));
             parts(&mut flow, &mut |part| {
                 if let Part::Own(of, id, name) = part {
                     if let Some(b) = self.blanks.iter().find(|b| b.id == *id) {
@@ -719,6 +763,9 @@ impl Document {
         }
         let flow = json!({ "id": 0, "account": "", "on": false, "start": start, "steps": steps.iter().map(whole).collect::<Vec<_>>() });
         let mut flow = form::read(&flow.to_string())?;
+        // (Which blanks the document declares is not known here: what calls itself one is open, and drawn as one.)
+        let blanks = left_open(&flow).into_iter().map(|b| b.id).collect();
+        Opens::new(blanks).open(&mut flow, |_, id| is_blank(id));
         parts(&mut flow, &mut |part| {
             if let Part::Own(of, id, name) = part {
                 if is_blank(id) && name.is_empty() {

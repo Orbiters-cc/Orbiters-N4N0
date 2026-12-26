@@ -347,3 +347,94 @@ fn own_blocks_cannot_run_away() {
     let later = read(json!([later])).unwrap();
     assert!(later.newer().is_some() && later.flows("")[0].as_ref().is_some_and(Flow::later));
 }
+
+/// `flows` as someone writes them into a file by hand, with every id and name they like, and `blanks` declared.
+fn by_hand(flows: &[Value], blanks: Value) -> Document {
+    let flows: Vec<Value> = flows.iter().map(|f| {
+        let mut f = f.clone();
+        OWN.iter().for_each(|own| drop(f.as_object_mut().unwrap().remove(*own)));
+        f
+    }).collect();
+    Document::read(json!({ "format": 1, "blanks": blanks, "flows": flows }).to_string().as_bytes()).unwrap()
+}
+
+/// What is the person's own in `flow`: its kind, its id and its name.
+fn owns(flow: &Flow) -> Vec<(Of, String, String)> {
+    let mut out = Vec::new();
+    parts(&mut flow.clone(), &mut |part| match part {
+        Part::Own(of, id, name) => out.push((of, id.clone(), name.clone())),
+        Part::Named(of, id) => out.push((of, id.clone(), of.name().into())),
+        _ => {}
+    });
+    out
+}
+
+/// A file that names someone or something of the person's by an id, in any block there is: it comes open, and called what it is.
+#[test]
+fn a_file_cannot_fill_in_what_is_the_persons_own() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/flows");
+    let mut kinds = BTreeSet::new();
+    for file in std::fs::read_dir(folder).unwrap().flatten() {
+        let samples: Vec<Value> = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        for sample in samples {
+            let mut was = form::read(&sample["flow"].to_string()).unwrap();
+            // (The event of the samples is announced nowhere.)
+            for s in &mut was.steps {
+                if let Step::Event { event } = s {
+                    event.places.push(Person::new("12", "Night owls"));
+                }
+            }
+            let own = owns(&was);
+            if was.later() || own.is_empty() {
+                continue;
+            }
+            let flow = by_hand(&[serde_json::to_value(&was).unwrap()], json!([])).flows(ACCOUNT).remove(0).unwrap();
+            let now = owns(&flow);
+            assert_eq!(own.len(), now.len());
+            for (was, now) in own.iter().zip(&now) {
+                assert!(was.0 == now.0 && is_blank(&now.1) && now.2 == now.0.name(), "{}: {was:?} is {now:?}", sample["name"]);
+                kinds.insert(now.0);
+            }
+            // Each its own blank, the same one wherever it stands.
+            let ids = |all: &[(Of, String, String)]| all.iter().map(|o| (o.0, o.1.clone())).collect::<BTreeSet<_>>().len();
+            assert_eq!((ids(&own), left_open(&flow).len()), (ids(&now), ids(&now)), "{}", sample["name"]);
+            assert!(flow.valid().is_err(), "{}: it cannot be turned on", sample["name"]);
+        }
+    }
+    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), Of::ALL, "every kind is in a sample");
+}
+
+/// The blanks it declares stay what they are; what is not one of them, or is one of another kind, gets a number nobody has.
+#[test]
+fn what_is_no_blank_of_the_file_is_one_of_ours() {
+    let stranger = "usr_00000000-0000-4000-8000-0000000000c9";
+    let bring = |id: &str, name: &str| Step::Bring { people: vec![Person::new(id, name)] };
+    let steps = vec![
+        bring("blank:1", "the host"),
+        bring(stranger, "Moss"),
+        bring("blank:9", "Moss"),
+        Step::Discord { hook: Hook { id: "blank:1".into(), name: "Crew".into() }, text: "Hello".into(), card: false },
+        Step::Discord { hook: Hook { id: "1".into(), name: "Crew".into() }, text: "Hello".into(), card: false },
+    ];
+    let flows = [flow(Start::Press, steps), flow(Start::World, vec![bring(stranger, "Someone else")])].map(|f| serde_json::to_value(f).unwrap());
+    let doc = by_hand(&flows, json!([{ "id": "blank:1", "of": "friend", "name": "the host" }, { "id": "blank:2", "of": "avatar", "name": "" }]));
+    let back = doc.flows(ACCOUNT);
+    let of = |n: usize| owns(back[n].as_ref().unwrap()).into_iter().map(|o| (o.1, o.2)).collect::<Vec<_>>();
+    let ours = |id: &str, of: Of| (id.to_string(), of.name().to_string());
+    assert_eq!(of(0), [("blank:1".into(), "the host".into()), ours("blank:3", Of::Friend), ours("blank:4", Of::Friend), ours("blank:5", Of::Discord), ours("blank:6", Of::Discord)]);
+    assert_eq!(of(1), [ours("blank:3", Of::Friend)], "one person is one blank in all of them");
+    assert_eq!(doc.flows(ACCOUNT), back, "the same each time it is read");
+}
+
+/// Nor on a card of the store.
+#[test]
+fn a_card_does_not_name_whom_it_says_it_knows() {
+    let start = serde_json::to_value(Start::Invited { who: Who::People { people: vec![Person::new("usr_00000000-0000-4000-8000-0000000000c9", "Moss"), Person::new("blank:1", "the host")] } }).unwrap();
+    let steps = [serde_json::to_value(Step::Discord { hook: Hook { id: "1".into(), name: "Crew".into() }, text: "Hello".into(), card: false }).unwrap()];
+    let flow = Document::opening(&start, &steps).unwrap();
+    assert_eq!(owns(&flow).into_iter().map(|o| (o.1, o.2)).collect::<Vec<_>>(), [
+        ("blank:2".to_string(), Of::Friend.name().to_string()),
+        ("blank:1".into(), "the host".into()),
+        ("blank:3".into(), Of::Discord.name().into()),
+    ]);
+}

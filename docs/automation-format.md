@@ -32,6 +32,10 @@ Add a variant named after it with the version (`Tell2`, written `tell_2` by serd
 
 In a `.automation` file the blocks stand once in `groups`, and each place in a flow has the id alone. Reading puts them back; a group that asks for values where it is used (`blanks`) is one of a later version, and is kept as rule 3 says.
 
+## What is someone's own in a `.automation` file
+
+A friend, an avatar, a saved state, a Discord channel and the like stand in a file only as blanks it declares (`flows/document.rs`, `parts` and `Of`). An id there that is no blank of the file's, or one of another kind, is not believed, and neither is the name beside it: reading makes it an open blank of our own, called what it is, and the flow cannot be turned on until the person chose. The cards of the store go by the same rule. A new block that holds something of the person's names it in `parts`, and its sample is then tested for this too.
+
 ## What a flow feels
 
 Kind 9 (`flows/feels.rs`, measured by `senses.rs`): starts `frames`, `ping`, `freeze`, `silent`, `dropped`, `pose`, `said`; checks `frames`, `ping`, `silent`, `pose`.

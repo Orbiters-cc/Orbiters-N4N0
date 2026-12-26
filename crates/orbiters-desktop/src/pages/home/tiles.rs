@@ -88,11 +88,13 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     }
     // (What N4N0 says no longer shows here: the assistant lives in Social, batch 1201 C round 4; All tools keeps it in its grid.)
     // "Import database" (batch 1214): a card for each recorder found here whose history is not in the app's own yet.
+    // On a Mac too, where the settings list the same tools (batch 1236).
+    const TOOLS_HERE: bool = crate::controller::vrchat_cache::HERE;
     let mut drawn = 0;
-    if orbiters_core::osc::VRCHAT_RUNS_HERE && !cx.snap.db_import.cards.is_empty() {
+    if TOOLS_HERE && !super::super::db_import_card::of(cx.snap).is_empty() {
         ui.add_space(if compact { COMPACT_GAP } else { GAP });
     }
-    if orbiters_core::osc::VRCHAT_RUNS_HERE {
+    if TOOLS_HERE {
         drawn = super::super::db_import_card::cards(ui, cx, 1 + count);
     }
     // Automation (batch 1237): how many are on, and the way to the page beside the side menu's entry.

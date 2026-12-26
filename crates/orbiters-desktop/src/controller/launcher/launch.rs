@@ -192,7 +192,7 @@ impl Controller {
             return no_longer_running();
         }
         let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
-        let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &agents, errand, to);
+        let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &agents, errand, to, true);
         match &went {
             Ok(super::super::travel::Went::Direct) => self.launcher_follow_arrival(errand, to.or_else(|| super::super::travel::the_persons(&processes, &agents, travel.as_ref())), Vec::new(), &roster, true),
             Ok(super::super::travel::Went::Invited(super::super::travel::Detour::InGame)) => self.launcher_follow_invite(errand, to.or_else(|| super::super::travel::the_persons(&processes, &agents, travel.as_ref())), &roster),
@@ -311,12 +311,13 @@ impl Controller {
             Arrival::Again(pid) => {
                 let ctl = self.clone();
                 std::thread::Builder::new().name("launcher-again".into()).spawn(move || {
-                    // Once more, now that VRChat is in a world: the very game it went to, and only while it may have it.
+                    // Once more, now that VRChat is in a world: the very game it went to, and only while it may have it. As an
+                    // invite only when none was asked for before (a start carried the link): one press sends one.
                     let machine = ctl.launcher_machine_now();
                     let travel: Arc<dyn super::super::travel::Travel> = ctl.travel.locked().clone().unwrap_or_else(|| Arc::new(super::super::travel::Real));
                     let agents = ctl.launcher_agents(machine.as_ref());
                     let processes = travel.running();
-                    let went = ctl.launcher_hand(machine.as_ref(), travel.as_ref(), super::super::travel::Route::Pipe, &processes, &agents, &arriving.errand, Some(pid));
+                    let went = ctl.launcher_hand(machine.as_ref(), travel.as_ref(), super::super::travel::Route::Pipe, &processes, &agents, &arriving.errand, Some(pid), arriving.started);
                     if went.is_err() {
                         ctl.launcher.locked().arriving = None;
                         ctl.launcher_join_failed(arriving.errand, JoinFailure::Ignored);
@@ -332,9 +333,11 @@ impl Controller {
     }
 
     /// The place of `errand` along the route `chosen`: how it went. Whoever takes the link is asked whose it is as it does, and
-    /// whether it is the one named (`to`): never a private link of one account's to another's game.
+    /// whether it is the one named (`to`): never a private link of one account's to another's game. `invites`: this press has asked
+    /// for no invite to oneself yet. One that failed is not asked for again, here or after (its outcome may be unknown, and a
+    /// second one arrives beside the first): where the link does not go either, its failure is what is said.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn launcher_hand(&self, machine: &dyn Machine, travel: &dyn super::super::travel::Travel, chosen: super::super::travel::Route, processes: &[u32], agents: &super::super::travel::Agents, errand: &Errand, to: Option<u32>) -> Result<super::super::travel::Went, HandFailure> {
+    pub(super) fn launcher_hand(&self, machine: &dyn Machine, travel: &dyn super::super::travel::Travel, chosen: super::super::travel::Route, processes: &[u32], agents: &super::super::travel::Agents, errand: &Errand, to: Option<u32>, invites: bool) -> Result<super::super::travel::Went, HandFailure> {
         let Some(place) = errand.destination.as_ref() else { return Err(HandFailure::Said(no_longer_running())) };
         let account = errand.account.as_deref();
         if errand.scoped() && !self.launcher_live(account) {
@@ -345,19 +348,26 @@ impl Controller {
         let options = orbiters_core::vrchat_launch::arguments(errand.mode, &self.view().settings.launch, None);
         // Into a running VRChat a place that is not public goes as the account's own invite to itself, sent now (owner's decision,
         // 2026-12-03): he accepts it in VRChat. Where it cannot be sent, the link goes, and VRChat shows the world's page with Join.
-        if chosen == super::super::travel::Route::Pipe && super::super::travel::invite_in_game(&place.instance_id) {
+        let mut failed = None;
+        if invites && chosen == super::super::travel::Route::Pipe && super::super::travel::invite_in_game(&place.instance_id) {
             if let Some(account) = account {
                 if let Ok(session) = self.launcher_sender(Some(account)) {
                     match send_as(&session.client, account, |c| c.invite_self(&place.world_id, &place.instance_id)) {
                         Ok(()) => return Ok(super::super::travel::Went::Invited(super::super::travel::Detour::InGame)),
-                        Err(_) => log_info!("launcher: the invite to oneself could not be sent: the link goes (VRChat's page)"), // i18n: not shown (a log line)
+                        Err(notice) => {
+                            log_info!("launcher: the invite to oneself could not be sent: the link goes (VRChat's page)"); // i18n: not shown (a log line)
+                            failed = Some(notice);
+                        }
                     }
                 }
             }
         }
         // Into a running VRChat, an instance that is not public goes with its short name, read now for the account it is for.
         let short = || self.launcher_short_name(account, place);
-        super::super::travel::go_on(travel, chosen, processes, agents, &place.world_id, &place.instance_id, &short, &options, &may).map_err(HandFailure::Not)
+        super::super::travel::go_on(travel, chosen, processes, agents, &place.world_id, &place.instance_id, &short, &options, &may).map_err(|failure| match (failure, failed) {
+            (super::super::travel::GoFailure::Invite(_), Some(notice)) => HandFailure::Said(notice),
+            (failure, _) => HandFailure::Not(failure),
+        })
     }
 
     /// The short name of `place` for the link into a running VRChat, read with `account`'s session (an instance that is not
@@ -704,7 +714,7 @@ impl Controller {
             let held = (chosen == super::super::travel::Route::Start).then_some(started);
             let errand = Errand { destination: Some(place), ..errand };
             let roster = machine.roster_now().unwrap_or_else(|| self.view().vrchat.runs.clone());
-            let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &agents, &errand, None);
+            let went = self.launcher_hand(machine.as_ref(), travel.as_ref(), chosen, &processes, &agents, &errand, None, true);
             // Followed by its VRChat's own log until it is there ([`Arriving`]).
             match &went {
                 Ok(super::super::travel::Went::Direct) => self.launcher_follow_arrival(&errand, super::super::travel::the_persons(&processes, &agents, travel.as_ref()), Vec::new(), &roster, true),

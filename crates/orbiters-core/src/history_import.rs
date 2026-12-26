@@ -18,6 +18,7 @@
 //! Never sent anywhere; the recorder's database is opened read only (or copied, with room, when its app holds it).
 
 use crate::avatar_search::PublicAvatar;
+use crate::foreign::{self, choice::{Choice, Time, PLACES}, No};
 use crate::history_store::{self as hs, Source};
 use crate::my_history as mh;
 use crate::presence_history as ph;
@@ -42,7 +43,7 @@ pub(crate) fn mh_source(src: Source) -> mh::Source {
         Source::Vrcx0 => mh::Source::Vrcx0,
         Source::Vrcnext => mh::Source::VrcNext,
         Source::N4n0 => mh::Source::App,
-        Source::Vrcx0Nanashi => mh::Source::Other(src),
+        _ => mh::Source::Other(src),
     }
 }
 
@@ -51,7 +52,7 @@ pub(crate) fn seen_of(src: Source) -> social::Seen {
         Source::Vrcx => social::Seen::Vrcx,
         Source::Vrcx0 => social::Seen::Vrcx0,
         Source::Vrcnext => social::Seen::VrcNext,
-        Source::N4n0 | Source::Vrcx0Nanashi => social::Seen::Other(src),
+        _ => social::Seen::Other(src),
     }
 }
 
@@ -63,6 +64,12 @@ pub fn app_name(src: Source) -> &'static str {
         Source::Vrcnext => "VRCNext", // i18n: not shown (an app's name)
         Source::N4n0 => "Orbiters - N4N0", // i18n: not shown (an app's name)
         Source::Vrcx0Nanashi => "VRCX-0-Nanashi", // i18n: not shown (an app's name)
+        Source::Vrcm => "VRCM", // i18n: not shown (an app's name)
+        Source::Vrcaa => "VRCAA", // i18n: not shown (an app's name)
+        Source::ActivityTools => "VRChatActivityTools", // i18n: not shown (an app's name)
+        Source::Timeline => "VRCTimeline", // i18n: not shown (an app's name)
+        Source::Albums => "VRChat Albums", // i18n: not shown (an app's name)
+        Source::PhotoN => "VRC PhotoN", // i18n: not shown (an app's name)
     }
 }
 
@@ -81,10 +88,17 @@ pub struct Preview {
     pub rows: u64,
     /// The database's size with its write-ahead log.
     pub bytes: u64,
+    /// Meetings its tool wrote without an id, which stay out.
+    pub nameless: u64,
+    /// Entries that do not say whose they are, which stay out.
+    pub unsaid: u64,
+    /// Nothing of it can be imported, and why.
+    pub refused: Option<No>,
 }
 
 /// What an import put in the store: kept in `meta`, said on the card when it is done.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Imported {
     /// When it finished (Unix seconds).
     pub at: i64,
@@ -99,6 +113,10 @@ pub struct Imported {
     /// The recorder's database size then: offered again once it grew [`GREW_NOTABLY`].
     pub bytes: u64,
     pub millis: u64,
+    /// Meetings its tool wrote without an id, which stayed out.
+    pub nameless: u64,
+    /// Entries that do not say whose they are, which stayed out.
+    pub unsaid: u64,
 }
 
 /// Why an import stopped.
@@ -112,6 +130,15 @@ pub enum Failed {
     Store,
     /// Asked to stop (the app quits): what was written stays, the next import goes on from there.
     Stopped,
+    /// Nothing of this file is imported, and why.
+    Refused(No),
+}
+
+/// The recorders of `account` on this computer: those kept up with, and those only imported.
+pub fn here(account: &str) -> Vec<(Source, std::path::PathBuf)> {
+    let mut out = hs::detected(account);
+    out.extend(foreign::found());
+    out
 }
 
 /// A database's size with its write-ahead log.
@@ -132,6 +159,9 @@ fn text_at(db: &Connection, sql: &str) -> Option<i64> {
 /// What the database at `path` holds for `account`: a few counts and its earliest and latest times (the tools' rows are
 /// not in time order: VRCNext keeps what it took over from VRCX after its own).
 pub fn preview(src: Source, path: &Path, account: &str) -> Option<Preview> {
+    if src.import_only() {
+        return None;
+    }
     let db = vrchat_accounts::open_in_place(path).or_else(|| vrchat_accounts::open_copy_with_room(path).ok())?;
     let mut p = Preview { bytes: size_with_wal(path), ..Preview::default() };
     let mut times = Vec::new();
@@ -455,6 +485,7 @@ pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, no
         rows: total - 1,
         bytes,
         millis: t0.elapsed().as_millis() as u64,
+        ..Imported::default()
     };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| Failed::Store)?;
     // Favourites are a list as it is now, not a history: what the recorder no longer lists goes (Astra #11).
@@ -526,19 +557,19 @@ fn preview_of(db: &Connection, src: Source, account: &str, bytes: u64) -> Previe
     p
 }
 
-fn timeline_part(conn: &Connection, src: Source, since: i64) -> mh::Part {
+fn timeline_part(conn: &Connection, src: Source, since: i64, choice: &Choice) -> mh::Part {
     let b = src as i64;
     let s = mh_source(src);
     let mut part = mh::Part::default();
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, String>(i);
     if let Ok(mut q) = conn.prepare("SELECT world, name, start_at, seconds, instance FROM stays WHERE source = ?1 AND start_at >= ?2") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Stay { world_id: text(r, 0)?, world: text(r, 1)?, instance: text(r, 4)?, start: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), sources: vec![s] })) {
-            part.stays.extend(rows.flatten());
+            part.stays.extend(rows.flatten().filter(|s| choice.visit(b, &s.world_id, s.start)));
         }
     }
     if let Ok(mut q) = conn.prepare("SELECT at, url, title, world FROM watched WHERE source = ?1 AND at >= ?2") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Watched { at: r.get(0)?, url: text(r, 1)?, title: text(r, 2)?, world: text(r, 3)? })) {
-            part.watched.extend(rows.flatten());
+            part.watched.extend(rows.flatten().filter(|w| choice.video(b, w.at, &w.world)));
         }
     }
     part
@@ -553,7 +584,8 @@ pub struct Timeline {
 }
 
 pub fn timeline(conn: &Connection) -> Timeline {
-    let history = mh::merge(Source::ALL.into_iter().map(|src| (mh_source(src), timeline_part(conn, src, 0))).collect());
+    let choice = Choice::of(conn);
+    let history = mh::merge(Source::ALL.into_iter().map(|src| (mh_source(src), timeline_part(conn, src, 0, &choice))).collect());
     let videos = history.watched.into_iter().filter(|w| crate::video_history::openable(&w.url)).map(|w| {
         let i = history.stays.partition_point(|s| s.start <= w.at);
         let stay = i.checked_sub(1).map(|i| &history.stays[i]).filter(|s| {
@@ -570,14 +602,26 @@ pub fn timeline(conn: &Connection) -> Timeline {
 
 /// What the history holds of `src` for the owner's own history ([`mh::read_local`] after an import), since `since`.
 pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
+    let choice = if src.import_only() { Choice::of(conn) } else { Choice::default() };
     let b = src as i64;
     let s = mh_source(src);
-    let mut part = timeline_part(conn, src, since);
+    let mut part = timeline_part(conn, src, since, &choice);
     let text = |r: &rusqlite::Row, i: usize| r.get::<_, String>(i);
-    if let Ok(mut q) = conn.prepare("SELECT u.vrc_id, m.name, m.start_at, m.seconds FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source = ?1 AND m.start_at >= ?2") { // i18n: not shown (SQL)
-        if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Met { user_id: text(r, 0)?, name: text(r, 1)?, start: r.get(2)?, seconds: r.get(3)?, source: s })) {
-            part.met.extend(rows.flatten());
+    let places = if src.import_only() { PLACES } else { "''" };
+    let mut met: Vec<(mh::Met, String)> = Vec::new();
+    if let Ok(mut q) = conn.prepare(&format!("SELECT u.vrc_id, m.name, m.start_at, m.seconds, {places} FROM met m JOIN users u ON u.id = m.user_idx WHERE m.source = ?1 AND m.start_at >= ?2")) { // i18n: not shown (SQL)
+        if let Ok(rows) = q.query_map(params![b, since], |r| Ok((mh::Met { user_id: text(r, 0)?, name: text(r, 1)?, start: r.get(2)?, seconds: r.get(3)?, source: s }, text(r, 4)?))) {
+            met.extend(rows.flatten());
         }
+    }
+    if src.import_only() {
+        met.sort_by(|(a, _), (b, _)| (&a.user_id, a.start).cmp(&(&b.user_id, b.start)));
+        for of in met.chunk_by(|a, b| a.0.user_id == b.0.user_id) {
+            let times: Vec<Time> = of.iter().map(|(m, places)| Time { at: m.start, secs: m.seconds, places: Some(places) }).collect();
+            part.met.extend(of.iter().zip(choice.times(b, &times)).filter_map(|((m, _), secs)| Some(mh::Met { seconds: secs?, ..m.clone() })));
+        }
+    } else {
+        part.met.extend(met.into_iter().map(|m| m.0));
     }
     if let Ok(mut q) = conn.prepare("SELECT avatar, name, at, seconds FROM worn WHERE source = ?1 AND at >= ?2 ORDER BY avatar, at") { // i18n: not shown (SQL)
         if let Ok(rows) = q.query_map(params![b, since], |r| Ok(mh::Wore { avatar_id: text(r, 0)?, name: text(r, 1)?, at: r.get(2)?, seconds: Some(r.get::<_, i64>(3)?).filter(|v| *v >= 0), source: s })) {
@@ -596,6 +640,7 @@ pub fn part(conn: &Connection, src: Source, since: i64) -> mh::Part {
 /// recorder rows synced from computers where that recorder is installed.
 pub(crate) fn stored_visits(conn: &Connection, src: Option<Source>, person: &str, most: usize) -> Vec<social::Visit> {
     let Some(user) = hs::find_user(conn, person) else { return Vec::new() };
+    let choice = Choice::of(conn);
     let mut out: Vec<social::Visit> = Vec::new();
     let Ok(mut q) = conn.prepare_cached("SELECT at,location,world_name,together,source FROM places WHERE user_idx=?1 AND (?2 IS NULL OR source=?2) ORDER BY at DESC") else { return out }; // i18n: not shown (SQL)
     let Ok(rows) = q.query_map(params![user, src.map(|s| s as i64)], |r| {
@@ -604,6 +649,9 @@ pub(crate) fn stored_visits(conn: &Connection, src: Option<Source>, person: &str
     for (at, location, world, together, source) in rows.flatten() {
         let Some(place) = crate::launcher_feed::place(&location, &world) else { continue };
         let Some(src) = Source::from_i64(source) else { continue };
+        if together && !choice.seen(source, &location, at) {
+            continue;
+        }
         let seen = match (src, together) {
             (Source::N4n0, true) => social::Seen::Met,
             (Source::N4n0, false) => social::Seen::List,

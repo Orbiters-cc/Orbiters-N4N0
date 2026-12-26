@@ -477,6 +477,8 @@ pub struct Panels {
     favorite_said: Option<u64>,
     /// The world whose star's list is up on the Instances sheet (batch 1206), by its id: it stays on that world as the rows come and go.
     favorite_choice: Option<String>,
+    /// The VRChat account whose lists it chooses from.
+    favorite_account: String,
     /// The tab that was lit when the sheet was last painted: when another is, with the sheet still up, the pill slides there ([`panels::TabSlide`]).
     tab_seen: Option<Action>,
     /// The parts are a screen's windows, each handed to it whole whatever part of it changed ([`Panels::in_windows`]): the lit tab's pill does not slide there,
@@ -849,6 +851,7 @@ impl Panels {
             visit_pictures: HashMap::new(),
             favorite_said: None,
             favorite_choice: None,
+            favorite_account: String::new(),
             pressed_at: None,
             tab_seen: None,
             tab_cut: false,

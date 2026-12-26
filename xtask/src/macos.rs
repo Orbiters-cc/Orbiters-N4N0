@@ -188,7 +188,7 @@ fn info_plist(version: &str) -> String {
         </dict>
     </array>
     <key>NSMicrophoneUsageDescription</key>
-    <string>N4N0 hears you through the microphone while you talk to it (transcribed on this Mac), and calls use it.</string>
+    <string>N4N0 hears you through the microphone while you talk to it, or while an automation that listens for your words is on (transcribed on this Mac). Calls use it too.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Orbiters - N4N0 looks for VRChat on your headset, phone or PC on this network and talks with it over OSC. It also syncs with your other computers.</string>
     <key>NSBonjourServices</key>

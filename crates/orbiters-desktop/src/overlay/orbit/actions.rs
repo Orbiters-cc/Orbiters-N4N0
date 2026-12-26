@@ -1428,8 +1428,11 @@ impl Panels {
                 match visit.star {
                     panels::VisitStar::Off | panels::VisitStar::On(_) if self.favorite_choice.as_deref() == Some(visit.world_id.as_str()) => self.favorite_choice = None,
                     // No list to choose from: what VRChat says of it, as before.
-                    panels::VisitStar::Off if snap.world_favorites.groups.is_empty() => self.backend.world_favorite(&visit.world_id, None, true),
-                    panels::VisitStar::Off | panels::VisitStar::On(_) => self.favorite_choice = Some(visit.world_id.clone()),
+                    panels::VisitStar::Off if snap.world_favorites.groups.is_empty() => self.backend.world_favorite(snap.world_favorites.user.as_deref().unwrap_or_default(), &visit.world_id, None, true),
+                    panels::VisitStar::Off | panels::VisitStar::On(_) => {
+                        self.favorite_choice = Some(visit.world_id.clone());
+                        self.favorite_account = snap.world_favorites.user.clone().unwrap_or_default();
+                    }
                     _ => {}
                 }
                 self.dirty_takeover();
@@ -1443,12 +1446,12 @@ impl Panels {
                     return;
                 }
                 self.favorite_choice = None;
-                self.backend.world_favorite(&world, Some(&tag), true);
+                self.backend.world_favorite(&self.favorite_account, &world, Some(&tag), true);
                 self.dirty_takeover();
             }
             Action::FavoriteRemove => {
                 let Some(world) = self.favorite_choice.take() else { return };
-                self.backend.world_favorite(&world, None, false);
+                self.backend.world_favorite(&self.favorite_account, &world, None, false);
                 self.dirty_takeover();
             }
             Action::FavoriteAway => {
@@ -1875,7 +1878,7 @@ impl Panels {
                         }
                     }
                     Action::PublicAvatarFavorite(i) if shown.favorite_page.is_some() => {
-                        if let Some(command) = shown.favorite_rows.get(i).and_then(|row| row.command(avatar)) {
+                        if let Some(command) = shown.favorite_rows.get(i).and_then(|row| row.command(snap.public_avatars.favorites.user.as_deref(), avatar)) {
                             self.backend.public_avatars(command);
                             self.avatar_favorite_page = None;
                         }

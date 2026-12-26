@@ -280,7 +280,7 @@ impl Backend for Recorder {
     fn world_favorites_read(&self) {
         self.favorites.lock().unwrap().push("read".into());
     }
-    fn world_favorite(&self, world: &str, group: Option<&str>, on: bool) {
+    fn world_favorite(&self, _: &str, world: &str, group: Option<&str>, on: bool) {
         self.favorites.lock().unwrap().push(format!("{} {world} {group:?}", if on { "add" } else { "remove" }));
     }
     /// VRChat as a recording: a world's two public instances, an invite sent; nothing reaches VRChat.

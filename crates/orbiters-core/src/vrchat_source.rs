@@ -14,6 +14,8 @@ pub struct Source {
     orbiters: Option<(Api, String)>,
     log_account: Option<String>,
     operation: Option<crate::vrchat_api::Operation>,
+    /// Only while this VRChat account is the one signed in ([`Self::for_account`]).
+    account: Option<String>,
 }
 impl Source {
     /// Personal-only operations preserve 401/expiry and rate-limit errors; never fall back to Orbiters.
@@ -80,10 +82,15 @@ impl Source {
     }
     pub fn new(direct: Option<Arc<ClientLock>>, orbiters: Option<(Api, String)>, log_account: Option<String>) -> Self {
         let operation = direct.as_ref().map(|c| c.locked().operation(std::time::Instant::now() + std::time::Duration::from_secs(60)));
-        Self { direct, orbiters, log_account, operation }
+        Self { direct, orbiters, log_account, operation, account: None }
     }
     pub fn scoped(direct: Option<Arc<ClientLock>>, orbiters: Option<(Api, String)>, log_account: Option<String>, operation: crate::vrchat_api::Operation) -> Self {
-        Self { direct, orbiters, log_account, operation: Some(operation) }
+        Self { direct, orbiters, log_account, operation: Some(operation), account: None }
+    }
+    /// Read from and written to as `account` alone: with another one signed in by the time a request is made, there is no
+    /// session. (A favourite, a personal list: what is read of one account is never changed in another.)
+    pub fn for_account(self, account: &str) -> Self {
+        Self { account: Some(account.into()), ..self }
     }
     /// [`Self::direct`] for a read of several requests: the client is held for one at a time ([`Turns`]).
     fn in_turns<T>(&self, f: impl FnOnce(&mut Turns) -> crate::vrchat_api::Result<T>) -> Option<anyhow::Result<T>> {
@@ -92,6 +99,9 @@ impl Source {
             return None;
         }
         let mut turns = Turns::new(client);
+        if self.account.as_deref().is_some_and(|account| !turns.are_of(account)) {
+            return None;
+        }
         match f(&mut turns) {
             // Another account signed in meanwhile: what this one's session would have said is not what is known without one.
             Err(Error::Disabled | Error::Unauthorized) if !turns.overtaken() => None,
@@ -105,7 +115,7 @@ impl Source {
         let ran = direct.detached_until(
             deadline,
             "direct",
-            |c| if c.signed_in() { Ok(()) } else { Err(Error::Unauthorized) },
+            |c| if c.signed_in() && self.account.as_deref().is_none_or(|account| c.signed_in_user_id() == Some(account)) { Ok(()) } else { Err(Error::Unauthorized) },
             |c| {
                 let op = op.unwrap_or_else(|| c.operation(deadline));
                 c.with_operation(op, f)

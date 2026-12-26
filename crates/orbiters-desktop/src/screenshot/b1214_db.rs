@@ -15,7 +15,7 @@ const FIRST: i64 = 1_677_844_800;
 const LAST: i64 = 1_796_904_000;
 
 fn offer(people: u64) -> CardState {
-    CardState::Offer { preview: Preview { first_at: FIRST, last_at: LAST, people, visits: 5_210, rows: 1_030_000, bytes: 710 << 20 }, room: true, needed: (710 << 20) / 4 + (1 << 30) }
+    CardState::Offer { preview: Preview { first_at: FIRST, last_at: LAST, people, visits: 5_210, rows: 1_030_000, bytes: 710 << 20, ..Preview::default() }, room: true, needed: (710 << 20) / 4 + (1 << 30) }
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {
@@ -32,7 +32,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene(
         "home-db-import-progress",
         with(vec![
-            Card { tool: Tool::Vrcx0, state: CardState::Done { imported: Imported { at: LAST, first_at: FIRST, last_at: LAST, people: 277, visits: 5_191, rows: 171_005, bytes: 437 << 20, millis: 9_000 } } },
+            Card { tool: Tool::Vrcx0, state: CardState::Done { imported: Imported { at: LAST, first_at: FIRST, last_at: LAST, people: 277, visits: 5_191, rows: 171_005, bytes: 437 << 20, millis: 9_000, ..Imported::default() } } },
             Card { tool: Tool::Vrcx, state: CardState::Importing { done: 42_000, total: 100_000 } },
             Card { tool: Tool::Vrcnext, state: CardState::Importing { done: 0, total: 0 } },
         ]),
@@ -40,7 +40,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
     scenarios.push(scene(
         "home-db-import-stopped",
         with(vec![
-            Card { tool: Tool::Vrcx, state: CardState::Offer { preview: Preview { first_at: FIRST, last_at: LAST, people: 277, visits: 5_210, rows: 1_030_000, bytes: 710 << 20 }, room: false, needed: (710 << 20) / 4 + (1 << 30) } },
+            Card { tool: Tool::Vrcx, state: CardState::Offer { preview: Preview { first_at: FIRST, last_at: LAST, people: 277, visits: 5_210, rows: 1_030_000, bytes: 710 << 20, ..Preview::default() }, room: false, needed: (710 << 20) / 4 + (1 << 30) } },
             Card { tool: Tool::Vrcnext, state: CardState::Failed { why: Why::Unreadable } },
         ]),
     ));

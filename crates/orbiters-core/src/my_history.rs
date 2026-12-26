@@ -504,7 +504,9 @@ fn by_source(recs: &[Rec], group: &[usize]) -> Vec<usize> {
 fn span_of(recs: &[Rec], group: &[usize]) -> (i64, Option<i64>) {
     let start = group.iter().map(|&k| recs[k].start).min().unwrap_or(0);
     let end = group.iter().filter_map(|&k| recs[k].end).max();
-    (start, end.filter(|e| *e > start))
+    // A tool that is only imported says so when somebody was there for no time at all; of another it is an end it did not see.
+    let sure = group.iter().any(|&k| recs[k].end.is_some() && matches!(recs[k].source, Source::Other(s) if s.import_only()));
+    (start, end.filter(|e| *e > start || sure))
 }
 
 /// The parts merged by the near-duplicate rule above; each source's first and last row kept.

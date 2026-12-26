@@ -1045,9 +1045,9 @@ mod tests {
         let mut f = super::facts(&g, &snap, false, KeyboardLayout::Qwerty);
         f.favorite_page = Some(0);
         let avatar = &f.selected.as_ref().unwrap().0;
-        assert!(matches!(f.favorite_rows[0].command(avatar), Some(Command::Favorite { group: Some(tag), on: true, .. }) if tag == "avatars0"));
-        assert!(f.favorite_rows[1].command(avatar).is_none());
-        assert!(f.favorite_rows[2].command(avatar).is_none());
+        assert!(matches!(f.favorite_rows[0].command(Some("usr_a"), avatar), Some(Command::Favorite { group: Some(tag), on: true, .. }) if tag == "avatars0"));
+        assert!(f.favorite_rows[1].command(Some("usr_a"), avatar).is_none());
+        assert!(f.favorite_rows[2].command(Some("usr_a"), avatar).is_none());
         assert!(!f.tiles[0].favorite);
         let facts = Facts { sheet: Some(Sheet::PublicAvatars), public_avatars: f, ..Facts::default() };
         let buttons = items(&facts);
@@ -1057,7 +1057,7 @@ mod tests {
         let f = super::facts(&g, &snap, false, KeyboardLayout::Qwerty);
         assert!(f.tiles[0].favorite);
         assert_eq!(f.favorite_rows.len(), 1);
-        assert!(matches!(f.favorite_rows[0].command(&f.tiles[0].avatar), Some(Command::Favorite { group: None, on: false, .. })));
+        assert!(matches!(f.favorite_rows[0].command(Some("usr_a"), &f.tiles[0].avatar), Some(Command::Favorite { group: None, on: false, .. })));
     }
 
     /// A maker picked: the field shorter, the maker's chip beside it (pressed: every list again), their list titled.

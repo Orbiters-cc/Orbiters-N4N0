@@ -1,2 +1,4 @@
 # Batch 1236, the forks of VRCX and VRCX-0: VRCX-0-Nanashi's row in Settings' card of the other VRChat tools and the words both are found by
 # (the files belong to b1235-databases and the settings' registry).
+# The tools that are only imported and "Import from a file" in the same card, what an import card says of them (b1214-db's file), and their entry
+# in the settings' registry.

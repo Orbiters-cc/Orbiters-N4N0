@@ -1086,6 +1086,10 @@ impl<'a> Turns<'a> {
         let user = client.locked().signed_in_user_id().map(str::to_owned);
         Self { client, user }
     }
+    /// Whether these are turns of the account `user`.
+    pub fn are_of(&self, user: &str) -> bool {
+        self.user.as_deref() == Some(user)
+    }
     /// Another account is signed in by now.
     pub fn overtaken(&self) -> bool {
         self.client.locked().signed_in_user_id().is_some_and(|now| Some(now) != self.user.as_deref())

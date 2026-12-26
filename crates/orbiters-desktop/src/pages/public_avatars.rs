@@ -244,7 +244,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) -> Option<Out> {
                 // Right press: VRChat's favourites (batch 1216 [15]).
                 if fav_user.is_some() {
                     if let Some(row) = orbiters_ui::popup::context_menu(ui, &resp, "favorite", || favorite_rows(&snap.public_avatars.favorites, &star), |row| row.item()) {
-                        fav_commands.extend(row.command(a));
+                        fav_commands.extend(row.command(snap.public_avatars.favorites.user.as_deref(), a));
                     }
                 }
                 if by_resp.as_ref().is_some_and(widgets::activated) {
@@ -607,7 +607,7 @@ fn side(ui: &mut Ui, cx: &mut Cx, pane: Rect, selected: Option<(PublicAvatar, Ch
         let items: Vec<orbiters_ui::popup::Item<'_>> = rows.iter().map(|r| r.item()).collect();
         let width = orbiters_ui::popup::list_width(ui, &items).max(w);
         if let Some(i) = orbiters_ui::popup::list_from(&ui.ctx().clone(), Id::new(("public-avatar-favorite-list", &a.id)), at, resp.clicked() && enabled, &items, None, width) {
-            if let Some(command) = rows.get(i).and_then(|r| r.command(&a)) {
+            if let Some(command) = rows.get(i).and_then(|r| r.command(favorites.user.as_deref(), &a)) {
                 cx.ctl.public_avatars(command);
             }
         }

@@ -103,6 +103,7 @@ mod b1236_other_tools;
 mod b1235_effects;
 mod b1237_automation;
 mod b1239_play;
+mod b1239_toasts;
 mod b1239_download;
 mod b1237_calls;
 pub(crate) mod b1239_person;
@@ -3742,6 +3743,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // Batch 1237: the Automation page, its editor, and the ways in.
     b1237_automation::append(&mut scenarios);
     b1239_play::append(&mut scenarios);
+    b1239_toasts::append(&mut scenarios);
     b1239_download::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
@@ -4104,6 +4106,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1234_rows::stage(&ctx, &mut app, sc, f, t);
         b1237_automation::stage(&ctx, &mut app, sc, f);
         b1239_play::stage(&ctx, &mut app, sc, f);
+        b1239_toasts::stage(&ctx, &mut app, sc.name, f);
         mac_b1221_ui2::stage(&ctx, &mut app, sc.name, f);
         b1220_desktop_polish::stage(&ctx, &mut app, sc.name, f, t);
         b1216_changelog::stage(&mut app, sc.name, f, t);

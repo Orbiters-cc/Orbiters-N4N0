@@ -239,6 +239,11 @@ impl State {
         self.other_tools.confirm = Some(tool);
     }
 
+    /// Screenshots: "Remove" of what came from a smaller tool pressed once.
+    pub(crate) fn stand_in_remove(&mut self, tool: crate::parts::db_import::Tool) {
+        self.other_tools.remove = Some(tool);
+    }
+
     /// Screenshots of the scenes made before the sub-tabs: the setting they show comes into view, unlit.
     pub(crate) fn quietly(&mut self) {
         if let Some(jump) = self.jump.as_mut() {
@@ -1054,9 +1059,7 @@ fn group_cards(ui: &mut Ui, cx: &mut Cx, state: &mut State, base: &Settings, dra
             apply |= place(&mut m, c, 5, mark("Storage"), |ui| storage_card(ui, cx, 5, &ctx, draft, state, asked));
             apply |= place(&mut m, c, 6, mark("Database backup"), |ui| super::db_backup_card::card(ui, cx, 6, &mut state.db_backup, draft));
             super::other_tools_card::look(cx, &mut state.other_tools);
-            if !snap.other_tools.rows.is_empty() {
-                apply |= place(&mut m, c, 7, super::other_tools_card::CARD, |ui| super::other_tools_card::card(ui, cx, 7, &mut state.other_tools, draft));
-            }
+            apply |= place(&mut m, c, 7, super::other_tools_card::CARD, |ui| super::other_tools_card::card(ui, cx, 7, &mut state.other_tools, draft));
         }
         Group::Vrchat => {
             if here.steam_vr {

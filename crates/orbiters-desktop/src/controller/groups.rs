@@ -44,6 +44,23 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// What VRChat's client says of a group's request that failed, in the person's words (the page's and the service's own).
+pub(crate) fn api_text(f: GroupFailure) -> String {
+    use orbiters_i18n::tr;
+    match f {
+        GroupFailure::Forbidden => tr("Your role in this group does not allow this."),
+        GroupFailure::NotFound => tr("VRChat does not show this to your account any more."),
+        GroupFailure::Invalid => tr("VRChat did not take it as it is. Check what you entered."),
+        GroupFailure::RateLimited(s) => return orbiters_i18n::tr!("VRChat asks to wait. Try again in {seconds} s.", seconds = s),
+        GroupFailure::Unavailable => tr("VRChat could not be reached. Try again shortly."),
+        GroupFailure::Unknown => tr("VRChat may have done it: its answer was lost. Check before trying again."),
+        GroupFailure::BadAnswer => tr("VRChat's answer could not be read. Try again shortly."),
+        GroupFailure::SignedOut => tr("Sign in to VRChat first."),
+        GroupFailure::Disabled => tr("The account changed: nothing was sent."),
+    }
+    .to_string()
+}
+
 /// The link of the in-process window (no tray service between).
 pub const LOCAL_LINK: u64 = 0;
 /// A prepared write is committed within this time or prepared again.

@@ -106,7 +106,7 @@ impl Controller {
             // (VRChat keeps them from this account: as good as none shown.)
             Err(GroupFailure::Forbidden | GroupFailure::NotFound) => write(&|p| p.groups = PersonGroups::Shown(Vec::new())),
             Err(f) => {
-                let why = crate::pages::groups::failure_text(super::super::groups::Failure::Api(f));
+                let why = super::super::groups::api_text(f);
                 write(&|p| p.groups = PersonGroups::Failed(why.clone()));
             }
         }
@@ -312,7 +312,7 @@ fn not_left(why: &NotLeft) -> String {
         NotLeft::Owner => tr("You own this group, or VRChat did not say who does: nothing was sent.").into(),
         NotLeft::Api(_, Some(GroupRefusal { words, .. })) if !words.trim().is_empty() => orbiters_i18n::tr!("VRChat refused: “{words}”", words = words.trim()),
         NotLeft::Api(GroupFailure::Forbidden, _) => tr("VRChat did not let you leave this group.").into(),
-        NotLeft::Api(f, _) => crate::pages::groups::failure_text(super::super::groups::Failure::Api(*f)),
+        NotLeft::Api(f, _) => super::super::groups::api_text(*f),
     }
 }
 

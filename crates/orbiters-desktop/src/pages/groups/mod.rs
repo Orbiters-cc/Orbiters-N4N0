@@ -365,7 +365,7 @@ pub struct State {
     held: bool,
     /// VRChat is used through another of the member's computers (batch 1239), which is where a group is changed: what acts is
     /// greyed and says so ([`State::blocked`]).
-    elsewhere: bool,
+    through: bool,
     pub(crate) jobs: Jobs,
     pub(crate) pictures: Pictures,
     pub(crate) discovery: Discovery,
@@ -432,7 +432,7 @@ impl Default for State {
         Self {
             scope: None,
             held: false,
-            elsewhere: false,
+            through: false,
             jobs: Jobs::default(),
             pictures: Pictures::default(),
             discovery: Discovery::default(),
@@ -596,7 +596,7 @@ impl State {
     /// Another account, the environment, or not signed in for certain: everything goes (B3); the new account's own draft
     /// posts come back from disk, its ledger from the service.
     fn sync(&mut self, cx: &Cx) {
-        self.elsewhere = cx.snap.vrchat_login.through.is_some();
+        self.through = cx.snap.vrchat_login.through.is_some();
         if self.staged {
             return;
         }
@@ -814,7 +814,7 @@ impl State {
 
     /// Why nothing here can be changed from this computer, whatever the account's role.
     pub(crate) fn blocked(&self) -> Option<&'static str> {
-        self.elsewhere.then(done_there)
+        self.through.then(done_there)
     }
 
     /// Asks the service to seal a write; its confirmation (when it needs one) grows out of `origin`.
@@ -1227,15 +1227,10 @@ pub(super) fn acting<'a>(b: orbiters_ui::widgets::Button<'a>, enabled: bool, blo
 /// A failure in the person's words (local codes only: VRChat's own are [`refused_text`]'s).
 pub(crate) fn failure_text(f: Failure) -> String {
     match f {
-        Failure::Api(GroupFailure::Forbidden) => tr("Your role in this group does not allow this."),
-        Failure::Api(GroupFailure::NotFound) => tr("VRChat does not show this to your account any more."),
-        Failure::Api(GroupFailure::Invalid) => tr("VRChat did not take it as it is. Check what you entered."),
-        Failure::Api(GroupFailure::RateLimited(s)) => return orbiters_i18n::tr!("VRChat asks to wait. Try again in {seconds} s.", seconds = s),
-        Failure::Api(GroupFailure::Unavailable) => tr("VRChat could not be reached. Try again shortly."),
-        Failure::Api(GroupFailure::Unknown) | Failure::Lost => tr("VRChat may have done it: its answer was lost. Check before trying again."),
-        Failure::Api(GroupFailure::BadAnswer) => tr("VRChat's answer could not be read. Try again shortly."),
-        Failure::Api(GroupFailure::SignedOut) | Failure::SignedOut => tr("Sign in to VRChat first."),
-        Failure::Api(GroupFailure::Disabled) | Failure::AccountChanged => tr("The account changed: nothing was sent."),
+        Failure::Api(f) => return api_text(f),
+        Failure::Lost => return api_text(GroupFailure::Unknown),
+        Failure::SignedOut => return api_text(GroupFailure::SignedOut),
+        Failure::AccountChanged => return api_text(GroupFailure::Disabled),
         Failure::Busy => tr("Already busy with this. Try again in a moment."),
         Failure::Withheld(why) => why_text(why),
         Failure::NotRead(m) => missing_text(m),

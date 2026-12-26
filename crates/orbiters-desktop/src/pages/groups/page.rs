@@ -234,6 +234,8 @@ pub(crate) struct Open {
     pub picker: Option<Picker>,
     /// The account is not in it: what it says of itself and Join, in the page's place.
     pub visit: Option<super::visit::Visit>,
+    /// Why nothing of it is changed from this computer ([`State::blocked`]).
+    pub blocked: Option<&'static str>,
     /// The signed-in account's id: what the rules are asked for.
     pub me_id: String,
     /// The signed-in account's name (the "you" row).
@@ -272,6 +274,7 @@ impl Open {
             sent_editor: None,
             picker: None,
             visit: None,
+            blocked: None,
             me_id: String::new(),
             me_name: String::new(),
             #[cfg(test)]
@@ -736,8 +739,9 @@ fn art_preview(ui: &mut Ui, art: Option<&egui::TextureHandle>) {
 pub(crate) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     let ctx = ui.ctx().clone();
     let Some(scope) = state.scope.clone() else { return };
-    let staged = state.staged;
+    let (staged, blocked) = (state.staged, state.blocked());
     if let Some(open) = state.open.as_mut() {
+        open.blocked = blocked;
         open.me_id = scope.vrchat_user().unwrap_or_default().to_string();
         open.me_name = cx.snap.vrchat_login.user.as_ref().map(|u| u.display_name.clone()).unwrap_or_default();
         // A read that failed for what passes (the slots busy with Home's reads, no answer in time) is asked again by itself.
@@ -1030,11 +1034,11 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     paint::stroke_squircle(&p, banner, theme::squircle(theme::CARD_RADIUS), theme::hairline());
     // What changes the group's pictures sits on them, for who may (REQUEST28).
     let editable = state.open.as_ref().is_some_and(|o| o.page.is_some() && o.can(Action::ApplyArt).allowed());
-    let busy = state.flow.is_some();
+    let (busy, blocked) = (state.flow.is_some(), state.blocked());
     if editable {
         let at = Rect::from_min_size(pos2(banner.right() - 48.0, banner.top() + 12.0), vec2(36.0, 36.0));
         let items = [popup::Item::new(tr("Open the banner studio")).icon(icons::SPARKLE), popup::Item::new(tr("Choose from your VRChat gallery")).icon(icons::IMAGES)];
-        match edit_button(ui, mark("Change the banner"), "banner", at, &items, busy) {
+        match edit_button(ui, mark("Change the banner"), "banner", at, &items, busy, blocked) {
             Some(0) => acts.push(Act::Studio(Some(super::art::Target::GroupBanner))),
             Some(_) => acts.push(Act::Picker(Purpose::Art(ArtSlot::Banner))),
             None => {}
@@ -1053,7 +1057,7 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
         if !crate::pages::in_dashboard() {
             items.push(popup::Item::new(tr("Upload a new icon")).icon(icons::UPLOAD_SIMPLE));
         }
-        match edit_button(ui, mark("Change the icon"), "icon", at, &items, busy) {
+        match edit_button(ui, mark("Change the icon"), "icon", at, &items, busy, blocked) {
             Some(0) => acts.push(Act::Picker(Purpose::Art(ArtSlot::Icon))),
             Some(_) => {
                 state.origin = at;
@@ -1121,10 +1125,10 @@ pub(super) fn edit_list(which: &str) -> Id {
 }
 
 /// A small round button on a picture of the group and the list it opens; the row pressed.
-fn edit_button(ui: &mut Ui, label: &'static str, which: &'static str, at: Rect, items: &[popup::Item], busy: bool) -> Option<usize> {
+fn edit_button(ui: &mut Ui, label: &'static str, which: &'static str, at: Rect, items: &[popup::Item], busy: bool, blocked: Option<&str>) -> Option<usize> {
     let p = ui.painter();
     p.circle_filled(at.center(), at.width() * 0.5 + 2.0, theme::alpha(theme::ink_900(), 0.9));
-    let resp = widgets::IconButton::new(icons::PENCIL_SIMPLE, label).size(at.width(), 16.0).backdrop(theme::ink_700()).id_salt(("group-edit", which)).show_at(ui, at);
+    let resp = widgets::IconButton::new(icons::PENCIL_SIMPLE, label).size(at.width(), 16.0).backdrop(theme::ink_700()).blocked(blocked).id_salt(("group-edit", which)).show_at(ui, at);
     let width = popup::list_width(ui, items);
     popup::list_from(ui.ctx(), edit_list(which), at, !busy && widgets::activated(&resp), items, None, width)
 }
@@ -1208,7 +1212,7 @@ fn look(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     let group = open.page.as_ref().map(|p| p.group.clone()).unwrap_or_default();
     // Pictures uploaded for this group and not applied yet, kept with the account (Major 8).
     let uploaded = state.uploads(&open.id);
-    let busy = state.flow.is_some();
+    let (busy, blocked) = (state.flow.is_some(), state.blocked());
     // Why the pictures have no edit button, when it is not the role.
     unknown(ui, &can_art, "art", acts);
     let mut row = Row { columns: Columns::new(ui, columns_id(&group.id, "look"), CARD_MIN, uploaded.len() + 2), held: Vec::new() };
@@ -1223,7 +1227,7 @@ fn look(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
             }
             note(ui, tr("The picture is in your VRChat inventory. The group is unchanged until you apply it."), theme::fg_2());
             let label = if slot == ArtSlot::Icon { tr("Apply as the icon") } else { tr("Apply as the banner") };
-            let resp = widgets::Button::new(label).icon(icons::CHECK).variant(widgets::Variant::Primary).enabled(!busy && art).id_salt(("look-apply-uploaded", file.as_str())).show(ui);
+            let resp = super::acting(widgets::Button::new(label).icon(icons::CHECK).variant(widgets::Variant::Primary), !busy && art, blocked).id_salt(("look-apply-uploaded", file.as_str())).show(ui);
             if widgets::activated_fresh(&resp) {
                 acts.push(Act::ApplyUploaded(slot, file.clone(), resp.rect));
             }
@@ -1548,23 +1552,24 @@ impl Chooser {
             let Some(r) = roles.get(*i) else { continue };
             let has = m.role_ids.contains(&r.id);
             let verdict = o.can(Action::AssignRole { role: &r.id, user: &m.user_id, membership: &membership, add: !has });
+            let may = verdict.allowed() && o.blocked.is_none();
             let cr = Rect::from_min_size(rect.min + vec2(0.0, self.top) + *at, vec2(*cw, 30.0));
             // Group, member, membership, role and direction are the press's: a list read again under a press that would turn
             // "give" into "take back", or make it someone's new membership, makes it another control, which that press is not
             // on (Major 3, verify4 F1).
-            let resp = ui.interact(cr, Id::unique(("assign", o.id.as_str(), m.user_id.as_str(), &membership, r.id.as_str(), has)), if verdict.allowed() && !busy { Sense::click() } else { Sense::hover() });
+            let resp = ui.interact(cr, Id::unique(("assign", o.id.as_str(), m.user_id.as_str(), &membership, r.id.as_str(), has)), if may && !busy { Sense::click() } else { Sense::hover() });
             let fill = if has { theme::alpha(theme::accent(), 0.2) } else { theme::ink_700() };
-            p.rect_filled(cr, theme::radius(15.0), if resp.hovered() && verdict.allowed() { theme::mix(fill, theme::fg(), 0.08) } else { fill });
-            let color = if verdict.allowed() { if has { theme::accent() } else { theme::fg() } } else { theme::fg_4() };
+            p.rect_filled(cr, theme::radius(15.0), if resp.hovered() && may { theme::mix(fill, theme::fg(), 0.08) } else { fill });
+            let color = if may { if has { theme::accent() } else { theme::fg() } } else { theme::fg_4() };
             widgets::text(&p, cr.center(), Align2::CENTER_CENTER, &Txt::new(label, 13.0).weight(weight::MEDIUM).color(color));
-            if let Some(why) = authority_text(&verdict) {
+            if let Some(why) = authority_text(&verdict).or(o.blocked) {
                 resp.clone().on_hover_text(why);
             } else if !has && r.requires_two_factor {
                 resp.clone().on_hover_text(two_factor());
             }
             // A click released on this chip (a press dragged off it is no choice) or a fresh key: never on the press
             // alone (Major 3, Blocker 6).
-            if verdict.allowed() && widgets::activated_fresh(&resp) {
+            if may && widgets::activated_fresh(&resp) {
                 acts.push(Act::Write(Write::MemberRole { group: o.id.clone(), user: m.user_id.clone(), membership: membership.clone(), role: r.id.clone(), add: !has }, cr));
             }
         }
@@ -1590,8 +1595,8 @@ fn roles(ui: &mut Ui, cx: &mut Cx, state: &mut State, acts: &mut Vec<Act>) {
         note(ui, tr("VRChat did not give this group's roles: nothing about them can be changed from here."), theme::WARN);
     }
     if o.role_editor.as_ref().is_none_or(|e| e.baseline().is_some()) {
-        let b = widgets::Button::new(tr("New role")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(can_create.allowed() && !busy).id_salt("role-new");
-        let b = match authority_text(&can_create) {
+        let b = widgets::Button::new(tr("New role")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(can_create.allowed() && !busy && o.blocked.is_none()).id_salt("role-new");
+        let b = match authority_text(&can_create).or(o.blocked) {
             Some(why) => b.hint(why),
             None => b,
         };
@@ -1662,12 +1667,12 @@ fn roles(ui: &mut Ui, cx: &mut Cx, state: &mut State, acts: &mut Vec<Act>) {
             (foot, if editable { foot + vec2(104.0, 0.0) } else { foot })
         };
         let edit = Rect::from_min_size(edit, vec2(96.0, 32.0));
-        if editable && widgets::Button::new(tr("Edit")).icon(icons::PENCIL_SIMPLE).size(widgets::Size::Sm).enabled(!busy).id_salt(("role-edit", r.id.as_str())).show_at(ui, edit).clicked() {
+        if editable && super::acting(widgets::Button::new(tr("Edit")).icon(icons::PENCIL_SIMPLE).size(widgets::Size::Sm), !busy, o.blocked).id_salt(("role-edit", r.id.as_str())).show_at(ui, edit).clicked() {
             o.role_editor = Some(RoleEditor::of(r.clone(), RoleEdit::of(r)));
         }
         let del = Rect::from_min_size(del, vec2(96.0, 32.0));
         if deletable.allowed() {
-            let resp = widgets::Button::new(tr("Delete")).icon(icons::TRASH).variant(widgets::Variant::Danger).size(widgets::Size::Sm).enabled(!busy).id_salt(("role-delete", r.id.as_str())).show_at(ui, del);
+            let resp = super::acting(widgets::Button::new(tr("Delete")).icon(icons::TRASH).variant(widgets::Variant::Danger).size(widgets::Size::Sm), !busy, o.blocked).id_salt(("role-delete", r.id.as_str())).show_at(ui, del);
             if widgets::activated_fresh(&resp) {
                 acts.push(Act::Write(Write::DeleteRole { group: o.id.clone(), role: r.id.clone() }, resp.rect));
             }
@@ -1722,6 +1727,7 @@ fn rights_on_the_web(ui: &mut Ui, salt: &str, acts: &mut Vec<Act>) {
 
 fn role_editor(ui: &mut Ui, o: &mut Open, catalogue: Option<&[g::PermissionInfo]>, busy: bool, acts: &mut Vec<Act>) {
     let group = o.id.clone();
+    let blocked = o.blocked;
     let Some(ed) = o.role_editor.as_ref() else { return };
     let title = if ed.baseline().is_some() { tr("Change the role") } else { tr("New role") };
     let owner_role = ed.baseline().is_some_and(|b| b.is_owner_role());
@@ -1801,7 +1807,7 @@ fn role_editor(ui: &mut Ui, o: &mut Open, catalogue: Option<&[g::PermissionInfo]
             None => {}
         }
         button_row(ui, |ui| {
-            let resp = widgets::Button::new(tr("Save")).icon(icons::CHECK).variant(widgets::Variant::Primary).enabled(verdict.as_ref().is_some_and(|v| v.allowed()) && !busy).id_salt("role-save").show(ui);
+            let resp = super::acting(widgets::Button::new(tr("Save")).icon(icons::CHECK).variant(widgets::Variant::Primary), verdict.as_ref().is_some_and(|v| v.allowed()) && !busy, blocked).id_salt("role-save").show(ui);
             if widgets::activated_fresh(&resp) {
                 save = Some(resp.rect);
             }
@@ -1876,8 +1882,8 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
     }
     let can_post = o.can(Action::Post);
     if o.composer.is_none() {
-        let b = widgets::Button::new(tr("New post")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(can_post.allowed() && !busy).id_salt("post-new");
-        let b = match authority_text(&can_post) {
+        let b = widgets::Button::new(tr("New post")).icon(icons::PLUS).variant(widgets::Variant::Primary).enabled(can_post.allowed() && !busy && o.blocked.is_none()).id_salt("post-new");
+        let b = match authority_text(&can_post).or(o.blocked) {
             Some(why) => b.hint(why),
             None => b,
         };
@@ -1958,7 +1964,7 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
             // A post not read whole is not deleted from here (Blocker 3, verify3 Major 5).
             if post.complete {
                 let del = Rect::from_min_size(del, vec2(96.0, 32.0));
-                let resp = widgets::Button::new(tr("Delete")).icon(icons::TRASH).variant(widgets::Variant::Danger).size(widgets::Size::Sm).enabled(!busy).id_salt(("post-delete", post.id.as_str())).show_at(ui, del);
+                let resp = super::acting(widgets::Button::new(tr("Delete")).icon(icons::TRASH).variant(widgets::Variant::Danger).size(widgets::Size::Sm), !busy, o.blocked).id_salt(("post-delete", post.id.as_str())).show_at(ui, del);
                 if widgets::activated_fresh(&resp) {
                     acts.push(Act::Write(Write::DeletePost { group: o.id.clone(), post: post.clone() }, resp.rect));
                 }
@@ -1980,6 +1986,7 @@ fn posts(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrc
 fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Act>) {
     let group = o.id.clone();
     let roles: Vec<Role> = o.roles().iter().filter(|r| !r.default_role).cloned().collect();
+    let blocked = o.blocked;
     let Some(c) = o.composer.as_mut() else { return };
     let before = c.draft.clone();
     let mut send: Option<Rect> = None;
@@ -2078,7 +2085,7 @@ fn composer(ui: &mut Ui, o: &mut Open, busy: bool, kept: bool, acts: &mut Vec<Ac
         }
         let ready = !c.draft.title.trim().is_empty() && !c.draft.text.trim().is_empty() && !over_limit;
         button_row(ui, |ui| {
-            let resp = widgets::Button::new(tr("Review the post")).icon(icons::CHECK).variant(widgets::Variant::Primary).enabled(ready && !busy).id_salt("post-review").show(ui);
+            let resp = super::acting(widgets::Button::new(tr("Review the post")).icon(icons::CHECK).variant(widgets::Variant::Primary), ready && !busy, blocked).id_salt("post-review").show(ui);
             if widgets::activated_fresh(&resp) {
                 send = Some(resp.rect);
             }

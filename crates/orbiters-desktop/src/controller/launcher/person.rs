@@ -160,6 +160,9 @@ impl Controller {
             Ok(session) => session.by,
             Err(why) => return Some(why),
         };
+        if self.view().vrchat_login.through.is_some() {
+            return Some(Notice::Error(tr("This can only be done on the computer that is signed in to VRChat.").into()));
+        }
         let first = {
             let mut rt = self.launcher.locked();
             let listed = rt.person.groups.get(&by.user).is_some_and(|(_, groups)| groups.iter().any(|g| g.id == group && g.leavable(&by.user)));

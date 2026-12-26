@@ -94,6 +94,37 @@ fn groups_are_left_one_after_the_other_by_enter() {
     assert!((place(&h, "Group 005").min - first).length() < 1.0, "the next card in the first one's place");
 }
 
+/// Batch 1239: VRChat used through another of the member's computers, where a group is left: the crosses are there, greyed, and
+/// a press on one is nothing (no question, and not the card's own press).
+#[test]
+fn through_another_computer_no_group_is_left() {
+    orbiters_ui::widgets::watch_controls();
+    let mut h = where_signed_in(Vec::new());
+    let mut data = (*h.state.launcher_mut().data_for_tests()).clone();
+    let me = data.me.clone().expect("the sample has its own account");
+    let groups = vec![PersonGroup { id: "grp_1".into(), name: "Group 1".into(), members: Some(12), owner: "usr_00000000-0000-4000-8000-0000000000aa".into(), ..Default::default() }];
+    data.profile = Some(Profile { friend: me.clone(), groups: PersonGroups::Shown(groups), ..Default::default() });
+    data.elsewhere = true;
+    h.state.launcher_mut().set_data(Arc::new(data.clone()));
+    let ctx = h.ctx.clone();
+    h.state.launcher_mut().open_profile(&ctx, &me.id, Rect::from_min_size(pos2(800.0, 40.0), vec2(200.0, 50.0)));
+    h.settle();
+    for _ in 0..60 {
+        h.frame(vec![Event::PointerMoved(pos2(700.0, 500.0)), Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -200.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Wheel }]);
+    }
+    h.settle();
+    assert!(!control(&h.ctx, "Leave Group 1").expect("its cross is drawn").1, "greyed");
+    press(&mut h, "Leave Group 1");
+    h.frame(vec![key(Key::Enter)]);
+    h.settle();
+    assert!(left(&h).is_empty());
+    assert_eq!(h.state.launcher_mut().modal_open(), Some(me.id.as_str()), "the window stays, on no group's page");
+    data.elsewhere = false;
+    h.state.launcher_mut().set_data(Arc::new(data));
+    h.settle();
+    assert!(control(&h.ctx, "Leave Group 1").expect("its cross is drawn").1, "signed in here");
+}
+
 /// Someone of a group's page has the same window, over the page: anyone not on the friends list is read by their id; Escape
 /// closes the window and leaves the page.
 #[test]

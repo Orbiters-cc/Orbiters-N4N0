@@ -813,9 +813,10 @@ fn details(ui: &mut Ui, cx: &mut Cx, state: &mut State, e: &mut Explore, scope: 
     y = icon.bottom().max(y + name_h + 28.0) + 16.0;
     // Join, as VRChat allows it.
     let (label, enabled, glyph) = join_words(found.as_ref(), e.joining.as_deref() == Some(id.as_str()), node.mine);
-    let b = widgets::Button::new(&label).icon(glyph).variant(if enabled { widgets::Variant::Primary } else { widgets::Variant::Secondary }).enabled(enabled).id_salt("explore-join");
+    let blocked = state.blocked().filter(|_| enabled);
+    let b = super::acting(widgets::Button::new(&label).icon(glyph).variant(if enabled { widgets::Variant::Primary } else { widgets::Variant::Secondary }), enabled, blocked).id_salt("explore-join");
     let bw = b.desired_width(ui).min(inner.width());
-    if b.width(bw).show_at(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(bw, 40.0))).clicked() && enabled && !e.staged {
+    if b.width(bw).show_at(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(bw, 40.0))).clicked() && enabled && blocked.is_none() && !e.staged {
         e.joining = Some(id.clone());
         e.said = None;
         state.jobs.ask(&ctx, cx.ctl, scope, Kind::Join(id.clone()), Request::Join { group: id.clone() });

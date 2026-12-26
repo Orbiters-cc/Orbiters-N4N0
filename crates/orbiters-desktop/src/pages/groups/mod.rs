@@ -363,6 +363,9 @@ pub struct State {
     scope: Option<Scope>,
     /// The saved session is being restored: what was last read shows, nothing is asked.
     held: bool,
+    /// VRChat is used through another of the member's computers (batch 1239), which is where a group is changed: what acts is
+    /// greyed and says so ([`State::blocked`]).
+    elsewhere: bool,
     pub(crate) jobs: Jobs,
     pub(crate) pictures: Pictures,
     pub(crate) discovery: Discovery,
@@ -429,6 +432,7 @@ impl Default for State {
         Self {
             scope: None,
             held: false,
+            elsewhere: false,
             jobs: Jobs::default(),
             pictures: Pictures::default(),
             discovery: Discovery::default(),
@@ -592,6 +596,7 @@ impl State {
     /// Another account, the environment, or not signed in for certain: everything goes (B3); the new account's own draft
     /// posts come back from disk, its ledger from the service.
     fn sync(&mut self, cx: &Cx) {
+        self.elsewhere = cx.snap.vrchat_login.through.is_some();
         if self.staged {
             return;
         }
@@ -807,6 +812,11 @@ impl State {
         }
     }
 
+    /// Why nothing here can be changed from this computer, whatever the account's role.
+    pub(crate) fn blocked(&self) -> Option<&'static str> {
+        self.elsewhere.then(done_there)
+    }
+
     /// Asks the service to seal a write; its confirmation (when it needs one) grows out of `origin`.
     pub(crate) fn prepare(&mut self, ctx: &egui::Context, ctl: &Ctl, write: Write, origin: Rect) {
         let Some(scope) = self.scope.clone() else { return };
@@ -815,6 +825,10 @@ impl State {
         }
         if self.held {
             self.said = Some(failure_text(Failure::SignedOut));
+            return;
+        }
+        if let Some(why) = self.blocked() {
+            self.said = Some(why.into());
             return;
         }
         self.said = None;
@@ -1193,6 +1207,20 @@ pub(crate) fn retry_in(f: Failure, tries: u8) -> Option<f64> {
         // Every read slot taken by the reads before it: they end within their own wait, so soon.
         Failure::Busy => Some(3.0 * f64::from(1u16 << tries)),
         _ => None,
+    }
+}
+
+/// What a press that changes something says while VRChat is used through another of the member's computers.
+pub(super) fn done_there() -> &'static str {
+    tr("This can only be done on the computer that is signed in to VRChat.")
+}
+
+/// A button that would change something: greyed and saying why with a reason, else `enabled`.
+pub(super) fn acting<'a>(b: orbiters_ui::widgets::Button<'a>, enabled: bool, blocked: Option<&'a str>) -> orbiters_ui::widgets::Button<'a> {
+    let b = b.enabled(enabled && blocked.is_none());
+    match blocked {
+        Some(why) => b.hint(why),
+        None => b,
     }
 }
 

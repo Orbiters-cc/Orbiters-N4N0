@@ -325,6 +325,8 @@ fn grid<'a>(ui: &mut Ui, state: &mut State, s: &mut Section, leaving: &[Leaving]
     // (What is asked for last comes first: the icons, small and telling, before the banners.)
     let banners: Vec<_> = shown.iter().map(|g| state.wide_picture(&g.banner)).collect();
     let icons_: Vec<_> = shown.iter().map(|g| state.picture(&g.icon)).collect();
+    // (VRChat used through another of the member's computers: a group is left there.)
+    let blocked = state.data.elsewhere.then(|| tr("This can only be done on the computer that is signed in to VRChat."));
     let mut pressed = None;
     // The cards glide when their list changes, and stand still when the window's width does.
     let still = area.width().to_bits();
@@ -335,7 +337,7 @@ fn grid<'a>(ui: &mut Ui, state: &mut State, s: &mut Section, leaving: &[Leaving]
         let r = Rect::from_min_size(area.min + vec2(at[0], at[1]), vec2(w, CARD_H));
         let step = s.step(leaving, &g.id, clock).map(std::borrow::Cow::into_owned);
         let leavable = who == Who::Own && g.leavable(person) && !matches!(step, Some(LeaveStep::Waiting | LeaveStep::Sending | LeaveStep::Left));
-        match card(ui, r, g, who, step.as_ref(), leavable, banners[i].as_ref(), icons_[i].as_ref(), s.focus.as_deref() == Some(g.id.as_str())) {
+        match card(ui, r, g, who, step.as_ref(), leavable, blocked, banners[i].as_ref(), icons_[i].as_ref(), s.focus.as_deref() == Some(g.id.as_str())) {
             Press::Open => pressed = Some(*g),
             Press::Leave { from, keyboard } => s.ask(&ctx, g, from, keyboard),
             Press::Focused => s.focus = None,
@@ -354,7 +356,7 @@ enum Press {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn card(ui: &mut Ui, r: Rect, g: &PersonGroup, who: Who, step: Option<&LeaveStep>, leavable: bool, banner: Option<&egui::TextureHandle>, icon: Option<&egui::TextureHandle>, focus: bool) -> Press {
+fn card(ui: &mut Ui, r: Rect, g: &PersonGroup, who: Who, step: Option<&LeaveStep>, leavable: bool, blocked: Option<&str>, banner: Option<&egui::TextureHandle>, icon: Option<&egui::TextureHandle>, focus: bool) -> Press {
     let ctx = ui.ctx().clone();
     let id = Id::unique(("person-group", &g.id));
     let left = step == Some(&LeaveStep::Left);
@@ -424,15 +426,20 @@ fn card(ui: &mut Ui, r: Rect, g: &PersonGroup, who: Who, step: Option<&LeaveStep
     if leavable {
         let label = orbiters_i18n::tr!("Leave {group}", group = g.name);
         let cr = Rect::from_min_size(pos2(r.right() - CROSS - 6.0, r.top() + 6.0), vec2(CROSS, CROSS));
-        let cross = IconButton::new(icons::X, &label).size(CROSS, 11.0).backdrop(theme::black(0.45)).id_salt(("person-group-leave", g.id.as_str())).show_at(&mut c, cr);
-        if focus {
+        let cross = IconButton::new(icons::X, &label).size(CROSS, 11.0).backdrop(theme::black(0.45)).blocked(blocked).id_salt(("person-group-leave", g.id.as_str())).show_at(&mut c, cr);
+        if blocked.is_some() {
+            // (No press on it is the card's.)
+            if cross.contains_pointer() {
+                return out;
+            }
+        } else if focus {
             cross.request_focus();
             cross.scroll_to_me(None);
             out = Press::Focused;
         } else if cross.gained_focus() {
             cross.scroll_to_me(None);
         }
-        if widgets::activated_fresh(&cross) {
+        if blocked.is_none() && widgets::activated_fresh(&cross) {
             let keyboard = !cross.clicked_by(egui::PointerButton::Primary);
             return Press::Leave { from: cr, keyboard };
         }

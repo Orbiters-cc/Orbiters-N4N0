@@ -69,7 +69,7 @@ impl Visit {
 /// Under the page's head.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope) {
     let ctx = ui.ctx().clone();
-    let (staged, held) = (state.staged, state.held);
+    let (staged, held, blocked) = (state.staged, state.held, state.blocked());
     let Some(open) = state.open.as_mut() else { return };
     let id = open.id.clone();
     let Some(visit) = open.visit.as_mut() else { return };
@@ -85,8 +85,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, scope: &Scope) {
         return;
     }
     let (label, enabled, glyph) = join_words(visit.found.as_ref(), visit.joining, false);
-    let join = widgets::Button::new(&label).icon(glyph).variant(if enabled { widgets::Variant::Primary } else { widgets::Variant::Secondary }).enabled(enabled).id_salt("group-visit-join");
-    if widgets::activated(&join.show(ui)) && enabled && !staged {
+    let join = widgets::Button::new(&label).icon(glyph).variant(if enabled { widgets::Variant::Primary } else { widgets::Variant::Secondary });
+    // (What joining takes is said whatever this computer may do; a member, or a group closed to all, says that alone.)
+    let join = super::acting(join, enabled, blocked.filter(|_| enabled)).id_salt("group-visit-join");
+    if widgets::activated(&join.show(ui)) && enabled && blocked.is_none() && !staged {
         visit.joining = true;
         visit.said = None;
         state.jobs.ask(&ctx, cx.ctl, scope, Kind::Join(id.clone()), Request::Join { group: id });

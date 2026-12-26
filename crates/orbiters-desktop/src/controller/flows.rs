@@ -1384,6 +1384,7 @@ pub(super) fn around(s: &Snapshot, account: &str, flow: &Flow, people: &[Person]
         them: followed.then(|| people.iter().map(|p| (p.id.clone(), them(p))).collect::<HashMap<_, _>>()),
         switches: s.automations.switches.iter().cloned().collect(),
         osc: HashMap::new(),
+        felt: HashMap::new(),
         my_text: l.me.as_ref().filter(|me| followed && me.id == account).map(|me| me.status_text.clone()),
     }
 }

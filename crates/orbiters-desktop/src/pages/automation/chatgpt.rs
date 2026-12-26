@@ -93,7 +93,7 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx, launcher: &mut crate::pages::launcher::
         if !flows.is_empty() {
             ui.add_space(8.0);
             for (i, row) in &flows {
-                entry(ui, &ctx, launcher, *i, row, st, now, store, todo);
+                entry(ui, &ctx, launcher, *i, row, st, super::feel_fields::of_row(cx.snap, &row.flow), now, store, todo);
             }
             ui.add_space(-8.0);
         }

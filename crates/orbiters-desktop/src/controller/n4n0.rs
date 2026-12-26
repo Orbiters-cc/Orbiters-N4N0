@@ -833,15 +833,22 @@ mod tests {
         assert!(ctl.shown(), "a window is linked");
         ctl.start_resources();
         let rows = || ctl.view().n4n0.resources.len();
-        std::thread::sleep(Duration::from_secs(7));
-        let woke = ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
-        println!("no panel: {} rows after 7 s, {woke} wake-ups", rows());
+        let turns = || ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
+        // Four turns of the loop, further apart than two looks: the first would take a look, the next publish the figures.
+        for turn in 1..=4 {
+            let since = Instant::now();
+            while turns() < turn {
+                assert!(since.elapsed() < Duration::from_secs(60), "the loop takes no turn");
+                ctl.rests.wake(RESOURCES);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
         assert_eq!(rows(), 0, "nothing read or published while no panel shows the figures");
         // "At once" is counted in the loop's turns, not in the computer's time (batch 1214 y14: no row within 5 s with the
         // desktop suite at twice its time): asking wakes the loop out of its rest, that turn takes the first look, the next
         // one (after its 250 ms) the second, and the figures are published. The panel asks again every two seconds while
         // it shows, as the card does; the clock is only against a hang.
-        let turns = || ctl.wake_ups().get(RESOURCES).copied().unwrap_or(0);
         let (asked, before) = (Instant::now(), turns());
         ctl.watch_footprint();
         let mut renewed = Instant::now();
@@ -901,7 +908,9 @@ mod tests {
         ctl.shutdown();
         let mut buf = [0u8; 1024];
         let mut offs = Vec::new();
-        while started.elapsed() < Duration::from_secs(1) {
+        let screen = format!("{PARAMETERS_PREFIX}{}", orbiters_contracts::n4n0::params::SCREEN_OPEN);
+        // Until the screen's off is in; the clock is only against a hang.
+        while !offs.contains(&screen) && started.elapsed() < Duration::from_secs(10) {
             if let Ok(n) = stand_in.recv(&mut buf) {
                 if let Ok((_, rosc::OscPacket::Bundle(b))) = rosc::decoder::decode_udp(&buf[..n]) {
                     offs.extend(b.content.into_iter().filter_map(|p| match p {
@@ -911,7 +920,7 @@ mod tests {
                 }
             }
         }
-        assert!(offs.contains(&format!("{PARAMETERS_PREFIX}{}", orbiters_contracts::n4n0::params::SCREEN_OPEN)), "{offs:?}");
+        assert!(offs.contains(&screen), "{offs:?}");
     }
 }
 

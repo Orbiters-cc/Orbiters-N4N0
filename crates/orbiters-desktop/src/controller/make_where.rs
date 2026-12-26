@@ -228,35 +228,30 @@ mod tests {
         assert!(ctl.moves.locked().is_empty());
     }
 
-    /// The link gone right after the press (no actor to take it): it is made here, never lost.
+    /// The link gone right after the press (no actor to take it): it is made here, never lost. In VR it is never made beside the
+    /// game, whatever the setting, and says once why and when.
     #[test]
     fn a_computer_that_never_takes_it_leaves_it_to_this_one() {
-        let (_data, ctl, dir) = capture();
-        ctl.update(|s| {
-            with_helpers(s);
-            measured(s, &dir, 300, 40);
-        });
-        assert_eq!(ctl.make_fastest(dir.clone(), true).unwrap(), Goes::Away(Some("Studio PC".into())));
-        until("in line here", || ctl.view().reconstruct_queue.contains(&dir));
-        until("the move is over", || ctl.moves.locked().is_empty());
-    }
-
-    /// The same in VR: it is never made beside the game, whatever the setting, and says once why and when.
-    #[test]
-    fn in_vr_a_computer_that_never_takes_it_leaves_it_for_later() {
-        let (_data, ctl, dir) = capture();
-        ctl.update(|s| {
-            with_helpers(s);
-            measured(s, &dir, 300, 40);
-            s.capture.state = CaptureState::Idle;
-            s.vrchat.running = true;
-            s.steamvr.running = true;
-        });
-        ctl.make_fastest(dir.clone(), true).unwrap();
-        until("in line here", || ctl.view().reconstruct_queue.contains(&dir));
-        until("the move is over", || ctl.moves.locked().is_empty());
-        assert!(ctl.held(&dir) && ctl.running_reconstruction().is_none());
-        assert!(format!("{:?}", ctl.take_notices()).contains("The connection to Studio PC was lost. It is made here once you leave VR."));
+        for in_vr in [false, true] {
+            let (_data, ctl, dir) = capture();
+            ctl.update(|s| {
+                with_helpers(s);
+                measured(s, &dir, 300, 40);
+                if in_vr {
+                    s.capture.state = CaptureState::Idle;
+                    s.vrchat.running = true;
+                    s.steamvr.running = true;
+                }
+            });
+            let goes = ctl.make_fastest(dir.clone(), true).unwrap();
+            assert!(in_vr || goes == Goes::Away(Some("Studio PC".into())), "{goes:?}");
+            until("in line here", || ctl.view().reconstruct_queue.contains(&dir));
+            until("the move is over", || ctl.moves.locked().is_empty());
+            if in_vr {
+                assert!(ctl.held(&dir) && ctl.running_reconstruction().is_none());
+                assert!(format!("{:?}", ctl.take_notices()).contains("The connection to Studio PC was lost. It is made here once you leave VR."));
+            }
+        }
     }
 
     /// "Make it here" crosses with the finished view on its way back: the view is there, so nothing is made a second time and nothing waits.

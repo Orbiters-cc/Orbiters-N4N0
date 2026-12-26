@@ -1882,7 +1882,7 @@ mod tests {
     #[test]
     fn independent_surfaces_reverse_order_close_and_account_switch_never_race() {
         use crate::ipc::PresenceSurface::{Desktop, Overlay};
-        use orbiters_core::presence_history::{self, Interval, Period, PersonPresenceRaw, PresenceHeatmap};
+        use orbiters_core::presence_history::{Period, PresenceHeatmap};
 
         let ctl = super::super::Controller::new(orbiters_core::settings::Settings::default());
         let acct1 = format!("usr_{}", uuid::Uuid::new_v4());
@@ -1901,20 +1901,6 @@ mod tests {
             s.launcher.set(l);
         });
 
-        // Pre-seed raw cache for B (1 session) and A (2 sessions) under acct1, and A (0 sessions) under acct2.
-        let raw_a1 = PersonPresenceRaw {
-            friend_sessions: vec![
-                Interval::new(now_ts - 7200, now_ts - 5400),
-                Interval::new(now_ts - 3600, now_ts - 1800),
-            ],
-            friend_observed: vec![Interval::new(now_ts - 7200, now_ts)],
-            ..Default::default()
-        };
-        let raw_b1 = PersonPresenceRaw {
-            friend_sessions: vec![Interval::new(now_ts - 3600, now_ts - 1800)],
-            friend_observed: vec![Interval::new(now_ts - 3600, now_ts)],
-            ..Default::default()
-        };
         {
             // B's hour in acct1's history, as the live list wrote it.
             use orbiters_core::history_store;
@@ -1926,7 +1912,6 @@ mod tests {
                 pending.add(rec.observe(&acct1, t, &[(friend_b.clone(), i < 30), (friend_a.clone(), false)], true, false));
             }
             history_store::apply_live(&mut conn, pending).unwrap();
-            let _ = &raw_b1;
         }
 
         // 1. Both surfaces open simultaneously: Desktop = friend_a (30d), Overlay = friend_b (90d).
@@ -1961,9 +1946,8 @@ mod tests {
             Some((friend_b.as_str(), Period::Days7, false))
         );
         // Simulate slow worker A completing in reverse order AFTER cached B already published.
-        let stale_a = presence_history::aggregate(&friend_a, &raw_a1, Period::Days30, now_ts);
         assert!(
-            !ctl.presence_publish_if_active(Desktop, slow_req_a, &acct1, &friend_a, Period::Days30, stale_a, Vec::new()),
+            !ctl.presence_publish_if_active(Desktop, slow_req_a, &acct1, &friend_a, Period::Days30, PresenceHeatmap::default(), Vec::new()),
             "reverse-order completion from slow request A must be rejected after cached B"
         );
         assert_eq!(

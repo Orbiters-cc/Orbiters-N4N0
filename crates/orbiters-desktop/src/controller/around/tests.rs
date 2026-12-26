@@ -596,10 +596,11 @@ fn a_picture_of_the_world_sees_more_of_the_place_and_one_of_people_more_of_them(
         let mut seen = after_look(&room, START);
         let people = start_people(&seen);
         let them = fly_for(&room, START, length, PictureMode::People, &people, &mut seen);
-        let of_them = (surface_seen(&seen), surface_with_rig(&room, &them, &seen));
+        let surface = |seen: &Seen, pieces: &[Piece]| (surface_seen(seen), surface_with_rig(&room, pieces, seen));
+        let of_them = surface(&seen, &them);
         let mut seen = after_look(&room, START);
         let world = fly_for(&room, START, length, PictureMode::World, &people, &mut seen);
-        let of_world = (surface_seen(&seen), surface_with_rig(&room, &world, &seen));
+        let of_world = surface(&seen, &world);
         let around = |pieces: &[Piece]| pieces.iter().filter(|p| !p.rig).map(|p| p.poses.len()).sum::<usize>() as f32 / RATE as f32;
         let wanted = if length == Photo3dLength::Full { 4.0 } else { 2.2 };
         assert!(around(&them) > wanted, "{length:?}: {} s around him, more than the {wanted} s of one split for all", around(&them));

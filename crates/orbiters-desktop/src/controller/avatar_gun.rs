@@ -316,6 +316,8 @@ pub(super) struct Runtime {
     /// The avatar changed then: its tree is read once it settled.
     avatar_at: Option<Instant>,
     late_change: Option<(String, Instant)>,
+    /// How long VRChat's word on a change is waited for; none: [`gun::CHANGE_WAIT_S`] (a test gives its own).
+    change_wait: Option<Duration>,
     looked: Option<Instant>,
     gun: bool,
     receiver: bool,
@@ -1008,7 +1010,8 @@ impl Controller {
     }
 
     fn avatar_wait(&self, id: &str, since: u64) -> Echo {
-        let end = Instant::now() + Duration::from_secs(gun::CHANGE_WAIT_S);
+        let wait = self.avatar_gun.locked().change_wait.unwrap_or(Duration::from_secs(gun::CHANGE_WAIT_S));
+        let end = Instant::now() + wait;
         loop {
             let echo = self.avatar_echo(id, since);
             let left = end.saturating_duration_since(Instant::now());

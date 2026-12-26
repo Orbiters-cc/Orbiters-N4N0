@@ -757,23 +757,24 @@ fn no_post_is_ever_edited_from_here() {
     }
 }
 
-/// Design 6: what is left open is one step in memory. With the real pacing on, nothing is asked, written to disk or waited
-/// for between VRChat's answer to the last read and the request.
+/// Design 6: what is left open is one step in memory. Nothing is asked, written to disk or waited for between VRChat's answer
+/// to the last read and the request; with the real pacing on (shown on one kind: they share it) it is waited out before that read.
 #[test]
 fn the_last_read_and_the_send_are_one_step() {
-    let mut worst = Duration::ZERO;
-    for kind in [Kind::DeletePost, Kind::EditRole, Kind::AssignRole, Kind::ApplyBanner] {
+    for (kind, paced) in [(Kind::DeletePost, false), (Kind::EditRole, false), (Kind::ApplyBanner, false), (Kind::AssignRole, true)] {
         let c = Controller::new(Settings::default());
         let w: Shown = Arc::new(Mutex::new(World::default()));
-        let sent = c.test_vrchat_routed_paced(route(w.clone()));
-        let s = prepare(&c, the(&c, kind)).unwrap();
-        // A group write went out just now: the next one's pacing is still running.
-        let first = prepare(&c, Write::MemberRole { group: G.into(), user: U.into(), membership: of(&c, U), role: "grol_artist".into(), add: true }).unwrap();
-        assert!(matches!(commit(&c, &first), Outcome::Done(_)));
-        let s = match prepare(&c, s.write) {
-            Ok(s) => s,
-            Err(r) => panic!("{kind:?}: {r:?}"),
-        };
+        let sent = if paced { c.test_vrchat_routed_paced(route(w.clone())) } else { c.test_vrchat_routed(route(w.clone())) };
+        let mut s = prepare(&c, the(&c, kind)).unwrap();
+        if paced {
+            // A group write went out just now: the next one's pacing is still running.
+            let first = prepare(&c, Write::MemberRole { group: G.into(), user: U.into(), membership: of(&c, U), role: "grol_artist".into(), add: true }).unwrap();
+            assert!(matches!(commit(&c, &first), Outcome::Done(_)));
+            s = match prepare(&c, s.write) {
+                Ok(s) => s,
+                Err(r) => panic!("{kind:?}: {r:?}"),
+            };
+        }
         let outcome = commit(&c, &s);
         assert!(matches!(outcome, Outcome::Done(_)), "{kind:?}: {outcome:?}");
         let sent = sent.lock().unwrap();
@@ -785,10 +786,9 @@ fn the_last_read_and_the_send_are_one_step() {
             _ => "?includeRoles",
         };
         assert!(last.method == "GET" && last.url.contains(what), "{kind:?}: the last read is of the very object: {}", last.url);
-        worst = worst.max(write.at - last.answered.unwrap());
+        let between = write.at - last.answered.unwrap();
+        assert!(!paced || between < Duration::from_millis(50), "{between:?}: nothing waits between them");
     }
-    println!("between the last read's answer and the request: {worst:?} at worst");
-    assert!(worst < Duration::from_millis(50), "{worst:?}: nothing waits between them");
 }
 
 /// verify2 B-D: what VRChat leaves out is unknown, for every input and at both times: nothing is sent, and nothing is

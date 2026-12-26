@@ -75,12 +75,14 @@ pub(super) struct Pacer {
     after: Arc<dyn Fn() + Send + Sync>,
     /// How long a paused picture waits before it is looked at again.
     paused_for: Duration,
+    /// While Orbiters asked to wait: looked at again at least this often.
+    held_for: Duration,
 }
 
 impl Pacer {
     /// One that sends by `share`.
     pub(super) fn new(share: ShareFn, after: Arc<dyn Fn() + Send + Sync>) -> Arc<Self> {
-        Arc::new(Self { jobs: Mutex::default(), queue: Mutex::default(), hold: Mutex::default(), working: Mutex::new(false), share, after, paused_for: Duration::from_millis(500) })
+        Arc::new(Self { jobs: Mutex::default(), queue: Mutex::default(), hold: Mutex::default(), working: Mutex::new(false), share, after, paused_for: Duration::from_millis(500), held_for: Duration::from_secs(5) })
     }
 
     /// The real one: Photos & captures' own share, the library and the Map explorer refreshed after each.
@@ -173,7 +175,7 @@ impl Pacer {
             // Orbiters asked to wait: nothing goes until then.
             if let Some(wait) = self.wait_s(job.server) {
                 self.queue.locked().push_front(job);
-                std::thread::sleep(Duration::from_secs(wait.min(5)));
+                std::thread::sleep(Duration::from_secs(wait).min(self.held_for));
                 continue;
             }
             let server = job.server;
@@ -291,6 +293,18 @@ mod tests {
         crate::controller::shares::remote_entry(shares::Item::default())
     }
 
+    /// A pacer that looks at once whether it is held any more; [`let_go`] ends what Orbiters asked it to wait.
+    fn quick(share: ShareFn) -> Arc<Pacer> {
+        let mut pacer = Pacer::new(share, Arc::new(|| {}));
+        Arc::get_mut(&mut pacer).unwrap().held_for = Duration::from_millis(20);
+        pacer
+    }
+
+    /// As if the time Orbiters asked to wait ended at `at`.
+    fn let_go(pacer: &Pacer, at: Instant) {
+        pacer.hold.lock().unwrap().iter_mut().for_each(|(_, until)| *until = at);
+    }
+
     /// That case: Orbiters takes a few, then answers 429 with Retry-After. The queue goes one at a time, sends nothing
     /// while asked to wait (each refused request counts in Orbiters' window), says the wait with its seconds and each
     /// picture's place, then goes on by itself with the same picture.
@@ -302,10 +316,6 @@ mod tests {
         let share: ShareFn = {
             let (sent, allowed, at_once) = (sent.clone(), allowed.clone(), at_once.clone());
             Arc::new(move |job: &Job, request: shares::Share, report: crate::controller::shares::Report| {
-                let dir = match job.entry.local.as_ref() {
-                    Some(crate::controller::shares::Local::Session(d)) => d.clone(),
-                    _ => PathBuf::new(),
-                };
                 {
                     let mut n = at_once.lock().unwrap();
                     n.0 += 1;
@@ -315,46 +325,37 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(30));
                 at_once.lock().unwrap().0 -= 1;
                 let mut left = allowed.lock().unwrap();
-                sent.lock().unwrap().push((dir.clone(), Instant::now()));
+                sent.lock().unwrap().push((job.dir.clone(), Instant::now()));
                 if *left == 0 {
-                    return Err(shares::RateLimited { retry_after_s: 2, message: "Too many attempts. Please wait before trying again.".into() }.into());
+                    return Err(shares::RateLimited { retry_after_s: 600, message: "Too many attempts. Please wait before trying again.".into() }.into());
                 }
                 *left -= 1;
                 let id = sent.lock().unwrap().len() as u64;
                 Ok(shares::Shared::Item { explorer: None, item: item(id, request.public) })
             })
         };
-        let pacer = Pacer::new(share, Arc::new(|| {}));
+        let pacer = quick(share);
+        let may = Arc::new(Mutex::new(May::Go));
         let dirs: Vec<PathBuf> = (0..4).map(|n| PathBuf::from(format!("picture-{n}"))).collect();
-        for dir in &dirs {
-            let mut e = entry();
-            e.local = Some(crate::controller::shares::Local::Session(dir.clone()));
-            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true, member: "a".into(), owner: (1, 1), leave: Arc::new(|| go(May::Go)), undo: Arc::new(|| go(May::Go)), wire: None, over: Arc::new(|_| ()) });
+        for n in 0..4 {
             // Asked twice: queued once.
-            let mut e = entry();
-            e.local = Some(crate::controller::shares::Local::Session(dir.clone()));
-            pacer.add(Job { dir: dir.clone(), server: Server::Production, entry: e, public: true, member: "a".into(), owner: (1, 1), leave: Arc::new(|| go(May::Go)), undo: Arc::new(|| go(May::Go)), wire: None, over: Arc::new(|_| ()) });
+            pacer.add(job(&format!("picture-{n}"), (1, 1), &may));
+            pacer.add(job(&format!("picture-{n}"), (1, 1), &may));
         }
-        // Two go, the third is refused: the queue holds, says so, and sends nothing for 2 s.
-        let until = Instant::now() + Duration::from_secs(5);
-        while !matches!(pacer.seen("a", &dirs[2]), Some((_, PublishSeen::RateLimited { .. }))) {
-            assert!(Instant::now() < until, "never held");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let refused_at = Instant::now();
+        // Two go, the third is refused: the queue holds, says so, and sends nothing meanwhile (it is looked at many times).
+        until("it is held", || matches!(pacer.seen("a", &dirs[2]), Some((_, PublishSeen::RateLimited { .. }))));
+        std::thread::sleep(Duration::from_millis(200));
         assert!(matches!(pacer.seen("a", &dirs[0]), Some((_, PublishSeen::Done { id: 1, .. }))));
-        assert!(matches!(pacer.seen("a", &dirs[2]), Some((_, PublishSeen::RateLimited { retry_after_s: 1..=2, ahead: 0 }))), "{:?}", pacer.seen("a", &dirs[2]));
+        assert!(matches!(pacer.seen("a", &dirs[2]), Some((_, PublishSeen::RateLimited { retry_after_s: 500..=600, ahead: 0 }))), "{:?}", pacer.seen("a", &dirs[2]));
         assert!(matches!(pacer.seen("a", &dirs[3]), Some((_, PublishSeen::RateLimited { ahead: 1, .. }))), "{:?}", pacer.seen("a", &dirs[3]));
         assert_eq!(sent.lock().unwrap().len(), 3);
         *allowed.lock().unwrap() = 10;
-        let until = Instant::now() + Duration::from_secs(10);
-        while !matches!(pacer.seen("a", &dirs[3]), Some((_, PublishSeen::Done { .. }))) {
-            assert!(Instant::now() < until, "never went on");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        let passed = Instant::now() + Duration::from_millis(100);
+        let_go(&pacer, passed);
+        until("it goes on by itself", || matches!(pacer.seen("a", &dirs[3]), Some((_, PublishSeen::Done { .. }))));
         let sent = sent.lock().unwrap().clone();
         assert_eq!(sent.iter().map(|(d, _)| d.clone()).collect::<Vec<_>>(), [&dirs[0], &dirs[1], &dirs[2], &dirs[2], &dirs[3]].map(|d| d.clone()), "in order, each once, the refused one again");
-        assert!(sent[3].1.duration_since(refused_at) >= Duration::from_millis(1500), "nothing sent before Retry-After passed");
+        assert!(sent[3].1 >= passed, "nothing sent before Retry-After passed");
         assert_eq!(at_once.lock().unwrap().1, 1, "one at a time, never a burst");
     }
 
@@ -388,17 +389,19 @@ mod tests {
             let sent = sent.clone();
             Arc::new(move |job: &Job, _, _| {
                 sent.lock().unwrap().push(job.dir.clone());
-                Err(shares::RateLimited { retry_after_s: 1, message: "wait".into() }.into())
+                Err(shares::RateLimited { retry_after_s: 600, message: "wait".into() }.into())
             })
         };
-        let pacer = Pacer::new(share, Arc::new(|| {}));
+        let pacer = quick(share);
         let may = Arc::new(Mutex::new(May::Go));
         pacer.add(job("first", (1, 7), &may));
         pacer.add(job("second", (1, 7), &may));
         until("the first was tried", || sent.lock().unwrap().len() == 1);
         *may.lock().unwrap() = May::Drop;
         until("both are over", || ["first", "second"].iter().all(|d| matches!(pacer.seen("a", Path::new(d)), Some((_, PublishSeen::Failed { .. })))));
-        std::thread::sleep(Duration::from_millis(1500));
+        // Not once Orbiters would take it again either.
+        let_go(&pacer, Instant::now());
+        std::thread::sleep(Duration::from_millis(200));
         assert_eq!(*sent.lock().unwrap(), [PathBuf::from("first")], "tried once, as who asked; never again");
         assert!(!pacer.busy());
     }

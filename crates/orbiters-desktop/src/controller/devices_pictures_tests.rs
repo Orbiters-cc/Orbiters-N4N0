@@ -171,7 +171,8 @@ fn a_device_s_pictures_reach_the_other_directly_and_only_a_pointer_rides_the_mai
     assert!(t.iter().all(|t| t.entry.id != same), "a picture on both is one tile: this computer's");
     assert!(t.iter().all(|t| t.here.is_none() && t.holders == vec![*b.actor.engine.id().as_bytes()]));
     assert!(t.iter().all(|t| t.entry.people == vec!["Alex Example".to_string()] && t.entry.world_name == "Made-up Lounge"));
-    assert!(view(&a).unwrap().devices.iter().any(|d| d.name == name));
+    // (The list of devices is the pictures' own thread's, told of the name on its own turn.)
+    until(&mut a, &mut b, "b's name on a", 30, |a, _| view(a).unwrap().devices.iter().any(|d| d.name == name));
 
     // The mailbox carried a pointer of two numbers from b, and nothing else of the pictures.
     let pointer = a.actor.engine.records(orbiters_pictures::wire::POINTER_KIND).into_iter().find(|r| r.source == b.actor.engine.id().to_string()).cloned().expect("b's pointer");
@@ -553,12 +554,16 @@ fn pause_stops_a_mirror_transfer_under_way() {
     let t = Instant::now();
     until(&mut a, &mut b, "the transfer stopped", 5, |a, _| view(a).unwrap().fetching.is_empty());
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
-    // Not one more byte asked: what b sends stops growing, well short of the whole picture.
-    std::thread::sleep(Duration::from_millis(500));
-    let sent = blob_sent(&b);
-    std::thread::sleep(Duration::from_millis(1500));
-    assert_eq!(blob_sent(&b), sent, "the transfer stopped at Pause, it did not run on");
-    assert!(sent < 160 << 20, "{sent}");
+    // Not one more byte asked: what b sends stops growing, well short of the whole picture (one that ran on grows to its end).
+    let mut sent = blob_sent(&b);
+    loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let now = blob_sent(&b);
+        if std::mem::replace(&mut sent, now) == now {
+            break;
+        }
+    }
+    assert!(sent < 160 << 20, "the transfer stopped at Pause, it did not run on: {sent}");
     assert!(empty(&copies_of(&name)));
     a.ctl.update(|s| s.settings.devices.keep_copies = false);
     let t = Instant::now();
@@ -628,16 +633,13 @@ fn an_offline_device_leaves_the_worker_asleep_until_it_comes_back() {
     let turns = |d: &Dev| d.actor.direct.as_ref().and_then(|l| l.pictures()).map_or(0, |p| p.turns());
     std::thread::sleep(Duration::from_secs(1));
     let before = turns(&a);
-    std::thread::sleep(Duration::from_secs(5));
+    std::thread::sleep(Duration::from_millis(1500));
     let idle = turns(&a) - before;
-    println!("the other device offline: {idle} worker turns in 5 s");
-    assert!(idle <= 10, "{idle} turns in 5 s while the other device is offline");
+    assert!(idle <= 3, "{idle} turns in 1.5 s while the other device is offline");
     // Back: read as soon as it is reached.
     on(&b);
     until(&mut a, &mut b, "b reachable", 60, |a, _| view(a).unwrap().devices.iter().any(|d| d.reach == crate::devices::Reach::Direct));
-    let reached = Instant::now();
     until(&mut a, &mut b, "b's picture listed on a", 30, |a, _| tiles(a).len() == 1);
-    println!("b's picture listed {:?} after b was reached", reached.elapsed());
 }
 
 #[test]

@@ -1405,6 +1405,12 @@ mod tests {
         }
     }
 
+    /// Whether nobody listens on `port` of this computer any more. (Windows tries a refused connection again for two seconds;
+    /// one that is listened for is taken at once.)
+    fn closed(port: u16) -> bool {
+        TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_err()
+    }
+
     #[test]
     fn signs_in_with_the_websites_connect_and_nothing_typed() {
         let (api, told) = orbiters();
@@ -1425,7 +1431,7 @@ mod tests {
         assert_eq!(ctl.view().account.error, None);
         assert!(ctl.account_api().is_some_and(|(_, token)| token == "orbit-test"));
         assert!(ctl.take_notices().iter().any(|n| format!("{n:?}").contains("Signed in to Orbiters as Tester")));
-        until("the listener to close", || TcpStream::connect(("127.0.0.1", at.0)).is_err());
+        until("the listener to close", || closed(at.0));
     }
 
     #[test]
@@ -1439,21 +1445,21 @@ mod tests {
         let first = told.lock().unwrap().clone().unwrap();
         ctl.cancel_sign_in();
         assert_eq!(ctl.view().account.state, expired);
-        until("the listener to close", || TcpStream::connect(("127.0.0.1", first.0)).is_err());
+        until("the listener to close", || closed(first.0));
         // A second sign-in replaces a first still waiting (the first's listener goes).
         ctl.sign_in_with(Server::Development, api.clone()).unwrap();
         let second = told.lock().unwrap().clone().unwrap();
         ctl.sign_in_with(Server::Development, api).unwrap();
         let third = told.lock().unwrap().clone().unwrap();
-        until("the replaced listener to close", || TcpStream::connect(("127.0.0.1", second.0)).is_err());
+        until("the replaced listener to close", || closed(second.0));
         // Ended by Orbiters: the browser hears it failed, the account shows what it did before, with why.
         let (status, location) = bring(&third, "gone");
         assert!(status == 302 && location.as_deref().is_some_and(|l| l.ends_with("&failed=1")), "{location:?}");
         assert_eq!(ctl.view().account.state, expired);
         assert!(ctl.view().account.error.as_deref().is_some_and(|e| e.contains("ended")));
-        until("the listener to close", || TcpStream::connect(("127.0.0.1", third.0)).is_err());
-        // Orbiters out of reach: the sign-in does not start, and the account is as it was.
-        assert!(ctl.sign_in_with(Server::Development, Api::at("http://127.0.0.1:9/")).is_err());
+        until("the listener to close", || closed(third.0));
+        // Orbiters out of reach (no connection to port 0 is even tried): the sign-in does not start, and the account is as it was.
+        assert!(ctl.sign_in_with(Server::Development, Api::at("http://127.0.0.1:0/")).is_err());
         assert_eq!(ctl.view().account.state, expired);
     }
 

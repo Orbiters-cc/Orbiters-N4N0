@@ -209,17 +209,15 @@ fn friends_who_come_together_are_one_message_and_once_is_once() {
 fn a_status_is_set_once_and_the_own_words_are_told() {
     let me = account(3);
     let k = kit(3, vec![(200, json!({ "id": me, "status": "join me" }))]);
-    k.friends(&[(KIRA, Presence::Offline)]);
-    k.on(Flow::new(online(only(&[KIRA])), vec![Step::Tell { text: "{friend} is here, come!".into() }, Step::Status { status: Dot::JoinMe }]));
-    k.friends(&[(KIRA, Presence::InGame)]);
+    k.friends(&[(KIRA, Presence::Offline), (MOSS, Presence::Offline)]);
+    k.on(Flow::new(online(only(&[KIRA, MOSS])), vec![Step::Tell { text: "{friend} is here, come!".into() }, Step::Status { status: Dot::JoinMe }]));
+    k.friends(&[(KIRA, Presence::InGame), (MOSS, Presence::Offline)]);
     k.turn();
     assert_eq!(k.band().unwrap().text, "Kira is here, come!");
     assert_eq!(k.asked(), [format!("PUT /users/{me}")]);
     assert_eq!(k.ctl.view().launcher.me.as_ref().unwrap().status, Dot::JoinMe);
-    // Gone and back a while later (the same person within two seconds is once).
-    std::thread::sleep(Duration::from_millis(2_100));
-    k.friends(&[(KIRA, Presence::Offline)]);
-    k.friends(&[(KIRA, Presence::InGame)]);
+    // Started once more, by someone else (the same person within two seconds is once).
+    k.friends(&[(KIRA, Presence::InGame), (MOSS, Presence::InGame)]);
     k.turn();
     assert_eq!(k.went(), [Went::Done, Went::Done]);
     assert_eq!(k.asked().len(), 1, "so already: nothing asked");
@@ -498,7 +496,7 @@ fn nothing_costs_anything_at_rest() {
     assert!(k.went().is_empty() || k.went() == [Went::Done]);
 }
 
-/// The scheduler's own count of the task's turns over a real two seconds: none without a flow on, while the list is published a hundred times.
+/// The scheduler's own count of the task's turns: none without a flow on, while the list is published a hundred times.
 #[test]
 fn the_task_has_no_turn_while_no_flow_is_on() {
     let k = kit(15, vec![]);
@@ -509,19 +507,25 @@ fn the_task_has_no_turn_while_no_flow_is_on() {
     let before = turns(&k);
     for i in 0..100 {
         k.friends(&[(KIRA, if i % 2 == 0 { Presence::InGame } else { Presence::Offline })]);
-        std::thread::sleep(Duration::from_millis(10));
     }
+    std::thread::sleep(Duration::from_millis(200));
     assert_eq!(turns(&k), before, "no flow on: the task is never woken");
     // One on: a turn for its being turned on, one for each time the friend comes, none in between.
     k.on(Flow::new(online(only(&[KIRA])), vec![Step::Sound { sound: Sound::Notice }]));
     std::thread::sleep(Duration::from_millis(300));
     let on = turns(&k);
     assert!(on - before <= 2, "{}", on - before);
-    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(k.turn(), None, "a turn asks for no other by a time");
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(turns(&k), on, "asleep until a friend moves");
     k.friends(&[(KIRA, Presence::Offline)]);
     k.friends(&[(KIRA, Presence::InGame)]);
-    std::thread::sleep(Duration::from_millis(500));
+    let since = std::time::Instant::now();
+    while turns(&k) == on {
+        assert!(since.elapsed() < Duration::from_secs(30), "no turn for the friend who came");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(200));
     assert_eq!((turns(&k) - on, k.went().len()), (1, 1));
     k.ctl.quitting.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -601,7 +605,7 @@ fn joining_and_leaving_my_instance_is_told() {
     let wait = k.turn().expect("until it is sure");
     assert!(wait <= Duration::from_secs(flows::LEFT_S as u64), "{wait:?}");
     assert!(!k.says().contains("Bye"));
-    std::thread::sleep(wait + Duration::from_millis(1_020));
+    std::thread::sleep(wait + Duration::from_millis(30));
     assert_eq!(k.turn(), None);
     assert_eq!(k.says(), "Bye Kira");
     assert!(k.asked().is_empty());

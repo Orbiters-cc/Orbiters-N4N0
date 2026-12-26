@@ -2044,11 +2044,17 @@ mod tests {
     /// on show when the picture comes (the Orbiters account changed meanwhile), nothing is written to the cache.
     #[test]
     fn a_late_portrait_writes_nothing_for_an_account_no_longer_shown() {
-        let me_with_picture = |_: &str, url: &str| {
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hold = held.clone();
+        let me_with_picture = move |_: &str, url: &str| {
             if url.ends_with("/auth/user") {
                 (200, serde_json::json!({"id": "usr_test", "displayName": "Tester", "currentAvatarThumbnailImageUrl": "https://api.vrchat.cloud/api/1/file/file_00000000-0000-4000-8000-000000000001/1/file"}))
             } else if url.contains("/file/") {
-                std::thread::sleep(Duration::from_millis(400));
+                // Being read for as long as the test holds it (the clock is only against a hang).
+                let since = Instant::now();
+                while hold.load(std::sync::atomic::Ordering::SeqCst) && since.elapsed() < Duration::from_secs(30) {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
                 (404, serde_json::json!({}))
             } else {
                 (404, serde_json::json!({}))
@@ -2059,12 +2065,13 @@ mod tests {
         c.vrchat_login.lock().unwrap().cache_path = Some(path.clone());
         c.vrchat_feature_tick();
         account_read(&c);
+        held.store(true, std::sync::atomic::Ordering::SeqCst);
         let ticking = {
             let c = c.clone();
             std::thread::spawn(move || c.vrchat_feature_tick())
         };
         // Signed in shown, its picture still being read: the Orbiters account changes.
-        for _ in 0..400 {
+        for _ in 0..5_000 {
             if c.view().vrchat_login.user.is_some() {
                 break;
             }
@@ -2072,6 +2079,7 @@ mod tests {
         }
         assert!(c.view().vrchat_login.user.is_some(), "signed in before the picture");
         orbiters_account(&c, Server::current(), "another-token", AccountState::SignedOut);
+        held.store(false, std::sync::atomic::Ordering::SeqCst);
         ticking.join().unwrap();
         assert!(!path.exists(), "no cache written for an account no longer shown");
     }

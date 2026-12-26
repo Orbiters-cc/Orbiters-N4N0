@@ -834,6 +834,11 @@ mod tests {
         assert!(!should_auto_invite(&session, &req("not_me", ME, InviteKind::Request, at_s), now_ms), "own request");
         assert!(!should_auto_invite(&session, &req("not_old", OTHER, InviteKind::Request, session.started_at_s - 60), now_ms), "predates post");
         assert!(!should_auto_invite(&session, &req("not_late", OTHER, InviteKind::Request, at_s), session.until_ms), "window expired");
+        // It goes on, until its time is over, and for its own group and account only.
+        assert!(auto_invite_still(&session, GRP, ME, now_ms));
+        assert!(!auto_invite_still(&session, GRP, ME, session.until_ms), "over after 15 minutes");
+        assert!(!auto_invite_still(&session, "grp_00000000-0000-4000-8000-0000000000bb", ME, now_ms), "another group's post");
+        assert!(!auto_invite_still(&session, GRP, OTHER, now_ms), "another account");
     }
 
     #[test]
@@ -867,22 +872,5 @@ mod tests {
         ];
         assert_eq!(marked_post(&posts, now, ME).map(|p| p.id.as_str()), Some("new"), "the fresh marked post of someone else");
         assert!(marked_post(&posts[..3], now, ME).is_none(), "an old marked post, a plain one or one's own are not it");
-    }
-
-    #[test]
-    fn auto_invite_stops_at_stop_at_the_end_and_for_another_group() {
-        let session = AutoInviteSession {
-            group_id: GRP.into(),
-            group_name: "Orbiters Crew".into(),
-            account_id: ME.into(),
-            started_at_s: 1_000,
-            until_ms: 1_000_000 + AUTO_INVITE_MS,
-            handled_requests: HashSet::new(),
-            sent_count: 0,
-        };
-        assert!(auto_invite_still(&session, GRP, ME, 1_000_000));
-        assert!(!auto_invite_still(&session, GRP, ME, session.until_ms), "over after 15 minutes");
-        assert!(!auto_invite_still(&session, "grp_00000000-0000-4000-8000-0000000000bb", ME, 1_000_000), "another group's post");
-        assert!(!auto_invite_still(&session, GRP, OTHER, 1_000_000), "another account");
     }
 }

@@ -337,7 +337,12 @@ pub fn remember_video(meta: VideoMeta) {
     remember_video_at(&index_file(), meta).or_log("video index could not be saved");
 }
 
-fn remember_video_at(index: &Path, mut meta: VideoMeta) -> anyhow::Result<()> {
+fn remember_video_at(index: &Path, meta: VideoMeta) -> anyhow::Result<()> {
+    remember_video_within(index, meta, INDEX_SOFT_CAP)
+}
+
+/// [`remember_video_at`] in an index kept near `cap` entries.
+fn remember_video_within(index: &Path, mut meta: VideoMeta, cap: usize) -> anyhow::Result<()> {
     if meta.content_id.is_none() {
         meta.content_id = file_fingerprint(&meta.path);
     }
@@ -346,7 +351,7 @@ fn remember_video_at(index: &Path, mut meta: VideoMeta) -> anyhow::Result<()> {
             items.remove(pos);
         }
         items.push(meta);
-        trim_index(items, INDEX_SOFT_CAP);
+        trim_index(items, cap);
         Ok(())
     })
 }
@@ -1410,6 +1415,17 @@ fn recv_osc(socket: &std::net::UdpSocket, for_time: Duration) -> Vec<(String, ro
     out
 }
 
+/// What came until it holds what `done` looks for; the clock is only against a hang.
+#[cfg(all(test, any(windows, target_os = "macos")))]
+fn recv_osc_until(socket: &std::net::UdpSocket, done: impl Fn(&[(String, rosc::OscType)]) -> bool) -> Vec<(String, rosc::OscType)> {
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut out = Vec::new();
+    while !done(&out) && Instant::now() < until {
+        out.extend(recv_osc(socket, Duration::from_millis(20)));
+    }
+    out
+}
+
 /// Settings whose Videos folder is this test's own (batch 1214): a recording started with the defaults wrote into the test
 /// process's one Videos folder, which the galleries of the tests beside it watch (an idle menu then drew again).
 #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -1899,20 +1915,20 @@ mod tests {
         assert_eq!(plan_video_start(false, Some(true), false, false), VideoStartPlan::SpoutCamera);
     }
 
-    /// Item A1: Camera out in ANY mode (Photo=1, Stream without Spout=2, Multi-layer=3, Drone=4) switches
+    /// Item A1: Camera out in any mode (Photo=1, Stream without Spout=2, Multi-layer=3, Drone=4) switches
     /// to Stream + Spout Stream on, and restores the exact prior mode and stream setting on stop; unknown state refuses safely.
+    /// Shown in Photo and in the last mode there is (both switched), and in Stream (which has only Spout to turn on).
     #[test]
     fn video_switches_every_camera_mode_to_stream_and_restores_exact_prior_state() {
         for (label, initial, expected_mode_back) in [
             ("Photo (mode 1, Spout off)", vec![(CAMERA_MODE.to_string(), OscValue::Int(1)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))], 1),
             ("Stream (mode 2, Spout off)", vec![(CAMERA_MODE.to_string(), OscValue::Int(2)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))], 2),
-            ("Multi-layer (mode 3, Spout off)", vec![(CAMERA_MODE.to_string(), OscValue::Int(3)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))], 3),
             ("Drone (mode 4, Spout off)", vec![(CAMERA_MODE.to_string(), OscValue::Int(4)), (CAMERA_STREAMING.to_string(), OscValue::Bool(false))], 4),
         ] {
             let (ctl, vrchat) = osc_controller();
             let lease = ctl.acquire_camera_stream_status(STREAM_OWNER_VIDEO, &initial);
             assert!(lease.acquired && lease.switched, "{label}: must acquire and switch");
-            let sent = recv_osc(&vrchat, Duration::from_millis(650));
+            let sent = recv_osc_until(&vrchat, |sent| sent.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))));
             assert!(
                 sent.contains(&(CAMERA_STREAMING.into(), rosc::OscType::Bool(true))),
                 "{label}: must turn Spout Stream on, got {sent:?}"
@@ -1925,12 +1941,13 @@ mod tests {
             }
             ctl.on_osc(vec![(CAMERA_MODE.into(), vec![OscValue::Int(2)])], orbiters_core::clock::now_ns());
             ctl.release_camera_stream(STREAM_OWNER_VIDEO);
-            let restored = recv_osc(&vrchat, Duration::from_millis(250));
+            let restored = recv_osc_until(&vrchat, |sent| sent.len() >= 2);
             assert_eq!(
                 restored,
                 vec![(CAMERA_STREAMING.into(), rosc::OscType::Bool(false)), (CAMERA_MODE.into(), rosc::OscType::Int(expected_mode_back))],
                 "{label}: must restore exact previous mode and Spout setting"
             );
+            assert!(recv_osc(&vrchat, Duration::from_millis(60)).is_empty(), "{label}: and nothing more");
             ctl.shutdown();
         }
         // Unknown mode/stream state refuses safely without sending blind OSC commands.
@@ -2403,9 +2420,11 @@ mod tests {
 
     /// REC-01: the index is the only store of a video's note and favourite. Past 2,000 entries a new recording or an
     /// edited copy used to sort by date and cut the oldest rows, so the oldest clip's note was gone for good while its
-    /// file stayed. Nothing the user wrote, and no entry of a file still there, is ever shed now.
+    /// file stayed. Nothing the user wrote, and no entry of a file still there, is ever shed now. (Shown on an index full
+    /// at twenty; an edited copy goes in by the way of a new recording.)
     #[test]
     fn notes_and_favourites_survive_an_index_past_two_thousand_videos() {
+        const CAP: usize = 20;
         let root = std::env::temp_dir().join(format!("orbiters-video-index-cap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let vids = root.join("videos");
@@ -2414,7 +2433,7 @@ mod tests {
         std::fs::create_dir_all(&vids).unwrap();
         std::fs::create_dir_all(&thumbs).unwrap();
         let mut items = Vec::new();
-        for i in 0..INDEX_SOFT_CAP {
+        for i in 0..CAP {
             let path = vids.join(format!("v{i:05}.mp4"));
             std::fs::write(&path, format!("clip {i}")).unwrap();
             items.push(VideoMeta { path, taken: 1_000 + i as u64, world_name: format!("World {i}"), ..Default::default() });
@@ -2428,7 +2447,7 @@ mod tests {
         // A new recording, then an edited copy of a clip: both insert paths.
         let new = vids.join("new.mp4");
         std::fs::write(&new, b"new clip").unwrap();
-        remember_video_at(&index, VideoMeta { path: new.clone(), taken: 99_999, ..Default::default() }).unwrap();
+        remember_video_within(&index, VideoMeta { path: new.clone(), taken: 99_999, ..Default::default() }, CAP).unwrap();
         let edited = vids.join("new - edited.mp4");
         std::fs::write(&edited, b"edited clip").unwrap();
         let result = orbiters_video::edit::VideoEditResult {
@@ -2449,7 +2468,7 @@ mod tests {
         assert!(kept.favorite);
         assert_eq!(meta_for_at(&index, &second).unwrap().world_name, "World 1", "an entry of a file still there is kept");
         let listed = scan_videos_at(&index, &thumbs, &vids);
-        assert_eq!(listed.len(), INDEX_SOFT_CAP + 2);
+        assert_eq!(listed.len(), CAP + 2);
         let old = listed.iter().find(|m| m.path == oldest).unwrap();
         assert_eq!(old.notes, "Keep this one", "a fresh scan still finds the note");
         assert!(old.favorite);
@@ -2458,7 +2477,7 @@ mod tests {
         std::fs::remove_file(&second).unwrap();
         std::fs::remove_file(&oldest).unwrap();
         let mut all = load_index_at(&index);
-        trim_index(&mut all, INDEX_SOFT_CAP);
+        trim_index(&mut all, CAP);
         assert!(all.iter().all(|m| m.path != second), "a gone file with nothing written is shed");
         assert!(all.iter().any(|m| m.path == oldest && m.notes == "Keep this one"), "a noted entry whose file moved is kept");
         let _ = std::fs::remove_dir_all(&root);

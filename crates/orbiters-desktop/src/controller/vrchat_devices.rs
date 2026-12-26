@@ -813,6 +813,8 @@ pub(super) struct Share {
     /// When the last successful read of the log BEGAN (the observation's own time), and a waiter for the next one.
     verified: Mutex<Option<Instant>>,
     verified_cv: Condvar,
+    /// How fresh that read must still be when a hand-off is made: [`ROSTER_FRESH`] (a test gives its own).
+    pub(super) roster_fresh: Mutex<Duration>,
     link: Mutex<Weak<Background>>,
     status: Mutex<Option<tokio::sync::watch::Receiver<LinkStatus>>>,
     relays_off: AtomicBool,
@@ -825,7 +827,7 @@ pub(super) struct Share {
     /// Until when this device counts its subscription as holding (its own clock, from the host's last yes).
     follow_until: Mutex<Option<Instant>>,
     /// When this device last gave the event lease up for a device running VRChat.
-    yielded: Mutex<Option<Instant>>,
+    pub(super) yielded: Mutex<Option<Instant>>,
     position: Mutex<Option<Position>>,
     notified: Mutex<Notified>,
     ask_after: Mutex<Option<Instant>>,
@@ -883,6 +885,7 @@ impl Share {
             roster: Mutex::new(BTreeMap::new()),
             verified: Mutex::new(None),
             verified_cv: Condvar::new(),
+            roster_fresh: Mutex::new(ROSTER_FRESH),
             link: Mutex::new(Weak::new()),
             status: Mutex::new(None),
             relays_off: AtomicBool::new(false),
@@ -1180,7 +1183,7 @@ impl Share {
         // begun after the look and still fresh NOW; the recipient not being removed by this PC.
         let still = still_current(&ctl, &scope)
             && self.capable.load(Ordering::SeqCst)
-            && self.verified.locked().is_some_and(|t| t >= checked_from && t.elapsed() < ROSTER_FRESH)
+            && self.verified.locked().is_some_and(|t| t >= checked_from && t.elapsed() < *self.roster_fresh.locked())
             && !self.fenced.load(Ordering::SeqCst)
             && !self.removed.locked().contains(&asker)
             && self.roster.locked().contains_key(&asker)

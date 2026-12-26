@@ -324,32 +324,19 @@ mod tests {
         let (_, c) = clock();
         let mut cache = AvatarCache::load(Some(root.join(FOLDER)), c);
         cache.put("-|search|fox|0", &1);
-        let freed = empty(&root);
+        // Review C7: Quick clean's bar hears the entries one by one as they go, adding up to what was freed (it heard one figure
+        // once both folders were empty).
+        let mut heard = Vec::new();
+        let freed = empty_reporting(&root, &mut |b| heard.push(b));
+        assert!(heard.len() == 4 && [200, 300, 700].iter().all(|b| heard.contains(b)), "one report per entry removed: {heard:?}");
+        assert_eq!(freed.freed, heard.iter().sum::<u64>());
         cache.forget();
         assert_eq!(freed.failed, 0);
         assert_eq!(freed.files, 4, "the three, and the entry written since");
         assert!(cache.get::<usize>("-|search|fox|0").is_none());
-        assert_eq!(measure(&root), Measured::default());
+        assert_eq!((measure(&root), empty(&root)), (Measured::default(), Emptied::default()), "nothing left to empty");
         assert!(root.join(FOLDER).is_dir() && root.join(PICTURES).is_dir(), "the folders stay");
         assert!(root.join("worlds").join("wrld_y-1.png").exists(), "nothing else of the app's");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Review C7: Quick clean's bar hears the avatar search's entries one by one as they go, adding up to what was freed (it heard
-    /// one figure once both folders were empty).
-    #[test]
-    fn emptying_tells_each_entry_as_it_goes() {
-        let root = std::env::temp_dir().join(format!("orbiters-tests-avatar-cache-progress-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for (dir, file, bytes) in [(FOLDER, "a.json", 300), (FOLDER, "b.json", 200), (PICTURES, "avtr_x-1.png", 700)] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-            std::fs::write(root.join(dir).join(file), vec![1u8; bytes]).unwrap();
-        }
-        let mut heard = Vec::new();
-        let freed = empty_reporting(&root, &mut |b| heard.push(b));
-        heard.sort_unstable();
-        assert_eq!(heard, [200, 300, 700], "one report per entry removed");
-        assert_eq!(freed.freed, 1_200);
         let _ = std::fs::remove_dir_all(&root);
     }
 

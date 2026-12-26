@@ -210,6 +210,8 @@ pub struct HideRuntime {
     last_reassert: Option<Instant>,
     /// Where what the app changed of VRChat's camera masks is noted while it is changed (CTL2-2): `None` in tests.
     journal: Option<PathBuf>,
+    /// How long VRChat gets to show it took Local User, for tests: `None` is [`CONFIRM`].
+    confirm: Option<Duration>,
 }
 
 impl HideRuntime {
@@ -583,7 +585,8 @@ impl super::Controller {
                 return;
             }
             let _ = ctl.with_osc(|o| o.send(LOCAL_PLAYER, vec![rosc::OscType::Bool(true)]));
-            std::thread::sleep(CONFIRM);
+            let confirm = ctl.hide.locked().confirm.unwrap_or(CONFIRM);
+            std::thread::sleep(confirm);
             // The answer first, then whether it is still this turn's (the recording may have ended during the read).
             if ctl.mask_says(LOCAL_PLAYER) == Some(false) {
                 ctl.mask_not_taken(turn);
@@ -849,10 +852,15 @@ mod tests {
     }
 
     impl Stand {
-        /// What was sent since the last call, after waiting `wait`.
+        /// What was sent since the last call, after waiting `wait`. A word of the test's own goes last: once it is in, so is
+        /// everything sent before it, however busy the computer is.
         fn heard(&self, wait: Duration) -> Vec<(Instant, String, rosc::OscType)> {
+            const LAST_WORD: &str = "/test/heard";
             std::thread::sleep(wait);
-            std::mem::take(&mut *self.sent.lock().unwrap())
+            self.ctl.with_osc(|o| o.send(LAST_WORD, vec![rosc::OscType::Bool(true)])).expect("OSC runs").unwrap();
+            let mut sent = self.heard_until("the test's own word", |sent| sent.iter().any(|(_, a, _)| a == LAST_WORD));
+            sent.retain(|(_, a, _)| a != LAST_WORD);
+            sent
         }
 
         /// What was sent, once it holds what `done` looks for: the sender is another thread, whose time is the computer's (batch
@@ -969,10 +977,15 @@ mod tests {
         ctl.take_notices().iter().any(|n| matches!(n, crate::controller::Notice::Toast { kind: k, message } if *k == kind && message.contains(text)))
     }
 
+    /// The read-back of Local User in these tests, and long enough to hear a beat that goes on.
+    const SHORT_CONFIRM: Duration = Duration::from_millis(200);
+    const PAST_A_BEAT: Duration = BEAT.saturating_add(Duration::from_millis(50));
+
     #[test]
     fn with_the_mask_off_the_avatar_goes_first_and_comes_back_last() {
         let stand = stand_in(true);
         let ctl = &stand.ctl;
+        ctl.hide.lock().unwrap().confirm = Some(SHORT_CONFIRM);
         let t0 = Instant::now();
         ctl.start_hide_self(&tree(false, true), true, false);
         let hide = parameter(HIDE_SELF_PARAMETER);
@@ -985,16 +998,15 @@ mod tests {
         assert_eq!(first[mask].2, rosc::OscType::Bool(true));
         assert!(first[mask].0 - t0 >= SETTLE);
         assert_eq!(ctl.view().capture.left_out.wearer, Left::Out);
-        // VRChat echoes it, and nothing is taken back.
+        // VRChat echoes it, and nothing is taken back: four beats end well after the mask was read back.
         says(ctl, true);
-        let beats = stand.heard(Duration::from_millis(1600));
+        let beats = stand.heard_until("the beat going on", |sent| sent.iter().filter(|(_, a, _)| a == &hide).count() >= 4);
         let values: Vec<_> = beats.iter().filter(|(_, a, _)| a == &hide).map(|(_, _, v)| v.clone()).collect();
-        assert!(values.len() >= 5, "{beats:?}");
         assert!(values.windows(2).all(|w| w[0] != w[1]), "it flips: the animator's clock only restarts on a change: {values:?}");
         assert!(!beats.iter().any(|(_, a, _)| a == LOCAL_PLAYER), "{beats:?}");
         // The end: the mask as it was, then the avatar back with no more beats.
         ctl.restore_hide_self();
-        let end = stand.heard(Duration::from_millis(700));
+        let end = stand.heard(PAST_A_BEAT);
         let at = end.iter().position(|(_, a, _)| a == LOCAL_PLAYER).expect("the mask back");
         assert_eq!(end[at].2, rosc::OscType::Bool(false));
         assert_eq!(end.last().map(|(_, a, v)| (a.clone(), v.clone())), Some((hide.clone(), rosc::OscType::Bool(false))));
@@ -1009,7 +1021,8 @@ mod tests {
         let stand = stand_in(false);
         let ctl = &stand.ctl;
         ctl.start_hide_self(&tree(false, false), true, false);
-        let sent = stand.heard(Duration::from_millis(600));
+        let mut sent = stand.heard_until("the mask", |sent| sent.iter().any(|(_, a, _)| a == LOCAL_PLAYER));
+        sent.extend(stand.heard(PAST_A_BEAT));
         let hide = parameter(HIDE_SELF_PARAMETER);
         assert_eq!(
             sent.iter().filter(|(_, a, _)| a == LOCAL_PLAYER).map(|(_, _, v)| v.clone()).collect::<Vec<_>>(),
@@ -1023,7 +1036,7 @@ mod tests {
         assert!(ctl.view().capture.left_out.why.as_deref().is_some_and(|w| w.contains("comes out of the 3D view")));
         assert!(toast_with(ctl, NoticeKind::Info, "comes out of the 3D view"));
         ctl.restore_hide_self();
-        let sent = stand.heard(Duration::from_millis(200));
+        let sent = stand.heard(Duration::ZERO);
         assert_eq!(sent.iter().map(|(_, a, v)| (a.clone(), v.clone())).collect::<Vec<_>>(), vec![(LOCAL_PLAYER.to_string(), rosc::OscType::Bool(false))]);
         stand.end();
     }
@@ -1032,9 +1045,9 @@ mod tests {
     fn with_the_mask_on_nothing_is_touched() {
         let stand = stand_in(true);
         stand.ctl.start_hide_self(&tree(true, true), true, false);
-        assert!(stand.heard(Duration::from_millis(700)).is_empty());
-        stand.ctl.restore_hide_self();
         assert!(stand.heard(Duration::from_millis(100)).is_empty());
+        stand.ctl.restore_hide_self();
+        assert!(stand.heard(Duration::ZERO).is_empty());
         stand.end();
     }
 
@@ -1050,11 +1063,11 @@ mod tests {
         assert!(ctl.hiding_self());
         assert_eq!(ctl.view().capture.left_out.wearer, Left::Out);
         assert!(ctl.view().capture.left_out.why.is_none());
-        let sent = stand.heard(Duration::from_millis(600));
+        let sent = stand.heard(Duration::from_millis(100));
         assert!(!sent.iter().any(|(_, a, _)| a == LOCAL_PLAYER), "{sent:?}");
         ctl.restore_hide_self();
         assert!(!ctl.hiding_self());
-        let end = stand.heard(Duration::from_millis(100));
+        let end = stand.heard(Duration::ZERO);
         assert!(!end.iter().any(|(_, a, _)| a == LOCAL_PLAYER), "{end:?}");
         stand.end();
     }
@@ -1068,9 +1081,9 @@ mod tests {
         assert!(!ctl.hiding_self());
         assert_eq!(ctl.view().capture.left_out.wearer, Left::InPicture);
         assert!(toast_with(ctl, NoticeKind::Info, "comes out of the 3D view"));
-        let flips = stand.heard(Duration::from_millis(400));
+        let flips = stand.heard(Duration::ZERO);
         assert!(flips.iter().all(|(_, a, _)| a != LOCAL_PLAYER), "{flips:?}");
-        assert!(stand.heard(Duration::from_millis(400)).is_empty(), "the flips ended");
+        assert!(stand.heard(PAST_A_BEAT).is_empty(), "the flips ended");
         stand.end();
     }
 
@@ -1106,24 +1119,24 @@ mod tests {
         let mut vrchat = tree(true, true);
         vrchat.push(remote(true));
         ctl.start_hide_self(&vrchat, true, true);
-        let sent = stand.heard(Duration::from_millis(100));
+        let sent = stand.heard(Duration::ZERO);
         assert_eq!(sent.iter().filter(|(_, a, _)| a == REMOTE_PLAYER).map(|(_, _, v)| v.clone()).collect::<Vec<_>>(), vec![rosc::OscType::Bool(false)]);
         assert!(ctl.hiding_others());
         assert_eq!(ctl.view().capture.left_out.others, Left::Out);
         ctl.restore_hide_self();
-        let end = stand.heard(Duration::from_millis(100));
+        let end = stand.heard(Duration::ZERO);
         assert_eq!(end.iter().filter(|(_, a, _)| a == REMOTE_PLAYER).map(|(_, _, v)| v.clone()).collect::<Vec<_>>(), vec![rosc::OscType::Bool(true)]);
         stand.end();
 
-        // Already off is the person's own: it is neither set nor put back.
+        // Already off is the person's own: it is neither set nor put back. (The others' part alone: the wearer's is above.)
         let stand = stand_in(true);
         let ctl = &stand.ctl;
         with_others(ctl, 2);
         let mut vrchat = tree(true, true);
         vrchat.push(remote(false));
-        ctl.start_hide_self(&vrchat, true, true);
+        ctl.leave_others_out(&vrchat);
         ctl.restore_hide_self();
-        assert!(!stand.heard(Duration::from_millis(100)).iter().any(|(_, a, _)| a == REMOTE_PLAYER));
+        assert!(!stand.heard(Duration::ZERO).iter().any(|(_, a, _)| a == REMOTE_PLAYER));
         assert_eq!(ctl.view().capture.left_out.others, Left::Out);
         stand.end();
 
@@ -1133,9 +1146,14 @@ mod tests {
             with_others(&stand.ctl, others);
             let mut vrchat = tree(true, true);
             vrchat.push(remote(true));
-            stand.ctl.start_hide_self(&vrchat, true, world);
+            if world {
+                stand.ctl.leave_others_out(&vrchat);
+            } else {
+                stand.ctl.start_hide_self(&vrchat, true, world);
+            }
+            assert!(!stand.ctl.hiding_others());
             stand.ctl.restore_hide_self();
-            assert!(!stand.heard(Duration::from_millis(100)).iter().any(|(_, a, _)| a == REMOTE_PLAYER));
+            assert!(!stand.heard(Duration::ZERO).iter().any(|(_, a, _)| a == REMOTE_PLAYER));
             assert!(!stand.ctl.hiding_others());
             stand.end();
         }
@@ -1174,18 +1192,23 @@ mod tests {
     fn vrchat_keeping_the_mask_off_lets_the_avatar_go_and_says_so() {
         let stand = stand_in(true);
         let ctl = &stand.ctl;
+        ctl.hide.lock().unwrap().confirm = Some(SHORT_CONFIRM);
         says(ctl, false);
         ctl.start_hide_self(&tree(false, true), true, false);
-        // VRChat never echoes anything but off.
-        let sent = stand.heard(CONFIRM + Duration::from_millis(900));
+        // VRChat never echoes anything but off. The person is told last, once the beat was ended.
+        let began = Instant::now();
+        while !toast_with(ctl, NoticeKind::Error, "kept Local User off") {
+            assert!(began.elapsed() < Duration::from_secs(60), "the refusal is never said");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let sent = stand.heard(Duration::ZERO);
         let hide = parameter(HIDE_SELF_PARAMETER);
         let last = sent.iter().filter(|(_, a, _)| a == &hide).last().expect("beats");
         assert_eq!(last.2, rosc::OscType::Bool(false), "the last word lets it go");
-        assert!(stand.heard(Duration::from_millis(500)).is_empty(), "the beat ended");
-        assert!(toast_with(ctl, NoticeKind::Error, "kept Local User off"));
+        assert!(stand.heard(PAST_A_BEAT).is_empty(), "the beat ended");
         // And it does not try to turn the mask off at the end: it never took it on.
         ctl.restore_hide_self();
-        assert!(stand.heard(Duration::from_millis(100)).is_empty());
+        assert!(stand.heard(Duration::ZERO).is_empty());
         stand.end();
     }
 

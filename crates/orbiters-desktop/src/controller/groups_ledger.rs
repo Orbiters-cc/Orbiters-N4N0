@@ -379,6 +379,8 @@ struct Kept {
 pub struct Ledger {
     dir: PathBuf,
     kept: Mutex<Kept>,
+    /// How many ended entries stay, and how many closed ones: [`ENDED_MAX`] (a test gives its own).
+    ended_max: usize,
     /// Moves the clock (tests).
     #[cfg(test)]
     pub(crate) ahead_ms: std::sync::atomic::AtomicI64,
@@ -402,6 +404,7 @@ impl Ledger {
         Self {
             dir,
             kept: Mutex::default(),
+            ended_max: ENDED_MAX,
             #[cfg(test)]
             ahead_ms: Default::default(),
             #[cfg(test)]
@@ -546,7 +549,7 @@ impl Ledger {
         for closed in [false, true] {
             let mut over: Vec<(String, i64)> = k.entries.iter().filter(|e| e.ended() && e.closed.is_some() == closed).map(|e| (e.op.clone(), e.ended_at.unwrap_or(e.prepared_at))).collect();
             over.sort_by_key(|(_, at)| -at);
-            gone.extend(over.into_iter().enumerate().filter(|(i, (_, at))| *i >= ENDED_MAX || now - at > ENDED_FOR_MS).map(|(_, (op, _))| op));
+            gone.extend(over.into_iter().enumerate().filter(|(i, (_, at))| *i >= self.ended_max || now - at > ENDED_FOR_MS).map(|(_, (op, _))| op));
         }
         for op in &gone {
             let _ = std::fs::remove_file(self.file(op));
@@ -1017,8 +1020,10 @@ mod tests {
     /// what they no longer need goes when they end.
     #[test]
     fn open_entries_are_never_evicted() {
-        let l = fresh();
-        for i in 0..3 * (ENDED_MAX + 20) {
+        let mut l = fresh();
+        let most = 8;
+        l.ended_max = most;
+        for i in 0..3 * (most + 4) {
             let op = format!("op-{i}");
             let mut e = entry(&l, &op, Kind::CreatePost, None, &op);
             e.evidence.before = Some(vec![known_id("gpos_1")]);
@@ -1031,11 +1036,11 @@ mod tests {
             }
         }
         let count = |l: &Ledger, f: &dyn Fn(&Entry) -> bool| l.of(&key()).iter().filter(|e| f(e)).count();
-        assert_eq!((count(&l, &|e| e.open()), count(&l, &|e| e.state == State::Done), count(&l, &|e| e.closed.is_some())), (ENDED_MAX + 20, ENDED_MAX, ENDED_MAX));
+        assert_eq!((count(&l, &|e| e.open()), count(&l, &|e| e.state == State::Done), count(&l, &|e| e.closed.is_some())), (most + 4, most, most));
         assert_eq!(count(&l, &|e| e.ended() && e.evidence.before.is_some()), 0, "nothing kept that no check needs");
         let l = again(&l);
         l.ahead_ms.store(ENDED_FOR_MS * 2, Ordering::Relaxed);
-        assert_eq!(count(&l, &|e| e.open()), ENDED_MAX + 20);
+        assert_eq!(count(&l, &|e| e.open()), most + 4);
         assert_eq!(count(&l, &|e| e.ended()), 0);
     }
 

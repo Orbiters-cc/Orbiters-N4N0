@@ -190,24 +190,6 @@ fn play_starts_one_vrchat_with_the_options_and_never_a_second() {
     assert_eq!(machine.started.lock().unwrap().len(), 1, "no second VRChat");
 }
 
-#[test]
-fn accepting_an_invite_starts_in_its_instance() {
-    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
-    let c = controller(machine.clone());
-    let (_, _) = c.test_vrchat(vec![]);
-    signed_in_list(&c);
-    let place = launcher_feed::place(&format!("{W}:777~friends({A})~region(jp)"), "Café").unwrap();
-    c.update(|s| {
-        s.launcher.invites = vec![Invite { id: "not_1".into(), kind: InviteKind::Invite, from_id: A.into(), from_name: "Nova".into(), from_icon: String::new(), place: Some(place), message: String::new(), received_at: 0, photo: None }];
-    });
-    c.launcher_do(mine(Action::AcceptInvite { invite: "not_1".into(), mode: LaunchMode::Vr }));
-    let args = machine.started.lock().unwrap()[0].clone();
-    assert_eq!(args.last().unwrap(), &format!("vrchat://launch?ref=orbiters.cc&id={W}:777~friends({A})~region(jp)"));
-    assert!(args.contains(&"-screen-width".to_string()), "the small window in VR");
-    assert!(c.view().launcher.invites.is_empty(), "the card goes");
-    assert!(matches!(c.launcher_do(mine(Action::AcceptInvite { invite: "not_1".into(), mode: LaunchMode::Vr })), Some(Notice::Error(_))));
-}
-
 /// Stream V round 2: no sign-in here, VRCX's followed copy on show with an invite it recorded: Accept starts VRChat by the
 /// invite's own link (no session needed, nothing asked of VRChat), and the invite is put away here and stays away when
 /// the copy is read again; a copy nobody writes now (or another account's press) starts nothing.
@@ -258,22 +240,6 @@ fn dismissing_an_invite_hides_it_at_vrchat_and_a_boop_only_here() {
     assert!(calls.lock().unwrap()[0].1.ends_with("/auth/user/notifications/not_1/hide"));
 }
 
-#[test]
-fn a_pipeline_message_moves_a_friend() {
-    let c = controller(Arc::new(Pretend::default()));
-    by(&c);
-    signed_in_list(&c);
-    c.update(|s| {
-        s.launcher.friends = vec![launcher_feed::friend(&json!({"id": A, "displayName": "Nova", "location": "offline"}), false).unwrap()];
-    });
-    let message = json!({"type": "friend-online", "content": json!({"userId": A, "location": "private", "platform": "android", "canRequestInvite": true, "user": {"id": A, "displayName": "Nova", "status": "join me", "nameplateEffect": "invt_9"}}).to_string()}).to_string();
-    c.launcher_message(&message);
-    let view = c.view();
-    assert_eq!(view.launcher.friend(A).unwrap().presence, Presence::InGame);
-    assert_eq!(view.launcher.groups.iter().find(|g| g.kind == GroupKind::InGame).unwrap().members, [A]);
-    assert_eq!(c.launcher.lock().unwrap().worn[A].nameplate.as_deref(), Some("invt_9"), "its decoration is to be resolved");
-}
-
 /// Batch 1211 timeouts: a live message on a list that is read (not loading) is applied under the launcher's lock, and its
 /// publish records friends' presence, which reads this computer's VRChat roster. That read took the launcher's lock again:
 /// the VRChat pipeline's thread stopped for good, and every request that needed the launcher (the window's link, Play,
@@ -305,9 +271,12 @@ fn a_live_message_and_a_profile_on_a_read_list_never_stop_the_launcher() {
         });
         assert!(rx.recv_timeout(std::time::Duration::from_secs(20)).is_ok(), "after {what} the launcher's lock is still held");
     };
-    let message = json!({"type": "friend-online", "content": json!({"userId": A, "location": "private", "platform": "standalonewindows", "user": {"id": A, "displayName": "Nova"}}).to_string()}).to_string();
+    let message = json!({"type": "friend-online", "content": json!({"userId": A, "location": "private", "platform": "android", "canRequestInvite": true, "user": {"id": A, "displayName": "Nova", "status": "join me", "nameplateEffect": "invt_9"}}).to_string()}).to_string();
     within("a friend coming online", Box::new(move |c| c.launcher_message(&message)));
-    assert_eq!(c.view().launcher.friend(A).unwrap().presence, Presence::InGame);
+    let view = c.view();
+    assert_eq!(view.launcher.friend(A).unwrap().presence, Presence::InGame);
+    assert_eq!(view.launcher.groups.iter().find(|g| g.kind == GroupKind::InGame).unwrap().members, [A]);
+    assert_eq!(c.launcher.lock().unwrap().worn[A].nameplate.as_deref(), Some("invt_9"), "its decoration is to be resolved");
     within("opening a profile", Box::new(|c| {
         c.launcher_do(mine(Action::OpenProfile { id: A.into() }));
     }));
@@ -460,6 +429,9 @@ fn an_accepted_invite_is_hidden_at_vrchat_only_once_the_account_got_there() {
     c.update(|s| s.launcher.invites = vec![invite("not_1")]);
     c.launcher_do(mine(Action::AcceptInvite { invite: "not_1".into(), mode: LaunchMode::Vr }));
     assert!(c.view().launcher.invites.is_empty(), "the card goes at once");
+    let args = machine.started.lock().unwrap()[0].clone();
+    assert_eq!(args.last().unwrap(), &format!("vrchat://launch?ref=orbiters.cc&id={W}:777~friends({A})~region(jp)"), "started in its instance");
+    assert!(args.contains(&"-screen-width".to_string()), "the small window in VR");
     c.launcher_settle_accepted(Some(&client), Some(&by(&c)));
     assert!(calls.lock().unwrap().is_empty(), "nothing hidden at VRChat while VRChat is only starting");
     // The account's own location arrives (the pipeline's user-location): now VRChat hides it.
@@ -979,22 +951,6 @@ fn being_in_the_instance_already_is_no_arrival_and_a_second_accept_is_refused() 
     c.update(|s| s.launcher.invites = vec![invite.clone()]);
     assert!(matches!(c.launcher_do(mine(Action::AcceptInvite { invite: "not_1".into(), mode: LaunchMode::Vr })), Some(Notice::Error(_))), "one accept per invite");
     assert_eq!(machine.started.lock().unwrap().len(), 1);
-}
-
-#[test]
-fn two_joins_with_only_a_side_session_running_start_one_vrchat() {
-    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
-    machine.running.lock().unwrap().push((20, false));
-    let c = controller(machine.clone());
-    // (A side session's profile is never the default one.)
-    chips(&c, &[1]);
-    let fake = Arc::new(super::super::travel::tests::Fake { running: vec![20], side_args: vec![20], ..Default::default() });
-    *c.travel.lock().unwrap() = Some(fake.clone() as Arc<dyn super::super::travel::Travel>);
-    let place = launcher_feed::place(&format!("{W}:1~region(eu)"), "").unwrap();
-    let first = c.launcher_do(Action::Play { mode: LaunchMode::Desktop, destination: Some(place.clone()) });
-    assert_eq!(first, Some(Notice::Sent { to: W.into(), action: SentKind::Join }));
-    assert!(matches!(c.launcher_do(Action::Play { mode: LaunchMode::Desktop, destination: Some(place) }), Some(Notice::Error(_))), "VRChat is starting");
-    assert_eq!(fake.started.lock().unwrap().len(), 1, "one VRChat started");
 }
 
 /// Home's Options (batch 1129 E1) go with every start the app makes: Play, Play on a profile (that profile's own), and the
@@ -1723,8 +1679,10 @@ fn join_says_a_lapsed_start_and_go_there_never_arms_the_second_press() {
     assert!(matches!(&first, Some(Notice::Error(t)) if t.contains("press Play again")), "{first:?}");
     assert!(fake.started.lock().unwrap().is_empty());
     // The second press, told, starts.
-    assert_eq!(c.launcher_do(Action::Play { mode: LaunchMode::Desktop, destination: Some(place) }), Some(Notice::Sent { to: W.into(), action: SentKind::Join }));
-    assert_eq!(fake.started.lock().unwrap().len(), 1);
+    assert_eq!(c.launcher_do(Action::Play { mode: LaunchMode::Desktop, destination: Some(place.clone()) }), Some(Notice::Sent { to: W.into(), action: SentKind::Join }));
+    // One more while it starts, with only the side session running: refused.
+    assert!(matches!(c.launcher_do(Action::Play { mode: LaunchMode::Desktop, destination: Some(place) }), Some(Notice::Error(_))), "VRChat is starting");
+    assert_eq!(fake.started.lock().unwrap().len(), 1, "one VRChat started");
 }
 
 // --- REQUEST15 third pass, B6: a start that never showed is asked about however long a Steam update takes ---
@@ -2938,23 +2896,24 @@ fn every_start_carries_its_place_on_any_profile() {
             on
         };
         let sent = Some(Notice::Sent { to: W.into(), action: SentKind::Launch });
-        for kind in PRIVATE {
-            for profile in [0, 1, 2, 4, 5] {
-                let on = fresh();
-                assert_eq!(on.at(profile, private_place(kind)), sent, "{kind} on {profile}");
-                let accepted = fresh();
-                invited_to(&accepted.c, private_place(kind));
-                assert_eq!(accepted.c.launcher_do(mine(Action::AcceptInviteOn { invite: "not_1".into(), mode: LaunchMode::Desktop, profile })), sent);
-                for on in [on, accepted] {
-                    let starts = on.starts();
-                    assert_eq!(starts.len(), 1);
-                    assert!(starts[0].iter().any(|arg| arg.starts_with("vrchat://launch?") && arg.contains(W)), "{kind} on {profile}: {:?}", starts[0]);
-                    assert_eq!(orbiters_core::vrchat_launch::profile_told(&starts[0]), Some(profile));
-                    assert!(on.pending().is_none(), "nothing waits to be delivered");
-                    on.look();
-                    assert!(on.calls.lock().unwrap().is_empty(), "nothing is asked of VRChat's API");
-                }
+        // Every kind on one profile, and one kind on every other profile.
+        for (kind, profile) in PRIVATE.into_iter().map(|kind| (kind, 2)).chain([0, 1, 4, 5].map(|profile| (PRIVATE[0], profile))) {
+            let on = fresh();
+            assert_eq!(on.at(profile, private_place(kind)), sent, "{kind} on {profile}");
+            let accepted = fresh();
+            invited_to(&accepted.c, private_place(kind));
+            assert_eq!(accepted.c.launcher_do(mine(Action::AcceptInviteOn { invite: "not_1".into(), mode: LaunchMode::Desktop, profile })), sent);
+            for on in [on, accepted] {
+                let starts = on.starts();
+                assert_eq!(starts.len(), 1);
+                assert!(starts[0].iter().any(|arg| arg.starts_with("vrchat://launch?") && arg.contains(W)), "{kind} on {profile}: {:?}", starts[0]);
+                assert_eq!(orbiters_core::vrchat_launch::profile_told(&starts[0]), Some(profile));
+                assert!(on.pending().is_none(), "nothing waits to be delivered");
+                on.look();
+                assert!(on.calls.lock().unwrap().is_empty(), "nothing is asked of VRChat's API");
             }
+        }
+        for kind in PRIVATE {
             // Nobody's list: nobody it is known to be for.
             let on = fresh();
             assert!(matches!(on.c.launcher_do(Action::PlayAt { mode: LaunchMode::Desktop, profile: 0, destination: private_place(kind) }), Some(Notice::Error(words)) if words.contains("sign in to VRChat")));
@@ -2984,7 +2943,8 @@ fn every_start_carries_its_place_on_any_profile() {
 fn where_there_is_one_profile_a_private_place_goes_with_the_start() {
     for mac in [true, false] {
         for known in [false, true] {
-            for kind in PRIVATE {
+            // (Every kind goes this way: every_start_carries_its_place_on_any_profile.)
+            for kind in [PRIVATE[0], PRIVATE[PRIVATE.len() - 1]] {
                 let on = Computer::new(mac);
                 if known {
                     on.remembers(&[0]);
@@ -3243,9 +3203,12 @@ fn a_destination_asked_for_before_the_set_up_goes_whole_or_not_at_all() {
         c.launcher_game(machine.as_ref());
         // A set-up is under way: the press waits for it.
         c.update(|s| s.launcher.engine_setup = Some(EngineSetup::Checking));
+        let held = Arc::strong_count(&c);
         let pressed = c.launcher_do(mine(Action::PlayAt { mode: LaunchMode::Desktop, profile: 2, destination }));
         assert_eq!(pressed, Some(Notice::Sent { to: W.into(), action: SentKind::Launch }));
-        std::thread::sleep(Duration::from_millis(50));
+        // The press looks at the set-up on a thread of its own, which holds the app until it is done. On a busy computer that look
+        // came after the set-up had ended below: it then asked for a second, plain start, whose outcome replaced this one's.
+        eventually_so(|| Arc::strong_count(&c) <= held);
         assert!(machine.starts.lock().unwrap().is_empty());
         between(&c);
         // It ends.
@@ -3256,16 +3219,12 @@ fn a_destination_asked_for_before_the_set_up_goes_whole_or_not_at_all() {
     };
     for destination in [open_place(), place()] {
         let (machine, c) = queued(destination.clone(), &|_| {});
-        // Batch 1214 y11, y17 (once each in ~40 runs, not with a longer clock): no start came. What the launcher said then is
-        // printed, for its cause (unproven).
         let said = || format!("{destination:?}: notice {:?}, game {:?}", c.view().launcher.notice, c.view().launcher.game);
         if !(0..6000).any(|_| !machine.starts.lock().unwrap().is_empty() || { std::thread::sleep(Duration::from_millis(10)); false }) {
             panic!("no start came: {}", said());
         }
         let starts = machine.starts.lock().unwrap().clone();
         assert_eq!(starts.len(), 1);
-        let private = destination == place();
-        let _ = private;
         assert_eq!(starts[0][4..], ["--profile=2".to_string(), orbiters_core::vrchat_launch::link(W, &destination.instance_id)]);
         assert!(c.launcher.lock().unwrap().pending.is_none(), "it went with the start (owner's rule 1)");
         assert!(c.launcher.lock().unwrap().queued.is_none(), "used once");

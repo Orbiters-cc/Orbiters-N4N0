@@ -191,18 +191,18 @@ impl Videos {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let spawned = std::thread::Builder::new().name("video-titles".into()).spawn(move || ask(urls, &tx, orbiters_n4n0_core::videos::youtube_oembed));
+        let spawned = std::thread::Builder::new().name("video-titles".into()).spawn(move || ask(urls, &tx, TITLE_PAUSE, orbiters_n4n0_core::videos::youtube_oembed));
         if spawned.is_ok() {
             self.titles = Some(rx);
         }
     }
 }
 
-/// Asks `oembed` for each of `urls` in turn, a pause between two; stops at the first that could not be asked.
-fn ask(urls: Vec<String>, tx: &mpsc::Sender<Answer>, oembed: impl Fn(&str) -> anyhow::Result<Option<(String, String)>>) {
+/// Asks `oembed` for each of `urls` in turn, `pause` between two; stops at the first that could not be asked.
+fn ask(urls: Vec<String>, tx: &mpsc::Sender<Answer>, pause: Duration, oembed: impl Fn(&str) -> anyhow::Result<Option<(String, String)>>) {
     for (i, url) in urls.into_iter().enumerate() {
         if i > 0 {
-            std::thread::sleep(TITLE_PAUSE);
+            std::thread::sleep(pause);
         }
         let answer = oembed(&url);
         // A malformed answer concerns just this title. Keep asking for the others
@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn a_bad_title_does_not_stop_the_batch_but_a_timeout_does() {
         let (tx, rx) = mpsc::channel();
-        ask(["gone", "invalid", "ok", "timeout", "later"].map(String::from).to_vec(), &tx, |url| match url {
+        ask(["gone", "invalid", "ok", "timeout", "later"].map(String::from).to_vec(), &tx, Duration::ZERO, |url| match url {
             "gone" => Ok(None),
             "invalid" => Err(orbiters_core::app_log::fault("oEmbed invalid reply", Some(200), "bad")),
             "ok" => Ok(Some(("Video".into(), "Channel".into()))),

@@ -1,332 +1,349 @@
 # Orbiters - N4N0
 
-Orbiters - N4N0 is a free app that runs beside [VRChat](https://hello.vrchat.com/) on Windows. It translates the text
-you read in a headset, takes 3D pictures of worlds with VRChat's camera, lets you walk faster in VR, puts a companion
-called N4N0 on your avatar, and keeps your friends, pictures and Unity projects in one window. It works next to the
-game, through what VRChat and SteamVR offer to other programs: it does not modify VRChat, inject code into it or read
-its memory.
+Free companion app for [VRChat](https://hello.vrchat.com/) on Windows and Apple silicon Macs: launcher, Unity project manager, and in-game VR/desktop overlay. It connects only through interfaces VRChat and SteamVR expose to other programs—no code injection, memory reading, or file modification.
 
-I'm blackorbit, and I build it on my own, for VRChat players like me. It is a beta: some parts are finished, others
-are rough, and this README says which. The page with more pictures is [orbiters.cc/n4n0](https://orbiters.cc/n4n0).
+![Orbiters - N4N0 Home: destination picker, Play in VR and Desktop, VRChat profiles, profile card, and friends list](docs/readme/home.webp)
 
-![The app's Home: where VRChat will start, Play in VR and Play in Desktop, the VRChat profiles, the profile card and the friends list](docs/readme/home.webp)
+<sub>All screenshots in this README are rendered by the app's screenshot harness with made-up people, worlds, projects, and accounts. Full presentation: [orbiters.cc/n4n0](https://orbiters.cc/n4n0).</sub>
 
-<sub>Both pictures here are drawn by the app's own screenshot harness, with made-up people, worlds and accounts.</sub>
+## Download
 
-## Download and install
+Download `OrbitersSetup-<version>.exe` from the [latest release](https://github.com/Orbiters-cc/Orbiters-N4N0/releases/latest) and run it. It installs for the current Windows user in `%LOCALAPPDATA%\Programs\Orbiters - N4N0` without administrator rights, registers in Windows Settings › Apps, and offers optional desktop shortcut, start with Windows (tray), and start with SteamVR toggles.
 
-Download `OrbitersSetup-<version>.exe` from the
-[latest release](https://github.com/Orbiters-cc/Orbiters-N4N0/releases/latest) and run it. It installs for your
-Windows user only, in `%LOCALAPPDATA%\Programs\Orbiters - N4N0`, without administrator rights, and adds the app to
-Windows' installed apps, so it can be removed from Settings › Apps like any other program. The setup offers a desktop
-shortcut, starting with Windows (in the tray) and starting with SteamVR; all three can be changed later in the app's
-Settings.
+The installer is not Authenticode code-signed yet, so Windows SmartScreen may show a warning (*More info* › *Run anyway*). Update integrity details are in [Releases and signing](#releases-and-signing).
 
-The setup is not code-signed yet, so Windows SmartScreen may warn about it ("Windows protected your PC": More info, then
-Run anyway). See [Releases and signing](#releases-and-signing) for how releases are checked today.
+Two update channels are selectable in **Settings › App & updates**: **Stable** (`X.Y.Z`, marked *Latest*) and **Nightly** (`X.Y.Z-nightly.N`, pre-releases). Features not yet in Stable `0.3.17` are marked **Nightly** below.
 
-| | |
+---
+
+## Launcher
+
+### Home, destinations, profiles, and startup tools
+
+Pick a home world, incoming invite, live event, or previous instance in **Where**, then start VRChat directly into that instance with **Play in VR** or **Play in Desktop** through Steam.
+
+- **Multiple VRChat profiles**: switch `--profile` slots right under Play; link up to five VRChat accounts to an Orbiters account by presence or in Settings › Accounts.
+- **Favourite headset & startup tools**: pick a preferred SteamVR headset when multiple are installed, and toggle apps that start alongside VRChat (such as VRCFaceTracking, VRCVideoCacher, or custom shortcuts) with per-mode launch and auto-close rules.
+- **Close all**: stop VRChat, SteamVR, and Virtual Desktop together with confirmation.
+- **Other VRChat tools**: read friends and import history from [VRCX](https://github.com/vrcx-team/VRCX) (and its forks), VRCX-0, VRCX-0-Nanashi (**Nightly**), and VRCNext without duplicate counts, and optionally keep their databases up to date while those tools are closed (off by default; backs up before writing).
+
+### Social and friend profiles
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/social.webp" alt="Social: one conversation per friend with boops, invite requests, instances, and friends list"></td>
+    <td width="50%"><img src="docs/readme/person.webp" alt="Friend profile window: current world, invite request, emoji boops, and shared instances together"></td>
+  </tr>
+</table>
+
+- **Friends list**: grouped by VRChat favourite lists with boops and invite requests at the top; service accounts separated at the bottom; optional VRChat sign-in (including QR code sign-in via the VRChat mobile app).
+- **Social**: one timeline per friend combining boops, invites, and messages, plus **Instances** and **Together** tabs and desktop corner notifications while playing.
+- **Person & World views**: current instance with Join / Select / Request invite, emoji boops, shared instance history, and 7-day × 24-hour activity heatmaps with common presence. Clicking a friend's world opens a dedicated desktop World view.
+
+### Groups and 3D group explorer
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/groups-3d.webp" alt="Explore groups in 3D: interactive 3D graph of groups shared across friends"></td>
+    <td width="50%"><img src="docs/readme/group-page.webp" alt="VRChat group page: Look, Members, Roles, Posts, and Events tabs"></td>
+  </tr>
+</table>
+
+- **Group management**: view members, roles, posts, announcements (with group-photo invite-me notices), events, and nameplate banner previews.
+- **Explore groups**: interactive 2D or 3D graph of every group your friends belong to, clustered by shared friends or weighted by time spent. Read slowly from VRChat and kept strictly on your computer.
+
+### Events and History
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/events.webp" alt="Events: live event details, Join in VRChat, Invite me, and scheduled program"></td>
+    <td width="50%"><img src="docs/readme/history.webp" alt="History: visited worlds and videos grouped by day with Select for launch"></td>
+  </tr>
+</table>
+
+- **Events**: Orbiters events, your VRChat groups' calendars, and followed events with a **Can join now** filter, live group instances, and an event creator with VRChat and Discord previews.
+- **History**: unified day-by-day timeline of visited worlds, stay durations, photos taken, and world video-player history—searchable, bookmarkable, and selectable for launch, with local SQLite backups in Settings.
+- **Public Avatars**: browse featured and favourite public avatars with platform/rank/impostor filters, manage VRChat avatar favourite lists, and equip immediately or for your next launch ([docs/public-avatars.md](docs/public-avatars.md)).
+
+---
+
+## Unity projects
+
+Works directly with the VRChat Creator Companion and ALCOM project list without either running ([docs/unity-projects.md](docs/unity-projects.md)).
+
+![Unity projects list and selected project detail with Unity version, disk size, avatars, and Add N4N0](docs/readme/projects.webp)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/projects-new.webp" alt="New Unity project dialog: create from VRChat Avatar, World, or custom templates, or duplicate a project"></td>
+    <td width="50%"><img src="docs/readme/projects-packages.webp" alt="Project packages: VPM version pickers, Keep up to date switch, Restore, and Add Mixer"></td>
+  </tr>
+</table>
+
+- **Create & duplicate**: start from VRChat Avatar, World, or custom templates, or duplicate an existing project as an independent copy with exact package versions after checking free disk space.
+- **Packages & repositories**: manage VPM packages and repositories, run one-click **Update** / **Update all**, or enable **Keep up to date** to auto-update closed projects (leaving major upgrades and the VRChat SDK to you, and rolling back failed updates). Install [Mixer](https://github.com/Orbiters-cc/Mixer), N4N0, or the capture kit directly onto projects and avatars, and inspect Unity 6 SDK beta trials.
+
+### Avatar thumbnail studio and avatar states
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/projects-studio.webp" alt="Avatar thumbnail studio: live preview on VRChat card, framing controls, and lens-shaped depth of field"></td>
+    <td width="50%"><img src="docs/readme/avatar-state.webp" alt="Avatar state: Keep my pose across avatar switches and saved parameter states per avatar"></td>
+  </tr>
+</table>
+
+- **Avatar thumbnail studio**: compose thumbnails directly on VRChat's card with live framing, poses, lights, backgrounds, expressions, bloom, halftone, ambient occlusion, point focus, and lens-shaped depth of field; export front/back/side reference sheets as PNG or upload straight to VRChat.
+- **Avatar state**: save and restore avatar parameter presets per avatar, and keep sitting/lying poses across avatar switches with GoGo Loco, WetCat's Locomotion, or Nirvash's Lay/Sitting.
+
+---
+
+## In game
+
+### Menus beside VRChat, All tools, and N4N0
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/overlay-qm.webp" alt="Quick Menu side tiles in VR: Worlds in 3D, YouTube, Instances, Media, Fast walk, All tools, and Quit"></td>
+    <td width="50%"><img src="docs/readme/overlay-wheel.webp" alt="Action Menu ring docked around VRChat's wheel"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/readme/overlay-all-tools.webp" alt="All tools sheet in VR showing Worlds in 3D, YouTube, Instances, Now playing, Media, Social, and tool tiles"></td>
+    <td width="50%"><img src="docs/readme/overlay-n4n0.webp" alt="Talking to N4N0 in the VR overlay beside online friends"></td>
+  </tr>
+</table>
+
+- **Docked menus**: colourful tiles dock beside VRChat's Quick Menu and around the Action Menu wheel in both VR and desktop mode (resizable down to 60%, hideable independently per menu, with optional **Fire**, **Dust**, or **Dissolve** closing effects in VR).
+- **N4N0 companion & wrist menu**: optional avatar prop with a world-readable text panel and wrist watch button (no controller button is bound by default; customizable in SteamVR bindings). Speech is transcribed locally on CPU (NVIDIA Parakeet via sherpa-onnx). "Who is online" and "where am I" are answered locally; the optional assistant runs on Orbiters with a free daily quota and can be turned off while keeping everything else.
+- **SteamVR dashboard**: the desktop Home view is also available as a SteamVR dashboard tab.
+
+### Camera tools, video recording, and live translation
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/overlay-camera.webp" alt="Round camera tools above VRChat's camera in VR: 3D World/People picture, timer, duration, Video, 1st person, QR code, Links, Reposition, Translate, Framing"></td>
+    <td width="50%"><img src="docs/readme/overlay-framing.webp" alt="Camera framing guides over VRChat's viewfinder with Crop video to guide"></td>
+  </tr>
+</table>
+
+- **Round camera tools**: float above VRChat's camera, follow when grabbed or passed between hands, and align via **Reposition** (using N4N0's avatar marks) or manual **Line up**.
+- **Video recording (no OBS)**: one press records VRChat's camera (auto-toggling Spout Stream) or 1st-person view as GPU-encoded MP4 up to 120 fps, isolating VRChat's audio (Windows 11 process loopback) plus optional microphone. Framing guides (`1:1`, `4:5`, `9:16`, `1.91:1`, `16:9`, broadcast/film) can crop the saved video automatically.
+- **3D pictures**: **3D World picture**, **3D People picture** (flies around detected people and maps unseen angles), and **Manual 3D pic** with 0–10 s lens-side countdown and 1 / 4 / 8 s durations (requires N4N0's capture kit on the worn avatar).
+- **QR codes & written links**: scan QR codes or read written links (`discord.gg/…`, `vrc.group/…`, URLs) through the camera and open chosen pages above the camera in VR or in your desktop browser.
+
+<p align="center"><img src="docs/readme/translate.webp" width="660" alt="Held screen live translation in VR replacing Japanese signs, chat, and a poster with English"></p>
+
+- **Live translation** (off by default): translates signs, menus, and chat in VR (in the world or inside a movable **Held screen**) and in desktop mode, plus one-press camera translation. Choose a local AI server (LM Studio, Ollama, llama.cpp), a server on your LAN, or Orbiters ([docs/translate.md](docs/translate.md)).
+
+### VR settings, fast walk, hand player, and Worlds in 3D
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/overlay-vr-settings.webp" alt="VR settings in headset: tracker calibration, Keep them lined up, Smooth tracking, and Space drag and turn"></td>
+    <td width="50%"><img src="docs/readme/overlay-closing.webp" alt="VR menu closing effects: None, Fire, Dust, and Dissolve with custom colour"></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/readme/hand-player.webp" alt="YouTube search inside the hand player alongside a playing video"></td>
+    <td width="50%"><img src="docs/readme/overlay-worlds-3d.webp" alt="Worlds in 3D in VR: browse 3D world captures with FPS ratings, likes, labels, and view controls"></td>
+  </tr>
+</table>
+
+- **Play space & trackers**: **Space drag and turn** moves and rotates your VR play space without altering SteamVR room setup; **Shake each tracker** calibrates mixed tracking systems; **Keep them lined up** corrects continuous drift with a headset tracker and recovers sudden jumps with Undo ([docs/vr-space.md](docs/vr-space.md)).
+- **Fast walk & smoothing**: **Fast walk** adds up to +8 m/s in VR and stops in place when toggled off; **Smooth tracking** eases headset, controller, and tracker poses independently (via the app's SteamVR driver).
+- **FPS booster & VR audio**: one-slider booster (*Off · Background · Picture · Avatars*) keeps changes only when measured frames rise and restores everything on exit ([docs/fps-booster.md](docs/fps-booster.md)); automatic Windows default audio switching while SteamVR runs.
+- **Hand player & YouTube**: search YouTube without an account or API key, copy links, drop cards, or play directly on N4N0's hand screen with timeline, volume, quality picker, optional room lighting, and ambient light matching. Includes one-click VRCVideoCacher setup for fixing world video players.
+- **Worlds in 3D**: search VRChat worlds with public 3D captures, filter by **Not visited yet**, inspect captures around you or tabletop in VR, and Join / Create instance / Invite me.
+- **Computer screen in VR (Nightly)**: second button beside the wrist watch brings a monitor or single window into VR (private to you) with laser click/right-click/scroll, resize, curve, on-hand pinning, and an on-screen keyboard.
+- **QR codes in view (Nightly)**: optional setting marks QR codes visible anywhere in VR with their destination; point and pull trigger to open.
+
+---
+
+## Photos & captures
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/photos-viewer.webp" alt="Photos & captures with multi-layer VRChat photo viewer toggling Environment, Player, and UI layers"></td>
+    <td width="50%"><img src="docs/readme/photo-editor.webp" alt="Non-destructive photo editor with layer stack and white balance / colour controls"></td>
+  </tr>
+</table>
+
+- **Gallery & multi-layer viewer**: organizes VRChat pictures (including multi-layer Environment / Player / UI toggles), recorded videos, and 3D captures by world and instance, with adjustable card sizes and fast non-destructive MP4 trimming and cropping.
+- **Photo editor**: layer-based adjustments (light, colour, curves, vignette, chromatic aberration, Gaussian/directional/lens blur, comic, **Ink bleed**, **Pencil**, text, crop). Originals are never overwritten ([docs/photo-editor.md](docs/photo-editor.md)).
+- **3D captures & Edit in 3D**: reconstructs Gaussian splats locally on your GPU (`orbiters-reconstruct`) with an early preview that sharpens in place and optional idle refinement. **Edit in 3D** adds up to 8 colour lamps with shadows and optional lens flare plus lens-shaped depth blur. Export as SPZ, GLB, or PLY ([docs/splat-exports.md](docs/splat-exports.md)), send to Unity via [Mixer](https://github.com/Orbiters-cc/Mixer), or keep private / share with friends / publish to Worlds in 3D.
+- **Free space**: clears VRChat caches and temporary data from a checklist showing sizes.
+
+---
+
+## Automation
+
+Auto-accept invite rules and friend alerts are available in Stable `0.3.17`. Visual flows, VRCNext migration, and OSC routes are in **Nightly**.
+
+![Automation flows list: friend online alerts, conditional auto-invites, schedules, and toggle switches](docs/readme/automation-flows.webp)
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/automation-editor.webp" alt="Automation flow editor showing When/Only if/Do blocks and Try it now"></td>
+    <td width="50%"><img src="docs/readme/automation-osc.webp" alt="OSC routes tab: MIDI, sACN, Art-Net, and TCP routing with live value mapping and OSCRouter import"></td>
+  </tr>
+</table>
+
+- **Visual flows (Nightly)**: combine triggers (friend online/status/world/invite request, entering a world, joins/leaves, your status, schedule/date, or manual Run), conditions (*Only if*, *Or if*, *Otherwise*, custom switches, cooldowns, *Wait* / *Wait until*), and actions (VR notice, sound, status/bio/home world, invites with confirmation, Discord post, avatar/state/parameter, media). Includes **Try it now**, run logs, and undo on delete.
+- **VRCNext tab (Nightly)**: lists N4N0 and VRCNext flows side by side and moves compatible flows whole between apps so nothing runs twice, with backup and undo.
+- **OSC routes (Nightly)**: route and remap values between OSC, TCP, MIDI, Art-Net, and sACN with live inspection, loop protection, port-conflict detection, and OSCRouter file import.
+
+---
+
+## Appearance and languages
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/readme/appearance-settings.webp" alt="Settings Appearance: eight colour palettes, accent swatches, custom colour bar, and surface tints"></td>
+    <td width="50%"><img src="docs/readme/appearance-aurora.webp" alt="Home screen styled in the Aurora colour palette"></td>
+  </tr>
+</table>
+
+- **Themes & backgrounds**: 8 colour palettes, custom accent colours, surface tints, fonts, animated patterns, or any picture, video, or 3D capture as background with colour filter and blur. In VR, choose **Optimized** (lower resource use) or **Best look** (frosted glass and animated background).
+- **10 languages**: English, Japanese, French, Spanish, Brazilian Portuguese, Korean, Polish, Simplified Chinese, Russian, and German—plus optional *English (furry)*.
+
+---
+
+## Reference
+
+### System requirements
+
+| Requirement | Details |
 |---|---|
-| System | Windows 10 or 11, 64-bit. Recording VRChat's sound on its own (process loopback) needs Windows 11. |
-| VRChat | The Steam version, on the same computer, for everything that reads the game (camera, log, overlays). |
-| SteamVR | Optional. Needed for the headset features: the overlay in VR, fast walk, tracking smoothing, translation. |
-| Accounts | None required. An Orbiters account adds sharing, events, N4N0's assistant and explorer points. |
-| Disk | About 210 MB installed (the setup is about 90 MB). Speech models (about 490 MB) and translation models are downloaded only if you turn those features on. |
-| macOS | Apple silicon, development pre-releases only so far: see [On a Mac](#on-a-mac). |
+| System | Windows 10 or 11, 64-bit. Isolating VRChat's audio in recordings (process loopback) requires Windows 11. |
+| VRChat | Steam version on the same computer for camera, log, and overlay features. |
+| SteamVR | Optional. Required for headset overlays, fast walk, tracking smoothing, play space tools, and VR live translation. |
+| Accounts | None required. An Orbiters account adds sharing, events, explorer points, and N4N0's optional assistant. |
+| Disk | ~210 MB installed (~90 MB installer). Optional speech (~490 MB), text-reading (~50 MB), and local translation models download only when enabled. |
+| macOS | Apple silicon `.dmg` pre-releases: see [On a Mac](#on-a-mac). |
 
 ### Stable and Nightly
 
-There are two update channels, and Settings › App & updates chooses between them.
-
-- **Stable** versions are named `X.Y.Z` and marked *Latest* on the releases page. The link above and the download on
-  orbiters.cc give the latest one.
-- **Nightly** versions are named `X.Y.Z-nightly.N` and are pre-releases on the same page, each with its notes. They
-  come out as the work is done, often several in a day, and some of what they hold has only been measured in my test
-  room. An installed app follows Nightly unless you choose Stable.
-
-A Stable version is a Nightly built again from the same commit, once it has held up. What is in Nightly and not yet
-in Stable is listed [below](#only-in-nightly-builds).
-
-## What works today
-
-This is the Stable build. Most of it is also reachable inside VRChat, from the tiles beside its menus or from N4N0's
-menu.
-
-### Home, friends and several accounts
-
-Home has **Where** and **Play**. Pick a world, an invite, an event or a previous instance, and Play in VR or Play in
-Desktop starts VRChat there instead of your home world, through Steam, with the launch options you chose in Settings.
-With several VRChat profiles on one computer you pick the profile under Play (`--profile`), and Settings › Accounts
-lists the VRChat accounts linked to your Orbiters account.
-
-The friends list shows who is in game, on the website or offline, in VRChat's favourite groups, with boops and invite
-requests first. **Social** keeps one conversation per friend. Without a VRChat sign-in the list reads what
-[VRCX](https://github.com/vrcx-team/VRCX) or VRCNext already keep on this computer (read only). Signing in to VRChat
-inside the app is optional; Orbiters enables it account by account, and requests then go straight to VRChat with your
-own session ([docs/vrchat-sign-in.md](docs/vrchat-sign-in.md)).
-
-### Translation in VR
-
-Off by default. When it is on, the app reads the text your headset shows a few times a second and lays each
-translation over its text: signs, menus, chat. It shows them in the world, or only inside a small frame you hold and
-look through. You choose who translates: an AI app on this computer (LM Studio, Ollama or llama.cpp's server), one on
-your network, or Orbiters. With Orbiters, the text you see, other people's chat included, is sent to Orbiters. A
-first look takes about a second ([docs/translate.md](docs/translate.md)).
-
-![A frame held in the hand in VR: a sign, a chat and a poster in Japanese, with their English translations laid over them](docs/readme/translate.webp)
-
-<sub>The hand-held frame over a made-up sign, chat and poster. The app drew this picture; it was not taken in VRChat.</sub>
-
-### VRChat's camera: 3D pictures, recordings, QR codes, Translate
-
-When VRChat's camera is open, the app adds tiles beside it: **3D of world**, **3D of people**, **Record**,
-**QR code** and **Translate**. A 3D picture flies the camera for 1, 4 or 8 seconds while it records, after a timer of
-0, 3, 5 or 10 seconds with a countdown you can read from the lens side. Pointing the camera at a QR code opens its
-page: above the camera in a headset, in your browser in desktop mode. Translate translates what the camera's picture
-shows.
-
-3D pictures and recordings need N4N0's **capture kit** on the avatar you wear (added from Unity projects): it draws a
-small strip into the camera's picture that carries the camera's exact position and depth. The app reads the camera's
-picture over Spout (VRChat's Spout Stream option) and never needs your VRChat login for it.
-
-### 3D captures and Worlds in 3D
-
-Each recording or 3D picture becomes a capture in Photos & captures. The app trains it into Gaussian splats on your
-graphics card (`orbiters-reconstruct`), shows it in a 3D view you can orbit and edit, and exports it as SPZ, GLB or
-PLY ([docs/splat-exports.md](docs/splat-exports.md)). Captures can be sent to Unity through
-[Mixer](https://github.com/Orbiters-cc/Mixer). In a world that gives no depth, the result looks flat away from the
-camera's path.
-
-Sharing is your choice, per capture: keep it on this computer, share it with chosen people, or make it public on
-Orbiters. Public ones appear in **Worlds in 3D**, which searches VRChat's worlds and lists the ones that have a
-capture. In a headset a capture shows around you or small in front of you, and a world's page has Join, Create
-instance and Invite me.
-
-### N4N0, the companion on your avatar
-
-N4N0 is a prop you add to your avatar (Unity projects › **Add N4N0**, or Orbiters' My Avatar tool). In VRChat it
-floats by you with a text panel everyone around can read. You talk to it by holding Talk, by touching it, or by
-starting a sentence with "Nano". Speech is transcribed **on this computer**, and only the sentences meant for N4N0 go
-to its assistant, which runs on Orbiters and has a free daily quota. It answers "who is online" and "where am I" by
-itself, and can take a picture, set a friend alert, put back a saved avatar state or keep your GoGoLoco pose when you
-change avatar. The N4N0 page can turn the assistant off and keep the rest.
-
-**N4N0's menu** opens in VR from a button on your wrist, from the wake word, or from a controller button you choose
-in SteamVR's bindings for Orbiters (none by default). It holds fast walk, YouTube, a 3D picture with a timer, the music that
-plays, saved avatar states, tracking, previous instances and the QR code scanner.
-
-### In VR
-
-| Feature | What it does |
-|---|---|
-| Fast walk | While you walk with the stick, your tracked devices are carried along, so you cover more ground. Strength adds up to 8 m/s. Not in desktop mode. |
-| Tracking smoothing | Eases the poses of the headset, controllers and trackers, each with its own strength. |
-| FPS booster | One slider, Off · Background · Picture · Avatars. It keeps a change only if measured frames rise, and puts everything back ([docs/fps-booster.md](docs/fps-booster.md)). |
-| Sound devices | Switches Windows' default output and input to the headset's while SteamVR runs, and back after. |
-| Tiles beside VRChat's menus | Worlds in 3D, YouTube, Instances, Pictures, Ask N4N0 and All tools dock beside the Quick Menu and around the Action Menu's wheel, and go when the menu closes. |
-| SteamVR dashboard | The app's Home is a dashboard tab, and can float beside you while VRChat keeps the controllers. |
-
-Fast walk and tracking smoothing go through the app's SteamVR driver; see
-[How it works](#how-it-works-with-vrchat-and-what-it-does-not-do).
-
-### The rest of the window
-
-- **Unity projects**: works with the same project list as the VRChat Creator Companion and ALCOM, without either
-  running. Create a project from a template, open it in the Unity version it records, manage VPM packages and
-  repositories, duplicate a project with its exact package versions, see its avatars and disk use, and add N4N0 or
-  the capture kit to an avatar ([docs/unity-projects.md](docs/unity-projects.md)).
-- **Photos & captures**: your VRChat pictures and captures by world and instance. The photo editor works on copies;
-  the original file is never written ([docs/photo-editor.md](docs/photo-editor.md)).
-- **Visited worlds** and **Video history**: every world you visited and every video a world's player played, read
-  from VRChat's log files and kept after VRChat deletes them. **Previous instances** lets you go back.
-- **Public Avatars**: featured public avatars and your public favourites, with filters and an Equip button
-  ([docs/public-avatars.md](docs/public-avatars.md)).
-- **Events**: the events published on Orbiters, your VRChat groups' events and the ones you follow.
-- **YouTube search**: suggestions as you type and Copy link for a world's video player, with no account and no key.
-- **VRChat's server status**, in the sidebar and beside VRChat's menus.
-- **Footprint**: what the app and VRChat use on this computer, counted as Task Manager counts. Idle, the app stays
-  under 400 MB; the translation and speech models add to that while they are loaded.
-- **Free space**: cleans VRChat's cache from a checklist with sizes.
-
-The whole app is in English, French, Spanish, Brazilian Portuguese and Japanese. Settings › Appearance changes its
-colours, font and background.
-
-### Only in Nightly builds
-
-Each of these says how far it was tested. "In my test room" means a SteamVR session with an emulated headset, not a
-headset on a head.
-
-- **Steadier translation labels in VR**: a label stays when a check comes late, labels blink less, and a short word
-  that does not translate back gets no label. Measured in my test room.
-- **Round buttons on VRChat's camera in VR**, in place of the tiles, with the timer and the quality on two arcs.
-- **Reposition**: reads five small marks your avatar draws on the camera and puts the buttons on it in about half a
-  second. It needs the current N4N0 on the avatar, uploaded again. **Line up** moves them by hand. Measured in my test
-  room; I have not confirmed it in a headset yet.
-- **Translation in desktop mode** that follows the view as you turn. Not proven on a real screen yet.
-
-### Not open yet
-
-- **Calls** between two apps appear in the menus but say *Coming soon*.
-- **VRChat bridge**: an add-on for the accounts that have it, which this repository does not hold. For everyone else
-  Settings shows nothing and nothing listens. The app's side of it is in [docs/addon.md](docs/addon.md).
+- **Stable** (`X.Y.Z`, marked *Latest*) is promoted from a Nightly commit after testing.
+- **Nightly** (`X.Y.Z-nightly.N`, pre-releases) ships frequently with per-release notes. On Windows, downloaded updates install cleanly on quit; **Settings › About › What's new** displays formatted release notes.
+- **Currently Nightly only (0.3.18-nightly)**: Computer screen in VR, QR codes in view, Automation visual flows, VRCNext flow tab, OSC/MIDI/Art-Net/sACN/TCP routes, VRCX-0-Nanashi database support, and *Smoother pages on the hand*.
 
 ### On a Mac
 
-There are development builds for Macs with Apple silicon (a `.dmg` on some pre-releases). VRChat has no Mac version,
-so what reads VRChat on the same computer has nothing to read there (SteamVR features, the log). The rest works: Unity
-projects, Photos & captures and their reconstruction, the 3D view and editors, Events, N4N0 and its menu, and OSC with
-VRChat on another device of the network. Play can also start VRChat on the Mac in desktop mode, one at a time, through
-`obelisk-cli`, a separate GPL-3.0 program from the [Orbiters-cc/Obelisk](https://github.com/Orbiters-cc/Obelisk) fork,
-downloaded from that fork's releases; none of its code is in N4N0. VRChat's camera, with the 3D pictures and
-recordings that need it, is there with `obelisk-cli` 0.1.15 or later.
+Apple silicon builds (`.dmg`) run Unity projects, Photos & captures, 3D reconstruction and editing, Events, History, Automation, and OSC with VRChat on another computer over LAN. Home's **Play** can also launch VRChat locally in desktop mode (one instance at a time, with camera sharing, video recording, and overlay panels) via `obelisk-cli` 0.1.16+ downloaded from the separate GPL-3.0 [Orbiters-cc/Obelisk](https://github.com/Orbiters-cc/Obelisk) fork; none of its code is in N4N0 ([docs/mac-obelisk.md](docs/mac-obelisk.md)).
 
-## How it works with VRChat, and what it does not do
+### How it works with VRChat, and what it does not do
 
-Orbiters - N4N0 talks to VRChat only through what VRChat and SteamVR offer to other programs, plus ordinary Windows
-interfaces. Each line below is what the code does; the comments of each module say the same.
+Orbiters - N4N0 interacts with VRChat strictly through public VRChat, SteamVR, and OS interfaces:
 
 | Interface | Used for |
 |---|---|
-| [OSC and OSCQuery](https://docs.vrchat.com/docs/osc-overview) | Avatar parameters (N4N0, saved states, the capture kit), opening the camera in Stream mode while recording. |
-| VRChat's log files (`output_log_*.txt`) | Read only: the current world and instance, who joined, the avatar worn, the videos played. |
-| Spout (VRChat's Spout Stream camera option) | The camera's picture for recordings, 3D pictures and the QR code scanner. |
-| Steam | Play starts VRChat with `steam -applaunch 438100` and documented launch options, so Easy Anti-Cheat starts as usual. |
-| SteamVR (OpenVR) | Overlays for the tiles and panels, controller actions, the compositor's eye picture (camera tools, translation), the `supersampleScale` setting (FPS booster). |
-| The app's SteamVR driver | `driver_orbiters_smooth.dll`, registered with SteamVR at first start and loaded by SteamVR into its own server. It eases device poses for tracking smoothing and adds fast walk's movement. It does nothing until one of those is on. It touches SteamVR's pose pipeline, not VRChat. |
-| Windows Graphics Capture | In desktop mode only, small parts of VRChat's window, while a key was just pressed or a menu shows, to know where VRChat's menus and camera are. |
-| A low-level mouse hook | In desktop mode only, while Left Alt is held with VRChat's wheel open, so the mouse can point at the ring of tiles. |
-| VRChat's web API | Only if you sign in to VRChat in the app (opened per account), with your own session: friends, profiles, invites, boops, instances. |
+| [OSC and OSCQuery](https://docs.vrchat.com/docs/osc-overview) | Avatar parameters (N4N0, saved states, capture kit, OSC routes), toggling VRChat's camera Stream mode while recording. |
+| VRChat log files (`output_log_*.txt`) | Read only: current world and instance, joins/leaves, worn avatar, videos played. |
+| Spout (VRChat's Spout Stream camera) | Camera image for videos, 3D pictures, QR codes, and written links; requires no VRChat login. |
+| Steam | Starts VRChat via `steam -applaunch 438100` with documented launch options so Easy Anti-Cheat starts normally. |
+| SteamVR (OpenVR) | Overlays, controller actions, compositor eye image (camera tools, translation, QR codes), `supersampleScale` (FPS booster), play space preview offsets. |
+| SteamVR driver (`driver_orbiters_smooth.dll`) | Loaded by SteamVR into its own server for tracking smoothing, fast walk, and tracker calibration. Does nothing while disabled; never touches VRChat. |
+| Windows Graphics Capture | Desktop mode only: small regions of VRChat's window to locate open menus/camera, or full game window during video recording. |
+| Low-level mouse hook | Desktop mode only, while Left Alt is held with VRChat's wheel open, so the mouse can pick tiles on the outer ring. |
+| VRChat web API | Optional VRChat sign-in only (per account, using your own session): friends, profiles, invites, boops, groups, instances, avatar equipping/favourites. |
 
 What it does **not** do:
 
-- No injection into VRChat, no reading or writing of its memory, no handle opened on its process, nothing done to or
-  around Easy Anti-Cheat, no files of VRChat's modified.
-- The FPS booster never changes VRChat's priority or settings: it changes other programs' priority (Windows'
-  efficiency mode) and SteamVR's own setting, records every change before making it, and puts it back, even after a
-  crash. VRChat's own graphics settings are listed for you to change in VRChat yourself.
-- It does not ask for your VRChat password to work. The optional VRChat sign-in sends it only to VRChat.
+- No injection into VRChat, no reading or writing of VRChat's memory, no handle opened on VRChat's process, nothing touching Easy Anti-Cheat, and no modification of VRChat's files.
+- The FPS booster never alters VRChat's priority or settings; it adjusts other background apps (Windows efficiency mode) and SteamVR's supersampling, journals every change before applying it, and restores everything even after a crash.
+- It never requires your VRChat password. With optional VRChat sign-in, credentials go only to VRChat.
+- **VRChat bridge** (not open generally): a private add-on for enabled accounts outside this repository. For all other accounts, Settings shows nothing and nothing listens ([docs/addon.md](docs/addon.md)).
 
-## Privacy and network use
+### Privacy and network use
 
-What stays on this computer: your recordings and their reconstruction, the VRChat log reading, speech recognition
-(NVIDIA Parakeet through sherpa-onnx, on the processor), the friends data read from VRCX or VRCNext, your pictures
-unless you share them, and your Unity projects.
+**Stays on your computer**: recordings and GPU 3D reconstructions, VRChat log reading, local speech transcription (NVIDIA Parakeet via sherpa-onnx), friends/history read from VRCX/VRCX-0/VRCNext, Explore groups graph cache, History SQLite backups, unshared photos and captures, Unity projects, and optional local VR motion logs (`logs\flight`, off by default).
 
-What leaves it, and to whom:
+<details>
+<summary>Everything that leaves this computer, and when</summary>
 
 | Destination | What is sent | When |
 |---|---|---|
-| Orbiters (`orbiters.cc`) | Sign-in (a browser pairing; nothing is typed in the app), the update feed and setups | When signed in; update checks always |
-| Orbiters | Captures and pictures you share, world likes, labels and comments, explorer points, events and galleries | When you use those features |
-| Orbiters | The sentences meant for N4N0 (typed, or transcribed here) and its answers | When the assistant is on and you talk to N4N0 |
-| Orbiters | **Beta usage statistics**: which pages and buttons are used and in what order, the app's and the computer's processor, graphics and memory use, VRChat's frame rate in VR, hardware models. Never what you type or say, pictures, links, worlds or people. Linked to your Orbiters account when signed in. | **On by default** during the beta; a notice in the window says so; turning it off in Settings deletes what was waiting |
-| Orbiters | Your frame rate per world, with the world, your avatar, the number of people and their avatars' names (never who they are) | Off by default; Settings turns it on |
-| Orbiters | The ids of avatars in your Unity projects, for their thumbnails | When you are not signed in to VRChat |
-| VRChat's picture servers | Ordinary downloads of public pictures (worlds, avatars, profiles), without any cookie | When a page shows them |
+| Orbiters (`orbiters.cc`) | Browser-paired sign-in (nothing typed in app), update feed, and installers | Sign-in when used; update checks always |
+| Orbiters | Captures and photos you choose to share, world likes/labels/comments, explorer points, events, and galleries | Only when you use those features |
+| Orbiters | Sentences addressed to N4N0 (typed or locally transcribed) and its replies; never watched video links | Only when the assistant is on and invoked |
+| Orbiters | **Beta usage statistics**: which pages and buttons are used and in what order, CPU/GPU/memory use, VRChat VR frame rate, hardware models. Never typed/spoken text, pictures, links, worlds, or people. Linked to Orbiters account when signed in. | **On by default** during beta; notice shown first; turning off in Settings deletes queued data |
+| Orbiters | **Diagnostics reports**: masked warnings, errors, crash records, and recent app log lines (VRChat IDs, names, IPs, and JSON values stripped) | **On by default** during beta; notice shown first; turning off in Settings stops collection immediately and deletes queued reports ([docs/diagnostics.md](docs/diagnostics.md)) |
+| Orbiters | **Frame rate per world**: world ID, FPS, worn avatar, player count, and avatar names (never player identities) | Off by default; opt-in in Settings › Privacy |
+| Orbiters | Avatar IDs from local Unity projects for thumbnail lookup | Only when not signed in to VRChat |
+| VRChat media servers | Public image downloads (worlds, avatars, profiles) without cookies | When displayed |
 | VRChat (`api.vrchat.cloud`, `files.vrchat.cloud`, `assets.vrchat.com`) | Requests with your own VRChat session | Only if you signed in to VRChat in the app |
-| YouTube (`youtube.com`, `suggestqueries.google.com`, `i.ytimg.com`) | Your searches; titles and thumbnails of videos in your history | When you search or open Videos |
-| GitHub releases (k2-fsa), Hugging Face | Model downloads (speech, text reading, translation) | Only when you install those models |
-| A translation service you choose | The text to translate, other people's chat included when it is in view: an AI app on this computer, one on your network, or Orbiters | Only with translation on |
+| YouTube (`youtube.com`, `suggestqueries.google.com`, `i.ytimg.com`) | Search queries; titles and thumbnails for video history | When searching or opening History / YouTube |
+| Orbiters, GitHub releases (k2-fsa), Hugging Face | Optional speech, OCR, and local translation models (byte-verified) | Only when installing those models |
+| Chosen translation provider | Visible text to translate (including other players' chat in view): local AI app, LAN server, or Orbiters | Only while live translation is turned on |
 | VPM package repositories | Package listings and downloads | On the Unity projects page |
-| The page a QR code points to | An ordinary web request, in a private off-screen view (in a headset; your browser in desktop mode) | When you open a scanned code |
+| Target URL of a scanned QR code or chosen camera link | Standard web request (private off-screen view in VR; default browser on desktop) | Only when you open a scanned code or link |
+| Discord webhook (Nightly) | Message configured in an Automation flow | Only when that flow runs |
 
-Where credentials are kept: the Orbiters sign-in is shared with the Orbiters Unity tools in Unity's preferences folder,
-protected with Windows' DPAPI for your Windows user. The optional VRChat session keeps only VRChat's `auth` and
-`twoFactorAuth` cookies, DPAPI-protected, in `%LOCALAPPDATA%\Orbiters\vrchat-session.bin`; passwords and codes are
-never stored ([docs/vrchat-sign-in.md](docs/vrchat-sign-in.md)). The uninstaller can remove settings, caches and models
-too; your recordings are never removed by it.
+</details>
 
-## Building from source
+**Credential storage**: the Orbiters token is shared with Orbiters Unity tools in Unity's preferences folder, protected with Windows DPAPI for the current user. The optional VRChat session stores only VRChat's `auth` and `twoFactorAuth` cookies, DPAPI-protected, in `%LOCALAPPDATA%\Orbiters\vrchat-session.bin`; passwords and 2FA codes are never stored ([docs/vrchat-sign-in.md](docs/vrchat-sign-in.md)). Uninstalling can optionally remove settings, caches, and models; recordings are never removed by the uninstaller.
+
+### Building from source
+
+<details>
+<summary>Build instructions, tests, and repository layout</summary>
 
 Requirements:
 
-- Rust stable with the MSVC toolchain on Windows (Xcode's command line tools on a Mac).
-- CMake 3.x on the `PATH` (the calls worker compiles the Opus codec).
-- Access to the `contracts` submodule, [Orbiters-cc/OrbitersContracts](https://github.com/Orbiters-cc/OrbitersContracts),
-  the formats shared with Mixer. **It is a private repository today: without access the workspace does not build.**
+- Rust stable with MSVC toolchain on Windows (Xcode Command Line Tools on macOS).
+- Access to the private `contracts` submodule ([Orbiters-cc/OrbitersContracts](https://github.com/Orbiters-cc/OrbitersContracts)), shared with Mixer. **Without access, the workspace does not build.**
 
 ```sh
 git clone https://github.com/Orbiters-cc/Orbiters-N4N0.git
 cd Orbiters-N4N0
 git submodule update --init
-cargo build --release -p orbiters-desktop -p orbiters-capture -p orbiters-reconstruct -p orbiters-voice -p orbiters-call
-target/release/orbiters-desktop
+cargo build --release -p orbiters-desktop -p orbiters-capture -p orbiters-reconstruct -p orbiters-voice
 ```
 
-Those five programs are the ones a release packs. The app looks for its workers (`orbiters-capture`,
-`orbiters-reconstruct`, `orbiters-voice`, `orbiters-call`) next to its own executable. On Windows, add
-`-p orbiters-smooth-driver` for the SteamVR driver that fast walk and tracking smoothing use. Building `orbiters-voice`
-downloads sherpa-onnx's prebuilt libraries (about 8 MB, from k2-fsa's GitHub releases) and places them next to it.
-`orbiters-desktop --hidden` starts in the tray, `--quit` stops it.
+On Windows, add `-p orbiters-smooth-driver` for the SteamVR driver. Building `orbiters-voice` downloads prebuilt `sherpa-onnx` libraries (~8 MB) beside the binary. Runtime flags: `--hidden` starts in the tray; `--quit` stops the service.
 
-Tests and lints:
+Tests and lints run on temporary folders and recorded fixtures without touching real user data, VRChat, or the network:
 
 ```sh
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-Tests never touch the person's own folders, the registry, VRChat or the network: they run on temporary folders and
-recorded replies. The interface can be reviewed without a window:
+Offscreen UI screenshots (never run a build without `--screenshot` or `--sandbox <dir>`):
 
 ```sh
-target/release/orbiters-desktop --screenshot out --only launcher-pictures-cached --language fr --appearance orbiters:nunito:pattern-waves:accent
+target/release/orbiters-desktop --screenshot out --only launcher-where --language en --appearance orbiters:nunito:pattern-waves:accent
 ```
 
-renders one page offscreen with made-up data, in a language and a look (this README's pictures were made so; without
-`--only` it renders every scenario). After a dependency change, regenerate the licence file with
-`python scripts/third_party_licenses.py`.
+After dependency changes, regenerate third-party licences with `python scripts/third_party_licenses.py`. Release tooling (`cargo xtask`) is documented in [docs/releasing.md](docs/releasing.md); contributor rules are in [AGENTS.md](AGENTS.md).
 
-Releases are made with `cargo xtask` (`bump`, `dist`, `publish`, `release`, `promote`, `github`):
-[docs/releasing.md](docs/releasing.md) has every step, and [AGENTS.md](AGENTS.md) has the rules a change to this
-repository follows. The other notes are in [docs/](docs/).
+#### Project layout
 
-## Project layout
-
-| Path | What it is |
+| Path | Role |
 |---|---|
-| `crates/orbiters-desktop` | The app: the tray service (VRChat watchers, OSC, workers), the window, the SteamVR and desktop overlays |
-| `crates/orbiters-ui` | The interface toolkit: theme, fonts, widgets, animations, offscreen and CPU painters |
-| `crates/orbiters-core` | Shared logic: settings, VRChat log, OSC/OSCQuery, the Orbiters and VRChat API clients, credential storage |
-| `crates/orbiters-i18n` | Every text of the app in its five languages |
-| `crates/orbiters-capture` | Capture worker: Spout frames, the capture kit's strip and depth, session bundles |
-| `crates/orbiters-reconstruct` | Reconstruction worker: Gaussian splats trained on the GPU (WGSL on wgpu) |
-| `crates/orbiters-n4n0`, `orbiters-n4n0-core`, `orbiters-n4n0-mobile` | N4N0: its runtime, menu, assistant client, saved states; the phone core |
-| `crates/orbiters-voice` | Speech worker: voice detection and transcription on the CPU (sherpa-onnx) |
-| `crates/orbiters-call` | Calls worker (WebRTC, Opus); calls are not open yet |
-| `crates/orbiters-audio`, `orbiters-sound` | Microphones and process audio (WASAPI); the interface's sounds |
-| `crates/orbiters-openvr` | A minimal SteamVR client: poses, overlays, input, mirror textures |
-| `crates/orbiters-smooth`, `orbiters-smooth-driver` | Tracking smoothing and fast walk: the shared control block and the SteamVR driver |
-| `crates/orbiters-booster` | The FPS booster's logic and its undo journal |
-| `crates/orbiters-world-map` | The live map of a VRChat world from depth frames, and the flight of a 3D picture of the world through it |
-| `crates/orbiters-qr`, `orbiters-translate`, `orbiters-web` | QR reading, live translation (OCR and placement), private off-screen web pages |
-| `crates/orbiters-projects` | Unity projects, VPM packages, templates, avatar setup |
-| `crates/orbiters-spout` | Spout2 receiver and test sender (Direct3D 11); on a Mac, a receiver of what the engine publishes of VRChat's |
-| `crates/orbiters-setup`, `orbiters-update`, `orbiters-version` | The setup and uninstaller, signed releases and updates (two channels), the version |
-| `crates/orbiters-home` | The person's own folders, or a sandbox's stand-ins for them: the only crate that asks the system where they are |
-| `crates/orbiters-sync`, `orbiters-link`, `orbiters-pictures`, `orbiters-devices-peer` | One account's own devices working as one: device keys and the encrypted mailbox client, the direct link between devices, pictures across them, a headless test device |
-| `crates/orbiters-addon` | What the app and its add-on (the VRChat bridge, a program of its own) say to each other |
-| `xtask/` | Release tooling: `cargo xtask keygen / bump / dist / publish / release / promote / channels / github` |
-| `contracts/` | Submodule: formats shared with Mixer (private, see [Building](#building-from-source)) |
+| `crates/orbiters-desktop` | Tray service (VRChat watchers, OSC, workers), desktop window, SteamVR and desktop overlays |
+| `crates/orbiters-ui` | UI toolkit: themes, fonts, widgets, animations, offscreen and CPU painters |
+| `crates/orbiters-core` | Settings, VRChat log reader, History, OSC/OSCQuery, Orbiters and VRChat API clients, diagnostics, DPAPI credentials |
+| `crates/orbiters-i18n` | Translations in 10 languages plus optional furry English |
+| `crates/orbiters-capture`, `orbiters-spout`, `orbiters-video` | Capture worker, Spout2 receiver, hardware MP4 video recording and framing |
+| `crates/orbiters-reconstruct`, `orbiters-world-map` | GPU Gaussian splat trainer (WGSL/wgpu), live depth world map, 3D flight paths |
+| `crates/orbiters-n4n0`, `orbiters-n4n0-core` | N4N0 runtime, menu, assistant client, saved states, automation flows and OSC routes |
+| `crates/orbiters-voice`, `orbiters-audio`, `orbiters-sound` | Local CPU speech recognition (sherpa-onnx), WASAPI microphones and process audio, UI sounds |
+| `crates/orbiters-openvr`, `orbiters-smooth`, `orbiters-smooth-driver` | Minimal SteamVR client, tracking smoothing, fast walk, and play space / tracker calibration driver |
+| `crates/orbiters-booster` | FPS booster logic and undo journal |
+| `crates/orbiters-qr`, `orbiters-translate`, `orbiters-web` | QR reading, live translation (OCR + placement), private off-screen web views |
+| `crates/orbiters-projects` | Unity projects, VPM packages, templates, thumbnail studio, avatar setup |
+| `crates/orbiters-setup`, `orbiters-update`, `orbiters-version`, `orbiters-home` | Installer/uninstaller, Ed25519-signed updates, sandboxed path resolution |
+| `crates/orbiters-addon` | Protocol between the app and its private VRChat bridge add-on |
+| `xtask/`, `contracts/` | Release tooling and private Mixer contract submodule |
 
-## Releases and signing
+</details>
 
-Releases are built on my computer with `cargo xtask release`, not on a hosted CI. Each version, Nightly or Stable, is
-tagged `desktop-v<version>` and published on the [releases page](https://github.com/Orbiters-cc/Orbiters-N4N0/releases)
-with its setup and its notes, and on orbiters.cc for installed apps ([docs/releasing.md](docs/releasing.md)).
+### Releases and signing
 
-How a release is checked today:
+Releases are built locally with `cargo xtask release`, tagged `desktop-v<version>`, and published on the [GitHub releases page](https://github.com/Orbiters-cc/Orbiters-N4N0/releases) and orbiters.cc ([docs/releasing.md](docs/releasing.md)).
 
-- **Updates are signed.** Installed apps look for a new version 45 seconds after they start and every 4 hours,
-  download it in the background and offer **Restart to update**; a running recording, reconstruction or upload is
-  never cut by it. Each release is described by a file signed with the project's Ed25519 release key; the
-  public half (`crates/orbiters-update/update-key.pub`) is built into every app. An installed app checks that
-  signature, then the setup's size and SHA-256, before installing anything. The server holds no key, so a compromised
-  server cannot make an app install anything.
-- **The setup checks itself.** It holds a compressed payload whose index lists each file's size and SHA-256, unpacks
-  and checks it before moving files into place, and puts the old files back if a move fails.
-- **The setup and programs are not Authenticode-signed yet.** GitHub shows each asset's SHA-256 digest on the release
-  page; a downloaded setup can be compared with `Get-FileHash OrbitersSetup-<version>.exe`.
+- **Signed updates**: installed apps check for updates 45 seconds after start and every 4 hours, download in the background (with HTTP Range resume), and install without interrupting recordings, reconstructions, or uploads. Each release manifest is signed with an Ed25519 release key whose public key (`crates/orbiters-update/update-key.pub`) is built into the app; size and SHA-256 are verified before installing. The update server holds no signing key.
+- **Self-checking installer**: verifies every unpacked file's size and SHA-256 before moving files into place, rolling back on failure.
+- **Authenticode**: binaries and installers are not Authenticode-signed yet; verify downloads against GitHub's SHA-256 digest with `Get-FileHash OrbitersSetup-<version>.exe`.
 
 ## Code signing policy
 
@@ -345,31 +362,16 @@ Privacy: what the program sends over the network, and to whom, is in [Privacy an
 
 ## Reporting a problem
 
-Open an [issue](https://github.com/Orbiters-cc/Orbiters-N4N0/issues) and say which version you run (it is at the
-bottom of the app's sidebar) and whether you were in a headset or in desktop mode. **Suggest**, on the app's Home,
-sends me a note without leaving the app. Pull requests are welcome too; note the licence below: contributions are
-accepted, but the code may not be reused or redistributed without permission.
+Open a [GitHub issue](https://github.com/Orbiters-cc/Orbiters-N4N0/issues) with the app version (shown at the bottom of the sidebar) and whether VR or desktop mode was used. Pull requests are welcome under the terms of the licence below.
 
-Please report security problems privately rather than in a public issue, through my GitHub profile or
-[orbiters.cc](https://orbiters.cc), and give enough to reproduce them.
+Report security issues privately via GitHub or [orbiters.cc](https://orbiters.cc) with steps to reproduce.
 
 ## Licence
 
-Orbiters - N4N0 is **free to use with readable source, but not open source**: it is under the proprietary
-[Orbiters Desktop Licence](LICENSE.md). You may download and use unmodified copies from the official channels, read
-the source, and make tools that talk to it with attribution; copying, modifying or redistributing it needs written
-permission. Copyright (c) 2026 Enzo DUTRA / blackorbit.
+Orbiters - N4N0 is **free to use with readable source, not open source**, governed by the proprietary [Orbiters Desktop Licence](LICENSE.md). Unmodified copies from official channels may be downloaded and used, source may be read, and interoperable tools may be built with attribution; copying, modifying, or redistributing requires written permission. Copyright (c) 2026 Enzo DUTRA / blackorbit.
 
-Third-party components keep their own licences: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the full
-texts in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md), both shipped with the app. Recording what VRChat shows
-comes with responsibilities toward world creators and other players, which the licence states.
+Third-party components retain their own licences: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). Recording what VRChat shows carries responsibilities toward world creators and other players as stated in the licence.
 
 ## Credits
 
-Built on [egui](https://github.com/emilk/egui) and [wgpu](https://github.com/gfx-rs/wgpu),
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) with Silero VAD and NVIDIA Parakeet,
-[ONNX Runtime](https://onnxruntime.ai/), PaddleOCR's models, [webrtc-rs](https://github.com/webrtc-rs/webrtc),
-[vrc-get](https://github.com/vrc-get/vrc-get) (ALCOM's VPM resolver), the
-[Spout2](https://github.com/leadedge/Spout2) protocol and [Phosphor Icons](https://phosphoricons.com/), among the
-components listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). VRChat is a trademark of VRChat Inc.; this
-project is not affiliated with or endorsed by VRChat Inc. or Valve.
+Built with [egui](https://github.com/emilk/egui), [wgpu](https://github.com/gfx-rs/wgpu), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Silero VAD and NVIDIA Parakeet), [ONNX Runtime](https://onnxruntime.ai/), PaddleOCR models, [vrc-get](https://github.com/vrc-get/vrc-get), [Spout2](https://github.com/leadedge/Spout2), and [Phosphor Icons](https://phosphoricons.com/), among the components listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). VRChat is a trademark of VRChat Inc.; this project is not affiliated with or endorsed by VRChat Inc. or Valve.

@@ -2765,6 +2765,13 @@ fn an_answer_that_says_it_is_over_ends_it_at_once() {
             assert_eq!(through(&b), Some(true), "for a moment, not for good");
             a.pump();
             assert_eq!(read(), Ok(()));
+            // Nor what a says before it has read which devices there are, as in the moment after its start.
+            share.just_started_for_tests();
+            assert!(read().is_err());
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(through(&b), Some(true), "for a moment, not for good");
+            a.pump();
+            assert_eq!(read(), Ok(()));
             // A change asked by its path, as an older version may: only what has a name is done.
             let press = json!({ "v": 1, "me": VRCHAT, "want": { "w": "do", "asked": { "id": "0".repeat(32), "method": "POST", "path": format!("/users/{NOVA}/boop"), "body": "{}", "pressed": true } } });
             use orbiters_core::vrchat_api::through::carry::{Said, Why};

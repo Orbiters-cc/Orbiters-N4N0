@@ -815,6 +815,8 @@ pub(super) struct Share {
     weak_self: Mutex<Weak<Share>>,
     keeping: AtomicBool,
     pub(super) roster: Mutex<BTreeMap<DeviceId, Peer>>,
+    /// The roster was read once: the link answers a moment before, and whoever is not on it then is not known, not a stranger.
+    listed: AtomicBool,
     /// When the last successful read of the log BEGAN (the observation's own time), and a waiter for the next one.
     verified: Mutex<Option<Instant>>,
     verified_cv: Condvar,
@@ -902,6 +904,7 @@ impl Share {
             weak_self: Mutex::new(Weak::new()),
             keeping: AtomicBool::new(false),
             roster: Mutex::new(BTreeMap::new()),
+            listed: AtomicBool::new(false),
             verified: Mutex::new(None),
             verified_cv: Condvar::new(),
             link: Mutex::new(Weak::new()),
@@ -1820,6 +1823,7 @@ impl Share {
             let mut roster = self.roster.locked();
             let departed: Vec<String> = roster.keys().filter(|d| !t.roster.contains_key(d)).map(|d| d.to_string()).collect();
             *roster = t.roster.clone();
+            self.listed.store(true, Ordering::SeqCst);
             drop(roster);
             *self.verified.locked() = t.verified;
             if !departed.is_empty() {

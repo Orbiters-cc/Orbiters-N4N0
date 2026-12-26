@@ -265,6 +265,9 @@ impl Share {
     /// [`Why::Off`] is for good, and ends its use over there: it was removed, or what is shared with it was taken back. What
     /// may be over in a moment is [`Why::Unavailable`].
     fn refuses(&self, device: &DeviceId, fresh: Duration) -> Option<Why> {
+        if !self.listed.load(Ordering::SeqCst) {
+            return Some(Why::Unavailable);
+        }
         if self.removed.locked().contains(device) || !self.roster.locked().contains_key(device) || !self.machine.locked().lets(&device.to_string()) {
             return Some(Why::Off);
         }
@@ -276,6 +279,18 @@ impl Share {
             && !self.conflict(device)
             && self.verified.locked().is_some_and(|t| t.elapsed() < fresh);
         (!sure).then_some(Why::Unavailable)
+    }
+
+    /// What a device that is not on the roster is told ([`Self::refuses`]).
+    fn stranger(&self) -> Why {
+        if self.listed.load(Ordering::SeqCst) { Why::Off } else { Why::Unavailable }
+    }
+
+    /// Tests: as in the moment after a start, the link running and the list of devices not read yet.
+    #[cfg(test)]
+    pub(in crate::controller) fn just_started_for_tests(&self) {
+        self.listed.store(false, Ordering::SeqCst);
+        self.roster.locked().clear();
     }
 
     /// [`Self::refuses`] for what goes on by itself (the events): the list read within a subscription's life.
@@ -343,7 +358,7 @@ impl Share {
     /// One question of another computer, answered on a thread of its own: the link's few are never held by VRChat.
     pub(super) async fn through_request(self: Arc<Self>, from: orbiters_link::DeviceId, body: Vec<u8>) -> Vec<u8> {
         let busy = || frame(&Said::Not { why: Why::Busy }, &[]);
-        let Some(device) = self.known(&from) else { return frame(&Said::Not { why: Why::Off }, &[]) };
+        let Some(device) = self.known(&from) else { return frame(&Said::Not { why: self.stranger() }, &[]) };
         let Some(seat) = self.desk.seat(&device.to_string()) else { return busy() };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let started = orbiters_core::threads::start("vrchat-desk", move || {
@@ -360,7 +375,7 @@ impl Share {
 
     fn through_answer(&self, from: &orbiters_link::DeviceId, body: &[u8]) -> Vec<u8> {
         let off = |why: Why| frame(&Said::Not { why }, &[]);
-        let Some(device) = self.known(from) else { return off(Why::Off) };
+        let Some(device) = self.known(from) else { return off(self.stranger()) };
         let Some(ctl) = self.on() else { return off(Why::Unavailable) };
         // Before anything is waited for: an action goes for this sign-in and this permission alone.
         let since = Since { session: ctl.vrchat_session_version(), permission: self.permission(&device) };

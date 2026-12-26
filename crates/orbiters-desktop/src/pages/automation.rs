@@ -35,10 +35,6 @@ use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Variant};
 use std::collections::HashMap;
 
-/// Whether the side menu always has the page (else once it has something to list, as the owner ruled in batch 1216): the one
-/// place to turn that around. Home's card and All tools open it either way.
-pub const ALWAYS_IN_MENU: bool = false;
-
 /// The page's own state (what the window keeps between frames).
 #[derive(Default)]
 pub struct State {
@@ -102,28 +98,6 @@ impl State {
         self.serial += 1;
         self.gone = Some(undo::Gone::new(undo::What::Flow(0), title.into(), account.into(), self.serial, false));
     }
-}
-
-/// Whether the page has something to list (b1216/shell [5], owner: "Only display the automation tab when there are
-/// automations"): a flow, one that moved to VRCNext and may come back, an auto-accept rule or a friend alert of the VRChat account signed in, on or off, the group photo's
-/// auto-invite while it runs, or automations that could not be read; and the computer's OSC routes, whoever is signed in. Read from each frame's snapshot: the entry appears with
-/// the first one, wherever it was made (a friend's menu, the assistant, the Notifications list).
-pub fn any(snap: &crate::state::Snapshot) -> bool {
-    if osc::any(snap) {
-        return true;
-    }
-    let Source::SignedIn { user_id, .. } = &snap.launcher.source else { return false };
-    let st = &snap.automations;
-    st.problem.is_some()
-        || (st.account.as_deref() == Some(user_id) && !(st.flows.is_empty() && st.newer.is_empty() && st.moves.is_empty()))
-        || st.rules.iter().any(|r| r.account == *user_id)
-        || snap.friend_watch.watches.iter().any(|w| w.account == *user_id)
-        || snap.social_notice.auto_invite.as_ref().is_some_and(|s| s.active(crate::controller::unix_ms()))
-}
-
-/// Whether the side menu shows the page.
-pub fn in_menu(snap: &crate::state::Snapshot) -> bool {
-    ALWAYS_IN_MENU || any(snap)
 }
 
 /// How many of the account's run now (Home's card, the page's head).

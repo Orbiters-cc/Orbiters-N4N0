@@ -2,6 +2,7 @@
 
 use super::super::draw::{self, Tint};
 use super::super::editor::{step_note, Field, UNNAMED};
+use super::super::feel_fields;
 use super::super::share::To;
 use super::super::{failed, meta, waiting, Do, Row};
 use super::layout::{TOP, W};
@@ -127,7 +128,7 @@ impl Play {
         }
         resp.on_hover_cursor(CursorIcon::PointingHand);
 
-        let of_row = |row: &Row| meta(&ctx, row, &cx.snap.automations, now_s, false);
+        let of_row = |row: &Row| meta(&ctx, row, &cx.snap.automations, feel_fields::of_row(cx.snap, &row.flow), now_s, false);
         let (says, ink) = match (row, whole) {
             _ if ask => (tr("Waits for your yes").to_string(), theme::accent()),
             (Some(row), _) if locked => (of_row(row), theme::WARN),

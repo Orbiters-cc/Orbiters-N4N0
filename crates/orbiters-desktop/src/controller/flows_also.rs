@@ -17,9 +17,11 @@ use orbiters_core::log_warn;
 use orbiters_i18n::tr;
 use orbiters_n4n0_core::automations::{Here, Person, Why};
 use orbiters_n4n0_core::flows::also::{self, Hook};
+use orbiters_n4n0_core::flows::feels;
 use orbiters_n4n0_core::flows::osc::{self, Arg, Mouth};
 use orbiters_n4n0_core::flows::{self, Cause, Check, Flow, Moment, Run, Start, Step, Went};
 use orbiters_n4n0_core::routes;
+use orbiters_n4n0_core::senses::{Feel, Felt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -259,9 +261,12 @@ impl Controller {
 
     // ---- Waiting until something holds ------------------------------------------------------------------------------------------------
 
-    /// [`around`], and what was last heard where `flow` checks OSC.
+    /// [`around`], what was last heard where `flow` checks OSC, and whether what it feels is so.
     pub(super) fn flows_around(&self, s: &Snapshot, account: &str, flow: &Flow, people: &[Person]) -> flows::Around {
-        flows::Around { osc: self.flows.locked().engine.last_heard(flow), ..around(s, account, flow, people) }
+        // One after the other: the senses are never asked while the flows are held.
+        let osc = self.flows.locked().engine.last_heard(flow);
+        let felt = feels::feels_of(flow).filter(Feel::lasts).filter_map(|f| self.senses_now(&f).map(|is| (f, is))).collect();
+        flows::Around { osc, felt, ..around(s, account, flow, people) }
     }
 
     /// What is known now, for the checks of `flow` about `people`.
@@ -387,6 +392,36 @@ impl Controller {
                 rt.queue.extend(runs);
             }
             rt.queue.len() > before
+        };
+        if runs {
+            self.flows_wake();
+        }
+    }
+
+    // ---- What they feel ---------------------------------------------------------------------------------------------------------------
+
+    /// What the flows that are on feel is measured and heard, and nothing else: the last one that waits for a phrase closes the
+    /// microphone as it goes off. On the flows' own task alone.
+    pub(super) fn flows_senses(&self, all: &[Flow], now: i64) {
+        let feels = {
+            let mut rt = self.flows.locked();
+            let feels = rt.engine.feels(all, now);
+            if rt.feels == feels {
+                return;
+            }
+            rt.feels.clone_from(&feels);
+            feels
+        };
+        self.senses_want(feels);
+    }
+
+    /// Something came to be so, on the thread that measured it.
+    pub(super) fn flows_felt(&self, felt: &Felt) {
+        let runs = {
+            let mut rt = self.flows.locked();
+            let runs = rt.engine.felt(&self.view().automations.flows, felt, now_s());
+            rt.queue.extend(runs.iter().cloned());
+            !runs.is_empty()
         };
         if runs {
             self.flows_wake();

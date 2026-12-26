@@ -55,6 +55,7 @@ pub(super) fn start_asks(start: &Start) -> Option<Field> {
         Start::Every { .. } => Some(Field::Every),
         Start::MyStatus { .. } => Some(Field::State),
         Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } | Start::Osc { .. } => Some(Field::Value),
+        Start::Frames(_) | Start::Ping(_) | Start::Freeze { .. } | Start::Silent { .. } | Start::Pose { .. } | Start::Said { .. } => Some(Field::Value),
         _ => None,
     }
 }

@@ -413,7 +413,7 @@ impl Writer<'_> {
             }
             Check::More(More::MyText { contains, whole: true }) => self.block("af_own_status_text", json!({ "TEXT": contains.trim() }), Vec::new()),
             Check::Clock(Clock::Date { month, day, year: Some(year) }) => self.block("af_is_date", json!({ "DD": day, "MM": month, "YYYY": year }), Vec::new()),
-            Check::More(More::TheirText { .. } | More::MyText { .. } | More::Osc { .. }) | Check::Clock(Clock::Date { .. }) => self.no(plain(&check.says())),
+            Check::More(More::TheirText { .. } | More::MyText { .. } | More::Osc { .. } | More::Frames(_) | More::Ping(_) | More::Silent { .. } | More::Pose { .. }) | Check::Clock(Clock::Date { .. }) => self.no(plain(&check.says())),
             Check::Or { or } => self.check(or),
         }
     }

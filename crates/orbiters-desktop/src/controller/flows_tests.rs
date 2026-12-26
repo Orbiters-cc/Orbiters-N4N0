@@ -706,7 +706,7 @@ fn what_was_deleted_comes_back_as_it_was() {
     assert_eq!(k.ctl.view().automations.flows.iter().map(|f| f.id).collect::<Vec<_>>(), [first, second, third]);
 
     // A newer version's: byte for byte.
-    let newer = r#"{"kind":9,"name":"Lights","start":{"on":"midi","note":3}}"#;
+    let newer = r#"{"kind":99,"name":"Lights","start":{"on":"midi","note":3}}"#;
     store::put_flow(k.ctl.automations.locked().conn.as_ref().unwrap(), 40, newer).unwrap();
     k.ctl.automations_load(Some(&k.me));
     does(Command::RemoveFlow { id: 40 }).unwrap();

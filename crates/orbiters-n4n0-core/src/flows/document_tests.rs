@@ -168,9 +168,9 @@ fn a_shared_one_that_was_changed_is_refused_and_a_newer_one_is_named() {
 #[test]
 fn what_is_not_known_here_is_kept_and_named() {
     let text = json!({
-        "format": 1, "needs": 9, "title": "From later", "made_with": "0.4.2", "shape": { "x": 1 },
+        "format": 1, "needs": 99, "title": "From later", "made_with": "0.4.2", "shape": { "x": 1 },
         "uses": { "start.press@1": "0.3.18", "step.dance@1": "0.4.1", "step.tell@2": "0.3.30" },
-        "flows": [{ "kind": 9, "name": "", "start": { "on": "press", "v": 1 }, "steps": [{ "do": "dance", "v": 1, "how": "fast" }] }],
+        "flows": [{ "kind": 99, "name": "", "start": { "on": "press", "v": 1 }, "steps": [{ "do": "dance", "v": 1, "how": "fast" }] }],
     }).to_string();
     let doc = Document::read(text.as_bytes()).unwrap();
     assert_eq!(doc.newer().as_deref(), Some("0.4.1"));

@@ -56,6 +56,13 @@ pub const BLOCKS: &[(Sort, &str, u16, u32)] = &[
     (Sort::Start, "midi", 1, 5),
     (Sort::Start, "into", 1, 6),
     (Sort::Start, "osc", 1, 7),
+    (Sort::Start, "frames", 1, 9),
+    (Sort::Start, "ping", 1, 9),
+    (Sort::Start, "freeze", 1, 9),
+    (Sort::Start, "silent", 1, 9),
+    (Sort::Start, "dropped", 1, 9),
+    (Sort::Start, "pose", 1, 9),
+    (Sort::Start, "said", 1, 9),
     (Sort::Check, "my_status", 1, 1),
     (Sort::Check, "more_than", 1, 1),
     (Sort::Check, "fewer_than", 1, 1),
@@ -76,6 +83,10 @@ pub const BLOCKS: &[(Sort, &str, u16, u32)] = &[
     (Sort::Check, "my_text", 1, 5),
     (Sort::Check, "date", 1, 5),
     (Sort::Check, "osc", 1, 7),
+    (Sort::Check, "frames", 1, 9),
+    (Sort::Check, "ping", 1, 9),
+    (Sort::Check, "silent", 1, 9),
+    (Sort::Check, "pose", 1, 9),
     (Sort::Step, "tell", 1, 1),
     (Sort::Step, "sound", 1, 1),
     (Sort::Step, "status", 1, 1),
@@ -108,7 +119,7 @@ pub const BLOCKS: &[(Sort, &str, u16, u32)] = &[
 ];
 
 /// The first released version of the app that runs each kind of flow.
-pub const RELEASED: [(u32, &str); KIND as usize] = [(1, "0.3.18"), (2, "0.3.18"), (3, "0.3.18"), (4, "0.3.18"), (5, "0.3.18"), (6, "0.3.18"), (7, "0.3.18"), (8, "0.3.18")];
+pub const RELEASED: [(u32, &str); KIND as usize] = [(1, "0.3.18"), (2, "0.3.18"), (3, "0.3.18"), (4, "0.3.18"), (5, "0.3.18"), (6, "0.3.18"), (7, "0.3.18"), (8, "0.3.18"), (9, "0.3.18")];
 
 /// What an older kind of flow left out: from which kind on it is written, of which block (none: of the flow itself), the field
 /// (`event.day`: the one inside another), and what leaving it out means, for ever.

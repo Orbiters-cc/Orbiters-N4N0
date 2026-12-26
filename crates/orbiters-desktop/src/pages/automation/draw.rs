@@ -34,6 +34,13 @@ pub fn start_glyph(start: &Start) -> &'static str {
         Start::Asked { .. } => icons::CHAT_TEARDROP_TEXT,
         Start::Midi { .. } => icons::DOTS_NINE,
         Start::Osc { .. } => super::osc_fields::HEARS,
+        Start::Frames(_) => icons::GAUGE,
+        Start::Ping(_) => icons::CHART_LINE,
+        Start::Freeze { .. } => icons::WARNING_CIRCLE,
+        Start::Silent { .. } => icons::GLOBE,
+        Start::Dropped => icons::SIGN_OUT,
+        Start::Pose { .. } => icons::PERSON_ARMS_SPREAD,
+        Start::Said { .. } => icons::MICROPHONE,
     }
 }
 
@@ -68,6 +75,10 @@ pub fn check_glyph(check: &Check) -> &'static str {
         Check::More(More::Access { .. }) => icons::KEY,
         Check::More(More::Switch { .. }) => icons::POWER,
         Check::More(More::Osc { .. }) => super::osc_fields::HEARS,
+        Check::More(More::Frames(_)) => icons::GAUGE,
+        Check::More(More::Ping(_)) => icons::CHART_LINE,
+        Check::More(More::Silent { .. }) => icons::GLOBE,
+        Check::More(More::Pose { .. }) => icons::PERSON_ARMS_SPREAD,
         Check::Or { or } => check_glyph(or),
     }
 }

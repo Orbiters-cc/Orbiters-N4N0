@@ -1,4 +1,5 @@
-//! Batch 1239, the Automation page's playground. The scenes at rest (appended to the list): `b1239-play-empty`, `-simple`, `-loops`, `-many`.
+//! Batch 1239, the Automation page's playground. The scenes at rest (appended to the list): `b1239-play-empty`, `-simple`, `-loops`, `-many`,
+//! and of what a flow feels (`b1239-play-feels`, `b1239-feel-…`: a card each, one of them where frames are not counted).
 //!
 //! `--only b1239-film`: worked by a pointer, a frame at a time, a picture at each stop: a value's card, a block in the hand over a stack and
 //! what it became, the palette searched and folded, a block about to be removed. `--only b1239-pace`: how long a frame takes with twenty
@@ -14,21 +15,27 @@ use crate::automations_view::{Came, Own};
 use crate::controller::shared_inbox::Newest;
 use crate::pages::automation::share::{Sharing, To};
 use crate::pages::automation::travel::{found, found_there};
+use crate::senses_view::Now;
 use orbiters_core::automations_shared::{Access, Card, Creator, Item, Opening, Price, Version};
 use orbiters_core::shares::Grant;
+use orbiters_n4n0::status::LocomotionView;
 use orbiters_n4n0_core::flows::also::Hook;
 use orbiters_n4n0_core::flows::document::{Document, Refused};
 use orbiters_n4n0_core::flows::mine::Mine;
 use orbiters_n4n0_core::flows::osc::{Arg, Ear, Heard, Mouth};
 use orbiters_n4n0_core::flows::walk::How;
 use orbiters_n4n0_core::flows::{Check, Clock, Flow, Goes, Last, More, Music, Sound, Start, Step, Turn, Went, Who};
+use orbiters_n4n0_core::locomotion::Catalog;
+use orbiters_n4n0_core::senses::poses::Pose;
+use orbiters_n4n0_core::senses::Feel;
 use orbiters_n4n0_core::watches::When;
 
-const SCENES: [&str; 19] = [
+const SCENES: [&str; 25] = [
     "b1239-play-empty", "b1239-play-simple", "b1239-play-loops", "b1239-play-many", "b1239-file-out", "b1239-file-in",
     "b1239-play-osc", "b1239-osc-start", "b1239-osc-step",
     "b1239-share", "b1239-shared", "b1239-arrived", "b1239-look", "b1239-lists", "b1239-publish", "b1239-store", "b1239-store-one",
     "b1239-mine", "b1239-mine-look",
+    "b1239-play-feels", "b1239-feel-frames", "b1239-feel-refused", "b1239-feel-pose", "b1239-feel-said", "b1239-feel-check",
 ];
 
 fn now() -> i64 {
@@ -97,6 +104,32 @@ fn osc(s: &Snapshot) -> Vec<Flow> {
     ]
 }
 
+/// What this computer, the connection, the avatar and the person's voice start; the last checks them too.
+fn feels(s: &Snapshot) -> Vec<Flow> {
+    let check = |feel, not| Check::More(More::of_feel(feel, not).expect("one that lasts"));
+    let sits = |pose: &str| Feel::Pose { pose: Pose::One { pose: pose.into() } };
+    vec![
+        kept(s, 1, Start::of_feel(Feel::LOW), vec![tell("VRChat is down to {value}")]),
+        kept(s, 2, Start::of_feel(sits("sit_crossed")), vec![Step::Music { music: Music::Play }]),
+        kept(s, 3, Start::of_feel(Feel::Said { phrases: vec!["lights off".into(), "good night".into()], while_muted: false, without_vrchat: false }), vec![Step::Sound { sound: Sound::Boop }]),
+        Flow { only_if: vec![check(Feel::SLOW, false), check(Feel::SILENT, true)], ..kept(s, 4, Start::Press, vec![tell("Slow, but it is there")]) },
+    ]
+}
+
+/// VRChat runs, an avatar with poses is worn, and N4N0 hears.
+fn felt(empty: &Snapshot, uncounted: bool) -> Snapshot {
+    let mut s = empty.clone();
+    s.automations.flows = feels(empty);
+    s.vrchat.running = true;
+    s.senses.now = Some(Now { fps: (!uncounted).then_some(42), ping: Some(64), uncounted });
+    if let Some(system) = Catalog::shipped().system("gogoloco_1_8_6") {
+        s.n4n0.states.locomotion = Some(LocomotionView { system_id: system.id.clone(), system_name: system.name.clone(), ..Default::default() });
+    }
+    let voice = &mut s.n4n0.voice;
+    (voice.installed, voice.phrases, voice.recognizer_loaded, voice.mic) = (true, true, true, Some("Desk microphone".into())); // i18n: not shown (a made-up device's name)
+    s
+}
+
 /// Two of the person's own, one in the other; two flows use the first, which lies open with a block in it that waits for Update.
 fn own() -> (Mine, Mine) {
     let hello = Mine { id: "m1".into(), name: "Say hello".into(), steps: vec![Step::Sound { sound: Sound::Boop }, tell("{friend} is on")] }; // i18n: not shown (a made-up block's name)
@@ -156,6 +189,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         scenarios.push(scene(name, match *name {
             "b1239-arrived" => arrived.clone(),
             "b1239-mine" => owns(&empty),
+            _ if name.contains("-feel") => felt(&empty, *name == "b1239-feel-refused"),
             _ => others.clone(),
         }));
     }
@@ -223,6 +257,10 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, sc: &Scenario, f: u32) {
         let all = osc(&sc.snapshot);
         let (n, block) = if sc.name == "b1239-osc-start" { (1, None) } else { (0, Some((false, 1))) };
         app.automation_mut().stage(origin, Some(all[n].clone())).stage(block, false);
+    }
+    if f == 40 && sc.name.starts_with("b1239-feel-") {
+        let (n, block) = match sc.name { "b1239-feel-pose" => (1, None), "b1239-feel-said" => (2, None), "b1239-feel-check" => (3, Some((true, 1))), _ => (0, None) };
+        app.automation_mut().stage(origin, Some(feels(&sc.snapshot).swap_remove(n))).stage(block, false);
     }
     if f == 40 && sc.name == "b1239-file-in" {
         let account = sc.snapshot.automations.account.clone().unwrap_or_default();

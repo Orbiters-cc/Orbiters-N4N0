@@ -13,6 +13,7 @@
 pub mod also;
 pub mod asked;
 pub mod document;
+pub mod feels;
 pub mod form;
 pub mod mine;
 pub mod moves;
@@ -24,6 +25,8 @@ use also::{Dial, Hook};
 use asked::{Event, Takes};
 use crate::automations::{self, Condition, Here, Person, Rule, SetBy, Trigger, Verdict, Why};
 use crate::routes::midi::Moved;
+use crate::senses::poses::Pose;
+use crate::senses::Feel;
 use crate::watches::{self, Watch, When};
 use orbiters_core::launcher::{Friend, InstanceAccess, Presence, Status, Whereabouts};
 use orbiters_i18n::{fill, tr, tr_ctx, tr_n};
@@ -32,7 +35,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// The newest kind of flow this program knows; one of a later kind is kept and shown, never run or written over. A flow is
 /// written with the first kind that holds all it uses ([`Flow::needs`]), so an older program goes on running the rest.
-pub const KIND: u32 = 8;
+pub const KIND: u32 = 9;
 /// The most flows an account keeps, steps and checks one holds.
 pub const FLOWS_MOST: usize = 100;
 pub const STEPS_MOST: usize = 8;
@@ -188,6 +191,21 @@ pub enum Start {
     Midi { dial: Dial, is: Goes },
     /// An OSC message comes: at an address (`*` for anything), and what it must say.
     Osc { from: osc::Ear, address: String, is: osc::Heard },
+    /// VRChat runs on that side of so many frames a second.
+    Frames(feels::Level),
+    /// The connection's ping is on that side of so many milliseconds.
+    Ping(feels::Level),
+    /// VRChat stands still for so long.
+    Freeze { ms: u32 },
+    /// The connection stops answering for so long.
+    Silent { seconds: u16 },
+    /// VRChat loses its connection to the instance.
+    Dropped,
+    /// The avatar worn takes a pose.
+    Pose { pose: Pose },
+    /// The person says one of these into their own microphone, which is open while such a flow is on; `while_muted`: while they are
+    /// muted in VRChat too, `without_vrchat`: with VRChat closed too.
+    Said { phrases: Vec<String>, while_muted: bool, without_vrchat: bool },
     /// Of a later version, as it came ([`form`]): it never starts anything here.
     #[serde(skip)]
     Later(serde_json::Value),
@@ -325,6 +343,13 @@ pub enum More {
     Switch { name: String, on: bool },
     /// The last value heard at an OSC address is so.
     Osc { from: osc::Ear, address: String, is: osc::Heard, not: bool },
+    /// VRChat runs on that side of so many frames a second; the other side is its "not".
+    Frames(feels::Level),
+    Ping(feels::Level),
+    /// The connection has not answered for so long.
+    Silent { seconds: u16, not: bool },
+    /// The avatar worn is in a pose.
+    Pose { pose: Pose, not: bool },
 }
 
 impl More {
@@ -711,6 +736,8 @@ pub enum Cause {
     Midi { dial: Dial, to: i64 },
     /// An OSC message: where it came, and what it said.
     Osc { address: String, values: Vec<osc::Arg> },
+    /// What came to be so ([`crate::senses`]): `value`, frames a second or milliseconds.
+    Feels { feel: Feel, value: Option<i64> },
     /// ChatGPT, over Orbiters: the request's id, the moment it is over (Unix seconds) and the status it named.
     Asked { request: String, until: i64, status: Option<Status> },
 }
@@ -783,6 +810,8 @@ pub struct Around {
     pub my_text: Option<String>,
     /// What was last heard at the OSC addresses it checks, by port (none: VRChat).
     pub osc: HashMap<(Option<u16>, String), osc::Arg>,
+    /// Of what it feels: whether it is so; what is not known is not there.
+    pub felt: HashMap<Feel, bool>,
 }
 
 /// What a text's blanks are filled with.
@@ -963,6 +992,7 @@ impl Start {
             Start::Asked { name, .. } => tr!("When ChatGPT asks for “{name}”", name = marked(named(name))),
             Start::Midi { dial, is } => also::midi_says(dial, *is),
             Start::Osc { from, address, is } => osc::start_says(address, from, is),
+            Start::Frames(_) | Start::Ping(_) | Start::Freeze { .. } | Start::Silent { .. } | Start::Dropped | Start::Pose { .. } | Start::Said { .. } => self.feel().map(|f| f.says()).unwrap_or_default(),
         }
     }
 }
@@ -1156,6 +1186,7 @@ impl Check {
                 More::Switch { name, on: true } => tr!("the switch {name} is on", name = marked(name)),
                 More::Switch { name, on: false } => tr!("the switch {name} is off", name = marked(name)),
                 More::Osc { address, is, not, .. } => osc::check_says(address, is, *not),
+                More::Frames(_) | More::Ping(_) | More::Silent { .. } | More::Pose { .. } => more.feel().map(|(f, not)| feels::check_says(&f, not)).unwrap_or_default(),
             },
             Check::Or { or } => or.says(),
         }
@@ -1200,7 +1231,7 @@ impl More {
                 Some(text) => says(text, contains, *whole).then_some(()).ok_or(Why::MyText),
             },
             More::Osc { from, address, is, not } => osc::holds(&m.around.osc, from, address, is, *not),
-            _ => Ok(()),
+            more => more.feel().map_or(Ok(()), |(feel, not)| feels::holds(&m.around.felt, feel, not)),
         }
     }
 
@@ -1359,8 +1390,12 @@ impl Flow {
 
     /// The first kind of program that runs all of it: 1, the first page's flows; 2, with the world, the instance and who starts it;
     /// 3, with what is done to the avatar, switches, waits, "or" and "otherwise"; 4, asked for by ChatGPT, or with something done on
-    /// Orbiters; 5, what [`also`] holds; 6, steps that hold others ([`walk`]); 7, OSC ([`osc`]); 8, the person's own blocks ([`mine`]).
+    /// Orbiters; 5, what [`also`] holds; 6, steps that hold others ([`walk`]); 7, OSC ([`osc`]); 8, the person's own blocks ([`mine`]);
+    /// 9, what it feels ([`feels`]).
     pub fn needs(&self) -> u32 {
+        if feels::uses(self) {
+            return 9;
+        }
         if self.all_steps().any(|s| matches!(s, Step::Group { .. })) {
             return 8;
         }
@@ -1427,9 +1462,9 @@ impl Flow {
     }
 
     /// Whether it is turned on by a press alone, never by being finished: others see something of it, or something else than this
-    /// computer starts it or takes what it makes, or it changes the account or closes the game.
+    /// computer starts it or takes what it makes, or it opens the microphone, changes the account or closes the game.
     pub fn by_press(&self) -> bool {
-        self.seen() || self.start.asked() || self.all_steps().any(|s| s.on_orbiters() || matches!(s, Step::Home { .. } | Step::Close))
+        self.seen() || self.start.asked() || self.start.listens() || self.all_steps().any(|s| s.on_orbiters() || matches!(s, Step::Home { .. } | Step::Close))
     }
 
     /// Whether other people see something of what it does.
@@ -1446,6 +1481,7 @@ impl Flow {
             return Err(tr("It still has something for you to choose"));
         }
         osc::valid(self)?;
+        feels::valid(self)?;
         let people_ok = |p: &[Person]| !p.is_empty() && p.len() <= automations::PEOPLE_MOST && p.iter().all(|p| automations::is_user_id(&p.id));
         let days_ok = |d: &[u8]| d.iter().all(|d| *d < 7);
         match self.start.who() {
@@ -1580,6 +1616,7 @@ impl Flow {
             (Cause::Osc { address, values }, _) if values.is_empty() => address.clone(),
             (Cause::Osc { address, .. }, _) => tr!("{parameter} is now {number}", parameter = address, number = osc::value_of(run)),
             (Cause::Parameter { name, to }, _) => tr!("{parameter} is now {number}", parameter = name, number = number(*to)),
+            (Cause::Feels { feel, value }, _) => feels::told(feel, *value),
         }
     }
 
@@ -2003,9 +2040,14 @@ impl Engine {
     }
 
     /// `runs`, started by `made`: when a flow did it, those that go on from there, but never that flow itself.
-    fn after(&mut self, made: &Made, mut runs: Vec<Run>, now: i64) -> Vec<Run> {
+    fn after(&mut self, made: &Made, runs: Vec<Run>, now: i64) -> Vec<Run> {
+        self.after_any(|m| m == made, runs, now)
+    }
+
+    /// The same, started by whatever `made` says it may have been.
+    fn after_any(&mut self, made: impl Fn(&Made) -> bool, mut runs: Vec<Run>, now: i64) -> Vec<Run> {
         self.made.retain(|(_, _, at)| (now - at).abs() < MADE_S);
-        let chain = self.made.iter().rev().find(|(m, ..)| m == made).map(|(_, chain, _)| chain.clone()).unwrap_or_default();
+        let chain = self.made.iter().rev().find(|(m, ..)| made(m)).map(|(_, chain, _)| chain.clone()).unwrap_or_default();
         runs.retain_mut(|r| {
             r.chain = chain.clone();
             chain.len() < CHAIN_MOST && !chain.contains(&r.flow)

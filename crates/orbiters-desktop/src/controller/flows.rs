@@ -31,6 +31,7 @@ use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::automations::{self, Person, SetBy, Verdict, FRESH_S, WAIT_UNKNOWN_S};
 use orbiters_n4n0_core::flows::{self, Admit, Around, Cause, Engine, Facts, Flow, Last, Made, Moment, Music, Ran, Run, Sound, Spot, Step, They, Turn, Went, Who};
 use orbiters_n4n0_core::flows::walk::{self, Next, Walk};
+use orbiters_n4n0_core::senses::Feel;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -107,6 +108,8 @@ pub(super) struct Runtime {
     pub(super) devices: BTreeSet<String>,
     /// The ports and addresses heard for them.
     pub(super) ears: Vec<flows::osc::Wants>,
+    /// What is felt for them: VRChat's frames, the connection, a pose, a phrase.
+    pub(super) feels: Vec<Feel>,
     /// A test's stand-in for Discord and the programs of this computer; none: they themselves, and in a test nothing.
     pub(super) outside: Option<Arc<dyn Outside>>,
     tries: Vec<(Flow, u64)>,
@@ -252,7 +255,9 @@ impl Controller {
             let listens = st.is_some_and(|st| rt.engine.listens(&st.flows, now));
             // Opening a port is the flows' own task's.
             let ears = rt.engine.hears(st.map_or(&[], |st| &st.flows), now).to_vec();
-            if ears != rt.ears || rt.engine.asks_parameters() {
+            // So is asking for what they feel.
+            let feels = rt.engine.feels(st.map_or(&[], |st| &st.flows), now) != rt.feels;
+            if feels || ears != rt.ears || rt.engine.asks_parameters() {
                 self.flows_wake();
             }
             self.flows_listen.store(listens || !ears.is_empty(), std::sync::atomic::Ordering::Relaxed);
@@ -360,6 +365,7 @@ impl Controller {
         let all: &[Flow] = if account.is_some() { &flows } else { &[] };
         self.flows_devices(all, now);
         self.flows_ears(all, now);
+        self.flows_senses(all, now);
         if self.flows.locked().engine.asks_parameters() {
             // How they are now, so that the first change is known for one.
             let said = self.n4n0.avatar_parameters();
@@ -417,7 +423,9 @@ impl Controller {
         let clock = rt.engine.next(&flows, now_ms / 1000, &offset);
         rt.reckoned = clock.map(|_| (Instant::now(), now_ms / 1000, offset(now_ms / 1000)));
         let until = |at: i64| Duration::from_millis((at * 1000 - now_ms).max(20) as u64);
-        let ask = rt.parked.iter().map(|p| p.until).chain(rt.later.iter().map(|l| l.at)).chain(rt.engine.next_left()).min();
+        // Nothing goes on being measured or heard for a flow whose time is over.
+        let lets_go = flows.iter().filter(|f| f.live(now_ms / 1000) && flows::feels::feels_of(f).next().is_some()).filter_map(|f| f.until).min();
+        let ask = rt.parked.iter().map(|p| p.until).chain(rt.later.iter().map(|l| l.at)).chain(rt.engine.next_left()).chain(lets_go).min();
         let again = (!rt.waiting.is_empty()).then_some(AGAIN);
         clock.into_iter().chain(ask).map(until).chain(again).min()
     }
@@ -1302,6 +1310,9 @@ impl Controller {
             }
             flows::Start::At { .. } | flows::Start::Every { .. } => Cause::Time { due: now },
             flows::Start::Osc { address, is, .. } => Cause::Osc { address: address.clone(), values: is.example() },
+            start @ (flows::Start::Frames(_) | flows::Start::Ping(_) | flows::Start::Freeze { .. } | flows::Start::Silent { .. } | flows::Start::Dropped | flows::Start::Pose { .. } | flows::Start::Said { .. }) => {
+                start.feel().map(|f| flows::feels::example(&f)).map_or(Cause::Press, |f| Cause::Feels { feel: f.feel, value: f.value })
+            }
         };
         let people: Vec<Person> = with.iter().cloned().collect();
         let would_not = match flow.judge(&people, &Moment::new(here(&s, &account, now), s.vrchat.running, self.flows_around(&s, &account, flow, &people), &offset)).0 {

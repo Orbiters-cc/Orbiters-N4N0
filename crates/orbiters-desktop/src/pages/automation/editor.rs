@@ -9,6 +9,7 @@
 
 use super::draw::{self, Tint, TILE};
 use super::learn::Ear;
+use super::feel_fields;
 use super::osc_fields;
 use crate::automations_view::{Address, Command, Old};
 use crate::controller::friend_watch;
@@ -255,10 +256,14 @@ fn start_line(start: &Start) -> String {
             Heard::Number { is } => goes_line(*is),
             Heard::Text { .. } => tr!("{address} says {words}", address = NAME, words = WORDS),
         },
+        Start::Frames(_) | Start::Ping(_) | Start::Freeze { .. } | Start::Silent { .. } | Start::Dropped | Start::Pose { .. } | Start::Said { .. } => start.feel().map(|f| flows::plain(&feel_fields::line(&f))).unwrap_or_default(),
     }
 }
 
 pub(super) fn start_bits(start: &Start) -> Vec<Bit> {
+    if let Some(feel) = start.feel() {
+        return marked_bits(&feel_fields::line(&feel));
+    }
     let value = |mark: char| -> Option<(Field, String)> {
         Some(match (mark, start) {
             ('\u{11}', s) => (Field::Who, s.who()?.says()),
@@ -308,8 +313,10 @@ fn as_a_line(mut bits: Vec<Bit>) -> Vec<Bit> {
         }
     }
     bits.retain(|b| !matches!(b, Bit::Words(text) if text.trim().is_empty()));
-    if let Some(Bit::Words(text)) = bits.first_mut() {
-        *text = capital(text);
+    match bits.as_mut_slice() {
+        // All of it one value: it is the line.
+        [Bit::Words(text), ..] | [Bit::Value(_, text)] => *text = capital(text),
+        _ => {}
     }
     bits
 }
@@ -332,7 +339,11 @@ fn state_name(when: When) -> &'static str {
 }
 
 fn check_bits(check: &Check) -> Vec<Bit> {
-    as_a_line(flows::pieces(&check.says()).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect())
+    marked_bits(&check.says())
+}
+
+fn marked_bits(marked: &str) -> Vec<Bit> {
+    as_a_line(flows::pieces(marked).into_iter().map(|(text, strong)| if strong { Bit::Value(Field::Value, text) } else { Bit::Words(text) }).collect())
 }
 
 pub(super) fn step_bits(step: &Step) -> Vec<Bit> {
@@ -550,12 +561,22 @@ pub(super) fn start_choices(who: &Who, chatgpt: bool) -> Vec<(Choice, Start)> {
         c(time, Start::Every { minutes: 60 }, tr("Every so often")),
         c(hand, Start::Press, tr("I press Run")),
     ];
+    let feels = feel_fields::starts().into_iter().map(|(place, start, label)| match place {
+        feel_fields::Place::Game => c(tr("VRChat and my connection"), start, label),
+        feel_fields::Place::Avatar => c(avatar, start, label),
+        feel_fields::Place::Hand => c(hand, start, label),
+    });
+    all.extend(feels);
     if cfg!(windows) {
         all.push(c(hand, Start::Midi { dial: Dial { device: String::new(), channel: 1, what: What::Note(0) }, is: Goes::On }, tr("A MIDI pad or knob")));
     }
     if chatgpt {
         all.push(c(hand, Start::Asked { name: String::new(), takes: None }, tr("ChatGPT asks")));
     }
+    // Those of one group stand together, the groups as they first come.
+    let mut groups: Vec<&str> = Vec::new();
+    all.iter().for_each(|(c, _)| if !groups.contains(&c.group) { groups.push(c.group) });
+    all.sort_by_key(|(c, _)| groups.iter().position(|g| *g == c.group));
     all
 }
 
@@ -591,6 +612,10 @@ pub(super) fn check_choices(start: &Start) -> Vec<(Choice, Check)> {
         c(when, Check::More(More::Switch { name: String::new(), on: true }), tr("A switch of mine is on")),
         c(when, Check::More(More::Osc { from: osc::Ear::Port { port: Person::default(), others: false }, address: String::new(), is: Heard::Number { is: Goes::On }, not: false }), tr("An OSC value is…")),
     ]);
+    all.extend(feel_fields::checks().into_iter().map(|(more, label)| c(tr("VRChat and my connection"), Check::More(more), label)));
+    let pose = c(me, Check::More(feel_fields::pose_check()), tr("My avatar is in a pose"));
+    let after = all.iter().rposition(|(c, _)| c.group == me).map_or(0, |i| i + 1);
+    all.insert(after, pose);
     all
 }
 
@@ -798,6 +823,7 @@ impl Editor {
             (START, Start::Every { .. }) => Field::Every,
             (START, Start::MyStatus { .. }) => Field::State,
             (START, Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } | Start::Osc { .. }) => Field::Value,
+            (START, start) if start.feel().is_some() => Field::Value,
             (START, _) => Field::Who,
             _ => Field::Value,
         };
@@ -909,6 +935,7 @@ impl Editor {
                     Start::Every { .. } => Some(Field::Every),
                     Start::MyStatus { .. } => Some(Field::State),
                     Start::Parameter { .. } | Start::Asked { .. } | Start::Midi { .. } | Start::Osc { .. } => Some(Field::Value),
+                    Start::Frames(_) | Start::Ping(_) | Start::Freeze { .. } | Start::Silent { .. } | Start::Pose { .. } | Start::Said { .. } => Some(Field::Value),
                     _ => None,
                 };
                 self.soon = match asks {
@@ -1637,6 +1664,7 @@ impl Editor {
             (Slot::Start, Field::Value) if self.flow.start.asked() => self.asked_for(ui),
             (Slot::Start, Field::Value) if matches!(self.flow.start, Start::Midi { .. }) => self.pad(ui, cx, key),
             (Slot::Start, Field::Value) if matches!(self.flow.start, Start::Osc { .. }) => osc_fields::start(ui, cx, &mut self.times, key, &mut self.flow.start),
+            (Slot::Start, Field::Value) if self.flow.start.feel().is_some() => feel_fields::start(ui, cx, &mut self.times, key, &mut self.flow.start),
             (Slot::Start, Field::Value) => {
                 let all: Vec<flows::Parameter> = self.parameters(cx);
                 let read = cx.snap.automations.parameters.is_some();
@@ -1698,7 +1726,7 @@ impl Editor {
                 self.flow.only_if[i] = check;
             }
             (Slot::Step(_) | Slot::Else(_), _) => {
-                let friend = self.flow.start.of_someone();
+                let (friend, came) = (self.flow.start.of_someone(), self.flow.start.brings());
                 if self.step(slot).is_some_and(Step::on_orbiters) {
                     return self.on_orbiters(ui, cx, key, slot);
                 }
@@ -1706,8 +1734,7 @@ impl Editor {
                     return self.also(ui, cx, key, slot, field);
                 }
                 if let Some(mut step) = self.step(slot).filter(|s| matches!(s, Step::Osc { .. })).cloned() {
-                    let brings = matches!(self.flow.start, Start::Osc { .. } | Start::Parameter { .. } | Start::Midi { .. });
-                    osc_fields::step(ui, cx, &mut self.times, key, &mut step, brings);
+                    osc_fields::step(ui, cx, &mut self.times, key, &mut step, self.flow.start.brings());
                     return self.put(slot, step);
                 }
                 let avatars = matches!(self.step(slot), Some(Step::Avatar { .. })).then(|| self.avatars(ui.ctx(), cx));
@@ -1783,7 +1810,7 @@ impl Editor {
                             *text = text.chars().take(flows::TEXT_MOST).collect();
                         }
                         ui.add_space(10.0);
-                        blanks_row(ui, text, friend, flows::TEXT_MOST);
+                        blanks_row(ui, text, friend, came, flows::TEXT_MOST);
                     }
                     Step::Sound { sound } => {
                         let chips = Sound::ALL.iter().map(|s| Chip::new(s.name()).icon(icons::SPEAKER_HIGH).selected(s == sound).id_salt(("flow-sound", s.name()))).collect();
@@ -1822,6 +1849,7 @@ impl Editor {
             }
             Check::Or { .. } => {}
             Check::More(more @ More::Osc { .. }) => osc_fields::check(ui, cx, &mut self.times, key, more),
+            Check::More(more @ (More::Frames(_) | More::Ping(_) | More::Silent { .. } | More::Pose { .. })) => feel_fields::check(ui, cx, &mut self.times, key, more),
             Check::More(More::Friend { not }) => {
                 yes_or_not(ui, not, tr("A friend"), tr("Not a friend"));
             }
@@ -2275,7 +2303,7 @@ impl Editor {
         }
         several_lines(ui, "discord", text, tr("What is posted"), also::POST_MOST);
         ui.add_space(10.0);
-        blanks_row(ui, text, self.flow.start.of_someone(), also::POST_MOST);
+        blanks_row(ui, text, self.flow.start.of_someone(), self.flow.start.brings(), also::POST_MOST);
         ui.add_space(12.0);
         let (r, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
         let mut su = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(pos2(r.right() - 48.0, r.center().y - 14.0), vec2(48.0, 28.0))));
@@ -2673,6 +2701,7 @@ impl Editor {
             Err(why) => (why.to_string(), theme::WARN),
             Ok(()) if self.live && !self.flow.by_press() && press => (tr("Saved. Press Run on the list to start it.").to_string(), theme::fg_3()),
             Ok(()) if self.flow.start.asked() && !cx.snap.automations.chatgpt.on => (tr("ChatGPT may press it once you let it, in the ChatGPT tab.").to_string(), theme::fg_3()),
+            Ok(()) if self.flow.start.listens() => (self.flow.start.feel().map(|f| feel_fields::opens_says(cx.snap, &f)).unwrap_or_default(), theme::fg_3()),
             Ok(()) if self.live && !self.flow.by_press() => (on_says(&self.flow).to_string(), theme::fg_3()),
             Ok(()) if self.flow.all_steps().any(|s| matches!(s, Step::Status { .. } | Step::StatusAsked)) => (tr("Your friends see your new status.").to_string(), theme::fg_3()),
             Ok(()) => return done,
@@ -2819,10 +2848,13 @@ fn several_lines(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, most: u
 }
 
 /// The blanks a text may have, each a press that writes it at the end.
-fn blanks_row(ui: &mut Ui, text: &mut String, friend: bool, most: usize) {
+fn blanks_row(ui: &mut Ui, text: &mut String, friend: bool, came: bool, most: usize) {
     let mut blanks = vec![(tr("World"), "{world}"), (tr("How many are here"), "{people}"), (tr("Friends here"), "{friends}"), (tr("Kind of instance"), "{instance}"), (tr("My avatar"), "{avatar}"), (tr("Time"), "{time}")];
     if friend {
         blanks.splice(0..0, [(tr("Friend's name"), "{friend}"), (tr("Their status"), "{status}"), (tr("Their status text"), "{text}")]);
+    }
+    if came {
+        blanks.insert(0, (tr("What came"), osc::VALUE));
     }
     let chips = blanks.iter().map(|(l, _)| Chip::new(l).icon(icons::PLUS).id_salt(("flow-blank", *l))).collect();
     if let Some(b) = chips_row(ui, chips) {

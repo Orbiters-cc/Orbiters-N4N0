@@ -4,6 +4,7 @@
 use super::{filled, marked, number, Cause, Check, Engine, Flow, Goes, Made, More, Run, Start, Step, Wrong, ONE, OWN_PARAMETERS, STILL_S};
 use crate::automations::{Person, Why};
 use crate::routes::{near, Glob};
+use crate::senses::Feel;
 use orbiters_core::osc::PARAMETERS_PREFIX;
 use orbiters_i18n::{tr, tr_ctx};
 use rosc::OscType;
@@ -118,6 +119,7 @@ fn came(run: &Run) -> Vec<Arg> {
     match &run.cause {
         Cause::Osc { values, .. } => values.clone(),
         Cause::Parameter { to, .. } | Cause::Midi { to, .. } => vec![if to % ONE == 0 { Arg::Whole { to: i32::try_from(to / ONE).unwrap_or(i32::MAX) } } else { Arg::Decimal { to: *to } }],
+        Cause::Feels { feel: Feel::Level { .. }, value: Some(n) } => vec![Arg::Whole { to: i32::try_from(*n).unwrap_or(i32::MAX) }],
         _ => Vec::new(),
     }
 }
@@ -301,7 +303,6 @@ pub(super) fn valid(flow: &Flow) -> Result<(), Wrong> {
             }
         }
     }
-    let brings = matches!(flow.start, Start::Osc { .. } | Start::Parameter { .. } | Start::Midi { .. });
     for s in flow.all_steps() {
         let Step::Osc { to, address, values } = s else { continue };
         address_ok(address, false)?;
@@ -311,7 +312,7 @@ pub(super) fn valid(flow: &Flow) -> Result<(), Wrong> {
         if values.iter().any(|v| matches!(v, Arg::Text { to } if to.chars().count() > WORDS_MOST)) {
             return Err(tr("That text is too long"));
         }
-        if !brings && values.contains(&Arg::Came) {
+        if !flow.start.brings() && values.contains(&Arg::Came) {
             return Err(tr("Nothing comes with what starts this flow"));
         }
         let Mouth::Program { program } = to else { continue };

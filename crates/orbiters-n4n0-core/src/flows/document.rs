@@ -7,6 +7,7 @@
 use super::osc::{Arg, Ear, Heard, Mouth};
 use super::{form, mine, Check, Flow, More, Start, Step, Who, Wrong, NAME_MOST};
 use crate::automations::{Condition, Person};
+use crate::senses::poses::{Held, Pose};
 use orbiters_i18n::{tr, tr_ctx};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -125,6 +126,18 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
             f(Part::Words(text));
         }
     }
+    fn held(pose: &mut Pose, f: &mut dyn FnMut(Part<'_>)) {
+        match pose {
+            Pose::Learnt { name, held } => {
+                f(Part::Words(name));
+                match held {
+                    Held::Parts { parts } => parts.iter_mut().for_each(|p| f(Part::Parameter(&mut p.parameter))),
+                    Held::Slot { .. } => {}
+                }
+            }
+            Pose::Any { .. } | Pose::One { .. } => {}
+        }
+    }
     fn check(c: &mut Check, f: &mut dyn FnMut(Part<'_>)) {
         match c {
             Check::There(Condition::Present { people } | Condition::Absent { people }) => all(Of::Friend, people, f),
@@ -136,7 +149,8 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
                 More::World { worlds, .. } => worlds.iter_mut().for_each(|w| f(Part::World(w))),
                 More::TheirText { contains, .. } | More::MyText { contains, .. } | More::Switch { name: contains, .. } => f(Part::Words(contains)),
                 More::Osc { from, address, is, .. } => ear(from, address, is, f),
-                More::Friend { .. } | More::Favourite { group: None, .. } | More::Theirs { .. } | More::WithMe { .. } | More::Access { .. } => {}
+                More::Pose { pose, .. } => held(pose, f),
+                More::Friend { .. } | More::Favourite { group: None, .. } | More::Theirs { .. } | More::WithMe { .. } | More::Access { .. } | More::Frames(_) | More::Ping(_) | More::Silent { .. } => {}
             },
         }
     }
@@ -209,7 +223,10 @@ pub fn parts(flow: &mut Flow, f: &mut dyn FnMut(Part<'_>)) {
         Start::Asked { name, .. } => f(Part::Words(name)),
         Start::Midi { dial, .. } => f(Part::Named(Of::Midi, &mut dial.device)),
         Start::Osc { from, address, is } => ear(from, address, is, f),
+        Start::Pose { pose } => held(pose, f),
+        Start::Said { phrases, .. } => phrases.iter_mut().for_each(|p| f(Part::Words(p))),
         Start::At { .. } | Start::Every { .. } | Start::World | Start::MyStatus { .. } | Start::Press | Start::Later(_) => {}
+        Start::Frames(_) | Start::Ping(_) | Start::Freeze { .. } | Start::Silent { .. } | Start::Dropped => {}
     }
     flow.only_if.iter_mut().for_each(|c| check(c, f));
     flow.steps.iter_mut().chain(&mut flow.otherwise).for_each(|s| step(s, f));

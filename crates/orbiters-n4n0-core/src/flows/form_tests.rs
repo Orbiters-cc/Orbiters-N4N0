@@ -96,6 +96,11 @@ fn does(flow: &Flow, sample: &Value) -> Option<Vec<Value>> {
             e.heard(&flows, port, address, &values(&when["from"]), NOON - 60);
             e.heard(&flows, port, address, &values(&when["to"]), NOON)
         }
+        "felt" => {
+            let felt = Felt { feel: serde_json::from_value(when["feel"].clone()).unwrap(), value: when["value"].as_i64() };
+            assert_eq!(e.feels(&flows, NOON - 90), [felt.feel.clone()]);
+            e.felt(&flows, &felt, NOON)
+        }
         "press" => press(Cause::Press),
         "asked" => press(Cause::Asked { request: "r".into(), until: NOON + 60, status: when.get("status").filter(|s| !s.is_null()).map(read_as) }),
         is => panic!("{is}"),
@@ -128,6 +133,10 @@ fn moment(now: &Value, at: i64) -> Moment {
     for last in now.get("osc").and_then(Value::as_array).into_iter().flatten().filter(|l| at - NOON >= l[3].as_i64().unwrap()) {
         let key = (last[0].as_u64().map(|p| p as u16), last[1].as_str().unwrap().to_string());
         around.osc.insert(key, osc::Arg::of(&osc_value(&last[2])).unwrap());
+    }
+    // What it feels, whether it is so, and from which second on.
+    for felt in now.get("felt").and_then(Value::as_array).into_iter().flatten().filter(|f| at - NOON >= f[2].as_i64().unwrap()) {
+        around.felt.insert(serde_json::from_value(felt[0].clone()).unwrap(), felt[1].as_bool().unwrap());
     }
     for (name, on) in now.get("switches").and_then(Value::as_object).into_iter().flatten() {
         if (on[0].as_i64().unwrap()..on[1].as_i64().unwrap()).contains(&(at - NOON)) {

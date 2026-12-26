@@ -11,6 +11,7 @@ mod chatgpt;
 mod draw;
 mod editor;
 mod exchange;
+mod feel_fields;
 mod learn;
 pub mod look;
 pub mod osc;
@@ -223,8 +224,8 @@ fn failed(flow: &Flow) -> bool {
 }
 
 /// The line under a flow's sentence: what must hold, how it last went or when it is next, until when, who set it.
-/// `whole`: with what the playground shows as blocks.
-fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, now: i64, whole: bool) -> String {
+/// `whole`: with what the playground shows as blocks; `feels`: what is said of what it feels ([`feel_fields::of_row`]).
+fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, feels: Option<feel_fields::Line>, now: i64, whole: bool) -> String {
     let (flow, moves, may) = (&row.flow, &st.moves, &st.chatgpt);
     let mut parts: Vec<String> = Vec::new();
     match moving(row, moves) {
@@ -255,6 +256,11 @@ fn meta(ctx: &egui::Context, row: &Row, st: &crate::automations_view::Status, no
         if !flow.on {
             return parts.join(" · ");
         }
+    }
+    match feels {
+        Some(line) if line.alone => return line.says,
+        Some(line) => parts.push(line.says),
+        None => {}
     }
     if whole {
         parts.extend(flow.checks_say().map(|c| flows::plain(&c)));
@@ -358,6 +364,9 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
     };
     let signed_in = account.is_some();
     let list = account.map(|a| rows(snap, a)).unwrap_or_default();
+    if list.iter().any(|r| feel_fields::by_frames(&r.flow)) {
+        feel_fields::look(&ctx, cx);
+    }
     let newer: &[(u64, String)] = if status.account.as_deref() == account && signed_in { &status.newer } else { &[] };
     let running = snap.social_notice.auto_invite.as_ref().filter(|s| signed_in && s.active(now.max(0) as u64 * 1000));
 
@@ -540,7 +549,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State, launcher: &mut super::l
             super::card_up_to(ui, cx, f32::INFINITY, index, |ui| {
                 ui.add_space(-12.0);
                 for (i, row) in list.iter().enumerate() {
-                    entry(ui, &ctx, launcher, i, row, status, now, has_store, &mut todo);
+                    entry(ui, &ctx, launcher, i, row, status, feel_fields::of_row(snap, &row.flow), now, has_store, &mut todo);
                 }
                 for (n, (id, name)) in newer.iter().enumerate() {
                     let title = if name.is_empty() { tr("A flow made with a newer N4N0") } else { name };
@@ -801,7 +810,7 @@ fn run_button(kept: Kept) -> Button<'static> {
 /// A flow of the list: what starts it and what it does in two tiles, its sentence, the line under it, its switch and its menu. A
 /// press elsewhere on it opens it.
 #[allow(clippy::too_many_arguments)]
-fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, st: &crate::automations_view::Status, now: i64, store: bool, todo: &mut Vec<Do>) {
+fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State, i: usize, row: &Row, st: &crate::automations_view::Status, feels: Option<feel_fields::Line>, now: i64, store: bool, todo: &mut Vec<Do>) {
     let moves = &st.moves;
     let flow = &row.flow;
     let width = ui.available_width();
@@ -810,7 +819,7 @@ fn entry(ui: &mut Ui, ctx: &egui::Context, launcher: &mut super::launcher::State
     let text_w = (width - controls - TEXT_X).max(120.0);
     let colors = if flow.on || wrong { [theme::fg(), theme::fg_2()] } else { [theme::fg_3(), theme::fg_3()] };
     let sentence = ui.painter().layout_job(widgets::pieces_job(&flows::pieces(&flow.sentence()), 14.5, 21.0, colors, text_w, 3));
-    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, now, true)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
+    let line = ui.painter().layout_job(Txt::new(kept_together(&meta(ctx, row, st, feels, now, true)), 12.5).color(if wrong { theme::DANGER } else { theme::fg_3() }).line_height(18.0).job(text_w));
     let h = (sentence.size().y + 2.0 + line.size().y + 32.0).max(72.0);
     let (r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     if !ui.is_rect_visible(r) {

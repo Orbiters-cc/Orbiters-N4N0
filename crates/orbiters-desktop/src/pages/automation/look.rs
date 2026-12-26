@@ -116,6 +116,9 @@ impl Blocks {
 
 /// All that others notice of `flow`, a line each, or that they notice nothing.
 pub fn notices(ui: &mut Ui, flow: &Flow) {
+    if flow.start.listens() {
+        line(ui, icons::MICROPHONE, tr("It listens to your microphone while it is on"), Some((tr("What you say stays on this computer."), theme::fg_3())), theme::fg());
+    }
     let all = noticed(flow);
     if all.is_empty() {
         line(ui, icons::EYE_SLASH, tr("Nobody else notices it"), None, theme::fg_2());

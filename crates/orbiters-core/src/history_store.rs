@@ -12,6 +12,7 @@
 //! friend per stretch (about 3,800 rows a day, which hit its 200,000-row cap and deleted history after some 50 days);
 //! friends' membership of the list is one row per friendship. The mirror preserves intervals contributed by another computer.
 
+use crate::foreign::choice::{Choice, FIRST, PLACES};
 use crate::locks::*;
 use crate::presence_history::{self as ph, ExternalAll, Interval, PersonPresenceRaw, Sources};
 use crate::vrchat_accounts;
@@ -34,11 +35,39 @@ pub enum Source {
     // own (`orbiters_records`).
     /// A fork of VRCX-0 with its own folder.
     Vrcx0Nanashi = 4,
-    // 5 to 10 are kept for the smaller tools: rows with a number this version does not know wait in `device_deferred`.
+    // Only imported ([`crate::foreign`]). (Rows with a number this version does not know wait in `device_deferred`.)
+    Vrcm = 5,
+    Vrcaa = 6,
+    ActivityTools = 7,
+    Timeline = 8,
+    Albums = 9,
+    PhotoN = 10,
 }
 
 impl Source {
-    pub const ALL: [Source; 5] = [Source::N4n0, Source::Vrcx, Source::Vrcx0, Source::Vrcnext, Source::Vrcx0Nanashi];
+    pub const ALL: [Source; 11] = [
+        Source::N4n0,
+        Source::Vrcx,
+        Source::Vrcx0,
+        Source::Vrcnext,
+        Source::Vrcx0Nanashi,
+        Source::Vrcm,
+        Source::Vrcaa,
+        Source::ActivityTools,
+        Source::Timeline,
+        Source::Albums,
+        Source::PhotoN,
+    ];
+
+    /// Whether its data only comes in by an import the person asks for: its database is never kept up with, nor written to.
+    pub fn import_only(self) -> bool {
+        self as i64 >= Source::Vrcm as i64
+    }
+
+    /// Of those, the ones that keep when the friends came and went.
+    pub fn keeps_friends(self) -> bool {
+        matches!(self, Source::Vrcm | Source::Vrcaa)
+    }
 
     pub fn from_i64(v: i64) -> Option<Source> {
         Self::ALL.into_iter().find(|s| *s as i64 == v)
@@ -52,6 +81,12 @@ impl Source {
             Source::Vrcx0 => "vrcx0",     // i18n: not shown (a key)
             Source::Vrcnext => "vrcnext", // i18n: not shown (a key)
             Source::Vrcx0Nanashi => "vrcx0nanashi", // i18n: not shown (a key)
+            Source::Vrcm => "vrcm", // i18n: not shown (a key)
+            Source::Vrcaa => "vrcaa", // i18n: not shown (a key)
+            Source::ActivityTools => "activitytools", // i18n: not shown (a key)
+            Source::Timeline => "vrctimeline", // i18n: not shown (a key)
+            Source::Albums => "vrcalbums", // i18n: not shown (a key)
+            Source::PhotoN => "vrcphoton", // i18n: not shown (a key)
         }
     }
 
@@ -61,7 +96,7 @@ impl Source {
             Source::Vrcx => sources.vrcx = true,
             Source::Vrcx0 => sources.vrcx0 = true,
             Source::Vrcnext => sources.vrcnext = true,
-            Source::Vrcx0Nanashi => sources.others |= 1 << self as i64,
+            _ => sources.others |= 1 << self as i64,
         }
     }
 }
@@ -1059,6 +1094,8 @@ struct Shared {
     watched: HashMap<Source, Vec<Interval>>,
     owner_sessions: Vec<Interval>,
     owner_observed: Vec<Interval>,
+    /// Which of the imported visits count.
+    choice: Choice,
 }
 
 /// A reader of one account's history, kept open: a heatmap is a few indexed reads and an aggregation.
@@ -1090,6 +1127,7 @@ impl Reader {
             return Ok(false);
         }
         let mut shared = Shared::default();
+        let mut known: HashMap<Source, Vec<Interval>> = HashMap::new();
         {
             let mut q = self.conn.prepare_cached("SELECT source, kind, start_at, end_at FROM observed")?; // i18n: not shown (SQL)
             for row in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?.flatten() {
@@ -1098,18 +1136,27 @@ impl Reader {
                 if kind == WATCHED {
                     shared.watched.entry(src).or_default().push(Interval::new(s, e));
                 } else if kind == OWNER_KNOWN {
-                    shared.owner_observed.push(Interval::new(s, e));
+                    known.entry(src).or_default().push(Interval::new(s, e));
                 }
             }
         }
         for v in shared.watched.values_mut() {
             *v = ph::merge_intervals(std::mem::take(v), 0);
         }
-        shared.owner_observed = ph::merge_intervals(std::mem::take(&mut shared.owner_observed), 0);
+        shared.choice = Choice::of(&self.conn);
+        // Of the friends' tools it is when they ran: all of it.
+        let own = |ivs: Vec<Interval>| ivs.into_iter().map(|i| (i, None)).collect();
+        let of = |(src, ivs): (Source, Vec<Interval>)| if src.keeps_friends() { ivs } else { shared.choice.online(src, own(ivs)) };
+        shared.owner_observed = ph::merge_intervals(known.into_iter().flat_map(of).collect(), 0);
         if let Some(owner) = find_user(&self.conn, &self.account) {
-            let mut q = self.conn.prepare_cached("SELECT start_at, end_at FROM sessions WHERE user_idx = ?1")?; // i18n: not shown (SQL)
-            let ivs: Vec<Interval> = q.query_map([owner], |r| Ok(Interval::new(r.get(0)?, r.get(1)?)))?.flatten().collect();
-            shared.owner_sessions = ph::merge_intervals(ivs, 0);
+            let mut q = self.conn.prepare_cached("SELECT source, start_at, end_at FROM sessions WHERE user_idx = ?1")?; // i18n: not shown (SQL)
+            let mut by: HashMap<Source, Vec<Interval>> = HashMap::new();
+            for (src, iv) in q.query_map([owner], |r| Ok((r.get::<_, i64>(0)?, Interval::new(r.get(1)?, r.get(2)?))))?.flatten() {
+                if let Some(src) = Source::from_i64(src) {
+                    by.entry(src).or_default().push(iv);
+                }
+            }
+            shared.owner_sessions = ph::merge_intervals(by.into_iter().flat_map(|(src, ivs)| shared.choice.online(src, own(ivs))).collect(), 0);
         }
         self.shared = shared;
         self.data_version = Some(v);
@@ -1125,10 +1172,19 @@ impl Reader {
             ..Default::default()
         };
         let Some(u) = find_user(&self.conn, person) else { return Ok(raw) };
-        let mut sessions: HashMap<Source, Vec<Interval>> = HashMap::new();
+        let mut sessions: HashMap<Source, Vec<(Interval, Option<String>)>> = HashMap::new();
+        {
+            // Of an imported tool also where they were with the account then.
+            let mut q = self.conn.prepare_cached(&format!("SELECT source, start_at, end_at, CASE WHEN source >= {FIRST} THEN {PLACES} ELSE '' END FROM sessions m WHERE user_idx = ?1"))?; // i18n: not shown (SQL)
+            for row in q.query_map([u], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?.flatten() {
+                if let Some(src) = Source::from_i64(row.0) {
+                    sessions.entry(src).or_default().push((Interval::new(row.1, row.2.min(now)), Some(row.3)));
+                }
+            }
+        }
         let mut members: HashMap<Source, Vec<Interval>> = HashMap::new();
         let mut unknown: HashMap<Source, Vec<Interval>> = HashMap::new();
-        for (table, into) in [("sessions", &mut sessions), ("members", &mut members), ("unknown", &mut unknown)] {
+        for (table, into) in [("members", &mut members), ("unknown", &mut unknown)] {
             let mut q = self.conn.prepare_cached(&format!("SELECT source, start_at, end_at FROM {table} WHERE user_idx = ?1"))?; // i18n: not shown (SQL)
             for row in q.query_map([u], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?.flatten() {
                 if let Some(src) = Source::from_i64(row.0) {
@@ -1140,7 +1196,7 @@ impl Reader {
         let mut observed: Vec<Interval> = Vec::new();
         let mut earliest: Option<i64> = None;
         for src in Source::ALL {
-            let on = ph::merge_intervals(sessions.remove(&src).unwrap_or_default(), 0);
+            let on = ph::merge_intervals(self.shared.choice.online(src, sessions.remove(&src).unwrap_or_default()), 0);
             let mut obs = match (members.remove(&src), self.shared.watched.get(&src)) {
                 (Some(m), Some(w)) => {
                     let m = ph::merge_intervals(m, 0);

@@ -1,5 +1,7 @@
 //! Toasts: short messages that spring in at the bottom right, count down with a thin gradient bar, and leave
-//! on their own (errors stay longer). Clicking one dismisses it.
+//! on their own (errors stay longer). Clicking one dismisses it. One said again while it shows gets no second card: its
+//! time starts again, it pulses once and counts ("×3"). One with a button always has its own card, for its button is
+//! about its own thing (two pictures deleted keep two Undos).
 
 use crate::anim::{self, Spring};
 use crate::theme::{self, Txt};
@@ -37,9 +39,23 @@ struct Toast {
     id: u64,
     kind: Kind,
     message: String,
+    /// When it was said (the last time): its countdown starts there.
     born: f64,
+    /// How often it was said since its card came up.
+    times: u32,
     leaving: Option<f64>,
     action: Option<(String, std::sync::Arc<dyn Fn() + Send + Sync>)>,
+}
+
+impl Toast {
+    fn life(&self) -> f64 {
+        if self.action.is_some() { self.kind.lifetime().max(7.5) } else { self.kind.lifetime() }
+    }
+
+    /// Still up at `now`: neither leaving nor past its time (a window that was not drawn for a while has not noticed yet).
+    fn stands(&self, now: f64) -> bool {
+        self.leaving.is_none() && now - self.born < self.life()
+    }
 }
 
 #[derive(Default)]
@@ -50,6 +66,8 @@ pub struct Toasts {
 
 const WIDTH: f32 = 380.0;
 const LEAVE: f64 = 0.18;
+/// How long a card pulses when it is said again.
+const PULSE: f64 = 0.5;
 
 /// Where [`post`] leaves its toasts for the window's [`Toasts`].
 fn posted_id() -> Id {
@@ -87,17 +105,24 @@ impl Toasts {
     }
 
     fn push_inner(&mut self, ctx: &Context, kind: Kind, message: String, action: Option<(String, std::sync::Arc<dyn Fn() + Send + Sync>)>) {
-        self.next += 1;
-        self.items.push(Toast { id: self.next, kind, message, born: anim::time(ctx), leaving: None, action });
-        // Keep the four newest, the others leave.
-        let alive = self.items.iter().filter(|t| t.leaving.is_none()).count();
-        if alive > 4 {
-            let now = anim::time(ctx);
-            for t in self.items.iter_mut().filter(|t| t.leaving.is_none()).take(alive - 4) {
-                t.leaving = Some(now);
+        let now = anim::time(ctx);
+        ctx.request_repaint();
+        if action.is_none() {
+            if let Some(t) = self.items.iter_mut().find(|t| t.action.is_none() && t.kind == kind && t.message == message && t.stands(now)) {
+                t.born = now;
+                t.times = t.times.saturating_add(1);
+                return;
             }
         }
-        ctx.request_repaint();
+        self.next += 1;
+        self.items.push(Toast { id: self.next, kind, message, born: now, times: 1, leaving: None, action });
+        // Keep the four said last, the others leave.
+        let mut alive: Vec<&mut Toast> = self.items.iter_mut().filter(|t| t.leaving.is_none()).collect();
+        alive.sort_by(|a, b| a.born.total_cmp(&b.born));
+        let over = alive.len().saturating_sub(4);
+        for t in alive.into_iter().take(over) {
+            t.leaving = Some(now);
+        }
     }
 
     /// Lets the toasts with one of these messages go now (they were about something that ended: an account that left).
@@ -117,8 +142,7 @@ impl Toasts {
         }
         let now = anim::time(ctx);
         for t in &mut self.items {
-            let life = if t.action.is_some() { t.kind.lifetime().max(7.5) } else { t.kind.lifetime() };
-            if t.leaving.is_none() && now - t.born >= life {
+            if t.leaving.is_none() && !t.stands(now) {
                 t.leaving = Some(now);
             }
         }
@@ -134,7 +158,16 @@ impl Toasts {
             for t in self.items.iter().rev() {
                 let (glyph, color) = t.kind.icon();
                 let text = Txt::new(orbiters_i18n::tr(&t.message), 13.0).color(theme::fg()).line_height(20.0);
-                let galley = ui.painter().layout_job(text.job(WIDTH - 16.0 - 17.0 - 12.0 - 16.0));
+                let room = WIDTH - 16.0 - 17.0 - 12.0 - 16.0;
+                let mut galley = ui.painter().layout_job(text.job(room));
+                // Said more than once: how often, at the end of the first line. The words make room only where they reach it.
+                let count = (t.times > 1).then(|| Txt::new(format!("×{}", t.times), 12.0).weight(theme::weight::SEMIBOLD).color(theme::fg_3()));
+                if let Some(count) = &count {
+                    let left = room - 10.0 - widgets::text_size(ui, count).x;
+                    if galley.size().x > left {
+                        galley = ui.painter().layout_job(text.job(left));
+                    }
+                }
                 let action_h = if t.action.is_some() { 34.0 } else { 0.0 };
                 let h = galley.size().y + 28.0 + action_h;
                 let id = Id::unique(("orbiters-toast", t.id));
@@ -147,7 +180,14 @@ impl Toasts {
                 }
                 let alpha = (enter.clamp(0.0, 1.0) * (1.0 - leave)).clamp(0.0, 1.0);
                 let dx = 60.0 * (1.0 - enter) + 40.0 * leave;
-                let scale = 0.92 + 0.08 * enter.min(1.0) - 0.1 * leave;
+                // Said again: one soft swell and a glow of its colour, up and gone.
+                let pulse = if t.times > 1 && t.leaving.is_none() {
+                    let k = (anim::since(ctx, t.born, PULSE) / PULSE).clamp(0.0, 1.0) as f32;
+                    (std::f32::consts::PI * anim::ease::out_cubic(k)).sin().max(0.0)
+                } else {
+                    0.0
+                };
+                let scale = 0.92 + 0.08 * enter.min(1.0) - 0.1 * leave + 0.018 * pulse;
                 let base = Rect::from_min_size(pos2(screen.right() - 20.0 - WIDTH, y), vec2(WIDTH, h));
                 let rect = Rect::from_center_size(base.center() + vec2(dx, 0.0), base.size() * scale);
 
@@ -175,8 +215,14 @@ impl Toasts {
                 let mut p = ui.painter().clone();
                 p.multiply_opacity(alpha);
                 widgets::panel(&p, rect, 16.0);
+                if pulse > 0.0 {
+                    p.rect(rect, theme::radius(16.0), color.gamma_multiply(0.07 * pulse), egui::Stroke::new(1.5, color.gamma_multiply(0.55 * pulse)), egui::StrokeKind::Inside);
+                }
                 widgets::icon(&p, pos2(rect.left() + 16.0 + 8.5, rect.top() + 14.0 + 10.0), glyph, 17.0, color);
                 p.galley(pos2(rect.left() + 16.0 + 17.0 + 12.0, rect.top() + 14.0), galley, theme::fg());
+                if let Some(count) = &count {
+                    widgets::text(&p, pos2(rect.right() - 16.0, rect.top() + 14.0 + 10.0), egui::Align2::RIGHT_CENTER, count);
+                }
                 if let (Some(btn_rect), Some((label, _))) = (action_rect, &t.action) {
                     let fill = if action_hovered { theme::mix(theme::accent(), egui::Color32::WHITE, 0.14) } else { theme::accent() };
                     p.rect_filled(btn_rect, theme::radius(12.0), fill);
@@ -184,7 +230,7 @@ impl Toasts {
                     widgets::text(&p, btn_rect.center(), egui::Align2::CENTER_CENTER, &lbl);
                 }
                 // Countdown bar: a 2-point line shrinking over seconds needs no more than 30 frames a second.
-                let life = if t.action.is_some() { t.kind.lifetime().max(7.5) } else { t.kind.lifetime() };
+                let life = t.life();
                 let k = 1.0 - (anim::since_every(ctx, t.born, life, 30.0) / life).clamp(0.0, 1.0) as f32;
                 if k > 0.0 {
                     // Inside the rounded corners, shrinking towards the left.
@@ -233,6 +279,94 @@ mod tests {
         });
         out.textures_delta.clear();
         (body, action)
+    }
+
+    fn stage() -> (Context, Toasts) {
+        let ctx = Context::default();
+        crate::install(&ctx);
+        anim::set_live(&ctx, false);
+        (ctx, Toasts::default())
+    }
+
+    /// The cards that stand: their words and how often each was said.
+    fn standing(toasts: &Toasts) -> Vec<(&str, u32)> {
+        toasts.items.iter().filter(|t| t.leaving.is_none()).map(|t| (t.message.as_str(), t.times)).collect()
+    }
+
+    #[test]
+    fn the_same_toast_said_again_keeps_one_card_and_starts_its_time_again() {
+        let (ctx, mut toasts) = stage();
+        toasts.push(&ctx, Kind::Info, "Link copied");
+        run_toast_frame(&ctx, &mut toasts, 0.5, vec![]);
+        run_toast_frame(&ctx, &mut toasts, 3.0, vec![]);
+        toasts.push(&ctx, Kind::Info, "Link copied");
+        // One posted from a page is the same one too.
+        post(&ctx, Kind::Info, "Link copied");
+        let (card, _) = run_toast_frame(&ctx, &mut toasts, 3.1, vec![]);
+        assert!(card.is_some(), "the first card is the one that shows");
+        assert_eq!(standing(&toasts), [("Link copied", 3)]);
+        // Past the end of the first time it was said, before the end of the last.
+        run_toast_frame(&ctx, &mut toasts, 6.5, vec![]);
+        assert_eq!(standing(&toasts), [("Link copied", 3)], "its time started again");
+        run_toast_frame(&ctx, &mut toasts, 7.5, vec![]);
+        assert!(standing(&toasts).is_empty(), "and ends once");
+        // Other words, or the same as an error, are another toast.
+        let (ctx, mut toasts) = stage();
+        toasts.push(&ctx, Kind::Info, "Link copied");
+        toasts.push(&ctx, Kind::Info, "Name copied");
+        toasts.push(&ctx, Kind::Error, "Link copied");
+        assert_eq!(standing(&toasts), [("Link copied", 1), ("Name copied", 1), ("Link copied", 1)]);
+    }
+
+    #[test]
+    fn toasts_with_a_button_each_keep_their_card_and_their_button() {
+        let (ctx, mut toasts) = stage();
+        let undone = Arc::new(std::sync::Mutex::new(Vec::new()));
+        for picture in [1, 2] {
+            let undone = undone.clone();
+            toasts.push_action(&ctx, Kind::Success, "Picture deleted", "Undo", move || undone.lock().unwrap().push(picture));
+        }
+        // The same words without a button have no button to lose, nor to lend.
+        toasts.push(&ctx, Kind::Success, "Picture deleted");
+        assert_eq!(standing(&toasts), [("Picture deleted", 1); 3]);
+        run_toast_frame(&ctx, &mut toasts, 0.5, vec![]);
+        for t in &toasts.items {
+            if let Some((_, undo)) = &t.action {
+                undo();
+            }
+        }
+        assert_eq!(*undone.lock().unwrap(), [1, 2], "each button is about its own picture");
+    }
+
+    #[test]
+    fn a_toast_said_after_it_went_is_a_new_card() {
+        let (ctx, mut toasts) = stage();
+        toasts.push(&ctx, Kind::Info, "Link copied");
+        run_toast_frame(&ctx, &mut toasts, 0.5, vec![]);
+        // On its way out.
+        toasts.retract(&ctx, &["Link copied".to_string()]);
+        toasts.push(&ctx, Kind::Info, "Link copied");
+        assert_eq!(standing(&toasts), [("Link copied", 1)]);
+        assert_eq!(toasts.items.last().map(|t| t.id), Some(2));
+        // Gone.
+        run_toast_frame(&ctx, &mut toasts, 10.0, vec![]);
+        run_toast_frame(&ctx, &mut toasts, 11.0, vec![]);
+        assert!(toasts.items.is_empty());
+        toasts.push(&ctx, Kind::Info, "Link copied");
+        assert_eq!(standing(&toasts), [("Link copied", 1)]);
+        assert_eq!(toasts.items.last().map(|t| t.id), Some(3));
+    }
+
+    #[test]
+    fn the_four_said_last_stay() {
+        let (ctx, mut toasts) = stage();
+        for (i, words) in ["one", "two", "three", "four"].into_iter().enumerate() {
+            toasts.push(&ctx, Kind::Info, words);
+            run_toast_frame(&ctx, &mut toasts, 0.2 * (i + 1) as f64, vec![]);
+        }
+        toasts.push(&ctx, Kind::Info, "one");
+        toasts.push(&ctx, Kind::Info, "five");
+        assert_eq!(standing(&toasts), [("one", 2), ("three", 1), ("four", 1), ("five", 1)]);
     }
 
     #[test]

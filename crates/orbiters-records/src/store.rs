@@ -421,6 +421,37 @@ pub(crate) fn apply(db: &mut Connection, peer: &str, q: &Ask, page: Page) -> Res
     Ok(())
 }
 
+/// How long the visit, meeting or time in VRChat lasted that a change is of, for the rows a tool that is only imported (orbiters_core::foreign)
+/// brings with its visits; first those whose length is known. Two computers may have imported different copies of its file, and what begins at the
+/// same second is one row: the shorter counts, as between two that begin apart (`foreign::choice`). Nothing is said of other rows, nor of the friends'
+/// times such a tool keeps: there the longer one was read later.
+fn length(kind: &str, k: &str, v: &str) -> Option<(bool, i64)> {
+    let t = TABLES.iter().find(|t| t.name == kind)?;
+    let tool = recorder(t, k).and_then(orbiters_core::history_store::Source::from_i64).filter(|s| s.import_only())?;
+    let of_visits = match kind {
+        "stays" | "met" => true,
+        "sessions" | "observed" => !tool.keeps_friends(),
+        _ => false,
+    };
+    // The first field is the length, or the end of what begins at the same second.
+    let n = serde_json::from_str::<Vec<serde_json::Value>>(v).ok()?.first()?.as_i64().filter(|_| of_visits)?;
+    Some((n < 0, n))
+}
+
+/// Whether what is there stays, and not `c`. The same on every computer, whichever of the two came first.
+fn outlasts(rev: i64, v: Option<&String>, c: &Change) -> bool {
+    if let (true, Some(a), Some(b)) = (rev == c.rev, v, &c.v) {
+        if let (Some(a), Some(b)) = (length(&c.kind, &c.k, a), length(&c.kind, &c.k, b)) {
+            if a != b {
+                return a < b;
+            }
+        }
+    }
+    // Logical per-key versions, then a deletion wins a tie. Canonical
+    // values give concurrent edits the same winner on every peer.
+    (rev, v.is_none(), v) >= (c.rev, c.v.is_none(), c.v.as_ref())
+}
+
 // Unknown kinds advance the peer cursor atomically with a durable copy. Never
 // interpret peer-supplied names as SQL or forward an unvalidated record.
 fn accept(tx: &Connection, c: &Change) -> Result<()> {
@@ -438,9 +469,7 @@ fn accept(tx: &Connection, c: &Change) -> Result<()> {
     let prior: Option<(i64, Option<String>)> =
         tx.query_row("SELECT rev,v FROM device_changes WHERE kind=?1 AND k=?2", params![c.kind, c.k], |r| Ok((r.get(0)?, r.get(1)?))).optional()?; // i18n: not shown (SQL or diagnostic)
     if let Some((rev, v)) = prior {
-        // Logical per-key versions, then a deletion wins a tie. Canonical
-        // values give concurrent edits the same winner on every peer.
-        if (rev, v.is_none(), &v) >= (c.rev, c.v.is_none(), &c.v) {
+        if outlasts(rev, v.as_ref(), c) {
             return Ok(());
         }
         if v == c.v {
@@ -460,6 +489,7 @@ fn replay_deferred(tx: &Connection) -> Result<()> {
         return Ok(());
     }
     tx.execute("UPDATE device_stream SET applying=1", [])?; // i18n: not shown (SQL)
+    let mut again = false;
     let mut stmt = tx.prepare("SELECT kind,k,v,rev FROM device_deferred WHERE kind=?1 AND k>?2 ORDER BY k LIMIT 512")?; // i18n: not shown (SQL)
     for kind in TABLES.iter().flat_map(|t| [t.name.to_string(), format!("{OTHER}{}", t.name)]) {
         let mut after = String::new();
@@ -477,9 +507,15 @@ fn replay_deferred(tx: &Connection) -> Result<()> {
                     continue;
                 }
                 accept(tx, &c)?;
+                again |= table_of(&c).zip(c.v.as_ref()).is_some_and(|(t, v)| length(t.name, &c.k, v).is_some());
                 tx.execute("DELETE FROM device_deferred WHERE kind=? AND k=?", params![c.kind, c.k])?; // i18n: not shown (SQL)
             }
         }
+    }
+    if again {
+        // The version that set them aside did not know which of two copies counts ([`length`]) and may have kept the other: once more from the
+        // peers' beginning, which changes nothing that is right.
+        tx.execute("DELETE FROM device_cursor", [])?; // i18n: not shown (SQL)
     }
     tx.execute("UPDATE device_stream SET applying=0", [])?; // i18n: not shown (SQL)
     Ok(())

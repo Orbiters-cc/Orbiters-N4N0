@@ -1836,12 +1836,12 @@ fn group_card(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &Scope, card: &Gro
     let code = short_code(&card.short_code, &card.discriminator);
     // A count not read yet is never shown as zero (Major 7).
     let members = match card.member_count {
-        Some(n) => orbiters_i18n::tr!("{n} members", n = n),
+        Some(n) => orbiters_i18n::tr!("{n} members", n = orbiters_i18n::grouped(u64::from(n))),
         None => tr("Reading…").to_string(),
     };
     let line = if code.is_empty() { members } else { format!("{code} · {members}") };
     let line = match card.online_count {
-        Some(n) => format!("{line} · {}", orbiters_i18n::tr!("{n} online", n = n)),
+        Some(n) => format!("{line} · {}", orbiters_i18n::tr!("{n} online", n = orbiters_i18n::grouped(u64::from(n)))),
         None => line,
     };
     // Under the corner button: the line takes the card's width.

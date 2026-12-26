@@ -1089,12 +1089,12 @@ fn head(ui: &mut Ui, cx: &Cx, state: &mut State, scope: &crate::controller::vrch
     widgets::text_truncated(&p, pos2(tx, banner.bottom() + 20.0), Align2::LEFT_CENTER, &Txt::new(&name, 26.0).weight(weight::SEMIBOLD).tracking(-0.01), text_w);
     let code = short_code(&card.short_code, &card.discriminator);
     let members = match group.as_ref().and_then(|g| g.member_count).or(card.member_count) {
-        Some(n) => orbiters_i18n::tr!("{n} members", n = n),
+        Some(n) => orbiters_i18n::tr!("{n} members", n = orbiters_i18n::grouped(u64::from(n))),
         None => tr("Reading…").to_string(),
     };
     let mut sub = vec![members];
     if let Some(n) = group.as_ref().and_then(|g| g.online_count).or(card.online_count) {
-        sub.push(orbiters_i18n::tr!("{n} online", n = n));
+        sub.push(orbiters_i18n::tr!("{n} online", n = orbiters_i18n::grouped(u64::from(n))));
     }
     if !code.is_empty() {
         sub.insert(0, code);

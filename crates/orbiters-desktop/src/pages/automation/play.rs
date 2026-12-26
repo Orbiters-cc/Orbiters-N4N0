@@ -10,6 +10,7 @@ pub mod doc;
 mod kept;
 pub mod layout;
 mod palette;
+pub mod still;
 mod surface;
 
 use super::editor::{Editor, Field};
